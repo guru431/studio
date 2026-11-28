@@ -1,6 +1,7 @@
 """Manual transfers through Cleaner. Only references and encrypted credentials live in Studio."""
 import uuid
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 import httpx
 from cryptography.fernet import InvalidToken
@@ -8,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Path, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 import cleaner_client
+import cleaner_oidc
 import clock
 import connections
 import operations
@@ -20,6 +22,8 @@ router = APIRouter(prefix="/api/cleaner/manual")
 _ID_RE = r"^[0-9a-f]{32}$"
 _ID = Annotated[str, Field(pattern=_ID_RE)]
 _PathID = Annotated[str, Path(pattern=_ID_RE)]
+# Legacy manual contexts use the negative ID of their personal-key connection.
+_STUDIO_CONNECTION = 0
 
 
 class Body(BaseModel):
@@ -68,6 +72,29 @@ def _active(uid: int):
     return state.DB.execute("SELECT * FROM cleaner_manual_access WHERE user_id = ? AND active = 1", (uid,)).fetchone()
 
 
+def _automatic_address() -> str:
+    cfg = state.CFG.cleaner_oidc
+    return urlsplit(cfg.redirect_uri)._replace(path="").geturl() if cfg else ""
+
+
+def _studio_token(request: Request, address: str) -> str:
+    if address != _automatic_address() or not upstream.is_allowed(address):
+        raise cleaner_client.refused("Настройте доверенный адрес Cleaner для входа через Studio")
+    token = cleaner_oidc.manual_access(request.state.digest)
+    if token is None:
+        raise cleaner_client.refused("Откройте сессию Studio заново", 401)
+    return token
+
+
+def _access_status(uid: int) -> dict:
+    legacy = _active(uid)
+    address = _automatic_address()
+    if address:
+        return {"configured": upstream.is_allowed(address), "base_url": address, "automatic": True,
+                "legacy_base_url": legacy["base_url"] if legacy else ""}
+    return {"configured": legacy is not None, "base_url": legacy["base_url"] if legacy else ""}
+
+
 def _context(uid: int, chat_id: str):
     row = state.DB.execute("SELECT * FROM cleaner_contexts WHERE resource = 'manual' AND user_id = ? AND id = ?",
                            (uid, chat_id)).fetchone()
@@ -86,14 +113,19 @@ def _secret(row) -> str:
 async def _call(uid: int, base_url: str, key: str, method: str, path: str, **kwargs) -> dict:
     conn = connections.Connection(0, uid, "Cleaner", "openai", base_url, frozenset(),
                                   upstream.is_allowed(base_url), server_only=True, cleaner=True)
-    return await cleaner_client.call(conn, method, "/manual" + path, auth=f"Bearer {key}", **kwargs)
+    auth_message = ("Cleaner не подтвердил доступ через Studio"
+                    if key.startswith(cleaner_oidc.MANUAL_TOKEN_PREFIX) else None)
+    return await cleaner_client.call(conn, method, "/manual" + path, auth=f"Bearer {key}",
+                                     auth_message=auth_message, **kwargs)
 
 
 async def _chat(request: Request, chat_id: str, method: str, path: str = "", **kwargs) -> dict:
     uid = request.state.user.id
     operations.check(uid)
     row = _context(uid, chat_id)
-    result = await _call(uid, row["base_url"], _secret(row), method, f'/chats/{row["remote_id"]}{path}', **kwargs)
+    address = row["base_url"]
+    token = _studio_token(request, address) if row["connection_id"] == _STUDIO_CONNECTION else _secret(row)
+    result = await _call(uid, address, token, method, f'/chats/{row["remote_id"]}{path}', **kwargs)
     operations.check(uid)
     _context(uid, chat_id)
     return result
@@ -101,8 +133,7 @@ async def _chat(request: Request, chat_id: str, method: str, path: str = "", **k
 
 @router.get("/access")
 async def access(request: Request):
-    row = _active(request.state.user.id)
-    return {"configured": row is not None, "base_url": row["base_url"] if row else ""}
+    return _access_status(request.state.user.id)
 
 
 @router.put("/access")
@@ -135,7 +166,7 @@ async def save_access(body: AccessIn, request: Request):
         state.DB.execute("UPDATE cleaner_contexts SET token_enc = ?"
                          " WHERE user_id = ? AND resource = 'manual' AND connection_id = ?",
                          (encrypted, uid, -row["id"]))
-    return {"configured": True, "base_url": address}
+    return _access_status(uid)
 
 
 @router.get("/chats")
@@ -143,25 +174,38 @@ async def chats(request: Request):
     uid = request.state.user.id
     rows = state.DB.execute("SELECT id, created FROM cleaner_contexts WHERE resource = 'manual' AND user_id = ?"
                             " ORDER BY created DESC, id DESC", (uid,))
-    return {"items": [dict(row) for row in rows], "configured": _active(uid) is not None}
+    access = _access_status(uid)
+    return {"items": [dict(row) for row in rows], "configured": access["configured"],
+            "automatic": access.get("automatic", False)}
 
 
 @router.post("/chats", status_code=201)
 async def create(request: Request):
     uid = request.state.user.id
     operations.check(uid)
-    access = _active(uid)
-    if access is None:
-        raise cleaner_client.refused("Подключите ручную очистку Cleaner в настройках")
-    token = _secret(access)
     identifier = uuid.uuid4().hex
     created = clock.NOW()
-    base_url = access["base_url"]
+    body = {"id": identifier}
+    base_url = _automatic_address()
+    if base_url:
+        token = _studio_token(request, base_url)
+        deletion = "sd1_" + security.new_token()
+        encrypted = security.encrypt(deletion)
+        body["cleanup_digest"] = security.digest(deletion)
+        connection_id = _STUDIO_CONNECTION
+    else:
+        access = _active(uid)
+        if access is None:
+            raise cleaner_client.refused("Подключите ручную очистку Cleaner в настройках")
+        token = _secret(access)
+        base_url = access["base_url"]
+        encrypted = access["token_enc"]
+        connection_id = -access["id"]
     state.DB.execute("INSERT INTO cleaner_contexts(id, user_id, resource, item_id, connection_id, remote_id,"
                      " base_url, token_enc, created) VALUES (?, ?, 'manual', ?, ?, ?, ?, ?, ?)",
-                     (identifier, uid, identifier, -access["id"], identifier, base_url, access["token_enc"], created))
+                     (identifier, uid, identifier, connection_id, identifier, base_url, encrypted, created))
     try:
-        await _call(uid, base_url, token, "PUT", "/chats", json={"id": identifier})
+        await _call(uid, base_url, token, "PUT", "/chats", json=body)
         operations.check(uid)
         _context(uid, identifier)
     except BaseException:
@@ -169,7 +213,7 @@ async def create(request: Request):
         # Deletion may have reached Cleaner before the create. Queue it again in case the PUT went through.
         state.DB.execute("INSERT OR IGNORE INTO cleaner_deletions(id, user_id, remote_id, base_url, token_enc, queued)"
                          " VALUES (?, ?, ?, ?, ?, ?)",
-                         (identifier, uid, identifier, base_url, access["token_enc"], created))
+                         (identifier, uid, identifier, base_url, encrypted, created))
         raise
     return {"id": identifier}
 

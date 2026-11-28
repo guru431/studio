@@ -83,9 +83,10 @@ export function mount(host, { id, navigate }) {
     list.replaceChildren(...data.items.map((item) => el('a', { href: `#/cleaner/${item.id}`,
       ...(item.id === id ? { 'aria-current': 'page' } : {}) }, dateTime(item.created, { dateStyle: 'medium', timeStyle: 'medium' }))));
     if (!path) {
+      const message = data.automatic ? tr("Администратору нужно разрешить адрес Cleaner в Studio.")
+        : tr("Подключите личный ключ Cleaner, чтобы очищать запросы и восстанавливать ответы.");
       content.replaceChildren(el('p', { class: 'muted' }, data.configured
-        ? tr("Начните новый диалог или откройте предыдущий.")
-        : tr("Подключите личный ключ Cleaner, чтобы очищать запросы и восстанавливать ответы.")));
+        ? tr("Начните новый диалог или откройте предыдущий.") : message));
     }
   }
 

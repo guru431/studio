@@ -1,44 +1,60 @@
 """Browser acceptance with both real services and a synthetic cloud, desktop and narrow phone."""
+import asyncio
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
 
+import config
 import db
 import security
 import state
 from test_cleaner_contract import MANUAL_KEY, cleaner_server
+from test_cleaner_oidc import CLIENT_SECRET, signing_key
 from test_ui_browser import READY, browser, live, problems, set_value, signin
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
 
 
-@pytest.mark.parametrize("width", [320, 1280])
-def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_server, monkeypatch, width, tmp_path):
-    url, real, _ = cleaner_server
+@pytest.mark.parametrize(("width", "cleaner_server"), [
+    (320, False), (1280, False), (320, "manual-sso"), (1280, "manual-sso"),
+], indirect=["cleaner_server"])
+def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_server, monkeypatch,
+                                                     width, tmp_path, signing_key):
+    url, real, ca = cleaner_server
+    automatic = ca is not None
     port = httpx.URL(url).port
     fallback = live.gw.handler
 
-    def forward(request):
+    async def forward(request):
         if request.url.port != port:
             return fallback(request)
-        response = real.request(request.method, str(request.url), headers=request.headers, content=request.content)
+        response = await asyncio.to_thread(real.request, request.method, str(request.url),
+                                           headers=request.headers, content=request.content)
         return httpx.Response(response.status_code, headers=response.headers, content=response.content)
 
     monkeypatch.setattr(state.HTTP._transport, "handler", forward)
-    login = f"manual-cleaner-{width}"
-    live.add_user(login)
+    if automatic:
+        provider = config.CleanerOidc(state.CFG.origin, url + "/login/studio/callback", CLIENT_SECRET, signing_key)
+        monkeypatch.setattr(state, "CFG", replace(state.CFG, cleaner_oidc=provider))
+    mode = "sso" if automatic else "key"
+    login = f"manual-cleaner-{mode}-{width}"
+    uid = live.add_user(login)
     conn = db.connect(live.db_path)
     try:
         conn.execute("UPDATE settings SET value = ? WHERE key = 'allowlist'", (json.dumps([f"127.0.0.1:{port}"]),))
     finally:
         conn.close()
-    result = browser.drive(live.url + "/#/settings/cleaner", [*signin(login), ("wait", READY),
+    setup = [
         ("wait", "document.querySelector('.cleaner-manual-form button[type=submit]')?.disabled === false"),
         set_value("#cleaner-manual-address", url), set_value("#cleaner-manual-key", MANUAL_KEY),
         ("click", ".cleaner-manual-form button[type=submit]"),
         ("wait", "document.querySelector('.cleaner-manual-form [role=status]')?.textContent === 'Ручная очистка подключена'"),
         ("click", '.settings-panel a[href="#/cleaner"]'),
+    ]
+    start = "/#/cleaner" if automatic else "/#/settings/cleaner"
+    result = browser.drive(live.url + start, [*signin(login), ("wait", READY), *([] if automatic else setup),
         ("wait", "document.querySelector('#cleaner-manual-new')?.disabled === false"),
         ("click", "#cleaner-manual-new"),
         ("wait", "document.querySelector('#cleaner-manual-prompt')"),
@@ -63,6 +79,15 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
     assert "<EMAIL_1>" in result["values"]["preview"] and "test@example.org" not in result["values"]["preview"]
     assert result["values"]["restored"] == "Ответ для test@example.org"
     assert not problems(result), problems(result)
+    if automatic:
+        conn = db.connect(live.db_path)
+        try:
+            assert conn.execute("SELECT COUNT(*) FROM cleaner_manual_access WHERE user_id=?", (uid,)).fetchone()[0] == 0
+            context = conn.execute("SELECT connection_id, token_enc FROM cleaner_contexts"
+                                   " WHERE resource='manual' AND user_id=?", (uid,)).fetchone()
+            assert context["connection_id"] == 0 and security.decrypt(context["token_enc"]).startswith("sd1_")
+        finally:
+            conn.close()
 
 
 @pytest.mark.parametrize("width", [320, 1280])
