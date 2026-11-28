@@ -46,38 +46,56 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
         conn.execute("UPDATE settings SET value = ? WHERE key = 'allowlist'", (json.dumps([f"127.0.0.1:{port}"]),))
     finally:
         conn.close()
+    drawer = [('click', '[aria-controls="cleaner-manual-sidebar"]')] if width == 320 else []
+    create = "#cleaner-manual-new-mobile" if width == 320 else "#cleaner-manual-new"
     setup = [
+        *drawer, ("click", "#cleaner-manual-settings"),
         ("wait", "document.querySelector('.cleaner-manual-form button[type=submit]')?.disabled === false"),
         set_value("#cleaner-manual-address", url), set_value("#cleaner-manual-key", MANUAL_KEY),
         ("click", ".cleaner-manual-form button[type=submit]"),
         ("wait", "document.querySelector('.cleaner-manual-form [role=status]')?.textContent === 'Ручная очистка подключена'"),
-        ("click", '.settings-panel a[href="#/cleaner"]'),
+        ("click", "#cleaner-settings-dialog .dialog-close"),
     ]
-    start = "/#/cleaner" if automatic else "/#/settings/cleaner"
-    result = browser.drive(live.url + start, [*signin(login), ("wait", READY), *([] if automatic else setup),
-        ("wait", "document.querySelector('#cleaner-manual-new')?.disabled === false"),
-        ("click", "#cleaner-manual-new"),
+    pair_geometry = """(() => {
+      const [left, right] = [...document.querySelector('.manual-cleaner-pair').children]
+        .map(cell => cell.getBoundingClientRect());
+      return { alongside: right.left >= left.right, stacked: right.top >= left.bottom };
+    })()"""
+    result = browser.drive(live.url + "/#/cleaner", [*signin(login), ("wait", READY), *([] if automatic else setup),
+        ("wait", f"document.querySelector('{create}')?.disabled === false"),
+        ("click", create),
         ("wait", "document.querySelector('#cleaner-manual-prompt')"),
+        ("eval", "replyBeforeCopy", "document.querySelector('#cleaner-manual-reply').disabled"),
         set_value("#cleaner-manual-prompt", "Почта test@example.org"),
-        ("click", ".manual-cleaner-form button[type=submit]"),
+        ("click", "#cleaner-manual-prompt-form button[type=submit]"),
         ("wait", "document.querySelector('#cleaner-manual-copy')"),
-        ("eval", "preview", "document.querySelector('#cleaner-manual-result').value"),
+        ("eval", "preview", "document.querySelector('.manual-cleaner-sanitized').textContent"),
+        ("eval", "geometry", pair_geometry),
         ("eval", "fits", "document.documentElement.scrollWidth <= innerWidth"),
+        ("eval", "titleFits", "document.querySelector('.manual-cleaner h1').scrollWidth <= document.querySelector('.manual-cleaner h1').clientWidth"),
         ("screenshot", str(tmp_path / f"manual-cleaner-{width}.png")),
         ("click", "#cleaner-manual-copy"),
-        ("wait", "document.querySelector('#cleaner-manual-reply')"),
+        ("wait", "document.querySelector('#cleaner-manual-reply')?.disabled === false"),
         ("eval", "reload", "location.reload()"),
-        ("wait", "document.querySelector('#cleaner-manual-reply')"),
+        ("wait", "document.querySelector('#cleaner-manual-reply')?.disabled === false"),
         set_value("#cleaner-manual-reply", "Ответ для <EMAIL_1>"),
-        ("click", ".manual-cleaner-form button[type=submit]"),
+        ("click", "#cleaner-manual-reply-form button[type=submit]"),
         ("wait", "document.querySelector('.manual-cleaner-answer textarea')"),
         ("eval", "restored", "document.querySelector('.manual-cleaner-answer textarea').value"),
-        ("eval", "continue", "Boolean(document.querySelector('#cleaner-manual-prompt'))"),
+        ("eval", "raw", "document.querySelector('.manual-cleaner-pair:last-child .manual-cleaner-text').textContent"),
+        ("eval", "continue", "document.querySelector('#cleaner-manual-prompt')?.disabled === false"),
+        *drawer, ("wait", "document.querySelector('.manual-cleaner-list [aria-current=page]')"),
+        ("click", "#cleaner-manual-settings"),
+        ("wait", "document.querySelector('#cleaner-settings-dialog[open]')"),
+        ("eval", "settings", "location.hash.startsWith('#/cleaner/')"),
+        ("click", "#cleaner-settings-dialog .dialog-close"),
     ], width=width, mobile=width == 320)
     assert not result.get("failed"), result
-    assert result["values"]["fits"] and result["values"]["continue"]
-    assert "<EMAIL_1>" in result["values"]["preview"] and "test@example.org" not in result["values"]["preview"]
-    assert result["values"]["restored"] == "Ответ для test@example.org"
+    values = result["values"]
+    assert values["fits"] and values["titleFits"] and values["continue"] and values["settings"] and values["replyBeforeCopy"]
+    assert values["geometry"]["stacked" if width == 320 else "alongside"]
+    assert "<EMAIL_1>" in values["preview"] and "test@example.org" not in values["preview"]
+    assert values["restored"] == "Ответ для test@example.org" and values["raw"] == "Ответ для <EMAIL_1>"
     assert not problems(result), problems(result)
     if automatic:
         conn = db.connect(live.db_path)
