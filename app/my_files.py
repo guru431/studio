@@ -41,6 +41,7 @@ import clock
 import documents
 import email_accounts
 import forms
+import images
 import mcp_client as mcp
 import mcp_contracts
 import mcp_sections
@@ -301,7 +302,7 @@ WITH section_files(id, section, protected, title) AS (
     SELECT f.media_id, j.section, COALESCE(s.protected, 0), NULL FROM mcp_section_files f JOIN mcp_section_jobs j ON j.id = f.job_id
       LEFT JOIN mcp_servers s ON s.id = j.server_id
       WHERE f.user_id = :uid AND f.media_id IS NOT json_extract(j.result, '$.video.source_media_id')
-      AND f.media_id IS NOT json_extract(j.result, '$.photo.source_media_id')
+      AND {images.MCP_PHOTO_RESULT}
       AND NOT EXISTS (SELECT 1 FROM mcp_gallery_trash g WHERE g.id = f.media_id AND g.user_id = f.user_id)
     UNION ALL SELECT media_id, 'photo', 0, NULL FROM images WHERE user_id = :uid AND deleted IS NULL
     UNION ALL SELECT media_id, 'video', 0, NULL FROM videos WHERE user_id = :uid AND deleted IS NULL

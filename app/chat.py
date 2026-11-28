@@ -403,7 +403,7 @@ def _chat_out(row) -> dict:
             "pinned": bool(row["pinned"]), "project_id": row["project_id"] or chat_projects.inbox(row["user_id"])}
 
 
-def _transcript_consent(chat_id: str, conn: Connection, model: str, *, confirmed: bool = False) -> tuple[bool, str | None]:
+def _transcript_consent(chat_id: str, endpoint: tuple, model: str, *, confirmed: bool = False) -> tuple[bool, str | None]:
     """Нужно ли согласие и чей отпечаток сохранить, если отправка последней расшифровки подтверждена."""
     last = state.DB.execute(
         "SELECT m.created, m.rowid FROM messages m JOIN attachments a ON a.message_id = m.id"
@@ -411,12 +411,16 @@ def _transcript_consent(chat_id: str, conn: Connection, model: str, *, confirmed
         (chat_id,)).fetchone()
     if last is None:
         return False, None
-    recipient = hashlib.sha256(json.dumps(connections.model_endpoint(conn)).encode()).hexdigest()
+    recipient = hashlib.sha256(json.dumps(endpoint).encode()).hexdigest()
     approved = confirmed or state.DB.execute(
         "SELECT 1 FROM messages WHERE chat_id = ? AND role = 'assistant' AND model = ? AND transcript_consent = ?"
         " AND (created, rowid) > (?, ?) LIMIT 1",
         (chat_id, model, recipient, last[0], last[1])).fetchone() is not None
     return not approved, recipient if approved else None
+
+
+def _mcp_chat_endpoint(item) -> tuple:
+    return "mcp", item["id"], item["url"], mcp_sources.stamp(item["secret_enc"])
 
 
 def _needs_web_consent(chat_id: str, consent: "float | None") -> bool:
@@ -463,8 +467,14 @@ def _chat_view(user_id: int, row) -> dict:
     out["cleaner"] = conn is not None and conn.cleaner
     out["routed"] = conn is not None and conn.routed          # ход идёт через шлюз Cleaner (cleaner_route)
     out["transcript_consent_free"] = conn is not None and _consent_free(conn, model)
-    out["external"] = (conn is not None and not out["transcript_consent_free"]
-                       and _transcript_consent(row["id"], conn, model)[0])
+    endpoint = connections.model_endpoint(conn) if conn is not None else None
+    if row["mcp_model_sid"] is not None:
+        try:
+            endpoint = _mcp_chat_endpoint(mcp_client.row(user_id, row["mcp_model_sid"]))
+        except HTTPException:
+            endpoint = None
+    out["external"] = (endpoint is not None and not out["transcript_consent_free"]
+                       and _transcript_consent(row["id"], endpoint, model)[0])
     out["web"] = bool(row["web"])
     out["proxied"] = conn is not None and conn.proxied
     out["web_tools"] = [] if out["cleaner"] else web.tools_for(conn, web.has_exa_key(user_id))
@@ -1258,6 +1268,7 @@ class StreamTask:
     model: str
     messages: list
     mcp_model_sid: int | None = None
+    mcp_attachment_server: tuple | None = None
     content: str = ""
     queue: asyncio.Queue = field(default_factory=asyncio.Queue)
     listening: bool = True
@@ -2066,11 +2077,16 @@ class StreamTask:
         if self.mcp_model_sid is not None:
             try:
                 async with asyncio.timeout(STREAM_TOTAL_SEC):
-                    text = await mcp_sections.ask_chat(self.user_id, self.mcp_model_sid, self.model, self.messages)
+                    messages = await fill_photos(self.chat_id, self.user_id, self.messages)
+                    text = await mcp_sections.ask_chat(self.user_id, self.mcp_model_sid, self.model, messages,
+                                                       attachment_server=self.mcp_attachment_server)
             except HTTPException as exc:
                 return exc.detail["message"]
             except TimeoutError:
                 return self._cut_time()
+            except OSError as exc:
+                log.warning("чат %s: вложение не прочиталось (%s)", self.chat_id[:8], type(exc).__name__)
+                return STORAGE
             if not text:
                 return NO_ANSWER
             self._delta(mcp_sections.clean_text(text, ANSWER_MAX) + (CUT_SIZE if len(text) > ANSWER_MAX else ""))
@@ -2285,6 +2301,12 @@ class StreamTask:
             raise
         finally:
             self.scan_state = None
+        if self.mcp_model_sid is not None:
+            try:
+                self.messages = _mcp_chat_messages(self.chat_id, self.user_message_id, self.model, self.system)
+            except HTTPException as exc:
+                return exc.detail["message"]
+            return None
         self.cut, _ = _excerpt_plan(self.user_id, self.chat_id, self.user_message_id, self.model,
                                     _max_images(self.conn, self.model), self.system, self.limit,
                                     bool(knowledge.chat_kbs(self.user_id, self.chat_id)),
@@ -3427,7 +3449,7 @@ async def summarize_dialog(uid: int, row, upto: str, *, keep_skill: bool = False
     model = row["model"] or manage.DEFAULT_MODEL
     _admit(uid, conn, model)                         # история уходит модели — допуски хода (create_turn)
     # Для пересказа действует согласие, данное при отправке хода этому получателю.
-    if not _consent_free(conn, model) and _transcript_consent(chat_id, conn, model)[0]:
+    if not _consent_free(conn, model) and _transcript_consent(chat_id, connections.model_endpoint(conn), model)[0]:
         raise _external(conn)
     limit = await model_window(conn, model)
     if limit is None:
@@ -3442,7 +3464,7 @@ async def summarize_dialog(uid: int, row, upto: str, *, keep_skill: bool = False
         raise HTTPException(409, {"code": "changed", "message": "Модель диалога изменилась — отправьте запрос заново"})
     conn = current
     _admit(uid, conn, model)                         # снятие модели или принудительный режим — тем временем
-    if not _consent_free(conn, model) and _transcript_consent(chat_id, conn, model)[0]:
+    if not _consent_free(conn, model) and _transcript_consent(chat_id, connections.model_endpoint(conn), model)[0]:
         raise _external(conn)
     ids = []
     composed = compose(chat_id, upto, model, 0, excerpts=knowledge.heads(knowledge.big_attachments(chat_id)), ids=ids)
@@ -3601,25 +3623,57 @@ async def turn_receipt(chat_id: str, request_id: str, request: Request):
     return {"accepted": receipt is not None, **(receipt or {})}
 
 
-def create_mcp_turn(uid, row, body, request):
-    """Text-only MCP completion through the ordinary conversation and SSE lifecycle."""
+def _mcp_chat_messages(chat_id, user_mid, model, system):
+    messages = chat_system.wrap(system, compose(chat_id, user_mid, model))
+    if len(messages) > 100 or any(len(text) > TEXT_MAX for msg in messages for text in _message_texts(msg["content"])):
+        raise mcp_client.refused("Контекст превышает предел модели MCP. Продолжите в новом диалоге", "too_large", 413)
+    return messages
+
+
+def _message_texts(content):
+    return (content,) if isinstance(content, str) else (part["text"] for part in content if part["type"] == "text")
+
+
+async def create_mcp_turn(uid, row, body, request):
+    """MCP completion through the ordinary conversation and SSE lifecycle."""
     chat_id, sid, model = row["id"], row["mcp_model_sid"], row["model"]
     mcp_sections.require_chat_policy()
     item = mcp_client.row(uid, sid)
     if not item["enabled"] or not access.tool_allowed(uid, sid, "llm_ask"):
         raise mcp_client.refused("Сервер моделей MCP недоступен")
-    if body.attachment_ids or _attachments(chat_id) or knowledge.chat_kbs(uid, chat_id):
-        raise mcp_client.refused("Ответы через MCP доступны в текстовых диалогах без вложений и баз знаний")
-    if not body.regenerate and not body.text.strip() and body.skill_id is None and not body.skill_keep:
+    attachment_server = None
+    history = _attachments(chat_id)
+    if body.attachment_ids or history:
+        item = await mcp_sections.check_chat_model(uid, sid, model, attachments=True)
+        current = _chat_row(uid, chat_id)
+        if (current["mcp_model_sid"], current["model"]) != (sid, model):
+            raise mcp_client.refused("Модель диалога изменилась — отправьте запрос заново", "changed")
+        if receipt := _turn_receipt(chat_id, body.request_id, body):
+            return {"replayed": True, **receipt}
+        _busy(chat_id)
+        row = current
+        history = _attachments(chat_id)
+        attachment_server = _mcp_chat_endpoint(item)[2:]
+    if knowledge.chat_kbs(uid, chat_id):
+        raise mcp_client.refused("Базы знаний недоступны для ответов через MCP")
+    edit = _edit_target(chat_id, body)
+    atts = [] if body.regenerate else _free_attachments(uid, body.attachment_ids)
+    saved = history.get(edit["id"], []) if edit is not None else []
+    if (not body.regenerate and not body.text.strip() and not atts and not saved
+            and body.skill_id is None and not body.skill_keep):
         raise HTTPException(422, {"code": "empty", "message": "пустое сообщение"})
+    if len(atts) + len(saved) > ATTACH_MAX:
+        raise HTTPException(422, {"code": "attachments", "message": ATTACHMENTS})
+    if any(a["cleaner_used"] for a in atts) or any(a["cleaner_used"] for rows in history.values() for a in rows):
+        raise mcp_client.refused("Вложения, защищённые Cleaner, нельзя передавать через MCP", "cleaner_forced")
     if state.DB.execute("SELECT COUNT(*) FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.user_id = ?"
                         " AND m.via = 'server' AND m.status = 'streaming'", (uid,)).fetchone()[0] >= USER_STREAMS:
         raise HTTPException(429, {"code": "streams", "message": "Дождитесь завершения ответов в других диалогах"})
     operations.check(uid)
+    scans = _pending_scans(uid, chat_id, atts, edit) if attachment_server is not None else []
     now, answer_id = clock.NOW(), uuid.uuid4().hex
     state.DB.execute("BEGIN")
     try:
-        edit = _edit_target(chat_id, body)
         content, mark = chat_skills.apply(uid, body, edit)    # навык — в начале сообщения
         chat_pending.supersede(chat_id)
         if body.regenerate:
@@ -3637,13 +3691,21 @@ def create_mcp_turn(uid, row, body, request):
             state.DB.execute("INSERT INTO messages(id, chat_id, role, content, skill, status, via, model, created)"
                              " VALUES (?, ?, 'user', ?, ?, 'done', 'server', ?, ?)",
                              (user_mid, chat_id, content, mark, model, now))
+        for a in atts:
+            if state.DB.execute("UPDATE attachments SET message_id = ? WHERE id = ? AND message_id IS NULL",
+                                (user_mid, a["id"])).rowcount != 1:
+                raise _gone("вложения нет или оно уже отправлено")
+        consent = None
+        if attachment_server is not None:
+            ask, consent = _transcript_consent(chat_id, _mcp_chat_endpoint(item), model, confirmed=body.external_ok)
+            if ask:
+                raise HTTPException(409, {"code": "external",
+                                          "message": f"Расшифровка уйдёт в MCP «{item['name']}» — подтвердите"})
         system = chat_system.base(uid, None, _role(uid, row["role_id"]), row["project_id"])
-        messages = chat_system.wrap(system, compose(chat_id, user_mid, model, 0))
-        if len(messages) > 100 or any(len(msg["content"]) > TEXT_MAX for msg in messages):
-            raise mcp_client.refused("Контекст превышает предел модели MCP. Продолжите в новом диалоге", "too_large", 413)
-        state.DB.execute("INSERT INTO messages(id, chat_id, role, content, status, via, model, created, alive_at)"
-                         " VALUES (?, ?, 'assistant', '', 'streaming', 'server', ?, ?, ?)",
-                         (answer_id, chat_id, model, now, now))
+        messages = [] if scans else _mcp_chat_messages(chat_id, user_mid, model, system)
+        state.DB.execute("INSERT INTO messages(id, chat_id, role, content, status, via, model, created, alive_at,"
+                         " transcript_consent) VALUES (?, ?, 'assistant', '', 'streaming', 'server', ?, ?, ?, ?)",
+                         (answer_id, chat_id, model, now, now, consent))
         title = row["title"] or (None if body.regenerate else _title(body.text) or chat_skills.title(mark))
         state.DB.execute("UPDATE chats SET title = ?, updated = ?, protected_used = ? WHERE id = ?",
                          (title, now, bool(row["protected_used"] or item["protected"]), chat_id))
@@ -3655,7 +3717,8 @@ def create_mcp_turn(uid, row, body, request):
         state.DB.execute("ROLLBACK")
         raise
     task = StreamTask(user_id=uid, chat_id=chat_id, message_id=answer_id, conn=None, model=model, messages=messages,
-                      mcp_model_sid=sid, user_message_id=user_mid)
+                      mcp_model_sid=sid, mcp_attachment_server=attachment_server, user_message_id=user_mid,
+                      scans=scans, system=system)
     STREAMS[answer_id] = task
     task.task = asyncio.create_task(task.run())
     return _EventStream(task, user_mid, getattr(request.state, "digest", None))
@@ -3670,7 +3733,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         return {"replayed": True, **receipt}
     _busy(chat_id)
     if row["mcp_model_sid"] is not None:
-        return create_mcp_turn(uid, row, body, request)
+        return await create_mcp_turn(uid, row, body, request)
     conn = _chat_connection(uid, row["connection_id"])
     if conn is None:                                 # не выбрано, удалено или закрыто группами доступа
         raise HTTPException(409, {"code": "no_connection", "message": "выберите подключение диалога"})
@@ -3770,7 +3833,8 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
                                     (user_mid, a["id"])).rowcount != 1:
                     raise _gone("вложения нет или оно уже отправлено")
         # При повторе прежний ответ ещё на месте. Новый наследует согласие для того же получателя.
-        ask, consent = ((False, None) if free else _transcript_consent(chat_id, conn, model, confirmed=body.external_ok))
+        ask, consent = ((False, None) if free else _transcript_consent(
+            chat_id, connections.model_endpoint(conn), model, confirmed=body.external_ok))
         if ask:
             raise _external(conn)
         if body.regenerate:

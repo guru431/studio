@@ -1,6 +1,7 @@
 """Chat and document controls keep their regular Studio affordances with MCP sources."""
 import pytest
 
+from fakes import PNG_REAL
 from scans import scan_pdf
 from test_mcp_sections import service
 from test_ui_browser import API, NO_OVERFLOW, browser, go, live, problems, put_files, set_value
@@ -12,7 +13,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
 def test_chat_mcp_attachment_reason_and_translation_in_regular_history(browser, live, monkeypatch):
     login = "mcp-chat-translation-controls"
     live.add_user(login)
-    calls = service(live.gw, catalogs=True, monkeypatch=monkeypatch)
+    calls = service(live.gw, catalogs=True, monkeypatch=monkeypatch,
+                    translate_schema={"instructions": {"type": "string", "maxLength": 200_000}})
     begin = start(login)
     result = browser.drive(live.url + "/", [
         *begin[:-1],
@@ -23,6 +25,10 @@ def test_chat_mcp_attachment_reason_and_translation_in_regular_history(browser, 
         ("eval", "reason", "document.querySelector('#chat-attachment-note').textContent"),
         ("eval", "chatLower", "document.querySelector('.chat-history').getBoundingClientRect().bottom"
          " <= document.querySelector('#composer').getBoundingClientRect().top"),
+        *go("settings/translate"), ("wait", "document.querySelector('#translate-glossary-terms')"),
+        set_value("#translate-tone", "formal"), set_value("#translate-glossary-terms", "перевод = translation"),
+        ("click", "#translate-glossary-save"),
+        ("wait", "document.querySelector('#translate-glossary-status').classList.contains('ok')"),
         *go("translate"), ("wait", ready("text_translate")), choose("text_translate"),
         ("wait", "document.querySelector('#tl-target option[value=en]')"),
         set_value("#tl-source", "ru"), set_value("#tl-target", "en"),
@@ -44,9 +50,38 @@ def test_chat_mcp_attachment_reason_and_translation_in_regular_history(browser, 
     assert "без вложений" in result["values"]["reason"]
     assert result["values"]["fits"] and result["values"]["history"] == [1, False, True, False]
     assert result["values"]["chatLower"] and result["values"]["translateLower"]
-    assert [args for tool, args in calls if tool == "text_translate"] == [
-        {"text": "Текст для перевода", "source_lang": "ru", "target_lang": "en"}
-    ]
+    (arguments,) = [args for tool, args in calls if tool == "text_translate"]
+    instructions = arguments["instructions"]
+    assert {key: value for key, value in arguments.items() if key != "instructions"} == {
+        "text": "Текст для перевода", "source_lang": "ru", "target_lang": "en",
+    }
+    assert '["перевод", "translation"]' in instructions and "formal, official register" in instructions
+    assert not problems(result), result.get("log")
+
+
+def test_chat_mcp_sends_photo_and_document_from_the_regular_composer(browser, live, monkeypatch):
+    login = "mcp-chat-multimodal"
+    live.add_user(login)
+    calls = service(live.gw, catalogs=True, chat_attachments=True, monkeypatch=monkeypatch)
+    begin = start(login)
+    result = browser.drive(live.url + "/", [
+        *begin[:-1], *go("translate"), ("wait", "document.querySelector('#tl-input')"),
+        ("eval", "chat", "(async () => { const sid = await " + begin[-1][2] + ";"
+         f" const chat = await {API}.api('POST', '/api/chats', {{mcp_model_sid: sid, model:'chat-b'}});"
+         " location.hash = '#/chat/' + chat.id; return chat.id; })()"),
+        ("wait", "document.querySelector('#model-chip .chip-name')?.textContent === 'chat-b'"
+         " && document.querySelector('#chat-attachment-note')?.hidden && !document.querySelector('#attach')?.disabled"),
+        put_files("#attach", [("picture.png", PNG_REAL)]),
+        put_files("#attach", [("context.txt", b"Text from the attached document.")], "text/plain"),
+        ("wait", "document.querySelectorAll('#composer .att-name').length === 2"),
+        ("type", "#chat-input", "Review the attachments"), ("press", "Enter"),
+        ("wait", "document.querySelector('.chat-history')?.textContent.includes('Reply from MCP')"),
+    ], width=320, mobile=True)
+    assert not result.get("failed"), result
+    (args,) = [args for tool, args in calls if tool == "llm_ask"]
+    text, image = args["messages"][-1]["content"]
+    assert text["type"] == "text" and "Text from the attached document." in text["text"]
+    assert image["type"] == "image_url" and image["image_url"]["url"].startswith("data:image/png;base64,")
     assert not problems(result), result.get("log")
 
 

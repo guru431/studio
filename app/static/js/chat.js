@@ -1261,13 +1261,18 @@ function build(view, ctx) {
     return chatDefault ? { ...chatDefault } : { connection_id: null, model: '' };
   }
 
+  function mcpAllowsAttachments(sid = chosen().mcp_model_sid) {
+    return !sid || mcpModelServers.some(server => server.id === sid && server.attachments);
+  }
+
   function paintChip() {
     const { connection_id: connId, model, mcp_model_sid: sid } = chosen();
-    file.disabled = !!sid;
-    clip.setAttribute('aria-disabled', String(!!sid));
-    clip.title = sid ? MCP_TEXT_CHAT : tr("Прикрепить файл");
-    attachmentNote.hidden = !sid;
-    if (!sid && notice.textContent === MCP_TEXT_CHAT) notice.textContent = '';
+    const filesAllowed = mcpAllowsAttachments(sid);
+    file.disabled = !filesAllowed;
+    clip.setAttribute('aria-disabled', String(!filesAllowed));
+    clip.title = filesAllowed ? tr("Прикрепить файл") : MCP_TEXT_CHAT;
+    attachmentNote.hidden = filesAllowed;
+    if (filesAllowed && notice.textContent === MCP_TEXT_CHAT) notice.textContent = '';
     const modelServer = mcpModelServers.find(server => server.id === sid);
     // ни подключения, ни модели (раздел без модели, подключение диалога удалено) — «по умолчанию» нечему
     const none = connId === null && !model;
@@ -1715,7 +1720,7 @@ function build(view, ctx) {
   /* файлы из скрепки, буфера и перетаскивания (chat-drop.js): звук и видео — в диалог для MCP, если он их примет;
      не подходящие — словами у чипа сразу */
   function addFiles(picked) {
-    if (chosen().mcp_model_sid) {
+    if (!mcpAllowsAttachments()) {
       notice.textContent = MCP_TEXT_CHAT;
       return;
     }
@@ -1864,10 +1869,12 @@ function build(view, ctx) {
 
   /* окна подтверждений — по очереди: сначала внешняя модель, затем Exa; каждое несёт уже данное другое */
   function askExternal(regenerate, webOk) {
-    const link = links.find((l) => l.connection.id === chosen().connection_id);
+    const { connection_id: id, mcp_model_sid: sid } = chosen();
+    const name = links.find((l) => l.connection.id === id)?.connection.name
+      || mcpModelServers.find(server => server.id === sid)?.name || tr("подключение диалога");
     const confirm = button(tr("Отправить"), { class: 'btn btn-accent', id: 'external-confirm' });
     const dialog = openDialog(root, { id: 'external-dialog', title: tr("Отправить расшифровку?"), actions: [confirm],
-      body: [el('p', {}, tr("Расшифровка уйдёт во внешний сервис «{0}» — отправить?", link ? link.connection.name : tr("подключение диалога")))] });
+      body: [el('p', {}, tr("Расшифровка уйдёт во внешний сервис «{0}» — отправить?", name))] });
     confirm.addEventListener('click', () => {
       dialog.close();
       submit(regenerate, true, webOk);
@@ -3113,7 +3120,7 @@ function build(view, ctx) {
     if (!chatId && ctx.hint && !draft?.mcp_model_sid) {
       throw new Error(tr("Выберите модель"));
     }
-    if (chosen().mcp_model_sid && atts.length) {
+    if (!mcpAllowsAttachments() && atts.length) {
       throw new Error(MCP_TEXT_CHAT);
     }
     await ensureChat(made);

@@ -802,7 +802,7 @@ function build(view, ctx) {
 
   function canRepeatPhoto(item) {
     if (!item.mcp_job_id && UPSCALERS.has(item.model)) return false;
-    return item.mcp_job_id ? Boolean(item.prompt) && (item.kind !== 'edit' || !!item.source_media_id) : !ctx.hint;
+    return item.mcp_job_id ? Boolean(item.prompt) && (!['edit', 'brush'].includes(item.kind) || !!item.source_media_id) : !ctx.hint;
   }
 
   function mcpSource(item) {
@@ -812,12 +812,14 @@ function build(view, ctx) {
   function repeatPhoto(item, count, viewer, fail = error) {
     const key = mcpSource(item);
     if (!key) return create(repeatBody(item));
-    if (!mcp.option(key)) {
+    const tool = mcp.option(key);
+    if (!tool || (item.mask_media_id && !tool.files.mask_artifact_id)) {
       fail.textContent = tr("Инструмент MCP недоступен");
       return false;
     }
     const seed = count === undefined ? item.seed ?? undefined : undefined;
     const files = item.source_media_id ? { artifact_id: { mediaId: item.source_media_id } } : {};
+    if (item.mask_media_id) files.mask_artifact_id = { mediaId: item.mask_media_id };
     return mcp.run({ prompt: item.prompt, model: item.model || undefined, size: item.size || undefined,
       seed, strength: item.strength ?? undefined, n: count ?? 1 }, { files, source: key, photoJobId: item.mcp_job_id }).then(ok => {
       if (!ok) fail.textContent = mcp.error || tr("Инструмент MCP недоступен");
@@ -952,11 +954,33 @@ function build(view, ctx) {
   }
 
   /* просмотр */
+  function openMcpEditor(item, key) {
+    const current = mcp.selection();
+    if (`${current?.server_id}:${current?.tool}` !== key) {
+      mcp.selectSource(key, item.mcp_server_id ? item.model : undefined);
+    }
+    const args = mcp.selection().arguments;
+    const format = (sizes.find(([value]) => value === size) || sizes[0])?.[2];
+    openEditor(item, args.model ? { model: args.model } : null, null, {
+      strength: schemaLimits(mcp.option(key).schema.properties?.strength),
+      async submit(text, redraw, png) {
+        if (isBusy()) throw new Error(tr("Дождитесь конца текущего задания"));
+        const files = { artifact_id: { mediaId: item.media_id } };
+        if (png) files.mask_artifact_id = new File([png], 'mask.png', { type: 'image/png' });
+        if (!await mcp.run({ ...args, prompt: text, size: format, strength: redraw, n: 1 }, { source: key, files })) {
+          throw new Error(mcp.error || tr("Инструмент MCP недоступен"));
+        }
+      },
+    });
+  }
+
   function openViewer(item, gallery = null, opener = document.activeElement) {
     const canNative = !ctx.hint;
     const remoteSource = mcpSource(item);
     const canRepeat = canRepeatPhoto(item);
-    const editSource = () => mcp.editSource(item.mcp_server_id);
+    const selected = mcp.serverId && `${mcp.serverId}:${mcp.tool}`;
+    const selectedBrush = mcp.option(selected)?.files.mask_artifact_id && (!remoteSource || mcp.serverId === item.mcp_server_id)
+      ? selected : null;
     const img = el('img', { src: media(item.media_id), alt: tr("Картинка") });
     const stage = el('div', { class: 'viewer-stage' }, img);
     const close = iconButton('x', tr("Закрыть"), { class: 'icon-btn viewer-close' });
@@ -964,13 +988,17 @@ function build(view, ctx) {
     const dialog = el('dialog', { id: 'viewer', class: 'viewer', 'aria-label': tr("Просмотр картинки") });
     const starts = [
       act(tr("Изменить"), 'act-edit', () => {
-        const edit = remoteSource && editSource();
+        const edit = selectedBrush || (remoteSource && mcp.editSource(item.mcp_server_id));
         if (remoteSource && !edit) {
           missing.textContent = tr("Этот сервер MCP не предоставляет инструмент для изменения фото");
           return;
         }
         dialog.close();
         if (edit) {
+          if (mcp.option(edit)?.files.mask_artifact_id) {
+            openMcpEditor(item, edit);
+            return;
+          }
           mcp.selectSource(edit, item.model);
           setSource(null, item.media_id);
           prompt.focus();
@@ -1001,7 +1029,7 @@ function build(view, ctx) {
     if (upscale) starts.push(upscale);
     // без модели раздела «Изменить», «Повторить», «Ещё варианты» и «В поле» не начать — их нет; «Описать» решает шлюз раздела
     const canUseSource = canNative || remoteSource || mcp.tool;
-    const actions = el('div', { class: 'viewer-actions' }, canNative || remoteSource ? starts[0] : null,
+    const actions = el('div', { class: 'viewer-actions' }, canNative || remoteSource || selectedBrush ? starts[0] : null,
       canUseSource ? act(tr("Взять за основу"), 'act-use-source', () => useAsSource(item, dialog, missing)) : null,
       act(tr("Создать видео"), 'act-animate', () => {
         dialog.close();

@@ -41,7 +41,8 @@ import voices
 
 router = APIRouter(prefix="/api/mcp-tools")
 VIDEO_TOOLS = {"video_create", "generate_video"}
-PHOTO_SOURCE_TOOLS = {"image_edit", "edit_image", "upscale_image"}
+PHOTO_EDIT_TOOLS = {"image_edit", "edit_image"}
+PHOTO_SOURCE_TOOLS = PHOTO_EDIT_TOOLS | {"upscale_image"}
 TOOLS = {
     "chat": {"llm_ask"},
     "photo": {"image_generate", "image_edit", "image_describe", "generate_image", "edit_image", "describe_image", "upscale_image"},
@@ -64,6 +65,8 @@ RESULT_MAX = 4 << 20  # MCP-сервисы дублируют structuredContent 
 DOWNLOAD_MAX = 512 << 20
 DISCOVERY_TIMEOUT = 8
 CHAT_PATHS = ("/v1/chat/completions", "/v1/messages")
+CHAT_IMAGE_URL_MAX = 12 << 20
+CHAT_IMAGE_TOTAL_MAX = 28 << 20
 TICKET_AGE = 3 * 60 * 60
 JOB_ID = re.compile(r"job_[0-9a-f]{32}")
 ARTIFACT_ID = re.compile(r"art_[0-9a-f]{32}")
@@ -111,6 +114,8 @@ def supported(section, tools, *, uid=None, sid=None, item=None):
                 or any(not isinstance(key, str) or key not in properties for key in required)):
             continue
         file_fields = FILE_FIELDS.get(section, {})
+        if section == "photo" and name in PHOTO_EDIT_TOOLS and properties.get("mask_artifact_id", {}).get("type") == "string":
+            file_fields = {**file_fields, "mask_artifact_id": "mask"}
         if not has_upload and file_fields.keys() & set(required):
             continue
         if name == "upscale_image" and (not has_upload or "artifact_id" not in properties):
@@ -206,8 +211,9 @@ def chat_service_models(data):
 
 
 async def chat_models(session, uid):
+    """Return the eligible models and the llm_ask attachment capability from the same catalog."""
     if cleaner_route.forced():
-        return []
+        return [], False
     try:
         async with asyncio.timeout(DISCOVERY_TIMEOUT):
             found = await mcp_sources.catalog(session, DISCOVERY_TIMEOUT)
@@ -215,22 +221,23 @@ async def chat_models(session, uid):
                      if isinstance(tool, dict) and isinstance(tool.get("name"), str)}
             if not {"models_list", "llm_ask"} <= names or not all(
                     access.tool_allowed(uid, session.sid, name) for name in ("models_list", "llm_ask")):
-                return []
+                return [], False
             tool = next(supported("chat", found.tools, uid=uid, sid=session.sid, item=mcp.row(uid, session.sid)), None)
             if tool is None:
-                return []
+                return [], False
             await session.initialize()
             result = await call(session, "models_list", {}, timeout=DISCOVERY_TIMEOUT)
     except (HTTPException, TimeoutError):
-        return []
+        return [], False
 
     models = {name: model_mode(item) for name, item in model_catalog(result.get("structuredContent")).items()}
+    attachments = chat_attachments(tool)
     schema = tool["schema"].get("properties", {}).get("model", {})
     choices = schema.get("enum")
     if isinstance(schema.get("const"), str):
         choices = [schema["const"]]
     if isinstance(choices, list):
-        return [name for name, mode in models.items() if name in choices and mode in (None, "chat")]
+        return [name for name, mode in models.items() if name in choices and mode in (None, "chat")], attachments
 
     data = None
     if None in models.values() and "services_list" in names and access.tool_allowed(uid, session.sid, "services_list"):
@@ -242,26 +249,61 @@ async def chat_models(session, uid):
     chat_names, other_names, split_catalog = chat_service_models(data)
     default = schema.get("default")
     # A grouped limits roster accounts for the non-chat services. Remaining unknown IDs include gateway chat aliases.
-    return [name for name, mode in models.items() if mode == "chat" or (mode is None and (
+    choices = [name for name, mode in models.items() if mode == "chat" or (mode is None and (
         name in chat_names or (name not in other_names and (split_catalog or name == default))))]
+    return choices, attachments
 
 
-async def check_chat_model(uid, sid, model):
+def chat_attachments(tool):
+    """The llm_ask content schema must explicitly accept OpenAI text and image parts."""
+    def prop(schema, *keys):
+        for key in keys:
+            schema = schema.get(key) if isinstance(schema, dict) else None
+        return schema
+
+    content = prop(tool, "schema", "properties", "messages", "items", "properties", "content")
+    if not isinstance(content, dict):
+        return False
+    for union in ("anyOf", "oneOf"):
+        branches = content.get(union)
+        for branch in branches if isinstance(branches, list) else ():
+            if prop(branch, "type") != "array":
+                continue
+            items = prop(branch, "items")
+            parts = prop(items, "anyOf") or prop(items, "oneOf")
+            if not isinstance(parts, list):
+                continue
+            types = [prop(part, "properties", "type", "const") for part in parts]
+            if "text" in types and "image_url" in types:
+                return True
+    return False
+
+
+async def check_chat_model(uid, sid, model, *, attachments=False):
     require_chat_policy()
     item = mcp.row(uid, sid)
     if not item["enabled"] or not model:
         raise mcp.refused("Выберите модель сервера MCP", "invalid", 422)
     session = mcp.Session(item, uid=uid)
     try:
-        if model not in await chat_models(session, uid):
+        models, accepts_attachments = await chat_models(session, uid)
+        if model not in models:
             raise mcp.refused("Эта модель MCP недоступна для чата. Выберите другую модель.")
+        if attachments and not accepts_attachments:
+            raise mcp.refused("Этот инструмент MCP не принимает вложения диалога")
     finally:
         await session.close()
     return item
 
 
-async def ask_chat(uid, sid, model, messages):
-    item = await check_chat_model(uid, sid, model)
+async def ask_chat(uid, sid, model, messages, *, attachment_server=None):
+    item = await check_chat_model(uid, sid, model, attachments=attachment_server is not None)
+    if attachment_server is not None and attachment_server != (item["url"], mcp_sources.stamp(item["secret_enc"])):
+        raise mcp.refused("Подключение MCP изменилось — отправьте запрос заново", "changed")
+    images = [len(part["image_url"]["url"]) for message in messages if isinstance(message["content"], list)
+              for part in message["content"] if part["type"] == "image_url"]
+    if max(images, default=0) > CHAT_IMAGE_URL_MAX or sum(images) > CHAT_IMAGE_TOTAL_MAX:
+        raise mcp.refused("Фото превышают предел модели MCP", "too_large", 413)
     session = mcp.Session(item, uid=uid)
     try:
         await session.initialize()
@@ -304,8 +346,9 @@ async def catalog(section: str, request: Request, internal_only: bool = False):
             found = await mcp_sources.catalog(session, DISCOVERY_TIMEOUT)     # общий кэш каталогов MCP
             tools = list(supported(section, found.tools, uid=uid, sid=session.sid, item=item))
             if section == "chat":
-                choices = await chat_models(session, uid) if tools else []
-                return {"id": session.sid, "name": item["name"], "tools": tools if choices else [], "models": choices}
+                choices, attachments = await chat_models(session, uid) if tools else ([], False)
+                return {"id": session.sid, "name": item["name"], "tools": tools if choices else [], "models": choices,
+                        "attachments": bool(choices) and attachments}
             if section == "photo":
                 await image_models(session, tools, found.tools, uid)
             return {"id": session.sid, "name": item["name"], "tools": tools}
@@ -329,7 +372,7 @@ class FileIn(BaseModel):
 class RunIn(BaseModel):
     tool: str = Field(max_length=128)
     arguments: dict = Field(default_factory=dict, max_length=128)
-    files: dict[str, FileIn] = Field(default_factory=dict, max_length=1)
+    files: dict[str, FileIn] = Field(default_factory=dict, max_length=2)
     voice_id: str | None = Field(default=None, pattern=forms.MEDIA_ID_RE.pattern, max_length=32)
     record: bool = False
     photo_job_id: str | None = Field(default=None, pattern=forms.MEDIA_ID_RE.pattern, max_length=32)
@@ -765,6 +808,16 @@ async def upload_audio_chunks(session, data, mime, name):
     return {"id": aid, "path": ""}
 
 
+def upload_bytes(file):
+    try:
+        data = base64.b64decode(file.data or "", validate=True)
+    except (ValueError, UnicodeError):
+        raise mcp.refused("Неверные данные файла MCP", "invalid", 422) from None
+    if not data or len(data) > UPLOAD_MAX:
+        raise mcp.refused(f"Файл MCP должен быть непустым и не больше {UPLOAD_MAX >> 20} МиБ", "too_big", 413)
+    return data
+
+
 async def prepare_upload(session, kind, file, *, named=False, original_size=False):
     name = file.name.strip() if named and isinstance(file.name, str) and file.name.strip() else None
     if file.media_id is not None:
@@ -780,12 +833,7 @@ async def prepare_upload(session, kind, file, *, named=False, original_size=Fals
             raise mcp.refused(str(exc), "invalid", exc.status) from None
         mime, name = "image/png", None
     else:
-        try:
-            data = base64.b64decode(file.data or "", validate=True)
-        except (ValueError, UnicodeError):
-            raise mcp.refused("Неверные данные файла MCP", "invalid", 422) from None
-        if not data or len(data) > UPLOAD_MAX:
-            raise mcp.refused(f"Файл MCP должен быть непустым и не больше {UPLOAD_MAX >> 20} МиБ", "too_big", 413)
+        data = upload_bytes(file)
         if kind == "image":
             try:
                 pixels = forms.HISTORY_PIXELS if original_size else forms.MAX_PIXELS
@@ -805,6 +853,16 @@ async def prepare_upload(session, kind, file, *, named=False, original_size=Fals
 async def upload(session, kind, file, *, named=False, original_size=False, transfer=None):
     data, mime, name = await prepare_upload(session, kind, file, named=named, original_size=original_size)
     return (await upload_artifact(session, data, mime, name, transfer=transfer))["id"]
+
+
+async def prepare_photo_mask(uid, file, image):
+    if file.media_id and file.data is not None:
+        raise mcp.refused("Выберите одну маску", "invalid", 422)
+    try:
+        raw = await forms.history_file(uid, file.media_id) if file.media_id else upload_bytes(file)
+        return await asyncio.to_thread(images.prepare_brush_mask, raw, image)
+    except forms.UploadError as exc:
+        raise mcp.refused(str(exc), "invalid", exc.status) from None
 
 
 async def voice_arguments(session, section, tool, voice_id, files, args):
@@ -922,7 +980,8 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
     if body.tool not in names or len(arguments) > PARAMS_MAX or not access.tool_allowed(uid, sid, body.tool):
         raise mcp.refused("Инструмент недоступен в этом разделе MCP", "invalid", 422)
     session = mcp.Session(item, uid=uid)
-    gallery_source = new_source = None
+    gallery_source = gallery_mask = None
+    new_gallery_files = []
     try:
         if body.photo_job_id:
             prior = history_row(uid, "photo", body.photo_job_id)
@@ -942,6 +1001,9 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
             args = {key: value for key, value in args.items() if key in tool["schema"].get("properties", {})}
         if not body.files.keys() <= tool["files"].keys():
             raise mcp.refused("Инструмент не принимает этот файл MCP", "invalid", 422)
+        mask_file = body.files.get("mask_artifact_id")
+        if mask_file is not None and ("artifact_id" not in body.files or body.voice_id or args.get("n", 1) != 1):
+            raise mcp.refused("Для правки кистью нужно одно исходное фото и одна маска", "invalid", 422)
         if body.tool in {"image_generate", "image_edit"} and isinstance(args.get("model"), str):
             model_schema = tool["schema"].get("properties", {}).get("model", {})
             if "enum" not in model_schema and any(isinstance(t, dict) and t.get("name") == "services_list" for t in listed):
@@ -962,17 +1024,29 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
             args.update(await voice_arguments(session, section, tool, body.voice_id, body.files, args))
         else:
             check_bounds(tool, args)
+            keep_source = (section == "video" and body.tool in VIDEO_TOOLS
+                           or section == "photo" and body.tool in PHOTO_SOURCE_TOOLS)
             for key, file in body.files.items():
-                keep_source = (section == "video" and body.tool in VIDEO_TOOLS
-                               or section == "photo" and body.tool in PHOTO_SOURCE_TOOLS)
-                if body.record and keep_source and key == "artifact_id":
+                if key == "mask_artifact_id":
+                    continue  # mask and image use the same normalized dimensions
+                if key == "artifact_id" and (mask_file is not None or (body.record and keep_source)):
                     image, mime, name = await prepare_upload(session, "image", file, named=named,
                                                              original_size=body.tool == "upscale_image")
+                    mask = await prepare_photo_mask(uid, mask_file, image) if mask_file is not None else None
                     args[key] = (await upload_artifact(session, image, mime, name))["id"]
-                    gallery_source = file.media_id
-                    if gallery_source is None:
+                    if mask is not None:
+                        args["mask_artifact_id"] = (await upload_artifact(session, mask, "image/png"))["id"]
+                    if body.record:
                         operations.check(uid)
-                        new_source = gallery_source = await media.save_async(uid, image, mime, "studio-source.png", thumb=True)
+                        gallery_source = file.media_id
+                        if gallery_source is None:
+                            gallery_source = await media.save_async(uid, image, mime, "studio-source.png", thumb=True)
+                            new_gallery_files.append(gallery_source)
+                        if mask is not None:
+                            gallery_mask = mask_file.media_id
+                            if gallery_mask is None:
+                                gallery_mask = await media.save_async(uid, mask, "image/png", "studio-mask.png")
+                                new_gallery_files.append(gallery_mask)
                 else:
                     args[key] = await upload(session, tool["files"][key], file, named=named,
                                              original_size=body.tool == "upscale_image", transfer=transfer)
@@ -994,7 +1068,7 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
         if body.record:
             remote_id = jid if tool["jobs"] and isinstance(jid, str) and JOB_ID.fullmatch(jid) else None
             return await record_result(session, section, item["name"], body.tool, args, result, remote_id,
-                                       gallery_source=gallery_source)
+                                       gallery_source=gallery_source, gallery_mask=gallery_mask)
         if tool["jobs"] and isinstance(jid, str) and JOB_ID.fullmatch(jid):
             return {"job": ticket(session, section, "job", jid), "status": "queued"}
         return await shown(session, section, result)
@@ -1004,8 +1078,9 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
         try:
             await session.close()
         finally:
-            if new_source and not media.referenced(uid, new_source):
-                await media.delete_async(uid, new_source)
+            for mid in new_gallery_files:
+                if not media.referenced(uid, mid):
+                    await media.delete_async(uid, mid)
 
 
 class JobIn(BaseModel):
@@ -1053,7 +1128,8 @@ def history_view(row, *, details=True):
     return output
 
 
-async def record_result(session, section, server, tool, args, result, remote_id, *, gallery_source=None, speech_batch=None):
+async def record_result(session, section, server, tool, args, result, remote_id, *, gallery_source=None, gallery_mask=None,
+                        speech_batch=None):
     operations.check(session.uid)
     rid = uuid.uuid4().hex
     stamp = mcp_sources.stamp(session.stamp)
@@ -1064,6 +1140,8 @@ async def record_result(session, section, server, tool, args, result, remote_id,
     if section == "photo":
         if gallery_source is not None:
             metadata["source_media_id"] = gallery_source
+        if gallery_mask is not None:
+            metadata["mask_media_id"] = gallery_mask
         size = args.get("size")
         if isinstance(size, str) and re.fullmatch(r"[1-9][0-9]{0,4}x[1-9][0-9]{0,4}", size):
             metadata["size"] = size
@@ -1088,9 +1166,9 @@ async def record_result(session, section, server, tool, args, result, remote_id,
                          "created, stamp, remote_id, status, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                          (rid, session.uid, section, session.sid, server, tool, model, prompt, clock.NOW(), stamp,
                           remote_id, "queued" if remote_id else "saving", json.dumps(initial) if initial else None))
-        if gallery_source and media.alive(session.uid, gallery_source):
-            state.DB.execute("INSERT INTO mcp_section_files(job_id, user_id, media_id) VALUES (?, ?, ?)",
-                             (rid, session.uid, gallery_source))
+        state.DB.executemany("INSERT INTO mcp_section_files(job_id, user_id, media_id) VALUES (?, ?, ?)",
+                             ((rid, session.uid, mid) for mid in dict.fromkeys((gallery_source, gallery_mask))
+                              if mid and media.alive(session.uid, mid)))
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")
@@ -1347,7 +1425,7 @@ async def history(section: str, request: Request, before: str = "", without_clip
         extra += " AND json_extract(j.result, '$.translation_id') IS NULL"
     rows = state.DB.execute("SELECT j.*, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id"
                             " WHERE f.job_id = j.id AND m.mime LIKE 'image/%'"
-                            " AND f.media_id IS NOT json_extract(j.result, '$.photo.source_media_id')) AS has_photo,"
+                            f" AND {images.MCP_PHOTO_RESULT}) AS has_photo,"
                             f" {has_video} AS has_video FROM mcp_section_jobs j WHERE user_id = ? AND section = ?"
                             + extra + " ORDER BY created DESC, rowid DESC LIMIT ?",
                             (uid, section, *(tuple(cursor) if cursor else ()), HISTORY_PAGE + 1)).fetchall()
@@ -1411,15 +1489,16 @@ def trash_gallery(row, section, *, source_id=None):
 
 
 async def purge_gallery(uid, item_id):
-    row = state.DB.execute("SELECT g.*, j.status FROM mcp_gallery_trash g JOIN mcp_section_jobs j ON j.id = g.mcp_job_id"
+    row = state.DB.execute("SELECT g.*, j.status, json_extract(j.result, '$.photo.mask_media_id') AS mask_id"
+                           " FROM mcp_gallery_trash g JOIN mcp_section_jobs j ON j.id = g.mcp_job_id"
                            " WHERE g.id = ? AND g.user_id = ?", (item_id, uid)).fetchone()
     if row is not None:
-        await delete_gallery_file(row, source_id=row["source_media_id"],
+        await delete_gallery_file(row, source_id=row["source_media_id"], mask_id=row["mask_id"],
                                   share_kind="images" if row["section"] == "photo" else "videos")
 
 
-async def delete_gallery_file(row, *, source_id=None, share_kind=None):
-    """Drop one result, retaining the job and source while another output still refers to them."""
+async def delete_gallery_file(row, *, source_id=None, mask_id=None, share_kind=None):
+    """Drop one result, retaining the job and inputs while another output still refers to them."""
     uid, job_id, mid = row["user_id"], row["mcp_job_id"], row["media_id"]
     if row["status"] in GALLERY_ACTIVE:
         raise HTTPException(409, {"code": "running", "message": "Дождитесь завершения задания MCP"})
@@ -1431,8 +1510,8 @@ async def delete_gallery_file(row, *, source_id=None, share_kind=None):
                              (uid, share_kind, mid))
         state.DB.execute("DELETE FROM mcp_section_files WHERE job_id = ? AND user_id = ? AND media_id = ?", (job_id, uid, mid))
         remaining = state.DB.execute("SELECT result FROM mcp_section_jobs WHERE id = ? AND EXISTS"
-                                    " (SELECT 1 FROM mcp_section_files WHERE job_id = ? AND media_id IS NOT ?)",
-                                    (job_id, job_id, source_id)).fetchone()
+                                    " (SELECT 1 FROM mcp_section_files WHERE job_id = ? AND media_id IS NOT ? AND media_id IS NOT ?)",
+                                    (job_id, job_id, source_id, mask_id)).fetchone()
         if remaining is None:
             state.DB.execute("DELETE FROM mcp_section_jobs WHERE id = ?", (job_id,))
         elif remaining["result"]:
@@ -1443,7 +1522,7 @@ async def delete_gallery_file(row, *, source_id=None, share_kind=None):
     except BaseException:
         state.DB.execute("ROLLBACK")
         raise
-    for media_id in {mid, source_id} - {None}:
+    for media_id in {mid, source_id, mask_id} - {None}:
         if not media.referenced(uid, media_id):
             await media.delete_async(uid, media_id)
 

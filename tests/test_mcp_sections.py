@@ -3,17 +3,19 @@
 import asyncio
 import base64
 import hashlib
+import io
 import json
 from urllib.parse import quote, urlsplit
 
 from fastapi import HTTPException
 import httpx
+from PIL import Image
 import pytest
 
 import mcp_sections
 import media
 import state
-from conftest import make_user, signin
+from conftest import add_gateway, make_user, signin
 from fakes import MP4, PNG_REAL, WAV_FAKE
 from http_checks import wait_http_state
 from test_mcp import TOKEN, URL, add
@@ -25,7 +27,7 @@ PATH = f"/artifacts/{ARTIFACT}/content"
 
 def service(gateway, *, image=PNG_REAL, uploads=False, clone_models=False, limits=False, broken_schema=False,
             named_upload=False, catalogs=False, monkeypatch=None, photo_job=False, catalog_results=None, chat_model=None,
-            upload_rejected=False, upload_transfer=False):
+            upload_rejected=False, upload_transfer=False, translate_schema=None, chat_attachments=False, photo_mask=False):
     def params(**types):
         return {key: {"type": value} for key, value in types.items()}
 
@@ -37,12 +39,18 @@ def service(gateway, *, image=PNG_REAL, uploads=False, clone_models=False, limit
              "speech_synthesize": (params(text="string", voice="string", reference_artifact_id="string", reference_text="string")
                                    | {"engine": {"type": "string", "enum": ["default", "clone"]}}, ["text"]),
              **dict.fromkeys(("artifact_upload", "job_status", "job_result", "internal_action"), ({}, []))}
+    if translate_schema:
+        tools["text_translate"][0].update(translate_schema)
     if catalogs:
         video["model"] = {"type": "string", "enum": ["wan", "h3"], "default": "wan"}
         tools |= {"services_list": ({}, []), "models_list": ({}, []),
                   "llm_ask": (params(messages="array", model="string"), ["messages"])}
         if chat_model is not None:
             tools["llm_ask"][0]["model"] = chat_model
+        if chat_attachments:
+            parts = [{"type": "object", "properties": {"type": {"const": kind}}} for kind in ("text", "image_url")]
+            content = {"anyOf": [{"type": "string"}, {"type": "array", "items": {"oneOf": parts}}]}
+            tools["llm_ask"][0]["messages"]["items"] = {"type": "object", "properties": {"content": content}}
     if uploads:
         tools.update(dict.fromkeys(("audio_transcribe", "document_read"), (params(artifact_id="string"), ["artifact_id"])))
     if named_upload:
@@ -53,6 +61,9 @@ def service(gateway, *, image=PNG_REAL, uploads=False, clone_models=False, limit
                                             ["size", "mime_type"])
     if clone_models:
         tools["speech_synthesize"][0]["model"] = {"type": "string", "enum": ["qwen3-tts", "f5-tts"], "default": "qwen3-tts"}
+    if photo_mask:
+        tools["image_edit"] = (params(artifact_id="string", prompt="string", mask_artifact_id="string"),
+                               ["artifact_id", "prompt"])
     if limits:
         video["seconds"] = {"type": "number", "minimum": 1, "maximum": 600}
         video["quality"] = {"type": "string", "minimum": 10, "maximum": 2}   # бессмысленные пределы — решает инструмент
@@ -79,7 +90,7 @@ def service(gateway, *, image=PNG_REAL, uploads=False, clone_models=False, limit
         else:
             name, args = (payload["params"][key] for key in ("name", "arguments"))
             calls.append((name, args))
-            if name == "image_generate" and not photo_job:
+            if name in {"image_generate", "image_edit"} and not photo_job:
                 result = {"content": [{"type": "image", "mimeType": "image/png", "data": base64.b64encode(image).decode()}]}
             else:
                 data = {"id": JOB, "status": "queued"}
@@ -520,6 +531,59 @@ def test_background_photo_series_appears_in_gallery_and_deletes_individual_files
     assert studio.c.get(remaining).content == PNG_REAL
 
 
+def test_mcp_photo_brush_validates_the_mask_and_retains_it_until_the_last_result_is_purged(studio):
+    sid = add(studio)
+    calls = service(studio.gw, photo_mask=True)
+    route = f"/api/mcp-tools/photo/servers/{sid}/run"
+
+    original = studio.c.post(route, json={"tool": "image_generate", "record": True, "arguments": {"prompt": "a cup"}})
+    assert original.status_code == 200, original.text
+    (source,) = studio.c.get("/api/images").json()["items"]
+    source_id = source["media_id"]
+    selection = Image.new("L", (64, 48))
+
+    def file():
+        output = io.BytesIO()
+        selection.save(output, format="PNG")
+        return {"data": base64.b64encode(output.getvalue()).decode()}
+
+    body = {"tool": "image_edit", "record": True, "arguments": {"prompt": "change the handle"},
+            "files": {"mask_artifact_id": file(), "artifact_id": {"media_id": source_id}}}
+    refused = studio.c.post(route, json=body)
+    assert refused.status_code == 400 and "выделите кистью" in refused.json()["detail"]["message"], refused.text
+    assert [name for name, _ in calls] == ["image_generate"]
+
+    selection.putpixel((16, 16), 255)
+    body["files"]["mask_artifact_id"] = file()
+    edit = studio.c.post(route, json=body)
+    assert edit.status_code == 200, edit.text
+    photos = studio.c.get("/api/images").json()["items"]
+    assert len(photos) == 2
+    edited = next(photo for photo in photos if photo["mcp_job_id"] == edit.json()["history"]["id"])
+    mask_id = edited["mask_media_id"]
+    assert mask_id and edited["kind"] == "brush"
+    body["photo_job_id"] = edited["mcp_job_id"]
+    body["files"]["mask_artifact_id"] = {"media_id": mask_id}
+    repeat = studio.c.post(route, json=body)
+    assert repeat.status_code == 200, repeat.text
+    photos = studio.c.get("/api/images").json()["items"]
+    assert len(photos) == 3
+    repeated = next(photo for photo in photos if photo["mcp_job_id"] == repeat.json()["history"]["id"])
+    assert repeated["mask_media_id"] == mask_id
+
+    def purge(photo):
+        assert studio.c.delete(f"/api/images/{photo['id']}").status_code == 204
+        trash = f"/api/trash/mcp_photo_trash/{photo['id']}"
+        assert studio.c.request("DELETE", trash, json={"password": "password-123"}).status_code == 204
+        assert studio.c.get(f"/api/mcp-tools/photo/history/{photo['mcp_job_id']}").status_code == 404
+
+    purge(edited)
+    assert studio.c.get(f"/api/media/{mask_id}").status_code == 200
+    purge(repeated)
+    assert studio.c.get(f"/api/media/{mask_id}").status_code == 404
+    assert studio.c.get(f"/api/media/{source_id}").status_code == 200
+
+
 def test_durable_video_job_copies_artifact_in_background(studio):
     sid = add(studio)
     calls = service(studio.gw, catalogs=True)
@@ -653,3 +717,30 @@ def test_chat_model_uses_mcp_and_saves_normal_conversation(studio):
     assert another.status_code == 200
     sent = [args["messages"] for name, args in calls if name == "llm_ask"][-1]
     assert [m["content"] for m in sent[-3:]] == ["hello", "Reply from MCP", "follow-up"]
+
+
+def test_chat_mcp_transcript_consent_belongs_to_the_model_and_connection(studio, fake_audio):
+    from test_chat import done_transcript, from_transcript
+
+    add_gateway(studio)
+    sid = add(studio)
+    calls = service(studio.gw, catalogs=True, chat_attachments=True)
+    att = from_transcript(studio, done_transcript(studio)).json()["id"]
+    chat = studio.c.post("/api/chats", json={"mcp_model_sid": sid, "model": "chat-b"}).json()
+    path = f"/api/chats/{chat['id']}"
+    body = {"attachment_ids": [att]}
+    denied = studio.c.post(path + "/turns", json=body)
+    assert denied.status_code == 409 and denied.json()["detail"]["code"] == "external"
+    assert studio.c.get(path).json()["messages"] == []
+    assert not any(name == "llm_ask" for name, _ in calls)
+
+    sent = studio.c.post(path + "/turns", json=body | {"external_ok": True})
+    assert sent.status_code == 200 and "Reply from MCP" in sent.text
+    assert "Здравствуйте" in [args["messages"][-1]["content"] for name, args in calls if name == "llm_ask"][-1]
+    assert studio.c.post(path + "/turns", json={"text": "follow-up"}).status_code == 200
+
+    changed = studio.c.patch(path, json={"mcp_model_sid": sid, "model": "chat-a"})
+    assert changed.status_code == 200 and changed.json()["external"]
+    denied = studio.c.post(path + "/turns", json={"text": "follow-up to another model"})
+    assert denied.status_code == 409 and denied.json()["detail"]["code"] == "external"
+    assert all(args["model"] == "chat-b" for name, args in calls if name == "llm_ask")

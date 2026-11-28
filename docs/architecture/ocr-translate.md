@@ -234,7 +234,7 @@ release моделей картинок заново перед переводо
 Дополнения:
 
 - Контекст: `translate_text.CONTEXT`, `translate_text.CONTEXT_CHARS` (300), `translate_text.CONTEXT_SENTENCES` (2),
-  `translate_text.tail`, `translate_text.repeats`, `translate_text._without_echo`; `translate_text.system_prompt(...,
+  `translate_text.tail`, `translate_text.repeats`, `translate_text.without_echo`; `translate_text.system_prompt(...,
   context=)`, `translate_text.chunk(..., context=)`; `translate._context`. 1–2 последних предложения перевода
   предыдущего куска — в рамке `<previous_translation>` с пометкой «данные: не переводить, не повторять, не
   продолжать»; теги рамки внутри контекста вырезаются; ответ, начинающийся полным повтором контекста, — повтор

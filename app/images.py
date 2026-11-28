@@ -496,6 +496,10 @@ def _fit_mask(mask: bytes, image: "bytes | None") -> bytes:
     return out.getvalue()
 
 
+def prepare_brush_mask(mask: bytes, image: bytes) -> bytes:
+    return prepare_mask(_fit_mask(mask, image), image)
+
+
 # ---- API -------------------------------------------------------------------
 
 @router.post("", status_code=202)
@@ -529,7 +533,7 @@ async def create_job(request: Request):
                 raise UploadError("нужна одна маска: файл или маска прежней правки")
             mask = await forms.history_file(uid, body.mask_media_id)
         if mask is not None:
-            mask = await asyncio.to_thread(lambda m=mask: prepare_mask(_fit_mask(m, image), image))
+            mask = await asyncio.to_thread(prepare_brush_mask, mask, image)
         if body.size == "original" and image is None:
             raise HTTPException(422, {"code": "image", "message": "для исходного размера нужно фото"})
     except UploadError as e:
@@ -667,13 +671,15 @@ async def create_upscale(request: Request):
 
 
 # MCP files already belong to section history. Project them into the photo feed without copying them.
-MCP_PHOTOS = """
+MCP_PHOTO_RESULT = ("f.media_id IS NOT json_extract(j.result, '$.photo.source_media_id')"
+                    " AND f.media_id IS NOT json_extract(j.result, '$.photo.mask_media_id')")
+MCP_PHOTOS = f"""
 SELECT COALESCE(m.id, j.id) AS id, j.user_id, j.id AS mcp_job_id, j.server AS mcp_server,
        j.tool, j.status, j.error, j.model, j.prompt, j.created, m.id AS media_id, j.server_id, json_extract(j.result, '$.photo') AS photo,
        substr(json_extract(j.result, '$.text'), 1, 100) AS report
 FROM mcp_section_jobs j
 LEFT JOIN mcp_section_files f ON f.job_id = j.id AND f.user_id = j.user_id
-  AND f.media_id IS NOT json_extract(j.result, '$.photo.source_media_id')
+  AND {MCP_PHOTO_RESULT}
 LEFT JOIN media m ON m.id = f.media_id AND m.user_id = j.user_id AND m.mime LIKE 'image/%'
 WHERE j.section = 'photo' AND j.tool IN ('image_generate','image_edit','generate_image','edit_image','upscale_image')
   AND (m.id IS NOT NULL OR (f.media_id IS NULL AND j.status <> 'completed'))
@@ -684,7 +690,8 @@ WHERE j.section = 'photo' AND j.tool IN ('image_generate','image_edit','generate
 def _mcp_photo_out(row):
     metadata = mcp_photo_metadata({"photo": json.loads(row["photo"]) if row["photo"] else {}, "text": row["report"] or ""})
     size, seed = metadata.get("size", ""), metadata.get("seed")
-    kind = {"image_edit": "edit", "edit_image": "edit", "upscale_image": "upscale"}.get(row["tool"], "generation")
+    mask_id = metadata.get("mask_media_id")
+    kind = "brush" if mask_id else {"image_edit": "edit", "edit_image": "edit", "upscale_image": "upscale"}.get(row["tool"], "generation")
     step = {"image_id": row["id"], "kind": kind,
             "model": row["model"], "server": row["mcp_server"], "prompt": row["prompt"], "size": size,
             "seed": seed, "mcp_job_id": row["mcp_job_id"], "created": row["created"], "media_id": row["media_id"]}
@@ -693,7 +700,8 @@ def _mcp_photo_out(row):
     shown = "done" if row["media_id"] else "queued" if status in progress else "cancelled" if status == "cancelled" else "error"
     return {**step, "id": row["id"], "mcp_server": row["mcp_server"], "mcp_server_id": row["server_id"],
             "mcp_tool": row["tool"], "state": shown, "detail": row["error"] or progress.get(status, ""),
-            "elapsed": 0, "strength": metadata.get("strength"), "source_media_id": metadata.get("source_media_id"), "mask_media_id": None,
+            "elapsed": 0, "strength": metadata.get("strength"), "source_media_id": metadata.get("source_media_id"),
+            "mask_media_id": mask_id,
             "steps": 1, "chain": [step]}
 
 
@@ -1200,7 +1208,7 @@ async def _reload(job: Job) -> None:
             job.image = await forms.photo(job.user_id, None, job.source_media_id, VIDEO_PIXELS)
         if job.mask_media_id is not None:
             mask = await forms.history_file(job.user_id, job.mask_media_id)
-            job.mask = await asyncio.to_thread(lambda: prepare_mask(_fit_mask(mask, job.image), job.image))
+            job.mask = await asyncio.to_thread(prepare_brush_mask, mask, job.image)
     except UploadError as e:
         raise JobError("image", str(e)) from None
     except HTTPException as e:                        # исходник или маску удалили, шара недоступна

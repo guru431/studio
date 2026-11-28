@@ -463,7 +463,7 @@ def test_disabling_a_user_stops_their_work_but_keeps_history(studio):
         assert images.JOBS[job].state == "cancelling"
     finally:
         studio.gw.hold = studio.gw.chat_hold = False
-    until(lambda: images.JOBS[job].state in images.TERMINAL)
+    until(lambda: state.DB.execute("SELECT state FROM images WHERE id = ?", (job,)).fetchone()[0] in images.TERMINAL)
     assert images.JOBS[job].state == "cancelled" and "карта освобождена" in images.JOBS[job].detail
     assert studio.gw.releases[-1] == ("snofs-krea2-v1.6", f"Bearer {TOKEN}")
     row = state.DB.execute("SELECT state, gateway_id FROM videos WHERE id = ?", (video["id"],)).fetchone()
