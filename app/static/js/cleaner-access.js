@@ -2,7 +2,7 @@ import { api } from './api.js';
 import { tr } from './i18n.js';
 import { el, field, words } from './ui.js';
 
-export function cleanerAccessBlock() {
+export function cleanerAccessBlock({ embedded = false, onSaved } = {}) {
   const endpoint = '/api/cleaner/manual/access';
   const address = el('input', { class: 'input', required: true, type: 'url', name: 'address', autocomplete: 'off',
     id: 'cleaner-manual-address' });
@@ -17,8 +17,10 @@ export function cleanerAccessBlock() {
   const legacy = el('details', { class: 'small', hidden: true },
     el('summary', {}, tr("Ключ для прежних диалогов")));
   const settings = el('div', { hidden: true }, help, form);
-  const panel = el('section', { class: 'block' }, el('h2', {}, tr("Ручная очистка")),
-    automatic, settings, legacy, el('a', { href: '#/cleaner' }, tr("Открыть «Очистку»")));
+  const panel = el('section', { class: embedded ? 'manual-cleaner-settings' : 'block' },
+    embedded ? null : el('h2', {}, tr("Ручная очистка")), automatic, settings, legacy,
+    embedded ? el('a', { href: '#/settings/cleaner' }, tr("Все настройки Cleaner"))
+      : el('a', { href: '#/cleaner' }, tr("Открыть «Очистку»")));
 
   function ready(data) {
     settings.hidden = false;
@@ -48,6 +50,7 @@ export function cleanerAccessBlock() {
       key.value = '';
       ready(data);
       status.textContent = tr("Ручная очистка подключена");
+      onSaved?.();
     } catch (err) {
       status.textContent = words(err);
     } finally {

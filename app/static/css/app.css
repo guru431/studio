@@ -2938,31 +2938,59 @@ details.owui-tool[open] { flex-basis: 100%; }
 @media (prefers-reduced-motion: reduce) { .owui-panel { transition: none !important; } }
 
 /* Ручной перенос текста Cleaner. */
-.manual-cleaner { padding: var(--space-6); min-width: 0; }
-.manual-cleaner .head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); }
-.manual-cleaner-layout { display: flex; align-items: start; gap: var(--space-6); }
-.manual-cleaner-list { flex: 0 0 12rem; display: grid; gap: var(--space-2); }
-.manual-cleaner-list[hidden] { display: none; }
-.manual-cleaner-list a { padding: var(--space-3); border-radius: var(--r-control); color: var(--text-1); }
-.manual-cleaner-list a[aria-current] { background: var(--accent-soft); color: var(--accent); }
-.manual-cleaner-content { flex: 1; min-width: 0; }
-.manual-cleaner-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-5); }
-.manual-cleaner-panel, .manual-cleaner-form, .cleaner-manual-form { display: grid; gap: var(--space-3); align-content: start; }
-.manual-cleaner-panel .btn, .manual-cleaner-form .btn { justify-self: start; }
-.manual-cleaner-panel textarea { display: block; width: 100%; min-width: 0; resize: vertical; }
-.manual-cleaner-source { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit;
-  padding: var(--space-4); background: var(--surface-2); border-radius: var(--r-control); }
+@media screen { #view:has(> .manual-cleaner) { overflow: hidden; } }
+.manual-cleaner-header { flex: none; display: flex; align-items: center; border-bottom: 1px solid var(--line); }
+.manual-cleaner .head { flex: 1; min-width: 0; gap: var(--space-3); border-bottom: 0; }
+.manual-cleaner-sidebar { width: 240px; }
+.manual-cleaner-sidebar-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.manual-cleaner-sidebar-head h2 { margin: 0; font-size: var(--fs-md); }
+.manual-cleaner-sidebar > .btn { justify-content: center; }
+.manual-cleaner-list { flex: 1; min-height: 0; overflow: auto; }
+.manual-cleaner-list a { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3);
+  border-radius: var(--r-control); color: var(--text-1); text-decoration: none; }
+.manual-cleaner-list a .ico { width: 16px; height: 16px; flex: none; }
+.manual-cleaner-list a[aria-current] { background: var(--surface-1); box-shadow: inset 3px 0 0 var(--accent); }
+@media (hover: hover) { .manual-cleaner-list a:hover { background: var(--surface-2); } }
+.manual-cleaner-notice { flex: none; margin: var(--space-3) var(--space-6) 0; }
+.manual-cleaner-content { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column;
+  padding: var(--space-5) var(--space-6); gap: var(--space-4); overflow: auto; }
+.manual-cleaner-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
+.manual-cleaner-headings h2, .manual-cleaner-cell h3 { margin: 0; font-size: var(--fs-sm); }
+.manual-cleaner-headings h2 { color: var(--text-2); padding-inline: var(--space-4); }
+.manual-cleaner-history { flex: 1; min-height: 4rem; overflow: auto; display: flex; flex-direction: column; gap: var(--space-3); }
+.manual-cleaner-cell { min-width: 0; min-height: 0; padding: var(--space-4); display: grid; gap: var(--space-3);
+  align-content: start; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface-1); }
+.manual-cleaner-cell p { margin: 0; }
+.manual-cleaner-form, .cleaner-manual-form, .manual-cleaner-settings { display: grid; gap: var(--space-3); align-content: start; }
+.manual-cleaner-form .btn, .manual-cleaner-answer .btn { justify-self: start; }
+.manual-cleaner textarea { display: block; width: 100%; min-width: 0; resize: vertical; }
+.manual-cleaner-source, .manual-cleaner-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
+  font: inherit; line-height: 1.5; }
 .manual-cleaner-mark { color: var(--accent); background: var(--accent-soft); border: 0; border-radius: var(--r-sm);
   padding: 0 .15em; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; cursor: pointer; }
 .manual-cleaner-answer { display: grid; gap: var(--space-2); }
-.manual-cleaner-actions { justify-content: end; margin-bottom: var(--space-3); }
+.manual-cleaner-actions { justify-content: end; padding-inline: var(--space-6); }
+.manual-cleaner-actions:has(> .split-toggle:only-child) { padding: 0; }
+.manual-cleaner-editors { flex: none; border-top: 1px solid var(--line); padding-top: var(--space-4); }
+.manual-cleaner-editors > div { min-width: 0; display: grid; gap: var(--space-3); align-content: start; }
+.manual-cleaner-editors > div > .btn { justify-self: start; }
+.manual-cleaner-editors textarea { min-height: 4.5rem; }
+.manual-cleaner-editors p, .manual-cleaner-transfer p { margin: 0; }
+.manual-cleaner-transfer { display: flex; flex: none; align-items: center; flex-wrap: wrap; gap: var(--space-3); }
+.manual-cleaner-transfer:empty { display: none; }
+.manual-cleaner-transfer details[open] { flex-basis: 100%; min-width: 0; }
+.manual-cleaner-transfer textarea { margin-top: var(--space-2); max-height: 25vh; }
 .manual-cleaner-rules .manual-cleaner-form { padding-top: var(--space-3); }
-@media (max-width: 860px) {
-  .manual-cleaner-layout { display: block; }
-  .manual-cleaner-list { display: flex; overflow: auto; margin-bottom: var(--space-4); }
-  .manual-cleaner-list a { flex: 0 0 auto; }
+@media (max-width: 760px) {
+  .manual-cleaner-sidebar { width: min(300px, calc(85 * var(--vw))); }
+  .manual-cleaner-content { flex: 1 0 auto; overflow: visible; padding: var(--space-4); }
+  .manual-cleaner-history { overflow: visible; }
+  .manual-cleaner-header { display: block; position: sticky; top: 0; z-index: var(--z-sticky); background: var(--surface-0); }
+  .manual-cleaner-actions, .manual-cleaner-actions:has(> .split-toggle:only-child) {
+    justify-content: start; padding: 0 var(--space-4) var(--space-2); }
 }
 @media (max-width: 640px) {
-  .manual-cleaner { padding: var(--space-4); }
   .manual-cleaner-columns { grid-template-columns: minmax(0, 1fr); }
+  .manual-cleaner-headings { display: none; }
+  .manual-cleaner-pair { gap: var(--space-2); }
 }
