@@ -49,7 +49,7 @@ def refused(message: str, status=409):
     return HTTPException(status, {"code": "cleaner", "message": message})
 
 
-async def call(conn, method, path, **kwargs):
+async def call(conn, method, path, *, auth_message: str | None = None, **kwargs):
     connections.check_reachable(conn)
     try:
         response = await upstream.request(conn, method, conn.base_url + "/api/v1" + path,
@@ -60,7 +60,8 @@ async def call(conn, method, path, **kwargs):
         raise refused("Cleaner недоступен: данные не отправлены облачной модели", 502) from None
     if not response.is_success:
         # Authentication errors use our words; no credential or provider response is echoed.
-        message = upstream.gateway_error(response, conn) if response.status_code in (401, 403) else upstream.message(response)
+        message = ((auth_message or upstream.gateway_error(response, conn)) if response.status_code in (401, 403)
+                   else upstream.message(response))
         raise refused(message or "Cleaner отказал: запрос не отправлен", 502 if response.status_code >= 500 else 409)
     return upstream.json_body(response) if response.status_code != 204 else {}
 

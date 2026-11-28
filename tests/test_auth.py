@@ -340,7 +340,7 @@ ANONYMOUS |= {"/account/{screen}", "/account/invite/check", "/account/invite/acc
               "/account/reset/check", "/account/code/resend"}
 ANONYMOUS |= {"/f", "/f/check", "/f/open", "/f/file"}            # личная ссылка на файл (test_file_links.py)
 ANONYMOUS |= {"/.well-known/openid-configuration", "/oidc/authorize", "/oidc/resume", "/oidc/token",
-              "/oidc/jwks", "/oidc/userinfo"}                 # отдельные проверки в test_cleaner_oidc.py
+              "/oidc/jwks", "/oidc/userinfo", "/oidc/manual-userinfo"}  # отдельные проверки в test_cleaner_oidc.py
 
 
 def test_pages_answer_head_and_robots_are_turned_away(studio):

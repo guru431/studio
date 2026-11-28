@@ -31,8 +31,11 @@ CONTINUATION_AGE = 600
 CODE_AGE = 60
 ID_TOKEN_AGE = 120
 ACCESS_TOKEN_AGE = 12 * 3600
+MANUAL_TOKEN_AGE = 60
+MANUAL_TOKEN_PREFIX = "sm1_"
 HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache", "Referrer-Policy": "no-referrer"}
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+_MANUAL_TOKEN = re.compile(r"sm1_[A-Za-z0-9_-]{43}")
 _OPAQUE = re.compile(r"[A-Za-z0-9_-]{16,128}")
 _VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}")
 _SOURCE = (
@@ -74,6 +77,27 @@ def _kid(cfg: CleanerOidc) -> str:
 
 def _client_binding(cfg: CleanerOidc) -> str:
     return security.digest("\0".join((cfg.issuer, cfg.redirect_uri, cfg.secret)))
+
+
+def _manual_binding(cfg: CleanerOidc) -> str:
+    return "manual:" + _client_binding(cfg)
+
+
+def manual_access(session_digest: str) -> str | None:
+    """One use, only by the registered Cleaner on the manual API."""
+    cfg = _settings()
+    now = clock.NOW()
+    source = state.DB.execute(_SOURCE, (session_digest, now + 1)).fetchone() if cfg else None
+    if source is None or lock_policy.locked(session_digest, "cleaner"):
+        return None
+    token = MANUAL_TOKEN_PREFIX + security.new_token()
+    state.DB.execute("DELETE FROM cleaner_oidc_tokens WHERE expires <= ?", (now,))
+    state.DB.execute(
+        "INSERT INTO cleaner_oidc_tokens(digest, session_digest, client_binding, expires) VALUES(?, ?, ?, ?)",
+        (security.digest(token), session_digest, _manual_binding(cfg), min(now + MANUAL_TOKEN_AGE, source["expires"])),
+    )
+    proof = hmac.new(cfg.secret.encode("ascii"), token.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{token}.{proof}"
 
 
 def _part(value: dict) -> str:
@@ -325,3 +349,34 @@ async def userinfo(request: Request):
                 if source is not None:
                     return JSONResponse({"sub": source["subject"]}, headers=HEADERS)
     return _error("invalid_token", 401, **{"WWW-Authenticate": 'Bearer error="invalid_token"'})
+
+
+@router.post("/oidc/manual-userinfo")
+async def manual_userinfo(request: Request):
+    cfg = _settings()
+    if cfg is None:
+        return _error("not_configured", 404)
+    if not _authenticated(cfg, request):
+        return _error("invalid_client", 401)
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+        return _error("invalid_request")
+    body = await auth.small_body(request, 128)
+    try:
+        payload = json.loads(body) if body is not None else None
+    except (ValueError, UnicodeError):
+        return _error("invalid_request")
+    token = payload.get("token") if isinstance(payload, dict) else None
+    if not isinstance(token, str) or not _MANUAL_TOKEN.fullmatch(token):
+        return _error("invalid_token", 401)
+    now = clock.NOW()
+    entry = state.DB.execute(
+        "DELETE FROM cleaner_oidc_tokens WHERE digest = ? AND client_binding = ? AND expires > ?"
+        " RETURNING session_digest",
+        (security.digest(token), _manual_binding(cfg), now),
+    ).fetchone()
+    if entry is not None:
+        digest = entry["session_digest"]
+        source = state.DB.execute(_SOURCE, (digest, now)).fetchone()
+        if source is not None and not lock_policy.locked(digest, "cleaner"):
+            return JSONResponse({"sub": source["subject"], "preferred_username": source["login"]}, headers=HEADERS)
+    return _error("invalid_token", 401)

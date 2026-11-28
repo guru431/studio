@@ -5,6 +5,7 @@ import socket
 import ssl
 import subprocess
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -17,6 +18,7 @@ import state
 from conftest import add_connection, make_user, signin
 from test_chat import messages, new_chat, sse, turn
 from test_chat_web import EXA_KEY
+from test_cleaner_oidc import CLIENT_SECRET, signing_key
 from test_mcp import TOKEN as MCP_KEY, URL as MCP_URL
 from test_mcp_dialog import name_of
 
@@ -36,7 +38,7 @@ def cleaner_server(tmp_path, request):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     mode = getattr(request, "param", False)
-    tls = mode in (True, "client-tls")
+    tls = mode in (True, "client-tls", "manual-sso")
     url = f'{"https" if tls else "http"}://127.0.0.1:{port}'
     extra, ca, verify = [], None, True
     if tls:
@@ -64,6 +66,8 @@ def cleaner_server(tmp_path, request):
     log = (tmp_path / "cleaner.log").open("wb")
     if mode in ("client", "client-tls"):
         extra.append("--client")
+    if mode == "manual-sso":
+        extra.extend(("--studio-issuer", request.getfixturevalue("live").url))
     process = subprocess.Popen([str(python), str(script), str(tmp_path), str(port), *extra], cwd=root,
                                stdout=log, stderr=log)
     real = httpx.Client(trust_env=False, timeout=10, verify=verify)
@@ -147,7 +151,7 @@ MANUAL_KEY = "ck_" + "M" * 43
 
 
 @pytest.mark.parametrize("cleaner_server", [True], indirect=True)
-def test_real_cleaner_manual_access_and_deletion(studio, cleaner_server, cleaner_ca_client):
+def test_real_cleaner_manual_access_and_deletion(studio, cleaner_server, cleaner_ca_client, monkeypatch, signing_key):
     url, real, _ = cleaner_server
     port = httpx.URL(url).port
     make_user(studio, "owner")
@@ -160,6 +164,8 @@ def test_real_cleaner_manual_access_and_deletion(studio, cleaner_server, cleaner
     assert state.DB.execute("SELECT token_enc FROM cleaner_manual_access").fetchone()[0] != MANUAL_KEY
     chat_id = studio.c.post(base + "/chats").json()["id"]
     chat = f"{base}/chats/{chat_id}"
+    oidc = config.CleanerOidc(state.CFG.origin, url + "/login/studio/callback", CLIENT_SECRET, signing_key)
+    monkeypatch.setattr(state, "CFG", replace(state.CFG, cleaner_oidc=oidc))
 
     signin(studio, "other")
     assert studio.c.get(base + "/chats").json()["items"] == []

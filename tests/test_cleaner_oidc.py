@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import hmac
 import html
 import json
 import re
@@ -132,6 +133,43 @@ def test_code_pkce_jwks_replay_and_source_session_revocation(oidc):
     assert c.post("/logout", follow_redirects=False).status_code == 303
     assert c.get("/oidc/userinfo", headers=headers).status_code == 401
     assert not state.DB.execute("SELECT * FROM cleaner_oidc_tokens").fetchall()
+
+
+def test_manual_tokens_are_one_use_and_bound_to_the_studio_session(oidc):
+    uid = make_user(oidc, "owner")
+    signin(oidc, "owner")
+    c = oidc.c
+    digest = security.digest(c.cookies[auth.COOKIE])
+    subject = state.DB.execute("SELECT subject FROM cleaner_oidc_subjects WHERE user_id=?", (uid,)).fetchone()[0]
+
+    def issue():
+        token, proof = cleaner_oidc.manual_access(digest).split(".")
+        assert proof == hmac.new(CLIENT_SECRET.encode(), token.encode(), hashlib.sha256).hexdigest()
+        assert c.get("/oidc/userinfo", headers={"Authorization": f"Bearer {token}"}).status_code == 401
+        return token
+
+    def redeem(token, secret=CLIENT_SECRET):
+        return c.post("/oidc/manual-userinfo", auth=("cleaner", secret), json={"token": token})
+
+    token = issue()
+    assert redeem(token, "wrong").status_code == 401
+    accepted = redeem(token)
+    assert accepted.json() == {"sub": subject, "preferred_username": "owner"}
+    assert accepted.headers["cache-control"] == "no-store"
+    assert redeem(token).status_code == 401
+
+    token = issue()
+    oidc.clock[0] += cleaner_oidc.MANUAL_TOKEN_AGE
+    assert redeem(token).status_code == 401
+    token = issue()
+    state.DB.execute("UPDATE users SET screen_lock=1, screen_lock_sections='[\"cleaner\"]' WHERE id=?", (uid,))
+    state.DB.execute("UPDATE sessions SET seen=NULL WHERE user_id=?", (uid,))
+    assert redeem(token).status_code == 401
+    assert cleaner_oidc.manual_access(digest) is None
+    state.DB.execute("UPDATE users SET screen_lock=0 WHERE id=?", (uid,))
+    token = issue()
+    assert c.post("/logout", follow_redirects=False).status_code == 303
+    assert redeem(token).status_code == 401
 
 
 def test_not_a_redirector_and_expired_code_fails(oidc, monkeypatch):
