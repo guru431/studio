@@ -118,7 +118,8 @@ def hold_temp_unlink(env, monkeypatch):
     def held(self, missing_ok=False):
         if self.parent == tmp_dir:
             unlinking.set()
-            go.wait(5)
+            if not go.wait(10):
+                raise TimeoutError("test did not release temp file cleanup")
         return real(self, missing_ok=missing_ok)
 
     monkeypatch.setattr(pathlib.Path, "unlink", held)
@@ -131,9 +132,11 @@ def test_done_is_written_after_the_temp_file_is_gone(studio, env, fake_audio, mo
     add_gateway(studio)
     unlinking, go = hold_temp_unlink(env, monkeypatch)
     tid = upload(studio).json()["id"]
-    assert unlinking.wait(5)
-    assert studio.c.get(f"/api/transcripts/{tid}").json()["state"] == "working"
-    go.set()
+    try:
+        assert unlinking.wait(5), "temp file cleanup did not start"
+        assert studio.c.get(f"/api/transcripts/{tid}").json()["state"] == "working"
+    finally:
+        go.set()
     assert wait_tr(studio, tid, {"done", "error"})["state"] == "done"
     assert not list((env.db_path.parent / "tmp").iterdir()) and transcripts.JOBS == {}
 
@@ -142,7 +145,6 @@ def test_cancellation_during_cleanup_waits_for_the_temp_file(studio, env, fake_a
     add_gateway(studio)
     unlinking, go = hold_temp_unlink(env, monkeypatch)
     tid = upload(studio).json()["id"]
-    assert unlinking.wait(5)
 
     async def scenario():
         job = transcripts.JOBS[tid]
@@ -155,9 +157,15 @@ def test_cancellation_during_cleanup_waits_for_the_temp_file(studio, env, fake_a
                 assert state.DB.execute("SELECT state FROM transcripts WHERE id = ?", (tid,)).fetchone()[0] == "working"
         finally:
             go.set()
-            await asyncio.gather(job.task, return_exceptions=True)
+        done, _ = await asyncio.wait({job.task}, timeout=5)
+        assert job.task in done, "transcript did not finish after releasing temp file cleanup"
+        job.task.result()
 
-    studio.c.portal.call(scenario)
+    try:
+        assert unlinking.wait(5), "temp file cleanup did not start"
+        studio.c.portal.call(scenario)
+    finally:
+        go.set()
     assert not list((env.db_path.parent / "tmp").iterdir()) and transcripts.JOBS == {}
     assert studio.c.get(f"/api/transcripts/{tid}").json()["state"] in transcripts.TERMINAL
 

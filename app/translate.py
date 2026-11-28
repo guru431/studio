@@ -48,7 +48,8 @@
    удаление.
 11. Глоссарий и тон (`preferences`): пары `translate_glossary` и `users.translate_tone` читаются в начале задания
    (`run`) и идут в каждый запрос куска, блоков снимка и прежнего Cleaner — в указание только пары, встретившиеся в
-   тексте запроса (`translate_text.terms`). В журнал — только число пар.
+   тексте запроса (`translate_text.terms`). Инструмент MCP получает эти указания, если объявляет строку `instructions`.
+   В журнал — только число пар.
 """
 import asyncio
 import json
@@ -362,24 +363,42 @@ async def _attempt(job: Job, text: str, origin: str, lang: str, blocks: bool = F
             waited = await _busy(job, waited)
 
 
-async def _mcp_chunk(job: Job, text: str, origin: str, lang: str) -> str:
+async def _mcp_chunk(job: Job, text: str, origin: str, lang: str, context: str) -> str:
     source, uid = job.mcp_source, job.user_id
     try:
         async with mcp_sections.media_tool(uid, "translate", source) as (session, tool, listed):
             props = tool["schema"].get("properties", {})
             maximum = props.get("text", {}).get("maxLength")
             pieces = translate_text.split(text, maximum) if type(maximum) is int and 0 < maximum < len(text) else [(text, "")]
+            schema = props.get("instructions", {})
+            with_instructions = schema.get("type") == "string" and not schema.keys() & {"enum", "const", "pattern"}
+            default_instructions = schema.get("default")
+            user_instructions = source["arguments"].get(
+                "instructions", default_instructions if isinstance(default_instructions, str) else "")
             output = []
-            for piece, sep in pieces:
+            for index, (piece, sep) in enumerate(pieces):
                 values = {**source["arguments"], "text": piece, "source_lang": origin, "target_lang": lang,
                           "source_language": origin, "target_language": lang}
+                if with_instructions:
+                    if index and translate_text.repeats(pieces[index - 1][0], piece):
+                        context = ""
+                    extra = translate_text.prompt_additions(context=context, tone=job.tone,
+                                                            glossary=translate_text.terms(job.glossary, piece))
+                    if extra:
+                        if user_instructions is not None and not isinstance(user_instructions, str):
+                            raise translate_text.TranslateError("Значение «instructions» должно быть строкой")
+                        values["instructions"] = f"{user_instructions}\n\n{extra}" if user_instructions else extra
                 args = mcp_sections.media_arguments("translate", tool, values, set())
                 result = await mcp_sections.media_result(uid, "translate", source, session, tool, listed, args)
                 data = result.get("structuredContent")
                 answer = mcp_sections.result_text(data) if isinstance(data, dict) else mcp_sections.first_text(result)
                 if not answer.strip():
                     raise translate_text.TranslateError(translate_text.EMPTY)
-                output.append(documents.nfc(answer.strip()) + sep)
+                answer = documents.nfc(answer.strip())
+                if with_instructions:
+                    answer = translate_text.without_echo(answer, context)
+                    context = translate_text.tail(answer)
+                output.append(answer + sep)
             return "".join(output)
     except HTTPException as exc:
         message = exc.detail.get("message") if isinstance(exc.detail, dict) else None
@@ -390,7 +409,7 @@ async def _chunk(job: Job, text: str, origin: str, lang: str, context: str = "")
     """Кусок; обрезанный ответ — пополам, половинки по очереди (их обрезка — ошибка `Cut`): вторая — с концом
     перевода первой как контекстом."""
     if job.mcp_source:
-        return await _abortable(job, _mcp_chunk(job, text, origin, lang))
+        return await _abortable(job, _mcp_chunk(job, text, origin, lang, context))
     try:
         return await _attempt(job, text, origin, lang, context=context)
     except translate_text.Cut:
@@ -591,7 +610,7 @@ def _failed(job: Job, n: int, parts: int, e: Exception) -> translate_text.Transl
 def _context(job: Job, n: int, source: str) -> str:
     """Контекст куска n: конец перевода куска n − 1, если он готов (и у «Продолжить» — из базы). Пусто — через
     Cleaner (`_attempt`) и у куска, чей исходник начат последним предложением прежнего (`translate_text.repeats`)."""
-    if n < 2 or job.conn is None or job.conn.cleaner:
+    if n < 2 or (job.conn is not None and job.conn.cleaner):
         return ""
     row = state.DB.execute("SELECT source, text FROM translation_parts WHERE translation_id = ? AND n = ?"
                            " AND state = 'done'", (job.id, n - 1)).fetchone()
@@ -675,8 +694,8 @@ async def _translate(job: Job, row) -> "str | None":
         await _blocks(job, waiting, row["parts"], origin, lang)
         return None
     for part in waiting:                         # у снимка контекста нет: блоки — отдельные надписи
-        await _part(job, part["n"], part["source"], row["parts"], origin, lang,
-                    _context(job, part["n"], part["source"]))
+        context = "" if row["kind"] == "photo" else _context(job, part["n"], part["source"])
+        await _part(job, part["n"], part["source"], row["parts"], origin, lang, context)
     return _missing(row)
 
 

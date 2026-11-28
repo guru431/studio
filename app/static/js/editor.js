@@ -7,7 +7,8 @@ import { tr } from './i18n.js';
  * seed, ids }) — задание принято (ids — все строки серии). Серия (series.js) — и здесь: правку
  * подбирают серией по силе; поле `series` уходит строкой JSON; с кистью выбора серии нет. Отправка — POST /api/images формой: connection_id, model, size=original,
  * prompt, source_media_id, strength (только SNOFS и Jib) и mask (PNG: белое — менять, чёрное — взять из
- * исходника), если включено «Изменить только выделенную область» — кисть только у шлюза srvllm.
+ * исходника), если включено «Изменить только выделенную область». MCP-редактор вызывает remote.submit
+ * для инструмента с полем mask_artifact_id.
  * Маска снимается копией до первого await: штрих после нажатия в запрос не попадёт. */
 import { api } from './api.js';
 import { fieldBox } from './field.js';
@@ -18,11 +19,11 @@ import { button, el, openDialog, words } from './ui.js';
 const STRENGTH = '0.25';
 const PROMPT_MAX = 24000;
 
-export function openEditor(item, choice, onCreated) {
+export function openEditor(item, choice, onCreated, remote = null) {
   const host = document.getElementById('view');
   const photo = el('img', { id: 'edit-photo', alt: tr("Фото для изменения") });
   photo.src = `/api/media/${encodeURIComponent(item.media_id)}`;
-  photo.decode().then(() => show(host, item, choice, photo, onCreated), () => {
+  photo.decode().then(() => show(host, item, choice, photo, onCreated, remote), () => {
     const status = document.getElementById('photo-status');
     if (status) {
       status.textContent = tr("Не удалось открыть фото для изменения");
@@ -31,21 +32,24 @@ export function openEditor(item, choice, onCreated) {
   });
 }
 
-function show(host, item, choice, photo, onCreated) {
-  const gateway = !choice || choice.kind === 'srvllm';
-  const withStrength = gateway && (!choice || ['snofs', 'jib-moss'].includes(choice.model));
+function show(host, item, choice, photo, onCreated, remote) {
+  const gateway = Boolean(remote) || !choice || choice.kind === 'srvllm';
+  const withStrength = remote ? Boolean(remote.strength) : gateway && (!choice || ['snofs', 'jib-moss'].includes(choice.model));
+  const low = remote?.strength?.min ?? 0.05;
+  const high = remote?.strength?.max ?? 1;
+  const initial = remote?.strength?.default ?? Math.max(low, Math.min(high, Number(STRENGTH)));
   const mask = el('canvas', { id: 'edit-mask', hidden: true });
   const selection = document.createElement('canvas');           // белое — выделено, чёрное — нет
   const prompt = el('textarea', { id: 'edit-prompt', class: 'input', rows: '3', maxlength: String(PROMPT_MAX),
     placeholder: tr("Например: замени цвет куртки на синий, остальное оставь как есть") });
-  const strength = el('input', { id: 'edit-strength', type: 'number', class: 'input', min: '0.05', max: '1', step: '0.05',
-    value: STRENGTH });
+  const strength = el('input', { id: 'edit-strength', type: 'number', class: 'input', min: String(low), max: String(high),
+    step: remote ? 'any' : '0.05', value: String(initial) });
   const strengthLabel = el('label', { id: 'edit-strength-label', class: 'field', hidden: !withStrength },
     el('span', {}, tr("Сила перерисовки")), strength);
-  const series = seriesControl({ prefix: 'edit-series', canStrength: () => withStrength, canSeed: () => gateway,
+  const series = remote ? null : seriesControl({ prefix: 'edit-series', canStrength: () => withStrength, canSeed: () => gateway,
     from: () => strength.value });
-  const seriesBox = el('div', { id: 'edit-series', class: 'field' }, el('span', {}, tr("Серия")), series.panel);
-  strength.addEventListener('input', () => series.refresh());
+  const seriesBox = series && el('div', { id: 'edit-series', class: 'field' }, el('span', {}, tr("Серия")), series.panel);
+  strength.addEventListener('input', () => series?.refresh());
   const local = el('input', { id: 'edit-local', type: 'checkbox' });
   const brush = el('input', { id: 'edit-brush', type: 'range', min: '8', max: '120', value: '40' });
   const clear = button(tr("Очистить выделение"), { class: 'btn btn-sm', id: 'edit-clear-mask' });
@@ -117,7 +121,7 @@ function show(host, item, choice, photo, onCreated) {
   local.addEventListener('change', () => {
     drawing = null;
     tools.hidden = mask.hidden = !local.checked;
-    seriesBox.hidden = local.checked;                // кистью серии нет
+    if (seriesBox) seriesBox.hidden = local.checked;  // кистью серии нет
   });
   clear.addEventListener('click', clearSelection);
   mask.addEventListener('pointerdown', (event) => {
@@ -144,21 +148,13 @@ function show(host, item, choice, photo, onCreated) {
       return;
     }
     const force = Number(strength.value);         // пусто или не число — тоже отказ
-    if (withStrength && !(force >= 0.05 && force <= 1)) {
-      error.textContent = tr("Сила перерисовки — число от 0.05 до 1");
+    if (withStrength && (!strength.value || !(force >= low && force <= high))) {
+      error.textContent = remote ? tr("Сила перерисовки — число от {0} до {1}", low, high)
+        : tr("Сила перерисовки — число от 0.05 до 1");
       return;
     }
-    const body = new FormData();
-    if (choice) {
-      body.append('model', choice.model);
-      body.append('connection_id', String(choice.connection_id));
-    }
-    body.append('size', 'original');
-    body.append('prompt', text);
-    body.append('source_media_id', item.media_id);
-    if (withStrength) body.append('strength', strength.value);
-    const many = local.checked ? null : series.value();
-    if (many) body.append('series', JSON.stringify(many));
+    const many = local.checked ? null : series?.value();
+    const redraw = strength.value;
     let snapshot = null;
     if (local.checked) {
       snapshot = document.createElement('canvas');
@@ -169,14 +165,27 @@ function show(host, item, choice, photo, onCreated) {
     sending = true;
     submit.disabled = true;
     try {
-      if (snapshot) {
-        const png = await new Promise((resolve) => snapshot.toBlob(resolve, 'image/png'));
-        if (!png) throw new Error(tr("Не удалось подготовить выделение"));
-        body.append('mask', png, 'mask.png');
+      const png = snapshot && await new Promise((resolve) => snapshot.toBlob(resolve, 'image/png'));
+      if (snapshot && !png) throw new Error(tr("Не удалось подготовить выделение"));
+      let created;
+      if (remote) {
+        await remote.submit(text, withStrength ? force : undefined, png);
+      } else {
+        const body = new FormData();
+        if (choice) {
+          body.append('model', choice.model);
+          body.append('connection_id', String(choice.connection_id));
+        }
+        body.append('size', 'original');
+        body.append('prompt', text);
+        body.append('source_media_id', item.media_id);
+        if (withStrength) body.append('strength', redraw);
+        if (many) body.append('series', JSON.stringify(many));
+        if (png) body.append('mask', png, 'mask.png');
+        created = await api('POST', '/api/images', body);
       }
-      const created = await api('POST', '/api/images', body);
       dialog.close();
-      if (onCreated) onCreated(created);
+      onCreated?.(created);
     } catch (err) {
       error.textContent = words(err);
     } finally {

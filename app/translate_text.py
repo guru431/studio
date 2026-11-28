@@ -16,7 +16,7 @@
    пропускается, у локальной модели оно выключено (`chat_template_kwargs`). Ответ, целиком завёрнутый в
    ограду ```, — без неё (`unwrap`), если исходник сам не код в ограде. Связность: указание может нести конец
    перевода предыдущего куска (`tail` — 1–2 предложения, до CONTEXT_CHARS) в рамке CONTEXT — данные «не переводить,
-   не повторять, не продолжать», а не просьбы; ответ, начатый повтором контекста, — без него (`_without_echo`).
+   не повторять, не продолжать», а не просьбы; ответ, начатый повтором контекста, — без него (`without_echo`).
    Итог — в NFC (он идёт в поиск). Глоссарий учётки — в указание только пары, чей термин встретился в куске
    (`terms`), в рамке GLOSSARY строками JSON — данные, а не просьбы; тон «официально / просто» — строкой TONES.
    Через Cleaner указание идёт в том же теле, что кусок, и очищается вместе с ним — мимо очистки пар нет.
@@ -34,6 +34,7 @@
 import json
 import re
 import unicodedata
+from collections.abc import Sequence
 
 import httpx
 from fastapi import HTTPException
@@ -245,23 +246,33 @@ def terms(glossary, text: str) -> list[tuple[str, str]]:
     return found
 
 
-def system_prompt(source: str, target: str, blocks: bool = False, context: str = "",
-                  glossary: "list[tuple[str, str]]" = (), tone: str = "") -> str:
-    """Указание модели; исходник AUTO (или незнакомый код) — «с исходного языка». `context` — конец перевода
+def prompt_additions(blocks: bool = False, context: str = "", glossary: Sequence[tuple[str, str]] = (),
+                     tone: str = "") -> str:
+    """Дополнительные указания. `context` — конец перевода
     предыдущего куска (`tail`): в рамке CONTEXT, без самих тегов рамки внутри — изнутри её не закрыть. `glossary` —
     пары, встретившиеся в куске (`terms`), — в рамке GLOSSARY строками JSON; `tone` — ключ TONES."""
-    origin = f"from {LANGS[source][1]}" if source in LANGS else "from its original language"
-    prompt = PROMPT.format(source=origin, target=LANGS[target][1])
+    additions = []
     if tone in TONES:
-        prompt = f"{prompt}\n{TONES[tone]}"
+        additions.append(TONES[tone])
     if blocks:
-        prompt = f"{prompt}\n{BLOCKS}"
+        additions.append(BLOCKS)
     if glossary:
         pairs = "\n".join(json.dumps([_untagged(t, _GLOSSARY_TAG), _untagged(v, _GLOSSARY_TAG)], ensure_ascii=False)
                           for t, v in glossary)
-        prompt = f"{prompt}\n{GLOSSARY.format(pairs=pairs)}"
+        additions.append(GLOSSARY.format(pairs=pairs))
     context = _untagged(context, _CONTEXT_TAG).strip()
-    return f"{prompt}\n{CONTEXT.format(context=context)}" if context else prompt
+    if context:
+        additions.append(CONTEXT.format(context=context))
+    return "\n".join(additions)
+
+
+def system_prompt(source: str, target: str, blocks: bool = False, context: str = "",
+                  glossary: Sequence[tuple[str, str]] = (), tone: str = "") -> str:
+    """Указание модели. Исходник AUTO (или незнакомый код) — «с исходного языка»."""
+    origin = f"from {LANGS[source][1]}" if source in LANGS else "from its original language"
+    prompt = PROMPT.format(source=origin, target=LANGS[target][1])
+    additions = prompt_additions(blocks, context, glossary, tone)
+    return f"{prompt}\n{additions}" if additions else prompt
 
 
 def _starts(text: str) -> list[int]:
@@ -294,7 +305,7 @@ def repeats(previous: str, text: str) -> bool:
     return first.strip() == last
 
 
-def _without_echo(answer: str, context: str) -> str:
+def without_echo(answer: str, context: str) -> str:
     """Перевод без повтора контекста: модель, что начала ответ с него и продолжила, его повторила, а не перевела.
     Ответ, равный контексту целиком, — перевод как есть (совпал с концом прежнего)."""
     context = context.strip()
@@ -387,7 +398,7 @@ async def detect(conn, model: str, text: str, remote: "str | None" = None) -> "s
 async def chunk(conn, model: str, text: str, source: str, target: str, on_delta, *, blocks: bool = False,
                 context: str = "", remote: "str | None" = None, glossary=(), tone: str = "") -> str:
     """Перевод одного куска потоком: каждая дельта `content` — в `on_delta`, итог — весь ответ без ограды
-    (`unwrap`) и без повтора `context` в начале (`_without_echo`), в NFC. Конец — `finish_reason: stop` или
+    (`unwrap`) и без повтора `context` в начале (`without_echo`), в NFC. Конец — `finish_reason: stop` или
     `[DONE]` без иного; `length` — `Cut`, прочий (`content_filter`, `error`) и поток без конца (обрыв) — ошибка, а
     не готовый перевод. `remote` — контекст Cleaner записи: кусок идёт в шлюз Cleaner (подключение через Cleaner).
     `glossary` — все пары учётки: в указание — только встретившиеся в куске (`terms`); `tone` — ключ TONES."""
@@ -453,7 +464,7 @@ async def chunk(conn, model: str, text: str, source: str, target: str, on_delta,
         raise TranslateError("модель оборвала ответ")
     if ending != "stop":                         # content_filter, error: перевод куска оборван посередине
         raise TranslateError(f"модель прервала ответ: {ending[:60]}")
-    result = _without_echo(unicodedata.normalize("NFC", unwrap(answer, text).strip()), context)
+    result = without_echo(unicodedata.normalize("NFC", unwrap(answer, text).strip()), context)
     if not result:
         raise TranslateError(EMPTY)
     return result

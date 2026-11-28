@@ -473,41 +473,35 @@ def test_a_copy_that_never_ran_is_pushed_to_active_admins_once(studio, sent):
 def test_overlapping_backups_do_not_share_a_part_file(base, env, monkeypatch):
     add_rows(base, tokens=0, files=())
     monkeypatch.setattr(clock, "NOW", lambda: T0)
-    first_copying = threading.Event()
-    second_started = threading.Event()
-    second_copying = threading.Event()
-    release = threading.Event()
-    codes = []
-    real_copy = shutil.copyfile
+    copying, release = threading.Event(), threading.Event()
+    first_result = []
+    real_copy, real_connect = shutil.copyfile, sqlite3.connect
+    lock_path = env.db_path.with_name(f".{env.db_path.name}.backup-lock")
+
+    def connect(path, *args, **kwargs):
+        if path == lock_path:
+            kwargs["timeout"] = 0  # проверить занятость настоящей блокировки без таймера и повтора SQLite
+        return real_connect(path, *args, **kwargs)
 
     def copy_file(source, dest):
-        if first_copying.is_set():
-            second_copying.set()
-        else:
-            first_copying.set()
-            if not release.wait(2):
+        if threading.current_thread() is first:
+            copying.set()
+            if not release.wait(10):
                 raise TimeoutError("first copy was not released")
         return real_copy(source, dest)
 
-    def second_run():
-        second_started.set()
-        codes.append(manage.backup())
-
+    monkeypatch.setattr(sqlite3, "connect", connect)
     monkeypatch.setattr(shutil, "copyfile", copy_file)
-    first = threading.Thread(target=lambda: codes.append(manage.backup()), daemon=True)
-    second = threading.Thread(target=second_run, daemon=True)
+    first = threading.Thread(target=lambda: first_result.append(manage.backup()), daemon=True)
     first.start()
     try:
-        assert first_copying.wait(2)
-        second.start()
-        assert second_started.wait(2)
-        assert not second_copying.wait(0.1)
+        assert copying.wait(5), "first backup did not reach the copy"
+        assert manage.backup() == 1
     finally:
         release.set()
-        first.join(3)
-        if second.ident is not None:
-            second.join(3)
-    assert codes == [0, 0]
+        first.join(5)
+    assert first_result == [0]
+    assert manage.backup() == 0
     assert len(list((env.media_dir / "backup").iterdir())) == 1
 
 

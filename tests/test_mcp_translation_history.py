@@ -1,13 +1,51 @@
 """MCP text translations use the same history and sharing lifecycle as gateway translations."""
 import asyncio
-from urllib.parse import urlsplit
+import json
+from urllib.parse import quote, urlsplit
 
 import pytest
 
 import mcp_sections
 import state
+import translate_text
+from http_checks import wait_http_state
 from test_mcp import add
 from test_mcp_sections import JOB, service
+
+
+@pytest.mark.parametrize("accepts_instructions", [False, True])
+def test_mcp_translation_uses_account_preferences_and_continues_context(studio, monkeypatch, accepts_instructions):
+    sid = add(studio)
+    schema = {"text": {"type": "string", "maxLength": 15}}
+    if accepts_instructions:
+        schema["instructions"] = {"type": "string", "default": "Keep product names."}
+    calls = service(studio.gw, translate_schema=schema)
+    monkeypatch.setattr(translate_text, "CHUNK_CHARS", 34)
+    response = studio.c.put("/api/translate/glossary", json={"tone": "formal", "glossary": [
+        {"term": "Acme", "translation": "Акме"}, {"term": "missing", "translation": "отсутствует"},
+    ]})
+    assert response.status_code == 200, response.text
+    selected = quote(json.dumps({"server_id": sid, "tool": "text_translate"}))
+    response = studio.c.post("/api/translate", headers={"X-Studio-MCP": selected}, json={
+        "source_lang": "en", "target_lang": "ru",
+        "text": "Acme starts.\n\nAcme repeats.\n\nAcme repeats.\n\nLast one.",
+    })
+    assert response.status_code == 202, response.text
+    item = wait_http_state(studio, f"/api/translate/{response.json()['id']}", {"done", "error"})
+    assert item["state"] == "done", item
+    assert [args["text"] for _, args in calls] == ["Acme starts.", "Acme repeats.", "Acme repeats.", "Last one."]
+    if not accepts_instructions:
+        assert all(set(args) == {"text", "source_lang", "target_lang"} for _, args in calls)
+        return
+    instructions = [args["instructions"] for _, args in calls]
+    assert all(value.startswith("Keep product names.\n\n") for value in instructions)
+    assert all(translate_text.TONES["formal"] in value for value in instructions)
+    assert all('["Acme", "Акме"]' in value and "отсутствует" not in value for value in instructions[:3])
+    assert "<glossary>" not in instructions[3]
+    assert "<previous_translation>" not in instructions[0]
+    assert "<previous_translation>\nTranslated text\n</previous_translation>" in instructions[1]
+    assert "<previous_translation>" not in instructions[2]
+    assert "<previous_translation>\nTranslated text\n</previous_translation>" in instructions[3]
 
 
 @pytest.mark.parametrize("background", [False, True])

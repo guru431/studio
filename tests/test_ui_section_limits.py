@@ -1,9 +1,11 @@
 """Формы «Видео» и «Фото» берут пределы из схемы инструмента MCP; бессмысленная схема оставляет свои пределы."""
 import base64
+import io
 import json
 
 import pytest
 import httpx
+from PIL import Image
 
 from fakes import PNG_REAL
 from test_mcp import TOKEN, URL
@@ -40,7 +42,7 @@ BAD = {
 UPLOADED = "art_" + "c" * 32
 
 
-def serve(gateway, tools, *, photo_result=False):
+def serve(gateway, tools, *, photo_result=False, edit_result=False):
     calls = []
 
     async def rpc(request):
@@ -57,10 +59,12 @@ def serve(gateway, tools, *, photo_result=False):
             name, args = (payload["params"][key] for key in ("name", "arguments"))
             calls.append((name, args))
             data = {"id": UPLOADED} if name == "artifact_upload" else {"text": "ok"}
+            if name == "artifact_upload" and edit_result:
+                data["id"] = f"art_{sum(tool == name for tool, _ in calls):032x}"
             if name == "image_generate" and photo_result:
                 data["text"] = "832×1216, 1 шт., seed 12345. Запрос для модели: draft"
             result = {"content": [{"type": "text", "text": json.dumps(data)}], "structuredContent": data}
-            if name == "image_generate" and photo_result:
+            if (name == "image_generate" and photo_result) or (name == "image_edit" and edit_result):
                 result["content"].append({"type": "image", "mimeType": "image/png", "data": base64.b64encode(PNG_REAL).decode()})
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": payload["id"], "result": result})
 
@@ -293,4 +297,40 @@ def test_mcp_photo_viewer_reuses_the_generated_image_with_an_editing_tool(browse
     assert [name for name, _ in calls] == ["image_generate", "artifact_upload", "image_edit"]
     assert base64.b64decode(calls[1][1]["data_base64"]) == PNG_REAL
     assert calls[-1][1] == {"artifact_id": UPLOADED, "prompt": "Keep the composition"}
+    assert not problems(result), problems(result)
+
+
+def test_mcp_photo_brush_sends_a_mask_and_reuses_it_from_history(browser, live):
+    login = "mcp-photo-brush"
+    live.add_user(login)
+    tools = {**GOOD, "image_edit": {
+        "properties": {"prompt": TEXT, "artifact_id": TEXT, "mask_artifact_id": TEXT},
+        "required": ["prompt", "artifact_id"],
+    }}
+    calls = serve(live.gw, tools, photo_result=True, edit_result=True)
+    count = "document.querySelectorAll('#photo-feed .photo-card[data-state=done]').length"
+    result = browser.drive(live.url + "/", [*start(login),
+        ("eval", "photo", "location.hash='#/photo'"), ("wait", ready("image_edit")), choose("image_generate"),
+        set_value("#photo-prompt", "First result"), ("click", "#photo-go"), ("wait", count + " === 1"),
+        ("click", NEWEST_DONE), ("click", "#viewer .act-edit"), ("wait", "document.querySelector('#editor')?.open"),
+        set_value("#edit-prompt", "Change the center"), ("click", "#edit-local"), ("click", "#edit-mask"),
+        ("click", "#edit-submit"), ("wait", count + " === 2"),
+        ("click", NEWEST_DONE), ("click", "#viewer .act-repeat"), ("wait", count + " === 3"),
+        ("eval", "photos", f"(async () => (await {API}.api('GET', '/api/images')).items)()"),
+        ("eval", "files", f"(async () => (await {API}.api('POST', '/api/my-files/0/list', {{path:''}})).entries.length)()"),
+    ], width=1280)
+    assert not result.get("failed"), result
+    edits = [args for name, args in calls if name == "image_edit"]
+    assert edits == [{"prompt": "Change the center", "artifact_id": f"art_{source_id:032x}",
+                      "mask_artifact_id": f"art_{source_id + 1:032x}"} for source_id in (1, 3)]
+    source, mask, repeated_source, repeated_mask = [base64.b64decode(args["data_base64"])
+                                                     for name, args in calls if name == "artifact_upload"]
+    assert source == repeated_source == PNG_REAL and mask == repeated_mask
+    with Image.open(io.BytesIO(mask)) as selection:
+        assert selection.mode == "L" and selection.size == (64, 48)
+        assert selection.getextrema() == (0, 255)
+    repeated, edited, original = result["values"]["photos"]
+    assert repeated["mask_media_id"] == edited["mask_media_id"] and edited["mask_media_id"]
+    assert repeated["source_media_id"] == edited["source_media_id"] == original["media_id"]
+    assert result["values"]["files"] == 3
     assert not problems(result), problems(result)
