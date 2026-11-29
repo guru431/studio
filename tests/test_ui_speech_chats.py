@@ -1,4 +1,4 @@
-"""Озвучка: несколько записей, голоса, правка и устойчивый плеер на телефоне и компьютере."""
+"""Лента озвучек, просмотр и правка на телефоне и компьютере."""
 import pytest
 
 from fakes import WAV_FAKE
@@ -38,8 +38,11 @@ def test_generation_tabs_and_audio_feed_views(browser, live, width, tmp_path):
         ('wait', "document.querySelector('.section-tabs [data-section=photo][aria-current]')"),
         ('click', '.section-tabs a[data-section=speech]'), ('wait', "document.querySelector('#chip-voice option')"),
         ('type', '#speech-text', 'Проверка ленты аудио.'), ('click', '#speech-go'),
-        ('wait', "document.querySelector('.sp-record audio[src]')"), ('click', '#sp-new'),
-        ('wait', "document.querySelector('#speech-feed[data-view=table]:not([hidden]) .sp-item')"),
+        ('wait', "document.querySelector('#speech-feed[data-view=table] .sp-feed-download[href]')"),
+        ('eval', 'noNewChat', "!document.querySelector('#sp-new')"),
+        ('eval', 'download', "document.querySelector('.sp-feed-download').getAttribute('href')"),
+        ('click', '.sp-feed-card .cell-prompt'), ('wait', "document.querySelector('.sp-record audio[src]')"),
+        ('click', '#sp-viewer .dialog-close'),
         ('click', '#speech-view'), ('click', '#speech-view-tiles'),
         ('eval', 'tiles', "getComputedStyle(document.querySelector('#speech-feed .feed-grid')).display"),
         ('click', '#speech-view'), ('click', '#speech-view-preview'),
@@ -49,6 +52,8 @@ def test_generation_tabs_and_audio_feed_views(browser, live, width, tmp_path):
         ('eval', 'reload', 'location.reload(); true'), ('wait', READY),
         ('wait', "document.querySelector('#speech-feed[data-view=preview] .sp-item')"),
         ('click', '.sp-item'), ('wait', "document.querySelector('.sp-record audio[src]')"),
+        ('click', '.sp-record .sp-repeat'),
+        ('wait', "document.querySelectorAll('.sp-item[data-state=done]').length === 2 && !document.querySelector('#sp-viewer')"),
         *go('settings/speech'), ('wait', "document.querySelector('#voice-add')"),
         ('eval', 'tabs', "[...document.querySelectorAll('.settings-pane .section-tabs a')].map(a => a.textContent)"),
         ('click', '.settings-pane .section-tabs a[data-section=video]'),
@@ -56,12 +61,13 @@ def test_generation_tabs_and_audio_feed_views(browser, live, width, tmp_path):
         ('eval', 'fits', NO_OVERFLOW)], width=width, mobile=width < 760)
     assert not result.get('failed') and not problems(result), result
     values = result['values']
-    assert values['tiles'] == 'grid' and values['fits']
+    assert values['tiles'] == 'grid' and values['fits'] and values['noNewChat']
+    assert values['download'].startswith('/api/media/') and values['download'].endswith('?download=1')
     assert values['tabs'] == ['Фото', 'Видео', 'Аудио']
 
 
 @pytest.mark.parametrize('width', [320, 1280])
-def test_continue_and_edit_speech_chat(browser, live, width):
+def test_generate_and_edit_separate_speech_records(browser, live, width):
     login = f'speech-chat-{width}'
     live.add_user(login)
     choose_other = "document.querySelector('#chip-voice').value = [...document.querySelector('#chip-voice').options].find(o => o.textContent === 'Другой голос').value; true"
@@ -71,33 +77,30 @@ def test_continue_and_edit_speech_chat(browser, live, width):
         *go('speech'), ('wait', "document.querySelectorAll('#chip-voice option').length === 2"),
         ('eval', 'choose', "document.querySelector('#chip-voice').value = [...document.querySelector('#chip-voice').options].find(o => o.textContent === 'Мой голос').value; true"),
         ('type', '#speech-text', 'Первая запись.'), ('click', '#speech-go'),
-        ('wait', "document.querySelector('.sp-record audio[src^=\"/api/media/\"]') && !document.querySelector('#speech-go').disabled"),
-        ('eval', 'first', "(() => { window.firstAudio = document.querySelector('.sp-record audio'); return firstAudio.src; })()"),
-        ('eval', 'time', f"(async () => {{ const m = {API}; const c = (await m.api('GET','/api/speeches/chats')).items[0]; const t = await import('/static/js/time.js'); return [document.querySelector('.sp-feed-card .tr-state').textContent, t.timeOnly(c.created)]; }})()"),
+        ('wait', "document.querySelector('.sp-item[data-state=done]') && !document.querySelector('#speech-go').disabled"),
+        ('eval', 'first', "window.firstId = document.querySelector('.sp-item').dataset.id"),
+        ('eval', 'time', f"(async () => {{ const m = {API}; const c = (await m.api('GET','/api/speeches')).items[0]; const t = await import('/static/js/time.js'); return [document.querySelector('.sp-feed-card .tr-state').textContent, t.timeOnly(c.created)]; }})()"),
         ('eval', 'other', choose_other), ('type', '#speech-text', 'Продолжение.'), ('click', '#speech-go'),
-        ('wait', "document.querySelectorAll('.sp-record audio[src^=\"/api/media/\"]').length === 2 && !document.querySelector('#speech-go').disabled"),
-        ('eval', 'continued', "({rows:document.querySelectorAll('.sp-item').length, voices:[...document.querySelectorAll('.sp-voice-name')].map(n=>n.textContent), kept:firstAudio === document.querySelector('.sp-record audio') && firstAudio.isConnected})"),
-        ('type', '#speech-text', 'Мой черновик'), ('click', '.sp-record .sp-edit'),
+        ('wait', "document.querySelectorAll('.sp-item[data-state=done]').length === 2 && !document.querySelector('#speech-go').disabled"),
+        ('eval', 'separate', f"(async () => {{ const m = {API}; const rows=(await m.api('GET','/api/speeches')).items; return [rows[0].chat_id !== rows[1].chat_id, rows.map(r => r.voice_name)]; }})()"),
+        ('type', '#speech-text', 'Мой черновик'), ('click', '.sp-feed-card:last-child .sp-item'), ('click', '.sp-record .sp-edit'),
         ('wait', "!document.querySelector('#speech-edit-cancel').hidden"),
         ('eval', 'editing', "[document.querySelector('#speech-text').value, document.querySelector('#chip-voice').selectedOptions[0].textContent]"),
         ('click', '#speech-edit-cancel'), ('eval', 'draft', "document.querySelector('#speech-text').value"),
-        ('click', '.sp-record .sp-edit'), ('wait', "!document.querySelector('#speech-edit-cancel').hidden"),
+        ('click', '.sp-feed-card:last-child .sp-item'), ('click', '.sp-record .sp-edit'), ('wait', "!document.querySelector('#speech-edit-cancel').hidden"),
         ('eval', 'replace', "(() => { const t = document.querySelector('#speech-text'); t.value='Исправленная запись.'; t.dispatchEvent(new Event('input', {bubbles:true})); return true; })()"),
         ('eval', 'voice', choose_other), ('click', '#speech-go'),
-        ('wait', "document.querySelector('.sp-text')?.textContent === 'Исправленная запись.' && document.querySelectorAll('.sp-record audio').length === 2 && !document.querySelector('#speech-go').disabled"),
-        ('eval', 'edited', "({texts:[...document.querySelectorAll('.sp-text')].map(n=>n.textContent), voices:[...document.querySelectorAll('.sp-voice-name')].map(n=>n.textContent), src:document.querySelector('.sp-record audio').src, draft:document.querySelector('#speech-text').value})"),
-        ('click', '#sp-new'), ('wait', "!document.querySelector('.sp-record')"),
-        ('click', '.sp-item'),
-        ('wait', "document.querySelectorAll('.sp-record audio').length === 2"),
+        ('wait', "document.querySelectorAll('.sp-item[data-state=done]').length === 2 && !document.querySelector('#speech-go').disabled"),
+        ('eval', 'edited', f"(async () => {{ const m = {API}; const rows=(await m.api('GET','/api/speeches')).items; return {{texts:rows.map(r=>r.text), voices:rows.map(r=>r.voice_name), id:rows[1].id, draft:document.querySelector('#speech-text').value}}; }})()"),
         ('eval', 'fits', NO_OVERFLOW)], width=width, height=900, mobile=width == 320)
     assert not r.get('failed'), r
     v = r['values']
     assert v['time'][0] == v['time'][1]
-    assert v['continued'] == {'rows': 1, 'voices': ['Голос: Мой голос', 'Голос: Другой голос'], 'kept': True}
+    assert v['separate'] == [True, ['Другой голос', 'Мой голос']]
     assert v['editing'] == ['Первая запись.', 'Мой голос'] and v['draft'] == 'Мой черновик'
-    assert v['edited']['texts'] == ['Исправленная запись.', 'Продолжение.']
-    assert v['edited']['voices'] == ['Голос: Другой голос'] * 2
-    assert v['edited']['src'] != v['first'] and v['edited']['draft'] == 'Мой черновик'
+    assert v['edited']['texts'] == ['Продолжение.', 'Исправленная запись.']
+    assert v['edited']['voices'] == ['Другой голос'] * 2
+    assert v['edited']['id'] == v['first'] and v['edited']['draft'] == 'Мой черновик'
     assert v['fits'] and not problems(r), problems(r)
 
 
@@ -106,9 +109,8 @@ FILL = "(() => {{ const t = document.querySelector('#speech-text'); t.value = {0
 
 
 @pytest.mark.parametrize('width', [320, 1280])
-def test_failed_revoice_long_text_new_chat_and_whole_chat_delete(browser, live, width):
-    """Отказ «Озвучить заново» — прежний плеер со словами ошибки, «ошибка» в списке; длинный текст не режется,
-    а закрывает «Озвучить»; «Новый чат» набранное не стирает; «Удалить чат» — весь чат одним окном (04:F4, F11, F12)."""
+def test_failed_revoice_long_text_and_record_delete(browser, live, width):
+    """Отказ «Озвучить заново» оставляет прежний звук. Удаление записи сохраняет черновик."""
     login = f'speech-tidy-{width}'
     live.add_user(login)
     gw = live.gw
@@ -118,27 +120,28 @@ def test_failed_revoice_long_text_new_chat_and_whole_chat_delete(browser, live, 
             *go('settings'), ('wait', "document.querySelector('.settings-nav')"),
             *go('speech'), ('wait', "document.querySelector('#chip-voice option')"),
             ('type', '#speech-text', 'Первая запись.'), ('click', '#speech-go'),
-            ('wait', "document.querySelector('.sp-record audio[src^=\"/api/media/\"]') && !document.querySelector('#speech-go').disabled"),
+            ('wait', "document.querySelector('.sp-item[data-state=done]') && !document.querySelector('#speech-go').disabled"),
+            ('click', '.sp-item'), ('wait', "document.querySelector('.sp-record audio[src]')"),
             ('eval', 'first', "document.querySelector('.sp-record audio').src"),
             ('click', '.sp-record .sp-edit'), ('wait', "!document.querySelector('#speech-edit-cancel').hidden"),
             ('eval', 'replace', FILL.format('Правка записи.')), ('click', '#speech-go'),
-            ('wait', "document.querySelector('.sp-record p.error') && document.querySelector('.sp-item[data-state=error]')"),
+            ('wait', "document.querySelector('.sp-item[data-state=error]')"),
+            ('click', '.sp-item'), ('wait', "document.querySelector('.sp-record p.error')"),
             ('eval', 'failed', "({text: document.querySelector('.sp-text').textContent, src: document.querySelector('.sp-record audio')?.src,"
                                " state: document.querySelector('.sp-feed-card .tr-state').textContent.includes(' · ')})"),
-            ('eval', 'long', FILL.format('я' * (LONG_MAX + 1))),     # длиннее записи — частями; длиннее LONG_MAX — отказ
+            ('click', '#sp-viewer .dialog-close'),
+            ('eval', 'long', FILL.format('я' * (LONG_MAX + 1))),
             ('eval', 'over', "({length: document.querySelector('#speech-text').value.length, go: document.querySelector('#speech-go').disabled,"
                              " words: !document.querySelector('#speech-over').hidden,"
                              " red: document.querySelector('#speech-count').classList.contains('error')})"),
             ('eval', 'short', FILL.format('Набранное')),
-            ('click', '#sp-new'), ('wait', "!document.querySelector('.sp-record')"),
-            ('eval', 'kept', "[document.querySelector('#speech-text').value, document.querySelector('#sp-delete-chat').hidden]"),
             ('click', '.sp-item'),
-            ('wait', "document.querySelector('.sp-record') && !document.querySelector('#sp-delete-chat').hidden"),
+            ('wait', "document.querySelector('.sp-record')"),
             ('eval', 'fits', NO_OVERFLOW),
-            ('click', '#sp-delete-chat'), ('wait', is_open('#sp-delete-chat-dialog')),
-            ('click', '#sp-delete-chat-confirm'),
-            ('wait', "!document.querySelector('.sp-item') && !document.querySelector('.sp-record')"
-                     " && document.querySelector('#sp-delete-chat').hidden")],
+            ('click', '#sp-delete'), ('wait', is_open('#sp-delete-dialog')),
+            ('click', '#sp-delete-confirm'),
+            ('wait', "!document.querySelector('.sp-item') && !document.querySelector('.sp-record')"),
+            ('eval', 'kept', "document.querySelector('#speech-text').value")],
             width=width, height=900, mobile=width == 320)
     finally:
         gw.tts_replies = [(200, WAV_FAKE)]
@@ -146,6 +149,6 @@ def test_failed_revoice_long_text_new_chat_and_whole_chat_delete(browser, live, 
     v = r['values']
     assert v['failed'] == {'text': 'Первая запись.', 'src': v['first'], 'state': True}
     assert v['over'] == {'length': LONG_MAX + 1, 'go': True, 'words': True, 'red': True}
-    assert v['kept'] == ['Набранное', True] and v['fits']
-    assert any(s.startswith('DELETE /api/speeches/chats/') for s in r['sent'])
+    assert v['kept'] == 'Набранное' and v['fits']
+    assert any(s.startswith('DELETE /api/speeches/') for s in r['sent'])
     assert not problems(r), problems(r)

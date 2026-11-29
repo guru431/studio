@@ -264,6 +264,23 @@ def test_speech_chat_link_carries_texts_and_audio_of_ready_records(studio):
     state.DB.execute("DELETE FROM speeches WHERE chat_id = 'sc1'"); assert state.DB.execute("SELECT count(*) FROM chat_shares").fetchone()[0] == 0
 
 
+def test_speech_record_link_only_exposes_the_selected_text_and_audio(studio):
+    uid = owner(studio)
+    _, (first, second) = speech_chat(uid)
+    endpoint = "/api/speeches/s2/share"
+    _, token = create(studio, endpoint)
+    opened = unlock(studio, token).json()
+    assert opened["item"]["kind"] == "speeches"
+    assert [(row["text"], row["file"]["file"]) for row in opened["item"]["records"]] == [("Второй текст", second)]
+    assert studio.c.post("/share/file", json={"access": opened["access"], "file": first}).status_code == 404
+    [listed] = studio.c.get("/api/me/access").json()["shares"]
+    assert (listed["item_kind"], listed["item_id"], listed["title"]) == ("speeches", "s2", "Второй текст")
+    assert studio.c.delete("/api/speeches/s2").status_code == 204
+    assert unlock(studio, token).status_code == 404
+    state.DB.execute("UPDATE speeches SET deleted = NULL WHERE id = 's2'")
+    assert unlock(studio, token).status_code == 200
+
+
 def cancelled_then_voiced(studio) -> str:
     """Чат озвучки `sc9`: первая запись отменена, вторая озвучена; ссылка создана — её токен."""
     uid = owner(studio)

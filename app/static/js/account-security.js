@@ -227,7 +227,7 @@ export function accessBlock(host) {
     const href = s.trashed ? '#/myfiles?trash=1' : s.chat_id ? `#/chat/${encodeURIComponent(s.chat_id)}`
       // переписка Open WebUI: `item_id` — "<учётка>:<чат>"
       : item && s.kind === 'owui' ? `#/owui/${s.item_id.slice(0, s.item_id.indexOf(':'))}/${encodeURIComponent(s.item_id.slice(s.item_id.indexOf(':') + 1))}`
-      : item && s.kind === 'speech' ? `#/speech?chat=${encodeURIComponent(s.item_id)}`   // `item_id` — id чата озвучки
+      : item && s.item_kind === 'speech_chats' ? `#/speech?chat=${encodeURIComponent(s.item_id)}`
       : item ? `#/${s.kind}?id=${encodeURIComponent(s.item_id)}`
         : s.session_id ? `#/code/${s.computer_id}/${encodeURIComponent(s.project)}/${encodeURIComponent(s.session_id)}` : null;
     const info = el('div', { class: 'session-info' },

@@ -2,7 +2,6 @@
 import asyncio
 import json
 import re
-import sqlite3
 from contextlib import closing
 from dataclasses import replace
 
@@ -116,7 +115,8 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
 
 
 @pytest.mark.parametrize("cleaner_server", ["manual-sso"], indirect=True)
-def test_cleaner_uses_studio_when_browser_rejects_cleaner_certificate(live, cleaner_server, monkeypatch, signing_key):
+def test_cleaner_uses_studio_without_contacting_the_browser_untrusted_server(live, cleaner_server, monkeypatch,
+                                                                          signing_key):
     pw = pytest.importorskip("playwright.sync_api")
     executable = find_browser()
     if executable is None:
@@ -145,16 +145,17 @@ def test_cleaner_uses_studio_when_browser_rejects_cleaner_certificate(live, clea
             with engine.new_context(viewport={"width": 1280, "height": 900}) as context:
                 page = context.new_page()
                 page.set_default_timeout(10000)
-                failures = []
-                page.on("requestfailed", lambda request: failures.append(request.failure)
-                        if request.url.startswith(url + "/studio/workspace") else None)
+                external_requests = []
+                page.on("request", lambda request: external_requests.append(request.url)
+                        if request.url.startswith(url + "/") else None)
                 page.goto(live.url + "/#/cleaner")
                 page.locator("#login").fill(login)
                 page.locator("#password").fill("password-123")
                 page.locator("#submit").click()
                 pw.expect(page.locator("#cleaner-manual-new")).to_be_enabled(timeout=8000)
-                assert any("ERR_CERT_AUTHORITY_INVALID" in error for error in failures)
-                pw.expect(page.locator(".cleaner-workspace-frame")).to_have_count(0)
+                pw.expect(page.get_by_role("link", name="Открыть полный интерфейс Cleaner")).to_have_attribute(
+                    "href", url + "/login/studio")
+                pw.expect(page.locator("iframe")).to_have_count(0)
                 page.get_by_label("Название нового чата").fill("Рабочая очистка")
                 page.locator("#cleaner-manual-new").click()
                 page.locator("#cleaner-manual-prompt").fill("Почта test@example.org")
@@ -164,24 +165,34 @@ def test_cleaner_uses_studio_when_browser_rejects_cleaner_certificate(live, clea
                 page.locator(".manual-cleaner").wait_for(state="detached")
                 page.evaluate("location.hash = '#/cleaner'")
                 pw.expect(page.locator(".manual-cleaner-title")).to_have_text("Рабочая очистка")
-                pw.expect(page.locator(".cleaner-workspace-frame")).to_have_count(0)
-                assert len(failures) == 1
+                pw.expect(page.locator("iframe")).to_have_count(0)
+                assert not external_requests
         finally:
             engine.close()
 
 
 @pytest.mark.parametrize("cleaner_server", ["manual-sso"], indirect=True)
 @pytest.mark.parametrize("width", [320, 1280])
-def test_cleaner_workspace_shares_the_native_dialog_and_restores_selection(live, cleaner_server, monkeypatch,
-                                                                   signing_key, tmp_path, width):
+def test_cleaner_api_shares_the_native_dialog_and_restores_selection(live, cleaner_server, monkeypatch,
+                                                                   signing_key, width):
     pw = pytest.importorskip("playwright.sync_api")
     executable = find_browser()
     if executable is None:
         pytest.skip("нужен Chromium")
-    url, _, _ = cleaner_server
+    url, real, _ = cleaner_server
     port = httpx.URL(url).port
     oidc = config.CleanerOidc(live.url, url + "/login/studio/callback", CLIENT_SECRET, signing_key)
     monkeypatch.setattr(state, "CFG", replace(state.CFG, cleaner_oidc=oidc))
+    fallback = live.gw.handler
+
+    async def forward(request):
+        if request.url.port != port:
+            return fallback(request)
+        response = await asyncio.to_thread(real.request, request.method, str(request.url),
+                                           headers=request.headers, content=request.content)
+        return httpx.Response(response.status_code, headers=response.headers, content=response.content)
+
+    monkeypatch.setattr(state.HTTP._transport, "handler", forward)
     login = f"workspace-user-{width}"
     uid = live.add_user(login)
     conn = db.connect(live.db_path)
@@ -199,43 +210,34 @@ def test_cleaner_workspace_shares_the_native_dialog_and_restores_selection(live,
                 page.locator("#login").fill(login)
                 page.locator("#password").fill("password-123")
                 page.locator("#submit").click()
-                frame = page.frame_locator(".cleaner-workspace-frame")
-                frame.locator("body[data-workspace-origin] .side-new").wait_for()
-                frame.locator(".side-new input[name=title]").fill("Общий диалог")
-                frame.locator(".side-new button.primary").click()
-                pw.expect(frame.locator(".conversation h1")).to_have_text("Общий диалог")
+                if width < 760:
+                    page.get_by_role("button", name="Диалоги очистки").click()
+                page.get_by_label("Название нового чата").fill("Общий диалог")
+                page.locator("#cleaner-manual-new").click()
+                pw.expect(page.locator(".manual-cleaner-title")).to_have_text("Общий диалог")
                 pw.expect(page).to_have_url(re.compile(r"#/cleaner/[0-9a-f]{32}$"))
                 chat = page.url.rsplit("/", 1)[1]
-                frame.locator("textarea[name=text]").fill("Почта test@example.org")
-                frame.locator("form[action$='/input'] button").click()
-                pw.expect(frame.locator(".conversation-feed mark").first).to_have_text("<EMAIL_1>")
-                copy = frame.locator(".conversation-feed [data-copy]").first
-                copy.click()
-                pw.expect(copy).to_have_attribute("data-state", "done")
-                frame.locator("a[href*='/items/']").first.click()
-                frame.locator("#original mark").first.wait_for()
-                assert frame.locator("html").evaluate("node => node.scrollWidth <= innerWidth")
+                page.locator("#cleaner-manual-prompt").fill("Почта test@example.org")
+                page.locator("#cleaner-manual-prompt-form button").click()
+                pw.expect(page.locator(".manual-cleaner-sanitized mark")).to_have_text("<EMAIL_1>")
+                assert page.locator("html").evaluate("node => node.scrollWidth <= innerWidth")
                 page.evaluate("location.hash = '#/help'")
-                page.locator(".cleaner-workspace-frame").wait_for(state="detached")
+                page.locator(".manual-cleaner").wait_for(state="detached")
                 page.evaluate("location.hash = '#/cleaner'")
-                pw.expect(frame.locator(".conversation h1")).to_have_text("Общий диалог")
+                pw.expect(page.locator(".manual-cleaner-title")).to_have_text("Общий диалог")
                 pw.expect(page).to_have_url(live.url + f"/#/cleaner/{chat}")
-                with closing(sqlite3.connect(tmp_path / "cleaner.db")) as cleaner, cleaner:
-                    cleaner.execute("UPDATE users SET role='admin' WHERE login=?", (login,))
-                frame.locator(".conversation h1").evaluate("() => location.reload()")
-                frame.locator("a[href='/settings']").click()
-                frame.locator("a[href='/settings/dictionary']").first.wait_for()
-                direct = context.new_page()
-                direct.goto(url + f"/chats/{chat}")
-                assert direct.url.endswith("/login")
-                direct.goto(url + "/login/studio")
+                with page.expect_popup() as popup:
+                    page.get_by_role("link", name="Открыть полный интерфейс Cleaner").click()
+                direct = popup.value
                 direct.locator(f".chat-list a[href='/chats/{chat}']").click()
                 pw.expect(direct.locator(".conversation h1")).to_have_text("Общий диалог")
                 direct.locator(".side-new input[name=title]").fill("Из Cleaner")
                 direct.locator(".side-new button.primary").click()
-                frame.locator("a[href='/chats']").first.click()
-                frame.locator(".chat-list a").get_by_text("Из Cleaner", exact=True).click()
-                pw.expect(frame.locator(".conversation h1")).to_have_text("Из Cleaner")
+                page.locator(".manual-cleaner-actions").get_by_role("button", name="Обновить", exact=True).click()
+                if width < 760:
+                    page.get_by_role("button", name="Диалоги очистки").click()
+                page.locator(".manual-cleaner-list").get_by_text("Из Cleaner", exact=True).click()
+                pw.expect(page.locator(".manual-cleaner-title")).to_have_text("Из Cleaner")
         finally:
             engine.close()
     conn = db.connect(live.db_path)

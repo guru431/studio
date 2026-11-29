@@ -1,16 +1,11 @@
 import { message as serverMessage, tr } from './i18n.js';
-/* Раздел «Аудио» (#/speech): лента с видами «Фото» и «Видео» и отдельный вид выбранного чата.
- *
- * В ленте — чаты по дням и времени начала (идущий, ошибка, отмена — словами); в чате — записи: текст, голос, плеер,
- * «Изменить», «Скачать», «Удалить»; идущая — состояние словами и «Отменить»; «Удалить чат» — весь чат разом.
- * Внизу — поле текста (до LONG_MAX знаков: длиннее записи — частями одного чата, «n / 200 000 · будет N частей»;
+/* Раздел «Аудио» (#/speech): лента отдельных озвучек и окно записи с текстом, плеером и действиями.
+ * Внизу — поле текста (до LONG_MAX знаков: длиннее записи — несколько озвучек, «n / 200 000 · будет N частей»;
  * правка записи — до предела записи PART_MAX; сверх — отказ словами; field.js: «очистить», микрофон)
  * и строка под ним: «модель» (отмеченные модели раздела), «голос», «язык» (Qwen3-TTS и F5-TTS шлюза: #chip-language),
  * счётчик и «Озвучить» справа; у шлюза srvllm — свои голоса по образцу (их заводят в настройках раздела «Аудио»),
  * у внешнего сервиса — имя голоса с подсказками; у инструмента MCP с перечнем голосов (`enum` поля voice) — его
- * голоса группой «имя сервера» рядом с личными. У чата из нескольких записей — «Слушать подряд» (#sp-play-all,
- * speech-read.js chatPlayer), «Скачать одним mp3» (#sp-download-all, GET /api/speeches/chats/<id>/audio) и, пока
- * в нём что-то ждёт или идёт, «Отменить» весь чат (#sp-cancel-chat, POST /api/speeches/chats/<id>/cancel).
+ * голоса группой «имя сервера» рядом с личными.
  * Озвучка — POST /api/speeches, задание на сервере (очередь пользователя: «в очереди · N»); идущие
  * опрашиваются раз в POLL_MS, готовые части идущей можно слушать до склейки (#sp-live).
  * Страницы по PAGE с «Показать ещё» (createPicker, feed.js),
@@ -28,7 +23,7 @@ import { kick } from './jobs.js';
 import { mcpHeaders, schemaLimits, sectionMcp } from './mcp-sections.js';
 import { modelLabel } from './settings.js';
 import { picker } from './picker.js';
-import { chatPlayer } from './speech-read.js';
+import { saveMedia } from './save.js';
 import { shareDialog } from './chat-share.js';
 import { speechFeed } from './speech-feed.js';
 import { el, openDialog, plural, withCard, words } from './ui.js';
@@ -92,12 +87,12 @@ function build(view, ctx) {
   let sending = false;
   let needsVoice = false;
   let sampleId = '', serviceVoice;
-  let shownChat = null;
+  let viewer = null;
+  let card = null;
   let alive = true;
-  const cards = new Map();
-  const records = createPicker({ url: '/api/speeches/chats', size: PAGE, pollMs: POLL_MS, pollSelected: true,
+  const records = createPicker({ url: '/api/speeches', size: PAGE, pollMs: POLL_MS, pollSelected: true,
     running: (i) => RUNNING.has(i.state), paint: paintList,
-    changed: (a, b) => a.detail !== b.detail || JSON.stringify(a.revision) !== JSON.stringify(b.revision),
+    changed: (a, b) => a.state !== b.state || a.detail !== b.detail || a.parts !== b.parts || a.finished !== b.finished,
     show() {
       paintList();
       paintView();
@@ -105,46 +100,33 @@ function build(view, ctx) {
     fail(err) { error.textContent = words(err); } });
   const { refresh } = records;
   let following = 0;
-  function select(id) {
-    following += 1;
-    return records.select(id);
+  async function openRecord(id, opener) {
+    const mine = ++following;
+    await records.select(id);
+    if (!alive || mine !== following || records.current?.id !== id) return;
+    clearViewer();
+    feed.pause();
+    const dialog = openDialog(root, { id: 'sp-viewer', title: tr("Озвучка"), cancelText: tr("Закрыть"),
+      body: [el('div', { class: 'sp-view' }), el('p', { class: 'sp-view-error error', 'aria-live': 'polite' })] });
+    viewer = dialog;
+    dialog.addEventListener('close', () => {
+      if (viewer !== dialog) return;
+      closeViewer();
+      opener?.focus({ preventScroll: true });
+    });
+    paintView();
   }
 
   const feed = speechFeed({
     empty: ctx.hint ? tr("Здесь появятся ваши озвучки") : tr("Напишите или продиктуйте текст внизу и нажмите «Озвучить»."),
     status: (item) => RUNNING.has(item.state) ? withCard(serverMessage(item.detail), item.card)
       : item.state === 'error' ? tr("ошибка") : item.state === 'cancelled' ? tr("отменено") : '',
-    pick: async (id, opener) => {
-      await select(id);
-      if (alive && records.current?.id === id && (document.activeElement === opener || document.activeElement === document.body)) {
-        fresh.focus();
-      }
-    },
+    pick: openRecord,
     more: () => records.more(),
   });
-  const fresh = el('button', { type: 'button', class: 'btn btn-sm', id: 'sp-new' }, icon('plus'), tr("Новый чат"));
-  const dropChat = el('button', { type: 'button', class: 'btn btn-sm btn-danger', id: 'sp-delete-chat', hidden: true },
-    tr("Удалить чат"));
-  const playAll = el('button', { type: 'button', class: 'btn btn-sm', id: 'sp-play-all', hidden: true }, tr("Слушать подряд"));
-  const downloadAll = el('button', { type: 'button', class: 'btn btn-sm', id: 'sp-download-all', hidden: true },
-    tr("Скачать одним mp3"));
-  const cancelChat = el('button', { type: 'button', class: 'btn btn-sm', id: 'sp-cancel-chat', hidden: true },
-    tr("Отменить"));
-  const share = el('button', { type: 'button', class: 'btn btn-sm', id: 'sp-share', hidden: true }, tr("Поделиться"));
-  share.addEventListener('click', () => {
-    const chat = records.current;
-    if (!chat) return;
-    const first = chat.items.find((i) => i.state === 'done' && i.media_id);
-    shareDialog(view, `/api/speeches/chats/${encodeURIComponent(chat.id)}/share`, (first?.text || '').slice(0, 80),
-      api, { kind: 'speech_chats' });
-  });
-  const chainBox = el('div', { class: 'read-box', id: 'sp-chain' });
-  let chain = null;              // «Слушать подряд» показанного чата: { box, stop }
-  const head = el('header', { class: 'head' }, el('h1', {}, NAMES.speech),
+  const head = el('header', { class: 'head media-head' }, el('h1', { class: 'sr' }, NAMES.speech),
     el('div', { class: 'head-tools' }, feed.control));
-  const toolbar = el('div', { class: 'sp-toolbar' }, fresh, playAll, downloadAll, cancelChat, share, dropChat);
   const error = el('p', { class: 'error speech-error', 'aria-live': 'polite' });
-  const body = el('div', { class: 'tr-view sp-view' });
 
   // без maxlength: вставка длинного текста не режется молча — сверх TEXT_MAX счётчик красный, «Озвучить» закрыта словами
   const text = el('textarea', { id: 'speech-text', rows: '1', 'aria-label': tr("Текст для озвучки"),
@@ -182,7 +164,7 @@ function build(view, ctx) {
     el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, mcp.control, modelView.wrap, mcpModelView.wrap,
       voiceBox, addVoice, langView.wrap, mcp.fields, count, cancelEdit), go));
   const nativeHint = ctx.hint?.('hint-bar');
-  const root = el('div', { class: 'speech' }, head, toolbar, chainBox, feed.node, body, error, mcp.output, nativeHint || form);
+  const root = el('div', { class: 'speech' }, head, feed.node, error, mcp.output, nativeHint || form);
   view.append(root);
   const draft = sectionDraft('speech', text);
   paintCount();
@@ -323,10 +305,8 @@ function build(view, ctx) {
   }
 
   function paintBusy() {
-    fresh.disabled = cancelEdit.disabled = sending || mcp.busy;
-    addVoice.disabled = fresh.disabled;
-    attach.disabled = fresh.disabled;
-    go.disabled = needsVoice || fresh.disabled || text.value.length > limit();
+    cancelEdit.disabled = addVoice.disabled = attach.disabled = sending || mcp.busy;
+    go.disabled = needsVoice || sending || mcp.busy || text.value.length > limit();
   }
 
   function paintCount() {
@@ -338,7 +318,7 @@ function build(view, ctx) {
       + (parts > 1 ? ` · ${tr("будет {0} {1}", parts, plural(parts, [tr("часть"), tr("части"), tr("частей")]))}` : '');
     count.classList.toggle('muted', !long);
     count.classList.toggle('error', long);
-    over.textContent = tr("Текст длиннее {0} знаков — сократите его или разделите на несколько записей чата.", grouped(max));
+    over.textContent = tr("Текст длиннее {0} знаков — сократите его или разделите на несколько записей.", grouped(max));
     over.hidden = !long;
     paintBusy();
   }
@@ -370,48 +350,15 @@ function build(view, ctx) {
       body: [el('p', {}, tr("Текст и звук уйдут в корзину на 14 дней — оттуда их можно вернуть.")), fail] });
     yes.addEventListener('click', async () => {
       yes.disabled = true;
-      const navigation = following;
       try {
-        await api('DELETE', `/api/speeches/${item.id}`);
+        await api('DELETE', `/api/speeches/${encodeURIComponent(item.id)}`);
         dialog.close();
         if (editing?.id === item.id) endEdit();
-        const cid = records.current?.id;
-        const remaining = records.current?.items.some((i) => i.id !== item.id);
-        const selected = cid === item.chat_id && following === navigation;
-        if (selected) records.forget(cid);
-        await records.load();
-        if (selected && following === navigation && remaining) await select(cid);
-        else if (selected && following === navigation) {
-          paintList();
-          paintView();
+        if (records.current?.id === item.id) {
+          viewer?.close();
+          records.forget(item.id);
         }
-      } catch (err) {
-        fail.textContent = words(err);
-        yes.disabled = false;
-      }
-    });
-  }
-
-  /* Весь чат — одним подтверждением; идущие записи сервер не удаляет (409 словами в окне). */
-  function confirmDeleteChat(chat) {
-    const fail = el('p', { class: 'error' });
-    const yes = el('button', { type: 'button', class: 'btn btn-danger solid', id: 'sp-delete-chat-confirm' }, tr("Удалить"));
-    const dialog = openDialog(root, { id: 'sp-delete-chat-dialog', title: tr("Удалить чат озвучки?"), actions: [yes],
-      body: [el('p', {}, tr("Все записи чата ({0}) уйдут в корзину на 14 дней — оттуда их можно вернуть.", chat.items.length)), fail] });
-    yes.addEventListener('click', async () => {
-      yes.disabled = true;
-      const navigation = following;
-      try {
-        await api('DELETE', `/api/speeches/chats/${encodeURIComponent(chat.id)}`);
-        dialog.close();
-        if (editing && chat.items.some((i) => i.id === editing.id)) endEdit();
-        const selected = records.current?.id === chat.id && following === navigation;
-        if (selected) records.forget(chat.id);
         await records.load();
-        if (selected && following === navigation) {
-          paintList();
-          paintView();
-        }
       } catch (err) {
         fail.textContent = words(err);
         yes.disabled = false;
@@ -478,11 +425,12 @@ function build(view, ctx) {
   }
 
   async function startEdit(item) {
+    const dialog = viewer;
     await choicesReady;
-    if (!alive || records.current?.id !== item.chat_id || fresh.disabled) return;
+    if (!alive || !dialog?.open || viewer !== dialog || records.current?.id !== item.id || cancelEdit.disabled) return;
     let source;
     try { source = mcp.selection(); }
-    catch (err) { error.textContent = words(err); return; }
+    catch (err) { dialog.querySelector('.sp-view-error').textContent = words(err); return; }
     if (!editing) editing = { draft: text.value, model: modelPick.value,
       source, mcpModel: mcpModelPick.value, voice: voiceBox.querySelector('#chip-voice')?.value, language: langPick.value };
     if (item.mcp) {
@@ -502,32 +450,43 @@ function build(view, ctx) {
     editNote.hidden = false;
     cancelEdit.hidden = false;
     go.textContent = tr("Озвучить заново");
+    closeViewer();
     text.focus();
   }
 
-  function paintItem(item, index) {
-    let card = cards.get(item.id);
+  function paintView() {
+    const item = records.current;
+    const dialog = viewer;
+    if (!dialog?.open || !item || (card && card.box.dataset.id !== item.id)) return;
+    const body = dialog.querySelector('.sp-view');
+    const fail = dialog.querySelector('.sp-view-error');
     if (!card) {
       card = { box: el('article', { class: 'sp-record', 'data-id': item.id }), busy: null, stamp: '' };
-      cards.set(item.id, card);
+      body.append(card.box);
     }
     const editable = item.mcp ? !!mcp.option(`${item.mcp.server_id}:${item.mcp.tool}`) : !ctx.hint;
-    const stamp = JSON.stringify([item.text, item.voice_name, item.state, item.media_id, item.model, editable]);
+    const stamp = JSON.stringify([item.text, item.voice_name, item.state, item.media_id, item.model, editable,
+      RUNNING.has(item.state) ? null : item.detail, item.mcp?.protected]);
     if (stamp === card.stamp) {
       if (card.busy) busyBlock(card.busy, item, {});
       if (item.parts > 0) {
         const box = liveAudio(item);
         if (!box.isConnected) card.box.insertBefore(box, card.box.lastChild);
       }
-      return card.box;
+      return;
     }
     card.stamp = stamp;
+    if (!RUNNING.has(item.state) && live) {
+      live.audio.pause();
+      live = null;
+    }
     card.box.querySelectorAll('audio').forEach((a) => a.pause());
     const nodes = [el('p', { class: 'sp-text' }, item.text),
-      el('p', { class: 'muted small sp-voice-name' }, tr("Голос: {0}", item.voice_name || item.voice))];
+      el('p', { class: 'muted small sp-voice-name' }, tr("Голос: {0}", item.voice_name || item.voice)),
+      item.model ? el('p', { class: 'muted small' }, tr("Модель: {0}", modelLabel(item.model))) : null].filter(Boolean);
     const acts = el('div', { class: 'tr-acts' });
-    card.busy = RUNNING.has(item.state) ? busyBlock(card.busy, item, { id: index ? `sp-cancel-${item.id}` : 'sp-cancel',
-      url: '/api/speeches', fail: (err) => { error.textContent = words(err); }, after: refresh }) : null;
+    card.busy = RUNNING.has(item.state) ? busyBlock(card.busy, item, { id: 'sp-cancel',
+      url: '/api/speeches', fail: (err) => { fail.textContent = words(err); }, after: refresh }) : null;
     if (card.busy) {
       nodes.push(card.busy.box);
       if (item.parts > 0) nodes.push(liveAudio(item));
@@ -537,28 +496,36 @@ function build(view, ctx) {
       if (item.media_id) {
         nodes.push(el('audio', { class: 'sp-audio', controls: true, preload: 'metadata',
           src: `/api/media/${encodeURIComponent(item.media_id)}` }));
-        const save = el('button', { type: 'button', class: 'btn btn-sm', id: index ? `sp-download-${item.id}` : 'sp-download' },
-          tr("Скачать mp3"));
-        save.addEventListener('click', () => {
-          el('a', { href: `/api/media/${encodeURIComponent(item.media_id)}?download=1`, download: '' }).click();
-        });
+        const save = el('button', { type: 'button', class: 'btn btn-sm', id: 'sp-download' }, tr("Скачать mp3"));
+        save.addEventListener('click', () => saveMedia(item.media_id, dialog));
         acts.append(save);
+        if (item.state === 'done' && !item.mcp?.protected) {
+          const share = el('button', { type: 'button', class: 'btn btn-sm', id: 'sp-share' }, tr("Поделиться"));
+          share.addEventListener('click', () => shareDialog(dialog, `/api/speeches/${encodeURIComponent(item.id)}/share`,
+            item.text.slice(0, 80), api, { kind: 'speeches' }));
+          acts.append(share);
+        }
       }
     }
     if (!RUNNING.has(item.state)) {
-      if (item.state === 'error' || item.state === 'cancelled') {
+      if (editable || item.state === 'error' || item.state === 'cancelled') {
         const repeat = el('button', { type: 'button', class: 'btn btn-sm sp-repeat' }, tr("Повторить"));
         repeat.addEventListener('click', async () => {
           repeat.disabled = true;
-          error.textContent = '';
+          fail.textContent = '';
           try {
-            await api('PATCH', `/api/speeches/${item.id}`, {
+            const done = item.state === 'done';
+            await api(done ? 'POST' : 'PATCH', done ? '/api/speeches' : `/api/speeches/${encodeURIComponent(item.id)}`, {
               text: item.text, voice: item.voice, connection_id: item.connection_id, model: item.model, language: item.language,
             }, { headers: mcpHeaders(item.mcp) });
             kick();
             await refresh();
+            if (done && dialog.open) {
+              dialog.close();
+              feed.node.scrollTop = 0;
+            }
           } catch (err) {
-            error.textContent = words(err);
+            fail.textContent = words(err);
           } finally {
             repeat.disabled = false;
           }
@@ -570,86 +537,30 @@ function build(view, ctx) {
         edit.addEventListener('click', () => startEdit(item));
         acts.append(edit);
       }
-      const del = el('button', { type: 'button', class: 'btn btn-sm btn-danger', id: index ? `sp-delete-${item.id}` : 'sp-delete' },
+      const del = el('button', { type: 'button', class: 'btn btn-sm btn-danger', id: 'sp-delete' },
         tr("Удалить"));
       del.addEventListener('click', () => confirmDelete(item));
       acts.append(del);
     }
     nodes.push(acts);
     keep(card.box, nodes);
-    return card.box;
   }
 
-  function paintView() {
-    const chat = records.current;
-    if (shownChat !== chat?.id) {
-      endEdit();
-      shownChat = chat?.id;
-      stopChain();
-      if (chat) feed.pause();
-    }
-    feed.node.hidden = feed.control.hidden = !!chat;
-    body.hidden = !chat;
-    dropChat.hidden = !chat;
-    const items = chat?.items || [];
-    playAll.hidden = items.length < 2;
-    downloadAll.hidden = items.length < 2 || !items.some((i) => i.media_id && !RUNNING.has(i.state));
-    cancelChat.hidden = items.length < 2 || !items.some((i) => RUNNING.has(i.state));
-    // ссылка — снимок готовых озвучек (chat_shares `speech_chats`): пока что-то идёт, сервер ответит 409 `running`
-    share.hidden = !items.some((i) => i.state === 'done' && i.media_id) || items.some((i) => RUNNING.has(i.state) || i.mcp?.protected);
-    if (live && !items.some((i) => i.id === live.id && RUNNING.has(i.state))) {
-      live.audio.pause();
-      live = null;
-    }
-    const ids = new Set(items.map((i) => i.id));
-    for (const [id, card] of cards) if (!ids.has(id)) {
-      card.box.querySelectorAll('audio').forEach((a) => a.pause());
-      cards.delete(id);
-    }
-    keep(body, items.map(paintItem));
+  function clearViewer() {
+    const dialog = viewer;
+    viewer = null;
+    dialog?.querySelectorAll('audio').forEach(audio => audio.pause());
+    if (dialog?.open) dialog.close();
+    card = live = null;
   }
 
-  /* озвучить; «Новый чат» набранное не стирает (правка записи — возвращает свой черновик) и черновик не трогает:
-   * поле остаётся на экране и под защитой от автоперезагрузки (draft.save — только при уходе из раздела) */
-  fresh.addEventListener('click', () => {
+  function closeViewer() {
     following += 1;
-    endEdit();
+    clearViewer();
     records.deselect();
-    error.textContent = '';
     paintList();
-    paintView();
-    text.focus();
-  });
-  dropChat.addEventListener('click', () => { if (records.current) confirmDeleteChat(records.current); });
-  function stopChain() {
-    chain?.stop();
-    chain = null;
-    chainBox.replaceChildren();
   }
-  // записи чата по порядку в одном плеере; ещё идущие играют, когда будут готовы
-  playAll.addEventListener('click', () => {
-    if (!records.current) return;
-    stopChain();
-    chain = chatPlayer(records.current.id, { download: false, cancel: false });
-    chainBox.replaceChildren(chain.box);
-  });
-  // весь чат: ждущие части снимаются, идущая останавливается (длинный текст — до 100 записей)
-  cancelChat.addEventListener('click', async () => {
-    if (!records.current) return;
-    cancelChat.disabled = true;
-    try {
-      await api('POST', `/api/speeches/chats/${encodeURIComponent(records.current.id)}/cancel`);
-      kick();
-      await refresh();
-    } catch (err) {
-      error.textContent = words(err);
-    } finally {
-      cancelChat.disabled = false;
-    }
-  });
-  downloadAll.addEventListener('click', () => {
-    if (records.current) el('a', { href: `/api/speeches/chats/${encodeURIComponent(records.current.id)}/audio`, download: '' }).click();
-  });
+
   text.addEventListener('input', paintCount);
   async function importText([file]) {
     if (!file || attach.disabled) return;
@@ -716,7 +627,6 @@ function build(view, ctx) {
     paintBusy();
     const raw = text.value;
     const edited = editing?.id;
-    const cid = records.current?.id;
     const navigation = following;
     try {
       const { connection_id: connectionId, model } = chosen();
@@ -731,20 +641,18 @@ function build(view, ctx) {
         if (mcpModel) source.arguments.model = mcpModel;
         submittedVoice = voiceBox.hidden ? '' : voice;
       }
-      const created = await api(edited ? 'PATCH' : 'POST', edited ? `/api/speeches/${edited}` : '/api/speeches', { text: value, voice: submittedVoice,
-        ...(cid ? { chat_id: cid } : {}),
+      await api(edited ? 'PATCH' : 'POST', edited ? `/api/speeches/${encodeURIComponent(edited)}` : '/api/speeches', { text: value, voice: submittedVoice,
         ...(model ? { connection_id: connectionId, model } : {}),
         ...(langView.wrap.hidden ? {} : { language: langPick.value }) }, { headers: mcpHeaders(source) });
       draft.sent(raw);                 // ушли из раздела до ответа — озвученный текст черновиком не вернётся
       kick();
-      if (alive && following === navigation && records.current?.id === cid && text.value === raw && editing?.id === edited) {
+      if (alive && text.value === raw && editing?.id === edited) {
         if (edited) endEdit();
         else setText('');
       }
-      await records.load();
-      if (alive && following === navigation && records.current?.id === cid) {
-        await select(created.chat_id);
-        cards.get(created.id)?.box.scrollIntoView({ block: 'nearest' });
+      await refresh();
+      if (alive && following === navigation && !edited) {
+        feed.node.scrollTop = 0;
       }
     } catch (err) {
       error.textContent = words(err);
@@ -753,7 +661,6 @@ function build(view, ctx) {
       paintBusy();
     }
   });
-  paintView();
   const choicesReady = loadChoices();
   /** Список и ?id «В работе»: выбрать озвучку, ?id из адреса убрать — при сборке и при переходе внутри
    * раздела (update; список заново — запись могла начаться на другом устройстве). */
@@ -762,13 +669,10 @@ function build(view, ctx) {
     records.load();
     if (!wanted && !chat) return;
     history.replaceState(history.state, '', '#/speech');
-    if (chat) {                    // ?chat=<chat_id> — «Открыть запись» ссылки чата озвучки («Доступы и ссылки»)
-      select(chat);
-      return;
-    }
     try {
-      const item = await api('GET', `/api/speeches/${encodeURIComponent(wanted)}`);
-      if (alive && mine === following) select(item.chat_id);
+      // Старые ссылки из «Доступов и ссылок» открывают первую запись сохранённой группы.
+      const id = wanted || (await api('GET', `/api/speeches/chats/${encodeURIComponent(chat)}`)).items[0]?.id;
+      if (id && alive && mine === following) await openRecord(id);
     } catch (err) {
       if (alive && mine === following) error.textContent = words(err);
     }
@@ -780,14 +684,11 @@ function build(view, ctx) {
     destroy() {
       alive = false;
       mcp.destroy();
-      following += 1;
       if (editing) setText(editing.draft);
       draft.save();
+      closeViewer();
       records.stop();
       feed.pause();
-      stopChain();
-      if (live) live.audio.pause();
-      for (const card of cards.values()) card.box.querySelectorAll('audio').forEach((a) => a.pause());
     },
   };
 }

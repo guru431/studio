@@ -86,7 +86,9 @@ def test_repeat_and_more_variants_of_a_clip(browser, live, ready_clips, width):
         ("wait", clips("done", 1)),
         ("eval", "fits", NO_OVERFLOW),
         ("eval", "acts", f"[...document.querySelectorAll('{CLIP} .video-acts .btn')].map(b => b.textContent)"),
-        ("click", f"{CLIP} .card-repeat"), ("wait", clips("done", 2)),
+        ("click", f"{CLIP} .card-viewer"), ("wait", is_open("#video-viewer")),
+        *viewer_details(width, "#video-viewer"),
+        ("click", "#video-viewer .act-repeat"), ("wait", clips("done", 2)),
         ("click", f"{CLIP} .card-variants"), ("wait", is_open("#video-variants-dialog")),
         set_value("#video-variants-count", "3"), ("click", "#video-variants-go"),
         ("wait", f"{clips('done', 5)} && !{is_open('#video-variants-dialog')}"),
@@ -97,7 +99,7 @@ def test_repeat_and_more_variants_of_a_clip(browser, live, ready_clips, width):
     assert not r.get("failed"), r
     v = r["values"]
     assert v["fits"] and v["fitsAfter"] and v["error"] == ""
-    assert v["acts"][-4:] == ["Скачать", "Повторить", "Ещё варианты", "Удалить"]
+    assert v["acts"] == ["Промпты", "Открыть", "Скачать", "Ещё варианты", "Удалить"]
     forms = live.gw.video_forms[v0:]
     assert len(forms) == 5
     seeds = [f[0].pop("seed") for f in forms]
@@ -269,7 +271,10 @@ def test_repeat_and_variants_by_touch_in_webkit(webkit, live, ready_clips, width
         until(page, "document.querySelector('#video-source img')?.naturalWidth === 48")
         page.locator("#video-go").tap()
         until(page, clips("done", 1))
-        page.locator(f"{CLIP} .card-repeat").tap()
+        page.locator(f"{CLIP} .card-viewer").tap()
+        if page.locator("#video-viewer .viewer-details-toggle").is_visible():
+            page.locator("#video-viewer .viewer-details-toggle").tap()
+        page.locator("#video-viewer .act-repeat").tap()
         until(page, clips("done", 2))
         page.locator(f"{CLIP} .card-variants").first.tap()
         page.locator("#video-variants-count").select_option("2")

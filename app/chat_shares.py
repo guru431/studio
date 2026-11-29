@@ -77,11 +77,12 @@ PUBLIC_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
 #: (db.SHARES_69), запись в корзине — `LIVE`
 ITEMS = {"transcripts": ("transcribe", "/api/transcripts"), "translations": ("translate", "/api/translate"),
          "scans": ("ocr", "/api/ocr"), "images": ("photo", "/api/images"), "videos": ("video", "/api/videos"),
+         "speeches": ("speech", "/api/speeches"),
          # чат «Озвучки» (шаг 82): группа записей с одним `speeches.chat_id`, `item_id` — этот chat_id
          "speech_chats": ("speech", "/api/speeches/chats")}
 #: своя запись не из корзины, иначе 404 (`_row` раздела; у чата «Озвучки» — его записи)
 _ROWS = {"transcripts": transcripts._row, "translations": translate._row, "scans": ocr._row, "images": images.share_row,
-         "videos": videos.share_row, "speech_chats": speeches._chat_rows}
+         "videos": videos.share_row, "speeches": speeches._row, "speech_chats": speeches._chat_rows}
 GALLERY_FEEDS = {"images": images.MCP_PHOTOS, "videos": videos.MCP_VIDEOS}
 #: переписка Open WebUI (шаг 82, owui_share.py): свой `item_kind`, а не вид «как у Агентов» — прежний код (откат) его
 #: не знает и ссылку не открывает; `item_id` — "<owui_accounts.id>:<id чата>"
@@ -540,6 +541,8 @@ def _shareable_row(kind, uid, item_id):
     row = _ROWS[kind](uid, item_id)
     if kind == "translations" and row["mcp_share_blocked"]:
         raise _refuse(409, "protected", "Перевод защищённого источника нельзя открыть по ссылке")
+    if kind == "speeches":
+        mcp_sections.require_media_share(row)
     if kind in GALLERY_FEEDS and "mcp_server_id" in row.keys() and state.DB.execute(
         "SELECT 1 FROM mcp_servers WHERE id = ? AND protected = 1", (row["mcp_server_id"],)
     ).fetchone():
@@ -580,15 +583,17 @@ async def item_snapshot(uid: int, kind: str, item_id: str, source: bool = False)
         mcp_sections.require_media_share(row)
         item["pages"] = [{"n": p["n"], "state": p["state"], "text": p["text"]} for p in ocr._page_list(item_id)]
         title, attach = row["name"], row["source_media_id"]
-    elif kind == "speech_chats":
-        for speech_row in row:
-            mcp_sections.require_media_share(speech_row)
-        if any(r["state"] not in speeches.TERMINAL for r in row):
+    elif kind in ("speeches", "speech_chats"):
+        speech_rows = [row] if kind == "speeches" else row
+        if kind == "speech_chats":
+            for speech_row in speech_rows:
+                mcp_sections.require_media_share(speech_row)
+        if any(r["state"] not in speeches.TERMINAL for r in speech_rows):
             raise _not_ready("дождитесь озвучки или отмените её")
         records = [{"text": r["text"], "voice": r["voice_name"] or r["voice"], "duration": r["duration"], "file": shown}
-                   for r in row if r["state"] == "done" and (shown := _media(uid, r["media_id"]))]
+                   for r in speech_rows if r["state"] == "done" and (shown := _media(uid, r["media_id"]))]
         if not records:
-            raise _not_ready("в чате ещё нет готовых озвучек")
+            raise _not_ready("озвучка ещё не готова" if kind == "speeches" else "в чате ещё нет готовых озвучек")
         item["records"] = records
         title = records[0]["text"][:80]
     else:
@@ -667,6 +672,7 @@ _ALIVE = {**{t: f"s.item_id IN (SELECT id FROM {t} WHERE deleted IS NULL)"
                  f" OR EXISTS (SELECT 1 FROM ({feed}) v WHERE v.user_id = s.user_id AND v.media_id = s.item_id"
                  " AND NOT EXISTS (SELECT 1 FROM mcp_servers p WHERE p.id = v.server_id AND p.protected = 1)))")
              for t, feed in GALLERY_FEEDS.items()},
+          "speeches": "s.item_id IN (SELECT id FROM speeches WHERE deleted IS NULL AND user_id = s.user_id)",
           "speech_chats": "s.item_id IN (SELECT chat_id FROM speeches WHERE deleted IS NULL AND user_id = s.user_id)",
           OWUI: "CAST(substr(s.item_id, 1, instr(s.item_id, ':') - 1) AS INTEGER) IN"
                 " (SELECT id FROM owui_accounts WHERE user_id = s.user_id)"}

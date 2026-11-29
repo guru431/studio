@@ -247,13 +247,6 @@ body.shell { display:flex; height:calc(100 * var(--dvh)); min-height:0; overflow
 .view-loading { margin: auto; color: var(--text-2); }
 /* фокус переходов оболочки (app.js announce) — на заголовке раздела, без рамки: это не элемент управления */
 #view:focus, #view h1[tabindex="-1"]:focus { outline: none; }
-.cleaner-workspace { display: flex; flex: 1; flex-direction: column; min-height: 0; }
-.cleaner-workspace-frame { display: block; flex: 1; width: 100%; min-height: 0; border: 0;
-  color-scheme: inherit; background: var(--surface-0); }
-@media (max-width: 760px) {
-  /* Cleaner has its own toolbar. Leave the Studio controls above it. */
-  .cleaner-workspace { padding-top: calc(48px + env(safe-area-inset-top, 0px)); }
-}
 #avatar, .jobs-toggle, .search-toggle, .myfiles-toggle, .refresh-toggle { position: relative; width: var(--h-icon); height: var(--h-icon); border-radius: 50%; border: 1px solid var(--line); background: var(--surface-3);
   font-weight: 600; font-size:var(--fs-sm); display: grid; place-items: center; padding: 0; }
 #avatar[aria-expanded="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -494,15 +487,19 @@ button[data-mcp-state]:not(.pick-trigger)::after, .pick-trigger[data-mcp-state]:
   .head { padding-top: calc(10px + env(safe-area-inset-top, 0px)); padding-right: calc(var(--fixed-icons-w) + var(--space-6)); }
   /* в режиме выделения «✕ Выбрано N» и кнопки вида не помещаются слева от значков — вторая строка */
   [data-selecting] .head { flex-wrap: wrap; row-gap: var(--space-3); }
-  :is(.photo, .video, .speech) .head { flex-wrap: wrap; row-gap: var(--space-3); }
-  :is(.photo, .video, .speech) .head h1 { flex-shrink: 0; }
-  /* На самых узких экранах заголовок занимает первую строку, а кнопка вида идёт без стрелки. */
+  .media-head .head-tools { margin-left: 0; }
+  /* На самых узких экранах три действия ленты помещаются слева от служебных кнопок. */
+  @media (max-width: 400px) {
+    .media-head { padding-left: var(--space-5); }
+    .media-head .head-tools { gap: var(--space-2); }
+    .media-head .head-tools .icon-btn { width: 32px; min-width: 0; }
+    .media-head .view-toggle svg.caret { display: none; }
+  }
   @media (max-width: 360px) {
     :root { --fixed-icon-step: 36px; }
     .head { gap: var(--space-3); padding-right: calc(var(--fixed-icons-w) + var(--space-4)); }
     .head .view-toggle { width: var(--h-icon); }
     .head .view-toggle svg.caret { display: none; }
-    :is(.photo, .video, .speech) .head h1 { flex-basis: 100%; }
     .head-tools { gap: var(--space-3); }
   }
   /* шапка, что прокручивается с разделом (профиль, панель), — на месте: иначе блоки шли бы под аватар */
@@ -709,11 +706,9 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
   .tr-content { flex: 1; min-height: 0; overflow: auto; }
   .transcribe > .split-main > .mcp-run { flex: 0 1 auto; }
 }
-@media (max-width: 760px) { :is(.transcribe, .ocr) .head { flex-wrap: wrap; } }
-@media (max-width: 400px) {
-  :is(.transcribe, .ocr) .head { margin-top: calc(var(--h-icon) + var(--space-3));
-    padding-right: var(--space-7); }
-}
+.recognition-title { width: 100%; max-width: 820px; margin: var(--space-7) auto 0; padding: 0 var(--space-7);
+  font-size: var(--title-font); overflow-wrap: anywhere; }
+@media (min-width: 761px) { .head.recognition-head { display: contents; } }
 .tr-composer:not(:has(> :not([hidden]))) { display: none; }
 .tr-composer :is(.tr-rec, .tr-sending) { margin: 0; }
 .tr-composer .ctl-chip > svg.ico { width: 1lh; height: 1lh; }
@@ -757,19 +752,16 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 @media (hover: hover) { .tr-seek:hover { color: var(--accent); } }
 .sp-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 .sp-record { display: flex; flex-direction: column; gap: var(--space-4); }
-.sp-record + .sp-record { margin-top: var(--space-7); padding-top: var(--space-7); border-top: 1px solid var(--border); }
 .sp-voice-name { margin: 0; overflow-wrap: anywhere; }
 .sp-audio { width: 100%; }
-.sp-toolbar { display: flex; flex: none; flex-wrap: wrap; gap: var(--space-4); padding: var(--space-4) var(--space-7); }
-/* «Прочитать» (speech-read.js): проигрыватель под кнопками ответа, перевода и скана; «Слушать подряд» чата озвучки */
+/* «Прочитать» (speech-read.js): проигрыватель под кнопками ответа, перевода и скана. */
 .read-box:empty, .msg-read:empty { display: none; }
 .read-player { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-4); }
 .read-player p { margin: 0; }
 .read-download { align-self: flex-start; }
-#sp-chain { flex: none; padding: 0 var(--space-7); }
-.sp-item[data-state="error"] .tr-state { color: var(--danger); }
+.sp-feed-card:has(.sp-item[data-state="error"]) .tr-state { color: var(--danger); }
 #speech-over { margin: 0; }
-.speech .sp-view { flex: 1; min-height: 0; overflow: auto; }
+.sp-view-error:empty { display: none; }
 .speech > .composer { flex-shrink: 1; }
 .sp-voice { display: inline-flex; align-items: center; gap: var(--space-3); min-width: 0; }
 #speech-count { display: flex; align-items: center; min-height: var(--h-icon); }
@@ -1712,11 +1704,6 @@ label.chip { cursor: pointer; }
 /* ---- вид ленты фото и видео (views.js; data-view ленты): превью, плитка, таблица ---- */
 
 .view-pick { flex: none; }
-/* чип модели шапки (views.modelFilter): подпись сжимается до многоточия */
-.feed-model { flex: 0 1 auto; min-width: 0; }
-.feed-model[hidden] { display: none; }
-.feed-model .ctl-chip { max-width: 180px; }
-.feed-model .chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .view-toggle { width: auto; grid-auto-flow: column; gap: var(--space-1); padding: 0 var(--space-3); }
 .view-toggle svg.caret { width: 12px; height: 12px; }
 .view-toggle[aria-expanded="true"] { background: var(--surface-2); color: var(--text-1); }
@@ -1734,7 +1721,7 @@ label.chip { cursor: pointer; }
 /* таблица: строка на запись, столбцы — по --row-cols раздела, заголовки прилипают сверху */
 .photo-feed { --row-cols: 46px minmax(0, 1fr) 84px 96px 124px 124px 34px; }
 .video-feed { --row-cols: 46px minmax(0, 1fr) 150px 124px 140px 72px; }
-.speech-feed { --row-cols: 46px minmax(0, 1fr) minmax(90px, 1fr) minmax(80px, 1fr); }
+.speech-feed { --row-cols: 46px minmax(0, 1fr) minmax(90px, 1fr) minmax(80px, 1fr) var(--h-icon); }
 .feed-head { display: none; }
 [data-view="table"] > .feed-head { display: grid; position: sticky; top: 0; z-index: var(--z-sticky); padding: var(--space-3) var(--space-2); background: var(--surface-0);
   border-bottom: 1px solid var(--line); color: var(--text-2); font-size:var(--fs-xs); }
@@ -1771,29 +1758,29 @@ label.chip { cursor: pointer; }
 }
 
 .sp-item { position: static; padding: 0; border: 0; color: var(--accent); }
-.sp-item::after { content: ""; position: absolute; inset: 0; }
+.feed-open-row { cursor: pointer; }
+.viewer-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (hover: hover) { [data-view="table"] .feed-open-row:hover { background: var(--surface-1); } }
 .speech-feed .tr-state { white-space: normal; overflow: visible; }
 .speech-feed:not([data-view="table"]) .sp-feed-card { display: flex; flex-direction: column; gap: var(--space-3);
   padding: var(--space-5); }
 .speech-feed:not([data-view="table"]) .sp-item { width: 100%; aspect-ratio: 2 / 1; border-radius: var(--r-control); }
 .speech-feed:not([data-view="table"]) .sp-item .ico { width: 28px; height: 28px; }
 .speech-feed:not([data-view="table"]) .cell-meta { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); }
+.sp-feed-download { color: var(--text-2); }
+.speech-feed:not([data-view="table"]) .cell-act { position: absolute; top: var(--space-5); right: var(--space-5); }
 .speech-feed:not([data-view="preview"]) .sp-preview-audio { display: none; }
 .speech-feed[data-view="preview"] .sp-item { aspect-ratio: 3 / 1; }
 .speech-feed[data-view="preview"] .cell-prompt { -webkit-line-clamp: 4; }
 .sp-preview-audio { position: relative; width: 100%; }
 @media (hover: hover) { .sp-feed-card:hover .sp-item { background: var(--surface-3); } }
-@media (max-width: 760px) {
-  .speech-feed[data-view="table"] .sp-feed-card { grid-template-columns: 46px minmax(0, 1fr);
-    grid-template-areas: "thumb prompt" "thumb meta"; }
-}
 
 /* ---- выделение нескольких записей ленты (select.js; data-selecting — у корня раздела) ---- */
 
 .select-btn svg.ico { width: 17px; height: 17px; }
 .select-tools, .select-actions, .select-bar { display: none; }
 [data-selecting] :is(.select-tools, .select-actions) { display: flex; align-items: center; gap: var(--space-4); }
-[data-selecting] .head :is(h1, .select-btn, .photo-menu-wrap, .feed-model) { display: none; }
+[data-selecting] .head :is(h1, .select-btn, .media-menu-wrap) { display: none; }
 .select-tools .icon-btn svg.ico { width: 18px; height: 18px; }
 .select-count { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* долгое нажатие — выделение: без меню картинки iPhone, выделения текста и перетаскивания картинки (Chrome на

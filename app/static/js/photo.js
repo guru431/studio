@@ -37,7 +37,7 @@ import { message as serverMessage, tr } from './i18n.js';
  * сервиса («Повторить с тем же seed» — просто «Повторить»).
  * «Ещё варианты» (просмотр и неудачная карточка) — 1–4 картинки телом «Повторить» без seed с серией по seed;
  * «В поле» просмотра — промпт, модель, формат, сила и исходник записи (source_media_id) в поле и чипы. Чип модели
- * в шапке — отбор ленты GET /api/images?model= (views.modelFilter); «Неудачные» режима выделения — select.js. */
+ * в меню ленты — отбор GET /api/images?model= (views.modelFilter); «Неудачные» режима выделения — select.js. */
 import { api } from './api.js';
 import { dropFiles } from './chat-drop.js';
 import { icon, iconButton } from './icons.js';
@@ -58,7 +58,7 @@ import { createSelection } from './select.js';
 import { SERIES_MAX, seriesControl } from './series.js';
 import { modelLabel } from './settings.js';
 import { button, el, field, openDialog, withCard, words } from './ui.js';
-import { modelFilter, tableHead, timeOf, viewSwitch } from './views.js';
+import { modelFilter, openFeedRow, tableHead, timeOf, viewSwitch } from './views.js';
 import { viewerNavigation } from './viewer-navigation.js';
 
 const POLL_MS = 1500;
@@ -120,7 +120,9 @@ function build(view, ctx) {
     onSelect: () => { menuPopup.close(true); upscaleFile.click(); } });
   // выбор файла — кнопкой меню: поле файла вне меню, закрытое меню его не прячет
   const menuItems = [menuItem(tr("Описать фото с устройства…"), { attrs: { id: 'photo-describe-pick' },
-    onSelect: () => { menuPopup.close(true); describeFile.click(); } }), upscalePick];
+    onSelect: () => { menuPopup.close(true); describeFile.click(); } }), upscalePick,
+    menuItem(tr("Фильтр по модели"), { attrs: { id: 'photo-filter-model' },
+      onSelect: () => { menuPopup.close(true); feedModel.open(root); } })];
   if (ctx.me.is_admin) menuItems.push(menuItem(tr("Освободить карту"), { attrs: { id: 'photo-release' }, onSelect: release }));
   const menu = el('div', { id: 'photo-menu', class: 'photo-menu', role: 'menu', 'aria-label': tr("Ещё") }, ...menuItems);
   const toggle = iconButton('more', tr("Ещё"), { id: 'photo-menu-toggle' });
@@ -141,10 +143,9 @@ function build(view, ctx) {
   });
   feedBox.dataset.view = layout.value;
   const feedModel = modelFilter('photo', modelLabel, () => feed.reload());
-  // кнопки-значки шапки — одной группой справа: на 320 px она целиком уходит под заголовок
-  const head = el('header', { class: 'head' }, el('h1', {}, tr("Фото")), selection.tools,
-    el('div', { class: 'head-tools' }, feedModel.node, selection.button, layout.node,
-      el('div', { class: 'photo-menu-wrap' }, toggle, menu, describeFile, upscaleFile)));
+  const head = el('header', { class: 'head media-head' }, el('h1', { class: 'sr' }, tr("Фото")), selection.tools,
+    el('div', { class: 'head-tools' }, selection.button, layout.node,
+      el('div', { class: 'media-menu-wrap' }, toggle, menu, describeFile, upscaleFile)));
 
   const sourceImg = el('img', { alt: tr("Исходное фото") });
   const strength = el('input', { type: 'range', id: 'photo-strength', min: '0.05', max: '1', step: '0.05', value: '0.25' });
@@ -662,8 +663,9 @@ function build(view, ctx) {
     const when = done ? el('span', {}, timeOf(item.created))
       : busy ? el('b', { class: 'card-time' }, cardProgress(item))
         : el('span', { class: item.state === 'error' ? 'error' : 'muted' }, noteText(item));
-    node.append(done ? openButton(item, picture(item))
-      : el('span', { class: 'row-thumb' }, busy ? el('span', { class: 'ring', 'aria-hidden': 'true' }) : null),
+    const opener = done ? openButton(item, picture(item)) : null;
+    if (opener) openFeedRow(node, opener);
+    node.append(opener || el('span', { class: 'row-thumb' }, busy ? el('span', { class: 'ring', 'aria-hidden': 'true' }) : null),
     el('p', { class: 'cell-prompt', title: item.prompt }, item.prompt),
     el('span', { class: 'cell-meta' }, ...params(item).map((p) => el('span', {}, p)), el('span', { class: 'cell-when' }, when)),
     el('span', { class: 'cell-act' }, ...(done ? [saveButton(item)] : busy ? [canCancel(item) ? cancelButton(item) : null]

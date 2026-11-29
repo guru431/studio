@@ -157,7 +157,7 @@ def test_unsaved_transcript_edit_asks_before_another_record_or_section(browser, 
     from test_ui_browser import seed_list, transcribed
     login = "guard-transcript"
     other = seed_list(live, "transcribe", live.add_user(login), 1)[0]
-    heading = "document.querySelector('.split-main h1').textContent"
+    heading = "document.querySelector('.recognition-title').textContent"
     second = ".tr-turn[data-index='1'] .tr-edit-text"
     asked = "!!document.querySelector('#tr-unsaved')?.open"
     r = browser.drive(live.url + "/", [*transcribed(login),

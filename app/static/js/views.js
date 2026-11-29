@@ -5,7 +5,7 @@ import { tr } from './i18n.js';
  * раскладывает CSS. */
 import { api, me } from './api.js';
 import { timeOnly } from './time.js';
-import { el } from './ui.js';
+import { el, openDialog } from './ui.js';
 import { icon } from './icons.js';
 import { menuItem, popupMenu } from './menu.js';
 
@@ -45,49 +45,44 @@ export function viewSwitch(section, fallback, onChange) {
   return { node, get value() { return value; } };
 }
 
-/** Чип модели в шапке ленты раздела `section` ('photo' | 'video') → { node, value, add(model), set(model) }:
- * «Все модели» и модели своей истории (GET /api/search/models), label(model) — подпись. Чип виден, когда моделей
- * больше одной или фильтр включён. onChange(модель | null) — выбор сменился (раздел перечитывает ленту с ?model=);
- * add — модель новой записи, set — сменить выбор без onChange. Выбор не запоминается: новый вход — все модели. */
+/** Модели истории для пункта «Модель» в меню ленты. Выбор действует до выхода из раздела. */
 export function modelFilter(section, label, onChange) {
   let value = null;
-  let models = [];
-  const name = el('span', { class: 'chip-name' });
-  const toggle = el('button', { type: 'button', class: 'chip ctl-chip feed-model-toggle', id: `${section}-model-filter` },
-    name, icon('down', 'ico caret'));
-  const menu = el('div', { class: 'chip-menu', id: `${section}-model-filter-menu`, role: 'menu', 'aria-label': tr("Модель") });
-  const node = el('div', { class: 'feed-model', hidden: true }, toggle, menu);
-  const option = (model) => menuItem(model === null ? tr("Все модели") : label(model), { radio: true,
-    checked: model === value, attrs: { 'data-model': model ?? '' }, onSelect: () => {
-      popup.close(true);
-      if (model === value) return;
-      value = model;
-      paint();
-      onChange(value);
-    } });
-  const popup = popupMenu(toggle, menu, { align: 'end', fill: () => {
-    const nodes = [null, ...models].map(option);
-    return [nodes, nodes];
-  } });
-
-  function paint() {
-    name.textContent = value === null ? tr("Все модели") : label(value);
-    toggle.title = tr("Модель: {0}", name.textContent);
-    toggle.classList.toggle('on', value !== null);
-    node.hidden = models.length < 2 && value === null;
-  }
+  const models = new Set();
+  const name = (model) => model === null ? tr("Все модели") : label(model);
 
   function add(model) {
-    if (!model || models.includes(model)) return;
-    models.push(model);
-    paint();
+    if (model) models.add(model);
+  }
+
+  function open(host) {
+    const select = el('select', { class: 'input', id: `${section}-model-filter`, 'aria-label': tr("Модель") },
+      ...[null, ...models].map(model => el('option', { value: model ?? '' }, name(model))));
+    select.value = value ?? '';
+    const apply = el('button', { type: 'button', class: 'btn btn-accent', id: `${section}-filter-apply` }, tr("Применить"));
+    const dialog = openDialog(host, { id: `${section}-model-filter-dialog`, title: tr("Модель"), body: [select], actions: [apply] });
+    apply.addEventListener('click', () => {
+      dialog.close();
+      const next = select.value || null;
+      if (next === value) return;
+      value = next;
+      onChange(value);
+    });
   }
 
   api('GET', '/api/search/models').then(({ models: all }) => {
     for (const model of all[section] || []) add(model);
-  }, () => {});                                       // чип — подсказка: без него лента та же
-  paint();
-  return { node, add, set(model) { value = model; paint(); }, get value() { return value; } };
+  }, () => {});
+  return { open, add, set(model) { add(model); value = model; }, get value() { return value; } };
+}
+
+/** Открытие строки с сохранением отдельной кнопки для клавиатуры и действий рядом с ней. */
+export function openFeedRow(row, opener) {
+  row.classList.add('feed-open-row');
+  row.addEventListener('click', (event) => {
+    if (event.target.closest('button, a, audio, video, input, select, textarea')) return;
+    opener.click();
+  });
 }
 
 /** Строка заголовков вида «Таблица» (над лентой, видна только в нём). */

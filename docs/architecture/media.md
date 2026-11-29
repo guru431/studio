@@ -48,7 +48,7 @@
   той же моделью), формат из `SIZES`, сила и исходник `source_media_id` записи (`source = {mediaId}`: тело задания —
   JSON с `source_media_id`, а не файл); видео — кадр `source_media_id`, описание фото и движение (разбор текста
   `videoText`), модель, длительность, качество и «плавно». Непустой свой промпт заменяется после вопроса.
-- Чип модели в шапке ленты — `views.js` `modelFilter` (варианты — `GET /api/search/models`, разделы `photo`/`video`):
+- «Фильтр по модели» в меню ленты — `views.js` `modelFilter` (варианты — `GET /api/search/models`, разделы `photo`/`video`):
   страницы ленты и перелистывания просмотра (`viewer-navigation.js`, параметр `query`) идут с
   `GET /api/images?model=` / `GET /api/videos?model=`; запись другой модели (новое задание, «Открыть» из «В работе»)
   снимает отбор и перечитывает ленту.
