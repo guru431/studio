@@ -26,7 +26,7 @@ import math
 import re
 import secrets
 from types import SimpleNamespace
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 import uuid
 
 from cryptography.fernet import InvalidToken
@@ -298,47 +298,56 @@ async def _declared(uid):
 # Files already referenced by the active section histories, including retained MCP results.
 SPEECH_TITLE_CHARS = 80
 STUDIO_FILE_SOURCES = f"""
-WITH section_files(id, section, protected, title) AS (
-    SELECT f.media_id, j.section, COALESCE(s.protected, 0), NULL FROM mcp_section_files f JOIN mcp_section_jobs j ON j.id = f.job_id
+WITH section_files(id, section, protected, title, record_id) AS (
+    SELECT f.media_id, j.section, COALESCE(s.protected, 0), NULL,
+      CASE WHEN (j.section = 'photo' AND j.tool IN {images.MCP_PHOTO_TOOLS} AND m.mime LIKE 'image/%')
+             OR (j.section = 'video' AND j.tool IN {tuple(sorted(mcp_sections.VIDEO_TOOLS))} AND m.mime LIKE 'video/%')
+      THEN f.media_id END
+      FROM mcp_section_files f JOIN mcp_section_jobs j ON j.id = f.job_id
+      JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id
       LEFT JOIN mcp_servers s ON s.id = j.server_id
       WHERE f.user_id = :uid AND f.media_id IS NOT json_extract(j.result, '$.video.source_media_id')
       AND {images.MCP_PHOTO_RESULT}
       AND NOT EXISTS (SELECT 1 FROM mcp_gallery_trash g WHERE g.id = f.media_id AND g.user_id = f.user_id)
-    UNION ALL SELECT media_id, 'photo', 0, NULL FROM images WHERE user_id = :uid AND deleted IS NULL
-    UNION ALL SELECT media_id, 'video', 0, NULL FROM videos WHERE user_id = :uid AND deleted IS NULL
+    UNION ALL SELECT media_id, 'photo', 0, NULL, id FROM images WHERE user_id = :uid AND deleted IS NULL
+    UNION ALL SELECT media_id, 'video', 0, NULL, id FROM videos WHERE user_id = :uid AND deleted IS NULL
     UNION ALL SELECT media_id, 'speech', COALESCE(json_extract(mcp_source, '$.protected'), 0),
-      substr(text, 1, {SPEECH_TITLE_CHARS + 1}) FROM speeches WHERE user_id = :uid AND deleted IS NULL
-    UNION ALL SELECT result_media_id, 'transcribe', COALESCE(json_extract(mcp_source, '$.protected'), 0), name
+      substr(text, 1, {SPEECH_TITLE_CHARS + 1}), id FROM speeches WHERE user_id = :uid AND deleted IS NULL
+    UNION ALL SELECT result_media_id, 'transcribe', COALESCE(json_extract(mcp_source, '$.protected'), 0), name, id
       FROM transcripts WHERE user_id = :uid AND deleted IS NULL
-    UNION ALL SELECT f.media_id, 'transcribe', COALESCE(json_extract(t.mcp_source, '$.protected'), 0), NULL
+    UNION ALL SELECT f.media_id, 'transcribe', COALESCE(json_extract(t.mcp_source, '$.protected'), 0), NULL, t.id
       FROM transcript_files f JOIN transcripts t ON t.id = f.transcript_id
       WHERE f.user_id = :uid AND t.deleted IS NULL
-    UNION ALL SELECT source_media_id, 'ocr', 0, NULL FROM scans WHERE user_id = :uid AND deleted IS NULL AND origin = 'section'
-    UNION ALL SELECT source_media_id, 'translate', 0, NULL FROM translations WHERE user_id = :uid AND deleted IS NULL
+    UNION ALL SELECT source_media_id, 'ocr', 0, NULL, id FROM scans WHERE user_id = :uid AND deleted IS NULL AND origin = 'section'
+    UNION ALL SELECT source_media_id, 'translate', 0, NULL, id FROM translations WHERE user_id = :uid AND deleted IS NULL
 ), chat_files(id, project_id, protected) AS (
     SELECT a.media_id, c.project_id, c.protected_used FROM attachments a JOIN messages m ON m.id = a.message_id
       JOIN chats c ON c.id = m.chat_id WHERE a.user_id = :uid AND c.user_id = :uid AND c.deleted IS NULL
     UNION ALL SELECT f.media_id, c.project_id, c.protected_used FROM chat_media f JOIN chats c ON c.id = f.chat_id
       WHERE f.user_id = :uid AND c.user_id = :uid AND c.deleted IS NULL
-), files(id, section, project_id, protected, title) AS (
-    SELECT id, section, NULL, protected, title FROM section_files
-    UNION ALL SELECT id, 'chat', project_id, protected, NULL FROM chat_files
+), files(id, section, project_id, protected, title, record_id) AS (
+    SELECT id, section, NULL, protected, title, record_id FROM section_files
+    UNION ALL SELECT id, 'chat', project_id, protected, NULL, NULL FROM chat_files
 )
 """
 STUDIO_FILES = STUDIO_FILE_SOURCES + """
 SELECT m.id, m.download_name, m.mime, m.size, m.created, m.rel_path, MIN(f.section) AS section,
-       MAX(f.protected) AS protected, MAX(f.title) AS title FROM files f
+       MAX(f.protected) AS protected, MAX(f.title) AS title,
+       json_group_array(DISTINCT f.record_id) FILTER (WHERE f.section = :section AND f.record_id IS NOT NULL) AS delete_ids
+FROM files f
 JOIN media m ON m.id = f.id AND m.user_id = :uid
 {where}
 GROUP BY m.id ORDER BY m.created DESC, m.id DESC LIMIT :limit
 """
 STUDIO_PAGE = 100
-STUDIO_SECTIONS = ("photo", "video", "speech", "transcribe", "ocr", "translate")
+STUDIO_DELETE_ROUTES = {"photo": "images", "video": "videos", "speech": "speeches", "transcribe": "transcripts",
+                        "ocr": "ocr", "translate": "translate"}
+STUDIO_SECTIONS = tuple(STUDIO_DELETE_ROUTES)
 
 
 def studio_files(uid, *, after="", mid="", section="", project_id=None, limit=STUDIO_PAGE):
     filters = []
-    args = {"uid": uid, "limit": limit}
+    args = {"uid": uid, "limit": limit, "section": section}
     if mid:
         filters.append("m.id = :mid")
         args["mid"] = mid
@@ -350,7 +359,6 @@ def studio_files(uid, *, after="", mid="", section="", project_id=None, limit=ST
         args.update(created=cursor[0], after=after)
     if section:
         filters.append("f.section = :section")
-        args["section"] = section
     if project_id:
         filters.append("f.project_id = :project")
         args["project"] = project_id
@@ -361,6 +369,7 @@ def studio_files(uid, *, after="", mid="", section="", project_id=None, limit=ST
 def studio_file_entries(uid, after, section=""):
     rows = studio_files(uid, after=after, section=section, limit=STUDIO_PAGE + 1)
     entries = []
+    route = STUDIO_DELETE_ROUTES.get(section)
     for row in rows[:STUDIO_PAGE]:
         source = f"/api/media/{row['id']}"
         name = row["download_name"]
@@ -370,10 +379,12 @@ def studio_file_entries(uid, after, section=""):
             title = prefix + "…" if prefix and len(title) > SPEECH_TITLE_CHARS else prefix
         kind = local_kind(name, row["mime"])
         url = f"/api/my-files/0/preview/{row['id']}" if kind in ("pdf", "text") else source
+        delete_urls = [f"/api/{route}/{quote(record_id, safe='')}" for record_id in json.loads(row["delete_ids"])] if route else []
         entries.append({"id": row["id"], "name": name, "dir": False, "size": row["size"], "section": row["section"],
                         "created": row["created"], "mtime": row["created"],
                         **({"title": title} if title else {}),
                         **({"protected": True} if row["protected"] else {}),
+                        **({"delete_urls": delete_urls} if delete_urls else {}),
                         "download": source + "?download=1", "preview": {"url": url, "kind": kind} if kind else None})
     return {"path": "", "entries": entries, "next": rows[STUDIO_PAGE - 1]["id"] if len(rows) > STUDIO_PAGE else None}
 

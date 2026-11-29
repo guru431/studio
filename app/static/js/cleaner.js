@@ -6,6 +6,7 @@ import { dateTime } from './time.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
 const BASE = '/api/cleaner/manual/chats';
+const HISTORY = '/api/cleaner/manual/history';
 const MAX_TEXT = 500000;
 const WORKING = new Set(['queued', 'running']);
 let stop;
@@ -34,15 +35,19 @@ function editor(id, label, value, rows = 5) {
   return el('textarea', { class: 'input', id, 'aria-label': label, rows, maxlength: MAX_TEXT, spellcheck: false }, value);
 }
 
-export function mount(host, { id, navigate }) {
+export function mount(host, { id, navigate, query }) {
   const signal = new AbortController();
   let timer;
   stop = () => { signal.abort(); clearTimeout(timer); };
   const request = (method, path, body) => api(method, path, body, { signal: signal.signal });
-  const path = id === null ? null : `${BASE}/${encodeURIComponent(id)}`;
+  const readOnly = id !== null && query.get('source') === 'cleaner';
+  const path = id === null ? null : `${readOnly ? HISTORY : BASE}/${encodeURIComponent(id)}`;
   const notice = el('p', { class: 'manual-cleaner-notice', role: 'status', hidden: true });
   const content = el('div', { class: 'manual-cleaner-content' });
   const list = el('nav', { class: 'manual-cleaner-list', 'aria-label': tr("Диалоги очистки") });
+  const localList = el('div');
+  const historyList = el('div');
+  list.append(localList, historyList);
   const newChat = () => run(async () => navigate(`cleaner/${(await request('POST', BASE)).id}`), false);
   const create = el('button', { type: 'button', class: 'btn btn-accent', disabled: true, id: 'cleaner-manual-new' },
     icon('plus'), tr("Новый диалог"));
@@ -63,6 +68,10 @@ export function mount(host, { id, navigate }) {
     create, list, settings);
   const backdrop = el('div', { class: 'split-backdrop', hidden: true });
   const actions = el('div', { class: 'row manual-cleaner-actions' }, mobileCreate);
+  const reload = button(tr("Обновить"), { class: 'btn btn-sm' }, () => run(async () => {
+    await Promise.all([loadList(), path && refresh()]);
+  }, false));
+  actions.append(reload);
   const header = el('div', { class: 'manual-cleaner-header' },
     el('header', { class: 'head' }, toggle, el('h1', {}, tr("Очистка"))), actions);
   const wrap = el('div', { class: 'split manual-cleaner' }, aside, backdrop, el('section', { class: 'split-main' },
@@ -81,6 +90,7 @@ export function mount(host, { id, navigate }) {
   let draft = '';
   let answer = '';
   let conversation = null;
+  let historyLoad = 0;
 
   function panel(open, focus = false) {
     wrap.classList.toggle('panel-open', open);
@@ -114,26 +124,43 @@ export function mount(host, { id, navigate }) {
     }
   }
 
-  function setList(data) {
+  function chatLink(item, remote = false) {
+    const label = remote ? item.title || tr("Диалог") : dateTime(item.created, { dateStyle: 'medium', timeStyle: 'medium' });
+    const current = item.id === id && readOnly === remote;
+    const link = el('a', { href: `#/cleaner/${encodeURIComponent(item.id)}${remote ? '?source=cleaner' : ''}`,
+      'aria-current': current ? 'page' : null, title: label }, icon('chat'), el('span', {}, label));
+    link.addEventListener('click', () => panel(false, current && wrap.classList.contains('panel-open')));
+    return link;
+  }
+
+  async function loadList() {
+    const data = await request('GET', BASE);
     create.disabled = !data.configured;
     mobileCreate.disabled = !data.configured;
-    list.replaceChildren(...data.items.map((item) => {
-      const link = el('a', { href: `#/cleaner/${item.id}`, 'aria-current': item.id === id ? 'page' : null },
-        icon('chat'), el('span', {}, dateTime(item.created, { dateStyle: 'medium', timeStyle: 'medium' })));
-      link.addEventListener('click', () => panel(false, item.id === id && wrap.classList.contains('panel-open')));
-      return link;
-    }));
-    if (!data.items.length) list.append(el('p', { class: 'muted small' }, tr("Диалогов пока нет")));
+    localList.replaceChildren(...data.items.map((item) => chatLink(item)));
     if (!path) {
       const message = data.automatic ? tr("Администратору нужно разрешить адрес Cleaner в Studio.")
         : tr("Подключите личный ключ Cleaner, чтобы очищать запросы и восстанавливать ответы.");
       content.replaceChildren(el('p', { class: 'muted' }, data.configured
         ? tr("Начните новый диалог или откройте предыдущий.") : message));
     }
+    loadHistory(data);
   }
 
-  async function loadList() {
-    setList(await request('GET', BASE));
+  async function loadHistory(data) {
+    const version = ++historyLoad;
+    try {
+      const items = data.configured ? (await request('GET', HISTORY)).items : [];
+      if (version !== historyLoad || signal.signal.aborted) return;
+      historyList.replaceChildren();
+      if (items.length) historyList.append(el('h3', { class: 'muted small' }, tr("Чаты из Cleaner")),
+        ...items.map((item) => chatLink(item, true)));
+      else if (!data.items.length) historyList.append(el('p', { class: 'muted small' }, tr("Диалогов пока нет")));
+    } catch (err) {
+      if (version !== historyLoad || signal.signal.aborted) return;
+      historyList.replaceChildren(el('p', { class: 'error small', role: 'status' },
+        tr("Не удалось загрузить чаты Cleaner. {0}", words(err))));
+    }
   }
 
   async function refresh() {
@@ -142,7 +169,7 @@ export function mount(host, { id, navigate }) {
     conversation = await request('GET', path);
     if (signal.signal.aborted) return;
     draw();
-    if (WORKING.has(conversation.items.at(-1)?.status)) timer = setTimeout(poll, 900);
+    if (!readOnly && WORKING.has(conversation.items.at(-1)?.status)) timer = setTimeout(poll, 900);
   }
 
   function poll() {
@@ -257,17 +284,22 @@ export function mount(host, { id, navigate }) {
     let right;
     if (item.role === 'assistant') {
       const label = tr("Восстановленный ответ");
-      const restored = editor(`cleaner-answer-${item.id}`, label, item.text, 3);
+      const restored = editor(`cleaner-answer-${item.id}`, label, item.text || '', 3);
       restored.readOnly = true;
-      left = cell(label, el('div', { class: 'manual-cleaner-answer' }, restored,
+      const answer = el('div', { class: 'manual-cleaner-answer' }, restored,
         item.unknown ? el('p', { class: 'muted small' }, tr("Неизвестных меток: {0}", item.unknown)) : null,
         button(tr("Копировать ответ"), { class: 'btn btn-sm' }, async () => {
           if (await writeText(item.text)) tell(tr("Ответ скопирован"));
           else { restored.select(); tell(tr("Текст выделен. Скопируйте его вручную.")); }
-        })));
-      right = cell(tr("Ответ внешней модели"), el('pre', { class: 'manual-cleaner-text' }, item.raw));
+        }));
+      const status = WORKING.has(item.status) || item.status === 'failed';
+      left = cell(label, status ? cleanedText(item) : answer);
+      if (!status && typeof item.raw === 'string') {
+        right = cell(tr("Ответ внешней модели"), el('pre', { class: 'manual-cleaner-text' }, item.raw));
+      }
     } else {
-      left = cell(tr("Исходный текст"), source(item, (itemId, fragment) => rules?.select(itemId, fragment)));
+      left = cell(tr("Исходный текст"), rules ? source(item, rules.select)
+        : el('pre', { class: 'manual-cleaner-source' }, item.text));
       right = cell(tr("После очистки"), cleanedText(item));
     }
     return el('article', { class: 'manual-cleaner-columns manual-cleaner-pair', 'data-item': item.id }, left, right);
@@ -279,13 +311,24 @@ export function mount(host, { id, navigate }) {
     const active = WORKING.has(last?.status);
     const failed = last?.status === 'failed';
     const readyInputs = items.filter((item) => item.role === 'user' && item.status === 'done');
-    const rules = readyInputs.length ? editReplacements(readyInputs) : null;
+    const rules = !readOnly && readyInputs.length ? editReplacements(readyInputs) : null;
     const previousFeed = content.querySelector('.manual-cleaner-history');
     const scroll = previousFeed?.scrollTop ?? 0;
     const atEnd = !previousFeed || previousFeed.scrollHeight - previousFeed.clientHeight - scroll < 24;
     const newRow = last?.id !== previousFeed?.lastElementChild?.dataset.item;
     const feed = el('div', { class: 'manual-cleaner-history', role: 'region', tabindex: 0,
       'aria-label': tr("История диалога") }, ...items.map((item) => pair(item, rules)));
+    if (!items.length && readOnly) feed.append(el('p', { class: 'muted' }, tr("Сообщений пока нет")));
+    const headings = el('div', { class: 'manual-cleaner-columns manual-cleaner-headings' },
+      el('h2', {}, tr("Оригинал")), el('h2', {}, tr("Очищенный текст")));
+    if (readOnly) {
+      const open = el('a', { class: 'btn btn-sm', href: conversation.url, target: '_blank', rel: 'noopener noreferrer' },
+        tr("Открыть в Cleaner"));
+      content.replaceChildren(el('div', { class: 'manual-cleaner-transfer' },
+        el('strong', { class: 'manual-cleaner-title' }, conversation.title), open), headings, feed);
+      feed.scrollTop = atEnd || newRow ? feed.scrollHeight : scroll;
+      return;
+    }
 
     const editors = el('footer', { class: 'manual-cleaner-columns manual-cleaner-editors' },
       el('div', {},
@@ -310,20 +353,12 @@ export function mount(host, { id, navigate }) {
       }, false));
       const dialog = openDialog(host, { id: 'cleaner-delete-dialog', title: tr("Удалить диалог очистки?"), actions: [confirm] });
     });
-    actions.replaceChildren(mobileCreate, button(tr("Обновить"), { class: 'btn btn-sm' }, () => run(async () => {})), remove);
-    content.replaceChildren(el('div', { class: 'manual-cleaner-columns manual-cleaner-headings' },
-      el('h2', {}, tr("Оригинал")), el('h2', {}, tr("Очищенный текст"))),
-    feed, output(preview, transfer), editors);
+    actions.replaceChildren(mobileCreate, reload, remove);
+    content.replaceChildren(headings, feed, output(preview, transfer), editors);
     feed.scrollTop = atEnd || newRow ? feed.scrollHeight : scroll;
   }
 
-  async function start() {
-    await run(async () => {
-      await loadList();
-      if (path) await refresh();
-    }, false);
-  }
-  start();
+  run(() => Promise.all([loadList(), path && refresh()]), false);
 }
 
 async function writeText(text) {

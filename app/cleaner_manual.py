@@ -179,6 +179,37 @@ async def chats(request: Request):
             "automatic": access.get("automatic", False)}
 
 
+async def _history(request: Request, path: str, *, timeout: httpx.Timeout) -> tuple[str, dict]:
+    uid = request.state.user.id
+    operations.check(uid)
+    address = _automatic_address()
+    access = None
+    if address:
+        token = _studio_token(request, address)
+    else:
+        access = _active(uid)
+        if access is None:
+            raise cleaner_client.refused("Подключите ручную очистку Cleaner в настройках")
+        address, token = access["base_url"], _secret(access)
+    result = await _call(uid, address, token, "GET", "/history" + path, timeout=timeout)
+    operations.check(uid)
+    if access is not None and access != _active(uid):
+        raise cleaner_client.refused("Подключение изменилось: проверьте запрос ещё раз")
+    return address, result
+
+
+@router.get("/history")
+async def history(request: Request):
+    _, result = await _history(request, "", timeout=httpx.Timeout(10, connect=3))
+    return result
+
+
+@router.get("/history/{chat_id}")
+async def history_view(chat_id: _PathID, request: Request):
+    address, result = await _history(request, f"/{chat_id}", timeout=httpx.Timeout(60, connect=5))
+    return result | {"url": f"{address}/chats/{chat_id}"}
+
+
 @router.post("/chats", status_code=201)
 async def create(request: Request):
     uid = request.state.user.id

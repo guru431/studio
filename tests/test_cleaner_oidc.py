@@ -16,6 +16,7 @@ import auth
 import cleaner_oidc
 import config
 import db
+import lock_policy
 import security
 import state
 import totp
@@ -215,15 +216,31 @@ def test_login_continuation_preserves_second_factor_and_browser_binding(oidc):
     assert c.get("/oidc/resume").status_code == 400
 
 
-@pytest.mark.parametrize("invalid", ["locked", "unconfirmed", "disabled"])
+@pytest.mark.parametrize("lock_before_authorize", [True, False])
+def test_cleaner_sign_in_accepts_a_screen_locked_studio_session(oidc, lock_before_authorize):
+    uid = make_user(oidc, "owner")
+    signin(oidc, "owner")
+    c = oidc.c
+    code = None if lock_before_authorize else callback(authorize(c))["code"]
+    state.DB.execute("UPDATE users SET screen_lock=1 WHERE id=?", (uid,))
+    state.DB.execute("UPDATE sessions SET seen=NULL WHERE user_id=?", (uid,))
+    assert lock_policy.locked(security.digest(c.cookies[auth.COOKIE]), "security")
+    if code is None:
+        result = callback(authorize(c))
+        assert "code" in result, result
+        code = result["code"]
+    response = exchange(c, code)
+    assert response.status_code == 200, response.json()
+    token = response.json()["access_token"]
+    assert c.get("/oidc/userinfo", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+
+
+@pytest.mark.parametrize("invalid", ["unconfirmed", "disabled"])
 def test_source_session_rechecked_when_exchanging_code(oidc, invalid):
     uid = make_user(oidc, "owner")
     signin(oidc, "owner")
     code = callback(authorize(oidc.c))["code"]
-    if invalid == "locked":
-        state.DB.execute("UPDATE users SET screen_lock=1 WHERE id=?", (uid,))
-        state.DB.execute("UPDATE sessions SET seen=NULL WHERE user_id=?", (uid,))
-    elif invalid == "unconfirmed":
+    if invalid == "unconfirmed":
         state.DB.execute("UPDATE users SET email=NULL WHERE id=?", (uid,))
     else:
         state.DB.execute("UPDATE users SET disabled=1 WHERE id=?", (uid,))

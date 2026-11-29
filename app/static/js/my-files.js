@@ -138,15 +138,22 @@ export function mount(view, ctx) {
   const deleteSelection = button(tr("Удалить"), { class: 'btn btn-sm btn-danger', id: 'myfiles-selection-delete' }, () => {
     const items = selected();
     const project = Boolean(state.project);
-    const url = project ? `${projectBase()}/delete-selection` : `${base()}/delete`;
+    const local = Boolean(server()?.local);
+    const url = project ? `${projectBase()}/delete-selection` : local ? null : `${base()}/delete`;
     const confirm = button(tr("Удалить"), { class: 'btn btn-danger', id: 'myfiles-confirm-selection' });
     const dialog = openDialog(host, { id: 'myfiles-delete-selection', title: tr("Удалить выбранное?"),
       body: [el('p', {}, tr("Выбрано: {0}", items.length)), el('p', {}, project
-        ? tr("Папки будут удалены из проекта вместе с содержимым.") : tr("Файлы и папки будут перемещены в корзину сервера."))],
+        ? tr("Папки будут удалены из проекта вместе с содержимым.") : local
+          ? tr("Записи Studio, к которым относятся файлы, будут перемещены в корзину.")
+          : tr("Файлы и папки будут перемещены в корзину сервера."))],
       actions: [confirm] });
     confirm.addEventListener('click', () => {
       dialog.close();
       batch(async () => {
+        if (local) {
+          const targets = new Map(items.flatMap((item) => item.delete_urls.map((url) => [url, { name: item.name, url }])));
+          return each(targets.values(), (item) => api('DELETE', item.url, undefined, { signal }));
+        }
         if (!project) return each(items, (item) => api('POST', url, { path: item.path }, { signal }));
         await api('POST', url, { ids: items.map((item) => item.id) }, { signal });
         return [];
@@ -219,7 +226,9 @@ export function mount(view, ctx) {
   }
 
   function paintSelection() {
-    const count = selected().length;
+    const items = selected();
+    const count = items.length;
+    const cannotTrash = server()?.local && items.some((item) => !item.delete_urls?.length);
     selectionBar.hidden = !choices.size;
     selectToggle.setAttribute('aria-pressed', String(selecting));
     selectToggle.disabled = working;
@@ -230,8 +239,10 @@ export function mount(view, ctx) {
     clearSelection.disabled = working || !count;
     downloadSelection.hidden = !state.project && !server()?.local;
     addSelection.hidden = !server()?.local || !editableProjects().length;
-    deleteSelection.hidden = state.project ? !writable() : Boolean(server()?.local);
-    for (const action of [downloadSelection, addSelection, deleteSelection]) action.disabled = working || !count;
+    deleteSelection.hidden = Boolean(state.project && !writable());
+    deleteSelection.title = cannotTrash ? tr("Некоторые выбранные файлы нельзя переместить в корзину.") : '';
+    deleteSelection.disabled = working || !count || cannotTrash;
+    for (const action of [downloadSelection, addSelection]) action.disabled = working || !count;
     for (const input of choices.keys()) {
       input.hidden = !selecting;
       input.disabled = working || (!input.checked && count >= SELECTION_MAX);

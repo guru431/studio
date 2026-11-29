@@ -2949,6 +2949,9 @@ details.owui-tool[open] { flex-basis: 100%; }
 .manual-cleaner-list a { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3);
   border-radius: var(--r-control); color: var(--text-1); text-decoration: none; }
 .manual-cleaner-list a .ico { width: 16px; height: 16px; flex: none; }
+.manual-cleaner-list a > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.manual-cleaner-list h3 { margin: var(--space-5) var(--space-3) var(--space-2); }
+.manual-cleaner-title { overflow-wrap: anywhere; }
 .manual-cleaner-list a[aria-current] { background: var(--surface-1); box-shadow: inset 3px 0 0 var(--accent); }
 @media (hover: hover) { .manual-cleaner-list a:hover { background: var(--surface-2); } }
 .manual-cleaner-notice { flex: none; margin: var(--space-3) var(--space-6) 0; }
