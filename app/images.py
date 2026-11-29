@@ -673,6 +673,7 @@ async def create_upscale(request: Request):
 # MCP files already belong to section history. Project them into the photo feed without copying them.
 MCP_PHOTO_RESULT = ("f.media_id IS NOT json_extract(j.result, '$.photo.source_media_id')"
                     " AND f.media_id IS NOT json_extract(j.result, '$.photo.mask_media_id')")
+MCP_PHOTO_TOOLS = ('image_generate', 'image_edit', 'generate_image', 'edit_image', 'upscale_image')
 MCP_PHOTOS = f"""
 SELECT COALESCE(m.id, j.id) AS id, j.user_id, j.id AS mcp_job_id, j.server AS mcp_server,
        j.tool, j.status, j.error, j.model, j.prompt, j.created, m.id AS media_id, j.server_id, json_extract(j.result, '$.photo') AS photo,
@@ -681,7 +682,7 @@ FROM mcp_section_jobs j
 LEFT JOIN mcp_section_files f ON f.job_id = j.id AND f.user_id = j.user_id
   AND {MCP_PHOTO_RESULT}
 LEFT JOIN media m ON m.id = f.media_id AND m.user_id = j.user_id AND m.mime LIKE 'image/%'
-WHERE j.section = 'photo' AND j.tool IN ('image_generate','image_edit','generate_image','edit_image','upscale_image')
+WHERE j.section = 'photo' AND j.tool IN {MCP_PHOTO_TOOLS}
   AND (m.id IS NOT NULL OR (f.media_id IS NULL AND j.status <> 'completed'))
   AND NOT EXISTS (SELECT 1 FROM mcp_gallery_trash g WHERE g.id = COALESCE(m.id, j.id) AND g.user_id = j.user_id)
 """

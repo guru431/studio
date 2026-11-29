@@ -161,6 +161,10 @@ Studio сохраняет готовые записи в чате озвучки
 (`application/octet-stream`, `nosniff`, песочница CSP). `GET /api/me/storage` → `mcp_files: [{sid, name, bytes}]` по
 `total_bytes`. Пока заперт хоть один раздел, `/api/my-files` закрыт (`lock_policy.blocks`).
 
+В списках разделов Studio `/0/list?section=…` отдаёт `delete_urls` для файлов, у которых есть запись с корзиной.
+После подтверждения массового удаления интерфейс один раз вызывает штатный `DELETE` для каждой связанной записи.
+Например, субтитры и протокол одной расшифровки перемещаются в корзину вместе с записью расшифровки.
+
 **Личная ссылка на файл** (`file_links`, шаг схемы 58): `POST /api/my-files/{sid}/links {path}` →
 `{id, url: "https://<хост>/f#<token>", expires}`; токен `secrets.token_urlsafe(32)` только во фрагменте адреса, в
 базе — sha256, путь и имя — шифром, срок `my_files.LINK_SEC` (86400); не больше `my_files.LINKS_MAX` (100)

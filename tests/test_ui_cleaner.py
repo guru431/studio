@@ -47,6 +47,22 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
     finally:
         conn.close()
     drawer = [('click', '[aria-controls="cleaner-manual-sidebar"]')] if width == 320 else []
+    if not automatic:
+        headers = {"Authorization": f"Bearer {MANUAL_KEY}"}
+        native = real.post(url + "/api/v1/chats", json={"title": "Чат из Cleaner"}, headers=headers)
+        assert native.status_code == 201, native.text
+        native_id = native.json()["id"]
+        added = real.post(f"{url}/api/v1/chats/{native_id}/texts", json={"text": "Почта native@example.org", "wait": 5},
+                          headers=headers)
+        assert added.status_code == 200, added.text
+        open_native = [*drawer, ("click", f"a[href='#/cleaner/{native_id}?source=cleaner']"),
+            ("wait", "document.querySelector('.manual-cleaner-title')?.textContent === 'Чат из Cleaner'"
+                     " && document.querySelector('.manual-cleaner-sanitized')"),
+            ("eval", "native", "document.querySelector('.manual-cleaner-sanitized').textContent"),
+            ("eval", "openCleaner", "document.querySelector('.manual-cleaner-content a').href"),
+            ("eval", "nativeReadOnly", "!document.querySelector('#cleaner-manual-prompt, #cleaner-delete-dialog')")]
+    else:
+        open_native = []
     create = "#cleaner-manual-new-mobile" if width == 320 else "#cleaner-manual-new"
     setup = [
         *drawer, ("click", "#cleaner-manual-settings"),
@@ -89,6 +105,7 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
         ("wait", "document.querySelector('#cleaner-settings-dialog[open]')"),
         ("eval", "settings", "location.hash.startsWith('#/cleaner/')"),
         ("click", "#cleaner-settings-dialog .dialog-close"),
+        *open_native,
     ], width=width, mobile=width == 320)
     assert not result.get("failed"), result
     values = result["values"]
@@ -96,6 +113,9 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
     assert values["geometry"]["stacked" if width == 320 else "alongside"]
     assert "<EMAIL_1>" in values["preview"] and "test@example.org" not in values["preview"]
     assert values["restored"] == "Ответ для test@example.org" and values["raw"] == "Ответ для <EMAIL_1>"
+    if not automatic:
+        assert values["native"] == "Почта <EMAIL_1>" and values["nativeReadOnly"]
+        assert values["openCleaner"] == f"{url}/chats/{native_id}"
     assert not problems(result), problems(result)
     if automatic:
         conn = db.connect(live.db_path)

@@ -200,9 +200,10 @@ def _authorize(cfg: CleanerOidc, request: Request, flow: Flow, *, resumed: bool 
     if session is None:
         return _return(cfg, flow.state, resumed=True, error="login_required") if resumed else _start_login(cfg, flow)
     user, _ = session
-    session_digest = security.digest(cookie)
-    if not email_accounts.has_email(user.id) or lock_policy.locked(session_digest, "security"):
+    # Для входа в Cleaner достаточно действующей сессии Studio с подтверждённой почтой.
+    if not email_accounts.has_email(user.id):
         return _return(cfg, flow.state, resumed=resumed, error="interaction_required")
+    session_digest = security.digest(cookie)
     now = clock.NOW()
     code = security.new_token()
     state.DB.execute("DELETE FROM cleaner_oidc_codes WHERE expires <= ?", (now,))
@@ -280,7 +281,7 @@ def _exchange(cfg: CleanerOidc, code: str, verifier: str) -> dict | None:
             return None
         session_digest = row["session_digest"]
         source = database.execute(_SOURCE, (session_digest, now + 1)).fetchone()
-        if source is None or lock_policy.locked(session_digest, "security"):
+        if source is None:
             database.execute("ROLLBACK")
             return None
         database.execute("DELETE FROM cleaner_oidc_codes WHERE digest = ?", (digest,))

@@ -162,6 +162,31 @@ def test_my_files_sidebar_and_studio_and_mcp_thumbnails(browser, live, width):
     assert not problems(r), problems(r)
 
 
+def test_my_files_moves_selected_studio_photos_to_trash(browser, live):
+    login = "files-photo-batch"
+    uid = live.add_user(login)
+    mid = media.save(uid, PNG_REAL, "image/png", "1.png")
+    live_sql(live, "INSERT INTO images(id, user_id, kind, model, prompt, size, seed, media_id, state, detail, created)"
+             " VALUES (?, ?, 'generation', 'flux', 'Образец', '64x48', 1, ?, 'done', '', 1)", ("1" * 32, uid, mid))
+    generated = media.save(uid, PNG_REAL, "image/png", "2.png")
+    job = "2" * 32
+    live_sql(live, "INSERT INTO mcp_section_jobs(id, user_id, section, server_id, server, tool, model, prompt, created,"
+             " stamp, status) VALUES (?, ?, 'photo', 1, 'MCP', 'image_generate', '', '', 1, '', 'completed')", (job, uid))
+    live_sql(live, "INSERT INTO mcp_section_files(job_id, user_id, media_id) VALUES (?, ?, ?)", (job, uid, generated))
+    r = browser.drive(live.url + "/#/myfiles", [*signin(login), ("wait", READY),
+        ("click", "#myfiles-tabs [data-sid='photo']"), ("wait", ITEM.format("2.png")),
+        ("click", "#myfiles-select"), ("click", "#myfiles-list input[aria-label='Выбрать: 1.png']"),
+        ("click", "#myfiles-list input[aria-label='Выбрать: 2.png']"),
+        ("eval", "canDelete", "document.querySelector('#myfiles-selection-delete').getClientRects().length > 0"),
+        ("click", "#myfiles-selection-delete"), ("click", "#myfiles-confirm-selection"),
+        ("wait", "document.querySelector('#myfiles-none') && document.querySelector('#myfiles-status.ok')"),
+        ("click", "#myfiles-trash"), ("wait", "document.querySelectorAll('#view .trash-item').length === 2"),
+    ], width=320, mobile=True)
+    assert not r.get("failed"), r
+    assert r["values"]["canDelete"]
+    assert not problems(r), problems(r)
+
+
 @pytest.mark.parametrize("width", [320, 1280])
 def test_project_grid_folder_import_and_mixed_selection(browser, live, tmp_path_factory, width):
     login = f"files-project-tree-{width}"
