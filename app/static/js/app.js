@@ -51,6 +51,7 @@ const LOADERS = {
   chat: () => import('./chat.js'),
   photo: () => import('./photo.js'),
   video: () => import('./video.js'),
+  media: () => import('./media-workbench.js'),
   speech: () => import('./speech.js'),
   transcribe: () => import('./transcribe.js'),
   ocr: () => import('./ocr.js'),
@@ -131,7 +132,7 @@ function allowed({ section, id }) {
   const def = SECTIONS[section];
   return def && !(def.admin && !me.is_admin)
     && (id === null || section === 'chat' || section === 'settings' || section === 'code'
-      || section === 'cleaner' || section === 'owui' || section === 'help');
+      || section === 'cleaner' || section === 'media' || section === 'owui' || section === 'help');
 }
 
 function revealView() {
@@ -268,9 +269,10 @@ function buildRail() {
       : el('span', { class: 'tab-icon' }, svgIcon(s.id),
         el('span', { class: 'tab-count section-running-count', 'aria-hidden': 'true', hidden: '' }));
     const digit = s.shortcut ?? DEFAULT_SHORTCUTS.indexOf(s) + 1;
-    const keys = `${HOTKEY}${digit}`;
+    const keys = digit === false ? '' : `${HOTKEY}${digit}`;
     const tab = el('a', { class: group !== null && s.group !== group ? 'tab group-start' : 'tab', href: `#/${s.id}`,
-      'data-section': s.id, 'data-shortcut': digit, 'aria-label': s.name, 'aria-keyshortcuts': keys, title: `${s.name} · ${keys}` },
+      'data-section': s.id, 'aria-label': s.name, title: s.name,
+      ...(keys ? { 'data-shortcut': digit, 'aria-keyshortcuts': keys, title: `${s.name} · ${keys}` } : {}) },
       glyph, el('span', {}, s.name));
     group = s.group;
     rail.insertBefore(tab, spacer);

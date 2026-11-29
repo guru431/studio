@@ -34,6 +34,7 @@ services:
       STUDIO_DB: /var/lib/studio/studio.db
       STUDIO_MEDIA_DIR: /media
       STUDIO_MEDIA_FSTYPE: ${STUDIO_MEDIA_FSTYPE:-cifs}
+      STUDIO_MEDIA_WORKBENCH: /var/lib/studio-media
       STUDIO_ORIGIN: ${STUDIO_URL:?Set STUDIO_URL}
       STUDIO_ALTERNATE_ORIGIN: ${STUDIO_ALTERNATE_ORIGIN:-}
       STUDIO_MANAGED_HTTPS: ${STUDIO_MANAGED_HTTPS:-0}
@@ -46,6 +47,7 @@ services:
     tmpfs:
       - /tmp:mode=1777,size=256m
     volumes:
+      - media-workbench:/var/lib/studio-media
       - type: bind
         source: /var/lib/studio
         target: /var/lib/studio
@@ -79,6 +81,32 @@ services:
       timeout: 5s
       retries: 4
       start_period: 15s
+  media-worker:
+    <<: *common
+    depends_on:
+      web:
+        condition: service_healthy
+    entrypoint: ["python", "/opt/studio/app/media_worker.py"]
+    command: []
+    network_mode: none
+    init: true
+    environment:
+      STUDIO_MEDIA_WORKBENCH: /var/lib/studio-media
+    volumes:
+      - media-workbench:/var/lib/studio-media
+    security_opt:
+      - no-new-privileges:true
+      - seccomp:./chromium-seccomp.json
+    mem_limit: 2g
+    cpus: 4
+    pids_limit: 128
+    stop_grace_period: 15s
+    healthcheck:
+      test: [CMD, python, -c, "import pathlib,time; assert time.time()-pathlib.Path('/var/lib/studio-media/worker.json').stat().st_mtime < 15"]
+      interval: 10s
+      timeout: 5s
+      retries: 4
+      start_period: 15s
   ingress:
     <<: *common
     entrypoint: [nginx, -c, /etc/nginx/studio.conf, -g, "daemon off;"]
@@ -107,3 +135,6 @@ services:
       interval: 15s
       timeout: 5s
       retries: 4
+
+volumes:
+  media-workbench:
