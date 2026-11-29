@@ -42,6 +42,7 @@ import db
 import email_accounts
 import history
 import images
+import media_workbench
 import media
 import operations
 import owui
@@ -104,6 +105,7 @@ async def delete_user_data(uid: int, *, allow_disabled: bool = False) -> int:
         await bridge.drop_user(uid)
         await owui.drop_user(uid)
         await history.delete_all(uid)
+        await asyncio.to_thread(media_workbench.purge_user, uid)
         if not await images.settle_user(uid):
             log.warning("пользователь %d: задания картинок не кончились — карту освободит срок аренды", uid)
         pending = media.pending(uid)

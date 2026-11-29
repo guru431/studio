@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 ARG REFRESH=none
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       ca-certificates chromium fonts-dejavu-core ffmpeg nginx-light util-linux \
+       ca-certificates chromium curl fonts-dejavu-core ffmpeg nginx-light nodejs npm util-linux \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 studio \
     && useradd --uid 10001 --gid 10001 --no-create-home studio
@@ -16,6 +16,25 @@ COPY requirements.txt constraints.txt ./
 # yt-dlp with its `default` extra (yt-dlp-ejs) and deno, the JavaScript runtime YouTube now requires;
 # versions of deno and the extra's packages are in constraints.txt, raising yt-dlp — deploy-docker.md.
 RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt "yt-dlp[default]==2026.10.26" deno
+RUN npm install --global --ignore-scripts --no-audit --no-fund vot-cli-live@1.7.5 \
+    && npm cache clean --force
+# The Media worker executes the same runners as video-tools. Keep the paths and digests pinned.
+RUN set -eu; \
+    base='https://raw.githubusercontent.com/guru431/video-tools/6aad126a15b36ff9fe2c2e1148e4a945b4780eac'; \
+    dir=/opt/studio/video-tools; \
+    install -d "$dir/ffmpeg" "$dir/yt-dlp"; \
+    fetch() { \
+        curl --fail --silent --show-error --retry 3 --connect-timeout 10 --max-time 60 \
+            "$base/$1" -o "$dir/$1"; \
+        printf '%s  %s\n' "$2" "$dir/$1" | sha256sum --check --status; \
+    }; \
+    fetch ffmpeg/FFmpeg_Converter_run_v21.sh 53043d9b6232cae73383136e59e99451190f08b3251ae35248fc97c292a8db03; \
+    fetch ffmpeg/FFmpeg_Converter_script.sh 9489938a5f211d2fb21f60424c7c398bffdc7a7fabd2a45e6d3c6b73fce3b733; \
+    fetch ffmpeg/remote_client.sh 0bec9a66e54a31ba1020736915a2c02e9861096013801a6a5489259f2f32c034; \
+    fetch ffmpeg/asr_client.sh e512e9e258bd7f25fd246b325d101442bc96df8310eb5a3989ee3e99362d73a2; \
+    fetch yt-dlp/Downloading_from_YouTube_v21.sh 337cc3dc2e1c11bb6560db335bf6ee91f67deb822d9b94cc5f80092199e6ae32
+RUN install -d -m 0700 -o 10001 -g 10001 /var/lib/studio-media \
+    && install -m 0600 -o 10001 -g 10001 /dev/null /var/lib/studio-media/.initialized
 COPY app ./app
 COPY docs/guide.ru.md ./docs/guide.ru.md
 COPY deploy/md2pdf.py deploy/md2pdf.sha256 deploy/chromium-offline.sh ./deploy/

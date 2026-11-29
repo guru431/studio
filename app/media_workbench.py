@@ -1,0 +1,340 @@
+"""Authenticated forms, staged uploads and private results for the Media section."""
+import asyncio
+import os
+import re
+import shutil
+import stat
+import time
+import uuid
+from pathlib import PurePosixPath
+from typing import Literal
+from urllib.parse import unquote
+
+import httpx
+from cryptography.fernet import InvalidToken
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse, Response, StreamingResponse
+
+import auth
+import media
+import media_broker
+import media_spool as spool
+import security
+import state
+from media_options import NewJob
+
+router = APIRouter(prefix="/api/media-workbench")
+COOKIE_MAX = 1024 * 1024
+FILE_MAX = 256
+STAGED = set()
+RELEASES = {}
+
+
+def fail(status, code, message):
+    raise HTTPException(status, {"code": code, "message": message})
+
+
+def config():
+    def setting(name):
+        return os.environ.get("STUDIO_MEDIA_" + name, "").strip()
+
+    return {"remote": setting("TRANSCODE_URL"), "remote_key": setting("TRANSCODE_KEY"),
+            "asr": setting("ASR_URL"), "asr_key": setting("ASR_KEY"), "asr_pin": setting("ASR_PIN"),
+            "proxy": setting("DOWNLOAD_PROXY")}
+
+
+def _policy(token):
+    if not spool.IDENT.fullmatch(token):
+        raise ValueError("job")
+    path = spool.root() / token
+    if spool.status(path).get("state") != "running":
+        raise ValueError("inactive job")
+    job = spool.read(path / "job.json")
+    settings = config()
+    if job.get("kind") == "download":
+        mode = job["download"]["proxy"]
+        proxy = settings["proxy"] if mode == "configured" else ""
+        if mode == "custom":
+            try:
+                proxy = security.decrypt(job["proxy_sealed"].encode("ascii"))
+            except (InvalidToken, KeyError):
+                raise ValueError("proxy settings") from None
+        return None, proxy, {}
+    edit = job.get("edit") or {}
+    if edit.get("asr"):
+        endpoints = settings["asr"].split()
+        service = {key: settings[key] for key in ("asr", "asr_key", "asr_pin")}
+    elif edit.get("remote"):
+        endpoints = [settings["remote"]]
+        service = {key: settings[key] for key in ("remote", "remote_key")}
+    else:
+        endpoints, service = [], {}
+    allowed = set()
+    for url in filter(None, endpoints):
+        _, host, port = media_broker.target(url, None)
+        allowed.add((host, port))
+    return allowed, "", service
+
+
+async def start_broker():
+    root = spool.root()
+    if root is None:
+        return None
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    socket = root / "egress.sock"
+    if socket.exists() and stat.S_ISSOCK(socket.stat().st_mode):
+        socket.unlink()
+    broker = media_broker.Broker(socket, _policy)
+    await broker.start()
+    return broker
+
+
+def root():
+    path = spool.root()
+    worker = spool.read(path / "worker.json", {}) if path else {}
+    if not worker or time.time() - worker["seen"] > 20 or not worker.get("ready"):
+        fail(503, "media_worker", "Обработчик медиа на сервере недоступен")
+    return path, worker
+
+
+def owned(request, ident):
+    root = spool.root()
+    if root is not None and spool.IDENT.fullmatch(ident):
+        path = root / ident
+        job = spool.read(path / "job.json", {})
+        if job.get("owner") == request.state.user.id and not (path / "purge").exists():
+            return path, job
+    fail(404, "not_found", "Задание не найдено")
+
+
+def purge_user(uid):
+    path = spool.root()
+    if path is None:
+        return
+    for folder in spool.jobs(path):
+        try:
+            if spool.read(folder / "job.json", {}).get("owner") == uid:
+                (folder / "cancel").touch()
+                (folder / "purge").touch()
+        except FileNotFoundError:
+            continue
+
+
+def relative(name):
+    parts = name.split("/")
+    if (len(name) > 480 or len(parts) > 12 or any(
+            not part or part.startswith(".") or len(part.encode("utf-8", "replace")) > 190
+            or re.search(r'[\x00-\x1f\x7f\\:*?"<>|\ud800-\udfff]', part) for part in parts)):
+        fail(422, "name", "Недопустимое имя файла или папки")
+    return PurePosixPath(name)
+
+
+def describe(path, job, *, details=False):
+    info = spool.status(path)
+    result = {"id": path.name, "kind": job["kind"], "created": job["created"],
+              "destination": job.get("destination", ""),
+              **{key: info[key] for key in ("state", "progress", "file_progress", "command", "reason") if key in info}}
+    if details:
+        result["files"] = info.get("files", [])
+        result["file_count"] = info.get("file_count", 0)
+        result["archive"] = bool(info.get("archive"))
+        try:
+            with (path / "log.txt").open("rb") as stream:
+                stream.seek(max(0, os.fstat(stream.fileno()).st_size - 32768))
+                result["log"] = stream.read(32768).decode("utf-8", "replace")
+        except FileNotFoundError:
+            result["log"] = ""
+    return result
+
+
+@router.get("")
+async def capabilities():
+    path = spool.root()
+    worker = spool.read(path / "worker.json", {}) if path else {}
+    settings = config()
+    return {"ready": bool(worker.get("ready") and time.time() - worker["seen"] <= 20),
+            "versions": worker.get("versions", {}), "gpu": worker.get("gpu", []),
+            "remote": bool(settings["remote"] and settings["remote_key"]),
+            "asr": bool(settings["asr"] and settings["asr_key"]), "proxy": bool(settings["proxy"]),
+            "upload_max": spool.UPLOAD_MAX}
+
+
+@router.get("/jobs")
+async def list_jobs(request: Request):
+    items = []
+    path = spool.root()
+    if path is not None:
+        for folder in spool.jobs(path):
+            job = spool.read(folder / "job.json", {})
+            if job.get("owner") == request.state.user.id and spool.status(folder).get("state") != "uploading":
+                items.append(describe(folder, job))
+    return {"items": sorted(items, key=lambda item: item["created"], reverse=True)}
+
+
+@router.get("/updates/{kind}")
+async def updates(kind: Literal["download", "edit"]):
+    _, worker = root()
+    tool = "yt-dlp" if kind == "download" else "ffmpeg"
+    previous = RELEASES.get(tool)
+    if previous and time.monotonic() - previous[0] < 300:
+        return {"installed": worker["versions"][tool], "latest": previous[1]}
+    try:
+        if tool == "yt-dlp":
+            response = await state.HTTP.get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest",
+                                            timeout=8, follow_redirects=False)
+            response.raise_for_status()
+            latest = response.json()["tag_name"]
+        else:
+            response = await state.HTTP.get("https://ffmpeg.org/download.html", timeout=8, follow_redirects=False)
+            response.raise_for_status()
+            match = re.search(r'<h[23][^>]*>FFmpeg (\d+\.\d+(?:\.\d+)?)\b', response.text)
+            latest = match[1] if match else ""
+        if not re.fullmatch(r"v?\d+(?:\.\d+){1,3}", latest):
+            raise ValueError("version")
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        fail(502, "media_updates", "Не удалось проверить обновления")
+    RELEASES[tool] = (time.monotonic(), latest)
+    return {"installed": worker["versions"][tool], "latest": latest}
+
+
+@router.post("/jobs", status_code=201)
+async def new_job(body: NewJob, request: Request):
+    path, worker = root()
+    settings = config()
+    if body.download:
+        if body.download.translate and not worker["versions"].get("vot"):
+            fail(409, "media_vot", "AI-перевод аудио недоступен на сервере")
+        if body.download.proxy == "configured" and not settings["proxy"]:
+            fail(409, "media_proxy", "Прокси не настроен на сервере")
+    if body.edit:
+        if body.edit.asr and not (settings["asr"] and settings["asr_key"]):
+            fail(409, "media_asr", "Распознавание речи не настроено на сервере")
+        if body.edit.remote and not body.edit.asr and not (settings["remote"] and settings["remote_key"]):
+            fail(409, "media_transcode", "Сервер конвертации не настроен")
+    uid = request.state.user.id
+    active = [folder for folder in spool.jobs(path) if spool.status(folder).get("state") in spool.ACTIVE]
+    if len(active) >= 8 or sum(spool.read(folder / "job.json", {}).get("owner") == uid for folder in active) >= 3:
+        fail(409, "media_queue", "Очередь медиа заполнена")
+    if shutil.disk_usage(path).free < 2 * spool.OUTPUT_MAX:
+        fail(507, "media_space", "Недостаточно места для обработки медиа")
+    folder = path / uuid.uuid4().hex
+    folder.mkdir(mode=0o700)
+    try:
+        (folder / "inputs").mkdir(mode=0o700)
+        job = {**body.model_dump(mode="json"), "owner": uid, "created": time.time()}
+        if job["download"] is not None:
+            proxy_url = job["download"].pop("proxy_url", "")
+            if proxy_url:
+                job["proxy_sealed"] = security.encrypt(proxy_url).decode("ascii")
+        spool.write(folder / "job.json", job)
+        spool.write(folder / "status.json", {"state": "uploading"})
+    except BaseException:
+        shutil.rmtree(folder)
+        raise
+    return describe(folder, job)
+
+
+def uploading(path):
+    if spool.status(path).get("state") != "uploading" or path in STAGED:
+        fail(409, "media_state", "Файлы этого задания уже приняты или загружаются")
+
+
+@router.put("/jobs/{ident}/input", status_code=204)
+async def upload(ident: str, request: Request):
+    path, job = owned(request, ident)
+    uploading(path)
+    if job["kind"] == "edit":
+        target = path / "inputs" / relative(unquote(request.headers.get("x-studio-filename", "")))
+        have = list(spool.files(path / "inputs"))
+        if len(have) >= FILE_MAX and not target.exists():
+            fail(413, "media_files", "Слишком много исходных файлов")
+        limit = spool.UPLOAD_MAX - sum(item.stat().st_size for item in have if item != target)
+    elif job["kind"] == "download" and job["download"]["cookies"]:
+        target, limit = path / "cookies.txt", COOKIE_MAX
+    else:
+        fail(422, "media_input", "Этому заданию не нужны исходные файлы")
+    STAGED.add(path)
+    temp = path / ".upload"
+    try:
+        size = 0
+        with temp.open("xb") as stream:
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > limit:
+                    fail(413, "media_size", "Превышен предел размера исходных файлов")
+                if chunk:
+                    await asyncio.to_thread(stream.write, chunk)
+        if size == 0:
+            fail(422, "media_input", "Пустой файл")
+        auth.recheck(request)
+        if (path / "cancel").exists():
+            fail(409, "media_state", "Задание остановлено")
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        temp.replace(target)
+        os.utime(path / "status.json", None)
+    finally:
+        temp.unlink(missing_ok=True)
+        STAGED.discard(path)
+    return Response(status_code=204)
+
+
+@router.post("/jobs/{ident}/start")
+async def start(ident: str, request: Request):
+    path, job = owned(request, ident)
+    if spool.status(path).get("state") in {"queued", "running", "done"}:
+        return describe(path, job)
+    uploading(path)
+    if (path / "cancel").exists():
+        fail(409, "media_state", "Задание остановлено")
+    if job["kind"] == "edit" and not any(spool.files(path / "inputs")):
+        fail(422, "media_input", "Загрузите исходные файлы")
+    if job["kind"] == "download" and job["download"]["cookies"] and not (path / "cookies.txt").is_file():
+        fail(422, "media_input", "Загрузите файл cookies")
+    if job.get("destination"):
+        for other in spool.jobs(path.parent):
+            prior = spool.read(other / "job.json", {})
+            if (other != path and prior.get("owner") == job["owner"] and prior.get("kind") == job["kind"]
+                    and prior.get("destination") == job["destination"]
+                    and spool.status(other).get("state") in {"queued", "running"}):
+                fail(409, "media_state", "В эту папку уже выполняется задание")
+    spool.write(path / "status.json", {"state": "queued"})
+    return describe(path, job)
+
+
+@router.get("/jobs/{ident}")
+async def get_job(ident: str, request: Request):
+    path, job = owned(request, ident)
+    return describe(path, job, details=True)
+
+
+@router.delete("/jobs/{ident}", status_code=204)
+async def stop(ident: str, request: Request):
+    path, _ = owned(request, ident)
+    if spool.status(path).get("state") in spool.ACTIVE:
+        (path / "cancel").touch()
+        if spool.status(path).get("state") in {"queued", "uploading"} and path not in STAGED:
+            spool.write(path / "status.json", {"state": "cancelled"})
+    return Response(status_code=204)
+
+
+@router.get("/jobs/{ident}/result")
+async def result(ident: str, request: Request, file: int | None = None):
+    path, job = owned(request, ident)
+    info = spool.status(path)
+    if info.get("state") not in {"done", "failed", "cancelled"}:
+        fail(409, "media_state", "Задание ещё выполняется")
+    names = spool.read(path / "files.json", [])
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if file is None and names:
+        entries = [(name, path / "output" / name, job["created"]) for name in names]
+        return StreamingResponse(media._zip(entries, media.user_zone(request.state.user.id)),
+                                 media_type="application/zip",
+                                 headers={**headers, "Content-Disposition": media.disposition("media.zip")})
+    if file is None or not 0 <= file < len(names):
+        fail(404, "not_found", "Файл не найден")
+    filename = PurePosixPath(names[file]).name
+    target = path / "output" / names[file]
+    if not target.is_file() or target.is_symlink() or not target.resolve().is_relative_to(path / "output"):
+        fail(404, "not_found", "Файл не найден")
+    return FileResponse(target, media_type="application/octet-stream",
+                        headers={**headers, "Content-Disposition": media.disposition(filename)})

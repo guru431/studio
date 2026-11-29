@@ -1,0 +1,539 @@
+import { api } from './api.js';
+import { tr } from './i18n.js';
+import { el, words } from './ui.js';
+
+const BASE = '/api/media-workbench';
+const ACTIVE = new Set(['uploading', 'queued', 'running']);
+const FORMATS = '3gp,avi,flv,mp4,mpg,mpeg,wmv,mov,asf,mkv,m4v,webm,mts,m2ts,vob,m4b,mp3,wma,ogg,m4a,aac,wav,flac,opus';
+const button = (text, action, kind = '') => {
+  const control = el('button', { type: 'button', class: `btn ${kind}`.trim() }, text);
+  control.onclick = action;
+  return control;
+};
+const line = (...content) => el('div', { class: 'media-line' }, ...content);
+const box = (name, ...content) => el('fieldset', {}, el('legend', {}, name), ...content);
+const pair = (name, input) => el('label', {}, el('span', {}, name), input);
+const limit = (input, min, max, step = '1') => {
+  input.min = min;
+  input.max = max;
+  input.step = step;
+  return input;
+};
+
+function collect() {
+  const values = new Map();
+  function field(key, label, control, read) {
+    control.name = key;
+    values.set(key, read);
+    return pair(label, control);
+  }
+  function check(key, label, initial = false) {
+    const control = el('input', { type: 'checkbox', name: key });
+    control.checked = initial;
+    values.set(key, () => control.checked && !control.disabled);
+    return el('label', { class: 'media-check' }, control, label);
+  }
+  function select(items, initial) {
+    const control = el('select', {}, ...items.map((item) => {
+      const [value, text] = Array.isArray(item) ? item : [item, item];
+      return el('option', { value }, text);
+    }));
+    control.value = initial;
+    return control;
+  }
+  function choice(key, label, items, initial) {
+    const control = select(items, initial);
+    return field(key, label, control, () => control.value);
+  }
+  function value(key, label, initial, type = 'text', bounds = []) {
+    const control = el('input', { value: initial, type });
+    if (bounds.length) limit(control, ...bounds);
+    return field(key, label, control,
+      () => type === 'number' ? (control.value === '' ? null : control.valueAsNumber) : control.value.trim());
+  }
+  function flag(key, label, initial, { items, number, time, on = true } = {}) {
+    const toggle = el('input', { type: 'checkbox', 'aria-label': label });
+    toggle.checked = on;
+    const control = items ? select(items, initial) : el('input', { type: number ? 'number' : 'text', value: initial });
+    if (number) limit(control, ...number);
+    if (time) {
+      control.pattern = '\\d{2,3}[:-][0-5]\\d[:-][0-5]\\d';
+      control.inputMode = 'numeric';
+    }
+    control.required = true;
+    control.disabled = !on;
+    control.name = key;
+    toggle.onchange = () => { control.disabled = !toggle.checked; };
+    values.set(key, () => !toggle.checked || toggle.disabled ? null : number ? control.valueAsNumber
+      : time ? control.value.trim().replaceAll(':', '-') : control.value.trim());
+    return el('div', { class: 'media-flag' }, toggle, pair(label, control));
+  }
+  return { check, choice, value, flag, read: () => Object.fromEntries(
+    [...values].map(([key, read]) => [key, read()])) };
+}
+
+function downloadForm(form) {
+  const fields = collect();
+  const url = el('input', { type: 'url', id: 'media-url', maxlength: 4096 });
+  const queue = el('select', { multiple: '', size: 4, 'aria-label': tr("Очередь ссылок") });
+  const cookies = el('input', { type: 'file', accept: '.txt', 'aria-label': tr("Файл cookies"), hidden: true });
+  function add() {
+    const value = url.value.trim();
+    if (!value || !url.reportValidity()) return;
+    if (!Array.from(queue.options).some((item) => item.value === value) && queue.length < 30)
+      queue.append(el('option', { value }, value));
+    url.value = '';
+    url.focus();
+  }
+  url.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); add(); }
+  });
+  const quality = fields.choice('quality', tr("Качество"), [
+    ['audio', tr("Только аудио")], ...['360', '480', '720', '1080', '1440', '2160'].map((q) => [q, q + 'p']),
+    ['subs_ru', tr("Субтитры (RU)")], ['subs_en', tr("Субтитры (EN)")],
+  ], '1080');
+  const cookieChoice = fields.choice('cookies', 'Cookies', [['none', tr("Без cookies")], ['file', tr("Из файла")]], 'none');
+  const translation = fields.check('translate', tr("AI-перевод аудио"));
+  const translationFields = [
+    fields.choice('target_lang', tr("Язык"), ['ru', 'en', 'kk'], 'ru'),
+    fields.choice('translation_mode', tr("Режим"), [
+      ['dual_track', tr("2 дорожки")], ['mix', tr("Смешать")], ['replace', tr("Заменить")]], 'mix'),
+    fields.choice('voice', tr("Голос"), ['live', 'tts'], 'live'),
+  ];
+  const proxy = fields.choice('proxy', tr("Прокси"), [
+    ['default', tr("Без внешнего прокси")], ['configured', tr("Прокси сервера")],
+    ...['https', 'http', 'socks5', 'socks5h', 'socks4', 'socks4a'],
+  ], 'default');
+  const proxyFields = el('div', { class: 'media-line', hidden: true },
+    fields.value('proxy_host', tr("Хост"), ''), fields.value('proxy_port', tr("Порт"), '', 'number', [1, 65535]),
+    fields.value('proxy_user', tr("Логин"), ''), fields.value('proxy_password', tr("Пароль"), '', 'password'));
+  form.append(
+    line(pair(tr("URL видео"), url), button(tr("Добавить"), add)),
+    el('div', { class: 'media-queue' }, queue, el('div', {},
+      button(tr("Удалить"), () => Array.from(queue.selectedOptions).forEach((item) => item.remove())),
+      button(tr("Очистить"), () => queue.replaceChildren()))),
+    line(fields.value('destination', tr("Папка"), 'Видео')),
+    line(quality, fields.choice('format_preset', tr("Формат"),
+      ['auto', 'avc1_best', 'avc1_https', 'avc1_m3u8', 'avc1_https_60fps', 'avc1_m3u8_60fps',
+        'avc1_https_60fps_hdr', 'old_combo'], 'auto')),
+    line(fields.choice('audio_format', tr("Аудио"), ['best', 'mp3', 'm4a', 'opus'], 'best'),
+      fields.choice('sponsorblock', 'SponsorBlock', ['off', 'mark', 'remove'], 'off'),
+      fields.choice('subtitles', tr("Субтитры"), ['off', 'sidecar', 'embed'], 'off')),
+    line(fields.value('playlist_start', tr("Плейлист с"), '', 'number', [1, 100000]),
+      fields.value('playlist_end', tr("По"), '', 'number', [1, 100000])),
+    line(fields.flag('trim_start', tr("Фрагмент с"), '00:00:00', { time: true, on: false }),
+      fields.flag('trim_end', tr("По"), '00:01:00', { time: true, on: false }),
+      fields.check('exact', tr("Точная обрезка (требуется перекодирование)"))),
+    line(proxy, proxyFields),
+    line(cookieChoice, cookies), line(translation, ...translationFields),
+  );
+  const by = (key) => form.elements.namedItem(key);
+  const enable = () => {
+    const subtitlesOnly = by('quality').value.startsWith('subs_');
+    by('audio_format').disabled = by('quality').value !== 'audio';
+    by('format_preset').disabled = subtitlesOnly;
+    by('sponsorblock').disabled = subtitlesOnly;
+    by('subtitles').disabled = subtitlesOnly;
+    cookies.hidden = by('cookies').value !== 'file';
+    cookies.required = !cookies.hidden;
+    proxyFields.hidden = ['default', 'configured'].includes(by('proxy').value);
+    for (const control of proxyFields.querySelectorAll('input')) control.disabled = proxyFields.hidden;
+    by('proxy_host').required = !proxyFields.hidden;
+    by('translate').disabled = subtitlesOnly;
+    for (const key of ['target_lang', 'translation_mode', 'voice'])
+      by(key).disabled = subtitlesOnly || !by('translate').checked;
+    by('exact').disabled = by('trim_start').disabled && by('trim_end').disabled;
+  };
+  form.addEventListener('change', enable);
+  enable();
+  return {
+    read() {
+      if (url.value.trim()) add();
+      const urls = Array.from(queue.options, (item) => item.value);
+      if (!urls.length) throw new Error(tr("Добавьте ссылку на видео или плейлист"));
+      const { destination, proxy_host, proxy_port, proxy_user, proxy_password, ...options } = fields.read();
+      if (!proxyFields.hidden) {
+        const auth = proxy_user ? `${encodeURIComponent(proxy_user)}:${encodeURIComponent(proxy_password)}@` : '';
+        const port = proxy_port ? `:${proxy_port}` : '';
+        options.proxy_url = `${options.proxy}://${auth}${proxy_host}${port}`;
+        options.proxy = 'custom';
+      }
+      return { body: { kind: 'download', destination, download: { ...options, urls, cookies: options.cookies === 'file' } },
+        inputs: options.cookies === 'file' && cookies.files.length ? [cookies.files[0]] : [] };
+    },
+    enable(config) {
+      by('proxy').options[1].disabled = !config.proxy;
+      if (!config.versions?.vot) by('translate').title = tr("AI-перевод аудио недоступен на сервере");
+    },
+  };
+}
+
+function editForm(form) {
+  const f = collect();
+  const files = el('input', { type: 'file', multiple: '', 'aria-label': tr("Выбрать файлы") });
+  const folder = el('input', { type: 'file', webkitdirectory: '', multiple: '', 'aria-label': tr("Выбрать папку") });
+  const picked = el('span', { class: 'muted', role: 'status' });
+  let inputs = [];
+  for (const picker of [files, folder]) picker.onchange = () => {
+    if (!picker.files.length) return;
+    inputs = Array.from(picker.files).filter((file) =>
+      !(file.webkitRelativePath || file.name).split('/').some((part) => part.startsWith('.')));
+    picked.textContent = tr("Выбрано файлов: {0}", inputs.length);
+    files.value = folder.value = '';
+  };
+  const gpu = f.choice('hw_accel', tr("GPU-ускорение"), [
+    ['off', tr("Без ускорения")], ['nvidia', 'NVIDIA (NVENC)'], ['intel', 'Intel (QSV)']], 'off');
+  const gpuPreset = f.flag('gpu_preset', tr("Пресет GPU"), 'p5', { on: false,
+    items: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'] });
+  form.append(
+    line(pair(tr("Исходные файлы для перекодирования"), files), pair(tr("Выбрать папку"), folder), picked),
+    line(f.value('destination', tr("Папка для результатов"), '')),
+    box(tr("Опции"),
+      el('div', { class: 'media-edit-grid' }, f.check('audio_only', tr("Сохранить только аудио")),
+        f.check('merge_files', tr("Объединить файлы")), f.check('create_frame', tr("Разбить видео на кадры")),
+        f.check('copy_codecs', tr("Без перекодирования")), f.flag('threads', tr("Потоки ffmpeg"), 4, { number: [1, 16] }),
+        f.check('extract_audio_copy', tr("Извлечь аудио без перекодирования")), f.check('dry_run', tr("Предпросмотр команд")),
+        f.check('enable_log', tr("Логирование")), f.check('keep_aspect_ratio', tr("Сохранять пропорции"), true),
+        f.check('overwrite_existing', tr("Перезаписывать существующие"))),
+      line(gpu, gpuPreset, f.flag('gpu_tune', 'Tune', 'hq', { on: false, items: ['hq', 'll', 'ull', 'lossless'] }),
+        f.flag('gpu_rc', 'Rate control', 'vbr', { on: false, items: ['vbr', 'cbr', 'constqp'] }))),
+    box(tr("Настройки кодирования"),
+      el('div', { class: 'media-edit-grid' },
+        el('div', {}, f.flag('audio_codec', tr("Аудиокодек"), 'aac',
+          { items: ['aac', 'libmp3lame', 'libopus', 'flac', 'libvorbis'] }),
+        f.flag('audio_channels', tr("Каналы"), 2, { number: [1, 8] }),
+        f.flag('audio_bitrate', tr("Аудиобитрейт"), 128, { number: [8, 1536] }),
+        f.flag('sampling_rate', tr("Дискретизация"), 48000, { number: [8000, 192000] }),
+        f.flag('normalize', tr("Нормализация"), 'loudnorm', { items: ['loudnorm', 'dynaudnorm'], on: false })),
+        el('div', {}, f.flag('video_codec', tr("Видеокодек"), 'libx264', {
+          items: ['libx264', 'libx265', 'libsvtav1', 'h264_nvenc', 'hevc_nvenc', 'av1_nvenc', 'h264_qsv'] }),
+        f.flag('resolution', tr("Разрешение"), '1920x1080', {
+          items: ['1920x1080', '1280x720', '854x480', '640x360', '1440x1080', '960x720', '640x480', '480x360'] }),
+        f.flag('video_bitrate', tr("Видеобитрейт"), 5000, { number: [32, 500000], on: false }),
+        f.flag('framerate', tr("Кадры/с"), 30, { number: [0.01, 240, 'any'] }),
+        f.flag('quality', tr("Качество (CRF)"), 23, { number: [0, 51] })),
+        el('div', {}, f.flag('rotation', tr("Поворот"), 2, {
+          items: [['1', tr("По часовой")], ['2', tr("Против часовой")]], on: false }),
+        f.flag('subtitles', tr("Субтитры"), 'burn', {
+          items: [['burn', tr("На видео")], ['meta', tr("Дорожкой")]], on: false }),
+        f.flag('container', tr("Контейнер"), 'mp4', { items: ['mp4', 'mkv', 'webm', 'avi', 'ts'] })))),
+    box(tr("Скорость воспроизведения"), line(f.flag('speed', tr("Скорость"), 1, { number: [0.001, 100, 'any'], on: false }),
+      el('small', {}, tr("1.0 — обычная, 2.0 — вдвое быстрее, 0.5 — вдвое медленнее")))),
+    box(tr("Настройки разреза файлов"),
+      line(f.flag('start', tr("Начало (чч-мм-сс)"), '01-00-00', { time: true, on: false }),
+        f.flag('length', tr("Длительность (чч-мм-сс)"), '00-05-00', { time: true, on: false })),
+      line(f.check('split_by_silence', tr("Разрезать по тишине")),
+        f.value('silence_duration', tr("Мин. тишина (сек)"), 2, 'number', [0.01, 600, 'any']),
+        f.value('silence_threshold', tr("Порог тишины"), '-30dB')),
+      el('small', {}, tr("Длительность делит на части. Начало и длительность вырезают фрагмент. Одно начало обрезает запись до этой точки."))),
+    box(tr("Сервер конвертации"), line(f.check('remote', tr("Использовать сервер конвертации")),
+      f.choice('remote_prefer', tr("Считать"), ['auto', 'gpu', 'cpu'], 'auto'),
+      f.value('remote_wait', tr("Ждать карту, сек"), 1800, 'number', [1, 86400]))),
+    box(tr("Распознавание речи (ASR)"), line(f.check('asr', tr("Расшифровать вместо конвертации")),
+      f.choice('asr_lang', tr("Язык"), ['ru', 'en'], 'ru'), f.check('diarize', tr("Размечать говорящих"), true),
+      f.value('speakers', tr("Сколько говорящих"), '', 'number', [1, 50]))),
+    el('details', {}, el('summary', {}, tr("Дополнительные настройки")), line(
+      f.check('save_old_extension', tr("Оставлять старое расширение файла в названии")),
+      f.value('format_files_in', tr("Формат файлов"), FORMATS),
+      f.value('subtitles_style', tr("Стиль субтитров"), 'FontName=Arial,FontSize=24,PrimaryColour=&HFFFFFF&'))),
+  );
+  const by = (key) => form.elements.namedItem(key);
+  const modes = ['audio_only', 'create_frame', 'copy_codecs', 'extract_audio_copy'];
+  const audioFields = ['audio_codec', 'audio_channels', 'audio_bitrate', 'sampling_rate', 'normalize'];
+  const videoFields = ['video_codec', 'resolution', 'video_bitrate', 'framerate', 'quality', 'rotation', 'subtitles', 'container'];
+  const toggle = (name) => by(name).closest('.media-flag').firstElementChild;
+  function setFlags(names, allowed) {
+    for (const name of names) {
+      toggle(name).disabled = !allowed;
+      by(name).disabled = !allowed || !toggle(name).checked;
+    }
+  }
+  function syncModes() {
+    const encode = !by('copy_codecs').checked && !by('extract_audio_copy').checked && !by('create_frame').checked;
+    const video = encode && !by('audio_only').checked;
+    if (toggle('quality').checked && toggle('video_bitrate').checked) toggle('video_bitrate').checked = false;
+    setFlags(audioFields, encode);
+    setFlags(videoFields, video);
+    setFlags(['speed'], encode);
+    by('hw_accel').disabled = by('keep_aspect_ratio').disabled = !video;
+    setFlags(['gpu_preset'], video && by('hw_accel').value !== 'off');
+    setFlags(['gpu_rc', 'gpu_tune'], video && by('hw_accel').value === 'nvidia');
+    by('video_bitrate').disabled ||= toggle('quality').checked;
+    by('quality').disabled ||= toggle('video_bitrate').checked;
+  }
+  form.addEventListener('change', (event) => {
+    if (modes.includes(event.target.name) && event.target.checked)
+      for (const name of modes) if (name !== event.target.name) by(name).checked = false;
+    if (event.target.name === 'asr' && event.target.checked) by('remote').checked = false;
+    if (event.target.name === 'remote' && event.target.checked) by('asr').checked = false;
+    syncModes();
+  });
+  syncModes();
+  return {
+    read() {
+      if (!inputs.length) throw new Error(tr("Загрузите исходные файлы"));
+      const { destination, ...edit } = f.read();
+      edit.rotation = edit.rotation === null ? null : Number(edit.rotation);
+      return { body: { kind: 'edit', destination, edit }, inputs };
+    },
+    enable(config) {
+      for (const name of ['remote', 'asr']) {
+        by(name).disabled = !config[name];
+        if (!config[name]) by(name).title = tr("Служба не настроена на сервере");
+      }
+      for (const option of by('hw_accel').options)
+        option.disabled = option.value !== 'off' && !config.gpu.includes(option.value);
+    },
+  };
+}
+
+function tabPanel(kind, signal) {
+  const download = kind === 'download';
+  const form = el('form', { class: 'media-form' });
+  const fields = (download ? downloadForm : editForm)(form);
+  const version = el('span', { class: 'muted' });
+  const message = el('div', { class: 'media-status', role: 'status' });
+  const log = el('pre', { class: 'media-log', tabindex: '0', 'aria-label': tr("Журнал задания") });
+  const command = el('input', { type: 'text', readonly: '' });
+  const progress = el('progress', { max: 100, value: 0, 'aria-label': tr("Общий прогресс") });
+  const fileProgress = el('progress', { max: 100, value: 0, 'aria-label': tr("Прогресс файла") });
+  const results = el('ul', { class: 'media-results' });
+  const archive = el('a', { class: 'btn', hidden: '' }, tr("Скачать ZIP"));
+  const recent = el('select', { 'aria-label': tr("Задания") }, el('option', { value: '' }, tr("Задания")));
+  const time = new Intl.DateTimeFormat(document.documentElement.lang, { dateStyle: 'short', timeStyle: 'short' });
+  let selected = null;
+  let currentState = '';
+  let busy = false;
+  let ready = false;
+  let logOffset = 0;
+  let revision = 0;
+  let poll;
+  let upload;
+  let logSource = '';
+  let cleared = '';
+
+  const request = (method, part, body, options = {}) => api(method, BASE + part, body, { unlock: false, signal, ...options });
+  const title = (state) => ({
+    uploading: tr("Передача файлов…"), queued: tr("В очереди"), running: tr("Выполняется"),
+    done: tr("Готово"), failed: tr("Ошибка"), cancelled: tr("Остановлено"),
+  })[state] || '';
+  const failure = (error) => {
+    if (!signal.aborted && error.name !== 'AbortError' && error.code !== 'screen_locked') message.textContent = words(error);
+  };
+  const startButton = button(download ? tr("Начать загрузку") : tr("Начать перекодирование"),
+    () => form.requestSubmit(), 'btn-accent');
+  const stopButton = button(tr("Остановить"), async () => {
+    if (!selected) return;
+    try {
+      await request('DELETE', `/jobs/${selected}`);
+      upload?.abort();
+      void refresh();
+    } catch (error) { failure(error); }
+  });
+  const doctor = button(tr("Проверить окружение"), () => start({ kind: `doctor-${kind}` }, []));
+  const updates = button(tr("Проверить обновления"), async () => {
+    updates.disabled = true;
+    try {
+      const data = await request('GET', `/updates/${kind}`);
+      message.textContent = tr("Установлено: {0}. Последний выпуск: {1}.", data.installed, data.latest);
+    } catch (error) { failure(error); }
+    finally { controls(); }
+  });
+  function controls() {
+    startButton.disabled = doctor.disabled = !ready || busy || ACTIVE.has(currentState);
+    stopButton.disabled = !selected || !ACTIVE.has(currentState);
+    updates.disabled = !ready;
+    recent.disabled = busy;
+  }
+  function reset(job) {
+    revision += 1;
+    selected = job;
+    clearTimeout(poll);
+    currentState = command.value = log.textContent = '';
+    results.replaceChildren();
+    archive.hidden = true;
+    progress.value = fileProgress.value = logOffset = 0;
+    logSource = cleared = '';
+    controls();
+  }
+  function paint(job) {
+    currentState = job.state;
+    message.textContent = ({
+      timeout: tr("Истекло время выполнения"), size: tr("Превышен предел размера результатов"),
+      restart: tr("Сервер перезапустился во время обработки"),
+    })[job.reason] || title(job.state);
+    if (job.progress == null && job.state === 'running') progress.removeAttribute('value');
+    else progress.value = job.progress || 0;
+    fileProgress.value = job.file_progress || 0;
+    command.value = job.command || '';
+    logSource = job.log || '';
+    if (cleared && !logSource.startsWith(cleared)) {
+      logOffset = 0;
+      cleared = '';
+    }
+    const tail = logSource.slice(logOffset);
+    if (log.textContent !== tail) {
+      const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 20;
+      log.textContent = tail;
+      if (atEnd) log.scrollTop = log.scrollHeight;
+    }
+    if (!ACTIVE.has(job.state)) {
+      results.replaceChildren(...(job.files || []).map((name, index) => el('li', {},
+        el('a', { href: `${BASE}/jobs/${job.id}/result?file=${index}`, download: '' }, name))));
+      archive.hidden = !job.archive;
+      archive.href = `${BASE}/jobs/${job.id}/result`;
+    }
+    controls();
+  }
+  async function refresh() {
+    if (!selected || signal.aborted) return;
+    clearTimeout(poll);
+    const mine = ++revision;
+    try {
+      const job = await request('GET', `/jobs/${selected}`);
+      if (mine !== revision || signal.aborted) return;
+      paint(job);
+      if (ACTIVE.has(job.state)) poll = setTimeout(refresh, 1000);
+    } catch (error) {
+      if (mine !== revision || signal.aborted) return;
+      failure(error);
+      if (error.status !== 404) poll = setTimeout(refresh, 4000);
+    }
+  }
+  async function history() {
+    const { items } = await request('GET', '/jobs');
+    if (signal.aborted) return;
+    const jobs = items.filter((item) => item.kind === kind || item.kind === `doctor-${kind}`);
+    recent.replaceChildren(el('option', { value: '' }, tr("Задания")), ...jobs.map((job) =>
+      el('option', { value: job.id }, [time.format(job.created * 1000), job.destination, title(job.state)].filter(Boolean).join(' · '))));
+    if (selected) recent.value = selected;
+    else if (jobs.length) {
+      reset(jobs[0].id);
+      recent.value = selected;
+      void refresh();
+    }
+  }
+  recent.onchange = () => { reset(recent.value); message.textContent = ''; void refresh(); };
+  async function start(body, inputs) {
+    if (busy || !ready || ACTIVE.has(currentState)) return;
+    busy = true;
+    controls();
+    try {
+      const config = await request('GET', '');
+      if (body.kind === 'edit' && inputs.reduce((size, file) => size + file.size, 0) > config.upload_max)
+        throw new Error(tr("Превышен предел размера исходных файлов"));
+      const job = await request('POST', '/jobs', body);
+      reset(job.id);
+      currentState = 'uploading';
+      controls();
+      upload = new AbortController();
+      const uploading = AbortSignal.any([signal, upload.signal]);
+      for (const [index, file] of inputs.entries()) {
+        message.textContent = tr("Загрузка файла {0} из {1}…", index + 1, inputs.length);
+        await request('PUT', `/jobs/${job.id}/input`, file, { signal: uploading,
+          headers: { 'x-studio-filename': encodeURIComponent(file.webkitRelativePath || file.name) } });
+        progress.value = (index + 1) * 100 / inputs.length;
+      }
+      const active = await request('POST', `/jobs/${job.id}/start`, undefined, { signal: uploading });
+      paint(active);
+      void history().catch(failure);
+      void refresh();
+    } catch (error) {
+      failure(error);
+      if (currentState === 'uploading') {
+        currentState = '';
+        clearTimeout(poll);
+        if (!signal.aborted && error.name === 'AbortError') void refresh();
+      }
+    } finally {
+      upload = null;
+      busy = false;
+      controls();
+    }
+  }
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    try {
+      const { body, inputs } = fields.read();
+      if (form.reportValidity()) void start(body, inputs);
+    } catch (error) { failure(error); }
+  };
+  const clear = button(tr("Очистить лог"), () => {
+    cleared = logSource;
+    logOffset = cleared.length;
+    log.textContent = '';
+  });
+  const toolbar = line(version, recent, doctor, updates);
+  const actions = line(startButton, stopButton, clear,
+    download ? el('a', { href: '#/chat', class: 'btn' }, tr("Выход")) : null);
+  const panel = el('section', { id: `media-${kind}`, role: 'tabpanel', 'aria-labelledby': `media-tab-${kind}` },
+    toolbar, form, download ? progress : actions,
+    download ? log : box(tr("Прогресс"), fileProgress, progress, log),
+    message, pair(tr("Команда"), command), ...(download ? [actions] : []), archive, results);
+  controls();
+  signal.addEventListener('abort', () => clearTimeout(poll), { once: true });
+  return {
+    panel,
+    async load() {
+      try {
+        const config = await request('GET', '');
+        if (signal.aborted) return;
+        ready = config.ready;
+        const tool = download ? 'yt-dlp' : 'ffmpeg';
+        version.textContent = config.versions?.[tool] ? `${tool} · ${config.versions[tool]}` : tool;
+        fields.enable(config);
+        if (!ready) message.textContent = tr("Обработчик медиа на сервере недоступен");
+        controls();
+        await history();
+      } catch (error) { failure(error); }
+    },
+  };
+}
+
+let mounted;
+
+export function mount(host, ctx) {
+  const controller = new AbortController();
+  const choices = [['download', tr("Скачивание")], ['edit', tr("Редактирование")]];
+  const tabs = el('div', { class: 'media-tabs', role: 'tablist', 'aria-label': tr("Медиа") });
+  const root = el('div', { class: 'media-workbench' }, tabs);
+  const entries = choices.map(([kind, label]) => {
+    const tab = el('a', { role: 'tab', id: `media-tab-${kind}`, href: `#/media/${kind}`,
+      'aria-controls': `media-${kind}` }, label);
+    const ui = tabPanel(kind, controller.signal);
+    tabs.append(tab);
+    root.append(ui.panel);
+    return { kind, tab, ...ui, loaded: false };
+  });
+  tabs.onkeydown = (event) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const index = event.key === 'Home' ? 0 : event.key === 'End' ? 1 : Number(document.activeElement === entries[0].tab);
+    event.preventDefault();
+    entries[index].tab.focus();
+    entries[index].tab.click();
+  };
+  mounted = { controller, entries, root };
+  host.replaceChildren(root);
+  update(ctx);
+}
+
+export function update(ctx) {
+  if (!mounted) return;
+  const selected = ctx.id === 'edit' ? 'edit' : 'download';
+  for (const entry of mounted.entries) {
+    const active = entry.kind === selected;
+    entry.panel.hidden = !active;
+    entry.tab.tabIndex = active ? 0 : -1;
+    entry.tab.setAttribute('aria-selected', String(active));
+    if (active && !entry.loaded) {
+      entry.loaded = true;
+      void entry.load();
+    }
+  }
+}
+
+export function unmount() {
+  mounted?.controller.abort();
+  mounted?.root.remove();
+  mounted = null;
+}

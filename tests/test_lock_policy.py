@@ -336,10 +336,10 @@ def test_scan_made_by_a_protected_section_is_closed_everywhere(studio, closed):
 SECTION_HEADS = {"chats": "chat", "chat-projects": "chat", "mcp": "chat", "attachments": "chat", "roles": "chat", "memory": "chat", "knowledge": "chat", "images": "photo", "presets": "photo", "videos": "video",
                  "transcripts": "transcribe", "transcribe": "transcribe", "voices": "speech", "speeches": "speech",
                  "speech": "speech", "ocr": "ocr", "translate": "translate", "code": "code", "agents": "code",
-                 "owui": "owui", "cleaner": "cleaner"}
+                 "owui": "owui", "cleaner": "cleaner", "media-workbench": "media"}
 #: прочие маршруты /api/* — явно. "closed" — закрыт любой частичной защитой (управление защитой, уведомлениями,
 #: ключами, общие выгрузки), "open" — открыт (данные без истории или отфильтрованные по закрытым разделам),
-#: "lock" — запросы самой блокировки, "media" — по разделам файла, раздел — только при его защите.
+#: "lock" — запросы самой блокировки, "media-file" — по разделам файла, раздел — только при его защите.
 #: Новый маршрут без строки здесь роняет тест: решите, к чему он относится, и научите этому lock_policy.blocks.
 ROUTES = {
     ("PUT", "/api/cleaner/manual/access"): "closed",
@@ -443,7 +443,7 @@ ROUTES = {
     **{(m, p): "lock" for m, p in [
         ("GET", "/api/lock"), ("POST", "/api/lock/alive"), ("POST", "/api/lock/challenge"), ("POST", "/api/lock/now"),
         ("POST", "/api/lock/open"), ("POST", "/api/lock/password"), ("POST", "/api/lock/pin")]},
-    ("GET", "/api/media/{media_id}"): "media",
+    ("GET", "/api/media/{media_id}"): "media-file",
     ("GET", "/api/connections/{conn_id}/token"): "chat",            # ключ прямого подключения — данные чата
     **{(m, p): "path" for m, p in [                                 # раздел — из адреса
         ("GET", "/api/mcp-tools/{section}"), ("POST", "/api/mcp-tools/{section}/servers/{sid}/run"),
@@ -496,7 +496,7 @@ def test_every_api_route_is_classified_for_partial_protection(studio):
                 continue                                   # guard их не стережёт: свой вход
             concrete = path.replace("{section}", selected).replace("{", "x").replace("}", "")
             request = SimpleNamespace(url=SimpleNamespace(path=concrete), method=method)
-            expected = {"closed": True, "open": False, "media": False, "path": True}.get(kind, kind == selected)
+            expected = {"closed": True, "open": False, "media-file": False, "path": True}.get(kind, kind == selected)
             assert lock_policy.blocks(request, uid, digest) is expected, (selected, method, path)
 
 

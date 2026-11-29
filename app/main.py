@@ -74,6 +74,7 @@ import jobs
 import knowledge
 import ldap_auth
 import media
+import media_workbench
 import ocr
 import ntfy
 import owui
@@ -164,9 +165,12 @@ async def lifespan(_app):
         loops.append(chat_pending.start_reminders())   # напоминания о ждущей карточке «Чата»
     if state.WATCHER:
         loops.append(asyncio.create_task(ldap_auth.watch()))
+    broker = await media_workbench.start_broker()
     try:
         yield
     finally:
+        if broker is not None:
+            await broker.close()
         for loop in loops:
             loop.cancel()
         await asyncio.gather(*loops, return_exceptions=True)
@@ -228,6 +232,7 @@ app.include_router(profiles.router)
 app.include_router(sections.router)
 app.include_router(admin.router)
 app.include_router(media.router)
+app.include_router(media_workbench.router)
 app.include_router(presets.router)          # раньше images: /api/images/presets — не id картинки
 app.include_router(images.router)
 app.include_router(videos.router)

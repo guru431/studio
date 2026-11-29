@@ -218,7 +218,8 @@ def test_remote_backend_changes_only_the_proxy_destination_and_retains_route_opt
         assert "http://10.77.1.15:9123/api/agent/link upgrade=websocket timeout=300" in proxy
         assert "http://10.77.1.15:9123/api/code/ timeout=600 flushpackets=on" in proxy
         assert "http://10.77.1.15:9123/api/videos timeout=330" in proxy
-        assert proxy.count(f"LimitRequestBody {LARGE_UPLOAD_MAX}") == 2
+        assert proxy.count(f"LimitRequestBody {LARGE_UPLOAD_MAX}") == 3
+        assert '<LocationMatch "^/api/media-workbench/jobs/[a-f0-9]{32}/input$">' in proxy
         assert "STUDIO_BACKEND_PORT=9123" in archive.extractfile("deploy/docker/host.conf").read().decode()
 
 
