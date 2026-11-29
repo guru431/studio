@@ -4,7 +4,7 @@ import { icon } from './icons.js';
 import { el } from './ui.js';
 import { openFeedRow, tableHead, timeOf, viewSwitch } from './views.js';
 
-export function speechFeed({ pick, more, empty, status }) {
+export function speechFeed({ pick, more, empty, status, selection }) {
   const days = new Map();
   const rows = new Map();
   const groups = el('div', { class: 'feed-days' });
@@ -23,7 +23,8 @@ export function speechFeed({ pick, more, empty, status }) {
   function group(key, created) {
     if (!days.has(key)) {
       const grid = el('div', { class: 'feed-grid' });
-      const box = el('section', { class: 'feed-day' }, el('h2', { class: 'feed-day-title' }, dayTitle(created)), grid);
+      const box = el('section', { class: 'feed-day' },
+        el('h2', { class: 'feed-day-title' }, selection.dayTools(key), dayTitle(created)), grid);
       days.set(key, { box, grid });
     }
   }
@@ -39,13 +40,14 @@ export function speechFeed({ pick, more, empty, status }) {
         'aria-label': tr("Аудио") });
       const download = el('a', { class: 'icon-btn sp-feed-download', download: '', hidden: true,
         title: tr("Скачать"), 'aria-label': tr("Скачать") }, icon('save'));
-      const box = el('article', { class: 'card sp-feed-card' }, open, prompt,
+      const box = el('article', { class: 'card sp-feed-card', 'data-id': id }, open, prompt,
         el('div', { class: 'cell-meta' }, voice, stateLine), el('div', { class: 'cell-act' }, download), player);
       openFeedRow(box, open);
       open.addEventListener('click', () => pick(id, open));
       rows.set(id, { box, open, prompt, voice, stateLine, player, download });
     }
     const { box, open, prompt, voice, stateLine, player, download } = rows.get(id);
+    selection.decorate(box, item);
     const excerpt = text.slice(0, 240);
     prompt.textContent = excerpt;
     open.setAttribute('aria-label', tr("Открыть запись: {0}", excerpt));
@@ -96,6 +98,7 @@ export function speechFeed({ pick, more, empty, status }) {
     const label = paging ? tr("Загружаю…") : tr("Показать ещё");
     if (next.textContent !== label) next.textContent = label;
     keep(footer, items.length ? (done ? [] : [next]) : [none]);
+    selection.sync();
   }
 
   function pause() {

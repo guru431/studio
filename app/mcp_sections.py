@@ -1183,10 +1183,12 @@ async def record_result(session, section, server, tool, args, result, remote_id,
 
 
 def end_history(rid, status, error=""):
-    state.DB.execute("UPDATE mcp_section_jobs SET status = ?, error = ?, remote_id = NULL,"
-                     " result = CASE WHEN section = 'speech' THEN json_remove(result, '$.speech_batch') ELSE result END"
-                     " WHERE id = ?",
-                     (status, error, rid))
+    row = state.DB.execute("UPDATE mcp_section_jobs SET status = ?, error = ?, remote_id = NULL,"
+                           " result = CASE WHEN section = 'speech' THEN json_remove(result, '$.speech_batch') ELSE result END"
+                           " WHERE id = ? RETURNING section", (status, error, rid)).fetchone()
+    if row and row["section"] == "transcribe":
+        import transcripts
+        transcripts.import_mcp_history(rid)
 
 
 async def cancel_gallery(uid, section, rid):
@@ -1389,10 +1391,8 @@ async def refresh_history(row):
 
 async def watch_history():
     # No remote id means an inline result was interrupted before Studio finished saving it.
-    state.DB.execute("UPDATE mcp_section_jobs SET status = 'failed', error = ?, remote_id = NULL,"
-                     " result = CASE WHEN section = 'speech' THEN json_remove(result, '$.speech_batch') ELSE result END"
-                     " WHERE status = 'saving'",
-                     ("Сохранение результата прервано перезапуском Studio",))
+    for (rid,) in state.DB.execute("SELECT id FROM mcp_section_jobs WHERE status = 'saving'").fetchall():
+        end_history(rid, "failed", "Сохранение результата прервано перезапуском Studio")
     cursor = (0.0, "")
     while True:
         rows = state.DB.execute("SELECT * FROM mcp_section_jobs WHERE remote_id IS NOT NULL AND (created, id) > (?, ?)"
@@ -1423,6 +1423,9 @@ async def history(section: str, request: Request, before: str = "", without_clip
         extra += f" AND NOT (j.tool IN {tuple(sorted(VIDEO_TOOLS))} AND (j.status <> 'completed' OR {has_video}))"
     if section == "translate":
         extra += " AND json_extract(j.result, '$.translation_id') IS NULL"
+    if section == "transcribe":
+        extra += (" AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.id = j.id AND t.user_id = j.user_id"
+                  " AND t.deleted IS NOT NULL)")
     rows = state.DB.execute("SELECT j.*, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id"
                             " WHERE f.job_id = j.id AND m.mime LIKE 'image/%'"
                             f" AND {images.MCP_PHOTO_RESULT}) AS has_photo,"
@@ -1440,7 +1443,10 @@ async def history(section: str, request: Request, before: str = "", without_clip
 
 def history_row(uid, section, rid):
     section_tools(section)
-    row = state.DB.execute("SELECT * FROM mcp_section_jobs WHERE user_id = ? AND section = ? AND id = ?",
+    visible = (" AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.id = j.id AND t.user_id = j.user_id"
+               " AND t.deleted IS NOT NULL)"
+               if section == "transcribe" else "")
+    row = state.DB.execute("SELECT * FROM mcp_section_jobs j WHERE user_id = ? AND section = ? AND id = ?" + visible,
                            (uid, section, rid)).fetchone()
     if row is None:
         raise mcp.refused("Запись истории MCP недоступна", "not_found", 404)
@@ -1457,6 +1463,11 @@ async def history_item(section: str, rid: str, request: Request):
 async def delete_history(section: str, rid: str, request: Request):
     uid = request.state.user.id
     row = history_row(uid, section, rid)
+    if section == "transcribe" and state.DB.execute(
+        "SELECT 1 FROM transcripts WHERE id = ? AND user_id = ? AND legacy_result IS NOT NULL", (rid, uid)
+    ).fetchone():
+        import transcripts
+        return await transcripts.delete(rid, request)
     if section == "translate" and row["result"] and json.loads(row["result"]).get("translation_id"):
         raise mcp.refused("Запись истории MCP недоступна", "not_found", 404)
     if row["remote_id"] or row["status"] == "saving":

@@ -1,11 +1,50 @@
 """Лента озвучек, просмотр и правка на телефоне и компьютере."""
 import pytest
 
+import media
+from conftest import T0
 from fakes import WAV_FAKE
-from test_ui_browser import (API, NO_OVERFLOW, READY, add_gateway, add_voice, browser, go, is_open, live,  # noqa: F401
-                             problems, signin)
+from test_ui_browser import (API, ARCHIVED, CLICKS, NO_OVERFLOW, READY, add_gateway, add_voice, browser, go,  # noqa: F401
+                             is_open, live, live_sql, long_press, problems, signin)
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
+
+
+@pytest.mark.parametrize('width', [320, 1280])
+def test_audio_selection_downloads_and_trashes_only_selected_records(browser, live, width):
+    login = f'audio-select-{width}'
+    uid = live.add_user(login)
+    media_ids = [media.save(uid, WAV_FAKE, 'audio/wav', f'{n}.wav') for n in range(2)]
+    ids = [f'{uid:08x}{n:024x}' for n in range(3)]
+    for n, (sid, mid) in enumerate(zip(ids, [*media_ids, None])):
+        live_sql(live, "INSERT INTO speeches(id,user_id,model,voice,text,media_id,state,detail,created)"
+                 " VALUES (?,?,'tts','v',?,?,?,'',?)",
+                 (sid, uid, f'Озвучка {n}', mid, 'done' if mid else 'error', T0 - n))
+    def row(n):
+        return f'.sp-feed-card[data-id="{ids[n]}"]'
+    enter = [long_press(f'{row(0)} .sp-item')] if width == 320 else [('click', '#speech-select'), ('click', row(0))]
+    result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), *go('speech'),
+        ('wait', "document.querySelectorAll('.sp-feed-card').length === 3"),
+        ('eval', 'clickSpy', CLICKS), ('eval', 'archiveSpy', ARCHIVED),
+        *enter, ('click', row(1)),
+        ('eval', 'selected', "document.querySelector('#speech-select-count').textContent"),
+        ('eval', 'noViewer', "!document.querySelector('#sp-viewer')"),
+        ('eval', 'fits', NO_OVERFLOW),
+        ('click', '#speech-select-download'), ('wait', "window.clicked.length === 1 && !document.querySelector('.speech[data-selecting]')"),
+        ('eval', 'archive', "window.archived"),
+        ('eval', 'zip', "fetch(window.clicked[0][0]).then(async r => [r.headers.get('content-type'), ...(new Uint8Array(await r.arrayBuffer())).slice(0,2)])"),
+        ('click', '#speech-select'), ('click', '.speech-feed .day-pick'), ('click', row(2)),
+        ('click', '#speech-select-delete'), ('wait', is_open('#speech-select-delete-dialog')),
+        ('click', '#speech-select-delete-confirm'),
+        ('wait', "document.querySelectorAll('.sp-feed-card').length === 1 && !document.querySelector('.speech[data-selecting]')"),
+        ('eval', 'remaining', "document.querySelector('.sp-feed-card').dataset.id")],
+        width=width, mobile=width == 320)
+    assert not result.get('failed') and not problems(result), result
+    values = result['values']
+    assert values['selected'] == 'Выбрано 2' and values['noViewer'] and values['fits']
+    assert values['archive'] == [media_ids] and values['zip'] == ['application/zip', 80, 75]
+    assert values['remaining'] == ids[2] and [s for s in result['sent'] if s.startswith('DELETE ')] == [
+        f'DELETE /api/speeches/{sid}' for sid in ids[:2]]
 
 
 def test_drop_text_into_speech_uses_the_composer_draft(browser, live):

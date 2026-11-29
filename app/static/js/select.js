@@ -87,7 +87,15 @@ export function createSelection({ section, nouns, selectable, failed, mediaOf, r
   }
 
   function decorate(node, item) {
-    if (!selectable(item)) return node;
+    if (!selectable(item)) {
+      if (node.hasAttribute('data-pickable')) {
+        node.querySelector(':scope > .card-pick').remove();
+        delete node.dataset.pickable;
+        delete node.dataset.selected;
+      }
+      return node;
+    }
+    if (node.hasAttribute('data-pickable')) return node;
     const box = el('button', { type: 'button', class: 'card-pick', role: 'checkbox', 'aria-label': tr("Отметить") });
     box.innerHTML = svg('check');
     node.append(box);
@@ -166,7 +174,7 @@ export function createSelection({ section, nouns, selectable, failed, mediaOf, r
     if (selecting) return;
     selecting = true;
     ctx.root.setAttribute('data-selecting', '');
-    for (const clip of ctx.feedBox.querySelectorAll('video')) clip.pause();   // под слоем его не остановить
+    for (const clip of ctx.feedBox.querySelectorAll('video, audio')) clip.pause(); // под слоем его не остановить
     paint();
   }
 

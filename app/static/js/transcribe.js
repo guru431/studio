@@ -184,15 +184,6 @@ function speakerName(s) {
 const turnText = s => s.system ? serverMessage(s.text) : s.text;
 const speakerLabels = segments => [...new Set(segments.map(s => s.original_label || s.label).filter(Boolean))];
 
-/** Реплики итога инструмента MCP (`turns`, mcp_sections.turns) видом расшифровки: «Собеседник N · мм:сс» и текст;
- * итог без времени (текст с метками) — без него. Плеера нет: запись осталась у инструмента. */
-function mcpTurns(turns) {
-  const timed = turns.some((s) => s.start || s.end);
-  return el('div', { class: 'tr-turns', id: 'section-mcp-turns' }, ...turns.map((s) => el('div', { class: 'tr-turn' },
-    el('p', { class: 'tr-who' }, [s.speaker ? serverMessage(s.speaker) : '', timed ? clock(s.start) : ''].filter(Boolean).join(' · ')),
-    el('p', { class: 'tr-text' }, s.text))));
-}
-
 /** Текст расшифровки — как выгрузка .txt. */
 export function asText(segments) {
   return segments.map((s) => `${s.speaker ? `${speakerName(s)} · ` : ''}${clock(s.start)}\n${turnText(s)}\n`).join('\n');
@@ -234,8 +225,7 @@ function build(view, ctx) {
   const record = el('button', { type: 'button', class: 'ctl-chip', id: 'transcribe-record', hidden: !!ctx.hint }, icon('mic'), tr("Записать"));
   let starting = false;        // запись встречи ждёт разрешения на микрофон
   const mcp = sectionMcp('transcribe', { native: !ctx.hint, fields: ['language'], fileRequired: 'artifact_id',
-    sourceLabel: tr("Движок распознавания"), onChange: paintMcp, onBusy: paintBusy,
-    turns: mcpTurns });
+    sourceLabel: tr("Движок распознавания"), history: false, onChange: paintMcp, onBusy: paintBusy });
   const optionsToggle = el('button', { class: 'ctl-chip', type: 'button', id: 'tr-options-toggle',
     'aria-expanded': 'false', 'aria-controls': 'tr-options', hidden: true }, tr("Параметры запроса"));
   const options = el('div', { class: 'block row', id: 'tr-options', hidden: true }, mcp.fields);
@@ -546,18 +536,18 @@ function build(view, ctx) {
     const speaker = s.speaker ? `${speakerName(s)} · ` : '';
     const original = s.edited ? s.original : s.text;
     // время реплики — кнопка: перемотка и с клавиатуры, не только нажатием по реплике; в правке — тоже
-    const time = el('button', { type: 'button', class: 'tr-seek', 'aria-label': tr("Слушать с {0}", clock(s.start)) },
-      clock(s.start));
-    time.addEventListener('click', (event) => {
+    const stamp = clock(s.start);
+    const time = audio ? el('button', { type: 'button', class: 'tr-seek', 'aria-label': tr("Слушать с {0}", stamp) }, stamp) : null;
+    time?.addEventListener('click', (event) => {
       event.stopPropagation();
       seek(s.start, true);
     });
     const changed = s.edited || !!s.original_label;
-    const who = el('p', { class: 'tr-who' }, speaker, time);
+    const who = el('p', { class: 'tr-who' }, speaker, time || stamp);
     if (!editing) {
       const node = el('div', { class: 'tr-turn', 'data-index': String(i) }, who,
         el('p', { class: 'tr-text' }, turnText(s)), changed ? el('p', { class: 'tr-mark' }, tr("изменено")) : null);
-      node.addEventListener('click', () => seek(s.start));
+      if (audio) node.addEventListener('click', () => seek(s.start));
       return node;
     }
     const area = el('textarea', { class: 'tr-edit-text', rows: '1', 'aria-label': tr("Реплика {0}", i + 1) });
@@ -621,6 +611,11 @@ function build(view, ctx) {
   /** Готовая MP3-копия или исходник старой записи. При недоступности копии — один переход на исходник. */
   function playerOf(item) {
     const preferred = item.listen_media_id || item.source_media_id;
+    if (!preferred) {
+      audio?.pause();
+      audio = unplayable = null;
+      return [];
+    }
     if (!audio || audio.dataset.id !== item.id || audio.dataset.preferred !== preferred) {
       audio = el('audio', { class: 'tr-audio', controls: true, preload: 'metadata', 'data-id': item.id,
         'data-preferred': preferred, src: `/api/media/${encodeURIComponent(preferred)}` });
@@ -710,7 +705,7 @@ function build(view, ctx) {
           item.name, api, { kind: 'transcripts', source: !!(item.listen_media_id || item.source_media_id) }));
         acts.append(share);
       }
-      if (!editing && item.listen_media_id && item.listen_media_id !== item.source_media_id) {
+      if (!editing && item.source_media_id && item.listen_media_id && item.listen_media_id !== item.source_media_id) {
         const drop = el('button', { type: 'button', class: 'btn btn-sm btn-danger', id: 'tr-source-delete' },
           tr("Удалить исходник"));
         drop.addEventListener('click', () => confirmDropSource(item));

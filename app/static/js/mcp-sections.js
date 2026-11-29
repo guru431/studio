@@ -167,13 +167,11 @@ export function extraFields(tool, shown, suffix = '') {
   return box;
 }
 
-/** Реплики расшифровки инструмента (`turns` итога, mcp_sections.turns) — видом раздела `render`; файлы, кроме
- * картинок, звука и видео, — списком скачивания под итогом. */
-function showResult(host, output, urls, render) {
+/** Файлы, кроме картинок, звука и видео, — списком скачивания под итогом. */
+function showResult(host, output, urls) {
   for (const url of urls.splice(0)) URL.revokeObjectURL(url);
   host.replaceChildren();
-  if (output?.turns?.length && render) host.append(render(output.turns));
-  else if (output?.text) host.append(el('pre', {}, output.text));
+  if (output?.text) host.append(el('pre', {}, output.text));
   const downloads = el('ul', { class: 'mcp-files' });
   for (const result of output?.files || []) {
     let url = result.url;
@@ -202,8 +200,8 @@ export function mcpHeaders(source) {
   return source ? { 'X-Studio-MCP': encodeURIComponent(JSON.stringify(source)) } : undefined;
 }
 
-export function sectionMcp(section, { native, fields, fileRequired, onChange, onBusy, onText, onHistory, turns, onEmpty, onPhoto, onVideo,
-  key: place = section, internalOnly = false, sourceLabel = null }) {
+export function sectionMcp(section, { native, fields, fileRequired, onChange, onBusy, onText, onHistory, onEmpty, onPhoto, onVideo,
+  key: place = section, internalOnly = false, sourceLabel = null, history = true }) {
   const base = `/api/mcp-tools/${section}`;
   const suffix = place === section ? '' : `-${place.replace(/[^\w-]/g, '-')}`;
   const controller = new AbortController();
@@ -239,7 +237,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     (item.status !== 'completed' || (onVideo ? item.has_video : item.has_photo) || hasGalleryFile(item.result));
 
   async function loadHistory(before = '') {
-    if (place !== section) return;
+    if (place !== section || !history) return;
     const query = new URLSearchParams();
     if (before) query.set('before', before);
     if (onVideo) query.set('without_clips', 'true');
@@ -260,7 +258,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
         try {
           const viewed = await api('GET', base + '/history/' + item.id, undefined, { signal: controller.signal });
           if (controller.signal.aborted) return;
-          showResult(detail, viewed.result, [], turns);
+          showResult(detail, viewed.result, []);
           if (viewed.error) detail.append(el('p', { class: 'status error' }, viewed.error));
           if (viewed.active) {
             detail.append(el('p', { class: 'status' }, JOB_WORDS[viewed.status] || viewed.status));
@@ -341,7 +339,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     if (rendered !== content) {
       rendered = content;
       if (onText) onText(rendered?.text || '');
-      showResult(result, onText && rendered ? { files: rendered.files } : rendered, urls, turns);
+      showResult(result, onText && rendered ? { files: rendered.files } : rendered, urls);
     }
     onBusy?.();
     clearTimeout(timer);

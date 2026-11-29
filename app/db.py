@@ -5,7 +5,7 @@
 import sqlite3
 from pathlib import Path
 
-VERSION = 90
+VERSION = 91
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
 
@@ -1296,6 +1296,10 @@ CREATE UNIQUE INDEX cleaner_manual_active ON cleaner_manual_access(user_id) WHER
 """
 SCHEMA += CLEANER_MANUAL_90
 
+#: Итог старой расшифровки MCP, уже сохранённый в SQLite. Исходник у старого клиента не сохранялся.
+TRANSCRIPT_HISTORY_91 = "ALTER TABLE transcripts ADD COLUMN legacy_result TEXT;\n"
+SCHEMA += TRANSCRIPT_HISTORY_91
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1465,6 +1469,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     88: USER_ACTIVITY_88,
     89: CLEANER_OIDC_89,
     90: CLEANER_MANUAL_90,
+    91: TRANSCRIPT_HISTORY_91,
 }
 
 

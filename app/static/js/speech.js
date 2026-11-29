@@ -24,6 +24,7 @@ import { mcpHeaders, schemaLimits, sectionMcp } from './mcp-sections.js';
 import { modelLabel } from './settings.js';
 import { picker } from './picker.js';
 import { saveMedia } from './save.js';
+import { createSelection } from './select.js';
 import { shareDialog } from './chat-share.js';
 import { speechFeed } from './speech-feed.js';
 import { el, openDialog, plural, withCard, words } from './ui.js';
@@ -117,15 +118,19 @@ function build(view, ctx) {
     paintView();
   }
 
+  const selection = createSelection({ section: 'speech', nouns: [tr("озвучку"), tr("озвучки"), tr("озвучек")],
+    selectable: (item) => !RUNNING.has(item.state), failed: (item) => item.state === 'error' || item.state === 'cancelled',
+    mediaOf: (item) => item.media_id, remove });
   const feed = speechFeed({
+    selection,
     empty: ctx.hint ? tr("Здесь появятся ваши озвучки") : tr("Напишите или продиктуйте текст внизу и нажмите «Озвучить»."),
     status: (item) => RUNNING.has(item.state) ? withCard(serverMessage(item.detail), item.card)
       : item.state === 'error' ? tr("ошибка") : item.state === 'cancelled' ? tr("отменено") : '',
-    pick: openRecord,
+    pick: (id, opener) => { if (!selection.selecting) openRecord(id, opener); },
     more: () => records.more(),
   });
-  const head = el('header', { class: 'head media-head' }, el('h1', { class: 'sr' }, NAMES.speech),
-    el('div', { class: 'head-tools' }, feed.control));
+  const head = el('header', { class: 'head media-head' }, el('h1', { class: 'sr' }, NAMES.speech), selection.tools,
+    el('div', { class: 'head-tools' }, selection.button, feed.control));
   const error = el('p', { class: 'error speech-error', 'aria-live': 'polite' });
 
   // без maxlength: вставка длинного текста не режется молча — сверх TEXT_MAX счётчик красный, «Озвучить» закрыта словами
@@ -164,8 +169,9 @@ function build(view, ctx) {
     el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, mcp.control, modelView.wrap, mcpModelView.wrap,
       voiceBox, addVoice, langView.wrap, mcp.fields, count, cancelEdit), go));
   const nativeHint = ctx.hint?.('hint-bar');
-  const root = el('div', { class: 'speech' }, head, feed.node, error, mcp.output, nativeHint || form);
+  const root = el('div', { class: 'speech' }, head, feed.node, error, mcp.output, nativeHint || form, selection.bar);
   view.append(root);
+  selection.attach({ root, head, feedBox: feed.node, feed: { items: () => records.items }, error });
   const draft = sectionDraft('speech', text);
   paintCount();
 
@@ -351,19 +357,23 @@ function build(view, ctx) {
     yes.addEventListener('click', async () => {
       yes.disabled = true;
       try {
-        await api('DELETE', `/api/speeches/${encodeURIComponent(item.id)}`);
+        await remove(item);
         dialog.close();
-        if (editing?.id === item.id) endEdit();
-        if (records.current?.id === item.id) {
-          viewer?.close();
-          records.forget(item.id);
-        }
         await records.load();
       } catch (err) {
         fail.textContent = words(err);
         yes.disabled = false;
       }
     });
+  }
+
+  async function remove(item) {
+    await api('DELETE', `/api/speeches/${encodeURIComponent(item.id)}`);
+    if (!alive) return;
+    if (editing?.id === item.id) endEdit();
+    if (records.current?.id === item.id) viewer?.close();
+    records.forget(item.id);
+    paintList();
   }
 
   /* Слушать по мере готовности: готовые части идущей озвучки (GET …/parts/<n>) — по очереди в одном плеере,
@@ -672,7 +682,10 @@ function build(view, ctx) {
     try {
       // Старые ссылки из «Доступов и ссылок» открывают первую запись сохранённой группы.
       const id = wanted || (await api('GET', `/api/speeches/chats/${encodeURIComponent(chat)}`)).items[0]?.id;
-      if (id && alive && mine === following) await openRecord(id);
+      if (id && alive && mine === following) {
+        if (selection.selecting) selection.exit();
+        await openRecord(id);
+      }
     } catch (err) {
       if (alive && mine === following) error.textContent = words(err);
     }
@@ -683,6 +696,7 @@ function build(view, ctx) {
     follow,
     destroy() {
       alive = false;
+      selection.destroy();
       mcp.destroy();
       if (editing) setText(editing.draft);
       draft.save();
