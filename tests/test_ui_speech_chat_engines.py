@@ -48,7 +48,6 @@ def test_speech_chat_continues_and_edits_after_reload(engine, secure_live):
         activate(page, '#speech-go')
         page.wait_for_function("() => document.querySelectorAll('.sp-record audio').length === 2 && document.querySelectorAll('.sp-text')[1].textContent === 'Исправленный второй.'")
         page.reload()
-        activate(page, '.split-toggle')
         activate(page, '.sp-item')
         page.wait_for_function("() => document.querySelectorAll('.sp-record audio').length === 2")
         assert page.locator('.sp-text').all_text_contents() == ['Первый текст.', 'Исправленный второй.']

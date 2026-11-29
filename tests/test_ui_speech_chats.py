@@ -13,20 +13,51 @@ def test_drop_text_into_speech_uses_the_composer_draft(browser, live):
     live.add_user(login)
     drop = """(() => {
       const data = new DataTransfer();
-      const target = document.querySelector('.speech .tr-view');
+      const target = document.querySelector('#speech-feed');
       const event = (type) => new DragEvent(type, {bubbles: true, cancelable: true, dataTransfer: data});
       data.items.add(new File(['Вторая строка.'], 'speech.txt', {type: 'text/plain'}));
       target.dispatchEvent(event('dragover'));
-      const highlighted = document.querySelector('.speech .file-drop-active') !== null;
+      const highlighted = document.querySelector('.speech.file-drop-active') !== null;
       return highlighted && !target.dispatchEvent(event('drop'));
     })()"""
     result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), add_gateway(),
         *go('speech'), ('wait', "document.querySelector('#speech-attach:not([disabled])')"),
         ('type', '#speech-text', 'Черновик.'), ('eval', 'drop', drop),
         ('wait', "document.querySelector('#speech-text').value === 'Черновик.\\n\\nВторая строка.'"),
-        ('eval', 'cleared', "!document.querySelector('.speech .file-drop-active')")], width=1280)
+        ('eval', 'cleared', "!document.querySelector('.speech.file-drop-active')")], width=1280)
     assert not result.get('failed') and not problems(result), result
     assert result['values']['drop'] and result['values']['cleared']
+
+
+@pytest.mark.parametrize('width', [320, 1280])
+def test_generation_tabs_and_audio_feed_views(browser, live, width, tmp_path):
+    login = f'audio-layout-{width}'
+    live.add_user(login)
+    result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), add_gateway(), add_voice(),
+        ('click', '#rail a[data-section=generation]'),
+        ('wait', "document.querySelector('.section-tabs [data-section=photo][aria-current]')"),
+        ('click', '.section-tabs a[data-section=speech]'), ('wait', "document.querySelector('#chip-voice option')"),
+        ('type', '#speech-text', 'Проверка ленты аудио.'), ('click', '#speech-go'),
+        ('wait', "document.querySelector('.sp-record audio[src]')"), ('click', '#sp-new'),
+        ('wait', "document.querySelector('#speech-feed[data-view=table]:not([hidden]) .sp-item')"),
+        ('click', '#speech-view'), ('click', '#speech-view-tiles'),
+        ('eval', 'tiles', "getComputedStyle(document.querySelector('#speech-feed .feed-grid')).display"),
+        ('click', '#speech-view'), ('click', '#speech-view-preview'),
+        ('wait', "document.querySelector('#speech-feed[data-view=preview] audio[src]')?.getBoundingClientRect().width > 0"),
+        ('screenshot', str(tmp_path / f'audio-preview-{width}.png')),
+        ('wait', "fetch('/api/me').then(r=>r.json()).then(m=>m.views.speech === 'preview')"),
+        ('eval', 'reload', 'location.reload(); true'), ('wait', READY),
+        ('wait', "document.querySelector('#speech-feed[data-view=preview] .sp-item')"),
+        ('click', '.sp-item'), ('wait', "document.querySelector('.sp-record audio[src]')"),
+        *go('settings/speech'), ('wait', "document.querySelector('#voice-add')"),
+        ('eval', 'tabs', "[...document.querySelectorAll('.settings-pane .section-tabs a')].map(a => a.textContent)"),
+        ('click', '.settings-pane .section-tabs a[data-section=video]'),
+        ('wait', "document.querySelector('.section-panel[data-section=video]')"),
+        ('eval', 'fits', NO_OVERFLOW)], width=width, mobile=width < 760)
+    assert not result.get('failed') and not problems(result), result
+    values = result['values']
+    assert values['tiles'] == 'grid' and values['fits']
+    assert values['tabs'] == ['Фото', 'Видео', 'Аудио']
 
 
 @pytest.mark.parametrize('width', [320, 1280])
@@ -42,7 +73,7 @@ def test_continue_and_edit_speech_chat(browser, live, width):
         ('type', '#speech-text', 'Первая запись.'), ('click', '#speech-go'),
         ('wait', "document.querySelector('.sp-record audio[src^=\"/api/media/\"]') && !document.querySelector('#speech-go').disabled"),
         ('eval', 'first', "(() => { window.firstAudio = document.querySelector('.sp-record audio'); return firstAudio.src; })()"),
-        ('eval', 'time', f"(async () => {{ const m = {API}; const c = (await m.api('GET','/api/speeches/chats')).items[0]; const t = await import('/static/js/time.js'); return [document.querySelector('.sp-item .tr-state').textContent, t.timeOnly(c.created)]; }})()"),
+        ('eval', 'time', f"(async () => {{ const m = {API}; const c = (await m.api('GET','/api/speeches/chats')).items[0]; const t = await import('/static/js/time.js'); return [document.querySelector('.sp-feed-card .tr-state').textContent, t.timeOnly(c.created)]; }})()"),
         ('eval', 'other', choose_other), ('type', '#speech-text', 'Продолжение.'), ('click', '#speech-go'),
         ('wait', "document.querySelectorAll('.sp-record audio[src^=\"/api/media/\"]').length === 2 && !document.querySelector('#speech-go').disabled"),
         ('eval', 'continued', "({rows:document.querySelectorAll('.sp-item').length, voices:[...document.querySelectorAll('.sp-voice-name')].map(n=>n.textContent), kept:firstAudio === document.querySelector('.sp-record audio') && firstAudio.isConnected})"),
@@ -56,7 +87,7 @@ def test_continue_and_edit_speech_chat(browser, live, width):
         ('wait', "document.querySelector('.sp-text')?.textContent === 'Исправленная запись.' && document.querySelectorAll('.sp-record audio').length === 2 && !document.querySelector('#speech-go').disabled"),
         ('eval', 'edited', "({texts:[...document.querySelectorAll('.sp-text')].map(n=>n.textContent), voices:[...document.querySelectorAll('.sp-voice-name')].map(n=>n.textContent), src:document.querySelector('.sp-record audio').src, draft:document.querySelector('#speech-text').value})"),
         ('click', '#sp-new'), ('wait', "!document.querySelector('.sp-record')"),
-        *([('click', '.split-toggle')] if width == 320 else []), ('click', '.sp-item'),
+        ('click', '.sp-item'),
         ('wait', "document.querySelectorAll('.sp-record audio').length === 2"),
         ('eval', 'fits', NO_OVERFLOW)], width=width, height=900, mobile=width == 320)
     assert not r.get('failed'), r
@@ -93,7 +124,7 @@ def test_failed_revoice_long_text_new_chat_and_whole_chat_delete(browser, live, 
             ('eval', 'replace', FILL.format('Правка записи.')), ('click', '#speech-go'),
             ('wait', "document.querySelector('.sp-record p.error') && document.querySelector('.sp-item[data-state=error]')"),
             ('eval', 'failed', "({text: document.querySelector('.sp-text').textContent, src: document.querySelector('.sp-record audio')?.src,"
-                               " state: document.querySelector('.sp-item .tr-state').textContent.includes(' · ')})"),
+                               " state: document.querySelector('.sp-feed-card .tr-state').textContent.includes(' · ')})"),
             ('eval', 'long', FILL.format('я' * (LONG_MAX + 1))),     # длиннее записи — частями; длиннее LONG_MAX — отказ
             ('eval', 'over', "({length: document.querySelector('#speech-text').value.length, go: document.querySelector('#speech-go').disabled,"
                              " words: !document.querySelector('#speech-over').hidden,"
@@ -101,7 +132,7 @@ def test_failed_revoice_long_text_new_chat_and_whole_chat_delete(browser, live, 
             ('eval', 'short', FILL.format('Набранное')),
             ('click', '#sp-new'), ('wait', "!document.querySelector('.sp-record')"),
             ('eval', 'kept', "[document.querySelector('#speech-text').value, document.querySelector('#sp-delete-chat').hidden]"),
-            *([('click', '.split-toggle')] if width == 320 else []), ('click', '.sp-item'),
+            ('click', '.sp-item'),
             ('wait', "document.querySelector('.sp-record') && !document.querySelector('#sp-delete-chat').hidden"),
             ('eval', 'fits', NO_OVERFLOW),
             ('click', '#sp-delete-chat'), ('wait', is_open('#sp-delete-chat-dialog')),

@@ -42,12 +42,12 @@ def test_section_of_an_older_deployment_offers_a_reload(browser, live, width):
     без плашки; служба новее — плашка «Студия обновилась» в окне, «Обновить» перезагружает, и раздел открывается."""
     r = browser.drive(live.url + "/", [*signin(), ("wait", READY),
         ("route", "/js/photo.js", 404, ""),
-        ("click", "#rail a[data-section=photo]"),
+        ("click", "#rail a[data-section=generation]"),
         ("wait", f"document.title === 'Фото — Студия' && {NOTICE}"),
         ("eval", "same", NOTICE), ("eval", "sameBar", "!!document.querySelector('#studio-updated')"),
-        ("click", "#rail a[data-section=chat]"), ("wait", "document.title === 'Чат — Студия'"),
+        ("click", "#rail a[data-section=chat]"), ("wait", "document.title === 'Проекты — Студия'"),
         ("route", "/health", 200, NEWER),
-        ("click", "#rail a[data-section=photo]"),
+        ("click", "#rail a[data-section=generation]"),
         ("wait", "document.querySelector('#studio-updated')"),
         ("eval", "notice", NOTICE),
         ("eval", "bar", "(() => { const b = document.querySelector('#studio-updated'); const r = b.getBoundingClientRect();"
@@ -113,9 +113,9 @@ def test_alt_digits_open_sections_in_rail_order(browser, live):
         alt("2"), ("wait", "document.title === 'Фото — Студия'"), ("eval", "photo", HASH)])
     assert not r.get("failed"), r
     v = r["values"]
-    order = ["chat", "photo", "video", "speech", "transcribe", "ocr", "translate", "cleaner", "owui", "code"]
+    order = ["chat", "generation", "recognition", "media", "translate", "cleaner", "owui", "code"]
     assert [row[0] for row in v["keys"]] == order
-    assert [row[1] for row in v["keys"]] == [f"Alt+{n}" for n in (1, 2, 3, 4, 5, 6, 7, 0, 8, 9)]
+    assert [row[1] for row in v["keys"]] == ["Alt+1", "Alt+2", "Alt+5", None, "Alt+7", "Alt+0", "Alt+8", "Alt+9"]
     assert v["keys"][0][2] == "Проекты · Alt+1" and v["searchKeys"] == ["Alt+/", "Поиск · Alt+/"]
     assert [v["video"], v["owui"], v["code"], v["cleaner"], v["search"]] == [
         "#/video", "#/owui", "#/code", "#/cleaner", "#/search",

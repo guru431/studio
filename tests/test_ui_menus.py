@@ -89,22 +89,17 @@ def test_rail_groups_title_and_heading_focus(engine, live, cookie, width, scheme
         assert page.title() == 'Проекты — Студия'
         assert page.locator('#view .view-loading').count() == 0
         tabs = page.evaluate("[...document.querySelectorAll('#rail a.tab')].map(t => [t.dataset.section,"
-                             " t.getAttribute('aria-label').split(' · ')[0], t.classList.contains('group-start')])")
-        separators = page.evaluate("[...document.querySelectorAll('#rail a.tab.group-start')]"
-                                   ".map(t => getComputedStyle(t, '::before').display)")
+                             " t.getAttribute('aria-label').split(' · ')[0]])")
         page.evaluate("location.hash = '#/speech'")
-        pw.expect(page).to_have_title('Озвучка — Студия')
-        if width >= 760:
-            page.locator('#rail a[data-section=video]').click()
-        else:
-            page.evaluate("location.hash = '#/video'")
+        pw.expect(page).to_have_title('Аудио — Студия')
+        group = page.get_by_role('navigation', name='Генерация')
+        assert group.get_by_role('link').all_text_contents() == ['Фото', 'Видео', 'Аудио']
+        page.locator('#view .section-tabs a[data-section=video]').click()
         pw.expect(page).to_have_title('Видео — Студия')
         pw.expect(page.locator('#view h1')).to_be_focused()
         heading = page.evaluate("document.activeElement.textContent")
         page.screenshot(path=str(tmp_path / f'rail-{width}-{scheme}.png'))
-    assert tabs == [['chat', 'Проекты', False], ['photo', 'Фото', True], ['video', 'Видео', False],
-                    ['speech', 'Озвучка', True], ['transcribe', 'Расшифровка', False], ['ocr', 'Сканы', True],
-                    ['translate', 'Перевод', False], ['cleaner', 'Очистка', False],
-                    ['owui', 'Open WebUI', True], ['code', 'Агенты', False]]
-    assert all(display == ('none' if width < 760 else 'block') for display in separators), separators
+    assert tabs == [['chat', 'Проекты'], ['generation', 'Генерация'], ['recognition', 'Распознавание'],
+                    ['media', 'Медиа'], ['translate', 'Перевод'], ['cleaner', 'Очистка'],
+                    ['owui', 'Open WebUI'], ['code', 'Агенты']]
     assert heading == 'Видео'

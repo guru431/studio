@@ -36,7 +36,7 @@ THEMES = ("auto", "dark", "light")
 #: `users.views` (без шага схемы: прежний код этот ключ не читает и при правке вида ленты сохраняет)
 ACCENTS = ("orange", "blue", "violet", "rose")
 VIEWS = ("preview", "tiles", "table")       # views.js
-VIEW_SECTIONS = ("photo", "video")
+VIEW_SECTIONS = ("photo", "video", "speech")
 EXA_KEY_MAX = 200                           # ключ Exa — знаков после strip
 
 log = logging.getLogger("studio")
@@ -170,7 +170,7 @@ async def patch_me(body: MePatch, request: Request):
     if "views" in sent or "accent" in sent:
         if "views" in sent and (body.views is None
                                 or any(k not in VIEW_SECTIONS or v not in VIEWS for k, v in body.views.items())):
-            raise HTTPException(422, {"code": "views", "message": "вид ленты — preview, tiles или table у photo и video"})
+            raise HTTPException(422, {"code": "views", "message": "вид ленты — preview, tiles или table у photo, video и speech"})
         stored = state.DB.execute("SELECT views FROM users WHERE id = ?", (uid,)).fetchone()["views"]
         views = {**json.loads(stored), **(body.views or {})}
         if "accent" in sent:

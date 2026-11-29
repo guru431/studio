@@ -39,7 +39,8 @@ import { passwordResetNotice } from './account-security.js';
 import { setupPushSync } from './push-sync.js';
 import { offerReceived } from './share-target.js';
 import { timezoneOffer } from './timezone-offer.js';
-import { SECTIONS as SECTION_LIST, sectionName } from './sections-meta.js';
+import { NAVIGATION, SECTIONS as SECTION_LIST, navigationId, sectionName } from './sections-meta.js';
+import { sectionTabs } from './section-tabs.js';
 import { icon as svgIcon } from './icons.js';
 import { lazy, pageVersion, watchDeploys } from './stale.js';
 import { cancelRefresh, claimActiveSessions, claimRequested, refreshAfterFailure, reloadStudio } from './refresh.js';
@@ -69,12 +70,17 @@ const LOADERS = {
 const SECTIONS = Object.fromEntries(Object.entries(LOADERS).map(([id, load]) =>
   [id, { title: sectionName(id), admin: id === 'admin', load }]));
 const HINTS = Object.fromEntries(SECTION_LIST.filter((s) => s.hint).map((s) => [s.id, s.hint]));
-const DEFAULT_SHORTCUTS = SECTION_LIST.filter((s) => s.shortcut === undefined);
+const SHORTCUTS = new Map(SECTION_LIST.filter((s) => s.shortcut === undefined)
+  .map(({ id }, index) => [index + 1, id]));
+for (const { id, shortcut } of SECTION_LIST) {
+  if (typeof shortcut === 'number') SHORTCUTS.set(shortcut, id);
+}
 /** Клавиши разделов (sectionKey): на macOS Option+цифра вводит символы — там Control+Option. */
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const HOTKEY = MAC ? 'Control+Alt+' : 'Alt+';
 
 const view = document.getElementById('view');
+const tabs = sectionTabs('#/');
 const preloadSection = document.getElementById('theme-start')?.preloadSection || (() => {});
 const avatar = document.getElementById('avatar');
 const menu = document.getElementById('menu');
@@ -192,6 +198,7 @@ async function render() {
     const retry = el('button', { type: 'button', class: 'btn', id: 'section-unlock-retry' }, tr("Повторить"));
     retry.addEventListener('click', render);
     view.replaceChildren(head(SECTIONS[route.section].title), notice('wait', err.message, 'empty'), retry);
+    showTabs(route.section);
     revealView();
     announce(route.section);
     return;
@@ -201,7 +208,7 @@ async function render() {
   // своей записи, держат history.state
   if (!(history.state && history.state.entry)) history.replaceState({ ...history.state, entry: ++entries }, '');
   for (const tab of document.querySelectorAll('#rail a[data-section]')) {
-    if (tab.dataset.section === route.section) tab.setAttribute('aria-current', 'page');
+    if (tab.dataset.section === navigationId(route.section)) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   }
   mobileNavigation?.setActive(route.section);
@@ -225,8 +232,14 @@ async function render() {
   view.replaceChildren();
   current = { section: route.section, module };
   module.mount(view, ctx);
+  showTabs(route.section);
   revealView();
   announce(route.section);
+}
+
+function showTabs(section) {
+  tabs.setActive(section);
+  if (!tabs.node.hidden) view.querySelector('.head')?.after(tabs.node);
 }
 
 /** Показан новый раздел: имя во вкладке браузера и фокус на его заголовке — диктор слышит, куда перешли
@@ -260,28 +273,27 @@ function buildRail() {
   document.getElementById('myfiles-open').append(svgIcon('folder'));
   document.getElementById('jobs').prepend(svgIcon('jobs'));
   const spacer = rail.querySelector('.spacer');
-  let group = null;
-  for (const s of SECTION_LIST) {
-    const glyph = s.id === 'code'
-      ? el('span', { class: 'tab-icon' }, svgIcon(s.id),
+  for (const { id, name, sections } of NAVIGATION) {
+    const glyph = id === 'code'
+      ? el('span', { class: 'tab-icon' }, svgIcon(id),
         el('span', { id: 'code-running-count', class: 'tab-count', 'aria-hidden': 'true', hidden: '' }),
         el('span', { id: 'code-inbox-dot', class: 'tab-dot', 'aria-hidden': 'true', hidden: '' }))
-      : el('span', { class: 'tab-icon' }, svgIcon(s.id),
+      : el('span', { class: 'tab-icon' }, svgIcon(id),
         el('span', { class: 'tab-count section-running-count', 'aria-hidden': 'true', hidden: '' }));
-    const digit = s.shortcut ?? DEFAULT_SHORTCUTS.indexOf(s) + 1;
-    const keys = digit === false ? '' : `${HOTKEY}${digit}`;
-    const tab = el('a', { class: group !== null && s.group !== group ? 'tab group-start' : 'tab', href: `#/${s.id}`,
-      'data-section': s.id, 'aria-label': s.name, title: s.name,
-      ...(keys ? { 'data-shortcut': digit, 'aria-keyshortcuts': keys, title: `${s.name} · ${keys}` } : {}) },
-      glyph, el('span', {}, s.name));
-    group = s.group;
+    const first = sections[0].id;
+    const digit = [...SHORTCUTS].find(([, section]) => section === first)?.[0];
+    const keys = digit === undefined ? '' : `${HOTKEY}${digit}`;
+    const tab = el('a', { class: 'tab', href: `#/${first}`,
+      'data-section': id, 'aria-label': name, title: name,
+      ...(keys ? { 'aria-keyshortcuts': keys, title: `${name} · ${keys}` } : {}) },
+      glyph, el('span', {}, name));
     rail.insertBefore(tab, spacer);
   }
   meetingDot(rail, refresh);
 }
 
 /** «● Запись мм:сс» у рельса, пока идёт запись встречи (recorder.js, событие `studio-meeting`): смена раздела её не
- * прерывает, точка ведёт обратно в «Расшифровку». На телефоне — плашкой над нижними вкладками. */
+ * прерывает, точка ведёт обратно в «Звук». На телефоне — плашкой над нижними вкладками. */
 function meetingDot(rail, before) {
   const time = el('span', { class: 'rec-dot-time' });
   const dot = el('a', { id: 'rec-dot', class: 'rec-dot', href: '#/transcribe', hidden: '' },
@@ -317,11 +329,10 @@ function sectionKey(event) {
     return;
   }
   const digit = /^Digit([0-9])$/.exec(event.code);
-  const target = event.code === 'Slash' ? document.getElementById('search-open')
-    : digit ? document.querySelector(`#rail a.tab[data-shortcut="${digit[1]}"]`) : null;
-  if (!target) return;
+  const section = event.code === 'Slash' ? 'search' : SHORTCUTS.get(Number(digit?.[1]));
+  if (!section) return;
   event.preventDefault();
-  location.hash = target.getAttribute('href');
+  navigate(section);
 }
 
 function openMenu(open) {

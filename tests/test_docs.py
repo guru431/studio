@@ -458,11 +458,10 @@ def test_constant_lookup_preserves_python_identifier_normalization(tmp_path):
 
 
 def test_guide_and_architecture_do_not_use_retired_section_names():
-    """Прежние имена разделов из глоссария («Речь» (стало «Озвучка») …) не пишутся ни в руководстве, ни в
-    docs/architecture: ни в кавычках, ни заголовком главы. «Распознавание «…»» — имя действия, не раздела."""
+    """Прежние имена разделов из глоссария не пишутся ни в руководстве, ни в docs/architecture."""
     glossary = (ROOT / "docs" / "glossary.md").read_text(encoding="utf-8")
     retired = re.findall(r"«([^«»]+)»(?: как имя раздела)? \(стало", glossary)
-    assert {"Речь", "Разговоры", "Распознавание"} <= set(retired)
+    assert {"Речь", "Разговоры", "Озвучка", "Расшифровка"} <= set(retired)
     found = []
     for path in [GUIDE, *sorted((ROOT / "docs" / "architecture").glob("*.md"))]:
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):

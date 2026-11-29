@@ -30,7 +30,7 @@ import { el, withCard, words } from './ui.js';
 import { allCodeActivity, codeActivityState, codeActivityLabel, refreshCodeActivity } from './code-activity.js';
 import { jobSignal } from './sound.js';
 import { ENGINE_NAMES } from './code-options.js';
-import { sectionName } from './sections-meta.js';
+import { NAVIGATION } from './sections-meta.js';
 
 export const JOBS_POLL_MS = 5000;
 const IDLE_POLL_MS = 30000;
@@ -246,18 +246,21 @@ function paint() {
   const bySection = new Map();
   for (const item of running) bySection.set(item.section, (bySection.get(item.section) || 0) + 1);
   bySection.set('code', agents.filter((item) => item.running).length);
+  const navCounts = new Map(NAVIGATION.map(({ id, sections }) =>
+    [id, sections.reduce((sum, section) => sum + (bySection.get(section.id) || 0), 0)]));
+  const navNames = new Map(NAVIGATION.map(({ id, name }) => [id, name]));
   for (const link of document.querySelectorAll('#rail .tab[data-section], #mobile-section-links a[data-section]')) {
     const mark = link.querySelector('.section-running-count');
     if (!mark) continue;                 // рельс «Агентов» обновляет code-activity.js, включая входящие
-    const total = bySection.get(link.dataset.section) || 0;
+    const total = navCounts.get(link.dataset.section) || 0;
     mark.hidden = !total;
     mark.textContent = total ? String(total) : '';
-    link.setAttribute('aria-label', sectionName(link.dataset.section) + (total ? tr(" · в работе: {0}", total) : ''));
+    link.setAttribute('aria-label', navNames.get(link.dataset.section) + (total ? tr(" · в работе: {0}", total) : ''));
   }
   const moreCount = document.getElementById('mobile-running-count');
   if (moreCount) {
     const extra = [...document.querySelectorAll('#rail .tab.mobile-secondary')]
-      .reduce((sum, link) => sum + (bySection.get(link.dataset.section) || 0), 0);
+      .reduce((sum, link) => sum + (navCounts.get(link.dataset.section) || 0), 0);
     moreCount.hidden = !extra;
     moreCount.textContent = extra ? String(extra) : '';
     const name = document.getElementById('mobile-more-label').textContent;

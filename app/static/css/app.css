@@ -56,7 +56,7 @@
   --vw: calc(1vw / var(--ui-scale, 1)); --vh: calc(1vh / var(--ui-scale, 1)); --dvh: calc(1dvh / var(--ui-scale, 1));
   /* вырез iPhone в ландшафте; тест подставляет сюда числа — Playwright выреза не эмулирует */
   --safe-left: env(safe-area-inset-left, 0px); --safe-right: env(safe-area-inset-right, 0px);
-  --rail-w: calc(84px + var(--safe-left)); --tabs-h: 0px;
+  --rail-w: calc(100px + var(--safe-left)); --tabs-h: 0px;
   /* телефон: служебные значки справа сверху — от края экрана до левого края обновления */
   --fixed-icon-step: 42px;
   --fixed-icons-w: calc(12px + 4 * var(--fixed-icon-step) + var(--h-icon));
@@ -204,7 +204,7 @@ body.shell { display:flex; height:calc(100 * var(--dvh)); min-height:0; overflow
   padding: var(--space-6) 0 var(--space-6) var(--safe-left); background: var(--surface-rail); border-right: 1px solid var(--line); }
 #rail > :not(.spacer) { flex-shrink: 0; }
 #rail .logo { width: 32px; height: 32px; border-radius: var(--r-control); margin-bottom: var(--space-5); }
-#rail .tab, #rail .mobile-more { width: 76px; padding: 7px 0 5px; border-radius: var(--r-control); flex-direction: column; align-items: center;
+#rail .tab, #rail .mobile-more { width: calc(100% - var(--space-4)); padding: 7px 0 5px; border-radius: var(--r-control); flex-direction: column; align-items: center;
   gap: var(--space-1); color: var(--text-2); font-size:var(--fs-2xs); text-decoration: none; }
 /* подпись — в ширину вкладки; многоточие — страховка от чужого шрифта */
 #rail .tab { display: flex; }
@@ -221,10 +221,28 @@ body.shell { display:flex; height:calc(100 * var(--dvh)); min-height:0; overflow
   border-radius: var(--r-control); color: var(--danger); font-size: var(--fs-2xs); font-variant-numeric: tabular-nums; text-decoration: none; }
 #rail .rec-dot.paused { color: var(--text-2); }
 .rec-dot-mark { width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
-/* разделитель групп разделов (sections-meta.js group): Чат · Фото, Видео · Озвучка, Расшифровка · Сканы, Перевод · Агенты */
-#rail .tab.group-start { position: relative; margin-top: var(--space-4); }
-#rail .tab.group-start::before { content: ""; position: absolute; left: 24px; right: 24px;
-  top: calc(-1 * (var(--space-3) + var(--space-4)) / 2); border-top: 1px solid var(--line); }
+#rail .tab > span:last-child { overflow-wrap: anywhere; white-space: normal; text-align: center; }
+
+/* Вкладки разделов, настроек и «Медиа». */
+.section-tabs { display: flex; flex: none; gap: var(--space-1); width: fit-content; max-width: 100%; min-width: 0;
+  padding: var(--space-1); border: 1px solid var(--line); border-radius: var(--r-menu); background: var(--surface-2); }
+#view .head + .section-tabs { margin: var(--space-4) var(--space-7) 0; max-width: calc(100% - 2 * var(--space-7)); }
+.section-tabs > a { display: flex; flex: 1 0 auto; min-width: 0; min-height: var(--h-sm); align-items: center; justify-content: center;
+  gap: var(--space-3); padding: var(--space-2) var(--space-6); border: 1px solid transparent; border-radius: var(--r-control);
+  color: var(--text-2); font-size: var(--fs-sm); font-weight: 600; line-height: 1.25;
+  text-align: center; text-decoration: none; white-space: nowrap; }
+.section-tabs > a > .ico { flex: none; width: 16px; height: 16px; }
+.section-tabs > a > span { overflow-wrap: anywhere; }
+@media (hover: hover) { .section-tabs > a:hover { background: var(--surface-0); color: var(--text-1); } }
+.section-tabs > a:is([aria-current="page"], [aria-selected="true"]) {
+  border-color: var(--line); background: var(--surface-1); color: var(--text-1);
+  box-shadow: inset 0 -2px var(--accent); }
+.section-tabs > a:is([aria-current="page"], [aria-selected="true"]) > .ico { color: var(--accent); }
+@media (max-width: 760px) {
+  .section-tabs { width: 100%; }
+  .section-tabs > a { flex: 1 1 0; min-height: max(44px, calc(var(--h-touch) / var(--ui-scale, 1)));
+    padding-inline: var(--space-2); white-space: normal; }
+}
 /* заглушка до профиля: на медленной сети вместо белого экрана */
 .view-loading { margin: auto; color: var(--text-2); }
 /* фокус переходов оболочки (app.js announce) — на заголовке раздела, без рамки: это не элемент управления */
@@ -454,8 +472,6 @@ button[data-mcp-state]:not(.pick-trigger)::after, .pick-trigger[data-mcp-state]:
   #rail .tab.mobile-secondary { display:none; }
   #rail.mobile-all .tab { justify-content:flex-start; }
   #rail .mobile-more { display:flex; border:0; background:none; font-weight:inherit; }
-  #rail .tab.group-start { margin-top: 0; }
-  #rail .tab.group-start::before { display: none; }
   #rail .tab[aria-current="page"], #rail .mobile-more[aria-current="page"] { background: none; box-shadow: none; color: var(--accent); }
   #avatar { position: fixed; z-index: var(--z-nav-icons); top: calc(10px + env(safe-area-inset-top, 0px)); right: 12px; }
   :is(.jobs-toggle, .myfiles-toggle, .search-toggle, .refresh-toggle) {
@@ -478,15 +494,15 @@ button[data-mcp-state]:not(.pick-trigger)::after, .pick-trigger[data-mcp-state]:
   .head { padding-top: calc(10px + env(safe-area-inset-top, 0px)); padding-right: calc(var(--fixed-icons-w) + var(--space-6)); }
   /* в режиме выделения «✕ Выбрано N» и кнопки вида не помещаются слева от значков — вторая строка */
   [data-selecting] .head { flex-wrap: wrap; row-gap: var(--space-3); }
-  :is(.photo, .video) .head { flex-wrap: wrap; row-gap: var(--space-3); }
-  :is(.photo, .video) .head h1 { flex-shrink: 0; }
+  :is(.photo, .video, .speech) .head { flex-wrap: wrap; row-gap: var(--space-3); }
+  :is(.photo, .video, .speech) .head h1 { flex-shrink: 0; }
   /* На самых узких экранах заголовок занимает первую строку, а кнопка вида идёт без стрелки. */
   @media (max-width: 360px) {
     :root { --fixed-icon-step: 36px; }
     .head { gap: var(--space-3); padding-right: calc(var(--fixed-icons-w) + var(--space-4)); }
     .head .view-toggle { width: var(--h-icon); }
     .head .view-toggle svg.caret { display: none; }
-    :is(.photo, .video) .head h1 { flex-basis: 100%; }
+    :is(.photo, .video, .speech) .head h1 { flex-basis: 100%; }
     .head-tools { gap: var(--space-3); }
   }
   /* шапка, что прокручивается с разделом (профиль, панель), — на месте: иначе блоки шли бы под аватар */
@@ -753,11 +769,11 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 #sp-chain { flex: none; padding: 0 var(--space-7); }
 .sp-item[data-state="error"] .tr-state { color: var(--danger); }
 #speech-over { margin: 0; }
-.speech .split-main { overflow: hidden; }
 .speech .sp-view { flex: 1; min-height: 0; overflow: auto; }
-.speech .tr-empty { font-size: var(--empty-font); }
+.speech > .composer { flex-shrink: 1; }
 .sp-voice { display: inline-flex; align-items: center; gap: var(--space-3); min-width: 0; }
 #speech-count { display: flex; align-items: center; min-height: var(--h-icon); }
+.speech .composer-opts .pick { flex: 0 0 auto; max-width: min(180px, 100%); }
 .sp-voice-hint { margin: 0; }
 /* голос сервиса — поле в рамке чипа (.ctl-chip): высота поля задана, и 16 px на касании (iOS) не растят чип */
 .sp-voice-field { cursor: text; }
@@ -913,7 +929,7 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .settings-nav a { padding: var(--space-4) var(--space-6); border-radius: var(--r-control); color: var(--text-1); text-decoration: none; font-size:var(--fs-md); }
 @media (hover: hover) { .settings-nav a:hover { background: var(--surface-2); } }
 .settings-nav a[aria-current="page"] { background: var(--surface-1); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
-.settings-panel { min-width: 0; display: flex; flex-direction: column; gap: var(--space-7); }
+.settings-pane, .settings-panel { min-width: 0; display: flex; flex-direction: column; gap: var(--space-7); }
 .settings-back { display: none; }
 .links { list-style: none; margin: 0 0 var(--space-6); padding: 0; display: flex; flex-direction: column; gap: var(--space-5); }
 .link { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-5) var(--space-6); background: var(--surface-0);
@@ -995,7 +1011,7 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 #pin-new, #pin-repeat { -webkit-text-security: disc; }
 @media (max-width: 760px) {
   .settings { grid-template-columns: minmax(0, 1fr); }
-  .settings[data-view="nav"] .settings-panel, .settings[data-view="panel"] .settings-nav { display: none; }
+  .settings[data-view="nav"] .settings-pane, .settings[data-view="panel"] .settings-nav { display: none; }
   .settings-nav { position: static; }
   .settings-nav a { padding: var(--space-6) 14px; background: var(--surface-1); border: 1px solid var(--line); margin-bottom: var(--space-3); }
   .settings-back { display: inline-block; align-self: flex-start; font-size:var(--fs-md); }
@@ -1397,10 +1413,10 @@ video.msg-file-media { max-height: 320px; }
 
 /* ---- фото (и лента видео) ------------------------------------------------------ */
 
-.photo, .video { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.photo, .video, .speech { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .photo-menu { min-width: 230px; }
 .photo-status { margin: var(--space-4) var(--space-7) 0; }
-.photo-feed, .video-feed { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--space-6) var(--space-7); }
+.photo-feed, .video-feed, .speech-feed { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--space-6) var(--space-7); }
 .feed-day + .feed-day { margin-top: 18px; }
 .feed-day-title { margin: 0 0 var(--space-4); font-size:var(--fs-sm); font-weight: 600; }
 .feed-more { display: flex; flex-direction: column; align-items: center; gap: var(--space-4); padding: var(--space-6) 0; text-align: center; }
@@ -1435,8 +1451,8 @@ video.msg-file-media { max-height: 320px; }
   text-underline-offset: 2px; }
 @media (hover: hover) { .btn-link:hover { color: var(--text-1); } }
 
-.photo-error, .video-error { margin: 0 var(--space-7) var(--space-4); font-size:var(--fs-md); }
-.photo-error:empty, .video-error:empty { display: none; }
+.photo-error, .video-error, .speech-error { margin: 0 var(--space-7) var(--space-4); font-size:var(--fs-md); }
+.photo-error:empty, .video-error:empty, .speech-error:empty { display: none; }
 .photo-source { display: flex; align-items: center; gap: var(--space-5); flex-wrap: wrap; }
 .photo-source img { width: 48px; height: 48px; flex: none; object-fit: cover; border-radius: var(--r-control); background: var(--surface-2); }
 .strength { flex: 1 1 200px; min-width: 0; display: flex; align-items: center; gap: var(--space-4); }
@@ -1718,6 +1734,7 @@ label.chip { cursor: pointer; }
 /* таблица: строка на запись, столбцы — по --row-cols раздела, заголовки прилипают сверху */
 .photo-feed { --row-cols: 46px minmax(0, 1fr) 84px 96px 124px 124px 34px; }
 .video-feed { --row-cols: 46px minmax(0, 1fr) 150px 124px 140px 72px; }
+.speech-feed { --row-cols: 46px minmax(0, 1fr) minmax(90px, 1fr) minmax(80px, 1fr); }
 .feed-head { display: none; }
 [data-view="table"] > .feed-head { display: grid; position: sticky; top: 0; z-index: var(--z-sticky); padding: var(--space-3) var(--space-2); background: var(--surface-0);
   border-bottom: 1px solid var(--line); color: var(--text-2); font-size:var(--fs-xs); }
@@ -1751,6 +1768,24 @@ label.chip { cursor: pointer; }
   [data-view="table"] .cell-meta > span { color: var(--text-2); font-size:var(--fs-xs); }
   [data-view="table"] .cell-meta > span:empty { display: none; }
   [data-view="table"] .cell-act { grid-area: act; }
+}
+
+.sp-item { position: static; padding: 0; border: 0; color: var(--accent); }
+.sp-item::after { content: ""; position: absolute; inset: 0; }
+.speech-feed .tr-state { white-space: normal; overflow: visible; }
+.speech-feed:not([data-view="table"]) .sp-feed-card { display: flex; flex-direction: column; gap: var(--space-3);
+  padding: var(--space-5); }
+.speech-feed:not([data-view="table"]) .sp-item { width: 100%; aspect-ratio: 2 / 1; border-radius: var(--r-control); }
+.speech-feed:not([data-view="table"]) .sp-item .ico { width: 28px; height: 28px; }
+.speech-feed:not([data-view="table"]) .cell-meta { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); }
+.speech-feed:not([data-view="preview"]) .sp-preview-audio { display: none; }
+.speech-feed[data-view="preview"] .sp-item { aspect-ratio: 3 / 1; }
+.speech-feed[data-view="preview"] .cell-prompt { -webkit-line-clamp: 4; }
+.sp-preview-audio { position: relative; width: 100%; }
+@media (hover: hover) { .sp-feed-card:hover .sp-item { background: var(--surface-3); } }
+@media (max-width: 760px) {
+  .speech-feed[data-view="table"] .sp-feed-card { grid-template-columns: 46px minmax(0, 1fr);
+    grid-template-areas: "thumb prompt" "thumb meta"; }
 }
 
 /* ---- выделение нескольких записей ленты (select.js; data-selecting — у корня раздела) ---- */
