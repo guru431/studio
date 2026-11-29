@@ -80,11 +80,14 @@ export function createPicker({ url, size, pollMs, running, paint, show, fail, po
 
   async function load() {
     const mine = ++listing;
+    const removed = removals;
     try {
       const first = (await api('GET', `${url}?limit=${size}`)).items;
       if (mine !== listing) return;
-      s.items = withFirstPage(first, s.items, size);
-      if (first.length < size) s.done = true;
+      if (removed === removals) {
+        s.items = withFirstPage(first, s.items, size);
+        if (first.length < size) s.done = true;
+      }
     } catch (err) {
       if (mine !== listing) return;
       fail(err);

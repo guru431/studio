@@ -349,7 +349,7 @@ FAILED = {
     "images": "state IN ('error', 'cancelled') AND media_id IS NULL",
     "videos": "state IN ('failed', 'cancelled') AND media_id IS NULL",
     "speeches": "state IN ('error', 'cancelled') AND media_id IS NULL AND previous_media_id IS NULL",
-    "transcripts": "state IN ('error', 'cancelled') AND result_media_id IS NULL"
+    "transcripts": "state IN ('error', 'cancelled') AND result_media_id IS NULL AND legacy_result IS NULL"
                    " AND (NOT EXISTS (SELECT 1 FROM media WHERE id = transcripts.source_media_id)"
                    " OR EXISTS (SELECT 1 FROM transcripts o WHERE o.source_media_id = transcripts.source_media_id"
                    " AND o.id != transcripts.id AND o.deleted IS NULL AND o.state NOT IN ('error', 'cancelled')))",

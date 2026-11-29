@@ -278,6 +278,7 @@ def _transcripts(user_id: int, rows: list, files: dict) -> list:
             | {"file": files.get(r["source_media_id"]), "listen_file": files.get(r["listen_media_id"]),
                "result_file": files.get(r["result_media_id"]),
                "edits": _maybe_json(r["edits"])}
+            | ({"result": json.loads(r["legacy_result"])} if r["legacy_result"] is not None else {})
             for r in rows]
 
 

@@ -1785,7 +1785,7 @@ label.chip { cursor: pointer; }
 .select-count { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* долгое нажатие — выделение: без меню картинки iPhone, выделения текста и перетаскивания картинки (Chrome на
    Android); isolation — галочка (z-index 6) и слой режима не выше прилипшей шапки таблицы и вне режима */
-.photo-feed .card, .video-feed .card { isolation: isolate; -webkit-touch-callout: none; -webkit-user-select: none;
+:is(.photo-feed, .video-feed, .speech-feed) .card { isolation: isolate; -webkit-touch-callout: none; -webkit-user-select: none;
   user-select: none; }
 .photo-feed .card img, .video-feed .card img { -webkit-user-drag: none; }
 .card-pick, .day-pick { place-items: center; padding: 0; border: 2px solid #fff; border-radius: 50%; color: transparent; }
@@ -1793,10 +1793,10 @@ label.chip { cursor: pointer; }
   box-shadow: 0 1px 3px rgba(0, 0, 0, .35); }
 .card-pick svg.ico, .day-pick svg.ico { width: 15px; height: 15px; stroke-width: 3; }
 :is(.card-pick, .day-pick)[aria-checked="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-:is(.photo, .video):not([data-selecting]) .card-pick { display: none; }
+:is(.photo, .video, .speech):not([data-selecting]) .card-pick { display: none; }
 @media (hover: hover) {
-  :is(.photo, .video):not([data-selecting]) .card-pick { display: grid; opacity: 0; transition: opacity .15s; }
-  :is(.photo, .video):not([data-selecting]) :is(.card:hover .card-pick, .card-pick:focus-visible) { opacity: 1; }
+  :is(.photo, .video, .speech):not([data-selecting]) .card-pick { display: grid; opacity: 0; transition: opacity .15s; }
+  :is(.photo, .video, .speech):not([data-selecting]) :is(.card:hover .card-pick, .card-pick:focus-visible) { opacity: 1; }
 }
 .day-pick { display: none; width: 18px; height: 18px; margin-right: var(--space-4); vertical-align: -4px; border-color: var(--text-2);
   background: none; }
@@ -1805,7 +1805,7 @@ label.chip { cursor: pointer; }
 [data-selecting] .card[data-pickable] { cursor: pointer; }
 [data-selecting] .card[data-pickable]::after { content: ''; position: absolute; inset: 0; z-index: 5; }
 [data-selecting] :is(.card-save, .card-delete, .card-cancel, .card-chain, .card-download, .card-repeat, .card-variants,
-  .card-viewer) { visibility: hidden; }
+  .card-viewer, .sp-feed-download, .sp-preview-audio) { visibility: hidden; }
 [data-selecting] .card[data-selected="true"] { outline: 3px solid var(--accent); outline-offset: -3px; }
 [data-view="table"] .card-pick { top: 8px; left: 6px; width: 20px; height: 20px; }
 [data-view="table"] .card-pick svg.ico { width: 12px; height: 12px; }

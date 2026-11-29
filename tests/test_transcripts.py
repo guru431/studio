@@ -12,6 +12,7 @@ from urllib.parse import quote
 import pytest
 
 import clock
+import mcp_sections
 import media
 import speeches
 import state
@@ -33,6 +34,51 @@ def wait_tr(s, tid, states):
 
 def files(env) -> list:
     return [p for p in env.media_dir.rglob("*") if p.is_file()]
+
+
+def test_saved_mcp_transcript_joins_normal_history_with_text_and_files(studio):
+    uid = make_user(studio, "legacy-asr")
+    signin(studio, "legacy-asr")
+    legacy, active, broken = "a" * 32, "b" * 32, "c" * 32
+    original = {"text": "Старый текст.", "turns": [
+        {"start": 2.5, "end": 4, "speaker": "Собеседник 1", "text": "Старый текст."}]}
+    state.DB.executemany(
+        "INSERT INTO mcp_section_jobs(id, user_id, section, server_id, server, tool, model, prompt, created,"
+        " stamp, remote_id, status, result) VALUES (?, ?, 'transcribe', 1, 'ASR', 'audio_transcribe', '', '', ?,"
+        " '', ?, ?, ?)",
+        [(legacy, uid, T0 - 10, None, "completed", json.dumps(original)),
+         (active, uid, T0, "job_active", "working", None),
+         (broken, uid, T0 - 20, None, "completed", "{")])
+    audio_id = media.save(uid, b"audio", "audio/mpeg", "Звонок.mp3")
+    note_id = media.save(uid, b"note", "text/markdown", "Протокол.md")
+    state.DB.executemany("INSERT INTO mcp_section_files(job_id, user_id, media_id) VALUES (?, ?, ?)",
+                         [(legacy, uid, audio_id), (legacy, uid, note_id)])
+    transcripts.recover()
+    transcripts.recover()
+    listing = studio.c.get("/api/transcripts").json()["items"]
+    assert [(item["id"], item["state"]) for item in listing] == [(legacy, "done"), (broken, "error")]
+    path = f"/api/transcripts/{legacy}"
+    item = studio.c.get(path).json()
+    assert item["name"] == "Звонок.mp3" and item["source_media_id"] == "" and item["listen_media_id"] == audio_id
+    assert item["files"] == [{"id": note_id, "name": "Протокол.md"}]
+    assert item["mcp"]["protected"] and item["segments"][0]["start"] == 2.5
+    assert "Старый текст." in studio.c.get(path + "/export?format=txt").text
+    edited = studio.c.patch(path, json={"texts": {"0": "Поправили."}}).json()
+    assert edited["segments"][0]["text"] == "Поправили."
+    assert studio.c.delete(path + "/edits").json()["segments"][0]["text"] == "Старый текст."
+    assert studio.c.post(path + "/retry", json={}).status_code == 404
+    assert studio.c.get(f"/api/media/{note_id}").content == b"note"
+    mcp_sections.end_history(active, "failed", "ошибка")
+    assert [item["id"] for item in studio.c.get("/api/transcripts").json()["items"]] == [active, legacy, broken]
+
+    legacy_path = f"/api/mcp-tools/transcribe/history/{legacy}"
+    assert studio.c.delete(legacy_path).status_code == 204
+    assert studio.c.get(path).status_code == studio.c.get(legacy_path).status_code == 404
+    transcripts.recover()
+    assert studio.c.get(path).status_code == 404
+    studio.c.portal.call(transcripts.purge, uid, legacy)
+    assert state.DB.execute("SELECT 1 FROM mcp_section_jobs WHERE id = ?", (legacy,)).fetchone() is None
+    assert not media.alive(uid, audio_id) and not media.alive(uid, note_id)
 
 
 def test_upload_streams_to_the_share_and_reads_by_speakers(studio, env, fake_audio, caplog):

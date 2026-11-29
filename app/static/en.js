@@ -1,5 +1,8 @@
 /* English interface catalog. Russian source strings are stable keys. */
 globalThis.StudioEnglish = Object.freeze({
+  "озвучку": "recording",
+  "озвучки": "recordings",
+  "озвучек": "recordings",
   "Фильтр по модели": "Filter by model",
   "Применить": "Apply",
   "История записей": "Recording history",

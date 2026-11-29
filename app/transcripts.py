@@ -87,7 +87,8 @@ QUEUE_MAX = 5
 QUEUED = "в очереди"
 #: столбцы строки для ленты, опроса и ответов — без `text` (весь текст записи, нужен только индексу поиска)
 COLUMNS = ("id, user_id, connection_id, model, name, source_media_id, result_media_id, duration, speakers, state,"
-           " detail, created, finished, edits, language, listen_media_id, mcp_source")
+           " detail, created, finished, edits, language, listen_media_id, mcp_source,"
+           " legacy_result IS NOT NULL AS legacy")
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/transcripts")
@@ -494,6 +495,48 @@ def recover() -> None:
                              (INTERRUPTED, clock.NOW())).rowcount
     if count:
         log.warning("расшифровки: %d прервано перезапуском", count)
+    import_mcp_history()
+
+
+def import_mcp_history(rid: "str | None" = None) -> None:
+    """Добавить старые завершённые вызовы в историю Studio, используя уже сохранённый итог и файлы."""
+    with sections.transaction():
+        rows = state.DB.execute(
+            "SELECT j.* FROM mcp_section_jobs j WHERE j.section = 'transcribe' AND j.remote_id IS NULL"
+            " AND j.status <> 'saving' AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.id = j.id)"
+            + (" AND j.id = ?" if rid is not None else ""), (rid,) if rid is not None else ())
+        for row in rows:
+            status = {"completed": "done", "cancelled": "cancelled"}.get(row["status"], "error")
+            try:
+                saved = json.loads(row["result"] or "{}")
+                if not isinstance(saved, dict):
+                    raise ValueError("stored result is not an object")
+            except ValueError:
+                log.warning("расшифровка %s: неверный сохранённый результат", row["id"][:8])
+                saved = {}
+                status = "error"
+            segments = speech._segments({"segments": saved.get("turns"), "text": saved.get("text")})
+            result = json.dumps({"segments": [asdict(s) for s in segments]}, ensure_ascii=False)
+            files = state.DB.execute(
+                "SELECT m.id, m.mime, m.download_name FROM mcp_section_files f JOIN media m"
+                " ON m.id = f.media_id AND m.user_id = f.user_id"
+                " WHERE f.job_id = ? AND f.user_id = ? ORDER BY f.rowid", (row["id"], row["user_id"])).fetchall()
+            playback = next((file for file in files if file["mime"].startswith("audio/")), None)
+            name = (playback["download_name"] if playback else None) or f"Расшифровка · {row['server']}"
+            # Исторический вызов не хранит политику источника на момент запуска.
+            source = json.dumps({"server_id": row["server_id"], "tool": row["tool"], "arguments": {},
+                                 "protected": True})
+            state.DB.execute(
+                "INSERT INTO transcripts(id, user_id, model, name, source_media_id, listen_media_id, speakers,"
+                " state, detail, created, finished, text, mcp_source, legacy_result)"
+                " VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (row["id"], row["user_id"], row["model"] or row["tool"], _name(name),
+                 playback["id"] if playback else None, len({s.speaker for s in segments if s.speaker}) or None,
+                 status, row["error"] or {"done": "готово", "cancelled": "отменено", "error": "ошибка"}[status],
+                 row["created"], row["created"], " ".join(s.text for s in segments), source, result))
+            state.DB.executemany("INSERT INTO transcript_files(transcript_id, user_id, media_id) VALUES (?, ?, ?)",
+                                 ((row["id"], row["user_id"], file["id"]) for file in files
+                                  if playback is None or file["id"] != playback["id"]))
 
 
 def resume() -> None:
@@ -683,6 +726,9 @@ async def retry(tid: str, body: RetryIn, request: Request):
     row = _row(uid, tid)
     if row["state"] not in TERMINAL:
         raise HTTPException(409, {"code": "running", "message": "дождитесь завершения расшифровки или отмените её"})
+    source, listen = row["source_media_id"], row["listen_media_id"]
+    if not source:
+        raise HTTPException(404, media.GONE)
     if row["mcp_source"] and not body.model_fields_set.intersection({"mcp", "connection_id", "model"}):
         mcp_source = json.loads(row["mcp_source"])
         mcp_sections.media_source_item(uid, "transcribe", mcp_source)
@@ -693,7 +739,6 @@ async def retry(tid: str, body: RetryIn, request: Request):
                 if mcp_source else _language(body.language))
     if _full_queue(uid):
         raise _busy()
-    source, listen = row["source_media_id"], row["listen_media_id"]
     if not media.alive(uid, listen or source):
         raise HTTPException(404, media.GONE)
     operations.check(uid)
@@ -729,6 +774,12 @@ async def list_transcripts(request: Request, before: "float | None" = None,
 async def result_of(user_id: int, row) -> dict:
     """Файл итога готовой расшифровки — с шары: `segments` и у новых `raw`; файла нет — 404, шара
     недоступна — 503."""
+    if row["legacy"]:
+        data = state.DB.execute("SELECT legacy_result FROM transcripts WHERE id = ? AND user_id = ?",
+                                (row["id"], user_id)).fetchone()
+        if data is None:
+            raise HTTPException(404, media.GONE)
+        return json.loads(data["legacy_result"])
     try:
         data = await asyncio.to_thread(media.path(user_id, row["result_media_id"]).read_bytes)
     except FileNotFoundError:
@@ -740,14 +791,18 @@ async def result_of(user_id: int, row) -> dict:
 
 def _done(user_id: int, tid: str):
     row = _row(user_id, tid)
-    if row["state"] != "done" or row["result_media_id"] is None:
+    if not _ready(row):
         raise HTTPException(409, {"code": "running", "message": "расшифровка ещё не готова"})
     return row
 
 
+def _ready(row) -> bool:
+    return row["state"] == "done" and (row["result_media_id"] is not None or bool(row["legacy"]))
+
+
 async def _full(user_id: int, row) -> dict:
     """Ответ GET: готовая — с показываемыми репликами."""
-    if row["state"] != "done" or row["result_media_id"] is None:
+    if not row["legacy"] and not _ready(row):
         return _out(row)
     return _out(row, view(row, await result_of(user_id, row)))
 
@@ -855,7 +910,7 @@ async def reset_edits(tid: str, request: Request):
     до записи: шара недоступна — 503, а правки и текст прежние; затем то и другое одним UPDATE."""
     uid = request.state.user.id
     row = _row(uid, tid)
-    if row["state"] != "done" or row["result_media_id"] is None:
+    if not _ready(row):
         state.DB.execute("UPDATE transcripts SET edits = NULL WHERE id = ?", (tid,))
         return _out(_row(uid, tid))
     result = await result_of(uid, row)
@@ -895,6 +950,8 @@ async def delete_source(tid: str, request: Request):
     """Снять исходник только с готовой записи, у которой читается MP3-копия."""
     uid = request.state.user.id
     row = _done(uid, tid)
+    if not row["source_media_id"]:
+        raise HTTPException(404, media.GONE)
     listen = row["listen_media_id"]
     stored = state.DB.execute("SELECT size FROM media WHERE id = ? AND user_id = ? AND mime = 'audio/mpeg'",
                               (listen, uid)).fetchone() if listen else None
@@ -919,14 +976,20 @@ async def delete_source(tid: str, request: Request):
 
 async def purge(user_id: int, item_id: str) -> None:
     """Окончательно: строка, запись и итог, если на них больше никто не ссылается. Строки уже нет — ничего."""
-    row = state.DB.execute("SELECT source_media_id, result_media_id, listen_media_id FROM transcripts WHERE id = ? AND user_id = ?",
+    row = state.DB.execute("SELECT source_media_id, result_media_id, listen_media_id, legacy_result IS NOT NULL AS legacy"
+                           " FROM transcripts WHERE id = ? AND user_id = ?",
                            (item_id, user_id)).fetchone()
     if row is None:
         return
     extras = state.DB.execute("SELECT media_id FROM transcript_files WHERE transcript_id = ? AND user_id = ?",
                               (item_id, user_id)).fetchall()
-    state.DB.execute("DELETE FROM transcripts WHERE id = ?", (item_id,))
-    for media_id in (set(row) | {file["media_id"] for file in extras}) - {None, ""}:
+    with sections.transaction():
+        if row["legacy"]:
+            state.DB.execute("DELETE FROM mcp_section_jobs WHERE id = ? AND user_id = ? AND section = 'transcribe'",
+                             (item_id, user_id))
+        state.DB.execute("DELETE FROM transcripts WHERE id = ?", (item_id,))
+    files = {row["source_media_id"], row["result_media_id"], row["listen_media_id"]} | {file["media_id"] for file in extras}
+    for media_id in files - {None, ""}:
         if not media.referenced(user_id, media_id):
             await media.delete_async(user_id, media_id)
     log.info("расшифровка %s: удалена", item_id[:8])

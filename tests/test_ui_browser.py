@@ -5732,8 +5732,9 @@ def test_speech_speaks_with_a_voice_and_plays(browser, live, width):
         ("type", "#speech-text", "Привет. Как дела?"),
         ("eval", "count", "document.querySelector('#speech-count').textContent"),
         ("click", "#speech-go"),
-        ("wait", "document.querySelector('.sp-item[data-state=done]') && "
-                 "document.querySelector('.sp-view audio.sp-audio[src^=\"/api/media/\"]')"),
+        ("wait", "document.querySelector('.sp-item[data-state=done]')"),
+        ("click", ".sp-item[data-state=done]"),
+        ("wait", "document.querySelector('.sp-view audio.sp-audio[src^=\"/api/media/\"]')"),
         ("eval", "audio", "document.querySelector('.sp-view audio.sp-audio').getAttribute('src')"),
         ("eval", "text", "document.querySelector('.sp-view .sp-text').textContent"),
         ("eval", "spy", CLICKS), ("click", "#sp-download"), ("wait", "window.clicked.length === 1"),
@@ -5741,7 +5742,7 @@ def test_speech_speaks_with_a_voice_and_plays(browser, live, width):
         ("eval", "overflow", f"!({NO_OVERFLOW})")], width=width, mobile=width == 390)
     assert not r.get("failed"), r
     v = r["values"]
-    assert "добавьте голос" in v["hint"] and v["count"] == "17 / 200 000"
+    assert "образец голоса" in v["hint"] and v["count"] == "17 / 200 000"
     assert v["audio"].startswith("/api/media/") and v["text"] == "Привет. Как дела?"
     assert v["clicked"][0].endswith("?download=1") and v["clicked"][1] and not v["overflow"]
     assert not problems(r), problems(r)
