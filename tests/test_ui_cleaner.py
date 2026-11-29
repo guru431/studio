@@ -1,6 +1,7 @@
 """Browser acceptance with both real services and a synthetic cloud, desktop and narrow phone."""
 import asyncio
 import json
+import re
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -115,6 +116,61 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
 
 
 @pytest.mark.parametrize("cleaner_server", ["manual-sso"], indirect=True)
+def test_cleaner_uses_studio_when_browser_rejects_cleaner_certificate(live, cleaner_server, monkeypatch, signing_key):
+    pw = pytest.importorskip("playwright.sync_api")
+    executable = find_browser()
+    if executable is None:
+        pytest.skip("нужен Chromium")
+    url, real, _ = cleaner_server
+    port = httpx.URL(url).port
+    oidc = config.CleanerOidc(live.url, url + "/login/studio/callback", CLIENT_SECRET, signing_key)
+    monkeypatch.setattr(state, "CFG", replace(state.CFG, cleaner_oidc=oidc))
+    fallback = live.gw.handler
+
+    async def forward(request):
+        if request.url.port != port:
+            return fallback(request)
+        response = await asyncio.to_thread(real.request, request.method, str(request.url),
+                                           headers=request.headers, content=request.content)
+        return httpx.Response(response.status_code, headers=response.headers, content=response.content)
+
+    monkeypatch.setattr(state.HTTP._transport, "handler", forward)
+    login = "workspace-browser-tls"
+    live.add_user(login)
+    with closing(db.connect(live.db_path)) as conn:
+        conn.execute("UPDATE settings SET value = ? WHERE key = 'allowlist'", (json.dumps([f"127.0.0.1:{port}"]),))
+    with run_playwright(pw) as driver:
+        engine = driver.chromium.launch(executable_path=executable, args=CHROMIUM_ARGS)
+        try:
+            with engine.new_context(viewport={"width": 1280, "height": 900}) as context:
+                page = context.new_page()
+                page.set_default_timeout(10000)
+                failures = []
+                page.on("requestfailed", lambda request: failures.append(request.failure)
+                        if request.url.startswith(url + "/studio/workspace") else None)
+                page.goto(live.url + "/#/cleaner")
+                page.locator("#login").fill(login)
+                page.locator("#password").fill("password-123")
+                page.locator("#submit").click()
+                pw.expect(page.locator("#cleaner-manual-new")).to_be_enabled(timeout=8000)
+                assert any("ERR_CERT_AUTHORITY_INVALID" in error for error in failures)
+                pw.expect(page.locator(".cleaner-workspace-frame")).to_have_count(0)
+                page.get_by_label("Название нового чата").fill("Рабочая очистка")
+                page.locator("#cleaner-manual-new").click()
+                page.locator("#cleaner-manual-prompt").fill("Почта test@example.org")
+                page.locator("#cleaner-manual-prompt-form button").click()
+                pw.expect(page.locator(".manual-cleaner-sanitized mark")).to_have_text("<EMAIL_1>")
+                page.evaluate("location.hash = '#/help'")
+                page.locator(".manual-cleaner").wait_for(state="detached")
+                page.evaluate("location.hash = '#/cleaner'")
+                pw.expect(page.locator(".manual-cleaner-title")).to_have_text("Рабочая очистка")
+                pw.expect(page.locator(".cleaner-workspace-frame")).to_have_count(0)
+                assert len(failures) == 1
+        finally:
+            engine.close()
+
+
+@pytest.mark.parametrize("cleaner_server", ["manual-sso"], indirect=True)
 @pytest.mark.parametrize("width", [320, 1280])
 def test_cleaner_workspace_shares_the_native_dialog_and_restores_selection(live, cleaner_server, monkeypatch,
                                                                    signing_key, tmp_path, width):
@@ -148,7 +204,7 @@ def test_cleaner_workspace_shares_the_native_dialog_and_restores_selection(live,
                 frame.locator(".side-new input[name=title]").fill("Общий диалог")
                 frame.locator(".side-new button.primary").click()
                 pw.expect(frame.locator(".conversation h1")).to_have_text("Общий диалог")
-                page.wait_for_function("location.hash.startsWith('#/cleaner/')")
+                pw.expect(page).to_have_url(re.compile(r"#/cleaner/[0-9a-f]{32}$"))
                 chat = page.url.rsplit("/", 1)[1]
                 frame.locator("textarea[name=text]").fill("Почта test@example.org")
                 frame.locator("form[action$='/input'] button").click()
@@ -163,7 +219,7 @@ def test_cleaner_workspace_shares_the_native_dialog_and_restores_selection(live,
                 page.locator(".cleaner-workspace-frame").wait_for(state="detached")
                 page.evaluate("location.hash = '#/cleaner'")
                 pw.expect(frame.locator(".conversation h1")).to_have_text("Общий диалог")
-                page.wait_for_function("chat => location.hash === '#/cleaner/' + chat", arg=chat)
+                pw.expect(page).to_have_url(live.url + f"/#/cleaner/{chat}")
                 with closing(sqlite3.connect(tmp_path / "cleaner.db")) as cleaner, cleaner:
                     cleaner.execute("UPDATE users SET role='admin' WHERE login=?", (login,))
                 frame.locator(".conversation h1").evaluate("() => location.reload()")

@@ -7,9 +7,11 @@ import { button, el, field, openDialog, words } from './ui.js';
 
 const BASE = '/api/cleaner/manual/chats';
 const MAX_TEXT = 500000;
+const WORKSPACE_TIMEOUT = 4000;
 const WORKING = new Set(['queued', 'running']);
 const CHAT_ID = /^[0-9a-f]{32}$/;
 let stop;
+let unavailableWorkspace;
 
 export function unmount() {
   stop?.();
@@ -35,7 +37,25 @@ function editor(id, label, value, rows = 5) {
   return el('textarea', { class: 'input', id, 'aria-label': label, rows, maxlength: MAX_TEXT, spellcheck: false }, value);
 }
 
+function lastKey(uid, origin = 'manual') {
+  return `studio:cleaner:last:${uid}:${origin}`;
+}
+
+function remembered(key, id) {
+  try {
+    if (id === undefined) return sessionStorage.getItem(key);
+    if (id) sessionStorage.setItem(key, id);
+    else sessionStorage.removeItem(key);
+  } catch {
+    // Viewing works in browsers with storage disabled.
+  }
+}
+
 export function mount(host, ctx) {
+  if (unavailableWorkspace?.uid === ctx.me.id) {
+    mountManual(host, ctx, unavailableWorkspace.origin);
+    return;
+  }
   const controller = new AbortController();
   const { signal } = controller;
   const status = el('p', { class: 'muted', role: 'status' });
@@ -71,17 +91,12 @@ export function mount(host, ctx) {
     }
   }
 
-  function remember(id) {
-    try {
-      if (id) sessionStorage.setItem(key, id);
-      else sessionStorage.removeItem(key);
-    } catch {
-      // Viewing works in browsers with storage disabled.
-    }
-  }
-
-  function lastChat() {
-    try { return sessionStorage.getItem(key); } catch { return null; }
+  function useManual() {
+    if (signal.aborted) return;
+    if (origin) unavailableWorkspace = { uid: ctx.me.id, origin };
+    unmount();
+    space.remove();
+    mountManual(host, { ...ctx, id: selected }, origin);
   }
 
   async function connect() {
@@ -96,25 +111,20 @@ export function mount(host, ctx) {
       });
       if (signal.aborted || attempt !== version) return;
       if (!data.url) {
-        stop?.();
-        space.remove();
-        mountManual(host, ctx);
+        useManual();
         return;
       }
       const url = new URL(data.url);
       origin = url.origin;
-      key = `studio:cleaner:last:${ctx.me.id}:${origin}`;
-      initialChat = selected || lastChat();
+      key = lastKey(ctx.me.id, origin);
+      initialChat = selected || remembered(key);
       url.hash = new URLSearchParams({ grant: data.grant,
         ...(CHAT_ID.test(initialChat) ? { chat: initialChat } : {}) }).toString();
       frame = el('iframe', { class: 'cleaner-workspace-frame', title: tr("Cleaner"), src: url.href,
-        referrerpolicy: 'no-referrer', allow: 'clipboard-write',
+        hidden: true, referrerpolicy: 'no-referrer', allow: 'clipboard-write',
         sandbox: 'allow-scripts allow-same-origin allow-forms allow-downloads' });
       space.append(frame);
-      timer = setTimeout(() => {
-        removeFrame();
-        showError(tr("Не удалось открыть Cleaner внутри Студии."));
-      }, 10000);
+      timer = setTimeout(useManual, WORKSPACE_TIMEOUT);
     } catch (err) {
       if (!signal.aborted && attempt === version) showError(words(err));
     }
@@ -125,23 +135,23 @@ export function mount(host, ctx) {
     if (event.data?.type === 'cleaner-activity') recordActivity();
     if (event.data?.type === 'cleaner-ready') {
       clearTimeout(timer);
+      frame.hidden = false;
       panel.hidden = true;
       if (/^#\/cleaner(?:[/?]|$)/.test(location.hash)) {
         if (CHAT_ID.test(event.data.id)) {
           selected = event.data.id;
-          remember(selected);
+          remembered(key, selected);
           history.replaceState(history.state, '', `#/cleaner/${selected}`);
         } else if (initialChat) {
           selected = null;
-          remember(null);
+          remembered(key, null);
           history.replaceState(history.state, '', '#/cleaner');
         }
       }
       initialChat = null;
     }
     if (event.data?.type === 'cleaner-expired' || event.data?.type === 'cleaner-unavailable') {
-      removeFrame();
-      showError(tr("Не удалось войти в Cleaner внутри Студии."));
+      useManual();
     }
   }, { signal });
   document.addEventListener('studio-locked', () => {
@@ -158,13 +168,15 @@ export function mount(host, ctx) {
   connect();
 }
 
-function mountManual(host, { id, navigate, me }) {
+function mountManual(host, ctx, workspaceOrigin) {
+  const { id, navigate, me } = ctx;
   const signal = new AbortController();
   let timer;
   stop = () => { signal.abort(); clearTimeout(timer); };
+  document.addEventListener('studio-signed-out', unmount, { signal: signal.signal });
   const request = (method, path, body) => api(method, path + '?unified=1', body, { signal: signal.signal });
   const path = CHAT_ID.test(id) ? `${BASE}/${id}` : null;
-  const lastKey = `studio:cleaner:last:${me.id}:manual`;
+  const key = lastKey(me.id, workspaceOrigin);
   const notice = el('p', { class: 'manual-cleaner-notice', role: 'status', hidden: true });
   const content = el('div', { class: 'manual-cleaner-content' });
   const list = el('nav', { class: 'manual-cleaner-list', 'aria-label': tr("Диалоги очистки") });
@@ -195,7 +207,15 @@ function mountManual(host, { id, navigate, me }) {
   const reload = button(tr("Обновить"), { class: 'btn btn-sm' }, () => run(async () => {
     await Promise.all([loadList(), path && refresh()]);
   }, false));
+  const retry = workspaceOrigin ? button(tr("Открыть полный интерфейс Cleaner"), { class: 'btn btn-sm' }, () => {
+    if (busy) return;
+    unavailableWorkspace = null;
+    unmount();
+    wrap.remove();
+    mount(host, ctx);
+  }) : null;
   actions.append(reload);
+  if (retry) actions.append(retry);
   const header = el('div', { class: 'manual-cleaner-header' },
     el('header', { class: 'head' }, toggle, el('h1', {}, tr("Очистка"))), actions);
   const wrap = el('div', { class: 'split manual-cleaner' }, aside, backdrop, el('section', { class: 'split-main' },
@@ -216,16 +236,6 @@ function mountManual(host, { id, navigate, me }) {
   let conversation = null;
   let chatItems = [];
   search.addEventListener('input', drawList);
-
-  function remembered(value) {
-    try {
-      if (value === undefined) return sessionStorage.getItem(lastKey);
-      if (value) sessionStorage.setItem(lastKey, value);
-      else sessionStorage.removeItem(lastKey);
-    } catch {
-      // Viewing works in browsers with storage disabled.
-    }
-  }
 
   function panel(open, focus = false) {
     wrap.classList.toggle('panel-open', open);
@@ -283,7 +293,7 @@ function mountManual(host, { id, navigate, me }) {
     chatItems = data.items;
     drawList();
     if (!path) {
-      const saved = remembered();
+      const saved = remembered(key);
       if (saved && chatItems.some((item) => item.id === saved)) {
         navigate(`cleaner/${saved}`);
         return;
@@ -300,7 +310,7 @@ function mountManual(host, { id, navigate, me }) {
     clearTimeout(timer);
     conversation = await request('GET', path);
     if (signal.signal.aborted) return;
-    remembered(id);
+    remembered(key, id);
     draw();
     if (conversation.items.some((item) => WORKING.has(item.status))) timer = setTimeout(poll, 900);
   }
@@ -489,13 +499,14 @@ function mountManual(host, { id, navigate, me }) {
     const remove = button(tr("Удалить диалог"), { class: 'btn btn-sm' }, () => {
       const confirm = button(tr("Удалить"), { class: 'btn btn-danger' }, () => run(async () => {
         await request('DELETE', path);
-        remembered(null);
+        remembered(key, null);
         dialog.close();
         navigate('cleaner');
       }, false));
       const dialog = openDialog(host, { id: 'cleaner-delete-dialog', title: tr("Удалить диалог очистки?"), actions: [confirm] });
     });
     actions.replaceChildren(mobileCreate, reload, remove);
+    if (retry) actions.insertBefore(retry, remove);
     const open = el('a', { class: 'btn btn-sm', href: conversation.url, target: '_blank', rel: 'noopener noreferrer' },
       tr("Открыть в Cleaner"));
     content.replaceChildren(el('div', { class: 'manual-cleaner-transfer' },
