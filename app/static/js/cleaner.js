@@ -2,13 +2,13 @@ import { api } from './api.js';
 import { cleanerAccessBlock } from './cleaner-access.js';
 import { message, tr } from './i18n.js';
 import { icon, iconButton } from './icons.js';
-import { dateTime } from './time.js';
+import { recordActivity } from './lock.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
 const BASE = '/api/cleaner/manual/chats';
-const HISTORY = '/api/cleaner/manual/history';
 const MAX_TEXT = 500000;
 const WORKING = new Set(['queued', 'running']);
+const CHAT_ID = /^[0-9a-f]{32}$/;
 let stop;
 
 export function unmount() {
@@ -35,20 +35,144 @@ function editor(id, label, value, rows = 5) {
   return el('textarea', { class: 'input', id, 'aria-label': label, rows, maxlength: MAX_TEXT, spellcheck: false }, value);
 }
 
-export function mount(host, { id, navigate, query }) {
+export function mount(host, ctx) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const status = el('p', { class: 'muted', role: 'status' });
+  const actions = el('div', { class: 'row' });
+  const panel = el('div', { class: 'page cleaner-workspace-status' },
+    el('h1', {}, tr("Очистка")), status, actions);
+  const space = el('section', { class: 'cleaner-workspace' }, panel);
+  host.append(space);
+  let frame;
+  let origin;
+  let key;
+  let timer;
+  let version = 0;
+  let locked = false;
+  let selected = CHAT_ID.test(ctx.id) ? ctx.id : null;
+  let initialChat;
+
+  function removeFrame() {
+    version++;
+    clearTimeout(timer);
+    frame?.remove();
+    frame = null;
+  }
+  stop = () => { controller.abort(); removeFrame(); };
+
+  function showError(text) {
+    status.textContent = text;
+    panel.hidden = false;
+    actions.replaceChildren(button(tr("Повторить"), { class: 'btn btn-accent' }, connect));
+    if (origin) {
+      actions.append(el('a', { class: 'btn', href: origin + '/login/studio', target: '_blank',
+        rel: 'noopener noreferrer' }, tr("Открыть в Cleaner")));
+    }
+  }
+
+  function remember(id) {
+    try {
+      if (id) sessionStorage.setItem(key, id);
+      else sessionStorage.removeItem(key);
+    } catch {
+      // Viewing works in browsers with storage disabled.
+    }
+  }
+
+  function lastChat() {
+    try { return sessionStorage.getItem(key); } catch { return null; }
+  }
+
+  async function connect() {
+    removeFrame();
+    const attempt = version;
+    panel.hidden = false;
+    status.textContent = tr("Подключение к Cleaner…");
+    actions.replaceChildren();
+    try {
+      const data = await api('POST', '/api/cleaner/manual/workspace', undefined, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]), unlock: false,
+      });
+      if (signal.aborted || attempt !== version) return;
+      if (!data.url) {
+        stop?.();
+        space.remove();
+        mountManual(host, ctx);
+        return;
+      }
+      const url = new URL(data.url);
+      origin = url.origin;
+      key = `studio:cleaner:last:${ctx.me.id}:${origin}`;
+      initialChat = selected || lastChat();
+      url.hash = new URLSearchParams({ grant: data.grant,
+        ...(CHAT_ID.test(initialChat) ? { chat: initialChat } : {}) }).toString();
+      frame = el('iframe', { class: 'cleaner-workspace-frame', title: tr("Cleaner"), src: url.href,
+        referrerpolicy: 'no-referrer', allow: 'clipboard-write',
+        sandbox: 'allow-scripts allow-same-origin allow-forms allow-downloads' });
+      space.append(frame);
+      timer = setTimeout(() => {
+        removeFrame();
+        showError(tr("Не удалось открыть Cleaner внутри Студии."));
+      }, 10000);
+    } catch (err) {
+      if (!signal.aborted && attempt === version) showError(words(err));
+    }
+  }
+
+  window.addEventListener('message', (event) => {
+    if (!frame || event.source !== frame.contentWindow || event.origin !== origin) return;
+    if (event.data?.type === 'cleaner-activity') recordActivity();
+    if (event.data?.type === 'cleaner-ready') {
+      clearTimeout(timer);
+      panel.hidden = true;
+      if (/^#\/cleaner(?:[/?]|$)/.test(location.hash)) {
+        if (CHAT_ID.test(event.data.id)) {
+          selected = event.data.id;
+          remember(selected);
+          history.replaceState(history.state, '', `#/cleaner/${selected}`);
+        } else if (initialChat) {
+          selected = null;
+          remember(null);
+          history.replaceState(history.state, '', '#/cleaner');
+        }
+      }
+      initialChat = null;
+    }
+    if (event.data?.type === 'cleaner-expired' || event.data?.type === 'cleaner-unavailable') {
+      removeFrame();
+      showError(tr("Не удалось войти в Cleaner внутри Студии."));
+    }
+  }, { signal });
+  document.addEventListener('studio-locked', () => {
+    locked = true;
+    removeFrame();
+  }, { signal });
+  document.addEventListener('studio-unlocked', () => {
+    if (locked) {
+      locked = false;
+      connect();
+    }
+  }, { signal });
+  document.addEventListener('studio-signed-out', () => stop?.(), { signal });
+  connect();
+}
+
+function mountManual(host, { id, navigate, me }) {
   const signal = new AbortController();
   let timer;
   stop = () => { signal.abort(); clearTimeout(timer); };
-  const request = (method, path, body) => api(method, path, body, { signal: signal.signal });
-  const readOnly = id !== null && query.get('source') === 'cleaner';
-  const path = id === null ? null : `${readOnly ? HISTORY : BASE}/${encodeURIComponent(id)}`;
+  const request = (method, path, body) => api(method, path + '?unified=1', body, { signal: signal.signal });
+  const path = CHAT_ID.test(id) ? `${BASE}/${id}` : null;
+  const lastKey = `studio:cleaner:last:${me.id}:manual`;
   const notice = el('p', { class: 'manual-cleaner-notice', role: 'status', hidden: true });
   const content = el('div', { class: 'manual-cleaner-content' });
   const list = el('nav', { class: 'manual-cleaner-list', 'aria-label': tr("Диалоги очистки") });
-  const localList = el('div');
-  const historyList = el('div');
-  list.append(localList, historyList);
-  const newChat = () => run(async () => navigate(`cleaner/${(await request('POST', BASE)).id}`), false);
+  const search = el('input', { class: 'input', type: 'search', placeholder: tr("Поиск по названию"),
+    'aria-label': tr("Поиск по названию") });
+  const title = el('input', { class: 'input', maxlength: 200, placeholder: tr("Название (необязательно)"),
+    'aria-label': tr("Название нового чата") });
+  const newChat = () => run(async () => navigate(`cleaner/${(await request('POST', BASE, { title: title.value })).id}`), false);
   const create = el('button', { type: 'button', class: 'btn btn-accent', disabled: true, id: 'cleaner-manual-new' },
     icon('plus'), tr("Новый диалог"));
   const mobileCreate = iconButton('plus', tr("Новый диалог"),
@@ -65,7 +189,7 @@ export function mount(host, { id, navigate, query }) {
   const closePanel = iconButton('x', tr("Закрыть"), { class: 'icon-btn split-toggle' });
   const aside = el('aside', { class: 'split-aside manual-cleaner-sidebar', id: 'cleaner-manual-sidebar' },
     el('div', { class: 'manual-cleaner-sidebar-head' }, el('h2', {}, tr("Диалоги")), closePanel),
-    create, list, settings);
+    title, create, search, list, settings);
   const backdrop = el('div', { class: 'split-backdrop', hidden: true });
   const actions = el('div', { class: 'row manual-cleaner-actions' }, mobileCreate);
   const reload = button(tr("Обновить"), { class: 'btn btn-sm' }, () => run(async () => {
@@ -90,7 +214,18 @@ export function mount(host, { id, navigate, query }) {
   let draft = '';
   let answer = '';
   let conversation = null;
-  let historyLoad = 0;
+  let chatItems = [];
+  search.addEventListener('input', drawList);
+
+  function remembered(value) {
+    try {
+      if (value === undefined) return sessionStorage.getItem(lastKey);
+      if (value) sessionStorage.setItem(lastKey, value);
+      else sessionStorage.removeItem(lastKey);
+    } catch {
+      // Viewing works in browsers with storage disabled.
+    }
+  }
 
   function panel(open, focus = false) {
     wrap.classList.toggle('panel-open', open);
@@ -124,42 +259,39 @@ export function mount(host, { id, navigate, query }) {
     }
   }
 
-  function chatLink(item, remote = false) {
-    const label = remote ? item.title || tr("Диалог") : dateTime(item.created, { dateStyle: 'medium', timeStyle: 'medium' });
-    const current = item.id === id && readOnly === remote;
-    const link = el('a', { href: `#/cleaner/${encodeURIComponent(item.id)}${remote ? '?source=cleaner' : ''}`,
+  function chatLink(item) {
+    const label = item.title || tr("Диалог");
+    const current = item.id === id;
+    const link = el('a', { href: `#/cleaner/${encodeURIComponent(item.id)}`,
       'aria-current': current ? 'page' : null, title: label }, icon('chat'), el('span', {}, label));
     link.addEventListener('click', () => panel(false, current && wrap.classList.contains('panel-open')));
     return link;
   }
 
+  function drawList() {
+    const needle = search.value.trim().toLocaleLowerCase();
+    const links = chatItems.filter((item) => item.title.toLocaleLowerCase().includes(needle)).map(chatLink);
+    list.replaceChildren(...links);
+    if (!links.length) list.append(el('p', { class: 'muted small' }, tr("Диалогов пока нет")));
+  }
+
   async function loadList() {
     const data = await request('GET', BASE);
+    if (signal.signal.aborted) return;
     create.disabled = !data.configured;
     mobileCreate.disabled = !data.configured;
-    localList.replaceChildren(...data.items.map((item) => chatLink(item)));
+    chatItems = data.items;
+    drawList();
     if (!path) {
+      const saved = remembered();
+      if (saved && chatItems.some((item) => item.id === saved)) {
+        navigate(`cleaner/${saved}`);
+        return;
+      }
       const message = data.automatic ? tr("Администратору нужно разрешить адрес Cleaner в Studio.")
         : tr("Подключите личный ключ Cleaner, чтобы очищать запросы и восстанавливать ответы.");
       content.replaceChildren(el('p', { class: 'muted' }, data.configured
         ? tr("Начните новый диалог или откройте предыдущий.") : message));
-    }
-    loadHistory(data);
-  }
-
-  async function loadHistory(data) {
-    const version = ++historyLoad;
-    try {
-      const items = data.configured ? (await request('GET', HISTORY)).items : [];
-      if (version !== historyLoad || signal.signal.aborted) return;
-      historyList.replaceChildren();
-      if (items.length) historyList.append(el('h3', { class: 'muted small' }, tr("Чаты из Cleaner")),
-        ...items.map((item) => chatLink(item, true)));
-      else if (!data.items.length) historyList.append(el('p', { class: 'muted small' }, tr("Диалогов пока нет")));
-    } catch (err) {
-      if (version !== historyLoad || signal.signal.aborted) return;
-      historyList.replaceChildren(el('p', { class: 'error small', role: 'status' },
-        tr("Не удалось загрузить чаты Cleaner. {0}", words(err))));
     }
   }
 
@@ -168,8 +300,9 @@ export function mount(host, { id, navigate, query }) {
     clearTimeout(timer);
     conversation = await request('GET', path);
     if (signal.signal.aborted) return;
+    remembered(id);
     draw();
-    if (!readOnly && WORKING.has(conversation.items.at(-1)?.status)) timer = setTimeout(poll, 900);
+    if (conversation.items.some((item) => WORKING.has(item.status))) timer = setTimeout(poll, 900);
   }
 
   function poll() {
@@ -275,8 +408,17 @@ export function mount(host, { id, navigate, query }) {
     if (WORKING.has(item.status)) return el('p', { class: 'muted', role: 'status' }, tr("Cleaner обрабатывает текст…"));
     if (item.status === 'failed') return el('p', { class: 'error' }, message(item.error) || tr("Очистка не выполнена"));
     if (item.blocked) return el('p', { class: 'error' }, tr("Выдача очищенного текста заблокирована."));
-    return typeof item.sanitized === 'string'
-      ? el('pre', { class: 'manual-cleaner-text manual-cleaner-sanitized' }, item.sanitized) : null;
+    if (typeof item.sanitized !== 'string') return null;
+    const text = el('pre', { class: 'manual-cleaner-text manual-cleaner-sanitized' });
+    const letters = Array.from(item.sanitized);
+    let start = 0;
+    for (const mark of item.marks || []) {
+      text.append(letters.slice(start, mark.start).join(''),
+        el('mark', { class: 'manual-cleaner-mark', title: mark.title }, letters.slice(mark.start, mark.end).join('')));
+      start = mark.end;
+    }
+    text.append(letters.slice(start).join(''));
+    return text;
   }
 
   function pair(item, rules) {
@@ -300,7 +442,16 @@ export function mount(host, { id, navigate, query }) {
     } else {
       left = cell(tr("Исходный текст"), rules ? source(item, rules.select)
         : el('pre', { class: 'manual-cleaner-source' }, item.text));
-      right = cell(tr("После очистки"), cleanedText(item));
+      const review = el('div', { class: 'row' });
+      if (item.review_digest) {
+        review.append(el('span', { class: 'muted small' },
+          item.readiness === 'reviewed' ? tr("Проверено") : tr("Требуется проверка")));
+        if (item.readiness !== 'reviewed') {
+          review.append(button(tr("Отметить проверенным"), { class: 'btn btn-sm' }, () => run(() =>
+            request('POST', `${path}/items/${item.id}/reviewed`, { digest: item.review_digest }))));
+        }
+      }
+      right = cell(tr("После очистки"), cleanedText(item), review);
     }
     return el('article', { class: 'manual-cleaner-columns manual-cleaner-pair', 'data-item': item.id }, left, right);
   }
@@ -311,25 +462,15 @@ export function mount(host, { id, navigate, query }) {
     const active = WORKING.has(last?.status);
     const failed = last?.status === 'failed';
     const readyInputs = items.filter((item) => item.role === 'user' && item.status === 'done');
-    const rules = !readOnly && readyInputs.length ? editReplacements(readyInputs) : null;
+    const rules = readyInputs.length ? editReplacements(readyInputs) : null;
     const previousFeed = content.querySelector('.manual-cleaner-history');
     const scroll = previousFeed?.scrollTop ?? 0;
     const atEnd = !previousFeed || previousFeed.scrollHeight - previousFeed.clientHeight - scroll < 24;
     const newRow = last?.id !== previousFeed?.lastElementChild?.dataset.item;
     const feed = el('div', { class: 'manual-cleaner-history', role: 'region', tabindex: 0,
       'aria-label': tr("История диалога") }, ...items.map((item) => pair(item, rules)));
-    if (!items.length && readOnly) feed.append(el('p', { class: 'muted' }, tr("Сообщений пока нет")));
     const headings = el('div', { class: 'manual-cleaner-columns manual-cleaner-headings' },
       el('h2', {}, tr("Оригинал")), el('h2', {}, tr("Очищенный текст")));
-    if (readOnly) {
-      const open = el('a', { class: 'btn btn-sm', href: conversation.url, target: '_blank', rel: 'noopener noreferrer' },
-        tr("Открыть в Cleaner"));
-      content.replaceChildren(el('div', { class: 'manual-cleaner-transfer' },
-        el('strong', { class: 'manual-cleaner-title' }, conversation.title), open), headings, feed);
-      feed.scrollTop = atEnd || newRow ? feed.scrollHeight : scroll;
-      return;
-    }
-
     const editors = el('footer', { class: 'manual-cleaner-columns manual-cleaner-editors' },
       el('div', {},
         submit(tr("Текст запроса"), 'cleaner-manual-prompt', draft, (value) => { draft = value; },
@@ -348,13 +489,17 @@ export function mount(host, { id, navigate, query }) {
     const remove = button(tr("Удалить диалог"), { class: 'btn btn-sm' }, () => {
       const confirm = button(tr("Удалить"), { class: 'btn btn-danger' }, () => run(async () => {
         await request('DELETE', path);
+        remembered(null);
         dialog.close();
         navigate('cleaner');
       }, false));
       const dialog = openDialog(host, { id: 'cleaner-delete-dialog', title: tr("Удалить диалог очистки?"), actions: [confirm] });
     });
     actions.replaceChildren(mobileCreate, reload, remove);
-    content.replaceChildren(headings, feed, output(preview, transfer), editors);
+    const open = el('a', { class: 'btn btn-sm', href: conversation.url, target: '_blank', rel: 'noopener noreferrer' },
+      tr("Открыть в Cleaner"));
+    content.replaceChildren(el('div', { class: 'manual-cleaner-transfer' },
+      el('strong', { class: 'manual-cleaner-title' }, conversation.title), open), headings, feed, output(preview, transfer), editors);
     feed.scrollTop = atEnd || newRow ? feed.scrollHeight : scroll;
   }
 

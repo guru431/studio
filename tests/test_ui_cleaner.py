@@ -1,6 +1,8 @@
 """Browser acceptance with both real services and a synthetic cloud, desktop and narrow phone."""
 import asyncio
 import json
+import sqlite3
+from contextlib import closing
 from dataclasses import replace
 
 import httpx
@@ -10,6 +12,7 @@ import config
 import db
 import security
 import state
+from browser import CHROMIUM_ARGS, find_browser, run_playwright
 from test_cleaner_contract import MANUAL_KEY, cleaner_server
 from test_cleaner_oidc import CLIENT_SECRET, signing_key
 from test_ui_browser import READY, browser, live, problems, set_value, signin
@@ -17,13 +20,9 @@ from test_ui_browser import READY, browser, live, problems, set_value, signin
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
 
 
-@pytest.mark.parametrize(("width", "cleaner_server"), [
-    (320, False), (1280, False), (320, "manual-sso"), (1280, "manual-sso"),
-], indirect=["cleaner_server"])
-def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_server, monkeypatch,
-                                                     width, tmp_path, signing_key):
-    url, real, ca = cleaner_server
-    automatic = ca is not None
+@pytest.mark.parametrize("width", [320, 1280])
+def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_server, monkeypatch, width, tmp_path):
+    url, real, _ = cleaner_server
     port = httpx.URL(url).port
     fallback = live.gw.handler
 
@@ -35,34 +34,31 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
         return httpx.Response(response.status_code, headers=response.headers, content=response.content)
 
     monkeypatch.setattr(state.HTTP._transport, "handler", forward)
-    if automatic:
-        provider = config.CleanerOidc(state.CFG.origin, url + "/login/studio/callback", CLIENT_SECRET, signing_key)
-        monkeypatch.setattr(state, "CFG", replace(state.CFG, cleaner_oidc=provider))
-    mode = "sso" if automatic else "key"
-    login = f"manual-cleaner-{mode}-{width}"
-    uid = live.add_user(login)
+    login = f"manual-cleaner-key-{width}"
+    live.add_user(login)
     conn = db.connect(live.db_path)
     try:
         conn.execute("UPDATE settings SET value = ? WHERE key = 'allowlist'", (json.dumps([f"127.0.0.1:{port}"]),))
     finally:
         conn.close()
     drawer = [('click', '[aria-controls="cleaner-manual-sidebar"]')] if width == 320 else []
-    if not automatic:
-        headers = {"Authorization": f"Bearer {MANUAL_KEY}"}
-        native = real.post(url + "/api/v1/chats", json={"title": "Чат из Cleaner"}, headers=headers)
-        assert native.status_code == 201, native.text
-        native_id = native.json()["id"]
-        added = real.post(f"{url}/api/v1/chats/{native_id}/texts", json={"text": "Почта native@example.org", "wait": 5},
-                          headers=headers)
-        assert added.status_code == 200, added.text
-        open_native = [*drawer, ("click", f"a[href='#/cleaner/{native_id}?source=cleaner']"),
-            ("wait", "document.querySelector('.manual-cleaner-title')?.textContent === 'Чат из Cleaner'"
-                     " && document.querySelector('.manual-cleaner-sanitized')"),
-            ("eval", "native", "document.querySelector('.manual-cleaner-sanitized').textContent"),
-            ("eval", "openCleaner", "document.querySelector('.manual-cleaner-content a').href"),
-            ("eval", "nativeReadOnly", "!document.querySelector('#cleaner-manual-prompt, #cleaner-delete-dialog')")]
-    else:
-        open_native = []
+    headers = {"Authorization": f"Bearer {MANUAL_KEY}"}
+    native = real.post(url + "/api/v1/chats", json={"title": "Чат из Cleaner"}, headers=headers)
+    assert native.status_code == 201, native.text
+    native_id = native.json()["id"]
+    added = real.post(f"{url}/api/v1/chats/{native_id}/texts", json={"text": "Почта native@example.org", "wait": 5},
+                      headers=headers)
+    assert added.status_code == 200, added.text
+    open_native = [*drawer, ("click", f"a[href='#/cleaner/{native_id}']"),
+        ("wait", "document.querySelector('.manual-cleaner-title')?.textContent === 'Чат из Cleaner'"
+                 " && document.querySelector('.manual-cleaner-sanitized mark')"),
+        ("eval", "native", "document.querySelector('.manual-cleaner-sanitized').textContent"),
+        ("eval", "openCleaner", "document.querySelector('.manual-cleaner-content a').href"),
+        ("eval", "nativeWritable", "document.querySelector('#cleaner-manual-prompt')?.disabled === false"),
+        ("eval", "away", "location.hash = '#/help'"),
+        ("wait", "location.hash === '#/help' && !document.querySelector('.manual-cleaner')"),
+        ("eval", "back", "location.hash = '#/cleaner'"),
+        ("wait", f"location.hash === '#/cleaner/{native_id}' && !!document.querySelector('.manual-cleaner-sanitized mark')")]
     create = "#cleaner-manual-new-mobile" if width == 320 else "#cleaner-manual-new"
     setup = [
         *drawer, ("click", "#cleaner-manual-settings"),
@@ -77,7 +73,7 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
         .map(cell => cell.getBoundingClientRect());
       return { alongside: right.left >= left.right, stacked: right.top >= left.bottom };
     })()"""
-    result = browser.drive(live.url + "/#/cleaner", [*signin(login), ("wait", READY), *([] if automatic else setup),
+    result = browser.drive(live.url + "/#/cleaner", [*signin(login), ("wait", READY), *setup,
         ("wait", f"document.querySelector('{create}')?.disabled === false"),
         ("click", create),
         ("wait", "document.querySelector('#cleaner-manual-prompt')"),
@@ -113,19 +109,85 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
     assert values["geometry"]["stacked" if width == 320 else "alongside"]
     assert "<EMAIL_1>" in values["preview"] and "test@example.org" not in values["preview"]
     assert values["restored"] == "Ответ для test@example.org" and values["raw"] == "Ответ для <EMAIL_1>"
-    if not automatic:
-        assert values["native"] == "Почта <EMAIL_1>" and values["nativeReadOnly"]
-        assert values["openCleaner"] == f"{url}/chats/{native_id}"
+    assert values["native"] == "Почта <EMAIL_1>" and values["nativeWritable"]
+    assert values["openCleaner"] == f"{url}/chats/{native_id}"
     assert not problems(result), problems(result)
-    if automatic:
-        conn = db.connect(live.db_path)
+
+
+@pytest.mark.parametrize("cleaner_server", ["manual-sso"], indirect=True)
+@pytest.mark.parametrize("width", [320, 1280])
+def test_cleaner_workspace_shares_the_native_dialog_and_restores_selection(live, cleaner_server, monkeypatch,
+                                                                   signing_key, tmp_path, width):
+    pw = pytest.importorskip("playwright.sync_api")
+    executable = find_browser()
+    if executable is None:
+        pytest.skip("нужен Chromium")
+    url, _, _ = cleaner_server
+    port = httpx.URL(url).port
+    oidc = config.CleanerOidc(live.url, url + "/login/studio/callback", CLIENT_SECRET, signing_key)
+    monkeypatch.setattr(state, "CFG", replace(state.CFG, cleaner_oidc=oidc))
+    login = f"workspace-user-{width}"
+    uid = live.add_user(login)
+    conn = db.connect(live.db_path)
+    try:
+        conn.execute("UPDATE settings SET value = ? WHERE key = 'allowlist'", (json.dumps([f"127.0.0.1:{port}"]),))
+    finally:
+        conn.close()
+    with run_playwright(pw) as driver:
+        engine = driver.chromium.launch(executable_path=executable, args=CHROMIUM_ARGS)
         try:
-            assert conn.execute("SELECT COUNT(*) FROM cleaner_manual_access WHERE user_id=?", (uid,)).fetchone()[0] == 0
-            context = conn.execute("SELECT connection_id, token_enc FROM cleaner_contexts"
-                                   " WHERE resource='manual' AND user_id=?", (uid,)).fetchone()
-            assert context["connection_id"] == 0 and security.decrypt(context["token_enc"]).startswith("sd1_")
+            with engine.new_context(ignore_https_errors=True, viewport={"width": width, "height": 900}) as context:
+                page = context.new_page()
+                page.set_default_timeout(12000)
+                page.goto(live.url + "/#/cleaner")
+                page.locator("#login").fill(login)
+                page.locator("#password").fill("password-123")
+                page.locator("#submit").click()
+                frame = page.frame_locator(".cleaner-workspace-frame")
+                frame.locator("body[data-workspace-origin] .side-new").wait_for()
+                frame.locator(".side-new input[name=title]").fill("Общий диалог")
+                frame.locator(".side-new button.primary").click()
+                pw.expect(frame.locator(".conversation h1")).to_have_text("Общий диалог")
+                page.wait_for_function("location.hash.startsWith('#/cleaner/')")
+                chat = page.url.rsplit("/", 1)[1]
+                frame.locator("textarea[name=text]").fill("Почта test@example.org")
+                frame.locator("form[action$='/input'] button").click()
+                pw.expect(frame.locator(".conversation-feed mark").first).to_have_text("<EMAIL_1>")
+                copy = frame.locator(".conversation-feed [data-copy]").first
+                copy.click()
+                pw.expect(copy).to_have_attribute("data-state", "done")
+                frame.locator("a[href*='/items/']").first.click()
+                frame.locator("#original mark").first.wait_for()
+                assert frame.locator("html").evaluate("node => node.scrollWidth <= innerWidth")
+                page.evaluate("location.hash = '#/help'")
+                page.locator(".cleaner-workspace-frame").wait_for(state="detached")
+                page.evaluate("location.hash = '#/cleaner'")
+                pw.expect(frame.locator(".conversation h1")).to_have_text("Общий диалог")
+                page.wait_for_function("chat => location.hash === '#/cleaner/' + chat", arg=chat)
+                with closing(sqlite3.connect(tmp_path / "cleaner.db")) as cleaner, cleaner:
+                    cleaner.execute("UPDATE users SET role='admin' WHERE login=?", (login,))
+                frame.locator(".conversation h1").evaluate("() => location.reload()")
+                frame.locator("a[href='/settings']").click()
+                frame.locator("a[href='/settings/dictionary']").first.wait_for()
+                direct = context.new_page()
+                direct.goto(url + f"/chats/{chat}")
+                assert direct.url.endswith("/login")
+                direct.goto(url + "/login/studio")
+                direct.locator(f".chat-list a[href='/chats/{chat}']").click()
+                pw.expect(direct.locator(".conversation h1")).to_have_text("Общий диалог")
+                direct.locator(".side-new input[name=title]").fill("Из Cleaner")
+                direct.locator(".side-new button.primary").click()
+                frame.locator("a[href='/chats']").first.click()
+                frame.locator(".chat-list a").get_by_text("Из Cleaner", exact=True).click()
+                pw.expect(frame.locator(".conversation h1")).to_have_text("Из Cleaner")
         finally:
-            conn.close()
+            engine.close()
+    conn = db.connect(live.db_path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM cleaner_contexts WHERE user_id=? AND resource='manual'",
+                            (uid,)).fetchone()[0] == 0
+    finally:
+        conn.close()
 
 
 @pytest.mark.parametrize("width", [320, 1280])

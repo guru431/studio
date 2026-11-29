@@ -173,6 +173,35 @@ def test_manual_tokens_are_one_use_and_bound_to_the_studio_session(oidc):
     assert redeem(token).status_code == 401
 
 
+def test_workspace_grant_requires_the_registered_client_and_expires_with_the_source_session(oidc):
+    uid = make_user(oidc, "owner")
+    signin(oidc, "owner")
+    c = oidc.c
+    state.DB.execute("UPDATE settings SET value = '[\"cleaner.example.com:443\"]' WHERE key = 'allowlist'")
+    launch = c.post("/api/cleaner/manual/workspace")
+    assert launch.headers["cache-control"] == "no-store"
+    assert launch.json()["url"] == "https://cleaner.example.com/studio/workspace"
+    assert "frame-src 'self' https://cleaner.example.com" in c.get("/").headers["content-security-policy"]
+    grant = launch.json()["grant"]
+
+    def redeem(secret=CLIENT_SECRET):
+        return c.post("/oidc/workspace-token", auth=("cleaner", secret), json={"token": grant})
+
+    assert redeem("wrong").status_code == 401
+    assert c.post("/oidc/manual-userinfo", auth=("cleaner", CLIENT_SECRET), json={"token": grant}).status_code == 401
+    response = redeem()
+    assert response.status_code == 200 and redeem().status_code == 401
+    headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
+    assert c.get("/oidc/userinfo", headers=headers).status_code == 200
+    state.DB.execute("UPDATE users SET screen_lock=1, screen_lock_sections='[\"cleaner\"]' WHERE id=?", (uid,))
+    state.DB.execute("UPDATE sessions SET seen=NULL WHERE user_id=?", (uid,))
+    assert c.get("/oidc/userinfo", headers=headers).status_code == 401
+    assert c.post("/api/cleaner/manual/workspace").status_code == 423
+    state.DB.execute("UPDATE users SET screen_lock=0 WHERE id=?", (uid,))
+    assert c.post("/logout", follow_redirects=False).status_code == 303
+    assert c.get("/oidc/userinfo", headers=headers).status_code == 401
+
+
 def test_not_a_redirector_and_expired_code_fails(oidc, monkeypatch):
     make_user(oidc, "owner")
     signin(oidc, "owner")

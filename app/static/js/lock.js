@@ -302,7 +302,11 @@ function armIdle() {
 }
 
 function activity(event) {
-  if (!event.isTrusted || waiting || covering || document.visibilityState !== 'visible') return;
+  if (event.isTrusted) recordActivity();
+}
+
+export function recordActivity() {
+  if (waiting || covering || document.visibilityState !== 'visible') return;
   const p = currentPolicy();
   const now = Date.now();
   if (p.enabled && p.timeout > 0 && Date.now() - (activityAt || checkedAt) >= p.timeout * 1000) {
@@ -599,6 +603,7 @@ async function opened(shared = false) {
   }
   if (document.visibilityState === 'visible') cover(false);     // скрытая — под шторкой до возвращения
   shroud();
+  if (!waiting) document.dispatchEvent(new Event('studio-unlocked'));
   passwordInput.value = '';
   forgetDigits();
   if (done) done.resolve();
