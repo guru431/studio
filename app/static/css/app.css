@@ -229,6 +229,13 @@ body.shell { display:flex; height:calc(100 * var(--dvh)); min-height:0; overflow
 .view-loading { margin: auto; color: var(--text-2); }
 /* фокус переходов оболочки (app.js announce) — на заголовке раздела, без рамки: это не элемент управления */
 #view:focus, #view h1[tabindex="-1"]:focus { outline: none; }
+.cleaner-workspace { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.cleaner-workspace-frame { display: block; flex: 1; width: 100%; min-height: 0; border: 0;
+  color-scheme: inherit; background: var(--surface-0); }
+@media (max-width: 760px) {
+  /* Cleaner has its own toolbar. Leave the Studio controls above it. */
+  .cleaner-workspace { padding-top: calc(48px + env(safe-area-inset-top, 0px)); }
+}
 #avatar, .jobs-toggle, .search-toggle, .myfiles-toggle, .refresh-toggle { position: relative; width: var(--h-icon); height: var(--h-icon); border-radius: 50%; border: 1px solid var(--line); background: var(--surface-3);
   font-weight: 600; font-size:var(--fs-sm); display: grid; place-items: center; padding: 0; }
 #avatar[aria-expanded="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }

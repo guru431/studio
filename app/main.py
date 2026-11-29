@@ -198,7 +198,9 @@ async def headers(request: Request, call_next):
     if request.url.path.startswith("/account/"):
         response.headers.update(email_accounts.PUBLIC_HEADERS)
     if response.headers.get("content-type", "").startswith("text/html"):
-        response.headers.setdefault("Content-Security-Policy", CSP)
+        cleaner_origin = cleaner_manual.workspace_origin() if request.url.path == "/" else ""
+        frame = f"; frame-src 'self' {cleaner_origin}" if cleaner_origin else ""
+        response.headers.setdefault("Content-Security-Policy", CSP + frame)
     if request.url.path.startswith("/static/"):
         versioned = "v" in request.query_params or request.url.path.startswith(f"/static/v/{STATIC_VERSION}/")
         response.headers["Cache-Control"] = (VERSIONED if response.status_code in (200, 304) else 'no-store') if versioned else "no-cache"

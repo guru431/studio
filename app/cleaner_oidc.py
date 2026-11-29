@@ -33,9 +33,11 @@ ID_TOKEN_AGE = 120
 ACCESS_TOKEN_AGE = 12 * 3600
 MANUAL_TOKEN_AGE = 60
 MANUAL_TOKEN_PREFIX = "sm1_"
+WORKSPACE_TOKEN_PREFIX = "sw1_"
 HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache", "Referrer-Policy": "no-referrer"}
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _MANUAL_TOKEN = re.compile(r"sm1_[A-Za-z0-9_-]{43}")
+_WORKSPACE_TOKEN = re.compile(r"sw1_[A-Za-z0-9_-]{43}")
 _OPAQUE = re.compile(r"[A-Za-z0-9_-]{16,128}")
 _VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}")
 _SOURCE = (
@@ -83,19 +85,33 @@ def _manual_binding(cfg: CleanerOidc) -> str:
     return "manual:" + _client_binding(cfg)
 
 
-def manual_access(session_digest: str) -> str | None:
-    """One use, only by the registered Cleaner on the manual API."""
+def _issue_grant(session_digest: str, prefix: str, scope: str) -> tuple[CleanerOidc, str] | None:
     cfg = _settings()
     now = clock.NOW()
     source = state.DB.execute(_SOURCE, (session_digest, now + 1)).fetchone() if cfg else None
     if source is None or lock_policy.locked(session_digest, "cleaner"):
         return None
-    token = MANUAL_TOKEN_PREFIX + security.new_token()
+    token = prefix + security.new_token()
     state.DB.execute("DELETE FROM cleaner_oidc_tokens WHERE expires <= ?", (now,))
     state.DB.execute(
-        "INSERT INTO cleaner_oidc_tokens(digest, session_digest, client_binding, expires) VALUES(?, ?, ?, ?)",
-        (security.digest(token), session_digest, _manual_binding(cfg), min(now + MANUAL_TOKEN_AGE, source["expires"])),
+        "INSERT INTO cleaner_oidc_tokens VALUES (?, ?, ?, ?)",
+        (security.digest(token), session_digest, scope + _client_binding(cfg),
+         min(now + MANUAL_TOKEN_AGE, source["expires"])),
     )
+    return cfg, token
+
+
+def workspace_access(session_digest: str) -> str | None:
+    grant = _issue_grant(session_digest, WORKSPACE_TOKEN_PREFIX, "workspace-grant:")
+    return grant[1] if grant else None
+
+
+def manual_access(session_digest: str) -> str | None:
+    """One use, only by the registered Cleaner on the manual API."""
+    grant = _issue_grant(session_digest, MANUAL_TOKEN_PREFIX, "manual:")
+    if grant is None:
+        return None
+    cfg, token = grant
     proof = hmac.new(cfg.secret.encode("ascii"), token.encode("ascii"), hashlib.sha256).hexdigest()
     return f"{token}.{proof}"
 
@@ -342,14 +358,56 @@ async def userinfo(request: Request):
         if scheme.lower() == "bearer" and _TOKEN.fullmatch(access):
             now = clock.NOW()
             entry = state.DB.execute(
-                "SELECT session_digest FROM cleaner_oidc_tokens WHERE digest = ? AND client_binding = ? AND expires > ?",
-                (security.digest(access), _client_binding(cfg), now),
+                "SELECT session_digest, client_binding FROM cleaner_oidc_tokens "
+                "WHERE digest = ? AND client_binding IN (?, ?) AND expires > ?",
+                (security.digest(access), _client_binding(cfg), "workspace:" + _client_binding(cfg), now),
             ).fetchone()
             if entry is not None:
                 source = state.DB.execute(_SOURCE, (entry["session_digest"], now)).fetchone()
-                if source is not None:
+                workspace = entry["client_binding"].startswith("workspace:")
+                if source is not None and (not workspace or not lock_policy.locked(entry["session_digest"], "cleaner")):
                     return JSONResponse({"sub": source["subject"]}, headers=HEADERS)
     return _error("invalid_token", 401, **{"WWW-Authenticate": 'Bearer error="invalid_token"'})
+
+
+@router.post("/oidc/workspace-token")
+async def workspace_token(request: Request):
+    cfg = _settings()
+    if cfg is None:
+        return _error("not_configured", 404)
+    if not _authenticated(cfg, request):
+        return _error("invalid_client", 401)
+    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+        return _error("invalid_request")
+    body = await auth.small_body(request, 128)
+    try:
+        payload = json.loads(body) if body is not None else None
+    except (ValueError, UnicodeError):
+        return _error("invalid_request")
+    token = payload.get("token") if isinstance(payload, dict) else None
+    if not isinstance(token, str) or not _WORKSPACE_TOKEN.fullmatch(token):
+        return _error("invalid_token", 401)
+    now = clock.NOW()
+    binding = _client_binding(cfg)
+    entry = state.DB.execute(
+        "DELETE FROM cleaner_oidc_tokens WHERE digest = ? AND client_binding = ? AND expires > ?"
+        " RETURNING session_digest",
+        (security.digest(token), "workspace-grant:" + binding, now),
+    ).fetchone()
+    if entry is not None:
+        digest = entry["session_digest"]
+        source = state.DB.execute(_SOURCE, (digest, now + 1)).fetchone()
+        if source is not None and not lock_policy.locked(digest, "cleaner"):
+            # A fresh launch from the same Studio session can reuse the isolated Cleaner browser session.
+            material = f"cleaner-workspace\0{binding}\0{digest}".encode("ascii")
+            access = _b64(hmac.digest(cfg.secret.encode("ascii"), material, "sha256"))
+            state.DB.execute(
+                "INSERT INTO cleaner_oidc_tokens VALUES (?, ?, ?, ?) ON CONFLICT(digest) DO UPDATE SET expires=excluded.expires",
+                (security.digest(access), digest, "workspace:" + binding, min(now + ACCESS_TOKEN_AGE, source["expires"])),
+            )
+            return JSONResponse({"sub": source["subject"], "preferred_username": source["login"],
+                                 "access_token": access}, headers=HEADERS)
+    return _error("invalid_token", 401)
 
 
 @router.post("/oidc/manual-userinfo")

@@ -45,6 +45,10 @@ class AccessIn(Body):
     key: str = Field(default="", max_length=512)
 
 
+class NewDialog(Body):
+    title: str = Field(default="", max_length=200)
+
+
 class TextIn(Body):
     text: str = Field(max_length=500_000)
 
@@ -77,6 +81,14 @@ def _automatic_address() -> str:
     return urlsplit(cfg.redirect_uri)._replace(path="").geturl() if cfg else ""
 
 
+def workspace_origin() -> str:
+    cfg = state.CFG.cleaner_oidc
+    address = _automatic_address()
+    if not address or httpx.URL(address) == httpx.URL(cfg.issuer) or not upstream.is_allowed(address):
+        return ""
+    return address
+
+
 def _studio_token(request: Request, address: str) -> str:
     if address != _automatic_address() or not upstream.is_allowed(address):
         raise cleaner_client.refused("Настройте доверенный адрес Cleaner для входа через Studio")
@@ -95,9 +107,13 @@ def _access_status(uid: int) -> dict:
     return {"configured": legacy is not None, "base_url": legacy["base_url"] if legacy else ""}
 
 
+def _reference(uid: int, chat_id: str):
+    return state.DB.execute("SELECT * FROM cleaner_contexts WHERE resource = 'manual' AND user_id = ? AND id = ?",
+                            (uid, chat_id)).fetchone()
+
+
 def _context(uid: int, chat_id: str):
-    row = state.DB.execute("SELECT * FROM cleaner_contexts WHERE resource = 'manual' AND user_id = ? AND id = ?",
-                           (uid, chat_id)).fetchone()
+    row = _reference(uid, chat_id)
     if row is None:
         raise HTTPException(404, {"code": "missing", "message": "Диалог не найден"})
     return row
@@ -116,24 +132,60 @@ async def _call(uid: int, base_url: str, key: str, method: str, path: str, **kwa
     auth_message = ("Cleaner не подтвердил доступ через Studio"
                     if key.startswith(cleaner_oidc.MANUAL_TOKEN_PREFIX) else None)
     return await cleaner_client.call(conn, method, "/manual" + path, auth=f"Bearer {key}",
-                                     auth_message=auth_message, **kwargs)
+                                     auth_message=auth_message, preserve_missing=True, **kwargs)
+
+
+async def _current_call(request: Request, method: str, path: str, **kwargs) -> tuple[str, dict]:
+    uid = request.state.user.id
+    operations.check(uid)
+    address = _automatic_address()
+    access = None
+    if address:
+        token = _studio_token(request, address)
+    else:
+        access = _active(uid)
+        if access is None:
+            raise cleaner_client.refused("Подключите ручную очистку Cleaner в настройках")
+        address, token = access["base_url"], _secret(access)
+    result = await _call(uid, address, token, method, path, **kwargs)
+    operations.check(uid)
+    if access is not None and access != _active(uid):
+        raise cleaner_client.refused("Подключение изменилось: проверьте запрос ещё раз")
+    return address, result
 
 
 async def _chat(request: Request, chat_id: str, method: str, path: str = "", **kwargs) -> dict:
     uid = request.state.user.id
     operations.check(uid)
-    row = _context(uid, chat_id)
+    row = _reference(uid, chat_id)
+    if row is None:
+        if request.query_params.get("unified") != "1":
+            _context(uid, chat_id)
+        address, result = await _current_call(request, method, f"/chats/{chat_id}{path}", **kwargs)
+        return result | {"url": f"{address}/chats/{chat_id}"} if method == "GET" else result
     address = row["base_url"]
     token = _studio_token(request, address) if row["connection_id"] == _STUDIO_CONNECTION else _secret(row)
     result = await _call(uid, address, token, method, f'/chats/{row["remote_id"]}{path}', **kwargs)
     operations.check(uid)
     _context(uid, chat_id)
-    return result
+    return result | {"url": f"{address}/chats/{row['remote_id']}"} if method == "GET" else result
 
 
 @router.get("/access")
 async def access(request: Request):
     return _access_status(request.state.user.id)
+
+
+@router.post("/workspace")
+async def workspace(request: Request, response: Response):
+    address = workspace_origin()
+    if not address:
+        return {"url": ""}
+    token = cleaner_oidc.workspace_access(request.state.digest)
+    if token is None:
+        raise cleaner_client.refused("Откройте сессию Studio заново", 401)
+    response.headers["Cache-Control"] = "no-store"
+    return {"url": f"{address}/studio/workspace", "grant": token}
 
 
 @router.put("/access")
@@ -170,51 +222,41 @@ async def save_access(body: AccessIn, request: Request):
 
 
 @router.get("/chats")
-async def chats(request: Request):
+async def chats(request: Request, unified: bool = False):
     uid = request.state.user.id
+    access = _access_status(uid)
+    if unified:
+        items = []
+        if access["configured"]:
+            _, result = await _current_call(request, "GET", "/chats", timeout=httpx.Timeout(10, connect=3))
+            items = result.get("items", [])
+        return {"items": items, "configured": access["configured"], "automatic": access.get("automatic", False)}
     rows = state.DB.execute("SELECT id, created FROM cleaner_contexts WHERE resource = 'manual' AND user_id = ?"
                             " ORDER BY created DESC, id DESC", (uid,))
-    access = _access_status(uid)
     return {"items": [dict(row) for row in rows], "configured": access["configured"],
             "automatic": access.get("automatic", False)}
 
 
-async def _history(request: Request, path: str, *, timeout: httpx.Timeout) -> tuple[str, dict]:
-    uid = request.state.user.id
-    operations.check(uid)
-    address = _automatic_address()
-    access = None
-    if address:
-        token = _studio_token(request, address)
-    else:
-        access = _active(uid)
-        if access is None:
-            raise cleaner_client.refused("Подключите ручную очистку Cleaner в настройках")
-        address, token = access["base_url"], _secret(access)
-    result = await _call(uid, address, token, "GET", "/history" + path, timeout=timeout)
-    operations.check(uid)
-    if access is not None and access != _active(uid):
-        raise cleaner_client.refused("Подключение изменилось: проверьте запрос ещё раз")
-    return address, result
-
-
 @router.get("/history")
 async def history(request: Request):
-    _, result = await _history(request, "", timeout=httpx.Timeout(10, connect=3))
+    _, result = await _current_call(request, "GET", "/history", timeout=httpx.Timeout(10, connect=3))
     return result
 
 
 @router.get("/history/{chat_id}")
 async def history_view(chat_id: _PathID, request: Request):
-    address, result = await _history(request, f"/{chat_id}", timeout=httpx.Timeout(60, connect=5))
+    address, result = await _current_call(request, "GET", f"/history/{chat_id}", timeout=httpx.Timeout(60, connect=5))
     return result | {"url": f"{address}/chats/{chat_id}"}
 
 
 @router.post("/chats", status_code=201)
-async def create(request: Request):
+async def create(request: Request, dialog: NewDialog | None = None):
     uid = request.state.user.id
     operations.check(uid)
     identifier = uuid.uuid4().hex
+    if dialog is not None:
+        await _current_call(request, "PUT", "/chats", json={"id": identifier, "title": dialog.title})
+        return {"id": identifier}
     created = clock.NOW()
     body = {"id": identifier}
     base_url = _automatic_address()
@@ -255,9 +297,12 @@ async def view(chat_id: _PathID, request: Request):
 
 
 @router.delete("/chats/{chat_id}", status_code=204)
-async def delete(chat_id: _PathID, request: Request):
+async def delete(chat_id: _PathID, request: Request, unified: bool = False):
     uid = request.state.user.id
-    _context(uid, chat_id)
+    if unified:
+        await _chat(request, chat_id, "DELETE")
+    else:
+        _context(uid, chat_id)
     state.DB.execute("DELETE FROM cleaner_contexts WHERE resource = 'manual' AND id = ? AND user_id = ?", (chat_id, uid))
     return Response(status_code=204)
 
@@ -270,6 +315,12 @@ async def add_text(chat_id: _PathID, body: PromptIn, request: Request):
 @router.post("/chats/{chat_id}/rules")
 async def rule(chat_id: _PathID, body: RuleIn, request: Request):
     return await _chat(request, chat_id, "POST", "/rules", json=body.model_dump())
+
+
+@router.post("/chats/{chat_id}/items/{item_id}/reviewed", status_code=204)
+async def reviewed(chat_id: _PathID, item_id: _PathID, body: CopyIn, request: Request):
+    await _chat(request, chat_id, "POST", f"/items/{item_id}/reviewed", json=body.model_dump())
+    return Response(status_code=204)
 
 
 @router.post("/chats/{chat_id}/refresh", status_code=204)
