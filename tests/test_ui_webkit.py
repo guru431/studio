@@ -992,7 +992,10 @@ def test_code_composer_fits_long_draft_and_sends_followup_while_working(iphone, 
     page.locator('#code-send').tap()
     pw.expect(page.locator('#code-activity')).to_contain_text('Думает')
     draft = 'Уточнение: ' + 'длинная строка ' * 150
-    page.locator('#code-text').fill(draft)
+    input_field = page.locator('#code-text')
+    input_field.fill(draft[:-1])
+    page.keyboard.insert_text(draft[-1])
+    assert input_field.evaluate('e => e.scrollHeight - e.clientHeight - e.scrollTop <= 2')
     geometry = page.evaluate("""() => {
         const box = document.querySelector('#code-composer').getBoundingClientRect();
         const status = document.querySelector('#code-activity').getBoundingClientRect();

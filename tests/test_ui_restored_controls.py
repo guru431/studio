@@ -44,8 +44,8 @@ def test_avatar_sizes_are_immediate_synchronized_and_persistent(engine, live, wi
 
 @pytest.mark.parametrize("width", [320, 393])
 @pytest.mark.parametrize("section,upload,aside,name", [
-    ('ocr', 'ocr-upload', 'ocr-aside', 'Документы'),
-    ('transcribe', 'transcribe-upload', 'tr-aside', 'Записи'),
+    ('ocr', 'ocr-upload', 'ocr-aside', 'История сканов'),
+    ('transcribe', 'transcribe-upload', 'tr-aside', 'История записей'),
 ])
 def test_scan_and_transcript_upload_and_list_are_visible_on_iphone(engine, live, width, section, upload, aside, name):
     cookie = cookie_for(live, f"rc-u-{engine.browser_type.name}-{section}-{width}")
@@ -55,7 +55,8 @@ def test_scan_and_transcript_upload_and_list_are_visible_on_iphone(engine, live,
         page.evaluate("section => location.hash='#/' + section", section)
         trigger = page.locator('#' + upload)
         pw.expect(trigger).to_be_visible()
-        pw.expect(page.locator('.split-main .head .split-toggle')).to_have_text(name)
+        pw.expect(page.locator('.split-main .head .split-toggle')).to_have_text('История')
+        pw.expect(page.locator('.split-main .head .split-toggle')).to_have_attribute('aria-label', name)
         assert trigger.evaluate("""upload => {
             const control = upload.closest('.composer');
             const main = upload.closest('.split-main').getBoundingClientRect();

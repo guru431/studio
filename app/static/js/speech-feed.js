@@ -2,7 +2,7 @@ import { dayKey, dayTitle, keep } from './feed.js';
 import { tr } from './i18n.js';
 import { icon } from './icons.js';
 import { el } from './ui.js';
-import { tableHead, timeOf, viewSwitch } from './views.js';
+import { openFeedRow, tableHead, timeOf, viewSwitch } from './views.js';
 
 export function speechFeed({ pick, more, empty, status }) {
   const days = new Map();
@@ -12,7 +12,7 @@ export function speechFeed({ pick, more, empty, status }) {
   const none = el('p', { class: 'muted feed-empty' }, empty);
   const next = el('button', { class: 'btn btn-sm', type: 'button', id: 'sp-more' });
   next.addEventListener('click', more);
-  const headings = tableHead(['', tr("Текст"), tr("Голос"), tr("Время")]);
+  const headings = tableHead(['', tr("Текст"), tr("Голос"), tr("Время"), '']);
   const node = el('div', { class: 'speech-feed', id: 'speech-feed' }, headings, groups, footer);
   const layout = viewSwitch('speech', 'table', (view) => {
     node.dataset.view = view;
@@ -37,12 +37,15 @@ export function speechFeed({ pick, more, empty, status }) {
       const stateLine = el('span', { class: 'tr-state' });
       const player = el('audio', { class: 'sp-preview-audio', controls: true, preload: 'none', hidden: true,
         'aria-label': tr("Аудио") });
+      const download = el('a', { class: 'icon-btn sp-feed-download', download: '', hidden: true,
+        title: tr("Скачать"), 'aria-label': tr("Скачать") }, icon('save'));
       const box = el('article', { class: 'card sp-feed-card' }, open, prompt,
-        el('div', { class: 'cell-meta' }, voice, stateLine), player);
+        el('div', { class: 'cell-meta' }, voice, stateLine), el('div', { class: 'cell-act' }, download), player);
+      openFeedRow(box, open);
       open.addEventListener('click', () => pick(id, open));
-      rows.set(id, { box, open, prompt, voice, stateLine, player });
+      rows.set(id, { box, open, prompt, voice, stateLine, player, download });
     }
-    const { box, open, prompt, voice, stateLine, player } = rows.get(id);
+    const { box, open, prompt, voice, stateLine, player, download } = rows.get(id);
     const excerpt = text.slice(0, 240);
     prompt.textContent = excerpt;
     open.setAttribute('aria-label', tr("Открыть запись: {0}", excerpt));
@@ -60,6 +63,9 @@ export function speechFeed({ pick, more, empty, status }) {
       }
     }
     player.hidden = !src;
+    download.hidden = !src;
+    if (src) download.href = src + '?download=1';
+    else download.removeAttribute('href');
     return box;
   }
 

@@ -23,7 +23,8 @@ EDIT = f"""(async () => {{ const m = {API};
 
 
 def chip_pick(section, model):
-    return [("click", f"#{section}-model-filter"), ("click", f"#{section}-model-filter-menu [data-model='{model}']")]
+    return [("click", f"#{section}-menu-toggle"), ("click", f"#{section}-filter-model"),
+            set_value(f"#{section}-model-filter", model), ("click", f"#{section}-filter-apply")]
 
 
 @pytest.mark.parametrize("width", [320, 1280])
@@ -62,9 +63,21 @@ def test_photo_model_chip_failed_pick_more_variants_and_to_field(browser, live, 
     sent = "window.sentForms.at(-1)?.form"
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), make_images(1),
         ("eval", "source", EDIT), *go("photo"), ("wait", FEED_READY), ("eval", "spy", SPY),
-        ("wait", "!document.querySelector('.feed-model').hidden"),
+        ("wait", "document.querySelectorAll('#photo-feed .card').length === 4"),
+        ("eval", "toolsFit", """(() => {
+          const tools = [...document.querySelectorAll('#photo-select, #photo-view, #photo-menu-toggle')].map(b => {
+            const {left, right, top, width, height} = b.getBoundingClientRect();
+            const y = top + height / 2;
+            return {left, right, y, width, hit: b.contains(document.elementFromPoint(left + width / 2, y))};
+          });
+          const refresh = document.querySelector('.refresh-toggle').getBoundingClientRect();
+          return {tools, refresh: refresh.left, fit: tools.length === 3 && tools.every(r => Math.abs(r.y - tools[0].y) < 2
+            && r.width > 0 && r.hit && (innerWidth > 760 || r.right <= refresh.left))};
+        })()"""),
         *chip_pick("photo", "flux"), ("wait", f"{CARDS}.join() === 'error'"),
-        ("eval", "chip", "document.querySelector('#photo-model-filter').textContent"),
+        ("click", "#photo-menu-toggle"), ("click", "#photo-filter-model"),
+        ("eval", "chip", "document.querySelector('#photo-model-filter').selectedOptions[0].textContent"),
+        ("press", "Escape"), ("wait", "!document.querySelector('#photo-model-filter-dialog')"),
         *chip_pick("photo", ""), ("wait", f"{CARDS}.length === 4"),
         # «Неудачные»: ошибка и отмена среди подгруженных; повторное нажатие их снимает
         ("click", "#photo-select"), ("click", "#photo-select-failed"),
@@ -93,7 +106,8 @@ def test_photo_model_chip_failed_pick_more_variants_and_to_field(browser, live, 
         width=width, height=900, mobile=width == 320, timeout=30000)
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["chip"].startswith("FLUX") and v["picked"] == ["error", "cancelled"] and v["unpicked"] == 0 and v["fits"]
+    assert v["chip"].startswith("FLUX") and v["picked"] == ["error", "cancelled"] and v["unpicked"] == 0
+    assert v["fits"] and v["toolsFit"]["fit"], v["toolsFit"]
     assert v["prompt"] == "кот правка" and v["size"].startswith("Квадрат") and v["strength"] == "0.4"
     assert v["source"] in v["shown"]
     assert v["toField"] == {"prompt": "кот правка", "size": "square", "model": "snofs", "connection_id": v["toField"]["connection_id"],

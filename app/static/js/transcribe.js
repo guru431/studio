@@ -223,25 +223,26 @@ function build(view, ctx) {
   const stop = el('button', { type: 'button', class: 'btn btn-sm', id: 'transcribe-cancel' }, tr("Отменить загрузку"));
   stop.addEventListener('click', () => transfer.abort?.());
   const sending = el('div', { class: 'tr-sending', hidden: true }, progress, stop);
-  const list = el('nav', { class: 'tr-list', 'aria-label': tr("Записи") });
+  const list = el('nav', { class: 'tr-list', 'aria-label': tr("История записей") });
   // без модели — не загрузить: вместо кнопки подсказка над видом записи (на телефоне список спрятан)
   const aside = el('aside', { class: 'split-aside', id: 'tr-aside' }, list);
   const backdrop = el('div', { class: 'split-backdrop', hidden: true });
-  const toggle = el('button', { type: 'button', class: 'btn btn-sm split-toggle', 'aria-label': tr("Записи"),
-    'aria-controls': 'tr-aside', 'aria-expanded': 'false' }, icon('list'), tr("Записи"));
+  const toggle = el('button', { type: 'button', class: 'btn btn-sm split-toggle', 'aria-label': tr("История записей"),
+    'aria-controls': 'tr-aside', 'aria-expanded': 'false' }, icon('list'), tr("История"));
   const upload = el('button', { type: 'button', class: 'ctl-primary', id: 'transcribe-upload', hidden: !!ctx.hint }, icon('plus'), tr("Загрузить запись"));
   upload.addEventListener('click', () => input.click());
   const record = el('button', { type: 'button', class: 'ctl-chip', id: 'transcribe-record', hidden: !!ctx.hint }, icon('mic'), tr("Записать"));
   let starting = false;        // запись встречи ждёт разрешения на микрофон
-  const mcp = sectionMcp('transcribe', { native: !ctx.hint, fields: ['language'], fileRequired: 'artifact_id', onChange: paintMcp, onBusy: paintBusy,
+  const mcp = sectionMcp('transcribe', { native: !ctx.hint, fields: ['language'], fileRequired: 'artifact_id',
+    sourceLabel: tr("Движок распознавания"), onChange: paintMcp, onBusy: paintBusy,
     turns: mcpTurns });
   const optionsToggle = el('button', { class: 'ctl-chip', type: 'button', id: 'tr-options-toggle',
     'aria-expanded': 'false', 'aria-controls': 'tr-options', hidden: true }, tr("Параметры запроса"));
   const options = el('div', { class: 'block row', id: 'tr-options', hidden: true }, mcp.fields);
   optionsToggle.addEventListener('click', () => showOptions(options.hidden));
   const toolbar = el('div', { class: 'composer-opts', id: 'tr-control-row', hidden: !!ctx.hint }, mcp.control, upload, record, add);
-  const title = el('h1', {}, NAMES.transcribe);
-  const head = el('header', { class: 'head' }, title, el('div', { class: 'head-tools' }, toggle));
+  const title = el('h2', { class: 'recognition-title', hidden: true });
+  const head = el('header', { class: 'head recognition-head' }, el('h1', { class: 'sr' }, NAMES.transcribe), toggle);
   const error = el('p', { class: 'error tr-error', 'aria-live': 'polite' });
   const checked = el('p', { class: 'muted small', id: 'transcribe-check', 'aria-live': 'polite' });
   const body = el('div', { class: 'tr-view' });
@@ -254,7 +255,7 @@ function build(view, ctx) {
   const recPanel = el('div', { class: 'tr-rec', id: 'rec-panel', hidden: true }, recTime, recPause, recStop, recCancel, recNote);
   const restoreBar = el('div', { class: 'tr-rec', id: 'rec-restore-bar', hidden: true });
   const nativeHint = ctx.hint?.('hint-bar');
-  const content = el('div', { class: 'tr-content' }, nativeHint, restoreBar, body);
+  const content = el('div', { class: 'tr-content' }, nativeHint, restoreBar, title, body);
   const composer = el('footer', { class: 'composer tr-composer', id: 'tr-composer' }, recPanel, sending, options, toolbar);
   const main = el('section', { class: 'split-main' }, head, content, error, checked, mcp.output, composer);
   const root = el('div', { class: 'split transcribe' }, aside, backdrop, main);
@@ -646,7 +647,8 @@ function build(view, ctx) {
 
   function paintView() {
     const item = records.current;
-    title.textContent = item ? item.name : NAMES.transcribe;
+    title.textContent = item?.name || '';
+    title.hidden = !item;
     if (!item) {
       editing = null;
       busy = null;

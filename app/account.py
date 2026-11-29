@@ -285,7 +285,7 @@ def _item_share(row) -> dict:
             " ORDER BY deleted IS NOT NULL, NOT (state = 'done' AND media_id IS NOT NULL), created, rowid LIMIT 1",
             (row["item_id"], row["user_id"], row["item_id"], row["user_id"])).fetchone()
     elif kind in chat_shares.ITEMS:
-        column = "prompt" if kind in ("images", "videos") else "name"
+        column = {"images": "prompt", "videos": "prompt", "speeches": "text"}.get(kind, "name")
         item = state.DB.execute(f"SELECT substr({column}, 1, 80) AS title, deleted IS NOT NULL AS trashed"
                                 f" FROM {kind} WHERE id = ?", (row["item_id"],)).fetchone()
         if kind in chat_shares.GALLERY_FEEDS and item is None:
@@ -329,7 +329,7 @@ async def access(request: Request):
             "shares": [{"id": r["id"], "kind": r["section"] or ("code" if r["agent_id"] else "chat"),
                         "title": r["title"] if r["chat_id"] or r["section"] else _label(r["label"]),
                         # запись раздела (chat_shares.ITEMS): открыть — #/<раздел>?id=<item_id>
-                        "item_id": r["item_id"],
+                        "item_id": r["item_id"], "item_kind": r["item_kind"],
                         "chat_id": r["chat_id"], "computer_id": r["agent_id"], "session_id": r["session_id"],
                         # чат в корзине: ссылка получателю недоступна, после «Вернуть» откроется снова (trash.py)
                         "trashed": bool(r["trashed"]),

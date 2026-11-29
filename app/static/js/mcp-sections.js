@@ -203,7 +203,7 @@ export function mcpHeaders(source) {
 }
 
 export function sectionMcp(section, { native, fields, fileRequired, onChange, onBusy, onText, onHistory, turns, onEmpty, onPhoto, onVideo,
-  key: place = section, internalOnly = false }) {
+  key: place = section, internalOnly = false, sourceLabel = null }) {
   const base = `/api/mcp-tools/${section}`;
   const suffix = place === section ? '' : `-${place.replace(/[^\w-]/g, '-')}`;
   const controller = new AbortController();
@@ -214,7 +214,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
   // выбор «как у Агентов» (picker.js) поверх select#section-mcp-tool: значение и change — у select, прятать — обёртку;
   // меню — в body (поле ввода раздела прокручивается и ловит клавиши), уходит с destroy()
   const select = el('select', { id: `section-mcp-tool${suffix}` });
-  const pick = picker(document.body, tr("Инструмент MCP"), select);
+  const pick = picker(document.body, sourceLabel || tr("Инструмент MCP"), select);
   const control = pick.wrap;
   control.classList.add('mcp-tool');
   control.hidden = true;
@@ -462,7 +462,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
       tool.name === 'video_estimate' ? tr("Оценить время генерации") : '');
     const names = new Map();
     select.append(el('option', { value: '', disabled: !native }, tr("Студия")), ...[...options].map(([key, { server, tool }]) => {
-      const option = el('option', { value: key }, ['MCP', server.name, label(tool)].filter(Boolean).join(' · '));
+      const option = el('option', { value: key }, [sourceLabel ? '' : 'MCP', server.name, label(tool)].filter(Boolean).join(' · '));
       names.set(option, server.id);
       return option;
     }));
@@ -471,7 +471,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     const photoCreate = section === 'photo'
       ? [...options].find(([, { tool }]) => tool.name === 'image_generate' || tool.name === 'generate_image')?.[0] : null;
     select.value = options.has(last) ? last : native ? '' : photoCreate || options.keys().next().value;
-    control.hidden = false;
+    control.hidden = !!sourceLabel && !native && options.size === 1;
     paintFields();
     onChange?.();
     paint();

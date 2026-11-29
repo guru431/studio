@@ -8,8 +8,9 @@ import httpx
 from PIL import Image
 
 from fakes import PNG_REAL
+from scans import photo
 from test_mcp import TOKEN, URL
-from test_ui_browser import browser, live, signin, READY, NO_OVERFLOW, problems, put_files, set_value, viewer_details  # noqa: F401
+from test_ui_browser import browser, live, signin, READY, NO_OVERFLOW, is_open, problems, put_files, set_value, viewer_details  # noqa: F401
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -137,14 +138,16 @@ def test_bridge_section_tools_run_from_photo_video_and_scan_forms(browser, live,
         ("click", "#video-viewer .act-to-field"),
         ("wait", "!document.querySelector('#video-viewer') && document.querySelector('#video-source img')?.naturalWidth > 0"),
         ("eval", "restored", "[document.querySelector('#video-prompt').value, document.querySelector('#video-seconds').value]"),
-        ("click", f"{clip} .card-repeat"), ("wait", two_clips),
+        ("click", f"{clip} .cell-prompt"), ("wait", is_open("#video-viewer")),
+        *viewer_details(width, "#video-viewer"),
+        ("click", "#video-viewer .act-repeat"), ("wait", two_clips),
         ("eval", "away", "location.hash='#/photo'"), ("wait", "document.querySelector('#photo-feed')"),
         ("eval", "back", "location.hash='#/video'"), ("wait", two_clips),
         ("eval", "videoFits", NO_OVERFLOW),
         ("eval", "ocr", "location.hash='#/ocr'"), ("wait", "document.querySelector('#ocr-upload')?.offsetWidth > 0"),
         ("eval", "ocrTools", options),
-        put_files("#ocr-add input", [("page.png", PNG_REAL)]),
-        ("wait", "document.querySelector('#section-mcp-result pre')?.textContent === 'Recognized page'"),
+        put_files("#ocr-add input", [("page.png", photo("PNG"))]),
+        ("wait", "document.querySelector('.ocr-text')?.textContent.includes('Recognized page')"),
         ("eval", "ocrFits", NO_OVERFLOW)], width=width, mobile=width == 320)
     assert not result.get("failed"), result
     values = result["values"]

@@ -17,7 +17,7 @@ import { message as serverMessage, tr } from './i18n.js';
  * открытом разделе — update, без пересборки (промпт и фото-источник целы); созданный ролик зовёт
  * jobs.kick(). «Повторить» и «Ещё варианты» (2–4) у законченного ролика — POST /api/videos/<id>/repeat:
  * тот же кадр, промпт и параметры, новый seed. «В поле» просмотра — кадр (source_media_id), описание фото,
- * движение и параметры ролика в поле и чипы. Чип модели в шапке — отбор ленты GET /api/videos?model=;
+ * движение и параметры ролика в поле и чипы. Фильтр по модели в меню — отбор ленты GET /api/videos?model=;
  * «Неудачные» режима выделения — select.js. Текст сервера — только textContent. */
 import { api } from './api.js';
 import { dropFiles } from './chat-drop.js';
@@ -35,7 +35,7 @@ import { modelLabel } from './settings.js';
 import { picker } from './picker.js';
 import { sectionMcp } from './mcp-sections.js';
 import { button, el, openDialog, withCard, words } from './ui.js';
-import { modelFilter, tableHead, timeOf, viewSwitch } from './views.js';
+import { modelFilter, openFeedRow, tableHead, timeOf, viewSwitch } from './views.js';
 import { viewerNavigation } from './viewer-navigation.js';
 
 const POLL_MS = 3000;
@@ -94,9 +94,14 @@ function build(view, ctx) {
   });
   feedBox.dataset.view = layout.value;
   const feedModel = modelFilter('video', modelLabel, () => feed.reload());
-  // кнопки-значки шапки — одной группой справа: на 320 px она целиком уходит под заголовок
-  const head = el('header', { class: 'head' }, el('h1', {}, tr("Видео")), selection.tools,
-    el('div', { class: 'head-tools' }, feedModel.node, selection.button, layout.node));
+  const toggle = el('button', { type: 'button', class: 'icon-btn', id: 'video-menu-toggle',
+    'aria-label': tr("Ещё"), title: tr("Ещё") }, icon('more'));
+  const menu = el('div', { id: 'video-menu', role: 'menu', 'aria-label': tr("Ещё") },
+    menuItem(tr("Фильтр по модели"), { attrs: { id: 'video-filter-model' },
+      onSelect: () => { menuPopup.close(true); feedModel.open(root); } }));
+  const menuPopup = popupMenu(toggle, menu, { align: 'end' });
+  const head = el('header', { class: 'head media-head' }, el('h1', { class: 'sr' }, tr("Видео")), selection.tools,
+    el('div', { class: 'head-tools' }, selection.button, layout.node, el('div', { class: 'media-menu-wrap' }, toggle, menu)));
 
   const file = el('input', { type: 'file', id: 'video-file', class: 'sr', accept: ACCEPT });
   const pick = el('label', { class: 'icon-btn attach', id: 'video-pick', title: tr("Фото для ролика — выбрать с устройства") }, icon('clip'),
@@ -460,12 +465,20 @@ function build(view, ctx) {
     return over;
   }
 
-  /** Готовый ролик плитки и таблицы: постер со значком, нажатие — просмотр. */
+  /** Постер ролика со значком, нажатие — просмотр. */
   function openButton(item, ...inside) {
     const open = el('button', { type: 'button', class: 'video-open', 'aria-label': tr("Открыть ролик") }, still(item),
-      el('span', { class: 'video-play', 'aria-hidden': 'true' }, icon('play')), ...inside);
-    open.addEventListener('click', (event) => openViewer(item, null, event.currentTarget));
+      el('span', { class: 'video-play', 'aria-hidden': 'true' }, icon(item.media_id ? 'play' : 'video')), ...inside);
+    open.addEventListener('click', (event) => openDetails(item, event.currentTarget));
     return open;
+  }
+
+  function openDetails(item, opener) {
+    if (item.state === 'done' && item.media_id) return openViewer(item, null, opener);
+    const dialog = openDialog(root, { id: 'video-viewer', title: tr("Просмотр ролика"), cancelText: tr("Закрыть"),
+      body: [el('p', {}, failText(item)), el('p', { class: 'muted' }, metaText(item)), el('p', { class: 'viewer-prompt' }, item.prompt)],
+      actions: [repeatButton(item, 'btn btn-sm act-repeat', () => dialog.close())] });
+    return dialog;
   }
 
   function cancelButton(item, cls) {
@@ -631,14 +644,15 @@ function build(view, ctx) {
         item.elapsed != null && clock(item.elapsed)].filter(Boolean).join(' · ')));
       acts.append(...[button(tr("Открыть"), { class: 'btn btn-sm card-viewer' }, (event) => openViewer(item, null, event.currentTarget)),
         button(tr("Скачать"), { class: 'btn btn-sm card-download' }, () => saveMedia(item.media_id, root)),
-        repeatButton(item, 'btn btn-sm'), variantsButton(item, 'btn btn-sm'),
+        variantsButton(item, 'btn btn-sm'),
         button(tr("Удалить"), { class: 'btn btn-sm btn-danger card-delete' }, () => confirmDelete(item))].filter(Boolean));
     } else if (RUNNING.has(item.state)) {
       const stop = cancelButton(item, 'btn btn-sm');
       if (stop) acts.append(stop);
       node.append(el('div', { class: 'video-stage' }, still(item), overlay(item)));
     } else {
-      acts.append(...[repeatButton(item, 'btn btn-sm'), deleteButton(item, 'btn btn-sm btn-danger')].filter(Boolean));
+      acts.append(button(tr("Открыть"), { class: 'btn btn-sm card-viewer' }, (event) => openDetails(item, event.currentTarget)),
+        deleteButton(item, 'btn btn-sm btn-danger'));
       node.append(el('div', { class: 'video-stage' }, still(item), overlay(item)));
     }
     body.append(el('p', { class: 'video-meta' }, metaText(item)));
@@ -657,13 +671,14 @@ function build(view, ctx) {
     }
     const over = overlay(item);
     const actions = RUNNING.has(item.state) ? [cancelButton(item, 'btn-link')]
-      : [repeatButton(item, 'btn-link'), deleteButton(item, 'btn-link')];
+      : [button(tr("Открыть"), { class: 'btn-link card-viewer' }, (event) => openDetails(item, event.currentTarget)),
+        deleteButton(item, 'btn-link')];
     over.append(...actions.filter(Boolean));
     node.append(el('div', { class: 'video-stage' }, still(item), over));
     return node;
   }
 
-  /** Вид «Таблица»: постер, промпт, параметры, seed, время или ход, действия (у готового — «Повторить» и «Скачать»). */
+  /** Вид «Таблица»: постер, промпт, параметры, seed, время или ход и действия. */
   function row(item, node) {
     const done = item.state === 'done' && item.media_id;
     const busy = RUNNING.has(item.state);
@@ -673,13 +688,13 @@ function build(view, ctx) {
     const save = el('button', { type: 'button', class: 'icon-btn card-download', 'aria-label': tr("Скачать"), title: tr("Скачать") },
       icon('save'));
     save.addEventListener('click', () => saveMedia(item.media_id, root));
-    node.append(done ? openButton(item)
-      : el('span', { class: 'row-thumb' }, still(item), busy ? el('span', { class: 'ring', 'aria-hidden': 'true' }) : null),
+    const opener = busy ? null : openButton(item);
+    if (opener) openFeedRow(node, opener);
+    node.append(opener || el('span', { class: 'row-thumb' }, still(item), el('span', { class: 'ring', 'aria-hidden': 'true' })),
     el('p', { class: 'cell-prompt', title: item.prompt || '' }, item.prompt || SOURCES[item.prompt_source] || ''),
     el('span', { class: 'cell-meta' }, el('span', {}, clipParams(item)), el('span', {}, seedText(item)),
       el('span', { class: 'cell-when' }, when)),
-    el('span', { class: 'cell-act' }, ...(done ? [repeatButton(item, 'btn-link'), save] : busy ? [cancelButton(item, 'btn-link')]
-      : [repeatButton(item, 'btn-link'), deleteButton(item, 'btn-link')])));
+    el('span', { class: 'cell-act' }, done ? save : busy ? cancelButton(item, 'btn-link') : deleteButton(item, 'btn-link')));
     return node;
   }
 

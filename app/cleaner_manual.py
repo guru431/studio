@@ -230,7 +230,8 @@ async def chats(request: Request, unified: bool = False):
         if access["configured"]:
             _, result = await _current_call(request, "GET", "/chats", timeout=httpx.Timeout(10, connect=3))
             items = result.get("items", [])
-        return {"items": items, "configured": access["configured"], "automatic": access.get("automatic", False)}
+        return {"items": items, "configured": access["configured"], "automatic": access.get("automatic", False),
+                "workspace_origin": workspace_origin()}
     rows = state.DB.execute("SELECT id, created FROM cleaner_contexts WHERE resource = 'manual' AND user_id = ?"
                             " ORDER BY created DESC, id DESC", (uid,))
     return {"items": [dict(row) for row in rows], "configured": access["configured"],

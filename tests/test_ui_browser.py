@@ -3176,7 +3176,7 @@ def test_photo_views_preview_tiles_and_table_are_kept(browser, live, width):
         ("eval", "rows", rows),
         ("eval", "aligned", f"{width} < 760 || {aligned}"),
         ("eval", "tableFits", f"{NO_OVERFLOW} && document.querySelector('#photo-feed').scrollWidth <= document.querySelector('#photo-feed').clientWidth"),
-        ("click", NEWEST_DONE), ("wait", is_open("#viewer")), ("wait", "document.querySelector('#viewer .chain-step')"),
+        ("click", f"{card} .cell-prompt"), ("wait", is_open("#viewer")), ("wait", "document.querySelector('#viewer .chain-step')"),
         ("press", "Escape"), ("wait", "!document.querySelector('#viewer')"),
         ("click", "#photo-view"), ("click", "#photo-view-preview"), ("wait", "document.querySelector('#photo-feed .card-info')"),
         ("eval", "previewCols", grid_cols("#photo-feed")),
@@ -3226,7 +3226,7 @@ def test_views_menu_closes_by_choice_escape_and_outside(browser, live, width):
         ("eval", "chosen", state), ("eval", "shows", shows.format("tiles")),
         ("click", "#photo-view"), ("wait", f"{menu}.matches(':popover-open')"), ("press", "Escape"),
         ("eval", "escaped", state),
-        ("click", "#photo-view"), ("wait", f"{menu}.matches(':popover-open')"), ("click", ".photo .head h1"),
+        ("click", "#photo-view"), ("wait", f"{menu}.matches(':popover-open')"), ("click", "#photo-feed"),
         ("eval", "outside", state)],
         width=width, mobile=width < 760)
     assert not r.get("failed"), r
@@ -4424,8 +4424,10 @@ def test_video_tiles_and_table_open_the_clip_in_the_viewer(browser, live, ready_
                               " <= document.querySelector('#video-feed').clientWidth"),
         ("eval", "tableActs", f"[...document.querySelectorAll('{CLIP} .cell-act button')]"
                               ".map(b => b.getAttribute('aria-label') || b.textContent)"),
-        ("click", f"{CLIP} .cell-act .card-repeat"), ("wait", clips("done", 2)),
-        ("click", f"{CLIP} .video-open"), ("wait", is_open("#video-viewer")),
+        ("click", f"{CLIP} .cell-prompt"), ("wait", is_open("#video-viewer")),
+        *viewer_details(width, "#video-viewer"),
+        ("click", "#video-viewer .act-repeat"), ("wait", clips("done", 2)),
+        ("click", f"{CLIP} .cell-prompt"), ("wait", is_open("#video-viewer")),
         *viewer_details(width, "#video-viewer"),
         ("click", "#video-viewer .act-delete"), ("wait", is_open("#video-delete-dialog")),
         ("click", "#video-delete-confirm"),
@@ -4442,7 +4444,7 @@ def test_video_tiles_and_table_open_the_clip_in_the_viewer(browser, live, ready_
     params, seed, when = v["row"]
     assert params == "Wan · 5 с · 576p · 32 к/с" and seed.startswith("seed ") and re.fullmatch(r"\d\d:\d\d · \d+:\d\d", when)
     assert v["tableFits"] and v["kept"] == "table"
-    assert v["tableActs"] == ["Повторить", "Скачать"]
+    assert v["tableActs"] == ["Скачать"]
     assert any(s.startswith("DELETE /api/videos/") for s in r["sent"])
     assert not problems(r), problems(r)
 
@@ -4964,7 +4966,7 @@ def test_transcribe_uploads_several_files_and_renames_a_record(browser, live, wi
         set_value("#tr-rename-dialog [name=name]", "Планёрка"), ("click", "#tr-rename-dialog-save"),
         ("wait", "!document.querySelector('#tr-rename-dialog')"),
         ("wait", "document.querySelector('.tr-item[aria-current=true]')?.textContent.includes('Планёрка.wav')"),
-        ("eval", "title", "document.querySelector('.split-main h1').textContent"),
+        ("eval", "title", "document.querySelector('.recognition-title').textContent"),
         ("eval", "fits", NO_OVERFLOW)], width=width, mobile=width == 390)
     assert not r.get("failed"), r
     v = r["values"]
@@ -5060,7 +5062,7 @@ SLOW_PATCH = """(() => { window.patched = false; const real = window.fetch;
     await new Promise(r => setTimeout(r, 1500));
     try { return await real(url, opts); } finally { setTimeout(() => { window.patched = true; }, 500); }
   }; return true; })()"""
-TR_SHOWN = "[document.querySelector('.split-main h1').textContent, document.querySelector('.tr-item[aria-current=true]')?.dataset.id]"
+TR_SHOWN = "[document.querySelector('.recognition-title').textContent, document.querySelector('.tr-item[aria-current=true]')?.dataset.id]"
 TR_EXITS = "['#tr-copy', '#tr-download', '#tr-chat'].map(s => !!document.querySelector(s))"
 
 
@@ -5087,11 +5089,11 @@ def test_transcribe_edit_hides_the_exits_seeks_by_the_time_and_a_late_save_keeps
         set_value(".tr-turn[data-index='1'] .tr-edit-text", "Добрый вечер."),
         ("eval", "spy", SLOW_PATCH), ("click", "#tr-save"),
         ("click", f".tr-item[data-id='{other}']"),
-        ("wait", "document.querySelector('.split-main h1').textContent === 'Запись 0' && window.patched"),
+        ("wait", "document.querySelector('.recognition-title').textContent === 'Запись 0' && window.patched"),
         ("eval", "shown", TR_SHOWN),
         ("wait", f"{unplayable} && !{unplayable}.hidden"),
         ("click", f".tr-item:not([data-id='{other}'])"),
-        ("wait", "document.querySelector('.split-main h1').textContent === 'Звонок.wav'"),
+        ("wait", "document.querySelector('.recognition-title').textContent === 'Звонок.wav'"),
         ("eval", "texts", TR_TEXTS), ("eval", "after", TR_EXITS)], timeout=20000)
     assert not r.get("failed"), r
     v = r["values"]
@@ -5122,9 +5124,9 @@ def test_transcribe_link_does_not_take_a_record_picked_meanwhile(browser, live):
         ("eval", "spy", SLOW_FIRST_LIST), ("eval", "go", f"location.hash = '#/transcribe?id={wanted}'"),
         ("wait", "document.querySelector('#transcribe-add input')"),
         put_audio("#transcribe-add input", wav_of(1.0)),
-        ("wait", "document.querySelector('.split-main h1').textContent === 'Звонок.wav'"),
+        ("wait", "document.querySelector('.recognition-title').textContent === 'Звонок.wav'"),
         ("wait", "window.slow"),
-        ("eval", "shown", "document.querySelector('.split-main h1').textContent")], timeout=20000)
+        ("eval", "shown", "document.querySelector('.recognition-title').textContent")], timeout=20000)
     assert not r.get("failed"), r
     assert r["values"]["shown"] == "Звонок.wav"
     assert not known_refusals(problems(r), 404), problems(r)
@@ -5158,7 +5160,7 @@ def test_transcript_to_chat_with_the_local_model_and_back(browser, live, width):
         ("click", "#messages .att-source"),
         ("wait", "location.hash === '#/transcribe' && document.querySelectorAll('.tr-view .tr-turn').length === 2"),
         ("eval", "back", "[document.querySelector('.tr-item[aria-current=true]').dataset.id,"
-                         " document.querySelector('.split-main h1').textContent]")],
+                         " document.querySelector('.recognition-title').textContent]")],
         width=width, mobile=width == 390)
     assert not r.get("failed"), r
     v = r["values"]
@@ -5376,7 +5378,7 @@ def test_ocr_uploads_photos_and_pages_through_scan_and_text(browser, live, ocr_r
     r = browser.drive(live.url + "/", [*recognized(login, [("Договор.png", photo("PNG", (800, 600))),
                                                            ("Лист 2.png", photo("PNG", (600, 800)))]),
         ("eval", "item", "document.querySelector('.ocr-item[data-state=done]').textContent"),
-        ("eval", "title", "document.querySelector('.split-main h1').textContent"),
+        ("eval", "title", "document.querySelector('.recognition-title').textContent"),
         ("eval", "meta", "document.querySelector('.ocr-meta').textContent"),
         ("eval", "page1", OCR_PAGE),
         ("wait", "document.querySelector('img.ocr-scan')?.complete && document.querySelector('img.ocr-scan').naturalWidth > 0"),
@@ -5418,7 +5420,7 @@ def test_ocr_renames_a_document_keeping_its_pages(browser, live, ocr_reply):
         set_value("#ocr-rename-dialog [name=name]", "Счёт за март"), ("click", "#ocr-rename-dialog-save"),
         ("wait", "!document.querySelector('#ocr-rename-dialog')"),
         ("eval", "item", "document.querySelector('.ocr-item').textContent"),
-        ("eval", "title", "document.querySelector('.split-main h1').textContent"),
+        ("eval", "title", "document.querySelector('.recognition-title').textContent"),
         ("eval", "pages", "!!document.querySelector('.ocr-text td')")], width=390, mobile=True)
     assert not r.get("failed"), r
     v = r["values"]
@@ -5748,32 +5750,31 @@ def test_speech_speaks_with_a_voice_and_plays(browser, live, width):
 # ---- списки расшифровки и озвучки: страницы и выбор --------------------------------
 
 @pytest.mark.parametrize("width", [320, 390, 1280])
-def test_speech_new_chat_leaves_the_old_record_and_keeps_voice_and_model(browser, live, width):
+def test_speech_record_leaves_the_composer_draft_and_adds_a_new_generation(browser, live, width):
     login = f"sp-new-{width}"
     uid = live.add_user(login)
     ids = seed_list(live, "speech", uid, 1)
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), add_voice(),
-        *go(f"speech?id={ids[0]}"), ("wait", "document.querySelector('.sp-text') && document.querySelector('#chip-voice option')"),
+        *go("speech"), ("wait", "document.querySelector('.sp-item') && document.querySelector('#chip-voice option')"),
         ("type", "#speech-text", "Черновик"),
-        ("eval", "newVisible", "(() => { const b = document.querySelector('#sp-new'), r = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(r.right - 2, r.top + r.height / 2)); })()"),
+        ("eval", "noChatButton", "!document.querySelector('#sp-new')"),
         ("eval", "choices", "[document.querySelector('#chip-model').value, document.querySelector('#chip-voice').value]"),
-        ("click", "#sp-new"),
+        ("click", f".sp-item[data-id='{ids[0]}']"), ("wait", "document.querySelector('.sp-text')"),
+        ("click", "#sp-viewer .dialog-close"),
         ("wait", "!document.querySelector('.sp-text') && !document.querySelector('.sp-item[aria-current]')"),
-        ("eval", "fresh", "({text: document.querySelector('#speech-text').value, count: document.querySelector('#speech-count').textContent, focused: document.activeElement.id, choices: [document.querySelector('#chip-model').value, document.querySelector('#chip-voice').value]})"),
-        # «Новый чат» с пустым полем не снимает с поля защиту от автоперезагрузки: набранное после — вето
-        set_value("#speech-text", ""), ("click", "#sp-new"),
+        ("eval", "fresh", "({text: document.querySelector('#speech-text').value, count: document.querySelector('#speech-count').textContent, choices: [document.querySelector('#chip-model').value, document.querySelector('#chip-voice').value]})"),
+        set_value("#speech-text", ""),
         ("type", "#speech-text", "Новая озвучка"),
         ("eval", "veto", "!document.dispatchEvent(new Event('studio-before-auto-refresh', { cancelable: true }))"),
         ("click", "#speech-go"),
-        ("wait", "document.querySelector('.sp-item[data-state=done][aria-current=true]')"),
+        ("wait", "document.querySelector('.sp-item[data-state=done]')"),
         ("eval", "rows", "document.querySelectorAll('.sp-item').length"),
         ("eval", "fits", NO_OVERFLOW)], width=width, mobile=width < 760)
     assert not r.get("failed"), r
     v = r["values"]
-    # «Новый чат» не стирает набранное (04:F11): черновик остаётся в поле нового чата
-    assert v["fresh"] == {"text": "Черновик", "count": "8 / 200 000", "focused": "speech-text", "choices": v["choices"]}
+    assert v["fresh"] == {"text": "Черновик", "count": "8 / 200 000", "choices": v["choices"]}
     assert v["veto"] is True
-    assert v["rows"] == 2 and v["newVisible"] and v["fits"]
+    assert v["rows"] == 2 and v["noChatButton"] and v["fits"]
     assert not problems(r), problems(r)
 
 #: раздел → (приставка id кнопок, таблица, строка: id, user_id, имя или текст, состояние, created)
@@ -5860,13 +5861,13 @@ def test_late_answer_of_an_earlier_pick_does_not_take_the_view(browser, live, se
     p = LISTS[section][0]
     login = f"pick{section}"
     a, b = seed_list(live, section, live.add_user(login), 2)
-    shown = ("document.querySelector('.split-main h1').textContent" if section == "transcribe"
+    shown = ("document.querySelector('.recognition-title').textContent" if section == "transcribe"
              else "document.querySelector('.sp-text')?.textContent ?? ''")
     current = "document.querySelector(':is(.tr-item, .sp-item)[aria-current=true]')?.dataset.id ?? null"
     item = lambda id: f":is(.tr-item, .sp-item)[data-id='{id}']"
-    # Выбранный чат аудио открывается на месте ленты. Повторный переход A приходит по ссылке записи.
+    # Повторное открытие A поверх аудиопросмотра приходит по ссылке записи.
     again = ("click", item(a)) if section == "transcribe" else (
-        "eval", "selectAgain", f"location.hash = '#/speech?chat={a}'")
+        "eval", "selectAgain", f"location.hash = '#/speech?id={a}'")
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), *go("settings"),
         ("wait", "document.querySelector('.settings-nav')"), *go(section),
         ("wait", f"{ITEMS}.length === 2"), ("eval", "spy", f"{SLOW_READ}({a!r})"),

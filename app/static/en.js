@@ -1,5 +1,16 @@
 /* English interface catalog. Russian source strings are stable keys. */
 globalThis.StudioEnglish = Object.freeze({
+  "Фильтр по модели": "Filter by model",
+  "Применить": "Apply",
+  "История записей": "Recording history",
+  "История сканов": "Scan history",
+  "Движок распознавания": "Recognition engine",
+  "Озвучка": "Narration",
+  "Только чтение · озвучка": "Read only · narration",
+  "Поделиться озвучкой": "Share narration",
+  "Получатель увидит текст озвучки и сможет её прослушать и скачать. При каждом открытии нужен PIN. Передайте его отдельно от ссылки.": "The recipient can read, listen to, and download the narration. A PIN is required each time they open the link. Send it separately.",
+  "Текст длиннее {0} знаков — сократите его или разделите на несколько записей.": "The text exceeds {0} characters. Shorten it or split it into separate recordings.",
+  "озвучка ещё не готова": "the narration is not ready yet",
   "Активность": "Activity",
   "Активные задания": "Active jobs",
   "Менее часа назад": "Less than an hour ago",

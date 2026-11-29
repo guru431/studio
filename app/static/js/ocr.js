@@ -120,23 +120,24 @@ function build(view, ctx) {
   const input = el('input', { type: 'file', id: 'ocr-file', class: 'sr', accept: ACCEPT, multiple: true });
   const add = el('div', { id: 'ocr-add', hidden: true }, input);
   const progress = el('p', { id: 'ocr-progress', class: 'muted small', 'aria-live': 'polite' });
-  const list = el('nav', { class: 'tr-list', 'aria-label': tr("Документы") });
+  const list = el('nav', { class: 'tr-list', 'aria-label': tr("История сканов") });
   const aside = el('aside', { class: 'split-aside', id: 'ocr-aside' }, list);
   const backdrop = el('div', { class: 'split-backdrop', hidden: true });
-  const toggle = el('button', { type: 'button', class: 'btn btn-sm split-toggle', 'aria-label': tr("Документы"),
-    'aria-controls': 'ocr-aside', 'aria-expanded': 'false' }, icon('list'), tr("Документы"));
+  const toggle = el('button', { type: 'button', class: 'btn btn-sm split-toggle', 'aria-label': tr("История сканов"),
+    'aria-controls': 'ocr-aside', 'aria-expanded': 'false' }, icon('list'), tr("История"));
   const upload = el('button', { type: 'button', class: 'ctl-primary', id: 'ocr-upload' }, icon('plus'), tr("Загрузить скан"));
   upload.addEventListener('click', () => input.click());
-  const mcp = sectionMcp('ocr', { native: !ctx.hint, fields: [], fileRequired: 'artifact_id', onChange: paintMcp, onBusy: paintBusy });
-  const title = el('h1', {}, NAMES.ocr);
+  const mcp = sectionMcp('ocr', { native: !ctx.hint, fields: [], fileRequired: 'artifact_id',
+    sourceLabel: tr("Движок распознавания"), onChange: paintMcp, onBusy: paintBusy });
+  const title = el('h2', { class: 'recognition-title', hidden: true });
   // движок загрузки — когда отмеченных пар раздела больше одной; иначе — умолчание раздела на сервере.
   // Выбор «как у Агентов» (picker.js) — рядом с загрузкой, после выбора инструмента MCP.
   const engine = el('select', { id: 'ocr-model' });
-  const head = el('header', { class: 'head' }, title, toggle);
+  const head = el('header', { class: 'head recognition-head' }, el('h1', { class: 'sr' }, NAMES.ocr), toggle);
   const error = el('p', { class: 'error tr-error', 'aria-live': 'polite' });
   const body = el('div', { class: 'ocr-view' });
   const nativeHint = ctx.hint?.('hint-bar');
-  const pane = el('div', { class: 'ocr-documents' }, nativeHint, mcp.output, body);
+  const pane = el('div', { class: 'ocr-documents' }, nativeHint, mcp.output, title, body);
   const controls = el('div', { class: 'split-toolbar' }, mcp.control, upload, add);
   const composer = el('footer', { id: 'ocr-composer', class: 'composer ocr-composer', hidden: !!ctx.hint }, progress, controls);
   const main = el('section', { class: 'split-main' }, head, pane, error, composer);
@@ -608,7 +609,8 @@ function build(view, ctx) {
   function paintView() {
     const item = docs.current;
     if (editing && editing.id !== item?.id) editing = null;      // другой документ — черновик правки уходит
-    put(title, item ? item.name : NAMES.ocr);
+    put(title, item?.name || '');
+    title.hidden = !item;
     if (readFor !== item?.id) {
       clearRead(readBox);
       readFor = item?.id;

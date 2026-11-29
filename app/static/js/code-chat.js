@@ -1815,8 +1815,13 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   /* ---- действия ----------------------------------------------------------------- */
 
   function autosize() {
+    const top = text.scrollTop;
+    const caretAtEnd = document.activeElement === text
+      && text.selectionStart === text.value.length && text.selectionEnd === text.value.length;
     text.style.height = 'auto';
-    if (text.value) text.style.height = `${Math.min(text.scrollHeight, innerHeight * .5)}px`;
+    if (text.value) text.style.height = `${text.scrollHeight}px`;
+    // Пересчёт через auto сбрасывает прокрутку поля. Оставляем видимой строку, которую редактируют.
+    text.scrollTop = caretAtEnd ? text.scrollHeight : top;
   }
 
   /** Выбор здесь действует в этом чате; умолчания учётки меняются в настройках. */

@@ -1,6 +1,4 @@
-"""«Поделиться» чатом «Озвучки» и перепиской Open WebUI со страниц разделов (п. 42 спеки
-2026-11-25-studio-skills-status-local-models): `#sp-share` — пока в чате ничего не идёт, страница получателя — записи
-с «Слушать»; меню `#owui-share` в шапке ленты Open WebUI — ссылка и экспорт."""
+"""Ссылка на отдельную озвучку и на переписку Open WebUI со страниц разделов."""
 import pytest
 
 import db
@@ -30,22 +28,22 @@ def seed_speech(live, login):
             [(sid, uid, text, mid, st, created, cid) for sid, cid, text, mid, st, created in rows])
     finally:
         conn.close()
-    return f"{login}-sc", f"{login}-run"
+    return f"{login}-1", f"{login}-4"
 
 
 @pytest.mark.parametrize("width", [320, 1280])
-def test_speech_chat_and_open_webui_are_shared_from_their_sections(owui_browser, live, fake, width):
+def test_speech_record_and_open_webui_are_shared_from_their_sections(owui_browser, live, fake, width):
     login = f"share-kinds-{owui_browser.browser_type.name}-{width}"
     cookie = session(live, login)
     ready, running = seed_speech(live, login)
-    with opened(owui_browser, live, cookie, width, f"speech?chat={running}") as page:
-        pw.expect(page.locator("#sp-delete-chat")).to_be_visible()
-        pw.expect(page.locator("#sp-share")).to_be_hidden()                  # идёт запись — ссылки нет
-        page.goto(live.url + f"/#/speech?chat={ready}")
+    with opened(owui_browser, live, cookie, width, f"speech?id={running}") as page:
+        pw.expect(page.locator("#sp-viewer")).to_be_visible()
+        pw.expect(page.locator("#sp-share")).to_have_count(0)
+        page.goto(live.url + f"/#/speech?id={ready}")
         share = page.locator("#sp-share")
         pw.expect(share).to_be_visible()
         share.click()
-        pw.expect(page.locator("#chat-share-dialog-title")).to_have_text("Поделиться чатом озвучки")
+        pw.expect(page.locator("#chat-share-dialog-title")).to_have_text("Поделиться озвучкой")
         page.locator("#chat-share-pin").fill("0123")
         page.locator("#chat-share-create").click()
         link = page.locator("#chat-share-link")
@@ -59,11 +57,10 @@ def test_speech_chat_and_open_webui_are_shared_from_their_sections(owui_browser,
         reader.goto(url)
         reader.locator("#share-pin").fill("0123")
         reader.locator("#share-open").click()
-        pw.expect(reader.locator("#shared-kind")).to_have_text("Read only · speech chat")   # получатель — по-английски (Review Focus 5)
+        pw.expect(reader.locator("#shared-kind")).to_have_text("Read only · narration")
         pw.expect(reader.locator("#shared-title")).to_have_text("Первая озвучка")
         records = reader.locator(".shared-record")
-        pw.expect(records).to_have_count(2)
-        pw.expect(records.nth(1)).to_contain_text("Вторая озвучка")
+        pw.expect(records).to_have_count(1)
         pw.expect(records.nth(0)).to_contain_text("Voice: Анна")
         records.nth(0).locator(".shared-listen").click()
         pw.expect(records.nth(0).locator("audio.shared-audio")).to_have_count(1)

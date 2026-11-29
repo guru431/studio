@@ -2,16 +2,13 @@ import { api } from './api.js';
 import { cleanerAccessBlock } from './cleaner-access.js';
 import { message, tr } from './i18n.js';
 import { icon, iconButton } from './icons.js';
-import { recordActivity } from './lock.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
 const BASE = '/api/cleaner/manual/chats';
 const MAX_TEXT = 500000;
-const WORKSPACE_TIMEOUT = 4000;
 const WORKING = new Set(['queued', 'running']);
 const CHAT_ID = /^[0-9a-f]{32}$/;
 let stop;
-let unavailableWorkspace;
 
 export function unmount() {
   stop?.();
@@ -52,123 +49,6 @@ function remembered(key, id) {
 }
 
 export function mount(host, ctx) {
-  if (unavailableWorkspace?.uid === ctx.me.id) {
-    mountManual(host, ctx, unavailableWorkspace.origin);
-    return;
-  }
-  const controller = new AbortController();
-  const { signal } = controller;
-  const status = el('p', { class: 'muted', role: 'status' });
-  const actions = el('div', { class: 'row' });
-  const panel = el('div', { class: 'page cleaner-workspace-status' },
-    el('h1', {}, tr("Очистка")), status, actions);
-  const space = el('section', { class: 'cleaner-workspace' }, panel);
-  host.append(space);
-  let frame;
-  let origin;
-  let key;
-  let timer;
-  let version = 0;
-  let locked = false;
-  let selected = CHAT_ID.test(ctx.id) ? ctx.id : null;
-  let initialChat;
-
-  function removeFrame() {
-    version++;
-    clearTimeout(timer);
-    frame?.remove();
-    frame = null;
-  }
-  stop = () => { controller.abort(); removeFrame(); };
-
-  function showError(text) {
-    status.textContent = text;
-    panel.hidden = false;
-    actions.replaceChildren(button(tr("Повторить"), { class: 'btn btn-accent' }, connect));
-    if (origin) {
-      actions.append(el('a', { class: 'btn', href: origin + '/login/studio', target: '_blank',
-        rel: 'noopener noreferrer' }, tr("Открыть в Cleaner")));
-    }
-  }
-
-  function useManual() {
-    if (signal.aborted) return;
-    if (origin) unavailableWorkspace = { uid: ctx.me.id, origin };
-    unmount();
-    space.remove();
-    mountManual(host, { ...ctx, id: selected }, origin);
-  }
-
-  async function connect() {
-    removeFrame();
-    const attempt = version;
-    panel.hidden = false;
-    status.textContent = tr("Подключение к Cleaner…");
-    actions.replaceChildren();
-    try {
-      const data = await api('POST', '/api/cleaner/manual/workspace', undefined, {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]), unlock: false,
-      });
-      if (signal.aborted || attempt !== version) return;
-      if (!data.url) {
-        useManual();
-        return;
-      }
-      const url = new URL(data.url);
-      origin = url.origin;
-      key = lastKey(ctx.me.id, origin);
-      initialChat = selected || remembered(key);
-      url.hash = new URLSearchParams({ grant: data.grant,
-        ...(CHAT_ID.test(initialChat) ? { chat: initialChat } : {}) }).toString();
-      frame = el('iframe', { class: 'cleaner-workspace-frame', title: tr("Cleaner"), src: url.href,
-        hidden: true, referrerpolicy: 'no-referrer', allow: 'clipboard-write',
-        sandbox: 'allow-scripts allow-same-origin allow-forms allow-downloads' });
-      space.append(frame);
-      timer = setTimeout(useManual, WORKSPACE_TIMEOUT);
-    } catch (err) {
-      if (!signal.aborted && attempt === version) showError(words(err));
-    }
-  }
-
-  window.addEventListener('message', (event) => {
-    if (!frame || event.source !== frame.contentWindow || event.origin !== origin) return;
-    if (event.data?.type === 'cleaner-activity') recordActivity();
-    if (event.data?.type === 'cleaner-ready') {
-      clearTimeout(timer);
-      frame.hidden = false;
-      panel.hidden = true;
-      if (/^#\/cleaner(?:[/?]|$)/.test(location.hash)) {
-        if (CHAT_ID.test(event.data.id)) {
-          selected = event.data.id;
-          remembered(key, selected);
-          history.replaceState(history.state, '', `#/cleaner/${selected}`);
-        } else if (initialChat) {
-          selected = null;
-          remembered(key, null);
-          history.replaceState(history.state, '', '#/cleaner');
-        }
-      }
-      initialChat = null;
-    }
-    if (event.data?.type === 'cleaner-expired' || event.data?.type === 'cleaner-unavailable') {
-      useManual();
-    }
-  }, { signal });
-  document.addEventListener('studio-locked', () => {
-    locked = true;
-    removeFrame();
-  }, { signal });
-  document.addEventListener('studio-unlocked', () => {
-    if (locked) {
-      locked = false;
-      connect();
-    }
-  }, { signal });
-  document.addEventListener('studio-signed-out', () => stop?.(), { signal });
-  connect();
-}
-
-function mountManual(host, ctx, workspaceOrigin) {
   const { id, navigate, me } = ctx;
   const signal = new AbortController();
   let timer;
@@ -176,7 +56,7 @@ function mountManual(host, ctx, workspaceOrigin) {
   document.addEventListener('studio-signed-out', unmount, { signal: signal.signal });
   const request = (method, path, body) => api(method, path + '?unified=1', body, { signal: signal.signal });
   const path = CHAT_ID.test(id) ? `${BASE}/${id}` : null;
-  const key = lastKey(me.id, workspaceOrigin);
+  const key = lastKey(me.id);
   const notice = el('p', { class: 'manual-cleaner-notice', role: 'status', hidden: true });
   const content = el('div', { class: 'manual-cleaner-content' });
   const list = el('nav', { class: 'manual-cleaner-list', 'aria-label': tr("Диалоги очистки") });
@@ -207,15 +87,9 @@ function mountManual(host, ctx, workspaceOrigin) {
   const reload = button(tr("Обновить"), { class: 'btn btn-sm' }, () => run(async () => {
     await Promise.all([loadList(), path && refresh()]);
   }, false));
-  const retry = workspaceOrigin ? button(tr("Открыть полный интерфейс Cleaner"), { class: 'btn btn-sm' }, () => {
-    if (busy) return;
-    unavailableWorkspace = null;
-    unmount();
-    wrap.remove();
-    mount(host, ctx);
-  }) : null;
-  actions.append(reload);
-  if (retry) actions.append(retry);
+  const full = el('a', { class: 'btn btn-sm', hidden: true, target: '_blank', rel: 'noopener noreferrer' },
+    tr("Открыть полный интерфейс Cleaner"));
+  actions.append(reload, full);
   const header = el('div', { class: 'manual-cleaner-header' },
     el('header', { class: 'head' }, toggle, el('h1', {}, tr("Очистка"))), actions);
   const wrap = el('div', { class: 'split manual-cleaner' }, aside, backdrop, el('section', { class: 'split-main' },
@@ -290,10 +164,15 @@ function mountManual(host, ctx, workspaceOrigin) {
     if (signal.signal.aborted) return;
     create.disabled = !data.configured;
     mobileCreate.disabled = !data.configured;
+    full.hidden = !data.workspace_origin;
+    if (data.workspace_origin) full.href = data.workspace_origin + '/login/studio';
+    else full.removeAttribute('href');
     chatItems = data.items;
     drawList();
     if (!path) {
-      const saved = remembered(key);
+      const legacyKey = data.workspace_origin && lastKey(me.id, data.workspace_origin);
+      const saved = remembered(key) || (legacyKey && remembered(legacyKey));
+      if (legacyKey) remembered(legacyKey, null);
       if (saved && chatItems.some((item) => item.id === saved)) {
         navigate(`cleaner/${saved}`);
         return;
@@ -505,8 +384,7 @@ function mountManual(host, ctx, workspaceOrigin) {
       }, false));
       const dialog = openDialog(host, { id: 'cleaner-delete-dialog', title: tr("Удалить диалог очистки?"), actions: [confirm] });
     });
-    actions.replaceChildren(mobileCreate, reload, remove);
-    if (retry) actions.insertBefore(retry, remove);
+    actions.replaceChildren(mobileCreate, reload, full, remove);
     const open = el('a', { class: 'btn btn-sm', href: conversation.url, target: '_blank', rel: 'noopener noreferrer' },
       tr("Открыть в Cleaner"));
     content.replaceChildren(el('div', { class: 'manual-cleaner-transfer' },

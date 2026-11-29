@@ -141,6 +141,7 @@ const KINDS = {
   scans: [tr("Только чтение · скан"), tr("Скан")],
   images: [tr("Только чтение · картинка"), tr("Картинка")],
   videos: [tr("Только чтение · ролик"), tr("Ролик")],
+  speeches: [tr("Только чтение · озвучка"), tr("Озвучка")],
   speech_chats: [tr("Только чтение · чат озвучки"), tr("Чат озвучки")],
 };
 const SHOWN = { images: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'], videos: ['video/mp4', 'video/webm'],
@@ -237,7 +238,7 @@ function itemNodes(item, markdown) {
     nodes.push(box, el('section', { class: 'shared-part' }, el('h2', {}, tr("Промпт")), text(item.prompt, false),
       typeof item.model === 'string' && item.model ? el('p', { class: 'muted small' }, tr("Модель: {0}", item.model)) : null),
     file ? fileButtons([file]) : null);
-  } else if (item.kind === 'speech_chats') {
+  } else if (item.kind === 'speech_chats' || item.kind === 'speeches') {
     for (const record of Array.isArray(item.records) ? item.records : []) {
       if (!record || typeof record.text !== 'string') continue;
       const file = record.file && typeof record.file.file === 'string' ? record.file : null;

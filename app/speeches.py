@@ -1016,6 +1016,9 @@ async def purge(user_id: int, item_id: str) -> None:
     row = state.DB.execute("SELECT media_id FROM speeches WHERE id = ? AND user_id = ?", (item_id, user_id)).fetchone()
     if row is None:
         return
-    state.DB.execute("DELETE FROM speeches WHERE id = ?", (item_id,))
+    with sections.transaction():
+        state.DB.execute("DELETE FROM chat_shares WHERE item_kind = 'speeches' AND item_id = ? AND user_id = ?",
+                         (item_id, user_id))
+        state.DB.execute("DELETE FROM speeches WHERE id = ?", (item_id,))
     await _drop(user_id, row["media_id"])
     log.info("озвучка %s: удалена", item_id[:8])

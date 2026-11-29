@@ -90,6 +90,9 @@ read-токен живёт только в памяти страницы, не �
   удаление и отключение учётки — как у чата. «Доступы и ссылки» (`account.access`): `kind` — раздел записи,
   `item_id`, название — имя записи (у картинки и ролика — начало промпта), `trashed`; «Открыть запись» ведёт на
   `#/<раздел>?id=<id>`. Журнал — `share_create|share_refresh|share_revoke|share_pin_fail` с разделом в `detail`.
+- Отдельная озвучка (вид `speeches`): `GET/POST/PUT/DELETE /api/speeches/<id>/share`.
+  Снимок содержит одну готовую запись в `item.records`. В корзине ссылка недоступна, окончательное удаление
+  записи удаляет ссылку. «Открыть запись» ведёт на `#/speech?id=<id>`.
 - Чат «Озвучки» (шаг 82, вид `speech_chats`, `item_id` — `speeches.chat_id`): `GET/POST/PUT/DELETE
   /api/speeches/chats/<chat_id>/share`, раздел — `speech`. Снимок — готовые записи группы по порядку `item.records`
   `[{text, voice, duration, file}]` (голос — `voice_name`, файлы — все их mp3), название — начало первой озвученной
