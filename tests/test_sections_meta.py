@@ -10,24 +10,25 @@ import sections
 
 STATIC = APP / "static"
 JS = STATIC / "js"
-ORDER = ["chat", "photo", "video", "media", "speech", "transcribe", "ocr", "translate", "cleaner", "owui", "code"]
+ORDER = ["chat", "photo", "video", "speech", "transcribe", "ocr", "media", "translate", "cleaner", "owui", "code"]
 
 
 def registry():
     text = (JS / "sections-meta.js").read_text(encoding="utf-8")
-    rows = re.findall(r'''\{ id: '(\w+)', name: tr\(["']([^"']+)["']\), group: (\d)''', text)
-    return [(sid, name, int(group)) for sid, name, group in rows]
+    return re.findall(r'''\{ id: '(\w+)', name: tr\(["']([^"']+)["']\)(?:, group: '(\w+)')?''', text)
 
 
 def test_rail_order_is_grouped_and_names_match_the_server():
     rows = registry()
     assert [sid for sid, _, _ in rows] == ORDER
-    assert [group for *_, group in rows] == [1, 2, 2, 2, 3, 3, 4, 4, 4, 5, 5]
+    assert [group for *_, group in rows] == ["", "generation", "generation", "generation", "recognition",
+                                           "recognition", "", "", "", "", ""]
     names = {sid: name for sid, name, _ in rows}
     for sid, name in sections.NAMES.items():
         if sid in names:
             assert names[sid] == name, sid
-    assert names["speech"] == "Озвучка" and names["ocr"] == "Сканы" and names["code"] == push.TITLE == "Агенты"
+    assert names["speech"] == "Аудио" and names["transcribe"] == "Звук"
+    assert names["ocr"] == "Сканы" and names["code"] == push.TITLE == "Агенты"
 
 
 def test_flags_say_which_sections_keep_history_and_settings():
@@ -64,7 +65,7 @@ def test_english_notification_words_match_the_interface_catalog():
 
 def test_every_section_has_an_icon_and_no_module_keeps_its_own_table():
     icons = (JS / "icons.js").read_text(encoding="utf-8")
-    for sid in ORDER:
+    for sid in [*ORDER, "generation", "recognition"]:
         assert re.search(rf"^  {sid}: '", icons, re.M), sid
     # значки разделов — только в icons.js; рельс строится из реестра, а не размечен в index.html
     index = (STATIC / "index.html").read_text(encoding="utf-8")
@@ -98,10 +99,10 @@ def test_svg_markup_lives_only_in_icons_js():
 
 
 def test_old_names_are_gone_from_the_interface():
-    """«Речь» стала «Озвучкой», раздел #/ocr везде «Сканы», «Панель» администратора — «Администрирование»."""
+    """Прежние имена «Речь» и «Панель» не появляются в интерфейсе."""
     for path in [*JS.glob("*.js"), *STATIC.glob("*.html")]:
         text = path.read_text(encoding="utf-8")
-        for old in ("'Речь'", "«Речь»", ">Речь<", "'Распознавание'", "«Распознавание»", "'Панель'"):
+        for old in ("'Речь'", "«Речь»", ">Речь<", "'Панель'"):
             assert old not in text, (path.name, old)
 
 

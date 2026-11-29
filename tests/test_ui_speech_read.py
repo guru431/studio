@@ -53,7 +53,7 @@ def test_long_read_is_cancelled_as_a_whole(browser, live, width):
             ("click", ".msg.assistant .msg-read"),                 # заменяет прежний — его чат отменяется
             ("wait", f"document.querySelector('{cancel}') && !document.querySelector('{cancel}').hidden"),
             *go("speech"), ("wait", "document.querySelector('.sp-item')"),
-            *([("click", ".split-toggle")] if width == 320 else []), ("click", ".sp-item"),
+            ("click", ".sp-item"),
             ("wait", "!document.querySelector('#sp-cancel-chat').hidden"),
             ("eval", "fits", NO_OVERFLOW),
             ("click", "#sp-cancel-chat"),

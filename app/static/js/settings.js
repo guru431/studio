@@ -1,8 +1,8 @@
 import { language, locale, message, tr } from './i18n.js';
 /* Раздел «Настройки» (#/settings, #/settings/<раздел>) — вариант А спеки 2026-10-20 (раздел 6.2).
  *
- * Слева две группы. «Разделы» — в порядке рельса (Чат, Фото, Видео, Озвучка, Расшифровка, Сканы, Перевод, Агенты;
- * «Агенты» — умолчания чатов и компьютеры) и «Очистка данных · Cleaner». «Учётка»: «Оформление» (тема и акцент
+ * «Разделы» — группы и разделы в порядке рельса, включая «Агенты» (умолчания чатов и компьютеры)
+ * и «Очистка данных · Cleaner». «Учётка»: «Оформление» (тема и акцент
  * учётки, шрифт, масштаб, плотность и нижняя панель этого устройства, часовой пояс — appearance.js),
  * «Навыки» (библиотека навыков учётки и кнопки пустого чата «Агентов» — skills.js), «Защита» (пароль, блокировка и PIN, ключи устройства; сессии, доступы и ссылки, аварийный выход и журнал безопасности —
  * account-security.js), «Уведомления» (push, ntfy), «Данные» (хранилище, выгрузка, удаление истории),
@@ -63,7 +63,8 @@ import { smtpSettings } from './smtp-settings.js';
 import { httpsSettings } from './https-settings.js';
 import { cleanerAccessBlock } from './cleaner-access.js';
 import { SPEECH_LANGUAGES, dictationLanguage, setDictationLanguage } from './mic.js';
-import { NAMES, SECTIONS as RAIL_SECTIONS, sectionName, sectionPairs } from './sections-meta.js';
+import { NAVIGATION, NAMES, SECTIONS as RAIL_SECTIONS, navigationId, sectionName, sectionPairs } from './sections-meta.js';
+import { sectionTabs } from './section-tabs.js';
 
 export { modelLabel };     // подписи моделей — models.js; разделы берут их отсюда
 
@@ -625,7 +626,7 @@ function lockBlock() {
 
 /* «Хранилище»: свои файлы по видам (из базы: размер оригиналов, без миниатюр), итог и очередь удаления —
  * «ждут удаления: N (с …)» или «очередь пуста». Квот и автоудаления нет. Панель берёт отсюда же подписи. */
-const KIND_NAMES = { image: tr("Картинки"), video: tr("Ролики"), audio: tr("Звук"), document: tr("Документы и расшифровки"), other: tr("Прочее") };
+const KIND_NAMES = { image: tr("Картинки"), video: tr("Ролики"), audio: tr("Аудио"), document: tr("Документы и расшифровки"), other: tr("Прочее") };
 const UNITS = [tr("Б"), tr("КиБ"), tr("МиБ"), tr("ГиБ"), tr("ТиБ")];
 
 export function sizeText(bytes) {
@@ -1463,9 +1464,7 @@ function voicesBlock(host) {
 
 /* ---- разделы ---------------------------------------------------------------------- */
 
-/** Разделы — в порядке рельса; «Учётка» — личные группы. Прежние адреса — на новые места. */
-// порядок рельса — из реестра разделов; без страницы настроек (`settings: false`: учётки «Open WebUI» — в самом разделе)
-const RAIL_ORDER = RAIL_SECTIONS.filter((s) => s.settings !== false).map((s) => s.id);
+/** Разделы и их вкладки — в порядке рельса; «Учётка» — личные группы. */
 const ACCOUNT_IDS = ['appearance', 'skills', 'security', 'notifications', 'data', 'input'];
 const OLD_IDS = { other: 'security', dictation: 'input' };
 const PERSONAL = new Set(['code', 'appearance', 'skills', 'security', 'notifications', 'data', 'smtp', 'https']);   // ответ разделов их не перерисовывает
@@ -1476,13 +1475,22 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     skills: tr("Навыки"), security: tr("Защита"), notifications: tr("Уведомления"), data: tr("Данные"), smtp: 'SMTP',
     https: tr("Домен и HTTPS"), input: other ? tr("Ввод и интернет") : tr("Голосовой ввод") };
   // панель администратора (other = false): разделы без «Агентов» и Cleaner, из «Учётки» — только голосовой ввод
-  const sectionIds = [...RAIL_ORDER.filter((id) => other || id !== 'code'), ...(other ? ['cleaner'] : [])];
+  const sectionGroups = NAVIGATION.flatMap(({ id, name, sections }) => {
+    const members = sections.filter((s) => (s.settings !== false && (other || s.id !== 'code'))
+      || (other && s.id === 'cleaner'));
+    return members.length ? [{ id, name: names[id] || name, members: members.map((s) => s.id) }] : [];
+  });
+  const sectionIds = sectionGroups.flatMap(({ members }) => members);
   const accountIds = other ? [...ACCOUNT_IDS, ...(me?.is_admin ? ['smtp'] : []), ...(me?.managed_https ? ['https'] : [])] : ['input'];
   const ids = [...sectionIds, ...accountIds];
   const nav = el('nav', { class: 'settings-nav', 'aria-label': tr("Разделы настроек") });
   const panel = el('div', { class: 'settings-panel' });
+  const tabs = sectionTabs('#/settings/', hash ? null : show);
+  const back = hash ? el('a', { class: 'settings-back', href: '#/settings' }, tr("‹ Настройки"))
+    : button(tr("‹ Разделы"), { class: 'btn-link settings-back' }, () => show(null));
   const download = other ? agentDownload() : null;
-  const root = el('div', { class: 'settings' }, ...(download ? [download] : []), nav, panel);
+  const root = el('div', { class: 'settings' }, ...(download ? [download] : []), nav,
+    el('div', { class: 'settings-pane' }, back, tabs.node, panel));
   const note = el('p', { class: 'status section-status', 'aria-live': 'polite' });
   const found = new Map();        // `<раздел>:<подключение>` → найденные модели после «Обновить модели»
   const checkErrors = new Map();  // подключение → отказ последней проверки (в блоке паспорта)
@@ -1500,14 +1508,15 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     return OLD_IDS[id];
   }
 
-  for (const [title, list] of [[tr("Разделы"), sectionIds], [tr("Учётка"), accountIds]]) {
+  const accountGroups = accountIds.map((id) => ({ id, name: names[id], members: [id] }));
+  for (const [title, list] of [[tr("Разделы"), sectionGroups], [tr("Учётка"), accountGroups]]) {
     nav.append(el('h2', { class: 'settings-group' }, title));
-    for (const id of list) {
-      const link = el('a', { href: `#/settings/${id}`, 'data-section': id }, names[id]);
+    for (const { id, name, members: [first] } of list) {
+      const link = el('a', { href: `#/settings/${first}`, 'data-section': id }, name);
       if (!hash) {
         link.addEventListener('click', (event) => {
           event.preventDefault();
-          show(id);
+          show(first);
         });
       }
       nav.append(link);
@@ -1826,10 +1835,11 @@ export function settingsView(host, { sections: base, connections: connBase, sect
 
   function render() {
     const shown = current || ids[0];
+    tabs.setActive(shown);
     root.dataset.view = current ? 'panel' : 'nav';
     if (download) download.hidden = !!current;
     for (const a of nav.children) {
-      if (a.dataset.section === shown) a.setAttribute('aria-current', 'page');
+      if (a.dataset.section === navigationId(shown)) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
     if (shown === 'input' && dictationHost) {
@@ -1837,12 +1847,9 @@ export function settingsView(host, { sections: base, connections: connBase, sect
       return;
     }
     dictationHost = null;
-    const back = hash ? el('a', { class: 'settings-back', href: '#/settings' }, tr("‹ Настройки"))
-      : button(tr("‹ Разделы"), { class: 'btn-link settings-back' }, () => show(null));
-    const group = (id, ...blocks) => panel.replaceChildren(back,
-      el('div', { class: 'section-panel', 'data-section': id }, ...blocks));
+    const group = (id, ...blocks) => panel.replaceChildren(el('div', { class: 'section-panel', 'data-section': id }, ...blocks));
     if (shown === 'cleaner') {
-      panel.replaceChildren(back, el('div', { class: 'section-panel', 'data-section': 'cleaner' },
+      panel.replaceChildren(el('div', { class: 'section-panel', 'data-section': 'cleaner' },
         cleanerAccessBlock(),
         el('section', { class: 'block' }, el('h2', {}, tr("Очистка данных · Cleaner")),
           el('p', {}, tr("Личные подключения и модели по умолчанию для чата и перевода.")),
@@ -1855,7 +1862,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     if (shown === 'code') {
       let pendingAgents = null;
       const agents = () => pendingAgents ||= api('GET', '/api/agents').finally(() => { pendingAgents = null; });
-      panel.replaceChildren(back, el('div', { class: 'section-panel', 'data-section': 'code' },
+      panel.replaceChildren(el('div', { class: 'section-panel', 'data-section': 'code' },
         codeDefaultsBlock(agents), agentMcpBlock(agents), computerPinBlock(), agentsBlock(host, agents),
         mirrorsBlock(host)));
       return;
@@ -1898,10 +1905,10 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     }
     const s = sectionOf(shown);
     if (!s) {
-      panel.replaceChildren(back, note);
+      panel.replaceChildren(note);
       return;
     }
-    panel.replaceChildren(back, sectionBlock(s), ...(other && s.id === 'chat' ? [rolesBlock(), chatMcpBlock(), memoryBlock(host), statsBlock(host), knowledgeBlock()] : []),
+    panel.replaceChildren(sectionBlock(s), ...(other && s.id === 'chat' ? [rolesBlock(), chatMcpBlock(), memoryBlock(host), statsBlock(host), knowledgeBlock()] : []),
       ...(voices && s.id === 'speech' ? [voicesBlock(host)] : []), ...(other && s.id === 'translate' ? [glossaryBlock()] : []));
   }
 

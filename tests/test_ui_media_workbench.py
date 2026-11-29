@@ -5,8 +5,8 @@ from test_ui_browser import READY, browser, live, problems, signin
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 
-@pytest.mark.parametrize("width", [390, 1280])
-def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, width):
+@pytest.mark.parametrize("width", [320, 1280])
+def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, width, tmp_path):
     mock = """
       (() => {
         const request = window.fetch.bind(window);
@@ -44,18 +44,28 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
     """
     r = browser.drive(live.url + '/', [*signin(), ('wait', READY), ('eval', 'mock', mock),
         ('eval', 'open', "location.hash = '#/media'; true"), ('wait', "document.querySelector('#media-url')"),
+        ('eval', 'tabSize', """[...document.querySelectorAll('.media-tabs [role=tab]')].map(tab => {
+          const {x, y, width, height} = tab.getBoundingClientRect();
+          const label = tab.querySelector('span');
+          return {width, height, single: label.offsetHeight <= parseFloat(getComputedStyle(label).lineHeight) + 1,
+            clear: tab.contains(document.elementFromPoint(x + width / 2, y + height / 2))};
+        })"""),
+        ('screenshot', str(tmp_path / f'media-tabs-{width}.png')),
         ('type', '#media-url', 'https://example.com/video'), ('click', '#media-download form button'),
         ('click', '#media-tab-edit'), ('wait', "document.querySelector('#media-tab-edit[aria-selected=true]')"),
         ('wait', "[...document.querySelectorAll('#media-edit button')].find(el => el.textContent.includes('перекодирование'))?.disabled === false"),
         ('eval', 'choose', pick_file), ('wait', "document.querySelector('#media-edit a[download]')"),
         ('eval', 'sent', "mediaRequests.find(([path, method]) => path === '/jobs' && method === 'POST')[2]"),
         ('eval', 'uploaded', "mediaRequests.some(([path, method]) => path.endsWith('/input') && method === 'PUT')"),
-        ('eval', 'layout', "document.querySelector('#view').scrollWidth <= document.querySelector('#view').clientWidth"),
+        ('eval', 'layout', "[...document.querySelectorAll('#view, .media-workbench')].every(e => e.scrollWidth <= e.clientWidth)"),
         ('click', '#media-tab-download'), ('wait', "document.querySelector('#media-tab-download[aria-selected=true]')"),
         ('eval', 'queue', "document.querySelector('#media-download select[multiple]').options[0].value"),
-    ], width=width, mobile=width == 390)
+    ], width=width, mobile=width < 760)
     assert not r.get('failed'), r
     assert not problems(r), problems(r)
     assert r['values']['sent']['edit']['copy_codecs'] is True
     assert r['values']['layout'] and r['values']['uploaded'], r['values']
     assert r['values']['queue'] == 'https://example.com/video'
+    assert all(tab['single'] and tab['clear'] and tab['width'] >= 44 for tab in r['values']['tabSize'])
+    if width < 760:
+        assert all(tab['height'] >= 44 for tab in r['values']['tabSize'])

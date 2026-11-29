@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Studio",
   "short_name": "Studio",
-  "description": "Projects, photos, video, media, speech, transcription, scans, translation, redaction, Open WebUI and agents",
+  "description": "Projects, photos, video, audio, sound, scans, media, translation, redaction, Open WebUI and agents",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

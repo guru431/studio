@@ -20,7 +20,7 @@ def test_chat_created_after_leaving_keeps_the_address_of_the_open_section(browse
     r = browser.drive(live.url + "/", [*signin(), ("wait", READY), *open_new_chat(),
         ("wait", "document.querySelector('#model-chip').textContent.includes('local-gemma-abl')"),
         ("eval", "hold", HOLD_CHAT), ("type", "#chat-input", "Ответ дочитает «В работе»"), ("press", "Enter"),
-        *go("photo"), ("wait", "document.querySelector('#rail [data-section=photo][aria-current=page]')"),
+        *go("photo"), ("wait", "document.querySelector('#rail [data-section=generation][aria-current=page]')"),
         ("eval", "release", "window.releaseChat()"),
         ("wait", "fetch('/api/chats').then(r => r.json()).then(j => j.items.length > 0)"),
         ("eval", "settled", "new Promise(r => setTimeout(() => r(location.hash), 500))")])
@@ -172,7 +172,7 @@ def test_unsaved_transcript_edit_asks_before_another_record_or_section(browser, 
         ("click", "#tr-edit"), ("wait", "document.querySelectorAll('.tr-edit-text').length === 2"),
         set_value(second, "Сохранено."), *go("photo"), ("wait", f"{asked} && location.hash === '#/transcribe'"),
         ("click", "#tr-unsaved-save"), ("wait", "location.hash === '#/photo'"),
-        ("wait", "document.querySelector('#rail [data-section=photo][aria-current=page]')"),
+        ("wait", "document.querySelector('#rail [data-section=generation][aria-current=page]')"),
         ("eval", "saved", "fetch('/api/transcripts/' + window.trId).then(r => r.json()).then(j => j.segments.map(s => s.text))")],
         timeout=20000)
     assert not r.get("failed"), r

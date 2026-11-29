@@ -28,13 +28,13 @@ Studio brings everyday AI tools and remote development into a single account. As
 
 The server runs on infrastructure you control. Connect local models through the **srvllm gateway** or use **OpenAI-compatible services** for supported tasks. The Windows/macOS/Linux bridge connects the agents already installed on your computers, using their existing accounts and project permissions.
 
-**Workspaces:** Projects · Images · Video · Media · Text to speech · Transcription · Scans · Translation · Redaction · Open WebUI · Agents.
+**Workspaces:** Projects · Generation (Photos, Video, Audio) · Recognition (Sound, Scans) · Media · Translation · Redaction · Open WebUI · Agents.
 
 > The interface supports Russian and English. Choose a language on the sign-in page or in **Settings → Appearance**. Studio Agent follows the computer's system language (Russian, otherwise English). Set `STUDIO_AGENT_LANG=ru|en` to override it. Screenshots show the English interface in dark mode with fictional demo data.
 
 ## Features
 
-- Connect **MCP servers** in Settings. Choose tools per chat or run compatible tools from Images, Video, Text to speech, Transcription, Scans and Translation. Each run in those sections has its own model, status and result history. Open returned files in **My files** or from the result. Coding agents have separate project MCP settings.
+- Connect **MCP servers** in Settings. Choose tools per chat or run compatible tools from Photos, Video, Audio, Sound, Scans and Translation. Each run in those sections has its own model, status and result history. Open returned files in **My files** or from the result. Coding agents have separate project MCP settings.
 
 ### Projects
 

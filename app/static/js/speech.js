@@ -1,19 +1,19 @@
 import { message as serverMessage, tr } from './i18n.js';
-/* Раздел «Озвучка» (#/speech) — раскладка как у «Расшифровки» (спека 2026-10-20, раздел 6.4).
+/* Раздел «Аудио» (#/speech): лента с видами «Фото» и «Видео» и отдельный вид выбранного чата.
  *
- * Слева — чаты по дням и времени начала (идущий, ошибка, отмена — словами), справа — их записи: текст, голос, плеер,
+ * В ленте — чаты по дням и времени начала (идущий, ошибка, отмена — словами); в чате — записи: текст, голос, плеер,
  * «Изменить», «Скачать», «Удалить»; идущая — состояние словами и «Отменить»; «Удалить чат» — весь чат разом.
  * Внизу — поле текста (до LONG_MAX знаков: длиннее записи — частями одного чата, «n / 200 000 · будет N частей»;
  * правка записи — до предела записи PART_MAX; сверх — отказ словами; field.js: «очистить», микрофон)
  * и строка под ним: «модель» (отмеченные модели раздела), «голос», «язык» (Qwen3-TTS и F5-TTS шлюза: #chip-language),
- * счётчик и «Озвучить» справа; у шлюза srvllm — свои голоса по образцу (их заводят в настройках раздела «Озвучка»),
+ * счётчик и «Озвучить» справа; у шлюза srvllm — свои голоса по образцу (их заводят в настройках раздела «Аудио»),
  * у внешнего сервиса — имя голоса с подсказками; у инструмента MCP с перечнем голосов (`enum` поля voice) — его
  * голоса группой «имя сервера» рядом с личными. У чата из нескольких записей — «Слушать подряд» (#sp-play-all,
  * speech-read.js chatPlayer), «Скачать одним mp3» (#sp-download-all, GET /api/speeches/chats/<id>/audio) и, пока
  * в нём что-то ждёт или идёт, «Отменить» весь чат (#sp-cancel-chat, POST /api/speeches/chats/<id>/cancel).
  * Озвучка — POST /api/speeches, задание на сервере (очередь пользователя: «в очереди · N»); идущие
  * опрашиваются раз в POLL_MS, готовые части идущей можно слушать до склейки (#sp-live).
- * Список и выбор — как у «Расшифровки» (createPicker, feed.js): страницы по PAGE с «Показать ещё»,
+ * Страницы по PAGE с «Показать ещё» (createPicker, feed.js),
  * выбор по номеру. Раздел без модели (ctx.hint): озвучки слушаются, скачиваются и удаляются, вместо
  * поля текста — подсказка. #/speech?id=<id> («Открыть» в «В работе», jobs.js) выбирает озвучку;
  * принятая озвучка зовёт jobs.kick(). Текст сервера — только textContent. */
@@ -21,7 +21,7 @@ import { api } from './api.js';
 import { dropFiles } from './chat-drop.js';
 import { icon } from './icons.js';
 import { NAMES } from './sections-meta.js';
-import { busyBlock, createPicker, keep, pickerList } from './feed.js';
+import { busyBlock, createPicker, keep } from './feed.js';
 import { fieldBox } from './field.js';
 import { sectionDraft } from './drafts.js';
 import { kick } from './jobs.js';
@@ -30,8 +30,8 @@ import { modelLabel } from './settings.js';
 import { picker } from './picker.js';
 import { chatPlayer } from './speech-read.js';
 import { shareDialog } from './chat-share.js';
+import { speechFeed } from './speech-feed.js';
 import { el, openDialog, plural, withCard, words } from './ui.js';
-import { timeOnly } from './time.js';
 import { editVoice, holdVoiceEditor } from './voice-editor.js';
 
 const POLL_MS = 3000;
@@ -110,11 +110,18 @@ function build(view, ctx) {
     return records.select(id);
   }
 
-  const list = el('nav', { class: 'tr-list sp-list', 'aria-label': tr("Озвучки") });
-  const aside = el('aside', { class: 'split-aside', id: 'sp-aside' }, list);
-  const backdrop = el('div', { class: 'split-backdrop', hidden: true });
-  const toggle = el('button', { type: 'button', class: 'icon-btn split-toggle', 'aria-label': tr("Озвучки"),
-    'aria-controls': 'sp-aside', 'aria-expanded': 'false' }, icon('list'));
+  const feed = speechFeed({
+    empty: ctx.hint ? tr("Здесь появятся ваши озвучки") : tr("Напишите или продиктуйте текст внизу и нажмите «Озвучить»."),
+    status: (item) => RUNNING.has(item.state) ? withCard(serverMessage(item.detail), item.card)
+      : item.state === 'error' ? tr("ошибка") : item.state === 'cancelled' ? tr("отменено") : '',
+    pick: async (id, opener) => {
+      await select(id);
+      if (alive && records.current?.id === id && (document.activeElement === opener || document.activeElement === document.body)) {
+        fresh.focus();
+      }
+    },
+    more: () => records.more(),
+  });
   const fresh = el('button', { type: 'button', class: 'btn btn-sm', id: 'sp-new' }, icon('plus'), tr("Новый чат"));
   const dropChat = el('button', { type: 'button', class: 'btn btn-sm btn-danger', id: 'sp-delete-chat', hidden: true },
     tr("Удалить чат"));
@@ -133,9 +140,10 @@ function build(view, ctx) {
   });
   const chainBox = el('div', { class: 'read-box', id: 'sp-chain' });
   let chain = null;              // «Слушать подряд» показанного чата: { box, stop }
-  const head = el('header', { class: 'head' }, el('h1', {}, NAMES.speech));
-  const toolbar = el('div', { class: 'split-toolbar sp-toolbar' }, toggle, fresh, playAll, downloadAll, cancelChat, share, dropChat);
-  const error = el('p', { class: 'error tr-error', 'aria-live': 'polite' });
+  const head = el('header', { class: 'head' }, el('h1', {}, NAMES.speech),
+    el('div', { class: 'head-tools' }, feed.control));
+  const toolbar = el('div', { class: 'sp-toolbar' }, fresh, playAll, downloadAll, cancelChat, share, dropChat);
+  const error = el('p', { class: 'error speech-error', 'aria-live': 'polite' });
   const body = el('div', { class: 'tr-view sp-view' });
 
   // без maxlength: вставка длинного текста не режется молча — сверх TEXT_MAX счётчик красный, «Озвучить» закрыта словами
@@ -174,17 +182,10 @@ function build(view, ctx) {
     el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, mcp.control, modelView.wrap, mcpModelView.wrap,
       voiceBox, addVoice, langView.wrap, mcp.fields, count, cancelEdit), go));
   const nativeHint = ctx.hint?.('hint-bar');
-  const main = el('section', { class: 'split-main' }, head, toolbar, error, chainBox, body, mcp.output, nativeHint || form);
-  const root = el('div', { class: 'split speech' }, aside, backdrop, main);
+  const root = el('div', { class: 'speech' }, head, toolbar, chainBox, feed.node, body, error, mcp.output, nativeHint || form);
   view.append(root);
   const draft = sectionDraft('speech', text);
   paintCount();
-
-  function panel(open) {
-    root.classList.toggle('panel-open', open);
-    backdrop.hidden = !open;
-    toggle.setAttribute('aria-expanded', String(open));
-  }
 
   /* модель и голос */
   function chosen() {
@@ -358,19 +359,8 @@ function build(view, ctx) {
     }
   }
 
-  /* список и выбранная */
-  const paintRows = pickerList(list, { cls: 'sp-item', moreId: 'sp-more', empty: tr("Здесь появятся ваши озвучки"),
-    name: (item) => item.text.slice(0, 80),
-    // время начала и, пока чат не «готово», — его состояние словами (как у «Расшифровки»)
-    state: (item) => [timeOnly(item.created), RUNNING.has(item.state) ? withCard(serverMessage(item.detail), item.card)
-      : item.state === 'error' ? tr("ошибка") : item.state === 'cancelled' ? tr("отменено") : ''].filter(Boolean).join(' · '),
-    pick(id) {
-      panel(false);
-      select(id);
-    } });
-
   function paintList() {
-    paintRows(records);
+    if (alive) feed.paint(records);
   }
 
   function confirmDelete(item) {
@@ -596,7 +586,10 @@ function build(view, ctx) {
       endEdit();
       shownChat = chat?.id;
       stopChain();
+      if (chat) feed.pause();
     }
+    feed.node.hidden = feed.control.hidden = !!chat;
+    body.hidden = !chat;
     dropChat.hidden = !chat;
     const items = chat?.items || [];
     playAll.hidden = items.length < 2;
@@ -613,11 +606,6 @@ function build(view, ctx) {
       card.box.querySelectorAll('audio').forEach((a) => a.pause());
       cards.delete(id);
     }
-    if (!chat) {
-      body.replaceChildren(el('p', { class: 'muted tr-empty' }, ctx.hint ? tr("Выберите озвучку в списке.")
-        : tr("Напишите или продиктуйте текст внизу и нажмите «Озвучить».")));
-      return;
-    }
     keep(body, items.map(paintItem));
   }
 
@@ -627,7 +615,6 @@ function build(view, ctx) {
     following += 1;
     endEdit();
     records.deselect();
-    panel(false);
     error.textContent = '';
     paintList();
     paintView();
@@ -696,7 +683,7 @@ function build(view, ctx) {
     importText([...textFile.files]);
     textFile.value = '';
   });
-  dropFiles(main, importText, () => !form.hidden && !attach.disabled);
+  dropFiles(root, importText, () => !form.hidden && !attach.disabled);
   modelPick.addEventListener('change', paintVoice);
   cancelEdit.addEventListener('click', () => endEdit());
   addVoice.addEventListener('click', async () => {
@@ -766,8 +753,6 @@ function build(view, ctx) {
       paintBusy();
     }
   });
-  toggle.addEventListener('click', () => panel(!root.classList.contains('panel-open')));
-  backdrop.addEventListener('click', () => panel(false));
   paintView();
   const choicesReady = loadChoices();
   /** Список и ?id «В работе»: выбрать озвучку, ?id из адреса убрать — при сборке и при переходе внутри
@@ -799,6 +784,7 @@ function build(view, ctx) {
       if (editing) setText(editing.draft);
       draft.save();
       records.stop();
+      feed.pause();
       stopChain();
       if (live) live.audio.pause();
       for (const card of cards.values()) card.box.querySelectorAll('audio').forEach((a) => a.pause());

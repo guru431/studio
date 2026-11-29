@@ -37,12 +37,14 @@ def test_language_choice_persists_across_login_sections_and_reload(browser, live
         set_value('#login', login), set_value('#password', 'password-123'), ('click', '#submit'), ('wait', READY),
         ('eval', 'rail', "[...document.querySelectorAll('#rail a.tab')].map(a => a.title)"),
     ]
-    sections = [('photo', 'Photos'), ('video', 'Video'), ('speech', 'Speech'),
-                ('transcribe', 'Transcription'), ('ocr', 'Scans'), ('translate', 'Translation'),
+    sections = [('photo', 'Photos'), ('video', 'Video'), ('speech', 'Audio'),
+                ('transcribe', 'Sound'), ('ocr', 'Scans'), ('translate', 'Translation'),
                 ('owui', 'Open WebUI'), ('code', 'Agents'), ('search', 'Search'), ('settings', 'Settings'), ('admin', 'Administration')]
     for section, name in sections:
         steps += [*go(section), ('wait', f"document.title === {json.dumps(name + ' — Studio')} && !document.querySelector('#view').inert"),
                   ('eval', f'overflow-{section}', 'document.documentElement.scrollWidth > innerWidth')]
+        if section in ('photo', 'ocr'):
+            steps += [('eval', f'tabs-{section}', "[...document.querySelectorAll('#view .section-tabs a')].map(a => a.textContent)")]
         if section == 'translate':
             steps += [('wait', "document.querySelector('#tl-target')?.options.length > 0"),
                       ('eval', 'languages', "[...document.querySelector('#tl-target').options].map(o=>o.textContent)")]
@@ -73,6 +75,8 @@ def test_language_choice_persists_across_login_sections_and_reload(browser, live
     assert values['login'] == ['Studio — sign in', 'Sign in']
     assert values['manifestRu'] == '/manifest.webmanifest' and values['manifestEn'] == 'Studio'
     assert values['choice'] == 'en'
+    assert values['tabs-photo'] == ['Photos', 'Video', 'Audio']
+    assert values['tabs-ocr'] == ['Sound', 'Scans']
     assert 'English' in values['languages'] and 'Russian' in values['languages']
     assert values['contracts'] == ['Чат', 'Name device: Чат', ['file', 'files', 'files', 'files'], 'January 1, 2026']
     assert values['restored'] == ['Настройки — Студия', 'ru']

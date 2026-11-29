@@ -85,14 +85,14 @@ def test_every_section_updates_running_badges_and_more_from_jobs(engine, live, w
     context, page = shell(engine, live, cookie, width=width, touch=width == 320, init=init)
     with context:
         pw.expect(page.locator('#jobs')).to_have_attribute('data-running', '7')
-        for section in ('chat', 'photo', 'video', 'speech', 'transcribe', 'ocr', 'translate'):
+        for section, count in {'chat': '1', 'generation': '3', 'recognition': '2', 'translate': '1'}.items():
             badge = page.locator(f'#rail .tab[data-section={section}] .section-running-count')
-            assert badge.text_content() == '1' and not badge.evaluate('e => e.hidden')
+            assert badge.text_content() == count and not badge.evaluate('e => e.hidden')
         if width == 320:
             pw.expect(page.locator('#mobile-running-count')).to_be_visible()
-            assert page.locator('#mobile-running-count').text_content() == '5'
+            assert page.locator('#mobile-running-count').text_content() == '3'
             page.locator('#mobile-more').click()
-            pw.expect(page.locator('#mobile-section-links a[data-section=ocr] .section-running-count')).to_be_visible()
+            pw.expect(page.locator('#mobile-section-links a[data-section=recognition] .section-running-count')).to_be_visible()
             page.locator('#mobile-sections-close').click()
         page.evaluate("async () => {window.jobSections=[]; (await import('/static/js/jobs.js')).kick();}")
         pw.expect(page.locator('#jobs')).to_have_attribute('data-running', '0')

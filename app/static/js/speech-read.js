@@ -158,7 +158,7 @@ function readMcp(text, origin, host, internalOnly) {
     await mcp.run({ text, voice: choices.includes(prop?.default) ? prop.default : choices[0] }, { origin });
   }, onEmpty() {                 // подключения MCP есть, а озвучивать ни один не умеет — не ждать вечно
     status.className = 'error small';
-    status.textContent = tr("Нет источника озвучки — выберите его в «Озвучке»");
+    status.textContent = tr("Нет источника озвучки — выберите его в разделе «Аудио»");
   } });
   host.replaceChildren(status, mcp.output);
   track(host, () => mcp.destroy());

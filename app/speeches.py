@@ -1,6 +1,6 @@
 """Озвучка (спека 2026-10-20-studio-sections-voice-design, 6.4): текст до TEXT_MAX → mp3.
 
-1. Подключение и модель — раздел «Озвучка», id `speech` (sections.resolve). srvllm (Qwen3-TTS `/clone`) говорит
+1. Подключение и модель — раздел «Аудио», id `speech` (sections.resolve). srvllm (Qwen3-TTS `/clone`) говорит
    голосом по образцу пользователя (voices.py) фразами по 3–12 с: текст делится на фразы
    (`phrases`, до PHRASE_MAX знаков), фразы озвучиваются по одной. Внешний сервис — голос по имени,
    фразами до EXTERNAL_MAX (у OpenAI предел ввода 4096) — обычно одним запросом.
@@ -641,6 +641,8 @@ def _chat_out(rows, *, full=False):
     items = [_out(r) for r in rows]
     current = next((i for i in items if i["state"] not in TERMINAL), items[-1])
     summary = {"id": rows[0]["chat_id"], "created": rows[0]["chat_created"], "text": items[0]["text"],
+               "voice_name": items[0]["voice_name"] or items[0]["voice"],
+               "media_id": items[0]["media_id"],
                "state": current["state"], "detail": current["detail"],
                "revision": [(i["id"], i["state"], i["detail"], i["media_id"], i["parts"], i["finished"]) for i in items]}
     if full:
@@ -679,7 +681,7 @@ def _read_voice(uid: int, conn, model: str) -> tuple[str, str]:
             return last["voice"], found["name"]
     rows = state.DB.execute("SELECT id, name FROM voices WHERE user_id = ? AND deleted IS NULL", (uid,)).fetchall()
     if not rows:
-        raise HTTPException(409, {"code": "voice", "message": "голосов пока нет — добавьте голос в настройках раздела «Озвучка»"})
+        raise HTTPException(409, {"code": "voice", "message": "голосов пока нет — добавьте голос в настройках раздела «Аудио»"})
     first = min(rows, key=lambda r: (r["name"].casefold(), r["id"]))       # первый в выборе страницы — по алфавиту
     return first["id"], first["name"]
 
@@ -778,7 +780,7 @@ async def read(body: ReadIn, request: Request):
     operations.check(uid)
     text = _text_of(exports.md_plain(body.text), LONG_MAX)
     restriction = read_restriction(uid, body.origin)
-    conn, model = _default_source(uid, "read_mcp", "озвучка — инструментом MCP раздела «Озвучка»",
+    conn, model = _default_source(uid, "read_mcp", "озвучка — инструментом MCP раздела «Аудио»",
                                   restriction=restriction)
     if restriction and cleaner_route.is_external(conn):
         raise HTTPException(409, restriction)

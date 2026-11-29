@@ -303,7 +303,7 @@ def test_avatar_menu_under_expired_partial_lock_does_not_force_the_lock_screen(b
       await m.api('POST', '/api/me/screen-lock', {{enabled:true, sections:['chat'], timeout:0}});
       await m.loadMe(); document.dispatchEvent(new Event('studio-me')); return true; }})()"""
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), ("eval", "configure", configure),
-        *go("photo"), ("wait", "document.querySelector('#rail [data-section=photo][aria-current=page]')"),
+        *go("photo"), ("wait", "document.querySelector('#rail [data-section=generation][aria-current=page]')"),
         hide(), show(),
         ("wait", "fetch('/api/my-files/servers').then(r => r.status === 423)"),
         ("click", "#avatar"), ("wait", MENU_OPEN),

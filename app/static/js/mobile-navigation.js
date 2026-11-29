@@ -1,19 +1,18 @@
 import { tr } from './i18n.js';
-/* На телефоне — все разделы либо 3–4 личных и «Ещё». На компьютере остаётся исходный рельс.
- * Порядок и имена — из реестра sections-meta.js (вкладки рельса строит app.js); по умолчанию — Чат, Фото, Агенты.
- * Сохранённый выбор — набор разделов, не порядок: смена порядка рельса его не ломает. Подписи видны на узком экране. */
+/* На телефоне — все пункты рельса либо 3–4 личных и «Ещё».
+ * Сохранённые отдельные разделы переносятся в их группы. */
 import { el } from './ui.js';
 import { icon } from './icons.js';
-import { NAMES } from './sections-meta.js';
+import { NAVIGATION, navigationId } from './sections-meta.js';
 
-const DEFAULT = ['chat', 'photo', 'code'];
+const DEFAULT = ['chat', 'generation', 'code'];
 
 let openEditor = null;
 
 export function setupMobileNavigation(me) {
   const rail = document.getElementById('rail');
   const tabs = [...rail.querySelectorAll('a.tab[data-section]')];
-  const names = new Map(tabs.map(tab => [tab.dataset.section, NAMES[tab.dataset.section]]));
+  const names = new Map(NAVIGATION.map(({ id, name }) => [id, name]));
   const key = `studio-mobile-nav:${me.id}`;
   const modeKey = `studio-mobile-nav-mode:${me.id}`;
   const mobile = matchMedia('(max-width: 760px)');
@@ -22,8 +21,12 @@ export function setupMobileNavigation(me) {
   let mode = 'compact';
   try {
     const saved = JSON.parse(localStorage.getItem(key));
-    if (Array.isArray(saved) && saved.length >= 3 && saved.length <= 4
-      && new Set(saved).size === saved.length && saved.every(section => names.has(section))) primary = saved;
+    if (Array.isArray(saved) && saved.length >= 3 && saved.length <= 4) {
+      const migrated = [...new Set(saved.map(navigationId))];
+      if (migrated.every(id => names.has(id))) {
+        primary = migrated.length >= 3 ? migrated : [...new Set([...migrated, ...DEFAULT])].slice(0, 3);
+      }
+    }
     if (localStorage.getItem(modeKey) === 'all') mode = 'all';
   } catch { /* Закрытое или повреждённое хранилище — стандартные разделы. */ }
 
@@ -63,7 +66,7 @@ export function setupMobileNavigation(me) {
   let direct = false;           // редактор открыт из настроек: «Сохранить» и «Отмена» закрывают окно целиком
 
   function setActive(section) {
-    active = section;
+    active = navigationId(section);
     const secondary = mode !== 'all' && names.has(active) && !primary.includes(active);
     label.textContent = secondary ? tr("Ещё: {0}", names.get(active)) : tr("Ещё");
     more.setAttribute('aria-label', secondary ? tr("Ещё: {0}", names.get(active)) : tr("Ещё · все разделы"));

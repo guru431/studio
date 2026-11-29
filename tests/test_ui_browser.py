@@ -751,19 +751,19 @@ def test_settings_menu_and_old_profile_route(browser, live, width):
         *go("settings/data"), ("wait", "document.querySelector('#history-wipe') && document.querySelector('#export-open')"),
         ("eval", "data", "[...document.querySelectorAll('.section-panel[data-section=data] > section > h2')].map(h => h.textContent)"),
         *go("settings/cleaner"), ("wait", "document.querySelector('.section-panel[data-section=cleaner] h2')"),
-        ("eval", "cleaner", "document.querySelector('.section-panel[data-section=cleaner] h2').textContent")],
+        ("eval", "cleaner", "[...document.querySelectorAll('.section-panel[data-section=cleaner] h2')].map(h => h.textContent)")],
         width=width, mobile=width == 390)
     assert not r.get("failed"), r
     assert r["values"]["item"] == "Настройки"
     v = r["values"]
     assert v["groups"] == ["Разделы", "Учётка"]
     assert v["studioVersion"] == f"Studio {release.VERSION}"
-    assert v["nav"] == [["chat", "Чат"], ["photo", "Фото"], ["video", "Видео"], ["speech", "Озвучка"],
-                        ["transcribe", "Расшифровка"], ["ocr", "Сканы"], ["translate", "Перевод"], ["code", "Агенты"],
-                        ["cleaner", "Очистка данных · Cleaner"], ["appearance", "Оформление"], ["skills", "Навыки"],
+    assert v["nav"] == [["chat", "Проекты"], ["generation", "Генерация"], ["recognition", "Распознавание"],
+                        ["translate", "Перевод"], ["cleaner", "Очистка данных · Cleaner"], ["code", "Агенты"],
+                        ["appearance", "Оформление"], ["skills", "Навыки"],
                         ["security", "Защита"],
                         ["notifications", "Уведомления"], ["data", "Данные"], ["input", "Ввод и интернет"]]
-    assert v["records"] == "Расшифровка" and v["scans"] == "Сканы"
+    assert v["records"] == "Звук" and v["scans"] == "Сканы"
     assert v["code"] and v["input"] and v["codeFits"] and v["inputFits"] and v["appearanceFits"]
     assert v["securityCurrent"] == "security"
     assert v["security"] == ["Электронная почта", "Приложение-аутентификатор", "Пароль", "PIN приложения", "Сессии", "Доступы и ссылки", "Аварийный выход",
@@ -773,7 +773,7 @@ def test_settings_menu_and_old_profile_route(browser, live, width):
                            "Это устройство — в других браузерах и на других устройствах свой выбор.",
                            "Это устройство — этот браузер и учётка.", "Вся учётка — на всех ваших устройствах."]
     assert v["notifications"] == ["Уведомления", "Звук на устройстве", "О чём уведомлять", "ntfy"] and v["data"] == ["Хранилище", "История", "Учётка"]
-    assert v["cleaner"] == "Очистка данных · Cleaner"
+    assert "Очистка данных · Cleaner" in v["cleaner"]
     assert v["draft"] == "unsaved-key" and v["saved"] == "whisperx"
     assert not problems(r), problems(r)
 
@@ -973,8 +973,8 @@ def test_history_wipe_clears_chats_and_feed(browser, live):
     assert v["made"] is True and v["before"] == [1, 1]
     assert v["confirmHidden"] is True and v["closed"] is True
     # FINDINGS «Окно „Удалить всю историю“ обещает сохранить настройки, но удаляет голоса и многое другое»
-    assert v["warning"].startswith("Удалятся безвозвратно: вся история разделов «Чат», «Фото», «Видео», «Озвучка»,"
-                                   " «Расшифровка», «Сканы», «Перевод» вместе с файлами, образцы голосов, все ссылки")
+    assert v["warning"].startswith("Удалятся безвозвратно: вся история разделов «Проекты», «Фото», «Видео», «Аудио»,"
+                                   " «Звук», «Сканы», «Перевод», «Очистка» вместе с файлами, образцы голосов, все ссылки")
     assert v["warning"].endswith(" Сами чаты Claude Code, Codex, OpenCode и DeepSeek Harness хранятся на компьютерах и останутся.")
     assert v["after"] == [0, 0] and v["conns"] == 1
     assert not problems(r), problems(r)
@@ -2914,7 +2914,7 @@ def test_photo_viewer_actions_and_release_for_the_admin(browser, live):
         ("click", "#viewer .act-animate"),
         # адрес меняется сразу, а рельс — в render по hashchange, позже: ждать обоих
         ("wait", "location.hash === '#/video' && document.querySelector('#video-photo-prompt')?.value === 'кот 1'"
-                 " && document.querySelector('#rail a[aria-current=page]')?.dataset.section === 'video'"),
+                 " && document.querySelector('#rail a[aria-current=page]')?.dataset.section === 'generation'"),
         ("eval", "hash", "location.hash"),
         ("eval", "current", "document.querySelector('#rail a[aria-current=page]').dataset.section"),
         ("eval", "items", f"(async () => (await {API}.api('GET', '/api/images')).items"
@@ -3139,8 +3139,8 @@ def test_rail_labels_fit_their_tabs(browser, live, width):
     assert not r.get("failed"), r
     assert r["values"]["page"] is True
     labels = {name: (inside, whole) for name, inside, whole in r["values"]["fits"]}
-    expected = (["Проекты", "Фото", "Агенты", "Ещё"] if width < 760 else
-                ["Проекты", "Фото", "Видео", "Озвучка", "Расшифровка", "Сканы", "Перевод", "Очистка", "Open WebUI", "Агенты"])
+    expected = (["Проекты", "Генерация", "Агенты", "Ещё"] if width < 760 else
+                ["Проекты", "Генерация", "Распознавание", "Медиа", "Перевод", "Очистка", "Open WebUI", "Агенты"])
     assert [name for name, _, _ in r["values"]["fits"]] == expected
     assert all(inside and whole for inside, whole in labels.values()), labels
     if width < 760:
@@ -5811,7 +5811,7 @@ SLOW_PAGE = """(() => { window.lists = { first: 0, paged: 0 }; const real = wind
       else { await new Promise(r => setTimeout(r, 3500)); window.lists.paged += 1; }
     }
     return real(url, opts); }; return true; })()"""
-ITEMS = "[...document.querySelectorAll('.tr-list .tr-item')]"
+ITEMS = "[...document.querySelectorAll('.tr-list .tr-item, .speech-feed .sp-item')]"
 
 
 @pytest.mark.parametrize("section", LISTS)
@@ -5831,7 +5831,7 @@ def test_list_pages_past_sixty_through_a_poll_and_a_delete(browser, live, sectio
         ("wait", f"{ITEMS}.length === 62 && !document.querySelector('#{p}-more')"),
         ("eval", "lists", "window.lists"),
         ("eval", "paged", f"{ITEMS}.map(e => e.dataset.id)"),
-        ("click", f".tr-item[data-id='{edge}']"), ("wait", f"document.querySelector('#{p}-delete')"),
+        ("click", f".tr-item[data-id='{edge}'], .sp-item[data-id='{edge}']"), ("wait", f"document.querySelector('#{p}-delete')"),
         ("click", f"#{p}-delete"), ("wait", is_open(f"#{p}-delete-dialog")), ("click", f"#{p}-delete-confirm"),
         ("wait", f"{ITEMS}.length === 61"),
         ("eval", "left", f"{ITEMS}.map(e => e.dataset.id)"),
@@ -5862,17 +5862,21 @@ def test_late_answer_of_an_earlier_pick_does_not_take_the_view(browser, live, se
     a, b = seed_list(live, section, live.add_user(login), 2)
     shown = ("document.querySelector('.split-main h1').textContent" if section == "transcribe"
              else "document.querySelector('.sp-text')?.textContent ?? ''")
-    current = "document.querySelector('.tr-item[aria-current=true]')?.dataset.id ?? null"
+    current = "document.querySelector(':is(.tr-item, .sp-item)[aria-current=true]')?.dataset.id ?? null"
+    item = lambda id: f":is(.tr-item, .sp-item)[data-id='{id}']"
+    # Выбранный чат аудио открывается на месте ленты. Повторный переход A приходит по ссылке записи.
+    again = ("click", item(a)) if section == "transcribe" else (
+        "eval", "selectAgain", f"location.hash = '#/speech?chat={a}'")
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), *go("settings"),
         ("wait", "document.querySelector('.settings-nav')"), *go(section),
         ("wait", f"{ITEMS}.length === 2"), ("eval", "spy", f"{SLOW_READ}({a!r})"),
-        ("click", f".tr-item[data-id='{a}']"), ("click", f".tr-item[data-id='{b}']"),
+        ("click", item(a)), ("click", item(b)),
         ("wait", "window.late === 1"),
         ("eval", "picked", f"[{shown}, {current}]"),
-        ("click", f".tr-item[data-id='{a}']"), ("click", f"#{p}-delete"),
+        again, ("click", f"#{p}-delete"),
         ("wait", is_open(f"#{p}-delete-dialog")), ("click", f"#{p}-delete-confirm"),
         ("wait", f"{ITEMS}.length === 1 && window.late === 2"),
-        ("eval", "after", f"[!!document.querySelector('.tr-empty'), {current}]")], timeout=20000)
+        ("eval", "after", f"[!!document.querySelector('.tr-empty, #speech-feed:not([hidden])'), {current}]")], timeout=20000)
     assert not r.get("failed"), r
     v = r["values"]
     assert v["picked"] == ["Запись 1", b]
@@ -5952,7 +5956,7 @@ def test_history_without_a_model_is_read_downloaded_and_deleted(browser, live, r
         ("wait", "document.querySelector('#photo-feed .feed-empty')"),
         # расшифровка: без «Загрузить запись», выгрузка прежней
         *go("transcribe"), ("wait", "document.querySelector('.tr-item[data-state=done]')"),
-        ("eval", "transcribe", f"[!!document.querySelector('#transcribe-add'), {hint},"
+        ("eval", "transcribe", f"[!!document.querySelector('#transcribe-upload')?.getClientRects().length, {hint},"
                                " document.querySelector('.tr-empty').textContent]"),
         *lists, ("click", ".tr-item[data-state=done]"), ("wait", "document.querySelector('#tr-download')"),
         ("click", "#tr-download"), ("click", ".tr-formats [data-format=txt]"), ("wait", "window.clicked.length === 3"),
@@ -5960,7 +5964,7 @@ def test_history_without_a_model_is_read_downloaded_and_deleted(browser, live, r
         # озвучка: без поля текста, «Скачать mp3», «Удалить»
         *go("speech"), ("wait", "document.querySelector('.sp-item[data-state=done]')"),
         ("eval", "speech", f"[!!document.querySelector('#speech-composer'), {hint}]"),
-        *lists, ("click", ".sp-item[data-state=done]"), ("wait", "document.querySelector('#sp-download')"),
+        ("click", ".sp-item[data-state=done]"), ("wait", "document.querySelector('#sp-download')"),
         ("click", "#sp-download"), ("wait", "window.clicked.length === 4"),
         ("click", "#sp-delete"), ("wait", is_open("#sp-delete-dialog")), ("click", "#sp-delete-confirm"),
         ("wait", "!document.querySelector('.sp-item')"), ("eval", "clicked", "window.clicked.map(c => c[0])")],
@@ -6344,7 +6348,7 @@ def test_partial_pin_keeps_other_sections_available_and_guards_direct_return(bro
       await m.api('POST', '/api/me/screen-lock', {{enabled:true, sections:['photo','code'], timeout:60}});
       await m.loadMe(); document.dispatchEvent(new Event('studio-me')); return true; }})()"""
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), ("eval", "configure", configure),
-        *go("photo"), ("wait", "document.querySelector('#rail [data-section=photo][aria-current=page]')"),
+        *go("photo"), ("wait", "document.querySelector('#rail [data-section=generation][aria-current=page]')"),
         hide(), later(61000), show(), ("wait", LOCK_OPEN),
         ("eval", "hidden", "getComputedStyle(document.querySelector('#view')).visibility"),
         ("click", "#lock-elsewhere"), ("wait", "location.hash === '#/chat' && !document.documentElement.classList.contains('shrouded')"),
@@ -6353,7 +6357,7 @@ def test_partial_pin_keeps_other_sections_available_and_guards_direct_return(bro
         ("eval", "direct", "location.hash = '#/photo'"), ("wait", LOCK_OPEN), ("wait", PIN_SHOWN),
         ("eval", "reload", "location.reload()"), ("wait", LOCK_OPEN), ("wait", PIN_SHOWN),
         *tap("2580"), ("click", "#lock-pin-ok"), ("wait", f"!{LOCK_OPEN} && {READY}"),
-        ("wait", "document.querySelector('#rail [data-section=photo][aria-current=page]')"),
+        ("wait", "document.querySelector('#rail [data-section=generation][aria-current=page]')"),
         ("eval", "scope", "fetch('/api/lock?section=photo').then(r => r.json()).then(s => s.locked)")])
     assert not r.get("failed"), r
     assert r["values"]["hidden"] == "hidden" and r["values"]["available"] == 200 and r["values"]["scope"] is False
@@ -6367,10 +6371,10 @@ def test_partial_pin_first_navigation_after_idle_does_not_renew_access(browser, 
       await m.api('POST', '/api/me/screen-lock', {{enabled:true, sections:['photo'], timeout:60}});
       await m.loadMe(); document.dispatchEvent(new Event('studio-me')); return true; }})()"""
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), ("eval", "configure", configure),
-        later(61000), ("click", "#rail [data-section=photo]"), ("wait", LOCK_OPEN),
+        later(61000), ("click", "#rail [data-section=generation]"), ("wait", LOCK_OPEN),
         ("eval", "locked", "fetch('/api/lock?section=photo').then(r => r.json()).then(s => s.locked)"),
         ("click", "#lock-elsewhere"), ("wait", "location.hash === '#/chat' && !document.documentElement.classList.contains('shrouded')"),
-        ("click", "#rail [data-section=photo]"), ("wait", LOCK_OPEN),
+        ("click", "#rail [data-section=generation]"), ("wait", LOCK_OPEN),
         ("eval", "hidden", "getComputedStyle(document.querySelector('#view')).visibility"),
         ("type", "#lock-password", "password-123"), ("click", "#lock-password-go"), ("wait", f"!{LOCK_OPEN}")])
     assert not r.get("failed"), r
@@ -8878,7 +8882,7 @@ def test_code_section_lists_computers_and_says_when_there_are_none(browser, live
         ("eval", "fits", NO_OVERFLOW)], width=width, mobile=width < 760)
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["tabs"] == ["chat", "photo", "video", "speech", "transcribe", "ocr", "translate", "cleaner", "owui", "code"]
+    assert v["tabs"] == ["chat", "generation", "recognition", "media", "translate", "cleaner", "owui", "code"]
     assert v["tab"] == "Агенты" and v["current"] == "code" and v["head"] is False and v["panel"] is False
     assert v["empty"] == "Компьютеров пока нет." and v["fits"] is True
     assert not problems(r), problems(r)

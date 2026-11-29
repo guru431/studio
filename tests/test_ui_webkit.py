@@ -162,7 +162,8 @@ def test_mobile_more_keeps_all_sections_reachable_at_large_font(iphone):
     page.locator("#code-projects li[data-pid]").first.wait_for()
     for theme in ('light', 'dark'):
         page.evaluate('theme => {document.documentElement.dataset.theme = theme;}', theme)
-        for section in ('video', 'speech', 'transcribe', 'ocr', 'translate', 'owui'):
+        for section, route in [('recognition', 'transcribe'), ('media', 'media'), ('translate', 'translate'),
+                               ('cleaner', 'cleaner'), ('owui', 'owui')]:
             with tap_state(page, '#mobile-more'):
                 page.locator('#mobile-more').tap()
                 pw.expect(page.locator('#mobile-sections')).to_be_visible()
@@ -171,7 +172,7 @@ def test_mobile_more_keeps_all_sections_reachable_at_large_font(iphone):
             with tap_state(page, f'#mobile-section-links a[data-section="{section}"]'):
                 link.tap()
                 pw.expect(page.locator('#mobile-sections')).not_to_be_visible()
-                pw.expect(page).to_have_url(page.url.split('/#')[0] + '/#/' + section)
+                pw.expect(page).to_have_url(page.url.split('/#')[0] + '/#/' + route)
                 pw.expect(page.locator('#mobile-more')).to_have_attribute('aria-current', 'page')
                 pw.expect(page.locator('#mobile-more-label')).to_have_text('Ещё: ' + name)
                 geometry = page.evaluate(NAV_GEOMETRY)
@@ -182,15 +183,16 @@ def test_mobile_more_keeps_all_sections_reachable_at_large_font(iphone):
     page.locator('#mobile-nav-mode-all').tap()
     page.locator('#mobile-nav-save').tap()
     pw.expect(page.locator('#mobile-sections')).not_to_be_visible()
-    pw.expect(page.locator('#rail a.tab:visible')).to_have_count(9)
+    pw.expect(page.locator('#rail a.tab:visible')).to_have_count(8)
     pw.expect(page.locator('#mobile-more')).not_to_be_visible()
     geometry = page.evaluate(NAV_GEOMETRY)
     assert not geometry['overlaps'] and all(label['inside'] for label in geometry['labels'])
-    page.locator('#rail a[data-section=video]').tap()
-    pw.expect(page.locator('#rail a[data-section=video]')).to_have_attribute('aria-current', 'page')
+    page.locator('#rail a[data-section=generation]').tap()
+    page.locator('#view .section-tabs a[data-section=video]').tap()
+    pw.expect(page.locator('#view .section-tabs a[data-section=video]')).to_have_attribute('aria-current', 'page')
     page.reload()
     page.locator('#mobile-more').wait_for(state='attached')
-    pw.expect(page.locator('#rail a.tab:visible')).to_have_count(9)
+    pw.expect(page.locator('#rail a.tab:visible')).to_have_count(8)
     open_mobile_nav_editor(page)
     page.locator('#mobile-nav-mode-compact').tap()
     page.locator('#mobile-nav-save').tap()
@@ -198,7 +200,7 @@ def test_mobile_more_keeps_all_sections_reachable_at_large_font(iphone):
     pw.expect(page.locator('#mobile-sections')).not_to_be_visible()
     pw.expect(page.locator('#rail a.tab:visible')).to_have_count(3)
     pw.expect(page.locator('#appearance-mobile-nav-open')).to_be_focused()
-    page.goto(page.url.split('/#')[0] + '/#/video')
+    page.goto(page.url.split('/#')[0] + '/#/ocr')
     pw.expect(page.locator('#mobile-more')).to_have_attribute('aria-current', 'page')
     fits(page)
 
@@ -685,7 +687,7 @@ def test_session_picker_keeps_titles_after_leaving_the_section(iphone):
     page.locator(f"#code-projects li[data-pid='{pid('alpha')}'] .code-project-name").tap()
     page.locator(f"#code-chats li[data-chat='{CODE_CHAT_A}'] button.code-chat-link").tap()
     page.locator('#code-chat[data-loaded="1"]').wait_for()
-    page.locator('#rail [data-section=photo]').tap()
+    page.locator('#rail [data-section=generation]').tap()
     page.locator('#code-chat').wait_for(state='detached')
     page.evaluate("""() => {
       const real = window.fetch;

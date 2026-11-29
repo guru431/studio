@@ -32,7 +32,7 @@ import connections
 import state
 
 SECTIONS = ("chat", "photo", "video", "speech", "transcribe", "ocr", "translate", "dictation")   # порядок вкладок
-NAMES = {"chat": "Проекты", "photo": "Фото", "video": "Видео", "speech": "Озвучка", "transcribe": "Расшифровка", "ocr": "Сканы",
+NAMES = {"chat": "Проекты", "photo": "Фото", "video": "Видео", "speech": "Аудио", "transcribe": "Звук", "ocr": "Сканы",
          "translate": "Перевод", "dictation": "Голосовой ввод",
          "help": "Справка", "trash": "Корзина", "myfiles": "Мои файлы", "owui": "Open WebUI", "cleaner": "Очистка",
          "media": "Медиа"}

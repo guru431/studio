@@ -1,5 +1,5 @@
 import { language, message as serverMessage, tr } from './i18n.js';
-/* Раздел «Расшифровка» (#/transcribe) — раскладка Б спеки 2026-10-20 (раздел 6.3).
+/* Раздел «Звук» (#/transcribe) — раскладка Б спеки 2026-10-20 (раздел 6.3).
  *
  * Слева — записи по дням (имя, длительность, состояние), справа — выбранная:
  * длительность, число собеседников, время, «Копировать», «Скачать ▾» (txt, docx, srt), «Удалить»,
@@ -344,7 +344,7 @@ function build(view, ctx) {
       choices = [...native, ...mcp.sources().map(choice => ({ ...choice, mcp: item.mcp?.server_id === choice.server_id
         && item.mcp?.tool === choice.tool.name ? item.mcp : { server_id: choice.server_id, tool: choice.tool.name } }))];
       if (!choices.length) {
-        fail.textContent = tr("Выберите модель в настройках раздела «Расшифровка».");
+        fail.textContent = tr("Выберите модель в настройках раздела «Звук».");
         return;
       }
       model.append(...choices.map((choice, index) => el('option', { value: String(index) }, choice.label)));
@@ -646,7 +646,7 @@ function build(view, ctx) {
 
   function paintView() {
     const item = records.current;
-    title.textContent = item ? item.name : tr("Расшифровка");
+    title.textContent = item ? item.name : NAMES.transcribe;
     if (!item) {
       editing = null;
       busy = null;

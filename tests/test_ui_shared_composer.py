@@ -29,7 +29,8 @@ def test_main_composers_share_styles_and_remain_below_scrolling_content(engine, 
                 ('translate', '#tl-input', '#tl-attach'),
                 (f'code/{aid}/{pid("alpha")}/{CODE_CHAT_A}', '#code-text', '#code-attach'),
             ]:
-                page.evaluate('section => {location.hash="#/"+section}', section)
+                route = 'chat?new=1' if section == 'chat' else section
+                page.evaluate('route => {location.hash="#/"+route}', route)
                 input_field = page.locator(field)
                 pw.expect(input_field).to_be_visible()
                 form = input_field.locator('xpath=ancestor::*[contains(concat(" ",normalize-space(@class)," ")," composer ")]')
@@ -64,7 +65,7 @@ def test_main_composers_share_styles_and_remain_below_scrolling_content(engine, 
                 form.locator('.field-clear').click()
                 pw.expect(input_field).to_have_value('')
                 # A long result must scroll above the composer, preserving its position.
-                page.evaluate('()=>{const s=document.querySelector(".messages,.photo-feed,.video-feed,.sp-view,.tl-view,.code-chat-scroll");'
+                page.evaluate('()=>{const s=document.querySelector(".messages,.photo-feed,.video-feed,.speech-feed,.tl-view,.code-chat-scroll");'
                     'const n=document.createElement("div");n.style.height="2000px";n.style.flex="none";s.append(n);s.scrollTop=1000;}')
                 for height, font, scale in [(852, 1, 1), (580, 1.25, 1), (580, 1.5, .75)]:
                     page.set_viewport_size({'width': width, 'height': height})

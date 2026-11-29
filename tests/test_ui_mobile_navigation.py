@@ -104,12 +104,12 @@ def test_mobile_navigation_preferences_and_geometry(browser, live, width, theme,
     if width < 760:
         steps += [('click', '#mobile-more'),
             ('eval', 'remaining', "[...document.querySelectorAll('#mobile-section-links a')].map(e => e.dataset.section)"),
-            ('click', '#mobile-section-links a[data-section=transcribe]'),
+            ('click', '#mobile-section-links a[data-section=recognition]'),
             ('wait', "document.querySelector('#mobile-more').getAttribute('aria-current') === 'page'"),
             ('eval', 'activeLabel', "document.querySelector('#mobile-more-label').textContent"),
             ('idle',), ('eval', 'activeGeometry', NAV_GEOMETRY),
             ('click', '#mobile-more'), ('click', '#mobile-nav-edit')]
-        for section in ['chat', 'photo', 'code', 'speech', 'transcribe', 'ocr', 'translate']:
+        for section in ['chat', 'generation', 'code', 'recognition', 'media', 'translate', 'owui']:
             steps.append(('click', f'#mobile-nav-editor input[value={section}]'))
         steps += [('click', '#mobile-nav-save'), ('click', '#mobile-sections-close'), ('idle',),
             ('eval', 'geometry', NAV_GEOMETRY),
@@ -131,16 +131,16 @@ def test_mobile_navigation_preferences_and_geometry(browser, live, width, theme,
     values = r['values']
     assert values['services'] and not values['overflow'], values
     if width < 760:
-        assert values['remaining'] == ['video', 'speech', 'transcribe', 'ocr', 'translate', 'owui']
-        assert values['activeLabel'] == 'Ещё: Расшифровка'
+        assert values['remaining'] == ['recognition', 'media', 'translate', 'cleaner', 'owui']
+        assert values['activeLabel'] == 'Ещё: Распознавание'
         assert not values['activeGeometry']['overlaps'] and all(
             label['inside'] and label['hit'] for label in values['activeGeometry']['labels']), values['activeGeometry']
-        assert values['stored'] == values['kept'] == ['speech', 'transcribe', 'ocr', 'translate']
-        assert values['reset'] == ['chat', 'photo', 'code']
+        assert values['stored'] == values['kept'] == ['recognition', 'media', 'translate', 'owui']
+        assert values['reset'] == ['chat', 'generation', 'code']
         geometry = values['geometry']
         assert not geometry['overlaps'] and all(label['inside'] and label['hit'] for label in geometry['labels']), geometry
     else:
-        assert values['desktop'] == 9 and values['moreHidden']
+        assert values['desktop'] == 8 and values['moreHidden']
 
 
 @pytest.mark.parametrize('width', [320, 393])
@@ -152,7 +152,7 @@ def test_mobile_navigation_switches_between_all_icons_and_more(browser, live, wi
     r = browser.drive(live.url + '/', [*signin(login), ('wait', READY),
         ('click', '#mobile-more'), ('click', '#mobile-nav-edit'),
         *[('click', f'#mobile-nav-editor input[value={section}]')
-          for section in ('chat', 'photo', 'speech', 'transcribe', 'ocr')],
+          for section in ('chat', 'generation', 'recognition', 'media', 'cleaner')],
         ('click', '#mobile-nav-save'), ('click', '#mobile-nav-edit'),
         ('click', '#mobile-nav-mode-all'), ('click', '#mobile-nav-save'), ('idle',),
         ('eval', 'allTabs', visible),
@@ -182,20 +182,20 @@ def test_mobile_navigation_switches_between_all_icons_and_more(browser, live, wi
     assert not r.get('failed'), (r.get('failed'), list(r.get('values', {})), r.get('log'))
     values = r['values']
     assert values['allTabs'] == values['kept'] == [
-        'chat', 'photo', 'video', 'speech', 'transcribe', 'ocr', 'translate', 'cleaner', 'owui', 'code',
+        'chat', 'generation', 'recognition', 'media', 'translate', 'cleaner', 'owui', 'code',
     ]
     assert values['mode'] == 'all' and values['moreHidden'] and not values['overflow'], values
     geometry = values['geometry']
     assert not geometry['overlaps'] and all(label['inside'] for label in geometry['labels']), geometry
     assert [name for name, _ in values['names']] == [
-        'Проекты', 'Фото', 'Видео', 'Озвучка', 'Расшифровка', 'Сканы', 'Перевод', 'Очистка', 'Open WebUI', 'Агенты',
+        'Проекты', 'Генерация', 'Распознавание', 'Медиа', 'Перевод', 'Очистка', 'Open WebUI', 'Агенты',
     ]
     assert all(shown for _, shown in values['names']), values['names']
     assert len({round(button['top']) for button in values['buttonRow']}) == 1
     assert len({round(button['iconTop']) for button in values['buttonRow']}) == 1
     assert all(button['width'] >= width / len(values['allTabs']) - 1 and button['height'] >= 44
                for button in values['buttonRow'])
-    assert values['compact'] == ['speech', 'transcribe', 'ocr', 'code'] and values['savedCompact'] == 'compact'
+    assert values['compact'] == ['recognition', 'media', 'cleaner', 'code'] and values['savedCompact'] == 'compact'
     assert values['focusBack'] == 'appearance-mobile-nav-open'
     assert values['moreActive'] == 'Ещё: Перевод'
     assert all(label['hit'] for label in values['compactGeometry']['labels'])
