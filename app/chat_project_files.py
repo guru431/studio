@@ -126,16 +126,18 @@ ATTACHED_MEDIA = """
 """
 
 
-def _chat_files(uid, pid, *, after="", mid="", limit=PAGE):
+def _chat_files(uid, pid, *, after="", mid="", limit=PAGE, sort: my_files.FileSort = "created",
+                direction: my_files.SortDirection = "desc"):
+    key, order, later = my_files.media_file_order(sort, direction)
     return state.DB.execute(
         "WITH attached AS NOT MATERIALIZED (" + ATTACHED_MEDIA + "), visible AS ("
         " SELECT media.*, MAX(a.protected_used) AS protected FROM attached a JOIN media"
         " ON media.id = a.media_id AND media.user_id = a.user_id WHERE a.project_id = :pid AND a.deleted IS NULL"
         " AND (a.user_id = :uid OR NOT EXISTS (SELECT 1 FROM attached hidden"
         " WHERE hidden.media_id = a.media_id AND hidden.user_id = a.user_id AND hidden.protected_used = 1))"
-        " GROUP BY media.id) SELECT * FROM visible"
-        " WHERE (:mid = '' OR id = :mid) AND (:after = '' OR (created, id) <"
-        " (SELECT created, id FROM visible WHERE id = :after)) ORDER BY created DESC, id DESC LIMIT :limit",
+        " GROUP BY media.id) SELECT * FROM visible m"
+        f" WHERE (:mid = '' OR m.id = :mid) AND (:after = '' OR ({key}, m.id) {later}"
+        f" (SELECT {key}, m.id FROM visible m WHERE m.id = :after)) ORDER BY {order} LIMIT :limit",
         {"uid": uid, "pid": pid, "after": after, "mid": mid, "limit": limit}).fetchall()
 
 
@@ -186,11 +188,12 @@ def _file(pid, item_id, name, size, mime, *, created, mtime=None, from_chat=Fals
 
 
 @router.get("")
-async def list_files(pid: str, request: Request, parent: str | None = None, after: str = ""):
+async def list_files(pid: str, request: Request, parent: str | None = None, after: str = "",
+                     sort: my_files.FileSort = "created", direction: my_files.SortDirection = "desc"):
     uid = request.state.user.id
     chat_projects.access(uid, pid)
     if parent == CHAT_FILES:
-        rows = _chat_files(uid, pid, after=after, limit=PAGE + 1)
+        rows = _chat_files(uid, pid, after=after, limit=PAGE + 1, sort=sort, direction=direction)
         entries = [_file(pid, f"chat-{r['id']}", r["download_name"], r["size"], r["mime"], created=r["created"], from_chat=True)
                    for r in rows[:PAGE] if _visible(r["user_id"], r["id"])]
         return {"entries": entries, "next": rows[PAGE - 1]["id"] if len(rows) > PAGE else None}

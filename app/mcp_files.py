@@ -164,15 +164,13 @@ def _fresh(f: dict, sid: int, stamp: str):
         " AND created > ?", (f["id"], sid, stamp, clock.NOW() - UPLOAD_TTL_SEC)).fetchone()
 
 
-def _blocked(item, found, row, conn) -> "str | None":
-    """Слова отказа, если `artifact_upload` сервера `item` (каталог `found`) не предлагается при нынешних
-    «Интернете» и явно включённых инструментах диалога `row` с подключением хода `conn` — та же классификация, что у
-    хода (`mcp_client.Tools._offered`: политика администратора поверх пометок сервера); иначе None. `artifact_upload`
-    в `found` есть: его пометка и делает сервер получателем (`limit_of`). Загрузку делает сама Studio, без карточки
+def _blocked(item, tool, row) -> "str | None":
+    """Слова отказа, если инструмент загрузки не предлагается при нынешних «Интернете» и явно включённых
+    инструментах диалога — та же классификация, что у хода (`mcp_client.Tools._offered`).
+    Загрузку делает сама Studio, без карточки
     «Запустить»: «с подтверждением» — только явно включённая в диалоге (`mcp_tools_on`), иначе `CONFIRM`. Байты
     идут на сервер мимо Cleaner, поэтому при флажке «Веб только через Cleaner» (`cleaner_route.web_only`) веб-загрузка
     закрыта в любом диалоге, и через Cleaner тоже — `CLEANER`."""
-    tool = upload_tool(found)
     rules = mcp_sources.policy(item["id"]) if item["user_id"] is None else {}
     _, on = mcp_sources.tool_state(row["mcp_tools_off"])
     web_only = cleaner_route.web_only()
@@ -184,9 +182,9 @@ def _blocked(item, found, row, conn) -> "str | None":
     return refusal
 
 
-def _allowed(task, sid: int, stamp: str, found) -> bool:
+def _allowed(task, sid: int, stamp: str, *tools) -> bool:
     """Перед загрузкой — заново: сервер открыт учётке и включён, его адрес и ключ прежние, он в действующем наборе
-    диалога, `artifact_upload` не выключен в диалоге и предлагается при нынешних «Интернете» и подтверждении
+    диалога, инструменты загрузки не выключены и предлагаются при нынешних «Интернете» и подтверждении
     (`_blocked`), согласие на тот же stamp."""
     try:
         item = mcp_client.row(task.user_id, sid)
@@ -197,8 +195,8 @@ def _allowed(task, sid: int, stamp: str, found) -> bool:
     if row is None or not item["enabled"] or mcp_sources.stamp(item["secret_enc"]) != stamp:
         return False
     off, _ = mcp_sources.tool_state(row["mcp_tools_off"])
-    return (sid in mcp_sources.dialog_servers(task.user_id, row, task.conn) and UPLOAD not in off.get(sid, ())
-            and _blocked(item, found, row, task.conn) is None and _consent(row).get(str(sid)) == stamp)
+    return (sid in mcp_sources.dialog_servers(task.user_id, row, task.conn) and _consent(row).get(str(sid)) == stamp
+            and all(tool["name"] not in off.get(sid, ()) and _blocked(item, tool, row) is None for tool in tools))
 
 
 def _line(name: str, path: str, aid: str) -> str:
@@ -228,8 +226,10 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
     started, sent = clock.NOW(), 0
     for item, session, found, limit in targets:
         sid, server, stamp = item["id"], item["name"], mcp_sources.stamp(item["secret_enc"])
+        upload = upload_tool(found)
+        transfer = mcp_sections.artifact_transfer(found.tools)
         names = [f["name"] for f in files]
-        blocked = _blocked(item, found, row, task.conn)
+        blocked = _blocked(item, upload, row)
         if blocked is not None:                  # «Интернет» выключен, флажок Cleaner или «с подтверждением»
             notes.append({mcp_client.WEB_OFF: BLOCKED_WEB, CLEANER: BLOCKED_CLEANER}.get(blocked, BLOCKED_CONFIRM)
                          .format(chat_system.clean(server, 200)))
@@ -242,8 +242,7 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
                               "consent": {"server_id": sid, "files": names}})
             continue
         # имя файла — только серверу, чья схема `artifact_upload` его принимает
-        schema = upload_tool(found).get("inputSchema")
-        named = isinstance(schema, dict) and isinstance(schema.get("properties"), dict) and "name" in schema["properties"]
+        named = mcp_sections.accepts_name([upload])
         lines, broken, given = [], False, 0
         for f in files:
             if f["size"] > limit:
@@ -260,7 +259,7 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
             if sent + f["size"] > SYNC_BYTES or clock.NOW() - started > SYNC_SEC:
                 lines.append("- " + LEFT.format(chat_system.clean(f["name"], 200)))
                 continue
-            if not _allowed(task, sid, stamp, found):
+            if not _allowed(task, sid, stamp, upload):
                 lines.append("- " + CHANGED.format(chat_system.clean(f["name"], 200)))
                 continue
             try:
@@ -275,7 +274,10 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
                 continue
             try:
                 await session.ensure()
-                done = await mcp_sections.upload_artifact(session, data, f["mime"], f["name"] if named else None)
+                done = await mcp_sections.upload_artifact(
+                    session, data, f["mime"], f["name"] if named else None, transfer=transfer,
+                    allow_transfer=lambda: (access.tool_allowed(task.user_id, sid, transfer["name"])
+                                            and _allowed(task, sid, stamp, upload, transfer)))
             except HTTPException as exc:
                 steps.append({"kind": "mcp", "server": server, "tool": UPLOAD, "error": exc.detail["message"]})
                 broken = True
@@ -408,7 +410,7 @@ async def media_limit(uid: int, row) -> "int | None":
         try:
             found = await mcp_sources.catalog(session, mcp_sources.LIST_SEC)
             limit = limit_of(found)
-            return limit if limit is not None and _blocked(item, found, row, conn) is None else None
+            return limit if limit is not None and _blocked(item, upload_tool(found), row) is None else None
         except (HTTPException, TimeoutError):
             return None
         finally:

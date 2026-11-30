@@ -264,7 +264,7 @@ export function projectsPanel({ user, select, create }) {
       || (order === 'count' ? countOf(b) - countOf(a) : 0)
       || (order === 'modified' ? updatedOf(b) - updatedOf(a) : 0) || byName(a, b));
     const signature = JSON.stringify(sorted.map((item) =>
-      [item.id, item.name, item.role, item.member_count, item.id === current?.id, activity.get(item.id), countOf(item)]));
+      [item.id, item.name, item.inbox, item.role, item.member_count, item.id === current?.id, activity.get(item.id), countOf(item)]));
     if (signature === drawn) return;
     drawn = signature;
     rows.replaceChildren(...sorted.map((item) => {
@@ -281,8 +281,8 @@ export function projectsPanel({ user, select, create }) {
         'aria-current': item.id === current?.id ? 'page' : null, title: name },
       el('span', { class: 'code-project-heading' },
         el('span', { class: 'code-project-title' }, el('span', { class: 'code-project-name' }, name)),
-        ...badges, count ? el('span', { class: 'code-project-count', title: tr("Открыто вкладок: {0}", count) }, String(count)) : null,
-        item.inbox ? el('span', { class: 'code-project-pin project-inbox-pin', 'aria-hidden': 'true' }, icon('star')) : null),
+        ...badges, count ? el('span', { class: 'code-project-count', title: tr("Открыто вкладок: {0}", count) }, String(count)) : null),
+      item.inbox ? el('span', { class: 'project-system-label' }, tr("Служебный проект")) : null,
       updated ? el('span', { class: 'code-project-summary code-project-modified' }, dialogDateTime(updated)) : null,
       item.role || item.member_count ? el('span', { class: 'code-project-shared' }, tr("Общий доступ")) : null);
       link.addEventListener('click', (event) => {

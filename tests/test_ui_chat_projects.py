@@ -27,6 +27,7 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
     result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *drawer,
         ("wait", "document.querySelector('.project-list li:first-child[data-inbox] > .project-link')"
          " && document.querySelector('.project-history:not([hidden]) .chat-item')"),
+        ("eval", "system_label", "document.querySelector('.project-list [data-inbox] .project-system-label')?.innerText"),
         ("eval", "layout", """(() => {
           const panel = document.querySelector('#chats');
           const footer = panel.querySelector('.code-panel-footer');
@@ -57,6 +58,9 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
         *drawer, ("click", ".project-list [data-inbox] > a"),
         ("wait", "document.querySelector('.project-list [data-inbox] [aria-current=page]')"
          " && document.querySelector('.project-history:not([hidden]) .chat-item')"),
+        ("click", ".project-actions button:last-of-type"),
+        ("wait", "document.querySelector('#chat-project-editor[open] input[required]:disabled')"),
+        ("click", "#chat-project-editor .dialog-close"),
         ("click", f".project-history .chat-item[data-id='{cid}'] .chat-link"),
         ("wait", "document.querySelector('#chat-title')?.textContent === 'Старый диалог'"),
         ("eval", "reveal_actions", """(() => {
@@ -69,7 +73,7 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
         ("wait", "!document.querySelector('#choose-chat-project[open]')"
          " && document.querySelector('.project-list [aria-current=page] .code-project-name')?.textContent === 'Каталог'"),
         ("click", ".code-head .project-actions a[href^='#/myfiles']"),
-        ("wait", "document.querySelector('#myfiles-tabs [aria-selected=true]')?.textContent === 'Каталог'"),
+        ("wait", "document.querySelector('#myfiles-path [aria-current=location]')?.textContent === 'Каталог'"),
         ("eval", "upload", """(() => {
           const input = document.querySelector('#project-files-picker');
           const picked = new DataTransfer();
@@ -90,6 +94,7 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
         ("eval", "saved", "Object.entries(localStorage).find(([key]) => key.startsWith('studio-chat-project-sort:'))?.[1]"),
         ("eval", "fits", "document.documentElement.scrollWidth <= innerWidth")], width=width, mobile=mobile)
     assert not result.get("failed"), (result.get("failed"), result.get("where"), result.get("log"))
+    assert result["values"].get("system_label") == "Служебный проект"
     assert result["values"]["upload"] == 2 and result["values"]["fits"], result
     assert result["values"]["layout"] == {
         "footer": True, "left": True, "toolbar": ["Файлы", "Память", "Настройки"], "plus": True,

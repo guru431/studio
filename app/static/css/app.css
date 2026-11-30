@@ -407,6 +407,8 @@ button[data-mcp-state]:not(.pick-trigger)::after, .pick-trigger[data-mcp-state]:
 .myfiles-project-icon .ico { width: 17px; height: 17px; }
 .myfiles-project-caption { display: grid; min-width: 0; gap: var(--space-1); }
 .myfiles-project-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.myfiles-sort { margin-block: var(--space-4); }
+.myfiles-sort .input { width: auto; max-width: 100%; }
 .myfiles-selection { margin: var(--space-4) 0; }
 .myfiles-checkbox { flex: none; margin: 0; width: 20px; height: 20px; }
 .myfiles-item[data-selected] { border-color: var(--accent); background: var(--surface-2); }
@@ -2093,9 +2095,10 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-project-pin { flex: none; width: var(--h-sm); height: var(--h-sm); min-height: 0; }
 .code-project-pin[aria-pressed="true"] { color: var(--accent); }
 .code-project-pin[aria-pressed="true"] svg { fill: currentColor; }
-.code-project-shared { align-self: flex-start; flex: none; border-radius: var(--r-control);
+.code-project-shared, .project-system-label { align-self: flex-start; flex: none; border-radius: var(--r-control);
   padding: 1px var(--space-2); font-size: var(--fs-2xs); font-weight: 500; color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, var(--surface-1)); white-space: nowrap; }
+.project-system-label { justify-self: start; }
 .code-head > .code-project-shared { align-self: center; }
 .project-members { width: 360px; padding: var(--space-4); overflow: auto; }
 .project-members h3 { margin-top: 0; overflow-wrap: anywhere; }
@@ -2326,8 +2329,6 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .project-actions .chip { text-decoration: none; }
 .project-list .code-project-heading { min-height: var(--h-sm); }
 .project-list [data-inbox] { position: sticky; top: 0; z-index: 1; background: var(--surface-side); }
-.project-inbox-pin { display: grid; place-items: center; color: var(--accent); }
-.project-inbox-pin .ico { width: 16px; height: 16px; fill: currentColor; }
 .project-history { max-width: none; gap: 0; min-height: 0; overflow-y: auto; }
 .project-description { margin: 0 0 var(--space-6); white-space: pre-wrap; overflow-wrap: anywhere; }
 .project-conversation { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }

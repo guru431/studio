@@ -1,6 +1,7 @@
 """«Мои файлы» в настоящем браузере (my-files.js, my_files.py): кнопка рельса и сервер с `studio/files`,
 загрузка кусками, папка, «Ссылка на сутки»; ссылка `/f#<token>` открывается в чистом контексте браузера без входа."""
 import base64
+import json
 
 import pytest
 import media
@@ -216,6 +217,8 @@ def test_project_grid_folder_import_and_mixed_selection(browser, live, tmp_path_
         ("wait", "document.querySelector('#myfiles-none')"),
         ("click", '#myfiles-tabs [data-sid="projects"]'),
         ("wait", "document.querySelectorAll('#myfiles-projects button').length === 2"),
+        ("eval", "system_labels", "[...document.querySelectorAll('#myfiles-projects .project-system-label')]"
+         ".map(label => [label.closest('button').title, label.innerText])"),
         ("eval", "columns", "getComputedStyle(document.querySelector('#myfiles-projects')).gridTemplateColumns.split(' ').length"),
         ("screenshot", str(tmp_path_factory.getbasetemp() / f"my-files-projects-{width}.png")),
         ("click", '#myfiles-project-gallery button[aria-label="Сортировка проектов"]'),
@@ -253,6 +256,7 @@ def test_project_grid_folder_import_and_mixed_selection(browser, live, tmp_path_
         ("wait", "document.querySelector('#myfiles-project-gallery:not([hidden])')")],
         width=width, mobile=width == 320)
     assert not r.get("failed"), r
+    assert r["values"]["system_labels"] == [["Без проекта", "Служебный проект"]]
     assert r["values"]["pathGap"] >= 8
     created, modified = r["values"]["folderDates"]
     assert created.startswith("Создано: ") and modified.startswith("Изменено: ") and "—" not in created + modified
@@ -266,6 +270,34 @@ def test_project_grid_folder_import_and_mixed_selection(browser, live, tmp_path_
     assert r["values"]["selected"] == r["values"]["ids"] == 2
     assert r["values"]["directoryPicker"] and r["values"]["picked"] == 1
     assert not problems(r), problems(r)
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_project_files_sort_by_name_size_and_both_dates(browser, live, width):
+    login = f"file-sort-{width}"
+    uid = live.add_user(login)
+    for name, size, created, mtime in [("a.txt", 9, 3, 1), ("b.txt", 1, 1, 2), ("c.txt", 4, 2, None)]:
+        mid = media.save(uid, b"x" * size, "text/plain", name)
+        live_sql(live, "INSERT INTO chat_project_files(id, project_id, user_id, name, name_key, media_id, created, mtime)"
+                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (mid, f"inbox-{uid}", uid, name, name, mid, created, mtime))
+    order = "[...document.querySelectorAll('#myfiles-list .myfiles-item')].map(row => row.dataset.name).join(',')"
+    steps = []
+    for field, direction, names in [("name", "desc", "c.txt,b.txt,a.txt"), ("size", "asc", "b.txt,c.txt,a.txt"),
+                                    ("created", "desc", "a.txt,c.txt,b.txt"), ("mtime", "asc", "a.txt,b.txt,c.txt"),
+                                    ("mtime", "desc", "b.txt,a.txt,c.txt")]:
+        steps.extend([("eval", f"{field}_{direction}", f"""(() => {{
+          const sort = document.querySelector('#myfiles-sort');
+          sort.value = '{field}';
+          document.querySelector('#myfiles-sort-direction').value = '{direction}';
+          sort.dispatchEvent(new Event('change', {{bubbles: true}}));
+        }})()"""), ("wait", f"({order}) === {json.dumps(names)}")])
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), ("click", "#myfiles-open"),
+        ("click", f'#myfiles-projects [data-project="inbox-{uid}"]'),
+        ("wait", f"({order}) === 'a.txt,b.txt,c.txt'"), *steps,
+        ("eval", "fits", "document.documentElement.scrollWidth <= innerWidth")],
+        width=width, mobile=width == 320)
+    assert not result.get("failed"), result
+    assert result["values"]["fits"] and not problems(result), problems(result)
 
 
 def test_audio_results_are_identified_by_their_recording_and_spoken_text(browser, live):

@@ -31,6 +31,20 @@ function folderFacts({ size, files, folders }) {
     Number.isSafeInteger(folders) ? tr("Подпапок: {0}", folders.toLocaleString(locale())) : null];
 }
 
+function sortFileEntries(entries, { sort, direction }) {
+  const collator = new Intl.Collator(locale(), { numeric: true, sensitivity: 'base' });
+  const nameOf = (entry) => entry.dir && entry.from_chat ? tr("Файлы диалогов") : entry.name;
+  const byName = (a, b) => collator.compare(nameOf(a), nameOf(b));
+  const sign = direction === 'asc' ? 1 : -1;
+  return [...entries].sort((a, b) => {
+    if (a.dir !== b.dir) return a.dir ? -1 : 1;
+    if (sort === 'name') return sign * byName(a, b);
+    const left = a[sort], right = b[sort];
+    if (Number.isFinite(left) !== Number.isFinite(right)) return Number.isFinite(left) ? -1 : 1;
+    return (Number.isFinite(left) ? sign * (left - right) : 0) || byName(a, b);
+  });
+}
+
 /** Скачивание по адресу службы: ответ — вложением, страница остаётся на месте. */
 function fetchFile(url, name) {
   const link = el('a', { href: url, download: name, rel: 'noopener', hidden: true });
@@ -105,6 +119,21 @@ export function mount(view, ctx) {
   const projectGallery = el('section', { id: 'myfiles-project-gallery', hidden: trash },
     el('div', { class: 'myfiles-project-head' }, el('h2', {}, tr("Проекты")),
       el('div', { class: 'row' }, searchProjects, sortProjects, createProject)), projectSearch, projectGrid);
+  const sortField = el('select', { class: 'input', id: 'myfiles-sort', 'aria-label': tr("Сортировка файлов") },
+    el('option', { value: 'name' }, tr("По имени")),
+    el('option', { value: 'size' }, tr("По размеру")),
+    el('option', { value: 'created' }, tr("По дате создания / загрузки")),
+    el('option', { value: 'mtime' }, tr("По дате изменения")));
+  const sortDirection = el('select', { class: 'input', id: 'myfiles-sort-direction', 'aria-label': tr("Порядок сортировки") },
+    el('option', { value: 'asc' }, tr("По возрастанию")),
+    el('option', { value: 'desc' }, tr("По убыванию")));
+  const sortFiles = el('div', { class: 'row myfiles-sort', hidden: true }, sortField, sortDirection);
+  let fileOrder = null;
+  sortFiles.addEventListener('change', () => {
+    fileOrder = { sort: sortField.value, direction: sortDirection.value };
+    say('');
+    load();
+  });
   const list = el('ul', { class: 'agents myfiles-list', id: 'myfiles-list' });
   const choices = new Map();
   let selecting = false;
@@ -174,7 +203,7 @@ export function mount(view, ctx) {
   const linksBox = el('section', { hidden: trash },
     el('h2', {}, tr("Мои ссылки")),
     el('p', { class: 'muted small' }, tr("Ссылка открывает один файл без входа в Студию и действует сутки.")), links);
-  const browser = el('div', { id: 'myfiles-browser', hidden: !trash }, crumbs, toolbar, projectToolbar, selectionBar,
+  const browser = el('div', { id: 'myfiles-browser', hidden: !trash }, crumbs, toolbar, projectToolbar, sortFiles, selectionBar,
     fresh, studioTrash, list, more, linksBox);
   const trashLink = el('a', { class: 'btn btn-sm', id: trash ? 'myfiles-back' : 'myfiles-trash',
     href: trash ? '#/myfiles' : '#/myfiles?trash=1' }, icon(trash ? 'prev' : 'trash'),
@@ -349,9 +378,10 @@ export function mount(view, ctx) {
     projectGrid.replaceChildren(...items.map((item) => {
       const name = projectName(item);
       const card = button('', { class: 'myfiles-project-card', 'data-project': item.id, title: name }, () => openProject(item));
+      const detail = item.inbox ? el('span', { class: 'project-system-label' }, tr("Служебный проект"))
+        : item.created ? el('span', { class: 'muted small' }, dateOnly(item.created, { day: 'numeric', month: 'short' })) : null;
       card.append(el('span', { class: 'myfiles-project-icon' }, icon('project')),
-        el('span', { class: 'myfiles-project-caption' }, el('span', { class: 'myfiles-project-name' }, name),
-          !item.inbox && item.created ? el('span', { class: 'muted small' }, dateOnly(item.created, { day: 'numeric', month: 'short' })) : null));
+        el('span', { class: 'myfiles-project-caption' }, el('span', { class: 'myfiles-project-name' }, name), detail));
       return el('li', {}, card);
     }));
     if (!items.length && !createProject.disabled) projectGrid.append(el('li', { class: 'muted' }, tr("Проекты не найдены")));
@@ -566,9 +596,15 @@ export function mount(view, ctx) {
     const gallery = state.sid === 'projects' && !project;
     const linkList = state.sid === 'links';
     const remote = !local && !project && !gallery && !linkList;
+    const paginated = local || folder() === 'chats';
+    const order = fileOrder || (paginated ? { sort: 'created', direction: 'desc' } : { sort: 'name', direction: 'asc' });
+    sortFiles.hidden = trash || gallery || linkList;
+    sortField.value = order.sort;
+    sortDirection.value = order.direction;
     if (!after) {
       visible.disconnect();
       list.replaceChildren();
+      next = null;
       more.hidden = true;
       choices.clear();
       selecting = false;
@@ -602,15 +638,16 @@ export function mount(view, ctx) {
       result = trash
         ? { entries: await api('POST', `${base()}/trash`, {}, { signal }) }
         : project ? await api('GET', `${projectBase()}?${new URLSearchParams({
-          ...(folder() ? { parent: folder() } : {}), ...(after ? { after } : {}) })}`, undefined, { signal })
+          ...order, ...(folder() ? { parent: folder() } : {}), ...(after ? { after } : {}) })}`, undefined, { signal })
         : await api('POST', `${base()}/list?${new URLSearchParams({
-          ...(after ? { after } : {}), ...(server()?.section ? { section: server().section } : {}) })}`, { path: state.path }, { signal });
+          ...order, ...(after ? { after } : {}), ...(server()?.section ? { section: server().section } : {}) })}`, { path: state.path }, { signal });
     } catch (err) {
       if (!signal.aborted && version === loadVersion) say(words(err), 'error');
       return;
     }
     if (signal.aborted || version !== loadVersion) return;
-    const rows = result.entries.map((entry) => {
+    const entries = fileOrder && !paginated && !trash ? sortFileEntries(result.entries, fileOrder) : result.entries;
+    const rows = entries.map((entry) => {
       const row = project ? projectRow(entry) : local ? studioRow(entry) : trash ? trashRow(entry) : entryRow(entry);
       return trash || entry.from_chat ? row : selectable(row, remote ? { ...entry, path: join(state.path, entry.name) } : entry);
     });

@@ -20,6 +20,7 @@ from test_chat_shares import create as create_share, unlock as unlock_share
 from test_chat_web import call
 from test_mcp import TOKEN as MCP_KEY, URL as MCP_URL
 from test_mcp_dialog import name_of
+from test_mcp_sections import ARTIFACT, receive_chunks
 from test_shared_integrations import add_models
 
 pytestmark = pytest.mark.usefixtures("no_pings")
@@ -30,7 +31,7 @@ NOTE = "Секретные заметки о сделке"
 
 
 def server(studio, path="/mcp", *, limit=10 << 20, marked=True, fail_upload=False, on_upload=None, upload_path=None,
-           document_reply=None):
+           document_reply=None, chunked=False):
     """Мок MCP с `artifact_upload` (с пометкой `studio/chat-files` и пределом `limit`) и инструментом `make`, чей
     результат — файл ART; содержимое файла — по пути передачи с диапазонами; `upload_path` — путь загруженного
     файла в ответе (иначе `/data/in/<n>`). Итог — вызовы (метод, параметры)."""
@@ -43,6 +44,8 @@ def server(studio, path="/mcp", *, limit=10 << 20, marked=True, fail_upload=Fals
     tools = [upload, {"name": "make", "description": "make a file", "inputSchema": {"type": "object"}}]
     if document_reply is not None:
         tools[1]["name"] = "create_docx"
+    if chunked:
+        tools.append({"name": "artifact_prepare_upload", "inputSchema": {"type": "object"}})
 
     async def handler(request):
         if request.method == "DELETE":
@@ -61,10 +64,14 @@ def server(studio, path="/mcp", *, limit=10 << 20, marked=True, fail_upload=Fals
         elif params.get("name") == "artifact_upload":
             if on_upload is not None:
                 on_upload()
+            if chunked:
+                return httpx.Response(413)
             n = sum(1 for m, p in calls if p.get("name") == "artifact_upload")
             result = ({"isError": True, "content": [{"type": "text", "text": "disk full"}]} if fail_upload else
                       {"content": [{"type": "text", "text": "ok"}],
                        "structuredContent": {"id": "art_" + f"{n:032x}", "path": upload_path or f"/data/in/{n}"}})
+        elif params.get("name") == "artifact_prepare_upload":
+            result = {"structuredContent": {"id": ARTIFACT, "chunk_size": 1 << 20}}
         elif document_reply is not None:
             result = {"content": [{"type": "text", "text": document_reply}]}
         else:
@@ -259,6 +266,26 @@ def test_upload_follows_internet_and_confirm_policy(studio):
 
 
 # ---- согласие ---------------------------------------------------------------------------------------------
+
+def test_chat_requires_current_consent_before_chunk_transfer(studio):
+    revoke = []
+    sid, calls = setup(studio, chunked=True, on_upload=lambda: revoke and revoke.pop()())
+    cid = new_chat(studio)
+    completed = receive_chunks(studio.gw)
+    with_note(studio, cid)
+    assert not uploads(calls) and not completed
+
+    consent(studio, cid, sid)
+    revoke.append(lambda: state.DB.execute("UPDATE chats SET mcp_file_consent = '{}' WHERE id = ?", (cid,)))
+    with_note(studio, cid)
+    assert len(uploads(calls)) == 1 and not completed
+    assert not any(params.get("name") == "artifact_prepare_upload" for _, params in calls)
+
+    consent(studio, cid, sid)
+    with_note(studio, cid)
+    assert completed and all(data == NOTE.encode() for data in completed)
+    assert ARTIFACT in system(studio)
+
 
 def test_no_upload_without_dialog_consent(studio):
     make_user(studio, "admin", is_admin=True)
