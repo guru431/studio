@@ -728,7 +728,10 @@ async def _check_heading(job: Job, png: bytes, text: str, start) -> str:
     if crop is None:
         return text
     try:
-        result = await _page_text(job, crop, PROMPT if job.conn.s06 else RETRY_PROMPT, wait=False)
+        if job.mcp_source is None:
+            result = await _page_text(job, crop, PROMPT if job.conn.s06 else RETRY_PROMPT, wait=False)
+        else:
+            result = await _mcp_page(job, crop)
     except OcrError:
         return text
     _check(job)
@@ -775,25 +778,26 @@ async def _recognize_pages(job: Job, row) -> str:
         elif await asyncio.to_thread(ocr_render.is_blank, png):
             page_state, text, why = "blank", None, None
         else:
+            # Превью и координаты экспорта относятся к исходному растру страницы.
+            png = await asyncio.to_thread(ocr_render.deskew, png)
+            _check(job)
             if job.mcp_source is None:
-                # Превью и координаты экспорта относятся к исходному растру страницы.
-                png = await asyncio.to_thread(ocr_render.deskew, png)
-                _check(job)
                 await _card(job)
             job.stage = f"распознаю · стр. {n - first + 1} из {row['pages']}"
             _store(job)
             try:
                 if job.mcp_source is None:
                     text, why, retries = await _checked_page(job, png, retries)
-                    if check_heading and text and (start := ocr_quality.heading(text)):
-                        check_heading = False
-                        corrected = await _check_heading(job, png, text, start)
-                        if corrected != text:
-                            original, text = text, corrected
-                    if text and why:
-                        fresh.add(n)
                 else:
-                    text, why = await _mcp_page(job, png), None
+                    text = await _mcp_page(job, png)
+                    why = await asyncio.to_thread(ocr_quality.text_warning, text)
+                if check_heading and text and (start := ocr_quality.heading(text)):
+                    check_heading = False
+                    corrected = await _check_heading(job, png, text, start)
+                    if corrected != text:
+                        original, text = text, corrected
+                if text and why:
+                    fresh.add(n)
                 page_state = "failed" if text is None else "done"
             except PageFailed as e:
                 page_state, text, why = "failed", None, str(e)
