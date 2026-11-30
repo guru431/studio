@@ -16,6 +16,7 @@ from browser import CHROMIUM_ARGS, find_browser, run_playwright
 from test_cleaner_contract import MANUAL_KEY, cleaner_server
 from test_cleaner_oidc import CLIENT_SECRET, signing_key
 from test_ui_browser import READY, browser, live, problems, set_value, signin
+from test_ui_design_tokens import engine, shell  # noqa: F401
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
 
@@ -370,21 +371,24 @@ def test_cleaner_personal_settings(browser, live, cleaner_server, monkeypatch, w
     assert not problems(result), problems(result)
 
 
-@pytest.mark.parametrize("width", [320, 1280])
+@pytest.mark.parametrize("engine,width", [("chromium", 320), ("chromium", 1280), ("webkit", 320)], indirect=["engine"])
 @pytest.mark.parametrize("local", [False, True])
-def test_cleaner_review_edit_restore_and_copy(browser, live, cleaner_server, monkeypatch, width, tmp_path, local):
+def test_cleaner_review_edit_restore_and_copy(engine, live, cleaner_server, monkeypatch, width, tmp_path, local):
+    from playwright.sync_api import expect
+
     url, real, _ = cleaner_server
     port = httpx.URL(url).port
     original = live.gw.handler
 
-    def forward(request):
+    async def forward(request):
         if request.url.port != port:
             return original(request)
-        response = real.request(request.method, str(request.url), headers=request.headers, content=request.content)
+        response = await asyncio.to_thread(real.request, request.method, str(request.url),
+                                           headers=request.headers, content=request.content)
         return httpx.Response(response.status_code, headers=response.headers, content=response.content)
 
     monkeypatch.setattr(state.HTTP._transport, "handler", forward)
-    login = f"cleaner-{width}-{'local' if local else 'cloud'}"
+    login = f"cleaner-{engine.browser_type.name}-{width}-{'local' if local else 'cloud'}"
     uid = live.add_user(login)
     connection = db.connect(live.db_path)
     try:
@@ -397,43 +401,59 @@ def test_cleaner_review_edit_restore_and_copy(browser, live, cleaner_server, mon
         connection.execute("INSERT INTO section_defaults VALUES (?, 'chat', ?, 'protected-model')", (uid, cid))
     finally:
         connection.close()
-    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
-        ("wait", "document.querySelector('#chat-input') && !document.querySelector('#send').disabled"),
-        set_value("#chat-input", "Почта ivan@contoso.ru, проект Северное сияние"), ("click", "#send"),
-        ("wait", "document.querySelector('#cleaner-preview-dialog[open]')"),
-        ("eval", "preview", "document.querySelector('.cleaner-preview-text').textContent"),
-        ("eval", "notSent", "!document.querySelector('.msg.assistant')"),
-        ("click", "#cleaner-edit summary"), set_value("#cleaner-fragment", "Северное сияние"),
-        ("click", "#cleaner-mask"),
-        ("wait", "document.querySelector('.cleaner-preview-text')?.textContent.includes('<TERM_1>')"),
-        ("eval", "fixed", "document.querySelector('.cleaner-preview-text').textContent"),
-        *([("click", "#cleaner-local"),
-           ("wait", "document.querySelector('#cleaner-confirm')?.textContent.includes('оригиналы')"),
-           ("eval", "localPreview", "document.querySelector('#cleaner-preview-dialog').textContent")]
-          if local else []),
-        ("eval", "fits", "document.documentElement.scrollWidth <= innerWidth && document.querySelector('#cleaner-preview-dialog').scrollWidth <= document.querySelector('#cleaner-preview-dialog').clientWidth"),
-        ("screenshot", str(tmp_path / f"cleaner-review-{width}.png")), ("click", "#cleaner-confirm"),
-        ("wait", "document.querySelector('.msg-cleaner-view')"),
-        ("eval", "restored", "document.querySelector('.msg.assistant .md')?.textContent || document.querySelector('#messages').textContent"),
-        ("click", ".msg-cleaner-view"),
-        ("eval", "raw", "document.querySelector('#messages').textContent"),
-        # 02:F2: «Очищенная копия» и у своего сообщения — без обращения к модели
-        ("click", ".msg.user .msg-cleaner-copy"), ("wait", "document.querySelector('#cleaner-copy-dialog[open]')"),
-        ("eval", "userCopy", "document.querySelector('.cleaner-copy-text').value"),
-        ("click", "#cleaner-copy-dialog .dialog-close"), ("wait", "!document.querySelector('#cleaner-copy-dialog')"),
-        ("click", ".msg.assistant .msg-cleaner-copy"), ("wait", "document.querySelector('#cleaner-copy-dialog[open]')"),
-        ("eval", "copy", "document.querySelector('.cleaner-copy-text').value"),
-    ], width=width, mobile=width == 320)
-    assert not result.get("failed"), result
-    values = result["values"]
-    assert "ivan@contoso.ru" not in values["preview"] and "<EMAIL_1>" in values["preview"]
-    assert values["notSent"] and values["fits"]
-    assert "Северное сияние" not in values["fixed"] and "<TERM_1>" in values["fixed"]
-    assert ("Локально: ivan@contoso.ru" if local else "Ответ ivan@contoso.ru") in values["restored"]
-    if local:
-        assert "ivan@contoso.ru" in values["localPreview"] and "127.0.0.1:30000" in values["localPreview"]
-    else:
-        assert "Ответ <EMAIL_1>" in values["raw"]
-    assert "ivan@contoso.ru" not in values["copy"]
-    assert values["userCopy"].startswith("Почта ") and "ivan@contoso.ru" not in values["userCopy"]
-    assert not problems(result), problems(result)
+    signed = httpx.post(live.url + "/login", data={"login": login, "password": "password-123"})
+    assert signed.status_code == 303
+    cookie = "; ".join(f"{key}={value}" for key, value in signed.cookies.items())
+    context, page = shell(engine, live, cookie, width=width, height=568 if width == 320 else 900,
+                          touch=width == 320, locale="ru-RU")
+    with context:
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+
+        def tap(selector):
+            target = page.locator(selector)
+            if width == 320:
+                target.tap()
+            else:
+                target.click()
+
+        tap("#chat-new")
+        page.locator("#chat-input").fill("Почта ivan@contoso.ru, проект Северное сияние")
+        tap("#send")
+        preview = page.locator("#cleaner-preview-dialog")
+        text = preview.locator(".cleaner-preview-text")
+        expect(preview).to_be_visible()
+        expect(text).to_contain_text("<EMAIL_1>")
+        expect(text).not_to_contain_text("ivan@contoso.ru")
+        expect(page.locator(".msg.assistant")).to_have_count(0)
+        tap("#cleaner-edit summary")
+        page.locator("#cleaner-fragment").fill("Северное сияние")
+        tap("#cleaner-mask")
+        expect(text).to_contain_text("<TERM_1>")
+        expect(text).not_to_contain_text("Северное сияние")
+        if local:
+            tap("#cleaner-local")
+            expect(page.locator("#cleaner-confirm")).to_contain_text("оригиналы")
+            expect(preview).to_contain_text("ivan@contoso.ru")
+            expect(preview).to_contain_text("127.0.0.1:30000")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert preview.evaluate("el => el.scrollWidth <= el.clientWidth")
+        page.screenshot(path=str(tmp_path / f"cleaner-review-{width}.png"))
+        tap("#cleaner-confirm")
+        answer = page.locator(".msg.assistant .md")
+        expect(answer).to_contain_text("Локально: ivan@contoso.ru" if local else "Ответ ivan@contoso.ru")
+        tap(".msg-cleaner-view")
+        if not local:
+            expect(answer).to_contain_text("Ответ <EMAIL_1>")
+
+        # «Очищенная копия» доступна и для своего сообщения.
+        copy = page.locator("#cleaner-copy-dialog[open] .cleaner-copy-text")
+        tap(".msg.user .msg-cleaner-copy")
+        expect(copy).to_have_value(re.compile(r"^Почта "))
+        expect(copy).not_to_have_value(re.compile("ivan@contoso.ru"))
+        tap("#cleaner-copy-dialog .dialog-close")
+        tap(".msg.assistant .msg-cleaner-copy")
+        expect(copy).to_be_visible()
+        expect(copy).not_to_have_value(re.compile("ivan@contoso.ru"))
+        assert not problems({"log": errors}), errors

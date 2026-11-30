@@ -77,7 +77,7 @@ function stepNode(s) {
     if (names.length) li.append(el('ul', { class: 'shared-files' }, ...names.map((name) => el('li', {}, partText(name)))));
   } else if (s.kind === 'ask') li.append(s.question ? tr("Вопрос: «{0}»", partText(s.question)) : tr("Вопрос модели"));
   else if (s.kind === 'knowledge') {
-    li.append(s.query ? tr("Знания: «{0}»", partText(s.query)) : tr("Знания"));
+    li.append(s.auto ? tr("Знания диалога") : s.query ? tr("Знания: «{0}»", partText(s.query)) : tr("Знания"));
     const sources = (Array.isArray(s.sources) ? s.sources : []).filter((x) => typeof x === 'string' && x);
     if (sources.length) li.append(el('span', { class: 'muted' }, ` · ${sources.join(', ')}`));
   } else if (s.kind === 'duplicate') li.append(tr("Повтор пропущен: {0}", partText(s.tool)));

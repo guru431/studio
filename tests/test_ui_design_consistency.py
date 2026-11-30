@@ -47,6 +47,7 @@ READY = {
 #: Инструменты проекта «Агентов» (Git, «Файлы», «Чат») на телефоне переносятся отдельным рядом под шапку — это ряд
 #: инструментов, как `.split-toolbar` у разделов, и в высоту шапки он не входит. У групп на телефоне
 #: замеряем строку вкладок, под верхним рядом действий и значков оболочки.
+#: У «Проектов» на узком экране название занимает отдельную строку под значками оболочки.
 MEASURE = """() => {
   const view = document.querySelector('#view');
   const shown = e => { if (!e.getClientRects().length) return false;
@@ -61,6 +62,11 @@ MEASURE = """() => {
     if (innerWidth <= 760 && head.matches('.group-head')) {
       return head.querySelector('.section-tabs').getBoundingClientRect().height;
     }
+    const projectTitle = head.closest('.project-workspace') && head.querySelector('.code-place');
+    const projectsToggle = head.querySelector('#chats-toggle');
+    if (projectTitle && projectsToggle && shown(projectsToggle)
+        && projectTitle.getBoundingClientRect().top >= projectsToggle.getBoundingClientRect().bottom)
+      return projectTitle.getBoundingClientRect().height;
     const line = head.querySelector(':scope > .code-location'),
       tools = head.querySelector(':scope > .code-project-tools');
     if (line && tools && shown(tools) && tools.getBoundingClientRect().top >= line.getBoundingClientRect().bottom)
@@ -148,6 +154,21 @@ def test_head_is_one_line_and_title_is_whole(measured, section, width, lang):
     assert head, section
     title = head["title"]
     assert head["height"] <= 56 and (title is None or title[1] <= title[2]), head
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"], indirect=True)
+@pytest.mark.parametrize("lang,caption", [("ru", "Без проекта"), ("en", "No project")])
+def test_project_heading_at_large_font(engine, live, studio, lang, caption):
+    context, page = shell(engine, live, studio["cookie"], width=320, height=568, touch=True, route="#/chat",
+                          init=f"localStorage.setItem('studio-language', '{lang}');"
+                               "localStorage.setItem('studio-font-size', '150');")
+    with context:
+        page.get_by_role("heading", name=caption).wait_for()
+        assert page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--font-scale')") == "1.5"
+        heading = page.evaluate(MEASURE)
+        assert heading["head"]["title"][0] == caption
+        assert heading["head"]["title"][1] <= heading["head"]["title"][2], heading["head"]
+        assert heading["scroll"][0] <= heading["scroll"][1], heading["scroll"]
 
 
 @CHROMIUM
