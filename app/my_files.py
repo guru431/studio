@@ -26,6 +26,7 @@ import math
 import re
 import secrets
 from types import SimpleNamespace
+from typing import Literal
 from urllib.parse import quote, unquote
 import uuid
 
@@ -337,37 +338,49 @@ SELECT m.id, m.download_name, m.mime, m.size, m.created, m.rel_path, MIN(f.secti
 FROM files f
 JOIN media m ON m.id = f.id AND m.user_id = :uid
 {where}
-GROUP BY m.id ORDER BY m.created DESC, m.id DESC LIMIT :limit
+GROUP BY m.id ORDER BY {order} LIMIT :limit
 """
 STUDIO_PAGE = 100
 STUDIO_DELETE_ROUTES = {"photo": "images", "video": "videos", "speech": "speeches", "transcribe": "transcripts",
                         "ocr": "ocr", "translate": "translate"}
 STUDIO_SECTIONS = tuple(STUDIO_DELETE_ROUTES)
+FileSort = Literal["name", "size", "created", "mtime"]
+SortDirection = Literal["asc", "desc"]
+MEDIA_SORT_COLUMNS = {"name": "casefold(m.download_name)", "size": "m.size", "created": "m.created", "mtime": "m.created"}
 
 
-def studio_files(uid, *, after="", mid="", section="", project_id=None, limit=STUDIO_PAGE):
+def media_file_order(sort: FileSort, direction: SortDirection) -> tuple[str, str, str]:
+    """SQL-поле и порядок для файлов `media m`. У этих файлов известна одна дата, `created`."""
+    key = MEDIA_SORT_COLUMNS[sort]
+    order, after = ("ASC", ">") if direction == "asc" else ("DESC", "<")
+    return key, f"{key} {order}, m.id {order}", after
+
+
+def studio_files(uid, *, after="", mid="", section="", project_id=None, limit=STUDIO_PAGE,
+                 sort: FileSort = "created", direction: SortDirection = "desc"):
+    key, order, later = media_file_order(sort, direction)
     filters = []
     args = {"uid": uid, "limit": limit, "section": section}
     if mid:
         filters.append("m.id = :mid")
         args["mid"] = mid
     elif after:
-        cursor = state.DB.execute("SELECT created FROM media WHERE user_id = ? AND id = ?", (uid, after)).fetchone()
+        cursor = state.DB.execute(f"SELECT {key} FROM media m WHERE m.user_id = ? AND m.id = ?", (uid, after)).fetchone()
         if cursor is None:
             raise _not_found()
-        filters.append("(m.created, m.id) < (:created, :after)")
-        args.update(created=cursor[0], after=after)
+        filters.append(f"({key}, m.id) {later} (:value, :after)")
+        args.update(value=cursor[0], after=after)
     if section:
         filters.append("f.section = :section")
     if project_id:
         filters.append("f.project_id = :project")
         args["project"] = project_id
     where = "WHERE " + " AND ".join(filters) if filters else ""
-    return state.DB.execute(STUDIO_FILES.format(where=where), args).fetchall()
+    return state.DB.execute(STUDIO_FILES.format(where=where, order=order), args).fetchall()
 
 
-def studio_file_entries(uid, after, section=""):
-    rows = studio_files(uid, after=after, section=section, limit=STUDIO_PAGE + 1)
+def studio_file_entries(uid, after, section="", *, sort: FileSort = "created", direction: SortDirection = "desc"):
+    rows = studio_files(uid, after=after, section=section, limit=STUDIO_PAGE + 1, sort=sort, direction=direction)
     entries = []
     route = STUDIO_DELETE_ROUTES.get(section)
     for row in rows[:STUDIO_PAGE]:
@@ -430,11 +443,12 @@ async def storage(uid) -> list:
 
 
 @router.post("/{sid}/list")
-async def list_files(sid: int, body: PathIn, request: Request, after: str = "", section: str = ""):
+async def list_files(sid: int, body: PathIn, request: Request, after: str = "", section: str = "",
+                     sort: FileSort = "created", direction: SortDirection = "desc"):
     if sid == 0:
         if body.path or (after and not ID_RE.fullmatch(after)):
             raise _not_found()
-        return studio_file_entries(request.state.user.id, after, section)
+        return studio_file_entries(request.state.user.id, after, section, sort=sort, direction=direction)
     path = _path(body.path, root=True)
     async with _server(request, sid) as (session, _):
         listed = _listing(await _post(session, "list", {"path": path}, LIST_MAX), path)

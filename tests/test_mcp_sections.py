@@ -13,16 +13,46 @@ from PIL import Image
 import pytest
 
 import mcp_sections
+import mcp_sources
 import media
+import ocr_render
 import state
 from conftest import add_gateway, make_user, signin
 from fakes import MP4, PNG_REAL, WAV_FAKE
 from http_checks import wait_http_state
+from scans import scan_pdf
 from test_mcp import TOKEN, URL, add
 
 JOB = "job_" + "1" * 32
 ARTIFACT = "art_" + "2" * 32
 PATH = f"/artifacts/{ARTIFACT}/content"
+
+
+def receive_chunks(gateway):
+    received = bytearray()
+    completed = []
+    complete_path = f"/artifacts/{ARTIFACT}/complete"
+    total = 0
+
+    async def transfer(request):
+        nonlocal total
+        assert request.headers["authorization"] == f"Bearer {TOKEN}"
+        if request.method == "PATCH":
+            header = request.headers["content-range"]
+            start, end = len(received), len(received) + len(request.content)
+            if not start:
+                total = int(header.split("/")[-1])
+            assert header == f"bytes {start}-{end - 1}/{total}"
+            received.extend(request.content)
+            return httpx.Response(200, json={"id": ARTIFACT, "received": end})
+        assert request.url.path == complete_path and request.method == "POST"
+        assert len(received) == total and json.loads(request.content) == {"sha256": hashlib.sha256(received).hexdigest()}
+        completed.append(bytes(received))
+        received.clear()
+        return httpx.Response(200, json={"id": ARTIFACT, "ready": True})
+
+    gateway.on.update({PATH: transfer, complete_path: transfer})
+    return completed
 
 
 def service(gateway, *, image=PNG_REAL, uploads=False, clone_models=False, limits=False, broken_schema=False,
@@ -206,7 +236,7 @@ def test_transcription_uses_chunk_transfer_only_when_mcp_advertises_it(studio, m
     payload = {"tool": "audio_transcribe", "files": {"artifact_id": {
         "data": base64.b64encode(raw).decode(), "mime_type": "audio/wav", "name": "Audio.wav"}}}
     calls = service(studio.gw, uploads=True, named_upload=True, upload_rejected=True, upload_transfer=advertised)
-    monkeypatch.setattr(mcp_sections, "ASR_UPLOAD_CHUNK", 16, raising=False)
+    monkeypatch.setattr(mcp_sections, "ARTIFACT_UPLOAD_CHUNK", 16)
     chunks = bytearray()
     complete_path = f"/artifacts/{ARTIFACT}/complete"
 
@@ -233,6 +263,49 @@ def test_transcription_uses_chunk_transfer_only_when_mcp_advertises_it(studio, m
     else:
         assert result.status_code == 413 and result.json()["detail"]["code"] == "too_big"
         assert [name for name, _ in calls] == ["artifact_upload"] and not chunks
+
+
+def test_scan_retry_uploads_stored_pages_in_chunks_after_inline_rejection(studio, monkeypatch):
+    monkeypatch.setattr(ocr_render, "MAX_SIDE", 384)
+    sid = add(studio)
+    calls = service(studio.gw, uploads=True, upload_rejected=True)
+    selection = quote(json.dumps({"server_id": sid, "tool": "document_read"}))
+    response = studio.c.post("/api/ocr", headers={"x-studio-mcp": selection},
+                             files={"file": ("scan.pdf", scan_pdf("ink", "ink", "ink", "ink"), "application/pdf")})
+    assert response.status_code == 202, response.text
+    route = f"/api/ocr/{response.json()['id']}"
+    failed = wait_http_state(studio, route, {"done"})
+    assert failed["failed_pages"] == 4
+    assert [name for name, _ in calls] == ["artifact_upload"] * 4
+    pages = [studio.c.get(f"/api/media/{page['media_id']}").content for page in failed["pages"]]
+    calls = service(studio.gw, uploads=True, named_upload=True, upload_rejected=True, upload_transfer=True)
+    studio.c.portal.call(mcp_sources.forget, sid)
+    completed = receive_chunks(studio.gw)
+    assert studio.c.post(f"{route}/retry", json={}).status_code == 202
+    item = wait_http_state(studio, route, {"done"})
+    assert item["failed_pages"] == 0
+    assert [page["text"] for page in item["pages"]] == ["Recognized page"] * 4
+    assert completed == pages
+    assert [name for name, _ in calls] == ["artifact_upload", "artifact_prepare_upload", "document_read"] * 4
+
+
+@pytest.mark.parametrize("section,tool,field,raw,mime", [
+    ("photo", "image_edit", "artifact_id", PNG_REAL, "image/png"),
+    ("video", "video_create", "artifact_id", PNG_REAL, "image/png"),
+    ("speech", "speech_synthesize", "reference_artifact_id", WAV_FAKE, "audio/wav"),
+], ids=["photo", "video", "speech"])
+def test_section_file_inputs_use_chunk_transfer(studio, section, tool, field, raw, mime):
+    sid = add(studio)
+    calls = service(studio.gw, photo_mask=True, upload_rejected=True, upload_transfer=True)
+    completed = receive_chunks(studio.gw)
+    args = {"text": "Read this", "engine": "clone"} if section == "speech" else {"prompt": "A cup"}
+    response = studio.c.post(f"/api/mcp-tools/{section}/servers/{sid}/run", json={
+        "tool": tool, "arguments": args, "files": {field: {"data": base64.b64encode(raw).decode(),
+                                                          "mime_type": mime}}})
+    assert response.status_code == 200, response.text
+    assert completed == [base64.b64decode(calls[0][1]["data_base64"])]
+    assert calls[1] == ("artifact_prepare_upload", {"size": len(completed[0]), "mime_type": mime, "storage": "local"})
+    assert calls[2] == (tool, {**args, field: ARTIFACT})
 
 
 def test_video_job_upload_status_and_private_range_download(studio):

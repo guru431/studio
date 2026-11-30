@@ -1477,6 +1477,7 @@ def connect(path: Path | str, *, cached_statements: int = 128) -> sqlite3.Connec
     """Автокоммит (isolation_level=None): транзакции — явным BEGIN."""
     conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, cached_statements=cached_statements)
     conn.row_factory = sqlite3.Row
+    conn.create_function("casefold", 1, str.casefold, deterministic=True)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn

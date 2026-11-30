@@ -56,8 +56,8 @@ FILE_FIELDS = {"photo": {"artifact_id": "image"}, "video": {"artifact_id": "imag
                "ocr": {"artifact_id": "image"}, "speech": {"reference_artifact_id": "audio"},
                "transcribe": {"artifact_id": "audio"}}
 UPLOAD_MAX = 12 << 20
-ASR_UPLOAD_CHUNK = 1 << 20
-ASR_PREPARE_UPLOAD = "artifact_prepare_upload"
+ARTIFACT_UPLOAD_CHUNK = 1 << 20
+ARTIFACT_PREPARE_UPLOAD = "artifact_prepare_upload"
 PARAMS_MAX = 128 << 10
 MODEL_CHOICES_MAX = 256
 MODEL_ID_MAX = 128
@@ -627,9 +627,8 @@ async def run_media(uid, section, source, session, tool, listed, data, mime, nam
     if item["protected"] and mcp.has_url(args):
         raise mcp.refused("Защищённый источник MCP не принимает адреса")
     await session.ensure()
-    transfer = next((entry for entry in listed if entry.get("name") == ASR_PREPARE_UPLOAD), None)
     args["artifact_id"] = (await upload_artifact(session, data, mime, name if accepts_name(listed) else None,
-                                                transfer=transfer if section == "transcribe" else None))["id"]
+                                                transfer=artifact_transfer(listed)))["id"]
     return await media_result(uid, section, source, session, tool, listed, args)
 
 
@@ -737,7 +736,11 @@ async def speech_audio(session, result):
     raise mcp.refused("MCP не вернул аудио озвучки")
 
 
-async def upload_artifact(session, data, mime, name=None, *, transfer=None):
+def artifact_transfer(tools):
+    return next((tool for tool in tools if isinstance(tool, dict) and tool.get("name") == ARTIFACT_PREPARE_UPLOAD), None)
+
+
+async def upload_artifact(session, data, mime, name=None, *, transfer=None, allow_transfer=None):
     """Файл на сервер MCP (`artifact_upload`) → `{id, path}`; `path` — путь файла на сервере, если сервер его
     сообщил (иначе пусто), `name` — имя файла для сервера (файлы чата)."""
     args = {"data_base64": base64.b64encode(data).decode(), "mime_type": mime}
@@ -750,12 +753,12 @@ async def upload_artifact(session, data, mime, name=None, *, transfer=None):
     except HTTPException as exc:
         if exc.status_code != 413:
             raise
-        if transfer is None:
+        if transfer is None or (allow_transfer is not None and not allow_transfer()):
             raise mcp.refused("Файл больше предела сервера MCP", "too_big", 413) from None
     else:
         return uploaded_artifact(reply)
-    name = name if accepts_name([transfer], ASR_PREPARE_UPLOAD) else None
-    return await upload_audio_chunks(session, data, mime, name)
+    name = name if accepts_name([transfer], ARTIFACT_PREPARE_UPLOAD) else None
+    return await upload_artifact_chunks(session, data, mime, name)
 
 
 def uploaded_artifact(reply):
@@ -776,19 +779,19 @@ def accepts_name(tools, tool_name="artifact_upload") -> bool:
     return isinstance(schema, dict) and isinstance(schema.get("properties"), dict) and "name" in schema["properties"]
 
 
-async def upload_audio_chunks(session, data, mime, name):
+async def upload_artifact_chunks(session, data, mime, name):
     from mcp_contracts import _failed, call as http_call
 
     total = len(data)
     args = {"size": total, "mime_type": mime, "storage": "local"}
     if name:
         args["name"] = name
-    plan = await call(session, ASR_PREPARE_UPLOAD, args)
+    plan = await call(session, ARTIFACT_PREPARE_UPLOAD, args)
     aid = uploaded_artifact(plan)["id"]
     offered = plan["structuredContent"].get("chunk_size")
     if type(offered) is not int or offered < (64 << 10):
         raise mcp.refused("MCP вернул неверные параметры загрузки")
-    chunk = min(offered, ASR_UPLOAD_CHUNK)
+    chunk = min(offered, ARTIFACT_UPLOAD_CHUNK)
     for start in range(0, total, chunk):
         end = min(start + chunk, total)
         code, part = await http_call(session, "PATCH", f"/artifacts/{aid}/content", content=data[start:end],
@@ -797,15 +800,15 @@ async def upload_audio_chunks(session, data, mime, name):
         if code != 200:
             raise _failed(code, part)
         if not isinstance(part, dict) or part.get("id") != aid or part.get("received") != end:
-            raise mcp.refused("MCP не подтвердил загрузку записи")
+            raise mcp.refused("MCP не подтвердил загрузку файла")
     checksum = json.dumps({"sha256": hashlib.sha256(data).hexdigest()}).encode("ascii")
     code, done = await http_call(session, "POST", f"/artifacts/{aid}/complete", content=checksum,
                                  content_type="application/json")
     if code != 200:
         raise _failed(code, done)
     if not isinstance(done, dict) or done.get("id") != aid or done.get("ready") is not True:
-        raise mcp.refused("MCP не подтвердил загрузку записи")
-    return {"id": aid, "path": ""}
+        raise mcp.refused("MCP не подтвердил загрузку файла")
+    return uploaded_artifact({"structuredContent": done})
 
 
 def upload_bytes(file):
@@ -865,7 +868,7 @@ async def prepare_photo_mask(uid, file, image):
         raise mcp.refused(str(exc), "invalid", exc.status) from None
 
 
-async def voice_arguments(session, section, tool, voice_id, files, args):
+async def voice_arguments(session, section, tool, voice_id, files, args, *, transfer=None):
     props = tool["schema"].get("properties", {})
     engine = props.get("engine", {}).get("enum")
     if (section != "speech" or files or "reference_artifact_id" not in tool["files"] or "reference_text" not in props
@@ -876,7 +879,7 @@ async def voice_arguments(session, section, tool, voice_id, files, args):
         raise mcp.refused("Образец голоса превышает предел MCP", "too_big", 413)
     values = {"engine": "clone", "reference_text": text}
     check_bounds(tool, {**args, **values})
-    aid = (await upload_artifact(session, audio, "audio/wav"))["id"]
+    aid = (await upload_artifact(session, audio, "audio/wav", transfer=transfer))["id"]
     return {**values, "reference_artifact_id": aid}
 
 
@@ -992,7 +995,7 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
             listed = await session.tools()
         tools = list(supported(section, listed, uid=uid, sid=sid, item=item))
         named = accepts_name(listed)
-        transfer = next((entry for entry in listed if entry.get("name") == ASR_PREPARE_UPLOAD), None) if section == "transcribe" else None
+        transfer = artifact_transfer(listed)
         tool = next((item for item in tools if item["name"] == body.tool), None)
         if tool is None:
             raise mcp.refused("Инструмент недоступен в этом разделе MCP")
@@ -1021,7 +1024,7 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
         if body.voice_id:
             for key in ("voice", "reference_artifact_id"):
                 args.pop(key, None)
-            args.update(await voice_arguments(session, section, tool, body.voice_id, body.files, args))
+            args.update(await voice_arguments(session, section, tool, body.voice_id, body.files, args, transfer=transfer))
         else:
             check_bounds(tool, args)
             keep_source = (section == "video" and body.tool in VIDEO_TOOLS
@@ -1033,9 +1036,9 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
                     image, mime, name = await prepare_upload(session, "image", file, named=named,
                                                              original_size=body.tool == "upscale_image")
                     mask = await prepare_photo_mask(uid, mask_file, image) if mask_file is not None else None
-                    args[key] = (await upload_artifact(session, image, mime, name))["id"]
+                    args[key] = (await upload_artifact(session, image, mime, name, transfer=transfer))["id"]
                     if mask is not None:
-                        args["mask_artifact_id"] = (await upload_artifact(session, mask, "image/png"))["id"]
+                        args["mask_artifact_id"] = (await upload_artifact(session, mask, "image/png", transfer=transfer))["id"]
                     if body.record:
                         operations.check(uid)
                         gallery_source = file.media_id

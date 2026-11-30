@@ -11,9 +11,12 @@ import httpx
 import pytest
 
 import access
+import chat_project_files
 import mcp_contracts
 import mcp_sources
+import media
 import my_files
+import state
 from conftest import make_user, signin
 from test_access_groups import shared_tools
 from test_mcp import TOKEN as MCP_KEY, URL as MCP_URL
@@ -28,6 +31,42 @@ def empty_cache():
     mcp_contracts.STATUS.clear()
     yield
     mcp_sources.CACHE.clear()
+
+
+def test_file_sort_orders_all_pages_including_equal_keys(studio, monkeypatch):
+    uid = make_user(studio, "file-sort")
+    signin(studio, "file-sort")
+    pid = f"inbox-{uid}"
+    state.DB.execute("INSERT INTO chats(id, user_id, created, updated) VALUES ('sort-chat', ?, 1, 1)", (uid,))
+    files = []
+    for name, size, created in [("Бета.txt", 7, 3), ("Альфа.txt", 9, 1), ("бета.txt", 7, 1),
+                                ("Гамма.txt", 3, 2), ("Дельта.txt", 1, 3)]:
+        mid = media.save(uid, b"x" * size, "text/plain", name)
+        state.DB.execute("UPDATE media SET created = ? WHERE id = ?", (created, mid))
+        state.DB.execute("INSERT INTO chat_media(id, chat_id, user_id, name, mime, size, media_id, created)"
+                         " VALUES (?, 'sort-chat', ?, ?, 'text/plain', ?, ?, ?)", (mid, uid, name, size, mid, created))
+        files.append({"name": name, "size": size, "created": created, "mtime": created, "id": mid})
+    monkeypatch.setattr(my_files, "STUDIO_PAGE", 2)
+    monkeypatch.setattr(chat_project_files, "PAGE", 2)
+    for sort in ("name", "size", "created", "mtime"):
+        for direction in ("asc", "desc"):
+            ordered = sorted(files, key=lambda f: (f["name"].casefold() if sort == "name" else f[sort], f["id"]),
+                             reverse=direction == "desc")
+            for route, method, extra in [
+                ("/api/my-files/0/list", "POST", {"json": {"path": ""}}),
+                (f"/api/chat-projects/{pid}/files", "GET", {}),
+            ]:
+                names, cursor = [], ""
+                for _ in range(3):
+                    params = {"sort": sort, "direction": direction, "after": cursor}
+                    if method == "GET":
+                        params["parent"] = "chats"
+                    response = studio.c.request(method, route, params=params, **extra)
+                    assert response.status_code == 200, response.text
+                    page = response.json()
+                    cursor = page["next"]
+                    names.extend(entry["name"] for entry in page["entries"])
+                assert cursor is None and names == [file["name"] for file in ordered]
 
 
 class FileServer:

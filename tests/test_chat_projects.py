@@ -38,6 +38,20 @@ def test_step_84_backfills_existing_and_future_users(tmp_path):
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
 
 
+def test_inbox_name_and_project_survive_changes(studio):
+    make_user(studio, "inbox-owner")
+    signin(studio, "inbox-owner")
+    inbox = studio.c.get(BASE).json()["items"][0]
+    path = f"{BASE}/{inbox['id']}"
+    response = studio.c.put(path, json={"name": "Другое имя", "description": "Черновики"})
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert saved["name"] == inbox["name"]
+    assert saved["description"] == "Черновики"
+    assert studio.c.delete(path).status_code == 405
+    assert studio.c.get(BASE).json()["items"][0] == {**saved, "member_count": 0}
+
+
 def test_project_instructions_and_confirmed_memory_are_used_only_in_its_chats(studio):
     add_gateway(studio)
     owner = studio.c.get("/api/me").json()["id"]
