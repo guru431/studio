@@ -4308,6 +4308,8 @@ globalThis.StudioEnglish = Object.freeze({
   "История диалога": "Conversation history",
   "Оригинал": "Original",
   "Очищенный текст": "Redacted text",
+  "Столбец диалога": "Conversation column",
+  "Два столбца": "Two columns",
   "После очистки": "After redaction",
   "Выдача очищенного текста заблокирована.": "The redacted text is blocked.",
   "Скопируйте очищенный запрос для восстановления ответа.": "Copy the redacted prompt to restore its response.",

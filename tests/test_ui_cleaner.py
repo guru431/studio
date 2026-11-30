@@ -71,8 +71,9 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
     pair_geometry = """(() => {
       const [left, right] = [...document.querySelector('.manual-cleaner-pair').children]
         .map(cell => cell.getBoundingClientRect());
-      return { alongside: right.left >= left.right, stacked: right.top >= left.bottom };
+      return { alongside: right.left >= left.right, originalOnly: left.width > 0 && right.width === 0 };
     })()"""
+    layout = '.manual-cleaner-column-bar > button'
     result = browser.drive(live.url + "/#/cleaner", [*signin(login), ("wait", READY), *setup,
         ("wait", f"document.querySelector('{create}')?.disabled === false"),
         ("click", create),
@@ -81,6 +82,8 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
         set_value("#cleaner-manual-prompt", "Почта test@example.org"),
         ("click", "#cleaner-manual-prompt-form button[type=submit]"),
         ("wait", "document.querySelector('#cleaner-manual-copy')"),
+        ("eval", "initialGeometry", pair_geometry),
+        *([("screenshot", str(tmp_path / "manual-cleaner-original-320.png")), ("click", layout)] if width == 320 else []),
         ("eval", "preview", "document.querySelector('.manual-cleaner-sanitized').textContent"),
         ("eval", "geometry", pair_geometry),
         ("eval", "fits", "document.documentElement.scrollWidth <= innerWidth"),
@@ -90,11 +93,13 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
         ("wait", "document.querySelector('#cleaner-manual-reply')?.disabled === false"),
         ("eval", "reload", "location.reload()"),
         ("wait", "document.querySelector('#cleaner-manual-reply')?.disabled === false"),
+        ("eval", "reloadedGeometry", pair_geometry),
         set_value("#cleaner-manual-reply", "Ответ для <EMAIL_1>"),
         ("click", "#cleaner-manual-reply-form button[type=submit]"),
         ("wait", "document.querySelector('.manual-cleaner-answer textarea')"),
         ("eval", "restored", "document.querySelector('.manual-cleaner-answer textarea').value"),
         ("eval", "raw", "document.querySelector('.manual-cleaner-pair:last-child .manual-cleaner-text').textContent"),
+        ("eval", "divider", "getComputedStyle(document.querySelector('.manual-cleaner-pair:last-child')).borderTopWidth"),
         ("eval", "continue", "document.querySelector('#cleaner-manual-prompt')?.disabled === false"),
         *drawer, ("wait", "document.querySelector('.manual-cleaner-list [aria-current=page]')"),
         ("click", "#cleaner-manual-settings"),
@@ -106,7 +111,9 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
     assert not result.get("failed"), result
     values = result["values"]
     assert values["fits"] and values["titleFits"] and values["continue"] and values["settings"] and values["replyBeforeCopy"]
-    assert values["geometry"]["stacked" if width == 320 else "alongside"]
+    assert values["initialGeometry"]["originalOnly" if width == 320 else "alongside"]
+    assert values["geometry"]["alongside"] and values["reloadedGeometry"]["alongside"]
+    assert values["divider"] == "1px"
     assert "<EMAIL_1>" in values["preview"] and "test@example.org" not in values["preview"]
     assert values["restored"] == "Ответ для test@example.org" and values["raw"] == "Ответ для <EMAIL_1>"
     assert values["native"] == "Почта <EMAIL_1>" and values["nativeWritable"]
@@ -203,7 +210,8 @@ def test_cleaner_api_shares_the_native_dialog_and_restores_selection(live, clean
     with run_playwright(pw) as driver:
         engine = driver.chromium.launch(executable_path=executable, args=CHROMIUM_ARGS)
         try:
-            with engine.new_context(ignore_https_errors=True, viewport={"width": width, "height": 900}) as context:
+            with engine.new_context(ignore_https_errors=True, viewport={"width": width, "height": 900},
+                                    has_touch=width == 320, is_mobile=width == 320) as context:
                 page = context.new_page()
                 page.set_default_timeout(12000)
                 page.goto(live.url + "/#/cleaner")
@@ -217,9 +225,47 @@ def test_cleaner_api_shares_the_native_dialog_and_restores_selection(live, clean
                 pw.expect(page.locator(".manual-cleaner-title")).to_have_text("Общий диалог")
                 pw.expect(page).to_have_url(re.compile(r"#/cleaner/[0-9a-f]{32}$"))
                 chat = page.url.rsplit("/", 1)[1]
-                page.locator("#cleaner-manual-prompt").fill("Почта test@example.org")
+                prompt = page.locator("#cleaner-manual-prompt")
+                prompt.fill("📧 test@example.org, проект Северное сияние")
                 page.locator("#cleaner-manual-prompt-form button").click()
-                pw.expect(page.locator(".manual-cleaner-sanitized mark")).to_have_text("<EMAIL_1>")
+                email = page.locator('.manual-cleaner-sanitized mark[data-type="EMAIL"]')
+                term = page.locator('.manual-cleaner-sanitized mark[data-type="TERM"]')
+                pw.expect(email).to_have_text("<EMAIL_1>")
+                page.locator(".manual-cleaner-rules summary").click()
+                page.get_by_role("textbox", name="Фрагмент текста").fill("Северное сияние")
+                page.get_by_role("button", name="Скрыть фрагмент").click()
+                pw.expect(term).to_have_text("<TERM_1>")
+                if width == 320:
+                    reply = page.locator("#cleaner-manual-reply")
+                    pw.expect(prompt).to_be_visible()
+                    pw.expect(reply).to_be_hidden()
+                    mode = page.get_by_role("button", name="Два столбца", exact=True)
+                    mode.tap()
+                    pw.expect(mode).to_have_attribute("aria-pressed", "true")
+                    pw.expect(prompt).to_be_visible()
+                    pw.expect(reply).to_be_visible()
+                    mode.click()
+                    pw.expect(reply).to_be_hidden()
+                    prompt.fill("Черновик")
+                    prompt.blur()
+                    session = context.new_cdp_session(page)
+                    _swipe(session, page.locator(".manual-cleaner-source"), -120)
+                    pw.expect(email).to_be_visible()
+                    pw.expect(reply).to_be_visible()
+                    pw.expect(prompt).to_be_hidden()
+                    _swipe(session, page.locator(".manual-cleaner-sanitized"), 120)
+                    pw.expect(prompt).to_be_visible()
+                    pw.expect(prompt).to_have_value("Черновик")
+                    page.get_by_role("button", name="Очищенный текст", exact=True).click()
+                    pw.expect(email).to_be_visible()
+                    _swipe(session, page.locator(".manual-cleaner-sanitized"), 0, 90)
+                    pw.expect(reply).to_be_visible()
+                page.evaluate("document.documentElement.dataset.theme = 'light'")
+                pw.expect(email).to_have_css("background-color", "rgb(179, 229, 252)")
+                pw.expect(term).to_have_css("background-color", "rgb(255, 249, 196)")
+                page.evaluate("document.documentElement.dataset.theme = 'dark'")
+                pw.expect(email).to_have_css("background-color", "rgb(18, 63, 87)")
+                pw.expect(term).to_have_css("background-color", "rgb(77, 70, 20)")
                 assert page.locator("html").evaluate("node => node.scrollWidth <= innerWidth")
                 page.evaluate("location.hash = '#/help'")
                 page.locator(".manual-cleaner").wait_for(state="detached")
@@ -246,6 +292,18 @@ def test_cleaner_api_shares_the_native_dialog_and_restores_selection(live, clean
                             (uid,)).fetchone()[0] == 0
     finally:
         conn.close()
+
+
+def _swipe(session, target, dx, dy=0):
+    target.scroll_into_view_if_needed()
+    box = target.bounding_box()
+    x = box["x"] + box["width"] / 2 - dx / 2
+    y = box["y"] + box["height"] / 2
+    session.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+    for step in range(1, 5):
+        point = {"x": x + dx * step / 4, "y": y + dy * step / 4}
+        session.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [point]})
+    session.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
 
 
 @pytest.mark.parametrize("width", [320, 1280])
