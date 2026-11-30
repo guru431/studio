@@ -224,6 +224,56 @@ def test_scan_crosschecks_repeated_lines_and_keeps_the_original_for_restore(stud
     assert page["text"] == draft and not page["edited"] and page["detail"] == ocr_quality.CHECK_TEXT
 
 
+def test_scan_verifies_a_same_script_typo_in_the_heading_against_the_top_of_the_page(studio):
+    uid, conn = gateway_user(studio)
+    draft = "# СЛУЖЕА БЕЗОПАСНОСТИ РОССИЙСКОЙ ФЕДЕРАЦИИ\n\nИсходящий № 123 от 05.03.2026."
+    crop = "ФЕДЕРАЛЬНАЯ\nСЛУЖБА БЕЗОПАСНОСТИ\nРОССИЙСКОЙ ФЕДЕРАЦИИ\n\nИсходящий № 923 от 06.03.2026."
+    studio.gw.ocr_replies = [(200, answer(draft)), (200, answer(crop)), (200, answer(draft))]
+    row = wait_scan(studio, pdf_scan(studio, uid, conn, "ink", "ink"))
+    fixed = draft.replace("СЛУЖЕА", "СЛУЖБА")
+    assert row["text"] == f"{fixed}\n\n{draft}"
+    assert [p["recognized"] for p in page_rows(studio, row["id"])] == [draft, None]
+
+    sizes = []
+    for request in studio.gw.ocr_requests:
+        data = json.loads(request.content)
+        url = data["messages"][1]["content"][0]["image_url"]["url"]
+        with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as image:
+            sizes.append(image.size)
+    assert len(sizes) == 3 and sizes[0] == sizes[2]
+    assert sizes[1][0] >= sizes[0][0] and sizes[1][1] < sizes[0][1] // 2
+
+    response = studio.c.delete(f"/api/ocr/{row['id']}/pages/1/edit")
+    assert response.status_code == 200 and response.json()["pages"][0]["text"] == draft
+
+
+def test_s06_reads_the_heading_crop_via_ocr_ru(studio):
+    gateway_user(studio)
+    r = studio.c.post("/api/connections", json={"name": "s06", "kind": "openai", "s06": True,
+                      "base_url": "http://10.77.1.15:4000", "token": studio.gw.TOKEN, "sections": ["ocr"]})
+    assert r.status_code == 201
+    cid = r.json()["id"]
+    draft = "СЛУЖЕА БЕЗОПАСНОСТИ\nРОССИЙСКОЙ ФЕДЕРАЦИИ № 12345"
+    fixed = draft.replace("СЛУЖЕА", "СЛУЖБА")
+    studio.gw.ocr_replies = [(200, {"markdown": draft}), (200, {"markdown": fixed})]
+    r = studio.c.post("/api/ocr", files=[("file", ("scan.pdf", scan_pdf("ink"), "application/pdf"))],
+                      headers={"X-Studio-Connection": str(cid), "X-Studio-Model": "ocr-ru"})
+    assert r.status_code == 202
+    row = wait_scan(studio, r.json()["id"])
+    assert row["text"] == fixed and page_rows(studio, row["id"])[0]["recognized"] == draft
+    bodies = [json.loads(req.content) for req in studio.gw.ocr_requests]
+    assert len(bodies) == 2 and all(body.keys() == {"image", "model"} and body["model"] == "ocr-ru" for body in bodies)
+
+
+def test_heading_stays_unchanged_with_conflicting_crop_reads():
+    draft = "**СЛУЖЕА БЕЗОПАСНОСТИ РОССИЙСКОЙ ФЕДЕРАЦИИ**"
+    alternate = draft.replace("СЛУЖЕА", "СЛУЖБА")
+    start = ocr_quality.heading(draft)
+    assert start is not None
+    assert ocr_quality.correct_heading(draft, start, f"{alternate}\n\n{draft}") == draft
+    assert ocr_quality.correct_heading(draft, start, alternate.replace("РОССИЙСКОЙ", "ДРУГОЙ")) == draft
+
+
 def test_layout_code_fence_and_repeat_loop_are_reported_per_page(studio):
     uid, conn = gateway_user(studio)
     layout = '```json\n[{"layout_type":"text","bbox":[1,2,3,4]}]\n```'

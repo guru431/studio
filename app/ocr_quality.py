@@ -23,6 +23,9 @@ _MARKERS = re.compile(r"^\s*(?:[-+>#]|\d+\.)\s", re.M)
 _LOOKALIKE = str.maketrans("aceopxy", "асеорху")
 _CYRILLIC = re.compile(r"[а-яё]")
 _LATIN = re.compile(r"[a-z]")
+_HEADING = re.compile(r"\A(?:#{1,6}[ \t]+|\*\*|<h[1-6]>)?"
+                      r"([А-ЯЁ]{4,}(?:(?:[ \t]+|[ \t]*\n[ \t]*)[А-ЯЁ]{4,}){3})(?!\w)")
+_CYR_WORD = re.compile(r"(?<!\w)[А-Яа-яЁё]{4,}(?!\w)")
 
 
 def unwrap(text: str, *, layout: bool = False) -> str:
@@ -67,6 +70,39 @@ def extends(original: str, candidate: str) -> bool:
     lines = iter(candidate.splitlines())
     return all(any(line == expected for line in lines)
                for expected in original.splitlines() if expected.strip())
+
+
+def heading(text: str) -> re.Match[str] | None:
+    """Начало заголовка из четырёх слов без цифр, кодов и ссылок."""
+    return _HEADING.match(text)
+
+
+def correct_heading(text: str, start: re.Match[str], crop: str) -> str:
+    """Заменить одну букву, если три слова привязывают чтение к тому же заголовку на скане."""
+    first = list(_CYR_WORD.finditer(text, start.start(1), start.end(1)))
+    original = tuple(word[0] for word in first)
+    # Координаты нужны только для проверки пробелов между словами: не склеивать строки через числа и знаки.
+    crop = re.sub(r"^#{1,6}[ \t]+", "", crop[:8000], flags=re.M)
+    words = list(_CYR_WORD.finditer(crop))
+    changes = set()
+    for i in range(len(words) - len(original) + 1):
+        span = words[i:i + len(original)]
+        if not all(crop[left.end():right.start()].isspace() for left, right in zip(span, span[1:])):
+            continue
+        seen = tuple(word[0].upper() for word in span)
+        diff = [k for k, (a, b) in enumerate(zip(original, seen)) if a != b]
+        if not diff:
+            return text  # вырезка подтвердила исходное чтение
+        if len(diff) == 1:
+            k = diff[0]
+            a, b = original[k], seen[k]
+            if len(a) == len(b) and sum(x != y for x, y in zip(a, b)) == 1:
+                changes.add((k, b))
+    if len(changes) != 1:
+        return text
+    k, replacement = changes.pop()
+    word = first[k]
+    return text[:word.start()] + replacement + text[word.end():]
 
 
 def _plain_lines(text: str):

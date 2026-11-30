@@ -236,6 +236,18 @@ def estimate_glyphs(png: bytes) -> int:
     return glyphs if row_count >= 8 else 0
 
 
+def heading_png(png: bytes) -> bytes | None:
+    """Верхняя треть скана отдельно, чтобы движок видел мелкие буквы шапки крупнее."""
+    with Image.open(io.BytesIO(png)) as image:
+        top = image.crop((0, 0, image.width, max(1, image.height // 3)))
+    lo, hi = top.convert("L").getextrema()
+    if hi - lo < 12:
+        return None
+    scale = min(2.0, MAX_SIDE / max(top.size))
+    size = tuple(max(1, round(side * scale)) for side in top.size)
+    return _png(top.resize(size, Image.Resampling.LANCZOS) if size != top.size else top)
+
+
 def contrast_variant(png: bytes) -> bytes | None:
     """Перечитать бледную страницу или негатив в прежних координатах."""
     with Image.open(io.BytesIO(png)) as image:
