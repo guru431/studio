@@ -2,7 +2,7 @@
 import io
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 import documents
 import ocr_render
@@ -35,11 +35,40 @@ def test_layer_needs_forty_letters():
     assert not ocr_render.has_layer("Scanned with CamScanner")
     assert not ocr_render.has_layer("x " * 39 + "\n\t")
     assert ocr_render.has_layer("x" * 40)
+    assert not ocr_render.has_layer("Scanned with CamScanner - Please visit to get a copy")
+    assert ocr_render.has_layer("This PDF also contains a readable, useful text layer.\nScanned with CamScanner")
+    assert not ocr_render.has_layer("\ufffd" * 45 + " decodable characters")
 
 
 def test_blank_page_is_detected():
     assert ocr_render.is_blank(ocr_render.render_page(scan_pdf("blank"), 0))
     assert not ocr_render.is_blank(ocr_render.render_page(scan_pdf("ink"), 0))
+
+
+def test_transparency_is_flattened_and_sparse_ink_is_not_blank():
+    image = Image.new("RGBA", (500, 500), (0, 0, 0, 0))
+    out = io.BytesIO()
+    image.save(out, "PNG")
+    assert ocr_render.is_blank(ocr_render.photo_png(out.getvalue()))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((15, 30, 48, 33), fill=(220, 220, 220, 255))
+    out = io.BytesIO()
+    image.save(out, "PNG")
+    png = ocr_render.photo_png(out.getvalue())
+    assert not ocr_render.is_blank(png)
+    with Image.open(io.BytesIO(png)) as raster:
+        assert raster.getpixel((0, 0)) == (255, 255, 255)
+
+
+def test_negative_scan_can_be_reread_in_positive_without_changing_geometry():
+    image = Image.new("RGB", (150, 250), (25,) * 3)
+    ImageDraw.Draw(image).rectangle((20, 30, 100, 44), fill=(230,) * 3)
+    out = io.BytesIO()
+    image.save(out, "PNG")
+    with Image.open(io.BytesIO(ocr_render.contrast_variant(out.getvalue()))) as candidate:
+        assert candidate.size == image.size
+        assert candidate.getpixel((0, 0)) == (255, 255, 255)
+        assert candidate.getpixel((25, 35)) == (0, 0, 0)
 
 
 def test_photo_is_turned_by_exif_and_capped():

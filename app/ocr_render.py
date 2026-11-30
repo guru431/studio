@@ -11,13 +11,15 @@
 """
 import io
 import threading
+from itertools import groupby
 
 import pypdfium2
 import pypdfium2.raw as pdfium_c
-from PIL import Image, ImageOps, ImageStat, UnidentifiedImageError
+from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat, UnidentifiedImageError
 
 import documents
 import image_upload
+import ocr_quality
 
 RENDER_DPI = 300
 MAX_SIDE = 2200
@@ -42,7 +44,11 @@ class ScanError(ValueError):
 
 
 def has_layer(text: str) -> bool:
-    return sum(not c.isspace() for c in text) >= LAYER_MIN_CHARS
+    if "camscanner" in text.casefold():
+        # Длинный водяной знак не должен скрыть скан под ним.
+        text = "\n".join(line for line in text.splitlines() if "camscanner" not in line.casefold())
+    chars = sum(not c.isspace() for c in text)
+    return chars >= LAYER_MIN_CHARS and ocr_quality.garbled_chars(text) * 20 < chars
 
 
 def _has_image(resources, depth: int = 0) -> bool:
@@ -118,7 +124,11 @@ def render_page(data: bytes, index: int) -> bytes:
             try:
                 width, height = page.get_size()
                 scale = min(RENDER_DPI / 72, MAX_SIDE / max(width, height, 1))
-                image = page.render(scale=scale).to_pil().convert("RGB")   # копия из буфера PDFium
+                bitmap = page.render(scale=scale, draw_annots=True, force_halftone=True)
+                try:
+                    image = bitmap.to_pil().convert("RGB")    # копия из буфера PDFium
+                finally:
+                    bitmap.close()
             except pypdfium2.PdfiumError:
                 raise ScanError(BROKEN) from None
             finally:
@@ -163,7 +173,13 @@ def photo_png(raw: bytes) -> bytes:
             if image.format == "JPEG":
                 image.draft("RGB", (MAX_SIDE, MAX_SIDE))   # декодер сразу уменьшает в 2–8 раз
             image.load()
-            image = ImageOps.exif_transpose(image).convert("RGB")
+            image = ImageOps.exif_transpose(image)
+            if "A" in image.getbands() or "transparency" in image.info:
+                rgba = image.convert("RGBA")
+                image = Image.new("RGB", rgba.size, "white")
+                image.paste(rgba, mask=rgba.getchannel("A"))
+            else:
+                image = image.convert("RGB")
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError,
             Image.DecompressionBombWarning):
         raise ScanError(NOT_PHOTO, 415) from None
@@ -181,6 +197,53 @@ def _png(image: Image.Image) -> bytes:
 
 
 def is_blank(png: bytes) -> bool:
-    """Почти однотонная страница: разброс яркости меньше BLANK_STDDEV."""
+    """Почти однотонная страница без локального контраста (мелкий текст или печать)."""
     with Image.open(io.BytesIO(png)) as image:
-        return ImageStat.Stat(image.convert("L")).stddev[0] < BLANK_STDDEV
+        gray = image.convert("L")
+    stats = ImageStat.Stat(gray)
+    if stats.stddev[0] >= BLANK_STDDEV:
+        return False
+    # Среднее 2×2 убирает мелкий шум, порог по площади оставляет короткую подпись на большом листе.
+    median = stats.median[0]
+    contrast = gray.reduce(2).histogram()
+    return sum(count for value, count in enumerate(contrast) if abs(value - median) >= 12) < 8
+
+
+def estimate_glyphs(png: bytes) -> int:
+    """Приблизительное число знаков в регулярных рядах, по мотивам raster coverage из Translate."""
+    with Image.open(io.BytesIO(png)) as image:
+        gray = image.convert("L")
+    gray.thumbnail((1100, 1100), Image.Resampling.LANCZOS)
+    if min(gray.size) < 100:
+        return 0
+    if ImageStat.Stat(gray).median[0] < 96:
+        gray = ImageOps.invert(gray)
+    contrast = ImageChops.subtract(gray.filter(ImageFilter.BoxBlur(7)), gray)
+    mask = contrast.point([0] * 18 + [255] * (256 - 18))
+    projected = mask.resize((1, mask.height), Image.Resampling.BOX).get_flattened_data()
+    row_count = glyphs = 0
+    for ink, rows in groupby(enumerate(projected), key=lambda row: row[1] >= 4):
+        if not ink:
+            continue
+        band = [y for y, _ in rows]
+        if not 4 <= len(band) <= 36:
+            continue
+        xs, _ = mask.crop((0, band[0], mask.width, band[-1] + 1)).getprojection()
+        count = sum(1 for on, run in groupby(xs) if on and 1 <= sum(run) <= 35)
+        if count >= 8:
+            row_count += 1
+            glyphs += count
+    return glyphs if row_count >= 8 else 0
+
+
+def contrast_variant(png: bytes) -> bytes | None:
+    """Перечитать бледную страницу или негатив в прежних координатах."""
+    with Image.open(io.BytesIO(png)) as image:
+        gray = image.convert("L")
+    low, high = gray.getextrema()
+    median = ImageStat.Stat(gray).median[0]
+    if median < 96 and high - median >= 40:
+        gray = ImageOps.invert(gray)
+    elif not 12 <= high - low < 155:
+        return None
+    return _png(ImageOps.autocontrast(gray).convert("RGB"))

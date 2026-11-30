@@ -2,6 +2,7 @@
 отказ документа, ожидание карты, отмена после ответа страницы и освобождение слота ocr последним
 документом студии, очередь пользователя, перезапуск; имя файла и текст — не в журнал."""
 import asyncio
+import base64
 import io
 import json
 import logging
@@ -14,6 +15,7 @@ from xml.etree import ElementTree
 import httpx
 import pytest
 from fastapi import HTTPException
+from PIL import Image, ImageDraw, ImageFont
 
 import clock
 import connections
@@ -22,6 +24,7 @@ import exports
 import history
 import media
 import ocr
+import ocr_quality
 import ocr_render
 import operations
 import state
@@ -151,6 +154,102 @@ def test_truncated_empty_and_layout_only_pages_fail_alone(studio):
         ("failed", "на странице не найден текст"),
         ("failed", "модель вернула разметку без текста"),
         ("done", None)]
+
+
+def test_scan_recovers_a_dense_faded_page_without_changing_engines(studio, monkeypatch):
+    monkeypatch.setattr(ocr_render, "MAX_SIDE", 800)
+    gateway_user(studio)
+    image = Image.new("RGB", (650, 800), (232,) * 3)
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=13)
+    for y in range(35, 745, 28):
+        for x in range(40, 610, 13):
+            draw.text((x, y), "A", font=font, fill=(145,) * 3)
+    pdf = io.BytesIO()
+    image.save(pdf, "PDF")
+    initial = "# Договор\n\nСумма к оплате: 12 345,67 руб."
+    extra = "\n\n".join(["Условия оплаты приведены в приложении к договору."] * 12)
+    complete = f"{initial}\n\n{extra}"
+    studio.gw.ocr_replies = [(200, answer(initial)), (200, answer(f"```markdown\n{complete}\n```"))]
+    r = post_files(studio, [("faded.pdf", pdf.getvalue())])
+    assert r.status_code == 202
+    sid = r.json()["id"]
+    row = wait_scan(studio, sid)
+    assert row["text"] == complete
+    page, = page_rows(studio, sid)
+    assert (page["n"], page["state"], page["detail"]) == (1, "done", None)
+    first, second = [json.loads(r.content) for r in studio.gw.ocr_requests]
+    assert first["model"] == second["model"] == ocr.MODEL
+    image_floors = []
+    for body, prompt in zip((first, second), (ocr.PROMPT, ocr.RETRY_PROMPT)):
+        image_content, instruction = body["messages"][1]["content"]
+        payload = base64.b64decode(image_content["image_url"]["url"].split(",", 1)[1])
+        with Image.open(io.BytesIO(payload)) as raster:
+            assert raster.height == 800
+            image_floors.append(raster.getextrema()[0][0])
+        assert instruction["text"] == prompt
+    assert image_floors[0] > 0 and image_floors[1] == 0
+
+
+def test_scan_keeps_suspect_text_if_a_second_read_changes_requisites(studio, monkeypatch):
+    uid, conn = gateway_user(studio)
+    monkeypatch.setattr(ocr_render, "estimate_glyphs", lambda _: 550)
+    original = "Сумма к оплате 10000 руб."
+    changed = "Сумма к оплате 90000 руб.\n\n" + "Примечание об условиях оплаты. " * 20
+    studio.gw.ocr_replies = [(200, answer(original)), (200, answer(changed))]
+    row = wait_scan(studio, pdf_scan(studio, uid, conn, "ink"))
+    assert row["text"] == original
+    page, = page_rows(studio, row["id"])
+    assert page["detail"] == ocr_quality.SHORT
+    attachment = on_loop(studio, ocr.attachment_text, row["id"])
+    assert original in attachment and ocr_quality.SHORT in attachment
+    assert len(studio.gw.ocr_requests) == 2
+
+
+def test_scan_crosschecks_repeated_lines_and_keeps_the_original_for_restore(studio):
+    uid, conn = gateway_user(studio)
+    mixed = "Укажите ваш пoчтовый адрес."
+    verified = "Укажите ваш почтовый адрес."
+    protected = "Серия AB002, e-mail pочта@example.com."
+    draft = f"{mixed}\n\n{protected}"
+    studio.gw.ocr_replies = [(200, answer(draft)), (200, answer(verified)), (200, answer(verified))]
+    row = wait_scan(studio, pdf_scan(studio, uid, conn, "ink", "ink", "ink"))
+    sid = row["id"]
+    page = page_rows(studio, sid)[0]
+    assert page["text"] == f"{verified}\n\n{protected}" and page["recognized"] == draft
+    assert len(studio.gw.ocr_requests) == 3
+    response = studio.c.delete(f"/api/ocr/{sid}/pages/1/edit")
+    assert response.status_code == 200
+    page = response.json()["pages"][0]
+    assert page["text"] == draft and not page["edited"] and page["detail"] == ocr_quality.CHECK_TEXT
+
+
+def test_layout_code_fence_and_repeat_loop_are_reported_per_page(studio):
+    uid, conn = gateway_user(studio)
+    layout = '```json\n[{"layout_type":"text","bbox":[1,2,3,4]}]\n```'
+    repeat = "\n\n".join(["Повтор одной и той же строки"] * 3) + "\n" + "Повтор одной и той же строки\n" * 8
+    code = "```json\n{\"requisite\": \"A001\"}\n```"
+    studio.gw.ocr_replies = [(200, answer(layout, "length")), (200, answer(repeat)), (200, answer(code))]
+    row = wait_scan(studio, pdf_scan(studio, uid, conn, "ink", "ink", "ink"))
+    assert row["text"] == code
+    assert [p["detail"] for p in page_rows(studio, row["id"])] == [
+        "модель вернула разметку без текста", ocr_quality.REPEAT, None]
+
+
+def test_truncated_page_keeps_substantial_text_and_warns_the_reader(studio):
+    uid, conn = gateway_user(studio)
+    partial = (
+        "Порядок оплаты приведён в приложении к договору.\n"
+        "Стороны согласовали сроки поставки в отдельном документе.\n"
+        "Общая сумма составляет 12345,67 рубля и включает стоимость доставки."
+    )
+    studio.gw.ocr_reply = answer(partial, "length")
+    row = wait_scan(studio, pdf_scan(studio, uid, conn, "ink"))
+    page, = page_rows(studio, row["id"])
+    assert (page["state"], page["text"], page["detail"]) == ("done", partial, ocr_quality.TRUNCATED)
+    response = studio.c.get(f"/api/ocr/{row['id']}/export?format=md")
+    assert response.status_code == 200 and partial in response.text
+    assert ocr_quality.TRUNCATED in on_loop(studio, ocr.attachment_text, row["id"])
 
 
 def test_unreadable_page_fails_alone(studio, monkeypatch):

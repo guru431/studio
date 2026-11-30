@@ -68,6 +68,28 @@ def test_failed_pages_of_a_done_document_are_shown_and_recognized_again(browser,
     assert not problems(r), problems(r)
 
 
+def test_scan_shows_a_quality_warning_next_to_the_text(browser, live):
+    from scans import photo
+
+    login = "ocrqualitywarning"
+    live.add_user(login)
+    before = live.gw.ocr_reply
+    live.gw.ocr_reply = {"choices": [{"message": {"content": "Укажите ваш пoчтовый адрес."}, "finish_reason": "stop"}]}
+    try:
+        r = browser.drive(live.url + "/", [*recognized(login, [("Лист.png", photo("PNG"))]),
+            ("wait", "document.querySelector('.ocr-warning')"),
+            ("eval", "warning", "document.querySelector('.ocr-warning').textContent"),
+            ("eval", "text", "document.querySelector('.ocr-text.md').textContent"),
+            ("eval", "failed", "!!document.querySelector('.ocr-failed')"),
+            ("eval", "fits", NO_OVERFLOW)], width=320, mobile=True)
+    finally:
+        live.gw.ocr_reply = before
+    assert not r.get("failed"), r
+    v = r["values"]
+    assert "сверьте со сканом" in v["warning"] and "пoчтовый адрес" in v["text"]
+    assert not v["failed"] and v["fits"] and not problems(r), problems(r)
+
+
 @pytest.mark.parametrize("width", [320, 1280])
 def test_engine_is_chosen_for_upload_and_for_recognizing_again(browser, live, width):
     """05:F11: два движка «Сканов» — выбор у «Загрузить скан», в шапке документа — чем он распознан;

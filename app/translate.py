@@ -25,7 +25,7 @@
    при подключении «Сканов» через сервер (`ocr.plan_pages`) — обычный документ «Сканов» (`origin` section, тот же
    файл) в очереди распознавания пользователя, запись — без исходника, со `scan_id`. Её задание (`_await_scan`)
    ждёт скан раз в POLL_SEC (этап — страницы), берёт его текст (`_scan_source`: без пометок нераспознанных —
-   их число итогом записи «не распознано страниц: k из n», `_missing`) в исходник и куски и
+   их число итогом записи «не распознано страниц: k из n», `_scan_notice`) в исходник и куски и
    зовёт модель только после `ocr.idle`: карту освобождает раннер «Сканов» (`free_card`, `_settle`), и модель
    перевода иначе ждала бы её под арендой слота ocr. Скан удалён, с ошибкой, отменён или без единой страницы с
    текстом — ошибка записи «скан не распознан: …»; «Остановить» во время ожидания отменяет и скан. PDF со
@@ -116,6 +116,7 @@ LANES = {"text": ("text",), "file": ("file", "photo")}
 #: какие страницы скана в исходнике есть (`_missing`)
 _PAGE_HEAD = re.compile(r"^Страница (\d+)\n\n", re.M)
 UNREAD = "не распознано страниц: {} из {}"
+SCAN_REVIEW = "нужно сверить со сканом: {} из {} стр."
 
 log = logging.getLogger("studio")
 
@@ -488,22 +489,24 @@ async def _await_scan(job: Job, row):
 
 
 def _scan_source(sid: str) -> str:
-    """Исходник из готового скана: страницы с текстом под «Страница N», без пометок нераспознанных (`_missing`)."""
+    """Исходник из готового скана: страницы с текстом под «Страница N», предупреждения — в `_scan_notice`."""
     return translate_text.normalize(ocr.attachment_text(sid, marks=False))
 
 
-def _missing(row) -> "str | None":
-    """Итог записи скана словами UNREAD: страницы скана с текстом или отказом, которых нет в её исходнике (по
-    заголовкам `_PAGE_HEAD`) — не распознаны или дораспознаны после («Повторить страницу»: их возьмёт повтор
-    записи). Всё на месте, скан удалён — None (итог DONE)."""
+def _scan_notice(row) -> "str | None":
+    """Итог перевода скана: пропущенные страницы и страницы исходника с предупреждением OCR."""
     if row["scan_id"] is None or row["source"] is None:
         return None
     scan = state.DB.execute("SELECT pages FROM scans WHERE id = ?", (row["scan_id"],)).fetchone()
     if scan is None:
         return None
     present = {int(n) for n in _PAGE_HEAD.findall(row["source"])}
-    missing = sum(p["n"] not in present for p in state.DB.execute(
-        "SELECT n FROM scan_pages WHERE scan_id = ? AND state IN ('done', 'layer', 'failed')", (row["scan_id"],)))
+    pages = state.DB.execute("SELECT n, state, detail FROM scan_pages WHERE scan_id = ?"
+                             " AND state IN ('done', 'layer', 'failed')", (row["scan_id"],)).fetchall()
+    missing = sum(p["n"] not in present for p in pages)
+    review = sum(p["n"] in present and p["state"] != "failed" and bool(p["detail"]) for p in pages)
+    if review:
+        return SCAN_REVIEW.format(missing + review, scan["pages"])
     return UNREAD.format(missing, scan["pages"]) if missing else None
 
 
@@ -696,7 +699,7 @@ async def _translate(job: Job, row) -> "str | None":
     for part in waiting:                         # у снимка контекста нет: блоки — отдельные надписи
         context = "" if row["kind"] == "photo" else _context(job, part["n"], part["source"])
         await _part(job, part["n"], part["source"], row["parts"], origin, lang, context)
-    return _missing(row)
+    return _scan_notice(row)
 
 
 async def run(job: Job) -> None:
@@ -945,7 +948,7 @@ def _out(row) -> dict:
             "scan_id": row["scan_id"], "scan_shared": bool(row["scan_shared"]),
             "scan_owned": row["scan_id"] is not None and row["source_media_id"] is not None,
             **({"mcp": mcp_sections.public_media_source(row["mcp_source"])} if row["mcp_source"] else {}),
-            # «готово», но не всё: нераспознанные страницы скана (UNREAD), снимок без текста (NO_TEXT)
+            # «готово» с предупреждением: страницы скана (UNREAD, SCAN_REVIEW), снимок без текста (NO_TEXT)
             "notice": row["detail"] if row["state"] == "done" and row["detail"] != DONE else None,
             **({"mcp_share_blocked": True} if row["mcp_share_blocked"] else {})}, "translate", row)
 
