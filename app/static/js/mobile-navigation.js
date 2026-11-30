@@ -73,8 +73,11 @@ export function setupMobileNavigation(me) {
     if (secondary) more.setAttribute('aria-current', 'page');
     else more.removeAttribute('aria-current');
     for (const link of links.children) {
-      if (link.dataset.section === active) link.setAttribute('aria-current', 'page');
-      else link.removeAttribute('aria-current');
+      if (link.dataset.section === active) {
+        const tab = tabs.find(tab => tab.dataset.section === active);
+        link.setAttribute('href', tab.getAttribute('href'));
+        link.setAttribute('aria-current', 'page');
+      } else link.removeAttribute('aria-current');
     }
     document.dispatchEvent(new Event('studio-navigation'));
   }

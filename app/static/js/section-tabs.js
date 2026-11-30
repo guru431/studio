@@ -2,6 +2,11 @@ import { GROUPS, NAVIGATION, navigationId } from './sections-meta.js';
 import { icon } from './icons.js';
 import { el } from './ui.js';
 
+export function groupHeader(title, className = '', ...actions) {
+  return el('header', { class: `head group-head ${className}`.trim() },
+    el('h1', { class: 'sr' }, title), el('div', { class: 'group-head-actions' }, ...actions));
+}
+
 /** Навигация внутри группы. Ссылки сохраняют адреса разделов и историю браузера. */
 export function sectionTabs(prefix, select = null) {
   const node = el('nav', { class: 'section-tabs', hidden: true });

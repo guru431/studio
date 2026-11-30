@@ -62,6 +62,7 @@ import { picker } from './picker.js';
 import { SPEECH_LANGUAGES, recordingName } from './mic.js';
 import { SCREEN_STOPS, discard, meeting, pendingRecordings, restore, startMeeting } from './recorder.js';
 import { el, field, openDialog, renameDialog, withCard, words } from './ui.js';
+import { groupHeader } from './section-tabs.js';
 
 const POLL_MS = 3000;
 const PAGE = 60;
@@ -232,7 +233,7 @@ function build(view, ctx) {
   optionsToggle.addEventListener('click', () => showOptions(options.hidden));
   const toolbar = el('div', { class: 'composer-opts', id: 'tr-control-row', hidden: !!ctx.hint }, mcp.control, upload, record, add);
   const title = el('h2', { class: 'recognition-title', hidden: true });
-  const head = el('header', { class: 'head recognition-head' }, el('h1', { class: 'sr' }, NAMES.transcribe), toggle);
+  const head = groupHeader(NAMES.transcribe, 'recognition-head', toggle);
   const error = el('p', { class: 'error tr-error', 'aria-live': 'polite' });
   const checked = el('p', { class: 'muted small', id: 'transcribe-check', 'aria-live': 'polite' });
   const body = el('div', { class: 'tr-view' });
@@ -247,9 +248,9 @@ function build(view, ctx) {
   const nativeHint = ctx.hint?.('hint-bar');
   const content = el('div', { class: 'tr-content' }, nativeHint, restoreBar, title, body);
   const composer = el('footer', { class: 'composer tr-composer', id: 'tr-composer' }, recPanel, sending, options, toolbar);
-  const main = el('section', { class: 'split-main' }, head, content, error, checked, mcp.output, composer);
+  const main = el('section', { class: 'split-main' }, content, error, checked, mcp.output, composer);
   const root = el('div', { class: 'split transcribe' }, aside, backdrop, main);
-  view.append(root);
+  view.append(head, root);
   // Язык загрузки и записи остаётся на одном месте при смене источника.
   const langSelect = el('select', { id: 'tr-language' }, ...languageOptions('auto'));
   const languagePick = picker(root, tr("Язык"), langSelect);

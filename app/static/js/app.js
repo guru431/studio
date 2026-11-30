@@ -39,8 +39,8 @@ import { passwordResetNotice } from './account-security.js';
 import { setupPushSync } from './push-sync.js';
 import { offerReceived } from './share-target.js';
 import { timezoneOffer } from './timezone-offer.js';
-import { NAVIGATION, SECTIONS as SECTION_LIST, navigationId, sectionName } from './sections-meta.js';
-import { sectionTabs } from './section-tabs.js';
+import { GROUPS, NAVIGATION, SECTIONS as SECTION_LIST, navigationId, sectionName } from './sections-meta.js';
+import { groupHeader, sectionTabs } from './section-tabs.js';
 import { icon as svgIcon } from './icons.js';
 import { lazy, pageVersion, watchDeploys } from './stale.js';
 import { cancelRefresh, claimActiveSessions, claimRequested, refreshAfterFailure, reloadStudio } from './refresh.js';
@@ -70,6 +70,9 @@ const LOADERS = {
 const SECTIONS = Object.fromEntries(Object.entries(LOADERS).map(([id, load]) =>
   [id, { title: sectionName(id), admin: id === 'admin', load }]));
 const HINTS = Object.fromEntries(SECTION_LIST.filter((s) => s.hint).map((s) => [s.id, s.hint]));
+const GROUP_ROUTES = new Map(NAVIGATION.filter(({ sections }) => sections.length > 1)
+  .map(({ id, sections }) => [id, sections.map(({ id }) => `#/${id}`)]));
+GROUP_ROUTES.set('media', ['#/media', '#/media/edit']);
 const SHORTCUTS = new Map(SECTION_LIST.filter((s) => s.shortcut === undefined)
   .map(({ id }, index) => [index + 1, id]));
 for (const { id, shortcut } of SECTION_LIST) {
@@ -101,7 +104,9 @@ function icon(name) {
   return el('span', { class: 'badge', 'aria-hidden': 'true' }, svgIcon(name));
 }
 
-function head(title) {
+function head(section) {
+  const { title } = SECTIONS[section];
+  if (Object.hasOwn(GROUPS, navigationId(section))) return groupHeader(title);
   return el('header', { class: 'head' }, el('h1', {}, title));
 }
 
@@ -197,7 +202,7 @@ async function render() {
     current = null;
     const retry = el('button', { type: 'button', class: 'btn', id: 'section-unlock-retry' }, tr("Повторить"));
     retry.addEventListener('click', render);
-    view.replaceChildren(head(SECTIONS[route.section].title), notice('wait', err.message, 'empty'), retry);
+    view.replaceChildren(head(route.section), notice('wait', err.message, 'empty'), retry);
     showTabs(route.section);
     revealView();
     announce(route.section);
@@ -207,11 +212,7 @@ async function render() {
   // метка записи: hold() раздела отличает «Назад»/«Вперёд» (запись с меткой) от новой записи; разделы, меняя адрес
   // своей записи, держат history.state
   if (!(history.state && history.state.entry)) history.replaceState({ ...history.state, entry: ++entries }, '');
-  for (const tab of document.querySelectorAll('#rail a[data-section]')) {
-    if (tab.dataset.section === navigationId(route.section)) tab.setAttribute('aria-current', 'page');
-    else tab.removeAttribute('aria-current');
-  }
-  mobileNavigation?.setActive(route.section);
+  activateRail(route);
   const ctx = { me, navigate, id: route.id, query: route.query, hint: hintOf(route.section) };
   if (current && current.section === route.section && current.module.update) {
     await current.module.update(ctx);
@@ -223,7 +224,7 @@ async function render() {
   try {
     module = await lazy(SECTIONS[route.section].load);
   } catch (err) {               // прежняя версия статики после выкладки — плашка «Студия обновилась» (stale.js)
-    module = { mount(node) { node.replaceChildren(head(SECTIONS[route.section].title),
+    module = { mount(node) { node.replaceChildren(head(route.section),
       notice('wait', err.message, 'empty')); }, unmount() {} };
   }
   if (mine !== renders) return;
@@ -239,7 +240,42 @@ async function render() {
 
 function showTabs(section) {
   tabs.setActive(section);
-  if (!tabs.node.hidden) view.querySelector('.head')?.after(tabs.node);
+  if (!tabs.node.hidden) view.querySelector('.group-head')?.append(tabs.node);
+}
+
+function groupKey(id) {
+  return `studio-group-tab:${me.id}:${id}`;
+}
+
+function restoreGroupTabs() {
+  for (const tab of document.querySelectorAll('#rail a[data-section]')) {
+    const group = tab.dataset.section;
+    const routes = GROUP_ROUTES.get(group);
+    if (!routes) continue;
+    let href;
+    try { href = localStorage.getItem(groupKey(group)); }
+    catch { return; }       // При закрытом хранилище ссылки хранят текущий выбор до перезагрузки.
+    if (routes.includes(href)) tab.setAttribute('href', href);
+  }
+}
+
+function activateRail({ section, id }) {
+  const group = navigationId(section);
+  for (const tab of document.querySelectorAll('#rail a[data-section]')) {
+    if (tab.dataset.section !== group) {
+      tab.removeAttribute('aria-current');
+      continue;
+    }
+    tab.setAttribute('aria-current', 'page');
+    const routes = GROUP_ROUTES.get(group);
+    if (!routes) continue;
+    // Запоминаем вкладку. Адрес записи и параметры запуска остаются только в истории браузера.
+    const nested = id && `#/${section}/${id}`;
+    const href = routes.includes(nested) ? nested : `#/${section}`;
+    if (tab.getAttribute('href') !== href) tab.setAttribute('href', href);
+    try { localStorage.setItem(groupKey(group), href); } catch { /* Ссылка уже обновлена. */ }
+  }
+  mobileNavigation?.setActive(section);
 }
 
 /** Показан новый раздел: имя во вкладке браузера и фокус на его заголовке — диктор слышит, куда перешли
@@ -457,6 +493,7 @@ async function enter(worker) {
   watchDeploys();            // выкладка при возвращении на экран — плашка «Студия обновилась»
   setupMenu();
   setupJobs({ navigate });
+  restoreGroupTabs();
   mobileNavigation = setupMobileNavigation(me);
   window.addEventListener('hashchange', render);
   document.addEventListener('keydown', sectionKey);

@@ -44,6 +44,7 @@ import { modelLabel } from './settings.js';
 import { picker } from './picker.js';
 import { DOCUMENT_PHOTO_SIDE, resizePhoto } from './resize-photo.js';
 import { el, field, openDialog, plural, renameDialog, withCard, words } from './ui.js';
+import { groupHeader } from './section-tabs.js';
 
 const POLL_MS = 3000;
 const PAGE = 60;
@@ -133,16 +134,16 @@ function build(view, ctx) {
   // движок загрузки — когда отмеченных пар раздела больше одной; иначе — умолчание раздела на сервере.
   // Выбор «как у Агентов» (picker.js) — рядом с загрузкой, после выбора инструмента MCP.
   const engine = el('select', { id: 'ocr-model' });
-  const head = el('header', { class: 'head recognition-head' }, el('h1', { class: 'sr' }, NAMES.ocr), toggle);
+  const head = groupHeader(NAMES.ocr, 'recognition-head', toggle);
   const error = el('p', { class: 'error tr-error', 'aria-live': 'polite' });
   const body = el('div', { class: 'ocr-view' });
   const nativeHint = ctx.hint?.('hint-bar');
   const pane = el('div', { class: 'ocr-documents' }, nativeHint, mcp.output, title, body);
   const controls = el('div', { class: 'split-toolbar' }, mcp.control, upload, add);
   const composer = el('footer', { id: 'ocr-composer', class: 'composer ocr-composer', hidden: !!ctx.hint }, progress, controls);
-  const main = el('section', { class: 'split-main' }, head, pane, error, composer);
+  const main = el('section', { class: 'split-main' }, pane, error, composer);
   const root = el('div', { class: 'split ocr' }, aside, backdrop, main);
-  view.append(root);
+  view.append(head, root);
   const enginePick = picker(root, tr("Модель распознавания"), engine);
   enginePick.wrap.hidden = true;
   mcp.control.after(enginePick.wrap);

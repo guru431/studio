@@ -45,8 +45,8 @@ READY = {
 #: Замер открытого раздела: шапка, эталонная кнопка выбора, кнопки ряда управления, видимые системные выборы.
 #: Видимое — с размерами, не `visibility: hidden` и не прозрачное (select под кнопкой `.pick` прозрачен).
 #: Инструменты проекта «Агентов» (Git, «Файлы», «Чат») на телефоне переносятся отдельным рядом под шапку — это ряд
-#: инструментов, как `.split-toolbar` у разделов, и в высоту шапки он не входит. Так же — кнопки-значки шапки
-#: «Фото» и «Видео» (`.head-tools`: «Выбрать», вид ленты, «Ещё»), что уходят под заголовок на 320 px.
+#: инструментов, как `.split-toolbar` у разделов, и в высоту шапки он не входит. У групп на телефоне
+#: замеряем строку вкладок, под верхним рядом действий и значков оболочки.
 MEASURE = """() => {
   const view = document.querySelector('#view');
   const shown = e => { if (!e.getClientRects().length) return false;
@@ -58,15 +58,17 @@ MEASURE = """() => {
   const ref = [...view.querySelectorAll('.pick-trigger')].find(shown);
   const headHeight = () => {
     let height = head.getBoundingClientRect().height;
-    const code = head.matches('.code-head');
-    const line = head.querySelector(code ? ':scope > .code-location' : ':scope > h1'),
-      tools = head.querySelector(code ? ':scope > .code-project-tools' : ':scope > .head-tools');
+    if (innerWidth <= 760 && head.matches('.group-head')) {
+      return head.querySelector('.section-tabs').getBoundingClientRect().height;
+    }
+    const line = head.querySelector(':scope > .code-location'),
+      tools = head.querySelector(':scope > .code-project-tools');
     if (line && tools && shown(tools) && tools.getBoundingClientRect().top >= line.getBoundingClientRect().bottom)
       height -= tools.getBoundingClientRect().bottom - line.getBoundingClientRect().bottom;
     return height;
   };
   return {
-    head: head ? { height: headHeight(), title: h1 ? [h1.textContent, h1.scrollWidth, h1.clientWidth] : null } : null,
+    head: head ? { height: headHeight(), title: h1 && !h1.matches('.sr') ? [h1.textContent, h1.scrollWidth, h1.clientWidth] : null } : null,
     ref: ref ? box(ref) : null,
     controls: [...view.querySelectorAll('.composer :is(.pick-trigger,.ctl-chip,.chip), '
       + '.split-toolbar :is(.pick-trigger,.ctl-chip,.ctl-primary)')].filter(shown).map(box),

@@ -103,3 +103,67 @@ def test_rail_groups_title_and_heading_focus(engine, live, cookie, width, scheme
                     ['media', 'Медиа'], ['translate', 'Перевод'], ['cleaner', 'Очистка'],
                     ['owui', 'Open WebUI'], ['code', 'Агенты']]
     assert heading == 'Видео'
+
+
+@pytest.mark.parametrize('width', [320, 820, 1280])
+def test_group_headers_and_last_tabs(engine, live, cookie, width):
+    phone = width == 320
+    context, page = shell(engine, live, cookie, width=width, touch=phone)
+
+    def open_group(group):
+        rail = page.locator(f'#rail a[data-section={group}]')
+        if rail.is_visible():
+            rail.click()
+        else:
+            page.locator('#mobile-more').click()
+            page.locator(f'#mobile-section-links a[data-section={group}]').click()
+
+    def header(active):
+        tab = page.locator(active)
+        pw.expect(tab).to_be_visible()
+        return tab.evaluate("""tab => {
+          const {left, right, bottom} = tab.parentElement.getBoundingClientRect();
+          const view = document.querySelector('#view').getBoundingClientRect();
+          const icons = document.querySelector('#avatar').getBoundingClientRect();
+          return {center: Math.abs(left + right - view.left - view.right) <= 1,
+            width: right - left, bottom, belowIcons: tab.getBoundingClientRect().top >= icons.bottom};
+        }""")
+
+    with context:
+        open_group('generation')
+        page.locator('#view .section-tabs [data-section=speech]').click()
+        pw.expect(page).to_have_title('Аудио — Студия')
+        open_group('chat')
+        open_group('generation')
+        pw.expect(page).to_have_title('Аудио — Студия', timeout=2500)
+        generation = header('.section-tabs [data-section=speech][aria-current]')
+
+        open_group('recognition')
+        page.locator('#view .section-tabs [data-section=ocr]').click()
+        recognition = header('.section-tabs [data-section=ocr][aria-current]')
+        if phone:
+            toggle = page.get_by_role('button', name='История сканов')
+            toggle.click()
+            pw.expect(toggle).to_have_attribute('aria-expanded', 'true')
+            page.locator('.ocr .split-backdrop').click(position={'x': 305, 'y': 60})
+        else:
+            assert page.locator('#ocr-aside').bounding_box()['y'] >= recognition['bottom']
+
+        open_group('media')
+        page.locator('#media-tab-edit').click()
+        media = header('#media-tab-edit[aria-selected=true]')
+        assert not page.locator('#view h1:not(.sr)').is_visible()
+        assert [item['width'] for item in (generation, recognition, media)] == [generation['width']] * 3
+        assert all(item['center'] and (not phone or item['belowIcons']) for item in (generation, recognition, media))
+
+        open_group('chat')
+        page.reload()
+        page.locator('html[data-ready="1"]').wait_for(state='attached')
+        open_group('recognition')
+        pw.expect(page).to_have_url(live.url + '/#/ocr')
+        open_group('media')
+        pw.expect(page.locator('#media-tab-edit')).to_have_attribute('aria-selected', 'true')
+        page.goto(live.url + '/#/photo')
+        pw.expect(page).to_have_title('Фото — Студия')
+        page.go_back()
+        pw.expect(page.locator('#media-tab-edit')).to_have_attribute('aria-selected', 'true')
