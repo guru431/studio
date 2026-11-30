@@ -12,24 +12,33 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
         const request = window.fetch.bind(window);
         const prefix = '/api/media-workbench';
         window.mediaRequests = [];
+        window.completeEdit = false;
         window.fetch = async (url, options) => {
           if (typeof url !== 'string' || !url.startsWith(prefix)) return request(url, options);
           const path = url.slice(prefix.length);
           const payload = (value, status = 200) => new Response(JSON.stringify(value), {
             status, headers: {'content-type': 'application/json'},
           });
-          window.mediaRequests.push([path, options.method, typeof options.body === 'string' ? JSON.parse(options.body) : null]);
+          const body = typeof options.body === 'string' ? JSON.parse(options.body) : null;
+          window.mediaRequests.push([path, options.method, body]);
           if (!path) return payload({ ready: true, versions: {'yt-dlp': 'test', ffmpeg: 'test'},
             gpu: [], upload_max: 1024 });
           if (path === '/jobs' && options.method === 'GET') return payload({
             items: window.mediaRequests.filter(([route, method]) => route === '/jobs' && method === 'POST')
-              .map(([, , body]) => ({id: 'test', kind: body.kind, state: 'done', created: 1796036400,
+              .map(([, , body]) => ({id: body.kind === 'edit' ? 'edit-test' : 'test', kind: body.kind,
+                state: 'done', created: 1796036400,
                 destination: body.destination})),
           });
-          if (path === '/jobs') return payload({ id: 'test', state: 'uploading' }, 201);
+          if (path === '/jobs') return payload({
+            id: body.kind === 'edit' ? 'edit-test' : 'test', state: 'uploading',
+          }, 201);
           if (path.endsWith('/input')) return new Response(null, { status: 204 });
-          return payload({id: 'test', state: 'done', progress: 100, files: ['result.mp4'],
-            log: '[download] 100%', command: 'yt-dlp --no-playlist https://example.com/video'});
+          const edit = path.startsWith('/jobs/edit-test');
+          if (edit && !window.completeEdit)
+            return payload({id: 'edit-test', state: 'running', progress: 24, file_progress: 46});
+          return payload({id: edit ? 'edit-test' : 'test', state: 'done', progress: 100, files: ['result.mp4'],
+            log: edit ? '[ffmpeg] 100%' : '[download] 100%',
+            command: edit ? 'ffmpeg -i sample.mp4 result.mp4' : 'yt-dlp --no-playlist https://example.com/video'});
         };
         return true;
       })()
@@ -40,16 +49,15 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
         files.items.add(new File(['sample'], 'sample.mp4'));
         const input = document.querySelector('#media-edit input[type=file]');
         input.files = files.files;
-        input.dispatchEvent(new Event('change'));
-        document.querySelector('#media-edit input[name=copy_codecs]').click();
-        const start = [...document.querySelectorAll('#media-edit button')].find(el => el.textContent.includes('перекодирование'));
-        start.click();
-        return true;
+        input.dispatchEvent(new Event('change', {bubbles: true}));
+        return document.querySelector('#media-edit .media-source-status').textContent;
       })()
     """
     layout = "[...document.querySelectorAll('#view, .media-workbench')].every(e => e.scrollWidth <= e.clientWidth)"
     advanced = '#media-download form details'
     start = '#media-download .media-form-footer .btn-accent'
+    edit_start = '#media-edit .media-form-footer .btn-accent'
+    encoding = '#media-edit form details:has([name=threads])'
     r = browser.drive(live.url + '/', [*signin(), ('wait', READY), ('eval', 'mock', mock),
         ('eval', 'open', "location.hash = '#/media'; true"), ('wait', "document.querySelector('#media-url')"),
         ('eval', 'tabSize', """[...document.querySelectorAll('.media-tabs [role=tab]')].map(tab => {
@@ -85,10 +93,38 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
         ('screenshot', str(tmp_path / f'media-done-{width}.png')),
         ('click', '#media-download .media-activity summary'), ('eval', 'logFits', layout),
         ('click', '#media-tab-edit'), ('wait', "document.querySelector('#media-tab-edit[aria-selected=true]')"),
-        ('wait', "[...document.querySelectorAll('#media-edit button')].find(el => el.textContent.includes('перекодирование'))?.disabled === false"),
-        ('eval', 'choose', pick_file), ('wait', "document.querySelector('#media-edit a[download]')"),
+        ('wait', f"document.querySelector('{edit_start}')?.disabled === false"),
+        ('eval', 'editColumns', """(() => {
+          const form = document.querySelector('#media-edit form').getBoundingClientRect();
+          const jobs = document.querySelector('#media-edit .media-activity').getBoundingClientRect();
+          return form.x < jobs.x && form.y === jobs.y;
+        })()"""),
+        ('eval', 'top', "document.querySelector('.media-workbench').scrollTop = 0; true"),
+        ('screenshot', str(tmp_path / f'editor-empty-{width}.png')),
+        ('click', edit_start),
+        ('eval', 'editMissing', """document.querySelector('#media-edit .media-form-error').textContent
+          === 'Загрузите исходные файлы'"""),
+        ('eval', 'choose', pick_file),
+        ('eval', 'editInvalidInput', "document.querySelector('#media-edit input[name=threads]').value = '0'"),
+        ('click', edit_start),
+        ('eval', 'editInvalid', f"""document.querySelector('{encoding}').open
+          && !mediaRequests.some(([, , body]) => body?.kind === 'edit')"""),
+        ('eval', 'editEncodingFits', layout),
+        ('eval', 'editValidInput', "document.querySelector('#media-edit input[name=threads]').value = '4'"),
+        ('click', f'{encoding} summary'),
+        ('click', '#media-edit input[name=copy_codecs]'), ('click', edit_start),
+        ('wait', "document.querySelector('#media-edit .media-job-status label progress').value === 46"),
+        ('eval', 'editProgress', """(() => {
+          const status = document.querySelector('#media-edit .media-job-status');
+          return status.querySelector(':scope > progress').value === 24 && !status.querySelector('label').hidden;
+        })()"""),
+        ('eval', 'finishEdit', 'window.completeEdit = true'),
+        ('wait', "document.querySelector('#media-edit a[download]')"),
+        ('eval', 'editDone', "document.querySelector('#media-edit .media-job-status label').hidden"),
+        ('eval', 'top', "document.querySelector('.media-workbench').scrollTop = 0; true"),
+        ('screenshot', str(tmp_path / f'editor-done-{width}.png')),
         ('eval', 'sent', "mediaRequests.find(([, , body]) => body?.kind === 'edit')[2]"),
-        ('eval', 'uploaded', "mediaRequests.some(([path, method]) => path.endsWith('/input') && method === 'PUT')"),
+        ('eval', 'uploaded', "mediaRequests.some(([path, method]) => path === '/jobs/edit-test/input' && method === 'PUT')"),
         ('eval', 'layout', layout),
         ('click', '#media-tab-download'), ('wait', "document.querySelector('#media-tab-download[aria-selected=true]')"),
         ('eval', 'queue', "document.querySelector('#media-download select[multiple]').options[0].value"),
@@ -99,6 +135,9 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
     assert r['values']['download']['download']['urls'] == ['https://example.com/video']
     assert r['values']['download']['download']['proxy_url'] == 'http://proxy.example'
     assert r['values']['sent']['edit']['copy_codecs'] is True
+    assert r['values']['editColumns'] == (width == 1280)
+    assert r['values']['choose'] == 'Выбрано файлов: 1'
+    assert all(r['values'][key] for key in ('editMissing', 'editInvalid', 'editEncodingFits', 'editProgress', 'editDone')), r['values']
     assert r['values']['layout'] and r['values']['uploaded'], r['values']
     assert r['values']['queue'] == 'https://example.com/video'
     assert all(tab['single'] and tab['clear'] and tab['width'] >= 44 for tab in r['values']['tabSize'])

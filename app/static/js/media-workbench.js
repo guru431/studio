@@ -82,7 +82,7 @@ function downloadForm(form) {
   const fields = collect();
   const url = el('input', { type: 'url', id: 'media-url', maxlength: 4096, placeholder: tr("Вставьте ссылку") });
   const queue = el('select', { multiple: '', size: 4, 'aria-label': tr("Очередь ссылок") });
-  const empty = el('div', { class: 'media-queue-empty' }, icon('list'), tr("Очередь пуста"));
+  const empty = el('div', { class: 'media-source-status' }, icon('list'), tr("Очередь пуста"));
   const cookies = el('input', { type: 'file', accept: '.txt', 'aria-label': tr("Файл cookies"), hidden: true });
   const addButton = button(tr("Добавить"), add);
   addButton.prepend(icon('plus'));
@@ -151,7 +151,6 @@ function downloadForm(form) {
       fields.check('exact', tr("Точная обрезка (требуется перекодирование)"))),
     box(tr("Подключение"), grid(proxy, cookieChoice), proxyFields, cookies));
   form.append(
-    el('h2', { class: 'media-card-title' }, icon('save'), tr("Новая загрузка")),
     el('div', { class: 'media-source' },
       el('div', { class: 'media-url-row' }, pair(tr("URL видео"), url), addButton), queueGroup, empty),
     grid(quality, fields.choice('format_preset', tr("Формат"),
@@ -176,9 +175,6 @@ function downloadForm(form) {
       by(key).disabled = subtitlesOnly || !by('translate').checked;
     by('exact').disabled = by('trim_start').disabled && by('trim_end').disabled;
   };
-  form.addEventListener('invalid', (event) => {
-    if (advanced.contains(event.target)) advanced.open = true;
-  }, true);
   form.addEventListener('change', enable);
   updateQueue();
   enable();
@@ -206,73 +202,82 @@ function downloadForm(form) {
 
 function editForm(form) {
   const f = collect();
-  const files = el('input', { type: 'file', multiple: '', 'aria-label': tr("Выбрать файлы") });
-  const folder = el('input', { type: 'file', webkitdirectory: '', multiple: '', 'aria-label': tr("Выбрать папку") });
-  const picked = el('span', { class: 'muted', role: 'status' });
+  const files = el('input', { class: 'sr', type: 'file', multiple: '' });
+  const folder = el('input', { class: 'sr', type: 'file', webkitdirectory: '', multiple: '' });
+  const picked = el('span', { role: 'status' }, tr("Файлы не выбраны"));
+  const picker = (input, glyph, name) => el('label', { class: 'btn media-file-picker' },
+    input, icon(glyph), el('span', {}, name));
   let inputs = [];
-  for (const picker of [files, folder]) picker.onchange = () => {
-    if (!picker.files.length) return;
-    inputs = Array.from(picker.files).filter((file) =>
+  for (const input of [files, folder]) input.onchange = () => {
+    if (!input.files.length) return;
+    inputs = Array.from(input.files).filter((file) =>
       !(file.webkitRelativePath || file.name).split('/').some((part) => part.startsWith('.')));
-    picked.textContent = tr("Выбрано файлов: {0}", inputs.length);
+    picked.textContent = inputs.length ? tr("Выбрано файлов: {0}", inputs.length) : tr("Файлы не выбраны");
     files.value = folder.value = '';
   };
   const gpu = f.choice('hw_accel', tr("GPU-ускорение"), [
     ['off', tr("Без ускорения")], ['nvidia', 'NVIDIA (NVENC)'], ['intel', 'Intel (QSV)']], 'off');
   const gpuPreset = f.flag('gpu_preset', tr("Пресет GPU"), 'p5', { on: false,
     items: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'] });
-  form.append(
-    line(pair(tr("Исходные файлы для перекодирования"), files), pair(tr("Выбрать папку"), folder), picked),
-    line(f.value('destination', tr("Папка для результатов"), '')),
-    box(tr("Опции"),
-      el('div', { class: 'media-edit-grid' }, f.check('audio_only', tr("Сохранить только аудио")),
-        f.check('merge_files', tr("Объединить файлы")), f.check('create_frame', tr("Разбить видео на кадры")),
-        f.check('copy_codecs', tr("Без перекодирования")), f.flag('threads', tr("Потоки ffmpeg"), 4, { number: [1, 16] }),
-        f.check('extract_audio_copy', tr("Извлечь аудио без перекодирования")), f.check('dry_run', tr("Предпросмотр команд")),
-        f.check('enable_log', tr("Логирование")), f.check('keep_aspect_ratio', tr("Сохранять пропорции"), true),
-        f.check('overwrite_existing', tr("Перезаписывать существующие"))),
-      line(gpu, gpuPreset, f.flag('gpu_tune', 'Tune', 'hq', { on: false, items: ['hq', 'll', 'ull', 'lossless'] }),
-        f.flag('gpu_rc', 'Rate control', 'vbr', { on: false, items: ['vbr', 'cbr', 'constqp'] }))),
-    box(tr("Настройки кодирования"),
-      el('div', { class: 'media-edit-grid' },
-        el('div', {}, f.flag('audio_codec', tr("Аудиокодек"), 'aac',
-          { items: ['aac', 'libmp3lame', 'libopus', 'flac', 'libvorbis'] }),
-        f.flag('audio_channels', tr("Каналы"), 2, { number: [1, 8] }),
-        f.flag('audio_bitrate', tr("Аудиобитрейт"), 128, { number: [8, 1536] }),
-        f.flag('sampling_rate', tr("Дискретизация"), 48000, { number: [8000, 192000] }),
-        f.flag('normalize', tr("Нормализация"), 'loudnorm', { items: ['loudnorm', 'dynaudnorm'], on: false })),
-        el('div', {}, f.flag('video_codec', tr("Видеокодек"), 'libx264', {
-          items: ['libx264', 'libx265', 'libsvtav1', 'h264_nvenc', 'hevc_nvenc', 'av1_nvenc', 'h264_qsv'] }),
-        f.flag('resolution', tr("Разрешение"), '1920x1080', {
-          items: ['1920x1080', '1280x720', '854x480', '640x360', '1440x1080', '960x720', '640x480', '480x360'] }),
-        f.flag('video_bitrate', tr("Видеобитрейт"), 5000, { number: [32, 500000], on: false }),
-        f.flag('framerate', tr("Кадры/с"), 30, { number: [0.01, 240, 'any'] }),
-        f.flag('quality', tr("Качество (CRF)"), 23, { number: [0, 51] })),
-        el('div', {}, f.flag('rotation', tr("Поворот"), 2, {
-          items: [['1', tr("По часовой")], ['2', tr("Против часовой")]], on: false }),
-        f.flag('subtitles', tr("Субтитры"), 'burn', {
-          items: [['burn', tr("На видео")], ['meta', tr("Дорожкой")]], on: false }),
-        f.flag('container', tr("Контейнер"), 'mp4', { items: ['mp4', 'mkv', 'webm', 'avi', 'ts'] })))),
-    box(tr("Скорость воспроизведения"), line(f.flag('speed', tr("Скорость"), 1, { number: [0.001, 100, 'any'], on: false }),
-      el('small', {}, tr("1.0 — обычная, 2.0 — вдвое быстрее, 0.5 — вдвое медленнее")))),
+  const encoding = disclosure(tr("Кодирование и GPU"), 'list',
+    box(tr("Видео"), grid(
+      f.flag('video_codec', tr("Видеокодек"), 'libx264', {
+        items: ['libx264', 'libx265', 'libsvtav1', 'h264_nvenc', 'hevc_nvenc', 'av1_nvenc', 'h264_qsv'] }),
+      f.flag('framerate', tr("Кадры/с"), 30, { number: [0.01, 240, 'any'] }),
+      f.flag('quality', tr("Качество (CRF)"), 23, { number: [0, 51] }),
+      f.flag('video_bitrate', tr("Видеобитрейт"), 5000, { number: [32, 500000], on: false }),
+      f.flag('rotation', tr("Поворот"), 2, {
+        items: [['1', tr("По часовой")], ['2', tr("Против часовой")]], on: false }),
+      f.flag('subtitles', tr("Субтитры"), 'burn', {
+        items: [['burn', tr("На видео")], ['meta', tr("Дорожкой")]], on: false })),
+    f.check('keep_aspect_ratio', tr("Сохранять пропорции"), true)),
+    box(tr("Аудио"), grid(
+      f.flag('audio_codec', tr("Аудиокодек"), 'aac', { items: ['aac', 'libmp3lame', 'libopus', 'flac', 'libvorbis'] }),
+      f.flag('audio_channels', tr("Каналы"), 2, { number: [1, 8] }),
+      f.flag('audio_bitrate', tr("Аудиобитрейт"), 128, { number: [8, 1536] }),
+      f.flag('sampling_rate', tr("Дискретизация"), 48000, { number: [8000, 192000] }),
+      f.flag('normalize', tr("Нормализация"), 'loudnorm', { items: ['loudnorm', 'dynaudnorm'], on: false }))),
+    box('ffmpeg', grid(gpu, gpuPreset, f.flag('gpu_tune', 'Tune', 'hq', { on: false, items: ['hq', 'll', 'ull', 'lossless'] }),
+      f.flag('gpu_rc', 'Rate control', 'vbr', { on: false, items: ['vbr', 'cbr', 'constqp'] }),
+      f.flag('threads', tr("Потоки ffmpeg"), 4, { number: [1, 16] }))));
+  const trim = disclosure(tr("Обрезка и скорость"), 'wait',
     box(tr("Настройки разреза файлов"),
-      line(f.flag('start', tr("Начало (чч-мм-сс)"), '01-00-00', { time: true, on: false }),
+      grid(f.flag('start', tr("Начало (чч-мм-сс)"), '01-00-00', { time: true, on: false }),
         f.flag('length', tr("Длительность (чч-мм-сс)"), '00-05-00', { time: true, on: false })),
-      line(f.check('split_by_silence', tr("Разрезать по тишине")),
-        f.value('silence_duration', tr("Мин. тишина (сек)"), 2, 'number', [0.01, 600, 'any']),
+      f.check('split_by_silence', tr("Разрезать по тишине")),
+      grid(f.value('silence_duration', tr("Мин. тишина (сек)"), 2, 'number', [0.01, 600, 'any']),
         f.value('silence_threshold', tr("Порог тишины"), '-30dB')),
       el('small', {}, tr("Длительность делит на части. Начало и длительность вырезают фрагмент. Одно начало обрезает запись до этой точки."))),
-    box(tr("Сервер конвертации"), line(f.check('remote', tr("Использовать сервер конвертации")),
-      f.choice('remote_prefer', tr("Считать"), ['auto', 'gpu', 'cpu'], 'auto'),
-      f.value('remote_wait', tr("Ждать карту, сек"), 1800, 'number', [1, 86400]))),
-    box(tr("Распознавание речи (ASR)"), line(f.check('asr', tr("Расшифровать вместо конвертации")),
-      f.choice('asr_lang', tr("Язык"), ['ru', 'en'], 'ru'), f.check('diarize', tr("Размечать говорящих"), true),
-      f.value('speakers', tr("Сколько говорящих"), '', 'number', [1, 50]))),
-    el('details', {}, el('summary', {}, tr("Дополнительные настройки")), line(
-      f.check('save_old_extension', tr("Оставлять старое расширение файла в названии")),
-      f.value('format_files_in', tr("Формат файлов"), FORMATS),
-      f.value('subtitles_style', tr("Стиль субтитров"), 'FontName=Arial,FontSize=24,PrimaryColour=&HFFFFFF&'))),
-  );
+    box(tr("Скорость воспроизведения"),
+      f.flag('speed', tr("Скорость"), 1, { number: [0.001, 100, 'any'], on: false }),
+      el('small', {}, tr("1.0 — обычная, 2.0 — вдвое быстрее, 0.5 — вдвое медленнее"))));
+  const advanced = disclosure(tr("Дополнительные настройки"), 'more',
+    box(tr("Сервер конвертации"), f.check('remote', tr("Использовать сервер конвертации")),
+      grid(f.choice('remote_prefer', tr("Считать"), ['auto', 'gpu', 'cpu'], 'auto'),
+        f.value('remote_wait', tr("Ждать карту, сек"), 1800, 'number', [1, 86400]))),
+    box(tr("Распознавание речи (ASR)"), f.check('asr', tr("Расшифровать вместо конвертации")),
+      f.check('diarize', tr("Размечать говорящих"), true), grid(f.choice('asr_lang', tr("Язык"), ['ru', 'en'], 'ru'),
+        f.value('speakers', tr("Сколько говорящих"), '', 'number', [1, 50]))),
+    box(tr("Опции"), grid(f.check('dry_run', tr("Предпросмотр команд")), f.check('enable_log', tr("Логирование")),
+      f.check('overwrite_existing', tr("Перезаписывать существующие")),
+      f.check('save_old_extension', tr("Оставлять старое расширение файла в названии"))),
+    f.value('format_files_in', tr("Формат файлов"), FORMATS),
+    f.value('subtitles_style', tr("Стиль субтитров"), 'FontName=Arial,FontSize=24,PrimaryColour=&HFFFFFF&')));
+  const output = grid(f.flag('container', tr("Контейнер"), 'mp4', { items: ['mp4', 'mkv', 'webm', 'avi', 'ts'] }),
+    f.flag('resolution', tr("Разрешение"), '1920x1080', {
+      items: ['1920x1080', '1280x720', '854x480', '640x360', '1440x1080', '960x720', '640x480', '480x360'] }));
+  output.classList.add('media-edit-output');
+  const processing = grid(f.check('copy_codecs', tr("Без перекодирования")),
+    f.check('audio_only', tr("Сохранить только аудио")), f.check('create_frame', tr("Разбить видео на кадры")),
+    f.check('extract_audio_copy', tr("Извлечь аудио без перекодирования")), f.check('merge_files', tr("Объединить файлы")));
+  processing.classList.add('media-edit-modes');
+  form.append(
+    el('div', { class: 'media-source' },
+      grid(picker(files, 'file', tr("Выбрать файлы")), picker(folder, 'folder', tr("Выбрать папку"))),
+      el('div', { class: 'media-source-status' }, icon('list'), picked)),
+    f.value('destination', tr("Папка для результатов"), ''),
+    output, box(tr("Режим обработки"), processing),
+    el('div', { class: 'media-settings' }, encoding, trim, advanced));
   const by = (key) => form.elements.namedItem(key);
   const modes = ['audio_only', 'create_frame', 'copy_codecs', 'extract_audio_copy'];
   const audioFields = ['audio_codec', 'audio_channels', 'audio_bitrate', 'sampling_rate', 'normalize'];
@@ -325,19 +330,22 @@ function editForm(form) {
 
 function tabPanel(kind, signal) {
   const download = kind === 'download';
-  const form = el('form', { class: download ? 'media-form media-card' : 'media-form' });
+  const form = el('form', { class: 'media-card' }, el('h2', { class: 'media-card-title' },
+    icon(download ? 'save' : 'pencil'), download ? tr("Новая загрузка") : tr("Обработка файлов")));
   const fields = (download ? downloadForm : editForm)(form);
-  const formError = download ? el('div', { class: 'media-form-error', role: 'status' }) : null;
+  const formError = el('div', { class: 'media-form-error', role: 'status' });
   const version = el('span', { class: 'muted' });
-  const idle = download ? tr("Задание не выбрано") : '';
+  const idle = tr("Задание не выбрано");
   const message = el('div', { class: 'media-status', role: 'status' }, idle);
   const log = el('pre', { class: 'media-log', tabindex: '0', 'aria-label': tr("Журнал задания") });
   const command = el('input', { type: 'text', readonly: '' });
-  const progress = el('progress', { max: 100, value: 0, hidden: download, 'aria-label': tr("Общий прогресс") });
-  const fileProgress = el('progress', { max: 100, value: 0, 'aria-label': tr("Прогресс файла") });
+  const progress = el('progress', { max: 100, value: 0, hidden: true, 'aria-label': tr("Общий прогресс") });
+  const fileProgress = download ? null : el('progress', { max: 100, value: 0 });
+  const fileProgressGroup = fileProgress ? pair(tr("Прогресс файла"), fileProgress) : null;
+  if (fileProgressGroup) fileProgressGroup.hidden = true;
   const results = el('ul', { class: 'media-results' });
   const archive = el('a', { class: 'btn', hidden: '' }, tr("Скачать ZIP"));
-  const prompt = download ? tr("Выберите задание") : tr("Задания");
+  const prompt = tr("Выберите задание");
   const recent = el('select', { 'aria-label': tr("Задания") }, el('option', { value: '' }, prompt));
   const time = new Intl.DateTimeFormat(document.documentElement.lang, { dateStyle: 'short', timeStyle: 'short' });
   let selected = null;
@@ -358,13 +366,14 @@ function tabPanel(kind, signal) {
   })[state] || '';
   function showMessage(text, state = '') {
     if (message.textContent !== text) message.textContent = text;
-    if (download) message.dataset.state = state;
+    message.dataset.state = state;
   }
   const failure = (error) => {
     if (!signal.aborted && error.name !== 'AbortError' && error.code !== 'screen_locked') showMessage(words(error), 'failed');
   };
-  const startButton = button(download ? tr("Начать загрузку") : tr("Начать перекодирование"),
+  const startButton = button(download ? tr("Начать загрузку") : tr("Начать обработку"),
     () => form.requestSubmit(), 'btn-accent');
+  startButton.prepend(icon(download ? 'save' : 'play'));
   const stopButton = button(tr("Остановить"), async () => {
     if (!selected) return;
     try {
@@ -384,12 +393,10 @@ function tabPanel(kind, signal) {
   });
   function controls() {
     startButton.disabled = doctor.disabled = !ready || busy || ACTIVE.has(currentState);
-    const stopFocused = download && document.activeElement === stopButton;
+    const stopFocused = document.activeElement === stopButton;
     stopButton.disabled = !selected || !ACTIVE.has(currentState);
-    if (download) {
-      stopButton.hidden = stopButton.disabled;
-      if (stopFocused && stopButton.hidden && !startButton.disabled) startButton.focus({ preventScroll: true });
-    }
+    stopButton.hidden = stopButton.disabled;
+    if (stopFocused && stopButton.hidden && !startButton.disabled) startButton.focus({ preventScroll: true });
     updates.disabled = !ready;
     recent.disabled = busy;
   }
@@ -400,11 +407,10 @@ function tabPanel(kind, signal) {
     currentState = command.value = log.textContent = '';
     results.replaceChildren();
     archive.hidden = true;
-    if (download) {
-      progress.hidden = true;
-      showMessage(idle);
-    }
-    progress.value = fileProgress.value = logOffset = 0;
+    progress.hidden = true;
+    if (fileProgressGroup) fileProgressGroup.hidden = true;
+    showMessage(idle);
+    progress.value = logOffset = 0;
     logSource = cleared = '';
     controls();
   }
@@ -417,7 +423,10 @@ function tabPanel(kind, signal) {
     progress.hidden = false;
     if (job.progress == null && job.state === 'running') progress.removeAttribute('value');
     else progress.value = job.progress || 0;
-    fileProgress.value = job.file_progress || 0;
+    if (fileProgressGroup) {
+      fileProgress.value = job.file_progress ?? 0;
+      fileProgressGroup.hidden = job.state !== 'running' || job.file_progress == null;
+    }
     command.value = job.command || '';
     logSource = job.log || '';
     if (cleared && !logSource.startsWith(cleared)) {
@@ -432,8 +441,7 @@ function tabPanel(kind, signal) {
     }
     if (!ACTIVE.has(job.state)) {
       results.replaceChildren(...(job.files || []).map((name, index) => el('li', {},
-        el('a', { href: `${BASE}/jobs/${job.id}/result?file=${index}`, download: '' },
-          download ? icon('save') : null, name))));
+        el('a', { href: `${BASE}/jobs/${job.id}/result?file=${index}`, download: '' }, icon('save'), name))));
       archive.hidden = !job.archive;
       archive.href = `${BASE}/jobs/${job.id}/result`;
     }
@@ -469,7 +477,6 @@ function tabPanel(kind, signal) {
   }
   recent.onchange = () => {
     reset(recent.value);
-    if (!download) showMessage(idle);
     void refresh();
   };
   async function start(body, inputs) {
@@ -483,10 +490,8 @@ function tabPanel(kind, signal) {
       const job = await request('POST', '/jobs', body);
       reset(job.id);
       currentState = 'uploading';
-      if (download) {
-        showMessage(title(currentState), currentState);
-        progress.hidden = false;
-      }
+      showMessage(title(currentState), currentState);
+      progress.hidden = false;
       controls();
       upload = new AbortController();
       const uploading = AbortSignal.any([signal, upload.signal]);
@@ -515,13 +520,12 @@ function tabPanel(kind, signal) {
   }
   form.onsubmit = (event) => {
     event.preventDefault();
-    if (formError) formError.textContent = '';
+    formError.textContent = '';
     try {
       const { body, inputs } = fields.read();
       if (form.reportValidity()) void start(body, inputs);
     } catch (error) {
-      if (formError) formError.textContent = words(error);
-      else failure(error);
+      formError.textContent = words(error);
     }
   };
   const clear = button(tr("Очистить лог"), () => {
@@ -529,22 +533,21 @@ function tabPanel(kind, signal) {
     logOffset = cleared.length;
     log.textContent = '';
   });
-  const panel = el('section', { id: `media-${kind}`, role: 'tabpanel', 'aria-labelledby': `media-tab-${kind}` });
-  if (download) {
-    startButton.prepend(icon('save'));
-    form.addEventListener('input', () => { formError.textContent = ''; });
-    form.append(el('div', { class: 'media-form-footer' }, line(startButton, stopButton), formError));
-    const activity = el('section', { class: 'media-card media-activity', 'aria-labelledby': 'media-jobs-title' },
-      el('h2', { class: 'media-card-title', id: 'media-jobs-title' }, icon('jobs'), tr("Задания")),
-      recent, el('div', { class: 'media-job-status' }, message, progress), results, archive,
-      disclosure(tr("Журнал и диагностика"), 'doc',
-        log, pair(tr("Команда"), command), clear, version, line(doctor, updates)),
-      el('a', { href: '#/chat', class: 'media-exit' }, tr("Вернуться в чат")));
-    panel.append(el('div', { class: 'media-download-layout' }, form, activity));
-  } else {
-    panel.append(line(version, recent, doctor, updates), form, line(startButton, stopButton, clear),
-      box(tr("Прогресс"), fileProgress, progress, log), message, pair(tr("Команда"), command), archive, results);
-  }
+  form.addEventListener('input', () => { formError.textContent = ''; });
+  form.addEventListener('invalid', ({ target }) => {
+    const group = target.closest('details');
+    if (group) group.open = true;
+  }, true);
+  form.append(el('div', { class: 'media-form-footer' }, line(startButton, stopButton), formError));
+  const jobsTitle = `media-${kind}-jobs-title`;
+  const activity = el('section', { class: 'media-card media-activity', 'aria-labelledby': jobsTitle },
+    el('h2', { class: 'media-card-title', id: jobsTitle }, icon('jobs'), tr("Задания")),
+    recent, el('div', { class: 'media-job-status' }, message, progress, fileProgressGroup), results, archive,
+    disclosure(tr("Журнал и диагностика"), 'doc',
+      log, pair(tr("Команда"), command), clear, version, line(doctor, updates)),
+    el('a', { href: '#/chat', class: 'media-exit' }, tr("Вернуться в чат")));
+  const panel = el('section', { id: `media-${kind}`, role: 'tabpanel', 'aria-labelledby': `media-tab-${kind}`,
+    class: 'media-layout' }, form, activity);
   controls();
   signal.addEventListener('abort', () => clearTimeout(poll), { once: true });
   return {
