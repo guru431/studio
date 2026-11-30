@@ -1046,14 +1046,15 @@ def test_long_chat_opens_at_the_end_and_rereads_after_reconnect(owui_browser, li
         pw.expect(last.locator(".md strong").last).to_have_text("The end")
         at_bottom(page)
         up = page.locator("#owui-message-up")
+        composer = page.locator("#owui-composer")
         pw.expect(up).to_be_visible()
         for mode in ("default", "wide", "full"):
             page.locator("html").evaluate("(root, mode) => { root.dataset.feed = mode; }", mode)
-            feed = page.locator(".owui-feed-list").bounding_box()
+            field = composer.bounding_box()
             button = up.bounding_box()
-            assert feed and button
-            gap = (feed["x"] + feed["width"]) - (button["x"] + button["width"])
-            assert 0 <= gap <= 16, (mode, gap)
+            assert field and button
+            offset = (field["x"] + field["width"]) - (button["x"] + button["width"])
+            assert abs(offset) <= 1, (mode, offset)
         up.click()
         down = page.locator("#owui-message-down")
         pw.expect(down).to_be_enabled()

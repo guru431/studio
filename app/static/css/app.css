@@ -552,13 +552,13 @@ button[data-mcp-state]:not(.pick-trigger)::after, .pick-trigger[data-mcp-state]:
 label { font-size:var(--fs-sm); color: var(--text-2); }
 
 /* ширина ленты и поля — настройка устройства «Ширина ленты» (appearance.js FEED_WIDTHS, theme.js): `html[data-feed]` */
-:root { --feed-max: 800px; --composer-max: 900px; }
+:root { --feed-max: 800px; --composer-max: 900px; --composer-inset: var(--space-7); }
 :root[data-feed="wide"] { --feed-max: 1100px; --composer-max: 1200px; }
 :root[data-feed="full"] { --feed-max: none; --composer-max: none; }
 /* основные поля разделов: одна рамка и размеры; длинное содержимое прокручивается внутри неё */
-.composer { flex: none; display: flex; flex-direction: column; gap: var(--space-2); width: calc(100% - 2 * var(--space-7)); max-width: var(--composer-max);
+.composer { flex: none; display: flex; flex-direction: column; gap: var(--space-2); width: calc(100% - 2 * var(--composer-inset)); max-width: var(--composer-max);
   align-self: center; min-width: 0; min-height: 0; max-height: 75%; overflow: auto; overscroll-behavior: contain;
-  margin: 0 var(--space-7) var(--space-7); padding: var(--space-3) var(--space-4);
+  margin: 0 var(--composer-inset) var(--composer-inset); padding: var(--space-3) var(--space-4);
   background: var(--surface-1); border: 1px solid var(--field-border); border-radius: var(--r-menu);
   container: composer / inline-size; }
 .composer textarea { width: 100%; min-height: var(--h-sm); max-height: calc(25 * var(--dvh)); padding: var(--space-1) 0; border: 0; outline: none;
@@ -576,7 +576,7 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .btn.composer-go { height: var(--h-icon); min-height: var(--h-icon); padding: 0 var(--space-7); }
 .dialog-send { flex: none; white-space: nowrap; }
 @media (max-width: 760px) {
-  .composer { width: calc(100% - 2 * var(--space-6)); margin: 0 var(--space-6) var(--space-6); }
+  :root { --composer-inset: var(--space-6); }
 }
 @media (pointer: coarse) {
   .composer { padding-right: max(var(--space-4), calc((var(--h-touch) / var(--ui-scale, 1) - 28px) / 2)); }
@@ -2951,8 +2951,8 @@ html.shrouded dialog:not(.curtain):not(.lock) { visibility: hidden; }
 .owui-messages { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 .owui-feed-list { width: 100%; max-width: var(--feed-max); min-height: 100%; margin: 0 auto; padding: var(--space-6) var(--space-7);
   display: flex; flex-direction: column; gap: 18px; }
-.owui-chat-view .code-message-nav { inset-inline: 0; width: 100%; max-width: var(--feed-max); margin-inline: auto;
-  align-items: flex-end; padding-inline-end: var(--space-6); pointer-events: none; }
+.owui-chat-view .code-message-nav { inset-inline: var(--composer-inset); max-width: var(--composer-max); margin-inline: auto;
+  align-items: flex-end; pointer-events: none; }
 .owui-chat-view .code-message-nav .icon-btn { pointer-events: auto; }
 .owui-feed-empty { margin: auto; text-align: center; }
 .owui-suggestions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--space-3); }
@@ -3000,6 +3000,7 @@ details.owui-tool[open] { flex-basis: 100%; }
   .owui-queued, .owui-chat-error, .owui-cleaner-note { margin: 0 var(--space-6); }
 }
 .chat-history .owui-feed-list { padding-right: calc(30px + var(--space-6)); }
+.chat-history:has(> .code-message-nav:not([hidden])) .owui-feed-list { padding-right: calc(30px + var(--composer-inset)); }
 @media (prefers-reduced-motion: reduce) { .owui-panel { transition: none !important; } }
 
 /* Ручной перенос текста Cleaner. */
