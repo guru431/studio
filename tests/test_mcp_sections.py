@@ -289,6 +289,55 @@ def test_scan_retry_uploads_stored_pages_in_chunks_after_inline_rejection(studio
     assert [name for name, _ in calls] == ["artifact_upload", "artifact_prepare_upload", "document_read"] * 4
 
 
+def test_document_read_uses_the_prepared_page_and_checks_the_heading(studio, monkeypatch):
+    monkeypatch.setattr(ocr_render, "MAX_SIDE", 400)
+    deskew = ocr_render.deskew
+    prepared = []
+
+    def prepare(png):
+        aligned = deskew(png)
+        prepared.append((png, aligned))
+        return aligned
+
+    monkeypatch.setattr(ocr_render, "deskew", prepare)
+    sid = add(studio)
+    draft = "# СЛУЖЕА БЕЗОПАСНОСТИ РОССИЙСКОЙ ФЕДЕРАЦИИ\n\nИсходящий № 123."
+    excerpt = "ФЕДЕРАЛЬНАЯ\nСЛУЖБА БЕЗОПАСНОСТИ\nРОССИЙСКОЙ ФЕДЕРАЦИИ\n\nИсходящий № 923."
+    calls = service(studio.gw, uploads=True, catalog_results={"document_read": {"markdown": draft}})
+    original = studio.gw.on["/mcp"]
+    reads = 0
+
+    async def rpc(request):
+        nonlocal reads
+        response = await original(request)
+        args = json.loads(request.content).get("params", {})
+        if args.get("name") == "document_read":
+            reads += 1
+            if reads == 2:
+                reply = response.json()
+                reply["result"]["structuredContent"]["markdown"] = excerpt
+                return httpx.Response(200, json=reply)
+        return response
+
+    monkeypatch.setitem(studio.gw.on, "/mcp", rpc)
+    selection = quote(json.dumps({"server_id": sid, "tool": "document_read"}))
+    response = studio.c.post("/api/ocr", headers={"x-studio-mcp": selection},
+                             files={"file": ("scan.pdf", scan_pdf("ink"), "application/pdf")})
+    assert response.status_code == 202
+    route = f"/api/ocr/{response.json()['id']}"
+    item = wait_http_state(studio, route, {"done"})
+    page, = item["pages"]
+    assert page["text"] == draft.replace("СЛУЖЕА", "СЛУЖБА") and page["edited"]
+    assert [name for name, _ in calls] == ["artifact_upload", "document_read"] * 2
+    preview = studio.c.get(f"/api/media/{page['media_id']}").content
+    assert prepared == [(preview, base64.b64decode(calls[0][1]["data_base64"]))]
+    with Image.open(io.BytesIO(base64.b64decode(calls[2][1]["data_base64"]))) as crop:
+        with Image.open(io.BytesIO(preview)) as source:
+            assert crop.height < source.height
+    restored = studio.c.delete(f"{route}/pages/1/edit")
+    assert restored.status_code == 200 and restored.json()["pages"][0]["text"] == draft
+
+
 @pytest.mark.parametrize("section,tool,field,raw,mime", [
     ("photo", "image_edit", "artifact_id", PNG_REAL, "image/png"),
     ("video", "video_create", "artifact_id", PNG_REAL, "image/png"),
