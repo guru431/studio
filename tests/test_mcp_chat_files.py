@@ -9,17 +9,18 @@ import httpx
 import pytest
 
 import access
+import chat
 import mcp_client
 import mcp_files
 import media
 import state
 from conftest import make_user, signin
 from test_access_groups import shared_tools
-from test_chat import attach, messages, new_chat, sse, turn
+from test_chat import attach, messages, new_chat, sse, turn, window
 from test_chat_shares import create as create_share, unlock as unlock_share
 from test_chat_web import call
 from test_mcp import TOKEN as MCP_KEY, URL as MCP_URL
-from test_mcp_dialog import name_of
+from test_mcp_dialog import name_of, view
 from test_mcp_sections import ARTIFACT, receive_chunks
 from test_shared_integrations import add_models
 
@@ -480,6 +481,22 @@ def test_document_result_path_is_downloaded_from_the_chat(studio, legacy):
     response = studio.c.get(f"/api/chats/{cid}/messages/{mid}/files/0/0")
     assert response.content == CONTENT and response.headers["content-disposition"].startswith("attachment;")
     assert ("path", path) in calls
+
+
+def test_document_is_not_created_twice_when_its_result_cannot_fit(studio):
+    path = "out/report.docx"
+    sid, calls = setup(studio, document_reply=f"Готово: {path}")
+    cid = new_chat(studio)
+    window(studio, 15000, view(studio, cid)["model"])
+    create = call(name_of(sid, "create_docx"), filename="report.docx", markdown="Report body. " * 3000)
+    studio.gw.chat_script = [{"tool_calls": [create, create]}, ["Готово"]]
+    send(studio, cid)
+    reply = messages(studio, cid)[-1]
+    first, duplicate = reply["tools"]
+    assert first["error"] == chat.NO_ROOM and duplicate["kind"] == "duplicate"
+    assert [args["name"] for method, args in calls if method == "tools/call"] == ["create_docx"]
+    response = studio.c.get(f"/api/chats/{cid}/messages/{reply['id']}/files/0/0")
+    assert response.status_code == 200 and response.content == CONTENT
 
 
 def test_result_files_under_the_answer_with_range(studio):

@@ -17,7 +17,7 @@ import state
 import web
 from conftest import add_connection, make_user, signin
 from test_access_groups import shared_tools
-from test_chat import messages, new_chat, sse, turn
+from test_chat import messages, new_chat, sse, turn, window
 from test_chat_web import call
 from test_mcp import TOKEN as MCP_KEY
 
@@ -124,6 +124,39 @@ def test_shared_server_on_by_default(studio):
     assert offered(studio.gw.chat_requests[0]) == ["Shared tools: lookup"]
     # окно модели не известно — проверки окна нет (`chat._turn_specs` не зовётся): каталог и вызов — одна сессия хода
     assert methods(calls) == ["initialize", "notifications/initialized", "tools/list", "tools/call", "close"]
+
+
+def test_spark_research_leaves_room_for_document_creation(studio):
+    source = "https://example.org/second-source"
+    research = "[1] First source\nhttps://example.org/first-source\n" + "Research text. " * 1400 + f"\n[2] {source}"
+    path = "out/report.docx"
+    sid, calls, _ = setup(studio, tools=[tool("web_research"), tool("create_docx")], results={
+        "web_research": {"content": [{"type": "text", "text": research}]},
+        "create_docx": {"content": [{"type": "text", "text": f"Готово: {path}"}]},
+    })
+    cid = new_chat(studio)
+    window(studio, 15000, view(studio, cid)["model"])
+    search = name_of(sid, "web_research")
+    create = call(name_of(sid, "create_docx"), filename="report.docx", markdown="Report body. " * 500)
+    studio.gw.chat_script = [
+        {"tool_calls": [call(search, query="first"), call(search, query="second")]},
+        {"tool_calls": [call(search, query="third")]},
+        {"tool_calls": [create]},
+        {"tool_calls": [create]},
+        ["Готово"],
+    ]
+    assert sse(turn(studio, cid, "Исследуй тему и собери документ"))[-1] == ("done", {"status": "done"})
+    reply = messages(studio, cid)[-1]
+    steps = json.loads(state.DB.execute("SELECT tools FROM messages WHERE id = ?", (reply["id"],)).fetchone()[0])
+    assert [step["text"] for step in steps[:3]] == [research] * 3
+    assert steps[3]["text"] == f"Готово: {path}" and steps[4]["kind"] == "duplicate"
+    assert [args["name"] for method, args in calls if method == "tools/call"] == ["web_research"] * 3 + ["create_docx"]
+    request = studio.gw.chat_requests[3]["messages"]
+    results = [message for message in request if message["role"] == "tool"]
+    assert source in results[0]["content"] and len(results[0]["content"]) < len(research)
+    assert results[-1]["content"] == f"Готово: {path}"
+    assert [result["tool_call_id"] for result in results] == [
+        entry["id"] for message in request for entry in message.get("tool_calls", [])]
 
 
 def test_turned_off_server_not_polled(studio):

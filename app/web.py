@@ -475,11 +475,13 @@ def norm(url: str) -> str:
     return url[:-1] if url.endswith("/") else url
 
 
-def links(text: str) -> dict[str, str]:
+def links(text: str, *, max_length: int | None = None) -> dict[str, str]:
     """Адреса http(s) в тексте: norm → адрес, как записан (без фрагмента); хвостовая пунктуация («…/a).») — и с
     ней, и без неё: скобка бывает частью адреса."""
     out = {}
     for m in _LINK.finditer(text or ""):
+        if max_length is not None and m.end() - m.start() > max_length:
+            continue
         url = _bare(m.group(0))
         out.setdefault(norm(url), url)
         while url and url[-1] in _LINK_TAIL:
