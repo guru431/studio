@@ -58,7 +58,7 @@ TODO_WRITE = {"type": "function", "function": {
         "required": ["items"]}}}
 
 MEMORY_OFF = "память выключена пользователем"
-MEMORY_GONE = "такой записи памяти нет — номер из блока «Что известно о пользователе»"
+MEMORY_GONE = "Подходящая запись в памяти не найдена. Ничего не удалено."
 MEMORY_SAVED = "Запомнено."
 MEMORY_FORGOTTEN = "Запись удалена из памяти."
 #: память идёт в системное сообщение всех диалогов (и с «Интернетом», и прямых облачных): после защищённого
@@ -74,9 +74,10 @@ MEMORY_SAVE = {"type": "function", "function": {
         "required": ["text"]}}}
 MEMORY_FORGET = {"type": "function", "function": {
     "name": "memory_forget",
-    "description": "Удалить запись из памяти о пользователе — устаревшую или по его просьбе.",
+    "description": ("Удалить сохранённую запись из памяти этого диалога. Вызывай только если нужный факт есть "
+                    "в блоке памяти системного сообщения. Сообщения диалога хранятся отдельно."),
     "parameters": {"type": "object", "properties": {
-        "id": {"type": "string", "description": "номер записи в квадратных скобках из «Что известно о пользователе»"}},
+        "id": {"type": "string", "description": "точный номер из квадратных скобок в строке нужной записи"}},
         "required": ["id"]}}}
 
 #: поиск по базам знаний и большим вложениям диалога (knowledge.py, п. 15): предлагается, когда у учётки есть базы
@@ -135,12 +136,16 @@ def for_model(step: dict) -> str:
 
 
 def specs(task) -> list[dict]:
-    """Встроенные инструменты хода `task` (`chat.StreamTask`): вопрос и план — всегда, память — только при
-    `users.memory_on`, поиск по знаниям — когда есть базы или большие вложения (`knowledge.offered`), `run_part` —
-    последним, пока последний навык диалога «по частям» (`parts_offered`)."""
+    """Встроенные инструменты хода `task` (`chat.StreamTask`): вопрос и план — всегда, при включённой памяти
+    доступно сохранение, а при наличии записей — и удаление. Поиск по знаниям — когда есть базы или большие
+    вложения (`knowledge.offered`), `run_part` — последним, пока последний навык диалога «по частям» (`parts_offered`)."""
     scope = chat_projects.scope(task.user_id, task.chat_id)
-    return ([ASK_USER, TODO_WRITE] + ([MEMORY_SAVE, MEMORY_FORGET] if memory.enabled(task.user_id, scope) else [])
-            + ([_knowledge_spec(task)] if knowledge.offered(task.user_id, task.chat_id) else [])
+    tools = [ASK_USER, TODO_WRITE]
+    if memory.enabled(task.user_id, scope):
+        tools.append(MEMORY_SAVE)
+        if memory.entry_ids(task.user_id, scope):
+            tools.append(MEMORY_FORGET)
+    return (tools + ([_knowledge_spec(task)] if knowledge.offered(task.user_id, task.chat_id) else [])
             + ([RUN_PART] if parts_offered(task.chat_id) else []))
 
 
@@ -225,11 +230,19 @@ async def _memory(task, call) -> dict:
         except HTTPException as exc:
             return {"kind": "memory", "action": action, "error": exc.detail["message"]}
         return {"kind": "memory", "action": action, "text": MEMORY_SAVED}
+    ids = memory.entry_ids(task.user_id, scope)
+    if not ids:
+        return {"kind": "memory", "action": action, "note": memory.EMPTY,
+                "text": f"{memory.EMPTY} Сообщи, что удалять нечего, и не повторяй вызов."}
     handle = args.get("id")
-    found = [item["id"] for item in memory.list_for(task.user_id, scope)
-             if isinstance(handle, str) and len(handle.strip()) >= 6 and item["id"].startswith(handle.strip().lower())]
+    handle = handle.strip().lower() if isinstance(handle, str) else ""
+    if handle.startswith("[") and handle.endswith("]"):
+        handle = handle[1:-1].strip()
+    found = [item_id for item_id in ids if item_id.startswith(handle)] if len(handle) >= 6 else []
     if len(found) != 1 or not memory.forget(task.user_id, found[0], scope):
-        return {"kind": "memory", "action": action, "error": MEMORY_GONE}
+        return {"kind": "memory", "action": action, "note": MEMORY_GONE,
+                "text": (f"{MEMORY_GONE} Повтори вызов только с точным номером нужной записи из блока памяти. "
+                         "Если нужной записи там нет, сообщи, что ничего не удалено.")}
     return {"kind": "memory", "action": action, "text": MEMORY_FORGOTTEN}
 
 

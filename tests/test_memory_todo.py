@@ -106,7 +106,8 @@ def test_memory_saved_encrypted_and_in_system_block_capped(studio, caplog):
     assert state.DB.execute("SELECT count(*) FROM user_memory").fetchone()[0] == 0
     assert secret not in state.DB.execute("SELECT tools FROM messages WHERE role = 'assistant'").fetchone()[0]
     assert sse(answer(studio, cid, shown["id"], "run"))[-1] == ("done", {"status": "done"})
-    assert {"memory_save", "memory_forget"} <= set(tool_names(studio.gw.chat_requests[0]))
+    assert "memory_save" in tool_names(studio.gw.chat_requests[0])
+    assert "memory_forget" not in tool_names(studio.gw.chat_requests[0])
     rows = state.DB.execute("SELECT id, text_enc FROM user_memory").fetchall()
     stored = rows[0]["text_enc"]
     assert len(rows) == 1 and secret.encode() not in stored and security.decrypt(stored) == secret
@@ -118,10 +119,12 @@ def test_memory_saved_encrypted_and_in_system_block_capped(studio, caplog):
     sse(turn(studio, cid, "Как отвечать?"))
     system = system_of(studio.gw.chat_requests[-1])
     assert chat_system.MEMORY_HEAD in system and secret in system and item_id[:8] in system
+    assert "memory_forget" in tool_names(studio.gw.chat_requests[-1])
     # модель забывает по короткому номеру из блока
-    studio.gw.chat_script = [{"tool_calls": [call("memory_forget", id=item_id[:8])]}, ["Забыл"]]
+    studio.gw.chat_script = [{"tool_calls": [call("memory_forget", id=f"[{item_id[:8].upper()}]")]}, ["Забыл"]]
     sse(turn(studio, cid, "Забудь"))
     assert studio.c.get("/api/memory").json()["items"] == []
+    assert "memory_forget" not in tool_names(studio.gw.chat_requests[-1])
     # пределы: длина записи, число записей, кусок — не длиннее BLOCK_MAX, новые первыми
     assert studio.c.post("/api/memory", json={"text": "x" * (memory.ITEM_MAX + 1)}).status_code == 422
     assert studio.c.post("/api/memory", json={"text": "  "}).status_code == 422
@@ -156,6 +159,21 @@ def test_declined_memory_proposal_never_changes_future_turns(studio):
     assert messages(studio, cid)[-1]["tools"] == [{"kind": "memory", "action": "save", "refused": True}]
     assert studio.c.get("/api/memory").json()["items"] == []
     assert entry not in chat_system.memory_block(uid_of(studio))
+
+
+def test_unknown_memory_id_leaves_the_existing_record_intact(studio):
+    add_gateway(studio)
+    studio.c.patch("/api/me", json={"memory_on": True})
+    entry = studio.c.post("/api/memory", json={"text": "Сохранённый факт"}).json()
+    cid = new_chat(studio)
+    studio.gw.chat_script = [{"tool_calls": [call("memory_forget", id="неизвестный номер")]}, ["Не нашёл запись."]]
+
+    assert sse(turn(studio, cid, "Удали старую запись"))[-1] == ("done", {"status": "done"})
+    assert studio.c.get("/api/memory").json()["items"] == [entry]
+    assert messages(studio, cid)[-1]["tools"] == [
+        {"kind": "memory", "action": "forget", "note": chat_tools.MEMORY_GONE}
+    ]
+    assert studio.gw.chat_requests[-1]["messages"][-1]["content"].startswith(chat_tools.MEMORY_GONE)
 
 
 def test_memory_is_private_to_its_owner(studio):

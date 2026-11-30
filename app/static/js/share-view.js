@@ -83,7 +83,8 @@ function stepNode(s) {
   } else if (s.kind === 'duplicate') li.append(tr("Повтор пропущен: {0}", partText(s.tool)));
   else if (s.kind === 'todo') li.append(tr("План работы"));
   // шаг памяти — только действие: текста записи в снимке нет
-  else if (s.kind === 'memory') li.append(s.action === 'forget' ? tr("Память: запись удалена") : tr("Память: запись добавлена"));
+  else if (s.kind === 'memory') li.append(s.refused || s.error || s.note ? tr("Память")
+    : s.action === 'forget' ? tr("Память: запись удалена") : tr("Память: запись добавлена"));
   else li.append(tr("Инструмент"));
   if (s.error) li.append(el('span', { class: 'error' }, ` — ${partText(s.error)}`));
   else if (typeof s.note === 'string' && s.note) li.append(el('span', { class: 'muted' }, ` — ${partText(s.note)}`));
