@@ -494,8 +494,28 @@ def found_links(step: dict) -> dict[str, str]:
             if isinstance(r, dict) and isinstance(r.get("url"), str)}
 
 
+def _ddgs_step(query: str, data) -> dict | None:
+    rows = data.get("results") if isinstance(data, dict) and data.get("provider") == "ddgs" else None
+    if not isinstance(rows, list):
+        return None
+    results, blocks = [], []
+    for row in rows[:SEARCH_RESULTS]:
+        url = row.get("url") if isinstance(row, dict) else None
+        if not isinstance(url, str) or not url.startswith(("https://", "http://")) or len(url) > URL_MAX:
+            continue
+        title = row.get("title")
+        title = title[:300] if isinstance(title, str) else ""
+        snippet = row.get("snippet")
+        snippet = snippet[:1200] if isinstance(snippet, str) else ""
+        results.append({"title": title, "url": url, "published": ""})
+        blocks.append(f"{len(results)}. {title or url}\n{url}\n{snippet}")
+    if results:
+        return {"kind": "search", "provider": "ddgs", "query": query, "results": results, "text": "\n\n".join(blocks)}
+    return None
+
+
 async def call(name: str, arguments: str, key: "str | None", kinds: "list[str] | None" = None,
-               known: "dict[str, str] | None" = None) -> dict:
+               known: "dict[str, str] | None" = None, *, primary_search=None, web_on=None) -> dict:
     """Шаг инструмента по вызову модели: имя функции и аргументы JSON. Неизвестное имя (или вид не из `kinds`,
     которые модели давали) и битые аргументы — шаг `unknown` с ошибкой; неудача инструмента — шаг с `error`.
     Запрос длиннее QUERY_MAX, адрес длиннее URL_MAX, страница не из `known` (norm → адрес переписки и поиска,
@@ -525,6 +545,18 @@ async def call(name: str, arguments: str, key: "str | None", kinds: "list[str] |
     try:
         if kind == "youtube":
             return await youtube(value)
+        if kind == "search" and primary_search is not None:
+            try:
+                preferred = _ddgs_step(value, await primary_search(value))
+            except TimeoutError:
+                preferred = None
+            if preferred is not None:
+                return preferred
+            if web_on is not None and not web_on():
+                raise ToolError("Интернет выключен")
+            if key is None:
+                return {"kind": kind, "provider": "ddgs", param: value,
+                        "error": "DDGS недоступен или ничего не нашёл — для резерва задайте ключ Exa"}
         if key is None:
             raise ToolError(NO_KEY)
         return await (search(key, value) if kind == "search" else page(key, value))
