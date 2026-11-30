@@ -655,7 +655,7 @@ function stepNode(s, { ended = false, sources = false } = {}) {
   else if (s.kind === 'knowledge') knowledgeStep(li, s, { buttons: sources });   // куски — кнопками под ответом
   else if (s.kind === 'duplicate') li.append(tr("Повтор пропущен: {0}", s.tool));   // chat.DUPLICATE
   else if (s.kind === 'todo') li.append(tr("План работы"));                        // chat_tools.TODO_WRITE
-  else if (s.kind === 'memory') li.append(s.refused || s.error ? tr("Память")
+  else if (s.kind === 'memory') li.append(s.refused || s.error || s.note ? tr("Память")
     : s.action === 'forget' ? tr("Память: запись удалена") : tr("Память: запись добавлена"));
   else li.append(tr("Инструмент"));
   if (s.error) li.append(el('span', { class: 'error' }, ` — ${message(s.error)}`));

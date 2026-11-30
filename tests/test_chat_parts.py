@@ -47,6 +47,7 @@ def parts_chat(s) -> tuple[str, str]:
     (`memory_forget`; `memory_save` внутри части не предлагается)."""
     add_gateway(s)
     state.DB.execute("UPDATE users SET memory_on = 1")
+    assert s.c.post("/api/memory", json={"text": "Предпочитает короткие ответы"}).status_code == 201
     return new_chat(s), new_skill(s)
 
 

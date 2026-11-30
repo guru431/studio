@@ -5,10 +5,11 @@ from contextlib import closing
 from urllib.parse import quote
 
 import db
+import memory
 import state
 from conftest import T0, add_gateway, erase_history, make_user, signin
 from historical_schema import install_schema
-from test_chat import attach, new_chat, png, sse, turn
+from test_chat import attach, messages, new_chat, png, sse, turn
 from test_chat_pending import answer, pending_of
 from test_chat_web import call
 from test_takeout import save
@@ -88,6 +89,26 @@ def test_project_instructions_and_confirmed_memory_are_used_only_in_its_chats(st
     assert studio.c.patch(f"/api/chats/{second}", json={"project_id": foreign}).status_code == 404
     signin(studio, "other-project-owner")
     assert studio.c.get(f"{BASE}/{first}/memory").status_code == 404
+
+
+def test_empty_project_memory_does_not_offer_deletion_or_touch_personal_memory(studio):
+    add_gateway(studio)
+    studio.c.patch("/api/me", json={"memory_on": True})
+    personal = studio.c.post("/api/memory", json={"text": "Личная запись"}).json()
+    pid = project(studio, "Пустая память")
+    cid = new_chat(studio, project_id=pid)
+    studio.gw.chat_script = [{"tool_calls": [call("memory_forget", id=personal["id"][:8])]}, ["Удалять нечего."]]
+
+    assert sse(turn(studio, cid, "Забудь это"))[-1] == ("done", {"status": "done"})
+    request = studio.gw.chat_requests[0]
+    tools = {t["function"]["name"] for t in request["tools"]}
+    assert "memory_save" in tools and "memory_forget" not in tools
+    assert "нет сохранённых записей" in request["messages"][0]["content"]
+    assert messages(studio, cid)[-1]["tools"] == [
+        {"kind": "memory", "action": "forget", "note": memory.EMPTY}
+    ]
+    assert studio.gw.chat_requests[-1]["messages"][-1]["content"].startswith(memory.EMPTY)
+    assert studio.c.get("/api/memory").json()["items"] == [personal]
 
 
 def test_project_grant_roles_protect_private_data_and_revoke_access(studio):

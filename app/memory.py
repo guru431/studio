@@ -27,6 +27,7 @@ ITEM_MAX = 500
 MAX_ITEMS = 100
 BLOCK_MAX = 4000
 UNREADABLE = "[запись не расшифровалась]"
+EMPTY = "В памяти этого диалога нет сохранённых записей."
 
 
 class MemoryIn(BaseModel):
@@ -54,6 +55,11 @@ def _scope(uid: int, project_id: str | None) -> tuple:
     if project_id is None:
         return "user_memory", "user_id", uid
     return "chat_project_memory", "project_id", project_id
+
+
+def entry_ids(uid: int, project_id: str | None = None) -> list[str]:
+    table, column, scope = _scope(uid, project_id)
+    return [row[0] for row in state.DB.execute(f"SELECT id FROM {table} WHERE {column} = ?", (scope,))]
 
 
 def save(uid: int, text: str, project_id: str | None = None) -> str:

@@ -3615,6 +3615,8 @@ globalThis.StudioEnglish = Object.freeze({
   "память выключена пользователем": "memory is turned off by the user",
   "после защищённого источника память не пишется": "memory is not written after a protected source",
   "такой записи памяти нет — номер из блока «Что известно о пользователе»": "no such memory entry; use a number from the “What is known about the user” block",
+  "В памяти этого диалога нет сохранённых записей.": "There are no saved memory entries for this conversation.",
+  "Подходящая запись в памяти не найдена. Ничего не удалено.": "No matching memory entry was found. Nothing was deleted.",
   "запись памяти — от 1 до {0} знаков": "a memory entry must be 1 to {0} characters",
   "в памяти уже {0} записей — удалите ненужные": "memory already has {0} entries. Delete the ones you no longer need",
   "такой записи памяти нет": "no such memory entry",
