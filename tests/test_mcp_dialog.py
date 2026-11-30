@@ -443,6 +443,31 @@ def test_public_web_search_without_annotations_obeys_internet_switch(studio):
         assert (("tools/call", {"name": "web_search", "arguments": {}}) in calls) is enabled
 
 
+@pytest.mark.parametrize("with_key,has_results", [(False, True), (True, True), (True, False), (False, False)])
+def test_default_search_uses_ddgs_with_exa_fallback(studio, with_key, has_results):
+    name, query = "web_search_ddgs", "Python documentation"
+    url = "https://docs.python.org/"
+    data = {"provider": "ddgs", "results": [{"url": url, "title": "Python", "snippet": "Language guide"}] if has_results else []}
+    sid, calls, _ = setup(studio, tools=[tool(name, annotations={"openWorldHint": True},
+                                              _meta={"studio/web-search": "ddgs"})],
+                          results={name: {"structuredContent": data}})
+    if with_key:
+        assert studio.c.put("/api/me/exa-key", json={"key": "exa-test-key"}).status_code == 204
+    cid = new_chat(studio)
+    assert studio.c.patch(f"/api/chats/{cid}", json={"web": True}).status_code == 200
+    studio.gw.chat_script = [{"tool_calls": [call("web_search", query=query)]}, ["Готово"]]
+    assert sse(turn(studio, cid, query))[-1] == ("done", {"status": "done"})
+    names = {spec["function"]["name"] for spec in studio.gw.chat_requests[-2]["tools"]}
+    assert "web_search" in names and name_of(sid, name) not in names
+    assert ("tools/call", {"name": name, "arguments": {"query": query}}) in calls
+    assert [path for path, _, _ in studio.gw.exa_requests] == (["/search"] if with_key and not has_results else [])
+    step = messages(studio, cid)[-1]["tools"][0]
+    if has_results:
+        assert step["provider"] == "ddgs" and step["results"][0]["url"] == url
+    elif not with_key:
+        assert step["provider"] == "ddgs" and "error" in step
+
+
 def test_open_world_only_with_internet_and_rechecked_midturn(studio):
     sid, calls, _ = setup(studio, tools=[tool("lookup"), tool("search", annotations={"openWorldHint": True})])
     cid = new_chat(studio)

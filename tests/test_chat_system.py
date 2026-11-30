@@ -151,7 +151,7 @@ def test_notes_follow_the_pieces():
     st = chat.StreamTask(user_id=1, chat_id="c", message_id="m", conn=None, model="x",
                          messages=[{"role": "system", "content": "база"}, {"role": "user", "content": "q"}],
                          tools=["search"])
-    st.mcp = type("Tools", (), {"specs": [{"function": {"name": "t"}}]})()
+    st.mcp = type("Tools", (), {"specs": [{"function": {"name": "t"}}], "web_search_name": None})()
     names = ", ".join(s["function"]["name"] for s in chat.web.specs(["search"]))
     assert st._request(True)[0]["content"] == "\n\n".join(
         ["база", chat.WEB_NOTE.format(tools=names), chat_system.MCP_NOTE])

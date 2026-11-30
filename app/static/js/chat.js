@@ -184,9 +184,9 @@ const CLEANER_WEB_HINT = tr("Администратор разрешил «Ин�
 const PROTECTED_SHARE = tr("В этом диалоге сработал защищённый источник — им нельзя поделиться и его нельзя скачать");
 const WEB_KINDS = ['search', 'page', 'youtube'];   // как web.KINDS: с ключом через сервер — все
 const WEB_TITLE = tr("Интернет: поиск, страницы и субтитры YouTube");
-// без ключа Exa: «Интернет» открывает только веб-инструменты MCP диалога (поиска Studio нет)
-const WEB_MCP_TITLE = tr("Интернет: только веб-инструменты MCP — для поиска Studio задайте ключ Exa в Настройках");
-const WEB_ASK = tr("Запросы, составленные из расшифровки, могут уйти в Exa — отправить?");
+// Без ключа Exa «Интернет» доступен, если в диалоге есть веб-инструменты MCP.
+const WEB_MCP_TITLE = tr("Интернет через MCP. Для резерва Exa задайте ключ в Настройках");
+const WEB_ASK = tr("Запросы, составленные из расшифровки, могут уйти во внешние сервисы — отправить?");
 const TOOL_WORDS = { search: tr("Ищу"), page: tr("Читаю"), youtube: tr("Субтитры"), mcp: 'MCP', part: tr("Часть"),
   ask: tr("Вопрос модели"), todo: tr("План работы"), memory: tr("Память"), knowledge: tr("Знания") };   // строка хода по виду инструмента
 // встроенные инструменты (chat_tools.KIND_OF): подпись события — имя функции, на плашке — только слово вида
@@ -690,10 +690,15 @@ function paintTodo(p, items) {
    не через Exa — своей частью, вызов несуществующего инструмента — «неверный вызов» */
 function badgeText(steps) {
   const of = (kind) => steps.filter((s) => s.kind === kind).length;
+  const searches = [tr("поиск"), tr("поиска"), tr("поисков")];
+  const ddgs = steps.filter((s) => s.kind === 'search' && s.provider === 'ddgs').length;
+  const exaSearch = of('search') - ddgs;
   const exa = [];
-  if (of('search')) exa.push(count(of('search'), [tr("поиск"), tr("поиска"), tr("поисков")]));
+  if (exaSearch) exa.push(count(exaSearch, searches));
   if (of('page')) exa.push(count(of('page'), [tr("страница"), tr("страницы"), tr("страниц")]));
-  const parts = exa.length ? [tr("🌐 Интернет (Exa): {0}", exa.join(', '))] : [];
+  const parts = [];
+  if (ddgs) parts.push(tr("🌐 Интернет (DDGS): {0}", count(ddgs, searches)));
+  if (exa.length) parts.push(tr("🌐 Интернет (Exa): {0}", exa.join(', ')));
   if (of('youtube')) parts.push(`▶ YouTube: ${count(of('youtube'), [tr("ролик"), tr("ролика"), tr("роликов")])}`);
   // заметка MCP (`note`: список урезан пределом) — не вызов и не ошибка
   const notes = steps.filter((s) => s.kind === 'mcp' && s.note && !s.error).length;

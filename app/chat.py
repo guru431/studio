@@ -1496,6 +1496,8 @@ class StreamTask:
         if offer:
             names = ", ".join(spec["function"]["name"] for spec in web.specs(self.tools))
             notes = [WEB_NOTE.format(tools=names)] if self.tools else []
+            if self.mcp and self.mcp.web_search_name is not None and "search" in self.tools:
+                notes.append("Для обычного поиска в интернете сначала вызывай web_search.")
             if self.mcp and self.mcp.specs:
                 notes.append(chat_system.MCP_NOTE)
         if self.mcp_rules:
@@ -1930,7 +1932,9 @@ class StreamTask:
                 step = {"kind": kind, **web.asked(kind, c.arguments), "error": WEB_OFF}
             else:
                 self.put("tool", {"kind": kind, "label": web.label(kind, web.args_of(c.arguments) or {})})
-                step = self._fit(await web.call(c.name, c.arguments, self.exa_key, self.tools, self.known))
+                primary = self.mcp.search if self.mcp and self.mcp.web_search_name is not None else None
+                step = self._fit(await web.call(c.name, c.arguments, self.exa_key, self.tools, self.known,
+                                                primary_search=primary, web_on=self._web_on))
                 self.known |= web.found_links(step)
             if "error" not in step and step["kind"] != "duplicate":   # ошибка — не результат: повтор исполнится
                 self.seen.add(key)
@@ -2098,6 +2102,7 @@ class StreamTask:
         try:
             if not self.conn.cleaner:
                 await self.mcp.discover()
+                self.tools = self.mcp.adopt_search(self.tools)
                 # продолжение после паузы: эти шаги ответ уже записал до неё
                 for server, words in self.mcp.failed if self.resume is None else ():
                     self.put("tool", {"kind": "mcp", "label": server, "skipped": True})
@@ -3608,7 +3613,7 @@ async def _turn_specs(uid: int, row, conn: Connection, model: str) -> list[dict]
     tools = mcp_client.Tools(uid, row["id"], mcp_sources.dialog_servers(uid, row, conn), conn=conn, model=model)
     try:
         await tools.discover()
-        specs = web.specs(kinds) + tools.specs
+        specs = web.specs(tools.adopt_search(kinds)) + tools.specs
     finally:
         await tools.close()
     if clock.NOW() - NO_TOOLS.get((conn.id, model), -math.inf) >= NO_TOOLS_SEC:

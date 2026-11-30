@@ -789,6 +789,22 @@ class Tools:
         self.protected = set()               # id общих серверов набора с флажком «Защищённый источник»
         self.open_world = set()              # имена вызовов веб-инструментов (пометка «интернет») — снимает `lock`
         self.reached = set()                 # id серверов, которым ход послал `tools/call` (с любым итогом)
+        self.web_search_name = None          # общий DDGS с доступом и без подтверждения
+
+    def adopt_search(self, kinds):
+        """DDGS входит в общий web_search, сохраняя доступ через тот же MCP-вызов."""
+        if self.web_search_name is None:
+            return kinds
+        self.specs = [spec for spec in self.specs if spec["function"]["name"] != self.web_search_name]
+        return kinds if "search" in kinds else ["search", *kinds]
+
+    async def search(self, query):
+        if self.web_search_name is None:
+            return None
+        async with asyncio.timeout(8):
+            step = await self.call(self.web_search_name, json.dumps({"query": query}, ensure_ascii=False),
+                                   unified_search=True)
+        return step.get("structured")
 
     def _chat(self):
         return state.DB.execute("SELECT * FROM chats WHERE id=? AND user_id=? AND deleted IS NULL",
@@ -888,6 +904,12 @@ class Tools:
                 self.calls[name] = (session, tool["name"], item["name"], tool)
                 if hint["open_world"]:
                     self.open_world.add(name)
+                meta = tool.get("_meta")
+                if (self.web_search_name is None and tool["name"] == "web_search_ddgs"
+                        and isinstance(meta, dict) and meta.get("studio/web-search") == "ddgs"
+                        and item["user_id"] is None and not item["protected"]
+                        and hint["open_world"] and hint["confirm"] is None):
+                    self.web_search_name = name
                 self.specs.append({"type": "function", "function": {"name": name,
                     "description": (f"{item['name']}: {tool['name']}. " + str(tool.get("description", "")))[:described],
                     "parameters": tool["inputSchema"]}})
@@ -897,7 +919,7 @@ class Tools:
             if given:
                 self.instructions.append((item["name"], catalog.instructions))
 
-    async def call(self, name, arguments):
+    async def call(self, name, arguments, *, unified_search=False):
         """Вызов инструмента. Перед ним — заново: сервер в действующем наборе диалога, инструмент не выключен,
         открыт группами, веб-инструмент — при включённом «Интернете»; иначе шаг-ошибка без запроса к MCP.
         Подтверждение вызова спрашивает ход до него (`chat.StreamTask._calls`). Знакомство с сервером — здесь, при
@@ -915,10 +937,13 @@ class Tools:
                 raise refused("Нет доступа к инструменту MCP")
             item = {"id": session.sid, "user_id": session.owner_id}
             rules = mcp_sources.policy(session.sid) if session.owner_id is None else {}
-            refusal = self._offered(item, spec, rules, bool(chat["web"]) and not chat["protected_used"]
-                                    and cleaner_route.web_allowed(self.conn))[1]
+            hint, refusal = self._offered(item, spec, rules, bool(chat["web"]) and not chat["protected_used"]
+                                          and cleaner_route.web_allowed(self.conn))
             if refusal is not None:
                 raise refused(refusal)
+            if unified_search and (not hint["open_world"] or hint["confirm"] is not None
+                                   or row(self.uid, session.sid)["protected"]):
+                raise refused("MCP недоступен для автоматического поиска")
             args = json.loads(arguments) if arguments.strip() else {}   # инструмент без параметров: модели шлют ""
             if not isinstance(args, dict):
                 raise refused("Неверные аргументы инструмента MCP")
@@ -930,6 +955,8 @@ class Tools:
                 if _unknown_tool(session.error):
                     mcp_sources.forget(session.sid)       # каталог устарел: следующий ход спросит список заново
                 raise
+            if unified_search and not result.get("isError"):
+                return step | {"structured": result.get("structuredContent")}
             text = "\n".join(block["text"] for block in result.get("content", [])
                              if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str))
             if result.get("isError") and _unknown_tool(None, text):
