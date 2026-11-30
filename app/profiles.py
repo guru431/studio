@@ -29,6 +29,7 @@ import clock
 import connections
 import sections
 import state
+from chat_sampling import SamplingParams
 
 TEXT_MAX = 8000
 SUGGESTIONS_MAX = 12
@@ -37,6 +38,7 @@ SUGGESTION_TEXT_MAX = 2000
 DEFAULT_MAX_IMAGES = 4          # картинок на запрос, пока профиль не задал своё (gemma-abl больше не примет)
 #: слова отказа сервиса по параметру профиля: {0} — имя отправленного параметра
 REFUSED = "подключение не принимает параметр «{0}» — уберите его в профиле подключения"
+SAMPLING_REFUSED = "модель не принимает параметр «{0}» — сбросьте его в параметрах ответа"
 #: признаки отказа по параметру в ответе 400 (в нижнем регистре): OpenAI, vLLM/pydantic, LiteLLM
 REJECTED = ("unknown", "unsupported", "unrecognized", "not supported", "extra fields not permitted",
             "extra inputs are not permitted", "unexpected keyword")
@@ -58,11 +60,9 @@ def _plain(text: str) -> str:
     return text
 
 
-class Params(BaseModel):
+class Params(SamplingParams):
     """null (или нет поля) — параметр не слать."""
-    model_config = ConfigDict(extra="forbid")
-    temperature: float | None = Field(None, ge=0, le=2, allow_inf_nan=False)
-    top_p: float | None = Field(None, gt=0, le=1, allow_inf_nan=False)
+    model_config = ConfigDict(strict=False)
     top_k: int | None = Field(None, ge=1, le=1000, strict=True)
     presence_penalty: float | None = Field(None, ge=-2, le=2, allow_inf_nan=False)
     max_tokens: int | None = Field(None, ge=1, le=1_000_000, strict=True)
@@ -220,15 +220,22 @@ def suggestions_of(conn: connections.Connection) -> list:
     return json.loads(row["suggestions"]) if row else []
 
 
-def refusal(text: str, params: dict) -> "str | None":
+def refusal(text: str, params: dict, *, sampling=()) -> "str | None":
     """Слова отказа, если ответ 400 называет отправленный параметр профиля вместе с признаком отказа
     (`REJECTED`); иначе None. Одного имени мало: ошибка длины контекста vLLM называет `max_tokens`. Параметр уровня
     рассуждения (`reasoning_effort`, `reasoning`) — слова EFFORT_REFUSED: он не из профиля, а из выбора диалога."""
     lowered = text.lower()
     if not any(marker in lowered for marker in REJECTED):
         return None
-    return next((EFFORT_REFUSED if name in EFFORT_PARAMS else REFUSED.format(name)
-                 for name in params if name in lowered), None)
+    for name in params:
+        if name not in lowered:
+            continue
+        if name in EFFORT_PARAMS:
+            return EFFORT_REFUSED
+        if name in sampling:
+            return SAMPLING_REFUSED.format(name)
+        return REFUSED.format(name)
+    return None
 
 
 # ---- API своего профиля ---------------------------------------------------------

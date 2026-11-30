@@ -62,6 +62,7 @@ import chat_list
 import chat_parts
 import chat_pending
 import chat_projects
+from chat_sampling import SamplingParams
 import chat_skills
 import chat_system
 import chat_tools
@@ -288,6 +289,7 @@ class ChatIn(BaseModel):
     connection_id: int | None = None
     mcp_model_sid: int | None = Field(None, gt=0)
     model: str | None = Field(None, max_length=MODEL_MAX)
+    sampling: SamplingParams | None = None
 
 
 class ChatPatch(BaseModel):
@@ -305,6 +307,7 @@ class ChatPatch(BaseModel):
     web: bool | None = None              # кнопка «Интернет»; null — не трогать
     thinking: bool | None = None         # кнопка «Рассуждение»; null — не трогать
     effort: profiles.Effort | None = None   # уровень рассуждения (profiles.EFFORTS); null — «как у модели»
+    sampling: SamplingParams | None = None
     role_id: str | None = Field(None, max_length=64)   # роль диалога (roles.py); null — без роли
 
 
@@ -486,6 +489,7 @@ def _chat_view(user_id: int, row) -> dict:
     # уровень рассуждения диалога и выбирается ли он у подключения (profiles.effort_ok)
     out["effort"] = row["effort"]
     out["effort_ok"] = conn is not None and profiles.effort_ok(conn)
+    out["sampling"] = json.loads(row["sampling"] or "{}")
     # MCP: `mcp_ids` — действующий набор (явные и общие по умолчанию), `mcp_off` — выключенные общие,
     # `mcp_tools_off` / `mcp_tools_on` — выключенные и явно включённые инструменты {sid: [имена]}
     out["mcp_ids"] = mcp_sources.dialog_servers(user_id, row, conn)
@@ -1330,8 +1334,9 @@ class StreamTask:
     card_wait: "tuple[float, float] | None" = None
     gave_up: bool = False        # «Не ждать»: отмена ожидания — ошибка GAVE_UP, а не «остановлено»
     freed: bool = False          # модели картинок отпущены (первый 503 локальной модели, раз на ход)
-    #: параметры профиля подключения (profiles.request_params) — снимок на начало хода, в каждый круг
+    #: параметры профиля и диалога — снимок на начало хода, в каждый круг
     params: dict = field(default_factory=dict)
+    sampling: dict = field(default_factory=dict)
     #: куски 1–3 системного сообщения (chat_system.base) — ходу со сканом: контекст соберёт _await_scans
     system: str = field(default="", repr=False)
     #: продолжение после паузы (chat_pending): payload паузы и ответ `{kind, action, answer}`; новый ход — None
@@ -1625,6 +1630,9 @@ class StreamTask:
                         log.info("чат %s: ответ %s — подключение не приняло уровень рассуждения", self.chat_id[:8],
                                  self.message_id[:8])
                         return effort, None, [], text
+                    refused = profiles.refusal(r.text, self.sampling, sampling=self.sampling) if r.status_code == 400 else None
+                    if refused is not None:
+                        return refused, None, [], text
                     if offer and builtin_only and r.status_code == 400 and (
                             "tool" in lowered or any(marker in lowered for marker in profiles.REJECTED)):
                         return None, TOOLS_REFUSED, [], text
@@ -2119,7 +2127,7 @@ class StreamTask:
                 async with asyncio.timeout(STREAM_TOTAL_SEC):
                     messages = await fill_photos(self.chat_id, self.user_id, self.messages)
                     text = await mcp_sections.ask_chat(self.user_id, self.mcp_model_sid, self.model, messages,
-                                                       attachment_server=self.mcp_attachment_server)
+                                                       attachment_server=self.mcp_attachment_server, sampling=self.sampling)
             except HTTPException as exc:
                 return exc.detail["message"]
             except TimeoutError:
@@ -2602,9 +2610,10 @@ async def create_chat(body: ChatIn, request: Request):
         cid = conn.id
     pid = chat_projects.access(user.id, body.project_id, write=True)["id"] if body.project_id else chat_projects.inbox(user.id)
     chat_id, now = uuid.uuid4().hex, clock.NOW()
-    state.DB.execute("INSERT INTO chats(id, user_id, title, connection_id, model, created, updated, mcp_model_sid, seen, project_id)"
-                     " VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
-                     (chat_id, user.id, cid, model, now, now, body.mcp_model_sid, now, pid))
+    sampling = body.sampling.model_dump_json(exclude_none=True) if body.sampling else None
+    state.DB.execute("INSERT INTO chats(id, user_id, title, connection_id, model, created, updated, mcp_model_sid, seen,"
+                     " project_id, sampling) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     (chat_id, user.id, cid, model, now, now, body.mcp_model_sid, now, pid, sampling))
     log.info("чат %s: создан", chat_id[:8])
     return _chat_view(user.id, _chat_row(user.id, chat_id))
 
@@ -2812,6 +2821,8 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request):
         if body.effort is not None and (conn is None or not profiles.effort_ok(conn)):
             raise HTTPException(409, {"code": "no_effort", "message": NO_EFFORT})
         changes["effort"] = body.effort
+    if "sampling" in sent:
+        changes["sampling"] = body.sampling.model_dump_json(exclude_none=True) if body.sampling else None
     if "role_id" in sent:
         if body.role_id is not None and roles.get(uid, body.role_id) is None:
             raise HTTPException(404, roles.GONE)
@@ -3687,7 +3698,7 @@ async def create_mcp_turn(uid, row, body, request):
     attachment_server = None
     history = _attachments(chat_id)
     if body.attachment_ids or history:
-        item = await mcp_sections.check_chat_model(uid, sid, model, attachments=True)
+        item, _ = await mcp_sections.check_chat_model(uid, sid, model, attachments=True)
         current = _chat_row(uid, chat_id)
         if (current["mcp_model_sid"], current["model"]) != (sid, model):
             raise mcp_client.refused("Модель диалога изменилась — отправьте запрос заново", "changed")
@@ -3761,7 +3772,7 @@ async def create_mcp_turn(uid, row, body, request):
         raise
     task = StreamTask(user_id=uid, chat_id=chat_id, message_id=answer_id, conn=None, model=model, messages=messages,
                       mcp_model_sid=sid, mcp_attachment_server=attachment_server, user_message_id=user_mid,
-                      scans=scans, system=system)
+                      scans=scans, system=system, sampling=json.loads(row["sampling"] or "{}"))
     STREAMS[answer_id] = task
     task.task = asyncio.create_task(task.run())
     return _EventStream(task, user_mid, getattr(request.state, "digest", None))
@@ -3843,6 +3854,8 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         profiled = conn if conn.proxied or not conn.shared else None
         system = chat_system.base(uid, profiled, _role(uid, fresh["role_id"]), fresh["project_id"])
         params = profiles.request_params(profiled, model) if profiled is not None else {}
+        sampling = {} if conn.cleaner else json.loads(fresh["sampling"] or "{}")
+        params |= sampling
         params |= profiles.effort_params(conn, fresh["effort"])   # уровень — настройка диалога, не профиля
         kinds = (web.tools_for(conn, web.has_exa_key(uid))
                  if fresh["web"] and not fresh["protected_used"] and not conn.cleaner else [])
@@ -3969,9 +3982,10 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
     log.info("чат %s: ход %s, %s%s", chat_id[:8], answer_id[:8], via, " через Cleaner" if conn.routed else "")
     if not conn.proxied:
         return {"user_message_id": user_mid, "assistant_message_id": answer_id,
-                "url": connections.chat_url(conn), "model": model, "messages": messages, "params": params}
+                "url": connections.chat_url(conn), "model": model, "messages": messages, "params": params,
+                "sampling": list(sampling)}
     st = StreamTask(user_id=uid, chat_id=chat_id, message_id=answer_id, conn=conn, model=model, messages=messages,
-                    tools=kinds, exa_key=exa_key, limit=limit, known=known, mcp_ids=mcp_ids, params=params,
+                    tools=kinds, exa_key=exa_key, limit=limit, known=known, mcp_ids=mcp_ids, params=params, sampling=sampling,
                     mcp_explicit=mcp_explicit, ratio=rate, spec_size=spec,
                     system=system,
                     thinking=bool(fresh["thinking"]) if sections.is_local(conn, model) else None,

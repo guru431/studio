@@ -38,6 +38,7 @@ import speeches
 import state
 import upstream
 import voices
+from chat_sampling import SamplingParams
 
 router = APIRouter(prefix="/api/mcp-tools")
 VIDEO_TOOLS = {"video_create", "generate_video"}
@@ -211,9 +212,9 @@ def chat_service_models(data):
 
 
 async def chat_models(session, uid):
-    """Return the eligible models and the llm_ask attachment capability from the same catalog."""
+    """Return the eligible models and their llm_ask tool from the same catalog."""
     if cleaner_route.forced():
-        return [], False
+        return [], None
     try:
         async with asyncio.timeout(DISCOVERY_TIMEOUT):
             found = await mcp_sources.catalog(session, DISCOVERY_TIMEOUT)
@@ -221,23 +222,22 @@ async def chat_models(session, uid):
                      if isinstance(tool, dict) and isinstance(tool.get("name"), str)}
             if not {"models_list", "llm_ask"} <= names or not all(
                     access.tool_allowed(uid, session.sid, name) for name in ("models_list", "llm_ask")):
-                return [], False
+                return [], None
             tool = next(supported("chat", found.tools, uid=uid, sid=session.sid, item=mcp.row(uid, session.sid)), None)
             if tool is None:
-                return [], False
+                return [], None
             await session.initialize()
             result = await call(session, "models_list", {}, timeout=DISCOVERY_TIMEOUT)
     except (HTTPException, TimeoutError):
-        return [], False
+        return [], None
 
     models = {name: model_mode(item) for name, item in model_catalog(result.get("structuredContent")).items()}
-    attachments = chat_attachments(tool)
     schema = tool["schema"].get("properties", {}).get("model", {})
     choices = schema.get("enum")
     if isinstance(schema.get("const"), str):
         choices = [schema["const"]]
     if isinstance(choices, list):
-        return [name for name, mode in models.items() if name in choices and mode in (None, "chat")], attachments
+        return [name for name, mode in models.items() if name in choices and mode in (None, "chat")], tool
 
     data = None
     if None in models.values() and "services_list" in names and access.tool_allowed(uid, session.sid, "services_list"):
@@ -251,7 +251,13 @@ async def chat_models(session, uid):
     # A grouped limits roster accounts for the non-chat services. Remaining unknown IDs include gateway chat aliases.
     choices = [name for name, mode in models.items() if mode == "chat" or (mode is None and (
         name in chat_names or (name not in other_names and (split_catalog or name == default))))]
-    return choices, attachments
+    return choices, tool
+
+
+def chat_sampling(tool):
+    """Per-chat overrides are sent only for numeric fields declared by this llm_ask tool."""
+    properties = tool["schema"].get("properties", {})
+    return [key for key in SamplingParams.model_fields if properties.get(key, {}).get("type") == "number"]
 
 
 def chat_attachments(tool):
@@ -286,24 +292,26 @@ async def check_chat_model(uid, sid, model, *, attachments=False):
         raise mcp.refused("Выберите модель сервера MCP", "invalid", 422)
     session = mcp.Session(item, uid=uid)
     try:
-        models, accepts_attachments = await chat_models(session, uid)
+        models, tool = await chat_models(session, uid)
         if model not in models:
             raise mcp.refused("Эта модель MCP недоступна для чата. Выберите другую модель.")
-        if attachments and not accepts_attachments:
+        if attachments and not chat_attachments(tool):
             raise mcp.refused("Этот инструмент MCP не принимает вложения диалога")
     finally:
         await session.close()
-    return item
+    return item, tool
 
 
-async def ask_chat(uid, sid, model, messages, *, attachment_server=None):
-    item = await check_chat_model(uid, sid, model, attachments=attachment_server is not None)
+async def ask_chat(uid, sid, model, messages, *, attachment_server=None, sampling=None):
+    item, tool = await check_chat_model(uid, sid, model, attachments=attachment_server is not None)
     if attachment_server is not None and attachment_server != (item["url"], mcp_sources.stamp(item["secret_enc"])):
         raise mcp.refused("Подключение MCP изменилось — отправьте запрос заново", "changed")
     images = [len(part["image_url"]["url"]) for message in messages if isinstance(message["content"], list)
               for part in message["content"] if part["type"] == "image_url"]
     if max(images, default=0) > CHAT_IMAGE_URL_MAX or sum(images) > CHAT_IMAGE_TOTAL_MAX:
         raise mcp.refused("Фото превышают предел модели MCP", "too_large", 413)
+    overrides = {key: sampling[key] for key in chat_sampling(tool) if sampling and key in sampling}
+    check_bounds(tool, overrides)
     session = mcp.Session(item, uid=uid)
     try:
         await session.initialize()
@@ -311,7 +319,7 @@ async def ask_chat(uid, sid, model, messages, *, attachment_server=None):
         current = mcp.row(uid, sid)
         if not current["enabled"] or not access.tool_allowed(uid, sid, "llm_ask") or current["secret_enc"] != item["secret_enc"]:
             raise mcp.refused("Инструмент MCP недоступен")
-        result = await call(session, "llm_ask", {"model": model, "messages": messages, "wait_seconds": 2})
+        result = await call(session, "llm_ask", {"model": model, "messages": messages, "wait_seconds": 2, **overrides})
         data = result.get("structuredContent")
         job_id = data.get("id") if isinstance(data, dict) else None
         if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
@@ -346,9 +354,10 @@ async def catalog(section: str, request: Request, internal_only: bool = False):
             found = await mcp_sources.catalog(session, DISCOVERY_TIMEOUT)     # общий кэш каталогов MCP
             tools = list(supported(section, found.tools, uid=uid, sid=session.sid, item=item))
             if section == "chat":
-                choices, attachments = await chat_models(session, uid) if tools else ([], False)
+                choices, tool = await chat_models(session, uid) if tools else ([], None)
                 return {"id": session.sid, "name": item["name"], "tools": tools if choices else [], "models": choices,
-                        "attachments": bool(choices) and attachments}
+                        "attachments": bool(choices) and chat_attachments(tool),
+                        "sampling": chat_sampling(tool) if choices else []}
             if section == "photo":
                 await image_models(session, tools, found.tools, uid)
             return {"id": session.sid, "name": item["name"], "tools": tools}

@@ -5,7 +5,7 @@
 import sqlite3
 from pathlib import Path
 
-VERSION = 91
+VERSION = 92
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
 
@@ -1300,6 +1300,9 @@ SCHEMA += CLEANER_MANUAL_90
 TRANSCRIPT_HISTORY_91 = "ALTER TABLE transcripts ADD COLUMN legacy_result TEXT;\n"
 SCHEMA += TRANSCRIPT_HISTORY_91
 
+CHAT_SAMPLING_92 = "ALTER TABLE chats ADD COLUMN sampling TEXT;\n"
+SCHEMA += CHAT_SAMPLING_92
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1470,6 +1473,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     89: CLEANER_OIDC_89,
     90: CLEANER_MANUAL_90,
     91: TRANSCRIPT_HISTORY_91,
+    92: CHAT_SAMPLING_92,
 }
 
 

@@ -1,4 +1,4 @@
-import { tr } from './i18n.js';
+import { locale, tr } from './i18n.js';
 /* Лента чата Open WebUI и поле ввода (спека 2026-11-22-studio-open-webui-design, «Страница», «Вид чата для страницы»,
  * «Пауза», «Поток на страницу»).
  *
@@ -12,7 +12,8 @@ import { tr } from './i18n.js';
  *   `link up` — после `down`, `relogin` или обрыва потока (`lost` от owui.js): первое `up` чат не читает
  *   (пропущенные куски потока не восстанавливаются: итог — из сохранённого чата), `title` — название,
  *   `queued` — «в очереди»;
- * - поле ввода: модель — picker.js (GET …/models; у открытого чата — модель чата, у нового — `default`), вложения —
+ * - поле ввода: модель — picker.js (GET …/models; у открытого чата — модель чата, у нового — `default` и стартовые
+ *   подсказки выбранной модели, которые вставляют текст в черновик), вложения —
  *   POST …/files (до FILE_MAX, не больше FILES_MAX; файл, который Open WebUI не обработал, — с предупреждением;
  *   убранное до отправки вложение удаляется после окончания загрузки),
  *   «Отправить» (новый чат — POST …/chats, затем created(chat); открытый — POST …/messages с parent_id последнего
@@ -56,6 +57,8 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
   let active = false;              // в чате идёт ответ (GET чата, события active/delta, своя отправка)
   let sending = false;
   let picked = false;              // модель выбрана человеком: перечитывание чата её не сбрасывает
+  let modelList = [];
+  let defaultSuggestions = [];
   let queued = [];                 // сообщения, которые Open WebUI поставил в очередь: { text }
   let attachments = [];            // { name, kind, id?, request?, uploading, removing?, failed, error }
   let gone = false;
@@ -243,6 +246,27 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
    *  адресом своего сайта: относительный путь markdown.js счёл бы путём файла компьютера и убрал бы ссылку. */
   const ownFiles = (text) => text.replace(OWUI_FILE, (_, before, id) => `${before}${location.origin}${fileUrl(id)}`);
 
+  function renderWelcome() {
+    const items = chat || readOnly ? [] : modelList.find((m) => m.id === select.value)?.suggestions ?? defaultSuggestions;
+    if (!items.length) {
+      feed.append(el('p', { class: 'muted owui-feed-empty' }, chat ? tr("В чате пока нет сообщений") : tr("Новый чат: напишите первое сообщение")));
+      return;
+    }
+    const cards = items.map((item) => {
+      const card = el('button', { type: 'button', class: 'btn owui-suggestion' }, el('span', {}, item.title),
+        item.description ? el('span', { class: 'muted small' }, item.description) : null);
+      card.addEventListener('click', () => {
+        if (sending) return;
+        input.value = input.value.trim() ? `${input.value.trimEnd()}\n\n${item.text}` : item.text;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus({ preventScroll: true });
+        input.setSelectionRange(input.value.length, input.value.length);
+      });
+      return card;
+    });
+    feed.append(el('div', { id: 'owui-suggestions', class: 'owui-suggestions', role: 'group', 'aria-label': tr("Подсказки") }, ...cards));
+  }
+
   function render() {
     const stick = follow;
     nodes.clear();
@@ -253,9 +277,7 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
       return node;
     }), ...queued.map((q) => el('div', { class: 'msg user owui-msg owui-msg-queued' },
       el('div', { class: 'bubble' }, q.text), el('span', { class: 'muted small owui-queued-mark' }, tr("в очереди")))));
-    if (loaded && !messages.length && !queued.length) {
-      feed.append(el('p', { class: 'muted owui-feed-empty' }, chat ? tr("В чате пока нет сообщений") : tr("Новый чат: напишите первое сообщение")));
-    }
+    if (loaded && !messages.length && !queued.length) renderWelcome();
     queuedNote.hidden = !queued.length;
     queuedNote.textContent = queued.length ? tr("Сообщение в очереди: Open WebUI отправит его после текущего ответа") : '';
     dialogFiles = [...new Map(messages.flatMap((m) => (m.files || []).map((file) => [file.id, file]))).values()];
@@ -264,7 +286,7 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
     filesButton.title = filesLabel;
     filesButton.setAttribute('aria-label', filesLabel);
     filesButton.hidden = !dialogFiles.length;
-    if (stick) scroller.scrollTop = scroller.scrollHeight;
+    if (stick && chat) scroller.scrollTop = scroller.scrollHeight;
     nav.paint();
     sync();
   }
@@ -357,14 +379,17 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
 
   async function loadModels() {
     try {
-      const data = await api('GET', `${base}/models`);
+      const query = chat || readOnly ? '' : `?${new URLSearchParams({ suggestions_lang: locale() })}`;
+      const data = await api('GET', `${base}/models${query}`);
       if (gone) return;
-      const list = Array.isArray(data.models) ? data.models : [];
-      select.replaceChildren(...list.map((m) => el('option', { value: m.id }, m.name || m.id)));
-      select.dataset.fallback = data.default || list[0]?.id || '';
+      modelList = Array.isArray(data.models) ? data.models : [];
+      defaultSuggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
+      select.replaceChildren(...modelList.map((m) => el('option', { value: m.id }, m.name || m.id)));
+      select.dataset.fallback = data.default || modelList[0]?.id || '';
       chooseModel();
       modelPick.sync();
-      sync();
+      if (chat) sync();
+      else render();
     } catch (err) {
       if (gone) return;
       failed = true;
@@ -381,7 +406,13 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
     load();
   }
 
-  select.addEventListener('change', () => { picked = true; });
+  select.addEventListener('change', () => {
+    picked = true;
+    if (!chat) {
+      render();
+      scroller.scrollTop = 0;
+    }
+  });
 
   /* ---- вложения ---- */
 
@@ -506,6 +537,7 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
         chat = out.chat_id;
         messages = [localUser(text, files), placeholder(out.message_id, model)];
         active = true;
+        follow = true;
         meta = { id: chat, title: tr("Новый чат"), pinned: false };
         paintMeta();
         created(chat);

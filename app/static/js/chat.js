@@ -135,6 +135,7 @@ import { continueOffer, lengthError, lengthRefusal } from './chat-continue.js';
 import { knowledgeStep, sourceClicks } from './chat-knowledge-sources.js';
 import { imageThumb, resultImages } from './chat-result-images.js';
 import { effortChooser } from './chat-effort.js';
+import { samplingChooser, SAMPLING_FIELDS } from './chat-sampling.js';
 import { answerSignal } from './sound.js';
 import { quoteChip, selectionQuote } from './quote.js';
 import { messageMenu } from './message-menu.js';
@@ -423,7 +424,7 @@ function cleanerCounts(counts) {
 
 /* 400 с именем отправленного параметра профиля подключения и признаком отказа — слова profiles.REFUSED, как у хода
    через сервер (profiles.refusal): одного имени мало — ошибка длины контекста vLLM называет `max_tokens` */
-async function serviceRefusal(response, params) {
+async function serviceRefusal(response, params, sampling = []) {
   let text = '';
   try {
     text = await response.text();
@@ -435,6 +436,7 @@ async function serviceRefusal(response, params) {
     && Object.keys(params || {}).find((name) => lowered.includes(name));
   // уровень рассуждения — выбор диалога, а не профиля (profiles.EFFORT_REFUSED)
   if (['reasoning_effort', 'reasoning'].includes(refused)) return tr("модель не принимает уровень рассуждения — выберите «Как у модели»");
+  if (sampling.includes(refused)) return tr("модель не принимает параметр «{0}» — сбросьте его в параметрах ответа", refused);
   if (refused) return tr("подключение не принимает параметр «{0}» — уберите его в профиле подключения", refused);
   let detail = '';
   try {
@@ -474,7 +476,7 @@ async function readBrowser(job, turn) {
       throw cut ? new Error(CORS) : err;
     }
     if (response.status === 401 || response.status === 403) tokens.delete(job.connId);
-    if (!response.ok) throw new Error(await serviceRefusal(response, turn.params));
+    if (!response.ok) throw new Error(await serviceRefusal(response, turn.params, turn.sampling));
     // конец ответа — [DONE] или finish_reason; поток без них (обрыв, HTML вместо потока, пустой
     // ответ) — ошибка, а не готовый ответ; `length` — обрезан пределом длины модели
     let ending = null;
@@ -757,6 +759,8 @@ function build(view, ctx) {
   let draftThink = false;      // «Рассуждение» нового диалога — так же
   let draftRole = null;        // роль нового диалога {id, name}: PATCH {role_id} после его создания
   let draftEffort = null;      // уровень рассуждения нового диалога (chat-effort.js): PATCH {effort} после его создания
+  let draftSampling = {};
+  let savingSampling = null;
   let draftKbs = [];           // базы знаний нового диалога (чип «Знания»): PUT …/knowledge после его создания
   let sending = false;
   let stick = true;
@@ -908,6 +912,26 @@ function build(view, ctx) {
       if (current === chat) chat.chat = out;
     },
     failed: (err) => { notice.textContent = words(err); } });
+  const sampling = samplingChooser({ current: () => chat ? chat.chat.sampling || {} : draftSampling,
+    offered: () => {
+      const { connection_id: id, mcp_model_sid: sid } = chosen();
+      if (sid) return mcpModelServers.find((server) => server.id === sid)?.sampling || [];
+      const conn = chat?.chat || links.find(({ connection }) => connection.id === id)?.connection;
+      return id != null && conn && !conn.cleaner && !conn.dropped ? SAMPLING_FIELDS : [];
+    },
+    choose: async (value) => {
+      if (!chat) { draftSampling = value; return; }
+      const id = chat.chat.id;
+      savingSampling = id;
+      syncBusy();
+      try {
+        const out = await api('PATCH', `/api/chats/${id}`, { sampling: value });
+        if (chat?.chat.id === id) chat.chat.sampling = out.sampling;
+      } finally {
+        savingSampling = null;
+        if (alive) syncBusy();
+      }
+    } });
   // «Разговор» уступает место «очистить», пока в поле текст (идущий — виден всегда): колонка — три значка, рамка
   // пустого поля не растёт с первой буквой
   const inputBox = fieldBox(input, { attach: clip, painted: () => { talkToggle.hidden = !talking && !!input.value; },
@@ -925,7 +949,7 @@ function build(view, ctx) {
   // навык над полем (chat-skills.js): меню «/» и чип #skill-chip; выбор и снятие — новая оценка контекста
   const skillHost = el('div', { class: 'chat-skill', id: 'chat-skill', hidden: true });
   const form = el('form', { class: 'composer', id: 'composer' }, mediaBox, chipsBox, passportNote, attachmentNote, moveNote, editNote, skillHost, inputBox.box, inputBox.error,
-    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, modelWrap, routedTag, roles.chip, roles.menu, webToggle, mcpToggle,
+    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, modelWrap, routedTag, sampling.chip, roles.chip, roles.menu, webToggle, mcpToggle,
       kbs.chip, kbs.panel, thinkToggle, effort.chip, effort.menu), send, stop),
     webNote, talkNote);
   const skills = chatSkills({ input, host: skillHost, changed: () => {
@@ -944,7 +968,7 @@ function build(view, ctx) {
   });
   fieldTools.prepend(projectAttach);
   let suggestKey = null;       // подсказки пустого экрана: { query, items } последнего запроса (items — когда пришли)
-  const conversation = el('div', { class: 'project-conversation' }, modelNote, scroller, answering, form);
+  const conversation = el('div', { class: 'project-conversation' }, modelNote, scroller, answering, form, sampling.panel);
   const main = el('section', { class: 'code-main chat-main' }, top, notice, projectHistory, conversation);
   const root = el('div', { class: 'code-ws chat project-workspace' }, projectsUI.node, main, backdrop);
   view.append(root);
@@ -1302,6 +1326,7 @@ function build(view, ctx) {
     }
     paintGuard();
     paintThink();
+    sampling.paint();
     paintWeb();
     roles.paint();
     kbs.paint();
@@ -1798,9 +1823,13 @@ function build(view, ctx) {
     return needModel && !chatId && atts.some((a) => a.transcript);
   }
 
+  function samplingSaving() {
+    return savingSampling !== null && savingSampling === chatId;
+  }
+
   function paintGuard() {
     modelNote.textContent = blocked() ? EXTERNAL_NOTE : droppedNote;
-    send.disabled = sending || blocked();
+    send.disabled = sending || samplingSaving() || blocked();
     paintPassport();
   }
 
@@ -2620,6 +2649,8 @@ function build(view, ctx) {
 
   function syncBusy() {
     const busy = jobs.has(chatId) || remoteStream();
+    sampling.chip.disabled = !chat && sending;
+    if (sampling.chip.disabled) sampling.close();
     editNote.querySelector('button').disabled = sending;
     send.hidden = busy;
     stop.hidden = !busy;
@@ -2635,7 +2666,7 @@ function build(view, ctx) {
 
   /* очередь уходит, когда ответ кончился, свой ход не отправляется, нет правки и ждущей карточки, лента перечитана */
   function queueFree() {
-    return !jobs.has(chatId) && !remoteStream() && !otherTab() && !sending && !editing && !historyRead && !!chatId
+    return !jobs.has(chatId) && !remoteStream() && !otherTab() && !sending && !samplingSaving() && !editing && !historyRead && !!chatId
       && chat?.chat.id === chatId && !chat.messages.some((m) => liveOf(m).pending);
   }
 
@@ -2722,6 +2753,7 @@ function build(view, ctx) {
   async function open(id, restore = false, query = null) {
     panel(false);
     models.close();
+    sampling.close();
     roles.close();
     const requested = query?.get('p') || null;
     const historyView = id === null && !['new', 'transcript', 'ocr'].some((key) => query?.has(key));
@@ -2774,6 +2806,7 @@ function build(view, ctx) {
     draftThink = false;
     draftRole = null;
     draftEffort = null;
+    draftSampling = {};
     offer.hide();
     draftKbs = [];
     pendingMedia = [];
@@ -2945,6 +2978,7 @@ function build(view, ctx) {
   }
 
   async function submit(regenerate, externalOk = false, webOk = false) {
+    if (samplingSaving()) return;
     // ответ идёт (здесь или через сервер с другого устройства): Enter ставит текст в очередь. Ответ другой вкладки
     // (`otherTab`) — только кнопкой «После ответа»: его признак у страницы бывает устаревшим, сервер решит сам
     if (!regenerate && !queuing && !voiceWait && chatId && (jobs.has(chatId) || remoteStream())) {
@@ -3023,12 +3057,13 @@ function build(view, ctx) {
       dialogDrafts.rename(id, null);               // черновик снова у нового диалога
       queue.show(null);
       chat = null;
-      draft = { connection_id: was.connection_id, model: was.model };
+      draft = { connection_id: was.connection_id, model: was.model, mcp_model_sid: was.mcp_model_sid };
       draftWeb = !!was.web;
       draftMcp = draftOf(was, mcpServers);
       draftThink = !!was.thinking;
       draftRole = was.role || null;
       draftEffort = was.effort || null;
+      draftSampling = was.sampling || {};
       draftKbs = knew;
       if (alive && location.hash === `#/chat/${id}`) {
         lastChat = null;
@@ -3061,7 +3096,8 @@ function build(view, ctx) {
   async function createChat(made) {
     const sourceHash = location.hash;
     const mine = opened;
-    const created = await api('POST', '/api/chats', { ...draft, ...(draftProject ? { project_id: draftProject } : {}) });
+    const created = await api('POST', '/api/chats', { ...draft, sampling: draftSampling,
+      ...(draftProject ? { project_id: draftProject } : {}) });
     if (!alive || opened !== mine || location.hash !== sourceHash) {
       dropEmpty(created.id);
       throw new DOMException('', 'AbortError');
@@ -3490,6 +3526,7 @@ function build(view, ctx) {
       models.close();
       roles.close();
       effort.close();
+      sampling.close();
       document.removeEventListener('studio-me', paintWeb);
       clearInterval(tick);
       clearTimeout(poll);

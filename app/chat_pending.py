@@ -303,11 +303,13 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
         state.DB.execute("ROLLBACK")
         raise
     log.info("чат %s: ответ %s — продолжение после паузы %s (%s)", chat_id[:8], mid[:8], pending_id[:8], body.action)
+    sampling = json.loads(fresh["sampling"] or "{}")
     st = chat.StreamTask(user_id=uid, chat_id=chat_id, message_id=mid, conn=conn, model=model,
                          messages=payload["messages"], content=message["content"], tools=kinds, exa_key=exa_key,
                          limit=limit, ratio=chat.ratio(conn, model), known=chat._known_links(chat_id) if kinds else {},
                          mcp_ids=mcp_ids,
-                         mcp_explicit=mcp_client.present(uid, fresh["mcp_ids"]), params=profiles.request_params(conn, model),
+                         mcp_explicit=mcp_client.present(uid, fresh["mcp_ids"]), sampling=sampling,
+                         params=profiles.request_params(conn, model) | sampling | profiles.effort_params(conn, fresh["effort"]),
                          thinking=bool(fresh["thinking"]) if sections.is_local(conn, model) else None,
                          steps=payload["steps"], reasoning=message["reasoning"] or "",
                          reasoning_sec=message["reasoning_sec"] or 0.0, user_message_id=user["id"] if user else None,
@@ -316,7 +318,6 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
                          gen_sec=None if message["gen_ms"] is None else message["gen_ms"] / 1000,
                          spent_ms=message["total_ms"] or 0,
                          resume={"kind": pending["kind"], "action": body.action, "answer": answer, **payload})
-    st.params = st.params | profiles.effort_params(conn, fresh["effort"])   # уровень рассуждения диалога, как create_turn
     chat.STREAMS[mid] = st
     st.task = asyncio.create_task(st.run())
     return chat._EventStream(st, st.user_message_id or "", getattr(request.state, "digest", None))

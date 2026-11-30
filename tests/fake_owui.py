@@ -146,6 +146,7 @@ class FakeOwui:
         self.resolved: list[tuple[str, str, dict]] = []    # (чат, ответ, тело) каждого принятого решения
         self.user_settings: dict = {}      # `ui` настроек пользователя Open WebUI
         self.config_features: dict = {}    # `features.enable_*` для вошедшего
+        self.default_prompt_suggestions: list[dict] = []
         self.interpreter_engine = "pyodide"
         self.processing = ["completed"]    # статусы обработки нового файла по очереди опроса
         self.file_names: dict[str, str] = {}
@@ -285,6 +286,7 @@ class FakeOwui:
             body = {"name": "Open WebUI", "version": self.version, "features": features}
             if self._caller_valid(request):
                 features.update(self.config_features)
+                body["default_prompt_suggestions"] = self.default_prompt_suggestions
                 body["code"] = {"engine": "pyodide", "interpreter_engine": self.interpreter_engine}
             return httpx.Response(200, json=body)
         if method == "POST" and (path in ("/api/chat/completions", "/api/v1/files/")
