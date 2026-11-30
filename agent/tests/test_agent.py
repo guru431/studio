@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from fake_sdk import HOLD, FakeFactory, delta, result_ok
-from studio_agent import VERSION, deepseek, files, limits, projects, sessions, store
+from studio_agent import VERSION, deepseek, files, limits, projects, sessions, store, turns
 from studio_agent.agent import Agent
 from studio_agent.pin import PinStore
 from studio_agent.turns import Runner
@@ -963,6 +963,8 @@ async def test_unencodable_answer_is_error(agent, monkeypatch):
 
 
 async def test_journal_has_no_secrets(home, tmp_path, monkeypatch, caplog):
+    # An unrelated random turn ID can contain the same digits as a test PIN.
+    monkeypatch.setattr(turns, "secrets", SimpleNamespace(token_hex=lambda size: "ab" * size))
     monkeypatch.setattr(sessions, "exists", lambda project, chat: False)
     monkeypatch.setattr(sessions, "last_model", lambda project, chat: None)
     monkeypatch.setattr(sessions, "mark_studio", lambda project, chat: None)
