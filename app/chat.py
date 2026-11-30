@@ -189,7 +189,7 @@ TOOL_ROUNDS = 15
 ROUNDS_MIN, ROUNDS_MAX = 1, 30
 ROUNDS_KEY = "chat_tool_rounds"
 # повторный вызов того же инструмента с теми же аргументами в одном ответе не исполняется (StreamTask.seen)
-DUPLICATE = "Повторный вызов с теми же аргументами пропущен: результат уже есть выше."
+DUPLICATE = "Повторный вызов с теми же аргументами пропущен: он уже обработан."
 # вызовов в одном круге: каждый — до 30 с Exa или 2×60 с yt-dlp и деньги ключа Exa; лишние — шаг-ошибка
 CALLS_PER_ROUND = 4
 TOO_MANY = f"не больше {CALLS_PER_ROUND} вызовов за раз"
@@ -199,6 +199,7 @@ NO_ANSWER = "модель не ответила по найденному — п
 #: поток модели кончился без признака конца (ход и часть, chat_parts)
 CUT_OFF = "модель оборвала ответ: поток кончился без признака конца"
 CUT_CONTEXT = "\n[обрезано: не помещается в контекст модели]"
+TOOL_CONTEXT_CUT = "\n[результат сокращён в контексте текущего ответа]"
 NO_ROOM = "не помещается в контекст модели"
 NO_WEB_TOOLS = "эта модель не умеет пользоваться интернетом — выключите «Интернет» в этом диалоге"
 NO_MCP = "эта модель не поддерживает инструменты — отключите MCP или выберите другую модель"
@@ -787,6 +788,20 @@ def history_excerpt(text: str) -> str:
     """Выжимка для запросов следующих ходов (спека п. 29): длиннее HISTORY_RESULT_CHARS — первые
     HISTORY_RESULT_CHARS знаков и HISTORY_CUT, иначе текст как есть."""
     return text if len(text) <= HISTORY_RESULT_CHARS else text[:HISTORY_RESULT_CHARS] + HISTORY_CUT
+
+
+def _tool_excerpt(text: str) -> str:
+    """Выдержка для текущего ответа: начало и ссылки из пропущенной части, в пределах двух выдержек истории."""
+    if len(text) <= HISTORY_RESULT_CHARS + len(TOOL_CONTEXT_CUT) or text.endswith(TOOL_CONTEXT_CUT):
+        return text
+    head = text[:HISTORY_RESULT_CHARS]
+    included = web.links(head, max_length=HISTORY_RESULT_CHARS)
+    links = ""
+    for key, url in web.links(text, max_length=HISTORY_RESULT_CHARS).items():
+        if key not in included and len(links) + len(url) + 1 <= HISTORY_RESULT_CHARS:
+            links += "\n" + url
+    excerpt = head + links + TOOL_CONTEXT_CUT
+    return excerpt if len(excerpt) < len(text) else text
 
 
 def _for_history(step: dict) -> str:
@@ -1507,18 +1522,34 @@ class StreamTask:
         return [{**first, "content": "\n\n".join([first["content"], *notes])}, *self.messages[1:]]
 
     def _fit(self, step: dict) -> dict:
-        """Шаг так, как его получит модель: текст, что не помещается в остаток контекста (`limit` без
-        RESERVE_TOKENS), обрезан с пометкой CUT_CONTEXT; остатка меньше 500 знаков — ошибка NO_ROOM. Шаг
-        хранит то же, что получила модель: иначе следующий ход не поместился бы из-за полного текста."""
+        """Освободить место для нового результата за счёт ранних результатов этого ответа. Если его всё равно
+        мало, обрезать новый результат с CUT_CONTEXT; при остатке меньше 500 знаков — ошибка NO_ROOM."""
         if self.limit is None or "error" in step:
             return step
-        used = estimate_tokens(self._request(True), self.ratio) + self.spec_size
-        if used + math.ceil(len(step["text"]) / self.ratio) <= self.limit - RESERVE_TOKENS:
+        budget = self.limit - RESERVE_TOKENS
+        cost = math.ceil(len(step["text"]) / self.ratio)
+        used = self._compact_tool_results(budget - cost, offer=True)
+        if used + cost <= budget:
             return step
-        room = int((self.limit - RESERVE_TOKENS - used) * self.ratio) - len(CUT_CONTEXT)
+        room = int((budget - used) * self.ratio) - len(CUT_CONTEXT)
         if room < 500:
             return {**{k: v for k, v in step.items() if k != "text"}, "error": NO_ROOM}
         return {**step, "text": step["text"][:room] + CUT_CONTEXT}
+
+    def _compact_tool_results(self, budget: int, *, offer: bool) -> int:
+        """Сократить только текст сообщений tool, от старых к новым. Сохранённые шаги и пары вызовов не меняются.
+        У завершённых ходов результаты уже свёрнуты в обычные сообщения `compose`. Итог — токены запроса."""
+        used = estimate_tokens(self._request(offer), self.ratio) + self.spec_size
+        for i, message in enumerate(self.messages):
+            if used <= budget:
+                break
+            if message["role"] != "tool":
+                continue
+            text = _tool_excerpt(message["content"])
+            if text != message["content"]:
+                self.messages[i] = {**message, "content": text}
+                used = estimate_tokens(self._request(offer), self.ratio) + self.spec_size
+        return used
 
     async def _round(self, payload: dict, offer: bool, builtin_only: bool = False, *,
                      silent: bool = False, part: bool = False) -> "tuple[str | None, str | None, list[ToolCall], str]":
@@ -1902,8 +1933,13 @@ class StreamTask:
                     return PAUSED
                 self.put("tool", {"kind": "mcp", "label": f"{server} · {tool}"})
                 try:
-                    step = ({"kind": "mcp", "server": server, "tool": tool, "error": TOO_MANY} if n >= CALLS_PER_ROUND
-                            else self._fit(_sane_strings(await self.mcp.call(c.name, c.arguments))))
+                    if n >= CALLS_PER_ROUND:
+                        step = {"kind": "mcp", "server": server, "tool": tool, "error": TOO_MANY}
+                    else:
+                        step = _sane_strings(await self.mcp.call(c.name, c.arguments))
+                        if "error" not in step:
+                            self.seen.add(key)          # вызов уже состоялся, даже если его результат не помещается
+                        step = self._fit(step)
                 finally:                             # дошёл до защищённого источника — отметка при любом исходе
                     if not self.protected and self.mcp.reached_protected():
                         self._protect()
@@ -1936,7 +1972,7 @@ class StreamTask:
                 step = self._fit(await web.call(c.name, c.arguments, self.exa_key, self.tools, self.known,
                                                 primary_search=primary, web_on=self._web_on))
                 self.known |= web.found_links(step)
-            if "error" not in step and step["kind"] != "duplicate":   # ошибка — не результат: повтор исполнится
+            if "error" not in step and step["kind"] not in ("duplicate", "mcp"):   # MCP отмечен до проверки контекста
                 self.seen.add(key)
             images = step.pop("images", None)       # картинки результата MCP — файлами, не base64 в шаге
             if images:
@@ -2192,6 +2228,8 @@ class StreamTask:
             self.spec_size = spec_tokens(specs if offer else [], self.ratio)
             if error := await self._compact(specs if offer else []):
                 return error
+            if self.limit is not None and self.rounds:
+                self._compact_tool_results(self.limit - RESERVE_TOKENS, offer=offer)
             payload = {**self.params, "model": self.model, "messages": self._request(offer), "stream": True}
             if offer:
                 payload |= {"tools": specs, "tool_choice": "auto"}
