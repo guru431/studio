@@ -721,22 +721,36 @@ async def _checked_page(job: Job, png: bytes, retries: int) -> tuple[str | None,
     return original, warning, retries
 
 
+async def _check_heading(job: Job, png: bytes, text: str, start) -> str:
+    """Отдельное чтение шапки тем же движком и с теми же правилами доступа к скану."""
+    crop = await asyncio.to_thread(ocr_render.heading_png, png)
+    _check(job)
+    if crop is None:
+        return text
+    try:
+        result = await _page_text(job, crop, PROMPT if job.conn.s06 else RETRY_PROMPT, wait=False)
+    except OcrError:
+        return text
+    _check(job)
+    return ocr_quality.correct_heading(text, start, result)
+
+
 async def _reconcile(job: Job, fresh: set[int]) -> None:
     """Подтверждённые похожие буквы поправить только на страницах этого запуска, сохранив исходный OCR."""
     if not fresh:
         return
-    pages = state.DB.execute("SELECT n, text, detail FROM scan_pages WHERE scan_id = ?"
-                             " AND state IN ('done', 'layer') AND recognized IS NULL AND text IS NOT NULL",
+    pages = state.DB.execute("SELECT n, text, detail, recognized FROM scan_pages WHERE scan_id = ?"
+                             " AND state IN ('done', 'layer') AND text IS NOT NULL",
                              (job.id,)).fetchall()
-    texts = {p["n"]: p["text"] for p in pages}
+    texts = {p["n"]: p["text"] for p in pages if p["recognized"] is None or p["n"] in fresh}
     corrected = await asyncio.to_thread(ocr_quality.reconcile, texts, fresh & texts.keys())
     _check(job)
     for p in pages:
         if p["n"] in corrected:
             text = corrected[p["n"]]
             warning = p["detail"] if p["detail"] in ocr_quality.INCOMPLETE else ocr_quality.text_warning(text)
-            state.DB.execute("UPDATE scan_pages SET text = ?, recognized = ?, detail = ? WHERE scan_id = ? AND n = ?",
-                             (text, p["text"], warning, job.id, p["n"]))
+            state.DB.execute("UPDATE scan_pages SET text = ?, recognized = coalesce(recognized, text), detail = ?"
+                             " WHERE scan_id = ? AND n = ?", (text, warning, job.id, p["n"]))
 
 
 async def _recognize_pages(job: Job, row) -> str:
@@ -748,12 +762,14 @@ async def _recognize_pages(job: Job, row) -> str:
     # n — номер страницы исходника (PDF диапазоном — не с 1): в состоянии — место страницы в документе
     first = state.DB.execute("SELECT min(n) FROM scan_pages WHERE scan_id = ?", (job.id,)).fetchone()[0]
     retries = max(3, len(waiting) // 4)
+    check_heading = True                                     # один второй взгляд на шапку на документ
     fresh = set()
     for page in waiting:
         _check(job)
         n = page["n"]
         png = await _page_png(job, source, stem, page)
         _check(job)
+        original = None
         if png is None:
             page_state, text, why = "failed", None, UNREADABLE
         elif await asyncio.to_thread(ocr_render.is_blank, png):
@@ -766,6 +782,11 @@ async def _recognize_pages(job: Job, row) -> str:
             try:
                 if job.mcp_source is None:
                     text, why, retries = await _checked_page(job, png, retries)
+                    if check_heading and text and (start := ocr_quality.heading(text)):
+                        check_heading = False
+                        corrected = await _check_heading(job, png, text, start)
+                        if corrected != text:
+                            original, text = text, corrected
                     if text and why:
                         fresh.add(n)
                 else:
@@ -774,8 +795,8 @@ async def _recognize_pages(job: Job, row) -> str:
             except PageFailed as e:
                 page_state, text, why = "failed", None, str(e)
         _check(job)                                       # ответ отменённого — выбросить
-        state.DB.execute("UPDATE scan_pages SET state = ?, text = ?, detail = ? WHERE scan_id = ? AND n = ?",
-                         (page_state, text, why, job.id, n))
+        state.DB.execute("UPDATE scan_pages SET state = ?, text = ?, detail = ?, recognized = ?"
+                         " WHERE scan_id = ? AND n = ?", (page_state, text, why, original, job.id, n))
         state.DB.execute("UPDATE scans SET done_pages = done_pages + 1 WHERE id = ?", (job.id,))
     await _reconcile(job, fresh)
     return _text(job.id)
