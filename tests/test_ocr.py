@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 import httpx
 import pytest
 from fastapi import HTTPException
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 import clock
 import connections
@@ -245,6 +245,42 @@ def test_scan_verifies_a_same_script_typo_in_the_heading_against_the_top_of_the_
 
     response = studio.c.delete(f"/api/ocr/{row['id']}/pages/1/edit")
     assert response.status_code == 200 and response.json()["pages"][0]["text"] == draft
+
+
+def test_ocr_passes_level_raster_lines_to_the_engine_and_keeps_the_scan(studio, monkeypatch):
+    monkeypatch.setattr(ocr_render, "MAX_SIDE", 850)
+    gateway_user(studio)
+    background = (220, 220, 220)
+    image = Image.new("RGB", (700, 800), background)
+    pen = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=20)
+    line = "Letter dated 06.03.2026 and registered as 12345."
+    for y in range(130, 690, 42):
+        pen.text((90, y), line, font=font, fill=(25, 25, 25))
+    pen.rectangle((140, 740, 152, 752), fill="red")
+    pen.rectangle((544, 740, 556, 752), fill="blue")
+    tilted = image.rotate(5, expand=True, fillcolor=background)
+    out = io.BytesIO()
+    tilted.save(out, "PNG")
+    studio.gw.ocr_reply = answer("\n\n".join([line] * 14))
+    accepted = post_files(studio, [("scan.png", out.getvalue())])
+    assert accepted.status_code == 202
+    sid = accepted.json()["id"]
+    assert wait_scan(studio, sid)["state"] == "done"
+    args = json.loads(studio.gw.ocr_requests[0].content)
+    url = args["messages"][1]["content"][0]["image_url"]["url"]
+
+    def marker_difference(image):
+        red, green, blue = image.split()
+        mask = [0] * 80 + [255] * 176
+        red_top = ImageChops.subtract(red, green).point(mask).getbbox()[1]
+        blue_top = ImageChops.subtract(blue, green).point(mask).getbbox()[1]
+        return abs(red_top - blue_top)
+
+    with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))) as sent:
+        assert marker_difference(tilted) > 30 and marker_difference(sent) <= 5
+    page, = page_rows(studio, sid)
+    assert studio.c.get(f"/api/media/{page['media_id']}").content == out.getvalue()
 
 
 def test_s06_reads_the_heading_crop_via_ocr_ru(studio):

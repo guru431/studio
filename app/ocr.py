@@ -776,6 +776,9 @@ async def _recognize_pages(job: Job, row) -> str:
             page_state, text, why = "blank", None, None
         else:
             if job.mcp_source is None:
+                # Превью и координаты экспорта относятся к исходному растру страницы.
+                png = await asyncio.to_thread(ocr_render.deskew, png)
+                _check(job)
                 await _card(job)
             job.stage = f"распознаю · стр. {n - first + 1} из {row['pages']}"
             _store(job)
