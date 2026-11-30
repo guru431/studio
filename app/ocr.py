@@ -66,6 +66,7 @@ import mcp_sections
 import media
 import operations
 import ocr_pdf
+import ocr_quality
 import ocr_render
 import push
 import sections
@@ -87,6 +88,9 @@ PROMPT = (
     "For text visible under stamps or seals, transcribe it normally.\n"
     "Output only the Markdown body — no preamble, no commentary."
 )
+RETRY_PROMPT = ("Transcribe only the visible text in the document image, in reading order and in its original "
+                "languages. Preserve numbers, names and table structure. Return Markdown with HTML tables. "
+                "Do not return bounding boxes or a layout map.")
 MAX_TOKENS = 16384               # у HunyuanOCR на srvllm контекст 32768, страница-картинка — несколько тысяч
 PAGE_TIMEOUT_SEC = 700           # дольше timeout_s маршрута /pages/ocr (660 с)
 S06_PAGE_TIMEOUT_SEC = 1260      # сквозной маршрут s06, задача OCR — до 1200 с
@@ -124,6 +128,10 @@ class Busy(OcrError):
 
 class PageFailed(OcrError):
     """Страница не прочитана — словами; остальные страницы документа это не останавливает."""
+
+    def __init__(self, message: str, *, partial: str = ""):
+        super().__init__(message)
+        self.partial = partial
 
 
 class _Missing(OcrError):
@@ -179,13 +187,13 @@ LINES_FAILED: dict[str, str] = {}
 def _layout_only(text: str) -> bool:
     """Ответ HunyuanOCR — карта блоков с координатами без содержимого, а не текст страницы (cleaner
     `_layout_only`): массив объектов без поля с текстом."""
-    text = text.strip()
+    text = ocr_quality.unwrap(text, layout=True)
     if not text.startswith("[") or "layout_type" not in text:
         return False
     try:
         blocks = json.loads(text)
     except ValueError:
-        return '"text"' not in text and '"content"' not in text      # оборванный JSON того же вида
+        return not any(f'"{key}"' in text for key in ("text", "content", "markdown"))  # оборванная карта
     return isinstance(blocks, list) and bool(blocks) and all(
         isinstance(block, dict) and not any(str(block.get(key) or "").strip() for key in ("text", "content", "markdown"))
         for block in blocks)
@@ -217,23 +225,27 @@ async def recognize(conn, png: bytes, prompt: str = PROMPT) -> str:
         raise Busy(upstream.message(r) or "карта занята")
     if r.status_code != 200:
         raise OcrError(upstream.gateway_error(r, conn))
+    data = upstream.json_body(r)
     if conn.s06:
-        content = upstream.json_body(r).get("markdown")
-        if not isinstance(content, str) or not content.strip():
-            raise PageFailed(EMPTY)
-        return documents.nfc(content.strip())
-    try:
-        choice = upstream.json_body(r)["choices"][0]
-        content, finish = choice["message"].get("content"), choice.get("finish_reason")
-    except (KeyError, IndexError, TypeError, AttributeError):
-        raise PageFailed("ответ шлюза не разбирается") from None
-    if finish == "length":
-        raise PageFailed("ответ модели обрезан — страница слишком плотная")
-    if not isinstance(content, str) or not content.strip():
-        raise PageFailed(EMPTY)
-    if _layout_only(content):
+        content, finish = data.get("markdown"), data.get("finish_reason")
+    else:
+        try:
+            choice = data["choices"][0]
+            content, finish = choice["message"].get("content"), choice.get("finish_reason")
+        except (KeyError, IndexError, TypeError, AttributeError):
+            raise PageFailed("ответ шлюза не разбирается") from None
+    markdown = prompt in (PROMPT, RETRY_PROMPT)
+    if isinstance(content, str) and _layout_only(content):
         raise PageFailed("модель вернула разметку без текста")
-    return documents.nfc(content.strip())        # итог идёт в поиск (search_scans_*), как текст документов
+    content = ocr_quality.unwrap(content) if isinstance(content, str) else ""
+    if markdown and ocr_quality.repeated(content):
+        raise PageFailed(ocr_quality.REPEAT)
+    if finish == "length":
+        partial = documents.nfc(content) if markdown and ocr_quality.visible_chars(content) >= 120 else ""
+        raise PageFailed("ответ модели обрезан — страница слишком плотная", partial=partial)
+    if not content:
+        raise PageFailed(EMPTY)
+    return documents.nfc(content)                 # итог идёт в поиск (search_scans_*), как текст документов
 
 
 async def release(conn, busy=None) -> bool:
@@ -279,7 +291,8 @@ def attachment_text(scan_id: str, marks: bool = True) -> str:
     parts = []
     for p in state.DB.execute("SELECT n, state, text, detail FROM scan_pages WHERE scan_id = ? ORDER BY n", (scan_id,)):
         if p["state"] in ("done", "layer"):
-            parts.append(f"Страница {p['n']}\n\n{p['text'] or ''}")
+            warning = f"\n\n[проверка OCR: {p['detail']}]" if marks and p["detail"] else ""
+            parts.append(f"Страница {p['n']}\n\n{p['text'] or ''}{warning}")
         elif p["state"] == "failed" and marks:
             parts.append(f"[страница {p['n']} не распознана: {p['detail']}]")
     text, limit = "\n\n".join(parts), documents.TEXT_MAX_CHARS
@@ -587,7 +600,7 @@ def _check(job: Job) -> None:
         raise _Cancelled
 
 
-async def _page_text(job: Job, png: bytes, prompt: str = PROMPT) -> str:
+async def _page_text(job: Job, png: bytes, prompt: str = PROMPT, *, wait: bool = True) -> str:
     """Страница через шлюз; 503 — ждать и повторять (отмена между попытками — сразу)."""
     waited_from = None
     while True:
@@ -596,6 +609,8 @@ async def _page_text(job: Job, png: bytes, prompt: str = PROMPT) -> str:
                 raise OcrError(cleaner_route.OCR_PRIVATE)
             return await recognize(job.conn, png, prompt)
         except Busy:
+            if not wait:
+                raise
             now = clock.NOW()
             waited_from = now if waited_from is None else waited_from
             if now - waited_from >= WAIT_MAX_SEC:
@@ -676,6 +691,54 @@ async def _mcp_page(job: Job, png: bytes) -> str:
     return documents.nfc(mcp_sections.clean_text(text.strip(), PAGE_TEXT_MAX))
 
 
+async def _checked_page(job: Job, png: bytes, retries: int) -> tuple[str | None, str | None, int]:
+    """Перечитать подозрительную страницу другим вариантом запроса к выбранному движку."""
+    original, failure = "", None
+    try:
+        original = await _page_text(job, png)
+    except PageFailed as exc:
+        original, failure = exc.partial, exc
+    _check(job)
+    glyphs = await asyncio.to_thread(ocr_render.estimate_glyphs, png)
+    short = ocr_quality.short_read(original, glyphs)
+    if retries and (failure or short):
+        variant = await asyncio.to_thread(ocr_render.contrast_variant, png)
+        if variant is not None or (not job.conn.s06 and glyphs >= ocr_quality.MIN_GLYPHS):
+            _check(job)
+            retries -= 1
+            try:
+                candidate = await _page_text(job, variant or png, PROMPT if job.conn.s06 else RETRY_PROMPT,
+                                             wait=False)
+            except OcrError:
+                pass                                  # дополнительный проход не срывает документ
+            else:
+                if not original or ocr_quality.extends(original, candidate):
+                    original, failure = candidate, None
+                    short = ocr_quality.short_read(candidate, glyphs)
+    if failure:
+        return (original, ocr_quality.TRUNCATED, retries) if original else (None, str(failure), retries)
+    warning = ocr_quality.SHORT if short else await asyncio.to_thread(ocr_quality.text_warning, original)
+    return original, warning, retries
+
+
+async def _reconcile(job: Job, fresh: set[int]) -> None:
+    """Подтверждённые похожие буквы поправить только на страницах этого запуска, сохранив исходный OCR."""
+    if not fresh:
+        return
+    pages = state.DB.execute("SELECT n, text, detail FROM scan_pages WHERE scan_id = ?"
+                             " AND state IN ('done', 'layer') AND recognized IS NULL AND text IS NOT NULL",
+                             (job.id,)).fetchall()
+    texts = {p["n"]: p["text"] for p in pages}
+    corrected = await asyncio.to_thread(ocr_quality.reconcile, texts, fresh & texts.keys())
+    _check(job)
+    for p in pages:
+        if p["n"] in corrected:
+            text = corrected[p["n"]]
+            warning = p["detail"] if p["detail"] in ocr_quality.INCOMPLETE else ocr_quality.text_warning(text)
+            state.DB.execute("UPDATE scan_pages SET text = ?, recognized = ?, detail = ? WHERE scan_id = ? AND n = ?",
+                             (text, p["text"], warning, job.id, p["n"]))
+
+
 async def _recognize_pages(job: Job, row) -> str:
     """Страницы `waiting` по порядку; итог — текст документа."""
     stem = row["name"].rsplit(".", 1)[0] if "." in row["name"] else row["name"]
@@ -684,6 +747,8 @@ async def _recognize_pages(job: Job, row) -> str:
                                (job.id,)).fetchall()
     # n — номер страницы исходника (PDF диапазоном — не с 1): в состоянии — место страницы в документе
     first = state.DB.execute("SELECT min(n) FROM scan_pages WHERE scan_id = ?", (job.id,)).fetchone()[0]
+    retries = max(3, len(waiting) // 4)
+    fresh = set()
     for page in waiting:
         _check(job)
         n = page["n"]
@@ -699,14 +764,20 @@ async def _recognize_pages(job: Job, row) -> str:
             job.stage = f"распознаю · стр. {n - first + 1} из {row['pages']}"
             _store(job)
             try:
-                text = await (_mcp_page(job, png) if job.mcp_source else _page_text(job, png))
-                page_state, why = "done", None
+                if job.mcp_source is None:
+                    text, why, retries = await _checked_page(job, png, retries)
+                    if text and why:
+                        fresh.add(n)
+                else:
+                    text, why = await _mcp_page(job, png), None
+                page_state = "failed" if text is None else "done"
             except PageFailed as e:
                 page_state, text, why = "failed", None, str(e)
-            _check(job)                                   # ответ отменённого — выбросить
+        _check(job)                                       # ответ отменённого — выбросить
         state.DB.execute("UPDATE scan_pages SET state = ?, text = ?, detail = ? WHERE scan_id = ? AND n = ?",
                          (page_state, text, why, job.id, n))
         state.DB.execute("UPDATE scans SET done_pages = done_pages + 1 WHERE id = ?", (job.id,))
+    await _reconcile(job, fresh)
     return _text(job.id)
 
 
@@ -1214,9 +1285,11 @@ async def edit_page(sid: str, n: int, body: PageIn, request: Request):
     state.DB.execute("BEGIN")
     try:
         # SET видит прежнюю строку: recognized — распознанный до первой правки
+        warning = ocr_quality.text_warning(text)
         state.DB.execute("UPDATE scan_pages SET text = ?, recognized = CASE WHEN coalesce(recognized, text) = ?"
-                         " THEN NULL ELSE coalesce(recognized, text) END WHERE scan_id = ? AND n = ?",
-                         (text, text, sid, n))
+                         " THEN NULL ELSE coalesce(recognized, text) END, detail = CASE WHEN detail IN (?, ?) THEN detail"
+                         " ELSE ? END WHERE scan_id = ? AND n = ?",
+                         (text, text, *ocr_quality.INCOMPLETE, warning, sid, n))
         _edited(row)
         state.DB.execute("COMMIT")
     except BaseException:
@@ -1234,8 +1307,12 @@ async def restore_page(sid: str, n: int, request: Request):
     row = _editable(uid, sid, n)
     state.DB.execute("BEGIN")
     try:
-        state.DB.execute("UPDATE scan_pages SET text = recognized, recognized = NULL"
-                         " WHERE scan_id = ? AND n = ? AND recognized IS NOT NULL", (sid, n))
+        original = state.DB.execute("SELECT recognized FROM scan_pages WHERE scan_id = ? AND n = ?",
+                                    (sid, n)).fetchone()[0]
+        if original is not None:
+            state.DB.execute("UPDATE scan_pages SET text = recognized, recognized = NULL,"
+                             " detail = CASE WHEN detail IN (?, ?) THEN detail ELSE ? END WHERE scan_id = ? AND n = ?",
+                             (*ocr_quality.INCOMPLETE, ocr_quality.text_warning(original), sid, n))
         _edited(row)
         state.DB.execute("COMMIT")
     except BaseException:

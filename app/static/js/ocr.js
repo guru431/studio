@@ -458,9 +458,9 @@ function build(view, ctx) {
   function textNode(page, item) {
     if (page.state === 'done' || page.state === 'layer') {
       if (editing && editing.id === item.id && editing.n === page.n) return editNode(page, item);
-      const box = el('div', { class: 'ocr-text md' });
-      box.append(renderMarkdown(page.text || '', { html: true }));
-      return box;
+      const markdown = el('div', { class: 'ocr-text md' }, renderMarkdown(page.text || '', { html: true }));
+      if (!page.detail) return markdown;
+      return el('div', {}, el('p', { class: 'ocr-warning muted small' }, serverMessage(page.detail)), markdown);
     }
     if (page.state === 'blank') return el('p', { class: 'ocr-text muted' }, tr("пустая страница"));
     if (page.state === 'failed') {

@@ -798,6 +798,17 @@ def test_unread_pages_are_counted_not_translated_and_a_repeat_takes_the_retried_
     assert len(studio.gw.ocr_requests) == sent and studio.c.get(f"/api/translate/{again['id']}").json()["notice"] is None
 
 
+def test_scan_warning_is_in_the_translation_notice_and_not_its_source(studio, small_pages):
+    add_gateway(studio)
+    suspect = "Укажите ваш пoчтовый адрес."
+    studio.gw.ocr_reply = {"choices": [{"message": {"content": suspect}, "finish_reason": "stop"}]}
+    tid = start_file(studio, "Договор.pdf", scan_pdf("ink"))
+    row = wait_row(studio, tid)
+    assert row["state"] == "done" and row["source"] == f"Страница 1\n\n{suspect}"
+    assert studio.c.get(f"/api/translate/{tid}").json()["notice"] == translate.SCAN_REVIEW.format(1, 1)
+    assert all("сверьте со сканом" not in text for text in streamed(studio))
+
+
 def test_scan_progress_is_the_stage_of_the_translation(studio, small_pages):
     add_gateway(studio)
     studio.gw.ocr_hold = True
