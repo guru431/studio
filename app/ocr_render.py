@@ -209,6 +209,60 @@ def is_blank(png: bytes) -> bool:
     return sum(count for value, count in enumerate(contrast) if abs(value - median) >= 12) < 8
 
 
+def _ink_mask(gray: Image.Image) -> Image.Image:
+    if ImageStat.Stat(gray).median[0] < 96:
+        gray = ImageOps.invert(gray)
+    contrast = ImageChops.subtract(gray.filter(ImageFilter.BoxBlur(7)), gray)
+    return contrast.point([0] * 18 + [255] * (256 - 18))
+
+
+def _deskew_angle(gray: Image.Image) -> float:
+    """Искать угол, при котором штрихи собираются в горизонтальные строки."""
+    gray.thumbnail((640, 640), Image.Resampling.LANCZOS)
+    w, h = gray.size
+    if min(w, h) < 180:
+        return 0
+    # Поля с тёмными краями фотографии и рамки листа не должны задавать угол.
+    core = (w // 8, h // 8, w - w // 8, h - h // 8)
+    mask = _ink_mask(gray)
+    if mask.crop(core).histogram()[255] < 900:
+        return 0
+
+    def projection(angle: float) -> tuple[int, ...]:
+        rows = mask.rotate(angle).crop(core)
+        return rows.resize((1, rows.height), Image.Resampling.BOX).get_flattened_data()
+
+    def score(angle: float) -> float:
+        density = projection(angle)
+        return sum(n * n for n in density) / max(1, sum(density))
+
+    baseline = score(0)
+    coarse = max(range(-8, 9), key=score)
+    if abs(coarse) == 8:             # оптимум за пределом уверенного небольшого наклона
+        return 0
+    angle = max((coarse + step / 4 for step in range(-3, 4)), key=score)
+    if abs(angle) < 0.5 or score(angle) < baseline * 1.18:
+        return 0
+    density = projection(angle)
+    floor = max(4, max(density) / 5)
+    bands = sum(1 for ink, rows in groupby(density, key=lambda count: count >= floor)
+                if ink and sum(1 for _ in rows) >= 2)
+    if bands < 3:                  # одиночная косая надпись или печать не задаёт наклон листа
+        return 0
+    return angle
+
+
+def deskew(png: bytes) -> bytes:
+    """Выпрямить текст на растре OCR, сохраняя все края и предел размера."""
+    with Image.open(io.BytesIO(png)) as image:
+        angle = _deskew_angle(image.convert("L"))
+        if not angle:
+            return png
+        level = image.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor="white")
+    level.thumbnail((MAX_SIDE, MAX_SIDE), Image.Resampling.LANCZOS)
+    return _png(level)
+
+
 def estimate_glyphs(png: bytes) -> int:
     """Приблизительное число знаков в регулярных рядах, по мотивам raster coverage из Translate."""
     with Image.open(io.BytesIO(png)) as image:
@@ -216,10 +270,7 @@ def estimate_glyphs(png: bytes) -> int:
     gray.thumbnail((1100, 1100), Image.Resampling.LANCZOS)
     if min(gray.size) < 100:
         return 0
-    if ImageStat.Stat(gray).median[0] < 96:
-        gray = ImageOps.invert(gray)
-    contrast = ImageChops.subtract(gray.filter(ImageFilter.BoxBlur(7)), gray)
-    mask = contrast.point([0] * 18 + [255] * (256 - 18))
+    mask = _ink_mask(gray)
     projected = mask.resize((1, mask.height), Image.Resampling.BOX).get_flattened_data()
     row_count = glyphs = 0
     for ink, rows in groupby(enumerate(projected), key=lambda row: row[1] >= 4):

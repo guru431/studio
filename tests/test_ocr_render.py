@@ -71,6 +71,15 @@ def test_negative_scan_can_be_reread_in_positive_without_changing_geometry():
         assert candidate.getpixel((25, 35)) == (0, 0, 0)
 
 
+def test_deskew_does_not_rotate_a_page_based_on_a_single_slanted_mark():
+    image = Image.new("RGB", (700, 800), "white")
+    ImageDraw.Draw(image).line((130, 410, 560, 370), width=15, fill="black")
+    out = io.BytesIO()
+    image.save(out, "PNG")
+    png = out.getvalue()
+    assert ocr_render.deskew(png) == png
+
+
 def test_photo_is_turned_by_exif_and_capped():
     raw = photo("JPEG", (4000, 3000), orientation=6)
     ocr_render.check_photo(raw)
