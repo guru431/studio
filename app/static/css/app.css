@@ -29,6 +29,14 @@
   --code-name: light-dark(#1a6e2e, #7ee787); --code-section: light-dark(#005cc5, #58a6ff);
   --code-bullet: light-dark(#735c0f, #f2cc60); --code-addition: light-dark(#1a6e2e, #aff5b4);
   --code-deletion: light-dark(#b31d28, #ffdcd7);
+  /* Палитра типов замен из Cleaner. */
+  --cleaner-mark-text: light-dark(#1f2328, #e6edf3); --cleaner-mark-default: light-dark(#e8eaf6, #2b2f45);
+  --cleaner-mark-person: light-dark(#ffe0b2, #5a3a12); --cleaner-mark-org: light-dark(#dcedc8, #2f4a1e);
+  --cleaner-mark-address: light-dark(#f0f4c3, #45481a); --cleaner-mark-email: light-dark(#b3e5fc, #123f57);
+  --cleaner-mark-phone: light-dark(#b2dfdb, #11433f); --cleaner-mark-secret: light-dark(#ffcdd2, #5c1f24);
+  --cleaner-mark-account: light-dark(#e1bee7, #4a2352); --cleaner-mark-ip: light-dark(#c5cae9, #2b3263);
+  --cleaner-mark-host: light-dark(#d1c4e9, #3a2d5c); --cleaner-mark-sid: light-dark(#cfd8dc, #33404a);
+  --cleaner-mark-term: light-dark(#fff9c4, #4d4614);
   /* возвышение: в светлой — тень; в тёмной тень на #1b1b1b не видна — поднятое выделяет светлая рамка
    * --line-raised (вторым слоем той же тени) и светлее поверхность (--surface-1 над --surface-0) */
   --line-raised: light-dark(transparent, #57534c);
@@ -3007,7 +3015,9 @@ details.owui-tool[open] { flex-basis: 100%; }
 .manual-cleaner-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); }
 .manual-cleaner-headings h2, .manual-cleaner-cell h3 { margin: 0; font-size: var(--fs-sm); }
 .manual-cleaner-headings h2 { color: var(--text-2); padding-inline: var(--space-4); }
-.manual-cleaner-history { flex: 1; min-height: 4rem; overflow: auto; display: flex; flex-direction: column; gap: var(--space-3); }
+.manual-cleaner-history { flex: 1; min-height: 4rem; overflow: auto; display: flex; flex-direction: column; gap: var(--space-5); }
+.manual-cleaner-pair + .manual-cleaner-pair { padding-top: var(--space-5);
+  border-top: 1px solid color-mix(in srgb, var(--line), var(--field-border) 45%); }
 .manual-cleaner-cell { min-width: 0; min-height: 0; padding: var(--space-4); display: grid; gap: var(--space-3);
   align-content: start; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface-1); }
 .manual-cleaner-cell p { margin: 0; }
@@ -3016,11 +3026,24 @@ details.owui-tool[open] { flex-basis: 100%; }
 .manual-cleaner textarea { display: block; width: 100%; min-width: 0; resize: vertical; }
 .manual-cleaner-source, .manual-cleaner-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
   font: inherit; line-height: 1.5; }
-.manual-cleaner-mark { color: var(--accent); background: var(--accent-soft); border: 0; border-radius: var(--r-sm);
-  padding: 0 .15em; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; cursor: pointer; }
+.manual-cleaner-mark { color: var(--cleaner-mark-text); background: var(--mark-bg, var(--cleaner-mark-default));
+  border: 0; border-radius: 2px; padding: 0 1px; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
+button.manual-cleaner-mark { cursor: pointer; }
+.manual-cleaner-mark[data-type="PERSON"] { --mark-bg: var(--cleaner-mark-person); }
+.manual-cleaner-mark[data-type="ORG"] { --mark-bg: var(--cleaner-mark-org); }
+.manual-cleaner-mark[data-type="ADDRESS"] { --mark-bg: var(--cleaner-mark-address); }
+.manual-cleaner-mark[data-type="EMAIL"] { --mark-bg: var(--cleaner-mark-email); }
+.manual-cleaner-mark[data-type="PHONE"] { --mark-bg: var(--cleaner-mark-phone); }
+.manual-cleaner-mark[data-type="SECRET"] { --mark-bg: var(--cleaner-mark-secret); }
+.manual-cleaner-mark[data-type="ACCOUNT"] { --mark-bg: var(--cleaner-mark-account); }
+.manual-cleaner-mark:is([data-type="IP"], [data-type="MAC"]) { --mark-bg: var(--cleaner-mark-ip); }
+.manual-cleaner-mark:is([data-type="HOST"], [data-type="DOMAIN"]) { --mark-bg: var(--cleaner-mark-host); }
+.manual-cleaner-mark:is([data-type="SID"], [data-type="DN"]) { --mark-bg: var(--cleaner-mark-sid); }
+.manual-cleaner-mark[data-type="TERM"] { --mark-bg: var(--cleaner-mark-term); }
 .manual-cleaner-answer { display: grid; gap: var(--space-2); }
 .manual-cleaner-actions { justify-content: end; padding-inline: var(--space-6); }
 .manual-cleaner-actions:has(> .split-toggle:only-child) { padding: 0; }
+.manual-cleaner-column-bar { display: none; }
 .manual-cleaner-editors { flex: none; border-top: 1px solid var(--line); padding-top: var(--space-4); }
 .manual-cleaner-editors > div { min-width: 0; display: grid; gap: var(--space-3); align-content: start; }
 .manual-cleaner-editors > div > .btn { justify-self: start; }
@@ -3038,9 +3061,21 @@ details.owui-tool[open] { flex-basis: 100%; }
   .manual-cleaner-header { display: block; position: sticky; top: 0; z-index: var(--z-sticky); background: var(--surface-0); }
   .manual-cleaner-actions, .manual-cleaner-actions:has(> .split-toggle:only-child) {
     justify-content: start; padding: 0 var(--space-4) var(--space-2); }
-}
-@media (max-width: 640px) {
-  .manual-cleaner-columns { grid-template-columns: minmax(0, 1fr); }
-  .manual-cleaner-headings { display: none; }
-  .manual-cleaner-pair { gap: var(--space-2); }
+  .manual-cleaner-column-bar { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-4) var(--space-4); }
+  .manual-cleaner-column-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); flex: 1; min-width: 0; }
+  .manual-cleaner-column-bar > .btn { margin-inline-start: auto; }
+  .manual-cleaner-column-bar .btn { min-height: var(--h-touch); padding-inline: var(--space-3); white-space: normal;
+    touch-action: manipulation; }
+  .manual-cleaner-column-bar .btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+  .manual-cleaner-both .manual-cleaner-column-picker { display: none; }
+  .manual-cleaner:not(.manual-cleaner-both) .manual-cleaner-content { touch-action: pan-y pinch-zoom; }
+  .manual-cleaner:not(.manual-cleaner-both) .manual-cleaner-columns { grid-template-columns: minmax(0, 1fr); }
+  .manual-cleaner:not(.manual-cleaner-both) .manual-cleaner-headings,
+  .manual-cleaner:not(.manual-cleaner-both)[data-active-column="original"] [data-column="cleaned"],
+  .manual-cleaner:not(.manual-cleaner-both)[data-active-column="cleaned"] [data-column="original"],
+  .manual-cleaner:not(.manual-cleaner-both)[data-active-column="cleaned"] .manual-cleaner-pair:not(:has([data-column="cleaned"])) {
+    display: none;
+  }
+  :is(.manual-cleaner-cell, .manual-cleaner-editors) .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .manual-cleaner-editors select { text-overflow: ellipsis; }
 }

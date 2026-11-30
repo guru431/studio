@@ -22,7 +22,7 @@ function source(item, selectFragment) {
   for (const mark of item.replacements) {
     text.append(letters.slice(start, mark.start).join(''));
     const fragment = letters.slice(mark.start, mark.end).join('');
-    text.append(button(fragment, { class: 'manual-cleaner-mark', title: mark.replacement },
+    text.append(button(fragment, { class: 'manual-cleaner-mark', 'data-type': mark.type, title: mark.replacement },
       () => selectFragment(item.id, fragment)));
     start = mark.end;
   }
@@ -45,6 +45,16 @@ function remembered(key, id) {
     else sessionStorage.removeItem(key);
   } catch {
     // Viewing works in browsers with storage disabled.
+  }
+}
+
+function columnPreference(key, both) {
+  try {
+    if (both === undefined) return localStorage.getItem(key) === 'both';
+    if (both) localStorage.setItem(key, 'both');
+    else localStorage.removeItem(key);
+  } catch {
+    // The layout still changes for the open dialog.
   }
 }
 
@@ -90,10 +100,26 @@ export function mount(host, ctx) {
   const full = el('a', { class: 'btn btn-sm', hidden: true, target: '_blank', rel: 'noopener noreferrer' },
     tr("Открыть полный интерфейс Cleaner"));
   actions.append(reload, full);
+  const mobile = matchMedia('(max-width: 760px)');
+  const columnsKey = `studio:cleaner:columns:${me.id}`;
+  let bothColumns = columnPreference(columnsKey) ?? false;
+  let column = 'original';
+  const originalLabel = tr("Оригинал");
+  const cleanedLabel = tr("Очищенный текст");
+  const original = button(originalLabel, { class: 'btn btn-sm' }, () => showColumns('original', false));
+  const cleaned = button(cleanedLabel, { class: 'btn btn-sm' }, () => showColumns('cleaned', false));
+  const picker = el('div', { class: 'manual-cleaner-column-picker', role: 'group',
+    'aria-label': tr("Столбец диалога") }, original, cleaned);
+  const layout = button(tr("Два столбца"), { class: 'btn btn-sm' }, () => {
+    showColumns(column, !bothColumns);
+    columnPreference(columnsKey, bothColumns);
+  });
+  const columnBar = el('div', { class: 'manual-cleaner-column-bar', hidden: true }, picker, layout);
   const header = el('div', { class: 'manual-cleaner-header' },
-    el('header', { class: 'head' }, toggle, el('h1', {}, tr("Очистка"))), actions);
-  const wrap = el('div', { class: 'split manual-cleaner' }, aside, backdrop, el('section', { class: 'split-main' },
-    header, notice, content));
+    el('header', { class: 'head' }, toggle, el('h1', {}, tr("Очистка"))), actions, columnBar);
+  const main = el('section', { class: 'split-main' }, header, notice, content);
+  const wrap = el('div', { class: 'split manual-cleaner' }, aside, backdrop, main);
+  showColumns(column, bothColumns);
   host.append(wrap);
   toggle.addEventListener('click', () => panel(!wrap.classList.contains('panel-open')));
   closePanel.addEventListener('click', () => panel(false, true));
@@ -110,6 +136,52 @@ export function mount(host, ctx) {
   let conversation = null;
   let chatItems = [];
   search.addEventListener('input', drawList);
+
+  function showColumns(next, both) {
+    const headerBottom = header.getBoundingClientRect().bottom;
+    const anchor = mobile.matches && main.scrollTop ? [...content.querySelectorAll(
+      '.manual-cleaner-pair, .manual-cleaner-editors')].find((row) =>
+      row.getBoundingClientRect().bottom > headerBottom) : null;
+    const top = anchor?.getBoundingClientRect().top;
+    const focusedColumn = document.activeElement?.closest('[data-column]');
+    column = next;
+    bothColumns = both;
+    wrap.dataset.activeColumn = column;
+    wrap.classList.toggle('manual-cleaner-both', both);
+    original.setAttribute('aria-pressed', String(column === 'original'));
+    cleaned.setAttribute('aria-pressed', String(column === 'cleaned'));
+    layout.setAttribute('aria-pressed', String(both));
+    if (anchor?.getClientRects().length) main.scrollTop += anchor.getBoundingClientRect().top - top;
+    if (!both && mobile.matches && focusedColumn && content.contains(focusedColumn) && focusedColumn.dataset.column !== column) {
+      (column === 'original' ? original : cleaned).focus({ preventScroll: true });
+    }
+  }
+
+  let touch;
+  let swiped = false;
+  content.addEventListener('pointerdown', (event) => {
+    swiped = false;
+    touch = mobile.matches && !bothColumns && path && event.pointerType === 'touch' && event.isPrimary
+      && !event.target.closest('input, textarea, select, [contenteditable]') ? event : null;
+  });
+  content.addEventListener('pointercancel', () => { touch = null; });
+  content.addEventListener('pointerup', (event) => {
+    const start = touch;
+    touch = null;
+    if (!start || start.pointerId !== event.pointerId || !mobile.matches || bothColumns || getSelection()?.isCollapsed === false) return;
+    const dx = event.clientX - start.clientX;
+    if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(event.clientY - start.clientY) * 1.5) return;
+    const next = dx < 0 ? 'cleaned' : 'original';
+    if (next !== column) {
+      swiped = true;
+      showColumns(next, false);
+    }
+  });
+  content.addEventListener('click', (event) => {
+    if (!swiped || !event.detail) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
 
   function panel(open, focus = false) {
     wrap.classList.toggle('panel-open', open);
@@ -300,10 +372,18 @@ export function mount(host, ctx) {
     if (typeof item.sanitized !== 'string') return null;
     const text = el('pre', { class: 'manual-cleaner-text manual-cleaner-sanitized' });
     const letters = Array.from(item.sanitized);
+    // Cleaner sends types at original offsets and marks at redacted offsets (both in code points).
+    const types = new Map();
+    let shift = 0;
+    for (const mark of item.replacements || []) {
+      types.set(mark.start + shift, mark.type);
+      shift += Array.from(mark.replacement).length - (mark.end - mark.start);
+    }
     let start = 0;
     for (const mark of item.marks || []) {
       text.append(letters.slice(start, mark.start).join(''),
-        el('mark', { class: 'manual-cleaner-mark', title: mark.title }, letters.slice(mark.start, mark.end).join('')));
+        el('mark', { class: 'manual-cleaner-mark', 'data-type': types.get(mark.start), title: mark.title },
+          letters.slice(mark.start, mark.end).join('')));
       start = mark.end;
     }
     text.append(letters.slice(start).join(''));
@@ -342,6 +422,8 @@ export function mount(host, ctx) {
       }
       right = cell(tr("После очистки"), cleanedText(item), review);
     }
+    left.dataset.column = 'original';
+    if (right) right.dataset.column = 'cleaned';
     return el('article', { class: 'manual-cleaner-columns manual-cleaner-pair', 'data-item': item.id }, left, right);
   }
 
@@ -359,16 +441,16 @@ export function mount(host, ctx) {
     const feed = el('div', { class: 'manual-cleaner-history', role: 'region', tabindex: 0,
       'aria-label': tr("История диалога") }, ...items.map((item) => pair(item, rules)));
     const headings = el('div', { class: 'manual-cleaner-columns manual-cleaner-headings' },
-      el('h2', {}, tr("Оригинал")), el('h2', {}, tr("Очищенный текст")));
+      el('h2', {}, originalLabel), el('h2', {}, cleanedLabel));
     const editors = el('footer', { class: 'manual-cleaner-columns manual-cleaner-editors' },
-      el('div', {},
+      el('div', { 'data-column': 'original' },
         submit(tr("Текст запроса"), 'cleaner-manual-prompt', draft, (value) => { draft = value; },
           (text) => request('POST', `${path}/texts`, { text, previous: last?.id ?? null }),
           tr("Очистить запрос"), active || failed || !!transfer),
         rules?.details,
         failed ? button(tr("Повторить очистку"), { class: 'btn btn-sm' },
           () => run(() => request('POST', `${path}/refresh`))) : null),
-      el('div', {},
+      el('div', { 'data-column': 'cleaned' },
         submit(tr("Вставьте ответ с метками"), 'cleaner-manual-reply', answer, (value) => { answer = value; },
           (text) => request('POST', `${path}/restore`, { text, transfer }), tr("Восстановить"), !transfer),
         transfer ? button(tr("Отменить перенос"), { class: 'btn btn-sm' },
@@ -387,6 +469,7 @@ export function mount(host, ctx) {
     actions.replaceChildren(mobileCreate, reload, full, remove);
     const open = el('a', { class: 'btn btn-sm', href: conversation.url, target: '_blank', rel: 'noopener noreferrer' },
       tr("Открыть в Cleaner"));
+    columnBar.hidden = false;
     content.replaceChildren(el('div', { class: 'manual-cleaner-transfer' },
       el('strong', { class: 'manual-cleaner-title' }, conversation.title), open), headings, feed, output(preview, transfer), editors);
     feed.scrollTop = atEnd || newRow ? feed.scrollHeight : scroll;
