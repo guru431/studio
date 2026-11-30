@@ -2,6 +2,7 @@ import { api } from './api.js';
 import { tr } from './i18n.js';
 import { icon } from './icons.js';
 import { el, words } from './ui.js';
+import { groupHeader } from './section-tabs.js';
 
 const BASE = '/api/media-workbench';
 const ACTIVE = new Set(['uploading', 'queued', 'running']);
@@ -497,7 +498,9 @@ export function mount(host, ctx) {
   const controller = new AbortController();
   const choices = [['download', 'save', tr("Скачать")], ['edit', 'pencil', tr("Редактор")]];
   const tabs = el('div', { class: 'section-tabs', role: 'tablist', 'aria-label': tr("Медиа") });
-  const root = el('div', { class: 'media-workbench' }, el('div', { class: 'media-tabs' }, tabs));
+  const head = groupHeader(tr("Медиа"), 'media-tabs');
+  head.append(tabs);
+  const root = el('div', { class: 'media-workbench' });
   const entries = choices.map(([kind, glyph, label]) => {
     const tab = el('a', { role: 'tab', id: `media-tab-${kind}`, href: `#/media/${kind}`,
       'aria-controls': `media-${kind}` }, icon(glyph), el('span', {}, label));
@@ -514,7 +517,7 @@ export function mount(host, ctx) {
     entries[index].tab.click();
   };
   mounted = { controller, entries, root };
-  host.replaceChildren(el('header', { class: 'head' }, el('h1', {}, tr("Медиа"))), root);
+  host.replaceChildren(head, root);
   update(ctx);
 }
 

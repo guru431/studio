@@ -58,6 +58,7 @@ import { createSelection } from './select.js';
 import { SERIES_MAX, seriesControl } from './series.js';
 import { modelLabel } from './settings.js';
 import { button, el, field, openDialog, withCard, words } from './ui.js';
+import { groupHeader } from './section-tabs.js';
 import { modelFilter, openFeedRow, tableHead, timeOf, viewSwitch } from './views.js';
 import { viewerNavigation } from './viewer-navigation.js';
 
@@ -143,7 +144,7 @@ function build(view, ctx) {
   });
   feedBox.dataset.view = layout.value;
   const feedModel = modelFilter('photo', modelLabel, () => feed.reload());
-  const head = el('header', { class: 'head media-head' }, el('h1', { class: 'sr' }, tr("Фото")), selection.tools,
+  const head = groupHeader(tr("Фото"), 'media-head', selection.tools,
     el('div', { class: 'head-tools' }, selection.button, layout.node,
       el('div', { class: 'media-menu-wrap' }, toggle, menu, describeFile, upscaleFile)));
 

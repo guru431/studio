@@ -78,6 +78,7 @@ def test_generation_tabs_and_audio_feed_views(browser, live, width, tmp_path):
         ('click', '.section-tabs a[data-section=speech]'), ('wait', "document.querySelector('#chip-voice option')"),
         ('type', '#speech-text', 'Проверка ленты аудио.'), ('click', '#speech-go'),
         ('wait', "document.querySelector('#speech-feed[data-view=table] .sp-feed-download[href]')"),
+        ('eval', 'columns', "getComputedStyle(document.querySelector('.sp-feed-card')).gridTemplateColumns.split(' ').map(parseFloat)"),
         ('eval', 'noNewChat', "!document.querySelector('#sp-new')"),
         ('eval', 'download', "document.querySelector('.sp-feed-download').getAttribute('href')"),
         ('click', '.sp-feed-card .cell-prompt'), ('wait', "document.querySelector('.sp-record audio[src]')"),
@@ -103,6 +104,9 @@ def test_generation_tabs_and_audio_feed_views(browser, live, width, tmp_path):
     assert values['tiles'] == 'grid' and values['fits'] and values['noNewChat']
     assert values['download'].startswith('/api/media/') and values['download'].endswith('?download=1')
     assert values['tabs'] == ['Фото', 'Видео', 'Аудио']
+    if width > 760:
+        _, text, voice, time, download = values['columns']
+        assert text > voice + time + download and time < voice, values['columns']
 
 
 @pytest.mark.parametrize('width', [320, 1280])

@@ -28,6 +28,7 @@ import { createSelection } from './select.js';
 import { shareDialog } from './chat-share.js';
 import { speechFeed } from './speech-feed.js';
 import { el, openDialog, plural, withCard, words } from './ui.js';
+import { groupHeader } from './section-tabs.js';
 import { editVoice, holdVoiceEditor } from './voice-editor.js';
 
 const POLL_MS = 3000;
@@ -129,7 +130,7 @@ function build(view, ctx) {
     pick: (id, opener) => { if (!selection.selecting) openRecord(id, opener); },
     more: () => records.more(),
   });
-  const head = el('header', { class: 'head media-head' }, el('h1', { class: 'sr' }, NAMES.speech), selection.tools,
+  const head = groupHeader(NAMES.speech, 'media-head', selection.tools,
     el('div', { class: 'head-tools' }, selection.button, feed.control));
   const error = el('p', { class: 'error speech-error', 'aria-live': 'polite' });
 

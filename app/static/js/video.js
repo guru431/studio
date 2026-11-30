@@ -35,6 +35,7 @@ import { modelLabel } from './settings.js';
 import { picker } from './picker.js';
 import { sectionMcp } from './mcp-sections.js';
 import { button, el, openDialog, withCard, words } from './ui.js';
+import { groupHeader } from './section-tabs.js';
 import { modelFilter, openFeedRow, tableHead, timeOf, viewSwitch } from './views.js';
 import { viewerNavigation } from './viewer-navigation.js';
 
@@ -100,7 +101,7 @@ function build(view, ctx) {
     menuItem(tr("Фильтр по модели"), { attrs: { id: 'video-filter-model' },
       onSelect: () => { menuPopup.close(true); feedModel.open(root); } }));
   const menuPopup = popupMenu(toggle, menu, { align: 'end' });
-  const head = el('header', { class: 'head media-head' }, el('h1', { class: 'sr' }, tr("Видео")), selection.tools,
+  const head = groupHeader(tr("Видео"), 'media-head', selection.tools,
     el('div', { class: 'head-tools' }, selection.button, layout.node, el('div', { class: 'media-menu-wrap' }, toggle, menu)));
 
   const file = el('input', { type: 'file', id: 'video-file', class: 'sr', accept: ACCEPT });
