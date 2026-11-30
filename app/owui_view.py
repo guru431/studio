@@ -86,9 +86,37 @@ def folder_item(raw: dict) -> dict:
     return {"id": folder_id, "name": _str(raw.get("name")) or "", "parent_id": _str(raw.get("parent_id"))}
 
 
-def model_item(raw: dict) -> dict | None:
+def prompt_suggestions(raw, lang: str, translations=None) -> list[dict] | None:
+    """Тексты стартовых карточек. `None` наследует общие подсказки, пустой список — явный выбор модели."""
+    if isinstance(translations, dict):
+        for locale in (lang, lang.split("-", 1)[0]):
+            localized = translations.get(locale)
+            if isinstance(localized, dict):
+                localized = localized.get("suggestion_prompts")
+            if isinstance(localized, list):
+                raw = localized
+                break
+    if not isinstance(raw, list):
+        return None
+    items = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        content = _str(item.get("content"))
+        if not content or not content.strip():
+            continue
+        title = item.get("title")
+        parts = title if isinstance(title, list) else []
+        heading = _str(parts[0]) if parts else None
+        description = _str(parts[1]) if len(parts) > 1 else None
+        items.append({"title": heading or content, "description": description or "", "text": content})
+    return items
+
+
+def model_item(raw: dict, suggestions_lang: str | None = None) -> dict | None:
     """Модель из `GET /api/models`: `{id, name, vision, file_upload}`. Агенты терминалов (`agent:*`) и скрытые модели —
-    `None`. Возможность, которой нет в `info.meta.capabilities`, считается включённой, как на странице Open WebUI."""
+    `None`. Возможность, которой нет в `info.meta.capabilities`, считается включённой, как на странице Open WebUI.
+    Начальные подсказки добавляются по запросу нового чата."""
     _dict(raw, "model")
     model_id = raw.get("id")
     if not isinstance(model_id, str) or not model_id:
@@ -98,8 +126,13 @@ def model_item(raw: dict) -> dict | None:
     if model_id.startswith("agent:") or meta.get("hidden") is True:
         return None
     caps = meta.get("capabilities") if isinstance(meta.get("capabilities"), dict) else {}
-    return {"id": model_id, "name": _str(raw.get("name")) or model_id, "vision": caps.get("vision") is not False,
+    item = {"id": model_id, "name": _str(raw.get("name")) or model_id, "vision": caps.get("vision") is not False,
             "file_upload": caps.get("file_upload") is not False}
+    if suggestions_lang:
+        if not isinstance(info.get("meta"), dict) and isinstance(raw.get("meta"), dict):
+            meta = raw["meta"]
+        item["suggestions"] = prompt_suggestions(meta.get("suggestion_prompts"), suggestions_lang, meta.get("i18n"))
+    return item
 
 
 # ---- чат ------------------------------------------------------------------------------------------------------------

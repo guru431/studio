@@ -118,6 +118,31 @@ def test_models_hide_agent_models_and_pick_last_chat_model(setup):
     assert s.c.get(f"{BASE}/{aid}/models").json() == {"models": [], "default": None}
 
 
+def test_new_chat_models_include_account_suggestions(setup):
+    s, fake, aid = setup
+    fake.add_model("own", meta={"suggestion_prompts": [None, {"title": ["Download", "MP3"], "content": "Download: "},
+                                                      {"content": "  "}], "system": "private"})
+    fake.add_model("localized", meta={"i18n": {"ru": {"suggestion_prompts": [{"content": "Готовый запрос"}]}}})
+    fake.models.append({"id": "base", "meta": {"suggestion_prompts": [{"content": "Base request"}]}})
+    fake.add_model("inherited")
+    fake.add_model("empty", meta={"suggestion_prompts": []})
+    fake.add_model("hidden", meta={"hidden": True, "suggestion_prompts": [{"content": "hidden prompt"}]})
+    fake.default_prompt_suggestions = [{"title": [], "content": "Default request"}]
+
+    response = s.c.get(f"{BASE}/{aid}/models", params={"suggestions_lang": "ru-RU"})
+    assert response.status_code == 200
+    data = response.json()
+    assert {m["id"]: m["suggestions"] for m in data["models"]} == {
+        "own": [{"title": "Download", "description": "MP3", "text": "Download: "}],
+        "localized": [{"title": "Готовый запрос", "description": "", "text": "Готовый запрос"}],
+        "base": [{"title": "Base request", "description": "", "text": "Base request"}],
+        "inherited": None,
+        "empty": [],
+    }
+    assert data["suggestions"] == [{"title": "Default request", "description": "", "text": "Default request"}]
+    assert all(set(item) == {"id", "name", "vision", "file_upload", "suggestions"} for item in data["models"])
+
+
 def test_search_query_travels_in_body_only(setup):
     s, fake, aid = setup
     fake.add_chat("Alpha plan", updated_at=2)

@@ -15,7 +15,7 @@ import upstream
 from historical_schema import install_schema
 
 #: номер последнего шага схемы — точная проверка `db.VERSION`; перенумерация шага при слиянии меняет только его
-SCHEMA_VERSION = 91
+SCHEMA_VERSION = 92
 
 
 def test_config_names_missing_variables_without_values(monkeypatch):
@@ -39,6 +39,21 @@ def test_migrate_creates_schema_once_and_seeds_the_gateway(env):
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.VERSION == SCHEMA_VERSION
     assert json.loads(conn.execute("SELECT value FROM settings WHERE key='allowlist'").fetchone()[0]) == ["10.77.1.15:4000"]
     assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+def test_step_92_preserves_existing_chats_and_the_previous_writer(env):
+    from contextlib import closing
+
+    with closing(db.connect(env.db_path)) as conn:
+        install_schema(conn, 91)
+        conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
+        old_insert = "INSERT INTO chats(id,user_id,created,updated) VALUES(?,1,0,0)"
+        conn.execute(old_insert, ("before",))
+        db.migrate(conn)
+        conn.execute(old_insert, ("after",))
+        assert [tuple(row) for row in conn.execute("SELECT id,sampling FROM chats ORDER BY id")] == [
+            ("after", None), ("before", None),
+        ]
 
 
 def test_allowlist_reads_from_test_thread_and_app_loop(studio):

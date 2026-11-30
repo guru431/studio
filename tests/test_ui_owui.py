@@ -573,6 +573,36 @@ def test_open_chat_renders_text_reasoning_and_tools(owui_browser, live, fake, wi
 
 
 @pytest.mark.parametrize("width", [320, 1280])
+def test_new_chat_shows_all_model_suggestions_and_inserts_draft(owui_browser, live, fake, width):
+    fake.add_model("m1", "Model One", meta={"suggestion_prompts": [
+        {"title": [f"Action {n}", f"Description {n}"], "content": f"Prompt {n}: "} for n in range(1, 14)]})
+    fake.add_model("m2", "Model Two")
+    fake.default_prompt_suggestions = [{"title": ["Shared action", ""], "content": "Shared prompt"}]
+    cookie = session(live, f"owui-suggest-{owui_browser.browser_type.name}-{width}")
+    aid = connected(live, cookie)
+    with opened(owui_browser, live, cookie, width, f"owui/{aid}") as page:
+        hide_panel(page)
+        cards = page.locator("#owui-suggestions button")
+        pw.expect(cards).to_have_count(13)
+        pw.expect(cards.first).to_be_in_viewport()
+        pw.expect(cards.last).to_contain_text("Description 13")
+        cards.last.click()
+        field = page.locator("#owui-input")
+        pw.expect(field).to_have_value("Prompt 13: ")
+        page.locator("#owui-model-pick").click()
+        page.locator("#owui-model-menu .pick-option", has_text="Model Two").click()
+        pw.expect(cards).to_have_count(1)
+        pw.expect(cards.first).to_contain_text("Shared action")
+        pw.expect(field).to_have_value("Prompt 13: ")
+        assert not fake.chats and not fake.completions
+        field.fill("Prompt 13: sample")
+        page.locator("#owui-send").click()
+        pw.expect(page.locator(".owui-msg.user .bubble")).to_have_text("Prompt 13: sample")
+        pw.expect(cards).to_have_count(0)
+        assert fake.completions[-1]["model"] == "m2"
+
+
+@pytest.mark.parametrize("width", [320, 1280])
 def test_new_chat_streams_answer_and_appears_in_tree(owui_browser, live, fake, width):
     fake.add_model("m1", "Model One")
     cookie = session(live, f"owui-new-{owui_browser.browser_type.name}-{width}")
@@ -985,7 +1015,7 @@ def test_relogin_asks_email_when_needed(owui_browser, live, fake, width):
         assert not page.problems, page.problems
 
 
-@pytest.mark.parametrize("width", [320, 1280])
+@pytest.mark.parametrize("width", [320, 1600])
 def test_long_chat_opens_at_the_end_and_rereads_after_reconnect(owui_browser, live, fake, width):
     """Длинный чат открывается у последнего сообщения и после разметки (ответ длиннее 8000 знаков — воркер); картинка
     Open WebUI в разметке — через сервер Студии; `link up` новой подписки чат не перечитывает, после обрыва — да."""
@@ -1014,6 +1044,20 @@ def test_long_chat_opens_at_the_end_and_rereads_after_reconnect(owui_browser, li
         fake.later(fake.drop)                                            # обрыв сокета: down → up
         until(page, lambda: chat_reads(page, aid, chat) == 2)
         pw.expect(last.locator(".md strong").last).to_have_text("The end")
+        at_bottom(page)
+        up = page.locator("#owui-message-up")
+        pw.expect(up).to_be_visible()
+        for mode in ("default", "wide", "full"):
+            page.locator("html").evaluate("(root, mode) => { root.dataset.feed = mode; }", mode)
+            feed = page.locator(".owui-feed-list").bounding_box()
+            button = up.bounding_box()
+            assert feed and button
+            gap = (feed["x"] + feed["width"]) - (button["x"] + button["width"])
+            assert 0 <= gap <= 16, (mode, gap)
+        up.click()
+        down = page.locator("#owui-message-down")
+        pw.expect(down).to_be_enabled()
+        down.click()
         at_bottom(page)
         assert fits(page)
         assert not page.problems, page.problems

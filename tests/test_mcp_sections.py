@@ -57,7 +57,8 @@ def receive_chunks(gateway):
 
 def service(gateway, *, image=PNG_REAL, uploads=False, clone_models=False, limits=False, broken_schema=False,
             named_upload=False, catalogs=False, monkeypatch=None, photo_job=False, catalog_results=None, chat_model=None,
-            upload_rejected=False, upload_transfer=False, translate_schema=None, chat_attachments=False, photo_mask=False):
+            upload_rejected=False, upload_transfer=False, translate_schema=None, chat_attachments=False, photo_mask=False,
+            chat_sampling=None):
     def params(**types):
         return {key: {"type": value} for key, value in types.items()}
 
@@ -77,6 +78,8 @@ def service(gateway, *, image=PNG_REAL, uploads=False, clone_models=False, limit
                   "llm_ask": (params(messages="array", model="string"), ["messages"])}
         if chat_model is not None:
             tools["llm_ask"][0]["model"] = chat_model
+        if chat_sampling:
+            tools["llm_ask"][0].update(chat_sampling)
         if chat_attachments:
             parts = [{"type": "object", "properties": {"type": {"const": kind}}} for kind in ("text", "image_url")]
             content = {"anyOf": [{"type": "string"}, {"type": "array", "items": {"oneOf": parts}}]}
@@ -839,6 +842,23 @@ def test_chat_model_uses_mcp_and_saves_normal_conversation(studio):
     assert another.status_code == 200
     sent = [args["messages"] for name, args in calls if name == "llm_ask"][-1]
     assert [m["content"] for m in sent[-3:]] == ["hello", "Reply from MCP", "follow-up"]
+
+
+def test_chat_mcp_sends_only_advertised_sampling_overrides(studio):
+    sid = add(studio)
+    calls = service(studio.gw, catalogs=True, chat_sampling={"temperature": {"type": "number", "maximum": 1}})
+    item = studio.c.get("/api/mcp-tools/chat").json()["items"][0]
+    assert item["sampling"] == ["temperature"]
+    settings = {"temperature": 0, "top_p": 0.8}
+    created = studio.c.post("/api/chats", json={"mcp_model_sid": sid, "model": "chat-b", "sampling": settings})
+    assert created.status_code == 201 and created.json()["sampling"] == settings
+    path = "/api/chats/" + created.json()["id"]
+    assert "Reply from MCP" in studio.c.post(path + "/turns", json={"text": "hello"}).text
+    sent = [args for name, args in calls if name == "llm_ask"][-1]
+    assert sent["temperature"] == 0 and "top_p" not in sent
+    assert studio.c.patch(path, json={"sampling": None}).json()["sampling"] == {}
+    assert "Reply from MCP" in studio.c.post(path + "/turns", json={"text": "again"}).text
+    assert "temperature" not in [args for name, args in calls if name == "llm_ask"][-1]
 
 
 def test_chat_mcp_transcript_consent_belongs_to_the_model_and_connection(studio, fake_audio):

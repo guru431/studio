@@ -609,16 +609,37 @@ async def _last_model(acc, known: set[str]) -> str | None:
     return chat_models[0] if chat_models and chat_models[0] in known else None
 
 
+async def _global_suggestions(acc, lang: str) -> list[dict]:
+    try:
+        config = _ok(acc, await call(acc, "GET", "/api/config"), dict)
+    except HTTPException:
+        return []
+    return owui_view.prompt_suggestions(config.get("default_prompt_suggestions"), lang,
+                                        config.get("default_prompt_suggestions_i18n")) or []
+
+
 @router.get("/accounts/{aid}/models")
-async def models(aid: int, request: Request):
+async def models(aid: int, request: Request, suggestions_lang: Literal["ru-RU", "en-US"] | None = None):
     acc = load(request.state.user.id, aid)
     body = _ok(acc, await call(acc, "GET", "/api/models"), dict)
     if not isinstance(body.get("data"), list):
         log.warning("owui %d: список моделей не той формы", acc.id)
         raise shape_error(acc)
-    found = [item for item in (_view(acc, owui_view.model_item, raw) for raw in body["data"]) if item]
-    default = await _last_model(acc, {item["id"] for item in found}) if found else None
-    return {"models": found, "default": default or (found[0]["id"] if found else None)}
+
+    def model_item(raw):
+        return owui_view.model_item(raw, suggestions_lang)
+
+    found = [item for item in (_view(acc, model_item, raw) for raw in body["data"]) if item]
+    known = {item["id"] for item in found}
+    default, suggestions = None, []
+    if suggestions_lang and any(item["suggestions"] is None for item in found):
+        default, suggestions = await asyncio.gather(_last_model(acc, known), _global_suggestions(acc, suggestions_lang))
+    elif found:
+        default = await _last_model(acc, known)
+    result = {"models": found, "default": default or (found[0]["id"] if found else None)}
+    if suggestions_lang:
+        result["suggestions"] = suggestions
+    return result
 
 
 async def read_chat(acc, chat: str) -> dict:

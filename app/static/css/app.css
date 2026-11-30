@@ -1151,6 +1151,10 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .model-group-name { margin: var(--space-2) var(--space-4); color: var(--text-2); font-size:var(--fs-xs); }
 .model-note { margin: var(--space-2) var(--space-4) var(--space-3); }
 .model-option { overflow-wrap: anywhere; }
+#sampling-chip[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+.sampling-panel { width: 240px; padding: var(--space-4); }
+.sampling-panel .field { margin-bottom: var(--space-3); }
+.sampling-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 
 .messages { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 /* лента «Чата» со стрелками по своим сообщениям (message-nav.js): справа у ленты — место под стрелки */
@@ -2947,7 +2951,13 @@ html.shrouded dialog:not(.curtain):not(.lock) { visibility: hidden; }
 .owui-messages { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
 .owui-feed-list { width: 100%; max-width: var(--feed-max); min-height: 100%; margin: 0 auto; padding: var(--space-6) var(--space-7);
   display: flex; flex-direction: column; gap: 18px; }
+.owui-chat-view .code-message-nav { inset-inline: 0; width: 100%; max-width: var(--feed-max); margin-inline: auto;
+  align-items: flex-end; padding-inline-end: var(--space-6); pointer-events: none; }
+.owui-chat-view .code-message-nav .icon-btn { pointer-events: auto; }
 .owui-feed-empty { margin: auto; text-align: center; }
+.owui-suggestions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--space-3); }
+.owui-suggestion { min-width: 0; flex-direction: column; align-items: flex-start; justify-content: flex-start;
+  gap: var(--space-1); text-align: start; white-space: normal; overflow-wrap: anywhere; }
 .owui-stream { white-space: pre-wrap; overflow-wrap: anywhere; }
 .owui-other { margin: 0; }
 .owui-tools { display: flex; flex-wrap: wrap; gap: var(--space-3); min-width: 0; }
