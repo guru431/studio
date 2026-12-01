@@ -215,7 +215,9 @@ function build(view, ctx) {
     if (previous?.tagName === 'INPUT') serviceVoice = previous.value;
     hint.hidden = true;
     const canClone = mcp.canClone();
-    const requiresSample = canClone && (mcp.requires('reference_artifact_id') || mcp.requires('reference_text'));
+    const namedModel = mcp.argument('model')?.['x-studio-named-voice-model'];
+    const requiresSample = canClone && (mcp.requires('reference_artifact_id') || mcp.requires('reference_text')
+      || (namedModel && mcpModelPick.value !== namedModel));
     const clone = canClone && !!voices.length;
     needsVoice = active ? requiresSample && !clone : kind === 'srvllm' && !voices.length;
     addVoice.hidden = !needsVoice;
@@ -421,6 +423,7 @@ function build(view, ctx) {
       if (editing.source) mcp.selectSource(`${editing.source.server_id}:${editing.source.tool}`, editing.mcpModel, editing.source.arguments);
       else mcp.useNative();
       modelPick.value = editing.model;
+      mcpModelPick.value = editing.mcpModel;
       paintVoice();
       const voice = voiceBox.querySelector('#chip-voice');
       if (voice) voice.value = editing.voice;
@@ -607,6 +610,7 @@ function build(view, ctx) {
   });
   dropFiles(root, importText, () => !form.hidden && !attach.disabled);
   modelPick.addEventListener('change', paintVoice);
+  mcpModelPick.addEventListener('change', paintVoice);
   cancelEdit.addEventListener('click', () => endEdit());
   addVoice.addEventListener('click', async () => {
     await choicesReady;
@@ -629,7 +633,7 @@ function build(view, ctx) {
       error.textContent = tr("Напишите текст");
       return;
     }
-    if (!voice && !mcp.tool) {
+    if (!voice && (!mcp.tool || needsVoice)) {
       error.textContent = tr("Выберите голос");
       return;
     }
@@ -647,9 +651,10 @@ function build(view, ctx) {
         // голос из перечня сервера уходит полем voice, личный — образцом (voiceId)
         const shared = !!voiceField?.selectedOptions?.[0]?.dataset.mcp;
         const voiceId = voiceField?.tagName === 'SELECT' && !shared && mcp.canClone() ? voice : undefined;
-        const mcpModel = voiceId || !mcp.canClone() ? mcpModelPick.value || undefined : undefined;
+        const namedModel = mcp.argument('model')?.['x-studio-named-voice-model'];
+        const mcpModel = mcpModelPick.value;
         source.voice_id = voiceId;
-        if (mcpModel) source.arguments.model = mcpModel;
+        if (mcpModel && (voiceId || !mcp.canClone() || namedModel === mcpModel)) source.arguments.model = mcpModel;
         submittedVoice = voiceBox.hidden ? '' : voice;
       }
       await api(edited ? 'PATCH' : 'POST', edited ? `/api/speeches/${encodeURIComponent(edited)}` : '/api/speeches', { text: value, voice: submittedVoice,

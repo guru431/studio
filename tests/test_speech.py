@@ -100,6 +100,25 @@ def test_dictation_goes_to_gigaam_and_keeps_the_phone_format(studio):
     q = studio.gw.asr_requests[0]
     assert text == "кот на окне" and q.url.path == "/speech/lite/transcriptions"
     assert b'filename="voice.m4a"' in q.content and b"audio/mp4" in q.content and b'name="file"' in q.content
+    assert b'name="model"\r\n\r\ngigaam\r\n' in q.content
+
+
+def test_transcribe_routes_selected_model_and_uses_its_limits(studio, tmp_path):
+    conn = conn_of(add_gateway(studio))
+    recording = tmp_path / "audio.mp3"
+    recording.write_bytes(b"ID3fake")
+    studio.gw.asr_reply = {"text": "Проверка"}
+
+    assert asyncio.run(speech.limits(conn, "gigaam")).max_seconds == 600
+    segments = asyncio.run(speech.transcribe(conn, "gigaam", recording, "audio/mpeg", "ru"))
+    assert segments == [speech.Segment(0, 0, None, "Проверка")]
+    request = studio.gw.asr_requests[-1]
+    assert request.url.path == "/speech/lite/transcriptions"
+    assert b'name="model"\r\n\r\ngigaam\r\n' in request.content and b'name="language"' not in request.content
+
+    asyncio.run(speech.transcribe(conn, "whisper-small", recording, "audio/mpeg", "en"))
+    request = studio.gw.asr_requests[-1]
+    assert request.url.path == "/speech/asr" and request.url.params["model"] == "small"
 
 
 def test_dictation_by_whisperx_names_the_model(studio):

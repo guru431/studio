@@ -38,8 +38,9 @@ NAMES = {"chat": "Проекты", "photo": "Фото", "video": "Видео", "
          "media": "Медиа"}
 SERVER_ONLY = {"photo", "video", "transcribe", "ocr", "translate", "speech", "dictation"}
 LEGACY = ("chat", "photo", "video")           # разделы прежнего столбца connections.sections
-CATALOG = {"photo": ["snofs", "flux", "fineview", "jib-moss"], "video": ["wan", "h3"], "transcribe": ["whisperx"], "ocr": ["hunyuan-ocr"],
-           "speech": ["qwen3-tts", "f5-tts"], "dictation": ["gigaam", "whisperx"]}
+CATALOG = {"photo": ["snofs", "flux", "fineview", "jib-moss"], "video": ["wan", "h3"],
+           "transcribe": ["whisperx", "whisper-small", "gigaam"], "ocr": ["hunyuan-ocr"],
+           "speech": ["qwen3-tts", "f5-tts"], "dictation": ["gigaam", "whisperx", "whisper-small"]}
 CHAT_INITIAL = ["local-gemma-abl"]            # = manage.DEFAULT_MODEL
 S06_CATALOG = {"chat": ["qwen-27b", "qwen-27b-fast"], "translate": ["qwen-27b", "qwen-27b-fast"],
                "transcribe": ["whisperx"], "ocr": ["ocr-ru"], "dictation": ["whisperx"]}

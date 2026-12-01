@@ -19,14 +19,15 @@ LANGUAGE = "document.querySelector('#tr-language-pick').textContent"
 BOTTOM = """(() => {
   const main = document.querySelector('.transcribe .split-main');
   const content = main.querySelector('.tr-content'), composer = main.querySelector('#tr-composer');
+  const head = document.querySelector('.recognition-head');
   const filler = document.createElement('div');
   filler.style.height = (content.clientHeight * 2 + 100) + 'px';
   content.append(filler);
   const bounds = composer.getBoundingClientRect(), margin = parseFloat(getComputedStyle(composer).marginBottom);
   const atBottom = Math.abs(main.getBoundingClientRect().bottom - bounds.bottom - margin) < 2;
-  const inOrder = main.querySelector('.head').getBoundingClientRect().bottom <= content.getBoundingClientRect().top
+  const inOrder = head.getBoundingClientRect().bottom <= content.getBoundingClientRect().top
     && content.getBoundingClientRect().bottom <= bounds.top;
-  const toggle = main.querySelector('.head .split-toggle'), toggleBox = toggle.getBoundingClientRect();
+  const toggle = head.querySelector('.split-toggle'), toggleBox = toggle.getBoundingClientRect();
   const listReachable = !toggleBox.width || toggle.contains(document.elementFromPoint(
     toggleBox.left + toggleBox.width / 2, toggleBox.top + toggleBox.height / 2));
   content.scrollTop = content.scrollHeight;
@@ -87,3 +88,27 @@ def test_tool_schema_fields_appear_and_reach_the_call(browser, live, width):
     sent = [args for name, args in calls if name == "audio_transcribe"]
     assert sent == [{"protocol": True, "speakers": 3, "language": "en-US", "topic": "Планёрка", "artifact_id": UPLOADED}]
     assert not problems(r), problems(r)
+
+
+def test_gigaam_model_omits_diarization_options_and_keeps_russian(browser, live):
+    login = "fields-asr-model"
+    live.add_user(login)
+    props = {key: value for key, value in TRANSCRIBE.items() if key != "speakers"}
+    props.update(model={"type": "string", "enum": ["large-v3", "gigaam"], "default": "large-v3",
+                        "x-studio-asr": {"large-v3": {"diarization": True},
+                                         "gigaam": {"diarization": False, "language": "ru", "max_seconds": 600}}},
+                 language={"type": "string", "maxLength": 32}, diarization={"type": "boolean"},
+                 num_speakers={"type": "integer", "minimum": 1, "maximum": 10})
+    calls = transcriber(live.gw, {"text": "Добрый день."}, properties=props)
+    result = browser.drive(live.url + "/", [*start(login),
+        ("eval", "go", "location.hash = '#/transcribe'"), ("wait", ready("audio_transcribe")),
+        choose("audio_transcribe"), ("click", "#tr-options-toggle"), set_value("#mcp-field-num_speakers", "99"),
+        set_value("#tr-model", "gigaam"),
+        ("eval", "language", "[...document.querySelector('#tr-language').options].map(option => option.value)"),
+        ("eval", "hidden", "document.querySelector('#mcp-field-diarization').hidden && "
+                           "document.querySelector('#mcp-field-num_speakers').closest('label').hidden"),
+        UPLOAD, ("wait", "document.querySelector('.tr-turns .tr-text')")], width=320, mobile=True)
+    assert not result.get("failed"), result
+    assert result["values"]["language"] == ["ru"] and result["values"]["hidden"]
+    assert [args for name, args in calls if name == "audio_transcribe"] == [
+        {"model": "gigaam", "language": "ru", "diarization": False, "artifact_id": UPLOADED}]

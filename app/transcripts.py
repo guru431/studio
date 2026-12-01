@@ -306,7 +306,8 @@ async def _recognize(job: Job, path) -> list:
     while True:
         # release перед каждой попыткой: идущую генерацию картинок он не оборвёт (409), но кончившуюся
         # модель снимет сразу, не дожидаясь конца её аренды
-        await speech.free_card(job.conn)
+        if job.model != "gigaam" or job.conn.kind != "srvllm":
+            await speech.free_card(job.conn)
         try:
             return await speech.transcribe(job.conn, job.model, path, "audio/mpeg", job.language)
         except speech.Busy:
@@ -330,6 +331,9 @@ async def _recognizer(job: Job):
         return
     async with mcp_sections.media_tool(job.user_id, "transcribe", job.mcp_source) as (session, tool, listed):
         step = tool["limits"]["max_seconds"]
+        options = mcp_sections.asr_model_options(tool, job.mcp_source["arguments"])
+        if type(seconds := options.get("max_seconds")) is int and seconds >= speech.LIMITS_MIN_SEC:
+            step = min(step, seconds)
         values = {"language": job.language} if job.language is not None else {}
 
         async def recognize(path):
@@ -662,8 +666,8 @@ async def upload(request: Request):
     selection = mcp_sections.media_source_header(request)
     raw_language = unquote(request.headers.get("x-studio-language", "")).strip()
     language = (_mcp_language if selection else _language)(raw_language)
-    conn, model, mcp_source = _source(uid, selection, _int_header(request, "x-studio-connection"),
-                                      request.headers.get("x-studio-model") or None)
+    chosen_model = unquote(request.headers.get("x-studio-model-encoded", "")) or request.headers.get("x-studio-model")
+    conn, model, mcp_source = _source(uid, selection, _int_header(request, "x-studio-connection"), chosen_model or None)
     if _full_queue(uid):
         raise _busy()
     name = _name(request.headers.get("x-studio-name", ""))
