@@ -119,14 +119,8 @@ ROBOTS = "User-agent: *\nDisallow: /\n"
 PAGE = ["GET", "HEAD"]
 
 
-@asynccontextmanager
-async def lifespan(_app):
-    if not logging.getLogger().handlers:
-        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    log.setLevel(logging.INFO)
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    state.CFG = config.load()
-    state.DB = db.connect(state.CFG.db_path)
+def prepare_database() -> None:
+    """Apply schema changes and database-only startup repairs."""
     db.migrate(state.DB)
     access.forward()                             # ключи и включённость общего после отката на шаг 55 — обратно
     cleaner_route.forward()                      # ключи подключений через Cleaner после отката на шаг 65 — обратно
@@ -140,6 +134,17 @@ async def lifespan(_app):
     roles.seed_defaults()                        # раз на базу: встроенные роли — в умолчания администратора
     skills.seed_defaults()                       # раз на базу: встроенные навыки — в умолчания администратора
     search.compose_once(state.DB)                # раз на базу: прежние тела индекса — в NFC
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    if not logging.getLogger().handlers:
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    log.setLevel(logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    state.CFG = config.load()
+    state.DB = db.connect(state.CFG.db_path)
+    prepare_database()
     chat_exports.clean_tmp()
     audio.clean_tmp()
     images.recover()

@@ -1,6 +1,7 @@
 """Основа студии: конфиг, схема базы, пароли, шифрование токенов."""
 import dataclasses
 import json
+from contextlib import closing
 from threading import Barrier
 
 import pytest
@@ -16,6 +17,13 @@ from historical_schema import install_schema
 
 #: номер последнего шага схемы — точная проверка `db.VERSION`; перенумерация шага при слиянии меняет только его
 SCHEMA_VERSION = 92
+
+
+@pytest.fixture
+def migration_db():
+    """Single-connection SQL migration and constraint checks can run in memory."""
+    with closing(db.connect(":memory:")) as conn:
+        yield conn
 
 
 def test_config_names_missing_variables_without_values(monkeypatch):
@@ -72,10 +80,10 @@ def test_allowlist_reads_from_test_thread_and_app_loop(studio):
         app_reads.result(timeout=5)
 
 
-def test_step_79_preserves_cleaner_attachment_routes_after_a_model_change(env):
+def test_step_79_preserves_cleaner_attachment_routes_after_a_model_change():
     from contextlib import closing
 
-    with closing(db.connect(env.db_path)) as conn:
+    with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 78)
         conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
         for chat_id in ("cleaner", "ordinary"):
@@ -93,14 +101,14 @@ def test_step_79_preserves_cleaner_attachment_routes_after_a_model_change(env):
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_step_82_adds_skills_answer_stats_summary_and_previous_writer_works(env):
+def test_step_82_adds_skills_answer_stats_summary_and_previous_writer_works():
     """Шаг 82: навыки, токены и время ответа, пересказ, закрепление, «прочитано», уровень рассуждения, параметры на
     модель, сведения о модели и ссылки «Поделиться» озвучки чата и Open WebUI; прежний код пишет `chats`,
     `messages`, `connections` и `connection_profiles` своими списками столбцов; сведения уходят с подключением,
     ссылки — с последней озвучкой чата и с учёткой Open WebUI, навыки — с учёткой."""
     from contextlib import closing
     import sqlite3
-    with closing(db.connect(env.db_path)) as conn:
+    with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 81)                                # списки столбцов — как у прежнего кода
         conn.execute("INSERT INTO users(id,login,name,pw_hash,created,code_quick_actions)"
                      " VALUES(1,'owner','Owner','hash',0,'[]')")
@@ -193,10 +201,10 @@ def test_step_82_adds_skills_answer_stats_summary_and_previous_writer_works(env)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_shared_integration_migration_preserves_personal_rows_and_sequences(env):
+def test_shared_integration_migration_preserves_personal_rows_and_sequences():
     from contextlib import closing
 
-    with closing(db.connect(env.db_path)) as conn:
+    with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 54)
         conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
         model = ("INSERT INTO connections(id,user_id,name,kind,base_url,token_enc,sections,created,server_only)"
@@ -221,14 +229,14 @@ def test_shared_integration_migration_preserves_personal_rows_and_sequences(env)
         assert [tuple(row) for row in conn.execute("SELECT id,user_id FROM mcp_servers")] == [(10, None)]
 
 
-def test_step_57_adds_profiles_roles_dialog_mcp_state_and_previous_writer_works(env):
+def test_step_57_adds_profiles_roles_dialog_mcp_state_and_previous_writer_works():
     """Шаг 57: профили подключений, роли, состояние MCP диалога (и согласие на передачу файлов), политика
     инструментов, медиа диалога, загрузки на MCP; прежний код пишет `chats` своим списком столбцов; профиль уходит
     с подключением, роль — из диалога, политика и загрузки — с сервером, загрузки — с вложением или медиа, медиа —
     с диалогом и учёткой."""
     from contextlib import closing
     import sqlite3
-    with closing(db.connect(env.db_path)) as conn:
+    with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 56)
         conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
         conn.execute("INSERT INTO chats(id,user_id,title,created,updated) VALUES('before',1,'Keep',0,0)")
@@ -334,14 +342,14 @@ def test_step_57_adds_profiles_roles_dialog_mcp_state_and_previous_writer_works(
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_step_58_adds_pause_trash_links_knowledge_and_previous_writer_works(env):
+def test_step_58_adds_pause_trash_links_knowledge_and_previous_writer_works():
     """Шаг 58: ждущие ответы, корзина (`deleted`) с уходом записи из поиска, ссылки на файлы, защищённые MCP, память,
     базы знаний с FTS, язык речи. Прежний код (0.40.1) пишет своим списком столбцов — `deleted` остаётся NULL;
     `trash.ROLLBACK_58` защищает старый выпуск от доступа к защищённым данным."""
     from contextlib import closing
     import sqlite3
     import trash
-    with closing(db.connect(env.db_path)) as conn:
+    with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 57)
         conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
         conn.execute("INSERT INTO chats(id,user_id,title,created,updated) VALUES('before',1,'Keep',0,0)")
@@ -449,7 +457,7 @@ def test_step_58_adds_pause_trash_links_knowledge_and_previous_writer_works(env)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_step_61_trashes_voice_samples_aside_and_previous_writer_works(env):
+def test_step_61_trashes_voice_samples_aside_and_previous_writer_works():
     """Шаг 61: корзина образцов голоса — своя таблица отметок `voice_sample_trash` и вид `voice_sample_items`
     (образец с `deleted`), а не столбец `voice_samples`: прежний код вставляет образец без списка столбцов
     (`INSERT INTO voice_samples VALUES (7 значений)`) и с лишним столбцом упал бы. «Вернуть» — UPDATE вида;
@@ -457,7 +465,7 @@ def test_step_61_trashes_voice_samples_aside_and_previous_writer_works(env):
     корзины."""
     from contextlib import closing
     import trash
-    with closing(db.connect(env.db_path)) as conn:
+    with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 60)
         conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
         voice = ("INSERT INTO voices(id, user_id, name, ref_text, media_id, duration, created)"
@@ -491,11 +499,11 @@ def test_step_61_trashes_voice_samples_aside_and_previous_writer_works(env):
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_step_62_marks_shared_mcp_dialog_default_and_previous_writer_works(env):
+def test_step_62_marks_shared_mcp_dialog_default_and_previous_writer_works():
     """Шаг 62: `mcp_servers.dialog_default` — прежние серверы и вставка прежнего кода (своим списком столбцов)
     остаются «в диалоге по умолчанию»."""
     from contextlib import closing
-    with closing(db.connect(env.db_path)) as conn:
+    with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 61)
         add = "INSERT INTO mcp_servers(name,url,secret_enc,enabled,protected,user_id) VALUES(?,'https://x.test/mcp',x'00',1,0,NULL)"
         conn.execute(add, ("before",))
@@ -507,11 +515,11 @@ def test_step_62_marks_shared_mcp_dialog_default_and_previous_writer_works(env):
             ("before", 1), ("previous", 1)]
 
 
-def test_step_63_adds_mirror_groups_and_previous_writer_works(env):
+def test_step_63_adds_mirror_groups_and_previous_writer_works():
     """Шаг 63: группы копий зеркал, копии, пары и `mirror_legacy`; `project_mirrors` не меняется — прежний код
     по-прежнему пишет в него; удаление учётки уносит группы, копии и пары каскадом."""
     from contextlib import closing
-    with closing(db.connect(env.db_path)) as conn:
+    with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 62)
         conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
         agent = ("INSERT INTO agents(id,user_id,name,key_hash,has_pin,projects_root,cc_version,created,last_seen)"
@@ -541,11 +549,11 @@ def test_step_63_adds_mirror_groups_and_previous_writer_works(env):
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_step_66_adds_cleaner_route_columns_and_previous_writer_works(env):
+def test_step_66_adds_cleaner_route_columns_and_previous_writer_works():
     """Шаг 66: `connections.via_cleaner` и `messages.cleaner_request` — прежние строки и вставка прежнего кода
     (своим списком столбцов) получают умолчания; таблица отката пуста."""
     from contextlib import closing
-    with closing(db.connect(env.db_path)) as conn:
+    with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 65)
         conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
         add = ("INSERT INTO connections(user_id,name,kind,base_url,token_enc,sections,created,server_only,cleaner,s06)"
@@ -584,9 +592,9 @@ def test_step_66_adds_cleaner_route_columns_and_previous_writer_works(env):
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_step_67_preserves_existing_translation_cleaner_provenance(env):
+def test_step_67_preserves_existing_translation_cleaner_provenance():
     from contextlib import closing
-    with closing(db.connect(env.db_path)) as conn:
+    with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 66)
         conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
         conn.executemany("INSERT INTO translations(id,user_id,kind,model,source_lang,target_lang,name,state,detail,created)"
@@ -598,9 +606,9 @@ def test_step_67_preserves_existing_translation_cleaner_provenance(env):
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_step_68_adds_open_webui_drafts_to_existing_accounts(env):
+def test_step_68_adds_open_webui_drafts_to_existing_accounts():
     from contextlib import closing
-    with closing(db.connect(env.db_path)) as conn:
+    with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 67)
         conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
         conn.execute("INSERT INTO owui_accounts(id,user_id,label,base_url,who_enc,secret_enc,created)"
@@ -614,9 +622,9 @@ def test_step_68_adds_open_webui_drafts_to_existing_accounts(env):
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_step_69_adds_authenticator_and_login_notice_to_existing_accounts(env):
+def test_step_69_adds_authenticator_and_login_notice_to_existing_accounts():
     from contextlib import closing
-    with closing(db.connect(env.db_path)) as conn:
+    with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 68)
         conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
         db.migrate(conn)
@@ -626,11 +634,11 @@ def test_step_69_adds_authenticator_and_login_notice_to_existing_accounts(env):
         assert conn.execute("SELECT count(*) FROM totp_backup").fetchone()[0] == 0
 
 
-def test_step_49_keeps_connections_with_their_links_and_never_reuses_an_id(env):
+def test_step_49_keeps_connections_with_their_links_and_never_reuses_an_id():
     """Пересборка `connections` не теряет связи разделов (DROP с FK каскадом унёс бы их); id удалённого — не новому,
     и прежний код (вставка своим списком столбцов) получает тот же монотонный id; триггер Cleaner жив."""
     from contextlib import closing
-    with closing(db.connect(env.db_path)) as conn:
+    with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 48)
         conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
         add = ("INSERT INTO connections(user_id,name,kind,base_url,token_enc,sections,created,passport,cleaner,s06)"
@@ -655,9 +663,9 @@ def test_step_49_keeps_connections_with_their_links_and_never_reuses_an_id(env):
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_step_42_preserves_references_and_accepts_previous_voice_writer(env):
+def test_step_42_preserves_references_and_accepts_previous_voice_writer():
     from contextlib import closing
-    with closing(db.connect(env.db_path)) as conn:
+    with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 41)
         conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
         insert = ("INSERT INTO voices(id, user_id, name, ref_text, media_id, duration, created)"   # как прежний код
@@ -675,12 +683,12 @@ def test_step_42_preserves_references_and_accepts_previous_voice_writer(env):
         assert conn.execute("SELECT count(*) FROM voice_samples").fetchone()[0] == 0
 
 
-def test_step_41_preserves_legacy_chats_and_accepts_previous_writer(env):
+def test_step_41_preserves_legacy_chats_and_accepts_previous_writer():
     """Прежние отметки не выдаём за создание в Studio; старый код по-прежнему может писать свои столбцы."""
     from contextlib import closing
     import sqlite3
 
-    with closing(db.connect(env.db_path)) as conn:
+    with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 40)
         conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
         conn.execute("INSERT INTO agents(id,user_id,name,key_hash,created) VALUES(1,1,'PC','key',0)")
@@ -698,8 +706,8 @@ def test_step_41_preserves_legacy_chats_and_accepts_previous_writer(env):
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_step_38_keeps_owner_workspace_and_cascades_membership(env):
-    conn = db.connect(env.db_path)
+def test_step_38_keeps_owner_workspace_and_cascades_membership(migration_db):
+    conn = migration_db
     install_schema(conn, 37)
     conn.executemany("INSERT INTO users(id,login,name,pw_hash,created) VALUES(?,?,?,'hash',0)",
                      [(1, 'owner', 'Owner'), (2, 'friend', 'Friend')])
@@ -716,8 +724,8 @@ def test_step_38_keeps_owner_workspace_and_cascades_membership(env):
     assert conn.execute("SELECT count(*) FROM code_tabs").fetchone()[0] == 1
 
 
-def test_step_31_keeps_history_and_cascades_acknowledgements_with_chat(env):
-    conn = db.connect(env.db_path)
+def test_step_31_keeps_history_and_cascades_acknowledgements_with_chat(migration_db):
+    conn = migration_db
     install_schema(conn, 30)
     conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
     conn.execute("INSERT INTO chats(id,user_id,title,created,updated) VALUES('chat',1,'Keep history',0,0)")
@@ -730,10 +738,10 @@ def test_step_31_keeps_history_and_cascades_acknowledgements_with_chat(env):
     conn.close()
 
 
-def test_step_34_keeps_sessions_and_cascades_security_events_with_the_account(env):
+def test_step_34_keeps_sessions_and_cascades_security_events_with_the_account(migration_db):
     """Шаг 34: прежние сессии живы (новые столбцы — NULL), прежний код заводит сессии без них; журнал уходит с
     учёткой, а сессия — с push и ntfy устройства, как прежде."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 33)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO sessions(digest, user_id, csrf, expires, renewed, mobile, seen) VALUES ('d', 1, 'c', 9, 1, 1, 5)")
@@ -748,10 +756,10 @@ def test_step_34_keeps_sessions_and_cascades_security_events_with_the_account(en
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_step_35_adds_the_answer_error_and_keeps_messages(env):
+def test_step_35_adds_the_answer_error_and_keeps_messages(migration_db):
     """Шаг 35: причина отказа ответа — `messages.error`, у прежних строк NULL. Прежний код (вставка по именам
     столбцов, выборка `*` по именам) с новой базой работает."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 34)
     conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'u','U','h',0)")
     conn.execute("INSERT INTO chats(id,user_id,title,created,updated) VALUES('c',1,'Keep',0,0)")
@@ -768,8 +776,8 @@ def test_step_35_adds_the_answer_error_and_keeps_messages(env):
     conn.close()
 
 
-def test_step_25_keeps_profile_and_gives_existing_users_initial_quick_actions(env):
-    conn = db.connect(env.db_path)
+def test_step_25_keeps_profile_and_gives_existing_users_initial_quick_actions(migration_db):
+    conn = migration_db
     install_schema(conn, 24)
     conn.execute("INSERT INTO users(login, name, pw_hash, created, theme, code_defaults)"
                  " VALUES ('owner', 'Owner', 'hash', 0, 'dark', ?)", ('{"codex":{"effort":"high"}}',))
@@ -780,8 +788,8 @@ def test_step_25_keeps_profile_and_gives_existing_users_initial_quick_actions(en
     conn.close()
 
 
-def test_step_27_defaults_existing_users_to_moscow_without_changing_their_data(env):
-    conn = db.connect(env.db_path)
+def test_step_27_defaults_existing_users_to_moscow_without_changing_their_data(migration_db):
+    conn = migration_db
     install_schema(conn, 26)
     conn.execute("INSERT INTO users(login, name, pw_hash, created, theme) VALUES ('owner', 'Owner', 'hash', 0, 'dark')")
     db.migrate(conn)
@@ -793,8 +801,8 @@ def test_step_27_defaults_existing_users_to_moscow_without_changing_their_data(e
     conn.close()
 
 
-def test_step_28_keeps_profile_and_cascades_attention_with_computer(env):
-    conn = db.connect(env.db_path)
+def test_step_28_keeps_profile_and_cascades_attention_with_computer(migration_db):
+    conn = migration_db
     install_schema(conn, 27)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created, timezone) VALUES (1, 'u', 'U', 'h', 0, 'UTC')")
     conn.execute("INSERT INTO agents(id, user_id, name, key_hash, created) VALUES (1, 1, 'PC', 'k', 0)")
@@ -822,9 +830,9 @@ def test_migrate_brings_a_version_1_base_up_keeping_its_rows(env):
     assert "alive_at" in [r[1] for r in conn.execute("PRAGMA table_info(messages)")]
 
 
-def test_migrate_brings_a_version_2_base_up_keeping_its_rows(env):
+def test_migrate_brings_a_version_2_base_up_keeping_its_rows(migration_db):
     """База прода — версии 2: шаг добавляет столбцы цепочки, строки остаются без неё."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 2)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO images(id, user_id, kind, model, prompt, size, seed, state, detail, created)"
@@ -835,10 +843,10 @@ def test_migrate_brings_a_version_2_base_up_keeping_its_rows(env):
     assert "chain" in [r[1] for r in conn.execute("PRAGMA table_info(videos)")]
 
 
-def test_migrate_links_a_version_3_base_to_every_section(env):
+def test_migrate_links_a_version_3_base_to_every_section(migration_db):
     """Шаг 4: srvllm — во всех шести разделах с перечнем, чат — с моделью пользователя; openai — в чате.
     Шаг 16 добавляет srvllm в «Распознавание»."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 3)
     ins = ("INSERT INTO connections(id, user_id, name, kind, base_url, token_enc, sections, created)"
            " VALUES (?, 1, 'c', ?, ?, x'00', ?, 0)")
@@ -859,8 +867,8 @@ def test_migrate_links_a_version_3_base_to_every_section(env):
                         "ocr": (7, "hunyuan-ocr")}
 
 
-def test_deleting_a_user_cascades(env):
-    conn = db.connect(env.db_path); db.migrate(conn)
+def test_deleting_a_user_cascades(migration_db):
+    conn = migration_db; db.migrate(conn)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO sessions(digest, user_id, csrf, expires, renewed) VALUES ('d', 1, 'c', 1, 0)")
     conn.execute("INSERT INTO chats(id, user_id, created, updated) VALUES ('c1', 1, 0, 0)")
@@ -889,8 +897,8 @@ def test_token_encryption_needs_the_same_key(env, monkeypatch):
         security.decrypt(blob)
 
 
-def test_migrate_adds_the_speech_tables_to_a_version_4_base(env):
-    conn = db.connect(env.db_path)
+def test_migrate_adds_the_speech_tables_to_a_version_4_base(migration_db):
+    conn = migration_db
     install_schema(conn, 4)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     db.migrate(conn)
@@ -900,9 +908,9 @@ def test_migrate_adds_the_speech_tables_to_a_version_4_base(env):
     assert conn.execute("SELECT count(*) FROM users").fetchone()[0] == 1
 
 
-def test_migrate_gives_a_version_5_base_an_empty_view_choice(env):
+def test_migrate_gives_a_version_5_base_an_empty_view_choice(migration_db):
     """Шаг 6: вид ленты — в учётке; у прежних учёток выбора нет — разделы берут свой вид по умолчанию."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 5)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     db.migrate(conn)
@@ -910,9 +918,9 @@ def test_migrate_gives_a_version_5_base_an_empty_view_choice(env):
     assert conn.execute("SELECT views FROM users").fetchone()[0] == "{}"
 
 
-def test_migrate_adds_the_screen_lock_to_a_version_6_base(env):
+def test_migrate_adds_the_screen_lock_to_a_version_6_base(migration_db):
     """Шаг 7: блокировка на телефоне выключена у прежних учёток, прежние сессии — без отметок."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 6)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO sessions(digest, user_id, csrf, expires, renewed) VALUES ('d', 1, 'c', 9e12, 0)")
@@ -923,9 +931,9 @@ def test_migrate_adds_the_screen_lock_to_a_version_6_base(env):
     assert conn.execute("SELECT count(*) FROM passkeys").fetchone()[0] == 0
 
 
-def test_migrate_adds_the_purge_queue_to_a_version_7_base(env):
+def test_migrate_adds_the_purge_queue_to_a_version_7_base(migration_db):
     """Шаг 8: очередь удаления файлов — пустая и без ссылки на учётку: удаление учётки путь не уносит."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 7)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     db.migrate(conn)
@@ -935,10 +943,10 @@ def test_migrate_adds_the_purge_queue_to_a_version_7_base(env):
     assert conn.execute("SELECT media_id, user_id, tries FROM purge").fetchone()[:] == ("m", 1, 0)
 
 
-def test_migrate_indexes_files_and_streaming_answers_in_a_version_8_base(env):
+def test_migrate_indexes_files_and_streaming_answers_in_a_version_8_base(migration_db):
     """Шаг 9: файлы учётки и идущие ответы — по индексу, а не полным просмотром media («Хранилище»,
     стирание истории) и всей переписки (предел ответов на каждом ходу)."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 8)
     db.migrate(conn)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.VERSION
@@ -950,9 +958,9 @@ def test_migrate_indexes_files_and_streaming_answers_in_a_version_8_base(env):
                                         " WHERE c.user_id = 1 AND m.via = 'server' AND m.status = 'streaming'")
 
 
-def test_migrate_adds_the_passport_to_a_version_9_base(env):
+def test_migrate_adds_the_passport_to_a_version_9_base(migration_db):
     """Шаг 10: паспорт подключения (checks.py) — у прежних подключений пуст: «не проверено»."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 9)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO connections(user_id, name, kind, base_url, token_enc, sections, created)"
@@ -962,9 +970,9 @@ def test_migrate_adds_the_passport_to_a_version_9_base(env):
     assert conn.execute("SELECT passport FROM connections").fetchone()[0] is None
 
 
-def test_migrate_adds_transcript_edits_to_a_version_10_base(env):
+def test_migrate_adds_transcript_edits_to_a_version_10_base(migration_db):
     """Шаг 11: правки расшифровки и ссылка вложения на расшифровку; прежние строки — без них."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 10)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO transcripts(id, user_id, model, name, source_media_id, state, detail, created)"
@@ -976,9 +984,9 @@ def test_migrate_adds_transcript_edits_to_a_version_10_base(env):
     assert conn.execute("SELECT source_transcript_id FROM attachments").fetchone()[0] is None
 
 
-def test_migrate_adds_presets_and_the_source_index_to_a_version_11_base(env):
+def test_migrate_adds_presets_and_the_source_index_to_a_version_11_base(migration_db):
     """Шаг 12 (фото): пресеты учётки (каскад с ней) и индекс вариантов — картинки по исходнику."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 11)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     db.migrate(conn)
@@ -993,11 +1001,11 @@ def test_migrate_adds_presets_and_the_source_index_to_a_version_11_base(env):
     assert conn.execute("SELECT COUNT(*) FROM presets").fetchone()[0] == 0
 
 
-def test_migrate_adds_the_search_index_to_a_version_12_base(env):
+def test_migrate_adds_the_search_index_to_a_version_12_base(migration_db):
     """Шаг 13: индекс поиска заполняется из таблиц истории — промпты, названия и сообщения диалогов,
     отправленные документы, расшифровки по имени, озвучки; идущий ответ и неотправленный документ — нет.
     Текст расшифровки (`transcripts.text`) пуст: его заполнит фон по файлу итога."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 12)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO images(id, user_id, kind, model, prompt, size, seed, state, detail, created)"
@@ -1030,10 +1038,10 @@ def test_migrate_adds_the_search_index_to_a_version_12_base(env):
     assert conn.execute("SELECT text FROM transcripts").fetchone()[0] is None
 
 
-def test_migrate_adds_the_internet_columns_to_a_version_13_base(env):
+def test_migrate_adds_the_internet_columns_to_a_version_13_base(migration_db):
     """Шаг 14 (интернет в чате): у прежних диалогов «Интернет» выключен и подтверждения нет, у учёток
     нет ключа Exa, у сообщений — шагов инструментов; строки целы."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 13)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO chats(id, user_id, title, model, created, updated) VALUES ('c1', 1, 'Про отпуск', 'm', 5, 5)")
@@ -1047,10 +1055,10 @@ def test_migrate_adds_the_internet_columns_to_a_version_13_base(env):
 
 
 @pytest.mark.parametrize("stepped", [False, True], ids=["new", "stepped"])
-def test_previous_code_still_works_on_a_version_14_base(env, stepped):
+def test_previous_code_still_works_on_a_version_14_base(migration_db, stepped):
     """Откат install.sh на код схемы 13 (спека интернета, раздел 9): прежний код пишет строки без новых
     столбцов и читает `SELECT *` — у новой базы (SCHEMA) и у поднятой шагом 14."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     if stepped:
         install_schema(conn, 13)
     db.migrate(conn)
@@ -1070,10 +1078,10 @@ def test_previous_code_still_works_on_a_version_14_base(env, stepped):
     assert conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
 
 
-def test_migrate_adds_the_reasoning_columns_to_a_version_14_base(env):
+def test_migrate_adds_the_reasoning_columns_to_a_version_14_base(migration_db):
     """Шаг 15 (кнопка «Рассуждение»): у прежних диалогов кнопка выключена, у сообщений нет рассуждения и его
     длительности; строки целы."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 14)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO chats(id, user_id, title, model, web, created, updated)"
@@ -1088,10 +1096,10 @@ def test_migrate_adds_the_reasoning_columns_to_a_version_14_base(env):
 
 
 @pytest.mark.parametrize("stepped", [False, True], ids=["new", "stepped"])
-def test_previous_code_still_works_on_a_version_15_base(env, stepped):
+def test_previous_code_still_works_on_a_version_15_base(migration_db, stepped):
     """Откат install.sh на код схемы 14: прежний код пишет строки без новых столбцов и читает `SELECT *` — у
     новой базы (SCHEMA) и у поднятой шагом 15."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     if stepped:
         install_schema(conn, 14)
     db.migrate(conn)
@@ -1112,10 +1120,10 @@ def test_previous_code_still_works_on_a_version_15_base(env, stepped):
     assert conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
 
 
-def test_step_16_links_every_srvllm_connection_to_ocr(env):
+def test_step_16_links_every_srvllm_connection_to_ocr(migration_db):
     """Шаг 16 (распознавание): каждое подключение srvllm — в разделе «Распознавание» с hunyuan-ocr, умолчание —
     наименьшее из них у пользователя; openai — нет. Прежние связи целы."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 15)
     ins = ("INSERT INTO connections(id, user_id, name, kind, base_url, token_enc, sections, created)"
            " VALUES (?, ?, 'c', ?, ?, x'00', '[]', ?)")
@@ -1138,8 +1146,8 @@ def test_step_16_links_every_srvllm_connection_to_ocr(env):
         ("photo", '["flux"]')]
 
 
-def test_step_17_adds_the_pin_to_users(env):
-    conn = db.connect(env.db_path)
+def test_step_17_adds_the_pin_to_users(migration_db):
+    conn = migration_db
     install_schema(conn, 16)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created, screen_lock) VALUES (1, 'u', 'U', 'h', 0, 1)")
     db.migrate(conn)
@@ -1147,10 +1155,10 @@ def test_step_17_adds_the_pin_to_users(env):
     assert tuple(conn.execute("SELECT login, screen_lock, pin_hash, pin_fails FROM users").fetchone()) == ("u", 1, None, 0)
 
 
-def test_step_18_adds_translations_with_search_and_keeps_rows(env):
+def test_step_18_adds_translations_with_search_and_keeps_rows(migration_db):
     """Шаг 18 (перевод): записи и куски, поиск триггерами — по исходнику и переводу (с «ё» = «е»); запись и
     куски уходят с учёткой, строка поиска — с ними."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 17)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     db.migrate(conn)
@@ -1182,10 +1190,10 @@ def test_step_18_adds_translations_with_search_and_keeps_rows(env):
     assert found("goodbye") == [] and conn.execute("SELECT COUNT(*) FROM search_docs").fetchone()[0] == 0
 
 
-def test_step_19_adds_code_tables_and_cascades(env):
+def test_step_19_adds_code_tables_and_cascades(migration_db):
     """Шаг 19 (Claude Code): компьютеры, история подключений, чаты, подписки push. Подписка уходит с сессией,
     чаты — с компьютером (история подключений остаётся), всё — с учёткой."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 18)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO sessions(digest, user_id, csrf, expires, renewed) VALUES ('d1', 1, 'c', 9, 0)")
@@ -1224,11 +1232,11 @@ def test_step_19_adds_code_tables_and_cascades(env):
     assert [count(t) for t in ("agents", "agent_events", "code_chats", "push_subs")] == [0, 0, 0, 0]
 
 
-def test_step_20_adds_the_code_workspace_and_cascades(env):
+def test_step_20_adds_the_code_workspace_and_cascades(migration_db):
     """Шаг 20 (рабочее место Claude Code): вкладки уходят с компьютером, место и панель с ним пустеют; всё — с
     учёткой; вид — только из перечня, у проекта компьютера — одна строка."""
     import sqlite3
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 19)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO agents(id, user_id, name, key_hash, created) VALUES (5, 1, 'ПК', 'h5', 1)")
@@ -1252,10 +1260,10 @@ def test_step_20_adds_the_code_workspace_and_cascades(env):
     assert count("code_place") == 0
 
 
-def test_step_39_widens_agent_event_kinds_and_keeps_rows(env):
+def test_step_39_widens_agent_event_kinds_and_keeps_rows(migration_db):
     """Шаг 39: выдача и отзыв доступа к проекту — в истории подключений; прежние строки, id и каскад — на месте."""
     import sqlite3
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 38)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO agent_events(id, user_id, agent_id, agent_name, created, kind, ip)"
@@ -1300,11 +1308,11 @@ def test_code_without_the_translate_section_ignores_its_rows(studio, monkeypatch
 
 
 @pytest.mark.parametrize("stepped", [False, True], ids=["new", "stepped"])
-def test_scans_and_their_pages_follow_the_user_and_the_constraints(env, stepped):
+def test_scans_and_their_pages_follow_the_user_and_the_constraints(migration_db, stepped):
     """Документы распознавания (шаг 16): индексы ленты, вложения и состояния; страницы уходят с документом,
     документ — с учёткой; происхождение и состояние страницы — только из перечня."""
     import sqlite3
-    conn = db.connect(env.db_path)
+    conn = migration_db
     if stepped:
         install_schema(conn, 15)
     db.migrate(conn)

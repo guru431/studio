@@ -252,20 +252,13 @@ def studio_db():
     """Снимок пустой базы после одноразовой инициализации при старте службы."""
     import clock
     import db
-    import roles
-    import search
-    import sections
-    import skills
+    import main
     import state
 
     with closing(db.connect(":memory:")) as conn, pytest.MonkeyPatch.context() as patch:
-        db.migrate(conn)
         patch.setattr(state, 'DB', conn)
         patch.setattr(clock, 'NOW', lambda: T0)
-        sections.adopt('translate', 'chat')
-        roles.seed_defaults()
-        skills.seed_defaults()
-        search.compose_once(conn)
+        main.prepare_database()
         return conn.serialize()
 
 
@@ -296,6 +289,7 @@ def studio(env, studio_db, monkeypatch, request):
     import transcripts
     import translate
     import videos
+    from fast_http import FastTestClient
     from fakes import FakeGateway
 
     # scrypt N=16384 — ~0.1 с на хеш; здесь дешёвый (настоящие параметры сверяет test_foundation)
@@ -377,7 +371,11 @@ def studio(env, studio_db, monkeypatch, request):
 
                 patch = stack.enter_context(pytest.MonkeyPatch.context())
                 patch.setattr(db, "connect", connect_studio)
-        client = stack.enter_context(TestClient(main.app, base_url="https://testserver",
+                # The fresh snapshot already ran the database-only startup steps.
+                patch.setattr(main, "prepare_database", lambda: None)
+        client_type = (TestClient if any(request.node.get_closest_marker(mark)
+                                        for mark in ("integration", "manual")) else FastTestClient)
+        client = stack.enter_context(client_type(main.app, base_url="https://testserver",
                                                 backend_options={"loop_factory": new_event_loop}))
         yield SimpleNamespace(c=client, clock=now, sleeps=sleeps, gw=gw)
     auth.FAILS.clear()
@@ -530,16 +528,19 @@ def add_connection(s, kind="openai", base_url="https://cloud.test/v1", token="cl
     import connections
     import sections as sections_
     if auth.CSRF_HEADER not in s.c.headers:
-        make_user(s, "owner", is_admin=True)
-        signin(s, "owner")
-    session = auth.session_user(s.c.cookies.get(auth.COOKIE), renew=False)
-    assert session is not None
-    user, _ = session
+        uid = make_user(s, "owner", is_admin=True)
+        cookie, csrf = auth.create_session(uid, "computer")
+        s.c.cookies.set(auth.COOKIE, cookie, domain="testserver.local", path="/")
+        s.c.headers[auth.CSRF_HEADER] = csrf
+    else:
+        session = auth.session_user(s.c.cookies.get(auth.COOKIE), renew=False)
+        assert session is not None
+        uid = session[0].id
     chosen = sections if sections is not None else connections.KINDS[kind] if kind == "srvllm" else ["chat"]
     body = connections.ConnIn(name=name or kind, kind=kind, base_url=base_url, token=token, sections=sorted(chosen))
-    cid = connections.create(user.id, body)["id"]
+    cid = connections.create(uid, body)["id"]
     if kind == "openai" and "chat" in chosen and chat_models:
-        sections_.set_models(user.id, "chat", cid, list(chat_models))
+        sections_.set_models(uid, "chat", cid, list(chat_models))
     return cid
 
 

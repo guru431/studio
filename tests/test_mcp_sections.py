@@ -239,7 +239,9 @@ def test_transcription_uses_chunk_transfer_only_when_mcp_advertises_it(studio, m
     payload = {"tool": "audio_transcribe", "files": {"artifact_id": {
         "data": base64.b64encode(raw).decode(), "mime_type": "audio/wav", "name": "Audio.wav"}}}
     calls = service(studio.gw, uploads=True, named_upload=True, upload_rejected=True, upload_transfer=advertised)
-    monkeypatch.setattr(mcp_sections, "ARTIFACT_UPLOAD_CHUNK", 16)
+    chunk_size = 4096
+    assert 2 * chunk_size < len(raw) and len(raw) % chunk_size
+    monkeypatch.setattr(mcp_sections, "ARTIFACT_UPLOAD_CHUNK", chunk_size)
     chunks = bytearray()
     complete_path = f"/artifacts/{ARTIFACT}/complete"
 
@@ -248,7 +250,7 @@ def test_transcription_uses_chunk_transfer_only_when_mcp_advertises_it(studio, m
         if request.method == "PATCH":
             end = len(chunks) + len(request.content) - 1
             assert request.headers["content-range"] == f"bytes {len(chunks)}-{end}/{len(raw)}"
-            assert 0 < len(request.content) <= 16
+            assert 0 < len(request.content) <= chunk_size
             chunks.extend(request.content)
             return httpx.Response(200, json={"id": ARTIFACT, "received": len(chunks)})
         assert request.url.path == complete_path and request.method == "POST"
