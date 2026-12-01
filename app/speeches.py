@@ -431,7 +431,10 @@ async def run(job: Job) -> None:
                     pieces, say = await _mcp_speaker(job, stack)
                 else:
                     srvllm = job.conn.kind == "srvllm"
-                    pieces = phrases(job.text, PHRASE_MAX if srvllm else EXTERNAL_MAX)
+                    maximum = PHRASE_MAX if srvllm else EXTERNAL_MAX
+                    if speech.preset_voices(job.conn, job.model):
+                        maximum = speech.SILERO_PHRASE_MAX
+                    pieces = phrases(job.text, maximum)
                     if srvllm:
                         try:
                             voice = await voices.reference(job.user_id, job.voice)
@@ -561,9 +564,14 @@ def _text_of(raw: str, limit: int) -> str:
     return text
 
 
-def _voice_name(uid: int, conn, voice: str) -> str:
+def _voice_name(uid: int, conn, model: str, voice: str) -> str:
     if conn.kind == "srvllm":
         return voices._row(uid, voice)["name"]                    # чужой и неизвестный голос — 404 gone
+    presets = speech.preset_voices(conn, model)
+    if presets:
+        if voice not in presets:
+            raise HTTPException(422, {"code": "voice", "message": "Выберите голос"})
+        return presets[voice]
     if not voice:
         raise HTTPException(422, {"code": "voice", "message": "назовите голос сервиса"})
     return voice
@@ -596,7 +604,7 @@ async def _input(uid: int, body: SpeechIn, chat_id: "str | None", request: Reque
     conn, model = sections.resolve(uid, "speech", body.connection_id, body.model)
     text = text or _text_of(body.text, part_max(conn))
     voice = body.voice.strip()
-    name = _voice_name(uid, conn, voice)
+    name = _voice_name(uid, conn, model, voice)
     _room(uid, chat_id)
     return text, conn, model, voice, name, body.language if conn.kind == "srvllm" else None, None, part_max(conn)
 
@@ -662,13 +670,16 @@ async def create(body: SpeechIn, request: Request):
 
 
 def _read_voice(uid: int, conn, model: str) -> tuple[str, str]:
-    """Голос чтения: последний у этой модели; без него у шлюза — первый личный образец, у внешнего сервиса —
-    первый из SERVICE_VOICES (s06 — 409)."""
+    """Голос чтения: последний у модели. Без него — первый образец шлюза или первый голос сервиса (s06 — 409)."""
     completed = " AND state = 'done'" if conn.kind != "srvllm" else ""
     last = state.DB.execute(f"SELECT voice FROM speeches WHERE user_id = ? AND connection_id = ? AND model = ?"
                             f" AND deleted IS NULL{completed} ORDER BY {QUEUE_KEY} DESC, rowid DESC LIMIT 1",
                             (uid, conn.id, model)).fetchone()
     if conn.kind != "srvllm":
+        presets = speech.preset_voices(conn, model)
+        if presets:
+            voice = last["voice"] if last is not None and last["voice"] in presets else next(iter(presets))
+            return voice, presets[voice]
         if last is not None:
             return last["voice"], last["voice"]
         if conn.s06:

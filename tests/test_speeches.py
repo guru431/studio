@@ -319,6 +319,38 @@ def test_external_service_speaks_by_voice_name_in_one_request(studio, fake_audio
     assert r.status_code == 200 and json.loads(seen[1].content)["voice"] == "narrator"
 
 
+def test_silero_lists_and_uses_standard_voices_without_samples(studio, fake_audio):
+    state.DB.execute("UPDATE settings SET value = '[\"127.0.0.1:4186\"]' WHERE key = 'allowlist'")
+    cid = add_connection(studio, base_url="http://127.0.0.1:4186/v1", token="local", sections=["speech"])
+    model = "silero-tts-ru"
+    assert studio.c.put(f"/api/sections/speech/links/{cid}", json={"models": [model]}).status_code == 200
+    section = next(s for s in studio.c.get("/api/sections").json()["sections"] if s["id"] == "speech")
+    assert section["links"][0]["preset_voices"] == {model: {"aidar": "Айдар", "kseniya": "Ксения"}}
+
+    seen = []
+
+    async def speak(request):
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, content=WAV_FAKE, headers={"content-type": "audio/wav"})
+
+    studio.gw.on["/v1/audio/speech"] = speak
+    r = studio.c.post("/api/speech/say", json={"text": "Первая фраза."})
+    assert r.status_code == 200 and r.content == WAV_FAKE
+    assert seen == [{"model": model, "input": "Первая фраза.", "voice": "aidar", "response_format": "wav"}]
+
+    body = {"text": "Она позвонит и подпишет договор. " * 24, "model": model, "connection_id": cid}
+    r = studio.c.post("/api/speeches", json={**body, "voice": "unknown"})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "voice" and len(seen) == 1
+    r = studio.c.post("/api/speeches", json={**body, "voice": "kseniya"})
+    assert r.status_code == 202 and r.json()["voice_name"] == "Ксения"
+    assert wait_sp(studio, r.json()["id"], {"done", "error"})["state"] == "done"
+    parts = seen[1:]
+    assert len(parts) > 1 and all(p["voice"] == "kseniya" and p["response_format"] == "wav" for p in parts)
+    assert " ".join(p["input"] for p in parts) == body["text"].strip()
+    r = studio.c.post("/api/speech/say", json={"text": "Вторая фраза."})
+    assert r.status_code == 200 and seen[-1]["voice"] == "kseniya"
+
+
 def test_text_limits_and_foreign_voice(studio, fake_audio):
     add_gateway(studio)
     vid = voice(studio, fake_audio)

@@ -457,6 +457,12 @@ def _link_out(user_id: int | None, section: str, link: Link, passport: bool) -> 
     result = {"connection": item, "models": list(link.models),
               "catalog": None if inherited else catalog(conn, section),
               "local_models": [m for m in link.models if is_local(conn, m)]}
+    if section == "speech":
+        import speech
+
+        presets = speech.preset_voices(conn, speech.SILERO_MODEL)
+        if presets and speech.SILERO_MODEL in link.models:
+            result["preset_voices"] = {speech.SILERO_MODEL: presets}
     if section == "chat":
         result["transcript_local_models"] = transcript_local_models(conn, link.models)
     if section == "chat" and passport:
