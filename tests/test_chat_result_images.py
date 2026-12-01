@@ -160,7 +160,8 @@ def test_a_big_picture_result_keeps_its_text_and_picture(studio):
     """Ревью, п. 1: ответ `tools/call` больше MAX_BYTES (картинка ~3 МБ base64) не отвергается целиком —
     предел вызова CALL_MAX_BYTES вмещает одну картинку предельного размера сверх MAX_BYTES текста."""
     raw = io.BytesIO()
-    Image.frombytes("RGB", (900, 900), random.Random(1).randbytes(900 * 900 * 3)).save(raw, "PNG")
+    Image.frombytes("RGB", (900, 900), random.Random(1).randbytes(900 * 900 * 3)).save(
+        raw, "PNG", compress_level=0)
     data = base64.b64encode(raw.getvalue()).decode()
     assert len(data) > 2 * mcp_client.MAX_BYTES
     assert mcp_client.CALL_MAX_BYTES == mcp_client.RESULT_IMAGE_CHARS + mcp_client.MAX_BYTES

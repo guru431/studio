@@ -65,8 +65,8 @@ def test_hello_deepseek_catalog_parsed_and_bad_rejected(studio):
         bridge.parse_hello({**machine.hello, "deepseek_usage": "yes"})
 
 
-def test_step_64_widens_engine_check_and_keeps_origin(env):
-    with closing(db.connect(env.db_path)) as conn:
+def test_step_64_widens_engine_check_and_keeps_origin():
+    with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 63)
         conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
         conn.execute("INSERT INTO agents(id, user_id, name, key_hash, created) VALUES (1, 1, 'PC', 'h1', 0)")

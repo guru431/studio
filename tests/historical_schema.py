@@ -1,6 +1,7 @@
-"""Historical base for file-backed migration tests. Schema 1 is from df413e1."""
+"""Historical base for migration tests. Schema 1 is from df413e1."""
 import sqlite3
 from contextlib import closing
+from functools import cache
 
 import db
 
@@ -47,12 +48,35 @@ INSERT INTO settings(key, value) VALUES ('allowlist', '["10.77.1.15:4000"]');
 """
 
 
+_CHECKPOINT_INTERVAL = 16
+
+
+def _advance(conn, current: int, version: int) -> None:
+    steps = "\n".join(db.STEPS[v] for v in range(current + 1, version + 1))
+    conn.executescript(f"BEGIN;\n{steps}\nPRAGMA user_version = {version};\nCOMMIT;")
+
+
+@cache
+def _checkpoint(version: int) -> bytes:
+    with closing(sqlite3.connect(":memory:")) as template:
+        template.execute("PRAGMA foreign_keys=ON")
+        if version == 1:
+            template.executescript(f"BEGIN;\n{SCHEMA_V1}\nPRAGMA user_version = 1;\nCOMMIT;")
+        else:
+            previous = version - _CHECKPOINT_INTERVAL
+            template.deserialize(_checkpoint(previous))
+            _advance(template, previous, version)
+        return template.serialize()
+
+
 def install_schema(conn, version: int) -> None:
     """Create the empty database an installation at this version would have."""
     if conn.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone() is not None:
         raise ValueError("historical schema requires an empty database")
-    steps = "\n".join(db.STEPS[v] for v in range(2, version + 1))
+    checkpoint = 1 + (version - 1) // _CHECKPOINT_INTERVAL * _CHECKPOINT_INTERVAL
     with closing(sqlite3.connect(":memory:")) as template:
         template.execute("PRAGMA foreign_keys=ON")
-        template.executescript(f"BEGIN;\n{SCHEMA_V1}\n{steps}\nPRAGMA user_version = {version};\nCOMMIT;")
+        template.deserialize(_checkpoint(checkpoint))
+        if version > checkpoint:
+            _advance(template, checkpoint, version)
         template.backup(conn)

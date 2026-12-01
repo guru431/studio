@@ -697,9 +697,9 @@ def test_docker_build_refreshes_the_base_and_the_packages_weekly():
     assert 0 < lines.index("ARG REFRESH=none") < apt         # кэш промахивается на слое apt и дальше
 
 
-def test_backup_is_a_consistent_copy_and_keeps_the_last_seven(env, monkeypatch, capsys):
+def test_backup_is_a_consistent_copy_and_keeps_the_last_seven(env, monkeypatch, capsys, schema_db):
+    env.db_path.write_bytes(schema_db)
     conn = db.connect(env.db_path)
-    db.migrate(conn)
     conn.execute("INSERT INTO settings(key, value) VALUES ('marker', 'kept')")
     folder = env.media_dir / "backup"
     folder.mkdir()
@@ -719,22 +719,18 @@ def test_backup_is_a_consistent_copy_and_keeps_the_last_seven(env, monkeypatch, 
     conn.close()
 
 
-def test_backup_without_the_share_fails_cleanly(env, capsys):
+def test_backup_without_the_share_fails_cleanly(env, capsys, schema_db):
     """Шара не смонтирована (каталога нет, ReadWritePaths с «-»): ошибка, база и диск не тронуты."""
-    conn = db.connect(env.db_path)
-    db.migrate(conn)
-    conn.close()
+    env.db_path.write_bytes(schema_db)
     env.media_dir.rmdir()
     assert manage.main(["backup"]) == 1
     assert "копия базы не сделана" in capsys.readouterr().err
     assert not env.media_dir.exists() and list(env.db_path.parent.glob("*.part")) == []
 
 
-def test_backup_failing_on_the_share_leaves_no_part_file_there(env, monkeypatch, capsys):
+def test_backup_failing_on_the_share_leaves_no_part_file_there(env, monkeypatch, capsys, schema_db):
     """B2-M5: копия упала уже на шаре (os.replace, место) — временный .part оттуда убран."""
-    conn = db.connect(env.db_path)
-    db.migrate(conn)
-    conn.close()
+    env.db_path.write_bytes(schema_db)
     monkeypatch.setattr(clock, "NOW", lambda: 1_792_454_400.0)   # 2026-10-20 00:00 UTC
 
     def refuse(src, dst):
@@ -747,11 +743,9 @@ def test_backup_failing_on_the_share_leaves_no_part_file_there(env, monkeypatch,
     assert sorted(p.name for p in folder.iterdir()) == [] and list(env.db_path.parent.glob("*.part")) == []
 
 
-def test_backup_retention_removes_stale_part_files(env, monkeypatch):
+def test_backup_retention_removes_stale_part_files(env, monkeypatch, schema_db):
     """B2-M5: .part прежних неудачных суток (до исправления) уходит вместе со старыми копиями."""
-    conn = db.connect(env.db_path)
-    db.migrate(conn)
-    conn.close()
+    env.db_path.write_bytes(schema_db)
     folder = env.media_dir / "backup"
     folder.mkdir()
     (folder / ".studio-20261012.db.part").write_bytes(b"half")
