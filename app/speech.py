@@ -48,6 +48,9 @@ TTS_LANGUAGE = "Russian"
 #: язык озвучки шлюза: код Studio (`speeches.language`) → значение поля `language` Qwen3-TTS и F5-TTS
 TTS_LANGUAGES = {"ru": "Russian", "en": "English"}
 TTS_ROUTES = {"qwen3-tts": "/speech/tts-qwen", "f5-tts": "/speech/tts-f5"}
+SILERO_MODEL = "silero-tts-ru"
+SILERO_VOICES = {"aidar": "Айдар", "kseniya": "Ксения"}
+SILERO_PHRASE_MAX = 400
 LABEL = "Собеседник {}"          # метка собеседника по порядку первого появления (с 1)
 
 
@@ -284,9 +287,13 @@ async def dictate(conn, model: str, data: bytes, mime: str, name: str, language:
     return _text(r)
 
 
+def preset_voices(conn, model: str) -> dict[str, str]:
+    return SILERO_VOICES if model == SILERO_MODEL and conn.kind == "openai" and not conn.s06 else {}
+
+
 async def say(conn, model: str, text: str, voice, language: "str | None" = None) -> tuple[bytes, str]:
-    """Одна фраза: srvllm — `voice` = (WAV образца, его текст), ответ WAV; внешний — имя голоса, mp3.
-    `language` — код из TTS_LANGUAGES (только шлюз; нет — TTS_LANGUAGE); внешний сервис язык не принимает."""
+    """Одна фраза: srvllm — `voice` = (WAV образца, его текст), ответ WAV; совместимый API — имя голоса.
+    Silero возвращает WAV, остальные совместимые сервисы — MP3. Язык передаётся только шлюзу."""
     if conn.kind == "srvllm":
         route = TTS_ROUTES.get(model)
         if route is None:
@@ -297,9 +304,10 @@ async def say(conn, model: str, text: str, voice, language: "str | None" = None)
                         files={"ref_audio": ("voice.wav", wav, "audio/wav")})
         mime = "audio/wav"
     else:
+        response_format = "wav" if preset_voices(conn, model) else "mp3"
         r = await _post(conn, f"{conn.base_url}/audio/speech", EXTERNAL_TIMEOUT_SEC,
-                        json={"model": model, "input": text, "voice": voice, "response_format": "mp3"})
-        mime = "audio/mpeg"
+                        json={"model": model, "input": text, "voice": voice, "response_format": response_format})
+        mime = "audio/wav" if response_format == "wav" else "audio/mpeg"
     if not r.content or r.headers.get("content-type", "").startswith("application/json"):
         raise SpeechError("служба озвучки не вернула звук")
     return r.content, mime

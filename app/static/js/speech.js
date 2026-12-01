@@ -88,7 +88,7 @@ function build(view, ctx) {
   let editing = null;
   let sending = false;
   let needsVoice = false;
-  let sampleId = '', serviceVoice;
+  let sampleId = '', serviceVoice, presetVoice;
   let viewer = null;
   let card = null;
   let alive = true;
@@ -180,7 +180,9 @@ function build(view, ctx) {
   function chosen() {
     const [connId, ...rest] = (modelPick.value || '').split(':');
     const link = links.find((l) => String(l.connection.id) === connId);
-    return { connection_id: Number(connId), model: rest.join(':'), kind: link ? link.connection.kind : 'srvllm' };
+    const model = rest.join(':');
+    return { connection_id: Number(connId), model, kind: link?.connection.kind ?? 'srvllm',
+      presets: link?.preset_voices?.[model] };
   }
 
   function languageKey(value) {
@@ -208,10 +210,11 @@ function build(view, ctx) {
   }
 
   function paintVoice() {
-    const { kind } = chosen();
+    const { kind, presets } = chosen();
     const active = !!mcp.tool;
     const previous = voiceBox.querySelector('#chip-voice');
-    if (previous?.tagName === 'SELECT') sampleId = previous.value;
+    if (previous?.dataset.preset) presetVoice = previous.value;
+    else if (previous?.tagName === 'SELECT') sampleId = previous.value;
     if (previous?.tagName === 'INPUT') serviceVoice = previous.value;
     hint.hidden = true;
     const canClone = mcp.canClone();
@@ -231,6 +234,13 @@ function build(view, ctx) {
       voiceBox.replaceChildren();
       hint.textContent = tr("Для озвучки этим источником запишите или загрузите образец голоса.");
       hint.hidden = false;
+    } else if (!active && presets) {
+      const pick = el('select', { class: 'chip', id: 'chip-voice', 'aria-label': tr("Голос"), 'data-preset': '1' },
+        ...Object.entries(presets).map(([id, name]) => el('option', { value: id }, name)));
+      if (Object.hasOwn(presets, presetVoice)) pick.value = presetVoice;
+      voiceView?.unmount();
+      voiceView = picker(view, tr("Голос"), pick);
+      voiceBox.replaceChildren(voiceView.wrap);
     } else if (shared.length) {
       const mine = clone ? voices.map((v) => el('option', { value: v.id }, v.name)) : [];
       const pick = el('select', { class: 'chip', id: 'chip-voice', 'aria-label': tr("Голос") },

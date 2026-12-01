@@ -1,5 +1,6 @@
 """«Озвучка»: готовые части идущей озвучки слушаются до склейки (#sp-live) и проба голоса в настройках
 (Chromium 320/1280, WebKit касанием)."""
+import json
 import time
 from pathlib import Path
 
@@ -9,12 +10,42 @@ import pytest
 from browser import run_playwright
 
 from fakes import WAV_FAKE
-from test_ui_browser import (NO_OVERFLOW, READY, add_gateway, add_voice, browser, go, is_open, live,  # noqa: F401
+from test_ui_browser import (API, GATEWAY_URL, NO_OVERFLOW, READY, add_gateway, add_voice, browser, go, is_open, live,  # noqa: F401
                              problems, signin)
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
 
 TWO_PHRASES = "А" * 150 + ". " + "Б" * 150 + "."
+
+
+def test_silero_voice_picker_works_without_a_sample(browser, live, monkeypatch):
+    login = "silero-voices"
+    live.add_user(login)
+    heard = []
+
+    async def speak(request):
+        heard.append(json.loads(request.content)["voice"])
+        return httpx.Response(200, content=WAV_FAKE, headers={"content-type": "audio/wav"})
+
+    monkeypatch.setitem(live.gw.on, "/v1/audio/speech", speak)
+    add_silero = f"""(async () => {{ const m = {API};
+      const c = await m.api('POST', '/api/connections', {{ name: 'Silero', kind: 'openai',
+        base_url: {GATEWAY_URL + '/v1'!r}, token: 'local', sections: ['speech'] }});
+      await m.api('PUT', `/api/sections/speech/links/${{c.id}}`, {{ models: ['silero-tts-ru'] }});
+      await m.loadMe(); }})()"""
+    r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), ("eval", "setup", add_silero),
+        *go("speech"), ("wait", "document.querySelector('#chip-voice option')"),
+        ("eval", "voices", "Array.from(document.querySelector('#chip-voice').options, o => [o.value, o.textContent])"),
+        ("eval", "choose", """(() => {
+          const voice = document.querySelector('#chip-voice');
+          voice.value = 'kseniya'; voice.dispatchEvent(new Event('change', {bubbles: true}));
+          const text = document.querySelector('#speech-text');
+          text.value = 'Привет.'; text.dispatchEvent(new Event('input', {bubbles: true}));
+        })()"""), ("click", "#speech-go"), ("wait", "document.querySelector('.sp-item[data-state=done]')"),
+        ("eval", "fits", NO_OVERFLOW)], width=320, height=900, mobile=True)
+    assert not r.get("failed"), r
+    assert r["values"]["voices"] == [["aidar", "Айдар"], ["kseniya", "Ксения"]]
+    assert r["values"]["fits"] and heard == ["kseniya"] and not problems(r)
 
 
 @pytest.mark.parametrize("width", [320, 1280])
