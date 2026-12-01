@@ -8823,10 +8823,14 @@ CODE_AGENTS = """[...document.querySelectorAll('#code-agents li[data-id]')].map(
   li.querySelector('.code-agent-name').textContent, li.querySelector('.code-agent-state').textContent])"""
 CODE_PROJECTS = """[...document.querySelectorAll('#code-projects li[data-pid]')].map((li) => [li.dataset.pid,
   li.querySelector('.code-project-name').textContent])"""
-#: строки сессий проекта: id, название, время есть, пометки (.tag по порядку)
-CODE_CHATS = """[...document.querySelectorAll('#code-chats li[data-chat]')].map((li) => [li.dataset.chat,
-  li.querySelector('.code-chat-title').textContent, !!li.querySelector('.code-chat-time')?.textContent,
-  [...li.querySelectorAll('.tag')].map((t) => t.textContent)])"""
+#: строки сессий проекта: id, название, время под названием рядом с пометками, пометки (.tag по порядку)
+CODE_CHATS = """[...document.querySelectorAll('#code-chats li[data-chat]')].map((li) => {
+  const title = li.querySelector('.code-chat-title');
+  const time = li.querySelector('.code-marks .code-chat-time');
+  return [li.dataset.chat, title.textContent,
+    !!time?.textContent && time.getBoundingClientRect().top >= title.getBoundingClientRect().bottom,
+    [...li.querySelectorAll('.tag')].map((t) => t.textContent)];
+})"""
 CODE_PIN_SHOWN = "!!document.querySelector('#code-panel #code-pin')"
 CODE_PLACE = "document.querySelector('#code-place')?.textContent"
 CODE_PANEL_OPEN = "document.querySelector('.code-ws')?.classList.contains('panel-open')"
@@ -9421,7 +9425,7 @@ def test_codex_new_chat_uses_its_catalog_and_permission_cards(browser, live):
 
 def test_code_project_lists_sessions_and_reopens_a_closed_one(browser, live):
     """Проект: «Новый чат» первой строкой, затем сессии в порядке сервера (открытые, затем закрытые) — название (без
-    него «Новый чат»), время, откуда сессия, «закрыт», «идёт ход», «ждёт ответа»; у строки — «Закрыть» / «Открыть».
+    него «Новый чат»), под ним время и пометки; у строки — крестик закрытия или кнопка «Открыть».
     Нажатие на закрытую — PATCH open, затем её чат."""
     from fake_bridge import T0, pid
     login = "code-chats"
@@ -9445,7 +9449,8 @@ def test_code_project_lists_sessions_and_reopens_a_closed_one(browser, live):
             ("eval", "first", "!!document.querySelector('.code-session-picker .code-new-chat')"),
             ("eval", "views", "['#code-tab-chat', '#code-tab-files', '#code-tab-git'].map((s) => document.querySelector(s).textContent)"),
             ("eval", "rows", CODE_CHATS), ("eval", "fits", NO_OVERFLOW),
-            ("eval", "buttons", "[...document.querySelectorAll('#code-chats .code-chat-state')].map((b) => b.textContent)"),
+            ("eval", "buttons", "[...document.querySelectorAll('#code-chats .code-chat-state')]"
+             ".map((b) => [b.getAttribute('aria-label'), !b.textContent && !!b.querySelector('svg')])"),
             ("click", f'#code-chats li[data-chat="{mine}"] .code-chat-link'),
             ("wait", f"location.hash === '#/code/{aid}/{pid('alpha')}/{mine}'"
                      f" && document.querySelector('#code-chat')?.dataset.chat === '{mine}'"),
@@ -9458,7 +9463,8 @@ def test_code_project_lists_sessions_and_reopens_a_closed_one(browser, live):
     v = r["values"]
     assert v["hash"] == f"#/code/{aid}/{pid('alpha')}" and v["fits"] is True
     assert v["first"] is True and v["views"] == ["Чат", "Файлы", "Git"]
-    assert v["buttons"] == ["Закрыть", "Закрыть", "Закрыть", "Открыть"]
+    assert v["buttons"] == [["Закрыть чат · Новый чат", True], ["Закрыть чат · Сборка", True],
+                            ["Закрыть чат · Тесты", True], ["Открыть чат снова · Починить вход", False]]
     assert v["rows"] == [[other, "Новый чат", True, ["Claude Code", "VS Code или терминал"]],
                          [busy, "Сборка", True, ["Claude Code", "студия", "идёт ход"]],
                          [asking, "Тесты", True, ["Claude Code", "VS Code или терминал", "ждёт ответа"]],
@@ -9468,7 +9474,7 @@ def test_code_project_lists_sessions_and_reopens_a_closed_one(browser, live):
 
 
 def test_code_session_rows_close_and_reopen(browser, live):
-    """Экран «+»: «Закрыть» у пустого «Нового чата» (записи студии без хода) убирает его из списка; у сессии машины —
+    """Экран «+»: крестик у пустого «Нового чата» (записи студии без хода) убирает его из списка; у сессии машины —
     переносит её вниз с «закрыт» и «Открыть»; «Открыть» возвращает её наверх, чат не открывая."""
     from fake_bridge import T0, pid
     login = "code-chat-close"
@@ -9500,9 +9506,9 @@ def test_code_session_rows_close_and_reopen(browser, live):
         sb.stop()
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["before"] == [["Новый чат", False, "Закрыть"], ["Свежая", False, "Закрыть"], ["Старая", False, "Закрыть"]]
-    assert v["closed"] == [["Старая", False, "Закрыть"], ["Свежая", True, "Открыть"]] and v["fits"] is True
-    assert v["reopened"] == [["Свежая", False, "Закрыть"], ["Старая", False, "Закрыть"]]
+    assert v["before"] == [["Новый чат", False, ""], ["Свежая", False, ""], ["Старая", False, ""]]
+    assert v["closed"] == [["Старая", False, ""], ["Свежая", True, "Открыть"]] and v["fits"] is True
+    assert v["reopened"] == [["Свежая", False, ""], ["Старая", False, ""]]
     assert v["hash"] == f"#/code/{aid}/{pid('alpha')}"
     assert not known_refusals(problems(r), 409), problems(r)
 

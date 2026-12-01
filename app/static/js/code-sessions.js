@@ -7,7 +7,7 @@ import { tr } from './i18n.js';
  * - items — сохранённый список или обещание ответа, refresh — его фоновая сверка; поиск сохраняется при обновлении;
  *   exclude — чаты, которых в списке не надо;
  * - нажатие на сессию — picked(chat); закрытая сначала открывается снова (PATCH {state: "open"});
- * - «Закрыть» / «Открыть» строки (.code-chat-state) — PATCH {state}, строка сразу на своём месте, затем reload()
+ * - Крестик / «Открыть» строки (.code-chat-state) — PATCH {state}, строка сразу на своём месте, затем reload()
  *   (свежий список): закрытый «Новый чат» без хода сервер не показывает — он уходит из списка;
  * - «Новый чат» (#code-new-chat) — POST …/chats, затем created(chat);
  * - chatManage (мост 0.47.0, владелец) — «⋯» строки (.code-chat-more): «Переименовать» и «Удалить сессию»
@@ -20,7 +20,7 @@ import { api, me } from './api.js';
 import { dialogDateTime } from './time.js';
 import { ENGINE_NAMES, engineOrder } from './code-options.js';
 import { button, el, openDialog } from './ui.js';
-import { icon } from './icons.js';
+import { icon, iconButton } from './icons.js';
 import { menuItem, popupMenu } from './menu.js';
 import { canDelete, canRename, deleteChat, renameChat } from './code-chat-manage.js';
 import { worktreeView } from './code-worktrees.js';
@@ -56,10 +56,11 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
     if (closed) marks.push(el('span', { class: 'tag code-closed' }, tr("закрыт")));
     if (chat.asking) marks.push(el('span', { class: 'tag code-asking' }, tr("ждёт ответа")));
     else if (chat.running) marks.push(el('span', { class: 'tag code-running' }, tr("идёт ход")));
+    if (typeof chat.modified === 'number' && chat.modified > 0) {
+      marks.push(el('span', { class: 'muted small code-chat-time' }, dialogDateTime(chat.modified)));
+    }
     const link = el('button', { type: 'button', class: 'code-chat-link' },
       el('span', { class: 'code-chat-title', title: chat.title || UNTITLED }, chat.title || UNTITLED),
-      typeof chat.modified === 'number' && chat.modified > 0
-        ? el('span', { class: 'muted small code-chat-time' }, dialogDateTime(chat.modified)) : null,
       el('span', { class: 'code-marks' }, ...marks));
     const url = `${base}/${chat.chat}${chat.engine && chat.engine !== 'claude' ? `?engine=${chat.engine}` : ''}`;
     link.addEventListener('click', () => busy(link, async () => {
@@ -67,9 +68,10 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
       if (alive) picked(chat.chat, chat);
     }));
     const title = chat.title || UNTITLED;
-    const toggle = el('button', { type: 'button', class: 'btn btn-sm code-chat-state',
-      'aria-label': closed ? tr("Открыть чат снова · {0}", title) : tr("Закрыть чат · {0}", title) },
-    closed ? tr("Открыть") : tr("Закрыть"));
+    const toggle = closed
+      ? el('button', { type: 'button', class: 'btn btn-sm code-chat-state',
+        'aria-label': tr("Открыть чат снова · {0}", title) }, tr("Открыть"))
+      : iconButton('x', tr("Закрыть чат · {0}", title), { class: 'icon-btn code-chat-state' });
     toggle.addEventListener('click', () => busy(toggle, async () => {
       const next = closed ? 'open' : 'closed';
       await api('PATCH', url, { state: next });
