@@ -614,11 +614,26 @@ async def media_tool(uid, section, source):
         await session.close()
 
 
+def asr_model_options(tool, values):
+    model = tool["schema"].get("properties", {}).get("model", {})
+    options = model.get("x-studio-asr")
+    if not isinstance(options, dict):
+        return {}
+    chosen = values.get("model", model.get("default"))
+    if values.get("engine") == "dictation" or chosen in ("dictation", "gigaam-v3"):
+        chosen = "gigaam"
+    found = options.get(chosen) if isinstance(chosen, str) else None
+    return found if isinstance(found, dict) else {}
+
+
 def media_arguments(section, tool, values, supplied):
     properties = tool["schema"].get("properties", {})
     args = {key: value for key, value in values.items() if key in properties and key not in supplied}
     if section == "transcribe" and properties.get("diarization", {}).get("type") == "boolean":
-        args.setdefault("diarization", args.get("engine") != "dictation" or "num_speakers" in args)
+        options = asr_model_options(tool, args)
+        if options.get("diarization") is False and (args.get("engine") == "dictation" or args.get("model") in ("dictation", "gigaam-v3")):
+            args["model"] = "gigaam"
+        args.setdefault("diarization", options.get("diarization", args.get("engine") != "dictation" or "num_speakers" in args))
     for key in tool["schema"].get("required", []):
         if key not in supplied and key not in args:
             prop = properties[key]

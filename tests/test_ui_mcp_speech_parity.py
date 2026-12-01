@@ -3,7 +3,7 @@ import pytest
 
 from test_mcp_speech_batch import PARTS, TEXT, serve_speech
 from test_ui_browser import NO_OVERFLOW, add_gateway, browser, go, live, problems, set_value  # noqa: F401
-from test_ui_section_limits import choose, ready, start
+from test_ui_section_limits import SERVICE, choose, ready, serve, start
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
 
@@ -33,3 +33,22 @@ def test_speech_common_model_voice_language_and_long_text_on_mobile(browser, liv
     assert result["values"]["edit"] == [PARTS[0], "nova"]
     assert calls == [{"text": part, "voice": "nova", "model": "second", "language": "en"} for part in PARTS]
     assert not problems(result), problems(result)
+
+
+def test_speech_model_controls_whether_a_reference_is_required(browser, live):
+    login = "speech-selected-model"
+    live.add_user(login)
+    tool = "speech_synthesize"
+    props = {key: {"type": "string"} for key in ("text", "reference_artifact_id", "reference_text")}
+    props.update(model={"type": "string", "enum": ["qwen3-tts", "f5-tts"], "default": "qwen3-tts",
+                        "x-studio-named-voice-model": "f5-tts"},
+                 engine={"type": "string", "enum": ["default", "clone"]},
+                 voice={"type": "string", "enum": ["alina"]})
+    serve(live.gw, {**SERVICE, tool: {"properties": props, "required": ["text"]}})
+    result = browser.drive(live.url + "/", [*start(login), *go("speech"), ("wait", ready(tool)), choose(tool),
+        ("eval", "qwen", "!document.querySelector('#speech-add-voice').hidden && document.querySelector('#speech-go').disabled"),
+        set_value("#chip-mcp-model", "f5-tts"),
+        ("eval", "f5", "document.querySelector('#speech-add-voice').hidden && document.querySelector('#chip-voice').value === 'alina'")],
+        width=320, mobile=True)
+    assert not result.get("failed"), result
+    assert result["values"]["qwen"] and result["values"]["f5"]

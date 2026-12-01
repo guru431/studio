@@ -31,8 +31,9 @@ import clock
 import images
 import upstream
 
-GATEWAY = {"whisperx": "large-v3", "gigaam": "gigaam-v3"}
-ASR_QUERY = {"diarize": "true", "word_timestamps": "true", "output_format": "json", "model": GATEWAY["whisperx"]}
+WHISPER_MODELS = {"whisperx": "large-v3", "whisper-small": "small"}
+ASR_QUERY = {"diarize": "true", "word_timestamps": "true", "output_format": "json"}
+GIGAAM_LIMIT = 600              # srvllm-asr-lite, /health limits.max_audio_sec
 LANGUAGES = ("ru", "en")         # язык распознавания; None — «Авто»
 LIMITS_TTL_SEC = 600
 LIMITS_TIMEOUT_SEC = 10
@@ -85,6 +86,8 @@ async def limits(conn, model: str) -> Limits:
     Сбой сети не кэшируется."""
     import transcripts                       # transcripts импортирует speech
     fallback = Limits(transcripts.DURATION_MAX)
+    if conn.kind == "srvllm" and model == "gigaam":
+        return Limits(GIGAAM_LIMIT)
     if not (conn.s06 or conn.kind == "srvllm"):
         return fallback
     key = (conn.id, conn.base_url)
@@ -232,7 +235,11 @@ async def transcribe(conn, model: str, audio: Path, mime: str, language: "str | 
                         data={"model": model, **_lang(language), "diarize": "true"},
                         files={"file": ("audio.mp3", data, mime)})
     elif conn.kind == "srvllm":
-        r = await _post(conn, f"{conn.base_url}/speech/asr?{urlencode({**_lang(language), **ASR_QUERY})}",
+        if model == "gigaam":
+            text = await _gigaam(conn, data, mime, "audio.mp3", language)
+            return _segments({"text": text})
+        query = urlencode({**_lang(language), **ASR_QUERY, "model": WHISPER_MODELS[model]})
+        r = await _post(conn, f"{conn.base_url}/speech/asr?{query}",
                         ASR_TIMEOUT_SEC, files={"audio_file": ("audio.mp3", data, mime)})
     else:
         url = f"{conn.base_url}/audio/transcriptions"
@@ -251,6 +258,14 @@ async def transcribe(conn, model: str, audio: Path, mime: str, language: "str | 
     return _segments(upstream.json_body(r))
 
 
+async def _gigaam(conn, data: bytes, mime: str, name: str, language: "str | None") -> str:
+    if language not in (None, "ru"):
+        raise SpeechError("GigaAM распознаёт только русский язык")
+    r = await _post(conn, f"{conn.base_url}/speech/lite/transcriptions", LITE_TIMEOUT_SEC,
+                    data={"model": "gigaam", "response_format": "json"}, files={"file": (name, data, mime)})
+    return _text(r)
+
+
 async def dictate(conn, model: str, data: bytes, mime: str, name: str, language: "str | None" = None) -> str:
     """Голосовой ввод: запись как есть (m4a iPhone, webm Chrome) — текст; `language` — как у `transcribe`."""
     if conn.s06:
@@ -261,11 +276,10 @@ async def dictate(conn, model: str, data: bytes, mime: str, name: str, language:
                         data={"model": model, "response_format": "json", **_lang(language)},
                         files={"file": (name, data, mime)})
     elif model == "gigaam":
-        r = await _post(conn, f"{conn.base_url}/speech/lite/transcriptions", LITE_TIMEOUT_SEC,
-                        data={"model": GATEWAY["gigaam"], "response_format": "json"}, files={"file": (name, data, mime)})
+        return await _gigaam(conn, data, mime, name, None)
     else:
         r = await _post(conn, f"{conn.base_url}/speech/transcriptions", ASR_TIMEOUT_SEC,
-                        data={"model": GATEWAY["whisperx"], **_lang(language), "response_format": "json"},
+                        data={"model": WHISPER_MODELS[model], **_lang(language), "response_format": "json"},
                         files={"file": (name, data, mime)})
     return _text(r)
 

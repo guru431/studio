@@ -4023,6 +4023,7 @@ globalThis.StudioEnglish = Object.freeze({
   "— Часть {0} (с {1}): собеседники пронумерованы заново —": "— Part {0} (from {1}): speaker numbering restarts —",
   "служба озвучки не вернула звук": "speech service returned no audio",
   "служба речи не ответила вовремя": "speech service timed out",
+  "GigaAM распознаёт только русский язык": "GigaAM supports Russian only",
   "служба речи недоступна: {0}": "speech service unavailable: {0}",
   "такой озвучки нет": "speech recording not found",
   "такого чата озвучки нет": "speech chat not found",

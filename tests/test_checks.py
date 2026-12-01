@@ -71,7 +71,8 @@ def test_gateway_check_reads_two_lists_and_spends_nothing(studio):
     assert models["flux"]["absent"] is True and "absent" not in models["snofs"]
     assert caps(models["wan"]) == {("video", "catalog")}
     assert caps(models["whisperx"]) == {("diarize", "catalog"), ("dictation", "catalog")}
-    assert caps(models["gigaam"]) == {("dictation_ru", "catalog")} and caps(models["qwen3-tts"]) == {("voices", "catalog")}
+    assert caps(models["gigaam"]) == {("transcribe", "catalog"), ("dictation_ru", "catalog")}
+    assert caps(models["qwen3-tts"]) == {("voices", "catalog")}
     assert caps(models["f5-tts"]) == {("voices", "catalog")}
     assert {("describe", "catalog"), ("translate", "catalog")} <= caps(models["gemma4-abl"])
     assert models["local-gemma-abl"]["context_length"] == 131072 and "other-x" in models

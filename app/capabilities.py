@@ -27,7 +27,8 @@ CATALOG_CAPS = {
     "fineview": ("generate", "edit", "mask", "seed"),
     "jib-moss": ("generate", "edit", "mask", "strength", "seed"),
     "whisperx": ("diarize", "dictation"),
-    "gigaam": ("dictation_ru",),
+    "whisper-small": ("diarize", "dictation"),
+    "gigaam": ("transcribe", "dictation_ru"),
     "qwen3-tts": ("voices",),
     "f5-tts": ("voices",),
 }

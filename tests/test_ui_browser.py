@@ -4884,6 +4884,7 @@ def test_transcribe_uploads_and_reads_by_speakers(browser, live, width):
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(),
         *go("settings"), ("wait", "document.querySelector('.settings-nav')"),
         *go("transcribe"), ("wait", "document.querySelector('#transcribe-add input')"),
+        ("wait", "document.querySelector('#tr-model').options.length === 3"), set_value('#tr-model', '1'),
         put_audio("#transcribe-add input", wav_of(1.0)),
         ("wait", "document.querySelectorAll('.tr-view .tr-turn').length === 2"),
         ("eval", "who", "[...document.querySelectorAll('.tr-view .tr-who')].map(e => e.textContent)"),
@@ -4899,6 +4900,7 @@ def test_transcribe_uploads_and_reads_by_speakers(browser, live, width):
     assert not r.get("failed"), r
     v = r["values"]
     assert v["who"] == ["Собеседник 1 · 00:00", "Собеседник 2 · 00:03"]
+    assert live.gw.asr_requests[-1].url.params["model"] == "small"
     assert "собеседников: 2" in v["meta"] and v["audio"] and "Звонок.wav" in v["item"]
     assert v["group"] == "Сегодня"                     # подпись дня — dayTitle ленты (с годом, если не текущий)
     assert v["copied"].startswith("Собеседник 1 · 00:00\nЗдравствуйте.")
@@ -4930,6 +4932,7 @@ def test_transcribe_retries_using_the_saved_recording(browser, live):
         ("eval", "audio", player), ("click", "#tr-retry"),
         ("wait", "!document.querySelector('#tr-retry-confirm').disabled"),
         ("eval", "choice", "document.querySelector('#tr-retry-model option').textContent"),
+        set_value('#tr-retry-model', '1'),
         ("click", "#tr-retry-confirm"),
         ("wait", f"{selected}?.dataset.id && {selected}.dataset.id !== window.original"),
         ("wait", "document.querySelectorAll('.tr-view .tr-turn').length === 2"),
@@ -4937,6 +4940,7 @@ def test_transcribe_retries_using_the_saved_recording(browser, live):
     assert not r.get("failed"), r
     assert r["values"]["audio"] == r["values"]["new_audio"]
     assert "WhisperX" in r["values"]["choice"]
+    assert live.gw.asr_requests[-1].url.params["model"] == "small"
     assert sum(p == "POST /api/transcripts" for p in r["sent"]) == 1
     assert not problems(r), problems(r)
 

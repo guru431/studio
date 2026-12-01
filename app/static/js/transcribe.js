@@ -56,7 +56,7 @@ import { dateTime } from './time.js';
 import { busyBlock, createPicker, keep, pickerList } from './feed.js';
 import { kick } from './jobs.js';
 import { shareDialog } from './chat-share.js';
-import { sectionMcp } from './mcp-sections.js';
+import { schemaLimits, sectionMcp } from './mcp-sections.js';
 import { modelLabel } from './settings.js';
 import { picker } from './picker.js';
 import { SPEECH_LANGUAGES, recordingName } from './mic.js';
@@ -173,6 +173,24 @@ function toolLanguages(prop, required) {
   return choices;
 }
 
+function nativeModels(section) {
+  return section.links.filter(link => link.connection.proxied).flatMap(({ connection, models }) =>
+    models.map(model => ({ connection_id: connection.id, model, label: `${modelLabel(model)} · ${connection.name}`,
+      language: connection.kind === 'srvllm' && model === 'gigaam' ? 'ru' : null })));
+}
+
+function modelOptions(prop, model) {
+  const declared = prop?.['x-studio-asr'];
+  const key = model || prop?.default;
+  if (!declared || !Object.hasOwn(declared, key)) return {};
+  const options = declared[key];
+  return { language: ['ru', 'en'].includes(options?.language) ? options.language : null,
+    diarization: options?.diarization,
+    max_seconds: Number.isSafeInteger(options?.max_seconds) && options.max_seconds > 0 ? options.max_seconds : null };
+}
+
+const mcpModels = prop => schemaLimits(prop)?.enum?.filter(value => typeof value === 'string' && value) || [];
+
 function when(ts) {
   return dateTime(ts, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
@@ -268,7 +286,24 @@ function build(view, ctx) {
     if (customLang.value.trim()) preferredLanguage = customLang.value.trim();
   });
   languagePick.wrap.hidden = !!ctx.hint;
-  mcp.control.after(languagePick.wrap, customLanguage, optionsToggle);
+  const modelSelect = el('select', { id: 'tr-model', 'aria-label': tr("Модель") });
+  const modelPick = picker(root, tr("Модель"), modelSelect);
+  modelPick.wrap.hidden = true;
+  let native = [], nativeDefault = null, nativeSelected = null;
+  const nativeSection = ctx.hint ? Promise.resolve(null) : api('GET', '/api/sections').then(({ sections }) =>
+    sections.find(section => section.id === 'transcribe'), () => null);
+  nativeSection.then(section => {
+    if (!section || !root.isConnected) return;
+    native = nativeModels(section);
+    nativeDefault = native.findIndex(item => item.connection_id === section.default?.connection_id
+      && item.model === section.default?.model);
+    if (!mcp.tool) paintMcp();
+  });
+  mcp.control.after(modelPick.wrap, languagePick.wrap, customLanguage, optionsToggle);
+  modelSelect.addEventListener('change', () => {
+    if (!mcp.tool) nativeSelected = modelSelect.value;
+    paintModelOptions();
+  });
 
   function panel(open) {
     root.classList.toggle('panel-open', open);
@@ -331,21 +366,38 @@ function build(view, ctx) {
       const { sections } = await api('GET', '/api/sections');
       if (!dialog.open || !dialog.isConnected) return;
       const section = sections.find(s => s.id === 'transcribe');
-      const native = section.links.filter(link => link.connection.proxied).flatMap(({ connection, models }) =>
-        models.map(id => ({ connection_id: connection.id, model: id, label: `${modelLabel(id)} · ${connection.name}` })));
-      choices = [...native, ...mcp.sources().map(choice => ({ ...choice, mcp: item.mcp?.server_id === choice.server_id
-        && item.mcp?.tool === choice.tool.name ? item.mcp : { server_id: choice.server_id, tool: choice.tool.name } }))];
+      choices = [...nativeModels(section), ...mcp.sources().flatMap(choice => {
+        const prop = choice.tool.schema.properties?.model;
+        const sameTool = item.mcp?.server_id === choice.server_id && item.mcp?.tool === choice.tool.name;
+        const old = sameTool ? item.mcp.arguments || {} : {};
+        const oldModel = prop?.['x-studio-asr'] && (old.engine === 'dictation' || ['dictation', 'gigaam-v3'].includes(old.model))
+          ? 'gigaam' : old.model ?? prop?.default;
+        const models = mcpModels(prop);
+        return (models.length ? models : [null]).map(id => {
+          const current = sameTool && (!id || id === oldModel);
+          const args = current ? { ...old } : {};
+          if (id) args.model = id;
+          if (prop?.['x-studio-asr']) delete args.engine;
+          return { ...choice, model: id, current, language: modelOptions(prop, id).language,
+            label: id ? `${modelLabel(id)} · ${choice.label}` : choice.label,
+            mcp: { server_id: choice.server_id, tool: choice.tool.name, arguments: args } };
+        });
+      })];
       if (!choices.length) {
         fail.textContent = tr("Выберите модель в настройках раздела «Звук».");
         return;
       }
       model.append(...choices.map((choice, index) => el('option', { value: String(index) }, choice.label)));
-      const selected = item.mcp ? choices.findIndex(choice => choice.mcp === item.mcp)
-        : choices.findIndex(choice => choice.connection_id === section.default?.connection_id && choice.model === section.default?.model);
-      model.selectedIndex = Math.max(0, selected);
+      const selected = item.mcp ? choices.findIndex(choice => choice.current)
+        : choices.findIndex(choice => choice.connection_id === item.connection_id && choice.model === item.model);
+      const defaultIndex = choices.findIndex(choice => choice.connection_id === section.default?.connection_id
+        && choice.model === section.default?.model);
+      model.selectedIndex = selected >= 0 ? selected : Math.max(0, defaultIndex);
       const paintRetryLanguage = () => {
-        const tool = choices[model.selectedIndex]?.tool;
-        const options = tool ? toolLanguages(tool.schema.properties?.language, tool.schema.required?.includes('language'))
+        const choice = choices[model.selectedIndex];
+        const tool = choice?.tool;
+        const options = choice?.language ? languageOptions(choice.language).filter(option => option.value === choice.language)
+          : tool ? toolLanguages(tool.schema.properties?.language, tool.schema.required?.includes('language'))
           .filter(option => !option.hasAttribute('data-custom')) : languageOptions(item.language || 'auto');
         if (tool?.schema.properties?.language?.type === 'string' && item.language
           && !options.some(option => option.value === item.language) && !tool.schema.properties.language.enum
@@ -662,7 +714,8 @@ function build(view, ctx) {
     }
     const speakers = item.speakers ? tr("собеседников: {0}", item.speakers) : tr("собеседники не разделены");
     nodes.push(el('p', { class: 'tr-meta muted small' },
-      [item.duration ? tr("длительность {0}", clock(item.duration)) : '', item.state === 'done' ? speakers : '', when(item.created)]
+      [item.model ? modelLabel(item.model) : '', item.duration ? tr("длительность {0}", clock(item.duration)) : '',
+        item.state === 'done' ? speakers : '', when(item.created)]
         .filter(Boolean).join(' · ')));
     const acts = el('div', { class: 'tr-acts' });
     if (item.state === 'done') {
@@ -784,7 +837,9 @@ function build(view, ctx) {
 
   function paintLanguage() {
     const schema = mcp.argument('language');
-    const choices = mcp.tool ? toolLanguages(schema, mcp.requires('language')) : languageOptions('auto');
+    const language = mcp.tool ? modelOptions(mcp.argument('model'), modelSelect.value).language : native[modelSelect.value]?.language;
+    const choices = language ? languageOptions(language).filter(option => option.value === language)
+      : mcp.tool ? toolLanguages(schema, mcp.requires('language')) : languageOptions('auto');
     const preferred = choices.find((option) => option.value === preferredLanguage)
       || choices.find((option) => !option.hasAttribute('data-custom')
         && languageCode(option.value) === languageCode(preferredLanguage));
@@ -801,12 +856,34 @@ function build(view, ctx) {
     paintBusy();
   }
 
+  function paintModelOptions() {
+    const diarization = modelOptions(mcp.argument('model'), modelSelect.value).diarization !== false;
+    for (const key of ['diarization', 'num_speakers']) {
+      const control = mcp.fields.querySelector(`[data-field="${key}"]`);
+      if (control) (control.closest('label') || control).hidden = !diarization;
+    }
+    optionsToggle.hidden = ![...mcp.fields.querySelectorAll('[data-field]')].some(control => {
+      const hidden = control.closest('[hidden]');
+      return !hidden || hidden === options;
+    });
+    if (optionsToggle.hidden) showOptions(false);
+    paintLanguage();
+  }
+
   function paintMcp() {
     toolbar.hidden = upload.hidden = record.hidden = !!ctx.hint && !mcp.tool;
     if (nativeHint) nativeHint.hidden = !!mcp.tool;
-    optionsToggle.hidden = !mcp.fields.querySelector('[data-field]');
+    const previous = modelSelect.value;
+    const prop = mcp.argument('model');
+    const choices = mcp.tool ? mcpModels(prop).map(id => [id, modelLabel(id)])
+      : native.map((entry, index) => [String(index), entry.label]);
+    modelSelect.replaceChildren(...choices.map(([id, label]) => el('option', { value: id }, label)));
+    const wanted = mcp.tool ? previous : nativeSelected ?? String(nativeDefault);
+    if (choices.some(([id]) => id === wanted)) modelSelect.value = wanted;
+    else if (choices.some(([id]) => id === prop?.default)) modelSelect.value = prop.default;
+    modelPick.wrap.hidden = choices.length < 2;
     showOptions(false);
-    paintLanguage();
+    paintModelOptions();
   }
 
   function paintBusy() {
@@ -814,17 +891,21 @@ function build(view, ctx) {
     record.disabled = !!meeting() || starting;
     optionsToggle.disabled = customLang.disabled = upload.disabled;
     langSelect.disabled = upload.disabled || langSelect.options.length < 2;
+    modelSelect.disabled = upload.disabled;
+    modelPick.sync();
     languagePick.sync();
   }
 
   /** Проверка до загрузки: записи, которые можно отправить; «не подходит» — в `error`, «частями» — в `checked`.
    * `seconds` — длительность, известная заранее (запись встречи: webm браузера её не называет). */
-  async function fit(files, seconds = null) {
+  async function fit(files, seconds, source, selected) {
     transfer.checking = true;
     paintBusy();
     try {
-      const limits = mcp.tool ? { max_seconds: mcp.maxSeconds,
-        total_max: TOTAL_MAX, total_slack: TOTAL_SLACK } : await api('GET', '/api/transcripts/limits').catch(() => null);
+      const query = selected ? `?${new URLSearchParams({ connection_id: selected.connection_id, model: selected.model })}` : '';
+      const modelLimit = modelOptions(mcp.argument('model'), source?.arguments.model).max_seconds;
+      const limits = source ? { max_seconds: Math.min(mcp.maxSeconds, modelLimit || Infinity),
+        total_max: TOTAL_MAX, total_slack: TOTAL_SLACK } : await api('GET', `/api/transcripts/limits${query}`).catch(() => null);
       if (!limits) return files;
       const ok = [], refused = [], parts = [];
       for (const file of files) {
@@ -864,9 +945,13 @@ function build(view, ctx) {
     if (transfer.checking || transfer.busy || mcp.busy) return false;
     error.textContent = checked.textContent = '';
     const tool = mcp.tool, server = mcp.serverId;
+    const model = mcp.argument('model');
+    const noDiarization = modelOptions(model, modelSelect.value).diarization === false;
     let source;
-    try { source = mcp.selection(); }
+    try { source = mcp.selection(noDiarization ? ['diarization', 'num_speakers'] : []); }
     catch (err) { error.textContent = words(err); return false; }
+    const selected = source ? null : native[modelSelect.value];
+    if (source && mcpModels(model).length && modelSelect.value) source.arguments.model = modelSelect.value;
     const option = langSelect.selectedOptions[0];
     let chosen = option?.hasAttribute('data-omit') ? undefined : langSelect.value;
     if (!customLanguage.hidden) {
@@ -877,9 +962,9 @@ function build(view, ctx) {
         return false;
       }
     }
-    const ok = await fit(files, seconds);
+    const ok = await fit(files, seconds, source, selected);
     if (!ok.length || tool !== mcp.tool || server !== mcp.serverId) return false;
-    const sent = await sendAll(ok, !source && chosen === 'auto' ? '' : chosen, source);
+    const sent = await sendAll(ok, !source && chosen === 'auto' ? '' : chosen, source, selected);
     return sent && ok.length === files.length;
   }
 
@@ -1082,6 +1167,7 @@ function build(view, ctx) {
       window.removeEventListener('beforeunload', unload);
       window.removeEventListener('focus', paintRestore);
       document.removeEventListener('studio-meeting', onMeeting);
+      modelPick.unmount();
       mcp.destroy();
       records.stop();
     },
@@ -1096,7 +1182,7 @@ function say(text) {
 
 /** Одна запись; null — принята, строка — отказ словами («Отменить загрузку» — тоже). `label` — «N из M» пачки,
  * `language` — язык распознавания (пусто — «Авто»). */
-function send(file, label, language, source) {
+function send(file, label, language, source, selected) {
   if (file.size > UPLOAD_MAX) return Promise.resolve(tr("Запись больше 1 ГиБ"));
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
@@ -1119,6 +1205,10 @@ function send(file, label, language, source) {
     xhr.setRequestHeader('x-studio-csrf', me.csrf);
     if (language) xhr.setRequestHeader('X-Studio-Language', encodeURIComponent(language));
     if (source) xhr.setRequestHeader('X-Studio-MCP', encodeURIComponent(JSON.stringify(source)));
+    if (selected) {
+      xhr.setRequestHeader('X-Studio-Connection', selected.connection_id);
+      xhr.setRequestHeader('X-Studio-Model-Encoded', encodeURIComponent(selected.model));
+    }
     xhr.upload.addEventListener('progress', (event) => {
       if (event.lengthComputable) show(Math.round(event.loaded * 100 / event.total));
     });
@@ -1143,7 +1233,7 @@ function send(file, label, language, source) {
       if (xhr.status === 423 && detail && detail.code === 'screen_locked' && hooks.locked) {
         settled = true;
         await hooks.locked();          // студия заперта (lock.js): та же запись — после отпирания
-        resolve(await send(file, label, language, source));
+        resolve(await send(file, label, language, source, selected));
         return;
       }
       finish(words((detail && detail.message) || (xhr.status ? tr("Ошибка сервера ({0})", xhr.status) : tr("Нет связи с сервером"))));
@@ -1159,12 +1249,12 @@ function send(file, label, language, source) {
 
 /** Несколько записей — по одной, пока сервер принимает (очередь transcripts.QUEUE_MAX); первая неудача или
  * «Отменить загрузку» останавливает пачку, не отправленные называются словами. true — приняты все. */
-async function sendAll(files, language, source) {
+async function sendAll(files, language, source, selected) {
   transfer.busy = true;
   transfer.note = '';
   let all = true;
   for (const [i, file] of files.entries()) {
-    const fail = await send(file, files.length > 1 ? tr("{0} из {1}", i + 1, files.length) : '', language, source);
+    const fail = await send(file, files.length > 1 ? tr("{0} из {1}", i + 1, files.length) : '', language, source, selected);
     if (fail === null) continue;
     all = false;
     const left = files.slice(i).map((f) => f.name);

@@ -158,7 +158,8 @@ export function extraFields(tool, shown, suffix = '') {
       }]);
     }
   }
-  box.values = () => Object.fromEntries(readers.map(([key, read]) => [key, read()]).filter(([, value]) => value !== undefined));
+  box.values = (omit = []) => Object.fromEntries(readers.filter(([key]) => !omit.includes(key))
+    .map(([key, read]) => [key, read()]).filter(([, value]) => value !== undefined));
   box.disable = (on) => {
     for (const control of controls) control.disabled = on;
     for (const pick of picks) pick.sync();
@@ -486,7 +487,11 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
   /** Поля выбранного инструмента вне `fields` раздела — заново при смене инструмента; «Студия» — без полей. */
   function paintFields() {
     extra?.destroy();
-    extra = picked() ? extraFields(picked().tool, fields, suffix) : null;
+    const tool = picked()?.tool;
+    const model = tool?.schema.properties?.model;
+    const shown = section === 'transcribe' && schemaLimits(model)?.enum?.some(value => typeof value === 'string' && value)
+      ? [...fields, 'model', ...(model['x-studio-asr'] ? ['engine'] : [])] : fields;
+    extra = tool ? extraFields(tool, shown, suffix) : null;
     extras.replaceChildren(...(extra ? [extra] : []));
     extra?.disable(busy());
   }
@@ -512,10 +517,10 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     loadHistory().catch(err => { if (!controller.signal.aborted) warn(words(err)); });
   });
   return { control, output, fields: extras, has, hasFile, run, clear,
-    selection() {
+    selection(omit) {
       const choice = picked();
       if (!choice) return null;
-      return { server_id: choice.server.id, tool: choice.tool.name, arguments: extra?.values() || {} };
+      return { server_id: choice.server.id, tool: choice.tool.name, arguments: extra?.values(omit) || {} };
     },
     sources() {
       return [...options].map(([key, { server, tool }]) => ({ key, tool, label: [...select.options]
