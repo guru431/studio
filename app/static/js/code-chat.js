@@ -237,7 +237,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     status.classList.toggle('muted', !error);
     status.textContent = message;
   }
-  const more = el('button', { type: 'button', id: 'code-more', class: 'btn btn-sm code-more', hidden: true },
+  const more = el('button', { type: 'button', id: 'code-more', class: 'btn btn-sm code-more', hidden: true, disabled: true },
     tr("Показать раньше"));
   const feed = el('div', { id: 'code-feed', class: 'code-feed' });
   const historyNotice = el('p', { id: 'code-history-notice', class: 'code-shared-note', role: 'status', hidden: true },
@@ -1658,6 +1658,13 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     await follow(response, own);
   }
 
+  function replaceHistory(page, serial) {
+    feed.replaceChildren(...messages(page.items));
+    renderedHistory = { serial, nodes: [...feed.children] };
+    start = Number.isInteger(page.start) ? page.start : 0;
+    more.hidden = start <= 0;
+  }
+
   /** История заново. true — сама открыла live или отправила Git-действие, false — готово без этого, undefined —
    * не загрузилась или её обогнала более новая загрузка. Первая удачная загрузка (opened) — даже если не
    * thenLive: первую обогнали (возвращение на экран) или она упала — запрашивает состояние сессии, без него
@@ -1670,9 +1677,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     const snapshot = thenLive && historyCache.get(historyKey);
     const cached = snapshot?.page;
     if (cached) {
-      feed.replaceChildren(...messages(cached.items));
+      replaceHistory(cached, snapshot.serial);
       paintChangedFiles();
-      renderedHistory = { serial: snapshot.serial, nodes: [...feed.children] };
       if (scroller) scroller.scrollTop = scroller.scrollHeight;
       const action = interactions;
       Promise.all([...pendingPaints]).then(() => {
@@ -1721,8 +1727,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     const unchanged = renderedHistory?.serial === serial && offset >= 0 && (offset === 0 || start < page.start)
       && renderedHistory.nodes.every((node, index) => feed.children[offset + index] === node);
     if (!unchanged) {
-      feed.replaceChildren(...messages(page.items));
-      renderedHistory = { serial, nodes: [...feed.children] };
+      replaceHistory(page, serial);
       if (tail) feed.append(tail);
     }
     paintChangedFiles();
@@ -1733,8 +1738,6 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     const lastUser = page.items?.findLast((m) => m.role === 'user');
     if (pending && page.total > pending.beforeTotal && lastUser?.text === pending.value) acknowledgeInput();
     if (!tail) turn = null;
-    if (!unchanged) start = Number.isInteger(page.start) ? page.start : 0;
-    more.hidden = start <= 0;
     if (thenLive) {
       if (settings) await settings;
       if (!settings || page.total === 0) await loadState();
@@ -1743,6 +1746,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     if (!alive || revision !== historyRevision) return;
     opened = true;
     attention = page.attention || null;
+    if (historyLoading) more.disabled = false;
     historyLoading = false;
     updateControls();
     host.dataset.loaded = '1';
@@ -2012,7 +2016,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   }
 
   async function fetchEarlier({ showStart = false } = {}) {
-    if (start <= 0) return false;
+    if (historyLoading || start <= 0) return false;
     more.disabled = true;
     const revision = historyRevision;
     nav.paint();
