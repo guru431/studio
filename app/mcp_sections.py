@@ -68,6 +68,7 @@ DISCOVERY_TIMEOUT = 8
 CHAT_PATHS = ("/v1/chat/completions", "/v1/messages")
 CHAT_IMAGE_URL_MAX = 12 << 20
 CHAT_IMAGE_TOTAL_MAX = 28 << 20
+CHAT_MAX_OUTPUT = 32768
 TICKET_AGE = 3 * 60 * 60
 JOB_ID = re.compile(r"job_[0-9a-f]{32}")
 ARTIFACT_ID = re.compile(r"art_[0-9a-f]{32}")
@@ -302,7 +303,19 @@ async def check_chat_model(uid, sid, model, *, attachments=False):
     return item, tool
 
 
-async def ask_chat(uid, sid, model, messages, *, attachment_server=None, sampling=None):
+def chat_reply(data: dict) -> tuple[str, str | None, dict]:
+    """Keep the original output, termination and usage from an OpenAI-shaped MCP result."""
+    choices = data.get("choices")
+    choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    message = choice.get("message")
+    text = message.get("content") if isinstance(message, dict) else None
+    ending = choice.get("finish_reason")
+    usage = data.get("usage")
+    return (text if isinstance(text, str) else result_text(data), ending if isinstance(ending, str) else None,
+            usage if isinstance(usage, dict) else {})
+
+
+async def ask_chat(uid, sid, model, messages, *, attachment_server=None, sampling=None, continuing=False):
     item, tool = await check_chat_model(uid, sid, model, attachments=attachment_server is not None)
     if attachment_server is not None and attachment_server != (item["url"], mcp_sources.stamp(item["secret_enc"])):
         raise mcp.refused("Подключение MCP изменилось — отправьте запрос заново", "changed")
@@ -311,6 +324,18 @@ async def ask_chat(uid, sid, model, messages, *, attachment_server=None, samplin
     if max(images, default=0) > CHAT_IMAGE_URL_MAX or sum(images) > CHAT_IMAGE_TOTAL_MAX:
         raise mcp.refused("Фото превышают предел модели MCP", "too_large", 413)
     overrides = {key: sampling[key] for key in chat_sampling(tool) if sampling and key in sampling}
+    properties = tool["schema"].get("properties", {})
+    max_tokens = properties.get("max_tokens")
+    limits = field_limits(max_tokens)
+    if limits and max_tokens.get("type") == "integer" and limits["max"] is not None and limits["enum"] is None:
+        budget = min(math.floor(limits["max"]), CHAT_MAX_OUTPUT)
+        if budget >= max(limits["min"] or 1, 1):
+            overrides["max_tokens"] = budget
+    effort = properties.get("reasoning_effort")
+    if continuing and isinstance(effort, dict) and effort.get("type") == "string":
+        choices = effort.get("enum")
+        if isinstance(choices, list) and "none" in choices:
+            overrides["reasoning_effort"] = "none"
     check_bounds(tool, overrides)
     session = mcp.Session(item, uid=uid)
     try:
@@ -323,14 +348,14 @@ async def ask_chat(uid, sid, model, messages, *, attachment_server=None, samplin
         data = result.get("structuredContent")
         job_id = data.get("id") if isinstance(data, dict) else None
         if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
-            return result_text(data) if isinstance(data, dict) else first_text(result)
+            return chat_reply(data) if isinstance(data, dict) else (first_text(result, RESULT_MAX), None, {})
         args = {"job_id": job_id}
         while True:
             status = (await call(session, "job_status", args)).get("structuredContent")
             if isinstance(status, dict) and status.get("status") == "completed":
                 reply = (await call(session, "job_result", args)).get("structuredContent")
                 value = reply.get("result") if isinstance(reply, dict) else None
-                return result_text(value) if isinstance(value, dict) else ""
+                return chat_reply(value) if isinstance(value, dict) else ("", None, {})
             if not isinstance(status, dict) or status.get("status") not in ACTIVE:
                 error = status.get("error") if isinstance(status, dict) else None
                 words = clean_text(error.get("message"), 600) if isinstance(error, dict) else ""

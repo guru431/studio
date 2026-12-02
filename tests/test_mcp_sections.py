@@ -846,6 +846,46 @@ def test_chat_model_uses_mcp_and_saves_normal_conversation(studio):
     assert [m["content"] for m in sent[-3:]] == ["hello", "Reply from MCP", "follow-up"]
 
 
+@pytest.mark.parametrize("completion, status", [
+    pytest.param("}</style></html>", "done", id="continuation"),
+    pytest.param("x" * 60_001 + "}</style></html>", "done", id="long-continuation"),
+    pytest.param("", "error", id="empty-continuation"),
+])
+def test_chat_mcp_preserves_and_continues_truncated_output(studio, completion, status):
+    sid = add(studio)
+    partial = "<html><style>body{"
+    replies = iter([(partial, "length"), (completion, "stop")])
+    calls = service(studio.gw, catalogs=True,
+                    chat_sampling={"max_tokens": {"type": "integer", "minimum": 1, "maximum": 16000},
+                                   "reasoning_effort": {"type": "string", "enum": ["none", "high"]}},
+                    catalog_results={"llm_ask": {"id": JOB}, "job_status": {"status": "completed"}})
+    original = studio.gw.on["/mcp"]
+
+    async def upstream(request):
+        body = json.loads(request.content)
+        if body.get("params", {}).get("name") != "job_result":
+            return await original(request)
+        text, ending = next(replies)
+        result = {"choices": [{"message": {"content": text}, "finish_reason": ending}],
+                  "usage": {"prompt_tokens": 10, "completion_tokens": 12}}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"],
+                                         "result": {"structuredContent": {"result": result}}})
+
+    studio.gw.on["/mcp"] = upstream
+    opened = studio.c.post("/api/chats", json={"mcp_model_sid": sid, "model": "chat-b"})
+    assert opened.status_code == 201
+    path = "/api/chats/" + opened.json()["id"]
+    assert studio.c.post(path + "/turns", json={"text": "Build an HTML page"}).status_code == 200
+    answer = studio.c.get(path).json()["messages"][-1]
+    assert answer["status"] == status
+    assert answer["content"] == partial + (completion or "\n\n[ответ обрезан пределом длины модели]")
+    assert answer["usage"] == {"in": 20, "out": 24}
+    first, follow_up = [args for name, args in calls if name == "llm_ask"]
+    assert first["max_tokens"] == follow_up["max_tokens"] == 16000
+    assert "reasoning_effort" not in first and follow_up["reasoning_effort"] == "none"
+    assert follow_up["messages"][-2]["content"] == partial
+
+
 def test_chat_mcp_sends_only_advertised_sampling_overrides(studio):
     sid = add(studio)
     calls = service(studio.gw, catalogs=True, chat_sampling={"temperature": {"type": "number", "maximum": 1}})
@@ -858,6 +898,7 @@ def test_chat_mcp_sends_only_advertised_sampling_overrides(studio):
     assert "Reply from MCP" in studio.c.post(path + "/turns", json={"text": "hello"}).text
     sent = [args for name, args in calls if name == "llm_ask"][-1]
     assert sent["temperature"] == 0 and "top_p" not in sent
+    assert "max_tokens" not in sent
     assert studio.c.patch(path, json={"sampling": None}).json()["sampling"] == {}
     assert "Reply from MCP" in studio.c.post(path + "/turns", json={"text": "again"}).text
     assert "temperature" not in [args for name, args in calls if name == "llm_ask"][-1]
