@@ -997,7 +997,14 @@ function connectionAccess(host, conn) {
 function sharedModelsBlock(host) {
   const title = tr("Общие API моделей");
   const manage = button(tr("Настроить общие модели"), { class: 'btn', id: 'admin-shared-models' }, () => {
-    const box = el('div', {});
+    const mcp = button(tr("Модели и инструменты MCP"), { class: 'btn-link shared-models-mcp' }, () => {
+      const heading = host.querySelector('#admin-shared-mcp h2');
+      heading.tabIndex = -1;
+      dialog.close();
+      heading.focus();
+      heading.scrollIntoView({ block: 'start' });
+    });
+    const box = el('div', { class: 'shared-models-body' }, mcp);
     const dialog = openDialog(host, { id: 'shared-models-dialog', title, body: [box], cancelText: tr("Закрыть") });
     const view = settingsView(dialog, { sections: '/api/admin/shared/sections', connections: '/api/admin/shared/connections',
       section: 'chat', shared: true, profiles: true, onChange: () => loadMe().catch(() => null),

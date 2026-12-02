@@ -1510,7 +1510,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
 
   const accountGroups = accountIds.map((id) => ({ id, name: names[id], members: [id] }));
   for (const [title, list] of [[tr("Разделы"), sectionGroups], [tr("Учётка"), accountGroups]]) {
-    nav.append(el('h2', { class: 'settings-group' }, title));
+    if (!shared) nav.append(el('h2', { class: 'settings-group' }, title));
     for (const { id, name, members: [first] } of list) {
       const link = el('a', { href: `#/settings/${first}`, 'data-section': id }, name);
       if (!hash) {
@@ -1566,7 +1566,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
       const items = direct && !conn.proxied && !conn.dropped ? await modelsOf(conn)
         : (await api('GET', `${base}/${s.id}/links/${conn.id}/found`)).items;
       found.set(`${s.id}:${conn.id}`, items);
-      say(note, items.length ? tr("Найдено моделей: {0}", items.length) : tr("Сервис не назвал ни одной модели"));
+      say(note, shared ? '' : items.length ? tr("Найдено моделей: {0}", items.length) : tr("Сервис не назвал ни одной модели"));
     } catch (err) {
       say(note, words(err), 'error');
     }
@@ -1737,11 +1737,15 @@ export function settingsView(host, { sections: base, connections: connBase, sect
         onToggle: (open) => (open ? opened.add(key) : opened.delete(key)) }) : null;
     const checkButton = direct && !inherited ? button(tr("Проверить"), { class: 'btn btn-sm link-check', disabled: busy },
       () => runCheck(s, conn)) : null;
+    const refreshLabel = tr("Обновить модели");
+    const refreshButton = shared && link.catalog ? null : button(shared ? tr("Обновить") : refreshLabel,
+      { class: 'btn btn-sm link-refresh', 'aria-label': refreshLabel, title: refreshLabel }, () => refresh(s, conn));
     let manual = null;
     if (shared && !link.catalog) {
       const model = el('input', { class: 'input', name: 'model', maxlength: '200', autocomplete: 'off', required: true,
         placeholder: tr("ID модели"), 'aria-label': tr("ID модели") });
-      manual = el('form', { class: 'row' }, model, button(tr("Добавить модель"), { class: 'btn btn-sm', type: 'submit' }));
+      manual = el('form', { class: 'row link-manual' }, model,
+        button(tr("Добавить модель"), { class: 'btn btn-sm', type: 'submit' }));
       manual.addEventListener('submit', async event => {
         event.preventDefault();
         const id = model.value.trim();
@@ -1752,6 +1756,11 @@ export function settingsView(host, { sections: base, connections: connBase, sect
         finally { submit.disabled = false; }
       });
     }
+    const source = link.catalog ? tr("Встроенный каталог") : tr("Список из API");
+    const summary = shared ? el('p', { class: 'link-model-summary muted small' },
+      known ? tr("Выбрано: {0} · API вернуло: {1}", link.models.length, known.length)
+        : link.catalog ? tr("Выбрано: {0} из {1}", link.models.length, names.length)
+          : tr("Выбрано: {0} · загрузите список из API", link.models.length)) : null;
     return el('li', { class: 'link', 'data-conn': String(conn.id) },
       el('div', { class: 'link-head' },
         el('div', { class: 'link-main' },
@@ -1760,17 +1769,18 @@ export function settingsView(host, { sections: base, connections: connBase, sect
           el('span', { class: 'link-hint' },
             conn.cleaner ? el('span', { class: 'tag' }, tr("Cleaner (своя учётка Cleaner)")) : null,
             inherited ? el('span', { class: 'tag server' }, tr("Общее подключение")) : null,
+            shared ? el('span', { class: 'tag server link-source' }, source) : null,
             conn.routed ? el('span', { class: 'tag server link-routed' }, tr("через Cleaner"))
-              : inherited ? null : el('span', { class: `tag${conn.proxied ? ' server' : ''}` }, conn.proxied ? tr("через сервер") : tr("из браузера")),
+              : inherited || shared ? null : el('span', { class: `tag${conn.proxied ? ' server' : ''}` },
+                conn.proxied ? tr("через сервер") : tr("из браузера")),
             conn.profile_set && s.id === 'chat' ? el('span', { class: 'tag link-profile-set' }, tr("профиль")) : null,
-            inherited ? null : tr(" ключ {0}", message(conn.token_hint)))),
-        inherited ? null : el('div', { class: 'link-buttons' }, checkButton,
-          button(tr("Обновить модели"), { class: 'btn btn-sm link-refresh' }, () => refresh(s, conn)),
+            inherited ? null : el('span', {}, tr(" ключ {0}", message(conn.token_hint))))),
+        inherited ? null : el('div', { class: 'link-buttons' }, checkButton, refreshButton,
           // общее подключение в панели администратора: кому из учёток оно доступно (группы, access.py)
           shared && access ? button(tr("Доступ"), { class: 'btn btn-sm link-access' }, () => access(conn)) : null, menu)),
       passport, inherited ? null : actions,
-      inherited && conn.cleaner_locked ? el('p', { class: 'muted small link-cleaner-note' }, cleanerLocked()) : null, search,
-      names.length ? box : el('p', { class: 'muted small' }, inherited ? tr("Нет доступных моделей")
+      inherited && conn.cleaner_locked ? el('p', { class: 'muted small link-cleaner-note' }, cleanerLocked()) : null, summary, search,
+      names.length ? box : shared ? null : el('p', { class: 'muted small' }, inherited ? tr("Нет доступных моделей")
         : tr("Нажмите «Обновить модели» и отметьте нужные")), manual);
   }
 
@@ -1821,11 +1831,13 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     if (cleaner) s = { ...s, links: s.links.filter((l) => l.connection.cleaner) };
     const list = el('ul', { class: 'links' }, ...(s.links.length ? s.links.map((l) => linkCard(s, l))
       : [el('li', { class: 'muted' }, tr("В разделе пока нет подключений"))]));
+    const add = button(cleaner ? tr("+ Подключить Cleaner") : tr("+ Адрес для раздела"),
+      { class: 'btn', id: cleaner ? `cleaner-add-${s.id}` : 'link-add' }, () => addLink(s, cleaner));
+    const title = el('h2', {}, names[s.id]);
     return el('section', { class: 'block section-panel', 'data-section': s.id },
-      el('h2', {}, names[s.id]), list,
-      el('div', { class: 'row' }, button(cleaner ? tr("+ Подключить Cleaner") : tr("+ Адрес для раздела"),
-        { class: 'btn', id: cleaner ? `cleaner-add-${s.id}` : 'link-add' }, () => addLink(s, cleaner))),
-      cleaner ? el('a', { class: 'small', href: `#/settings/${s.id}` }, tr("Все модели раздела")) : note);
+      ...(shared ? [el('div', { class: 'block-head' }, title, add), note, list]
+        : [title, list, el('div', { class: 'row' }, add),
+          cleaner ? el('a', { class: 'small', href: `#/settings/${s.id}` }, tr("Все модели раздела")) : note]));
   }
 
   function renderDictation() {

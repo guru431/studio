@@ -555,6 +555,34 @@ def test_mixed_gateway_models_use_the_services_declaration(studio):
     assert all(name != "llm_ask" for name, _ in calls)
 
 
+def test_vllm_chat_catalog_excludes_models_from_inactive_profiles(studio):
+    sid = add(studio)
+    active = ["qwen-27b", "qwen-flash-next"]
+    fast = "qwen-27b-fast"
+    inactive = ["qwen3.8-27b-abl", "qwen3.8-27b-abl-fast"]
+    runtime = {"service": "vllm", "gateway_path": "/v1/messages", "names": [active[0], inactive[0]]}
+    calls = service(studio.gw, catalogs=True, catalog_results={
+        "models_list": {"data": [{"id": name} for name in [*active, fast, *inactive, "emb-ru"]]},
+        "services_list": {"declarations": {"llm": {"object": "limits", "services": [
+            runtime,
+            {"service": "embeddings", "gateway_path": "/v1/embeddings", "names": ["emb-ru"]},
+        ]}}},
+    })
+    previous = {"mcp_model_sid": sid, "model": inactive[-1]}
+    created = studio.c.post("/api/chats", json=previous)
+    assert created.status_code == 201
+    path = f"/api/chats/{created.json()['id']}"
+    runtime["names"] = active
+
+    catalog = studio.c.get("/api/mcp-tools/chat").json()["items"][0]
+    assert catalog["models"] == [*active, fast]
+    r = studio.c.post(path + "/turns", json={"text": "hello"})
+    assert r.status_code == 409 and "Выберите другую модель" in r.json()["detail"]["message"]
+    assert all(name != "llm_ask" for name, _ in calls)
+    assert studio.c.patch(path, json={**previous, "model": fast}).status_code == 200
+    assert "Reply from MCP" in studio.c.post(path + "/turns", json={"text": "hello"}).text
+
+
 @pytest.mark.parametrize(("model_schema", "expected"), [
     ({"type": "string"}, ["confirmed", "default"]),
     ({"type": "string", "enum": ["allowed", "embedding"]}, ["allowed"]),
