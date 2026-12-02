@@ -257,6 +257,8 @@ globalThis.StudioEnglish = Object.freeze({
   "общий API моделей — через сервер по адресу из списка разрешённых, кроме Cleaner": "Shared model APIs must use an allowlisted address. Cleaner uses personal connections.",
   "Адрес общего MCP — без строки запроса. Передайте ключ в токене или HTTP-заголовке": "Use a shared MCP address without a query string. Enter the key as a token or HTTP header.",
   "Модель диалога изменилась — отправьте запрос заново": "The chat model changed. Send the request again.",
+  "Диалог изменился — повторите настройку": "The chat changed. Apply the setting again.",
+  "Модель MCP не объявляет поддержку инструментов": "This MCP model does not advertise tool support.",
   "общее подключение «{0}» ответило HTTP {1} — обратитесь к администратору": "Shared connection “{0}” returned HTTP {1}. Contact your administrator.",
   "Добавить MCP": "Add MCP",
   "MCP агентов": "Agent MCP",

@@ -87,12 +87,12 @@ class ToolError(Exception):
     """Неудача инструмента; args[0] — слова для человека (без ключей и ответов сервиса)."""
 
 
-def tools_for(conn: "Connection | None", has_key: bool) -> list[str]:
+def tools_for(conn: "Connection | None", has_key: bool, *, mcp_model: bool = False) -> list[str]:
     """Виды инструментов, которые ход диалога даст модели: только путь через сервер (`conn.proxied`, как
     `via` в chat.create_turn) и только с ключом Exa — без ключа ни одного, и YouTube тоже (решение владельца
     2026-10-21). Флажок администратора «Веб и внешние MCP — только через Cleaner» — только ходу через Cleaner
     (`cleaner_route.web_allowed`)."""
-    if conn is None or not conn.proxied or not has_key or not cleaner_route.web_allowed(conn):
+    if not (mcp_model or (conn is not None and conn.proxied)) or not has_key or not cleaner_route.web_allowed(conn):
         return []
     return list(KINDS)
 

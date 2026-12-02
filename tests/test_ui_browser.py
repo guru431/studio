@@ -1519,6 +1519,7 @@ def test_chat_reasoning_switch_and_thinking_line(browser, live):
             ("wait", "document.querySelector('#model-chip').textContent.includes('local-gemma-abl')"),
             ("wait", f"{THINK_TOGGLE} && !{THINK_TOGGLE}.hidden"),
             ("eval", "before", toggle),
+            ("click", "#think-toggle"), ("wait", f"{THINK_TOGGLE}.getAttribute('aria-pressed') === 'false'"),
             ("click", "#think-toggle"), ("wait", f"{THINK_TOGGLE}.getAttribute('aria-pressed') === 'true'"),
             ("click", "#web-toggle"), ("wait", f"{WEB_TOGGLE}.getAttribute('aria-pressed') === 'true'"),
             ("eval", "note", "document.querySelector('#web-note').textContent"),
@@ -1546,7 +1547,7 @@ def test_chat_reasoning_switch_and_thinking_line(browser, live):
         live.gw.chat_script = []
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["before"] == [False, "false", "Рассуждение"]
+    assert v["before"] == [False, "true", "Рассуждение"]
     assert v["note"] == "С рассуждением модель реже ищет в интернете"
     assert v["busy"].startswith("Думает… ") and v["busy"].endswith(" сСчитаю "), v["busy"]
     img = "Считаю <img src=x onerror=alert(1)>"
@@ -1596,7 +1597,7 @@ def test_chat_reasoning_and_internet_show_one_spinner_at_a_time(browser, live, m
             *open_new_chat(),
             ("wait", "document.querySelector('#model-chip').textContent.includes('local-gemma-abl')"),
             ("wait", f"{THINK_TOGGLE} && !{THINK_TOGGLE}.hidden && {WEB_TOGGLE} && !{WEB_TOGGLE}.disabled"),
-            ("click", "#think-toggle"), ("wait", f"{THINK_TOGGLE}.getAttribute('aria-pressed') === 'true'"),
+            ("wait", f"{THINK_TOGGLE}.getAttribute('aria-pressed') === 'true'"),
             ("click", "#web-toggle"), ("wait", f"{WEB_TOGGLE}.getAttribute('aria-pressed') === 'true'"),
             ("type", "#chat-input", f"Перескажи ролик {CANON}"), ("press", "Enter"),    # ролик — только из переписки
             ("wait", f"{LAST_ANSWER}?.querySelector('.web-badge.busy')?.textContent.startsWith('▶ Субтитры:')"),
@@ -1633,7 +1634,8 @@ def test_chat_thinking_without_text_while_the_switch_is_off(browser, live):
         r = browser.drive(live.url + "/", [*signin("dreamer"), ("wait", READY), add_gateway(),
             *go("settings"), ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(),
             ("wait", "document.querySelector('#model-chip').textContent.includes('local-gemma-abl')"),
-            ("wait", f"{THINK_TOGGLE} && !{THINK_TOGGLE}.hidden && {THINK_TOGGLE}.getAttribute('aria-pressed') === 'false'"),
+            ("wait", f"{THINK_TOGGLE} && !{THINK_TOGGLE}.hidden && {THINK_TOGGLE}.getAttribute('aria-pressed') === 'true'"),
+            ("click", "#think-toggle"), ("wait", f"{THINK_TOGGLE}.getAttribute('aria-pressed') === 'false'"),
             ("type", "#chat-input", "Привет"), ("press", "Enter"),
             ("wait", f"{LAST_ANSWER}?.querySelector('.think.busy .think-sec')?.textContent.startsWith('Думает… ')"),
             ("eval", "busy", busy),
@@ -1671,8 +1673,7 @@ def test_chat_thinking_text_opens_from_the_keyboard_and_stays_open(browser, live
         r = browser.drive(live.url + "/", [*signin("opener"), ("wait", READY), add_gateway(),
             *go("settings"), ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(),
             ("wait", "document.querySelector('#model-chip').textContent.includes('local-gemma-abl')"),
-            ("wait", f"{THINK_TOGGLE} && !{THINK_TOGGLE}.hidden"),
-            ("click", "#think-toggle"), ("wait", f"{THINK_TOGGLE}.getAttribute('aria-pressed') === 'true'"),
+            ("wait", f"{THINK_TOGGLE} && !{THINK_TOGGLE}.hidden && {THINK_TOGGLE}.getAttribute('aria-pressed') === 'true'"),
             ("type", "#chat-input", "Сколько будет 17×23?"), ("press", "Enter"),
             ("wait", f"{LAST_ANSWER}?.querySelector('.think.busy .think-text')?.textContent === 'Считаю.'"),
             ("eval", "closed", attrs),

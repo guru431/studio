@@ -262,7 +262,8 @@ def test_answer_with_parts_outlives_1800_seconds_and_a_part_has_its_own_limit(st
 def test_looping_reasoning_stops_the_part_and_the_answer_goes_on(studio):
     """Ревью, п. 1: рассуждение круга части не хранится и не идёт на страницу, но сверх STRAY_MAX (кнопка
     выключена) или REASONING_MAX — ошибка части, а не 1800 с на карте; ход отвечает дальше."""
-    cid, sid = parts_chat(studio)                    # локальная модель: кнопка «Рассуждение» выключена
+    cid, sid = parts_chat(studio)
+    assert studio.c.patch(f"/api/chats/{cid}", json={"thinking": False}).json()["thinking"] is False
     studio.gw.chat_script = [{"tool_calls": [part()]}, {"reasoning": ["thought" * 100] * 3, "text": ["не дойдёт"]},
                              ["Готово"]]
     events = sse(turn(studio, cid, "Задача", skill_id=sid))

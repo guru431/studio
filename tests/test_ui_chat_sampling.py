@@ -1,8 +1,12 @@
 """Compact response settings in the composer for API and MCP models."""
+import httpx
 import pytest
 
+import capabilities
+import upstream
 from test_mcp_sections import service
-from test_ui_browser import ANSWERED, API, NO_OVERFLOW, READY, add_gateway, browser, go, live, open_new_chat, problems
+from test_ui_browser import ANSWERED, API, EXA_KEY_SET, NO_OVERFLOW, READY, add_cloud, add_gateway, browser, go, live
+from test_ui_browser import open_new_chat, problems
 from test_ui_browser import reload_page, set_value, signin
 from test_ui_section_limits import start
 
@@ -63,4 +67,40 @@ def test_composer_sampling_shows_the_mcp_models_declared_fields(browser, live, m
     assert result["values"]["topPHidden"]
     (args,) = [args for tool, args in calls if tool == "llm_ask"]
     assert args["temperature"] == 0.4 and "top_p" not in args
+    assert not problems(result), problems(result)
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_model_controls_match_when_switching_from_api_to_mcp(browser, live, monkeypatch, width):
+    login = f"parity-{width}"
+    live.add_user(login)
+    monkeypatch.setitem(capabilities.PROFILES, httpx.URL(live.cloud.base_url).host, "openai")
+    is_allowed = upstream.is_allowed
+    monkeypatch.setattr(upstream, "is_allowed", lambda url: url == live.cloud.base_url or is_allowed(url))
+    calls = service(live.gw, catalogs=True, monkeypatch=monkeypatch,
+                    chat_sampling={"tools": {"type": "array"},
+                                   "reasoning_effort": {"type": "string", "enum": ["low", "medium", "high"]}},
+                    catalog_results={"models_list": {"data": [{"id": "cloud-chat", "mode": "chat"}]}})
+    controls = "['web-toggle', 'mcp-toggle', 'effort-chip'].every(id => document.getElementById(id)?.hidden === false)"
+    button = '.model-option[data-mcp][data-model=cloud-chat]'
+    open_menu = [("click", "#model-chip"), ("wait", "document.querySelector('#model-menu:popover-open')")]
+    result = browser.drive(live.url + "/", [*start(login), add_cloud(live.cloud), ("eval", "exa", EXA_KEY_SET),
+        *go("settings"), ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(width == 320),
+        ("wait", controls), ("eval", "apiFits", NO_OVERFLOW),
+        ("wait", "performance.getEntriesByType('resource').some(e => e.name.endsWith('/api/mcp-tools/chat'))"),
+        *open_menu,
+        ("wait", f"document.querySelector({button!r})"), ("click", button),
+        ("wait", f"{controls} && document.querySelector('#model-chip').title.includes('MCP')"),
+        ("eval", "mcpFits", NO_OVERFLOW),
+        ("click", "#web-toggle"), ("click", "#effort-chip"), ("wait", "document.querySelector('#effort-menu:popover-open')"),
+        ("click", "#effort-menu [data-effort=high]"),
+        ("type", "#chat-input", "MCP answer"), ("click", "#send"), ("wait", ANSWERED),
+        *reload_page(), ("wait", f"{ANSWERED} && {controls}"),
+        ("eval", "kept", "['effort-chip','web-toggle'].every(id => document.getElementById(id).getAttribute('aria-pressed') === 'true')"),
+    ], width=width, mobile=width == 320)
+    assert not result.get("failed"), result
+    assert all(result["values"][key] for key in ("apiFits", "mcpFits", "kept"))
+    (args,) = [args for name, args in calls if name == "llm_ask"]
+    assert args["reasoning_effort"] == "high"
+    assert "web_search" in {spec["function"]["name"] for spec in args["tools"]}
     assert not problems(result), problems(result)

@@ -186,7 +186,7 @@ def source_off() -> bool:
 def vectors_for(conn) -> bool:
     """Векторы и переранжирование в ходе диалога: диалог через Cleaner (`conn.routed`) внешнему источнику текста не
     отдаёт — ни запроса, ни кусков на переранжирование, ни своих больших вложений; внутренний источник — можно."""
-    if not conn.routed:
+    if conn is None or not conn.routed:
         return True
     found = _source_conn()
     return found is None or not cleaner_route.is_external(found[1])

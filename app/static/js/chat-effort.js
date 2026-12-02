@@ -10,16 +10,17 @@ import { el } from './ui.js';
 
 const LEVELS = () => [[null, tr("Как у модели")], ['low', tr("Низкий")], ['medium', tr("Средний")], ['high', tr("Высокий")]];
 
-/** `current()` — 'low' | 'medium' | 'high' | null; `offered()` — уровень выбирается; `choose(level)` — Promise;
+/** `current()` — 'low' | 'medium' | 'high' | null; `offered()` — доступные уровни; `choose(level)` — Promise;
  * `failed(err)` — отказ. Ответ — { chip, menu, paint(), close() }. */
 export function effortChooser({ current, offered, choose, failed = () => {} }) {
   const level = el('span', { class: 'effort-level' });
   const chip = el('button', { type: 'button', id: 'effort-chip', class: 'chip ctl-chip effort-chip', 'aria-haspopup': 'menu',
     title: tr("Уровень рассуждения"), hidden: true }, icon('bulb'), el('span', { class: 'toggle-word' }, tr("Рассуждение")), level);
   const menu = el('div', { id: 'effort-menu', class: 'effort-menu', role: 'menu', 'aria-label': tr("Уровень рассуждения") });
+  const choices = () => LEVELS().filter(([value]) => value === null || offered().includes(value));
   const selection = (levels) => levels.find(([value]) => value === current()) || levels[0];
   const popup = popupMenu(chip, menu, { side: 'above', fill: (close) => {
-    const levels = LEVELS();
+    const levels = choices();
     const [chosen] = selection(levels);
     const items = levels.map(([value, name]) => menuItem(name, { radio: true, checked: chosen === value,
       attrs: { class: 'effort-option', 'data-effort': value || 'default' }, onSelect: async () => {
@@ -35,8 +36,8 @@ export function effortChooser({ current, offered, choose, failed = () => {} }) {
   } });
 
   function paint() {
-    chip.hidden = !offered();
-    const [now, name] = selection(LEVELS());
+    chip.hidden = !offered().length;
+    const [now, name] = selection(choices());
     level.textContent = name;
     chip.setAttribute('aria-label', tr("Уровень рассуждения: {0}", name));
     chip.setAttribute('aria-pressed', String(!!now));
