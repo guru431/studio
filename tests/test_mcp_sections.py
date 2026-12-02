@@ -846,6 +846,60 @@ def test_chat_model_uses_mcp_and_saves_normal_conversation(studio):
     assert [m["content"] for m in sent[-3:]] == ["hello", "Reply from MCP", "follow-up"]
 
 
+def test_chat_mcp_runs_studio_tools_and_forwards_reasoning(studio):
+    sid = add(studio)
+    calls = service(studio.gw, catalogs=True,
+                    chat_sampling={"tools": {"type": "array"},
+                                   "reasoning_effort": {"type": "string", "enum": ["low", "medium", "high"]}},
+                    catalog_results={"internal_action": {"text": "Result from the tool"}})
+    original = studio.gw.on["/mcp"]
+
+    async def upstream(request):
+        body = json.loads(request.content)
+        params = body.get("params", {})
+        if params.get("name") != "llm_ask":
+            return await original(request)
+        args = params["arguments"]
+        calls.append(("llm_ask", args))
+        last = args["messages"][-1]
+        if last.get("tool_call_id") == "ask-test":
+            assert json.loads(last["content"]) == {"question": "Which option?", "answer": "First"}
+            message, ending = {"content": "Answer using the tool"}, "stop"
+        elif last.get("tool_call_id") == "web-test":
+            assert args["messages"][-2]["tool_call_id"] == "call-test"
+            assert "Result from the tool" in args["messages"][-2]["content"]
+            assert "Download Python" in last["content"]
+            message, ending = {"content": None, "tool_calls": [{"id": "ask-test", "type": "function",
+                "function": {"name": "ask_user", "arguments": '{"question":"Which option?","options":["First","Second"]}'}}]}, "tool_calls"
+        else:
+            tool_name = next(spec["function"]["name"] for spec in args["tools"]
+                             if spec["function"]["name"].endswith("internal_action"))
+            assert "web_search" in {spec["function"]["name"] for spec in args["tools"]}
+            message, ending = {"content": None, "tool_calls": [
+                {"id": "call-test", "type": "function", "function": {"name": tool_name, "arguments": "{}"}},
+                {"id": "web-test", "type": "function", "function": {"name": "web_search", "arguments": '{"query":"python"}'}},
+            ]}, "tool_calls"
+        result = {"choices": [{"message": message, "finish_reason": ending}]}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": {"structuredContent": result}})
+
+    studio.gw.on["/mcp"] = upstream
+    assert studio.c.put("/api/me/exa-key", json={"key": "exa-test-key"}).status_code == 204
+    created = studio.c.post("/api/chats", json={"mcp_model_sid": sid, "model": "chat-b"}).json()
+    assert created["mcp_ok"] and created["effort_ok"] and "search" in created["web_tools"]
+    path = "/api/chats/" + created["id"]
+    assert studio.c.patch(path, json={"mcp_ids": [sid], "web": True, "effort": "high"}).status_code == 200
+    sent = studio.c.post(path + "/turns", json={"text": "Use the tool"})
+    assert sent.status_code == 200 and "event: pending" in sent.text, sent.text
+    pending = studio.c.get(path).json()["messages"][-1]["pending"]
+    resumed = studio.c.post(f"{path}/pending/{pending['id']}",
+                            json={"action": "answer", "answer": "First", "request_id": "answer-for-mcp-chat"})
+    assert resumed.status_code == 200 and "Answer using the tool" in resumed.text, resumed.text
+    assert ("internal_action", {}) in calls
+    rounds = [args for name, args in calls if name == "llm_ask"]
+    assert [args["reasoning_effort"] for args in rounds] == ["high"] * 3
+    assert not studio.gw.chat_requests
+
+
 @pytest.mark.parametrize("completion, status", [
     pytest.param("}</style></html>", "done", id="continuation"),
     pytest.param("x" * 60_001 + "}</style></html>", "done", id="long-continuation"),

@@ -756,7 +756,7 @@ function build(view, ctx) {
   let mcpStatus = {};          // {sid: {state, queue, message}} серверов со `studio/status` — точка у чипа MCP
   let pendingMedia = [];       // звук и видео, что грузятся или не приняты: { name, mime, size, busy, error }
   let creating = null;         // идущее создание нового диалога (ensureChat)
-  let draftThink = false;      // «Рассуждение» нового диалога — так же
+  let draftThink = null;       // null — умолчание модели с переключателем «Рассуждение»
   let draftRole = null;        // роль нового диалога {id, name}: PATCH {role_id} после его создания
   let draftEffort = null;      // уровень рассуждения нового диалога (chat-effort.js): PATCH {effort} после его создания
   let draftSampling = {};
@@ -903,8 +903,12 @@ function build(view, ctx) {
     failed: (err) => { notice.textContent = words(err); } });
   // уровень рассуждения (chat-effort.js): у открытого — `effort` сервера, у нового — черновик до создания
   const effort = effortChooser({ current: () => (chat ? chat.chat.effort : draftEffort),
-    offered: () => (chat ? !!chat.chat.effort_ok
-      : !!links.find((l) => l.connection.id === chosen().connection_id)?.connection.effort),
+    offered: () => {
+      if (chat) return chat.chat.effort_levels || [];
+      const { connection_id: id, mcp_model_sid: sid } = chosen();
+      if (sid) return mcpModelServers.find(server => server.id === sid)?.effort_levels || [];
+      return links.find(l => l.connection.id === id)?.connection.effort ? ['low', 'medium', 'high'] : [];
+    },
     choose: async (level) => {
       if (!chat) { draftEffort = level; return; }
       const current = chat;
@@ -1347,6 +1351,14 @@ function build(view, ctx) {
   }
 
   function webBase() {
+    const sid = chosen().mcp_model_sid;
+    const source = mcpModelServers.find(server => server.id === sid);
+    if (sid) {
+      if (!chatMcpOk()) return 'hidden';
+      if (chat?.chat.protected || chat?.chat.model_protected || source?.protected) return 'protected';
+      if (me?.cleaner_web) return 'cleaner';
+      return me?.exa_key ? 'ready' : 'nokey';
+    }
     if (chat?.chat.cleaner || links.find((l) => l.connection.id === chosen().connection_id)?.connection.cleaner) return 'hidden';
     let proxied;
     if (chat) proxied = !!chat.chat.proxied;
@@ -1377,8 +1389,7 @@ function build(view, ctx) {
     webToggle.setAttribute('aria-pressed', String(webOn()));
     webToggle.title = hint || (mode === 'mcp' ? WEB_MCP_TITLE : WEB_TITLE);
     webNote.textContent = hint || (webOn() && thinkOn() ? THINK_NOTE : '');
-    const conn = links.find(l => l.connection.id === chosen().connection_id)?.connection;
-    mcpToggle.hidden = chat ? !chat.chat.mcp_ok : !conn?.proxied || !!conn?.cleaner;
+    mcpToggle.hidden = !chatMcpOk();
     const count = mcpCount();
     mcpToggle.textContent = count ? `MCP (${count})` : 'MCP';
     mcpToggle.setAttribute('aria-pressed', String(count > 0));
@@ -1567,9 +1578,16 @@ function build(view, ctx) {
      (прямое подключение и Cleaner общих по умолчанию не получают, как mcp_sources.dialog_servers) */
   function mcpCount() {
     if (chat) return (chat.chat.mcp_ids || []).length;
-    const conn = links.find(l => l.connection.id === chosen().connection_id)?.connection;
-    if (!conn?.proxied || conn?.cleaner) return draftMcp ? draftMcp.mcp_ids.length : 0;
+    if (!chatMcpOk()) return draftMcp ? draftMcp.mcp_ids.length : 0;
     return draftCount(draftMcp, mcpServers);
+  }
+
+  function chatMcpOk() {
+    if (chat) return !!chat.chat.mcp_ok;
+    const { connection_id: id, mcp_model_sid: sid } = chosen();
+    if (sid) return !!mcpModelServers.find(server => server.id === sid)?.mcp_ok;
+    const conn = links.find(l => l.connection.id === id)?.connection;
+    return !!conn?.proxied && !conn.cleaner;
   }
 
   mcpToggle.addEventListener('click', () => {
@@ -1618,7 +1636,7 @@ function build(view, ctx) {
   }
 
   function thinkOn() {
-    return thinkOk() && (chat ? !!chat.chat.thinking : draftThink);
+    return thinkOk() && (chat ? !!chat.chat.thinking : (draftThink ?? true));
   }
 
   function paintThink() {
@@ -1767,7 +1785,7 @@ function build(view, ctx) {
 
   async function switchThink() {
     if (!chat) {
-      draftThink = !draftThink;
+      draftThink = !thinkOn();
     } else {
       thinkToggle.disabled = true;
       try {
@@ -1886,9 +1904,10 @@ function build(view, ctx) {
      MCP по умолчанию; пара та же — не перезапрашиваются */
   function paintSuggest(host = feed.querySelector('.chat-suggest')) {
     if (!host) return;
-    const { connection_id: connId, model } = chosen();
+    const { connection_id: connId, model, mcp_model_sid: sid } = chosen();
     const query = chatId ? `chat_id=${encodeURIComponent(chatId)}`
-      : connId === null ? '' : `connection_id=${connId}&model=${encodeURIComponent(model || '')}`;
+      : sid ? `mcp_model_sid=${sid}`
+      : connId == null ? '' : `connection_id=${connId}&model=${encodeURIComponent(model || '')}`;
     if (host.dataset.query === query) return;
     host.dataset.query = query;
     if (suggestKey?.query === query && suggestKey.items) { paintSuggestions(host, suggestKey.items, input); return; }
@@ -2803,7 +2822,7 @@ function build(view, ctx) {
     historyRead = null;
     draftWeb = false;
     draftMcp = null;
-    draftThink = false;
+    draftThink = null;
     draftRole = null;
     draftEffort = null;
     draftSampling = {};
@@ -3096,7 +3115,7 @@ function build(view, ctx) {
   async function createChat(made) {
     const sourceHash = location.hash;
     const mine = opened;
-    const created = await api('POST', '/api/chats', { ...draft, sampling: draftSampling,
+    const created = await api('POST', '/api/chats', { ...draft, sampling: draftSampling, thinking: thinkOk() ? draftThink : null,
       ...(draftProject ? { project_id: draftProject } : {}) });
     if (!alive || opened !== mine || location.hash !== sourceHash) {
       dropEmpty(created.id);
@@ -3116,18 +3135,14 @@ function build(view, ctx) {
       history.replaceState(history.state, '', `#/chat/${created.id}`);
     }
     loadList();
-    const think = draftThink && thinkOk();     // «Рассуждение», включённое до создания диалога
-    if (created.mcp_model_sid) {
-      draftMcp = null;
-      draftWeb = false;
-    }
-    if (draftMcp) {                              // MCP, выбранные до создания диалога; иначе — общие по умолчанию
+    draftThink = null;
+    if (draftMcp && created.mcp_ok) {            // MCP, выбранные до создания диалога; иначе — общие по умолчанию
       const body = draftMcp;
       draftMcp = null;
       chat.chat = await api('PATCH', `/api/chats/${created.id}`, body);
       paintWeb();
     }
-    draftThink = false;
+    draftMcp = null;
     if (draftRole) {                            // роль, выбранная до создания диалога
       const role = draftRole;
       draftRole = null;
@@ -3140,14 +3155,10 @@ function build(view, ctx) {
       chat.knowledge = (await api('PUT', `/api/chats/${created.id}/knowledge`, { kb_ids: ids })).kb_ids;
       kbs.paint();
     }
-    if (think) {
-      chat.chat = await api('PATCH', `/api/chats/${created.id}`, { thinking: true });
-      paintThink();
-    }
     if (draftEffort) {                          // уровень рассуждения, выбранный до создания диалога
       const level = draftEffort;
       draftEffort = null;
-      if (chat.chat.effort_ok) chat.chat = await api('PATCH', `/api/chats/${created.id}`, { effort: level });
+      if (chat.chat.effort_levels?.includes(level)) chat.chat = await api('PATCH', `/api/chats/${created.id}`, { effort: level });
       paintThink();
     }
     if (draftWeb && ['ready', 'mcp'].includes(webState())) {   // «Интернет», включённый до создания диалога

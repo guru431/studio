@@ -852,7 +852,7 @@ class Tools:
         rules = mcp_sources.policy(session.sid) if session.owner_id is None else {}
         return mcp_sources.effective(spec, rules.get(tool))
 
-    async def discover(self, *, web=None):
+    async def discover(self, *, web=None, chat=None):
         """Каталоги серверов набора — из кэша (`mcp_sources.catalog`), без знакомства с сервером: его делает первый
         вызов. Холодный кэш: явные ждут каждый DISCOVER_SEC, серверы по умолчанию — все вместе
         `mcp_sources.DEFAULT_WAIT_SEC`; не успевший пропускается словами в `failed`. Отбор — группы доступа,
@@ -862,7 +862,8 @@ class Tools:
         отбрасывается заметкой в `notes` (TRIMMED), ход не отказывает. Имя функции — `tool_name` (совпадения —
         с хвостом по порядку набора), описание — до DESCRIPTION_MAX знаков, локальной модели — LOCAL_DESCRIPTION_MAX.
         `web` — «Интернет» вместо прочитанного из диалога (`web_tools`)."""
-        chat = self._chat()
+        if chat is None:
+            chat = self._chat()
         if chat is None:
             return
         off, on = mcp_sources.tool_state(chat["mcp_tools_off"])
@@ -1000,7 +1001,7 @@ async def web_tools(uid, row, conn) -> bool:
     `mcp_sources.DEFAULT_WAIT_SEC`. Ради них «Интернет» включается и без ключа Exa (`chat.patch_chat`)."""
     tools = Tools(uid, row["id"], mcp_sources.dialog_servers(uid, row, conn), conn=conn, model=row["model"])
     try:
-        await tools.discover(web=True)
+        await tools.discover(web=True, chat=row)
         return bool(tools.open_world)
     finally:
         await tools.close()

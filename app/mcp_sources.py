@@ -200,7 +200,7 @@ def dialog_servers(uid, row, conn) -> list:
     отметки — только явно. Прямое подключение, Cleaner или диалог без подключения — общие по умолчанию молча не
     действуют (явные проверяет 409 хода и PATCH)."""
     explicit = mcp_client.present(uid, row["mcp_ids"])
-    if conn is None or not conn.proxied or conn.cleaner:
+    if row["mcp_model_sid"] is None and (conn is None or not conn.proxied or conn.cleaner):
         return explicit
     off = set(json.loads(row["mcp_off"]))
     defaults = [item["id"] for item in mcp_client.servers(uid, enabled_only=True)

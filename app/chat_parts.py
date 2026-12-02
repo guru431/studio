@@ -103,7 +103,7 @@ async def _rounds(task) -> "tuple[str | None, str]":
         if error is not None:
             return error, text
         if ending is chat.BUSY:                        # 503: тот же круг заново, как у хода
-            if not task.freed and task.conn.kind == "srvllm" and sections.is_local(task.conn, task.model):
+            if task.conn is not None and not task.freed and task.conn.kind == "srvllm" and sections.is_local(task.conn, task.model):
                 task.freed = True
                 await task._free_images()
                 continue

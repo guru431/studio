@@ -48,7 +48,7 @@ def test_pieces_go_in_order_with_profile_params_and_thinking(studio):
     # параметры профиля — в корень JSON и рядом с chat_template_kwargs кнопки «Рассуждение», не вместо неё
     assert {k: body[k] for k in ("temperature", "top_p", "top_k", "presence_penalty", "max_tokens")} == {
         "temperature": 0.3, "top_p": 0.9, "top_k": 40, "presence_penalty": -0.5, "max_tokens": 500}
-    assert body["chat_template_kwargs"] == {"enable_thinking": False} and body["stream"] is True
+    assert body["chat_template_kwargs"] == {"enable_thinking": True} and body["stream"] is True
 
 
 def test_profile_and_params_only_for_their_connection(studio):

@@ -261,6 +261,35 @@ def chat_sampling(tool):
     return [key for key in SamplingParams.model_fields if properties.get(key, {}).get("type") == "number"]
 
 
+def chat_controls(tool):
+    properties = tool["schema"].get("properties", {}) if tool else {}
+    effort = properties.get("reasoning_effort", {})
+    levels = [effort["const"]] if "const" in effort else effort.get("enum")
+    return {"mcp_ok": properties.get("tools", {}).get("type") == "array",
+            "effort_levels": [level for level in ("low", "medium", "high")
+                              if effort.get("type") == "string"
+                              and (levels is None or isinstance(levels, list) and level in levels)]}
+
+
+async def chat_source(uid, sid):
+    """Resolve chat controls from the current, access-filtered tool schema."""
+    if sid is None or cleaner_route.forced():
+        return None, None
+    try:
+        item = mcp.row(uid, sid)
+        if not item["enabled"]:
+            return None, None
+        session = mcp.Session(item, uid=uid)
+        try:
+            found = await mcp_sources.catalog(session, DISCOVERY_TIMEOUT)
+            tool = next(supported("chat", found.tools, uid=uid, sid=sid, item=item), None)
+            return item, tool
+        finally:
+            await session.close()
+    except (HTTPException, TimeoutError):
+        return None, None
+
+
 def chat_attachments(tool):
     """The llm_ask content schema must explicitly accept OpenAI text and image parts."""
     def prop(schema, *keys):
@@ -303,32 +332,43 @@ async def check_chat_model(uid, sid, model, *, attachments=False):
     return item, tool
 
 
-def chat_reply(data: dict) -> tuple[str, str | None, dict]:
-    """Keep the original output, termination and usage from an OpenAI-shaped MCP result."""
+def chat_reply(data: dict) -> tuple[str, str | None, dict, dict]:
+    """Keep the assistant message, including structured calls, from an MCP completion."""
     choices = data.get("choices")
     choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
     message = choice.get("message")
-    text = message.get("content") if isinstance(message, dict) else None
+    message = message if isinstance(message, dict) else {}
+    text = message.get("content")
     ending = choice.get("finish_reason")
     usage = data.get("usage")
     return (text if isinstance(text, str) else result_text(data), ending if isinstance(ending, str) else None,
-            usage if isinstance(usage, dict) else {})
+            usage if isinstance(usage, dict) else {}, message)
 
 
-async def ask_chat(uid, sid, model, messages, *, attachment_server=None, sampling=None, continuing=False):
-    item, tool = await check_chat_model(uid, sid, model, attachments=attachment_server is not None)
-    if attachment_server is not None and attachment_server != (item["url"], mcp_sources.stamp(item["secret_enc"])):
+async def ask_chat(uid, sid, model, messages, *, target, tool, options, continuing=False):
+    require_chat_policy()
+    item = mcp.row(uid, sid)
+    if target != (item["url"], mcp_sources.stamp(item["secret_enc"])):
         raise mcp.refused("Подключение MCP изменилось — отправьте запрос заново", "changed")
+    if len(messages) > 100:
+        raise mcp.refused("Контекст превышает предел модели MCP. Продолжите в новом диалоге", "too_large", 413)
     images = [len(part["image_url"]["url"]) for message in messages if isinstance(message["content"], list)
               for part in message["content"] if part["type"] == "image_url"]
     if max(images, default=0) > CHAT_IMAGE_URL_MAX or sum(images) > CHAT_IMAGE_TOTAL_MAX:
         raise mcp.refused("Фото превышают предел модели MCP", "too_large", 413)
-    overrides = {key: sampling[key] for key in chat_sampling(tool) if sampling and key in sampling}
+    overrides = {key: options[key] for key in chat_sampling(tool) if key in options}
     properties = tool["schema"].get("properties", {})
+    controls = chat_controls(tool)
+    if controls["mcp_ok"] and options.get("tools"):
+        overrides["tools"] = options["tools"]
+        if "tool_choice" in properties:
+            overrides["tool_choice"] = "auto"
+    if options.get("reasoning_effort") in controls["effort_levels"]:
+        overrides["reasoning_effort"] = options["reasoning_effort"]
     max_tokens = properties.get("max_tokens")
     limits = field_limits(max_tokens)
     if limits and max_tokens.get("type") == "integer" and limits["max"] is not None and limits["enum"] is None:
-        budget = min(math.floor(limits["max"]), CHAT_MAX_OUTPUT)
+        budget = min(math.floor(limits["max"]), CHAT_MAX_OUTPUT, options.get("max_tokens", CHAT_MAX_OUTPUT))
         if budget >= max(limits["min"] or 1, 1):
             overrides["max_tokens"] = budget
     effort = properties.get("reasoning_effort")
@@ -342,20 +382,21 @@ async def ask_chat(uid, sid, model, messages, *, attachment_server=None, samplin
         await session.initialize()
         require_chat_policy()
         current = mcp.row(uid, sid)
-        if not current["enabled"] or not access.tool_allowed(uid, sid, "llm_ask") or current["secret_enc"] != item["secret_enc"]:
+        if (not current["enabled"] or not access.tool_allowed(uid, sid, "llm_ask")
+                or current["secret_enc"] != item["secret_enc"] or current["url"] != item["url"]):
             raise mcp.refused("Инструмент MCP недоступен")
         result = await call(session, "llm_ask", {"model": model, "messages": messages, "wait_seconds": 2, **overrides})
         data = result.get("structuredContent")
         job_id = data.get("id") if isinstance(data, dict) else None
         if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
-            return chat_reply(data) if isinstance(data, dict) else (first_text(result, RESULT_MAX), None, {})
+            return chat_reply(data) if isinstance(data, dict) else (first_text(result, RESULT_MAX), None, {}, {})
         args = {"job_id": job_id}
         while True:
             status = (await call(session, "job_status", args)).get("structuredContent")
             if isinstance(status, dict) and status.get("status") == "completed":
                 reply = (await call(session, "job_result", args)).get("structuredContent")
                 value = reply.get("result") if isinstance(reply, dict) else None
-                return chat_reply(value) if isinstance(value, dict) else ("", None, {})
+                return chat_reply(value) if isinstance(value, dict) else ("", None, {}, {})
             if not isinstance(status, dict) or status.get("status") not in ACTIVE:
                 error = status.get("error") if isinstance(status, dict) else None
                 words = clean_text(error.get("message"), 600) if isinstance(error, dict) else ""
@@ -381,6 +422,7 @@ async def catalog(section: str, request: Request, internal_only: bool = False):
             if section == "chat":
                 choices, tool = await chat_models(session, uid) if tools else ([], None)
                 return {"id": session.sid, "name": item["name"], "tools": tools if choices else [], "models": choices,
+                        "protected": bool(item["protected"]), **chat_controls(tool if choices else None),
                         "attachments": bool(choices) and chat_attachments(tool),
                         "sampling": chat_sampling(tool) if choices else []}
             if section == "photo":

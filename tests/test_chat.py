@@ -1162,9 +1162,11 @@ def test_a_lone_surrogate_in_the_model_stream_does_not_hang_the_answer(studio):
     async def reply(request):
         return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
     studio.gw.on["/v1/chat/completions"] = reply
-    assert sse(turn(studio, cid))[-1] == ("done", {"status": "done"})
+    event, data = sse(turn(studio, cid))[-1]
+    assert event == "done" and data["status"] == "done"
     answer = messages(studio, cid)[1]
     assert (answer["status"], answer["content"]) == ("done", "При�вет \U0001f600")
+    assert answer["reasoning"] == "мысль�"
     assert not chat.STREAMS
     studio.gw.on.clear()
     assert sse(turn(studio, cid, "Ещё"))[-1] == ("done", {"status": "done"})

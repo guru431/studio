@@ -36,6 +36,7 @@ import clock
 import connections
 import manage
 import mcp_client
+import mcp_sections
 import mcp_sources
 import operations
 import profiles
@@ -122,7 +123,9 @@ async def pause(task, kind: str, call, view: dict) -> str:
     payload = {"messages": chat.photo_refs(task.messages, task.photos),
                "call": {"id": call.id, "name": call.name, "arguments": call.arguments},
                "rounds": task.rounds, "seen": sorted(task.seen), "steps": task.steps, "rest": rest, "index": task.index,
-               "targets": targets, "view": view, "conn_id": task.conn.id, "model": task.model}
+               "targets": targets, "view": view, "conn_id": task.conn.id if task.conn else None, "model": task.model}
+    if task.mcp_model_sid is not None:
+        payload.update(mcp_model_sid=task.mcp_model_sid, mcp_model_target=task.mcp_model_target)
     payload["parts"], payload["part_round"] = task.parts, task.part_round   # счёт частей ответа (chat_parts)
     payload["images"] = task.round_images            # id media картинок результатов круга (chat._flush_images)
     payload["history_end"], payload["compacted"] = task.history_end, task.compacted
@@ -243,13 +246,23 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     chat._busy(chat_id)
     conn = chat._chat_connection(uid, row["connection_id"])
     model = row["model"] or manage.DEFAULT_MODEL
-    if (conn is None or conn.id != payload["conn_id"] or model != payload["model"] or not conn.proxied
-            or conn.cleaner):
+    sid = row["mcp_model_sid"]
+    if model != payload["model"] or sid != payload.get("mcp_model_sid"):
         raise _changed()
-    cleaner_route.refuse_forced(conn, "chat", model)  # пауза до принудительного Cleaner: облачная роль srvllm — отказ
-    if conn.shared:
-        chat._chat_pair(uid, conn.id, model)
-    limit = await chat.model_window(conn, model)
+    if sid is not None:
+        item, model_tool = await mcp_sections.check_chat_model(uid, sid, model)
+        target = chat._mcp_chat_endpoint(item)[2:]
+        if target != tuple(payload.get("mcp_model_target") or ()) or not mcp_sections.chat_controls(model_tool)["mcp_ok"]:
+            raise _changed()
+        limit = None
+    else:
+        if conn is None or conn.id != payload["conn_id"] or not conn.proxied or conn.cleaner:
+            raise _changed()
+        cleaner_route.refuse_forced(conn, "chat", model)
+        if conn.shared:
+            chat._chat_pair(uid, conn.id, model)
+        limit = await chat.model_window(conn, model)
+        model_tool = target = None
     auth.recheck(request)
     operations.check(uid)
     if clock.NOW() - pending["created"] > PENDING_TTL_SEC:
@@ -261,16 +274,17 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     state.DB.execute("BEGIN")
     try:
         fresh = chat._chat_row(uid, chat_id)
-        if (fresh["connection_id"] != row["connection_id"] or fresh["model"] != row["model"]):
+        if any(fresh[key] != row[key] for key in ("connection_id", "model", "mcp_model_sid")):
             raise _changed()
-        if conn.shared:
-            chat._chat_pair(uid, conn.id, model)
-        try:
-            connections.token(conn)
-        except upstream.ConnectionChanged:
-            raise _changed() from None
-        except upstream.UpstreamRefused:
-            pass                                     # ключ не расшифровался — скажет запрос к модели
+        if conn is not None:
+            if conn.shared:
+                chat._chat_pair(uid, conn.id, model)
+            try:
+                connections.token(conn)
+            except upstream.ConnectionChanged:
+                raise _changed() from None
+            except upstream.UpstreamRefused:
+                pass                                 # ключ не расшифровался — скажет запрос к модели
         if state.DB.execute(f"UPDATE chat_pending SET {RESOLVE}, outcome = ? WHERE id = ? AND resolved IS NULL",
                             (clock.NOW(), body.action, pending_id)).rowcount != 1:
             raise _gone()
@@ -290,7 +304,8 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
                                    " WHERE id = ?", (mid,)).fetchone()
         user = state.DB.execute("SELECT id FROM messages WHERE chat_id = ? AND role = 'user'"
                                 " ORDER BY created DESC, rowid DESC LIMIT 1", (chat_id,)).fetchone()
-        kinds = web.tools_for(conn, web.has_exa_key(uid)) if fresh["web"] and not fresh["protected_used"] else []
+        kinds = (web.tools_for(conn, web.has_exa_key(uid), mcp_model=sid is not None)
+                 if fresh["web"] and not fresh["protected_used"] else [])
         try:
             exa_key = web.exa_key(uid) if "search" in kinds else None
         except web.ToolError:
@@ -304,13 +319,17 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
         raise
     log.info("чат %s: ответ %s — продолжение после паузы %s (%s)", chat_id[:8], mid[:8], pending_id[:8], body.action)
     sampling = json.loads(fresh["sampling"] or "{}")
+    params = (profiles.request_params(conn, model) | profiles.effort_params(conn, fresh["effort"])
+              if conn is not None else {"reasoning_effort": fresh["effort"]})
     st = chat.StreamTask(user_id=uid, chat_id=chat_id, message_id=mid, conn=conn, model=model,
                          messages=payload["messages"], content=message["content"], tools=kinds, exa_key=exa_key,
-                         limit=limit, ratio=chat.ratio(conn, model), known=chat._known_links(chat_id) if kinds else {},
+                         mcp_model_sid=sid, mcp_model_target=target, mcp_model_tool=model_tool, limit=limit,
+                         ratio=chat.ratio(conn, model) if conn is not None else chat.DEFAULT_RATIO,
+                         known=chat._known_links(chat_id) if kinds else {},
                          mcp_ids=mcp_ids,
                          mcp_explicit=mcp_client.present(uid, fresh["mcp_ids"]), sampling=sampling,
-                         params=profiles.request_params(conn, model) | sampling | profiles.effort_params(conn, fresh["effort"]),
-                         thinking=bool(fresh["thinking"]) if sections.is_local(conn, model) else None,
+                         params=params | sampling,
+                         thinking=bool(fresh["thinking"]) if conn is not None and sections.is_local(conn, model) else None,
                          steps=payload["steps"], reasoning=message["reasoning"] or "",
                          reasoning_sec=message["reasoning_sec"] or 0.0, user_message_id=user["id"] if user else None,
                          # токены и время до паузы: продолжение прибавляет своё (ожидание человека не в счёт)

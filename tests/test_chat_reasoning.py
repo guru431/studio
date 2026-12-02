@@ -12,7 +12,8 @@ from test_chat_web import EXA_KEY, call, chat_of, patch
 
 def test_switch_is_stored_only_for_a_local_model(studio):
     gw = add_gateway(studio); cid = new_chat(studio)                      # local-gemma-abl
-    assert (chat_of(studio, cid)["thinking"], chat_of(studio, cid)["thinking_ok"]) == (False, True)
+    assert (chat_of(studio, cid)["thinking"], chat_of(studio, cid)["thinking_ok"]) == (True, True)
+    assert patch(studio, cid, thinking=False)["thinking"] is False
     assert patch(studio, cid, thinking=True)["thinking"] is True
     assert patch(studio, cid, thinking=None)["thinking"] is True
     studio.c.put(f"/api/sections/chat/links/{gw}", json={"models": ["local-gemma-abl", "gemma4-abl"]})
@@ -28,9 +29,9 @@ def test_switch_is_stored_only_for_a_local_model(studio):
 
 def test_request_carries_enable_thinking_only_for_a_local_model(studio):
     gw = add_gateway(studio); cid = new_chat(studio)
-    sse(turn(studio, cid)); patch(studio, cid, thinking=True); sse(turn(studio, cid, "ещё"))
+    sse(turn(studio, cid)); patch(studio, cid, thinking=False); sse(turn(studio, cid, "ещё"))
     assert [r["chat_template_kwargs"] for r in studio.gw.chat_requests] == [
-        {"enable_thinking": False}, {"enable_thinking": True}]
+        {"enable_thinking": True}, {"enable_thinking": False}]
     studio.c.put(f"/api/sections/chat/links/{gw}", json={"models": ["local-gemma-abl", "gemma4-abl"]})
     patch(studio, cid, model="gemma4-abl"); sse(turn(studio, cid, "и ещё"))
     assert "chat_template_kwargs" not in studio.gw.chat_requests[-1]
@@ -156,7 +157,7 @@ def test_stray_limit_counts_every_round(studio):
     add_gateway(studio)
     assert studio.c.put("/api/me/exa-key", json={"key": EXA_KEY}).status_code == 204
     cid = new_chat(studio)
-    patch(studio, cid, web=True)
+    patch(studio, cid, web=True, thinking=False)
     studio.gw.chat_script = [{"reasoning": ["thought" * 100] * 2, "tool_calls": [call("web_search", query="q")]},
                              {"reasoning": ["thought" * 100] * 2, "text": ["не дойдёт"]}]
     assert sse(turn(studio, cid))[-1] == ("error", {"message": chat.LOOPED})
