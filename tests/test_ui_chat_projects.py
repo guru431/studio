@@ -105,6 +105,33 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
     assert not problems(result), problems(result)
 
 
+@pytest.mark.parametrize("width", [320, 1600])
+def test_project_chat_arrows_align_with_composer(browser, live, width):
+    login = f"project-arrows-{width}"
+    uid = live.add_user(login)
+    cid = f"project-arrow-chat-{uid}"
+    live_sql(live, "INSERT INTO chats(id, user_id, title, created, updated, project_id) VALUES (?, ?, 'Chat', 1, 1, ?)",
+             (cid, uid, f"inbox-{uid}"))
+    live_sql(live, "INSERT INTO messages(id, chat_id, role, content, status, via, model, created)"
+                   " VALUES (?, ?, 'user', 'Question', 'done', 'server', 'local-gemma-abl', 1)", (f"q-{uid}", cid))
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
+        ("eval", "open", f"location.hash = '#/chat/{cid}'"),
+        ("wait", "document.querySelector('#chat-message-up')?.getClientRects().length > 0"),
+        ("eval", "offsets", """(() => {
+          const field = document.querySelector('#composer');
+          const arrows = [...document.querySelectorAll('#chat-message-up, #chat-message-down')];
+          return ['normal', 'wide', 'full'].map(mode => {
+            document.documentElement.dataset.feed = mode;
+            const edge = field.getBoundingClientRect().right;
+            return arrows.map(arrow => arrow.getBoundingClientRect().right - edge);
+          });
+        })()""")], width=width, mobile=width < 760)
+    assert not result.get("failed"), (result.get("failed"), result.get("where"), result.get("log"))
+    for offsets in result["values"]["offsets"]:
+        assert len(offsets) == 2 and all(abs(offset) <= 1 for offset in offsets), offsets
+    assert not problems(result), problems(result)
+
+
 def test_project_owner_can_share_and_viewer_can_read_the_project(browser, cdp_process, live):
     owner = "project-share-owner"
     viewer = "project-share-viewer"
