@@ -33,8 +33,8 @@ export function openEditor(item, choice, onCreated, remote = null) {
 }
 
 function show(host, item, choice, photo, onCreated, remote) {
-  const gateway = Boolean(remote) || !choice || choice.kind === 'srvllm';
-  const withStrength = remote ? Boolean(remote.strength) : gateway && (!choice || ['snofs', 'jib-moss'].includes(choice.model));
+  const canMask = Boolean(remote) || !!choice?.mask;
+  const withStrength = remote ? Boolean(remote.strength) : !!choice?.strength;
   const low = remote?.strength?.min ?? 0.05;
   const high = remote?.strength?.max ?? 1;
   const initial = remote?.strength?.default ?? Math.max(low, Math.min(high, Number(STRENGTH)));
@@ -46,7 +46,7 @@ function show(host, item, choice, photo, onCreated, remote) {
     step: remote ? 'any' : '0.05', value: String(initial) });
   const strengthLabel = el('label', { id: 'edit-strength-label', class: 'field', hidden: !withStrength },
     el('span', {}, tr("Сила перерисовки")), strength);
-  const series = remote ? null : seriesControl({ prefix: 'edit-series', canStrength: () => withStrength, canSeed: () => gateway,
+  const series = remote ? null : seriesControl({ prefix: 'edit-series', canStrength: () => withStrength, canSeed: () => !!choice?.seed,
     from: () => strength.value });
   const seriesBox = series && el('div', { id: 'edit-series', class: 'field' }, el('span', {}, tr("Серия")), series.panel);
   strength.addEventListener('input', () => series?.refresh());
@@ -67,20 +67,20 @@ function show(host, item, choice, photo, onCreated, remote) {
   else y = near(x / aspect, (n) => (n === 0 ? 0 : Math.abs(aspect - x / n)));
   const sizeTip = el('p', { id: 'edit-size-tip', class: 'muted small', hidden: scale >= 1 },
     tr("Фото будет уменьшено до {0}×{1}.", x, y));
-  const name = choice ? modelLabel(choice.model) : tr("Модель раздела");
+  const name = choice ? choice.label || modelLabel(choice.model) : tr("Модель раздела");
   const promptBox = fieldBox(prompt);
   const submit = button(tr("Применить изменения"), { class: 'btn btn-accent', id: 'edit-submit' });
   const dialog = openDialog(host, { id: 'editor', title: tr("Изменить фотографию"), actions: [submit], body: [
     el('div', { class: 'edit-layout' }, el('div', { id: 'edit-stage' }, photo, mask), el('div', { class: 'edit-controls' },
     el('div', { class: 'field' }, el('label', { for: 'edit-prompt' }, tr("Что изменить")), promptBox.box, promptBox.error),
-    el('p', { id: 'edit-model-label', class: 'small' }, tr("Модель: {0} (выбрана в разделе)", choice ? modelLabel(choice.model) : tr("по умолчанию раздела"))),
-    el('p', { id: 'edit-mode-tip', class: 'muted small' }, !gateway
-      ? tr("Внешний сервис меняет фото по инструкции. Правка кистью — только через шлюз srvllm.")
+    el('p', { id: 'edit-model-label', class: 'small' }, tr("Модель: {0} (выбрана в разделе)", name)),
+    el('p', { id: 'edit-mode-tip', class: 'muted small' }, !canMask
+      ? tr("Выбранная модель меняет фото по инструкции.")
       : withStrength
         ? tr("{0} перерисовывает фото. Меньшая сила лучше сохраняет исходник. Для сохранения окружения выделите область кистью.", name)
         : tr("{0} использует исходное фото и инструкцию. Без выделения области соседние детали тоже могут измениться.", name)),
     sizeTip, strengthLabel, seriesBox,
-    el('label', { class: 'check', hidden: !gateway }, local, tr("Изменить только выделенную область")),
+    el('label', { class: 'check', hidden: !canMask }, local, tr("Изменить только выделенную область")),
     tools, error))] });
 
   selection.width = mask.width = photo.naturalWidth;

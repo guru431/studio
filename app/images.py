@@ -1,5 +1,5 @@
-"""Картинки (спека 2026-10-19-studio-pwa): генерация, правка кистью по маске, описание gemma-abl и
-освобождение карты — через фото-подключение srvllm пользователя; итог — в истории (таблица
+"""Картинки (спека 2026-10-19-studio-pwa): генерация, правка кистью по маске, описание и
+освобождение карты — через настроенное фото-подключение пользователя; итог — в истории (таблица
 `images`, файлы media). Перенос заданий прежнего server.py; поведение отмены и release то же:
 
 1. Одно задание за раз у пользователя: его второе — 409 busy (задания других не мешают).
@@ -15,7 +15,7 @@
    живёт в памяти, GET отдаёт его и повторно (ответ мог потеряться в пути), пока страница не
    подтвердит получение (DELETE …/<id>) или не пройдёт TEXT_KEEP_SEC от первой выдачи; невыданный —
    до KEEP_DONE_SEC. Перевод — тот же путь, что описание (маршрут шлюза
-   `/slot/images/descriptions`, gemma-abl), без картинки. Своё идущее или готовое — `GET /text` (страница
+   `/slot/images/descriptions`), без картинки. Своё идущее или готовое — `GET /text` (страница
    после перезагрузки снова показывает его окно), в «В работе» — строкой с «Отменить» (jobs.py).
 3. Фото — файл с устройства (сохраняется в media как исходник) или фото истории
    (`source_media_id`); оба нормализуются normalize_image. Фото с устройства — в пределах картинки
@@ -32,7 +32,7 @@
 7. Подключение и модель — из раздела «Фото» (sections.resolve). Внешний сервис (`openai`):
    `/images/generations` и `/images/edits` без seed и силы, размеры — EXTERNAL_SIZES, ответ — только
    `b64_json` (по ссылке из ответа сервер не ходит). Кисть, «Описать», «Освободить карту» и release —
-   только у шлюза srvllm. Сила пишется в строку только у STRENGTH_MODELS (FLUX и FineView её не получают).
+   доступны через шлюз слотов. Сила пишется в строку только у модели с настроенной возможностью `strength`.
 8. Серия (поле `series`, спека 2026-10-21-studio-photo-presets-compare-series, раздел 7): `count`
    строк сразу — первая `working`, остальные `queued` со своими seed и силой; одна задача
    (run_series) ведёт их по одной тем же run_job, так что серия держит слот пользователя до
@@ -76,6 +76,7 @@ import connections
 import db
 import forms
 import media
+import model_options
 import operations
 import push
 import sections
@@ -97,11 +98,12 @@ TEXT_KEEP_SEC = 120
 # таймаут маршрута LiteLLM — не больше 1260 с (контракт API картинок)
 GENERATE_TIMEOUT_SEC = 1300
 SHORT_TIMEOUT_SEC = 30
+RELEASE_BUDGET_SEC = 120
 # release после отменённого задания: 409 — slot-gate ещё считает запрос (свой — доли секунды,
 # чужой — до конца его картинки); дольше минуты не ждём — аренду снимет её срок
 CANCEL_RELEASE_SEC = 60
 # release после готового описания или перевода: свой запрос кончился, 409 — миг, пока slot-gate ещё
-# его считает, или чужой запрос к gemma-abl; ждать чужой ради release — держать готовый текст и слот
+# его считает, или чужой запрос к модели описания; ждать чужой ради release — держать готовый текст и слот
 DONE_RELEASE_SEC = 4
 RELEASE_PAUSE_SEC = 2
 TERMINAL = {"done", "error", "cancelled"}
@@ -127,19 +129,11 @@ RESULT_PIXELS = 4096 * 4096
 RESULT_MAX = 50 * 1024 * 1024
 NOT_PICTURE = "сервис вернул не картинку (нужен PNG, JPEG или WebP)"
 
-#: Модели страницы: короткое имя → id у шлюза (контракт API картинок).
-MODELS = {"snofs": "snofs-krea2-v1.6", "flux": "flux-3-image-klein",
-          "fineview": "fineview-qw21", "jib-moss": "jib-moss-v2"}
-STRENGTH_MODELS = {"snofs", "jib-moss"}
-COMFY_MODELS = {value for name, value in MODELS.items() if name != "flux"}
-RELEASE_MODELS = {name: MODELS[name] for name in ("snofs", "flux")}
-UPSCALE_MODES = {"seedvr2-3b-int8": "restore", "realesrgan-x4plus": "fast"}
-MEDIA_TIMEOUT_SEC = 1900
 #: Размеры: портрет, квадрат, альбом — около мегапикселя, кратны 16 (обе модели их держат).
 SIZES = {"portrait": "832x1216", "square": "1024x1024", "landscape": "1216x832"}
 #: те же форматы у внешнего сервиса (размеры gpt-image-1); «original» — без size
 EXTERNAL_SIZES = {"832x1216": "1024x1536", "1024x1024": "1024x1024", "1216x832": "1536x1024"}
-DESCRIPTION_MODEL = "gemma4-abl"
+UPSCALE_FORMATS = {"upscale_restore": "restore", "upscale_fast": "fast"}
 DESCRIPTION_PROMPT = """Describe this image as an exceptionally detailed, generation-ready English
 prompt for recreating a visually similar image. Return only the description, without an
 introduction, analysis, or recommendations. Use organized descriptive paragraphs covering:
@@ -164,8 +158,8 @@ TRANSLATION_MAX_TOKENS = 16384
 #: задания с текстом вместо картинки: в истории их нет, текст живёт до подтверждения получения (п. 2 шапки)
 TEXT_KINDS = {"description", "translation"}
 #: слова заданий с текстом: готово, уже выдано (подтверждено или срок вышел), модель ответила пустым
-TEXT_WORDS = {"description": ("описание готово", "описание уже выдано", "gemma-abl не вернула описание"),
-              "translation": ("перевод готов", "перевод уже выдан", "gemma-abl не вернула перевод")}
+TEXT_WORDS = {"description": ("описание готово", "описание уже выдано", "модель не вернула описание"),
+              "translation": ("перевод готов", "перевод уже выдан", "модель не вернула перевод")}
 
 
 @dataclass
@@ -199,10 +193,12 @@ class Job:
 
     @property
     def gateway_model(self) -> str:
-        """Id модели в запросе: у шлюза — по короткому имени студии, у внешнего сервиса — как есть."""
-        if self.upscale_scale is not None:    # release работает по модели, привязанной к слоту comfy
-            return RELEASE_MODELS["snofs"]
-        return MODELS.get(self.model, self.model) if self.conn.kind == "srvllm" else self.model
+        """Модель в запросе сервиса, по настройке снимка подключения."""
+        return model_options.api_id(self.conn, "photo", self.model)
+
+    @property
+    def options(self) -> dict:
+        return model_options.get(self.conn, "photo", self.model)
 
 
 JOBS: dict[str, Job] = {}
@@ -296,13 +292,31 @@ def ensure_idle(user_id: int) -> None:
                                   "id": active.id, "kind": active.kind})
 
 
-def _srvllm_photo(user_id: int) -> Connection:
-    """Шлюз srvllm раздела «Фото» — для «Описать» и «Освободить карту» (их нет у внешних сервисов)."""
-    conn = next((l.connection for l in sections.links(user_id, "photo")
-                 if l.connection.kind == "srvllm" and l.connection.proxied), None)
-    if conn is None:
-        raise HTTPException(409, {"code": "no_gateway", "message": "добавьте шлюз srvllm в настройках раздела «Фото»"})
-    return conn
+def _photo_gateways(user_id: int):
+    return (link.connection for link in sections.links(user_id, "photo")
+            if link.connection.kind == "srvllm" and link.connection.proxied)
+
+
+def _photo_operation(user_id: int, format_: str, capability: str = "") -> tuple[Connection, str]:
+    for conn in _photo_gateways(user_id):
+        for model, option in model_options.for_section(conn, "photo").items():
+            if option.get("format") == format_ and (not capability or capability in option.get("capabilities", ())):
+                return conn, model
+    raise HTTPException(409, {"code": "no_gateway", "message": "настройте модель для этого действия в разделе «Фото»"})
+
+
+def _mask_allowed(conn: Connection, model: str) -> bool:
+    capabilities = model_options.get(conn, "photo", model).get("capabilities")
+    return conn.kind == "srvllm" and (capabilities is None or "mask" in capabilities)
+
+
+def _seed_allowed(conn: Connection, model: str) -> bool:
+    capabilities = model_options.get(conn, "photo", model).get("capabilities")
+    return conn.kind == "srvllm" and (capabilities is None or "seed" in capabilities)
+
+
+def _upscale_mode(conn: Connection, model: str) -> str | None:
+    return UPSCALE_FORMATS.get(model_options.get(conn, "photo", model).get("format"))
 
 
 def _store(job: Job) -> None:
@@ -342,6 +356,9 @@ def _out(row, with_chain=True) -> dict:
            "size": row["size"], "seed": row["seed"], "strength": row["strength"],
            "source_media_id": row["source_media_id"], "mask_media_id": row["mask_media_id"],
            "media_id": row["media_id"], "created": row["created"], "steps": len(chain)}
+    for key in ("seed_supported", "model_label"):
+        if key in chain[-1]:
+            out[key] = chain[-1][key]
     if with_chain:
         out["chain"] = chains.annotate(row["user_id"], chain)
     return card.mark(out, "photo", row)
@@ -381,14 +398,16 @@ def resume() -> None:
     for row in rows:
         upscale_scale = None
         try:
-            if row["model"] in UPSCALE_MODES:
-                conn, model = _srvllm_photo(row["user_id"]), row["model"]
-                upscale_scale = chains.of_image(row["user_id"], row)[-1].get("scale", 2)
+            step = chains.of_image(row["user_id"], row)[-1]
+            if step["kind"] == "upscale":
+                model = row["model"]
+                conn = next((conn for conn in _photo_gateways(row["user_id"]) if _upscale_mode(conn, model)), None)
+                upscale_scale = step.get("scale", 2)
             else:
                 conn, model = sections.resolve(row["user_id"], "photo", None, row["model"])
         except HTTPException:
             conn = None
-        if conn is None or (row["mask_media_id"] is not None and conn.kind != "srvllm"):
+        if conn is None or (row["mask_media_id"] is not None and not _mask_allowed(conn, model)):
             state.DB.execute("UPDATE images SET state = 'error', detail = ?, finished = ? WHERE id = ?",
                              (INTERRUPTED, clock.NOW(), row["id"]))
             continue
@@ -541,13 +560,16 @@ async def create_job(request: Request):
     except (ValidationError, json.JSONDecodeError):
         raise HTTPException(422, {"code": "input", "message": "проверьте промпт, модель, размер, seed и силу изменения"}) from None
     conn, model = sections.resolve(uid, "photo", body.connection_id, body.model)
-    if mask is not None and conn.kind != "srvllm":
-        raise HTTPException(422, {"code": "brush", "message": "правка кистью — только через шлюз srvllm"})
-    lustify_edit = image is not None and conn.kind == "srvllm" and model in STRENGTH_MODELS
+    if mask is not None and not _mask_allowed(conn, model):
+        raise HTTPException(422, {"code": "brush", "message": "выбранная модель не поддерживает правку кистью"})
+    option = model_options.get(conn, "photo", model)
+    if option.get("format") in ("description", *UPSCALE_FORMATS):
+        raise HTTPException(422, {"code": "model", "message": "выбранная модель не предназначена для генерации фото"})
+    edit_with_strength = image is not None and conn.kind == "srvllm" and "strength" in option.get("capabilities", ())
     count, vary = (body.series.count, body.series.vary) if body.series else (1, "seed")
-    strengths = [body.strength if lustify_edit else None] * count
+    strengths = [body.strength if edit_with_strength else None] * count
     if vary == "strength":
-        if not lustify_edit:
+        if not edit_with_strength:
             raise _series_refused("серия по силе — только модели с силой изменения и с исходным фото")
         if body.series.strength_to is None:
             raise _series_refused("для серии по силе нужна сила «до»")
@@ -591,10 +613,11 @@ async def create_job(request: Request):
                   source_media_id=source_id, mask_media_id=mask_id)
         if i:
             job.state, job.detail = "queued", f"в очереди серии · {i + 1} из {count}"
-        chain = before + [chains.image_step(
+        step = chains.image_step(
             image_id=job.id, kind="brush" if mask_id else job.kind, model=job.model, prompt=job.prompt, size=size,
-            seed=job.seed, strength=strengths[i], created=created)]
-        _insert(job, chain, strengths[i])
+            seed=job.seed, strength=strengths[i], created=created)
+        step.update(seed_supported=_seed_allowed(conn, model), model_label=option.get("label") or model)
+        _insert(job, before + [step], strengths[i])
         jobs.append(job)
     task = asyncio.create_task(run_series(jobs) if count > 1 else run_job(jobs[0]))
     for job in jobs:
@@ -630,12 +653,12 @@ def _upscale_source(image: bytes, body: UpscaleIn) -> tuple[str, str]:
 @router.post("/upscales", status_code=202)
 async def create_upscale(request: Request):
     uid = request.state.user.id
-    conn = _srvllm_photo(uid)
     ensure_idle(uid)
     try:
         fields, upload, _ = await asyncio.to_thread(forms.decode, await forms.read_body(request, MAX_BODY),
                                                     request.headers.get("content-type", ""))
         body = UpscaleIn.model_validate(fields)
+        conn, model = _photo_operation(uid, "upscale_" + body.mode)
         source_id = body.source_media_id
         image = upload if upload is not None else await forms.history_file(uid, source_id)
         mime, size = await asyncio.to_thread(_upscale_source, image, body)
@@ -654,12 +677,12 @@ async def create_upscale(request: Request):
             ensure_idle(uid)
         if not media.alive(uid, source_id):
             raise HTTPException(404, media.GONE)
-        model = next(model for model, mode in UPSCALE_MODES.items() if mode == body.mode)
         job = Job(id=uuid.uuid4().hex, user_id=uid, conn=conn, model=model, prompt="", size=size, seed=0,
                   started=clock.NOW(), kind="edit", image=image, source_media_id=source_id, upscale_scale=body.scale)
         step = chains.image_step(image_id=job.id, kind="upscale", model=model, prompt="", size=size, seed=0,
                                  strength=None, created=job.started)
-        _insert(job, chains.of_source(uid, source_id) + [{**step, "scale": body.scale}])
+        step.update(scale=body.scale, seed_supported=False, model_label=job.options.get("label") or model)
+        _insert(job, chains.of_source(uid, source_id) + [step])
     except media.StorageError as e:
         await _discard(uid, saved)
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
@@ -757,7 +780,7 @@ async def list_images(request: Request, before: "float | None" = None,
 @router.post("/descriptions", status_code=202)
 async def create_description(request: Request):
     uid = request.state.user.id
-    conn = _srvllm_photo(uid)
+    conn, model = _photo_operation(uid, "description", "describe")
     ensure_idle(uid)
     try:
         # тело — как у create_job (фото до VIDEO_UPLOAD с полями, предел Apache); больший файл страница
@@ -769,12 +792,12 @@ async def create_description(request: Request):
         raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
     ensure_idle(uid)
     # фото истории — его миниатюра в окне, подхваченном после перезагрузки (current_text)
-    job = Job(id=uuid.uuid4().hex, user_id=uid, conn=conn, model="gemma-abl", prompt="", size="", seed=0,
+    job = Job(id=uuid.uuid4().hex, user_id=uid, conn=conn, model=model, prompt="", size="", seed=0,
               started=clock.NOW(), kind="description", image=image, detail="жду карту или описываю фото",
               source_media_id=fields.get("source_media_id") if upload is None else None)
     JOBS[job.id] = job
     job.task = asyncio.create_task(run_job(job))
-    log.info("задание %s: описание gemma-abl", job.id[:8])
+    log.info("задание %s: описание фото", job.id[:8])
     return {"id": job.id}
 
 
@@ -815,20 +838,20 @@ async def description_received(job_id: str, request: Request):
 
 @router.post("/translations", status_code=202)
 async def create_translation(request: Request):
-    """Промпт на английский (gemma-abl, как «Описать»): поле фото заменит ответ, без генерации."""
+    """Промпт на английский: поле фото заменит ответ модели, выбранной для перевода промптов."""
     uid = request.state.user.id
-    conn = _srvllm_photo(uid)
+    conn, model = _photo_operation(uid, "description", "translate")
     ensure_idle(uid)
     try:
         body = TranslationIn.model_validate_json(await forms.read_body(request, JSON_MAX))
     except ValidationError:
         raise HTTPException(422, {"code": "input", "message": "нужен промпт до 24000 знаков"}) from None
     ensure_idle(uid)
-    job = Job(id=uuid.uuid4().hex, user_id=uid, conn=conn, model="gemma-abl", prompt=body.prompt, size="", seed=0,
+    job = Job(id=uuid.uuid4().hex, user_id=uid, conn=conn, model=model, prompt=body.prompt, size="", seed=0,
               started=clock.NOW(), kind="translation", detail="жду карту или перевожу")
     JOBS[job.id] = job
     job.task = asyncio.create_task(run_job(job))
-    log.info("задание %s: перевод gemma-abl", job.id[:8])
+    log.info("задание %s: перевод промпта", job.id[:8])
     return {"id": job.id}
 
 
@@ -861,28 +884,52 @@ async def current_text(request: Request):
 
 @router.post("/release")
 async def release_card(request: Request):
-    """Обе модели, gemma-abl и слот ocr (HunyuanOCR, `ocr.release_now`) — release фото-подключения
-    администратора: итог по каждой."""
+    """Освобождает настроенные слоты фото-подключения администратора, с итогом по каждому."""
     import ocr                                   # ocr → speech → images: не при загрузке модуля
-    conn = _srvllm_photo(auth.require_admin(request).id)
+    conn = next(_photo_gateways(auth.require_admin(request).id), None)
+    if conn is None:
+        raise HTTPException(409, {"code": "no_gateway", "message": "настройте шлюз слотов в разделе «Фото»"})
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + RELEASE_BUDGET_SEC
+    photo_options = model_options.for_section(conn, "photo")
+    targets = [(name, slot, False) for slot, name in release_targets(conn).items()]
+    targets.extend((name, "", True) for name, option in photo_options.items() if option.get("format") == "description")
+    labels = {name: photo_options[name].get("label") or name for name, _, _ in targets}
     results = {}
-    for name, model in (RELEASE_MODELS | {"gemma-abl": DESCRIPTION_MODEL}).items():
+    for name, slot, description in targets:
         try:
-            r = await release_description(conn) if name == "gemma-abl" else await release(conn, model)
+            if loop.time() >= deadline:
+                raise TimeoutError
+            async with asyncio.timeout_at(deadline):
+                r = await release_description(conn, name) if description else await release(conn, slot)
+        except TimeoutError:
+            results[name] = {"state": "error", "message": "истекло время освобождения слотов"}
+            continue
         except (httpx.HTTPError, upstream.UpstreamRefused) as e:
             results[name] = {"state": "error", "message": f"шлюз недоступен: {type(e).__name__}"}
             continue
         if r.status_code == 200:
             results[name] = {"state": "released", "message": "освобождена"}
         elif r.status_code == 409:
-            # Lustify и видео — слот comfy: его освобождение решает переводчик («идут ролики: N»)
+            # Несколько операций могут занимать один слот. Причину занятости сообщает шлюз.
             results[name] = {"state": "busy", "message": upstream.message(r) or "занята генерацией"}
         else:
             # и 401: ключ подключения не принят — слова о профиле, сессия студии жива
             results[name] = {"state": "error", "message": upstream.gateway_error(r, conn)}
-    results["hunyuan-ocr"] = await ocr.release_now(conn)
-    log.info("освобождение карты кнопкой: %s", ", ".join(f"{k} {v['state']}" for k, v in results.items()))
-    return {"results": results}
+    ocr_options = model_options.for_section(conn, "ocr")
+    ocr_model = next(iter(ocr_options), None)
+    if ocr_model is not None:
+        name = "ocr: " + ocr_model if ocr_model in results else ocr_model
+        labels[name] = ocr_options[ocr_model].get("label") or ocr_model
+        try:
+            if loop.time() >= deadline:
+                raise TimeoutError
+            async with asyncio.timeout_at(deadline):
+                results[name] = await ocr.release_now(conn)
+        except TimeoutError:
+            results[name] = {"state": "error", "message": "истекло время освобождения слотов"}
+    log.info("освобождение карты кнопкой: подключение %d, слотов %d", conn.id, len(results))
+    return {"results": results, "labels": labels}
 
 
 @router.get("/{image_id}")
@@ -975,19 +1022,35 @@ async def release(conn: Connection, model: str) -> httpx.Response:
     return await _slot(conn, "/images/release", SHORT_TIMEOUT_SEC, json={"model": model})
 
 
+def release_targets(conn: Connection) -> dict[str, str]:
+    """Один запрос на каждый настроенный слот. Возвращает id слота и первую подпись модели."""
+    targets = {}
+    for model, option in model_options.for_section(conn, "photo").items():
+        slot = option.get("release_id")
+        if slot and option.get("format") != "description":
+            targets.setdefault(slot, model)
+    return targets
+
+
 async def free_models(conn: Connection) -> bool:
-    """Release всех моделей картинок (Lustify, FLUX держат карту арендой) перед локальной моделью. Итог не важен:
+    """Release настроенных слотов картинок перед локальной моделью. Итог не важен:
     идущую генерацию release не оборвёт (409), занятую карту дождётся шлюз. False — шлюз отказал или не ответил."""
     try:
-        for model in RELEASE_MODELS.values():
-            await release(conn, model)
-    except (httpx.HTTPError, upstream.UpstreamRefused):
+        async with asyncio.timeout(RELEASE_BUDGET_SEC):
+            for slot in release_targets(conn):
+                await release(conn, slot)
+    except (TimeoutError, httpx.HTTPError, upstream.UpstreamRefused):
         return False
     return True
 
 
-async def release_description(conn: Connection) -> httpx.Response:
-    return await _slot(conn, "/images/descriptions/release", SHORT_TIMEOUT_SEC, json={"model": DESCRIPTION_MODEL})
+async def release_description(conn: Connection, model: str | None = None) -> httpx.Response | None:
+    model = model or model_options.operation(conn, "photo", "description")
+    if model is not None:
+        option = model_options.get(conn, "photo", model)
+        release_id = option.get("release_id") or model_options.api_id(conn, "photo", model)
+        return await _slot(conn, "/images/descriptions/release", SHORT_TIMEOUT_SEC, json={"model": release_id})
+    return None
 
 
 def _refused(conn: Connection, e: upstream.UpstreamRefused) -> JobError:
@@ -1034,32 +1097,35 @@ def _picture(data: bytes) -> str:
 async def _release_others(job: Job) -> None:
     """Release другой модели картинок перед запросом (п. 4 шапки): итог не важен — занятую (409)
     запрос дождётся у шлюза, а недоступный шлюз и убранный адрес назовёт сам запрос."""
-    for model in RELEASE_MODELS.values():
-        if model == job.gateway_model or (model == MODELS["snofs"] and job.gateway_model in COMFY_MODELS):
-            continue
-        try:
-            r = await release(job.conn, model)
-        except (httpx.HTTPError, upstream.UpstreamRefused):
-            return
-        if r.status_code not in (200, 409):
-            log.info("задание %s: release другой модели — код %s", job.id[:8], r.status_code)
+    current = job.options.get("release_id")
+    try:
+        async with asyncio.timeout(RELEASE_BUDGET_SEC):
+            for slot in release_targets(job.conn):
+                if slot != current:
+                    r = await release(job.conn, slot)
+                    if r.status_code not in (200, 409):
+                        log.info("задание %s: release другой модели — код %s", job.id[:8], r.status_code)
+    except (TimeoutError, httpx.HTTPError, upstream.UpstreamRefused):
+        return
 
 
 async def _generate_external(job: Job) -> "tuple[bytes, int | None, str]":
     """Внешний сервис OpenAI-стиля (п. 7 шапки)."""
     payload = {"model": job.gateway_model, "prompt": job.prompt, "n": 1, "response_format": "b64_json"}
-    if job.size in EXTERNAL_SIZES:               # «original» — размер фото, у сервиса его нет
-        payload["size"] = EXTERNAL_SIZES[job.size]
+    sizes = {**EXTERNAL_SIZES, **job.options.get("image_sizes", {})}
+    if job.size in sizes:               # «original» — размер фото, у сервиса его нет
+        payload["size"] = sizes[job.size]
     url = f"{job.conn.base_url}/images/{'edits' if job.image is not None else 'generations'}"
+    timeout = job.options.get("timeout") or GENERATE_TIMEOUT_SEC
     try:
         if job.image is not None:
-            r = await upstream.request(job.conn, "POST", url, timeout=GENERATE_TIMEOUT_SEC,
+            r = await upstream.request(job.conn, "POST", url, timeout=timeout,
                                        data={k: str(v) for k, v in payload.items()},
                                        files={"image": ("input.png", job.image, "image/png")})
         else:
-            r = await upstream.request(job.conn, "POST", url, timeout=GENERATE_TIMEOUT_SEC, json=payload)
+            r = await upstream.request(job.conn, "POST", url, timeout=timeout, json=payload)
     except httpx.TimeoutException:
-        raise JobError("timeout", f"сервис не ответил за {GENERATE_TIMEOUT_SEC} с")
+        raise JobError("timeout", f"сервис не ответил за {timeout} с")
     except httpx.HTTPError as e:
         raise JobError("gateway", f"сервис недоступен: {type(e).__name__}")
     except upstream.UpstreamRefused as e:
@@ -1079,17 +1145,23 @@ async def generate(job: Job) -> "tuple[bytes, int | None, str]":
     """Картинка ответа, seed шлюза (или None) и её MIME."""
     if job.conn.kind != "srvllm":
         return await _generate_external(job)
-    payload = {"model": job.gateway_model, "prompt": job.prompt, "n": 1, "size": job.size,
-               "seed": job.seed, "response_format": "b64_json"}
+    size = job.options.get("image_sizes", {}).get(job.size, job.size)
+    payload = {"model": job.gateway_model, "prompt": job.prompt, "n": 1, "size": size, "response_format": "b64_json"}
+    if _seed_allowed(job.conn, job.model):
+        payload["seed"] = job.seed
     await _release_others(job)
-    timeout = MEDIA_TIMEOUT_SEC if job.model in MODELS and job.model != "flux" else GENERATE_TIMEOUT_SEC
+    option = job.options
+    timeout = option.get("timeout") or GENERATE_TIMEOUT_SEC
     try:
         if job.upscale_scale is not None:
+            mode = _upscale_mode(job.conn, job.model)
+            if mode is None:
+                raise JobError("model", "для модели не настроен режим улучшения фото")
             r = await _slot(job.conn, "/images/upscales", timeout,
-                            data={"mode": UPSCALE_MODES[job.model], "scale": str(job.upscale_scale)},
+                            data={"mode": mode, "scale": str(job.upscale_scale)},
                             files={"image": ("input", job.image, "application/octet-stream")})
         elif job.image is not None:
-            if job.model in STRENGTH_MODELS:
+            if "strength" in option.get("capabilities", ()):
                 payload["strength"] = job.strength
             r = await _slot(job.conn, "/images/edits", timeout,
                             data={k: str(v) for k, v in payload.items()},
@@ -1113,26 +1185,28 @@ async def generate(job: Job) -> "tuple[bytes, int | None, str]":
 
 async def describe(job: Job):
     # Image slots hold leases for 600 s; release only idle image requests before switching.
-    for model in RELEASE_MODELS.values():
-        try:
-            response = await release(job.conn, model)
-        except httpx.HTTPError as e:
-            raise JobError("gateway", f"шлюз недоступен: {type(e).__name__}") from None
-        except upstream.UpstreamRefused as e:     # и подключение удалили или сменили (ConnectionChanged)
-            raise _refused(job.conn, e) from None
-        if response.status_code != 200:
-            raise JobError("release", "не удалось подготовить карту: " + upstream.gateway_error(response, job.conn))
+    try:
+        async with asyncio.timeout(RELEASE_BUDGET_SEC):
+            for slot in release_targets(job.conn):
+                response = await release(job.conn, slot)
+                if response.status_code != 200:
+                    raise JobError("release", "не удалось подготовить карту: " + upstream.gateway_error(response, job.conn))
+    except (TimeoutError, httpx.HTTPError) as e:
+        raise JobError("gateway", f"шлюз недоступен: {type(e).__name__}") from None
+    except upstream.UpstreamRefused as e:     # и подключение удалили или сменили (ConnectionChanged)
+        raise _refused(job.conn, e) from None
     if job.kind == "translation":
         content, max_tokens = TRANSLATION_PROMPT + job.prompt, TRANSLATION_MAX_TOKENS
     else:
         image = "data:image/png;base64," + base64.b64encode(job.image).decode("ascii")
         content = [{"type": "text", "text": DESCRIPTION_PROMPT}, {"type": "image_url", "image_url": {"url": image}}]
         max_tokens = 4096
-    payload = {"model": DESCRIPTION_MODEL, "messages": [{"role": "user", "content": content}],
+    payload = {"model": job.gateway_model, "messages": [{"role": "user", "content": content}],
                "temperature": 0.2, "max_tokens": max_tokens, "chat_template_kwargs": {"enable_thinking": False}}
     job.description_started = True
     try:
-        response = await _slot(job.conn, "/images/descriptions", GENERATE_TIMEOUT_SEC, json=payload)
+        response = await _slot(job.conn, "/images/descriptions",
+                               job.options.get("timeout") or GENERATE_TIMEOUT_SEC, json=payload)
     except httpx.TimeoutException:
         raise JobError("timeout", "шлюз не дождался описания") from None
     except httpx.HTTPError:
@@ -1160,9 +1234,12 @@ async def release_after_cancel(job: Job, *, cancelled=True, wait=CANCEL_RELEASE_
     prefix = "отменено" if cancelled else TEXT_WORDS[job.kind][0]
     if job.conn.kind != "srvllm":                 # у внешнего сервиса карты студии нет
         return prefix
+    slot = job.options.get("release_id")
+    if job.kind not in TEXT_KINDS and not slot:
+        return prefix
     while True:
         try:
-            r = await release_description(job.conn) if job.kind in TEXT_KINDS else await release(job.conn, job.gateway_model)
+            r = await release_description(job.conn, job.model) if job.kind in TEXT_KINDS else await release(job.conn, slot)
         except httpx.HTTPError as e:
             log.warning("задание %s: release не прошёл (%s)", job.id[:8], type(e).__name__)
             return f"{prefix}; карту освободить не удалось — шлюз недоступен: {type(e).__name__}"
@@ -1239,7 +1316,7 @@ async def run_job(job: Job) -> None:
         description_cleanup = None
         if job.kind in TEXT_KINDS and job.description_started:
             cancelled = job.state == "cancelling"
-            # готовый текст не ждёт чужой запрос к gemma-abl; отменённое — ждёт свой, шлюз его дорабатывает
+            # готовый текст не ждёт чужой запрос к модели описания; отменённое ждёт свой запрос
             wait = DONE_RELEASE_SEC if outcome[0] == "done" and not cancelled else CANCEL_RELEASE_SEC
             description_cleanup = await release_after_cancel(job, cancelled=cancelled, wait=wait)
             if outcome[0] == "done":

@@ -18,22 +18,20 @@ def uid_of_owner() -> int:
     return state.DB.execute("SELECT id FROM users WHERE login = 'owner'").fetchone()[0]
 
 
-def test_retired_photo_choices_are_pruned_without_deleting_history(studio):
+@pytest.mark.file_db
+def test_startup_keeps_configured_photo_aliases_and_history(studio):
+    import main
+
     cid = add_gateway(studio)
     uid = uid_of_owner()
-    old = ["lustify", "flux", "snofs", "big-love", "fineview", "muse", "jib-moss", "fineporn", "moody-krea"]
-    state.DB.execute("UPDATE section_links SET models=? WHERE user_id=? AND section='photo'",
-                     (json.dumps(old), uid))
-    state.DB.execute("UPDATE section_defaults SET model='lustify' WHERE user_id=? AND section='photo'", (uid,))
+    sections.set_models(uid, "photo", cid, ["lustify", "other-style"])
+    sections.set_default(uid, "photo", cid, "lustify")
     state.DB.execute("INSERT INTO images(id,user_id,kind,model,prompt,size,seed,state,detail,created)"
                      " VALUES ('legacy-photo',?,'generation','lustify','old','portrait',1,'error','old',1)", (uid,))
-    sections.retire_photo_models()
-    assert sections.links(uid, 'photo')[0].models == ('flux', 'snofs', 'fineview', 'jib-moss')
-    assert sections.default(uid, 'photo')[1] == 'snofs'
+    studio.c.portal.call(main.prepare_database)
+    assert sections.links(uid, 'photo')[0].models == ('lustify', 'other-style')
+    assert sections.default(uid, 'photo')[1] == 'lustify'
     assert state.DB.execute("SELECT model FROM images WHERE id='legacy-photo'").fetchone()[0] == 'lustify'
-    before = state.DB.total_changes
-    sections.retire_photo_models()
-    assert state.DB.total_changes == before
 
 
 def test_cleaner_links_outside_chat_and_translate_are_dropped_at_start(studio):
@@ -79,7 +77,7 @@ def test_new_srvllm_connection_gets_ocr(studio):
     assert ocr["name"] == "Сканы" and ocr["links"][0]["catalog"] == ["hunyuan-ocr"]
     assert ocr["links"][0]["models"] == ["hunyuan-ocr"] and ocr["default"] == {"connection_id": cid, "model": "hunyuan-ocr"}
     assert "ocr" in sections.SERVER_ONLY and sections.capabilities(uid_of_owner())["ocr"] is True
-    assert studio.c.get(f"/api/sections/ocr/links/{cid}/found").json()["items"] == ["hunyuan-ocr"]
+    assert studio.c.get(f"/api/sections/ocr/links/{cid}/found").status_code == 200
 
 
 def _forget_translate(uid: int) -> None:
@@ -199,18 +197,19 @@ def test_sections_api_round_trip(studio):
     photo = body[1]
     assert photo["name"] == "Фото" and photo["links"][0]["catalog"] == PHOTO_MODELS
     assert photo["links"][0]["connection"]["id"] == cid and photo["default"] == {"connection_id": cid, "model": "snofs"}
-    assert body[0]["links"][0]["catalog"] is None                           # чат srvllm — из /v1/models
+    assert body[0]["links"][0]["catalog"] == ["local-gemma-abl"]       # сохранённые параметры и API могут дополнять список
     r = studio.c.put(f"/api/sections/photo/links/{cid}", json={"models": ["snofs"]})
     assert r.status_code == 200 and r.json()["links"][0]["models"] == ["snofs"]
     r = studio.c.put(f"/api/sections/photo/links/{cid}", json={"models": ["sdxl"]})
-    assert r.status_code == 422 and r.json()["detail"]["code"] == "model"
+    assert r.status_code == 200 and r.json()["links"][0]["models"] == ["sdxl"]
     assert studio.c.put("/api/sections/photo/default", json={"connection_id": cid, "model": "flux"}).status_code == 422
     assert "local-gemma-abl" in studio.c.get(f"/api/sections/chat/links/{cid}/found").json()["items"]
-    assert studio.c.get(f"/api/sections/photo/links/{cid}/found").json()["items"] == PHOTO_MODELS
+    studio.gw.slot_models = [{"id": name} for name in ("flux-3-image-klein", "custom-image-id")]
+    assert studio.c.get(f"/api/sections/photo/links/{cid}/found").json()["items"] == ["flux", "custom-image-id"]
     assert studio.c.delete(f"/api/sections/photo/links/{cid}").status_code == 204
     assert studio.c.get("/api/sections").json()["sections"][1]["default"] is None
     r = studio.c.post("/api/sections/photo/links", json={"connection_id": cid})
-    assert r.status_code == 200 and r.json()["default"] == {"connection_id": cid, "model": "snofs"}
+    assert r.status_code == 200 and r.json()["default"] is None
     assert studio.c.put("/api/sections/music/default", json={"connection_id": cid, "model": "x"}).status_code == 404
 
 
@@ -253,7 +252,7 @@ def test_local_model_is_a_local_role_of_the_gateway_through_the_server(studio):
     gw = add_gateway(studio)
     cloud = add_connection(studio, chat_models=("local-x",))
     by_id = {c.id: c for c in connections.list_for(uid_of_owner())}
-    assert sections.is_local(by_id[gw], "local-gemma-abl") and sections.is_local(by_id[gw], "local-chat")
+    assert sections.is_local(by_id[gw], "local-gemma-abl") and not sections.is_local(by_id[gw], "local-chat")
     for conn, model in ((gw, "gemma4-abl"), (gw, "claude-sonnet"), (gw, "chat"), (cloud, "local-x")):
         assert not sections.is_local(by_id[conn], model), model
     studio.c.put(f"/api/sections/chat/links/{gw}", json={"models": ["gemma4-abl", "local-gemma-abl"]})

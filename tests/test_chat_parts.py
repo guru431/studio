@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 import chat
+from fakes import GATEWAY_CONTEXT_WINDOW
 import chat_parts
 import chat_tools
 import mcp_client
@@ -111,7 +112,7 @@ def test_part_request_has_clean_context_and_its_result_returns_to_the_turn(studi
 def test_part_context_refusal_names_an_oversized_profile_answer_limit(studio):
     cid, sid = parts_chat(studio)
     gw = chat_of(studio, cid)["connection_id"]
-    big = chat.CONTEXT["local-gemma-abl"] - chat.RESERVE_TOKENS
+    big = GATEWAY_CONTEXT_WINDOW - chat.RESERVE_TOKENS
     assert studio.c.put(f"/api/connections/{gw}/profile", json={"params": {"max_tokens": big}}).status_code == 200
 
     async def completion(request):

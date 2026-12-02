@@ -22,7 +22,7 @@ import { message as serverMessage, tr } from './i18n.js';
  * #photo-orphan с «Отменить».
  * Текст сервера — только textContent.
  * Чип «модель» — отмеченные модели раздела «Фото» (GET /api/sections), по умолчанию — умолчание
- * раздела; задание несёт пару connection_id + model. Сила и кисть — только у Lustify / шлюза srvllm.
+ * раздела; задание несёт пару connection_id + model. Сила и кисть зависят от возможностей модели.
  * Раздел без модели (ctx.hint): лента, просмотр, «Скачать» и «Удалить» — как всегда, вместо поля
  * промпта — подсказка, в просмотре нет «Изменить» и «Повторить».
  * #/photo?id=<id> («Открыть» в «В работе», jobs.js): готовая — просмотр, иначе — её карточка; в уже
@@ -42,7 +42,7 @@ import { api } from './api.js';
 import { dropFiles } from './chat-drop.js';
 import { icon, iconButton } from './icons.js';
 import { menuItem, popupMenu, popupPanel } from './menu.js';
-import { chainList, isExternal, NAMES, paramParts, seedOf } from './chain.js';
+import { chainList, paramParts, seedOf } from './chain.js';
 import { openCompare } from './compare.js';
 import { openEditor } from './editor.js';
 import { createFeed, pageQuery } from './feed.js';
@@ -111,7 +111,9 @@ function build(view, ctx) {
   const running = new Map();     // id → { item, at, timer } — идущие задания ленты
   const gated = new Set();       // кнопки открытого просмотра, начинающие задание
   let alive = true;
-  let canUpscale = false;
+  let canDescribe = false;
+  let canTranslate = false;
+  const upscaleModes = new Set();
 
   /* разметка */
   const status = el('p', { id: 'photo-status', class: 'status photo-status', 'aria-live': 'polite' });
@@ -119,9 +121,10 @@ function build(view, ctx) {
   const upscaleFile = el('input', { type: 'file', id: 'upscale-file', class: 'sr', accept: ACCEPT });
   const upscalePick = menuItem(tr("Улучшить фото с устройства…"), { attrs: { id: 'photo-upscale-pick', hidden: true },
     onSelect: () => { menuPopup.close(true); upscaleFile.click(); } });
+  const describePick = menuItem(tr("Описать фото с устройства…"), { attrs: { id: 'photo-describe-pick', hidden: true },
+    onSelect: () => { menuPopup.close(true); describeFile.click(); } });
   // выбор файла — кнопкой меню: поле файла вне меню, закрытое меню его не прячет
-  const menuItems = [menuItem(tr("Описать фото с устройства…"), { attrs: { id: 'photo-describe-pick' },
-    onSelect: () => { menuPopup.close(true); describeFile.click(); } }), upscalePick,
+  const menuItems = [describePick, upscalePick,
     menuItem(tr("Фильтр по модели"), { attrs: { id: 'photo-filter-model' },
       onSelect: () => { menuPopup.close(true); feedModel.open(root); } })];
   if (ctx.me.is_admin) menuItems.push(menuItem(tr("Освободить карту"), { attrs: { id: 'photo-release' }, onSelect: release }));
@@ -171,8 +174,8 @@ function build(view, ctx) {
   const seriesName = el('span', { class: 'chip-name' }, '×1');
   const chipSeries = el('button', { type: 'button', class: 'chip ctl-chip', id: 'chip-series',
     title: tr("Серия: несколько вариантов подряд") }, seriesName);
-  const series = seriesControl({ prefix: 'photo-series', canStrength: () => !mcp?.tool && isLustify() && !!source,
-    canSeed: () => !mcp?.tool && (!choice || choice.kind === 'srvllm'), from: () => strength.value, max: seriesMax, onChange: () => {
+  const series = seriesControl({ prefix: 'photo-series', canStrength: () => !mcp?.tool && !!choice?.strength && !!source,
+    canSeed: () => !mcp?.tool && !!choice?.seed, from: () => strength.value, max: seriesMax, onChange: () => {
       seriesName.textContent = series ? series.label() : '×1';
       chipSeries.classList.toggle('on', !!(series && series.value()));
     } });
@@ -292,17 +295,22 @@ function build(view, ctx) {
     return c ? `${c.connection_id}:${c.model}` : null;
   }
 
-  function isLustify() {
-    return !!choice && choice.kind === 'srvllm' && ['snofs', 'jib-moss'].includes(choice.model);
-  }
-
   /** Варианты чипа «модель» — отмеченные модели раздела «Фото», выбор — его умолчание. */
   function loadModels(section) {
-    canUpscale = section.links.some(({ connection }) => connection.kind === 'srvllm' && connection.proxied);
+    const operations = new Set(section.links.flatMap(link => link.operations || []));
+    canDescribe = operations.has('describe');
+    canTranslate = operations.has('translate');
+    upscaleModes.clear();
+    for (const mode of ['restore', 'fast']) {
+      if (operations.has('upscale_' + mode)) upscaleModes.add(mode);
+    }
     const many = section.links.filter((l) => l.models.length).length > 1;
-    choices = section.links.flatMap(({ connection: c, models }) => models.map((m) => {
-      const pick = { connection_id: c.id, model: m, kind: c.kind };
-      return [choiceKey(pick), many ? `${modelLabel(m)} · ${c.name}` : modelLabel(m), pick];
+    choices = section.links.flatMap(({ connection: c, models, model_labels: labels, strength_models: force,
+      mask_models: mask, seed_models: seed }) => models.map((m) => {
+      const label = labels && Object.hasOwn(labels, m) ? labels[m] : m;
+      const pick = { connection_id: c.id, model: m, kind: c.kind, label,
+        strength: !!force?.includes(m), mask: !!mask?.includes(m), seed: !!seed?.includes(m) };
+      return [choiceKey(pick), many ? `${label} · ${c.name}` : label, pick];
     }));
     const def = section.default && choices.find((c) => c[0] === `${section.default.connection_id}:${section.default.model}`);
     choice = (def || choices[0] || [])[2] || null;
@@ -331,7 +339,8 @@ function build(view, ctx) {
 
   function paintSource() {
     const active = !!mcp.tool;
-    upscalePick.hidden = !canUpscale && !mcp.fileSource(['upscale_image']);
+    describePick.hidden = !canDescribe;
+    upscalePick.hidden = !upscaleModes.size && !mcp.fileSource(['upscale_image']);
     const describe = ['image_describe', 'describe_image'].includes(mcp.tool);
     const upscale = mcp.tool === 'upscale_image';
     form.hidden = !!ctx.hint && !active;
@@ -352,7 +361,7 @@ function build(view, ctx) {
       error.textContent = '';
       prompt.focus();
     };
-    strengthLabel.hidden = active ? !mcp.has('strength') : !isLustify();
+    strengthLabel.hidden = active ? !mcp.has('strength') : !choice?.strength;
     chipModel.wrap.hidden = active;
     chipSize.wrap.hidden = active && !mcp.has('size');
     seriesWrap.hidden = active && (!mcp.has('n') || seriesMax() < 2);
@@ -363,6 +372,7 @@ function build(view, ctx) {
       else promptTools.insertBefore(chipPhoto, promptTail);
     }
     presets.wrap.hidden = upscale;
+    chipTranslate.hidden = !translating && (!canTranslate || !prompt.value);
     chipUndo.hidden = upscale || !undo;
     go.textContent = upscale ? tr("Улучшить фото") : describe ? tr("Описать фото") : tr("Создать");
     paintSizes();
@@ -463,7 +473,7 @@ function build(view, ctx) {
     upscaleFile.disabled = upscalePick.disabled = busy;
     chipTranslate.disabled = busy && !translating;   // во время перевода «EN» его отменяет
     chipTranslate.title = translating ? tr("Отменить перевод")
-      : busy ? tr("Дождитесь конца текущего задания") : tr("Перевести промпт на английский (gemma-abl)");
+      : busy ? tr("Дождитесь конца текущего задания") : tr("Перевести промпт на английский");
     chipTranslate.setAttribute('aria-label', chipTranslate.title);
   }
 
@@ -654,7 +664,8 @@ function build(view, ctx) {
   /** Модель, размер и seed — столбцы таблицы (seed внешнего сервиса не показывается). */
   function params(item) {
     const shown = seedOf(item);
-    return [item.model ? modelLabel(item.model) : item.mcp_server, String(item.size || '').replace('x', '×'), shown !== null ? `seed ${shown}` : ''];
+    const label = item.model_label || (item.model ? modelLabel(item.model) : item.mcp_server);
+    return [label, String(item.size || '').replace('x', '×'), shown !== null ? `seed ${shown}` : ''];
   }
 
   /** Строка вида «Таблица»: миниатюра, промпт, модель, размер, seed, время или ход, действие. */
@@ -682,7 +693,7 @@ function build(view, ctx) {
     if (item.state === 'done' && item.media_id) {
       // «Скачать» — рядом с .card-open, а не внутри: кнопка в кнопке недопустима
       node.append(openButton(item, picture(item),
-        layout.value === 'tiles' ? el('span', { class: 'card-cap' }, item.model ? modelLabel(item.model) : item.mcp_server) : null), saveButton(item));
+        layout.value === 'tiles' ? el('span', { class: 'card-cap' }, params(item)[0]) : null), saveButton(item));
     } else if (RUNNING.has(item.state)) {
       node.append(el('div', { class: 'card-busy' }, el('span', { class: 'ring', 'aria-hidden': 'true' }),
         el('b', { class: 'card-time' }, cardProgress(item)),
@@ -747,12 +758,12 @@ function build(view, ctx) {
     if (!withSource || !source) return { prompt: text, size, ...picked, ...(many ? { series: many } : {}) };
     if (source.mediaId) {
       return { prompt: text, size, ...picked, source_media_id: source.mediaId,
-        ...(isLustify() ? { strength: Number(strength.value) } : {}), ...(many ? { series: many } : {}) };
+        ...(choice?.strength ? { strength: Number(strength.value) } : {}), ...(many ? { series: many } : {}) };
     }
     if (source.file.size > PHOTO_MAX) throw new Error(tr("Фото больше 20 МиБ"));
     const body = new FormData();
     for (const [k, v] of Object.entries({ prompt: text, size, ...picked })) body.append(k, String(v));
-    if (isLustify()) body.append('strength', strength.value);
+    if (choice?.strength) body.append('strength', strength.value);
     if (many) body.append('series', JSON.stringify(many));
     body.append('image', source.file, source.file.name);
     return body;
@@ -833,7 +844,7 @@ function build(view, ctx) {
 
   function repeatBody(item) {
     const known = SIZES.find((s) => s[2] === item.size);
-    const body = { prompt: item.prompt, model: item.model, size: known ? known[0] : 'original', seed: item.seed };
+    const body = { prompt: item.prompt, model: item.model, size: known ? known[0] : 'original', seed: seedOf(item) };
     if (item.source_media_id) {
       body.source_media_id = item.source_media_id;
       if (item.strength !== null && item.strength !== undefined) body.strength = item.strength;
@@ -1013,19 +1024,19 @@ function build(view, ctx) {
           kick();
         });
       }),
-      act((remoteSource ? item.seed == null : isExternal(item.model)) ? tr("Повторить") : tr("Повторить с тем же seed"), 'act-repeat', () => {
+      act(seedOf(item) === null ? tr("Повторить") : tr("Повторить с тем же seed"), 'act-repeat', () => {
         if (remoteSource) repeatPhoto(item, undefined, dialog, missing);
         else {
           dialog.close();
           repeatPhoto(item);
         }
       }),
-      act(tr("Описать"), 'act-describe', () => {
+      canDescribe && act(tr("Описать"), 'act-describe', () => {
         dialog.close();
         describe({ mediaId: item.media_id });
       }),
       act(tr("Ещё варианты"), 'act-variants', () => chooseVariants(item, () => dialog.close()))];
-    const upscale = (canUpscale || mcp.fileSource(['upscale_image'])) && act(tr("Улучшить фото"), 'act-upscale', () => {
+    const upscale = (upscaleModes.size || mcp.fileSource(['upscale_image'])) && act(tr("Улучшить фото"), 'act-upscale', () => {
       dialog.close();
       chooseUpscale({ mediaId: item.media_id, server: item.mcp_server_id });
     });
@@ -1038,7 +1049,7 @@ function build(view, ctx) {
         dialog.close();
         ctx.navigate(`video?photo=${encodeURIComponent(item.id)}`);
       }),
-      canRepeat ? starts[1] : null, canRepeat ? starts[3] : null, starts[2], upscale || null,
+      canRepeat ? starts[1] : null, canRepeat ? starts[3] : null, starts[2] || null, upscale || null,
       item.prompt && (canNative || remoteSource) ? act(tr("В поле"), 'act-to-field', () => toField(item, dialog)) : null,
       act(tr("Скачать"), 'act-download', () => saveMedia(item.media_id, root)),
       // ссылка «Поделиться» на картинку (chat_shares.ITEMS): картинка, промпт и модель
@@ -1153,14 +1164,14 @@ function build(view, ctx) {
     });
   }
 
-  /* «Описать»: gemma-abl, текст можно править, «Создать по описанию» — без исходного фото. from.jobId — подхват
+  /* «Описать»: текст можно править, «Создать по описанию» — без исходного фото. from.jobId — подхват
    * идущего или готового описания (reopenText): без отправки, сразу опрос; фото с устройства тогда не показать */
   function describe(from) {
     const preview = el('img', { id: 'describe-photo', alt: tr("Фото для описания") });
     const url = from.file ? URL.createObjectURL(from.file) : null;
     if (url || from.mediaId) preview.src = url || media(from.mediaId, '?thumb=1');
     else preview.hidden = true;
-    const wait = el('p', { id: 'describe-status', class: 'muted small', 'aria-live': 'polite' }, tr("gemma-abl описывает фото · 0:00"));
+    const wait = el('p', { id: 'describe-status', class: 'muted small', 'aria-live': 'polite' }, tr("Модель описывает фото · {0}", '0:00'));
     const text = el('textarea', { id: 'describe-text', class: 'input', rows: '10', maxlength: String(PROMPT_MAX), disabled: true });
     const extra = el('textarea', { id: 'describe-extra', class: 'input', rows: '2', maxlength: String(EXTRA_MAX),
       placeholder: tr("Например: другое освещение, цвет одежды или дополнительные детали") });
@@ -1169,14 +1180,14 @@ function build(view, ctx) {
     const make = button(tr("Создать по описанию"), { class: 'btn btn-accent', id: 'describe-create', disabled: true });
     const toField = button(tr("В поле промпта"), { class: 'btn', id: 'describe-to-field', disabled: true });
     const dialog = openDialog(root, { id: 'describe-dialog', title: tr("Описание картинки"), actions: [toField, make], body: [preview,
-      el('p', { class: 'muted small' }, tr("gemma-abl описывает фото на карте студии. Описание на английском подготовлено как промпт для генерации; его можно править.")),
+      el('p', { class: 'muted small' }, tr("Описание на английском можно поправить и использовать как промпт.")),
       wait, field(tr("Подробное описание"), text, 'text'), field(tr("Ваш дополнительный текст"), extra, 'extra'), counter, fail] });
     const started = Date.now() - (from.elapsed || 0) * 1000;
     let jobId = null;
     let finished = false;
     let open = true;
     let timer = null;
-    const clockTick = setInterval(() => { wait.textContent = tr("gemma-abl описывает фото · {0}", clock((Date.now() - started) / 1000)); }, 1000);
+    const clockTick = setInterval(() => { wait.textContent = tr("Модель описывает фото · {0}", clock((Date.now() - started) / 1000)); }, 1000);
     const combined = () => {
       const more = extra.value.trim();
       return text.value.trim() + (more ? `\n\nAdditional instructions:\n${more}` : '');
@@ -1294,7 +1305,7 @@ function build(view, ctx) {
     });
   }
 
-  /* «EN»: gemma-abl переводит промпт на английский; перевод встаёт в поле вместо него. resume — подхват идущего
+  /* «EN»: перевод промпта на английский. resume — подхват идущего
    * или готового перевода (reopenText, { id, elapsed }): без отправки, сразу опрос */
   async function translate(resume = null) {
     if (translating) {                                    // нажали ещё раз — отменить (id ещё нет — после создания)
@@ -1365,7 +1376,7 @@ function build(view, ctx) {
       if (alive) {
         prompt.readOnly = false;
         chipTranslate.textContent = 'EN';
-        chipTranslate.hidden = !prompt.value;
+        chipTranslate.hidden = !canTranslate || !prompt.value;
         syncBusy();
       }
     }
@@ -1376,9 +1387,9 @@ function build(view, ctx) {
     menuPopup.close();
     say('', false);
     try {
-      const { results } = await api('POST', '/api/images/release');
+      const { results, labels } = await api('POST', '/api/images/release');
       const names = Object.keys(results);
-      say(names.map((k) => `${NAMES[k] || k} — ${serverMessage(results[k].message)}`).join('; '),
+      say(names.map((k) => `${labels?.[k] || modelLabel(k)} — ${serverMessage(results[k].message)}`).join('; '),
         names.some((k) => results[k].state === 'error'));
     } catch (err) {
       say(words(err), true);
@@ -1389,6 +1400,7 @@ function build(view, ctx) {
   function autosize() {
     if (undo && prompt.value !== undo.translated) undo = null;
     chipUndo.hidden = mcp.tool === 'upscale_image' || !undo;
+    chipTranslate.hidden = !translating && (!canTranslate || !prompt.value);
     prompt.style.height = 'auto';
     // Пустое поле сохраняет три строки из общих стилей, непустое растёт по содержимому.
     if (prompt.value) prompt.style.height = `${prompt.scrollHeight}px`;
@@ -1439,15 +1451,15 @@ function build(view, ctx) {
   function chooseUpscale({ file: input, mediaId, server = mcp.serverId }) {
     if (isBusy()) return;
     const tools = ['upscale_image'];
-    const key = (server && mcp.fileSource(tools, server)) || (!canUpscale && mcp.fileSource(tools));
-    if (!key && !canUpscale) {
+    const key = (server && mcp.fileSource(tools, server)) || (!upscaleModes.size && mcp.fileSource(tools));
+    if (!key && !upscaleModes.size) {
       error.textContent = tr("Инструмент MCP недоступен");
       return;
     }
     const props = key ? mcp.option(key).schema.properties : null;
     const limits = schemaLimits(props?.scale);
-    const names = { restore: tr("Восстановление · SeedVR2"), fast: tr("Быстрое увеличение · RealESRGAN") };
-    const modes = props ? schemaLimits(props.mode)?.enum || [] : Object.keys(names);
+    const names = { restore: tr("Восстановление"), fast: tr("Быстрое увеличение") };
+    const modes = props ? schemaLimits(props.mode)?.enum || [] : [...upscaleModes];
     const mode = modes.length ? el('select', { class: 'input', name: 'upscale-mode' },
       ...modes.map(value => el('option', { value }, Object.hasOwn(names, value) ? names[value] : String(value)))) : null;
     if (mode && modes.includes(props?.mode?.default)) mode.value = props.mode.default;

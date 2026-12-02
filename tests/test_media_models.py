@@ -1,6 +1,7 @@
 """The new local models must survive dispatch, history, retries and schema upgrades."""
 import pytest
 
+import connections
 import db
 import state
 import videos
@@ -33,19 +34,20 @@ def test_retired_photo_model_is_refused_before_history_or_gateway(studio, model)
 
 
 def test_h3_is_persisted_and_repeat_keeps_the_model(studio):
-    add_gateway(studio)
+    cid = add_gateway(studio)
     response = create_video(studio, model="h3", prompt="boat on a lake", seconds="5", quality="fast", smooth="true")
     assert response.status_code == 201, response.text
     clip = response.json()
     assert clip["model"] == "h3" and clip["smooth"] is False
     assert clip["quality"] == "native"
-    assert studio.gw.video_forms[-1][0]["model"] == videos.MODELS["h3"]
+    wire_model = "minimax-h3-dr34ml4y"
+    assert studio.gw.video_forms[-1][0]["model"] == wire_model
     row = state.DB.execute("SELECT * FROM videos WHERE id = ?", (clip["id"],)).fetchone()
-    assert videos._form_of(row)["model"] == videos.MODELS["h3"]
+    assert videos._form_of(row, connections.get(row["user_id"], cid))["model"] == wire_model
     repeated = studio.c.post(f"/api/videos/{clip['id']}/repeat", json={"count": 1})
     assert repeated.status_code == 201, repeated.text
     assert repeated.json()["items"][0]["model"] == "h3"
-    assert studio.gw.video_forms[-1][0]["model"] == videos.MODELS["h3"]
+    assert studio.gw.video_forms[-1][0]["model"] == wire_model
 
 
 @pytest.mark.parametrize("seconds", ["1", "3", "6"])

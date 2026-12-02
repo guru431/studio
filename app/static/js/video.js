@@ -48,11 +48,10 @@ const PHOTO_MAX = 20 * 1024 * 1024;
 const ACCEPT = 'image/png,image/jpeg,image/webp';
 const QUALITIES = [['fast', tr("Быстро 480p")], ['standard', tr("Обычно 576p")], ['high', tr("Высоко 720p")]];
 // Old records retain their actual legacy profile; new H3 jobs use native only.
-const H3_RESOLUTION = { fast: '256p', standard: '352p', high: '480p', native: '768p' };
 const RESOLUTION = { fast: '480p', standard: '576p', high: '720p' };
 const SOURCES = { given: tr("свой промпт"), auto: tr("придуман по фото"), fallback: tr("запасной промпт") };
 const RUNNING = new Set(['queued', 'in_progress']);
-const MOTION_HINT = tr("Опишите движение в кадре; пусто — движение придумает gemma-abl");
+const MOTION_HINT = tr("Опишите движение в кадре");
 
 let screen = null;
 
@@ -145,7 +144,8 @@ function build(view, ctx) {
   // выбор «как у Агентов» (picker.js): select под кнопкой хранит значение и change
   const modelView = picker(view, tr("Модель"), modelPick);
   modelView.wrap.hidden = true;
-  function isH3() { return !mcp.tool && modelPick.value.split(':').slice(1).join(':') === 'h3'; }
+  function nativeQuality() { return !mcp.tool && modelPick.selectedOptions[0]?.dataset.native === 'true'; }
+  function fixedSeconds() { return mcp.tool ? null : Number(modelPick.selectedOptions[0]?.dataset.seconds) || null; }
   function paintModel() {
     const active = !!mcp.tool;
     form.hidden = !!ctx.hint && !active;
@@ -160,11 +160,12 @@ function build(view, ctx) {
     pick.hidden = active && !mcp.hasFile('artifact_id');
     sourceBox.hidden = !source || pick.hidden;
     photoContext.hidden = pick.hidden || !photoPrompt.value;
-    chipSmooth.hidden = isH3() || (active && !mcp.has('smooth'));
-    seconds.readOnly = isH3();
-    chipQuality.disabled = isH3();
+    chipSmooth.hidden = nativeQuality() || (active && !mcp.has('smooth'));
+    seconds.readOnly = fixedSeconds() !== null;
+    chipQuality.disabled = nativeQuality();
     qualityPopup.close();
-    if (isH3()) seconds.value = '5';
+    const fixed = fixedSeconds();
+    if (fixed !== null) seconds.value = String(fixed);
     paintSeconds();
     paintQuality();
     paintGo();
@@ -172,6 +173,8 @@ function build(view, ctx) {
   /** [от, до, умолчание] целых секунд: у инструмента MCP с `seconds` — из его схемы, иначе (и при бессмысленной
    * схеме) — свои NATIVE_SECONDS. */
   function secondsRange() {
+    const fixed = fixedSeconds();
+    if (fixed !== null) return [fixed, fixed, fixed];
     const limits = mcp.tool && mcp.has('seconds') ? mcp.limits('seconds') : null;
     const low = limits ? Math.max(1, Math.ceil(limits.min ?? NATIVE_SECONDS[0])) : NATIVE_SECONDS[0];
     const high = limits ? Math.floor(limits.max ?? NATIVE_SECONDS[1]) : NATIVE_SECONDS[1];
@@ -185,9 +188,9 @@ function build(view, ctx) {
     const words = tr("Длительность: {0}–{1} с", low, high);
     seconds.maxLength = String(high).length;
     seconds.setAttribute('aria-label', words);
-    chipSeconds.title = isH3() ? tr("H3: 5 с, нативный размер, 24 кадра/с") : words;
+    chipSeconds.title = words;
     const value = seconds.value.trim();
-    if (!isH3() && (!/^\d+$/.test(value) || Number(value) < low || Number(value) > high)) seconds.value = String(fallback);
+    if (!/^\d+$/.test(value) || Number(value) < low || Number(value) > high) seconds.value = String(fallback);
   }
   modelPick.addEventListener('change', paintModel);
   const go = el('button', { type: 'submit', id: 'video-go', class: 'btn btn-accent video-go composer-go' }, tr("Оживить"));
@@ -282,9 +285,9 @@ function build(view, ctx) {
   function paintQuality() {
     const qualityLabel = (value) => {
       const label = QUALITIES.find(([v]) => v === value)[1];
-      return isH3() ? tr("H3: нативный размер (768p)") : label;
+      return nativeQuality() ? tr("Как у модели") : label;
     };
-    qualityName.textContent = isH3() ? H3_RESOLUTION.native : RESOLUTION[quality];
+    qualityName.textContent = nativeQuality() ? tr("Как у модели") : RESOLUTION[quality];
     const named = tr("Качество: {0}", qualityLabel(quality));
     chipQuality.setAttribute('aria-label', named);
     chipQuality.title = named;
@@ -423,9 +426,9 @@ function build(view, ctx) {
   function clipParams(item) {
     if (item.mcp_job_id) return [item.model && modelLabel(item.model), item.mcp_server,
       item.seconds != null && tr("{0} с", item.seconds), item.size || RESOLUTION[item.quality] || item.quality].filter(Boolean).join(' · ');
-    return [modelLabel(item.model || 'wan'), tr("{0} с", item.seconds),
-      item.model === 'h3' ? H3_RESOLUTION[item.quality] : RESOLUTION[item.quality] || item.quality,
-      item.model === 'h3' ? '24 fps' : item.smooth ? tr("32 к/с") : tr("16 к/с")].join(' · ');
+    return [modelLabel(item.model || ''), tr("{0} с", item.seconds),
+      item.quality === 'native' ? tr("Как у модели") : RESOLUTION[item.quality] || item.quality,
+      item.quality === 'native' ? '' : item.smooth ? tr("32 к/с") : tr("16 к/с")].filter(Boolean).join(' · ');
   }
 
   function seedText(item) {
@@ -564,7 +567,7 @@ function build(view, ctx) {
       }
       if (!item.mcp_job_id) mcp.useNative();
       viewer.close();
-      const same = [...modelPick.options].filter((o) => o.value.split(':').slice(1).join(':') === (item.model || 'wan'));
+      const same = [...modelPick.options].filter((o) => o.value.split(':').slice(1).join(':') === item.model);
       if (same.length) modelPick.value = (same.find((o) => o.value === modelPick.value) || same[0]).value;
       if (QUALITIES.some(([value]) => value === item.quality)) quality = item.quality;
       if (item.smooth != null) smooth = item.smooth;
@@ -758,9 +761,10 @@ function build(view, ctx) {
 
   api('GET', '/api/sections').then(({ sections }) => {
     const section = sections.find((s) => s.id === 'video');
-    const options = section.links.flatMap(({ connection: c, models }) =>
-      models.map((m) => [`${c.id}:${m}`, `${modelLabel(m)} · ${c.name}`]));
-    modelPick.replaceChildren(...options.map(([value, label]) => el('option', { value }, label)));
+    const options = section.links.flatMap(({ connection: c, models, model_labels, video_options }) =>
+      models.map((m) => el('option', { value: `${c.id}:${m}`, 'data-native': String(!!video_options?.[m]?.native),
+        'data-seconds': video_options?.[m]?.fixed_seconds ?? '' }, `${model_labels?.[m] || modelLabel(m)} · ${c.name}`)));
+    modelPick.replaceChildren(...options);
     if (section.default) modelPick.value = `${section.default.connection_id}:${section.default.model}`;
     paintModel();
   }, () => {});
@@ -843,7 +847,6 @@ function build(view, ctx) {
     if ((!mcp.tool || mcp.has('seconds')) && (!/^\d+$/.test(sec) || Number(sec) < low || Number(sec) > high)) {
       throw new Error(tr("Длительность — целое число секунд от {0} до {1}", low, high));
     }
-    if (isH3() && Number(sec) !== 5) throw new Error(tr("H3: используйте 5 секунд; короткие ролики давали артефакты"));
     if (needSource && source?.file?.size > PHOTO_MAX) throw new Error(tr("Фото больше 20 МиБ"));
     const text = videoText(needSource ? photoPrompt.value.trim() : '', prompt.value.trim());
     if (text.length > PROMPT_MAX) {
@@ -852,7 +855,7 @@ function build(view, ctx) {
       throw new Error(tr("Описание фото и движение вместе — до 4000 знаков. Сократите описание исходного фото."));
     }
     const [connId, ...model] = modelPick.value.split(':');
-    return { prompt: text, seconds: Number(sec), quality: isH3() ? 'native' : quality, smooth: !isH3() && smooth,
+    return { prompt: text, seconds: Number(sec), quality: nativeQuality() ? 'native' : quality, smooth: !nativeQuality() && smooth,
       ...(!mcp.tool && connId ? { connection_id: connId, model: model.join(':') } : {}) };
   }
 

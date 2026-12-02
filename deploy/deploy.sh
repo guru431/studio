@@ -5,9 +5,9 @@
 #   bash deploy/deploy.sh                   обычная выкладка
 #   bash deploy/deploy.sh --new-secret      заново положить STUDIO_DATA_KEY из vault (после смены
 #                                           в vault; прежние токены подключений не расшифровать)
-#   bash deploy/deploy.sh --create-admin    завести или обновить первого администратора:
+#   bash deploy/deploy.sh --create-admin    завести или обновить администратора:
 #                                           STUDIO_ADMIN_LOGIN, STUDIO_ADMIN_PASSWORD и
-#                                           GATEWAY_KEY_OWNER_IMAGES (подключение «srvllm») из vault
+#                                           для новой учётки STUDIO_ADMIN_EMAIL из vault или профиля
 #   bash deploy/deploy.sh --refresh-base    Docker: собрать образ заново без кэша (свежие база и
 #                                           пакеты Debian сразу, не дожидаясь новой недели)
 # Ключ данных при первой установке (в studio.env нет строки STUDIO_DATA_KEY=) тоже едет из vault.
@@ -32,7 +32,7 @@ export MSYS2_ENV_CONV_EXCL="${MSYS2_ENV_CONV_EXCL:+$MSYS2_ENV_CONV_EXCL;}STUDIO_
 HOST=${STUDIO_SSH:-deploy@10.77.1.10}
 PORT=${STUDIO_SSH_PORT:-22222}
 KEY=${STUDIO_SSH_KEY:-$HOME/.ssh/studio_deploy_key}
-VAULT=${STUDIO_VAULT:-/c/work/projects/local-config/secrets/vault.env}
+VAULT=${STUDIO_VAULT:-$HOME/.config/studio/vault.env}
 URL=${STUDIO_URL:-https://studio.example.com}
 R=${STUDIO_REMOTE_ROOT:-/opt/services/studio}
 # docs/guide.ru.md — руководство Studio для «Справки» (help.py)
@@ -64,6 +64,11 @@ for arg in "$@"; do
 done
 if [ "$PREPARE" = 1 ] && [ "$RUNTIME" != docker ]; then die '--prepare-only requires Docker'; fi
 if [ "$REFRESH_BASE" = 1 ] && [ "$RUNTIME" != docker ]; then die '--refresh-base requires Docker'; fi
+if [ "$CREATE_ADMIN" = 1 ]; then
+    for field in STUDIO_ADMIN_LOGIN STUDIO_ADMIN_PASSWORD; do
+        grep -qm1 "^${field}=." "$VAULT" || die "нет $field в $VAULT"
+    done
+fi
 if [ "$RUNTIME" = docker ]; then
     [ -n "${STUDIO_BACKEND_URL:-}" ] || die 'Docker requires STUDIO_BACKEND_URL'
     [ -n "${STUDIO_PROXY_SSH:-}" ] || die 'Docker requires STUDIO_PROXY_SSH'
@@ -150,7 +155,7 @@ if [ "$NEW_SECRET" = 1 ]; then
 fi
 if [ "$CREATE_ADMIN" = 1 ]; then
     args+=(--admin-stdin)
-    echo "==> первый администратор из vault (STUDIO_ADMIN_LOGIN, GATEWAY_KEY_OWNER_IMAGES)"
+    echo "==> учётка администратора из vault"
 fi
 # Порядок строк — порядок флагов install.sh: первая — ключ данных, остальные — администратору.
 {
@@ -158,8 +163,8 @@ fi
         grep -m1 '^STUDIO_DATA_KEY=' "$VAULT" || die "нет STUDIO_DATA_KEY в $VAULT"
     fi
     if [ "$CREATE_ADMIN" = 1 ]; then
-        grep -E '^(STUDIO_ADMIN_LOGIN|STUDIO_ADMIN_PASSWORD|GATEWAY_KEY_OWNER_IMAGES)=' "$VAULT" \
-            || die "нет STUDIO_ADMIN_LOGIN / STUDIO_ADMIN_PASSWORD в $VAULT"
+        grep -m1 '^STUDIO_ADMIN_LOGIN=' "$VAULT" || die "нет STUDIO_ADMIN_LOGIN в $VAULT"
+        grep -m1 '^STUDIO_ADMIN_PASSWORD=' "$VAULT" || die "нет STUDIO_ADMIN_PASSWORD в $VAULT"
         if [ -n "${STUDIO_ADMIN_EMAIL:-}" ]; then
             printf 'STUDIO_ADMIN_EMAIL=%s\n' "$STUDIO_ADMIN_EMAIL"
         else

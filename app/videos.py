@@ -49,6 +49,7 @@ import db
 import forms
 import media
 import mcp_sections
+import model_options
 import operations
 import push
 import sections
@@ -59,10 +60,6 @@ from image_upload import MAX_BODY, MAX_UPLOAD, VIDEO_PIXELS, VIDEO_UPLOAD, Uploa
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/videos")
-
-#: Контракт API видео шлюза (спека 2026-10-19-srvllm-studio-video, «Решения исполнителя»).
-VIDEO_MODEL = "wan2.2-remix-i2v-v3"
-MODELS = {"wan": VIDEO_MODEL, "h3": "minimax-h3-dr34ml4y"}
 
 # Each playable file is an entry. The tool names in the SQL are from the Studio allowlist.
 MCP_VIDEOS = f"""
@@ -151,13 +148,15 @@ class EmptyContent(Exception):
     """Шлюз не выдал ни одного байта ролика."""
 
 
-def _profile(body: VideoIn) -> None:
-    if body.model == "h3":
-        if body.seconds != 5:
-            raise HTTPException(422, {"code": "seconds", "message": "H3: используйте 5 секунд; короткие ролики давали артефакты"})
+def _profile(conn: Connection, body: VideoIn) -> None:
+    option = model_options.get(conn, "video", body.model)
+    fixed = option.get("fixed_seconds")
+    if fixed is not None and body.seconds != fixed:
+        raise HTTPException(422, {"code": "seconds", "message": f"длительность для модели — {fixed} с"})
+    if option.get("format") == "video_native":
         body.quality, body.smooth = "native", False
     elif body.quality == "native":
-        raise HTTPException(422, {"code": "quality", "message": "нативный профиль доступен только для H3"})
+        raise HTTPException(422, {"code": "quality", "message": "для модели не задан нативный профиль видео"})
 
 
 # ---- строки ------------------------------------------------------------------
@@ -324,7 +323,7 @@ async def cancel_user(user_id: int) -> None:
         if gateway_id is None:
             _settle(row["id"], "cancelled", "отменено")
             if conn is not None and (row["created"] < BOOT or row["created"] < clock.NOW() - SEND_STALE_SEC):
-                found = _pick(await _listing(conn) or [], _form_of(row), row["created"])
+                found = _pick(await _listing(conn) or [], _form_of(row, conn), row["created"])
                 gateway_id = found["id"] if found is not None else None
         if conn is not None and gateway_id is not None:
             await _drop_quietly(conn, gateway_id, row["id"])
@@ -360,7 +359,7 @@ def _pick(data: list, form: dict, since: float) -> "dict | None":
     found = [v for v in data
              if isinstance(v, dict) and isinstance(v.get("id"), str) and VIDEO_ID_RE.fullmatch(v["id"])
              and str(v.get("seed")) == form["seed"] and str(v.get("seconds")) == form["seconds"]
-             and v.get("model", VIDEO_MODEL) == form.get("model", VIDEO_MODEL)
+              and v.get("model", form.get("model")) == form.get("model")
              and v.get("quality") == form["quality"] and v.get("smooth") is (form["smooth"] == "true")
              and ((v.get("prompt"), v.get("prompt_source")) == (form["prompt"], "given") if "prompt" in form
                   else v.get("prompt_source") != "given")
@@ -391,7 +390,7 @@ async def create_video(request: Request):
         # пустое поле — «по умолчанию»: seed случайный, длительность 5 с
         body = VideoIn.model_validate({k: v for k, v in fields.items() if v != ""})
         conn, body.model = sections.resolve(uid, "video", body.connection_id, body.model)
-        _profile(body)
+        _profile(conn, body)
         image = await forms.photo(uid, upload, source_id, VIDEO_PIXELS)
     except UploadError as e:
         raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
@@ -414,11 +413,11 @@ async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: 
     посреди запроса (выкладка) оставляет её, и наблюдатель после перезапуска находит принятое шлюзом
     задание по этому seed (`_resume`), а не оставляет ролик на карте без учёта. Seed пользователя ничего не
     доказывает (п. 1 шапки) — строка, как прежде, только после ответа."""
-    _profile(body)
+    _profile(conn, body)
     chosen = body.seed is None                   # seed выбрала студия — по нему можно найти своё задание
     seed = secrets.randbelow(2**32) if chosen else body.seed
-    model = body.model or "wan"
-    form = {"model": MODELS[model], "seconds": str(body.seconds), "quality": body.quality,
+    model = body.model
+    form = {"model": model_options.api_id(conn, "video", model), "seconds": str(body.seconds), "quality": body.quality,
             "smooth": "true" if body.smooth else "false", "seed": str(seed)}
     prompt = body.prompt.strip()
     if prompt:
@@ -789,8 +788,9 @@ def recover() -> None:
     BOOT = clock.NOW()
 
 
-def _form_of(row) -> dict:
-    form = {"model": MODELS[row["model"]], "seconds": str(row["seconds"]), "quality": row["quality"], "smooth": "true" if row["smooth"] else "false",
+def _form_of(row, conn) -> dict:
+    form = {"model": model_options.api_id(conn, "video", row["model"]), "seconds": str(row["seconds"]),
+            "quality": row["quality"], "smooth": "true" if row["smooth"] else "false",
             "seed": str(row["seed"])}
     if row["prompt"]:
         form["prompt"] = row["prompt"]
@@ -806,7 +806,7 @@ async def _resume(row, conn: Connection) -> None:
         if row["created"] < clock.NOW() - RESUME_GIVEUP_SEC:
             await _fail(row, f"{INTERRUPTED} — {LOST_UNFOUND}")
         return
-    found = _pick(data, _form_of(row), row["created"])
+    found = _pick(data, _form_of(row, conn), row["created"])
     if found is None:
         await _fail(row, f"{INTERRUPTED} — {LOST_UNFOUND}")
     elif _attach(row["id"], found["id"], found):

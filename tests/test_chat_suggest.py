@@ -5,6 +5,7 @@ import math
 from types import SimpleNamespace
 
 import chat
+from fakes import GATEWAY_CONTEXT_WINDOW
 import chat_system
 import chat_tools
 import connections
@@ -82,7 +83,7 @@ def test_estimate_counts_system_history_and_attachments(studio):
     # ход через сервер шлёт и описания встроенных инструментов (вопрос, план)
     builtin = chat.spec_tokens(chat_tools.specs(SimpleNamespace(user_id=uid, chat_id=cid)))
     assert builtin > 0
-    assert empty == {"tokens": system_only + builtin, "limit": chat.CONTEXT["local-gemma-abl"]}
+    assert empty == {"tokens": system_only + builtin, "limit": GATEWAY_CONTEXT_WINDOW}
 
     # системный текст профиля — в оценке
     assert studio.c.put(f"/api/connections/{conn_id}/profile", json={"system_text": "с" * 3000}).status_code == 200

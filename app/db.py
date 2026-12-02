@@ -5,7 +5,9 @@
 import sqlite3
 from pathlib import Path
 
-VERSION = 92
+from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
+
+VERSION = 93
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
 
@@ -567,7 +569,7 @@ CREATE INDEX images_user_created ON images(user_id, created);
 CREATE INDEX videos_user_created ON videos(user_id, created);
 CREATE INDEX chats_user_updated ON chats(user_id, updated);
 CREATE INDEX messages_chat_created ON messages(chat_id, created);
-INSERT INTO settings(key, value) VALUES ('allowlist', '["10.77.1.15:4000"]');
+INSERT INTO settings(key, value) VALUES ('allowlist', '[]');
 """ + INDEXES_9 + PASSPORT_10 + EDITS_11 + PHOTO_12 + SEARCH_13 + INTERNET_14 + THINKING_15 + OCR_16 + PIN_17 + TRANSLATE_18 + CODE_19 + CODE_20 + CODE_21 + CODE_22 + CODE_23 + LOCK_24 + CODE_25 + CLEANER_26 + TIMEZONE_27 + CODE_28 + NTFY_29 + NTFY_30 + CHAT_31 + S06_32 + SHARES_33 + SECURITY_34 + CHAT_35 + SHARES_36 + DEVICES_37 + PROJECTS_38 + AGENT_EVENTS_39 + EMAIL_40 + CODE_41
 
 SCHEMA += VOICE_42
@@ -1303,6 +1305,11 @@ SCHEMA += TRANSCRIPT_HISTORY_91
 CHAT_SAMPLING_92 = "ALTER TABLE chats ADD COLUMN sampling TEXT;\n"
 SCHEMA += CHAT_SAMPLING_92
 
+MODEL_OPTIONS_93 = """ALTER TABLE connections ADD COLUMN model_options TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE connections ADD COLUMN local_models INTEGER NOT NULL DEFAULT 0;
+"""
+SCHEMA += MODEL_OPTIONS_93
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1474,6 +1481,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     90: CLEANER_MANUAL_90,
     91: TRANSCRIPT_HISTORY_91,
     92: CHAT_SAMPLING_92,
+    93: MODEL_OPTIONS_93 + MODEL_OPTIONS_BACKFILL,
 }
 
 

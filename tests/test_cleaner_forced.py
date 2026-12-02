@@ -190,9 +190,11 @@ def test_forced_leaves_internal_connections_alone(forced_studio):
     sections.set_models(uid, "transcribe", private, ["whisper-1"])
     assert sections.resolve(uid, "transcribe", private, "whisper-1")[0].id == private
     r = s.c.post("/api/connections", json={"name": "s06", "kind": "openai", "base_url": "http://10.77.1.15:4000",
-                                           "token": "s06-key", "s06": True, "sections": ["chat", "transcribe"]})
+                                           "token": "s06-key", "s06": True, "local_models": True,
+                                           "sections": ["chat", "transcribe"]})
     assert r.status_code == 201, r.text
     s06 = r.json()["id"]
+    sections.set_models(uid, "transcribe", s06, ["whisperx"])
     assert sections.resolve(uid, "transcribe", s06, "whisperx")[0].id == s06
     items = {i["id"]: i for i in s.c.get("/api/connections").json()["items"]}
     for cid, section, model in ((gw, "photo", "flux"), (gw, "speech", "qwen3-tts"), (gw, "chat", "local-gemma-abl"),

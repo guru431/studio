@@ -26,6 +26,7 @@ def test_admin_can_add_shared_models_and_mcp_for_an_ordinary_user(browser, live,
     model, mcp_name = f"shared-model-{width}", f"Shared tools {width}"
     api_name = f"Shared API {width}"
     gateway_name = f"Gateway {width}"
+    label = f"Configured label {width}"
 
     def clear_shared():
         connection = db.connect(live.db_path)
@@ -66,14 +67,15 @@ def test_admin_can_add_shared_models_and_mcp_for_an_ordinary_user(browser, live,
                 && card.querySelector('[name=model]').offsetWidth >= 120
                 && card.scrollWidth <= card.clientWidth;
         }})()"""),
-        ("eval", "catalogSource", f"""(() => {{
-            const gateway = document.querySelector('{panel} .link:first-child');
-            const api = document.querySelector('{card}');
-            return gateway.querySelector('.link-source').textContent !== api.querySelector('.link-source').textContent
-                && gateway.querySelector('[value=qwen-27b]') && !gateway.querySelector('.link-refresh');
-        }})()"""),
+        ("click", f"{panel} .link:first-child .link-refresh"),
+        ("wait", f"document.querySelector('{panel} .link:first-child [value=gemma4-abl]')"),
         ("type", f"{card} [name=model]", model), ("click", f"{card} form button"),
         ("wait", f"document.querySelector('{card} input.model-check[value={model}]')?.checked"),
+        ("click", f"{card} .link-menu"), ("click", f"{card} .link-model-options"),
+        ("wait", is_open("#model-options-dialog")),
+        set_value("#model-option-id", model), ("type", "#model-option-label", label),
+        ("click", "#model-options-dialog .btn-accent"),
+        ("wait", f"!{is_open('#model-options-dialog')} && document.querySelector('{card}').textContent.includes({label!r})"),
         ("eval", "dialogFits", f"document.querySelector('{panel}').scrollWidth <= innerWidth"),
         ("click", f"{panel} .shared-models-mcp"),
         ("wait", f"!{is_open(panel)} && document.activeElement.matches('#admin-shared-mcp h2')"),
@@ -84,7 +86,8 @@ def test_admin_can_add_shared_models_and_mcp_for_an_ordinary_user(browser, live,
         ("click", "#avatar"), ("click", "#menu-logout"), ("wait", "location.pathname === '/login'"),
         *signin(login), ("wait", READY), *go("settings/chat"),
         ("wait", f"document.querySelector('input.model-default[value={model}]') && "
-                 f"document.querySelector('#mcp-servers')?.textContent.includes('{mcp_name}')"),
+                 f"document.querySelector('#mcp-servers')?.textContent.includes('{mcp_name}') && "
+                 f"document.querySelector('.links')?.textContent.includes({label!r})"),
         ("eval", "readOnly", "!document.querySelector('.link-menu, .link-url, .model-check, #mcp-servers button')"),
         ("eval", "settingsFit", NO_OVERFLOW)], width=width, mobile=width == 320)
     assert not result.get("failed"), result

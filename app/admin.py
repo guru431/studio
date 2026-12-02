@@ -830,6 +830,12 @@ async def put_shared_models(section: str, conn_id: int, body: sections.ModelsIn)
     return sections.section_out(None, section, passport=False)
 
 
+@router.put("/shared/sections/{section}/links/{conn_id}/model-options")
+async def put_shared_model_options(section: str, conn_id: int, body: sections.ModelOptionsIn):
+    sections.set_model_options(None, section, conn_id, body)
+    return sections.section_out(None, section, passport=False)
+
+
 @router.get("/shared/sections/{section}/links/{conn_id}/found")
 async def get_shared_found(section: str, conn_id: int):
     return await sections.found(None, section, conn_id)

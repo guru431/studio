@@ -560,7 +560,7 @@ def test_vllm_chat_catalog_excludes_models_from_inactive_profiles(studio):
     active = ["qwen-27b", "qwen-flash-next"]
     fast = "qwen-27b-fast"
     inactive = ["qwen3.8-27b-abl", "qwen3.8-27b-abl-fast"]
-    runtime = {"service": "vllm", "gateway_path": "/v1/messages", "names": [active[0], inactive[0]]}
+    runtime = {"service": "deployment", "gateway_path": "/v1/messages", "names": [active[0], *inactive], "complete": True}
     calls = service(studio.gw, catalogs=True, catalog_results={
         "models_list": {"data": [{"id": name} for name in [*active, fast, *inactive, "emb-ru"]]},
         "services_list": {"declarations": {"llm": {"object": "limits", "services": [
@@ -572,7 +572,7 @@ def test_vllm_chat_catalog_excludes_models_from_inactive_profiles(studio):
     created = studio.c.post("/api/chats", json=previous)
     assert created.status_code == 201
     path = f"/api/chats/{created.json()['id']}"
-    runtime["names"] = active
+    runtime["names"] = [*active, fast]
 
     catalog = studio.c.get("/api/mcp-tools/chat").json()["items"][0]
     assert catalog["models"] == [*active, fast]

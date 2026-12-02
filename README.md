@@ -216,7 +216,7 @@ Studio is the application layer. Models and inference services are configured se
 2. Follow the [Docker deployment guide](docs/architecture/deploy-docker.md) to configure hosts, media mounts, Apache and the ignored `deploy/local-profile.sh`.
 3. Provide a persistent `STUDIO_DATA_KEY` and initial administrator credentials using the deployment secret flow described in [publication and local installation](docs/publication.md). Back up the data key alongside the data.
 4. Deploy a committed revision with `bash deploy/deploy.sh`; the explicit `--new-secret` and `--create-admin` options provision the key and first account.
-5. Sign in, add connections and select models for the sections you want. Add the Windows, macOS or Linux bridge from Agents if you want remote coding.
+5. Sign in, allow the inference servers under Administration, then add connections and select models for the sections you want. Add the Windows, macOS or Linux bridge from Agents if you want remote coding.
 
 The supplied deployment scripts target a managed installation with SSH, shared media storage and a separate HTTPS proxy. They require a local profile; this repository does not provision the inference gateway. Addresses and paths in tracked examples are placeholders.
 
@@ -245,6 +245,8 @@ To reproduce the screenshots with Edge/Chromium and the development dependencies
 ### Batch clients
 
 The [PowerShell](client/studio-batch.ps1) and [Python](client/studio-batch.py) image clients, plus their [video](client/studio-video.py) [counterparts](client/studio-video.ps1), call the gateway directly. They support batch workflows without opening the web app. Python clients use only the standard library and run on Linux/macOS as well as Windows. Gateway keys belong in local configuration, never in tracked scripts.
+
+Set `STUDIO_GATEWAY_URL` and `STUDIO_GATEWAY_TOKEN` locally. Use `--list-models` (`-ListModels` in PowerShell) to read the gateway catalog and pass an exact ID with `--model` (`-Model`).
 
 ## Architecture
 

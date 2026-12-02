@@ -224,6 +224,8 @@ def test_remote_backend_changes_only_the_proxy_destination_and_retains_route_opt
 
 
 def test_hairpin_address_can_be_supplied_by_the_host(env, monkeypatch):
+    monkeypatch.delenv("STUDIO_HAIRPIN_IP", raising=False)
+    assert config.load().hairpin_ip == ""
     monkeypatch.setenv("STUDIO_HAIRPIN_IP", "198.51.100.1")
     assert config.load().hairpin_ip == "198.51.100.1"
 

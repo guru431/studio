@@ -323,6 +323,10 @@ def test_silero_lists_and_uses_standard_voices_without_samples(studio, fake_audi
     state.DB.execute("UPDATE settings SET value = '[\"127.0.0.1:4186\"]' WHERE key = 'allowlist'")
     cid = add_connection(studio, base_url="http://127.0.0.1:4186/v1", token="local", sections=["speech"])
     model = "silero-tts-ru"
+    response = studio.c.put(f"/api/sections/speech/links/{cid}/model-options", json={
+        "model": model, "options": {"format": "named_wav", "voices": {"aidar": "Айдар", "kseniya": "Ксения"}},
+    })
+    assert response.status_code == 200
     assert studio.c.put(f"/api/sections/speech/links/{cid}", json={"models": [model]}).status_code == 200
     section = next(s for s in studio.c.get("/api/sections").json()["sections"] if s["id"] == "speech")
     assert section["links"][0]["preset_voices"] == {model: {"aidar": "Айдар", "kseniya": "Ксения"}}

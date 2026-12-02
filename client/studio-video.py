@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Пакетное оживление картинок папки через API видео шлюза srvllm (Wan2.2 Remix v3, I2V).
+"""Пакетное оживление картинок папки через API совместимого шлюза.
 
 Аналог studio-video.ps1 для Linux и macOS: те же параметры (--folder вместо -Folder и т. д.),
 те же имена роликов и video-manifest.tsv. Нужен только Python 3.8+.
 
-Скрипт ходит прямо в шлюз (POST <url>/videos и т. д., форма OpenAI Videos) ключом владельца
-для картинок; студия в этом не участвует. Работает из домашней сети или через туннель.
+Скрипт вызывает POST <url>/videos (формат OpenAI Videos) напрямую. Задайте STUDIO_GATEWAY_URL,
+STUDIO_GATEWAY_TOKEN и STUDIO_VIDEO_MODEL. --list-models читает каталог API.
 
 Берутся картинки .jpg .jpeg .png .webp прямо в --folder (без подпапок и скрытых файлов), по
 имени; файлы больше 20 МБ пропускаются с предупреждением. Ролики ложатся рядом с картинкой под
@@ -36,21 +36,19 @@
 не сделан службой, не скачался, картинка больше 20 МБ или промпт длиннее предела); 1 — скрипт
 остановился с ошибкой (нет ключа, папки, картинок); 2 — неверные параметры; 130 — Ctrl+C.
 
-Ключ. В репозитории скрипт без ключа. Один раз соберите локальную копию с ключом из vault:
-    python3 studio-video.py --make-local [--vault-path /путь/vault.env] [--gateway-url http://<шлюз>:4000/slot]
+При необходимости соберите локальную копию с выбранным ключом из файла .env:
+    python3 studio-video.py --make-local --vault-path vault.env --vault-key MEDIA_API_KEY
 Рядом появится studio-video.local.py (в .gitignore, права 0700) — дальше запускайте её; её
 можно переносить на другие компьютеры как есть. Ключ на один запуск — --token (он виден в
 списке процессов).
 
-Карта одна на всех: пока её держит другой потребитель, ролик ждёт («жду карту»). Первый ролик
-после подъёма слота дольше — загрузка Wan. По окончании карта освобождается и возвращается
-gemma4; --keep-card — оставить карту. Ctrl+C отменяет все свои незавершённые задания и тоже
-освобождает карту.
+При долгой загрузке модели задайте --timeout. Если шлюз использует общий слот,
+--release-model задаёт его имя для освобождения. --keep-card пропускает освобождение.
+Ctrl+C отменяет собственные незавершённые задания.
 
 Примеры:
-    python3 studio-video.py --make-local
-    python3 studio-video.local.py --folder ~/photos
-    python3 studio-video.local.py --folder ~/photos --seconds 8 --quality high --count 2 --seed 100
+    python3 studio-video.py --list-models
+    python3 studio-video.py --folder ./photos --model video-model --seconds 8 --quality high --count 2 --seed 100
 """
 import argparse
 import hashlib
@@ -73,12 +71,7 @@ from types import SimpleNamespace
 # Строка-заглушка ключа: в репозитории пусто, --make-local вписывает ключ в локальную копию.
 EMBEDDED_KEY = ""
 LOCAL_NAME = "studio-video.local.py"
-VAULT_KEY = "GATEWAY_KEY_OWNER_IMAGES"
-VAULT_PATH = r"C:\work\projects\local-config\secrets\vault.env"
-URL = "http://10.77.1.15:4000/slot"
-MODEL = "wan2.2-remix-i2v-v3"
-H3_MODEL = "minimax-h3-dr34ml4y"       # профиль H3 — как у студии: 5 с, quality=native, без дорисовки
-MODELS = {"wan": MODEL, "h3": H3_MODEL}
+URL = ""
 TIMEOUT = 300                          # один запрос к шлюзу: загрузка картинки или выдача mp4 (маршрут шлюза — 180 с)
 POLL = 5                               # опрос заданий и пауза перед повтором отправки после 503, с
 SEND_TRIES = 3                         # попыток отправки задания, на которые служба отвечает 503
@@ -129,7 +122,7 @@ def parse_args(argv):
                         "склейка кусков по 5 с, она «уплывает»")
     p.add_argument("--quality", choices=["fast", "standard", "high", "native"], default="standard",
                    help="fast (короткая сторона 480), standard (576, по умолчанию) или high (720); "
-                        "native — только для H3, ставится им сам")
+                        "native — собственный размер модели, если её API поддерживает этот режим")
     p.add_argument("--no-smooth", action="store_true", help="без дорисовки кадров: 16 кадров/с вместо 32")
     p.add_argument("--count", type=bounded(1, 20), default=1, help="сколько вариантов на каждую картинку (1–20)")
     p.add_argument("--seed", type=int, default=None,
@@ -137,44 +130,43 @@ def parse_args(argv):
                         "для --count вариантов одной картинки")
     p.add_argument("--redo", action="store_true", help="делать заново и то, что уже есть в журнале")
     p.add_argument("--keep-card", action="store_true", help="не освобождать карту в конце")
-    p.add_argument("--model", default=MODEL,
-                   help="модель видео у шлюза: wan (по умолчанию), h3 (5 с, нативный размер, 24 кадра/с; "
-                        "--seconds 5, --quality и --no-smooth не действуют) или полное имя")
-    p.add_argument("--url", default=URL, help="база API шлюза")
-    p.add_argument("--token", default="", help="ключ шлюза; по умолчанию — вписанный командой --make-local")
+    p.add_argument("--model", default=os.environ.get("STUDIO_VIDEO_MODEL", ""),
+                   help="точный идентификатор или алиас модели в API (или STUDIO_VIDEO_MODEL)")
+    p.add_argument("--release-model", default="", help="идентификатор для освобождения общего слота; иначе --model")
+    p.add_argument("--timeout", type=bounded(1, 3600), default=TIMEOUT, help="таймаут одного запроса в секундах")
+    p.add_argument("--url", default=URL or os.environ.get("STUDIO_GATEWAY_URL", ""), help="база API или STUDIO_GATEWAY_URL")
+    p.add_argument("--token", default="", help="ключ API; можно передать в STUDIO_GATEWAY_TOKEN")
+    p.add_argument("--list-models", action="store_true", help="показать каталог GET /models и выйти")
     p.add_argument("--make-local", action="store_true",
-                   help=f"собрать рядом {LOCAL_NAME} с ключом {VAULT_KEY} из vault и выйти")
-    p.add_argument("--vault-path", default=VAULT_PATH, help="файл vault для --make-local")
+                   help=f"собрать рядом {LOCAL_NAME} с выбранным ключом из vault и выйти")
+    p.add_argument("--vault-path", default=os.environ.get("STUDIO_GATEWAY_VAULT_PATH", ""), help="файл .env для --make-local")
+    p.add_argument("--vault-key", default=os.environ.get("STUDIO_GATEWAY_VAULT_KEY", ""), help="имя ключа в файле .env")
     p.add_argument("--gateway-url", default="",
                    help="адрес шлюза (база API, как --url): --make-local впишет его в копию умолчанием --url; "
                         "без него — нынешнее умолчание")
     args = p.parse_args(argv)
-    if not args.make_local and not args.folder:
-        p.error("нужен --folder (или --make-local)")
+    if not (args.make_local or args.list_models or args.folder):
+        p.error("нужен --folder, --list-models или --make-local")
+    if args.make_local and args.list_models:
+        p.error("--make-local и --list-models запускаются отдельно")
     if args.gateway_url and not args.make_local:
         p.error("--gateway-url — только с --make-local (на один запуск — --url)")
-    args.model = MODELS.get(args.model.lower(), args.model)
-    if args.model == H3_MODEL:
-        if args.seconds != 5:
-            p.error("H3: только 5 секунд; короткие ролики давали артефакты")
-        args.quality, args.no_smooth = "native", True
-    elif args.quality == "native":
-        p.error("--quality native — только для H3")
     return args
 
 
-def make_local(vault_path, gateway_url=""):
+def make_local(vault_path, vault_key, gateway_url=""):
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", vault_key):
+        raise Fail("Укажите имя переменной ключа через --vault-key")
     vault = Path(vault_path)
     if not vault.is_file():
         raise Fail(f"Нет файла vault: {vault} (путь — параметром --vault-path)")
     key = ""
     for line in vault.read_text(encoding="utf-8-sig", errors="replace").splitlines():
-        if line.startswith(VAULT_KEY + "="):
-            key = line[len(VAULT_KEY) + 1:].strip().strip("\"'")
+        if line.startswith(vault_key + "="):
+            key = line[len(vault_key) + 1:].strip().strip("\"'")
             break
     if not key:
-        raise Fail(f"В {vault} нет строки {VAULT_KEY}=<ключ>: ключ владельца для картинок не выпущен "
-                   "или не внесён в vault")
+        raise Fail(f"В {vault} нет заполненной переменной {vault_key}")
     script = Path(__file__).resolve()
     source = script.read_text(encoding="utf-8")
     slots = list(re.finditer(r"^EMBEDDED_KEY = .*$", source, re.M))
@@ -281,17 +273,17 @@ class Videos:
             headers["Content-Type"] = "application/json; charset=utf-8"
         request = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            with urllib.request.urlopen(request, timeout=self.args.timeout) as response:
                 return response.status, response.read()
         except urllib.error.HTTPError as e:
             data = e.read()
             e.close()
             return e.code, data
         except socket.timeout:
-            raise Fail(f"шлюз не ответил за {TIMEOUT} с")
+            raise Fail(f"шлюз не ответил за {self.args.timeout} с")
         except urllib.error.URLError as e:
             if isinstance(e.reason, socket.timeout):
-                raise Fail(f"шлюз не ответил за {TIMEOUT} с")
+                raise Fail(f"шлюз не ответил за {self.args.timeout} с")
             raise Fail(f"шлюз недоступен ({self.url}): {e.reason}")
         except (OSError, http.client.HTTPException) as e:
             raise Fail(f"шлюз недоступен ({self.url}): {e}")
@@ -631,7 +623,8 @@ class Videos:
                 say("Ничего не отправлено — карту не трогаю")
             else:
                 try:
-                    status, data = self.call("POST", "/images/release", json_body={"model": self.args.model})
+                    status, data = self.call("POST", "/images/release",
+                                             json_body={"model": self.args.release_model or self.args.model})
                     if status == 200:
                         say("Карта освобождена — вернётся gemma4")
                     elif status == 409:
@@ -647,10 +640,19 @@ class Videos:
 
 def run(args):
     """Прогон по папке; возвращает число не вышедших роликов."""
-    token = args.token or EMBEDDED_KEY
+    token = args.token or os.environ.get("STUDIO_GATEWAY_TOKEN", "") or EMBEDDED_KEY
     if not token:
-        raise Fail("Нет ключа шлюза. Соберите локальную копию с ключом из vault: python3 studio-video.py "
-                   f"--make-local, затем запускайте {LOCAL_NAME} (или передайте ключ параметром --token)")
+        raise Fail("Нет ключа шлюза. Задайте STUDIO_GATEWAY_TOKEN, --token или соберите копию через --make-local")
+    if not re.fullmatch(r"https?://[^\s'\"\x60?#]+", args.url.rstrip("/")):
+        raise Fail("Укажите базу API через --url или STUDIO_GATEWAY_URL")
+    if args.list_models:
+        status, data = Videos(args, token, Path(".")).call("GET", "/models")
+        if status != 200:
+            raise Fail(fail_text(status, data))
+        say(data.decode("utf-8", "replace"))
+        return 0
+    if not args.model.strip():
+        raise Fail("Укажите --model или STUDIO_VIDEO_MODEL. Каталог доступен через --list-models")
     folder = Path(args.folder)
     if not folder.is_dir():
         raise Fail(f"Нет папки: {args.folder}")
@@ -670,7 +672,7 @@ def main(argv=None):
     args = parse_args(argv)
     try:
         if args.make_local:
-            make_local(args.vault_path, args.gateway_url)
+            make_local(args.vault_path, args.vault_key, args.gateway_url)
         elif run(args):
             return 3                    # хотя бы один ролик не вышел: внешний запуск должен это видеть
     except (Fail, OSError) as e:

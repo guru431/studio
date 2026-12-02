@@ -34,7 +34,6 @@ import chat_tools
 import cleaner_route
 import clock
 import connections
-import manage
 import mcp_client
 import mcp_sections
 import mcp_sources
@@ -245,7 +244,7 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
             raise HTTPException(422, {"code": "invalid", "message": "выберите один из вариантов"})
     chat._busy(chat_id)
     conn = chat._chat_connection(uid, row["connection_id"])
-    model = row["model"] or manage.DEFAULT_MODEL
+    model = row["model"]
     sid = row["mcp_model_sid"]
     if model != payload["model"] or sid != payload.get("mcp_model_sid"):
         raise _changed()

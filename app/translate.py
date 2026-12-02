@@ -132,6 +132,7 @@ class Job:
     conn: object
     model: str
     ocr_conn: object = None       # подключение «Сканов» — распознавание скана и снимка
+    ocr_model: str | None = None
     stage: str = QUEUED
     stage_at: float = 0.0
     live: str = ""                # перевод идущего куска по мере генерации
@@ -175,7 +176,7 @@ def _chunks(source: str) -> list[tuple]:
 
 def create(user_id: int, conn, model: str, *, kind: str, name: str, source_lang: str, target_lang: str,
            source: "str | None", source_media_id: "str | None" = None, scan_id: "str | None" = None,
-           blocks: "list[dict] | None" = None, ocr_conn=None, mcp_source=None) -> str:
+           blocks: "list[dict] | None" = None, ocr_conn=None, ocr_model=None, mcp_source=None) -> str:
     """Запись в очередь своей полосы (раннер — `kick`). Куски — `blocks` (`{"source", "box"}`) или нарезка
     `source` (уже `normalize`); исходник ещё не известен (скан) — кусков нет. Ждущих уже QUEUE_MAX — 409 busy."""
     operations.check(user_id)
@@ -200,7 +201,8 @@ def create(user_id: int, conn, model: str, *, kind: str, name: str, source_lang:
     except BaseException:
         state.DB.execute("ROLLBACK")
         raise
-    JOBS[tid] = Job(id=tid, user_id=user_id, conn=conn, model=model, ocr_conn=ocr_conn, stage_at=now, mcp_source=mcp_source)
+    JOBS[tid] = Job(id=tid, user_id=user_id, conn=conn, model=model, ocr_conn=ocr_conn, ocr_model=ocr_model,
+                    stage_at=now, mcp_source=mcp_source)
     log.info("перевод %s: в очереди, %d кусков", tid[:8], len(rows))
     return tid
 
@@ -559,7 +561,7 @@ async def _spotted(job: Job, png: bytes) -> str:
         try:
             protected = job.conn is not None and (job.conn.routed or cleaner_route.dialog_routed(job.user_id, job.conn.id))
             cleaner_route.refuse_ocr(job.ocr_conn, protected)
-            return await ocr.recognize(job.ocr_conn, png, translate_spot.PROMPT)
+            return await ocr.recognize(job.ocr_conn, png, translate_spot.PROMPT, model=job.ocr_model)
         except HTTPException as e:
             raise ocr.OcrError(e.detail["message"]) from None
         except ocr.Busy:
@@ -684,9 +686,10 @@ async def _translate(job: Job, row) -> "str | None":
         row = await (_await_scan(job, row) if row["scan_id"] is not None else _spot(job, row))
         if row is None:
             return NO_TEXT
-    elif row["scan_id"] is not None and job.conn is not None and sections.is_local(job.conn, job.model):
+    elif row["scan_id"] is not None and job.conn is not None and sections.is_local(job.conn, job.model, "translate"):
         row = await _await_idle(job)
-    if job.conn is not None and job.conn.kind == "srvllm" and sections.is_local(job.conn, job.model) and not job.freed:
+    if (job.conn is not None and job.conn.kind == "srvllm"
+            and sections.is_local(job.conn, job.model, "translate") and not job.freed):
         job.freed = True
         await images.free_models(job.conn)       # и до определения языка: оно — запрос к той же модели
     _check(job)                                  # «Остановить» до определения языка — без запроса к модели
@@ -825,11 +828,11 @@ def resume_queued() -> None:
         uid = row["user_id"]
         try:
             conn, model, source = _saved_source(uid, row, gate=False)
-            reader = _photo_reader(uid, gate=False)[0] if row["kind"] == "photo" and not row["has_source"] else None
+            reader = _photo_reader(uid, gate=False) if row["kind"] == "photo" and not row["has_source"] else (None, None)
         except HTTPException as e:
             _finish(row["id"], "error", e.detail["message"])
             continue
-        JOBS[row["id"]] = Job(id=row["id"], user_id=uid, conn=conn, model=model, ocr_conn=reader,
+        JOBS[row["id"]] = Job(id=row["id"], user_id=uid, conn=conn, model=model, ocr_conn=reader[0], ocr_model=reader[1],
                               stage_at=clock.NOW(), mcp_source=source)
         lanes.add((uid, lane_of(row["kind"])))
     for uid, lane in lanes:
@@ -1202,7 +1205,8 @@ def _start_file(user_id: int, conn, model: str, *, name: str, source_lang: str, 
                              pages=pages)
     tid = create(user_id, conn, model, kind=kind, name=name, source_lang=source_lang, target_lang=target_lang,
                  source=text, source_media_id=media_id, scan_id=scan_id,
-                 ocr_conn=reader[0] if kind == "photo" else None, mcp_source=mcp_source)
+                 ocr_conn=reader[0] if kind == "photo" else None,
+                 ocr_model=reader[1] if kind == "photo" else None, mcp_source=mcp_source)
     if scan_id is not None:
         ocr.kick(user_id)
         log.info("перевод %s: скан %s, %d стр. на распознавание", tid[:8], scan_id[:8],

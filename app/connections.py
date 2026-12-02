@@ -31,7 +31,7 @@
 import json
 import logging
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import httpx
 from cryptography.fernet import InvalidToken
@@ -42,6 +42,7 @@ from pydantic import BaseModel, Field, field_validator
 import access
 import cleaner_route
 import clock
+import model_options
 import sections
 import security
 import state
@@ -49,6 +50,7 @@ import upstream
 
 KINDS = {"openai": {"chat", "photo", "transcribe", "translate", "speech", "dictation"},
          "srvllm": {"chat", "photo", "video", "transcribe", "ocr", "translate", "speech", "dictation"}}
+NATIVE_SECTIONS = {"chat", "translate", "transcribe", "ocr", "dictation"}
 NAME_MAX = 64
 URL_MAX = 2048
 TOKEN_RE = r"[\x20-\x7e]{1,512}"
@@ -74,6 +76,8 @@ class Connection:
     shared: bool = False
     via_cleaner: bool = False
     routed: bool = False
+    model_options: dict = field(default_factory=dict, repr=False)
+    local_models: bool = False
 
     @property
     def owner_id(self) -> int | None:
@@ -96,6 +100,7 @@ class ConnIn(BaseModel):
     cleaner: bool = False
     s06: bool = False
     via_cleaner: bool = False
+    local_models: bool = False
     sections: list[str] = Field(default_factory=list)
     _few = field_validator("sections")(classmethod(lambda cls, v: _few_sections(v)))
 
@@ -108,12 +113,19 @@ class ConnPatch(BaseModel):
     cleaner: bool | None = None
     s06: bool | None = None
     via_cleaner: bool | None = None
+    local_models: bool | None = None
     sections: list[str] | None = None
     _few = field_validator("sections")(classmethod(lambda cls, v: _few_sections(v)))
 
 
 def _gone() -> HTTPException:
     return HTTPException(404, {"code": "gone", "message": "такого подключения нет"})
+
+
+def admin_controls(user_id: int | None) -> bool:
+    return user_id is None or state.DB.execute(
+        "SELECT 1 FROM users WHERE id = ? AND is_admin = 1 AND disabled = 0", (user_id,)
+    ).fetchone() is not None
 
 
 def _from_row(row, user_id: int | None) -> Connection:
@@ -124,12 +136,13 @@ def _from_row(row, user_id: int | None) -> Connection:
                       base_url=row["base_url"], sections=linked,
                       proxied=upstream.is_allowed(row["base_url"]), server_only=bool(row["server_only"]),
                       cleaner=bool(row["cleaner"]), s06=bool(row["s06"]), shared=row["user_id"] is None,
-                      via_cleaner=bool(row["via_cleaner"]))
+                      via_cleaner=bool(row["via_cleaner"]), model_options=json.loads(row["model_options"]),
+                      local_models=bool(row["local_models"]))
     # подключение через Cleaner — всегда через сервер, даже если адреса провайдера нет в списке
     return replace(conn, routed=True, proxied=True) if cleaner_route.routes(conn) else conn
 
 
-_COLS = ("id, user_id, name, kind, base_url, server_only, cleaner, s06, via_cleaner,"
+_COLS = ("id, user_id, name, kind, base_url, server_only, cleaner, s06, via_cleaner, model_options, local_models,"
          " (SELECT json_group_array(l.section) FROM section_links l WHERE l.connection_id = connections.id) AS linked")
 
 
@@ -163,6 +176,13 @@ def model_endpoint(conn: Connection) -> tuple:
     """Параметры получателя запросов. Имя карточки и список разделов модель не меняют."""
     return (conn.id, conn.owner_id, conn.kind, conn.base_url, conn.cleaner, conn.s06, conn.via_cleaner,
             conn.routed, conn.proxied)
+
+
+def chat_recipient(conn: Connection, model: str) -> tuple:
+    """Remapping an alias changes the recipient of a transcript."""
+    endpoint = model_endpoint(conn)
+    wire = model_options.api_id(conn, "chat", model)
+    return endpoint if wire == model else (*endpoint, wire)
 
 
 def current_model_endpoint(conn: Connection) -> bool:
@@ -303,6 +323,8 @@ def out(conn: Connection, passport: bool = True) -> dict:
     item["effort"] = profiles.effort_ok(conn)    # выбор уровня рассуждения у нового диалога (спека п. 40)
     if not inherited:                            # текст и параметры общего профиля пользователю не видны
         item["profile_set"] = profiles.is_set(conn)
+        item["local_models"] = conn.local_models
+        item["admin_model_controls"] = admin_controls(conn.user_id)
     if conn.shared:
         item["shared"] = True
     if passport and not inherited:
@@ -312,8 +334,8 @@ def out(conn: Connection, passport: bool = True) -> dict:
 
 # ---- проверка при сохранении ---------------------------------------------------
 
-def _bad(code: str, message: str) -> HTTPException:
-    return HTTPException(422, {"code": code, "message": message})
+def _bad(code: str, message: str, status: int = 422) -> HTTPException:
+    return HTTPException(status, {"code": code, "message": message})
 
 
 def check_name(text: str) -> str:
@@ -357,7 +379,7 @@ def check_base_url(kind: str, text: str) -> str:
 def check_sections(kind: str, wanted: list[str], s06: bool = False) -> list[str]:
     if kind not in KINDS:
         raise _bad("kind", "вид подключения — openai или srvllm")
-    supported = set(sections.S06_CATALOG) if s06 else KINDS[kind]
+    supported = NATIVE_SECTIONS if s06 else KINDS[kind]
     if not set(wanted) <= supported:
         raise _bad("sections", "разделы — " + ", ".join(s for s in sections.SECTIONS if s in supported))
     return [s for s in sections.SECTIONS if s in wanted]
@@ -372,6 +394,8 @@ def _check_shared(user_id: int | None, base_url: str, cleaner: bool) -> None:
 
 def create(user_id: int | None, body: ConnIn) -> dict:
     name, secret = check_name(body.name), check_token(body.token)
+    if body.local_models and not admin_controls(user_id):
+        raise _bad("local_models", "только администратор может объявить подключение локальным", status=403)
     wanted = check_sections(body.kind, body.sections, body.s06)
     base_url = check_base_url(body.kind, body.base_url)
     _check_shared(user_id, base_url, body.cleaner)
@@ -384,9 +408,10 @@ def create(user_id: int | None, body: ConnIn) -> dict:
     with sections.transaction():               # подключение — вместе со связями или никак
         cid = state.DB.execute(
             "INSERT INTO connections(user_id, name, kind, base_url, token_enc, sections, created, server_only, cleaner, s06,"
-            " via_cleaner) VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?)",
+            " via_cleaner, local_models) VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)",
             (user_id, name, body.kind, base_url, security.encrypt(secret), clock.NOW(),
-             int(upstream.is_allowed(base_url)), int(body.cleaner), int(body.s06), int(body.via_cleaner))).lastrowid
+             int(upstream.is_allowed(base_url)), int(body.cleaner), int(body.s06), int(body.via_cleaner),
+             int(body.local_models))).lastrowid
         sections.set_sections(user_id, cid, wanted)
     log.info("владелец %s: подключение %d создано", user_id, cid)
     return out(get(user_id, cid))
@@ -442,6 +467,10 @@ def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
                 or base_url.strip().rstrip("/") != conn.base_url):
         _check_s06(kind, base_url.strip().rstrip("/"), cleaner)
     changes["s06"] = int(s06)
+    if body.local_models is not None:
+        if body.local_models != conn.local_models and not admin_controls(user_id):
+            raise _bad("local_models", "только администратор может объявить подключение локальным", status=403)
+        changes["local_models"] = int(body.local_models)
     if cleaner and (not (kind == conn.kind and base_url == conn.base_url and set(chosen) <= conn.sections)
                     or not conn.cleaner):
         _check_cleaner(kind, base_url.strip().rstrip("/"), chosen)
@@ -475,6 +504,15 @@ def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
         changes["server_only"] = int(proxied)    # снимается только токеном, введённым для прямого
     elif moved:                                  # прежний ключ — только прежнему адресу
         raise _bad("token", "новый адрес — введите токен заново")
+    if moved:
+        same_protocol = (kind, cleaner, s06) == (conn.kind, conn.cleaner, conn.s06)
+        options = {
+            section: {model: {key: value for key, value in item.items() if key not in {"local", "transcript"}}
+                      for model, item in catalog.items()}
+            for section, catalog in conn.model_options.items()
+        } if same_protocol else {}
+        changes["model_options"] = json.dumps(options)
+        changes["local_models"] = int(bool(body.local_models) and admin_controls(user_id))
     if ("token_enc" in changes or kind != conn.kind or cleaner != conn.cleaner or s06 != conn.s06
             or via != conn.via_cleaner or changes["base_url"] != conn.base_url):
         changes["passport"] = None               # проверяли другой адрес, вид или ключ
@@ -540,7 +578,7 @@ def check_reachable(conn: Connection) -> None:
         raise HTTPException(409, {"code": "direct", "message": "список моделей прямого подключения берёт браузер"})
 
 
-async def fetch_models(conn: Connection) -> list[dict]:
+async def fetch_models(conn: Connection, *, slot: bool = False) -> list[dict]:
     """Модели подключения через сервер (`GET …/models`): `{"id"[, "context_length"]}` (предел — `context_size`); прямое — 409,
     его список берёт браузер; адрес убран из списка (или имя ведёт внутрь) — 409 `refused` словами;
     нет связи или отказ сервиса — 502 словами."""
@@ -548,7 +586,8 @@ async def fetch_models(conn: Connection) -> list[dict]:
     if conn.routed:                                  # через Cleaner: провайдеру мимо него не ходим
         return await cleaner_route.models(conn)
     try:
-        r = await upstream.request(conn, "GET", models_url(conn))
+        url = slot_url(conn, "/models") if slot else models_url(conn)
+        r = await upstream.request(conn, "GET", url)
     except upstream.UpstreamRefused as e:
         raise refused(conn, e) from None
     except httpx.HTTPError:

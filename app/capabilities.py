@@ -11,38 +11,10 @@ import fnmatch
 import httpx
 
 import connections
-import images
-import videos
+import model_options
 
 PROFILES = {"api.openai.com": "openai", "openrouter.ai": "openrouter"}
 ID_MAX = 200
-
-#: встроенный перечень srvllm: короткое имя студии → возможности
-CATALOG_CAPS = {
-    "local-gemma-abl": ("vision",),
-    "flux": ("generate", "edit", "mask", "seed"),
-    "wan": ("video",),
-    "h3": ("video",),
-    "snofs": ("generate", "edit", "mask", "strength", "seed"),
-    "fineview": ("generate", "edit", "mask", "seed"),
-    "jib-moss": ("generate", "edit", "mask", "strength", "seed"),
-    "whisperx": ("diarize", "dictation"),
-    "whisper-small": ("diarize", "dictation"),
-    "gigaam": ("transcribe", "dictation_ru"),
-    "qwen3-tts": ("voices",),
-    "f5-tts": ("voices",),
-}
-#: перечень шлюза s06 (`sections.S06_CATALOG`): модель → возможности; WhisperX s06 делит по собеседникам
-S06_CAPS = {
-    "qwen-27b": ("text",),
-    "qwen-27b-fast": ("text",),
-    "whisperx": ("diarize", "dictation"),
-    "ocr-ru": ("ocr",),
-}
-#: короткое имя → id шлюза в `GET /slot/models`; модели речи там не перечисляются и не сверяются
-GATEWAY_IDS = {**images.MODELS, **videos.MODELS}
-#: «Описать» и «EN» идут маршрутом описания модели gemma4-abl — когда `/slot/*` ключу открыты
-SLOT_CAPS = {images.DESCRIPTION_MODEL: ("describe", "translate")}
 
 #: догадки по имени (после последнего `/`, без регистра): первое совпавшее правило
 NAME_RULES = (
@@ -97,28 +69,25 @@ def model_entry(raw) -> "dict | None":
     return entry
 
 
-def models(kind: str, listed: list[dict], slot_ids: "list[str] | None", limit: int) -> list[dict]:
-    """Модели паспорта: из `/models` (`listed` — записи model_entry), у srvllm — ещё перечень (модель
-    картинок или ролика, чьего id нет в ответившем `/slot/models`, — `absent`) и прочие id шлюза, у s06 — его
-    перечень S06_CAPS. `kind` — профиль подключения (`profile`). Предел режет только список сервиса: перечень
-    шлюза длинный ответ не вытеснит."""
+def models(conn, listed: list[dict], slot_ids: "list[str] | None", limit: int) -> list[dict]:
+    """Combine advertised model metadata with explicitly configured connection options."""
     out = {m["id"]: m for m in listed[:limit]}
-    if kind == "s06":
-        for name, found in S06_CAPS.items():
-            out[name] = {**out.get(name, {"id": name}), "caps": _caps(found, "catalog")}
-    if kind == "srvllm":
-        for name, found in CATALOG_CAPS.items():
-            entry = {**out.get(name, {"id": name}), "caps": _caps(found, "catalog")}
-            if slot_ids is not None and name in GATEWAY_IDS and GATEWAY_IDS[name] not in slot_ids:
+    represented = set()
+    for section, options in conn.model_options.items():
+        for name, option in options.items():
+            wire = model_options.api_id(conn, section, name)
+            entry = {**out.get(wire, {"caps": []}), **out.get(name, {}), "id": name}
+            if "capabilities" in option:
+                configured = _caps(option["capabilities"], "catalog")
+                entry["caps"] = list({cap["name"]: cap for cap in [*entry["caps"], *configured]}.values())
+            if slot_ids is not None and section in ("photo", "video") and not option.get("format") and wire not in slot_ids:
                 entry["absent"] = True
             out[name] = entry
-        if slot_ids is not None:
-            for model, found in SLOT_CAPS.items():
-                out.setdefault(model, {"id": model, "caps": []})["caps"] += _caps(found, "catalog")
-            known = set(GATEWAY_IDS.values())
-            for gid in slot_ids[:limit]:
-                if gid not in known:
-                    out.setdefault(gid, {"id": gid, "caps": []})
+            represented.add(wire)
+    if slot_ids is not None:
+        for model in slot_ids[:limit]:
+            if model not in represented:
+                out.setdefault(model, {"id": model, "caps": []})
     return list(out.values())
 
 

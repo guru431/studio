@@ -52,6 +52,7 @@ import { agentDownload, button, el, field, openDialog, plural, showError, words 
 import { icon } from './icons.js';
 import { pageVersion } from './stale.js';
 import { modelLabel } from './models.js';
+import { editModelOptions } from './model-options.js';
 import { deviceZone, offsetOf } from './timezone-offer.js';
 import { chatMcpBlock, agentMcpBlock } from './mcp-settings.js';
 import { rolesBlock } from './roles.js';
@@ -1680,21 +1681,22 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     const conn = link.connection;
     const inherited = conn.shared && !shared;
     const known = found.get(`${s.id}:${conn.id}`);
-    const offer = known || link.catalog || [];
+    const offer = [...new Set([...(link.catalog || []), ...(known || [])])];
     const names = [...link.models, ...offer.filter((m) => !link.models.includes(m))];
+    const label = (m) => link.model_options?.[m]?.label || link.model_labels?.[m] || modelLabel(m);
     const box = el('ul', { class: 'models' });
     for (const m of names) {
       const checked = link.models.includes(m);
       const check = el('input', { type: 'checkbox', class: 'model-check', value: m, checked });
       const radio = el('input', { type: 'radio', class: 'model-default', name: `default-${s.id}`, value: m,
-        'data-conn': String(conn.id), 'aria-label': tr("По умолчанию: {0}", modelLabel(m)), disabled: !checked || (inherited && conn.dropped),
+        'data-conn': String(conn.id), 'aria-label': tr("По умолчанию: {0}", label(m)), disabled: !checked || (inherited && conn.dropped),
         checked: !!s.default && s.default.connection_id === conn.id && s.default.model === m });
       check.addEventListener('change', () => saveModels(s, conn, names, box));
       radio.addEventListener('change', () => saveDefault(s, conn, m));
       // Cleaner отправляет пробу через предпросмотр чата; srvllm занял бы карту.
       const tryable = direct && !inherited && checked && s.id === 'chat' && conn.kind !== 'srvllm' && !conn.cleaner;
       box.append(el('li', { class: 'model', 'data-model': m },
-        inherited ? el('span', { class: 'model-name' }, modelLabel(m)) : el('label', { class: 'check model-name' }, check, modelLabel(m)),
+        inherited ? el('span', { class: 'model-name' }, label(m)) : el('label', { class: 'check model-name' }, check, label(m)),
         known && checked && !known.includes(m) ? el('span', { class: 'tag model-missing' }, tr("не найдена")) : null,
         tryable ? button(tr("Пробный ответ"), { class: 'btn btn-sm model-probe' }, () => tryModel(s, conn, m)) : null,
         shared ? null : el('label', { class: 'model-default-label', title: tr("По умолчанию") }, radio,
@@ -1710,6 +1712,8 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     }
     const actions = el('div', { class: 'link-actions', hidden: true },
       button(tr("Изменить"), { class: 'btn btn-sm link-edit' }, () => editConnection(host, connBase, conn, changed)),
+      !conn.cleaner && !conn.routed ? button(tr("Настройки модели"), { class: 'btn btn-sm link-model-options' },
+        () => editModelOptions(host, `${base}/${s.id}/links/${conn.id}/model-options`, s.id, link, names, changed)) : null,
       // профиль (profiles.py) — для хода чата: системный текст, параметры, подсказки; у Cleaner его нет
       profiles && s.id === 'chat' && !conn.cleaner ? button(tr("Профиль"), { class: 'btn btn-sm link-profile' },
         () => profileDialog(host, `${connBase}/${conn.id}/profile`, conn, { shared, onSaved: changed })) : null,
@@ -1738,10 +1742,10 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     const checkButton = direct && !inherited ? button(tr("Проверить"), { class: 'btn btn-sm link-check', disabled: busy },
       () => runCheck(s, conn)) : null;
     const refreshLabel = tr("Обновить модели");
-    const refreshButton = shared && link.catalog ? null : button(shared ? tr("Обновить") : refreshLabel,
+    const refreshButton = button(shared ? tr("Обновить") : refreshLabel,
       { class: 'btn btn-sm link-refresh', 'aria-label': refreshLabel, title: refreshLabel }, () => refresh(s, conn));
     let manual = null;
-    if (shared && !link.catalog) {
+    if (!inherited && !conn.cleaner && !conn.routed) {
       const model = el('input', { class: 'input', name: 'model', maxlength: '200', autocomplete: 'off', required: true,
         placeholder: tr("ID модели"), 'aria-label': tr("ID модели") });
       manual = el('form', { class: 'row link-manual' }, model,
@@ -1756,11 +1760,9 @@ export function settingsView(host, { sections: base, connections: connBase, sect
         finally { submit.disabled = false; }
       });
     }
-    const source = link.catalog ? tr("Встроенный каталог") : tr("Список из API");
     const summary = shared ? el('p', { class: 'link-model-summary muted small' },
       known ? tr("Выбрано: {0} · API вернуло: {1}", link.models.length, known.length)
-        : link.catalog ? tr("Выбрано: {0} из {1}", link.models.length, names.length)
-          : tr("Выбрано: {0} · загрузите список из API", link.models.length)) : null;
+        : tr("Выбрано: {0} · загрузите список из API", link.models.length)) : null;
     return el('li', { class: 'link', 'data-conn': String(conn.id) },
       el('div', { class: 'link-head' },
         el('div', { class: 'link-main' },
@@ -1769,7 +1771,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
           el('span', { class: 'link-hint' },
             conn.cleaner ? el('span', { class: 'tag' }, tr("Cleaner (своя учётка Cleaner)")) : null,
             inherited ? el('span', { class: 'tag server' }, tr("Общее подключение")) : null,
-            shared ? el('span', { class: 'tag server link-source' }, source) : null,
+            shared ? el('span', { class: 'tag server link-source' }, tr("Список из API")) : null,
             conn.routed ? el('span', { class: 'tag server link-routed' }, tr("через Cleaner"))
               : inherited || shared ? null : el('span', { class: `tag${conn.proxied ? ' server' : ''}` },
                 conn.proxied ? tr("через сервер") : tr("из браузера")),

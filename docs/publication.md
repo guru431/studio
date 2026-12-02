@@ -67,7 +67,7 @@ STUDIO_VAULT=${STUDIO_VAULT:-$HOME/.config/studio/vault.env}
 STUDIO_URL=${STUDIO_URL:-https://studio.example.com}
 STUDIO_REMOTE_ROOT=${STUDIO_REMOTE_ROOT:-/opt/services/studio}
 STUDIO_MEDIA_DIR=${STUDIO_MEDIA_DIR:-/mnt/storage/SharedData/studio}
-STUDIO_HAIRPIN_IP=${STUDIO_HAIRPIN_IP:-198.51.100.1}
+STUDIO_HAIRPIN_IP=${STUDIO_HAIRPIN_IP:-}
 STUDIO_CERT_DIR=${STUDIO_CERT_DIR:-/etc/letsencrypt/live/example.net}
 STUDIO_APACHE_PORT=${STUDIO_APACHE_PORT:-8443}
 ```
@@ -83,8 +83,8 @@ Apache, systemd-юниты и настройки Docker/nginx. Она идёт �
 Git Bash сохраняет `STUDIO_REMOTE_ROOT`, `STUDIO_MEDIA_DIR` и `STUDIO_CERT_DIR`
 без преобразования в пути Windows при запуске нативного Python. Преобразование
 локальных аргументов и заданные вызывающим процессом исключения MSYS сохраняются.
-Параметр `STUDIO_HAIRPIN_IP` передаётся службе через окружение для обработки
-входа через собственный маршрутизатор. Профиль Docker дополнительно задаёт доверенный адрес Apache,
+При необходимости задайте `STUDIO_HAIRPIN_IP` для входов через общий маршрутизатор. На этом адресе
+ограничение попыток входа действует по паре «логин + IP». Профиль Docker дополнительно задаёт доверенный адрес Apache,
 адрес публикации nginx, upstream и SSH-параметры отдельного прокси-хоста:
 [deploy-docker](architecture/deploy-docker.md). При переносе SQLite остаётся на локальном диске,
 каталог медиа сохраняется на прежней шаре.

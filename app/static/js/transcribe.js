@@ -174,9 +174,9 @@ function toolLanguages(prop, required) {
 }
 
 function nativeModels(section) {
-  return section.links.filter(link => link.connection.proxied).flatMap(({ connection, models }) =>
-    models.map(model => ({ connection_id: connection.id, model, label: `${modelLabel(model)} · ${connection.name}`,
-      language: connection.kind === 'srvllm' && model === 'gigaam' ? 'ru' : null })));
+  return section.links.filter(link => link.connection.proxied).flatMap(({ connection, models, model_labels, russian_only }) =>
+    models.map(model => ({ connection_id: connection.id, model, label: `${model_labels?.[model] || modelLabel(model)} · ${connection.name}`,
+      language: russian_only?.includes(model) ? 'ru' : null })));
 }
 
 function modelOptions(prop, model) {

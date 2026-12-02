@@ -71,4 +71,4 @@ def run_client(kind, script, args):
         return subprocess.run([ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                                "-Command", command], capture_output=True, timeout=25)
     return subprocess.run([sys.executable, str(script.with_suffix(".py")), *py_args(args)],
-                          capture_output=True, timeout=25, env=UTF8_ENV)
+                          capture_output=True, timeout=25, env={**os.environ, "PYTHONIOENCODING": "utf-8"})

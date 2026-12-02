@@ -187,10 +187,9 @@ def test_apache_accepts_agent_turn_bodies_including_followups():
 def test_apache_route_outlasts_every_upstream_timeout_of_the_studio():
     """B2-M8: при равных пределах 502 Apache закрывал бы 504 службы словами «шлюз не ответил»."""
     timeout = int(re.search(r"^\s*ProxyPass / \S+ timeout=(\d+)", uncommented(VHOST), re.M).group(1))
-    release = (len(images.RELEASE_MODELS) + 1) * images.SHORT_TIMEOUT_SEC  # один release на слот
     saves = 2 * media.SAVE_TIMEOUT_SEC                                    # правка: исходник и маска на шару
     # удаление учётки ждёт её заданий картинок
-    assert timeout > max(chat.MODELS_TIMEOUT_SEC, release, images.SETTLE_SEC, saves)
+    assert timeout > max(chat.MODELS_TIMEOUT_SEC, images.RELEASE_BUDGET_SEC, images.SETTLE_SEC, saves)
     # создание ролика: исходник на шару, задание шлюзу, поиск потерянного ответа, снятие у шлюза
     # ролика, чьё фото удалили, пока шлюз его принимал, — подряд, у маршрута свой предел
     video = media.SAVE_TIMEOUT_SEC + videos.VIDEO_TIMEOUT_SEC + videos.ADOPT_TIMEOUT_SEC + videos.VIDEO_TIMEOUT_SEC
@@ -300,10 +299,11 @@ def test_secret_value_is_never_an_argument():
 
 
 def test_admin_secrets_travel_by_stdin_only():
-    """Логин, пароль и ключ шлюза первого администратора — из vault потоком в manage.py, мимо argv."""
-    assert "grep -E '^(STUDIO_ADMIN_LOGIN|STUDIO_ADMIN_PASSWORD|GATEWAY_KEY_OWNER_IMAGES)=' \"$VAULT\"" in DEPLOY_SH
+    """Логин и пароль первого администратора — из vault потоком в manage.py, мимо argv."""
     assert "--admin-stdin" in DEPLOY_SH and "--create-admin" in DEPLOY_SH
-    for name in ("STUDIO_ADMIN_LOGIN", "STUDIO_ADMIN_PASSWORD", "GATEWAY_KEY_OWNER_IMAGES", "STUDIO_DATA_KEY"):
+    assert "GATEWAY_KEY_OWNER_IMAGES" not in DEPLOY_SH
+    for name in ("STUDIO_ADMIN_LOGIN", "STUDIO_ADMIN_PASSWORD", "STUDIO_DATA_KEY"):
+        assert f"grep -m1 '^{name}=' \"$VAULT\"" in DEPLOY_SH
         for text in (DEPLOY_SH, INSTALL):
             assert f"${name}" not in text and f"${{{name}" not in text, name     # значение — не в переменной
     run = re.search(r"systemd-run (.*?)create-admin", INSTALL, re.S).group(1)

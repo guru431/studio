@@ -92,6 +92,57 @@ def test_job_goes_through_the_gateway_with_the_connection_key(studio):
     assert studio.gw.releases == [(FLUX, f"Bearer {TOKEN}")]      # другая модель — до запроса
 
 
+def test_configured_photo_alias_resolves_on_fresh_gateway(studio):
+    make_user(studio, "owner", is_admin=True)
+    signin(studio, "owner")
+    made = studio.c.post("/api/connections", json={"name": "Image host", "kind": "srvllm",
+                         "base_url": GW, "token": TOKEN, "sections": ["photo"]})
+    assert made.status_code == 201
+    link = f"/api/sections/photo/links/{made.json()['id']}"
+    options = {"label": "Illustrator", "api_id": "provider-model-42",
+               "timeout": 420, "capabilities": ["generate"], "release_id": "render-slot"}
+    assert studio.c.put(link + "/model-options", json={"model": "illustrator", "options": options}).status_code == 200
+    studio.gw.slot_models = [{"id": "provider-model-42"}]
+    assert studio.c.get(link + "/found").json()["items"] == ["illustrator"]
+    section = studio.c.put(link, json={"models": ["illustrator"]}).json()["links"][0]
+    assert section["model_labels"] == {"illustrator": "Illustrator"}
+    assert section["mask_models"] == section["seed_models"] == section["operations"] == []
+
+    r = start(studio, model="illustrator", seed=7)
+    assert r.status_code == 202
+    item = wait_state(studio, r.json()["id"], images.TERMINAL)
+    assert item["state"] == "done" and item["model"] == "illustrator"
+    assert item["model_label"] == "Illustrator" and item["seed_supported"] is False
+    assert item["chain"][-1]["seed_supported"] is False
+    body, auth, timeout = studio.gw.generations[0]
+    assert body["model"] == "provider-model-42" and "seed" not in body
+    assert auth == f"Bearer {TOKEN}" and timeout == 420
+    assert studio.gw.releases == []
+    out = studio.c.post("/api/images/release").json()
+    assert out["results"] == {"illustrator": {"state": "released", "message": "освобождена"}}
+    assert out["labels"] == {"illustrator": "Illustrator"}
+    assert studio.gw.releases == [("render-slot", f"Bearer {TOKEN}")]
+
+
+def test_configured_photo_operations_use_their_own_aliases(studio):
+    cid = add_gateway(studio)
+    link = f"/api/sections/photo/links/{cid}/model-options"
+    assert studio.c.put(link, json={"model": "gemma-abl", "options": None}).status_code == 200
+    assert describe(studio).status_code == 409
+    assert studio.c.post("/api/images/translations", json={"prompt": "Промпт"}).status_code == 409
+    for model, capability in (("captions-by-image", "describe"), ("prompt-translator", "translate")):
+        options = {"api_id": "wire-" + model, "format": "description", "capabilities": [capability]}
+        assert studio.c.put(link, json={"model": model, "options": options}).status_code == 200
+    r = describe(studio)
+    assert r.status_code == 202
+    assert wait_description(studio, r.json()["id"])["state"] == "done"
+    r = studio.c.post("/api/images/translations", json={"prompt": "Промпт"})
+    assert r.status_code == 202
+    result = wait_http_state(studio, f"/api/images/translations/{r.json()['id']}", images.TERMINAL)
+    assert result["state"] == "done"
+    assert [body["model"] for body in studio.gw.descriptions] == ["wire-captions-by-image", "wire-prompt-translator"]
+
+
 def test_upscale_saves_photo_and_reuses_the_owned_source(studio):
     add_gateway(studio)
 
@@ -384,7 +435,7 @@ def test_photo_without_gateway_connection_is_explained(studio):
     assert r.status_code == 409 and r.json()["detail"] == {
         "code": "no_model", "message": "выберите модель в настройках раздела «Фото»"}
     assert describe(studio).json()["detail"] == {
-        "code": "no_gateway", "message": "добавьте шлюз srvllm в настройках раздела «Фото»"}
+        "code": "no_gateway", "message": "настройте модель для этого действия в разделе «Фото»"}
     assert studio.gw.requests == [] and not images.JOBS
 
 
@@ -419,7 +470,7 @@ def test_uploaded_photo_is_forwarded_to_edits_and_discarded(studio, model):
     assert body["state"] == "done" and body["kind"] == "edit"
     assert body["strength"] == (0.4 if model == "snofs" else None) == body["chain"][-1]["strength"]
     (fields, sent), = studio.gw.edits
-    assert fields["model"] == images.MODELS[model] and sent.startswith(b"\x89PNG")
+    assert fields["model"] == {"snofs": SNOFS, "flux": FLUX}[model] and sent.startswith(b"\x89PNG")
     assert (fields.get("strength") == "0.4") if model == "snofs" else "strength" not in fields
     assert str(studio.gw.requests[-1].url) == GW + "/slot/images/edits"
     assert images.JOBS[job_id].image is None
@@ -1410,8 +1461,14 @@ def cloud_photo(studio, monkeypatch):
     return cid
 
 
-def test_external_photo_generation_takes_b64_only(studio, monkeypatch):
+@pytest.mark.parametrize("configured_size", [None, "768x1152"])
+def test_external_photo_generation_takes_b64_only(studio, monkeypatch, configured_size):
     add_gateway(studio); cid = cloud_photo(studio, monkeypatch)
+    if configured_size:
+        response = studio.c.put(f"/api/sections/photo/links/{cid}/model-options", json={
+            "model": "gpt-image-1", "options": {"image_sizes": {"832x1216": configured_size}},
+        })
+        assert response.status_code == 200
     seen = []
     async def reply(q):
         seen.append(q)
@@ -1420,7 +1477,8 @@ def test_external_photo_generation_takes_b64_only(studio, monkeypatch):
     releases = len(studio.gw.releases)
     job = wait_state(studio, start(studio, model="gpt-image-1", connection_id=cid, size="portrait").json()["id"], {"done"})
     body = json.loads(seen[0].content)
-    assert body == {"model": "gpt-image-1", "prompt": PROMPT, "n": 1, "size": "1024x1536", "response_format": "b64_json"}
+    assert body == {"model": "gpt-image-1", "prompt": PROMPT, "n": 1, "size": configured_size or "1024x1536",
+                    "response_format": "b64_json"}
     assert seen[0].headers["host"] == "img.cloud.test" and seen[0].headers["authorization"] == "Bearer cloud-key-1"
     assert job["media_id"] and len(studio.gw.releases) == releases          # release — только шлюзу
 

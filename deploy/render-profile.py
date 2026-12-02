@@ -100,7 +100,7 @@ def settings(environ):
     hairpin = environ.get("STUDIO_HAIRPIN_IP")
     if hairpin:
         ipaddress.ip_address(hairpin)
-        replacements.append(("STUDIO_HAIRPIN_IP=10.77.1.1", "STUDIO_HAIRPIN_IP=" + hairpin))
+        replacements.append(("STUDIO_HAIRPIN_IP=", "STUDIO_HAIRPIN_IP=" + hairpin))
     for name, default in [("STUDIO_PROXY_IP", "10.77.1.10"),
                           ("STUDIO_BIND_IP", "10.77.1.15")]:
         value = environ.get(name, default)

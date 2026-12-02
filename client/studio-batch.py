@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Пакетная генерация картинок через API картинок шлюза srvllm (SNOFS, FLUX, FineView или Jib).
+"""Пакетная генерация картинок через API совместимого шлюза.
 
 Аналог studio-batch.ps1 для Linux и macOS: те же параметры (--prompts-file вместо
 -PromptsFile и т. д.), те же имена файлов и manifest.tsv. Нужен только Python 3.8+.
 
-Скрипт ходит прямо в шлюз (POST <url>/images/generations) ключом владельца для картинок;
-студия в этом не участвует. Работает из домашней сети или через туннель.
+Скрипт вызывает POST <url>/images/generations напрямую. Задайте STUDIO_GATEWAY_URL,
+STUDIO_GATEWAY_TOKEN и STUDIO_IMAGE_MODEL. --list-models читает каталог API.
 
 Промпты берутся из текстового файла в UTF-8: одна строка — один промпт. Пустые строки и
 строки, начинающиеся с #, пропускаются.
@@ -18,30 +18,23 @@
 «промпт × вариант», уже записанные в manifest.tsv с той же моделью и размером, если файл на месте.
 «Лимит запросов» (429) и «карта или модель недоступна» (503) — повтор через 5 с, всего до 3 попыток.
 
-Ключ. В репозитории скрипт без ключа. Один раз соберите локальную копию с ключом из vault:
-    python3 studio-batch.py --make-local [--vault-path /путь/vault.env] [--gateway-url http://<шлюз>:4000/slot]
+При необходимости соберите локальную копию с выбранным ключом из файла .env:
+    python3 studio-batch.py --make-local --vault-path vault.env --vault-key MEDIA_API_KEY
 Рядом появится studio-batch.local.py (в .gitignore, права 0700) — дальше запускайте её; её
 можно переносить на другие компьютеры как есть. Ключ на один запуск — --token (он виден в
 списке процессов).
 
-Карта одна на всех: пока её держит другой потребитель, шлюз ждёт. Первая картинка занимает
-больше времени из-за загрузки модели. Шлюз ждёт ответ до 21 мин (SNOFS, FineView и Jib — скрипт до 31 мин).
-По окончании карта освобождается и возвращается gemma4; --keep-card — оставить карту.
-Ctrl+C обрывает текущий запрос и тоже освобождает карту.
+При долгой загрузке модели задайте --timeout. Если шлюз использует общий слот,
+--release-model задаёт его имя для освобождения. --keep-card пропускает освобождение.
 
 Код выхода: 0 — все картинки готовы; 3 — хотя бы одна не вышла (отказ шлюза, промпт длиннее
 предела); 1 — скрипт остановился с ошибкой (нет ключа, файла промптов, фото); 2 — неверные
 параметры; 130 — Ctrl+C.
 
-Против дубля человека и лишних рук: одному человеку — начинать промпт с «solo, 1girl» (или
-«1boy»), руки описывать явно («left hand on hip, right hand holding a glass»), и брать
---count 3–4, чтобы выбрать удачную. Негатива у Turbo нет: без CFG он не работает.
-
 Примеры:
-    python3 studio-batch.py --make-local
-    python3 studio-batch.local.py --prompts-file prompts.txt
-    python3 studio-batch.local.py --prompts-file prompts.txt --model flux --size square --count 3 --out-dir ~/studio
-    python3 studio-batch.local.py --prompts-file prompts.txt --model flux --size square --count 3 --out-dir ~/studio --resume
+    python3 studio-batch.py --list-models
+    python3 studio-batch.py --prompts-file prompts.txt --model image-model --size square --count 3 --out-dir ./images
+    python3 studio-batch.py --prompts-file prompts.txt --model image-model --size square --count 3 --out-dir ./images --resume
 """
 import argparse
 import base64
@@ -65,15 +58,9 @@ from pathlib import Path
 # Строка-заглушка ключа: в репозитории пусто, --make-local вписывает ключ в локальную копию.
 EMBEDDED_KEY = ""
 LOCAL_NAME = "studio-batch.local.py"
-VAULT_KEY = "GATEWAY_KEY_OWNER_IMAGES"
-VAULT_PATH = r"C:\work\projects\local-config\secrets\vault.env"
-URL = "http://10.77.1.15:4000/slot"
-MODELS = {"snofs": "snofs-krea2-v1.6", "flux": "flux-3-image-klein",
-          "fineview": "fineview-qw21", "jib-moss": "jib-moss-v2"}
-STRENGTH_MODELS = {"snofs", "jib-moss"}  # FLUX и FineView силу изменения не получают
+URL = ""
 SIZES = {"portrait": "832x1216", "square": "1024x1024", "landscape": "1216x832"}
-TIMEOUT = 1300                         # маршрут генерации у шлюза — до 1260 с
-MEDIA_TIMEOUT = 1900                   # модели ComfyUI (всё, кроме FLUX): холодная загрузка весов (как у студии)
+TIMEOUT = 1900
 SEND_TRIES = 3                         # попыток запроса, на которые шлюз отвечает 429 или 503
 PAUSE = 5                              # пауза перед повтором после 429 и 503, с
 MAX_PROMPT = 24000                     # предел API картинок
@@ -113,13 +100,14 @@ def bounded(kind, low, high):
 def parse_args(argv):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--prompts-file", help="файл с промптами, одна строка — один промпт")
-    p.add_argument("--model", choices=sorted(MODELS), default="snofs",
-                   help="snofs (SNOFS Krea 2, по умолчанию), flux (FLUX 3 Image Klein), fineview (FineView QW21) "
-                        "или jib-moss (Jib Mix Moss V2)")
+    p.add_argument("--model", default=os.environ.get("STUDIO_IMAGE_MODEL", ""),
+                   help="точный идентификатор или алиас модели в API (или STUDIO_IMAGE_MODEL)")
+    p.add_argument("--release-model", default="", help="идентификатор для освобождения общего слота; иначе --model")
+    p.add_argument("--timeout", type=bounded(int, 1, 3600), default=TIMEOUT, help="таймаут одного запроса в секундах")
     p.add_argument("--image-path", default="",
                    help="исходное фото PNG/JPEG/WebP до 10 МиБ, одно на все промпты (запрос /images/edits)")
-    p.add_argument("--strength", type=bounded(float, 0.05, 1.0), default=0.65,
-                   help="сила изменения SNOFS и Jib от 0.05 до 1 (по умолчанию 0.65); меньше — ближе к исходнику")
+    p.add_argument("--strength", type=bounded(float, 0.05, 1.0),
+                   help="сила изменения от 0.05 до 1 для моделей с поддержкой strength")
     p.add_argument("--out-dir", default="",
                    help="куда класть картинки; по умолчанию — новая папка studio-<дата-время> в текущем каталоге")
     p.add_argument("--resume", action="store_true",
@@ -132,17 +120,21 @@ def parse_args(argv):
                    help="начальный seed; без него — случайный у каждой картинки, с ним — seed, seed+1, … "
                         "для --count картинок одного промпта")
     p.add_argument("--keep-card", action="store_true", help="не освобождать карту в конце")
-    p.add_argument("--url", default=URL, help="база API картинок шлюза")
-    p.add_argument("--token", default="", help="ключ шлюза; по умолчанию — вписанный командой --make-local")
+    p.add_argument("--url", default=URL or os.environ.get("STUDIO_GATEWAY_URL", ""), help="база API или STUDIO_GATEWAY_URL")
+    p.add_argument("--token", default="", help="ключ API; можно передать в STUDIO_GATEWAY_TOKEN")
+    p.add_argument("--list-models", action="store_true", help="показать каталог GET /models и выйти")
     p.add_argument("--make-local", action="store_true",
-                   help=f"собрать рядом {LOCAL_NAME} с ключом {VAULT_KEY} из vault и выйти")
-    p.add_argument("--vault-path", default=VAULT_PATH, help="файл vault для --make-local")
+                   help=f"собрать рядом {LOCAL_NAME} с выбранным ключом из vault и выйти")
+    p.add_argument("--vault-path", default=os.environ.get("STUDIO_GATEWAY_VAULT_PATH", ""), help="файл .env для --make-local")
+    p.add_argument("--vault-key", default=os.environ.get("STUDIO_GATEWAY_VAULT_KEY", ""), help="имя ключа в файле .env")
     p.add_argument("--gateway-url", default="",
                    help="адрес шлюза (база API, как --url): --make-local впишет его в копию умолчанием --url; "
                         "без него — нынешнее умолчание")
     args = p.parse_args(argv)
-    if not args.make_local and not args.prompts_file:
-        p.error("нужен --prompts-file (или --make-local)")
+    if not (args.make_local or args.list_models or args.prompts_file):
+        p.error("нужен --prompts-file, --list-models или --make-local")
+    if args.make_local and args.list_models:
+        p.error("--make-local и --list-models запускаются отдельно")
     if args.gateway_url and not args.make_local:
         p.error("--gateway-url — только с --make-local (на один запуск — --url)")
     if args.resume and not args.out_dir:
@@ -150,18 +142,19 @@ def parse_args(argv):
     return args
 
 
-def make_local(vault_path, gateway_url=""):
+def make_local(vault_path, vault_key, gateway_url=""):
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", vault_key):
+        raise Fail("Укажите имя переменной ключа через --vault-key")
     vault = Path(vault_path)
     if not vault.is_file():
         raise Fail(f"Нет файла vault: {vault} (путь — параметром --vault-path)")
     key = ""
     for line in vault.read_text(encoding="utf-8-sig", errors="replace").splitlines():
-        if line.startswith(VAULT_KEY + "="):
-            key = line[len(VAULT_KEY) + 1:].strip().strip("\"'")
+        if line.startswith(vault_key + "="):
+            key = line[len(vault_key) + 1:].strip().strip("\"'")
             break
     if not key:
-        raise Fail(f"В {vault} нет строки {VAULT_KEY}=<ключ>: ключ владельца для картинок не выпущен "
-                   "или не внесён в vault")
+        raise Fail(f"В {vault} нет заполненной переменной {vault_key}")
     script = Path(__file__).resolve()
     source = script.read_text(encoding="utf-8")
     slots = list(re.finditer(r"^EMBEDDED_KEY = .*$", source, re.M))
@@ -207,10 +200,12 @@ def call(url, token, path, body, timeout, image=None):
     headers = {"Authorization": "Bearer " + token}
     if image is not None:
         data, headers["Content-Type"] = multipart(body, "image", image)
-    else:
+    elif body is not None:
         data = json.dumps(body, ensure_ascii=False).encode()
         headers["Content-Type"] = "application/json; charset=utf-8"
-    request = urllib.request.Request(url + path, data=data, headers=headers, method="POST")
+    else:
+        data = None
+    request = urllib.request.Request(url + path, data=data, headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return response.status, response.read().decode("utf-8", "replace")
@@ -304,15 +299,25 @@ def write_picture(folder, stem, content):
 
 def run(args):
     """Прогон по файлу промптов; возвращает число не вышедших картинок."""
-    token = args.token or EMBEDDED_KEY
+    token = args.token or os.environ.get("STUDIO_GATEWAY_TOKEN", "") or EMBEDDED_KEY
     if not token:
-        raise Fail("Нет ключа шлюза. Соберите локальную копию с ключом из vault: python3 studio-batch.py "
-                   f"--make-local, затем запускайте {LOCAL_NAME} (или передайте ключ параметром --token)")
+        raise Fail("Нет ключа шлюза. Задайте STUDIO_GATEWAY_TOKEN, --token или соберите копию через --make-local")
     url = args.url.rstrip("/")
-    model_id = MODELS[args.model]
-    # FineView и Jib занимают слот ComfyUI модели SNOFS: release — по слоту, как у студии
-    release_id = MODELS["flux"] if args.model == "flux" else MODELS["snofs"]
-    timeout = MEDIA_TIMEOUT if args.model != "flux" else TIMEOUT
+    if not re.fullmatch(r"https?://[^\s'\"\x60?#]+", url):
+        raise Fail("Укажите базу API через --url или STUDIO_GATEWAY_URL")
+    if args.list_models:
+        status, text = call(url, token, "/models", None, args.timeout)
+        if status != 200:
+            raise Fail(fail_text(status, text))
+        say(text)
+        return 0
+    if not args.model.strip():
+        raise Fail("Укажите --model или STUDIO_IMAGE_MODEL. Каталог доступен через --list-models")
+    if SEPARATORS.search(args.model):
+        raise Fail("Идентификатор модели должен помещаться в одну строку журнала")
+    model_id = args.model
+    release_id = args.release_model or model_id
+    timeout = args.timeout
     image = None
     if args.image_path:
         image = Path(args.image_path).resolve()
@@ -387,7 +392,7 @@ def run(args):
                 try:
                     body = {"model": model_id, "prompt": prompt, "size": SIZES[args.size], "n": 1,
                             "seed": seed, "response_format": "b64_json"}
-                    if image is not None and args.model in STRENGTH_MODELS:
+                    if image is not None and args.strength is not None:
                         body["strength"] = args.strength
                     # 429 и 503 — шлюз запрос не выполнил: повтор безопасен, до SEND_TRIES попыток
                     for attempt in range(1, SEND_TRIES + 1):
@@ -405,7 +410,7 @@ def run(args):
                     item = data[0]
                     if not item.get("b64_json"):
                         raise Fail("в ответе шлюза нет картинки (data[0].b64_json)")
-                    # FLUX может не вернуть seed — тогда в manifest запрошенный
+                    # Если API не вернул seed, в manifest идёт запрошенный.
                     seed_out = int(item["seed"]) if item.get("seed") is not None else seed
                     stem = f"{p:03d}-{k:02d}_{slug(prompt)}_s{seed_out}"
                     file = write_picture(out_dir, stem, base64.b64decode(item["b64_json"]))
@@ -444,7 +449,7 @@ def main(argv=None):
     args = parse_args(argv)
     try:
         if args.make_local:
-            make_local(args.vault_path, args.gateway_url)
+            make_local(args.vault_path, args.vault_key, args.gateway_url)
         elif run(args):
             return 3                    # хотя бы одна картинка не вышла: внешний запуск должен это видеть
     except (Fail, OSError) as e:
