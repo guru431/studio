@@ -2280,6 +2280,7 @@ class StreamTask:
                 retries += 1
                 self._continue(text)
                 continue
+            continuing = self.recovery == "continue"
             self._recovery(None)
             # вызов текстом — только у локальной модели и никогда через Cleaner: замены получают только структурные
             if (offer and not calls and ending not in (None, "length") and "<tool_call>" in text
@@ -2306,10 +2307,12 @@ class StreamTask:
                 self._delta("\n\n")
         if ending is None:
             return CUT_OFF
-        if ending == "stop" and retries and not self.content.strip():
-            return NO_ANSWER
         if (calls or ending == "tool_calls") and ending != "length" and not text.strip():
             return NO_ANSWER
+        if ending == "stop" and continuing and not text.strip():
+            if not self.content.strip():
+                return NO_ANSWER
+            ending = "length"
         if ending == "length":
             self.content += CUT_LENGTH
             return "ответ обрезан пределом длины модели"
