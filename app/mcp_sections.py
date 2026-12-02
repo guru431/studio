@@ -202,14 +202,21 @@ def chat_service_models(data):
     limits = declarations.get("llm") if isinstance(declarations, dict) else None
     groups = limits.get("services") if isinstance(limits, dict) and limits.get("object") == "limits" else None
     split_catalog = False
+    active_vllm = False
     if isinstance(groups, list):
         for group in groups:
             if not isinstance(group, dict) or not isinstance(names := group.get("names"), list):
                 continue
             is_chat = group.get("gateway_path") in CHAT_PATHS
             split_catalog |= is_chat
-            (chat_names if is_chat else other_names).update(name for name in names if isinstance(name, str))
-    return chat_names, other_names, split_catalog
+            declared = {name for name in names if isinstance(name, str) and name}
+            (chat_names if is_chat else other_names).update(declared)
+            if is_chat and group.get("service") == "vllm" and declared:
+                # The runtime list excludes inactive profiles. A fast LiteLLM alias routes to
+                # the same served name and is still subject to the gateway key's models_list.
+                active_vllm = True
+                chat_names.update(f"{name}-fast" for name in declared if not name.endswith("-fast"))
+    return chat_names, other_names, split_catalog and not active_vllm
 
 
 async def chat_models(session, uid):
@@ -249,7 +256,7 @@ async def chat_models(session, uid):
             pass   # explicit chat modes and the tool default are still usable
     chat_names, other_names, split_catalog = chat_service_models(data)
     default = schema.get("default")
-    # A grouped limits roster accounts for the non-chat services. Remaining unknown IDs include gateway chat aliases.
+    # A grouped roster can classify untyped gateway aliases unless it declares an active vLLM profile.
     choices = [name for name, mode in models.items() if mode == "chat" or (mode is None and (
         name in chat_names or (name not in other_names and (split_catalog or name == default))))]
     return choices, tool

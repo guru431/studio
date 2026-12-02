@@ -20,17 +20,18 @@ from test_ui_section_limits import SERVICE, TEXT, UPLOADED, choose, serve, start
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 
-@pytest.mark.parametrize("width", [320, 1280])
+@pytest.mark.parametrize("width", [320, 496, 1280])
 def test_admin_can_add_shared_models_and_mcp_for_an_ordinary_user(browser, live, width, monkeypatch, request):
     login = f"shared-user-{width}"
     model, mcp_name = f"shared-model-{width}", f"Shared tools {width}"
     api_name = f"Shared API {width}"
+    gateway_name = f"Gateway {width}"
 
     def clear_shared():
         connection = db.connect(live.db_path)
         try:
             connection.execute("DELETE FROM mcp_servers WHERE name=? AND user_id IS NULL", (mcp_name,))
-            connection.execute("DELETE FROM connections WHERE name=? AND user_id IS NULL", (api_name,))
+            connection.execute("DELETE FROM connections WHERE name IN (?,?) AND user_id IS NULL", (api_name, gateway_name))
         finally:
             connection.close()
 
@@ -39,7 +40,13 @@ def test_admin_can_add_shared_models_and_mcp_for_an_ordinary_user(browser, live,
     service(live.gw, monkeypatch=monkeypatch)
     panel = "#shared-models-dialog"
     card = f"{panel} .link:last-child"
-    result = browser.drive(live.url + "/", [*signin(), ("wait", READY), *go("admin"),
+    setup = ("eval", "setup", f"""(async () => {{
+        const m = {API};
+        const conn = await m.api('POST', '/api/admin/shared/connections', {{name: {gateway_name!r}, kind: 'openai',
+            base_url: 'http://10.77.1.15:4000', token: {MODEL_KEY!r}, s06: true, sections: ['chat']}});
+        return !!conn.id;
+    }})()""")
+    result = browser.drive(live.url + "/", [*signin(), ("wait", READY), setup, *go("admin"),
         ("click", "#admin-shared-models"), ("wait", f"document.querySelector('{panel} #link-add')"),
         ("click", f"{panel} #link-add"), ("wait", is_open("#link-dialog")),
         ("type", "#link-dialog [name=name]", api_name),
@@ -48,10 +55,29 @@ def test_admin_can_add_shared_models_and_mcp_for_an_ordinary_user(browser, live,
         ("wait", f"!{is_open('#link-dialog')} && document.querySelector('{card} [name=model]')"),
         ("click", f"{card} .link-refresh"),
         ("wait", f"document.querySelector('{card} input.model-check[value=gemma4-abl]')"),
+        ("eval", "cardFits", f"""(() => {{
+            const card = document.querySelector('{card}');
+            const dialog = document.querySelector('{panel}');
+            const nav = dialog.querySelector('.settings-nav').getBoundingClientRect();
+            const buttons = [...card.querySelectorAll('.link-buttons button')];
+            return nav.height > 0 && nav.bottom <= dialog.querySelector('.settings-pane').getBoundingClientRect().top
+                && ({width} < 760 ? card.offsetWidth >= dialog.clientWidth * .75 : dialog.offsetWidth >= 760)
+                && buttons.every(button => button.offsetTop === buttons[0].offsetTop)
+                && card.querySelector('[name=model]').offsetWidth >= 120
+                && card.scrollWidth <= card.clientWidth;
+        }})()"""),
+        ("eval", "catalogSource", f"""(() => {{
+            const gateway = document.querySelector('{panel} .link:first-child');
+            const api = document.querySelector('{card}');
+            return gateway.querySelector('.link-source').textContent !== api.querySelector('.link-source').textContent
+                && gateway.querySelector('[value=qwen-27b]') && !gateway.querySelector('.link-refresh');
+        }})()"""),
         ("type", f"{card} [name=model]", model), ("click", f"{card} form button"),
         ("wait", f"document.querySelector('{card} input.model-check[value={model}]')?.checked"),
         ("eval", "dialogFits", f"document.querySelector('{panel}').scrollWidth <= innerWidth"),
-        ("click", f"{panel} .dialog-close"), ("click", "#admin-shared-mcp #mcp-add"),
+        ("click", f"{panel} .shared-models-mcp"),
+        ("wait", f"!{is_open(panel)} && document.activeElement.matches('#admin-shared-mcp h2')"),
+        ("click", "#admin-shared-mcp #mcp-add"),
         ("type", "#mcp-name", mcp_name), ("type", "#mcp-url", URL), ("type", "#mcp-token", TOKEN),
         ("click", "#mcp-save"),
         ("wait", f"!document.querySelector('#mcp-editor') && document.querySelector('#mcp-servers').textContent.includes('{mcp_name}')"),
