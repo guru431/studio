@@ -9533,12 +9533,28 @@ def test_code_session_menu_renames_deletes_and_closes_in_bulk(browser, live, wid
     row = lambda chat: f'#code-chats li[data-chat="{chat}"]'
     menu = lambda chat: (f"[...document.querySelectorAll('{row(chat)} .code-chat-menu .menu-option')]"
                          ".filter((b) => !b.hidden).map((b) => b.textContent)")
+    tidy_layout = """(() => {
+      const row = document.querySelector('#code-chats-tidy');
+      const buttons = [...row.querySelectorAll('button:not([hidden])')];
+      const root = document.documentElement.style;
+      const originalScale = root.getPropertyValue('--font-scale');
+      const fits = [1, 1.5].map(scale => {
+        root.setProperty('--font-scale', scale);
+        const [first, second] = buttons.map(button => button.getBoundingClientRect());
+        return first.top === second.top && first.right <= second.left
+          && second.right <= row.getBoundingClientRect().right + 1
+          && buttons.every(button => button.scrollWidth <= button.clientWidth);
+      });
+      root.setProperty('--font-scale', originalScale);
+      return fits;
+    })()"""
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("code"),
             ("wait", "document.querySelector('#code-projects li[data-pid]')"), ("eval", "empty", empty),
             *code_project(aid, "alpha"),
             ("wait", "document.querySelectorAll('#code-chats li[data-chat]').length === 4"),
             ("eval", "tidy", "[...document.querySelectorAll('#code-chats-tidy button:not([hidden])')].map((b) => b.textContent)"),
+            ("eval", "tidyLayout", tidy_layout),
             ("eval", "menus", f"[{menu(recent)}, {menu(other)}, !!document.querySelector('{row(other)} .code-chat-more')]"),
             ("eval", "fits", NO_OVERFLOW),
             ("click", f"{row(recent)} .code-chat-more"), ("wait", f"document.querySelector('{row(recent)} .code-chat-menu:popover-open')"),
@@ -9562,6 +9578,7 @@ def test_code_session_menu_renames_deletes_and_closes_in_bulk(browser, live, wid
     assert not r.get("failed"), r
     v = r["values"]
     assert v["tidy"] == ["Закрыть все без сообщений (1)", "Закрыть старше месяца (1)"]
+    assert v["tidyLayout"] == [True, True]
     assert v["menus"] == [["Переименовать", "Удалить сессию"], ["Переименовать"], True]
     assert v["fits"] is True and v["fits2"] is True
     assert "Восстановить её нельзя" in v["warning"]
