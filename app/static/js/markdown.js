@@ -23,7 +23,7 @@ import { tr } from './i18n.js';
  * рисует её KaTeX (vendor/katex, грузится при первой формуле) построением DOM, без innerHTML; ошибка разбора или
  * библиотека не загрузилась — формула остаётся текстом с разделителями. */
 
-import { localFileHref, visualizationFilePath } from './code-file-links.js';
+import { codexFileCitationExtension, localFileHref, visualizationFilePath } from './code-file-links.js';
 import { visualizationExtension, visualizationReference } from './visualization-markup.js';
 
 await Promise.all([['marked', 'marked.min.js'], ['DOMPurify', 'purify.min.js'], ['hljs', 'highlight.min.js']]
@@ -161,7 +161,9 @@ function markdownParser(html) {
       },
     },
   });
-  parsers[html].use({ extensions: html ? [MATH, visualizationExtension] : [visualizationExtension] });
+  const extensions = [visualizationExtension, codexFileCitationExtension];
+  if (html) extensions.push(MATH);
+  parsers[html].use({ extensions });
   return parsers[html];
 }
 

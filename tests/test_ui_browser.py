@@ -10378,13 +10378,14 @@ def test_code_stop_and_offline(browser, live):
 
 def test_code_reopened_chat_shows_history_and_more(browser, live):
     """250 сообщений: открыт короткий хвост; «Показать раньше» догружает всё без потерь и скрывает кнопку.
-    Поле — над вкладками телефона."""
+    При возврате на вкладку кнопка доступна и для истории из кэша. Поле — над вкладками телефона."""
     from fake_bridge import T0
     login = "code-history"
     live.add_user(login)
     messages = [{"id": f"m-{i}", "role": "user" if i % 2 == 0 else "assistant", "text": f"сообщение {i}",
                  "steps": [], "time": T0 + i} for i in range(250)]
-    machine = code_free_machine({CODE_CHAT_A: code_session("Длинный", messages=messages)})
+    machine = code_free_machine({CODE_CHAT_A: code_session("Длинный", messages=messages),
+                                 CODE_CHAT_B: code_session("Короткий")})
     aid, sb = code_online(live, login, machine)
     first = "document.querySelector('#code-feed .code-msg').textContent.trim()"
     count = "document.querySelectorAll('#code-feed .code-msg').length"
@@ -10398,6 +10399,8 @@ def test_code_reopened_chat_shows_history_and_more(browser, live):
               const rail = document.querySelector('#rail').getBoundingClientRect();
               return c.bottom <= rail.top + 1 && c.top >= 0; })()"""),
             ("eval", "fits", NO_OVERFLOW),
+            *code_from_menu(CODE_CHAT_B), *code_tab_click(CODE_CHAT_A),
+            ("eval", "restored", "!document.querySelector('#code-more').hidden"),
             ("click", "#code-more"), ("wait", f"{count} === 42"), ("eval", "first2", first),
             ("eval", "shown2", """new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
               const button = document.querySelector('#code-more');
@@ -10414,8 +10417,10 @@ def test_code_reopened_chat_shows_history_and_more(browser, live):
     v = r["values"]
     assert (v["n1"], v["first1"], v["more1"]) == (12, "сообщение 238", "Показать раньше")
     assert v["composer"] is True and v["fits"] is True
+    assert v["restored"] is True
     assert (v["first2"], v["shown2"], v["first3"], v["shown3"]) == ("сообщение 208", True, "сообщение 0", False)
-    assert [q["before"] for q in code_requests(machine, "history")] == [None, 238, 208, 178, 148, 118, 88, 58, 28]
+    assert [q["before"] for q in code_requests(machine, "history") if q["chat"] == CODE_CHAT_A] == [
+        None, None, 238, 208, 178, 148, 118, 88, 58, 28]
     assert not known_refusals(problems(r), 409), problems(r)
 
 

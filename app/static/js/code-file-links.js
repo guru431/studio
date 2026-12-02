@@ -18,6 +18,26 @@ export function localFileHref(value) {
   return '/' + value.replace(/^\//, '').replaceAll('\\', '/');
 }
 
+const CITATION = ':codex-file-citation{';
+const CITATION_ATTRS = /^[ \t]*path="([^"\x00-\x1f\x7f]+)"(?:[ \t]+purpose="[^"\r\n]*")?[ \t]*\}/;
+
+export const codexFileCitationExtension = {
+  name: 'codexFileCitation', level: 'inline',
+  start(source) { return source.indexOf(CITATION); },
+  tokenizer(source) {
+    if (!source.startsWith(CITATION) || this.lexer.state.inLink) return;
+    const match = CITATION_ATTRS.exec(source.slice(CITATION.length));
+    if (!match) return;
+    const [attrs, path] = match;
+    // The directive contains a filesystem path. Preserve literal percent and hash in Markdown's href.
+    const href = localFileHref(path.replaceAll('%', '%25').replaceAll('#', '%23'));
+    const text = path.split(/[\\/]/).at(-1);
+    if (!href || !text) return;
+    // Use the ordinary link renderer and its project-file checks for both page and worker tokens.
+    return { type: 'link', raw: CITATION + attrs, href, text, tokens: [{ type: 'text', raw: text, text }] };
+  },
+};
+
 function drive(path) {
   return /^\/[a-z]:\//i.test(path);
 }
