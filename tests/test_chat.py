@@ -203,6 +203,20 @@ def test_answer_cut_by_the_models_length_limit_is_marked(studio):
     assert len(studio.gw.chat_requests) == 3
 
 
+def test_empty_continuation_does_not_complete_a_partial_answer(studio):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    partial = "<html><style>body{"
+    studio.gw.chat_script = [
+        {"ending": "length", "text": [partial]},
+        {"ending": "stop", "text": [], "reasoning": ["The answer is complete."]},
+    ]
+    events = sse(turn(studio, cid, "Подготовь HTML"))
+    assert events[-1] == ("error", {"message": "ответ обрезан пределом длины модели"})
+    answer = messages(studio, cid)[-1]
+    assert (answer["status"], answer["content"]) == ("error", partial + chat.CUT_LENGTH)
+
+
 def test_length_retries_without_long_reasoning_or_executing_partial_tool_calls(studio):
     add_gateway(studio)
     cid = new_chat(studio)
