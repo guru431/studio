@@ -2,13 +2,10 @@
 `python manage.py backup` — копия базы на шару (таймер deploy/studio-backup.timer, раз в сутки).
 
 Значения — только из stdin строками KEY=VALUE: аргументы видны в списке процессов и в истории
-оболочки. Обязательны STUDIO_ADMIN_LOGIN и STUDIO_ADMIN_PASSWORD, необязателен
-GATEWAY_KEY_OWNER_IMAGES. Повтор с тем же паролем ничего не ломает и сессий не гасит; новый
+оболочки. Обязательны STUDIO_ADMIN_LOGIN и STUDIO_ADMIN_PASSWORD. Для новой учётки нужна
+STUDIO_ADMIN_EMAIL. Повтор с тем же паролем сохраняет сессии; новый
 пароль заменяет хеш и закрывает все сессии администратора. Пароль в вывод не попадает.
-
-С GATEWAY_KEY_OWNER_IMAGES у администратора появляется подключение «srvllm» (шлюз srvllm, все
-разделы); при создании оно становится подключением чата по умолчанию с моделью DEFAULT_MODEL.
-Повтор обновляет ключ того же подключения, второго не заводит. Ключ в вывод не попадает.
+Адреса сервисов, подключения и модели администратор настраивает в веб-интерфейсе.
 
 backup — согласованная копия SQLite (`Connection.backup`, служба при этом работает) сначала во
 временный файл рядом с базой (локальный диск: SQLite на CIFS не работает), затем копией байтов
@@ -44,17 +41,12 @@ from cryptography.fernet import Fernet, InvalidToken
 import auth
 import clock
 import config
-import connections
 import db
-import sections
 import security
 import state
 
 USAGE = ("использование: manage.py create-admin < файл со строками KEY=VALUE | manage.py backup"
          " | manage.py verify-backup [ПУТЬ] | manage.py set-email < KEY=VALUE | manage.py recover-email < KEY=VALUE")
-GATEWAY_NAME = "srvllm"
-GATEWAY_URL = "http://10.77.1.15:4000"
-DEFAULT_MODEL = "local-gemma-abl"
 BACKUP_KEEP = 7
 BACKUP_GLOB = "studio-????????.db"          # копии в $STUDIO_MEDIA_DIR/backup; их возраст видит панель (admin.py)
 COPY_KEY = "backup_copy"
@@ -116,25 +108,15 @@ def create_admin(values: dict[str, str]) -> int:
     if len(password) < security.PASSWORD_MIN:
         print(f"пароль короче {security.PASSWORD_MIN} символов", file=sys.stderr)
         return 2
-    gateway_key = values.get("GATEWAY_KEY_OWNER_IMAGES", "").strip()
-    if gateway_key and not re.fullmatch(connections.TOKEN_RE, gateway_key):
-        print("GATEWAY_KEY_OWNER_IMAGES — 1–512 печатных знаков ASCII", file=sys.stderr)
-        return 2
     try:
         cfg = config.load()
     except RuntimeError as e:
         print(e, file=sys.stderr)
         return 2
-    state.CFG = cfg                  # security.encrypt берёт ключ данных отсюда
     conn = db.connect(cfg.db_path)
     try:
         db.migrate(conn)
-        code = _ensure_admin(conn, login, password, email)
-        if code:
-            return code
-        if gateway_key:
-            _ensure_gateway(conn, login, gateway_key)
-        return code
+        return _ensure_admin(conn, login, password, email)
     finally:
         conn.close()
 
@@ -236,29 +218,6 @@ def recover_email(values: dict[str, str]) -> int:
     finally:
         state.DB = before
         conn.close()
-
-
-def _ensure_gateway(conn, login: str, key: str) -> None:
-    """Подключение «srvllm» во всех разделах (чат — с DEFAULT_MODEL); связи ставит sections.py на
-    этом же соединении (state.DB — на время вызова)."""
-    uid = conn.execute("SELECT id FROM users WHERE login = ?", (login,)).fetchone()["id"]
-    row = conn.execute("SELECT id FROM connections WHERE user_id = ? AND kind = 'srvllm' AND name = ?",
-                       (uid, GATEWAY_NAME)).fetchone()
-    before, state.DB = state.DB, conn
-    try:
-        with sections.transaction():
-            if row is None:
-                cid = conn.execute(
-                    "INSERT INTO connections(user_id, name, kind, base_url, token_enc, sections, created, server_only)"
-                    " VALUES (?, ?, 'srvllm', ?, ?, '[]', ?, 1)",
-                    (uid, GATEWAY_NAME, GATEWAY_URL, security.encrypt(key), clock.NOW())).lastrowid
-                sections.set_sections(uid, cid, list(sections.SECTIONS))
-            else:
-                conn.execute("UPDATE connections SET token_enc = ?, server_only = 1 WHERE id = ?",
-                             (security.encrypt(key), row["id"]))
-    finally:
-        state.DB = before
-    print(f"подключение {GATEWAY_NAME}: " + ("создано" if row is None else "ключ обновлён"))
 
 
 def _ensure_admin(conn, login: str, password: str, email: str | None = None) -> int:

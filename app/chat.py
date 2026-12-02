@@ -75,8 +75,8 @@ import documents
 import images
 import knowledge
 import lock_policy
-import manage
 import media
+import model_options
 import mcp_client
 import mcp_files
 import mcp_sections
@@ -121,7 +121,6 @@ EXCERPT_GUESS = "x" * (knowledge.TOP_K * (knowledge.CHUNK_CHARS + 300))
 ATTACH_MAX = 10                  # вложений в сообщении (фото и документы вместе)
 ATTACHMENTS = f"не больше {ATTACH_MAX} вложений в сообщении"
 SUGGESTIONS_MAX = 8              # подсказок пустого экрана: профиль подключения, затем `prompts` MCP диалога
-CONTEXT = {"local-gemma-abl": 131072}
 #: знаков на токен, пока пара «подключение, модель» не наблюдалась (`ratio`, `model_facts.ratio`)
 DEFAULT_RATIO = 3.0
 #: начало слов любого отказа по длине контекста (413 `context`, `messages.error`)
@@ -485,13 +484,13 @@ async def _chat_view(user_id: int, row) -> dict:
     out["closed_connection_id"] = row["connection_id"] if conn is None else None
     if conn is None:                                 # удалено или закрыто группами — страница просит выбрать модель
         out["connection_id"] = None
-    model = row["model"] or manage.DEFAULT_MODEL
+    model = row["model"] or ""
     out["local"] = conn is not None and sections.is_local(conn, model)
     out["dropped"] = conn is not None and connections.dropped(conn)
     out["cleaner"] = conn is not None and conn.cleaner
     out["routed"] = conn is not None and conn.routed          # ход идёт через шлюз Cleaner (cleaner_route)
     out["transcript_consent_free"] = conn is not None and _consent_free(conn, model)
-    endpoint = connections.model_endpoint(conn) if conn is not None else None
+    endpoint = connections.chat_recipient(conn, model) if conn is not None else None
     if row["mcp_model_sid"] is not None:
         try:
             endpoint = _mcp_chat_endpoint(mcp_client.row(user_id, row["mcp_model_sid"]))
@@ -540,7 +539,7 @@ def _thinking_ok(user_id: int, conn_id: "int | None", model: "str | None") -> bo
         conn = connections.get(user_id, conn_id)
     except HTTPException:                            # подключение удалено
         return False
-    return sections.is_local(conn, model or manage.DEFAULT_MODEL)
+    return bool(model and sections.is_local(conn, model))
 
 
 def _chat_pair(user_id: int, conn_id: "int | None", model: "str | None") -> tuple[Connection, str]:
@@ -786,11 +785,12 @@ def _max_images(conn: "Connection | None", model: str) -> int:
 
 def _sees_images(conn: "Connection | None", model: str) -> bool:
     """Модель хода принимает изображения из результатов инструментов: не через Cleaner (картинки он не очищает) и
-    `vision` у модели — в перечне srvllm (`capabilities.CATALOG_CAPS`) или в паспорте подключения; не известно — нет."""
+    `vision` задаёт профиль модели или паспорт подключения."""
     if conn is None or conn.cleaner or conn.routed:
         return False
-    if conn.kind == "srvllm" and "vision" in capabilities.CATALOG_CAPS.get(model, ()):
-        return True
+    configured = model_options.get(conn, "chat", model).get("capabilities")
+    if configured is not None:
+        return "vision" in configured
     passport = connections.passport_of(conn) or {}
     return any(isinstance(m, dict) and m.get("id") == model
                and any(isinstance(c, dict) and c.get("name") == "vision" for c in m.get("caps") or ())
@@ -1101,14 +1101,15 @@ def estimate_tokens(messages: list[dict], ratio: float = DEFAULT_RATIO) -> int:
 async def model_window(conn: Connection, model: str) -> int | None:
     """Окно контекста модели (спека п. 31(б)): ручное значение профиля (`profiles.model_params`: модели, иначе
     подключения), иначе сообщённое шлюзом в списке моделей (`_listed`; оно же — в `model_facts.window`), иначе — если
-    список прочитать не удалось — запомненное `model_facts.window`, иначе таблица CONTEXT; не узнать — None (тогда
+    список прочитать не удалось — запомненное `model_facts.window`, затем размер из настроек модели; не узнать — None (тогда
     без проверки)."""
     manual = profiles.model_params(conn, model).get("context_window")
     if manual is not None:
         return manual
-    read, listed = await _listed(conn, model)
+    fallback = model_options.get(conn, "chat", model).get("context_window")
+    read, listed = await _listed(conn, model_options.api_id(conn, "chat", model), retry_cache=fallback is not None)
     if not connections.current_model_endpoint(conn):
-        return CONTEXT.get(model)
+        return fallback
     if listed is not None:
         known = state.DB.execute("SELECT window FROM model_facts WHERE connection_id = ? AND model = ?",
                                  (conn.id, model)).fetchone()
@@ -1122,10 +1123,10 @@ async def model_window(conn: Connection, model: str) -> int | None:
                                  (conn.id, model)).fetchone()
         if known is not None and known[0] is not None:
             return known[0]
-    return CONTEXT.get(model)
+    return fallback
 
 
-async def _listed(conn: Connection, model: str) -> "tuple[bool, int | None]":
+async def _listed(conn: Connection, model: str, *, retry_cache: bool = False) -> "tuple[bool, int | None]":
     """Окно модели из списка моделей подключения через сервер (`connections.context_size`, список запомнен в LIMITS
     на CONTEXT_TTL_SEC): (список прочитан, окно или None). Прямое подключение сервер не опрашивает — (False, None);
     при известном резервном окне повтор после неудачи — через CONTEXT_RETRY_SEC."""
@@ -1140,7 +1141,7 @@ async def _listed(conn: Connection, model: str) -> "tuple[bool, int | None]":
         lengths = LIMITS[key][1]
         return (False, None) if lengths is None else (True, lengths.get(model))
     lengths = await _list_windows(conn)
-    if lengths is not None or model in CONTEXT:
+    if lengths is not None or retry_cache:
         while len(LIMITS) >= CONTEXT_KEEP:
             del LIMITS[next(iter(LIMITS))]
         LIMITS[key] = (clock.NOW(), lengths)
@@ -1609,7 +1610,7 @@ class StreamTask:
         usage, started = {}, None
         thought_chars = 0                            # знаки рассуждения круга части (`part`)
         routed = self.conn.routed
-        recipient = connections.model_endpoint(self.conn)
+        recipient = connections.chat_recipient(self.conn, self.model)
         send_usage = NO_USAGE.get(self.conn.id) != recipient
         sent = {**payload, "stream_options": {"include_usage": True}} if send_usage else payload
         timeout = httpx.Timeout(STREAM_READ_SEC, connect=30)
@@ -1846,7 +1847,7 @@ class StreamTask:
             prompt = f"Summary so far:\n{summary}\n\nTranscript:\n{transcript[offset:offset + batch]}"
             params = {"max_completion_tokens" if capabilities.profile(self.conn) == "openai"
                       else "max_tokens": SUMMARY_TOKENS}
-            payload = self._short_reasoning({**params, "model": self.model, "stream": True,
+            payload = self._short_reasoning({**params, "model": model_options.api_id(self.conn, "chat", self.model), "stream": True,
                                              "messages": chat_system.wrap(SUMMARY_NOTE, [{"role": "user", "content": prompt}])})
             error, ending, _, text = await self._round(payload, False, silent=True)
             if ending is BUSY:
@@ -2305,7 +2306,8 @@ class StreamTask:
                 return error
             if self.limit is not None and self.rounds:
                 self._compact_tool_results(self.limit - RESERVE_TOKENS, offer=offer)
-            payload = {**self.params, "model": self.model, "messages": self._request(offer), "stream": True}
+            payload = {**self.params, "model": model_options.api_id(self.conn, "chat", self.model),
+                       "messages": self._request(offer), "stream": True}
             if offer:
                 payload |= {"tools": specs, "tool_choice": "auto"}
             if self.thinking is not None:
@@ -3453,7 +3455,9 @@ async def cleaner_preview(chat_id: str, body: TurnIn, request: Request):
         raise cleaner.refused("Пустое сообщение", 422)
     if len(atts) + len(saved) > ATTACH_MAX:
         raise HTTPException(422, {"code": "attachments", "message": ATTACHMENTS})
-    messages = _cleaner_messages(uid, chat_id, body, atts, row["model"] or manage.DEFAULT_MODEL, conn)
+    if not row["model"]:
+        raise cleaner.refused("Выберите модель диалога")
+    messages = _cleaner_messages(uid, chat_id, body, atts, row["model"], conn)
     preview, shown = await cleaner.prepare(conn, "chat", chat_id, row["model"], messages,
                                           [rule.model_dump() for rule in body.cleaner_rules], local=body.cleaner_local)
     operations.check(uid)
@@ -3529,7 +3533,7 @@ async def _estimated(uid: int, row, body: EstimateIn) -> dict:
     """Тело маршрута `estimate`: {"tokens", "limit"} для диалога `row` (его же отдаёт `compact_chat`)."""
     chat_id = row["id"]
     conn = _chat_connection(uid, row["connection_id"])
-    model = row["model"] or manage.DEFAULT_MODEL
+    model = row["model"] or ""
     # уже отправленное или удалённое вложение (поле ещё не перерисовано) не считается, а не 404: оценка — подсказка;
     # скан, что ещё распознаётся, ходу пока не даст текста
     atts = [a for att_id in dict.fromkeys(body.attachment_ids) for a in state.DB.execute(
@@ -3591,10 +3595,12 @@ async def summarize_dialog(uid: int, row, upto: str, *, keep_skill: bool = False
         raise HTTPException(409, {"code": "no_connection", "message": "выберите подключение диалога"})
     if not conn.proxied or conn.cleaner:
         raise HTTPException(409, NO_COMPACT)
-    model = row["model"] or manage.DEFAULT_MODEL
+    model = row["model"]
+    if not model:
+        raise HTTPException(409, {"code": "no_model", "message": "выберите модель диалога"})
     _admit(uid, conn, model)                         # история уходит модели — допуски хода (create_turn)
     # Для пересказа действует согласие, данное при отправке хода этому получателю.
-    if not _consent_free(conn, model) and _transcript_consent(chat_id, connections.model_endpoint(conn), model)[0]:
+    if not _consent_free(conn, model) and _transcript_consent(chat_id, connections.chat_recipient(conn, model), model)[0]:
         raise _external(conn)
     limit = await model_window(conn, model)
     if limit is None:
@@ -3605,11 +3611,11 @@ async def summarize_dialog(uid: int, row, upto: str, *, keep_skill: bool = False
     if fresh["connection_id"] != conn.id or fresh["model"] != row["model"]:
         raise HTTPException(409, {"code": "changed", "message": "Модель диалога изменилась — отправьте запрос заново"})
     current = _chat_connection(uid, fresh["connection_id"])
-    if current is None or connections.model_endpoint(current) != connections.model_endpoint(conn):
+    if current is None or connections.chat_recipient(current, model) != connections.chat_recipient(conn, model):
         raise HTTPException(409, {"code": "changed", "message": "Модель диалога изменилась — отправьте запрос заново"})
     conn = current
     _admit(uid, conn, model)                         # снятие модели или принудительный режим — тем временем
-    if not _consent_free(conn, model) and _transcript_consent(chat_id, connections.model_endpoint(conn), model)[0]:
+    if not _consent_free(conn, model) and _transcript_consent(chat_id, connections.chat_recipient(conn, model), model)[0]:
         raise _external(conn)
     ids = []
     composed = compose(chat_id, upto, model, 0, excerpts=knowledge.heads(knowledge.big_attachments(chat_id)), ids=ids)
@@ -3884,7 +3890,9 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
     conn = _chat_connection(uid, row["connection_id"])
     if conn is None:                                 # не выбрано, удалено или закрыто группами доступа
         raise HTTPException(409, {"code": "no_connection", "message": "выберите подключение диалога"})
-    model = row["model"] or manage.DEFAULT_MODEL
+    model = row["model"]
+    if not model:
+        raise HTTPException(409, {"code": "no_model", "message": "выберите модель диалога"})
     _admit(uid, conn, model, row["mcp_ids"])          # те же допуски у «Сжать сейчас» — до записи хода
     edit = _edit_target(chat_id, body)
     atts = [] if body.regenerate else _free_attachments(uid, body.attachment_ids)
@@ -3923,7 +3931,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         preview = cleaner.take(body.cleaner_ticket, conn, chat_id, model, messages)
         if preview.route == "local":
             model = preview.local_model
-            limit = CONTEXT.get(model)  # The cloud model's context limit does not describe the local recipient.
+            limit = model_options.get(conn, "chat", model).get("context_window")
     via = "server" if conn.proxied else "browser"
     # скан ещё распознаётся: ход через сервер подождёт его в StreamTask, прямой — ждёт страница
     scans = _pending_scans(uid, chat_id, atts, edit)
@@ -3983,7 +3991,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
                     raise _gone("вложения нет или оно уже отправлено")
         # При повторе прежний ответ ещё на месте. Новый наследует согласие для того же получателя.
         ask, consent = ((False, None) if free else _transcript_consent(
-            chat_id, connections.model_endpoint(conn), model, confirmed=body.external_ok))
+            chat_id, connections.chat_recipient(conn, model), model, confirmed=body.external_ok))
         if ask:
             raise _external(conn)
         if body.regenerate:
@@ -4068,7 +4076,8 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
     log.info("чат %s: ход %s, %s%s", chat_id[:8], answer_id[:8], via, " через Cleaner" if conn.routed else "")
     if not conn.proxied:
         return {"user_message_id": user_mid, "assistant_message_id": answer_id,
-                "url": connections.chat_url(conn), "model": model, "messages": messages, "params": params,
+                "url": connections.chat_url(conn), "model": model_options.api_id(conn, "chat", model),
+                "messages": messages, "params": params,
                 "sampling": list(sampling)}
     st = StreamTask(user_id=uid, chat_id=chat_id, message_id=answer_id, conn=conn, model=model, messages=messages,
                     tools=kinds, exa_key=exa_key, limit=limit, known=known, mcp_ids=mcp_ids, params=params, sampling=sampling,

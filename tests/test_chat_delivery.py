@@ -1,5 +1,6 @@
 """Durable acknowledgement of a turn whose HTTP response may be lost."""
 import chat
+from fakes import GATEWAY_CONTEXT_WINDOW
 import state
 from conftest import add_gateway, make_user, signin
 from test_chat import attach, events_of, messages, new_chat, png, sse, turn, window
@@ -88,7 +89,7 @@ def test_edit_turn_replaces_suffix_atomically_and_preserves_attachment(studio, m
     window(studio, 1)
     too_large = turn(studio, cid, text="Edit", edit=target)
     assert too_large.status_code == 413
-    window(studio, chat.CONTEXT["local-gemma-abl"])
+    window(studio, GATEWAY_CONTEXT_WINDOW)
     assert messages(studio, cid) == original
     accepted = sse(turn(studio, cid, text="Edit", request_id=KEY, edit=target))[0][1]
     assert accepted["user_message_id"] == target["id"]

@@ -5,40 +5,36 @@ import { tr } from './i18n.js';
  * Текст сервера — только textContent.
  *
  * Параметры по модели (спека 2026-10-21-studio-photo-presets-compare-series, раздел 9) — общие для
- * цепочки, карточек и сравнения: сила — у моделей, которые её получали (включая снятые), seed — не
- * у внешнего сервиса (модель не из перечня шлюза). */
+ * цепочки, карточек и сравнения: новые записи хранят подпись и поддержку seed в снимке шага. */
 import { el } from './ui.js';
 import { dateOnly } from './time.js';
 import { LABELS } from './models.js';
 
 const KINDS = { generation: tr("Генерация"), upload: tr("Фото с устройства"), edit: tr("Правка"), brush: tr("Правка кистью"),
   upscale: tr("Улучшение фото"), video: tr("Ролик") };
-/** Модели картинок шлюза (images.MODELS и снятые) → подпись из общей таблицы models.js. */
-export const NAMES = Object.fromEntries(['lustify', 'flux', 'snofs', 'big-love', 'fineview', 'muse', 'jib-moss', 'fineporn',
+/** До сохранения признака seed его показывали для этих исторических записей. */
+const LEGACY_NAMES = Object.fromEntries(['lustify', 'flux', 'snofs', 'big-love', 'fineview', 'muse', 'jib-moss', 'fineporn',
   'moody-krea'].map((id) => [id, LABELS[id]]));
 const RESOLUTION = { fast: '480p', standard: '576p', high: '720p', native: '768p' };
 const STRENGTH_HISTORY = new Set(['lustify', 'snofs', 'big-love', 'muse', 'jib-moss', 'fineporn', 'moody-krea']);
 
-/** Модель внешнего сервиса: не из перечня шлюза (images.MODELS). */
-export function isExternal(model) {
-  return !!model && !Object.hasOwn(NAMES, model);
-}
-
 /** Seed, который стоит показывать (null — нет: внешний сервис его не получает). */
 export function seedOf(step) {
-  return step.seed !== undefined && step.seed !== null && (!isExternal(step.model) || step.mcp_job_id) ? step.seed : null;
+  const supported = step.seed_supported ?? (!step.model || Object.hasOwn(LEGACY_NAMES, step.model) || step.mcp_job_id);
+  return supported ? step.seed ?? null : null;
 }
 
 /** Сила, фактически переданная модели при создании записи. */
 export function strengthOf(step) {
-  return STRENGTH_HISTORY.has(step.model) ? step.strength ?? null : null;
+  return step.seed_supported !== undefined || step.mcp_job_id || STRENGTH_HISTORY.has(step.model) ? step.strength ?? null : null;
 }
 
 /** Модель, размер, seed и сила шага или записи — части подписи. */
 export function paramParts(step) {
   const seed = seedOf(step);
   const strength = strengthOf(step);
-  return [(step.model && (NAMES[step.model] || step.model)) || step.server, step.size && String(step.size).replace('x', '×'),
+  const historicalName = Object.hasOwn(LEGACY_NAMES, step.model) ? LEGACY_NAMES[step.model] : step.model;
+  return [step.model_label || historicalName || step.server, step.size && String(step.size).replace('x', '×'),
     seed !== null ? `seed ${seed}` : '', strength !== null ? tr("сила {0}", strength) : ''];
 }
 

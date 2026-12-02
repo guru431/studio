@@ -74,13 +74,13 @@ def test_gateway_check_reads_two_lists_and_spends_nothing(studio):
     assert caps(models["gigaam"]) == {("transcribe", "catalog"), ("dictation_ru", "catalog")}
     assert caps(models["qwen3-tts"]) == {("voices", "catalog")}
     assert caps(models["f5-tts"]) == {("voices", "catalog")}
-    assert {("describe", "catalog"), ("translate", "catalog")} <= caps(models["gemma4-abl"])
+    assert {("describe", "catalog"), ("translate", "catalog")} <= caps(models["gemma-abl"])
     assert models["local-gemma-abl"]["context_length"] == 131072 and "other-x" in models
     assert ("vision", "catalog") in caps(models["local-gemma-abl"])
     # найденные — короткие имена перечня, которые шлюз назвал; чат — из /v1/models
     found = r.json()["found"]
-    assert found["photo"] == ["snofs"] and found["video"] == ["wan"]
-    assert found["chat"] == ["local-gemma-abl", "gemma4-abl"] and "transcribe" not in found
+    assert found["photo"] == ["snofs", "other-x"] and found["video"] == ["wan", "other-x"]
+    assert found["chat"] == ["local-gemma-abl", "gemma4-abl"]
     # паспорт — в подключении и в разделах, токена в нём нет
     assert studio.c.get("/api/connections").json()["items"][0]["passport"] == p
     sect = studio.c.get("/api/sections").json()["sections"][1]["links"][0]["connection"]
@@ -436,6 +436,9 @@ def test_probe_is_refused_where_it_must_not_go(studio):
     r = studio.c.post(f"/api/connections/{gw}/probe", json={"model": "local-gemma-abl"})
     assert r.status_code == 409 and code(r) == "srvllm"
     cid = add_connection(studio, base_url=GW + "/v1", token=FakeGateway.TOKEN, chat_models=("local-gemma-abl", CLOUD_ROLE))
+    assert studio.c.put(f"/api/sections/chat/links/{cid}/model-options", json={
+        "model": "local-gemma-abl", "options": {"local": True},
+    }).status_code == 200
     r = studio.c.post(f"/api/connections/{cid}/probe", json={"model": "local-gemma-abl"})   # роль на карте srvllm
     assert r.status_code == 409 and code(r) == "srvllm"
     r = studio.c.post(f"/api/connections/{cid}/probe", json={"model": "other-role"})        # не отмечена
@@ -462,10 +465,12 @@ def test_browser_route_of_a_long_direct_address_is_accepted(studio):
     assert put(studio, cid, {"routes": [route(path="/" + "p" * 400 + "/v1/models")]}).status_code == 200
 
 
-def test_a_long_service_list_does_not_push_the_srvllm_catalog_out():
+def test_a_long_service_list_does_not_push_configured_models_out():
+    conn = connections.Connection(1, None, "Gateway", "srvllm", GW, frozenset({"chat"}), True,
+                                  model_options={"chat": {"configured": {"capabilities": ["vision"]}}})
     listed = [{"id": f"m{i}", "caps": []} for i in range(10)]
-    ids = {m["id"] for m in capabilities.models("srvllm", listed, None, 5)}
-    assert set(capabilities.CATALOG_CAPS) <= ids and len(ids - set(capabilities.CATALOG_CAPS)) == 5
+    ids = {m["id"] for m in capabilities.models(conn, listed, None, 5)}
+    assert ids == {"configured", "m0", "m1", "m2", "m3", "m4"}
 
 
 def test_shared_client_keeps_no_cookies_of_the_services():

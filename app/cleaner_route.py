@@ -235,7 +235,7 @@ def forced_refusal(conn: "connections.Connection", section: str, model: str) -> 
         return FORCED_SECTION if is_external(conn) else None
     if is_external(conn) and not routes(conn):
         return FORCED_GATEWAY
-    if conn.kind == "srvllm" and not sections.is_local(conn, model):
+    if (conn.kind == "srvllm" or conn.s06) and not sections.is_local(conn, model, section):
         return FORCED_SRVLLM
     return None
 

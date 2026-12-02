@@ -34,6 +34,7 @@ import capabilities
 import cleaner_route
 import clock
 import connections
+import model_options
 import profiles
 import sections
 import upstream
@@ -154,9 +155,9 @@ async def _check_routed(conn, snap: tuple) -> dict:
     layers_row, r2 = await _routed(conn, "/cleaner/check")
     _layers(layers_row, r2)
     ids = None if listed is None else [m["id"] for m in listed]
-    models = capabilities.models(capabilities.profile(conn), listed or [], None, MODELS_MAX)
+    models = capabilities.models(conn, listed or [], None, MODELS_MAX)
     return _save(conn, snap, passport(conn, "server", [models_row, layers_row], models, _probes(snap)),
-                 found_of(conn, ids, None, ids))
+                 found_of(conn, None, ids))
 
 
 def _listed(row: dict, r: "httpx.Response | None") -> "list[dict] | None":
@@ -192,21 +193,13 @@ def outcome(routes: list[dict]) -> str:
     return "ok"
 
 
-def found_of(conn, chat: "list[str] | None", slot_ids: "list[str] | None", listed: "list[str] | None") -> dict:
-    """Найденные модели разделов подключения (как после «Обновить модели»): srvllm — чат из `/v1/models`,
-    фото и видео — короткие имена перечня, которые назвал `/slot/models`; openai — весь список."""
+def found_of(conn, slot_ids: "list[str] | None", listed: "list[str] | None") -> dict:
+    """Same discovery names as a refresh in the section editor."""
     out = {}
     for section in sections.sections_of(conn.user_id, conn.id):
-        if conn.s06:
-            out[section] = list(sections.S06_CATALOG.get(section, []))
-        elif conn.kind == "srvllm" and section in sections.CATALOG:
-            if slot_ids is not None and section in ("photo", "video"):
-                out[section] = [m for m in sections.CATALOG[section] if capabilities.GATEWAY_IDS.get(m) in slot_ids]
-        elif conn.kind == "srvllm":
-            if chat is not None:
-                out[section] = chat
-        elif listed is not None:
-            out[section] = listed
+        ids = slot_ids if conn.kind == "srvllm" and section in ("photo", "video") else listed
+        if ids is not None:
+            out[section] = sections.discovered(conn, section, ids)
     return out
 
 
@@ -249,9 +242,9 @@ async def check(conn) -> dict:
         for url in urls[1:]:
             routes.append((await _route(conn, url))[0])
     ids = None if listed is None else [m["id"] for m in listed]
-    models = capabilities.models(capabilities.profile(conn), listed or [], slot_ids, MODELS_MAX)
+    models = capabilities.models(conn, listed or [], slot_ids, MODELS_MAX)
     return _save(conn, snap, passport(conn, "server", routes, models, _probes(snap)),
-                 found_of(conn, ids, slot_ids, ids))
+                 found_of(conn, slot_ids, ids))
 
 
 def _changed() -> HTTPException:
@@ -304,14 +297,13 @@ async def probe(conn, model: str) -> dict:
         raise connections.refused(conn, upstream.UpstreamRefused("убран"))
     if not conn.proxied:
         raise HTTPException(409, {"code": "direct", "message": "пробный ответ прямого подключения отправляет браузер"})
-    if model.startswith(sections.LOCAL_PREFIX):
-        # роль local-* шлюза, к которому ходят как к OpenAI-совместимому: та же аренда карты, что у srvllm
-        raise HTTPException(409, {"code": "srvllm", "message": "у роли local-* пробного ответа нет: он занял бы карту srvllm"})
+    if sections.is_local(conn, model):
+        raise HTTPException(409, {"code": "srvllm", "message": "пробный ответ локальной модели занял бы карту"})
     _checked_model(conn, model)
     snap = connections.snapshot(conn)
     # параметры профиля — кроме предела ответа: проба короткая всегда
     params = {k: v for k, v in profiles.request_params(conn, model).items() if k not in ("max_tokens", "max_completion_tokens")}
-    body = {"model": model, "messages": [{"role": "user", "content": PROBE_TEXT}], **params,
+    body = {"model": model_options.api_id(conn, "chat", model), "messages": [{"role": "user", "content": PROBE_TEXT}], **params,
             "max_tokens": PROBE_TOKENS, "stream": False}
     start = clock.NOW()
 
@@ -432,10 +424,10 @@ def put_passport(conn, body: PassportIn) -> dict:
         probes = {**_probes(snap), **fresh}
         listed = [capabilities.model_entry(m.model_dump(exclude_none=True)) for m in body.models or []]
         built = passport(conn, "browser", [r.model_dump() for r in body.routes or []],
-                         capabilities.models(capabilities.profile(conn), listed, None, MODELS_MAX), probes)
+                          capabilities.models(conn, listed, None, MODELS_MAX), probes)
         if body.models is not None:
             ids = [m["id"] for m in listed]
-            found = found_of(conn, ids, None, ids)
+            found = found_of(conn, None, ids)
     if not connections.save_passport(snap, built):
         raise _changed()
     log.info("пользователь %d: подключение %d — проверка браузером %s", conn.user_id, conn.id,

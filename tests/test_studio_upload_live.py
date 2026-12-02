@@ -1,7 +1,7 @@
 """Manual production acceptance: the studio PWA (https://studio.example.com) and the local clients.
 
 Studio part — needs STUDIO_ADMIN_LOGIN and STUDIO_ADMIN_PASSWORD of an administrator who already
-has the «srvllm» connection (`manage.py create-admin` with GATEWAY_KEY_OWNER_IMAGES). It logs in,
+has the test gateway connection set up in the Studio web interface. It logs in,
 generates a SNOFS Krea 2 picture, edits half of it with the brush, describes it, makes a 1 s clip of it
 and asks local-gemma-abl about a PDF made here, recognizes a one-page scan in «Распознавание» and in the
 chat (gemma-abl answers without waiting out the ocr lease), translates a text, a one-page text PDF and a
@@ -141,7 +141,7 @@ def studio():
         me = me.json()
         assert me["is_admin"], "STUDIO_ADMIN_LOGIN must be an administrator (release)"
         assert all(me["capabilities"].values()), \
-            "the owner needs the «srvllm» connection in every section: manage.py create-admin with GATEWAY_KEY_OWNER_IMAGES"
+            "configure the test gateway and models in every section for this account in Studio"
         client.headers[CSRF] = me["csrf"]
         try:
             yield SimpleNamespace(c=client, created=created)

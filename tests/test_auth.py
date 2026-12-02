@@ -3,6 +3,7 @@
 import io
 import logging
 import sys
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -182,7 +183,8 @@ def test_success_does_not_reset_the_address_count(studio):
     assert login(studio, "owner", "password-123", ip="203.0.113.9").status_code == 429
 
 
-def test_hairpin_address_is_locked_only_per_pair(studio):
+def test_hairpin_address_is_locked_only_per_pair(studio, monkeypatch):
+    monkeypatch.setattr(state, "CFG", replace(state.CFG, hairpin_ip="10.77.1.1"))
     make_user(studio, "owner")
     for _ in range(5):
         assert login(studio, "a", "nope", ip="10.77.1.1").status_code == 401

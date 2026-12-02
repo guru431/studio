@@ -20,6 +20,8 @@ from fakes import PNG_REAL, TOKEN
 from test_chat import sse, turn
 
 BASE = "http://10.77.1.15:4000"
+SELECTED = {"chat": ["qwen-27b", "qwen-27b-fast"], "translate": ["qwen-27b", "qwen-27b-fast"],
+            "transcribe": ["whisperx"], "ocr": ["ocr-ru"]}
 
 
 def create(studio, **overrides):
@@ -30,11 +32,17 @@ def create(studio, **overrides):
 
 @pytest.fixture
 def s06(studio):
+    from legacy_model_options import NATIVE
+
     make_user(studio, "owner", is_admin=True)
     signin(studio, "owner")
     response = create(studio)
     assert response.status_code == 201, response.text
-    return connections.get(1, response.json()["id"])
+    cid = response.json()["id"]
+    state.DB.execute("UPDATE connections SET model_options=? WHERE id=?", (json.dumps(NATIVE), cid))
+    for section, models in SELECTED.items():
+        sections.set_models(1, section, cid, models)
+    return connections.get(1, cid)
 
 
 def test_settings_keep_existing_defaults_and_hide_the_key(studio):
@@ -48,7 +56,7 @@ def test_settings_keep_existing_defaults_and_hide_the_key(studio):
         assert section["default"] == next(s["default"] for s in defaults if s["id"] == section["id"])
         if section["id"] in ("chat", "translate", "transcribe", "ocr"):
             link = next(l for l in section["links"] if l["connection"]["id"] == cid)
-            assert link["models"] == sections.S06_CATALOG[section["id"]]
+            assert link["models"] == []
             assert section["default"]["connection_id"] == original
     assert studio.c.get(f"/api/connections/{cid}/token").status_code == 403
     conn = connections.get(1, cid)
@@ -56,13 +64,17 @@ def test_settings_keep_existing_defaults_and_hide_the_key(studio):
     assert connections.models_url(conn) == BASE + "/v1/models"
 
 
-def test_invalid_profiles_and_unavailable_models_are_rejected(studio, s06):
+def test_native_gateway_uses_provider_catalog_and_saves_new_ids(studio, s06):
     for bad in ({"cleaner": True}, {"kind": "srvllm"}, {"base_url": BASE + "/v1"},
                 {"base_url": "https://unlisted.test"}, {"sections": ["speech"]}, {"sections": ["photo"]}):
         assert create(studio, **bad).status_code == 422, bad
-    for section, model in (("chat", "qwen-old-version"), ("ocr", "hunyuan-ocr")):
-        response = studio.c.put(f"/api/sections/{section}/links/{s06.id}", json={"models": [model]})
-        assert response.status_code == 422
+    before = len(studio.gw.requests)
+    studio.gw.reply = lambda request: httpx.Response(200, json={"data": [{"id": "my-deployment-chat"}]})
+    route = f"/api/sections/chat/links/{s06.id}"
+    assert studio.c.get(route + "/found").json() == {"items": ["my-deployment-chat"]}
+    assert studio.gw.requests[before].url.path == "/v1/models"
+    response = studio.c.put(route, json={"models": ["my-deployment-chat"]})
+    assert response.status_code == 200 and response.json()["links"][0]["models"] == ["my-deployment-chat"]
     response = studio.c.post("/api/sections/speech/links", json={"connection_id": s06.id})
     assert response.status_code == 422
 
@@ -156,7 +168,7 @@ def test_s06_models_are_local_everywhere(studio, s06):
     assert (body["temperature"], body["max_tokens"], body["chat_template_kwargs"]) == (0.2, 100, {"enable_thinking": False})
     links = next(s for s in studio.c.get("/api/sections").json()["sections"] if s["id"] == "chat")["links"]
     link = next(l for l in links if l["connection"]["id"] == s06.id)
-    assert link["local_models"] == link["transcript_local_models"] == sections.S06_CATALOG["chat"]
+    assert link["local_models"] == link["transcript_local_models"] == SELECTED["chat"]
 
 
 def test_step_32_preserves_connections_and_defaults(env):

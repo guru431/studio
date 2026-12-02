@@ -26,8 +26,8 @@ from conftest import CLIENT, ROOT
 
 SCRIPT = CLIENT / "studio-video.ps1"
 REPO = ROOT
-MODEL = "wan2.2-remix-i2v-v3"
-H3 = "minimax-h3-dr34ml4y"
+MODEL = "vendor/video-alias"
+NATIVE = "vendor/another-video-alias"
 
 
 def test_script_is_utf8_with_bom():
@@ -45,16 +45,8 @@ def test_paths_and_key_match_the_gateway_contract():
     text = SCRIPT.read_text(encoding="utf-8-sig")
     assert "'/videos'" in text and '"/videos/$($Job.Id)/content"' in text
     assert "'/images/release'" in text and "'input_reference'" in text
-    assert "'GATEWAY_KEY_OWNER_IMAGES'" in text and "'studio-video.local.ps1'" in text
+    assert "$env:STUDIO_GATEWAY_VAULT_KEY" in text and "'studio-video.local.ps1'" in text
     assert "'video-manifest.tsv'" in text
-
-
-def test_script_models_match_the_server():
-    import videos
-    for path in (SCRIPT, SCRIPT.with_suffix(".py")):
-        text = path.read_text(encoding="utf-8-sig")
-        for model in videos.MODELS.values():
-            assert f"'{model}'" in text or f'"{model}"' in text, (path.name, model)
 
 
 def test_local_copy_is_gitignored():
@@ -96,11 +88,10 @@ def test_powershell_parses_script_and_defaults_match_contract():
     out = json.loads(r.stdout.strip().splitlines()[-1])
     assert out["errors"] == []
     d = out["defaults"]
-    assert d["Model"] == MODEL
-    assert d["Url"] == "http://10.77.1.15:4000/slot"
+    assert "Model" not in d and d["Url"] == ""
     assert d["Seconds"] == 5 and d["Quality"] == "standard" and d["Count"] == 1
     assert d["Token"] == "" and d["Prompt"] == ""
-    assert d["VaultPath"] == r"C:\work\projects\local-config\secrets\vault.env"
+    assert "VaultPath" not in d
 
 
 @pytest.mark.integration  # настоящий Python и кодировка трубы: > 1 с под нагрузкой Windows
@@ -240,7 +231,8 @@ def service():
 
 def run_script(runner, fake, folder, *extra, code=0):
     """code — ожидаемый код выхода: 0 — всё готово или уже было, 3 — хотя бы один ролик не вышел."""
-    r = run_client(runner, SCRIPT, ["-Folder", str(folder), "-Token", "test-key", "-Url", fake.url, *extra])
+    model = [] if "-Model" in extra else ["-Model", MODEL]
+    r = run_client(runner, SCRIPT, ["-Folder", str(folder), "-Token", "test-key", "-Url", fake.url, *model, *extra])
     out = r.stdout.decode("utf-8", "replace") + r.stderr.decode("utf-8", "replace")
     assert r.returncode == code, out
     assert b"test-key" not in r.stdout + r.stderr, "ключ не печатается"
@@ -432,23 +424,19 @@ def test_variants_use_consecutive_seeds_and_options(runner, service, tmp_path):
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
-def test_h3_model_gets_the_page_profile(runner, service, tmp_path):
-    # Профиль H3 — как у страницы и сервера (app/videos.py): 5 с, quality=native, без дорисовки
+def test_video_profile_and_shared_release_target_are_explicit(runner, service, tmp_path):
     fake = service()
     (tmp_path / "x.png").write_bytes(b"img-x")
 
-    run_script(runner, fake, tmp_path, "-Model", "h3", "-Quality", "high", "-Seed", "4", "-KeepCard")
+    run_script(runner, fake, tmp_path, "-Model", NATIVE, "-Quality", "native", "-NoSmooth",
+               "-Seconds", "8", "-Seed", "4", "-ReleaseModel", "shared-video-slot")
 
     assert [(p["model"], p["seconds"], p["quality"], p["smooth"]) for p in fake.posts] == [
-        (H3.encode(), b"5", b"native", b"false")]
-    key = fingerprint(b"img-x", seed=4, quality="native", smooth="false", model=H3)
+        (NATIVE.encode(), b"8", b"native", b"false")]
+    key = fingerprint(b"img-x", seed=4, seconds=8, quality="native", smooth="false", model=NATIVE)
     assert [(r["video"], r["model"], r["quality"], r["smooth"]) for r in manifest_rows(tmp_path)] == [
-        (f"x_5s_s4_{key[:8]}.mp4", H3, "native", "false")]
-
-    out = run_script(runner, fake, tmp_path, "-Model", "h3", "-Seconds", "8", code=1 if runner == "ps" else 2)
-    assert "H3: только 5 секунд" in out and len(fake.posts) == 1
-    out = run_script(runner, fake, tmp_path, "-Quality", "native", code=1 if runner == "ps" else 2)
-    assert "native — только для H3" in out and len(fake.posts) == 1
+        (f"x_8s_s4_{key[:8]}.mp4", NATIVE, "native", "false")]
+    assert fake.release == [{"model": "shared-video-slot"}]
 
 
 @pytest.mark.parametrize("runner", RUNNERS)

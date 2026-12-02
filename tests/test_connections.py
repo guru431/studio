@@ -2,7 +2,6 @@
 import asyncio
 import io
 import json
-import os
 import re
 import sys
 import types
@@ -10,7 +9,6 @@ from pathlib import Path
 
 import httpx
 import pytest
-from cryptography.fernet import Fernet
 from fastapi import HTTPException
 
 import connections
@@ -302,7 +300,7 @@ def test_connection_out_carries_only_a_hint(studio):
                       "sections": ["chat"], "proxied": False, "dropped": False, "token_hint": "…4567",
                       "passport": None, "cleaner": False, "s06": False, "via_cleaner": False, "routed": False,
                       "external": True, "cleaner_locked": False, "cleaner_offer": False, "suggestions": [],
-                      "profile_set": False, "effort": False,
+                      "profile_set": False, "effort": False, "local_models": False, "admin_model_controls": True,
                       "accepts": ["chat", "photo", "speech", "transcribe", "translate", "dictation"]}]
     cid = add_gateway(studio)
     gw = studio.c.get("/api/connections").json()["items"][1]
@@ -561,7 +559,7 @@ def test_add_to_every_section_matches_what_each_gateway_takes(studio):
     block = re.search(r"GATEWAY_SECTIONS = \{(.*?)\};", source, re.S).group(1)
     page = {k: re.findall(r"'(\w+)'", v) for k, v in re.findall(r"(\w+): \[([^\]]*)\]", block)}
     assert set(page) == {"srvllm", "s06"}
-    assert set(page["srvllm"]) == connections.KINDS["srvllm"] and set(page["s06"]) == set(sections.S06_CATALOG)
+    assert set(page["srvllm"]) == connections.KINDS["srvllm"] and set(page["s06"]) == connections.NATIVE_SECTIONS
     cid = add_connection(studio, kind="srvllm", base_url=GW, sections=page["srvllm"])
     assert conn_of(cid).sections == set(page["srvllm"])
     r = post(studio, kind="openai", s06=True, base_url=GW, sections=page["s06"])
@@ -685,31 +683,19 @@ def test_admin_manages_a_users_connections(studio):
 
 # ---- первый администратор ------------------------------------------------------
 
-def test_create_admin_sets_up_the_owner_gateway(env, monkeypatch, capsys):
-    monkeypatch.setattr(state, "CFG", None)                     # manage ставит CFG — тест вернёт прежний
-    fernet = Fernet(os.environ["STUDIO_DATA_KEY"])
-    for key in ["gateway-key-one", "gateway-key-two"]:
-        stdin = f"STUDIO_ADMIN_LOGIN=owner\nSTUDIO_ADMIN_PASSWORD=very-long-pass\nSTUDIO_ADMIN_EMAIL=owner@example.com\nGATEWAY_KEY_OWNER_IMAGES={key}\n"
-        monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
-        assert manage.main(["create-admin"]) == 0
-        conn = db.connect(env.db_path)
-        rows = conn.execute("SELECT id, user_id, name, kind, base_url, sections, token_enc FROM connections").fetchall()
-        user = conn.execute("SELECT id, default_connection_id, default_model FROM users").fetchone()
-        conn.close()
-        assert len(rows) == 1
-        row = rows[0]
-        assert (row["name"], row["kind"], row["base_url"]) == ("srvllm", "srvllm", "http://10.77.1.15:4000")
-        assert sorted(json.loads(row["sections"])) == ["chat", "photo", "video"]
-        assert fernet.decrypt(row["token_enc"]).decode() == key and row["user_id"] == user["id"]
-        assert user["default_connection_id"] == row["id"] and user["default_model"] == "local-gemma-abl"
-    out = capsys.readouterr()
-    assert "gateway-key" not in out.out + out.err
-
-
-def test_create_admin_without_gateway_key_adds_no_connection(env, monkeypatch):
+def test_create_admin_leaves_connections_to_the_web_interface(env, monkeypatch, capsys):
+    """Старый файл stdin с ключом шлюза годится для восстановления учётки без изменения подключений."""
     monkeypatch.setattr(state, "CFG", None)
-    monkeypatch.setattr(sys, "stdin", io.StringIO("STUDIO_ADMIN_LOGIN=owner\nSTUDIO_ADMIN_PASSWORD=very-long-pass\nSTUDIO_ADMIN_EMAIL=owner@example.com\n"))
-    assert manage.main(["create-admin"]) == 0
+    credentials = ("STUDIO_ADMIN_LOGIN=owner\nSTUDIO_ADMIN_PASSWORD=very-long-pass\n"
+                   "STUDIO_ADMIN_EMAIL=owner@example.com\nGATEWAY_KEY_OWNER_IMAGES=legacy-bootstrap-key\n")
+    for _ in range(2):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(credentials))
+        assert manage.main(["create-admin"]) == 0
     conn = db.connect(env.db_path)
-    assert conn.execute("SELECT COUNT(*) FROM connections").fetchone()[0] == 0
-    conn.close()
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM connections").fetchone()[0] == 0
+        assert conn.execute("SELECT login FROM users WHERE is_admin = 1").fetchone()[0] == "owner"
+    finally:
+        conn.close()
+    out = capsys.readouterr()
+    assert "legacy-bootstrap-key" not in out.out + out.err

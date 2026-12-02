@@ -20,6 +20,7 @@ import cleaner_route
 import clock
 import forms
 import sections
+import model_options
 import speech
 from image_upload import UploadError
 
@@ -37,7 +38,7 @@ class CardBusy(Exception):
 
 
 async def _recognize(conn, model: str, data: bytes, mime: str, name: str, language: "str | None") -> str:
-    if conn.kind != "srvllm" or model == "gigaam":            # карту делит только WhisperX (как speech.dictate)
+    if conn.kind != "srvllm" or model_options.get(conn, "dictation", model).get("format") == "asr_lite":
         return await speech.dictate(conn, model, data, mime, name, language)
     deadline = clock.NOW() + BUDGET_SEC
     while True:

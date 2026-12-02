@@ -67,7 +67,7 @@ def test_local_model_frees_image_models_once_on_a_busy_card(studio):
     """Ход на локальной модели после SNOFS Krea 2 или FLUX: на первом 503 — release моделей картинок токеном
     подключения учётки, затем повтор; раз на ход (не перед каждым ходом — тёплый SNOFS Krea 2 без нужды не выгружается).
     Идущая генерация отвечает release 409 — ход просто ждёт карту дальше."""
-    from fakes import FakeGateway
+    from fakes import IMAGE_RELEASE_SLOTS, FakeGateway
     add_gateway(studio); cid = new_chat(studio)
     assert sse(turn(studio, cid, "Привет"))[-1] == ("done", {"status": "done"})
     assert studio.gw.releases == []                                   # карта свободна — release не нужен
@@ -78,8 +78,7 @@ def test_local_model_frees_image_models_once_on_a_busy_card(studio):
     sent = [r.url.path for r in studio.gw.requests if r.url.path != "/v1/models"]
     assert sent == ["/v1/chat/completions", "/slot/images/release", "/slot/images/release",
                     "/v1/chat/completions", "/v1/chat/completions", "/v1/chat/completions"]
-    import images
-    assert studio.gw.releases == [(m, f"Bearer {FakeGateway.TOKEN}") for m in images.RELEASE_MODELS.values()]
+    assert studio.gw.releases == [(m, f"Bearer {FakeGateway.TOKEN}") for m in IMAGE_RELEASE_SLOTS]
 
 
 def test_busy_card_too_long_is_an_error_kept_after_reload(studio, monkeypatch):

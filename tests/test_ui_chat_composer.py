@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import chat
 from fakes import PNG_REAL
 from test_mcp import TOKEN as MCP_TOKEN, URL as MCP_URL
 from test_mcp_dialog import server
@@ -32,6 +31,7 @@ def test_ten_attachments_pass_eleventh_is_refused_with_words(browser, live, widt
     ten = [f"p{i}.png" for i in range(5)] + ["main.py", "data.csv", "conf.json", "notes.txt", "readme.md"]
     before = len(live.gw.chat_requests)
     r = browser.drive(live.url + "/", [*signin(), ("wait", READY), *open_new_chat(width == 320),
+        ("eval", "draft", "location.hash"),
         ("eval", "accept", "document.querySelector('#attach').accept"),
         attach(files(ten)), ("wait", f"{CHIPS} === 10"),
         ("eval", "quiet", "document.querySelector('#chat-error').textContent"),
@@ -51,9 +51,9 @@ def test_ten_attachments_pass_eleventh_is_refused_with_words(browser, live, widt
     assert ".py" in v["accept"].split(",") and ".csv" in v["accept"].split(",") and "image/*" in v["accept"]
     assert v["quiet"] == ""
     assert v["picked"] == "не больше 10 вложений в сообщении" and v["fits"] is True
-    assert v["refused"] == ["не больше 10 вложений в сообщении", "#/chat", 11]
+    assert v["refused"] == ["не больше 10 вложений в сообщении", v["draft"], 11]
     assert v["sent"] == sorted(ten)
-    assert not [s for s in r["sent"] if s == "POST /api/chats"][1:], r["sent"]   # один диалог — под отправленный ход
+    assert r["sent"].count("POST /api/chats") == 1, r["sent"]   # один диалог — под отправленный ход
     assert len(live.gw.chat_requests) == before + 1
     parts = [m for m in live.gw.chat_requests[-1]["messages"] if m["role"] == "user"][-1]["content"]
     assert sum(p["type"] == "image_url" for p in parts) == 4
@@ -72,12 +72,14 @@ def long_text(n) -> tuple:
 
 
 @pytest.mark.parametrize("width", [320, 1280])
-def test_passport_warning_and_context_ring(browser, live, width, monkeypatch):
+def test_passport_warning_and_context_ring(browser, live, width):
     live_sql(live, "UPDATE section_links SET models = ? WHERE section = 'chat'",
              (json.dumps(["local-text-role"]),))
     live_sql(live, "UPDATE connections SET passport = ? WHERE kind = 'srvllm'",
              (json.dumps({"models": [{"id": "local-text-role", "caps": [{"name": "chat", "source": "probe"}]}]}),))
-    monkeypatch.setitem(chat.CONTEXT, "local-text-role", 10000)
+    live_sql(live, """UPDATE connections SET model_options =
+                     json_set(model_options, '$.chat."local-text-role"', json(?)) WHERE kind = 'srvllm'""",
+             (json.dumps({"context_window": 10000}),))
     r = browser.drive(live.url + "/", [*signin(), ("wait", READY), *open_new_chat(width == 320),
         ("eval", "quiet", f"[{PASSPORT}.hidden, {RING}.hidden]"),
         attach(files(["p.png", "notes.txt"])), ("wait", f"!{PASSPORT}.hidden"),

@@ -3,7 +3,7 @@
 Не тестовый файл, а помощник `test_ui_browser.py` и браузерных тестов разделов. Окружение — как у
 фикстуры `env` (база и медиа во временном каталоге), шлюз — `FakeGateway` через
 httpx.MockTransport, облачный сервис — `FakeCloud` (настоящий HTTP: его зовёт сам браузер).
-Администратор `owner`/`password-123` с подключением «srvllm» заводится через manage.create_admin.
+Администратор `owner`/`password-123` заводится через manage.create_admin, затем ставится тестовый шлюз.
 Наблюдатель роликов включён и опрашивает шлюз раз в 0.2 с. Часы настоящие.
 
 Cookie сессии — `__Host-` и Secure: Chromium принимает такие и с `http://localhost` (безопасный
@@ -16,13 +16,15 @@ import os
 import socket
 import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
 import uvicorn
+from starlette.requests import Request
 
-from fakes import FakeCloud, FakeGateway
+from fakes import GATEWAY_URL, FakeCloud, FakeGateway, allow_fake_gateway, configure_fake_gateway
 
 PASSWORD = "password-123"
 POLL_SEC = 0.2
@@ -76,8 +78,12 @@ def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None) -> L
     from cryptography.fernet import Fernet
 
     import auth
+    import config
+    import connections
+    import db
     import main
     import manage
+    import sections
     import speech
     import state
     import videos
@@ -114,9 +120,33 @@ def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None) -> L
     videos.POLL_SEC = POLL_SEC
     auth.FAILS.clear()
     speech.LIMITS.clear()            # пределы речи другой живой студии (ключ — id подключения её базы)
-    assert manage.create_admin({"STUDIO_ADMIN_LOGIN": "owner", "STUDIO_ADMIN_PASSWORD": PASSWORD,
-                                "STUDIO_ADMIN_EMAIL": "owner@example.com",
-                                "GATEWAY_KEY_OWNER_IMAGES": FakeGateway.TOKEN}) == 0
+    try:
+        assert manage.create_admin({"STUDIO_ADMIN_LOGIN": "owner", "STUDIO_ADMIN_PASSWORD": PASSWORD,
+                                    "STUDIO_ADMIN_EMAIL": "owner@example.com"}) == 0
+        with closing(db.connect(db_path)) as conn:
+            allow_fake_gateway(conn)
+            uid = conn.execute("SELECT id FROM users WHERE login = ?", ("owner",)).fetchone()["id"]
+            original = state.CFG, state.DB
+            state.CFG, state.DB = config.load(), conn
+            try:
+                body = connections.ConnIn(name="srvllm", kind="srvllm", base_url=GATEWAY_URL,
+                                          token=FakeGateway.TOKEN, sections=list(sections.SECTIONS))
+                configure_fake_gateway(connections.create(uid, body)["id"], uid, body.sections)
+            finally:
+                state.CFG, state.DB = original
+    except BaseException:
+        live.stop()
+        raise
+
+    async def gateway_fixture(connection_id: int, request: Request):
+        uid = request.state.user.id
+        conn = connections.get(uid, connection_id, own=True)
+        assert conn.kind == "srvllm" and conn.base_url == GATEWAY_URL
+        configure_fake_gateway(conn.id, uid, conn.sections)
+
+    main.app.add_api_route("/api/test/gateway/{connection_id}", gateway_fixture, methods=["POST"], status_code=204)
+    route = main.app.routes[-1]
+    live._stop.append(lambda: main.app.routes.remove(route))
 
     ssl_options = {"ssl_certfile": str(tls[0]), "ssl_keyfile": str(tls[1])} if tls else {}
     server = uvicorn.Server(uvicorn.Config(main.app, host="127.0.0.1", port=port, log_level="warning",

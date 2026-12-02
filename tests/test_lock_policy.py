@@ -373,6 +373,7 @@ ROUTES = {
         ("GET", "/api/admin/shared/sections"), ("POST", "/api/admin/shared/sections/{section}/links"),
         ("DELETE", "/api/admin/shared/sections/{section}/links/{conn_id}"),
         ("PUT", "/api/admin/shared/sections/{section}/links/{conn_id}"),
+        ("PUT", "/api/admin/shared/sections/{section}/links/{conn_id}/model-options"),
         ("GET", "/api/admin/shared/sections/{section}/links/{conn_id}/found"),
         ("GET", "/api/admin/shared/mcp"), ("POST", "/api/admin/shared/mcp"),
         ("GET", "/api/admin/shared/mcp/{sid}"), ("PUT", "/api/admin/shared/mcp/{sid}"),
@@ -452,6 +453,7 @@ ROUTES = {
         ("DELETE", "/api/mcp-tools/{section}/history/{rid}"),
         ("PUT", "/api/sections/{section}/default"), ("POST", "/api/sections/{section}/links"),
         ("DELETE", "/api/sections/{section}/links/{conn_id}"), ("PUT", "/api/sections/{section}/links/{conn_id}"),
+        ("PUT", "/api/sections/{section}/links/{conn_id}/model-options"),
         ("GET", "/api/sections/{section}/links/{conn_id}/found")]},
 }
 

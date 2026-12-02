@@ -249,16 +249,18 @@ def schema_db(tmp_path_factory):
 
 @pytest.fixture(scope="session")
 def studio_db():
-    """Снимок пустой базы после одноразовой инициализации при старте службы."""
+    """Снимок базы тестовой службы с разрешённым адресом FakeGateway."""
     import clock
     import db
     import main
     import state
+    from fakes import allow_fake_gateway
 
     with closing(db.connect(":memory:")) as conn, pytest.MonkeyPatch.context() as patch:
         patch.setattr(state, 'DB', conn)
         patch.setattr(clock, 'NOW', lambda: T0)
         main.prepare_database()
+        allow_fake_gateway(conn)
         return conn.serialize()
 
 
@@ -539,7 +541,10 @@ def add_connection(s, kind="openai", base_url="https://cloud.test/v1", token="cl
     chosen = sections if sections is not None else connections.KINDS[kind] if kind == "srvllm" else ["chat"]
     body = connections.ConnIn(name=name or kind, kind=kind, base_url=base_url, token=token, sections=sorted(chosen))
     cid = connections.create(uid, body)["id"]
-    if kind == "openai" and "chat" in chosen and chat_models:
+    if kind == "srvllm":
+        from fakes import configure_fake_gateway
+        configure_fake_gateway(cid, uid, chosen)
+    elif "chat" in chosen and chat_models:
         sections_.set_models(uid, "chat", cid, list(chat_models))
     return cid
 

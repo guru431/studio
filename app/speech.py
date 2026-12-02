@@ -29,11 +29,10 @@ import httpx
 
 import clock
 import images
+import model_options
 import upstream
 
-WHISPER_MODELS = {"whisperx": "large-v3", "whisper-small": "small"}
 ASR_QUERY = {"diarize": "true", "word_timestamps": "true", "output_format": "json"}
-GIGAAM_LIMIT = 600              # srvllm-asr-lite, /health limits.max_audio_sec
 LANGUAGES = ("ru", "en")         # язык распознавания; None — «Авто»
 LIMITS_TTL_SEC = 600
 LIMITS_TIMEOUT_SEC = 10
@@ -47,9 +46,6 @@ EXTERNAL_TIMEOUT_SEC = 600
 TTS_LANGUAGE = "Russian"
 #: язык озвучки шлюза: код Studio (`speeches.language`) → значение поля `language` Qwen3-TTS и F5-TTS
 TTS_LANGUAGES = {"ru": "Russian", "en": "English"}
-TTS_ROUTES = {"qwen3-tts": "/speech/tts-qwen", "f5-tts": "/speech/tts-f5"}
-SILERO_MODEL = "silero-tts-ru"
-SILERO_VOICES = {"aidar": "Айдар", "kseniya": "Ксения"}
 SILERO_PHRASE_MAX = 400
 LABEL = "Собеседник {}"          # метка собеседника по порядку первого появления (с 1)
 
@@ -89,8 +85,9 @@ async def limits(conn, model: str) -> Limits:
     Сбой сети не кэшируется."""
     import transcripts                       # transcripts импортирует speech
     fallback = Limits(transcripts.DURATION_MAX)
-    if conn.kind == "srvllm" and model == "gigaam":
-        return Limits(GIGAAM_LIMIT)
+    configured = model_options.get(conn, "transcribe", model).get("max_audio_seconds")
+    if configured is not None:
+        return Limits(configured)
     if not (conn.s06 or conn.kind == "srvllm"):
         return fallback
     key = (conn.id, conn.base_url)
@@ -233,15 +230,18 @@ async def read_recording(audio: Path) -> bytes:
 async def transcribe(conn, model: str, audio: Path, mime: str, language: "str | None" = None) -> list[Segment]:
     """Расшифровка сжатой записи (audio.compress) — сегменты по порядку; `language` — из LANGUAGES, None — «Авто»."""
     data = await read_recording(audio)
+    option = model_options.get(conn, "transcribe", model)
+    model = option.get("api_id") or model
     if conn.s06:
         r = await _post(conn, f"{conn.base_url}/speech/transcriptions", ASR_TIMEOUT_SEC,
                         data={"model": model, **_lang(language), "diarize": "true"},
                         files={"file": ("audio.mp3", data, mime)})
     elif conn.kind == "srvllm":
-        if model == "gigaam":
-            text = await _gigaam(conn, data, mime, "audio.mp3", language)
+        if option.get("format") == "asr_lite":
+            text = await _lite(conn, model, data, mime, "audio.mp3", language,
+                               ru_only="dictation_ru" in option.get("capabilities", ()))
             return _segments({"text": text})
-        query = urlencode({**_lang(language), **ASR_QUERY, "model": WHISPER_MODELS[model]})
+        query = urlencode({**_lang(language), **ASR_QUERY, "model": model})
         r = await _post(conn, f"{conn.base_url}/speech/asr?{query}",
                         ASR_TIMEOUT_SEC, files={"audio_file": ("audio.mp3", data, mime)})
     else:
@@ -261,16 +261,18 @@ async def transcribe(conn, model: str, audio: Path, mime: str, language: "str | 
     return _segments(upstream.json_body(r))
 
 
-async def _gigaam(conn, data: bytes, mime: str, name: str, language: "str | None") -> str:
-    if language not in (None, "ru"):
-        raise SpeechError("GigaAM распознаёт только русский язык")
+async def _lite(conn, model: str, data: bytes, mime: str, name: str, language: "str | None", *, ru_only: bool) -> str:
+    if ru_only and language not in (None, "ru"):
+        raise SpeechError("Модель распознаёт только русский язык")
     r = await _post(conn, f"{conn.base_url}/speech/lite/transcriptions", LITE_TIMEOUT_SEC,
-                    data={"model": "gigaam", "response_format": "json"}, files={"file": (name, data, mime)})
+                    data={"model": model, "response_format": "json"}, files={"file": (name, data, mime)})
     return _text(r)
 
 
 async def dictate(conn, model: str, data: bytes, mime: str, name: str, language: "str | None" = None) -> str:
     """Голосовой ввод: запись как есть (m4a iPhone, webm Chrome) — текст; `language` — как у `transcribe`."""
+    option = model_options.get(conn, "dictation", model)
+    model = option.get("api_id") or model
     if conn.s06:
         r = await _post(conn, f"{conn.base_url}/speech/transcriptions", ASR_TIMEOUT_SEC,
                         data={"model": model, **_lang(language), "diarize": "false"}, files={"file": (name, data, mime)})
@@ -278,35 +280,38 @@ async def dictate(conn, model: str, data: bytes, mime: str, name: str, language:
         r = await _post(conn, f"{conn.base_url}/audio/transcriptions", EXTERNAL_TIMEOUT_SEC,
                         data={"model": model, "response_format": "json", **_lang(language)},
                         files={"file": (name, data, mime)})
-    elif model == "gigaam":
-        return await _gigaam(conn, data, mime, name, None)
+    elif option.get("format") == "asr_lite":
+        return await _lite(conn, model, data, mime, name, language,
+                           ru_only="dictation_ru" in option.get("capabilities", ()))
     else:
         r = await _post(conn, f"{conn.base_url}/speech/transcriptions", ASR_TIMEOUT_SEC,
-                        data={"model": WHISPER_MODELS[model], **_lang(language), "response_format": "json"},
+                        data={"model": model, **_lang(language), "response_format": "json"},
                         files={"file": (name, data, mime)})
     return _text(r)
 
 
 def preset_voices(conn, model: str) -> dict[str, str]:
-    return SILERO_VOICES if model == SILERO_MODEL and conn.kind == "openai" and not conn.s06 else {}
+    return model_options.get(conn, "speech", model).get("voices", {}) if conn.kind == "openai" and not conn.s06 else {}
 
 
 async def say(conn, model: str, text: str, voice, language: "str | None" = None) -> tuple[bytes, str]:
     """Одна фраза: srvllm — `voice` = (WAV образца, его текст), ответ WAV; совместимый API — имя голоса.
     Silero возвращает WAV, остальные совместимые сервисы — MP3. Язык передаётся только шлюзу."""
+    option = model_options.get(conn, "speech", model)
     if conn.kind == "srvllm":
-        route = TTS_ROUTES.get(model)
+        route = option.get("route")
         if route is None:
-            raise SpeechError("неизвестная модель озвучки шлюза")
+            raise SpeechError("для модели озвучки не задан путь API")
         wav, ref_text = voice
         r = await _post(conn, f"{conn.base_url}{route}", TTS_TIMEOUT_SEC,
                         data={"text": text, "language": TTS_LANGUAGES.get(language, TTS_LANGUAGE), "ref_text": ref_text},
                         files={"ref_audio": ("voice.wav", wav, "audio/wav")})
         mime = "audio/wav"
     else:
-        response_format = "wav" if preset_voices(conn, model) else "mp3"
+        response_format = "wav" if option.get("format") == "named_wav" else "mp3"
         r = await _post(conn, f"{conn.base_url}/audio/speech", EXTERNAL_TIMEOUT_SEC,
-                        json={"model": model, "input": text, "voice": voice, "response_format": response_format})
+                        json={"model": option.get("api_id") or model, "input": text, "voice": voice,
+                              "response_format": response_format})
         mime = "audio/wav" if response_format == "wav" else "audio/mpeg"
     if not r.content or r.headers.get("content-type", "").startswith("application/json"):
         raise SpeechError("служба озвучки не вернула звук")

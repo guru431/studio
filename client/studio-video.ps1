@@ -1,10 +1,10 @@
 ﻿<#
 .SYNOPSIS
-  Пакетное оживление картинок папки через API видео шлюза srvllm (Wan2.2 Remix v3, I2V).
+  Пакетное оживление картинок папки через API совместимого шлюза.
 
 .DESCRIPTION
-  Скрипт ходит прямо в шлюз (POST <Url>/videos и т. д., форма OpenAI Videos) ключом владельца
-  для картинок; студия в этом не участвует. Работает из домашней сети или через туннель.
+  Скрипт вызывает POST <Url>/videos (формат OpenAI Videos) напрямую. Задайте STUDIO_GATEWAY_URL,
+  STUDIO_GATEWAY_TOKEN и STUDIO_VIDEO_MODEL. -ListModels читает каталог API.
 
   Берутся картинки .jpg .jpeg .png .webp прямо в -Folder (без подпапок), по имени; файлы
   больше 20 МБ пропускаются с предупреждением. Ролики ложатся рядом с картинкой под именами
@@ -35,15 +35,14 @@
   не сделан службой, не скачался, картинка больше 20 МБ или промпт длиннее предела); 1 — скрипт
   остановился с ошибкой (нет ключа, папки, картинок) или неверные параметры.
 
-  Ключ. В репозитории скрипт без ключа. Один раз соберите локальную копию с ключом из vault:
-    powershell -ExecutionPolicy Bypass -File studio-video.ps1 -MakeLocal [-GatewayUrl http://<шлюз>:4000/slot]
+  При необходимости соберите локальную копию с выбранным ключом из файла .env:
+    powershell -File studio-video.ps1 -MakeLocal -VaultPath vault.env -VaultKey MEDIA_API_KEY
   Рядом появится studio-video.local.ps1 (в .gitignore) — дальше запускайте её; её можно
   переносить на другие компьютеры как есть. Ключ на один запуск — параметром -Token.
 
-  Карта одна на всех: пока её держит другой потребитель, ролик ждёт («жду карту»). Первый ролик
-  после подъёма слота дольше — загрузка Wan. По окончании карта освобождается и возвращается
-  gemma4; -KeepCard — оставить карту. Ctrl+C отменяет все свои незавершённые задания и тоже
-  освобождает карту.
+  При долгой загрузке модели задайте -Timeout. Если шлюз использует общий слот,
+  -ReleaseModel задаёт его имя для освобождения. -KeepCard пропускает освобождение.
+  Ctrl+C отменяет собственные незавершённые задания.
 
 .PARAMETER Folder
   Папка с картинками; ролики и журнал ложатся туда же.
@@ -53,8 +52,7 @@
   Длительность ролика, целые секунды от 1 до 30 (по умолчанию 5). Длиннее 5 с — склейка
   кусков по 5 с, она «уплывает».
 .PARAMETER Quality
-  fast (короткая сторона 480), standard (576, по умолчанию) или high (720); native — только для H3,
-  ставится им сам.
+  fast, standard, high или native, если модель поддерживает этот режим.
 .PARAMETER NoSmooth
   Без дорисовки кадров: 16 кадров/с вместо 32.
 .PARAMETER Count
@@ -67,26 +65,25 @@
 .PARAMETER KeepCard
   Не освобождать карту в конце.
 .PARAMETER Model
-  Модель видео у шлюза: wan (по умолчанию), h3 (5 с, нативный размер, 24 кадра/с; -Seconds 5,
-  -Quality и -NoSmooth не действуют) или полное имя.
+  Точный идентификатор или алиас модели в API. Источник по умолчанию — STUDIO_VIDEO_MODEL.
 .PARAMETER Url
-  База API шлюза.
+  База API видео шлюза или STUDIO_GATEWAY_URL.
 .PARAMETER Token
-  Ключ шлюза. По умолчанию — вписанный командой -MakeLocal.
+  Ключ шлюза. Можно передать его в STUDIO_GATEWAY_TOKEN.
 .PARAMETER MakeLocal
-  Собрать рядом studio-video.local.ps1 с ключом GATEWAY_KEY_OWNER_IMAGES из vault и выйти.
+  Собрать рядом studio-video.local.ps1 с выбранным ключом из файла .env.
 .PARAMETER VaultPath
   Файл vault для -MakeLocal.
+.PARAMETER VaultKey
+  Имя переменной ключа в файле vault.
 .PARAMETER GatewayUrl
   Адрес шлюза (база API, как -Url): -MakeLocal впишет его в копию умолчанием -Url. Без него — нынешнее
   умолчание -Url этого скрипта.
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File studio-video.ps1 -MakeLocal
+  powershell -File studio-video.ps1 -ListModels
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File studio-video.local.ps1 -Folder D:\photos
-.EXAMPLE
-  powershell -ExecutionPolicy Bypass -File studio-video.local.ps1 -Folder D:\photos -Seconds 8 -Quality high -Count 2 -Seed 100
+  powershell -File studio-video.ps1 -Folder .\photos -Model video-model -Seconds 8 -Quality high -Count 2 -Seed 100
 #>
 [CmdletBinding(DefaultParameterSetName = 'Run')]
 param(
@@ -99,11 +96,18 @@ param(
     [Parameter(ParameterSetName = 'Run')][Nullable[long]]$Seed = $null,
     [Parameter(ParameterSetName = 'Run')][switch]$Redo,
     [Parameter(ParameterSetName = 'Run')][switch]$KeepCard,
-    [Parameter(ParameterSetName = 'Run')][string]$Model = 'wan2.2-remix-i2v-v3',
-    [Parameter(ParameterSetName = 'Run')][string]$Url = 'http://10.77.1.15:4000/slot',
+    [Parameter(ParameterSetName = 'Run')][string]$Model = $env:STUDIO_VIDEO_MODEL,
+    [Parameter(ParameterSetName = 'Run')][string]$ReleaseModel = '',
+    [Parameter(ParameterSetName = 'ListModels')][Parameter(ParameterSetName = 'Run')]
+    [ValidateRange(1, 3600)][int]$Timeout = 300,
+    [Parameter(ParameterSetName = 'ListModels', Mandatory = $true)][switch]$ListModels,
+    [Parameter(ParameterSetName = 'ListModels')]
+    [Parameter(ParameterSetName = 'Run')][string]$Url = '',
+    [Parameter(ParameterSetName = 'ListModels')]
     [Parameter(ParameterSetName = 'Run')][string]$Token = '',
     [Parameter(ParameterSetName = 'MakeLocal', Mandatory = $true)][switch]$MakeLocal,
-    [Parameter(ParameterSetName = 'MakeLocal')][string]$VaultPath = 'C:\work\projects\local-config\secrets\vault.env',
+    [Parameter(ParameterSetName = 'MakeLocal')][string]$VaultPath = $env:STUDIO_GATEWAY_VAULT_PATH,
+    [Parameter(ParameterSetName = 'MakeLocal')][string]$VaultKey = $env:STUDIO_GATEWAY_VAULT_KEY,
     [Parameter(ParameterSetName = 'MakeLocal')][string]$GatewayUrl = ''
 )
 # Строка-заглушка ключа: в репозитории пусто, -MakeLocal вписывает ключ в локальную копию.
@@ -111,8 +115,6 @@ $EmbeddedKey = ''
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$VaultKey = 'GATEWAY_KEY_OWNER_IMAGES'
-$TimeoutSec = 300                      # один запрос к шлюзу: загрузка картинки или выдача mp4 (маршрут шлюза — 180 с)
 $PollSec = 5                           # опрос заданий и пауза перед повтором отправки после 503
 $SendTries = 3                         # попыток отправки задания, на которые служба отвечает 503
 $MaxPrompt = 4000                      # предел API видео
@@ -123,10 +125,13 @@ $Utf8Bom = New-Object Text.UTF8Encoding $true
 $Utf8NoBom = New-Object Text.UTF8Encoding $false
 
 if ($MakeLocal) {
-    if (-not (Test-Path -LiteralPath $VaultPath)) { throw "Нет файла vault: $VaultPath (путь — параметром -VaultPath)" }
+    if ($VaultKey -notmatch '^[A-Za-z_][A-Za-z0-9_]*\z') { throw 'Укажите имя переменной ключа через -VaultKey' }
+    if (-not $VaultPath -or -not (Test-Path -LiteralPath $VaultPath -PathType Leaf)) {
+        throw "Нет файла vault: $VaultPath (путь — параметром -VaultPath)"
+    }
     $line = Select-String -LiteralPath $VaultPath -Pattern "^$VaultKey=" -CaseSensitive -Encoding UTF8 | Select-Object -First 1
     $key = if ($line) { $line.Line.Substring($VaultKey.Length + 1).Trim().Trim('"', "'") } else { '' }
-    if (-not $key) { throw "В $VaultPath нет строки $VaultKey=<ключ>: ключ владельца для картинок не выпущен или не внесён в vault" }
+    if (-not $key) { throw "В $VaultPath нет заполненной переменной $VaultKey" }
     $source = [IO.File]::ReadAllText($PSCommandPath)
     $slot = [Regex]::Matches($source, "(?m)^\`$EmbeddedKey = '(?:[^']|'')*'")
     if ($slot.Count -ne 1) { throw "В $PSCommandPath не найдена строка-заглушка ключа (`$EmbeddedKey = '')" }
@@ -150,32 +155,30 @@ if ($MakeLocal) {
     return
 }
 
+if (-not $Token) { $Token = $env:STUDIO_GATEWAY_TOKEN }
 if (-not $Token) { $Token = $EmbeddedKey }
 if (-not $Token) {
-    throw ("Нет ключа шлюза. Соберите локальную копию с ключом из vault: " +
-        "powershell -ExecutionPolicy Bypass -File studio-video.ps1 -MakeLocal, " +
-        "затем запускайте studio-video.local.ps1 (или передайте ключ параметром -Token)")
+    throw 'Нет ключа шлюза. Задайте STUDIO_GATEWAY_TOKEN, -Token или соберите копию через -MakeLocal'
 }
+if (-not $Url) { $Url = $env:STUDIO_GATEWAY_URL }
+if ($Url -notmatch '^https?://[^\s''"`?#]+\z') { throw 'Укажите базу API через -Url или STUDIO_GATEWAY_URL' }
 $Url = $Url.TrimEnd('/')
-if (-not (Test-Path -LiteralPath $Folder -PathType Container)) { throw "Нет папки: $Folder" }
-$Folder = (Resolve-Path -LiteralPath $Folder).ProviderPath
-$common = $Prompt.Trim()
-if ($common.Length -gt $MaxPrompt) { throw "Общий промпт длиннее $MaxPrompt символов" }
-if ($null -ne $Seed -and ($Seed -lt 0 -or $Seed + $Count - 1 -gt $MaxSeed)) { throw "Seed — от 0 до $MaxSeed" }
-# Профиль H3 — как у студии: 5 с, quality=native, без дорисовки
-$H3Model = 'minimax-h3-dr34ml4y'
-$alias = @{ wan = 'wan2.2-remix-i2v-v3'; h3 = $H3Model }
-if ($alias.ContainsKey($Model)) { $Model = $alias[$Model] }
-if ($Model -eq $H3Model) {
-    if ($Seconds -ne 5) { throw 'H3: только 5 секунд; короткие ролики давали артефакты' }
-    $Quality = 'native'
-    $NoSmooth = [switch]$true
-} elseif ($Quality -eq 'native') { throw '-Quality native — только для H3' }
+if (-not $ListModels) {
+    if ([string]::IsNullOrWhiteSpace($Model)) {
+        throw 'Укажите -Model или STUDIO_VIDEO_MODEL. Каталог доступен через -ListModels'
+    }
+    if (-not (Test-Path -LiteralPath $Folder -PathType Container)) { throw "Нет папки: $Folder" }
+    $Folder = (Resolve-Path -LiteralPath $Folder).ProviderPath
+    $common = $Prompt.Trim()
+    if ($common.Length -gt $MaxPrompt) { throw "Общий промпт длиннее $MaxPrompt символов" }
+    if ($null -ne $Seed -and ($Seed -lt 0 -or $Seed + $Count - 1 -gt $MaxSeed)) { throw "Seed — от 0 до $MaxSeed" }
+}
+$releaseId = if ($ReleaseModel) { $ReleaseModel } else { $Model }
 $smoothText = if ($NoSmooth) { 'false' } else { 'true' }
 
 Add-Type -AssemblyName System.Net.Http
 $Http = New-Object Net.Http.HttpClient
-$Http.Timeout = [TimeSpan]::FromSeconds($TimeoutSec)
+$Http.Timeout = [TimeSpan]::FromSeconds($Timeout)
 $Http.DefaultRequestHeaders.Authorization = New-Object Net.Http.Headers.AuthenticationHeaderValue('Bearer', $Token)
 
 # Запрос к шлюзу: код ответа, тело байтами и текстом (UTF-8 — сами, без угадывания кодировки).
@@ -216,7 +219,7 @@ function Invoke-Gateway([string]$Method, [string]$Path, $Json = $null, $Form = $
         $e = $_.Exception
         while ($e.InnerException -and ($e -is [Management.Automation.MethodInvocationException] -or
                 $e -is [AggregateException] -or $e -is [Net.Http.HttpRequestException])) { $e = $e.InnerException }
-        if ($e -is [Threading.Tasks.TaskCanceledException]) { throw "шлюз не ответил за $TimeoutSec с" }
+        if ($e -is [Threading.Tasks.TaskCanceledException]) { throw "шлюз не ответил за $Timeout с" }
         throw "шлюз недоступен ($Url): $($e.Message)"
     } finally {
         if ($response) { $response.Dispose() }
@@ -252,6 +255,15 @@ function Get-FailText($Response) {
         503 { return "карта или служба недоступна (503): $reason" }
         default { return "шлюз ответил $($Response.Status): $reason" }
     }
+}
+
+if ($ListModels) {
+    try {
+        $r = Invoke-Gateway 'GET' '/models'
+        if ($r.Status -ne 200) { throw (Get-FailText $r) }
+        Write-Output $r.Text
+        return
+    } finally { $Http.Dispose() }
 }
 
 $rng = [Security.Cryptography.RandomNumberGenerator]::Create()    # один на скрипт: Fill в .NET Framework нет
@@ -591,7 +603,7 @@ try {
     elseif ($sent -eq 0) { Write-Host 'Ничего не отправлено — карту не трогаю' }
     else {
         try {
-            $r = Invoke-Gateway 'POST' '/images/release' -Json @{ model = $Model }
+            $r = Invoke-Gateway 'POST' '/images/release' -Json @{ model = $releaseId }
             if ($r.Status -eq 200) { Write-Host 'Карта освобождена — вернётся gemma4' }
             elseif ($r.Status -eq 409) { Write-Host "Карта занята: $(Get-Reason $r.Text)" }
             else { Write-Warning "Карту освободить не удалось: $(Get-FailText $r)" }

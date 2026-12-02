@@ -2260,8 +2260,9 @@ def put_file(selector, data, name="photo.png"):
 
 def add_gateway():
     return ("eval", "gateway", f"""(async () => {{ const m = {API};
-      await m.api('POST', '/api/connections', {{ name: 'Шлюз', kind: 'srvllm', base_url: {GATEWAY_URL!r},
+      const conn = await m.api('POST', '/api/connections', {{ name: 'Шлюз', kind: 'srvllm', base_url: {GATEWAY_URL!r},
         token: {GW_TOKEN!r}, sections: ['chat', 'photo', 'video', 'transcribe', 'ocr', 'speech', 'dictation'] }});
+      await m.api('POST', '/api/test/gateway/' + conn.id);
       await m.loadMe(); return true; }})()""")
 
 
@@ -2924,8 +2925,8 @@ def test_photo_viewer_actions_and_release_for_the_admin(browser, live):
     v = r["values"]
     assert v["cols"] == 6 and v["caption"] == "SNOFS Krea 2"
     # слот ocr отпускается той же кнопкой (ocr.release_now), когда распознавание не идёт
-    assert v["released"] == ("SNOFS Krea 2 — освобождена; FLUX — освобождена; gemma-abl — освобождена;"
-                             " hunyuan-ocr — освобождена")
+    assert v["released"] == ("SNOFS Krea 2 — освобождена; FLUX — освобождена; Gemma — освобождена;"
+                             " HunyuanOCR — освобождена")
     # две картинки ленты и повтор (SNOFS Krea 2) — release FLUX до запроса; кнопка — три модели и слот ocr
     snofs, flux = MODEL_IDS["snofs"], MODEL_IDS["flux"]
     # None — release слота ocr (`/pages/ocr-release` без модели)
@@ -2937,7 +2938,7 @@ def test_photo_viewer_actions_and_release_for_the_admin(browser, live):
     assert len(repeat) == 1 and repeat[0][0]["seed"] == 101 and repeat[0][0]["prompt"] == "кот 1"
     assert repeat[0][0]["size"] == "1024x1024" and repeat[0][0]["model"] == MODEL_IDS["snofs"]
     assert any(s.startswith("DELETE /api/images/") for s in r["sent"])
-    assert v["hash"] == "#/video" and v["current"] == "video"
+    assert v["hash"] == "#/video" and v["current"] == "generation"
     assert not problems(r), problems(r)
 
 
@@ -3701,7 +3702,7 @@ def test_photo_translates_the_prompt_into_the_field(browser, live):
         gw.on.pop("/slot/images/descriptions", None)
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["title"] == "Перевести промпт на английский (gemma-abl)" and v["empty"] is True
+    assert v["title"] == "Перевести промпт на английский" and v["empty"] is True
     assert v["busy"] == [True, True, "Отменить перевод"]
     assert v["clearBusy"] == ["кошка на подоконнике", False, True]
     assert v["undoShown"] is True and v["undone"] == ["кошка на подоконнике", True]

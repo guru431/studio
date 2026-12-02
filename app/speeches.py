@@ -54,6 +54,7 @@ import exports
 import lock_policy
 import mcp_client
 import media
+import model_options
 import operations
 import push
 import sections
@@ -387,7 +388,7 @@ async def _say(job: Job, text: str, voice, label: str) -> tuple[bytes, str]:
             job.stage, job.stage_at = f"жду карту · {label}", waited_from
             _store(job)
             await clock.SLEEP(RETRY_SEC)
-            if job.model == "qwen3-tts":             # кончившуюся генерацию картинок снять, не ждать конца аренды
+            if model_options.get(job.conn, "speech", job.model).get("release_photo"):
                 await speech.free_card(job.conn)
             job.stage, job.stage_at = label, clock.NOW()
             _store(job)
@@ -440,7 +441,7 @@ async def run(job: Job) -> None:
                             voice = await voices.reference(job.user_id, job.voice)
                         except HTTPException:
                             raise JobError("голос удалён") from None
-                        if job.model == "qwen3-tts":
+                        if model_options.get(job.conn, "speech", job.model).get("release_photo"):
                             await speech.free_card(job.conn)
                     else:
                         voice = job.voice
@@ -819,7 +820,7 @@ async def say(body: SayIn, request: Request):
         if conn.kind != "srvllm":
             return await speech.say(conn, model, text, voice)
         reference = await voices.reference(uid, voice)
-        if model == "qwen3-tts":
+        if model_options.get(conn, "speech", model).get("release_photo"):
             await speech.free_card(conn)
         return await speech.say(conn, model, text, reference, _read_language(conn, text))
 

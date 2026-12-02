@@ -4,9 +4,8 @@
 - Подключение — общий адрес с ключом (connections.py); раздел ссылается на него строкой
   `section_links` (отмеченные модели — JSON-список), умолчание раздела — `section_defaults`.
   Удалили подключение — его связи и умолчания уходят каскадом.
-- Виды по разделам — `connections.KINDS`. Встроенный перечень srvllm — CATALOG (короткие имена
-  студии, первое — по умолчанию); чат srvllm — из `GET /v1/models` шлюза, при подключении
-  отмечается CHAT_INITIAL.
+- Виды по разделам — `connections.KINDS`; каталог доступен по API, подписи и параметры модели
+  сохраняются в подключении. Новые связи создаются без отмеченных моделей.
 - Кто ходит: разделы SERVER_ONLY — только сервер и только к адресам из списка разрешённых; чат — как
   раньше (вне списка — браузер).
 - После каждой правки умолчание приводится в порядок (`_settle`: неверное — первая отмеченная
@@ -29,6 +28,7 @@ import access
 import cleaner_route
 import clock
 import connections
+import model_options
 import state
 
 SECTIONS = ("chat", "photo", "video", "speech", "transcribe", "ocr", "translate", "dictation")   # порядок вкладок
@@ -38,17 +38,9 @@ NAMES = {"chat": "Проекты", "photo": "Фото", "video": "Видео", "
          "media": "Медиа"}
 SERVER_ONLY = {"photo", "video", "transcribe", "ocr", "translate", "speech", "dictation"}
 LEGACY = ("chat", "photo", "video")           # разделы прежнего столбца connections.sections
-CATALOG = {"photo": ["snofs", "flux", "fineview", "jib-moss"], "video": ["wan", "h3"],
-           "transcribe": ["whisperx", "whisper-small", "gigaam"], "ocr": ["hunyuan-ocr"],
-           "speech": ["qwen3-tts", "f5-tts"], "dictation": ["gigaam", "whisperx", "whisper-small"]}
-CHAT_INITIAL = ["local-gemma-abl"]            # = manage.DEFAULT_MODEL
-S06_CATALOG = {"chat": ["qwen-27b", "qwen-27b-fast"], "translate": ["qwen-27b", "qwen-27b-fast"],
-               "transcribe": ["whisperx"], "ocr": ["ocr-ru"], "dictation": ["whisperx"]}
 CLEANER = ("chat", "translate")               # разделы подключения Cleaner
-LOCAL_PREFIX = "local-"                       # роли шлюза srvllm, что работают на его карте (is_local)
 MODEL_MAX = 200
 MODELS_MAX = 200
-RETIRED_PHOTO_MODELS = {"lustify", "big-love", "muse", "fineporn", "moody-krea"}
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/sections")
@@ -134,17 +126,23 @@ def default(user_id: int | None, section: str, available: list[Link] | None = No
     return None
 
 
-def is_local(conn: "connections.Connection", model: str) -> bool:
-    """Модель работает на карте студии — единственный признак локальной модели: подключение через сервер и шлюз s06
-    (весь) или роль шлюза srvllm `local-*` (соглашение llm_routers). Остальные роли srvllm облачные, а адрес
-    локальности не доказывает."""
-    return conn.proxied and (conn.s06 or (conn.kind == "srvllm" and model.startswith(LOCAL_PREFIX)))
+def is_local(conn: "connections.Connection", model: str, section: str = "chat") -> bool:
+    """Use the declared locality for a connection or a particular chat model."""
+    if not conn.proxied:
+        return False
+    own = model_options.get(conn, section, model)
+    if "local" in own:
+        return own["local"]
+    if section == "translate" and model_options.api_id(conn, section, model) == model_options.api_id(conn, "chat", model):
+        return model_options.get(conn, "chat", model).get("local", conn.local_models)
+    return conn.local_models
 
 
 def transcript_local_models(conn: "connections.Connection", models: Iterable[str]) -> list[str]:
     """Модели для передачи расшифровки по внутренним IP шлюзов s06, srvllm и настроенного API Spark."""
     spark = conn.kind == "openai" and conn.base_url == state.CFG.spark_chat_url
-    local = [model for model in models if spark or is_local(conn, model)]
+    local = [model for model in models if model_options.get(conn, "chat", model).get(
+        "transcript", spark or is_local(conn, model))]
     return local if local and not cleaner_route.is_external(conn) else []
 
 
@@ -204,7 +202,7 @@ def _link_row(user_id: int | None, section: str, conn_id: int):
 def accepts(conn: "connections.Connection") -> list[str]:
     """Разделы, которые подключение принимает по виду (Cleaner и подключение через Cleaner — только CLEANER, s06 — S06_CATALOG, иначе
     `connections.KINDS`); список разрешённых — отдельно (SERVER_ONLY). Страница по нему строит выбор «+ Адрес для раздела»."""
-    kinds = S06_CATALOG if conn.s06 else connections.KINDS[conn.kind]
+    kinds = connections.NATIVE_SECTIONS if conn.s06 else connections.KINDS[conn.kind]
     return [s for s in SECTIONS if s in kinds and (not (conn.cleaner or conn.routed) or s in CLEANER)]
 
 
@@ -233,11 +231,8 @@ def link(user_id: int | None, section: str, conn_id: int) -> None:
     with transaction():
         if _link_row(user_id, section, conn_id) is not None:
             return
-        models = catalog(conn, section)
-        if models is None:
-            models = CHAT_INITIAL if conn.kind == "srvllm" else []
         state.DB.execute("INSERT INTO section_links(user_id, section, connection_id, models, created)"
-                         " VALUES (?, ?, ?, ?, ?)", (user_id, section, conn_id, json.dumps(models), clock.NOW()))
+                         " VALUES (?, ?, ?, '[]', ?)", (user_id, section, conn_id, clock.NOW()))
         _settle(user_id, section)
         _sync_legacy(user_id)
     log.info("владелец %s: подключение %d — в разделе %s", user_id, conn_id, section)
@@ -254,24 +249,23 @@ def unlink(user_id: int | None, section: str, conn_id: int) -> None:
     log.info("владелец %s: подключение %d убрано из раздела %s", user_id, conn_id, section)
 
 
-def _clean(conn: "connections.Connection", section: str, models: list[str]) -> list[str]:
+def _clean(models: list[str]) -> list[str]:
     out = []
     for raw in models:
         model = raw.strip() if isinstance(raw, str) else ""
-        if not model or len(model) > MODEL_MAX or model in out:
+        if (not model or len(model) > MODEL_MAX or model in out
+                or any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in model)):
             raise _bad("model", f"модель — от 1 до {MODEL_MAX} знаков, без повторов")
         out.append(model)
     if len(out) > MODELS_MAX:
         raise _bad("model", f"отмечено больше {MODELS_MAX} моделей")
-    choices = catalog(conn, section)
-    if choices is not None and not set(out) <= set(choices):
-        raise _bad("model", "у этого шлюза в этом разделе — " + ", ".join(choices))
     return out
 
 
 def set_models(user_id: int | None, section: str, conn_id: int, models: list[str]) -> None:
     check_section(section)
-    clean = _clean(connections.get(user_id, conn_id, own=True), section, models)
+    connections.get(user_id, conn_id, own=True)
+    clean = _clean(models)
     if _link_row(user_id, section, conn_id) is None:
         raise _bad("link", "подключения нет в этом разделе", 404)
     with transaction():
@@ -316,32 +310,6 @@ def settle_all(user_id: int) -> None:
         for section in SECTIONS:
             _settle(user_id, section)
         _sync_legacy(user_id)
-
-
-def retire_photo_models() -> None:
-    """Prune retired srvllm choices and repair defaults without changing media history."""
-    affected = set()
-    with transaction():
-        rows = state.DB.execute("SELECT l.user_id, l.connection_id, l.models FROM section_links l"
-                                " JOIN connections c ON c.id=l.connection_id AND c.user_id IS l.user_id"
-                                " WHERE l.section='photo' AND c.kind='srvllm'").fetchall()
-        for row in rows:
-            selected = json.loads(row["models"])
-            models = [m for m in selected if m not in RETIRED_PHOTO_MODELS] or ["snofs"]
-            uid, cid = row["user_id"], row["connection_id"]
-            if models != selected:
-                state.DB.execute("UPDATE section_links SET models=? WHERE user_id IS ? AND section='photo' AND connection_id=?",
-                                 (json.dumps(models), uid, cid))
-                affected.add(uid)
-            chosen = _default_row(uid, "photo")
-            if chosen and chosen["connection_id"] == cid and chosen["model"] in RETIRED_PHOTO_MODELS:
-                replacement = "snofs" if "snofs" in models else models[0]
-                state.DB.execute("UPDATE section_defaults SET model=? WHERE user_id=? AND section='photo'",
-                                 (replacement, uid))
-                affected.add(uid)
-        for uid in affected:
-            _settle(uid, "photo")
-            _sync_legacy(uid)
 
 
 def drop_cleaner_strays() -> None:
@@ -439,15 +407,65 @@ class ModelsIn(BaseModel):
     models: list[str] = Field(max_length=MODELS_MAX)
 
 
+class ModelOptionsIn(BaseModel):
+    model: str = Field(max_length=MODEL_MAX)
+    options: model_options.Options | None
+
+
+def set_model_options(user_id: int | None, section: str, conn_id: int, body: ModelOptionsIn) -> None:
+    check_section(section)
+    conn = connections.get(user_id, conn_id, own=True)
+    if _link_row(user_id, section, conn_id) is None:
+        raise _bad("link", "подключения нет в этом разделе", 404)
+    if conn.cleaner or conn.routed:
+        raise _bad("kind", "параметры моделей задаются в Cleaner")
+    model, = _clean([body.model])
+    all_options = dict(conn.model_options)
+    section_options = dict(model_options.for_section(conn, section))
+    previous = section_options.get(model, {})
+    option = body.options.model_dump(exclude_defaults=True) if body.options is not None else {}
+    if option.get("route") and (section != "speech" or conn.kind != "srvllm" or not option["route"].startswith("/speech/")):
+        raise _bad("model", "путь озвучки должен начинаться с /speech/")
+    if not connections.admin_controls(user_id) and (
+        option.get("local") != previous.get("local") or option.get("transcript") != previous.get("transcript")
+        or (section in ("chat", "translate") and is_local(conn, model, section)
+            and option.get("api_id") != previous.get("api_id"))
+    ):
+        raise _bad("model", "только администратор может менять доверенные параметры модели", 403)
+    if body.options is None:
+        section_options.pop(model, None)
+    else:
+        if model not in section_options and len(section_options) >= MODELS_MAX:
+            raise _bad("model", f"настроено больше {MODELS_MAX} моделей")
+        if option.get("transcript") and (not conn.proxied or cleaner_route.is_external(conn)):
+            raise _bad("model", "передача расшифровки доступна только внутреннему подключению через сервер")
+        section_options[model] = option
+    all_options[section] = section_options
+    state.DB.execute("UPDATE connections SET model_options = ? WHERE id = ?",
+                     (json.dumps(all_options, ensure_ascii=False), conn_id))
+
+
 class DefaultIn(BaseModel):
     connection_id: int
     model: str = Field(max_length=MODEL_MAX)
 
 
 def catalog(conn: "connections.Connection", section: str) -> list[str] | None:
-    if conn.s06:
-        return S06_CATALOG.get(section)
-    return CATALOG.get(section) if conn.kind == "srvllm" else None
+    if conn.s06 and section in ("chat", "translate"):
+        return None   # migrated locality metadata is not the provider's catalog
+    return [model for model, option in model_options.for_section(conn, section).items()
+            if option.get("format") not in ("description", "upscale_fast", "upscale_restore")] or None
+
+
+def discovered(conn: "connections.Connection", section: str, ids: list[str]) -> list[str]:
+    options = model_options.for_section(conn, section)
+    if conn.kind == "srvllm" and section in ("photo", "video"):
+        sibling = "video" if section == "photo" else "photo"
+        own_ids = {model_options.api_id(conn, section, model) for model in options}
+        other_ids = {model_options.api_id(conn, sibling, model) for model in model_options.for_section(conn, sibling)}
+        ids = [model for model in ids if model in own_ids or model not in other_ids]
+    return [model for model in model_options.discovered(conn, section, ids)
+            if options.get(model, {}).get("format") not in ("description", "upscale_fast", "upscale_restore")]
 
 
 def _link_out(user_id: int | None, section: str, link: Link, passport: bool) -> dict:
@@ -456,13 +474,34 @@ def _link_out(user_id: int | None, section: str, link: Link, passport: bool) -> 
     inherited = conn.shared and user_id is not None
     result = {"connection": item, "models": list(link.models),
               "catalog": None if inherited else catalog(conn, section),
-              "local_models": [m for m in link.models if is_local(conn, m)]}
+              "local_models": [m for m in link.models if is_local(conn, m, section)]}
+    options = model_options.for_section(conn, section)
+    if not inherited:
+        result["model_options"] = options
+    result["model_labels"] = {m: options[m]["label"] for m in link.models if options.get(m, {}).get("label")}
+    if section == "photo":
+        def permits(model, capability):
+            capabilities = options.get(model, {}).get("capabilities")
+            return conn.kind == "srvllm" and (capabilities is None or capability in capabilities)
+
+        result["strength_models"] = [m for m in link.models if conn.kind == "srvllm"
+                                     and "strength" in options.get(m, {}).get("capabilities", ())]
+        result["mask_models"] = [m for m in link.models if permits(m, "mask")]
+        result["seed_models"] = [m for m in link.models if permits(m, "seed")]
+        descriptions = [option for option in options.values() if option.get("format") == "description"]
+        result["operations"] = [
+            *[cap for cap in ("describe", "translate") if any(cap in option.get("capabilities", ()) for option in descriptions)],
+            *[op for op in ("upscale_fast", "upscale_restore") if model_options.operation(conn, section, op)],
+        ] if conn.kind == "srvllm" and conn.proxied else []
+    if section == "video":
+        result["video_options"] = {m: {"native": options[m].get("format") == "video_native",
+                                       "fixed_seconds": options[m].get("fixed_seconds")}
+                                   for m in link.models if m in options}
+    if section in ("transcribe", "dictation"):
+        result["russian_only"] = [m for m in link.models if "dictation_ru" in options.get(m, {}).get("capabilities", ())]
     if section == "speech":
         import speech
-
-        presets = speech.preset_voices(conn, speech.SILERO_MODEL)
-        if presets and speech.SILERO_MODEL in link.models:
-            result["preset_voices"] = {speech.SILERO_MODEL: presets}
+        result["preset_voices"] = {m: voices for m in link.models if (voices := speech.preset_voices(conn, m))}
     if section == "chat":
         result["transcript_local_models"] = transcript_local_models(conn, link.models)
     if section == "chat" and passport:
@@ -470,9 +509,7 @@ def _link_out(user_id: int | None, section: str, link: Link, passport: bool) -> 
         checked = connections.passport_of(conn) if inherited else item.get("passport")
         caps = {model["id"]: [cap["name"] for cap in model["caps"]]
                 for model in (checked or {}).get("models", ()) if model["id"] in link.models}
-        if conn.kind == "srvllm" and "local-gemma-abl" in link.models:
-            # Existing passports predate the catalog entry for this role.
-            caps["local-gemma-abl"] = list(dict.fromkeys([*caps.get("local-gemma-abl", ()), "vision"]))
+        caps.update({m: options[m]["capabilities"] for m in link.models if "capabilities" in options.get(m, {})})
         result["capabilities"] = caps
     return result
 
@@ -492,16 +529,14 @@ def all_out(user_id: int | None, passport: bool = True) -> dict:
 
 
 async def found(user_id: int | None, section: str, conn_id: int) -> dict:
-    """Найденные модели: srvllm вне чата — встроенный перечень; прочее — `GET …/models` через сервер.
-    Адрес убран из списка — отказ словами и с перечнем (`connections.check_reachable`)."""
+    """Fetch the upstream model list using this connection's credentials."""
     check_section(section)
     conn = connections.get(user_id, conn_id, own=True)
-    if connections.dropped(conn):
-        connections.check_reachable(conn)
-    choices = catalog(conn, section)
-    if choices is not None:
-        return {"items": list(choices)}
-    return {"items": [m["id"] for m in await connections.fetch_models(conn)]}
+    if _link_row(user_id, section, conn_id) is None:
+        raise _bad("link", "подключения нет в этом разделе", 404)
+    slot = conn.kind == "srvllm" and section in ("photo", "video")
+    ids = [m["id"] for m in await connections.fetch_models(conn, slot=slot)]
+    return {"items": discovered(conn, section, ids)}
 
 
 def _uid(request: Request) -> int:
@@ -528,6 +563,12 @@ async def remove_link(section: str, conn_id: int, request: Request):
 @router.put("/{section}/links/{conn_id}")
 async def put_models(section: str, conn_id: int, body: ModelsIn, request: Request):
     set_models(_uid(request), section, conn_id, body.models)
+    return section_out(_uid(request), section)
+
+
+@router.put("/{section}/links/{conn_id}/model-options")
+async def put_model_options(section: str, conn_id: int, body: ModelOptionsIn, request: Request):
+    set_model_options(_uid(request), section, conn_id, body)
     return section_out(_uid(request), section)
 
 

@@ -7,8 +7,7 @@
 #   studio.env: первая установка или смена ключа (со сменой прежние токены подключений в базе
 #   не расшифровать — их придётся ввести заново).
 # --admin-stdin — остаток stdin (строки STUDIO_ADMIN_LOGIN=, STUDIO_ADMIN_PASSWORD=,
-#   GATEWAY_KEY_OWNER_IMAGES=) уходит в `manage.py create-admin` от studio с окружением службы:
-#   первый администратор и его подключение «srvllm». Повтор ничего не ломает.
+#   STUDIO_ADMIN_EMAIL= для новой учётки) уходит в `manage.py create-admin` от studio с окружением службы.
 # Значения в argv не попадают и не печатаются: только поток stdin.
 set -euo pipefail
 R=/opt/services/studio

@@ -23,6 +23,7 @@ import dictation
 import documents
 import forms
 import media
+import model_options
 import operations
 import sections
 import security
@@ -554,7 +555,7 @@ async def probe(voice_id: str, body: ProbeIn, request: Request):
     PROBING.add(uid)
 
     async def run():
-        if model == "qwen3-tts":
+        if model_options.get(conn, "speech", model).get("release_photo"):
             await speech.free_card(conn)
         return await speech.say(conn, model, text, reference_)
 

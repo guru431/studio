@@ -8,13 +8,14 @@
 прежней версии, строки журнала и промпты с U+2028 / VT / FF / NEL (копия с веба) — .NET
 `ReadAllLines` и `Get-Content` режут строки только по CR/LF, так же должна и Python-версия.
 """
+import json
 import shutil
 
 import pytest
 
 from clients import RUNNERS, local_copy_drift, run_client
 from conftest import CLIENT
-from test_studio_batch_client import images                                   # noqa: F401 (фикстура)
+from test_studio_batch_client import IMAGE_MODEL, images                      # noqa: F401 (фикстура)
 from test_studio_batch_client import run_script as run_batch
 from test_studio_video_client import HEADER, MODEL, fingerprint, service       # noqa: F401 (фикстура)
 from test_studio_video_client import run_script as run_video
@@ -83,8 +84,8 @@ def test_batch_clients_read_the_same_prompts_on_edge_inputs(runner, images, tmp_
     gens = [body["prompt"] for path, _, body in images.log if path == "/slot/images/generations"]
     assert gens == [f"turn{ODD}left", "plain"]
     lines = (out / "manifest.tsv").read_bytes().decode().split("\n")
-    assert lines[1:] == ["1-1\t001-01_turn_left_s5.png\t5\tportrait\tsnofs\tturn left",
-                         "2-1\t002-01_plain_s5.png\t5\tportrait\tsnofs\tplain", ""]
+    assert lines[1:] == [f"1-1\t001-01_turn_left_s5.png\t5\tportrait\t{IMAGE_MODEL}\tturn left",
+                         f"2-1\t002-01_plain_s5.png\t5\tportrait\t{IMAGE_MODEL}\tplain", ""]
 
 
 GATEWAY = "http://gw.example.net:4000/slot"
@@ -97,10 +98,11 @@ def test_make_local_embeds_the_key_and_the_gateway_address(runner, name, tmp_pat
     не работала. -GatewayUrl вписывает адрес умолчанием -Url; остальные строки — как у скрипта."""
     for suffix in (".ps1", ".py"):
         shutil.copy(CLIENT / (name + suffix), tmp_path / (name + suffix))
-    (tmp_path / "vault.env").write_text('OTHER=x\nGATEWAY_KEY_OWNER_IMAGES="sk-owner-1"\n', encoding="utf-8")
+    (tmp_path / "vault.env").write_text('OTHER=x\nMEDIA_KEY="sk-owner-1"\n', encoding="utf-8")
 
     r = run_client(runner, tmp_path / (name + ".ps1"),
-                   ["-MakeLocal", "-VaultPath", str(tmp_path / "vault.env"), "-GatewayUrl", GATEWAY + "/"])
+                   ["-MakeLocal", "-VaultPath", str(tmp_path / "vault.env"), "-VaultKey", "MEDIA_KEY",
+                    "-GatewayUrl", GATEWAY + "/"])
 
     out = r.stdout.decode("utf-8", "replace")             # run_client: вывод PowerShell — UTF-8
     assert r.returncode == 0, out + r.stderr.decode("utf-8", "replace")
@@ -113,6 +115,18 @@ def test_make_local_embeds_the_key_and_the_gateway_address(runner, name, tmp_pat
         assert "$EmbeddedKey = 'sk-owner-1'" in text and f"[string]$Url = '{GATEWAY}'," in text
     else:
         assert "\nEMBEDDED_KEY = 'sk-owner-1'\n" in text and f"\nURL = '{GATEWAY}'\n" in text
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+@pytest.mark.parametrize("name", ["studio-batch", "studio-video"])
+def test_model_catalogue_uses_gateway_and_key_from_environment(runner, name, images, monkeypatch):
+    monkeypatch.setenv("STUDIO_GATEWAY_URL", images.url)
+    monkeypatch.setenv("STUDIO_GATEWAY_TOKEN", "test-key")
+    result = run_client(runner, CLIENT / (name + ".ps1"), ["-ListModels"])
+    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
+    assert json.loads(result.stdout) == {"data": [{"id": IMAGE_MODEL}]}
+    assert b"test-key" not in result.stdout + result.stderr
+    assert images.log == [("/slot/models", "Bearer test-key", None)]
 
 
 def test_local_copy_drift_ignores_only_the_key_and_the_address(tmp_path):

@@ -30,8 +30,33 @@ import push
 from image_upload import VIDEO_FIELDS, VIDEO_UPLOAD, decode_form
 
 TOKEN = "owner-images-test-key"
+GATEWAY_AUTHORITY = "10.77.1.15:4000"
+GATEWAY_URL = "http://" + GATEWAY_AUTHORITY
+IMAGE_RELEASE_SLOTS = ("snofs-krea2-v1.6", "flux-3-image-klein")
 VIDEO_MODEL = "wan2.2-remix-i2v-v3"
+GATEWAY_CONTEXT_WINDOW = 131072
 MP4 = bytes(range(256)) * 4
+
+
+def allow_fake_gateway(conn):
+    """Адрес подставного шлюза разрешён только в тестовой базе."""
+    conn.execute("UPDATE settings SET value = ? WHERE key = 'allowlist'", (json.dumps([GATEWAY_AUTHORITY]),))
+
+
+def configure_fake_gateway(connection_id, user_id, section_ids):
+    """Роли и возможности тестового шлюза, как после настройки в веб-интерфейсе."""
+    import sections
+    import state
+    from legacy_model_options import SLOT
+
+    state.DB.execute("UPDATE connections SET model_options = ? WHERE id = ?", (json.dumps(SLOT), connection_id))
+    choices = {"chat": ["local-gemma-abl"], "translate": ["local-gemma-abl"], "photo": ["snofs", "flux", "fineview", "jib-moss"],
+               "video": ["wan", "h3"], "transcribe": ["whisperx", "whisper-small", "gigaam"],
+               "ocr": ["hunyuan-ocr"], "speech": ["qwen3-tts", "f5-tts"],
+               "dictation": ["gigaam", "whisperx", "whisper-small"]}
+    for section in section_ids:
+        if section in choices:
+            sections.set_models(user_id, section, connection_id, choices[section])
 
 
 def video_object(video_id, **extra):

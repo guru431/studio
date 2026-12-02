@@ -86,7 +86,7 @@
 
     bash deploy/deploy.sh                    # HEAD → debian, install.sh, проверка через Apache
     bash deploy/deploy.sh --new-secret       # заново положить STUDIO_DATA_KEY из vault
-    bash deploy/deploy.sh --create-admin     # первый администратор и его подключение «srvllm» из vault
+    bash deploy/deploy.sh --create-admin     # первый администратор из vault
 
 Выкладывается закоммиченный HEAD (`git archive` частей `app deploy requirements.txt constraints.txt`); грязное
 дерево выкладываемых частей и `agent/` — отказ. С ним едут установщик EXE и ZIP обновления моста:
@@ -99,9 +99,10 @@ HEAD (штатный csc .NET Framework Windows, значок студии из 
 Нет моста в HEAD или он грязный — отказ до копирования кода. `install.sh` без ZIP или EXE —
 отказ до подмены; `agent` переезжает в `SWAP` с кодом, и откат `.previous` возвращает оба файла.
 Ключ данных при первой установке (в `studio.env` нет `STUDIO_DATA_KEY=`) едет сам.
-`--create-admin` берёт из vault `STUDIO_ADMIN_LOGIN`, `STUDIO_ADMIN_PASSWORD`,
-`GATEWAY_KEY_OWNER_IMAGES` и через `install.sh --admin-stdin` отдаёт в `manage.py create-admin`
-(`systemd-run --pipe` от `studio` с окружением юнита); повтор безопасен, новый пароль гасит сессии.
+`--create-admin` берёт из vault `STUDIO_ADMIN_LOGIN`, `STUDIO_ADMIN_PASSWORD` и для новой учётки
+`STUDIO_ADMIN_EMAIL` (можно задать в профиле). Установщик передаёт их через stdin в `manage.py create-admin`
+(`systemd-run --pipe` от `studio` с окружением юнита). Повтор с новым паролем гасит сессии.
+Адреса и модели администратор добавляет через веб-интерфейс после входа.
 Ревизию `deploy.sh` разрешает один раз (`REV`): код, мост, EXE, vhost и тег образа — из одного коммита, даже если
 во время выкладки появился новый. Каждая выкладка грузится в свою папку `.incoming-<ревизия>-<id>`; установщик
 (`install.sh`, `install-docker.sh`) берёт `flock -n` на `.deploy.lock` — вторая одновременная выкладка получает отказ,

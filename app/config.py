@@ -57,7 +57,7 @@ class Config:
     db_path: Path
     media_dir: Path
     origin: str
-    hairpin_ip: str = "10.77.1.1"
+    hairpin_ip: str = ""
     cleaner_ca: Path | None = None
     alternate_origin: str = ""
     spark_chat_url: str = ""

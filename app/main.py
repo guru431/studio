@@ -129,7 +129,6 @@ def prepare_database() -> None:
     chat_shares.seal()                          # снимки ссылок открытым текстом (до шага 37, откат) — шифром
     chat_shares.disown()                         # ссылки участников на чужие компьютеры (прежний код, откат) — прочь
     sections.adopt("translate", "chat")          # раз на базу: модели чата через сервер — в переводчик
-    sections.retire_photo_models()
     sections.drop_cleaner_strays()               # связи Cleaner вне чата и перевода (до запрета, откат) — прочь
     roles.seed_defaults()                        # раз на базу: встроенные роли — в умолчания администратора
     skills.seed_defaults()                       # раз на базу: встроенные навыки — в умолчания администратора

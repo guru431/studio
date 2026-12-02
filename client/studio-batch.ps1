@@ -1,10 +1,10 @@
 ﻿<#
 .SYNOPSIS
-  Пакетная генерация картинок через API картинок шлюза srvllm (SNOFS, FLUX, FineView или Jib).
+  Пакетная генерация картинок через API совместимого шлюза.
 
 .DESCRIPTION
-  Скрипт ходит прямо в шлюз (POST <Url>/images/generations) ключом владельца для картинок;
-  студия в этом не участвует. Работает из домашней сети или через туннель.
+  Скрипт вызывает POST <Url>/images/generations напрямую. Задайте STUDIO_GATEWAY_URL,
+  STUDIO_GATEWAY_TOKEN и STUDIO_IMAGE_MODEL. -ListModels читает каталог API.
 
   Промпты берутся из текстового файла в UTF-8: одна строка — один промпт. Пустые строки и
   строки, начинающиеся с #, пропускаются.
@@ -17,33 +17,26 @@
   «промпт × вариант», уже записанные в manifest.tsv с той же моделью и размером, если файл на месте.
   «Лимит запросов» (429) и «карта или модель недоступна» (503) — повтор через 5 с, всего до 3 попыток.
 
-  Ключ. В репозитории скрипт без ключа. Один раз соберите локальную копию с ключом из vault:
-    powershell -ExecutionPolicy Bypass -File studio-batch.ps1 -MakeLocal [-GatewayUrl http://<шлюз>:4000/slot]
+  При необходимости соберите локальную копию с выбранным ключом из файла .env:
+    powershell -File studio-batch.ps1 -MakeLocal -VaultPath vault.env -VaultKey MEDIA_API_KEY
   Рядом появится studio-batch.local.ps1 (в .gitignore) — дальше запускайте её; её можно
   переносить на другие компьютеры как есть. Ключ на один запуск — параметром -Token.
 
-  Карта одна на всех: пока её держит другой потребитель, шлюз ждёт. Первая картинка занимает
-  больше времени из-за загрузки модели. Шлюз ждёт ответ до 21 мин (SNOFS, FineView и Jib — скрипт до 31 мин).
-  По окончании карта освобождается и возвращается gemma4; -KeepCard — оставить карту.
-  Ctrl+C обрывает текущий запрос и тоже освобождает карту.
+  При долгой загрузке модели задайте -Timeout. Если шлюз использует общий слот,
+  -ReleaseModel задаёт его имя для освобождения. -KeepCard пропускает освобождение.
 
   Код выхода: 0 — все картинки готовы; 3 — хотя бы одна не вышла (отказ шлюза, промпт длиннее
   предела); 1 — скрипт остановился с ошибкой (нет ключа, файла промптов, фото) или неверные
   параметры.
 
-  Против дубля человека и лишних рук: одному человеку — начинать промпт с «solo, 1girl» (или
-  «1boy»), руки описывать явно («left hand on hip, right hand holding a glass»), и брать -Count 3–4,
-  чтобы выбрать удачную. Негатива у Turbo нет: без CFG он не работает (проверено 2026-10-17).
-
 .PARAMETER PromptsFile
   Файл с промптами, одна строка — один промпт.
 .PARAMETER Model
-  snofs (по умолчанию, SNOFS Krea 2), flux (FLUX 3 Image Klein), fineview (FineView QW21) или
-  jib-moss (Jib Mix Moss V2).
+  Точный идентификатор или алиас модели в API. Источник по умолчанию — STUDIO_IMAGE_MODEL.
 .PARAMETER ImagePath
   Исходное фото PNG/JPEG/WebP до 10 МиБ. Одно фото для всех промптов; запрос /images/edits.
 .PARAMETER Strength
-  Сила изменения SNOFS и Jib от 0.05 до 1 (по умолчанию 0.65). Меньше — ближе к исходнику.
+  Сила изменения от 0.05 до 1 для моделей с поддержкой strength.
 .PARAMETER OutDir
   Куда класть картинки. По умолчанию — новая папка studio-<дата-время> в текущем каталоге.
 .PARAMETER Resume
@@ -59,32 +52,33 @@
 .PARAMETER KeepCard
   Не освобождать карту в конце.
 .PARAMETER Url
-  База API картинок шлюза.
+  База API картинок шлюза или STUDIO_GATEWAY_URL.
 .PARAMETER Token
-  Ключ шлюза. По умолчанию — вписанный командой -MakeLocal.
+  Ключ шлюза. Можно передать его в STUDIO_GATEWAY_TOKEN.
 .PARAMETER MakeLocal
-  Собрать рядом studio-batch.local.ps1 с ключом GATEWAY_KEY_OWNER_IMAGES из vault и выйти.
+  Собрать рядом studio-batch.local.ps1 с выбранным ключом из файла .env.
 .PARAMETER VaultPath
   Файл vault для -MakeLocal.
+.PARAMETER VaultKey
+  Имя переменной ключа в файле vault.
 .PARAMETER GatewayUrl
   Адрес шлюза (база API, как -Url): -MakeLocal впишет его в копию умолчанием -Url. Без него — нынешнее
   умолчание -Url этого скрипта.
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File studio-batch.ps1 -MakeLocal
+  powershell -File studio-batch.ps1 -ListModels
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File studio-batch.local.ps1 -PromptsFile prompts.txt
+  powershell -File studio-batch.ps1 -PromptsFile prompts.txt -Model image-model -Size square -Count 3 -OutDir .\images
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File studio-batch.local.ps1 -PromptsFile prompts.txt -Model flux -Size square -Count 3 -OutDir D:\studio
-.EXAMPLE
-  powershell -ExecutionPolicy Bypass -File studio-batch.local.ps1 -PromptsFile prompts.txt -Model flux -Size square -Count 3 -OutDir D:\studio -Resume
+  powershell -File studio-batch.ps1 -PromptsFile prompts.txt -Model image-model -Size square -Count 3 -OutDir .\images -Resume
 #>
 [CmdletBinding(DefaultParameterSetName = 'Run')]
 param(
     [Parameter(ParameterSetName = 'Run', Mandatory = $true)][string]$PromptsFile,
-    [Parameter(ParameterSetName = 'Run')][ValidateSet('snofs', 'flux', 'fineview', 'jib-moss')][string]$Model = 'snofs',
+    [Parameter(ParameterSetName = 'Run')][string]$Model = $env:STUDIO_IMAGE_MODEL,
+    [Parameter(ParameterSetName = 'Run')][string]$ReleaseModel = '',
     [Parameter(ParameterSetName = 'Run')][string]$ImagePath = '',
-    [Parameter(ParameterSetName = 'Run')][ValidateRange(0.05, 1.0)][double]$Strength = 0.65,
+    [Parameter(ParameterSetName = 'Run')][ValidateRange(0.05, 1.0)][Nullable[double]]$Strength = $null,
     [Parameter(ParameterSetName = 'Run')]
     [string]$OutDir = (Join-Path (Get-Location) ('studio-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))),
     [Parameter(ParameterSetName = 'Run')][ValidateSet('portrait', 'square', 'landscape')][string]$Size = 'portrait',
@@ -92,34 +86,37 @@ param(
     [Parameter(ParameterSetName = 'Run')][ValidateRange(1, 100)][int]$Count = 1,
     [Parameter(ParameterSetName = 'Run')][Nullable[long]]$Seed = $null,
     [Parameter(ParameterSetName = 'Run')][switch]$KeepCard,
-    [Parameter(ParameterSetName = 'Run')][string]$Url = 'http://10.77.1.15:4000/slot',
+    [Parameter(ParameterSetName = 'ListModels')][Parameter(ParameterSetName = 'Run')]
+    [ValidateRange(1, 3600)][int]$Timeout = 1900,
+    [Parameter(ParameterSetName = 'ListModels', Mandatory = $true)][switch]$ListModels,
+    [Parameter(ParameterSetName = 'ListModels')]
+    [Parameter(ParameterSetName = 'Run')][string]$Url = '',
+    [Parameter(ParameterSetName = 'ListModels')]
     [Parameter(ParameterSetName = 'Run')][string]$Token = '',
     [Parameter(ParameterSetName = 'MakeLocal', Mandatory = $true)][switch]$MakeLocal,
-    [Parameter(ParameterSetName = 'MakeLocal')][string]$VaultPath = 'C:\work\projects\local-config\secrets\vault.env',
+    [Parameter(ParameterSetName = 'MakeLocal')][string]$VaultPath = $env:STUDIO_GATEWAY_VAULT_PATH,
+    [Parameter(ParameterSetName = 'MakeLocal')][string]$VaultKey = $env:STUDIO_GATEWAY_VAULT_KEY,
     [Parameter(ParameterSetName = 'MakeLocal')][string]$GatewayUrl = ''
 )
 # Строка-заглушка ключа: в репозитории пусто, -MakeLocal вписывает ключ в локальную копию.
 $EmbeddedKey = ''
 $ErrorActionPreference = 'Stop'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$VaultKey = 'GATEWAY_KEY_OWNER_IMAGES'
-$Models = @{ snofs = 'snofs-krea2-v1.6'; flux = 'flux-3-image-klein'
-             fineview = 'fineview-qw21'; 'jib-moss' = 'jib-moss-v2' }
-$StrengthModels = @('snofs', 'jib-moss')    # FLUX и FineView силу изменения не получают
 $Sizes = @{ portrait = '832x1216'; square = '1024x1024'; landscape = '1216x832' }
 $Mime = @{ '.jpg' = 'image/jpeg'; '.jpeg' = 'image/jpeg'; '.png' = 'image/png'; '.webp' = 'image/webp' }
-$TimeoutSec = 1300                     # маршрут генерации у шлюза — до 1260 с
-$MediaTimeoutSec = 1900                # модели ComfyUI (всё, кроме FLUX): холодная загрузка весов (как у студии)
 $SendTries = 3                         # попыток запроса, на которые шлюз отвечает 429 или 503
 $PauseSec = 5                          # пауза перед повтором после 429 и 503, с
 $MaxPrompt = 24000                     # предел API картинок
 $MaxSeed = 4294967295
 
 if ($MakeLocal) {
-    if (-not (Test-Path -LiteralPath $VaultPath)) { throw "Нет файла vault: $VaultPath (путь — параметром -VaultPath)" }
+    if ($VaultKey -notmatch '^[A-Za-z_][A-Za-z0-9_]*\z') { throw 'Укажите имя переменной ключа через -VaultKey' }
+    if (-not $VaultPath -or -not (Test-Path -LiteralPath $VaultPath -PathType Leaf)) {
+        throw "Нет файла vault: $VaultPath (путь — параметром -VaultPath)"
+    }
     $line = Select-String -LiteralPath $VaultPath -Pattern "^$VaultKey=" -CaseSensitive -Encoding UTF8 | Select-Object -First 1
     $key = if ($line) { $line.Line.Substring($VaultKey.Length + 1).Trim().Trim('"', "'") } else { '' }
-    if (-not $key) { throw "В $VaultPath нет строки $VaultKey=<ключ>: ключ владельца для картинок не выпущен или не внесён в vault" }
+    if (-not $key) { throw "В $VaultPath нет заполненной переменной $VaultKey" }
     $source = [IO.File]::ReadAllText($PSCommandPath)
     $slot = [Regex]::Matches($source, "(?m)^\`$EmbeddedKey = '(?:[^']|'')*'")
     if ($slot.Count -ne 1) { throw "В $PSCommandPath не найдена строка-заглушка ключа (`$EmbeddedKey = '')" }
@@ -144,32 +141,39 @@ if ($MakeLocal) {
 }
 
 if ($Resume -and -not $PSBoundParameters.ContainsKey('OutDir')) { throw '-Resume — только с -OutDir прежнего запуска' }
+if (-not $Token) { $Token = $env:STUDIO_GATEWAY_TOKEN }
 if (-not $Token) { $Token = $EmbeddedKey }
 if (-not $Token) {
-    throw ("Нет ключа шлюза. Соберите локальную копию с ключом из vault: " +
-        "powershell -ExecutionPolicy Bypass -File studio-batch.ps1 -MakeLocal, " +
-        "затем запускайте studio-batch.local.ps1 (или передайте ключ параметром -Token)")
+    throw 'Нет ключа шлюза. Задайте STUDIO_GATEWAY_TOKEN, -Token или соберите копию через -MakeLocal'
 }
+if (-not $Url) { $Url = $env:STUDIO_GATEWAY_URL }
+if ($Url -notmatch '^https?://[^\s''"`?#]+\z') { throw 'Укажите базу API через -Url или STUDIO_GATEWAY_URL' }
 $Url = $Url.TrimEnd('/')
 # Относительный путь — от текущей папки PowerShell: .NET-вызовы ниже разрешили бы его от каталога процесса
 $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
 Add-Type -AssemblyName System.Net.Http
-$modelId = $Models[$Model]
-# FineView и Jib занимают слот ComfyUI модели SNOFS: release — по слоту, как у студии
-$releaseId = if ($Model -eq 'flux') { $Models.flux } else { $Models.snofs }
-if ($Model -ne 'flux') { $TimeoutSec = $MediaTimeoutSec }
-if ($ImagePath) {
-    $imageInfo = Get-Item -LiteralPath $ImagePath
-    if ($imageInfo.PSIsContainer -or $imageInfo.Length -eq 0 -or $imageInfo.Length -gt 10MB) {
-        throw 'Фото должно быть непустым файлом до 10 МиБ'
+$modelId = $Model
+$releaseId = if ($ReleaseModel) { $ReleaseModel } else { $modelId }
+if (-not $ListModels) {
+    if ([string]::IsNullOrWhiteSpace($Model)) {
+        throw 'Укажите -Model или STUDIO_IMAGE_MODEL. Каталог доступен через -ListModels'
     }
-    $ImagePath = $imageInfo.FullName
-}
+    if ($Model -match '[\t\n\v\f\r\x1c-\x1e\x85\u2028\u2029]') {
+        throw 'Идентификатор модели должен помещаться в одну строку журнала'
+    }
+    if ($ImagePath) {
+        $imageInfo = Get-Item -LiteralPath $ImagePath
+        if ($imageInfo.PSIsContainer -or $imageInfo.Length -eq 0 -or $imageInfo.Length -gt 10MB) {
+            throw 'Фото должно быть непустым файлом до 10 МиБ'
+        }
+        $ImagePath = $imageInfo.FullName
+    }
 
-$prompts = @(Get-Content -LiteralPath $PromptsFile -Encoding UTF8 |
-    ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
-if ($prompts.Count -eq 0) { throw "В файле $PromptsFile нет промптов" }
-if ($null -ne $Seed -and ($Seed -lt 0 -or $Seed + $Count - 1 -gt $MaxSeed)) { throw "Seed — от 0 до $MaxSeed" }
+    $prompts = @(Get-Content -LiteralPath $PromptsFile -Encoding UTF8 |
+        ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') })
+    if ($prompts.Count -eq 0) { throw "В файле $PromptsFile нет промптов" }
+    if ($null -ne $Seed -and ($Seed -lt 0 -or $Seed + $Count - 1 -gt $MaxSeed)) { throw "Seed — от 0 до $MaxSeed" }
+}
 
 # Запрос к шлюзу: код ответа и тело текстом. HttpClient ведёт себя одинаково в Windows
 # PowerShell 5.1 и pwsh 7 (Invoke-WebRequest на кодах HTTP бросает там разные исключения);
@@ -198,11 +202,11 @@ function Invoke-Gateway([string]$Path, $Body, [int]$Timeout, [string]$ImageFile 
             $part.Headers.ContentType = New-Object Net.Http.Headers.MediaTypeHeaderValue($type)
             # Имя файла — своё, не владельца: в журналы службы оно попадать не должно
             $content.Add($part, 'image', "input$ext")
-        } else {
+        } elseif ($null -ne $Body) {
             $content = New-Object Net.Http.StringContent(($Body | ConvertTo-Json -Compress),
                 [Text.Encoding]::UTF8, 'application/json')
         }
-        $task = $client.PostAsync("$Url$Path", $content)
+        $task = if ($content) { $client.PostAsync("$Url$Path", $content) } else { $client.GetAsync("$Url$Path") }
         while (-not $task.Wait(250)) { }
         $response = $task.Result
         $bytes = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
@@ -245,6 +249,13 @@ function Get-FailText($Response) {
 }
 
 $rng = [Security.Cryptography.RandomNumberGenerator]::Create()    # один на скрипт: Fill в .NET Framework нет
+if ($ListModels) {
+    $r = Invoke-Gateway '/models' $null $Timeout
+    if ($r.Status -ne 200) { throw (Get-FailText $r) }
+    Write-Output $r.Text
+    return
+}
+
 function New-Seed {
     $bytes = New-Object byte[] 4
     $rng.GetBytes($bytes)
@@ -346,13 +357,13 @@ try {
             try {
                 $body = @{ model = $modelId; prompt = $prompt; size = $Sizes[$Size]; n = 1
                            seed = $seedValue; response_format = 'b64_json' }
-                if ($ImagePath -and $StrengthModels -contains $Model) { $body.strength = $Strength }
+                if ($ImagePath -and $null -ne $Strength) { $body.strength = $Strength }
                 # 429 и 503 — шлюз запрос не выполнил: повтор безопасен, до $SendTries попыток
                 for ($try = 1; ; $try++) {
                     if ($ImagePath) {
-                        $r = Invoke-Gateway '/images/edits' $body $TimeoutSec $ImagePath
+                        $r = Invoke-Gateway '/images/edits' $body $Timeout $ImagePath
                     } else {
-                        $r = Invoke-Gateway '/images/generations' $body $TimeoutSec
+                        $r = Invoke-Gateway '/images/generations' $body $Timeout
                     }
                     if (($r.Status -ne 429 -and $r.Status -ne 503) -or $try -ge $SendTries) { break }
                     Write-Host "  $(Get-FailText $r) — повторю через $PauseSec с"
@@ -361,7 +372,7 @@ try {
                 if ($r.Status -ne 200) { throw (Get-FailText $r) }
                 $item = @(($r.Text | ConvertFrom-Json).data)[0]
                 if (-not $item.b64_json) { throw 'в ответе шлюза нет картинки (data[0].b64_json)' }
-                # FLUX может не вернуть seed — тогда в manifest запрошенный
+                # Если API не вернул seed, в manifest идёт запрошенный.
                 $seedOut = if ($null -ne $item.seed) { [long]$item.seed } else { $seedValue }
                 $stem = '{0:D3}-{1:D2}_{2}_s{3}' -f ($p + 1), ($k + 1), (Get-Slug $prompt), $seedOut
                 $file = Write-Picture $stem ([Convert]::FromBase64String($item.b64_json))

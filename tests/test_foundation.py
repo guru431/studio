@@ -16,7 +16,7 @@ import upstream
 from historical_schema import install_schema
 
 #: номер последнего шага схемы — точная проверка `db.VERSION`; перенумерация шага при слиянии меняет только его
-SCHEMA_VERSION = 92
+SCHEMA_VERSION = 93
 
 
 @pytest.fixture
@@ -42,11 +42,13 @@ def test_config_refuses_a_bad_data_key_without_showing_it(env, monkeypatch):
         assert e.value.__cause__ is None and e.value.__suppress_context__
 
 
-def test_migrate_creates_schema_once_and_seeds_the_gateway(env):
-    conn = db.connect(env.db_path); db.migrate(conn); db.migrate(conn)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == db.VERSION == SCHEMA_VERSION
-    assert json.loads(conn.execute("SELECT value FROM settings WHERE key='allowlist'").fetchone()[0]) == ["10.77.1.15:4000"]
-    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+def test_migrate_creates_schema_once_with_an_empty_allowlist(env):
+    with closing(db.connect(env.db_path)) as conn:
+        db.migrate(conn)
+        db.migrate(conn)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.VERSION == SCHEMA_VERSION
+        assert json.loads(conn.execute("SELECT value FROM settings WHERE key='allowlist'").fetchone()[0]) == []
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
 
 
 def test_step_92_preserves_existing_chats_and_the_previous_writer(env):

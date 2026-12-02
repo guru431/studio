@@ -1294,6 +1294,8 @@ def test_transcript_attachment_is_own_done_and_fits(studio, fake_audio, monkeypa
     assert r.status_code == 409 and r.json()["detail"]["code"] == "running"
     # предел контекста — у отправки, как у документа
     studio.c.put(f"/api/sections/chat/links/{gw}", json={"models": ["local-gemma-abl", "local-tiny"]})
+    studio.c.put(f"/api/sections/chat/links/{gw}/model-options",
+                 json={"model": "local-tiny", "options": {"local": True}}).raise_for_status()
     studio.gw.models.append({"id": "local-tiny", "context_length": 4200})
     cid = new_chat(studio, connection_id=gw, model="local-tiny")
     a = from_transcript(studio, tid).json()
@@ -1341,6 +1343,8 @@ def test_transcript_external_gateway_requires_consent(studio, fake_audio, monkey
     state.DB.execute("UPDATE settings SET value = ? WHERE key = 'allowlist'", (json.dumps(allowlist),))
     assert studio.c.patch(f"/api/connections/{cid}", json=body).status_code == 200
     studio.c.put(f"/api/sections/chat/links/{cid}", json={"models": [model]}).raise_for_status()
+    studio.c.put(f"/api/sections/chat/links/{cid}/model-options",
+                 json={"model": model, "options": {"local": True}}).raise_for_status()
     dialog = new_chat(studio, connection_id=cid, model=model)
     r = turn(studio, dialog, attachment_ids=[a["id"]])
     assert r.status_code == 409 and r.json()["detail"]["code"] == "external"

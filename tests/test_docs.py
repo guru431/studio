@@ -386,19 +386,8 @@ CLIENT = ROOT / "client"
 SCRIPT_MODEL = re.compile(r"(studio-(?:batch|video))|(?:-Model|--model)\s+([\w|.-]+)")
 
 
-def _batch_models() -> tuple[set, set]:
-    """Модели картинок скриптов: ValidateSet `$Model` версии PowerShell и ключи `MODELS` (choices) версии Python."""
-    ps1 = (CLIENT / "studio-batch.ps1").read_text(encoding="utf-8-sig")
-    validate = re.search(r"\[ValidateSet\(([^)]*)\)\]\[string\]\$Model\b", ps1).group(1)
-    tree = ast.parse((CLIENT / "studio-batch.py").read_text(encoding="utf-8"))
-    node = next(n.value for n in tree.body if isinstance(n, ast.Assign)
-                and any(isinstance(t, ast.Name) and t.id == "MODELS" for t in n.targets))
-    return set(re.findall(r"'([^']+)'", validate)), set(ast.literal_eval(node))
-
-
 def test_guide_batch_script_models_are_accepted_by_both_scripts():
-    """Значения `-Model`/`--model` у studio-batch в руководстве — из ValidateSet и choices скриптов."""
-    ps1, py = _batch_models()
+    """Руководство показывает аргумент модели, а скрипты принимают ID сервера."""
     written, script = set(), None
     for match in SCRIPT_MODEL.finditer(GUIDE.read_text(encoding="utf-8")):
         if match.group(1):
@@ -406,7 +395,12 @@ def test_guide_batch_script_models_are_accepted_by_both_scripts():
         elif script == "studio-batch":
             written.update(filter(None, match.group(2).split("|")))
     assert written, "руководство не показывает -Model/--model скрипта картинок"
-    assert sorted(written - ps1) == [] and sorted(written - py) == []
+    ps1 = (CLIENT / "studio-batch.ps1").read_text(encoding="utf-8-sig")
+    assert "[string]$Model = $env:STUDIO_IMAGE_MODEL" in ps1
+    tree = ast.parse((CLIENT / "studio-batch.py").read_text(encoding="utf-8"))
+    model = next(node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                 and node.args and isinstance(node.args[0], ast.Constant) and node.args[0].value == "--model")
+    assert "choices" not in {keyword.arg for keyword in model.keywords}
 
 
 def _model_labels() -> dict:
@@ -417,23 +411,15 @@ def _model_labels() -> dict:
 
 
 def test_server_model_names_copy_the_page_labels():
-    """«В работе» (`jobs.MODEL_NAMES`) называет картинки так же, как разделы и «Поиск», — каждую модель фото шлюза
-    (`sections.CATALOG` и снятые `sections.RETIRED_PHOTO_MODELS`)."""
+    """Исторические названия в серверной и браузерной лентах совпадают."""
     names = ast.literal_eval(_module(APP, "jobs")[2]["MODEL_NAMES"])
     labels = _model_labels()
-    tree = _module(APP, "sections")[2]
-    photo = set(ast.literal_eval(tree["CATALOG"])["photo"]) | ast.literal_eval(tree["RETIRED_PHOTO_MODELS"])
-    assert set(names) == photo
     assert {model: labels.get(model) for model in names} == names
 
 
-def test_guide_names_every_srvllm_catalog_model():
-    """Каждая модель встроенного перечня srvllm (`sections.CATALOG`) названа в руководстве — подписью настроек или id."""
-    catalog = ast.literal_eval(_module(APP, "sections")[2]["CATALOG"])
-    labels, text = _model_labels(), GUIDE.read_text(encoding="utf-8")
-    missing = sorted({model for models in catalog.values() for model in models
-                      if labels.get(model, model) not in text and f"`{model}`" not in text})
-    assert missing == []
+def test_guide_explains_the_provider_catalog_and_model_options():
+    text = GUIDE.read_text(encoding="utf-8")
+    assert "«Обновить модели»" in text and "«Настройки модели»" in text and "ID для запроса к API" in text
 
 
 def _account_settings() -> dict:

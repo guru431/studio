@@ -12,6 +12,7 @@ import push
 import security
 import state
 from conftest import add_gateway
+from fakes import GATEWAY_CONTEXT_WINDOW
 from test_chat import attach, messages, new_chat, png, sse, turn
 from test_chat_ocr import on_loop
 from test_chat_web import call
@@ -139,7 +140,7 @@ def test_pause_is_not_a_completed_job_and_deleted_chat_cannot_resume(studio, mon
 
     async def delete_while_waiting_for_limit(conn, model):
         state.DB.execute("UPDATE chats SET deleted = ? WHERE id = ?", (studio.clock[0], cid))
-        return chat.CONTEXT.get(model)
+        return GATEWAY_CONTEXT_WINDOW
 
     with monkeypatch.context() as patch:
         patch.setattr(chat, "model_window", delete_while_waiting_for_limit)

@@ -61,6 +61,7 @@ import forms
 import lock_policy
 import mcp_sections
 import media
+import model_options
 import operations
 import push
 import sections
@@ -306,7 +307,7 @@ async def _recognize(job: Job, path) -> list:
     while True:
         # release перед каждой попыткой: идущую генерацию картинок он не оборвёт (409), но кончившуюся
         # модель снимет сразу, не дожидаясь конца её аренды
-        if job.model != "gigaam" or job.conn.kind != "srvllm":
+        if model_options.get(job.conn, "transcribe", job.model).get("format") != "asr_lite":
             await speech.free_card(job.conn)
         try:
             return await speech.transcribe(job.conn, job.model, path, "audio/mpeg", job.language)

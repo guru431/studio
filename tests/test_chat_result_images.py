@@ -10,7 +10,6 @@ from types import SimpleNamespace
 import httpx
 from PIL import Image
 
-import capabilities
 import chat
 import mcp_client
 import mcp_files
@@ -194,14 +193,17 @@ def test_a_result_that_did_not_fit_keeps_its_pictures_from_the_model(studio, mon
     assert reply["tools"][-1]["error"] == chat.NO_ROOM and len(reply["attachments"]) == 1
 
 
-def test_srvllm_vision_comes_from_the_catalog_without_a_passport(studio):
-    """Ревью, п. 3: `local-gemma-abl` шлюза srvllm видит картинки по перечню `capabilities.CATALOG_CAPS`, паспорта нет."""
+def test_vision_comes_from_model_options_without_a_passport(studio):
+    """Модель видит картинки, если это указано в настройках модели и её паспорт ещё не проверяли."""
     gw = add_gateway(studio)
+    model = "lab-vision"
+    studio.c.put(f"/api/sections/chat/links/{gw}", json={"models": [model]}).raise_for_status()
+    studio.c.put(f"/api/sections/chat/links/{gw}/model-options",
+                 json={"model": model, "options": {"capabilities": ["vision"]}}).raise_for_status()
     server(studio, results={"lookup": RESULT})
     sid = add_shared(studio, "Shared tools", "/mcp")
     assert state.DB.execute("SELECT passport FROM connections WHERE id = ?", (gw,)).fetchone()[0] is None
-    assert "vision" in capabilities.CATALOG_CAPS["local-gemma-abl"]
-    cid = new_chat(studio, connection_id=gw, model="local-gemma-abl")
+    cid = new_chat(studio, connection_id=gw, model=model)
     studio.gw.chat_script = [{"tool_calls": [call(name_of(sid), q="1")]}, ["Вижу."]]
     sse(turn(studio, cid, "Нарисуй"))
     tail = after_tools(studio.gw.chat_requests[1])

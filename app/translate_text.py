@@ -41,6 +41,7 @@ from fastapi import HTTPException
 
 import cleaner_route
 import connections
+import model_options
 import sections
 import upstream
 
@@ -355,8 +356,9 @@ def parse_numbered(answer: str, count: int) -> "list[str] | None":
 def _body(conn, model: str, system: str, text: str, temperature: float, max_tokens: int) -> dict:
     """Тело запроса. `temperature` и `max_tokens` — только локальной модели srvllm (vLLM их берёт): прочим —
     как в чате, без них — модели рассуждений OpenAI отвечают 400 на `max_tokens` и на `temperature` не 1."""
-    body = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}]}
-    if sections.is_local(conn, model):
+    body = {"model": model_options.api_id(conn, "translate", model),
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}]}
+    if sections.is_local(conn, model, "translate"):
         # рассуждение не перевод: у локальной модели — выключено, как в чате без кнопки «Рассуждение»
         body |= {"temperature": temperature, "max_tokens": max_tokens,
                  "chat_template_kwargs": {"enable_thinking": False}}

@@ -222,7 +222,8 @@ def test_local_model_frees_image_models_once(studio, monkeypatch):
     monkeypatch.setattr(translate_text, "CHUNK_CHARS", 20)
     add_gateway(studio)
     wait_row(studio, start(studio, THREE))
-    assert [m for m, _ in studio.gw.releases] == list(images.RELEASE_MODELS.values())
+    from fakes import IMAGE_RELEASE_SLOTS
+    assert [m for m, _ in studio.gw.releases] == list(IMAGE_RELEASE_SLOTS)
     sent = [r.url.path for r in studio.gw.requests]
     assert sent.index("/v1/chat/completions") > max(i for i, p in enumerate(sent) if p == "/slot/images/release")
 
@@ -460,6 +461,8 @@ def test_queued_translations_survive_a_restart(studio):
 
 
 def test_startup_resumes_queued_shared_translation_and_releases_interrupted_scan(studio):
+    from fakes import configure_fake_gateway
+
     make_user(studio, "admin", is_admin=True)
     uid = make_user(studio, "member")
     signin(studio, "admin")
@@ -468,6 +471,7 @@ def test_startup_resumes_queued_shared_translation_and_releases_interrupted_scan
         "token": FakeGateway.TOKEN, "sections": ["translate", "ocr"]})
     assert response.status_code == 201, response.text
     cid = response.json()["id"]
+    configure_fake_gateway(cid, None, ("translate", "ocr"))
     signin(studio, "member")
     conn = on_loop(studio, lambda: sections.resolve(uid, "translate", cid, MODEL)[0])
     queued = file_job(studio, uid, conn, kick=False)

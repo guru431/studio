@@ -19,8 +19,6 @@ from conftest import CLIENT, ROOT
 BATCH = CLIENT / "studio-batch.py"
 VIDEO = CLIENT / "studio-video.py"
 SCRIPTS = pytest.mark.parametrize("script", [BATCH, VIDEO], ids=lambda p: p.name)
-URL = "http://10.77.1.15:4000/slot"
-VAULT = r"C:\work\projects\local-config\secrets\vault.env"
 
 
 def load(path):
@@ -43,31 +41,35 @@ def test_key_placeholder_is_empty_in_repo(script):
     assert slots == ['""'], "строка-заглушка ключа одна и пустая: ключ вписывает только --make-local"
 
 
-def test_batch_defaults_match_the_gateway_contract():
+def test_batch_settings_read_the_installation_environment(monkeypatch):
+    monkeypatch.setenv("STUDIO_GATEWAY_URL", "https://gateway.example/slot")
+    monkeypatch.setenv("STUDIO_IMAGE_MODEL", "custom/image-alias")
+    monkeypatch.delenv("STUDIO_GATEWAY_VAULT_PATH", raising=False)
     m = load(BATCH)
-    assert m.MODELS == {"snofs": "snofs-krea2-v1.6", "flux": "flux-3-image-klein",
-                        "fineview": "fineview-qw21", "jib-moss": "jib-moss-v2"}
     assert m.SIZES == {"portrait": "832x1216", "square": "1024x1024", "landscape": "1216x832"}
     a = m.parse_args(["--prompts-file", "p.txt"])
     assert (a.model, a.size, a.count, a.strength, a.url, a.token, a.vault_path, a.resume) == (
-        "snofs", "portrait", 1, 0.65, URL, "", VAULT, False)
+        "custom/image-alias", "portrait", 1, None, "https://gateway.example/slot", "", "", False)
     with pytest.raises(SystemExit):            # в новой папке по умолчанию возобновлять нечего
         m.parse_args(["--prompts-file", "p.txt", "--resume"])
-    assert (m.VAULT_KEY, m.LOCAL_NAME) == ("GATEWAY_KEY_OWNER_IMAGES", "studio-batch.local.py")
+    assert m.LOCAL_NAME == "studio-batch.local.py"
 
 
-def test_video_defaults_match_the_gateway_contract():
+def test_video_settings_are_customizable(monkeypatch):
+    monkeypatch.delenv("STUDIO_GATEWAY_URL", raising=False)
+    monkeypatch.delenv("STUDIO_GATEWAY_VAULT_PATH", raising=False)
+    monkeypatch.setenv("STUDIO_VIDEO_MODEL", "custom/video-alias")
     m = load(VIDEO)
     a = m.parse_args(["--folder", "pics"])
     assert (a.model, a.seconds, a.quality, a.count, a.prompt, a.url, a.token, a.vault_path) == (
-        "wan2.2-remix-i2v-v3", 5, "standard", 1, "", URL, "", VAULT)
-    assert (m.VAULT_KEY, m.LOCAL_NAME, m.MANIFEST) == (
-        "GATEWAY_KEY_OWNER_IMAGES", "studio-video.local.py", "video-manifest.tsv")
+        "custom/video-alias", 5, "standard", 1, "", "", "", "")
+    assert (m.LOCAL_NAME, m.MANIFEST) == ("studio-video.local.py", "video-manifest.tsv")
 
 
 @pytest.mark.parametrize("script, args", [(BATCH, ["--prompts-file", "p.txt"]), (VIDEO, ["--folder", "."])],
                          ids=["batch", "video"])
-def test_without_key_refuses_and_points_to_make_local(script, args, capsys):
+def test_without_key_refuses_and_points_to_make_local(script, args, capsys, monkeypatch):
+    monkeypatch.delenv("STUDIO_GATEWAY_TOKEN", raising=False)
     assert load(script).main(args) == 1
     assert "--make-local" in capsys.readouterr().err
 
@@ -78,9 +80,9 @@ def test_make_local_writes_a_copy_with_the_vault_key(script, tmp_path):
     copy = tmp_path / script.name
     shutil.copy(script, copy)
     vault = tmp_path / "vault.env"
-    vault.write_text('OTHER=x\nGATEWAY_KEY_OWNER_IMAGES="sk-owner-1"\n', encoding="utf-8")
+    vault.write_text('OTHER=x\nMEDIA_KEY="sk-owner-1"\n', encoding="utf-8")
 
-    r = subprocess.run([sys.executable, str(copy), "--make-local", "--vault-path", str(vault)],
+    r = subprocess.run([sys.executable, str(copy), "--make-local", "--vault-path", str(vault), "--vault-key", "MEDIA_KEY"],
                        capture_output=True, timeout=20, env=UTF8_ENV)
 
     assert r.returncode == 0, r.stderr.decode("utf-8", "replace")

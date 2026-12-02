@@ -202,7 +202,7 @@ def chat_service_models(data):
     limits = declarations.get("llm") if isinstance(declarations, dict) else None
     groups = limits.get("services") if isinstance(limits, dict) and limits.get("object") == "limits" else None
     split_catalog = False
-    active_vllm = False
+    authoritative = False
     if isinstance(groups, list):
         for group in groups:
             if not isinstance(group, dict) or not isinstance(names := group.get("names"), list):
@@ -211,12 +211,13 @@ def chat_service_models(data):
             split_catalog |= is_chat
             declared = {name for name in names if isinstance(name, str) and name}
             (chat_names if is_chat else other_names).update(declared)
-            if is_chat and group.get("service") == "vllm" and declared:
-                # The runtime list excludes inactive profiles. A fast LiteLLM alias routes to
-                # the same served name and is still subject to the gateway key's models_list.
-                active_vllm = True
-                chat_names.update(f"{name}-fast" for name in declared if not name.endswith("-fast"))
-    return chat_names, other_names, split_catalog and not active_vllm
+            active = group.get("models")
+            if is_chat and (group.get("complete") is True or (
+                    isinstance(active, list) and any(isinstance(name, str) and name for name in active))):
+                authoritative = True
+                if isinstance(active, list):
+                    chat_names.update(name for name in active if isinstance(name, str) and name)
+    return chat_names, other_names, split_catalog and not authoritative
 
 
 async def chat_models(session, uid):
@@ -256,7 +257,7 @@ async def chat_models(session, uid):
             pass   # explicit chat modes and the tool default are still usable
     chat_names, other_names, split_catalog = chat_service_models(data)
     default = schema.get("default")
-    # A grouped roster can classify untyped gateway aliases unless it declares an active vLLM profile.
+    # Older providers can classify untyped aliases by service. A live roster or typed IDs are more precise.
     choices = [name for name, mode in models.items() if mode == "chat" or (mode is None and (
         name in chat_names or (name not in other_names and (split_catalog or name == default))))]
     return choices, tool
@@ -1105,10 +1106,6 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
         mask_file = body.files.get("mask_artifact_id")
         if mask_file is not None and ("artifact_id" not in body.files or body.voice_id or args.get("n", 1) != 1):
             raise mcp.refused("Для правки кистью нужно одно исходное фото и одна маска", "invalid", 422)
-        if body.tool in {"image_generate", "image_edit"} and isinstance(args.get("model"), str):
-            model_schema = tool["schema"].get("properties", {}).get("model", {})
-            if "enum" not in model_schema and any(isinstance(t, dict) and t.get("name") == "services_list" for t in listed):
-                args["model"] = images.MODELS.get(args["model"], args["model"])
         parts = []
         if long_speech and "text" in args:
             cap = tool["schema"].get("properties", {}).get("text", {}).get("maxLength")

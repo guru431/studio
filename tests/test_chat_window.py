@@ -1,5 +1,5 @@
 """Окно контекста «Чата» (спека п. 31): знаков на токен — по `model_facts.ratio`, окно — ручное значение профиля,
-затем список моделей шлюза, затем запомненное (`model_facts.window`), затем таблица `chat.CONTEXT`; описания
+затем список моделей шлюза, затем запомненное (`model_facts.window`), затем параметры модели подключения. Описания
 инструментов входят в проверку хода; отказ шлюза по длине — один повтор со сжатием, потом слова."""
 import json
 import math
@@ -10,6 +10,7 @@ import pytest
 import chat
 import state
 from conftest import add_gateway
+from fakes import GATEWAY_CONTEXT_WINDOW
 from test_chat import messages, new_chat, sse, turn, window
 from test_mcp_dialog import HOST, server, tool
 
@@ -20,10 +21,10 @@ def limit_of(studio, cid):
     return r.json()["limit"]
 
 
-def test_window_is_manual_then_listed_then_remembered_then_the_table(studio):       # п. 31(б)
+def test_window_is_manual_then_listed_then_remembered_then_configured(studio):       # п. 31(б)
     gw = add_gateway(studio); cid = new_chat(studio); url = f"/api/connections/{gw}/profile"
     window(studio, 65536)
-    assert limit_of(studio, cid) == 65536                                  # список шлюза сильнее таблицы CONTEXT
+    assert limit_of(studio, cid) == 65536                                  # список шлюза сильнее настроек модели
     assert state.DB.execute("SELECT window FROM model_facts WHERE connection_id = ? AND model = ?",
                             (gw, "local-gemma-abl")).fetchone()[0] == 65536
     assert studio.c.put(url, json={"params": {"context_window": 32768}}).status_code == 200
@@ -39,7 +40,7 @@ def test_window_is_manual_then_listed_then_remembered_then_the_table(studio):   
     chat.LIMITS.clear()
     assert limit_of(studio, cid) == 65536                                  # список не прочитан — запомненное
     state.DB.execute("DELETE FROM model_facts")
-    assert limit_of(studio, cid) == chat.CONTEXT["local-gemma-abl"] == 131072      # прежняя таблица
+    assert limit_of(studio, cid) == GATEWAY_CONTEXT_WINDOW
 
 
 def test_model_list_failure_is_cached_briefly_and_endpoint_change_clears_facts(studio):
@@ -66,7 +67,7 @@ def test_model_list_failure_is_cached_briefly_and_endpoint_change_clears_facts(s
     r = studio.c.patch(f"/api/connections/{gw}", json={"base_url": "http://10.77.1.16:4000", "token": studio.gw.TOKEN})
     assert r.status_code == 200, r.text
     assert state.DB.execute("SELECT 1 FROM model_facts WHERE connection_id = ?", (gw,)).fetchone() is None
-    assert limit_of(studio, cid) == chat.CONTEXT["local-gemma-abl"] and seen[-1] == "10.77.1.16"
+    assert limit_of(studio, cid) == GATEWAY_CONTEXT_WINDOW and seen[-1] == "10.77.1.16"
 
 
 def test_ratio_from_model_facts_scales_the_count(studio):                          # п. 31(а)

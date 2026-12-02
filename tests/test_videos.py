@@ -21,7 +21,7 @@ import media
 import state
 import videos
 from conftest import T0, add_connection, add_gateway, erase_history, make_user, signin
-from fakes import MP4, PNG_REAL, TOKEN, video_object
+from fakes import MP4, PNG_REAL, TOKEN, VIDEO_MODEL, configure_fake_gateway, video_object
 from image_upload import normalize_image
 
 PROMPT = "секретное движение: она оборачивается"
@@ -957,7 +957,7 @@ def test_repeat_and_more_variants_send_the_same_clip_with_new_seeds(studio, monk
     assert {(v["source_media_id"], v["prompt"], v["seconds"], v["quality"], v["smooth"]) for v in made} == {
         (first["source_media_id"], PROMPT, 7, "high", False)}
     forms_ = studio.gw.video_forms
-    assert [f[0] for f in forms_[1:]] == [{"model": videos.VIDEO_MODEL, "prompt": PROMPT, "seconds": "7",
+    assert [f[0] for f in forms_[1:]] == [{"model": VIDEO_MODEL, "prompt": PROMPT, "seconds": "7",
                                            "quality": "high", "smooth": "false", "seed": str(s)} for s in range(100, 104)]
     assert all(f[1] == forms_[0][1] for f in forms_[1:]) and media_rows() == 1
     # промпт придумал шлюз (столбец prompt — его) — повтор снова просит придумать; у строки без цепочки — так же
@@ -998,6 +998,7 @@ def test_repeat_uses_available_connection_after_group_access_is_revoked(studio):
         "sections": ["video"]})
     assert response.status_code == 201, response.text
     shared = response.json()["id"]
+    configure_fake_gateway(shared, None, ("video",))
     signin(studio, "member")
     first = create_video(studio, connection_id=str(shared), prompt=PROMPT)
     assert first.status_code == 201, first.text

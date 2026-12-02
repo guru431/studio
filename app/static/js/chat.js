@@ -1315,7 +1315,7 @@ function build(view, ctx) {
     // адрес подключения убран из списка администратора (`dropped`): ход ответит отказом
     const dropped = chat ? !!chat.chat.dropped : !!link?.connection.dropped;
     chipName.textContent = none ? tr("модель не выбрана") : deleted ? tr("подключение удалено — выберите модель")
-      : model || tr("модель по умолчанию");
+      : link?.model_labels?.[model] || model || tr("модель по умолчанию");
     chip.classList.toggle('off', none || deleted || dropped);
     const name = sid ? ['MCP', modelServer?.name].filter(Boolean).join(' · ') : link?.connection.name || '';
     connName.textContent = !dropped ? name : name ? tr("{0}: адрес убран из списка администратора", name)
@@ -2012,12 +2012,12 @@ function build(view, ctx) {
       return [[el('p', { class: 'muted small menu-note' }, tr("Нет отмеченных моделей — выберите в настройках раздела «Чат»"))], []];
     }
     const items = [];
-    const nodes = shown.map(({ connection: conn, models: ids }) => {
+    const nodes = shown.map(({ connection: conn, models: ids, model_labels: labels }) => {
       const name = shown.length > 1 ? el('p', { class: 'model-group-name', id: `model-group-${conn.id}` }, conn.name) : null;
       const group = el('div', { class: 'model-group', role: 'group', 'data-conn': String(conn.id),
         'aria-labelledby': name ? name.id : null }, name);
       for (const id of ids) {
-        const option = menuItem(id, { radio: true, checked: conn.id === now.connection_id && id === now.model,
+        const option = menuItem(labels?.[id] || id, { radio: true, checked: conn.id === now.connection_id && id === now.model,
           attrs: { class: 'model-option', 'data-conn': String(conn.id), 'data-model': id },
           onSelect: () => { close(true); choose(conn.id, id); } });
         items.push(option);

@@ -20,6 +20,7 @@ import math
 import chat
 import chat_tools
 import clock
+import model_options
 import sections
 import web
 
@@ -94,7 +95,8 @@ async def _rounds(task) -> "tuple[str | None, str]":
             task.tools = []
         specs = _specs(task) if rounds < chat_tools.PART_ROUNDS else []
         task.spec_size = chat.spec_tokens(specs, task.ratio)
-        payload = {**task.params, "model": task.model, "messages": task._request(bool(specs)), "stream": True}
+        payload = {**task.params, "model": model_options.api_id(task.conn, "chat", task.model),
+                   "messages": task._request(bool(specs)), "stream": True}
         if specs:
             payload |= {"tools": specs, "tool_choice": "auto"}
         if task.thinking is not None:

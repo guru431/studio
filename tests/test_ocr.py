@@ -179,7 +179,7 @@ def test_scan_recovers_a_dense_faded_page_without_changing_engines(studio, monke
     page, = page_rows(studio, sid)
     assert (page["n"], page["state"], page["detail"]) == (1, "done", None)
     first, second = [json.loads(r.content) for r in studio.gw.ocr_requests]
-    assert first["model"] == second["model"] == ocr.MODEL
+    assert first["model"] == second["model"] == "tencent/HunyuanOCR"
     image_floors = []
     for body, prompt in zip((first, second), (ocr.PROMPT, ocr.RETRY_PROMPT)):
         image_content, instruction = body["messages"][1]["content"]
@@ -289,6 +289,7 @@ def test_s06_reads_the_heading_crop_via_ocr_ru(studio):
                       "base_url": "http://10.77.1.15:4000", "token": studio.gw.TOKEN, "sections": ["ocr"]})
     assert r.status_code == 201
     cid = r.json()["id"]
+    assert studio.c.put(f"/api/sections/ocr/links/{cid}", json={"models": ["ocr-ru"]}).status_code == 200
     draft = "СЛУЖЕА БЕЗОПАСНОСТИ\nРОССИЙСКОЙ ФЕДЕРАЦИИ № 12345"
     fixed = draft.replace("СЛУЖЕА", "СЛУЖБА")
     studio.gw.ocr_replies = [(200, {"markdown": draft}), (200, {"markdown": fixed})]
@@ -656,6 +657,7 @@ def test_recognize_again_with_another_engine_makes_a_new_document(studio):
                                                 "base_url": "http://10.77.1.15:4000", "token": TOKEN, "sections": ["ocr"]})
     assert r.status_code == 201, r.text
     s06 = r.json()["id"]
+    assert studio.c.put(f"/api/sections/ocr/links/{s06}", json={"models": ["ocr-ru"]}).status_code == 200
     studio.gw.ocr_reply = {"markdown": "Текст s06", **answer(TEXT)}
     sid = post_files(studio, [("a.jpg", photo()), ("b.png", photo("PNG"))]).json()["id"]
     first = wait_ocr(studio, sid, {"done"})

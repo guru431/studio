@@ -9,20 +9,20 @@ import { message, tr } from './i18n.js';
  *
  * editConnection(host, base, initial, onSaved) — окно «Подключение»: `base` — '/api/connections'
  * своих или '/api/admin/users/<id>/connections' панели. */
-import { api } from './api.js';
+import { api, me } from './api.js';
 import { historyPairs, NAMES } from './sections-meta.js';
 import { button, el, field, openDialog, showError } from './ui.js';
 
 const KINDS = {
   openai: { label: tr("OpenAI-совместимый"), placeholder: tr("адрес API, https, оканчивается на /v1") },
-  srvllm: { label: tr("Шлюз srvllm"), placeholder: tr("адрес шлюза, http, IP и порт, без пути") },
-  s06: { label: tr("Шлюз s06 · Qwen, WhisperX, PaddleOCR"), placeholder: tr("адрес шлюза, IP и порт, без пути /v1") },
+  srvllm: { label: tr("Шлюз с API слотов"), placeholder: tr("адрес шлюза, http, IP и порт, без пути") },
+  s06: { label: tr("Шлюз с API сканов и речи"), placeholder: tr("адрес шлюза, IP и порт, без пути /v1") },
   cleaner: { label: tr("Cleaner (своя учётка Cleaner)"), placeholder: tr("адрес Cleaner, HTTPS, IP и порт, без пути") },
 };
 /** Разделы подключений (без «Агентов» и «Open WebUI» — модели им сообщают мост и сервер Open WebUI) в порядке рельса
  * и голосовой ввод. */
 export const SECTION_NAMES = { ...Object.fromEntries(historyPairs()), dictation: NAMES.dictation };
-/** Все разделы шлюза для галочки «Добавить во все разделы» (= connections.KINDS.srvllm и sections.S06_CATALOG,
+/** Все разделы шлюза для галочки «Добавить во все разделы» (= connections.KINDS.srvllm и connections.NATIVE_SECTIONS,
  * сверяет tests/test_connections.py). */
 export const GATEWAY_SECTIONS = {
   srvllm: ['chat', 'photo', 'video', 'speech', 'transcribe', 'ocr', 'translate', 'dictation'],
@@ -45,7 +45,10 @@ export function connectionForm(initial, { cleaner = false, offerCleaner = false,
     autocomplete: 'new-password', spellcheck: 'false', autocapitalize: 'none',
     placeholder: initial ? tr("не менять ({0})", message(initial.token_hint)) : tr("ключ API") });
   const cleanerNote = el('p', { class: 'muted small', hidden: true }, tr("Cleaner: только чат и перевод через сервер. Нужен ключ Cleaner с доступом к подключению и моделям; адрес должен разрешить администратор."));
-  const s06Note = el('p', { class: 'muted small', hidden: true }, tr("s06: чат и перевод Qwen, расшифровка WhisperX, сканы PaddleOCR и голосовой ввод. Озвучки и координат текста для перевода снимка у этого шлюза нет."));
+  const s06Note = el('p', { class: 'muted small', hidden: true },
+    tr("Поддерживает чат, перевод, сканы, расшифровку и голосовой ввод."));
+  const local = el('input', { type: 'checkbox', name: 'local_models', checked: !!initial?.local_models });
+  const localBox = me?.is_admin ? el('label', { class: 'check' }, local, tr("Все модели подключения работают локально")) : null;
   const all = el('input', { type: 'checkbox', name: 'everywhere', checked: !!everywhere });
   const allBox = el('label', { class: 'check', hidden: true }, all, tr("Добавить во все разделы этого шлюза"));
   const viaCleaner = el('input', { type: 'checkbox', name: 'via_cleaner' });
@@ -57,7 +60,7 @@ export function connectionForm(initial, { cleaner = false, offerCleaner = false,
     field(tr("Название"), name, 'name'), field(tr("Вид"), kind, 'kind'),
     field(tr("Адрес"), url, 'base_url'), addressNote,
     field(tr("Токен"), token, 'token'), offerCleaner ? viaCleanerBox : null,
-    cleanerNote, s06Note, everywhere === null ? null : allBox);
+    cleanerNote, s06Note, localBox, everywhere === null ? null : allBox);
   box.addEventListener('submit', (event) => event.preventDefault());
 
   kind.value = initial ? (initial.cleaner ? 'cleaner' : initial.s06 ? 's06' : initial.kind) : (cleaner ? 'cleaner' : 'openai');
@@ -85,6 +88,7 @@ export function connectionForm(initial, { cleaner = false, offerCleaner = false,
     value() {
       const out = { name: name.value.trim(), kind: ['cleaner', 's06'].includes(kind.value) ? 'openai' : kind.value,
         cleaner: kind.value === 'cleaner', s06: kind.value === 's06', base_url: url.value.trim() };
+      if (localBox) out.local_models = local.checked;
       if (!initial || token.value.trim()) out.token = token.value.trim();
       if (!viaCleanerBox.hidden && viaCleaner.checked) out.via_cleaner = true;
       return out;

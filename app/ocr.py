@@ -64,6 +64,7 @@ import exports
 import lock_policy
 import mcp_sections
 import media
+import model_options
 import operations
 import ocr_pdf
 import ocr_quality
@@ -75,8 +76,6 @@ import state
 import translate_spot
 import upstream
 
-MODEL = "tencent/HunyuanOCR"
-GATEWAY = {"hunyuan-ocr": MODEL}
 # Указание — дословно cleaner `_OCR_PROMPT` (из translate prompts/ocr_extract_hunyuan_v1.txt, проверено на корпусе)
 PROMPT = (
     "Extract all information from the document image and represent it as Markdown.\n"
@@ -199,15 +198,21 @@ def _layout_only(text: str) -> bool:
         for block in blocks)
 
 
-async def recognize(conn, png: bytes, prompt: str = PROMPT) -> str:
+async def recognize(conn, png: bytes, prompt: str = PROMPT, *, model: str | None = None) -> str:
     """Ответ модели на страницу: с PROMPT — Markdown, со своим указанием (`translate_spot`) — его формат."""
-    if conn.s06 and prompt != PROMPT:
-        raise OcrError("сканы через s06 распознаются без координат; для перевода снимка выберите HunyuanOCR")
+    if conn.s06 and prompt not in (PROMPT, RETRY_PROMPT):
+        raise OcrError("этот шлюз распознаёт сканы без координат; для перевода снимка выберите другую модель")
+    if model is None:
+        link = next((item for item in sections.links(conn.user_id, "ocr") if item.connection.id == conn.id), None)
+        if link is None or not link.models:
+            raise OcrError("выберите модель сканов")
+        model = link.models[0]
+    model = model_options.api_id(conn, "ocr", model)
     image = base64.b64encode(png).decode("ascii")
     if conn.s06:
-        body = {"model": "ocr-ru", "image": image}
+        body = {"model": model, "image": image}
     else:
-        body = {"model": MODEL, "temperature": 0, "max_tokens": MAX_TOKENS, "messages": [
+        body = {"model": model, "temperature": 0, "max_tokens": MAX_TOKENS, "messages": [
             {"role": "system", "content": ""},
             {"role": "user", "content": [
                 {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image}"}},
@@ -603,11 +608,12 @@ def _check(job: Job) -> None:
 async def _page_text(job: Job, png: bytes, prompt: str = PROMPT, *, wait: bool = True) -> str:
     """Страница через шлюз; 503 — ждать и повторять (отмена между попытками — сразу)."""
     waited_from = None
+    row = _row(job.user_id, job.id)
     while True:
         try:
             if cleaner_route.is_external(job.conn) and _private_scan(job.id):
                 raise OcrError(cleaner_route.OCR_PRIVATE)
-            return await recognize(job.conn, png, prompt)
+            return await recognize(job.conn, png, prompt, model=row["model"])
         except Busy:
             if not wait:
                 raise
