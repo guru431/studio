@@ -166,7 +166,8 @@ USAGE_MAX = 100_000_000          # токенов в поле `usage` ответ
 MS_MAX = 86_400_000              # его `gen_ms`, `total_ms` — не больше суток
 INTERRUPTED = "\n\n[прервано перезапуском студии]"
 # пометки обрезанного ответа: он — ошибка, в контекст следующих ходов не идёт (compose)
-CUT_LENGTH = "\n\n[ответ обрезан пределом длины модели]"
+CUT_LENGTH_REASON = "ответ обрезан пределом длины модели"
+CUT_LENGTH = f"\n\n[{CUT_LENGTH_REASON}]"
 CUT_SIZE = "\n\n[ответ обрезан: слишком длинный для студии]"
 CUT_TIME = f"\n\n[ответ обрезан: шёл дольше {STREAM_TOTAL_SEC // 60} минут]"
 #: ответ по частям (`run_part`, chat_parts.extend) живёт дольше обычного; часть — до STREAM_TOTAL_SEC (решение 15)
@@ -2118,27 +2119,49 @@ class StreamTask:
         log.info("чат %s: ответ %s — шаг %s: %s", self.chat_id[:8], self.message_id[:8], step["kind"],
                  "ошибка" if "error" in step else "заметка" if "note" in step else "ok")
 
+    async def _read_mcp_model(self) -> str | None:
+        try:
+            async with asyncio.timeout(STREAM_TOTAL_SEC):
+                for attempt in range(LENGTH_RETRIES + 1):
+                    messages = await fill_photos(self.chat_id, self.user_id, self.messages)
+                    text, ending, usage = await mcp_sections.ask_chat(
+                        self.user_id, self.mcp_model_sid, self.model, messages,
+                        attachment_server=self.mcp_attachment_server, sampling=self.sampling, continuing=attempt > 0)
+                    for key, value in _usage_of(usage).items():
+                        self.usage[key] = self.usage.get(key, 0) + value
+                    remaining = ANSWER_MAX - len(self.content)
+                    if len(text) > remaining:
+                        self._delta(mcp_sections.clean_text(text, remaining) + CUT_SIZE)
+                        return "Ответ слишком длинный"
+                    text = mcp_sections.clean_text(text, remaining)
+                    if text:
+                        self._delta(text)
+                    if ending != "length":
+                        if text.strip():
+                            return None
+                        if not self.content.strip():
+                            return NO_ANSWER
+                        break
+                    if attempt < LENGTH_RETRIES:
+                        self._continue(text)
+                self._delta(CUT_LENGTH)
+                return CUT_LENGTH_REASON
+        except HTTPException as exc:
+            return exc.detail["message"]
+        except TimeoutError:
+            return self._cut_time()
+        except OSError as exc:
+            log.warning("чат %s: вложение не прочиталось (%s)", self.chat_id[:8], type(exc).__name__)
+            return STORAGE
+        finally:
+            self._recovery(None)
+
     async def _read(self) -> str | None:
         """Инструменты выбранных MCP (mcp_client.Tools.discover), затем ответ модели. Сервер, что не ответил, —
         шаг-ошибка с его именем (событие `tool` с `skipped`: страница перечитает ответ, не крутя плашку); ответ
         идёт с остальными инструментами."""
         if self.mcp_model_sid is not None:
-            try:
-                async with asyncio.timeout(STREAM_TOTAL_SEC):
-                    messages = await fill_photos(self.chat_id, self.user_id, self.messages)
-                    text = await mcp_sections.ask_chat(self.user_id, self.mcp_model_sid, self.model, messages,
-                                                       attachment_server=self.mcp_attachment_server, sampling=self.sampling)
-            except HTTPException as exc:
-                return exc.detail["message"]
-            except TimeoutError:
-                return self._cut_time()
-            except OSError as exc:
-                log.warning("чат %s: вложение не прочиталось (%s)", self.chat_id[:8], type(exc).__name__)
-                return STORAGE
-            if not text:
-                return NO_ANSWER
-            self._delta(mcp_sections.clean_text(text, ANSWER_MAX) + (CUT_SIZE if len(text) > ANSWER_MAX else ""))
-            return "Ответ слишком длинный" if len(text) > ANSWER_MAX else None
+            return await self._read_mcp_model()
         self.mcp = mcp_client.Tools(self.user_id, self.chat_id, self.mcp_ids, explicit=self.mcp_explicit,
                                     conn=self.conn, model=self.model)
         row = state.DB.execute("SELECT protected_used FROM chats WHERE id = ?", (self.chat_id,)).fetchone()
@@ -2315,7 +2338,7 @@ class StreamTask:
             ending = "length"
         if ending == "length":
             self.content += CUT_LENGTH
-            return "ответ обрезан пределом длины модели"
+            return CUT_LENGTH_REASON
         return None
 
     async def _await_scans(self) -> str | None:
