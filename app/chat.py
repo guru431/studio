@@ -642,6 +642,8 @@ def _message_out(row, atts: list, views: dict | None = None, pending: dict | Non
         out["pending"] = pending[row["id"]]
     if live and live.recovery:
         out["recovery"] = live.recovery
+    if live and live.reported_tokens is not None:
+        out["turn_tokens"] = live.reported_tokens
     return out
 
 
@@ -1392,6 +1394,7 @@ class StreamTask:
     compacted: bool = False
     #: токены ответа `{in, out, cached, reasoning}` — сумма по кругам с инструментами (служебные круги не входят)
     usage: dict = field(default_factory=dict)
+    reported_tokens: int | None = None  # накопленный расход вместе с текущим кругом (событие SSE `usage`)
     gen_sec: float | None = None     # время генерации: по кругам от первого фрагмента до конца потока; не было — None
     spent_ms: int = 0                # время хода до паузы (продолжение прибавляет своё; ожидание человека не в счёт)
     began: float = field(default_factory=lambda: clock.NOW())
@@ -1410,6 +1413,13 @@ class StreamTask:
         return {"usage": self.usage or None,
                 "gen_ms": None if self.gen_sec is None else round(self.gen_sec * 1000),
                 "total_ms": self.spent_ms + round((clock.NOW() - self.began) * 1000)}
+
+    def _report_tokens(self, usage: dict) -> None:
+        if "in" in usage and "out" in usage:
+            total = sum(self.usage.get(key, 0) + usage[key] for key in ("in", "out"))
+            if self.reported_tokens is None or total > self.reported_tokens:
+                self.reported_tokens = total
+                self.put("usage", {"tokens": total})
 
     def waited(self) -> "float | None":
         """Секунды ожидания карты для страницы; не ждём — None."""
@@ -1702,7 +1712,9 @@ class StreamTask:
                         words = error.get("message") if isinstance(error, dict) else error
                         return f"модель прервала ответ: {str(words)[:300]}", None, [], text
                     if isinstance(chunk.get("usage"), dict):    # vLLM — отдельным куском, иные шлюзы — в каждом
-                        usage = _usage_of(chunk["usage"]) or usage
+                        usage = {**usage, **_usage_of(chunk["usage"])}
+                        if not silent:
+                            self._report_tokens(usage)
                     for choice in chunk.get("choices") or []:
                         if not isinstance(choice, dict):
                             continue
@@ -2167,7 +2179,9 @@ class StreamTask:
             return STORAGE, None, [], ""
         text = _sane(text)
         if not silent:
-            for key, value in _usage_of(usage).items():
+            spent = _usage_of(usage)
+            self._report_tokens(spent)
+            for key, value in spent.items():
                 self.usage[key] = self.usage.get(key, 0) + value
         thought = reply.get("reasoning_content") or reply.get("reasoning")
         if isinstance(thought, str):
@@ -2611,7 +2625,7 @@ async def _events(st: StreamTask, user_message_id: str, digest: "str | None" = N
             yield _sse("ocr", data)
         elif kind == "wait":
             yield _sse("wait", data if data is not None else {})
-        elif kind in ("replace", "cleaner", "pending", "todo", "recovery"):
+        elif kind in ("replace", "cleaner", "pending", "todo", "recovery", "usage"):
             yield _sse(kind, data)
         elif kind == "part":                         # часть ответа (chat_parts): {n, title, state[, ms]}
             yield _sse(kind, data)

@@ -37,6 +37,11 @@ export function usageOf(raw) {
   return Object.keys(out).length ? out : null;
 }
 
+export function totalOf(usage) {
+  return Number.isSafeInteger(usage?.in) && usage.in >= 0 && Number.isSafeInteger(usage?.out) && usage.out >= 0
+    ? usage.in + usage.out : null;
+}
+
 /** Скорость ответа, ток/с целым: выходные токены на время генерации; чисел нет — null. */
 export function speedOf(message) {
   const out = message?.usage?.out;

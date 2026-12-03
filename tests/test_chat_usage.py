@@ -38,6 +38,7 @@ def test_usage_and_timings_are_stored_and_sent(studio, no_pings):
     sent = studio.gw.chat_requests[0]
     assert sent["stream_options"] == {"include_usage": True}
     want = {"usage": {"in": 1200, "out": 50, "cached": 1000, "reasoning": 7}, "gen_ms": 2500, "total_ms": 3500}
+    assert events[-2] == ("usage", {"tokens": 1250})
     assert events[-1] == ("done", {"status": "done"} | want)
     user, answer = messages(studio, cid)
     assert {k: answer[k] for k in want} == want and (user["usage"], user["gen_ms"], user["total_ms"]) == (None,) * 3
@@ -103,7 +104,9 @@ def test_usage_does_not_retry_when_an_unrelated_error_echoes_the_request(studio)
 def test_usage_sums_the_rounds_of_one_answer(studio):
     cid = web_chat(studio); studio.gw.chat_usage = {"prompt_tokens": 100, "completion_tokens": 10}
     studio.gw.chat_script = [{"tool_calls": [call("web_search", query="q")]}, ["Готово."]]
-    assert sse(turn(studio, cid), metrics=True)[-1][1]["usage"] == {"in": 200, "out": 20}
+    events = sse(turn(studio, cid), metrics=True)
+    assert [data["tokens"] for kind, data in events if kind == "usage"] == [110, 220]
+    assert events[-1][1]["usage"] == {"in": 200, "out": 20}
     assert ratios() == 0                                                                # 100 токенов < 500
 
 

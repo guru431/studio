@@ -663,6 +663,7 @@ class AcpRunner(Runner):
                     result = await prompt
                     spent = usage(result.get('usage'))
                     if spent:
+                        self._add_turn_tokens(t, spent.get('total'))
                         t.context = t.context or {}
                         previous = t.context.get('usage', {})
                         t.context['usage'] = {k: previous.get(k, 0) + v for k, v in spent.items()}

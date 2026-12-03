@@ -44,6 +44,10 @@ def test_status_bar_shows_stages_and_fits(browser, live, width, lang):
     live.add_user(login)
     mobile = width == 320
     live.gw.chat_hold = True
+    live.gw.chat_usage = {"prompt_tokens": 100, "completion_tokens": 5}
+    metrics = "document.querySelector('#chat-turn-metrics')"
+    rate = 'tok/s' if lang == 'en' else 'ток/с'
+    counted = '105 tokens reported' if lang == 'en' else 'Учтено 105 ток.'
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), *go("settings"),
             ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(mobile),
@@ -51,6 +55,7 @@ def test_status_bar_shows_stages_and_fits(browser, live, width, lang):
             ("eval", "idle", STAGE),
             ("type", "#chat-input", "Hello"), ("press", "Enter"),
             ("wait", f"{ACTIVITY}.dataset.stage === 'write'"),
+            ("wait", f"{metrics}.textContent.includes('{rate}') && {metrics}.textContent.includes('≈')"),
             ("eval", "writing", STAGE),
             ("eval", "place", f"""(() => {{ const bar = {BAR};
               const after = document.querySelector('#messages').compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING;
@@ -64,6 +69,7 @@ def test_status_bar_shows_stages_and_fits(browser, live, width, lang):
     r2 = browser.drive(live.url + "/", [("wait", READY),
         ("eval", "go", f"location.hash = '#/chat/{r['values']['cid']}'"),
         ("wait", f"{ANSWERED} && {ACTIVITY}.dataset.stage === 'idle'"),
+        ("wait", f"{metrics}.textContent === '{counted}'"),
         ("eval", "done", f"{ACTIVITY}.dataset.state"), ("eval", "fits", FITS)],
         width=width, mobile=mobile, init=EN if lang == "en" else None)
     assert not r2.get("failed"), r2
@@ -516,7 +522,8 @@ def test_direct_answer_reports_usage_and_survives_a_gateway_without_it(browser, 
             ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(),
             ("wait", "document.querySelector('#model-chip').textContent.includes('cloud-chat')"),
             ("type", "#chat-input", "Первый"), ("press", "Enter"),
-            ("wait", ANSWERED), ("eval", "saved", SAVED_NUMBERS)])
+            ("wait", ANSWERED), ("eval", "saved", SAVED_NUMBERS),
+            ("wait", "document.querySelector('#chat-turn-metrics').textContent === 'Учтено 17 ток.'")])
         assert not r.get("failed"), r
         assert live.cloud.chat_requests[-1]["stream_options"] == {"include_usage": True}
         live.cloud.reject_usage = True
@@ -525,6 +532,7 @@ def test_direct_answer_reports_usage_and_survives_a_gateway_without_it(browser, 
             ("wait", f"{ANSWERED} && document.querySelectorAll('#messages .msg').length === 2"),
             ("type", "#chat-input", "Второй"), ("press", "Enter"),
             ("wait", f"{ANSWERED} && document.querySelectorAll('#messages .msg').length === 4"),
+            ("wait", "document.querySelector('#chat-turn-metrics').textContent.endsWith('ток. текста')"),
             ("eval", "second", SAVED_NUMBERS),
             ("type", "#chat-input", "Третий"), ("press", "Enter"),
             ("wait", f"{ANSWERED} && document.querySelectorAll('#messages .msg').length === 6")])

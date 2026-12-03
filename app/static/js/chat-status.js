@@ -7,6 +7,8 @@ import { el, withCard } from './ui.js';
 import { icon } from './icons.js';
 import { popupPanel } from './menu.js';
 import { statusActions } from './status-bar.js';
+import { turnMetrics } from './turn-metrics.js';
+import { totalOf } from './chat-usage.js';
 
 export const SILENCE_MS = 10000;
 const QUIET = ['tool', 'think', 'write', 'load', 'wait'];   // у них тишина — признак, у карты и скана — нет
@@ -125,6 +127,9 @@ export function chatStatus(host, { ring, job, last, local, stepNode, stats, file
   const actions = el('div', { class: 'code-chat-actions' }, ...buttons, ...(parts ? [parts.node] : []), filesButton, statsButton);
   const fixed = el('div', { class: 'code-status-fixed' }, toolsButton, ring);
   const bar = el('div', { class: 'code-status-bar chat-status-bar' });
+  const metrics = turnMetrics('chat-turn-metrics');
+  let measured = null;
+  let measuring = false;
   const controls = statusActions(host, bar, activity, actions, fixed, { id: 'chat-status' });
   const remote = { id: null, stageKey: null, stageAt: 0 };   // стадия ответа, который читает не эта вкладка
   let steps = [];
@@ -142,7 +147,7 @@ export function chatStatus(host, { ring, job, last, local, stepNode, stats, file
   toolsPanel.addEventListener('beforetoggle', (event) => { if (event.newState === 'open') paintSteps(); });
 
   return {
-    bar,
+    bar, metrics: metrics.node,
     paint() {
       const now = Date.now();
       const current = job();
@@ -163,6 +168,15 @@ export function chatStatus(host, { ring, job, last, local, stepNode, stats, file
       activity.dataset.state = stage?.state || 'idle';
       parts?.paint(m);
       const going = ongoing(current, m) ? m : null;
+      const changed = measured !== m && (m?.id == null || m.id !== measured?.id);
+      if (changed || (going && !measuring)) {
+        metrics.start(going ? going.content : '');
+      }
+      measured = m;
+      if (going || (measuring && !changed)) metrics.update(m?.content?.length || 0, !!going && !!current);
+      measuring = !!going;
+      if (!going) metrics.pause();
+      metrics.report(current?.turnTokens ?? totalOf(current?.usage) ?? m?.turn_tokens ?? totalOf(m?.usage));
       steps = going ? answerSteps(going) : [];
       steps = steps.filter((s) => !s?.auto);      // шаг автоматического блока «Знаний» — не вызов инструмента
       toolsCount.textContent = String(steps.length);
@@ -187,6 +201,7 @@ export function chatStatus(host, { ring, job, last, local, stepNode, stats, file
       filesButton.hidden = !n;
     },
     unmount() {
+      metrics.pause();
       toolsPopup.close();
       toolsPanel.remove();
       controls.unmount();

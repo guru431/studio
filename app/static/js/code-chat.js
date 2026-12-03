@@ -46,6 +46,7 @@ import { renderMarkdown, renderMarkdownInto, renderNodesInto } from './markdown.
 import { readSSE } from './sse.js';
 import { el, focusDesktop, words } from './ui.js';
 import { usageView } from './code-usage.js';
+import { turnMetrics } from './turn-metrics.js';
 import { contextView } from './code-context.js';
 import { changeView } from './code-diff.js';
 import { progressView } from './code-progress.js';
@@ -350,6 +351,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   actions.append(reloadButton);
   const statusFixed = el('div', { class: 'code-status-fixed' }, context.cacheButton, contextBox, usage.button);
   const statusBar = el('div', { class: 'code-status-bar' });
+  const metrics = turnMetrics('code-turn-metrics');
   const field = fieldBox(text, { fold: true });
   const attachments = el('div', { id: 'code-images', class: 'code-images' });
   const picker = el('input', { type: 'file', id: 'code-image-input',
@@ -511,7 +513,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const askObserver = new MutationObserver(paintAskPin);
   askObserver.observe(feed, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
   host.append(el('div', { class: 'code-chat-history' }, scroller, nav.node),
-    el('div', { class: 'code-compose-area' }, status, defaultsNotice, sessionNotice, writerNotice, askPin, statusBar, form));
+    el('div', { class: 'code-compose-area' }, status, defaultsNotice, sessionNotice, writerNotice, askPin, statusBar, metrics.node, form));
   const find = findView(host, { scroller, feed, earlier: () => loadEarlier(), hasEarlier: () => start > 0 });
   actions.append(find.button);
   const queueHost = el('div', { hidden: true });
@@ -984,6 +986,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
 
   function setRunning(value) {
     running = value;
+    if (!value) metrics.pause();
     stop.hidden = !value;
     host.dataset.running = value ? '1' : '0';
     updateControls();
@@ -1322,6 +1325,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   function finish(data) {
     historyCache.delete(historyKey);
     context.turnDone(data);
+    metrics.report(data.turn_tokens);
     for (const item of Array.isArray(data.unsent) ? data.unsent : []) {
       unsentFollowups.add(item.id);
       const queued = queuedInputs.get(draftKey)?.get(item.id);
@@ -1393,6 +1397,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       case 'turn':
         foreign = false;
         writerNotice.hidden = true;
+        metrics.start();
         setRunning(true);
         activeTools.clear();
         paintActivity('thinking');
@@ -1417,6 +1422,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         setRunning(true);
         activeTools.clear();
         context.turnLost();
+        metrics.start(data.text, data.turn_tokens);
         const t = current();
         if (data.settings) acceptSettings(data.settings);
         paintContext(data.context);
@@ -1488,12 +1494,14 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         acceptSettings(data);
         return false;
       case 'context':
+        metrics.report(data.turn_tokens);
         paintContext(data);
         return false;
       case 'text': {
         paintActivity(turn?.asks.querySelector('.code-ask') ? 'waiting' : 'responding');
         const t = current();
         const delta = typeof data.text === 'string' ? data.text : '';
+        metrics.append(delta);
         if (!t.view.active || (data.block && t.view.active.block && t.view.active.block !== data.block)) {
           paintText(true);
           const segment = textSegment('', data.block, data.phase);
@@ -1587,6 +1595,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   function drop() {
     if (controller) controller.abort();
     controller = null;
+    metrics.pause();
   }
 
   function take() {
@@ -1628,6 +1637,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     }
     if (controller === own) controller = null;
     if (!ended && alive && !own.signal.aborted) {
+      metrics.pause();
       refreshAfterFailure();
       later(AGAIN_MS);
     }
@@ -2145,6 +2155,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       for (const event of ['pointerdown', 'wheel', 'keydown']) workspace?.removeEventListener(event, interacted);
       feedObserver.disconnect();
       if (!sending) drop();      // «Отправить» оборвёт поток сам, сняв черновик принятого хода
+      else metrics.pause();
       clearTimeout(retry);
       clearTimeout(paintTimer);
       clearTimeout(claimTimer);
