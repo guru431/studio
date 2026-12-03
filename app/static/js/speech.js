@@ -139,12 +139,10 @@ function build(view, ctx) {
     placeholder: tr("Текст, который нужно озвучить") });
   const count = el('span', { id: 'speech-count', class: 'muted small' }, `0 / ${grouped(LONG_MAX)}`);
   const over = el('p', { class: 'error small', id: 'speech-over', 'aria-live': 'polite', hidden: true });
-  const modelPick = el('select', { class: 'chip', id: 'chip-model', 'aria-label': tr("Модель") });
+  const modelPick = el('select', { id: 'chip-model', hidden: true });
   const mcpModelPick = el('select', { class: 'chip', id: 'chip-mcp-model', 'aria-label': tr("Модель") });
   // выборы — «как у Агентов» (picker.js): select остаётся под кнопкой и хранит значение; голос сервиса — поле в рамке чипа
-  const modelView = picker(view, tr("Модель"), modelPick);
-  const mcpModelView = picker(view, tr("Модель"), mcpModelPick);
-  mcpModelView.wrap.hidden = true;
+  mcpModelPick.hidden = true;
   let voiceView = null;          // выбор голоса-образца: пересоздаётся вместе с select #chip-voice
   // язык озвучки шлюза (Qwen3-TTS, F5-TTS); названия языков — на самих языках
   const langPick = el('select', { class: 'chip', id: 'chip-language', 'aria-label': tr("Язык озвучки") },
@@ -165,9 +163,10 @@ function build(view, ctx) {
     'aria-label': fileLabel }, icon('clip'));
   const mcp = sectionMcp('speech', { native: !ctx.hint, fields: ['text', 'voice', 'model', 'engine', 'reference_text', 'language'],
     onChange: paintMcp, onBusy: paintBusy });
+  mcp.bindMcpModel(mcpModelPick);
   const textBox = fieldBox(text, { fit: true, attach });
   const form = el('form', { class: 'composer', id: 'speech-composer', hidden: !!ctx.hint }, editNote, textBox.box, textFile, textBox.error, over, hint,
-    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, mcp.control, modelView.wrap, mcpModelView.wrap,
+    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, mcp.control, modelPick, mcpModelPick,
       voiceBox, addVoice, langView.wrap, mcp.fields, count, cancelEdit), go));
   const nativeHint = ctx.hint?.('hint-bar');
   const root = el('div', { class: 'speech' }, head, feed.node, error, mcp.output, nativeHint || form, selection.bar);
@@ -285,8 +284,7 @@ function build(view, ctx) {
 
   /** Подписи выборов после программной смены значения, опций или видимости select. */
   function syncPicks() {
-    modelView.sync();
-    mcpModelView.sync();
+    mcp.syncModels();
     voiceView?.sync();
     langView.sync();
   }
@@ -312,14 +310,12 @@ function build(view, ctx) {
       if (active && !form.parentNode) nativeHint.after(form);
     }
     const schema = mcp.argument('model');
-    const choices = schemaLimits(schema)?.enum?.filter(id => typeof id === 'string') || [];
+    const choices = mcp.models();
     const previous = mcpModelPick.value;
     mcpModelPick.replaceChildren(...(choices.length ? [sourceOptions('MCP', mcp.source,
       choices.map(id => el('option', { value: id }, modelLabel(id))))] : []));
     if (choices.includes(previous)) mcpModelPick.value = previous;
-    else if (choices.includes(schema?.default)) mcpModelPick.value = schema.default;
-    mcpModelView.wrap.hidden = !choices.length;
-    modelView.wrap.hidden = !modelPick.options.length || active;
+    else if (choices.includes(schema?.const ?? schema?.default)) mcpModelPick.value = schema.const ?? schema.default;
     paintVoice();
     paintView();
   }
@@ -353,6 +349,7 @@ function build(view, ctx) {
         el('option', { value: `${c.id}:${m}` }, model_labels?.[m] || modelLabel(m)));
       modelPick.replaceChildren(...options);
       if (section.default) modelPick.value = `${section.default.connection_id}:${section.default.model}`;
+      mcp.bindApiSelect(modelPick);
       paintMcp();
     } catch (err) {
       error.textContent = words(err);

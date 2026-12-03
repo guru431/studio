@@ -46,8 +46,8 @@ def test_status_bar_shows_stages_and_fits(browser, live, width, lang):
     live.gw.chat_hold = True
     live.gw.chat_script = [{"text": live.gw.chat_reply, "usage": {"prompt_tokens": 100, "completion_tokens": 5}}]
     metrics = "document.querySelector('#chat-turn-metrics')"
-    rate = 'tok/s' if lang == 'en' else 'ток/с'
-    counted = 'Used 105 / 105 tokens' if lang == 'en' else 'Использовано 105 / 105 ток.'
+    rate = 'tok/s' if lang == 'en' else 'т/с'
+    counted = 'Tokens: 105 (105)' if lang == 'en' else 'Токены: 105 (105)'
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), *go("settings"),
             ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(mobile),
@@ -56,6 +56,9 @@ def test_status_bar_shows_stages_and_fits(browser, live, width, lang):
             ("type", "#chat-input", "Hello"), ("press", "Enter"),
             ("wait", f"{ACTIVITY}.dataset.stage === 'write'"),
             ("wait", f"{metrics}.textContent.includes('{rate}') && {metrics}.textContent.includes('≈')"),
+            ("eval", "right", f"""(() => {{ const node = {metrics}, range = document.createRange();
+              range.selectNodeContents(node);
+              return Math.abs(range.getBoundingClientRect().right - node.getBoundingClientRect().right) < 2; }})()"""),
             ("eval", "writing", STAGE),
             ("eval", "place", f"""(() => {{ const bar = {BAR};
               const after = document.querySelector('#messages').compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING;
@@ -77,7 +80,7 @@ def test_status_bar_shows_stages_and_fits(browser, live, width, lang):
     v = r["values"]
     assert v["idle"] == ["idle", "idle"] and v["writing"] == ["write", "responding"]
     assert v["place"] is True and r2["values"]["done"] == "idle"
-    assert v["fits"] is True and r2["values"]["fits"] is True
+    assert v["fits"] is True and v["right"] is True and r2["values"]["fits"] is True
     assert not problems(r) and not problems(r2), (r.get("log"), r2.get("log"))
 
 
@@ -119,7 +122,7 @@ def test_full_english_status_at_320_keeps_parts_live_in_the_agent_order(browser,
     v = r["values"]
     assert {"Parts: 0 of 1", "Conversation files: 2", "Statistics", "Tool calls: 1"} <= set(v["labels"])
     assert v["order"] == ["chat-parts", "chat-tools", "chat-files-open", "chat-cache", "ctx-meter", "chat-stats-open"]
-    assert v["tokens"] == "Used 10 / 38 tokens"
+    assert v["tokens"] == "Tokens: 10 (38)"
     assert any(label and label.startswith("Context ~25%") for label in v["labels"])
     assert v["fit"] and v["result"] == "Here is the result"
     assert not problems(r), problems(r)
@@ -534,7 +537,7 @@ def test_direct_answer_reports_usage_and_survives_a_gateway_without_it(browser, 
             ("wait", "document.querySelector('#model-chip').textContent.includes('cloud-chat')"),
             ("type", "#chat-input", "Первый"), ("press", "Enter"),
             ("wait", ANSWERED), ("eval", "saved", SAVED_NUMBERS),
-            ("wait", "document.querySelector('#chat-turn-metrics').textContent.endsWith('Использовано 17 / 17 ток.')")])
+            ("wait", "document.querySelector('#chat-turn-metrics').textContent.endsWith('Токены: 17 (17)')")])
         assert not r.get("failed"), r
         assert live.cloud.chat_requests[-1]["stream_options"] == {"include_usage": True}
         live.cloud.reject_usage = True
@@ -543,7 +546,7 @@ def test_direct_answer_reports_usage_and_survives_a_gateway_without_it(browser, 
             ("wait", f"{ANSWERED} && document.querySelectorAll('#messages .msg').length === 2"),
             ("type", "#chat-input", "Второй"), ("press", "Enter"),
             ("wait", f"{ANSWERED} && document.querySelectorAll('#messages .msg').length === 4"),
-            ("wait", "document.querySelector('#chat-turn-metrics').textContent.includes('Использовано ≈')"),
+            ("wait", "document.querySelector('#chat-turn-metrics').textContent.includes('Токены: ≈')"),
             ("eval", "second", SAVED_NUMBERS),
             ("type", "#chat-input", "Третий"), ("press", "Enter"),
             ("wait", f"{ANSWERED} && document.querySelectorAll('#messages .msg').length === 6")])

@@ -120,7 +120,7 @@ import { kick } from './jobs.js';
 import { renderMarkdown, renderMarkdownInto } from './markdown.js';
 import { saveMedia } from './save.js';
 import { CORS } from './settings.js';
-import { sourceTitle } from './models.js';
+import { orderSourceGroups, sourceKey, sourceTitle } from './models.js';
 import { modelGroup } from './picker.js';
 import { readSSE } from './sse.js';
 import { chatList } from './chat-list.js';
@@ -2032,14 +2032,12 @@ function build(view, ctx) {
     if (!shown.length && !mcpModelServers.length) {
       return [[el('p', { class: 'muted small menu-note' }, tr("Нет отмеченных моделей — выберите в настройках раздела «Чат»"))], []];
     }
-    const items = [];
-    const nodes = shown.map(({ connection: conn, models: ids, model_labels: labels }) => {
+    const groups = shown.map(({ connection: conn, models: ids, model_labels: labels }) => {
       const options = ids.map(id =>
         menuItem(labels?.[id] || id, { radio: true, checked: conn.id === now.connection_id && id === now.model,
           attrs: { class: 'model-option', 'data-conn': String(conn.id), 'data-model': id },
           onSelect: () => { close(true); choose(conn.id, id); } }));
-      items.push(...options);
-      return modelGroup(sourceTitle('API', conn), options, { 'data-conn': String(conn.id) });
+      return { key: sourceKey('API', conn.id), options, title: sourceTitle('API', conn), attrs: { 'data-conn': String(conn.id) } };
     });
     if (!chat?.chat.routed && !chat?.chat.cleaner) {
       for (const server of mcpModelServers) {
@@ -2047,11 +2045,11 @@ function build(view, ctx) {
           menuItem(id, { radio: true, checked: server.id === now.mcp_model_sid && id === now.model,
             attrs: { class: 'model-option', 'data-mcp': String(server.id), 'data-model': id },
             onSelect: () => { close(true); choose(null, id, server.id); } }));
-        items.push(...options);
-        nodes.push(modelGroup(sourceTitle('MCP', server), options));
+        groups.push({ key: sourceKey('MCP', server.id), options, title: sourceTitle('MCP', server) });
       }
     }
-    return [nodes, items];
+    const ordered = orderSourceGroups(groups);
+    return [ordered.map(({ title, options, attrs }) => modelGroup(title, options, attrs)), ordered.flatMap(group => group.options)];
   }
 
   async function choose(connId, model, sid) {

@@ -20,10 +20,12 @@ export function modelGroup(title, items, attrs = {}) {
 
 /** Пункты меню одного select: выбор пишет значение и шлёт change, как родной select. */
 function optionItems(select, close) {
+  const groupedModels = select.querySelector('[data-model-source]');
   return [...select.options].map(option => {
     const namedEffort = select.id === 'code-effort' && EFFORT_NAMES[option.value];
-    const title = option.value === '' ? tr("По умолчанию") : namedEffort || option.textContent;
-    const detail = option.value === '' ? option.textContent : namedEffort ? option.value : '';
+    const showDefault = option.value === '' && !groupedModels;
+    const title = showDefault ? tr("По умолчанию") : namedEffort || option.textContent;
+    const detail = showDefault ? option.textContent : namedEffort ? option.value : '';
     const item = el('button', { type: 'button', class: 'pick-option', role: 'menuitemradio',
       'aria-checked': String(option.selected), tabindex: '-1', disabled: option.disabled },
     el('span', { class: 'pick-option-text' }, el('span', {}, title),
@@ -41,7 +43,7 @@ function optionItems(select, close) {
 
 /** picker(host, label, select) → { wrap, trigger, sync(), unmount() }: wrap — обёртка .pick (кнопка и select),
  *  меню — в host; sync() перерисовывает подпись после программной смены значения, опций или disabled. */
-export function picker(host, label, select) {
+export function picker(host, label, select, { fill, display } = {}) {
   const value = el('span', { class: 'pick-value', 'aria-hidden': 'true' });
   const trigger = el('button', { type: 'button', class: 'pick-trigger', id: `${select.id}-pick`,
     'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-controls': `${select.id}-menu` }, value);
@@ -53,6 +55,7 @@ export function picker(host, label, select) {
     role: 'menu', 'aria-label': label });
   host.append(menu);
   const popup = popupMenu(trigger, menu, { side: 'above', blocked: () => select.disabled || wrap.hidden, fill: close => {
+    if (fill) return fill(close);
     const items = optionItems(select, close);
     let index = 0;
     const nodes = [...select.children].flatMap(option => {
@@ -67,7 +70,7 @@ export function picker(host, label, select) {
     return [nodes, items];
   } });
   const sync = () => {
-    value.textContent = shown(select);
+    value.textContent = display?.() || shown(select);
     const option = select.selectedOptions[0];
     const source = option?.parentElement;
     trigger.title = `${label}: ${value.textContent}`;

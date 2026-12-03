@@ -230,15 +230,12 @@ def test_mcp_requiring_a_voice_sample_offers_to_add_it_in_speech(browser, live, 
     assert not problems(result), result.get('log')
 
 
-def test_scan_model_choice_hides_while_an_mcp_tool_is_chosen(browser, live, monkeypatch):
-    """Два движка «Сканов» — выбор модели виден; выбран инструмент MCP — скрыт (на него не влияет), «Студия» — снова виден."""
+def test_scan_model_menu_switches_between_api_and_mcp(browser, live, monkeypatch):
+    """Модели API и MCP выбираются в одном меню сканов."""
     from fakes import TOKEN as GW_TOKEN
     login = 'mcp-ocr-model'
     live.add_user(login)
     service(live.gw, uploads=True, monkeypatch=monkeypatch)
-    shown = "!document.querySelector('#ocr-model').closest('.pick').hidden"
-    pick = lambda value: ('eval', 'pick', "(() => { const s = document.querySelector('#section-mcp-tool');"
-                          f"s.value = {value}; s.dispatchEvent(new Event('change', {{ bubbles: true }})); }})()")
     result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), add_gateway(),
         ('eval', 's06', f"""(async () => {{ const m = {API};
           await m.api('POST', '/api/connections', {{ name: 's06', kind: 'openai', s06: true,
@@ -248,13 +245,15 @@ def test_scan_model_choice_hides_while_an_mcp_tool_is_chosen(browser, live, monk
         ('type', '#mcp-token', TOKEN), ('click', '#mcp-save'),
         ('wait', "!document.querySelector('#mcp-editor') && document.querySelector('#mcp-servers [data-mcp-id]')"),
         ('eval', 'ocr', "location.hash='#/ocr'"),
-        ('wait', "document.querySelector('#ocr-model option:nth-child(2)')"
+        ('wait', "document.querySelector('#ocr-model option')"
                  " && document.querySelector('#section-mcp-tool option[value$=\":document_read\"]')"),
-        ('eval', 'native', shown),
-        pick("[...s.options].find(o => o.value.endsWith(':document_read')).value"), ('eval', 'mcp', shown),
-        pick("''"), ('eval', 'back', shown)], width=1280)
+        ('click', '#section-mcp-tool-pick'), ('click', '#section-mcp-tool-menu [data-mcp-tool$=":document_read"]'),
+        ('eval', 'mcp', "document.querySelector('#section-mcp-tool').value"),
+        ('click', '#section-mcp-tool-pick'), ('click', '#section-mcp-tool-menu [data-api-model]'),
+        ('eval', 'native', "document.querySelector('#section-mcp-tool').value"),
+        ('eval', 'single', "document.querySelector('#ocr-model').hidden && !document.querySelector('#section-mcp-tool-pick').closest('.pick').hidden")], width=1280)
     assert not result.get('failed'), result
-    assert result['values']['native'] is True and result['values']['mcp'] is False and result['values']['back'] is True
+    assert result['values']['mcp'].endswith(':document_read') and result['values']['native'] == '' and result['values']['single']
     assert not problems(result), result.get('log')
 
 

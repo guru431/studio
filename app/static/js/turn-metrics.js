@@ -15,18 +15,23 @@ export function turnMetrics(id) {
   let reportedSpeed = null;
   let timer = null;
   const number = (value) => value.toLocaleString(locale());
+  const tokens = (value, compact) => value === null ? '—' : compact && value >= 1000
+    ? tr("{0}к", Math.round(value / 1000)) : number(value);
 
   function paint() {
-    const used = confirmed !== null ? number(confirmed) : chars ? `≈${number(Math.ceil(chars / CHARS_PER_TOKEN))}` : '—';
-    const count = used === '—' && session === null ? '' : tr("Использовано {0} / {1} ток.", used, session === null ? '—' : number(session));
+    const used = confirmed ?? (chars ? Math.ceil(chars / CHARS_PER_TOKEN) : null);
+    const prefix = confirmed === null && used !== null ? '≈' : '';
+    const count = (compact) => used === null && session === null ? ''
+      : tr("Токены: {0} ({1})", prefix + tokens(used, compact), tokens(session, compact));
     const rateValue = reportedSpeed ?? speed;
-    const rate = rateValue === null ? '' : `${reportedSpeed === null ? '≈' : ''}${tr("{0} ток/с",
+    const rate = rateValue === null ? '' : `${reportedSpeed === null ? '≈' : ''}${tr("{0} т/с",
       rateValue < 0.1 ? `<${number(0.1)}` : rateValue.toLocaleString(locale(), { maximumFractionDigits: rateValue < 10 ? 1 : 0 }))}`;
-    const value = [rate, count].filter(Boolean).join(' · ');
+    const value = [rate, count(true)].filter(Boolean).join(' · ');
     if (node.textContent !== value) node.textContent = value;
     node.hidden = !value;
-    node.title = reportedSpeed === null ? tr("Скорость поступления видимого текста. Токены ответа / сессии.")
-      : tr("Средняя скорость по выходным токенам. Токены ответа / сессии.");
+    const detail = reportedSpeed === null ? tr("Скорость поступления видимого текста. Токены ответа (сессии).")
+      : tr("Средняя скорость по выходным токенам. Токены ответа (сессии).");
+    node.title = [count(false), detail].filter(Boolean).join('\n');
   }
 
   function sample() {

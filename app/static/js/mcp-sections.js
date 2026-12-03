@@ -2,9 +2,10 @@ import { api } from './api.js';
 import { tr } from './i18n.js';
 import { button, el, words } from './ui.js';
 import { icon } from './icons.js';
-import { picker } from './picker.js';
+import { menuItem } from './menu.js';
+import { modelGroup, picker } from './picker.js';
 import { dateTime } from './time.js';
-import { modelLabel, sourceOptions } from './models.js';
+import { modelLabel, orderSourceGroups, sourceKey, sourceOptions, sourceTitle } from './models.js';
 
 const records = new Map();
 document.addEventListener('studio-locked', () => {
@@ -15,6 +16,10 @@ const imageNames = {
   image_edit: tr("Изменить фото"), edit_image: tr("Изменить фото"),
   image_describe: tr("Описать фото"), describe_image: tr("Описать фото"),
   upscale_image: tr("Улучшить фото"),
+};
+const sectionActions = {
+  video: tr("Оживить"), speech: tr("Озвучить текст"), transcribe: tr("Расшифровать запись"),
+  ocr: tr("Распознать страницу"), translate: tr("Перевести текст"),
 };
 
 const PHOTO_TOOLS = new Set(['image_generate', 'image_edit', 'generate_image', 'edit_image', 'upscale_image']);
@@ -57,6 +62,21 @@ export function schemaLimits(prop) {
   return { type: typeof prop.type === 'string' ? prop.type : null, min, max, enum: choices, default: fits ? value : null };
 }
 
+function declaredModels(tool, prop) {
+  if (prop?.type !== 'string') return [];
+  const declared = tool.models || schemaLimits(prop)?.enum || [prop.const ?? prop.default];
+  return Array.isArray(declared) ? declared.filter(value => typeof value === 'string' && value) : [];
+}
+
+function toolLabel(section, tool) {
+  if (Object.hasOwn(imageNames, tool.name)) return imageNames[tool.name];
+  if (tool.name === 'video_estimate') return tr("Оценить время генерации");
+  const prop = tool.schema.properties?.model;
+  const models = declaredModels(tool, prop);
+  const names = models.filter(name => !['auto', 'default'].includes(name));
+  return names.map(modelLabel).join(' · ') || tool.title || sectionActions[section] || tool.name;
+}
+
 function fileData(file, limit = 12 * 1024 * 1024) {
   if (!(file instanceof File)) return { media_id: file.mediaId };
   if (!file.size || file.size > limit) {
@@ -83,7 +103,7 @@ const TEXT_MAX = 200;
  * `.ctl-chip`, `enum` — выбор picker, число с границами — поле `chip-num`, строка без `format` с `maxLength` до TEXT_MAX —
  * маленькое поле. Обёртка `.mcp-fields` (display: contents): `values()` — значения, отличные от умолчания схемы
  * (пустое и нетронутое не шлётся; число вне границ — ошибка словами), `disable(on)`, `destroy()` — меню выбора. */
-function extraFields(tool, shown, suffix, server) {
+function extraFields(tool, shown, suffix, server, combined) {
   const box = el('span', { class: 'mcp-fields' });
   const readers = [], picks = [], controls = [];
   const skip = new Set(['wait_seconds', ...shown, ...Object.keys(tool?.files || {})]);
@@ -94,17 +114,21 @@ function extraFields(tool, shown, suffix, server) {
       || FIELD_NAMES[key] || (typeof prop.title === 'string' && prop.title.trim().slice(0, 40)) || key;
     const limits = schemaLimits(prop);
     const id = `mcp-field-${key.replace(/[^\w-]/g, '_')}${suffix}`;
-    const models = key === 'model' && prop.type === 'string' ? tool.models || limits?.enum
-      || (typeof prop.const === 'string' ? [prop.const] : null) : null;
-    if (Array.isArray(models) && models.length && models.every(value => typeof value === 'string')) {
-      const select = el('select', { id, 'data-field': key, 'aria-label': tr("Модель") },
-        el('option', { value: '' }, required.has(key) ? tr("Выбрать") : tr("По умолчанию")),
-        sourceOptions('MCP', server, models.map(value => el('option', { value }, modelLabel(value)))));
+    const models = key === 'model' ? declaredModels(tool, prop) : [];
+    if (models.length) {
       const initial = prop.const ?? prop.default;
+      const select = el('select', { id, 'data-field': key, 'aria-label': tr("Модель") },
+        models.includes(initial) ? null : el('option', { value: '' }, required.has(key) ? tr("Выбрать") : tr("Авто")),
+        sourceOptions('MCP', server, models.map(value => el('option', { value }, modelLabel(value)))));
       select.value = models.includes(initial) ? initial : '';
-      const pick = picker(document.body, tr("Модель"), select);
-      picks.push(pick);
-      box.append(pick.wrap);
+      if (combined) {
+        select.hidden = true;
+        box.append(select);
+      } else {
+        const pick = picker(document.body, tr("Модель"), select);
+        picks.push(pick);
+        box.append(pick.wrap);
+      }
       controls.push(select);
       readers.push([key, () => select.value || undefined]);
     } else if (prop.type === 'boolean') {
@@ -210,12 +234,15 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
   const controller = new AbortController();
   const urls = [];
   const options = new Map();
+  const combined = place === section;
   let limit, timer, rendered, polling = false;
+  let apiGroups = [], apiValue = () => '', mcpModel;
   let states = {};             // состояние серверов со `studio/status` (GET /api/mcp/status)
   // выбор «как у Агентов» (picker.js) поверх select#section-mcp-tool: значение и change — у select, прятать — обёртку;
   // меню — в body (поле ввода раздела прокручивается и ловит клавиши), уходит с destroy()
   const select = el('select', { id: `section-mcp-tool${suffix}` });
-  const pick = picker(document.body, sourceLabel || tr("Инструмент MCP"), select);
+  const pick = picker(document.body, combined ? tr("Модель") : sourceLabel || tr("Инструмент MCP"), select,
+    combined ? { fill: fillModelMenu, display: displayModel } : undefined);
   const control = pick.wrap;
   control.classList.add('mcp-tool');
   control.hidden = true;
@@ -312,6 +339,50 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
   const busy = () => !!(record()?.starting || record()?.job);
   const has = key => Object.hasOwn(picked()?.tool.schema.properties || {}, key);
   const hasFile = key => Object.hasOwn(picked()?.tool.files || {}, key);
+
+  function modelControl() {
+    return mcpModel || extra?.querySelector('[data-field=model]');
+  }
+
+  function modelRows(tool) {
+    const models = declaredModels(tool, tool.schema.properties?.model);
+    const action = Object.hasOwn(imageNames, tool.name) ? imageNames[tool.name] : '';
+    const concrete = models.filter(model => !['auto', 'default'].includes(model));
+    return concrete.length ? concrete.map(model => [model, [modelLabel(model), action].filter(Boolean).join(' · ')])
+      : [[null, toolLabel(section, tool)]];
+  }
+
+  function displayModel() {
+    if (!apiGroups.length && !options.size) return '';
+    const choice = picked();
+    if (choice) {
+      const current = modelControl()?.value;
+      const rows = modelRows(choice.tool);
+      return rows.find(([id]) => id === current)?.[1] || toolLabel(section, choice.tool);
+    }
+    return apiGroups.flatMap(group => group.choices).find(entry => entry.value === apiValue())?.label;
+  }
+
+  function fillModelMenu(close) {
+    const groups = apiGroups.map(group => ({ key: group.key, title: group.title, items: group.choices.map(choice =>
+      menuItem(choice.label, { radio: true, checked: !picked() && choice.value === apiValue(),
+        attrs: { 'data-api-model': choice.value }, onSelect: () => { close(true); choice.select(); } })) }));
+    const servers = new Map();
+    const activeModel = modelControl()?.value || null;
+    for (const [key, { server, tool }] of options) {
+      if (!servers.has(server.id)) servers.set(server.id, { key: sourceKey('MCP', server.id),
+        title: sourceTitle('MCP', server), items: [] });
+      for (const [model, label] of modelRows(tool)) {
+        const checked = select.value === key && (model === activeModel || !activeModel && model === tool.schema.properties?.model?.default);
+        servers.get(server.id).items.push(menuItem(el('span', { class: 'pick-option-text' }, label), {
+          radio: true, checked, attrs: { 'data-mcp-tool': key, 'data-model': model },
+          onSelect: () => { close(true); chooseSource(key, model); },
+        }));
+      }
+    }
+    const ordered = orderSourceGroups([...groups, ...servers.values()]);
+    return [ordered.map(({ title, items }) => modelGroup(title, items)), ordered.flatMap(group => group.items)];
+  }
 
   function galleryChanged(current, item) {
     current.inGallery = inGallery(item);
@@ -459,24 +530,21 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
       onEmpty?.();
       return;
     }
-    const label = tool => tool.title || (Object.hasOwn(imageNames, tool.name) ? imageNames[tool.name] :
-      tool.name === 'video_estimate' ? tr("Оценить время генерации") : '');
     const groups = new Map();
     for (const [key, { server, tool }] of options) {
       if (!groups.has(server.id)) groups.set(server.id, { server, items: [] });
-      const name = label(tool);
-      const triggerLabel = [sourceLabel ? '' : 'MCP', server.name, name].filter(Boolean).join(' · ');
-      groups.get(server.id).items.push(el('option', { value: key, 'data-trigger-label': triggerLabel },
-        name || tr("По умолчанию")));
+      const name = toolLabel(section, tool);
+      const triggerLabel = [sourceLabel ? '' : 'MCP', server.name].filter(Boolean).join(' · ');
+      groups.get(server.id).items.push(el('option', { value: key, 'data-trigger-label': triggerLabel }, name));
     }
-    select.append(el('option', { value: '', disabled: !native }, tr("Студия")),
-      ...[...groups.values()].map(({ server, items }) => sourceOptions('MCP', server, items)));
+    select.append(...[...groups.values()].map(({ server, items }) => sourceOptions('MCP', server, items)));
+    if (native) select.append(el('option', { value: '' }, tr("Студия")));
     const current = record();
     const last = section === 'photo' && !native && !busy() ? null : current?.key;
     const photoCreate = section === 'photo'
       ? [...options].find(([, { tool }]) => tool.name === 'image_generate' || tool.name === 'generate_image')?.[0] : null;
     select.value = options.has(last) ? last : native ? '' : photoCreate || options.keys().next().value;
-    control.hidden = !!sourceLabel && !native && options.size === 1;
+    control.hidden = !combined && !!sourceLabel && !native && options.size === 1;
     paintFields();
     onChange?.();
     paint();
@@ -496,15 +564,16 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     const choice = picked();
     const tool = choice?.tool;
     const model = tool?.schema.properties?.model;
-    const shown = section === 'transcribe' && schemaLimits(model)?.enum?.some(value => typeof value === 'string' && value)
+    const shown = section === 'transcribe' && declaredModels(tool, model).length
       ? [...fields, 'model', ...(model['x-studio-asr'] ? ['engine'] : [])] : fields;
-    extra = tool ? extraFields(tool, shown, suffix, choice.server) : null;
+    extra = tool ? extraFields(tool, shown, suffix, choice.server, combined) : null;
     extras.replaceChildren(...(extra ? [extra] : []));
     extra?.disable(busy());
   }
 
   /** Подпись выбора и точка состояния выбранного сервера на кнопке; подсказка — «Инструмент MCP: …, работает». */
   function paintState() {
+    if (combined) control.hidden = !apiGroups.length && !options.size;
     pick.sync();
     const item = states[picked()?.server.id];
     if (item) {
@@ -523,15 +592,64 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     load();
     loadHistory().catch(err => { if (!controller.signal.aborted) warn(words(err)); });
   });
-  return { control, output, fields: extras, has, hasFile, run, clear,
+  function useNative() {
+    if (!native) return;
+    select.value = '';
+    paintFields();
+    onChange?.();
+    paintState();
+  }
+
+  function chooseSource(key, model, values = {}) {
+    if (!options.has(key)) return false;
+    select.value = key;
+    paintFields();
+    for (const field of extra?.querySelectorAll('[data-field]') || []) {
+      const value = field.dataset.field === 'model' ? model : values[field.dataset.field];
+      if (value === undefined || value === null || value === '') continue;
+      if (field.tagName === 'BUTTON') {
+        field.setAttribute('aria-pressed', String(value === true));
+        continue;
+      }
+      if (field.tagName === 'SELECT' && ![...field.options].some(o => o.value === String(value))) continue;
+      field.value = String(value);
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    onChange?.();
+    if (model && mcpModel && [...mcpModel.options].some(option => option.value === model)) {
+      mcpModel.value = model;
+      mcpModel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    paintState();
+    return true;
+  }
+
+  return { control, output, fields: extras, has, hasFile, run, clear, useNative,
+    selectSource: chooseSource, syncModels: paintState,
+    bindMcpModel(select) { mcpModel = select; },
+    bindApiModels(groupOptions, read, selectModel) {
+      if (!native) return;
+      apiValue = read;
+      apiGroups = [...groupOptions].filter(group => group.children.length).map(group => ({
+        key: group.dataset.modelSource, title: group.label,
+        choices: [...group.children].map(option => ({ value: option.value, label: option.textContent,
+          select() { useNative(); selectModel(option.value); paintState(); } })),
+      }));
+      paintState();
+    },
+    bindApiSelect(select) {
+      this.bindApiModels(select.children, () => select.value, value => {
+        select.value = value;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    },
     selection(omit) {
       const choice = picked();
       if (!choice) return null;
       return { server_id: choice.server.id, tool: choice.tool.name, arguments: extra?.values(omit) || {} };
     },
     sources() {
-      return [...options].map(([key, { server, tool }]) => ({ key, tool, server, label: [...select.options]
-        .find(option => option.value === key)?.dataset.triggerLabel, server_id: server.id }));
+      return [...options].map(([key, { server, tool }]) => ({ key, tool, server, label: toolLabel(section, tool), server_id: server.id }));
     },
     option(key) { return options.get(key)?.tool; },
     fileInput(file) { return fileData(file, limit); },
@@ -549,38 +667,13 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
         && (!withPrompt || Object.hasOwn(tool.schema.properties || {}, 'prompt')))?.[0];
     },
     sourceName(key) { return options.get(key)?.server.name; },
-    selectSource(key, model, values = {}) {
-      if (!options.has(key)) return false;
-      select.value = key;
-      paintFields();
-      for (const field of extra?.querySelectorAll('[data-field]') || []) {
-        const value = field.dataset.field === 'model' ? model : values[field.dataset.field];
-        if (value === undefined || value === null || value === '') continue;
-        if (field.tagName === 'BUTTON') {
-          field.setAttribute('aria-pressed', String(value === true));
-          continue;
-        }
-        if (field.tagName === 'SELECT' && ![...field.options].some(o => o.value === String(value))) continue;
-        field.value = String(value);
-        field.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-      paintState();
-      onChange?.();
-      return true;
-    },
     argument(key) { return picked()?.tool.schema.properties?.[key]; },
+    models() { const tool = picked()?.tool; return declaredModels(tool, tool?.schema.properties?.model); },
     requires(key) { return picked()?.tool.schema.required?.includes(key) ?? false; },
     limits(key) { return schemaLimits(picked()?.tool.schema.properties?.[key]); },
     canClone() {
       const engines = picked()?.tool.schema.properties?.engine?.enum;
       return hasFile('reference_artifact_id') && has('reference_text') && Array.isArray(engines) && engines.includes('clone');
-    },
-    useNative() {
-      if (!native) return;
-      select.value = '';
-      paintState();
-      paintFields();
-      onChange?.();
     },
     get tool() { return picked()?.tool.name; }, get busy() { return busy(); }, get error() { return record()?.error; },
     /** Предел записи инструмента, с (`studio/limits`, mcp_sections.supported) или null. */

@@ -56,8 +56,7 @@ import { resizePhoto } from './resize-photo.js';
 import { saveMedia } from './save.js';
 import { createSelection } from './select.js';
 import { SERIES_MAX, seriesControl } from './series.js';
-import { modelLabel, sourceTitle } from './models.js';
-import { modelGroup } from './picker.js';
+import { apiModelOptions, modelLabel } from './models.js';
 import { button, el, field, openDialog, withCard, words } from './ui.js';
 import { groupHeader } from './section-tabs.js';
 import { modelFilter, openFeedRow, tableHead, timeOf, viewSwitch } from './views.js';
@@ -166,10 +165,6 @@ function build(view, ctx) {
   const file = el('input', { type: 'file', id: 'photo-file', class: 'sr', accept: ACCEPT });
   const chipPhoto = el('label', { class: 'icon-btn attach', id: 'chip-photo', title: tr("Исходное фото") }, icon('clip'),
     el('span', { class: 'sr' }, tr("Исходное фото")), file);
-  const chipModel = chipMenu('chip-model', [], () => choiceKey(choice), (value) => {
-    choice = (choices.find((c) => c[0] === value) || [])[2] || null;
-    paintSource();
-  });
   // в чипе — только имя формата («Портрет»), размеры — в меню
   const chipSize = chipMenu('chip-size', SIZES, () => size, (value) => { size = value; }, (label) => label.split(' ')[0]);
   const seriesName = el('span', { class: 'chip-name' }, '×1');
@@ -198,7 +193,7 @@ function build(view, ctx) {
   const upscaleAttach = el('span', { hidden: true });
   const seriesWrap = el('div', { class: 'chip-wrap' }, chipSeries, seriesMenu);
   const form = el('form', { class: 'composer', id: 'photo-composer', hidden: !!ctx.hint }, sourceBox, promptBox.box, promptBox.error,
-    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, mcp.control, upscaleAttach, chipModel.wrap, chipSize.wrap, chipTranslate,
+    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, mcp.control, upscaleAttach, chipSize.wrap, chipTranslate,
       chipUndo, seriesWrap, mcp.fields, presets.wrap), go));
   const nativeHint = ctx.hint?.('hint-bar');
   const root = el('div', { class: 'photo' }, head, status, feedBox, error, orphanLine, mcp.output, nativeHint || form,
@@ -277,24 +272,14 @@ function build(view, ctx) {
       name.textContent = short((options.find((o) => o[0] === get()) || options[0] || [null, tr("модель")])[1]);
       for (const b of list.querySelectorAll('[data-value]')) b.setAttribute('aria-checked', String(b.dataset.value === get()));
     };
-    const fill = (next, grouped = false) => {
+    const fill = (next) => {
       options = next;
-      const groups = new Map();
-      const nodes = [];
-      for (const [value, label, connection] of options) {
-        const item = menuItem(label, { radio: true, attrs: { 'data-value': value }, onSelect: () => {
+      list.replaceChildren(...options.map(([value, label]) =>
+        menuItem(label, { radio: true, attrs: { 'data-value': value }, onSelect: () => {
           set(value);
           paint();
           chipPopup.close(true);
-        } });
-        if (!grouped) nodes.push(item);
-        else {
-          if (!groups.has(connection.id)) groups.set(connection.id, { connection, items: [] });
-          groups.get(connection.id).items.push(item);
-        }
-      }
-      list.replaceChildren(...nodes, ...[...groups.values()].map(({ connection, items }) =>
-        modelGroup(sourceTitle('API', connection), items)));
+        } })));
       paint();
     };
     fill(initial);
@@ -319,11 +304,16 @@ function build(view, ctx) {
       const label = labels && Object.hasOwn(labels, m) ? labels[m] : m;
       const pick = { connection_id: c.id, model: m, kind: c.kind, label,
         strength: !!force?.includes(m), mask: !!mask?.includes(m), seed: !!seed?.includes(m) };
-      return [choiceKey(pick), label, pick, c];
+      return [choiceKey(pick), label, pick];
     }));
     const def = section.default && choices.find((c) => c[0] === `${section.default.connection_id}:${section.default.model}`);
     choice = (def || choices[0] || [])[2] || null;
-    chipModel.fill(choices.map(([value, label, , connection]) => [value, label, connection]), true);
+    mcp.bindApiModels(apiModelOptions(section.links, ({ connection, model_labels }, model) =>
+      el('option', { value: `${connection.id}:${model}` }, model_labels?.[model] || model)),
+      () => choiceKey(choice), value => {
+        choice = choices.find(entry => entry[0] === value)?.[2] || null;
+        paintSource();
+      });
     paintSource();
   }
 
@@ -371,7 +361,7 @@ function build(view, ctx) {
       prompt.focus();
     };
     strengthLabel.hidden = active ? !mcp.has('strength') : !choice?.strength;
-    chipModel.wrap.hidden = active;
+    mcp.syncModels();
     chipSize.wrap.hidden = active && !mcp.has('size');
     seriesWrap.hidden = active && (!mcp.has('n') || seriesMax() < 2);
     if (upscale !== promptBox.box.hidden) {
@@ -424,7 +414,7 @@ function build(view, ctx) {
           || c.connection_id === p.connection_id) || (same.length === 1 ? same[0] : null);
         if (found) {
           choice = found[2];
-          chipModel.paint();
+          mcp.syncModels();
           say('', false);
         } else {
           say(tr("модели «{0}» нет в разделе — выбрана текущая", modelLabel(p.model)), false);
@@ -912,7 +902,7 @@ function build(view, ctx) {
       if (same.length) {
         mcp.useNative();
         choice = (same.find(([key]) => key === choiceKey(choice)) || same[0])[2];
-        chipModel.paint();
+        mcp.syncModels();
         say('', false);
       } else if (item.mcp_job_id) {
         say(fromMcp ? '' : tr("Инструмент MCP недоступен"), !fromMcp);

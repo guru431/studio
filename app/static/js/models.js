@@ -1,10 +1,11 @@
 import { tr } from './i18n.js';
 import { el } from './ui.js';
+import { me } from './api.js';
 
 /* Подписи моделей шлюза — единственная таблица страницы: настройки и поля разделов (settings.js `modelLabel`),
  * цепочка и лента фото (chain.js), «Поиск» (search.js). Копия подписей картинок на сервере — `jobs.MODEL_NAMES`
  * (строки «В работе»), её сверяет tests/test_docs.py. Прочие модели (прямые подключения) — своим id. */
-export const LABELS = { lustify: 'Lustify', flux: 'FLUX', wan: 'Wan', whisperx: 'WhisperX', 'qwen3-tts': 'Qwen3-TTS',
+export const LABELS = { lustify: 'Lustify', flux: 'FLUX', wan: 'Wan', 'wan-2.2': 'Wan 2.2', whisperx: 'WhisperX', 'qwen3-tts': 'Qwen3-TTS',
   'large-v3': 'Whisper large-v3', 'whisper-small': 'Whisper small', small: 'Whisper small',
   'whisper-large-v3-turbo': 'Whisper large-v3-turbo',
   'f5-tts': 'F5-TTS', 'silero-tts-ru': 'Silero TTS', gigaam: 'GigaAM', snofs: 'SNOFS Krea 2', 'big-love': 'Big Love Eryn1',
@@ -21,8 +22,17 @@ export function sourceTitle(type, source) {
   return source.shared ? tr("{0} (общее): {1}", type, source.name) : tr("{0} (личное): {1}", type, source.name);
 }
 
+export function sourceKey(type, id) {
+  return `${type.toLowerCase()}:${id}`;
+}
+
+export function orderSourceGroups(groups) {
+  const rank = new Map((me?.model_source_order || []).map((key, index) => [key, index]));
+  return [...groups].sort((a, b) => (rank.get(a.key) ?? rank.size) - (rank.get(b.key) ?? rank.size));
+}
+
 export function sourceOptions(type, source, options) {
-  return el('optgroup', { label: sourceTitle(type, source), 'data-model-source': true }, ...options);
+  return el('optgroup', { label: sourceTitle(type, source), 'data-model-source': sourceKey(type, source.id) }, ...options);
 }
 
 export function apiModelOptions(links, option) {

@@ -41,7 +41,6 @@ import { sectionMcp } from './mcp-sections.js';
 import { markdownHtml, renderMarkdown } from './markdown.js';
 import { clearRead, readAloud } from './speech-read.js';
 import { modelChoiceOptions, modelLabel } from './models.js';
-import { picker } from './picker.js';
 import { DOCUMENT_PHOTO_SIDE, resizePhoto } from './resize-photo.js';
 import { el, field, openDialog, plural, renameDialog, withCard, words } from './ui.js';
 import { groupHeader } from './section-tabs.js';
@@ -133,7 +132,7 @@ function build(view, ctx) {
   const title = el('h2', { class: 'recognition-title', hidden: true });
   // движок загрузки — когда отмеченных пар раздела больше одной; иначе — умолчание раздела на сервере.
   // Выбор «как у Агентов» (picker.js) — рядом с загрузкой, после выбора инструмента MCP.
-  const engine = el('select', { id: 'ocr-model' });
+  const engine = el('select', { id: 'ocr-model', hidden: true });
   const head = groupHeader(NAMES.ocr, 'recognition-head', toggle);
   const error = el('p', { class: 'error tr-error', 'aria-live': 'polite' });
   const body = el('div', { class: 'ocr-view' });
@@ -144,10 +143,7 @@ function build(view, ctx) {
   const main = el('section', { class: 'split-main' }, pane, error, composer);
   const root = el('div', { class: 'split ocr' }, aside, backdrop, main);
   view.append(head, root);
-  const enginePick = picker(root, tr("Модель распознавания"), engine);
-  enginePick.wrap.hidden = true;
-  mcp.control.after(enginePick.wrap);
-  enginePick.wrap.after(mcp.fields);
+  mcp.control.after(engine, mcp.fields);
 
   function panel(open) {
     root.classList.toggle('panel-open', open);
@@ -327,7 +323,7 @@ function build(view, ctx) {
       const chosen = section && section.default;
       engine.selectedIndex = Math.max(0, engines.findIndex((e) => chosen && e.connection_id === chosen.connection_id
         && e.model === chosen.model));
-      paintEngine();
+      mcp.bindApiSelect(engine);
     } catch (err) {
       error.textContent = words(err);
     }
@@ -653,16 +649,10 @@ function build(view, ctx) {
     keep(body, nodes);
   }
 
-  /** Модели выбранного инструмента MCP показываются в его собственных полях. */
-  function paintEngine() {
-    enginePick.wrap.hidden = !engines.length || !!mcp.tool;
-    enginePick.sync();
-  }
-
   /* загрузка */
   function paintMcp() {
     const active = !!mcp.tool;
-    paintEngine();
+    mcp.syncModels();
     composer.hidden = !!ctx.hint && !active;
     if (nativeHint) nativeHint.hidden = active;
     paintView();

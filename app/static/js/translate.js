@@ -264,11 +264,10 @@ function build(view, ctx) {
   // выборы «как у Агентов»: языки — по краям ⇄, модель — в ряду под полем после выбора инструмента MCP
   const sourcePick = picker(root, tr("Язык исходника"), source);
   const targetPick = picker(root, tr("Язык перевода"), target);
-  const modelPick = picker(root, tr("Модель перевода"), model);
   langRow.prepend(sourcePick.wrap);
   langRow.append(targetPick.wrap);
-  modelPick.wrap.hidden = true;
-  mcp.control.after(modelPick.wrap);
+  model.hidden = true;
+  mcp.control.after(model);
   // запись по ?id — позже, её исходник встанет вместо черновика; исходник открытой записи — не набранный текст
   const draft = sectionDraft('translate', input, () => !rec || input.value !== (rec.source || ''));
 
@@ -287,6 +286,7 @@ function build(view, ctx) {
       model.replaceChildren(...apiModelOptions(links, ({ connection: c, model_labels, local_models: local }, m) =>
         el('option', { value: `${c.id}:${m}` }, `${model_labels?.[m] || m}${(local || []).includes(m) ? '' : tr(" · облако")}`)));
       if (section && section.default) model.value = `${section.default.connection_id}:${section.default.model}`;
+      mcp.bindApiSelect(model);
       paintMcp();
     } catch (err) {
       error.textContent = words(err);
@@ -390,8 +390,7 @@ function build(view, ctx) {
     goBtn.hidden = fresh.hidden = !!ctx.hint && !active;
     if (active && !goBtn.parentNode) bar.append(goBtn);
     attach.hidden = !!ctx.hint && !active;
-    modelPick.wrap.hidden = !model.options.length || active;
-    modelPick.sync();
+    mcp.syncModels();
     if (nativeHint) nativeHint.hidden = active;
     paintRight();
   }
