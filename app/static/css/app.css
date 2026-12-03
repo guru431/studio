@@ -2558,7 +2558,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   gap: 0; min-width: 0; margin-bottom: var(--space-2); }
 .code-status-bar > .code-activity { flex: 1 1 40%; min-width: 40%; margin: 0; }
 .turn-metrics { margin-bottom: var(--space-2); color: var(--text-2); font-size: var(--fs-xs);
-  font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere; text-align: right; }
 #chat-turn-metrics { flex: none; width: calc(100% - 2 * var(--space-7)); max-width: 900px; align-self: center; }
 .code-status-controls { display: flex; flex: 0 0 60%; justify-content: flex-end; align-items: center;
   min-width: 0; max-width: 60%; gap: var(--space-2); }

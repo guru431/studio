@@ -68,7 +68,7 @@ def test_composer_sampling_shows_the_mcp_models_declared_fields(browser, live, m
         ("type", "#chat-input", "MCP answer"), ("click", "#send"),
         ("wait", "document.querySelector('.chat-history').textContent.includes('Reply from MCP')"),
         ("wait", "document.querySelector('#ctx-meter').dataset.limit === '98304'"),
-        ("wait", "document.querySelector('#chat-turn-metrics').textContent.includes('ток/с · Использовано 55 / 55 ток.')"),
+        ("wait", "document.querySelector('#chat-turn-metrics').textContent.includes('т/с · Токены: 55 (55)')"),
     ], width=1280)
     assert not result.get("failed"), result
     assert result["values"]["topPHidden"]

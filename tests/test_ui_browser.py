@@ -694,8 +694,8 @@ def test_settings_photo_unchecks_flux_and_the_chip_keeps_snofs(browser, live, wi
         ("eval", "saved", f"(async () => (await {API}.api('GET', '/api/sections')).sections[1].links[0].models)()"),
         ("eval", "overflow", f"!({NO_OVERFLOW})"),
         # в чипе «модель» раздела «Фото» — каталог без FLUX
-        *go("photo"), ("wait", FEED_READY), ("click", "#chip-model"),
-        ("eval", "options", "[...document.querySelectorAll('#chip-model-menu .menu-option')].map(o => o.textContent)")],
+        *go("photo"), ("wait", FEED_READY), ("click", "#section-mcp-tool-pick"),
+        ("eval", "options", "[...document.querySelectorAll('#section-mcp-tool-menu .menu-option')].map(o => o.textContent)")],
         width=width, mobile=width == 390)
     assert not r.get("failed"), r
     assert r["values"]["checked"] == [["snofs", True], ["flux", True], ["fineview", True], ["jib-moss", True]]
@@ -2305,7 +2305,7 @@ def test_photo_source_strength_mask_and_model_switch(browser, live, width, model
         ("click", "#photo-source-clear"),
         ("eval", "cleared", "document.querySelector('#photo-source').hidden"
                             " && document.querySelector('#photo-file').files.length === 0"),
-        ("click", "#chip-model"), ("click", f"#chip-model-menu [data-value$=':{model}']"),
+        ("click", "#section-mcp-tool-pick"), ("click", f"#section-mcp-tool-menu [data-api-model$=':{model}']"),
         ("click", NEWEST_DONE), ("wait", is_open("#viewer")),
         *viewer_details(width), ("click", "#viewer .act-edit"),
         ("wait", f"{is_open('#editor')} && !document.querySelector('#viewer')"),
@@ -2316,7 +2316,7 @@ def test_photo_source_strength_mask_and_model_switch(browser, live, width, model
         ("eval", "emptyMask", f"{is_open('#editor')} && document.querySelector('#edit-error').textContent.length > 0"),
         ("click", "#edit-mask"), ("click", "#edit-submit"),
         ("wait", f"!{is_open('#editor')} && {done_cards(2)}"),
-        ("click", "#chip-model"), ("click", f"#chip-model-menu [data-value$=':{nxt}']"),
+        ("click", "#section-mcp-tool-pick"), ("click", f"#section-mcp-tool-menu [data-api-model$=':{nxt}']"),
         ("click", NEWEST_DONE), ("wait", is_open("#viewer")),
         *viewer_details(width), ("click", "#viewer .act-edit"), ("wait", is_open("#editor")),
         ("eval", "reset", "!document.querySelector('#edit-local').checked && document.querySelector('#edit-prompt').value === ''"),
@@ -2407,7 +2407,7 @@ def test_photo_description_is_edited_and_creates_without_a_source(browser, live,
     described = f"{is_open('#describe-dialog')} && document.querySelector('#describe-text').value.length > 0"
     try:
         r = browser.drive(live.url + "/", [*photo_screen(login), ("eval", "spy", SPY),
-            ("click", "#chip-model"), ("click", f"#chip-model-menu [data-value$=':{model}']"),
+            ("click", "#section-mcp-tool-pick"), ("click", f"#section-mcp-tool-menu [data-api-model$=':{model}']"),
             ("click", "#photo-menu-toggle"), ("wait", "document.querySelector('#photo-menu').matches(':popover-open')"),
             ("eval", "menu", "[...document.querySelectorAll('#photo-menu .menu-option')].map(e => e.textContent.trim())"),
             ("press", "Escape"), ("wait", "!document.querySelector('#photo-menu').matches(':popover-open')"),
@@ -3864,7 +3864,7 @@ def test_photo_preset_saves_and_applies(browser, live):
     login = "presets"
     live.add_user(login)
     prompt = "document.querySelector('#photo-prompt').value"
-    chips = "[document.querySelector('#chip-model').textContent, document.querySelector('#chip-size').textContent," \
+    chips = "[document.querySelector('#section-mcp-tool-pick').textContent, document.querySelector('#chip-size').textContent," \
             " document.querySelector('#photo-strength').value]"
     # подключение пресета удалено (id не повторяются) — модель берётся из единственной связи раздела с ней
     old = f"""(async () => {{ await {API}.api('POST', '/api/images/presets', {{ name: 'Старый', params: {{ model: 'flux',
@@ -3883,7 +3883,7 @@ def test_photo_preset_saves_and_applies(browser, live):
         # всё другое — и пресет возвращает
         set_value("#photo-prompt", ""), set_value("#photo-strength", "0.25"),
         ("click", "#chip-size"), ("click", "#chip-size-menu [data-value=portrait]"),
-        ("click", "#chip-model"), ("click", "#chip-model-menu [data-value$=':flux']"),
+        ("click", "#section-mcp-tool-pick"), ("click", "#section-mcp-tool-menu [data-api-model$=':flux']"),
         ("click", "#chip-preset"), ("wait", "document.querySelector('#chip-preset-menu .preset-apply')"),
         ("click", "#chip-preset-menu .preset-apply"),
         ("eval", "prompt", prompt), ("eval", "chips", chips),
@@ -3946,9 +3946,9 @@ def test_photo_external_model_hides_the_seed(browser, live):
       await m.loadMe(); return c.id; }})()""")
     no_seed = "!document.querySelector('#chip-seed, #photo-seed')"
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), cloud, *go("photo"),
-        ("wait", FEED_READY), ("wait", "document.querySelector('#chip-model-menu [data-value$=\":gpt-image-1\"]')"),
+        ("wait", FEED_READY), ("wait", "!document.querySelector('#section-mcp-tool-pick')?.closest('.pick').hidden"),
         ("eval", "onGateway", no_seed),
-        ("click", "#chip-model"), ("click", "#chip-model-menu [data-value$=':gpt-image-1']"),
+        ("click", "#section-mcp-tool-pick"), ("click", "#section-mcp-tool-menu [data-api-model$=':gpt-image-1']"),
         ("eval", "external", no_seed),
         ("click", "#photo-view"), ("click", "#photo-view-table"), ("wait", "document.querySelector('#photo-feed').dataset.view === 'table'"),
         ("eval", "row", text_of(PHOTO_CARD))], width=1280)
@@ -3971,8 +3971,8 @@ def test_photo_external_series_offers_no_seed(browser, live):
     vary_hidden = "document.querySelector('#{}-series-vary').hidden"
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), make_images(1), cloud,
         *go("photo"), ("wait", FEED_READY), ("wait", done_cards(1)),
-        ("wait", "document.querySelector('#chip-model-menu [data-value$=\":gpt-image-1\"]')"),
-        ("click", "#chip-model"), ("click", "#chip-model-menu [data-value$=':gpt-image-1']"),
+        ("wait", "document.querySelector('#section-mcp-tool-pick')?.closest('.pick').hidden === false"),
+        ("click", "#section-mcp-tool-pick"), ("click", "#section-mcp-tool-menu [data-api-model$=':gpt-image-1']"),
         ("click", "#chip-series"), ("click", "#photo-series-panel [data-count='3']"),
         ("eval", "varyHidden", vary_hidden.format("photo")), ("eval", "label", text_of("#chip-series")),
         ("click", "#chip-series"),
@@ -4175,10 +4175,10 @@ def test_video_animates_a_photo_and_the_clip_plays(browser, live, ready_clips, w
 def test_new_media_models_are_selectable_and_h3_controls_match_its_graph(browser, live):
     live.add_user('media-models')
     r = browser.drive(live.url + '/', [*signin('media-models'), ('wait', READY), add_gateway(),
-        *go('photo'), ('wait', "document.querySelector('#chip-model')"),
-        ('click', '#chip-model'),
-        ('wait', "document.querySelector('#chip-model-menu').matches(':popover-open')"),
-        ('eval', 'photos', "document.querySelector('#chip-model-menu').textContent"),
+        *go('photo'), ('wait', "document.querySelector('#section-mcp-tool-pick')"),
+        ('click', '#section-mcp-tool-pick'),
+        ('wait', "document.querySelector('#section-mcp-tool-menu').matches(':popover-open')"),
+        ('eval', 'photos', "document.querySelector('#section-mcp-tool-menu').textContent"),
         ('press', 'Escape'), *go('video'), ('wait', "document.querySelector('#video-model option[value$=\":h3\"]')"),
         set_value('#video-seconds', '15'),
         ('eval', 'pick', "(() => { const s = document.querySelector('#video-model'); s.value = [...s.options].find(o => o.value.endsWith(':h3')).value; s.dispatchEvent(new Event('change')); return s.value; })()"),
@@ -5766,11 +5766,11 @@ def test_speech_record_leaves_the_composer_draft_and_adds_a_new_generation(brows
         *go("speech"), ("wait", "document.querySelector('.sp-item') && document.querySelector('#chip-voice option')"),
         ("type", "#speech-text", "Черновик"),
         ("eval", "noChatButton", "!document.querySelector('#sp-new')"),
-        ("eval", "choices", "[document.querySelector('#chip-model').value, document.querySelector('#chip-voice').value]"),
+        ("eval", "choices", "[document.querySelector('#section-mcp-tool-pick').value, document.querySelector('#chip-voice').value]"),
         ("click", f".sp-item[data-id='{ids[0]}']"), ("wait", "document.querySelector('.sp-text')"),
         ("click", "#sp-viewer .dialog-close"),
         ("wait", "!document.querySelector('.sp-text') && !document.querySelector('.sp-item[aria-current]')"),
-        ("eval", "fresh", "({text: document.querySelector('#speech-text').value, count: document.querySelector('#speech-count').textContent, choices: [document.querySelector('#chip-model').value, document.querySelector('#chip-voice').value]})"),
+        ("eval", "fresh", "({text: document.querySelector('#speech-text').value, count: document.querySelector('#speech-count').textContent, choices: [document.querySelector('#section-mcp-tool-pick').value, document.querySelector('#chip-voice').value]})"),
         set_value("#speech-text", ""),
         ("type", "#speech-text", "Новая озвучка"),
         ("eval", "veto", "!document.dispatchEvent(new Event('studio-before-auto-refresh', { cancelable: true }))"),

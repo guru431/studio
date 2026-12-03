@@ -286,9 +286,8 @@ function build(view, ctx) {
     if (customLang.value.trim()) preferredLanguage = customLang.value.trim();
   });
   languagePick.wrap.hidden = !!ctx.hint;
-  const modelSelect = el('select', { id: 'tr-model', 'aria-label': tr("Модель") });
-  const modelPick = picker(root, tr("Модель"), modelSelect);
-  modelPick.wrap.hidden = true;
+  const modelSelect = el('select', { id: 'tr-model', hidden: true });
+  mcp.bindMcpModel(modelSelect);
   let native = [], nativeOptions = [], nativeDefault = null, nativeSelected = null;
   const nativeSection = ctx.hint ? Promise.resolve(null) : api('GET', '/api/sections').then(({ sections }) =>
     sections.find(section => section.id === 'transcribe'), () => null);
@@ -298,9 +297,13 @@ function build(view, ctx) {
     nativeOptions = modelChoiceOptions(native);
     nativeDefault = native.findIndex(item => item.connection_id === section.default?.connection_id
       && item.model === section.default?.model);
+    mcp.bindApiModels(nativeOptions, () => nativeSelected ?? String(Math.max(0, nativeDefault)), value => {
+      nativeSelected = value;
+      paintMcp();
+    });
     if (!mcp.tool) paintMcp();
   });
-  mcp.control.after(modelPick.wrap, languagePick.wrap, customLanguage, optionsToggle);
+  mcp.control.after(modelSelect, languagePick.wrap, customLanguage, optionsToggle);
   modelSelect.addEventListener('change', () => {
     if (!mcp.tool) nativeSelected = modelSelect.value;
     paintModelOptions();
@@ -876,15 +879,14 @@ function build(view, ctx) {
     if (nativeHint) nativeHint.hidden = !!mcp.tool;
     const previous = modelSelect.value;
     const prop = mcp.argument('model');
-    const models = mcp.tool ? mcpModels(prop) : [];
+    const models = mcp.models();
     const options = mcp.tool ? (models.length ? [sourceOptions('MCP', mcp.source,
       models.map(id => el('option', { value: id }, modelLabel(id))))] : []) : nativeOptions;
     modelSelect.replaceChildren(...options);
     const choices = [...modelSelect.options].map(option => option.value);
     const wanted = mcp.tool ? previous : nativeSelected ?? String(nativeDefault);
     if (choices.includes(wanted)) modelSelect.value = wanted;
-    else if (choices.includes(prop?.default)) modelSelect.value = prop.default;
-    modelPick.wrap.hidden = !choices.length;
+    else if (choices.includes(prop?.const ?? prop?.default)) modelSelect.value = prop.const ?? prop.default;
     showOptions(false);
     paintModelOptions();
   }
@@ -895,7 +897,7 @@ function build(view, ctx) {
     optionsToggle.disabled = customLang.disabled = upload.disabled;
     langSelect.disabled = upload.disabled || langSelect.options.length < 2;
     modelSelect.disabled = upload.disabled;
-    modelPick.sync();
+    mcp.syncModels();
     languagePick.sync();
   }
 
@@ -954,7 +956,7 @@ function build(view, ctx) {
     try { source = mcp.selection(noDiarization ? ['diarization', 'num_speakers'] : []); }
     catch (err) { error.textContent = words(err); return false; }
     const selected = source ? null : native[modelSelect.value];
-    if (source && mcpModels(model).length && modelSelect.value) source.arguments.model = modelSelect.value;
+    if (source && mcp.models().length && modelSelect.value) source.arguments.model = modelSelect.value;
     const option = langSelect.selectedOptions[0];
     let chosen = option?.hasAttribute('data-omit') ? undefined : langSelect.value;
     if (!customLanguage.hidden) {
@@ -1170,7 +1172,6 @@ function build(view, ctx) {
       window.removeEventListener('beforeunload', unload);
       window.removeEventListener('focus', paintRestore);
       document.removeEventListener('studio-meeting', onMeeting);
-      modelPick.unmount();
       mcp.destroy();
       records.stop();
     },

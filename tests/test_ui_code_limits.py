@@ -95,22 +95,27 @@ def test_agent_turn_metrics_show_estimated_speed_and_reported_usage(browser, liv
     live.add_user(login)
     machine = code_free_machine({CODE_CHAT_A: code_session("Ход")})
     machine.script = [{"k": "text", "text": "Пишу ответ"},
-                      {"k": "context", "turn_tokens": 240, "turn_output_tokens": 24, "token_elapsed_ms": 2000,
-                       "usage": {"total": 1240}},
+                      {"k": "context", "turn_tokens": 2_376_270, "turn_output_tokens": 70, "token_elapsed_ms": 2000,
+                       "usage": {"total": 50_240_220}},
                       code_permission("r1", False, tool="Read", input={"file_path": "README.md"}),
-                      {"k": "done", "status": "done", "turn_tokens": 240,
-                       "turn_output_tokens": 24, "turn_ms": 4000}]
+                      {"k": "done", "status": "done", "turn_tokens": 2_376_270,
+                       "turn_output_tokens": 70, "turn_ms": 3500}]
     aid, sb = code_online(live, login, machine)
     metrics = "document.querySelector('#code-turn-metrics')"
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
             *code_send("Задание"),
-            ("wait", f"{metrics}.textContent === '12 ток/с · Использовано 240 / 1 240 ток.'"),
+            ("wait", f"{metrics}.textContent === '35 т/с · Токены: 2376к (50240к)'"),
+            ("eval", "title", f"{metrics}.title.replace(/\\s/g, ' ').split(' Средняя')[0]"),
+            ("eval", "right", f"""(() => {{ const node = {metrics}, range = document.createRange();
+              range.selectNodeContents(node);
+              return Math.abs(range.getBoundingClientRect().right - node.getBoundingClientRect().right) < 2; }})()"""),
             ("eval", "fits", NO_OVERFLOW), ("click", ".code-ask-yes"),
-            ("wait", f"{metrics}.textContent.startsWith('6 ток/с · Использовано 240 / ')")], width=320, mobile=True)
+            ("wait", f"{metrics}.textContent === '20 т/с · Токены: 2376к (50240к)'")], width=320, mobile=True)
     finally:
         sb.stop()
-    assert not r.get("failed") and r["values"]["fits"], r
+    assert not r.get("failed") and r["values"]["fits"] and r["values"]["right"], r
+    assert r["values"]["title"] == "Токены: 2 376 270 (50 240 220)"
     assert not problems(r), problems(r)
 
 

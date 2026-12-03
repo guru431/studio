@@ -51,7 +51,7 @@ import { check, passportBlock, probe, PROBE_WARNING } from './passport.js';
 import { agentDownload, button, el, field, openDialog, plural, showError, words } from './ui.js';
 import { icon } from './icons.js';
 import { pageVersion } from './stale.js';
-import { apiModelOptions, modelLabel } from './models.js';
+import { apiModelOptions, modelLabel, orderSourceGroups, sourceKey, sourceTitle } from './models.js';
 import { editModelOptions } from './model-options.js';
 import { deviceZone, offsetOf } from './timezone-offer.js';
 import { chatMcpBlock, agentMcpBlock } from './mcp-settings.js';
@@ -160,6 +160,53 @@ function enginePriorityBlock(defaults) {
   paint();
   return el('section', { class: 'block code-engine-priority' }, el('h3', {}, tr("Приоритет агентов")),
     el('p', { class: 'muted small' }, tr("Порядок кнопок нового чата. Для автоматического создания чата выбирается первый доступный агент. Сохраняется для всех ваших устройств.")), rows, save, note);
+}
+
+function modelSourceOrderBlock() {
+  const list = el('ol', { class: 'list' });
+  const note = status('model-source-order-status');
+  const block = el('section', { class: 'block', id: 'model-source-order' },
+    el('h2', {}, tr("Порядок подключений")), list, note);
+  let groups = [], saving = false;
+  const save = button(tr("Сохранить"), { class: 'btn btn-accent', id: 'model-source-order-save', hidden: true }, async () => {
+    saving = true;
+    paint();
+    try {
+      await api('PATCH', '/api/me', { model_source_order: groups.map(group => group.key) });
+      await loadMe();
+      save.hidden = true;
+      note.textContent = tr("Сохранено");
+    } catch (err) {
+      note.textContent = words(err);
+    } finally {
+      saving = false;
+      paint();
+    }
+  });
+  function move(index, target) {
+    [groups[index], groups[target]] = [groups[target], groups[index]];
+    save.hidden = false;
+    note.textContent = '';
+    paint();
+    list.children[target]?.querySelector(target < index ? '.source-up:not([disabled])' : '.source-down:not([disabled])')?.focus();
+  }
+  function paint() {
+    save.disabled = saving;
+    list.replaceChildren(...groups.map(({ title }, index) => el('li', { class: 'row' },
+      el('span', {}, title),
+      button(tr("Выше"), { class: 'btn btn-sm source-up', disabled: saving || index === 0,
+        'aria-label': `${tr("Выше")} · ${title}` }, () => move(index, index - 1)),
+      button(tr("Ниже"), { class: 'btn btn-sm source-down', disabled: saving || index === groups.length - 1,
+        'aria-label': `${tr("Ниже")} · ${title}` }, () => move(index, index + 1)))));
+  }
+  Promise.all([api('GET', '/api/connections'), api('GET', '/api/mcp')]).then(([direct, mcp]) => {
+    groups = orderSourceGroups([['API', direct.items], ['MCP', mcp.items]].flatMap(([type, items]) =>
+      items.filter(item => item.enabled !== false).map(item => ({ key: sourceKey(type, item.id), title: sourceTitle(type, item) }))));
+    block.hidden = groups.length < 2;
+    paint();
+  }).catch(err => { note.textContent = words(err); });
+  block.append(save);
+  return block;
 }
 
 function codeDefaultsBlock(agents = () => api('GET', '/api/agents')) {
@@ -1923,7 +1970,8 @@ export function settingsView(host, { sections: base, connections: connBase, sect
       panel.replaceChildren(note);
       return;
     }
-    panel.replaceChildren(sectionBlock(s), ...(other && s.id === 'chat' ? [rolesBlock(), chatMcpBlock(), memoryBlock(host), statsBlock(host), knowledgeBlock()] : []),
+    panel.replaceChildren(sectionBlock(s), ...(other && s.id === 'chat' ? [rolesBlock(), chatMcpBlock(), modelSourceOrderBlock(),
+      memoryBlock(host), statsBlock(host), knowledgeBlock()] : []),
       ...(voices && s.id === 'speech' ? [voicesBlock(host)] : []), ...(other && s.id === 'translate' ? [glossaryBlock()] : []));
   }
 

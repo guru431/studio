@@ -8,12 +8,12 @@ import json
 import logging
 import re
 import unicodedata
-from typing import Literal
+from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field, StrictInt, field_validator
+from pydantic import BaseModel, Field, StrictInt, StringConstraints, field_validator
 
 import auth
 import cleaner_client
@@ -37,6 +37,7 @@ THEMES = ("auto", "dark", "light")
 ACCENTS = ("orange", "blue", "violet", "rose")
 VIEWS = ("preview", "tiles", "table")       # views.js
 VIEW_SECTIONS = ("photo", "video", "speech")
+SourceKey = Annotated[str, StringConstraints(pattern=r"^(api|mcp):[1-9][0-9]{0,18}$")]
 EXA_KEY_MAX = 200                           # ключ Exa — знаков после strip
 
 log = logging.getLogger("studio")
@@ -57,6 +58,7 @@ class MePatch(BaseModel):
     accent: object = None                   # проверка — по ACCENTS в patch_me: отказ — 422 `accent`
     timezone: str | None = Field(None, min_length=1, max_length=100)
     views: dict[str, str] | None = None     # {раздел: вид} — только присланные разделы
+    model_source_order: list[SourceKey] | None = Field(None, max_length=128)
     code_defaults: dict[Literal["claude", "codex", "opencode", "deepseek"], CodeChoice] | None = None
     computer_pin_timeout: StrictInt | None = Field(None, ge=60, le=604800)
     #: язык интерфейса устройства — его push и ntfy (только этой сессии; push-sync.js после смены языка)
@@ -113,6 +115,7 @@ def _me(request: Request) -> dict:
     chat = sections.default(uid, "chat")
     views = json.loads(row["views"])
     accent = views.pop("accent", None)
+    model_source_order = views.pop("model_source_order", [])
     return {"id": row["id"], "login": row["login"], "name": row["name"], "is_admin": bool(row["is_admin"]),
             "managed_https": bool(row["is_admin"] and state.CFG.managed_https),
             "email": row["email"], "email_codes": bool(row["email_codes"]),
@@ -121,6 +124,7 @@ def _me(request: Request) -> dict:
             "login_notice": bool(row["login_notice"]),     # письмо о входе с нового устройства
             "theme": row["theme"], "accent": accent if accent in ACCENTS else ACCENTS[0],
             "timezone": row["timezone"], "views": views, "studio_version": release.VERSION,
+            "model_source_order": model_source_order,
             "default_connection_id": chat[0].id if chat else None,
             "default_model": chat[1] if chat else None, "csrf": request.state.csrf,
             "capabilities": sections.capabilities(uid), "screen_lock": bool(row["screen_lock"]),
@@ -167,7 +171,7 @@ async def patch_me(body: MePatch, request: Request):
         changes["theme"] = body.theme
     if "accent" in sent and (not isinstance(body.accent, str) or body.accent not in ACCENTS):
         raise HTTPException(422, {"code": "accent", "message": "акцент — " + ", ".join(ACCENTS)})
-    if "views" in sent or "accent" in sent:
+    if "views" in sent or "accent" in sent or body.model_source_order is not None:
         if "views" in sent and (body.views is None
                                 or any(k not in VIEW_SECTIONS or v not in VIEWS for k, v in body.views.items())):
             raise HTTPException(422, {"code": "views", "message": "вид ленты — preview, tiles или table у photo, video и speech"})
@@ -175,6 +179,8 @@ async def patch_me(body: MePatch, request: Request):
         views = {**json.loads(stored), **(body.views or {})}
         if "accent" in sent:
             views["accent"] = body.accent
+        if body.model_source_order is not None:
+            views["model_source_order"] = list(dict.fromkeys(body.model_source_order))
         changes["views"] = json.dumps(views)
     if "code_defaults" in sent:
         stored = json.loads(state.DB.execute("SELECT code_defaults FROM users WHERE id = ?", (uid,)).fetchone()[0])

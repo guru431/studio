@@ -32,7 +32,6 @@ import { shareDialog } from './chat-share.js';
 import { saveMedia } from './save.js';
 import { createSelection } from './select.js';
 import { apiModelOptions, modelLabel } from './models.js';
-import { picker } from './picker.js';
 import { sectionMcp } from './mcp-sections.js';
 import { button, el, openDialog, withCard, words } from './ui.js';
 import { groupHeader } from './section-tabs.js';
@@ -140,10 +139,8 @@ function build(view, ctx) {
   const chipSmooth = el('button', { type: 'button', class: 'chip ctl-chip', id: 'chip-smooth', 'aria-pressed': 'true',
     title: tr("Плавно: дорисовка кадров до 32 к/с; выключено — 16 к/с") }, tr("плавно"));
   // модель — из отмеченных раздела «Видео»; выбор показывается, только если вариантов больше одного
-  const modelPick = el('select', { class: 'chip', id: 'video-model', 'aria-label': tr("Модель") });
+  const modelPick = el('select', { id: 'video-model', hidden: true });
   // выбор «как у Агентов» (picker.js): select под кнопкой хранит значение и change
-  const modelView = picker(view, tr("Модель"), modelPick);
-  modelView.wrap.hidden = true;
   function nativeQuality() { return !mcp.tool && modelPick.selectedOptions[0]?.dataset.native === 'true'; }
   function fixedSeconds() { return mcp.tool ? null : Number(modelPick.selectedOptions[0]?.dataset.seconds) || null; }
   function paintModel() {
@@ -153,8 +150,7 @@ function build(view, ctx) {
       nativeHint.hidden = active;
       if (active && !form.parentNode) nativeHint.after(form);
     }
-    modelView.wrap.hidden = !modelPick.options.length || active;
-    modelView.sync();
+    mcp.syncModels();
     chipSeconds.hidden = active && !mcp.has('seconds');
     qualityWrap.hidden = active && !mcp.has('quality');
     pick.hidden = active && !mcp.hasFile('artifact_id');
@@ -203,7 +199,7 @@ function build(view, ctx) {
   const promptBox = fieldBox(prompt, { attach: pick });
   const qualityWrap = el('div', { class: 'chip-wrap' }, chipQuality, qualityMenu);
   const form = el('form', { class: 'composer', id: 'video-composer', hidden: !!ctx.hint }, sourceBox, photoContext, promptBox.box, promptBox.error,
-    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, mcp.control, modelView.wrap, chipSeconds,
+    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, mcp.control, modelPick, chipSeconds,
       qualityWrap, chipSmooth, mcp.fields), go));
   const nativeHint = ctx.hint?.('hint-bar');
   const root = el('div', { class: 'video' }, head, feedBox, error, mcp.output, nativeHint || form,
@@ -766,6 +762,7 @@ function build(view, ctx) {
         'data-seconds': video_options?.[m]?.fixed_seconds ?? '' }, model_labels?.[m] || modelLabel(m)));
     modelPick.replaceChildren(...options);
     if (section.default) modelPick.value = `${section.default.connection_id}:${section.default.model}`;
+    mcp.bindApiSelect(modelPick);
     paintModel();
   }, () => {});
 

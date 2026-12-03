@@ -151,11 +151,12 @@ def model_catalog(payload):
             and model.isprintable() and model == model.strip()}
 
 
-async def image_models(session, tools, listed, uid):
-    """The shared MCP platform publishes the gateway's image catalog in `services_list`."""
-    candidates = [tool for tool in tools if tool["name"] in {"image_generate", "image_edit"}
+async def section_models(section, session, tools, listed, uid):
+    """Some MCP servers expose model choices in services_list instead of the tool schema."""
+    candidates = [tool for tool in tools
+                  if (section != "photo" or tool["name"] in {"image_generate", "image_edit"})
                   and (prop := tool["schema"].get("properties", {}).get("model", {})).get("type") == "string"
-                  and "enum" not in prop]
+                  and not prop.keys() & {"enum", "const", "default"}]
     if not candidates or not any(isinstance(tool, dict) and tool.get("name") == "services_list" for tool in listed):
         return
     if not access.tool_allowed(uid, session.sid, "services_list"):
@@ -167,9 +168,22 @@ async def image_models(session, tools, listed, uid):
     except (HTTPException, TimeoutError):
         return
     data = result.get("structuredContent")
-    declarations = data.get("declarations") if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return
+    services = data.get("services")
+    if section != "photo":
+        name = {"transcribe": "asr", "speech": "tts", "translate": "llm"}.get(section, section)
+        service = services.get(name) if isinstance(services, dict) else None
+        if isinstance(service, dict):
+            ids = service.get("models")
+            ids = ids[:MODEL_CHOICES_MAX] if isinstance(ids, list) else [service.get("model")]
+            choices = list(model_catalog({"data": [{"id": model} for model in ids]}))
+            if choices:
+                for tool in candidates:
+                    tool["models"] = choices
+        return
+    declarations = data.get("declarations")
     images_catalog = declarations.get("images") if isinstance(declarations, dict) else None
-    services = data.get("services") if isinstance(data, dict) else None
     video = services.get("video") if isinstance(services, dict) else None
     video_models = video.get("model_limits") if isinstance(video, dict) else None
     choices = [name for name in model_catalog(images_catalog) if not isinstance(video_models, dict) or name not in video_models]
@@ -457,8 +471,7 @@ async def catalog(section: str, request: Request, internal_only: bool = False):
                         "protected": bool(item["protected"]), **chat_controls(tool if choices else None),
                         "attachments": bool(choices) and chat_attachments(tool),
                         "sampling": chat_sampling(tool) if choices else []}
-            if section == "photo":
-                await image_models(session, tools, found.tools, uid)
+            await section_models(section, session, tools, found.tools, uid)
             return {**source, "tools": tools}
         except (HTTPException, TimeoutError, ValueError, RecursionError):
             return {**source, "unavailable": True}
