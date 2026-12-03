@@ -205,6 +205,7 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
 | 0.38.0 | `hello.terminal` (только Linux) — `terminal_info`, команда SSH и веб-консоль ([ниже](#терминал-linux)) | — |
 | 0.50.0 | `hello.claude_usage_reset` — отдельная неделя Fable, предложения сброса Claude и подтверждённое применение | §9 |
 | 0.51.0 | `hello.software_installations` — список установок, используемая копия, выбор установки для обновления и сведения о VS Code | §21 |
+| 0.51.1 | `update.details` — итог каждой установки, причина и код отказа; проверка запуска WinGet | §21 |
 
 ### `hello` по платформам
 
