@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from studio_agent import codex_rpc, host, limits
+from studio_agent import cli_paths, codex_rpc, host, limits
 from studio_agent.codex_rpc import Client, RpcError
 
 
@@ -17,7 +17,10 @@ def windows_codex_home(tmp_path, monkeypatch):
     for variable in ("CODEX_HOME", "CODEX_INSTALL_DIR", "NPM_CONFIG_PREFIX", "ProgramFiles"):
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setattr(codex_rpc.shutil, "which", lambda name: None)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(cli_paths.shutil, "which", lambda name: None)
+    monkeypatch.setattr(codex_rpc, "_store_cli", lambda bucket: [])
+    monkeypatch.setattr(codex_rpc, "_desktop_version", lambda path, stamp: b"codex-cli 0.173.0")
     return tmp_path
 
 
@@ -32,8 +35,8 @@ def test_find_cli_handles_npm_native_package_and_vscode_without_shell(windows_co
     npm = tmp_path / "Roaming/npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/windows/codex/codex.exe"
     npm.parent.mkdir(parents=True)
     npm.touch()
-    assert codex_rpc.find_cli() == npm
-    monkeypatch.setattr(codex_rpc.shutil, "which", lambda name: str(vscode))
+    assert codex_rpc.find_clis() == [vscode, npm]
+    monkeypatch.setattr(cli_paths.shutil, "which", lambda name: str(vscode) if name == "codex.exe" else None)
     assert codex_rpc.find_cli() == vscode
 
 
@@ -66,7 +69,7 @@ def test_find_cli_uses_npm_wrapper_location_without_executing_wrapper(windows_co
     exe.parent.mkdir(parents=True)
     exe.touch()
     wrapper.touch()
-    monkeypatch.setattr(codex_rpc.shutil, "which", lambda name: str(wrapper) if name == "codex.cmd" else None)
+    monkeypatch.setattr(cli_paths.shutil, "which", lambda name: str(wrapper) if name == "codex.cmd" else None)
     assert codex_rpc.find_cli() == exe
 
 
@@ -85,7 +88,7 @@ def test_find_cli_prefers_native_windows_npm_binary(windows_codex_home, monkeypa
 
 
 @pytest.mark.skipif(host.MACOS or host.LINUX, reason='установка приложения Codex на Windows')
-def test_find_cli_ignores_desktop_staging_and_keeps_stable_npm_first(windows_codex_home):
+def test_find_cli_prefers_runnable_desktop_and_ignores_staging(windows_codex_home, monkeypatch):
     tmp_path = windows_codex_home
     staging = tmp_path / "Local/OpenAI/Codex/bin/.staging-1/codex.exe"
     staging.parent.mkdir(parents=True)
@@ -97,6 +100,9 @@ def test_find_cli_ignores_desktop_staging_and_keeps_stable_npm_first(windows_cod
     npm = tmp_path / "Roaming/npm/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"
     npm.parent.mkdir(parents=True)
     npm.touch()
+    assert codex_rpc.find_clis() == [desktop, npm]
+    assert codex_rpc.find_cli() == desktop
+    monkeypatch.setattr(codex_rpc, "_desktop_version", lambda path, stamp: None)
     assert codex_rpc.find_cli() == npm
 
 

@@ -20,9 +20,27 @@ def test_find_cli_takes_the_newest_version_with_the_binary(tmp_path):
 
 
 def test_find_cli_without_extensions_is_none(tmp_path, monkeypatch):
-    monkeypatch.setattr(host, "find_tool", lambda name: None)
+    monkeypatch.setattr(cli.cli_paths, "on_path", lambda name: [])
+    monkeypatch.setattr(cli.cli_paths, "npm_roots", lambda name: [])
+    monkeypatch.setattr(cli.Path, "home", lambda: tmp_path)
     assert cli.find_cli(tmp_path) is None
     assert cli.find_cli(tmp_path / "нет") is None
+
+
+def test_claude_prefers_vscode_then_npm_then_standalone(tmp_path, monkeypatch):
+    name = "claude" if host.MACOS or host.LINUX else "claude.exe"
+    modules = tmp_path / "node_modules"
+    npm = modules / "@anthropic-ai/claude-code/bin" / name
+    npm.parent.mkdir(parents=True)
+    npm.touch()
+    standalone = tmp_path / name
+    standalone.touch()
+    extension = _ext(tmp_path / "extensions", "2.1.312")
+    monkeypatch.setattr(cli.cli_paths, "on_path", lambda _: [standalone])
+    monkeypatch.setattr(cli.cli_paths, "npm_roots", lambda _: [modules])
+    assert cli.find_clis(tmp_path / "extensions") == [extension, npm, standalone]
+    extension.unlink()
+    assert cli.find_cli(tmp_path / "extensions") == npm
 
 
 def test_cli_version_is_the_first_word(monkeypatch, tmp_path):
@@ -127,7 +145,10 @@ async def test_probe_keeps_only_eight_recent_project_defaults(tmp_path, monkeypa
     assert str(tmp_path / "1") in cli.DEFAULTS and str(tmp_path / "2") not in cli.DEFAULTS
 
 
-def test_current_keeps_the_path_while_the_file_exists_then_finds_the_newest(tmp_path):
+def test_current_keeps_the_path_while_the_file_exists_then_finds_the_newest(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.cli_paths, "on_path", lambda name: [])
+    monkeypatch.setattr(cli.cli_paths, "npm_roots", lambda name: [])
+    monkeypatch.setattr(cli.Path, "home", lambda: tmp_path)
     old = _ext(tmp_path, "2.1.311")
     new = _ext(tmp_path, "2.1.312")
     find = lambda: cli.find_cli(tmp_path)  # noqa: E731

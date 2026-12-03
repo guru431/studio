@@ -6,18 +6,26 @@ from pathlib import Path
 
 import pytest
 
-from studio_agent import host, opencode_rpc
+from studio_agent import cli_paths, host, opencode_rpc
 
 
 @pytest.mark.skipif(host.MACOS or host.LINUX, reason='установка npm Windows')
 def test_find_cli_resolves_installed_native_exe_without_cmd(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
-    monkeypatch.setattr(opencode_rpc.shutil, "which", lambda _: None)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "Programs"))
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(cli_paths.shutil, "which", lambda _: None)
     assert opencode_rpc.find_cli() is None
     exe = tmp_path / "npm/node_modules/@opencode/cli/bin/opencode.exe"
     exe.parent.mkdir(parents=True)
     exe.touch()
     assert opencode_rpc.find_cli() == exe
+    desktop = tmp_path / "ai.opencode.desktop/cli/2.2.5-x64/opencode-cli.exe"
+    desktop.parent.mkdir(parents=True)
+    desktop.touch()
+    assert opencode_rpc.find_clis() == [desktop, exe]
 
 
 class Process:

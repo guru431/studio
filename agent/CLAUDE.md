@@ -79,7 +79,7 @@ remote у компонента нет. Версия — `studio_agent/__init__.p
 - **Журнал** `%LOCALAPPDATA%\studio-agent\agent.log` — только id, коды, числа, имена типов исключений: ни ключа, ни PIN,
   ни пароля, ни имён проектов, файлов, путей, ни текстов, ни stderr Claude Code.
 - **Внешние адреса** — кроме студии, только `limits.HOSTS` (без перенаправлений на другие адреса): `api64.ipify.org`
-  (внешний IP, без данных); `registry.npmjs.org`, `marketplace.visualstudio.com`, `formulae.brew.sh`,
+  (внешний IP, без данных); `registry.npmjs.org`, `marketplace.visualstudio.com`, `formulae.brew.sh`, `pypi.org`,
   `downloads.claude.ai` (версии программ: имя пакета); `api.anthropic.com` (лимиты Claude: OAuth-токен Claude Code);
   `https://opencode.ai` (лимиты OpenCode Go: ключ OpenCode); `api.deepseek.com` (баланс DeepSeek: ключ DeepSeek, только при официальном провайдере и без своего `DEEPSEEK_BASE_URL`); `github.com` (публичная копия: `owner/repo`, без учётных данных).
   Плюс шлюз OpenCode из конфига пользователя (`opencode_usage.connection`) и штатные установщики CLI. Новый адрес — в

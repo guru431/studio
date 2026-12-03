@@ -471,6 +471,9 @@ class MainWindow:
             controls = ttk.Frame(top)
             controls.grid(row=0, column=2, sticky="e", padx=(self.px(12), 0))
             self.theme_controls(controls, row=0, card=False, span=1)
+        else:
+            ttk.Button(top, text=tr("Программы"), command=self.show_programs).grid(
+                row=0, column=2, sticky="e", padx=(self.px(12), 0))
 
     def theme_controls(self, host, *, row: int, card: bool, span: int = 2) -> None:
         """Два явных варианта темы; старый config до выбора следует Windows."""
@@ -817,6 +820,97 @@ class MainWindow:
             words, token = backend_row(status.get(key))
             dot.itemconfigure(oval, fill=self.c[token], outline=self.c[token])
             label.configure(text=words, foreground=self.c[token])
+
+    def show_programs(self) -> None:
+        programs = getattr(self, "programs_window", None)
+        if programs is not None and programs.winfo_exists():
+            programs.lift()
+            return
+        programs = self.programs_window = self.tk.Toplevel(self.win)
+        programs.title(tr("Программы"))
+        programs.transient(self.win)
+        programs.columnconfigure(0, weight=1)
+        programs.rowconfigure(0, weight=1)
+        ttk = self.ttk
+        tree = ttk.Treeview(programs, columns=("source", "version", "used"), show="tree headings", selectmode="browse")
+        for column, title, size in (("#0", "Программа", 150), ("source", "Установка", 170),
+                                    ("version", "Версия", 115), ("used", "Состояние", 180)):
+            tree.heading(column, text=tr(title))
+            tree.column(column, width=self.px(size), minwidth=self.px(75))
+        tree.grid(row=0, column=0, sticky="nsew", padx=(self.px(8), 0), pady=self.px(8))
+        scroll = ttk.Scrollbar(programs, orient="vertical", command=tree.yview)
+        scroll.grid(row=0, column=1, sticky="ns", pady=self.px(8))
+        tree.configure(yscrollcommand=scroll.set)
+        location = ttk.Label(programs, wraplength=self.px(570))
+        location.grid(row=1, column=0, sticky="w", padx=self.px(8))
+        status = ttk.Label(programs, text=tr("Проверяю версии программ…"), wraplength=self.px(425))
+        status.grid(row=2, column=0, sticky="w", padx=self.px(8))
+        buttons = ttk.Frame(programs)
+        buttons.grid(row=3, column=0, sticky="e", padx=self.px(8), pady=self.px(8))
+        names = {**dict(BACKENDS), 'vscode': 'Visual Studio Code', 'vscode-insiders': 'VS Code Insiders'}
+        sources = {'vscode': 'Расширение VS Code', 'vscode_insiders': 'Расширение VS Code Insiders',
+                   'desktop': 'Приложение Desktop', 'store': 'Desktop из Microsoft Store', 'npm': 'npm',
+                   'python': 'Python', 'winget': 'WinGet', 'homebrew': 'Homebrew', 'native': 'Отдельный CLI',
+                   'sdk': 'Встроено в SDK'}
+        states = {'waiting': 'Ожидает завершения заданий', 'updating': 'Устанавливаю обновление…',
+                  'done': 'Версия проверена', 'error': 'Обновление не удалось', 'cancelled': 'Обновление отменено'}
+        available, locations = {}, {}
+        busy = False
+
+        def selection(*_):
+            selected = next(iter(tree.selection()), None)
+            update.state(['!disabled'] if not busy and selected in available else ['disabled'])
+            location.configure(text=locations.get(selected, ''))
+
+        def show(data, failed):
+            nonlocal busy
+            if not programs.winfo_exists():
+                return
+            busy = bool(data and data['update']['state'] in ('waiting', 'updating'))
+            refresh.state(['disabled'] if busy else ['!disabled'])
+            if failed or not data:
+                status.configure(text=tr('Не удалось проверить программы'))
+                selection()
+                return
+            state = data['update']['state']
+            status.configure(text=tr(states.get(state, '')))
+            chosen = tree.selection()
+            tree.delete(*tree.get_children())
+            available.clear()
+            locations.clear()
+            for item in data['items']:
+                for variant in item.get('installations') or [item]:
+                    key = variant.get('installation') or item['id']
+                    locations[key] = variant.get('path', '')
+                    detail = ('Используется мостом' if variant.get('used') else 'Обновите программу на компьютере'
+                              if variant.get('reason') == 'manual' else '')
+                    if variant.get('can_update'):
+                        available[key] = (item['id'], variant.get('installation'))
+                    tree.insert('', 'end', iid=key, text=names[item['id']], values=(tr(sources.get(variant['source'], '')),
+                        variant['version'] or (tr('Неизвестна') if variant['installed'] else tr('Не установлено')), tr(detail)))
+            if chosen and tree.exists(chosen[0]):
+                tree.selection_set(chosen[0])
+            selection()
+            if busy:
+                programs.after(2000, load)
+
+        def load(force=False, selected=None):
+            nonlocal busy
+            if not programs.winfo_exists():
+                return
+            busy = True
+            refresh.state(['disabled'])
+            selection()
+            self.work(lambda: self.ctrl.programs(refresh=force, update=selected), show, hold=False)
+
+        refresh = ttk.Button(buttons, text=tr('Проверить версии'), command=lambda: load(True))
+        refresh.pack(side='left')
+        update = ttk.Button(buttons, text=tr('Обновить'),
+                            command=lambda: load(selected=available.get(next(iter(tree.selection()), None))))
+        update.pack(side='left', padx=self.px(6))
+        ttk.Button(buttons, text=tr('Закрыть'), command=programs.destroy).pack(side='left')
+        tree.bind('<<TreeviewSelect>>', selection)
+        load()
 
     def main_action(self, kind: str) -> None:
         if self.busy:

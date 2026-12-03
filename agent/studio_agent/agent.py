@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import attachments, branches, cli, computer_info, desktop, discovery, events, file_stats, files, github_status, gitinfo, history_images, host, journal, limits, mcp, metadata, mirror, permissions, project_summary, projects, selfcheck, sessions, skills, store, subagents, subscription, visualizations, worktrees
 from .errors import Refused
-from .software import Software
+from .software import INSTALLATION, PROGRAMS, Software
 from .pin import OpenSessions, PinStore
 from .turns import REQUEST_ID, Runner
 
@@ -38,7 +38,7 @@ OPS = {
     "desktop_clipboard": (), "desktop_stop": (),
     "computer_info": (), "terminal_info": (), "self_check": (), "agent_log": (),
     "software_versions": ("refresh",),
-    "software_update": ("software",),
+    "software_update": ("software", "installation"),
     "software_update_cancel": (),
     "agent_update": (),
     "agent_update_status": (),
@@ -209,6 +209,7 @@ class Agent:
                  "account_disabled": True,  # 4403 — учётка отключена: ходы прочь, переподключение с паузами (`link`)
                  "project_mirror_discovery": True, "mirror_exclude": True, "mirror_groups": True,
                  "computer_info": True, "software_versions": True, "software_update_all": True,
+                 "software_installations": True,
                  "self_check": True, "agent_log": True,
                  "desktop": self.desktop.capable, "metadata_cache": True, "visualizations": True,
                  "passive_requests": True, "history_images": True, "project_sharing": True, "completions": True,
@@ -566,7 +567,7 @@ class Agent:
         return await self.software.read(frame.get('refresh', False))
 
     async def _op_software_update(self, frame, after):
-        return self.software.start(frame['software'])
+        return self.software.start(frame['software'], frame.get('installation'))
 
     async def _op_software_update_cancel(self, frame, after):
         return self.software.cancel()
@@ -594,7 +595,9 @@ class Agent:
         if name == "idempotency_key":
             return isinstance(value, str) and limits.CHAT_ID.fullmatch(value) is not None
         if name == 'software':
-            return value in ('claude', 'codex', 'opencode', 'deepseek', 'all')
+            return value in (*PROGRAMS, 'all')
+        if name == 'installation':
+            return value is None or isinstance(value, str) and INSTALLATION.fullmatch(value) is not None
         if name == "source":
             return visualizations.valid_source(value)
         if name == "operation":

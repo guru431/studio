@@ -49,6 +49,7 @@ CHAT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 HOSTS = {
     "ipify": "api64.ipify.org",                    # внешний IP компьютера
     "npm": "registry.npmjs.org",                   # версии и обновление CLI
+    "pypi": "pypi.org",                            # версии Python SDK DeepSeek Harness
     "marketplace": "marketplace.visualstudio.com",  # версии расширений VS Code
     "homebrew": "formulae.brew.sh",                # версии Homebrew (macOS)
     "claude_releases": "downloads.claude.ai",      # версия Claude Code (macOS)

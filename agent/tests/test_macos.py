@@ -51,6 +51,8 @@ def test_macos_finds_only_its_native_claude_extension(tmp_path, monkeypatch, mac
 
 def test_macos_codex_and_opencode_use_executable_without_a_shell(tmp_path, monkeypatch):
     monkeypatch.setattr(host, 'MACOS', True)
+    for name in ('codex', 'opencode'):
+        (tmp_path / name).touch(mode=0o755)
     monkeypatch.setattr(host, 'find_tool', lambda name: tmp_path / name)
     assert codex_rpc.find_cli() == tmp_path / 'codex'
     assert opencode_rpc.find_cli() == tmp_path / 'opencode'
