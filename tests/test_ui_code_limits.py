@@ -94,16 +94,20 @@ def test_agent_turn_metrics_show_estimated_speed_and_reported_usage(browser, liv
     login = "code-turn-metrics"
     live.add_user(login)
     machine = code_free_machine({CODE_CHAT_A: code_session("Ход")})
-    machine.script = [{"k": "text", "text": "Пишу ответ"}, code_permission("r1", False, tool="Read", input={"file_path": "README.md"}),
-                      {"k": "context", "turn_tokens": 240}, {"k": "done", "status": "done", "turn_tokens": 240}]
+    machine.script = [{"k": "text", "text": "Пишу ответ"},
+                      {"k": "context", "turn_tokens": 240, "turn_output_tokens": 24, "token_elapsed_ms": 2000,
+                       "usage": {"total": 1240}},
+                      code_permission("r1", False, tool="Read", input={"file_path": "README.md"}),
+                      {"k": "done", "status": "done", "turn_tokens": 240,
+                       "turn_output_tokens": 24, "turn_ms": 4000}]
     aid, sb = code_online(live, login, machine)
     metrics = "document.querySelector('#code-turn-metrics')"
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
             *code_send("Задание"),
-            ("wait", f"{metrics}.textContent.includes('ток/с') && {metrics}.textContent.includes('≈4 ток. текста')"),
+            ("wait", f"{metrics}.textContent === '12 ток/с · Использовано 240 / 1 240 ток.'"),
             ("eval", "fits", NO_OVERFLOW), ("click", ".code-ask-yes"),
-            ("wait", f"{metrics}.textContent === 'Учтено 240 ток.'")], width=320, mobile=True)
+            ("wait", f"{metrics}.textContent.startsWith('6 ток/с · Использовано 240 / ')")], width=320, mobile=True)
     finally:
         sb.stop()
     assert not r.get("failed") and r["values"]["fits"], r

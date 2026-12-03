@@ -348,6 +348,8 @@ async def test_native_activity_tracks_reasoning_tools_and_response_without_reaso
 
 async def test_access_and_context_use_native_policy_and_last_request(runner):
     runner.now = lambda: 1800000000
+    at = 100.0
+    runner.monotonic = lambda: at
     pid = projects.pid(runner.project.name)
     runner.start(runner.project, pid, CHAT, "Задание", None, None, access="read-only")
     task = runner._turns[CHAT].task
@@ -366,16 +368,21 @@ async def test_access_and_context_use_native_policy_and_last_request(runner):
     runner._notification(t, "thread/tokenUsage/updated", {"tokenUsage": {
         "last": {"totalTokens": 32000}, "total": {"totalTokens": 900000}, "modelContextWindow": 128000}})
     assert t.context["cache"]["updated_at"] == 1800000000
-    for cumulative in (932000, 932000, 964000):
+    at += 2.0
+    for cumulative, output in ((932000, 10200), (932000, 10200), (964000, 10400)):
         runner._notification(t, "thread/tokenUsage/updated", {"turnId": t.client.turn, "tokenUsage": {
-            "last": {"totalTokens": 32000}, "total": {"totalTokens": cumulative}, "modelContextWindow": 128000}})
+            "last": {"totalTokens": 32000, "outputTokens": 200},
+            "total": {"totalTokens": cumulative, "outputTokens": output}, "modelContextWindow": 128000}})
     assert t.context["cache"]["updated_at"] == 1800000060
     assert snapshot[0]["e"]["settings"]["access"] == "read-only"
     _, [live] = await runner.watch(pid, CHAT)
     assert live["e"]["turn_tokens"] == 64000
+    assert (live["e"]["turn_output_tokens"], live["e"]["token_elapsed_ms"]) == (400, 2000)
+    at += 2.0
     runner.answer(pid, CHAT, rid, "deny", None, None)
     await task
     assert [f["e"]["turn_tokens"] for f in runner.sent if "turn_tokens" in f["e"]] == [32000, 64000, 64000]
+    assert (runner.sent[-1]["e"]["turn_output_tokens"], runner.sent[-1]["e"]["turn_ms"]) == (400, 4000)
     assert runner.choices.details(CHAT)["context"]["used"] == 32000
 
 

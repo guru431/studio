@@ -3,6 +3,7 @@ import { locale, tr } from './i18n.js';
 import { el } from './ui.js';
 import { accessLabel, effortLabel, ENGINE_NAMES } from './code-options.js';
 import { duration } from './time.js';
+import { contextMeter } from './context-meter.js';
 
 const number = (value) => Number.isFinite(value) ? value.toLocaleString(locale()) : tr("Не сообщается");
 const NO_DATA = () => tr("нет данных");
@@ -19,11 +20,7 @@ export function contextView(host, { chat, engine, project, messages }) {
   const cacheText = el('b', { id: 'code-cache-text' }, '—');
   const cacheButton = el('button', { type: 'button', id: 'code-cache', class: 'code-cache',
     hidden: !hasCache, 'aria-haspopup': 'dialog' }, el('span', {}, tr("Кэш")), cacheText);
-  const text = el('span', { id: 'code-context-text' }, '—');
-  const meter = el('meter', { id: 'code-context-meter', class: 'sr', min: '0', max: '100', value: '0', hidden: true });
-  const button = el('button', { type: 'button', id: 'code-context', class: 'code-context',
-    'aria-label': tr("Контекст: нет данных. Подробности сессии"), 'aria-haspopup': 'dialog',
-    title: tr("Подробности сессии и контекста") }, meter, text);
+  const { node: button, set: setMeter } = contextMeter('code-context');
   const content = el('dl', { class: 'code-usage-summary code-session-summary', 'aria-live': 'polite' });
   const close = el('button', { type: 'button', class: 'btn' }, tr("Закрыть"));
   const dialog = el('dialog', { id: 'code-context-dialog', class: 'dialog code-usage-dialog',
@@ -117,6 +114,7 @@ export function contextView(host, { chat, engine, project, messages }) {
   if (hasCache) document.addEventListener('visibilitychange', paintCache);
   return {
     button, cacheButton,
+    sessionTokens: () => context?.usage?.total,
     settings(data) { settings = { ...settings, ...data }; paintCache(); if (dialog.open) paint(); },
     /** Время хода и сессии из ответа `state` (`turn_ms`, `session_ms`; нет — «нет данных»). */
     timing(data) { setTimes(data); if (dialog.open) paint(); },
@@ -128,7 +126,7 @@ export function contextView(host, { chat, engine, project, messages }) {
     turnDone(data) {
       setTimes(data);
       const output = context?.usage?.output;
-      const tokens = Number.isFinite(output) && Number.isFinite(startOutput) ? output - startOutput : -1;
+      const tokens = data.turn_output_tokens ?? (Number.isFinite(output) && Number.isFinite(startOutput) ? output - startOutput : -1);
       // ноль выходных токенов — помощник их не сообщил: «нет данных», не «0 ток/с»
       speed = tokens > 0 && times.turn > 0 ? Math.round(tokens / (times.turn / 1000)) : null;
       startOutput = undefined;
@@ -147,15 +145,7 @@ export function contextView(host, { chat, engine, project, messages }) {
       const percent = Math.min(100, Math.round(1000 * data.used / data.limit) / 10);
       context = { ...data, percent };
       paintCache();
-      meter.value = percent;
-      meter.hidden = false;
-      text.textContent = `${Math.round(percent)}%`;
-      button.style.setProperty('--context-percent', `${percent}%`);
-      button.dataset.level = percent < 50 ? 'green' : percent < 70 ? 'yellow' : percent < 90 ? 'orange' : 'red';
-      button.setAttribute('aria-label', tr("Контекст заполнен на {0}%. Подробности сессии", percent));
-      button.title = tr("{0} / {1} токенов · Подробности сессии", number(data.used), number(data.limit));
-      button.dataset.used = String(data.used);
-      button.dataset.limit = String(data.limit);
+      setMeter(data.used, data.limit);
       if (dialog.open) paint();
     },
     unmount() { clearInterval(cacheTimer); document.removeEventListener('visibilitychange', paintCache); dialog.remove(); cacheDialog?.remove(); },

@@ -92,12 +92,12 @@ def test_passport_warning_and_context_ring(browser, live, width):
         ("type", "#chat-input", "Привет"), ("click", "#send"), ("wait", ANSWERED),
         ("wait", f"!{RING}.hidden"),
         ("eval", "calm", f"[{RING}.className, {RING}.getAttribute('aria-label')]"),
-        ("eval", "sizes", f"""[{RING}.querySelector('.ctx-ring').getBoundingClientRect().width,
+        ("eval", "sizes", f"""[{RING}.getBoundingClientRect().width,
           !!{RING}.closest('.code-status-bar')]"""),
-        long_text(21600), ("wait", f"{RING}.classList.contains('ctx-warn')"),
-        ("eval", "warn", f"[{RING}.className, {RING}.title]"),
-        long_text(28500), ("wait", f"{RING}.classList.contains('ctx-full')"),
-        ("eval", "full", f"{RING}.className"),
+        long_text(21600), ("wait", f"{RING}.dataset.level === 'orange'"),
+        ("eval", "warn", f"[{RING}.dataset.level, {RING}.title]"),
+        long_text(28500), ("wait", f"{RING}.dataset.level === 'red'"),
+        ("eval", "full", f"{RING}.dataset.level"),
         ("eval", "fits", NO_OVERFLOW)],
         width=width, mobile=width == 320)
     assert not r.get("failed"), r
@@ -105,12 +105,12 @@ def test_passport_warning_and_context_ring(browser, live, width):
     assert v["quiet"] == [True, True]
     assert v["warned"] == "Модель по паспорту не смотрит фотоУбрать фотоСменить модель"
     assert v["left"] == "notes.txt"
-    assert v["calm"][0] == "ctx-meter" and v["calm"][1].startswith("Контекст ~")
+    assert v["calm"][0] == "code-context" and v["calm"][1].startswith("Контекст ~")
     ring, in_bar = v["sizes"]
-    assert ring == 18 and in_bar is True       # кольцо — кнопка строки состояния над полем (chat-status.js)
-    assert "ctx-warn" in v["warn"][0] and "ctx-full" not in v["warn"][0]
+    assert ring >= 22 and in_bar is True
+    assert v["warn"][0] == "orange"
     assert v["warn"][1].replace(" ", " ").endswith("из 10 000)") and "~7" in v["warn"][1]
-    assert "ctx-full" in v["full"] and "ctx-warn" not in v["full"]
+    assert v["full"] == "red"
     assert v["fits"] is True
     assert not problems(r), problems(r)
 

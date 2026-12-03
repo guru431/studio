@@ -243,7 +243,7 @@ class _TurnClient:
     def __init__(self, rpc):
         self.rpc = rpc
         self.thread = self.turn = None
-        self.accounted_tokens = None
+        self.accounted_tokens = {}
 
     async def interrupt(self):
         if self.turn is not None:
@@ -927,15 +927,19 @@ class CodexRunner(Runner):
             if client is not None and client.turn and p.get("turnId") == client.turn:
                 # `total` — за поток; первая сводка текущего хода содержит приращение в `last`.
                 # Повторные и запоздалые сводки не увеличивают расход.
-                cumulative = (total or {}).get("total")
-                last = (permissions.token_usage(usage.get("last")) or {}).get("total")
-                previous = client.accounted_tokens
-                if cumulative is not None:
-                    if previous is None and last is not None and last <= cumulative:
-                        previous = cumulative - last
+                latest = permissions.token_usage(usage.get("last")) or {}
+                increment = {}
+                for key in ("total", "output"):
+                    cumulative = (total or {}).get(key)
+                    if cumulative is None:
+                        continue
+                    previous = client.accounted_tokens.get(key)
+                    if previous is None and key in latest and latest[key] <= cumulative:
+                        previous = cumulative - latest[key]
                     if previous is not None and cumulative >= previous:
-                        client.accounted_tokens = cumulative
-                        self._add_turn_tokens(t, cumulative - previous)
+                        client.accounted_tokens[key] = cumulative
+                        increment[key] = cumulative - previous
+                self._add_turn_tokens(t, increment)
             current = permissions.context((usage.get("last") or {}).get("totalTokens"), usage.get("modelContextWindow"),
                                           total)
             if current:
@@ -945,6 +949,9 @@ class CodexRunner(Runner):
                 elif t.context.get("cache"):
                     current["cache"] = t.context["cache"]
                 t.context = current
+                self._send(t, {"k": "context", **t.context})
+            elif total:
+                t.context = {**(t.context or {}), "usage": total}
                 self._send(t, {"k": "context", **t.context})
         elif method == "item/agentMessage/delta":
             delta = p.get("delta", "")

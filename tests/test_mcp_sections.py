@@ -874,6 +874,51 @@ def test_chat_model_uses_mcp_and_saves_normal_conversation(studio):
     assert [m["content"] for m in sent[-3:]] == ["hello", "Reply from MCP", "follow-up"]
 
 
+@pytest.mark.parametrize("metadata, limit", [
+    ({"max_input_tokens": 131072}, 131072),
+    ({"max_input_tokens": 1048576}, 1048576),
+    ({"max_model_len": 262144}, 262144),
+    ({"model_info": {"max_input_tokens": 98304}}, 98304),
+])
+def test_mcp_chat_estimate_reads_and_reuses_the_model_window(studio, metadata, limit):
+    sid = add(studio)
+    calls = service(studio.gw, catalogs=True, catalog_results={
+        "models_list": {"data": [{"id": "chat-b", "mode": "chat", **metadata}]},
+    })
+    created = studio.c.post("/api/chats", json={"mcp_model_sid": sid, "model": "chat-b"})
+    assert created.status_code == 201, created.text
+    path = f"/api/chats/{created.json()['id']}/estimate"
+    for text in ("", "Продолжить ответ"):
+        estimate = studio.c.post(path, json={"text": text})
+        assert estimate.status_code == 200 and estimate.json()["limit"] == limit, estimate.text
+    assert [name for name, _ in calls].count("models_list") == 1
+
+
+def test_mcp_chat_reports_response_speed_for_a_single_result(studio, no_pings):
+    from test_chat import messages, new_chat, sse
+    sid = add(studio)
+    service(studio.gw, catalogs=True, catalog_results={"llm_ask": {"id": JOB}, "job_status": {"status": "completed"}})
+    original = studio.gw.on["/mcp"]
+
+    async def gateway(request):
+        body = json.loads(request.content)
+        if body.get("params", {}).get("name") == "job_result":
+            studio.clock[0] += 2.5
+            data = {"choices": [{"message": {"content": "Ответ"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 25}}
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"],
+                                             "result": {"structuredContent": {"result": data}}})
+        return await original(request)
+
+    studio.gw.on["/mcp"] = gateway
+    chat_id = new_chat(studio, mcp_model_sid=sid, model="chat-b")
+    result = studio.c.post(f"/api/chats/{chat_id}/turns", json={"text": "Вопрос"})
+    events = sse(result, metrics=True)
+    assert events[-1][0] == "done", events
+    assert events[-1][1]["gen_ms"] == 2500
+    assert messages(studio, chat_id)[-1]["usage"] == {"in": 100, "out": 25}
+
+
 def test_chat_mcp_runs_studio_tools_and_forwards_reasoning(studio):
     sid = add(studio)
     calls = service(studio.gw, catalogs=True,

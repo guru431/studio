@@ -1,14 +1,14 @@
-import { tr } from './i18n.js';
+import { locale, tr } from './i18n.js';
 /* Строка состояния «Чата» над полем (спека 2026-11-25-studio-skills-status-local-models, п. 12, 16, 36): общий с
  * «Агентами» каркас (status-bar.js). Слева — стадия хода с временем стадии и «последнее событие N с назад» после
  * SILENCE_MS тишины; справа — «Файлы диалога (N)», «Статистика», счётчик вызовов инструментов идущего ответа и
  * кольцо контекста. Сведения о карте (`wait`, очередь `card.py`) — здесь, под ответом — только «жду карту · м:сс». */
-import { el, withCard } from './ui.js';
+import { el, openDialog, withCard } from './ui.js';
 import { icon } from './icons.js';
 import { popupPanel } from './menu.js';
-import { statusActions } from './status-bar.js';
+import { fixedStatus, statusActions } from './status-bar.js';
 import { turnMetrics } from './turn-metrics.js';
-import { totalOf } from './chat-usage.js';
+import { rateTime, sessionTotal, totalOf } from './chat-usage.js';
 
 export const SILENCE_MS = 10000;
 const QUIET = ['tool', 'think', 'write', 'load', 'wait'];   // у них тишина — признак, у карты и скана — нет
@@ -106,16 +106,20 @@ export function stageText(stage, now = Date.now()) {
 
 /** Строка над полем. `job()` — ответ, который читает вкладка; `last()` — последний ответ открытого диалога;
  * `local()` — модель диалога локальная; `stepNode(step)` — строка шага; `stats()`, `files()` — открыть окна. */
-export function chatStatus(host, { ring, job, last, local, stepNode, stats, files, parts = null, buttons = [] }) {
+export function chatStatus(host, { ring, job, last, history = () => [], local, modelIsMcp = () => false,
+  stepNode, stats, files, parts = null, buttons = [] }) {
   const text = el('span', {}, tr("нет активного ответа"));
   // слова меняются каждую секунду: начало и конец ответа зачитывает #chat-status, а не эта строка
   const activity = el('div', { id: 'chat-activity', class: 'code-activity', role: 'status', 'aria-live': 'off',
     'data-stage': 'idle', 'data-state': 'idle' }, el('span', { class: 'code-activity-dot', 'aria-hidden': 'true' }), text);
   const filesCount = el('span', { class: 'code-changed-count', 'aria-hidden': 'true' }, '0');
   const filesButton = el('button', { type: 'button', id: 'chat-files-open', class: 'icon-btn', 'aria-haspopup': 'dialog',
-    hidden: true }, icon('folder'), filesCount);
-  const statsButton = el('button', { type: 'button', id: 'chat-stats-open', class: 'icon-btn', 'aria-haspopup': 'dialog',
-    'aria-label': tr("Статистика"), title: tr("Статистика") }, icon('stats'));
+    hidden: true }, icon('changes'), filesCount);
+  const statsButton = el('button', { type: 'button', id: 'chat-stats-open', class: 'btn code-usage',
+    hidden: true, 'aria-haspopup': 'dialog', 'aria-label': tr("Статистика"), title: tr("Статистика") }, icon('stats'));
+  const cachedText = el('b', {}, '—');
+  const cacheButton = el('button', { type: 'button', id: 'chat-cache', class: 'code-cache', hidden: true,
+    title: tr("Кэш"), 'aria-haspopup': 'dialog' }, el('span', {}, tr("Кэш")), cachedText);
   const toolsCount = el('span', { class: 'code-active-count', 'aria-hidden': 'true' }, '0');
   const toolsButton = el('button', { type: 'button', id: 'chat-tools', class: 'icon-btn', hidden: true }, icon('code'), toolsCount);
   const toolsList = el('ul', { class: 'web-list' });
@@ -123,13 +127,16 @@ export function chatStatus(host, { ring, job, last, local, stepNode, stats, file
     el('p', { class: 'small muted' }, tr("Шаги текущего ответа")), toolsList);
   host.append(toolsPanel);
   const toolsPopup = popupPanel(toolsButton, toolsPanel, { label: tr("Шаги текущего ответа"), side: 'above', align: 'end' });
-  // `parts` — кнопка «Части» (chat-parts.js): в ряду перед «Файлами диалога», до разбора ряда statusActions
-  const actions = el('div', { class: 'code-chat-actions' }, ...buttons, ...(parts ? [parts.node] : []), filesButton, statsButton);
-  const fixed = el('div', { class: 'code-status-fixed' }, toolsButton, ring);
+  const actions = el('div', { class: 'code-chat-actions' }, ...buttons);
+  const fixed = fixedStatus({ subtasks: parts?.node, commands: toolsButton, files: filesButton,
+    cache: cacheButton, context: ring, usage: statsButton });
   const bar = el('div', { class: 'code-status-bar chat-status-bar' });
   const metrics = turnMetrics('chat-turn-metrics');
   let measured = null;
   let measuring = false;
+  let before = null;
+  let hasDialog = false;
+  let cached = null;
   const controls = statusActions(host, bar, activity, actions, fixed, { id: 'chat-status' });
   const remote = { id: null, stageKey: null, stageAt: 0 };   // стадия ответа, который читает не эта вкладка
   let steps = [];
@@ -139,11 +146,14 @@ export function chatStatus(host, { ring, job, last, local, stepNode, stats, file
     const key = JSON.stringify(steps);
     if (key === stepsKey) return;
     stepsKey = key;
-    toolsList.replaceChildren(...steps.map(stepNode));
+    toolsList.replaceChildren(...(steps.length ? steps.map(stepNode) : [el('li', { class: 'muted' }, tr("Нет вызовов инструментов"))]));
   }
 
   filesButton.addEventListener('click', () => files());
   statsButton.addEventListener('click', () => stats());
+  cacheButton.addEventListener('click', () => openDialog(host, { id: 'chat-cache-dialog', title: tr("Кэш"),
+    cancelText: tr("Закрыть"), body: [el('dl', { class: 'code-usage-summary' }, el('dt', {}, tr("Из кэша")),
+      el('dd', {}, Number.isSafeInteger(cached) ? cached.toLocaleString(locale()) : tr("Не сообщается")))] }));
   toolsPanel.addEventListener('beforetoggle', (event) => { if (event.newState === 'open') paintSteps(); });
 
   return {
@@ -166,17 +176,22 @@ export function chatStatus(host, { ring, job, last, local, stepNode, stats, file
       activity.title = stage ? stage.title : words;
       activity.dataset.stage = stage?.key || 'idle';
       activity.dataset.state = stage?.state || 'idle';
-      parts?.paint(m);
+      parts?.paint(m, hasDialog);
+      cached = current?.usage?.cached ?? m?.usage?.cached;
+      cachedText.textContent = Number.isSafeInteger(cached) ? cached.toLocaleString(locale()) : '—';
       const going = ongoing(current, m) ? m : null;
       const changed = measured !== m && (m?.id == null || m.id !== measured?.id);
       if (changed || (going && !measuring)) {
         metrics.start(going ? going.content : '');
+        before = current?.priorTokens ?? sessionTotal(history(), m);
       }
       measured = m;
-      if (going || (measuring && !changed)) metrics.update(m?.content?.length || 0, !!going && !!current);
+      if (going || (measuring && !changed)) metrics.update(m?.content?.length || 0, !!going && !!current && !modelIsMcp());
       measuring = !!going;
       if (!going) metrics.pause();
-      metrics.report(current?.turnTokens ?? totalOf(current?.usage) ?? m?.turn_tokens ?? totalOf(m?.usage));
+      const tokens = current?.turnTokens ?? totalOf(current?.usage) ?? m?.turn_tokens ?? totalOf(m?.usage);
+      const sessionTokens = tokens != null ? (before ?? 0) + tokens : before;
+      metrics.report({ tokens, sessionTokens, output: m?.usage?.out, elapsed: rateTime(m) });
       steps = going ? answerSteps(going) : [];
       steps = steps.filter((s) => !s?.auto);      // шаг автоматического блока «Знаний» — не вызов инструмента
       toolsCount.textContent = String(steps.length);
@@ -185,12 +200,13 @@ export function chatStatus(host, { ring, job, last, local, stepNode, stats, file
         toolsButton.setAttribute('aria-label', label);
         toolsButton.title = label;
       }
-      toolsButton.hidden = !steps.length;
-      if (!steps.length) toolsPopup.close();
+      toolsButton.hidden = !hasDialog;
+      if (!hasDialog) toolsPopup.close();
       else if (toolsPopup.isOpen()) paintSteps();
     },
     /** Счёт «Файлов диалога» из ответа GET диалога. */
     dialog(chat) {
+      hasDialog = !!chat;
       const n = chat?.file_count ?? 0;
       filesCount.textContent = String(n);
       const label = tr("Файлы диалога: {0}", n);
@@ -198,7 +214,7 @@ export function chatStatus(host, { ring, job, last, local, stepNode, stats, file
         filesButton.setAttribute('aria-label', label);
         filesButton.title = label;
       }
-      filesButton.hidden = !n;
+      filesButton.hidden = cacheButton.hidden = statsButton.hidden = !hasDialog;
     },
     unmount() {
       metrics.pause();

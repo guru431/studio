@@ -238,10 +238,12 @@ CONTEXT_FIELDS = ("context_length", "max_model_len", "max_input_tokens")
 
 def context_size(raw: dict) -> int | None:
     """Предел контекста модели из записи списка моделей: первое из CONTEXT_FIELDS — целое больше нуля."""
-    for name in CONTEXT_FIELDS:
-        value = raw.get(name)
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-            return value
+    for fields in (raw, raw.get("model_info")):
+        if isinstance(fields, dict):
+            for name in CONTEXT_FIELDS:
+                value = fields.get(name)
+                if type(value) is int and value > 0:
+                    return value
     return None
 
 

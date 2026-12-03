@@ -14,6 +14,10 @@ function kind(button) {
   return button.classList.contains('code-context') ? 'ring' : '';
 }
 
+export function fixedStatus({ subtasks, commands, files, cache, context, usage }) {
+  return el('div', { class: 'code-status-fixed' }, subtasks, commands, files, cache, context, usage);
+}
+
 export function statusActions(host, bar, activity, actions, fixed, { id = 'code-status' } = {}) {
   const more = el('button', { type: 'button', id: `${id}-more`, class: 'icon-btn',
     'aria-label': tr("Другие действия чата"), title: tr("Другие действия чата"), hidden: true }, icon('more'));

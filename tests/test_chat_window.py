@@ -43,6 +43,18 @@ def test_window_is_manual_then_listed_then_remembered_then_configured(studio):  
     assert limit_of(studio, cid) == GATEWAY_CONTEXT_WINDOW
 
 
+@pytest.mark.parametrize("metadata, limit", [
+    ({"max_input_tokens": 131072}, 131072),
+    ({"max_input_tokens": 1048576}, 1048576),
+    ({"max_model_len": 262144}, 262144),
+    ({"model_info": {"max_input_tokens": 98304}}, 98304),
+])
+def test_api_chat_estimate_reads_the_model_window_across_catalog_shapes(studio, metadata, limit):
+    add_gateway(studio)
+    studio.gw.models = [{"id": "local-gemma-abl", **metadata}]
+    assert limit_of(studio, new_chat(studio)) == limit
+
+
 def test_model_list_failure_is_cached_briefly_and_endpoint_change_clears_facts(studio):
     gw = add_gateway(studio); cid = new_chat(studio)
     window(studio, 65536)
