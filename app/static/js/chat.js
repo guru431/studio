@@ -362,6 +362,9 @@ async function readServer(job, response) {
       } else if (event === 'part' && data) {       // часть ответа (run_part): запуск и итог — кнопке «Части»
         noteParts(job.message, data);
         notify(job, false);
+      } else if (event === 'usage' && Number.isSafeInteger(data?.tokens) && data.tokens >= 0) {
+        job.turnTokens = data.tokens;
+        notify(job, false);
       } else if (event === 'closed') {             // сессия вышла или «Чат» заперт: перечитать через вход/блокировку
         break;
       } else if (event === 'tool' && data && typeof data.kind === 'string') {
@@ -386,7 +389,10 @@ async function readServer(job, response) {
         job.message.recovery = null;
         job.message.status = event === 'done' ? data.status : 'error';
         if (event === 'error') job.message.error = data.message;
-        if (event === 'done' && Number.isFinite(data.reasoning_sec)) job.doneSec = data.reasoning_sec;
+        if (event === 'done') {
+          if (Number.isFinite(data.reasoning_sec)) job.doneSec = data.reasoning_sec;
+          Object.assign(job.message, { usage: data.usage, gen_ms: data.gen_ms, total_ms: data.total_ms });
+        }
         cut = false;
         break;
       }
@@ -995,7 +1001,7 @@ function build(view, ctx) {
     local: () => !!chat?.chat.local, stepNode, stats: () => statsDialog(root),
     files: showFiles, parts: partsButton({ root }),
     buttons: [share, title.actions, title.menu, find.button, title.pin] });
-  form.before(status.bar);
+  form.before(status.bar, status.metrics);
   const inputDraft = sectionDraft('chat', input);      // поле общее для диалогов — и черновик один на раздел
   if (input.value) autosize();
   // черновик на каждый диалог (chat-drafts.js); sectionDraft остаётся только защитой от автоперезагрузки

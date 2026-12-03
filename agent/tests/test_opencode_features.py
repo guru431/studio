@@ -97,6 +97,7 @@ async def test_mode_directory_commands_usage_and_cost_survive_completion(runner,
     saved = runner.choices.details(CHAT)
     assert saved['agent_mode'] == 'plan' and saved['additional_directories'] == directories
     assert saved['context']['usage'] == {'input': 15, 'output': 5, 'total': 20, 'reasoning': 2}
+    assert [f['e']['turn_tokens'] for f in runner.sent if 'turn_tokens' in f['e']] == [20, 20]
     assert saved['context']['cost'] == {'amount': 0.0123, 'currency': 'USD'}
     assert any(method == 'session/new' and p.get('additionalDirectories') == directories for method, p in runner.fake.calls)
     assert saved['commands'][0]['name'] == 'compact'

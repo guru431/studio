@@ -355,22 +355,27 @@ async def test_access_and_context_use_native_policy_and_last_request(runner):
     start = next(p for method, p in runner.fake.calls if method == "thread/start")
     assert start["sandbox"] == "read-only" and start["approvalPolicy"] == "on-request"
     t = runner._turns[CHAT]
-    runner._notification(t, "thread/tokenUsage/updated", {"tokenUsage": {
+    runner._notification(t, "thread/tokenUsage/updated", {"turnId": "previous-turn", "tokenUsage": {
         "last": {"totalTokens": 32000}, "total": {"totalTokens": 900000}, "modelContextWindow": 128000}})
     _, snapshot = await runner.watch(pid, CHAT)
     assert snapshot[0]["e"]["context"] == {"used": 32000, "limit": 128000, "percent": 25,
                                           "usage": {"total": 900000},
                                           "cache": {"updated_at": 1800000000, "model": "codex-test"}}
+    assert "turn_tokens" not in snapshot[0]["e"]
     runner.now = lambda: 1800000060
     runner._notification(t, "thread/tokenUsage/updated", {"tokenUsage": {
         "last": {"totalTokens": 32000}, "total": {"totalTokens": 900000}, "modelContextWindow": 128000}})
     assert t.context["cache"]["updated_at"] == 1800000000
-    runner._notification(t, "thread/tokenUsage/updated", {"tokenUsage": {
-        "last": {"totalTokens": 32000}, "total": {"totalTokens": 932000}, "modelContextWindow": 128000}})
+    for cumulative in (932000, 932000, 964000):
+        runner._notification(t, "thread/tokenUsage/updated", {"turnId": t.client.turn, "tokenUsage": {
+            "last": {"totalTokens": 32000}, "total": {"totalTokens": cumulative}, "modelContextWindow": 128000}})
     assert t.context["cache"]["updated_at"] == 1800000060
     assert snapshot[0]["e"]["settings"]["access"] == "read-only"
+    _, [live] = await runner.watch(pid, CHAT)
+    assert live["e"]["turn_tokens"] == 64000
     runner.answer(pid, CHAT, rid, "deny", None, None)
     await task
+    assert [f["e"]["turn_tokens"] for f in runner.sent if "turn_tokens" in f["e"]] == [32000, 64000, 64000]
     assert runner.choices.details(CHAT)["context"]["used"] == 32000
 
 

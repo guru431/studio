@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 from claude_agent_sdk import PermissionResultDeny
 
-from fake_sdk import FakeFactory, result_ok
+from fake_sdk import FakeClient, FakeFactory, result, result_ok
 from studio_agent import projects, store
 from studio_agent.turns import Runner, _Ask, _Turn
 from test_agent import agent, opened, req, root  # noqa: F401 — фикстуры
@@ -37,6 +37,20 @@ async def test_turn_that_never_reached_the_cli_has_no_time(home, project):
     await settle(r)
     assert sent[-1]["e"]["status"] == "stopped" and "turn_ms" not in sent[-1]["e"]
     assert "session_ms" not in store.Choices(home).details(CHAT)
+
+
+async def test_claude_reports_usage_for_the_current_turn_only(home, project):
+    sent = []
+    replies = iter([result(usage={"input_tokens": 30, "output_tokens": 5, "cache_read_input_tokens": 70}),
+                    result(usage={"input_tokens": 10, "output_tokens": 3})])
+    r = Runner(sent.append, choices=store.Choices(home), cli_path=None,
+               factory=lambda options: FakeClient(options, [next(replies)]))
+    for spent in (105, 13):
+        sent.clear()
+        r.start(project, PID, CHAT, "Задание", None, None)
+        await settle(r)
+        assert [f["e"]["turn_tokens"] for f in sent if "turn_tokens" in f["e"]] == [spent, spent]
+        assert sent[-1]["e"]["status"] == "done"
 
 
 async def test_cancel_while_saving_the_time_still_denies_the_cards(home, project):

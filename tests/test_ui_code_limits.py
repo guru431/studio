@@ -7,7 +7,7 @@ import pytest
 
 from fakes import PNG_REAL
 from test_ui_browser import (CODE_CHAT_A, NO_OVERFLOW, READY, browser, code_chat, code_free_machine, code_online,
-                             code_requests, code_send, code_session, live, problems, signin)
+                             code_permission, code_requests, code_send, code_session, live, problems, signin)
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -87,6 +87,26 @@ def test_zero_output_tokens_is_no_speed_data(browser, live):
         sb.stop()
     assert not r.get("failed"), r
     assert r["values"]["times"] == ["1 с", "1 с", "нет данных"], r["values"]
+    assert not problems(r), problems(r)
+
+
+def test_agent_turn_metrics_show_estimated_speed_and_reported_usage(browser, live):
+    login = "code-turn-metrics"
+    live.add_user(login)
+    machine = code_free_machine({CODE_CHAT_A: code_session("Ход")})
+    machine.script = [{"k": "text", "text": "Пишу ответ"}, code_permission("r1", False, tool="Read", input={"file_path": "README.md"}),
+                      {"k": "context", "turn_tokens": 240}, {"k": "done", "status": "done", "turn_tokens": 240}]
+    aid, sb = code_online(live, login, machine)
+    metrics = "document.querySelector('#code-turn-metrics')"
+    try:
+        r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
+            *code_send("Задание"),
+            ("wait", f"{metrics}.textContent.includes('ток/с') && {metrics}.textContent.includes('≈4 ток. текста')"),
+            ("eval", "fits", NO_OVERFLOW), ("click", ".code-ask-yes"),
+            ("wait", f"{metrics}.textContent === 'Учтено 240 ток.'")], width=320, mobile=True)
+    finally:
+        sb.stop()
+    assert not r.get("failed") and r["values"]["fits"], r
     assert not problems(r), problems(r)
 
 

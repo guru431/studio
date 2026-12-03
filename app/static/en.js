@@ -1616,6 +1616,8 @@ globalThis.StudioEnglish = Object.freeze({
   "Время ходов сессии": "Session turns time",
   "Скорость последнего хода": "Last turn speed",
   "{0} ток/с": "{0} tok/s",
+  "Учтено {0} ток.": "{0} tokens reported",
+  "≈{0} ток. текста": "≈{0} text tokens",
   "{0} мин {1} с": "{0} min {1} s",
   "Найти в чате": "Find in chat",
   "Найти в чате · Ctrl+F": "Find in chat · Ctrl+F",
