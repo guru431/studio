@@ -728,12 +728,13 @@ async def terminal_info(aid: int, request: Request):
 
 
 @router.get('/agents/{aid}/software')
-async def software_versions(aid: int, request: Request, refresh: bool = False):
+async def software_versions(aid: int, request: Request, refresh: bool = False, inventory: bool = False):
     from computer_info import software
 
     own_agent(request, aid)
     require_capability(aid, 'software_versions')
-    return _BridgeJSON(software(await ask(request, aid, 'software_versions', refresh=refresh, passive=not refresh)),
+    return _BridgeJSON(software(await ask(request, aid, 'software_versions', refresh=refresh, passive=not refresh),
+                                inventory=inventory),
                        headers={'Cache-Control': 'no-store'})
 
 
@@ -758,7 +759,7 @@ async def agent_log(aid: int, request: Request):
 
 
 @router.post('/agents/{aid}/software/{tool}/update')
-async def software_update(aid: int, tool: str, request: Request, installation: str | None = None):
+async def software_update(aid: int, tool: str, request: Request, installation: str | None = None, inventory: bool = False):
     from computer_info import INSTALLATION, SOFTWARE, software
 
     own_agent(request, aid)
@@ -772,17 +773,17 @@ async def software_update(aid: int, tool: str, request: Request, installation: s
     if tool == 'all':
         require_capability(aid, 'software_update_all')
     selector = {'installation': installation} if installation is not None else {}
-    return _BridgeJSON(software(await ask(request, aid, 'software_update', software=tool, **selector)),
+    return _BridgeJSON(software(await ask(request, aid, 'software_update', software=tool, **selector), inventory=inventory),
                        headers={'Cache-Control': 'no-store'})
 
 
 @router.post('/agents/{aid}/software/cancel')
-async def software_update_cancel(aid: int, request: Request):
+async def software_update_cancel(aid: int, request: Request, inventory: bool = False):
     from computer_info import software
 
     own_agent(request, aid)
     require_capability(aid, 'software_versions')
-    return _BridgeJSON(software(await ask(request, aid, 'software_update_cancel')),
+    return _BridgeJSON(software(await ask(request, aid, 'software_update_cancel'), inventory=inventory),
                        headers={'Cache-Control': 'no-store'})
 
 

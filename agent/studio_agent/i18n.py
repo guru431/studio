@@ -81,6 +81,12 @@ EN = {
     "Версия проверена": "Installed version verified",
     "Обновление не удалось": "Update failed",
     "Обновление отменено": "Update cancelled",
+    "WinGet не запускается: недоступна лицензия App Installer": "WinGet cannot start because the App Installer license is unavailable",
+    "Файлы программы заняты другим процессом": "Another process is using the program files",
+    "Установщику отказано в доступе": "The installer was denied access",
+    "Установленную версию не удалось подтвердить": "The installed version could not be verified",
+    "Установлена актуальная версия": "The latest version is installed",
+    "Установщик завершился, версия пока не изменилась": "The installer finished; the installed version has yet to change",
     # app: состояние канала (трей, консоль, меню Linux), отвязка
     "Мост уже запущен": "The bridge is already running",
     "не настроен": "not set up",

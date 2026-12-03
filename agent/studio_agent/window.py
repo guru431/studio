@@ -854,6 +854,10 @@ class MainWindow:
                    'sdk': 'Встроено в SDK'}
         states = {'waiting': 'Ожидает завершения заданий', 'updating': 'Устанавливаю обновление…',
                   'done': 'Версия проверена', 'error': 'Обновление не удалось', 'cancelled': 'Обновление отменено'}
+        failures = {'license': 'WinGet не запускается: недоступна лицензия App Installer',
+                    'files_in_use': 'Файлы программы заняты другим процессом',
+                    'access_denied': 'Установщику отказано в доступе',
+                    'verification': 'Установленную версию не удалось подтвердить'}
         available, locations = {}, {}
         busy = False
 
@@ -873,7 +877,17 @@ class MainWindow:
                 selection()
                 return
             state = data['update']['state']
-            status.configure(text=tr(states.get(state, '')))
+            details = data['update'].get('details', [])
+            result = next((row for row in details if row['state'] == 'error'), details[-1] if details else {})
+            message = failures.get(result.get('reason'), states.get(state, ''))
+            if result.get('state') == 'current' and state == 'done':
+                message = 'Установлена актуальная версия'
+            elif result.get('state') == 'pending' and state == 'done':
+                message = 'Установщик завершился, версия пока не изменилась'
+            if result.get('state') == 'error' and type(result.get('code')) is int:
+                status.configure(text=f"{tr(message)} (0x{result['code']:08X})")
+            else:
+                status.configure(text=tr(message))
             chosen = tree.selection()
             tree.delete(*tree.get_children())
             available.clear()
@@ -882,12 +896,16 @@ class MainWindow:
                 for variant in item.get('installations') or [item]:
                     key = variant.get('installation') or item['id']
                     locations[key] = variant.get('path', '')
-                    detail = ('Используется мостом' if variant.get('used') else 'Обновите программу на компьютере'
-                              if variant.get('reason') == 'manual' else '')
+                    reason = variant.get('reason')
+                    detail = failures.get(reason, 'Обновите программу на компьютере' if reason == 'manual' else '')
+                    if variant.get('used'):
+                        detail = ' · '.join(word for word in (tr('Используется мостом'), tr(detail)) if word)
+                    else:
+                        detail = tr(detail)
                     if variant.get('can_update'):
                         available[key] = (item['id'], variant.get('installation'))
                     tree.insert('', 'end', iid=key, text=names[item['id']], values=(tr(sources.get(variant['source'], '')),
-                        variant['version'] or (tr('Неизвестна') if variant['installed'] else tr('Не установлено')), tr(detail)))
+                        variant['version'] or (tr('Неизвестна') if variant['installed'] else tr('Не установлено')), detail))
             if chosen and tree.exists(chosen[0]):
                 tree.selection_set(chosen[0])
             selection()

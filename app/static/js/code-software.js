@@ -12,6 +12,17 @@ const reasons = {
   not_installed: 'Не установлено', bridge: 'Обновляется вместе с мостом',
   manager: 'Установщик не найден на компьютере', manual: 'Обновите программу на компьютере',
   check: 'Не удалось проверить', node: 'Нужен Node.js новее установленного', unusable: 'CLI этой установки не запускается',
+  license: 'WinGet не запускается: недоступна лицензия App Installer',
+};
+const failures = {
+  license: reasons.license, manager: reasons.manager, files_in_use: 'Файлы программы заняты другим процессом',
+  access_denied: 'Установщику отказано в доступе', timeout: 'Установщик не завершился за отведённое время',
+  installation: 'Установка изменилась. Обновите список версий.', verification: 'Установленную версию не удалось подтвердить',
+  installer: 'Установщик завершился с ошибкой',
+};
+const results = {
+  updated: 'Обновление установлено, версия проверена', current: 'Установлена актуальная версия',
+  pending: 'Установщик завершился, версия пока не изменилась',
 };
 const states = {
   waiting: 'Обновление начнётся после завершения активных заданий', updating: 'Устанавливаю обновление…',
@@ -46,9 +57,11 @@ export function softwareView({ locked }) {
         el('div', { class: 'code-software-numbers' },
           el('span', { class: 'code-software-version', 'data-state': versionState },
             item.installed || item.reason === 'check' ? tr('Установлено: {0}', current) : current),
-          el('span', { class: 'muted' }, versionState === 'current' ? tr('Установлена актуальная версия')
-            : ['store', 'winget'].includes(item.source) ? tr('Проверка обновлений через WinGet')
-              : tr('Актуальная версия: {0}', item.latest || tr('Не удалось проверить')))));
+          versionState === 'current' ? el('span', { class: 'muted' }, tr('Установлена актуальная версия'))
+            : ['store', 'winget'].includes(item.source) ? (item.can_update
+              ? el('span', { class: 'muted' }, tr('Проверка обновлений через WinGet')) : null)
+              : item.latest || item.installed && !['bridge', 'manual', 'unusable'].includes(item.reason) ? el('span', { class: 'muted' },
+                tr('Актуальная версия: {0}', item.latest || tr('Не удалось проверить'))) : null));
       const meta = el('div', { class: 'code-software-meta muted small' });
       if (item.installed && sources[item.source]) meta.append(el('span', {}, tr(sources[item.source])));
       if (item.used) meta.append(el('strong', {}, tr('Используется мостом')));
@@ -80,11 +93,22 @@ export function softwareView({ locked }) {
     if (states[data.update.state]) {
       const selected = items.find((item) => item.installation && item.installation === data.update.installation);
       const title = data.update.tool === 'all' ? tr('Все агенты') : names[data.update.tool];
-      const details = selected && sources[selected.source] ? `${title} · ${tr(sources[selected.source])}` : title;
-      host.append(el('p', { class: data.update.state === 'error' ? 'error small' : 'muted small' },
-        `${details || ''} · ${tr(data.update.state === 'done' && ['store', 'winget'].includes(selected?.source)
-          ? 'Проверка обновления завершена, версия проверена' : states[data.update.state])}`));
-      if (data.update.results && !busy) {
+      const heading = selected && sources[selected.source] ? `${title} · ${tr(sources[selected.source])}` : title;
+      if (data.update.details?.length && !busy) {
+        for (const result of data.update.details) {
+          const item = items.find((row) => row.installation && row.installation === result.installation);
+          const source = sources[result.source];
+          const error = result.state === 'error';
+          const outcome = tr(error ? failures[result.reason] || states.error : results[result.state]);
+          const code = error && Number.isInteger(result.code) ? ` (0x${(result.code >>> 0).toString(16).padStart(8, '0').toUpperCase()})` : '';
+          host.append(el('p', { class: error ? 'error small' : 'muted small' },
+            [names[result.tool], source && tr(source), item?.version, outcome + code].filter(Boolean).join(' · ')));
+        }
+      } else {
+        host.append(el('p', { class: data.update.state === 'error' ? 'error small' : 'muted small' },
+          `${heading || ''} · ${tr(states[data.update.state])}`));
+      }
+      if (!data.update.details?.length && data.update.results && !busy) {
         for (const [name, result] of Object.entries(data.update.results)) {
           host.append(el('p', { class: result === 'error' ? 'error small' : 'muted small' },
             `${names[name]} · ${tr(states[result])}`));
@@ -109,7 +133,8 @@ export function softwareView({ locked }) {
     const mine = ++generation;
     host.querySelectorAll('button').forEach((button) => { button.disabled = true; });
     try {
-      const data = await api(method, `/api/code/agents/${target.id}/software${path}`, undefined, { signal });
+      const query = path.includes('?') ? '&inventory=1' : '?inventory=1';
+      const data = await api(method, `/api/code/agents/${target.id}/software${path}${query}`, undefined, { signal });
       if (mine === generation && agent) paint(data);
     } catch (err) {
       if (mine !== generation || signal.aborted || !agent) return;

@@ -1,9 +1,11 @@
 """Версии локальных CLI и обновление штатным установщиком; адреса и команды задаёт только мост."""
 import asyncio
 import contextlib
+import functools
 import hashlib
 import http.client
 import json
+import logging
 import os
 import re
 import shutil
@@ -15,7 +17,9 @@ from pathlib import Path
 from . import cli, codex_rpc, deepseek_rpc, deepseek_settings, host, jobs, limits, opencode_rpc
 from .errors import Refused
 
-TOOLS = {'codex': '@openai/codex', 'claude': '@anthropic-ai/claude-code', 'opencode': 'opencode-ai',
+log = logging.getLogger(__name__)
+
+TOOLS = {'codex': '@openai/codex', 'claude': '@anthropic-ai/claude-code', 'opencode': '@opencode/cli',
          'deepseek': deepseek_rpc.PACKAGE}
 EDITORS = ('vscode', 'vscode-insiders')
 PROGRAMS = (*TOOLS, *EDITORS)
@@ -39,6 +43,21 @@ INSTALLATION = re.compile(r'[0-9a-f]{24}')
 UPDATE_SEC = 300
 CACHE_SEC = 600
 WINGET_NO_UPDATE = 0x8A15002B
+APP_LICENSE = 0xC0EA0001
+FILES_IN_USE = {(-4082) & 0xFFFFFFFF, 0x80073D02, 0x8A150101, 0x8A150103, 32, 33}
+
+
+class UpdateError(Exception):
+    def __init__(self, reason, code=None):
+        super().__init__(reason)
+        self.reason, self.code = reason, code
+
+
+def _failure(code, fallback):
+    code = (code & 0xFFFFFFFF) if type(code) is int else None
+    reason = ('license' if code == APP_LICENSE else 'files_in_use' if code in FILES_IN_USE
+              else 'access_denied' if code in (5, 0x80070005) else fallback)
+    return UpdateError(reason, code)
 
 
 def version(value):
@@ -178,9 +197,32 @@ def _vscode(insiders=False):
     return None
 
 
-def _winget():
+def _winget_path():
     exe = shutil.which('winget.exe')
-    return Path(exe) if exe and Path(exe).is_absolute() else None
+    path = Path(exe) if exe else None
+    return path if path and path.is_absolute() and path.name.casefold() == 'winget.exe' else None
+
+
+@functools.lru_cache(maxsize=4)
+def _winget_problem(exe, bucket):
+    try:
+        outcome = subprocess.run([str(exe), '--version'], stdin=subprocess.DEVNULL, capture_output=True,
+                                 timeout=4, creationflags=host.NO_WINDOW)
+        return None if outcome.returncode == 0 else _failure(outcome.returncode, 'manager').reason
+    except OSError as error:
+        return _failure(getattr(error, 'winerror', None), 'manager').reason
+    except subprocess.SubprocessError:
+        return 'manager'
+
+
+def _winget():
+    exe = _winget_path()
+    return exe if exe and _winget_problem(exe, int(time.monotonic() // 60)) is None else None
+
+
+def _unavailable_winget():
+    exe = _winget_path()
+    return (_winget_problem(exe, int(time.monotonic() // 60)) or 'manager') if exe else 'manager'
 
 
 def _capture_version(args, env=None):
@@ -212,11 +254,12 @@ def _editor(tool):
     installed = installed or _capture_version([*launch, '--version'], {**os.environ, 'ELECTRON_RUN_AS_NODE': '1'})
     package, brew = _brew_cask(tool) if host.MACOS else (None, None)
     installed_dir = 'microsoft vs code insiders' if tool == 'vscode-insiders' else 'microsoft vs code'
-    manager = _winget() if not (host.MACOS or host.LINUX) and path.parent.name.lower() == installed_dir else None
+    windows_product = not (host.MACOS or host.LINUX) and path.parent.name.lower() == installed_dir
+    manager = _winget() if windows_product else None
     scope = 'user' if path.is_relative_to(Path(os.environ.get('LOCALAPPDATA', ''))) else 'machine'
     return {**_missing(tool), 'installed': True, 'version': installed, '_path': path,
-            'source': 'winget' if manager else 'homebrew' if brew else 'native',
-            'reason': None if manager or brew else 'manual', '_brew': brew,
+            'source': 'winget' if windows_product else 'homebrew' if brew else 'native',
+            'reason': None if manager or brew else _unavailable_winget() if windows_product else 'manual', '_brew': brew,
             '_package': package, '_manager': manager, '_scope': scope}
 
 
@@ -309,7 +352,7 @@ def _inspect_cli(tool, path, *, bundled=False):
                 folder = store_cli[0].parents[2].name.split('_')
                 installed = folder[1] if len(folder) > 1 and APP_VERSION.fullmatch(folder[1]) else None
                 manager = _winget()
-                source = 'store' if manager else 'desktop'
+                source = 'store'
     for parent in (() if desktop or bundled else path.parents):
         manifest = _manifest(parent / 'package.json')
         if str(manifest.get('publisher', '')).lower() + '.' + str(manifest.get('name', '')).lower() == EXTENSIONS.get(tool):
@@ -328,7 +371,10 @@ def _inspect_cli(tool, path, *, bundled=False):
         if candidate == directory_package and candidate in PACKAGES[tool]:
             package, installed, prefix = candidate, version(manifest.get('version')), _npm_prefix(modules)
         elif directory_package.startswith(_PLATFORM_PACKAGES[tool]):
-            primary = next((meta for label in PACKAGES[tool] if
+            owners = PACKAGES[tool]
+            if tool == 'opencode':
+                owners = (TOOLS[tool],) if directory_package.startswith('@opencode/cli-') else ('opencode-ai',)
+            primary = next((meta for label in owners if
                             (meta := _manifest(modules / label / 'package.json')).get('name') == label), None)
             if primary is None:
                 # Вложенный alias может называться как основной пакет. Его управляющий манифест лежит выше.
@@ -360,6 +406,7 @@ def _inspect_cli(tool, path, *, bundled=False):
         anchor = codex_root
     editor = _vscode(True) if source == 'vscode_insiders' else _vscode() if source == 'vscode' else None
     reason = ('bridge' if source == 'sdk' and not host.MACOS else
+              _unavailable_winget() if source == 'store' and manager is None else
               'manager' if source in ('vscode', 'vscode_insiders') and not editor or source == 'npm' and not _npm() else
               'manual' if source == 'desktop' or source == 'native' and not (
                   native_claude or native_codex or tool == 'opencode') else None)
@@ -422,11 +469,13 @@ def inspect(tool):
             key = _installation_id(item)
             usable = tool != 'codex' or codex_rpc.usable(path)
             if key not in rows or usable and rows[key].get('reason') == 'unusable':
-                rows[key] = item if usable else {**item, 'reason': 'unusable'}
+                rows[key] = item if usable else {**item, 'reason': item['reason'] or 'unusable'}
             if selected is None and usable:
                 selected = key
         if tool == 'claude' and (bundled := _bundled_claude()):
             item = _inspect_cli(tool, bundled, bundled=True)
+            if selected is not None:
+                item['reason'] = 'bridge'
             key = _installation_id(item)
             rows[key] = item
             selected = selected or key
@@ -490,16 +539,29 @@ def command(item, target):
 
 
 async def install(item, target):
-    args, env = await asyncio.to_thread(command, item, target)
-    process = await asyncio.create_subprocess_exec(*args, env=env, cwd=str(item['_path'].parent),
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        creationflags=host.NO_WINDOW, **host.process_group())
+    try:
+        args, env = await asyncio.to_thread(command, item, target)
+    except ValueError as error:
+        raise UpdateError('manager') from error
+    try:
+        # npm на Windows переименовывает пакет целиком. Его собственный cwd внутри пакета блокирует rename.
+        process = await asyncio.create_subprocess_exec(*args, env=env, cwd=str(host.data_home()),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=host.NO_WINDOW, **host.process_group())
+    except OSError as error:
+        raise _failure(getattr(error, 'winerror', None), 'manager') from error
     job = None
     try:
         job = jobs.attach(process.pid)
-        result = await asyncio.wait_for(process.wait(), UPDATE_SEC)
-        if result != 0 and not (item['source'] in ('winget', 'store') and (result & 0xFFFFFFFF) == WINGET_NO_UPDATE):
-            raise ValueError('installer')
+        try:
+            result = await asyncio.wait_for(process.wait(), UPDATE_SEC)
+        except TimeoutError as error:
+            raise UpdateError('timeout') from error
+        if item['source'] in ('winget', 'store') and (result & 0xFFFFFFFF) == WINGET_NO_UPDATE:
+            return False
+        if result != 0:
+            raise _failure(result, 'installer')
+        return True
     finally:
         if job is not None:
             job.close()
@@ -517,6 +579,7 @@ class Software:
         self.state, self.tool, self.task = 'idle', None, None
         self.installation = None
         self.results = None
+        self.details = []
         self.lock = asyncio.Lock()
 
     @property
@@ -539,13 +602,16 @@ class Software:
         tool, source = item['id'], item['source']
         if source in ('winget', 'store'):
             item.update(latest=None, update_available=False,
-                        can_update=bool(item['version'] and item['reason'] in (None, 'unusable')))
+                        can_update=bool(item.get('_manager') and item['version'] and item['reason'] in (None, 'unusable')))
+            return item
+        if item['reason'] in ('bridge', 'manual', 'unusable'):
+            item.update(latest=None, update_available=False, can_update=False)
             return item
         key = (tool, source, item.get('_package', TOOLS.get(tool)))
         saved = self.cache.get(key)
         if refresh or saved is None or self.now() - saved[0] >= CACHE_SEC:
             value = None
-            if item['reason'] not in ('manual', 'unusable') and (tool in TOOLS or item['installed']):
+            if tool in TOOLS or item['installed']:
                 try:
                     value = await asyncio.to_thread(latest, *key)
                 except (OSError, ValueError, KeyError, IndexError, TypeError, http.client.HTTPException):
@@ -567,6 +633,7 @@ class Software:
                     for item in self.items.values()],
                 'update': {'tool': self.tool, 'state': self.state,
                            **({'installation': self.installation} if self.installation else {}),
+                           **({'details': list(self.details)} if self.details else {}),
                            **({'results': dict(self.results)} if self.results is not None else {})}}
 
     async def read(self, refresh=False):
@@ -574,6 +641,7 @@ class Software:
             if not self.items or not self.busy and (refresh or self.checked is None or self.now() - self.checked >= 60):
                 if refresh:
                     codex_rpc._store_cli.cache_clear()
+                    _winget_problem.cache_clear()
                 values = await asyncio.gather(*(self._read(tool, refresh) for tool in PROGRAMS))
                 self.items = {item['id']: item for item in values}
                 self.checked = self.now()
@@ -606,6 +674,7 @@ class Software:
         self.tool, self.state = tool, 'waiting'
         self.installation = installation
         self.results = {} if tool == 'all' else None
+        self.details = []
         self.task = asyncio.create_task(self._run(candidates))
         return self.snapshot()
 
@@ -625,15 +694,23 @@ class Software:
             self.state = 'updating'
             failed = False
             for candidate in candidates:
+                name, _, source, _, installation = candidate
+                detail = {'tool': name, 'source': source, 'installation': installation}
                 try:
-                    await self._update(*candidate)
+                    detail['state'] = await self._update(*candidate)
                     status = 'done'
-                except Exception:
-                    # Установщик и исключения могут содержать пути и ключи.
+                except UpdateError as error:
+                    detail.update(state='error', reason=error.reason, code=error.code)
                     status = 'error'
+                except Exception as error:
+                    log.warning('обновление программы %s: %s', name, type(error).__name__)
+                    detail.update(state='error', reason='internal')
+                    status = 'error'
+                if status == 'error':
+                    log.info('обновление программы %s (%s): %s %s', name, source, detail['reason'], detail.get('code'))
                     failed = True
+                self.details.append(detail)
                 if self.results is not None:
-                    name = candidate[0]
                     if self.results.get(name) != 'error':
                         self.results[name] = status
             self.state = 'error' if failed else 'done'
@@ -652,11 +729,13 @@ class Software:
         unusable_store = source == 'store' and item['reason'] == 'unusable'
         if (not item['installed'] or item['reason'] and not unusable_store or item['source'] != source
                 or item.get('_package', TOOLS.get(tool)) != package or item['version'] is None):
-            raise ValueError('installation')
+            reason = item['reason'] if item['reason'] in ('license', 'manager') else 'installation'
+            raise UpdateError(reason)
         # Автообновление вне моста может опередить очередь.
         previous = item['version']
+        started = False
         if source in ('winget', 'store') or newer(target, previous):
-            await install(item, target)
+            started = await install(item, target)
         if source == 'store':
             codex_rpc._store_cli.cache_clear()
         item = await self._read(tool, True)
@@ -664,9 +743,12 @@ class Software:
         updated = item.get('_installations', {}).get(installation, _missing(tool)) if installation and source != 'sdk' else item
         if (updated['version'] is None or newer(target or previous, updated['version'])
                 or source == 'sdk' and (updated['source'] != 'native' or updated['reason'] is not None)):
-            raise ValueError('verification')
+            raise UpdateError('verification')
         if tool == 'claude':
             self.agent.runner.cli_path = await asyncio.to_thread(cli.find_cli)
+        if newer(updated['version'], previous) or source == 'sdk':
+            return 'updated'
+        return 'pending' if started else 'current'
 
     async def close(self):
         if self.task is not None and not self.task.done():

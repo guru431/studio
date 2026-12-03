@@ -8,9 +8,11 @@ import re
 SOFTWARE = ('codex', 'claude', 'opencode', 'deepseek', 'vscode', 'vscode-insiders')
 SOURCES = ('npm', 'vscode', 'vscode_insiders', 'native', 'sdk', 'homebrew', 'desktop', 'store', 'python', 'winget')
 INSTALLATION = re.compile(r'[0-9a-f]{24}')
+UPDATE_FAILURES = ('license', 'manager', 'files_in_use', 'access_denied', 'timeout', 'installer',
+                   'installation', 'verification', 'internal')
 
 
-def software(data):
+def software(data, *, inventory=True):
     """Фиксированные программы, версии и коды; без путей и вывода установщиков."""
     def version(value):
         return value if isinstance(value, str) and re.fullmatch(
@@ -22,11 +24,11 @@ def software(data):
             'source': item.get('source') if item.get('source') in SOURCES else None,
             'update_available': item.get('update_available') is True, 'can_update': item.get('can_update') is True,
             'reason': item.get('reason') if item.get('reason') in ('not_installed', 'bridge', 'manager', 'manual',
-                                                                  'check', 'node', 'unusable') else None}
+                                                                  'check', 'node', 'unusable', 'license') else None}
 
     items, seen = [], set()
     for item in data.get('items', [])[:len(SOFTWARE)] if isinstance(data.get('items'), list) else []:
-        if not isinstance(item, dict) or item.get('id') not in SOFTWARE or item['id'] in seen:
+        if not isinstance(item, dict) or item.get('id') not in (SOFTWARE if inventory else SOFTWARE[:4]) or item['id'] in seen:
             continue
         seen.add(item['id'])
         variants = {}
@@ -38,11 +40,27 @@ def software(data):
         items.append({'id': item['id'], **fields(item), **({'installations': list(variants.values())} if variants else {})})
     update = data.get('update') if isinstance(data.get('update'), dict) else {}
     results = update.get('results') if isinstance(update.get('results'), dict) else {}
+    details = []
+    for row in update['details'][:48] if isinstance(update.get('details'), list) else []:
+        if not isinstance(row, dict) or row.get('tool') not in SOFTWARE or row.get('source') not in SOURCES:
+            continue
+        if row.get('state') not in ('updated', 'current', 'pending', 'error'):
+            continue
+        detail = {key: row[key] for key in ('tool', 'source', 'state')}
+        key, reason, code = row.get('installation'), row.get('reason'), row.get('code')
+        if isinstance(key, str) and INSTALLATION.fullmatch(key):
+            detail['installation'] = key
+        if row['state'] == 'error' and reason in UPDATE_FAILURES:
+            detail['reason'] = reason
+        if row['state'] == 'error' and type(code) is int and 0 <= code <= 0xFFFFFFFF:
+            detail['code'] = code
+        details.append(detail)
     return {'items': items, 'update': {
         'tool': update.get('tool') if update.get('tool') in (*SOFTWARE, 'all') else None,
         'state': update.get('state') if update.get('state') in (
             'idle', 'waiting', 'updating', 'done', 'error', 'cancelled') else 'error',
         **({'installation': key} if isinstance(key := update.get('installation'), str) and INSTALLATION.fullmatch(key) else {}),
+        **({'details': details} if details else {}),
         **({'results': {tool: results[tool] for tool in ('claude', 'codex', 'opencode', 'deepseek')
                         if results.get(tool) in ('done', 'error')}} if update.get('tool') == 'all' else {})}}
 

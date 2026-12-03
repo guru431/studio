@@ -176,6 +176,15 @@ def test_software_shows_desktop_and_updates_the_separate_npm_installation(browse
         {'installation': 'a' * 24, 'source': 'store', 'version': '26.1123.13983.0', 'used': True, 'installed': True},
         {'installation': key, 'source': 'npm', 'version': '0.163.0', 'latest': '0.173.0', 'installed': True,
          'can_update': True, 'update_available': True}]}], 'update': {'tool': None, 'state': 'idle'}}
+
+    def progress(req, events):
+        if machine.software_data['update']['state'] == 'waiting':
+            machine.software_data['update'] = {'tool': 'codex', 'state': 'error', 'details': [
+                {'tool': 'codex', 'source': 'store', 'state': 'current', 'installation': 'a' * 24},
+                {'tool': 'codex', 'source': 'npm', 'state': 'error', 'reason': 'files_in_use', 'installation': key}]}
+        return machine.software_data
+
+    machine._op_software_versions = progress
     aid, server = code_online(live, login, machine)
     try:
         result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), *go('code'),
@@ -184,11 +193,14 @@ def test_software_shows_desktop_and_updates_the_separate_npm_installation(browse
             ('wait', 'document.querySelectorAll("[data-installation]").length === 2'),
             ('eval', 'used', 'document.querySelector(".code-software-row").textContent'),
             ('click', f'[data-installation="{key}"]'),
-            ('wait', '!!document.querySelector("[data-software-cancel]")')], width=320, mobile=True)
+            ('wait', 'document.querySelector(".code-software").textContent.includes("Файлы программы заняты")'),
+            ('eval', 'outcome', 'document.querySelector(".code-software").textContent')], width=320, mobile=True)
     finally:
         server.stop()
     assert not result.get('failed'), result
     assert 'Используется мостом' in result['values']['used'] and '26.1123.13983.0' in result['values']['used']
+    assert 'Установлена актуальная версия' in result['values']['outcome']
+    assert 'npm · 0.163.0 · Файлы программы заняты' in result['values']['outcome']
     assert [r['installation'] for r in machine.requests if r['op'] == 'software_update'] == [key]
 
 

@@ -133,6 +133,26 @@ def test_software_installation_update_requires_capability_and_keeps_paths_local(
     assert machine.requests[-1]['installation'] == key
 
 
+def test_legacy_program_view_omits_editor_rows_and_keeps_safe_installer_results(studio):
+    aid, machine, link = setup(studio)
+    link.hello.update(software_versions=True, software_installations=True)
+    path = f'/api/code/agents/{aid}/software'
+    key = 'b' * 24
+    machine.software_data = {'items': [{'id': 'codex'}, {'id': 'vscode', 'source': 'winget', 'reason': 'license'}],
+        'update': {'state': 'error', 'tool': 'all', 'details': [
+            {'tool': 'codex', 'source': 'store', 'state': 'current'},
+            {'tool': 'codex', 'source': 'npm', 'state': 'error', 'installation': key, 'reason': 'files_in_use',
+             'code': 32, 'stderr': 'private-output'},
+            {'tool': 'other', 'source': 'npm', 'state': 'error', 'code': 32}]}}
+    legacy = studio.c.get(path).json()
+    assert [row['id'] for row in legacy['items']] == ['codex']
+    view = studio.c.get(path + '?inventory=1').json()
+    assert [row['id'] for row in view['items']] == ['codex', 'vscode']
+    assert view['items'][1]['reason'] == 'license'
+    assert view['update']['details'] == [{'tool': 'codex', 'source': 'store', 'state': 'current'},
+        {'tool': 'codex', 'source': 'npm', 'state': 'error', 'installation': key, 'reason': 'files_in_use', 'code': 32}]
+
+
 def test_self_check_and_log_require_capability_pin_ownership_and_never_log(studio, caplog):
     """Мост 0.47.0: самопроверка и хвост журнала — владельцу после PIN; ретрансляция без журнала сервера."""
     aid, machine, link = setup(studio, pin='2468', opened=False)

@@ -266,13 +266,15 @@ def test_json_lookup_refuses_redirects_and_limits_response(monkeypatch):
     assert handlers[0].redirect_request(None, None, 302, '', {}, 'https://other.example') is None
 
 
-@pytest.mark.parametrize('tool', ['codex', 'opencode'])
-def test_detects_hoisted_npm_binary_and_preserves_install_prefix(monkeypatch, tmp_path, tool):
+@pytest.mark.parametrize(('tool', 'owner', 'package'), [
+    ('codex', '@openai/codex', '@openai/codex-win32-x64'),
+    ('opencode', 'opencode-ai', 'opencode-windows-x64'),
+    ('opencode', '@opencode/cli', '@opencode/cli-windows-x64-baseline')])
+def test_detects_hoisted_npm_binary_and_preserves_install_prefix(monkeypatch, tmp_path, tool, owner, package):
     modules = tmp_path / 'node_modules'
-    primary = modules / software.TOOLS[tool]
+    primary = modules / owner
     primary.mkdir(parents=True)
-    (primary / 'package.json').write_text(json.dumps({'name': software.TOOLS[tool], 'version': '1.2.3'}))
-    package = '@openai/codex-win32-x64' if tool == 'codex' else 'opencode-windows-x64'
+    (primary / 'package.json').write_text(json.dumps({'name': owner, 'version': '1.2.3'}))
     binary = modules / package / 'bin' / (tool + '.exe')
     binary.parent.mkdir(parents=True)
     binary.touch()
@@ -288,7 +290,7 @@ def test_detects_hoisted_npm_binary_and_preserves_install_prefix(monkeypatch, tm
     assert data['source'] == 'npm' and data['_prefix'] == tmp_path
     command, _ = software.command(data, '1.2.10')
     assert command[:5] == ['node.exe', 'npm-cli.js', 'install', '--global', '--prefix']
-    assert str(tmp_path) in command and software.TOOLS[tool] + '@1.2.10' in command
+    assert str(tmp_path) in command and owner + '@1.2.10' in command
     with pytest.raises(ValueError):
         software.command(data, '1.2.10 & arbitrary-command')
 
@@ -386,6 +388,68 @@ async def test_updates_only_the_selected_npm_prefix_and_checks_its_version(monke
     await m.task
     assert m.state == 'done'
     assert first['version'] == '1.2.3' and second['version'] == '1.2.10'
+
+
+@pytest.mark.parametrize(('source', 'code', 'reason'), [('store', software.WINGET_NO_UPDATE, None),
+                                                       ('npm', -4082, 'files_in_use')])
+async def test_installer_uses_a_working_directory_outside_the_package(monkeypatch, tmp_path, source, code, reason):
+    package = tmp_path / 'node_modules' / 'package'
+    app_home = tmp_path / 'agent-home'
+    monkeypatch.setattr(software.host, 'data_home', lambda: app_home)
+    monkeypatch.setattr(software, 'command', lambda *args: (['updater'], {}))
+    monkeypatch.setattr(software.jobs, 'attach', lambda _: None)
+
+    async def start(*args, **kwargs):
+        assert kwargs['cwd'] == str(app_home)
+        assert not Path(kwargs['cwd']).is_relative_to(package)
+        return SimpleNamespace(pid=123, returncode=code, wait=AsyncMock(return_value=code))
+
+    monkeypatch.setattr(software.asyncio, 'create_subprocess_exec', start)
+    variant = item(source=source, _path=package / 'bin/tool.exe')
+    if reason:
+        with pytest.raises(software.UpdateError) as error:
+            await software.install(variant, '1.2.10')
+        assert error.value.reason == reason and error.value.code == code & 0xFFFFFFFF
+    else:
+        assert await software.install(variant, None) is False
+
+
+def test_winget_alias_with_unavailable_app_license_is_not_an_updater(monkeypatch, tmp_path):
+    path = tmp_path / 'winget.exe'
+    monkeypatch.setattr(software, '_winget_path', lambda: path)
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append(args)
+        error = OSError('private operating system message')
+        error.winerror = software.APP_LICENSE - (1 << 32)
+        raise error
+
+    monkeypatch.setattr(software.subprocess, 'run', run)
+    assert software._winget() is None
+    assert software._unavailable_winget() == 'license'
+    assert calls == [[str(path), '--version']]
+
+
+async def test_batch_keeps_the_result_for_each_codex_installation(monkeypatch, tmp_path):
+    m = manager()
+    store = item(source='store', _prefix=None, _path=tmp_path / 'store', latest=None, can_update=True)
+    npm = item(latest='1.2.10', can_update=True)
+    variants = {software._installation_id(row): row for row in (store, npm)}
+    m.items = {'codex': {**store, '_installations': variants}}
+
+    async def update(tool, target, source, package, installation):
+        if source == 'store':
+            return 'current'
+        raise software.UpdateError('files_in_use', 32)
+
+    monkeypatch.setattr(m, '_update', update)
+    m.start('all')
+    await m.task
+    state = m.snapshot()['update']
+    assert state['results'] == {'codex': 'error'}
+    assert [(row['source'], row['state'], row.get('reason')) for row in state['details']] == [
+        ('store', 'current', None), ('npm', 'error', 'files_in_use')]
 
 
 async def test_install_cancellation_reaps_the_installer_and_closes_its_job(monkeypatch):
@@ -526,6 +590,7 @@ async def test_update_all_runs_available_installers_sequentially_after_active_wo
         calls.append(name)
         if name == 'codex':
             raise OSError('private installer output')
+        return 'updated'
     monkeypatch.setattr(m, '_update', update)
     assert m.start('all')['update'] == {'tool': 'all', 'state': 'waiting', 'results': {}}
     try:
@@ -535,8 +600,10 @@ async def test_update_all_runs_available_installers_sequentially_after_active_wo
         release.set()
         await m.task
         assert calls == ['codex', 'opencode']
-        assert m.snapshot()['update'] == {
-            'tool': 'all', 'state': 'error', 'results': {'codex': 'error', 'opencode': 'done'}}
+        state = m.snapshot()['update']
+        assert state['state'] == 'error' and state['results'] == {'codex': 'error', 'opencode': 'done'}
+        assert [row['state'] for row in state['details']] == ['error', 'updated']
+        assert 'private' not in str(state)
     finally:
         await m.close()
 
