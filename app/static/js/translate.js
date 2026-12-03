@@ -58,6 +58,7 @@ import { shareDialog } from './chat-share.js';
 import { mcpHeaders, sectionMcp } from './mcp-sections.js';
 import { photoView, RTL } from './translate-photo.js';
 import { picker } from './picker.js';
+import { apiModelOptions } from './models.js';
 import { renderMarkdown } from './markdown.js';
 import { DOCUMENT_PHOTO_SIDE, resizePhoto } from './resize-photo.js';
 import { clearRead, readAloud } from './speech-read.js';
@@ -283,8 +284,8 @@ function build(view, ctx) {
       const { sections } = await api('GET', '/api/sections');
       const section = sections.find((s) => s.id === 'translate');
       links = section ? section.links : [];
-      model.replaceChildren(...links.flatMap(({ connection: c, models, local_models: local }) => models.map((m) =>
-        el('option', { value: `${c.id}:${m}` }, `${c.name} · ${m}${(local || []).includes(m) ? '' : tr(" · облако")}`))));
+      model.replaceChildren(...apiModelOptions(links, ({ connection: c, model_labels, local_models: local }, m) =>
+        el('option', { value: `${c.id}:${m}` }, `${model_labels?.[m] || m}${(local || []).includes(m) ? '' : tr(" · облако")}`)));
       if (section && section.default) model.value = `${section.default.connection_id}:${section.default.model}`;
       paintMcp();
     } catch (err) {

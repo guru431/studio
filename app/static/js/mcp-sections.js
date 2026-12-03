@@ -4,7 +4,7 @@ import { button, el, words } from './ui.js';
 import { icon } from './icons.js';
 import { picker } from './picker.js';
 import { dateTime } from './time.js';
-import { modelLabel } from './models.js';
+import { modelLabel, sourceOptions } from './models.js';
 
 const records = new Map();
 document.addEventListener('studio-locked', () => {
@@ -83,7 +83,7 @@ const TEXT_MAX = 200;
  * `.ctl-chip`, `enum` — выбор picker, число с границами — поле `chip-num`, строка без `format` с `maxLength` до TEXT_MAX —
  * маленькое поле. Обёртка `.mcp-fields` (display: contents): `values()` — значения, отличные от умолчания схемы
  * (пустое и нетронутое не шлётся; число вне границ — ошибка словами), `disable(on)`, `destroy()` — меню выбора. */
-export function extraFields(tool, shown, suffix = '') {
+function extraFields(tool, shown, suffix, server) {
   const box = el('span', { class: 'mcp-fields' });
   const readers = [], picks = [], controls = [];
   const skip = new Set(['wait_seconds', ...shown, ...Object.keys(tool?.files || {})]);
@@ -94,12 +94,14 @@ export function extraFields(tool, shown, suffix = '') {
       || FIELD_NAMES[key] || (typeof prop.title === 'string' && prop.title.trim().slice(0, 40)) || key;
     const limits = schemaLimits(prop);
     const id = `mcp-field-${key.replace(/[^\w-]/g, '_')}${suffix}`;
-    const models = key === 'model' && prop.type === 'string' ? tool.models || limits?.enum : null;
+    const models = key === 'model' && prop.type === 'string' ? tool.models || limits?.enum
+      || (typeof prop.const === 'string' ? [prop.const] : null) : null;
     if (Array.isArray(models) && models.length && models.every(value => typeof value === 'string')) {
       const select = el('select', { id, 'data-field': key, 'aria-label': tr("Модель") },
         el('option', { value: '' }, required.has(key) ? tr("Выбрать") : tr("По умолчанию")),
-        ...models.map(value => el('option', { value }, modelLabel(value))));
-      select.value = models.includes(prop.default) ? prop.default : '';
+        sourceOptions('MCP', server, models.map(value => el('option', { value }, modelLabel(value)))));
+      const initial = prop.const ?? prop.default;
+      select.value = models.includes(initial) ? initial : '';
       const pick = picker(document.body, tr("Модель"), select);
       picks.push(pick);
       box.append(pick.wrap);
@@ -459,12 +461,16 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     }
     const label = tool => tool.title || (Object.hasOwn(imageNames, tool.name) ? imageNames[tool.name] :
       tool.name === 'video_estimate' ? tr("Оценить время генерации") : '');
-    const names = new Map();
-    select.append(el('option', { value: '', disabled: !native }, tr("Студия")), ...[...options].map(([key, { server, tool }]) => {
-      const option = el('option', { value: key }, [sourceLabel ? '' : 'MCP', server.name, label(tool)].filter(Boolean).join(' · '));
-      names.set(option, server.id);
-      return option;
-    }));
+    const groups = new Map();
+    for (const [key, { server, tool }] of options) {
+      if (!groups.has(server.id)) groups.set(server.id, { server, items: [] });
+      const name = label(tool);
+      const triggerLabel = [sourceLabel ? '' : 'MCP', server.name, name].filter(Boolean).join(' · ');
+      groups.get(server.id).items.push(el('option', { value: key, 'data-trigger-label': triggerLabel },
+        name || tr("По умолчанию")));
+    }
+    select.append(el('option', { value: '', disabled: !native }, tr("Студия")),
+      ...[...groups.values()].map(({ server, items }) => sourceOptions('MCP', server, items)));
     const current = record();
     const last = section === 'photo' && !native && !busy() ? null : current?.key;
     const photoCreate = section === 'photo'
@@ -477,8 +483,8 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     // состояние источника: точка у выбора — по выбранному серверу, занятый и недоступный подписаны в списке
     api('GET', '/api/mcp/status', undefined, { signal: controller.signal }).then((found) => {
       states = found;
-      for (const [option, sid] of names) if (found[sid] && found[sid].state !== 'ok') {
-        option.textContent += ` · ${STATE_WORDS[found[sid].state]}`;
+      for (const [sid, { items }] of groups) if (found[sid] && found[sid].state !== 'ok') {
+        for (const option of items) option.textContent += ` · ${STATE_WORDS[found[sid].state]}`;
       }
       paintState();
     }, () => {});
@@ -487,11 +493,12 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
   /** Поля выбранного инструмента вне `fields` раздела — заново при смене инструмента; «Студия» — без полей. */
   function paintFields() {
     extra?.destroy();
-    const tool = picked()?.tool;
+    const choice = picked();
+    const tool = choice?.tool;
     const model = tool?.schema.properties?.model;
     const shown = section === 'transcribe' && schemaLimits(model)?.enum?.some(value => typeof value === 'string' && value)
       ? [...fields, 'model', ...(model['x-studio-asr'] ? ['engine'] : [])] : fields;
-    extra = tool ? extraFields(tool, shown, suffix) : null;
+    extra = tool ? extraFields(tool, shown, suffix, choice.server) : null;
     extras.replaceChildren(...(extra ? [extra] : []));
     extra?.disable(busy());
   }
@@ -523,8 +530,8 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
       return { server_id: choice.server.id, tool: choice.tool.name, arguments: extra?.values(omit) || {} };
     },
     sources() {
-      return [...options].map(([key, { server, tool }]) => ({ key, tool, label: [...select.options]
-        .find(option => option.value === key)?.textContent, server_id: server.id }));
+      return [...options].map(([key, { server, tool }]) => ({ key, tool, server, label: [...select.options]
+        .find(option => option.value === key)?.dataset.triggerLabel, server_id: server.id }));
     },
     option(key) { return options.get(key)?.tool; },
     fileInput(file) { return fileData(file, limit); },
@@ -580,6 +587,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     get maxSeconds() { return picked()?.tool.limits?.max_seconds ?? null; },
     get serverId() { return picked()?.server.id; },
     get server() { return picked()?.server.name; },          // имя сервера выбранного инструмента (голоса «Озвучки»)
+    get source() { return picked()?.server; },
     destroy() {
       controller.abort();
       clearTimeout(timer);

@@ -186,7 +186,8 @@ def test_photo_upscaler_appears_in_mcp_menu_and_saves_the_result(browser, live):
         ("wait", "document.querySelector('#section-mcp-tool option[value$=\":upscale_image\"]')"),
         ("click", "#section-mcp-tool-pick"),
         ("eval", "menu", f"{choices}.map(e => e.querySelector('.pick-option-text').textContent)"),
-        ("eval", "chooseUpscale", choose("MCP · srvllm · Улучшить фото")),
+        ("eval", "group", "document.querySelector('#section-mcp-tool-menu .model-group-name').textContent"),
+        ("eval", "chooseUpscale", choose("Улучшить фото")),
         ("wait", "document.querySelector('#photo-prompt').closest('.field-box').hidden"),
         ("eval", "uploadVisible", "document.querySelector('#chip-photo').getBoundingClientRect().width > 0"),
         put_files("#photo-file", [("source.png", original.getvalue())]),
@@ -209,7 +210,8 @@ def test_photo_upscaler_appears_in_mcp_menu_and_saves_the_result(browser, live):
         ("wait", "document.querySelectorAll('#photo-feed .photo-card[data-state=done]').length === 2")],
         width=390, mobile=True)
     assert not result.get("failed"), result
-    assert "MCP · srvllm · Улучшить фото" in result["values"]["menu"]
+    assert result["values"]["group"] == "MCP (личное): srvllm"
+    assert "Улучшить фото" in result["values"]["menu"]
     assert result["values"]["uploadVisible"] and result["values"]["fits"] and result["values"]["share"]
     assert [args for name, args in calls if name == "upscale_image"] == [
         {"artifact_id": UPLOADED, "mode": "restore", "scale": 1}, {"artifact_id": UPLOADED, "mode": "fast", "scale": 2}]

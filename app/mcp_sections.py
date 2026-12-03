@@ -447,20 +447,21 @@ async def catalog(section: str, request: Request, internal_only: bool = False):
 
     async def discover(item):
         session = mcp.Session(item, uid=uid)
+        source = {"id": session.sid, "name": item["name"], "shared": item["user_id"] is None}
         try:
             found = await mcp_sources.catalog(session, DISCOVERY_TIMEOUT)     # общий кэш каталогов MCP
             tools = list(supported(section, found.tools, uid=uid, sid=session.sid, item=item))
             if section == "chat":
                 choices, tool = await chat_models(session, uid) if tools else ([], None)
-                return {"id": session.sid, "name": item["name"], "tools": tools if choices else [], "models": choices,
+                return {**source, "tools": tools if choices else [], "models": choices,
                         "protected": bool(item["protected"]), **chat_controls(tool if choices else None),
                         "attachments": bool(choices) and chat_attachments(tool),
                         "sampling": chat_sampling(tool) if choices else []}
             if section == "photo":
                 await image_models(session, tools, found.tools, uid)
-            return {"id": session.sid, "name": item["name"], "tools": tools}
+            return {**source, "tools": tools}
         except (HTTPException, TimeoutError, ValueError, RecursionError):
-            return {"id": session.sid, "name": item["name"], "unavailable": True}
+            return {**source, "unavailable": True}
         finally:
             await session.close()
 

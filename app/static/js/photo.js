@@ -56,7 +56,8 @@ import { resizePhoto } from './resize-photo.js';
 import { saveMedia } from './save.js';
 import { createSelection } from './select.js';
 import { SERIES_MAX, seriesControl } from './series.js';
-import { modelLabel } from './settings.js';
+import { modelLabel, sourceTitle } from './models.js';
+import { modelGroup } from './picker.js';
 import { button, el, field, openDialog, withCard, words } from './ui.js';
 import { groupHeader } from './section-tabs.js';
 import { modelFilter, openFeedRow, tableHead, timeOf, viewSwitch } from './views.js';
@@ -274,17 +275,26 @@ function build(view, ctx) {
     let options = [];
     const paint = () => {
       name.textContent = short((options.find((o) => o[0] === get()) || options[0] || [null, tr("модель")])[1]);
-      for (const b of list.children) b.setAttribute('aria-checked', String(b.dataset.value === get()));
+      for (const b of list.querySelectorAll('[data-value]')) b.setAttribute('aria-checked', String(b.dataset.value === get()));
     };
-    const fill = (next) => {
+    const fill = (next, grouped = false) => {
       options = next;
-      list.replaceChildren(...options.map(([value, label]) => {
-        return menuItem(label, { radio: true, attrs: { 'data-value': value }, onSelect: () => {
+      const groups = new Map();
+      const nodes = [];
+      for (const [value, label, connection] of options) {
+        const item = menuItem(label, { radio: true, attrs: { 'data-value': value }, onSelect: () => {
           set(value);
           paint();
           chipPopup.close(true);
         } });
-      }));
+        if (!grouped) nodes.push(item);
+        else {
+          if (!groups.has(connection.id)) groups.set(connection.id, { connection, items: [] });
+          groups.get(connection.id).items.push(item);
+        }
+      }
+      list.replaceChildren(...nodes, ...[...groups.values()].map(({ connection, items }) =>
+        modelGroup(sourceTitle('API', connection), items)));
       paint();
     };
     fill(initial);
@@ -304,17 +314,16 @@ function build(view, ctx) {
     for (const mode of ['restore', 'fast']) {
       if (operations.has('upscale_' + mode)) upscaleModes.add(mode);
     }
-    const many = section.links.filter((l) => l.models.length).length > 1;
     choices = section.links.flatMap(({ connection: c, models, model_labels: labels, strength_models: force,
       mask_models: mask, seed_models: seed }) => models.map((m) => {
       const label = labels && Object.hasOwn(labels, m) ? labels[m] : m;
       const pick = { connection_id: c.id, model: m, kind: c.kind, label,
         strength: !!force?.includes(m), mask: !!mask?.includes(m), seed: !!seed?.includes(m) };
-      return [choiceKey(pick), many ? `${label} · ${c.name}` : label, pick];
+      return [choiceKey(pick), label, pick, c];
     }));
     const def = section.default && choices.find((c) => c[0] === `${section.default.connection_id}:${section.default.model}`);
     choice = (def || choices[0] || [])[2] || null;
-    chipModel.fill(choices.map(([value, label]) => [value, label]));
+    chipModel.fill(choices.map(([value, label, , connection]) => [value, label, connection]), true);
     paintSource();
   }
 

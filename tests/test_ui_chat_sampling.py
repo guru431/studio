@@ -96,7 +96,10 @@ def test_model_controls_match_when_switching_from_api_to_mcp(browser, live, monk
         ("wait", controls), ("eval", "apiFits", NO_OVERFLOW),
         ("wait", "performance.getEntriesByType('resource').some(e => e.name.endsWith('/api/mcp-tools/chat'))"),
         *open_menu,
-        ("wait", f"document.querySelector({button!r})"), ("click", button),
+        ("wait", f"document.querySelector({button!r})"),
+        ("eval", "modelGroups", "[...document.querySelectorAll('#model-menu .model-group')].map(g => "
+         "[g.getAttribute('aria-label'), [...g.querySelectorAll('[data-model]')].map(b => b.dataset.model)])"),
+        ("click", button),
         ("wait", f"{controls} && document.querySelector('#model-chip').title.includes('MCP')"),
         ("eval", "mcpFits", NO_OVERFLOW),
         ("click", "#web-toggle"), ("click", "#effort-chip"), ("wait", "document.querySelector('#effort-menu:popover-open')"),
@@ -107,6 +110,9 @@ def test_model_controls_match_when_switching_from_api_to_mcp(browser, live, monk
     ], width=width, mobile=width == 320)
     assert not result.get("failed"), result
     assert all(result["values"][key] for key in ("apiFits", "mcpFits", "kept"))
+    api_group, mcp_group = result["values"]["modelGroups"]
+    assert api_group[0].startswith("API (личное): ") and "cloud-chat" in api_group[1]
+    assert mcp_group[0].startswith("MCP (личное): ") and mcp_group[1] == ["cloud-chat"]
     (args,) = [args for name, args in calls if name == "llm_ask"]
     assert args["reasoning_effort"] == "high"
     assert "web_search" in {spec["function"]["name"] for spec in args["tools"]}

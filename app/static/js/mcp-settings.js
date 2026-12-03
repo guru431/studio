@@ -242,7 +242,9 @@ export function chatMcpBlock({ admin = false } = {}) {
   const root = el('section', { class: 'block', id: admin ? 'admin-shared-mcp' : 'chat-mcp-settings' },
     el('h2', {}, admin ? tr("Общие подключения MCP") : 'MCP'), el('p', { class: 'muted' }, admin
       ? tr("Пользователи вызывают инструменты с правами этого подключения; кому доступны сервер и его инструменты — кнопка «Доступ». Адрес должен быть в списке разрешённых.")
-      : tr("Подключения для чата и других разделов Studio. Поддерживаемые инструменты появятся в своих разделах. Адрес должен разрешить администратор Studio.")), list, note);
+      : tr("Подключения для чата и других разделов Studio. Поддерживаемые инструменты появятся в своих разделах. Адрес должен разрешить администратор Studio.")),
+    el('p', { class: 'muted small' }, tr("Модели в меню чата появляются у MCP, которые умеют отдавать каталог и отвечать выбранной моделью.")),
+    list, note);
   async function run(action) { try { await action(); } catch (err) { note.textContent = words(err); } }
   async function reload() {
     const { items } = await api('GET', base);

@@ -21,7 +21,7 @@ import { fieldBox } from './field.js';
 import { sectionDraft } from './drafts.js';
 import { kick } from './jobs.js';
 import { mcpHeaders, schemaLimits, sectionMcp } from './mcp-sections.js';
-import { modelLabel } from './settings.js';
+import { apiModelOptions, modelLabel, sourceOptions } from './models.js';
 import { picker } from './picker.js';
 import { saveMedia } from './save.js';
 import { createSelection } from './select.js';
@@ -314,11 +314,12 @@ function build(view, ctx) {
     const schema = mcp.argument('model');
     const choices = schemaLimits(schema)?.enum?.filter(id => typeof id === 'string') || [];
     const previous = mcpModelPick.value;
-    mcpModelPick.replaceChildren(...choices.map(id => el('option', { value: id }, modelLabel(id))));
+    mcpModelPick.replaceChildren(...(choices.length ? [sourceOptions('MCP', mcp.source,
+      choices.map(id => el('option', { value: id }, modelLabel(id))))] : []));
     if (choices.includes(previous)) mcpModelPick.value = previous;
     else if (choices.includes(schema?.default)) mcpModelPick.value = schema.default;
-    mcpModelView.wrap.hidden = choices.length < 2;
-    modelView.wrap.hidden = modelPick.options.length < 2 || active;
+    mcpModelView.wrap.hidden = !choices.length;
+    modelView.wrap.hidden = !modelPick.options.length || active;
     paintVoice();
     paintView();
   }
@@ -348,8 +349,8 @@ function build(view, ctx) {
       const section = sections.find((s) => s.id === 'speech');
       links = section.links;
       voices = voiceList.items;
-      const options = links.flatMap(({ connection: c, models }) =>
-        models.map((m) => el('option', { value: `${c.id}:${m}` }, `${modelLabel(m)} · ${c.name}`)));
+      const options = apiModelOptions(links, ({ connection: c, model_labels }, m) =>
+        el('option', { value: `${c.id}:${m}` }, model_labels?.[m] || modelLabel(m)));
       modelPick.replaceChildren(...options);
       if (section.default) modelPick.value = `${section.default.connection_id}:${section.default.model}`;
       paintMcp();

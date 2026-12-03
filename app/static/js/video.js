@@ -31,7 +31,7 @@ import { kick } from './jobs.js';
 import { shareDialog } from './chat-share.js';
 import { saveMedia } from './save.js';
 import { createSelection } from './select.js';
-import { modelLabel } from './settings.js';
+import { apiModelOptions, modelLabel } from './models.js';
 import { picker } from './picker.js';
 import { sectionMcp } from './mcp-sections.js';
 import { button, el, openDialog, withCard, words } from './ui.js';
@@ -153,7 +153,7 @@ function build(view, ctx) {
       nativeHint.hidden = active;
       if (active && !form.parentNode) nativeHint.after(form);
     }
-    modelView.wrap.hidden = modelPick.options.length < 2 || active;
+    modelView.wrap.hidden = !modelPick.options.length || active;
     modelView.sync();
     chipSeconds.hidden = active && !mcp.has('seconds');
     qualityWrap.hidden = active && !mcp.has('quality');
@@ -761,9 +761,9 @@ function build(view, ctx) {
 
   api('GET', '/api/sections').then(({ sections }) => {
     const section = sections.find((s) => s.id === 'video');
-    const options = section.links.flatMap(({ connection: c, models, model_labels, video_options }) =>
-      models.map((m) => el('option', { value: `${c.id}:${m}`, 'data-native': String(!!video_options?.[m]?.native),
-        'data-seconds': video_options?.[m]?.fixed_seconds ?? '' }, `${model_labels?.[m] || modelLabel(m)} · ${c.name}`)));
+    const options = apiModelOptions(section.links, ({ connection: c, model_labels, video_options }, m) =>
+      el('option', { value: `${c.id}:${m}`, 'data-native': String(!!video_options?.[m]?.native),
+        'data-seconds': video_options?.[m]?.fixed_seconds ?? '' }, model_labels?.[m] || modelLabel(m)));
     modelPick.replaceChildren(...options);
     if (section.default) modelPick.value = `${section.default.connection_id}:${section.default.model}`;
     paintModel();

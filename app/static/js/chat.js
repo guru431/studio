@@ -120,6 +120,8 @@ import { kick } from './jobs.js';
 import { renderMarkdown, renderMarkdownInto } from './markdown.js';
 import { saveMedia } from './save.js';
 import { CORS } from './settings.js';
+import { sourceTitle } from './models.js';
+import { modelGroup } from './picker.js';
 import { readSSE } from './sse.js';
 import { chatList } from './chat-list.js';
 import { chooseProject, projectAccess, projectEditor, projectFilePicker, projectMemory, projectName, projectsPanel, PROJECTS_API } from './chat-projects.js';
@@ -2032,30 +2034,21 @@ function build(view, ctx) {
     }
     const items = [];
     const nodes = shown.map(({ connection: conn, models: ids, model_labels: labels }) => {
-      const name = shown.length > 1 ? el('p', { class: 'model-group-name', id: `model-group-${conn.id}` }, conn.name) : null;
-      const group = el('div', { class: 'model-group', role: 'group', 'data-conn': String(conn.id),
-        'aria-labelledby': name ? name.id : null }, name);
-      for (const id of ids) {
-        const option = menuItem(labels?.[id] || id, { radio: true, checked: conn.id === now.connection_id && id === now.model,
+      const options = ids.map(id =>
+        menuItem(labels?.[id] || id, { radio: true, checked: conn.id === now.connection_id && id === now.model,
           attrs: { class: 'model-option', 'data-conn': String(conn.id), 'data-model': id },
-          onSelect: () => { close(true); choose(conn.id, id); } });
-        items.push(option);
-        group.append(option);
-      }
-      return group;
+          onSelect: () => { close(true); choose(conn.id, id); } }));
+      items.push(...options);
+      return modelGroup(sourceTitle('API', conn), options, { 'data-conn': String(conn.id) });
     });
     if (!chat?.chat.routed && !chat?.chat.cleaner) {
       for (const server of mcpModelServers) {
-        const name = el('p', { class: 'model-group-name', id: 'mcp-model-group-' + server.id }, 'MCP · ' + server.name);
-        const group = el('div', { class: 'model-group', role: 'group', 'aria-labelledby': name.id }, name);
-        for (const id of server.models) {
-          const option = menuItem(id, { radio: true, checked: server.id === now.mcp_model_sid && id === now.model,
+        const options = server.models.map(id =>
+          menuItem(id, { radio: true, checked: server.id === now.mcp_model_sid && id === now.model,
             attrs: { class: 'model-option', 'data-mcp': String(server.id), 'data-model': id },
-            onSelect: () => { close(true); choose(null, id, server.id); } });
-          items.push(option);
-          group.append(option);
-        }
-        nodes.push(group);
+            onSelect: () => { close(true); choose(null, id, server.id); } }));
+        items.push(...options);
+        nodes.push(modelGroup(sourceTitle('MCP', server), options));
       }
     }
     return [nodes, items];

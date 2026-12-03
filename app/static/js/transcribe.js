@@ -57,7 +57,7 @@ import { busyBlock, createPicker, keep, pickerList } from './feed.js';
 import { kick } from './jobs.js';
 import { shareDialog } from './chat-share.js';
 import { schemaLimits, sectionMcp } from './mcp-sections.js';
-import { modelLabel } from './settings.js';
+import { modelChoiceOptions, modelLabel, sourceOptions } from './models.js';
 import { picker } from './picker.js';
 import { SPEECH_LANGUAGES, recordingName } from './mic.js';
 import { SCREEN_STOPS, discard, meeting, pendingRecordings, restore, startMeeting } from './recorder.js';
@@ -175,7 +175,7 @@ function toolLanguages(prop, required) {
 
 function nativeModels(section) {
   return section.links.filter(link => link.connection.proxied).flatMap(({ connection, models, model_labels, russian_only }) =>
-    models.map(model => ({ connection_id: connection.id, model, label: `${model_labels?.[model] || modelLabel(model)} · ${connection.name}`,
+    models.map(model => ({ connection, connection_id: connection.id, model, label: model_labels?.[model] || modelLabel(model),
       language: russian_only?.includes(model) ? 'ru' : null })));
 }
 
@@ -289,12 +289,13 @@ function build(view, ctx) {
   const modelSelect = el('select', { id: 'tr-model', 'aria-label': tr("Модель") });
   const modelPick = picker(root, tr("Модель"), modelSelect);
   modelPick.wrap.hidden = true;
-  let native = [], nativeDefault = null, nativeSelected = null;
+  let native = [], nativeOptions = [], nativeDefault = null, nativeSelected = null;
   const nativeSection = ctx.hint ? Promise.resolve(null) : api('GET', '/api/sections').then(({ sections }) =>
     sections.find(section => section.id === 'transcribe'), () => null);
   nativeSection.then(section => {
     if (!section || !root.isConnected) return;
     native = nativeModels(section);
+    nativeOptions = modelChoiceOptions(native);
     nativeDefault = native.findIndex(item => item.connection_id === section.default?.connection_id
       && item.model === section.default?.model);
     if (!mcp.tool) paintMcp();
@@ -379,7 +380,7 @@ function build(view, ctx) {
           if (id) args.model = id;
           if (prop?.['x-studio-asr']) delete args.engine;
           return { ...choice, model: id, current, language: modelOptions(prop, id).language,
-            label: id ? `${modelLabel(id)} · ${choice.label}` : choice.label,
+            label: id ? modelLabel(id) : choice.tool.title || tr("По умолчанию"),
             mcp: { server_id: choice.server_id, tool: choice.tool.name, arguments: args } };
         });
       })];
@@ -387,7 +388,7 @@ function build(view, ctx) {
         fail.textContent = tr("Выберите модель в настройках раздела «Звук».");
         return;
       }
-      model.append(...choices.map((choice, index) => el('option', { value: String(index) }, choice.label)));
+      model.append(...modelChoiceOptions(choices));
       const selected = item.mcp ? choices.findIndex(choice => choice.current)
         : choices.findIndex(choice => choice.connection_id === item.connection_id && choice.model === item.model);
       const defaultIndex = choices.findIndex(choice => choice.connection_id === section.default?.connection_id
@@ -875,13 +876,15 @@ function build(view, ctx) {
     if (nativeHint) nativeHint.hidden = !!mcp.tool;
     const previous = modelSelect.value;
     const prop = mcp.argument('model');
-    const choices = mcp.tool ? mcpModels(prop).map(id => [id, modelLabel(id)])
-      : native.map((entry, index) => [String(index), entry.label]);
-    modelSelect.replaceChildren(...choices.map(([id, label]) => el('option', { value: id }, label)));
+    const models = mcp.tool ? mcpModels(prop) : [];
+    const options = mcp.tool ? (models.length ? [sourceOptions('MCP', mcp.source,
+      models.map(id => el('option', { value: id }, modelLabel(id))))] : []) : nativeOptions;
+    modelSelect.replaceChildren(...options);
+    const choices = [...modelSelect.options].map(option => option.value);
     const wanted = mcp.tool ? previous : nativeSelected ?? String(nativeDefault);
-    if (choices.some(([id]) => id === wanted)) modelSelect.value = wanted;
-    else if (choices.some(([id]) => id === prop?.default)) modelSelect.value = prop.default;
-    modelPick.wrap.hidden = choices.length < 2;
+    if (choices.includes(wanted)) modelSelect.value = wanted;
+    else if (choices.includes(prop?.default)) modelSelect.value = prop.default;
+    modelPick.wrap.hidden = !choices.length;
     showOptions(false);
     paintModelOptions();
   }
