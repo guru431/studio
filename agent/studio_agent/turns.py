@@ -142,6 +142,8 @@ class _Turn:
     started: float = 0.0  # `Runner.monotonic` при принятии просьбы `turn`
     times: dict | None = None  # `turn_ms`, `session_ms` для `done` (протокол §26)
     turn_tokens: int | None = None  # расход, подтверждённый помощником в этом ходе
+    turn_output_tokens: int | None = None
+    token_elapsed_ms: int | None = None
 
     @property
     def waiting(self) -> bool:
@@ -417,7 +419,7 @@ class Runner:
             try:
                 asks = [{k: v for k, v in a.event.items() if k != "k"} for a in t.asks.values()]
                 details = {"timeline": copy.deepcopy(t.feed.timeline), "progress": copy.deepcopy(t.progress),
-                           "followups": copy.deepcopy(t.followups), "turn_tokens": t.turn_tokens}
+                           "followups": copy.deepcopy(t.followups), "token_metrics": self._token_metrics(t)}
                 snap = await asyncio.to_thread(self._snapshot, t, t.feed.text, [dict(s) for s in t.feed.steps], asks, details)
             except BaseException:
                 t.held = None
@@ -433,14 +435,13 @@ class Runner:
         followups = [dict(item) for item in (details or {}).get("followups", t.followups)]
         room = limits.HISTORY_BUDGET - len(json.dumps(asks, ensure_ascii=True)) - len(json.dumps(followups, ensure_ascii=True)) - len(json.dumps(cls._queue_state(t), ensure_ascii=True))
         extra = {k: v for k, v in (details or {}).items() if k in ("timeline", "progress") and v}
-        turn_tokens = (details or {}).get("turn_tokens")
         body = sessions.fit([timeline.compact({"text": text, "steps": steps, **extra})], room)[0]
         if body["text"] != text or len(body["steps"]) != len(steps) or ("timeline" in extra and "timeline" not in body):
             for item in followups:
                 item.pop("position", None)
         return events.ready(cls._frame(t, {"k": "snapshot", "text": body["text"], "steps": body["steps"],
                                            "asks": asks, **({"context": t.context} if t.context else {}),
-                                           **({"turn_tokens": turn_tokens} if turn_tokens is not None else {}),
+                                           **(details or {}).get("token_metrics", {}),
                                            **({"settings": t.settings} if t.settings else {}),
                                            **({"activity": t.activity} if t.activity else {}),
                                            **{k: body[k] for k in ("timeline", "progress") if k in body},
@@ -609,7 +610,7 @@ class Runner:
                             self._send(t, e)
                         result_message = isinstance(message, ResultMessage)
                         if result_message:
-                            self._add_turn_tokens(t, (permissions.token_usage(message.usage) or {}).get("total"))
+                            self._add_turn_tokens(t, permissions.token_usage(message.usage))
                         idle_message = (isinstance(message, SystemMessage)
                                         and message.subtype == "session_state_changed" and t.cli_state == "idle")
                         if result_message or idle_message:
@@ -937,8 +938,7 @@ class Runner:
             done["not_started"] = True
         if t.times:
             done.update(t.times)
-        if t.turn_tokens is not None:
-            done["turn_tokens"] = t.turn_tokens
+        done.update(self._token_metrics(t))
         if t.answer_model is not None:
             done["model"] = t.answer_model
         if t.queued:
@@ -1004,11 +1004,23 @@ class Runner:
 
     # --- кадры ---
 
-    def _add_turn_tokens(self, t: _Turn, count: int | None) -> None:
-        if count is None or (count == 0 and t.turn_tokens is not None):
+    @staticmethod
+    def _token_metrics(t: _Turn) -> dict:
+        return {key: value for key in ("turn_tokens", "turn_output_tokens", "token_elapsed_ms")
+                if (value := getattr(t, key)) is not None}
+
+    def _add_turn_tokens(self, t: _Turn, usage: dict | None) -> None:
+        if not usage:
             return
-        t.turn_tokens = (t.turn_tokens or 0) + count
-        self._send(t, {"k": "context", "turn_tokens": t.turn_tokens})
+        before = self._token_metrics(t)
+        if "total" in usage:
+            t.turn_tokens = (t.turn_tokens or 0) + usage["total"]
+        if "output" in usage:
+            t.turn_output_tokens = (t.turn_output_tokens or 0) + usage["output"]
+        if before != self._token_metrics(t):
+            if t.turn_output_tokens is not None:
+                t.token_elapsed_ms = max(0, int((self.monotonic() - t.started) * 1000))
+            self._send(t, {"k": "context", **self._token_metrics(t)})
 
     def _activity(self, t: _Turn, state: str, tool: str | None = None) -> None:
         """Только стадия из событий CLI; повторные дельты не создают одинаковые события."""

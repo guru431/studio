@@ -13,7 +13,7 @@
 """
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import logging
 import math
@@ -56,6 +56,7 @@ class Catalog:
     prompts: list
     capabilities: dict
     trimmed: bool = False                    # сервер предлагает больше `mcp_client.MAX_TOOLS` — список урезан
+    chat_windows: dict[str, int | None] = field(default_factory=dict)
 
 
 CACHE: dict[tuple, Catalog] = {}

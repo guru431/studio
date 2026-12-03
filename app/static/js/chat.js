@@ -11,7 +11,7 @@ import { contextWindow } from './chat-context-window.js';
 import { statsDialog } from './chat-stats.js';
 import { filesDialog } from './chat-dialog-files.js';
 import { chatTime, chatTitle } from './chat-title.js';
-import { MS_MAX, REJECTED, usageBody, usageOf, usageRefused, withSpeed } from './chat-usage.js';
+import { MS_MAX, REJECTED, sessionTotal, usageBody, usageOf, usageRefused, withSpeed } from './chat-usage.js';
 import { placeSummary } from './chat-summary.js';
 import { chatSkills, humanText, skillMessage } from './chat-skills.js';
 import { noteParts, partNode, partsButton } from './chat-parts.js';
@@ -823,7 +823,7 @@ function build(view, ctx) {
   const routedTag = el('span', { class: 'tag server chat-routed', id: 'chat-routed', hidden: true, title: tr("Диалог идёт через Cleaner") },
     el('span', { 'aria-hidden': 'true' }, 'Cleaner'), el('span', { class: 'sr' }, tr("Диалог идёт через Cleaner")));
   // название в шапке, действия с открытым диалогом над полем ввода (chat-title.js)
-  const title = chatTitle({ rename: renameDialog, remove: deleteDialog, move: moveProject, pinItem,
+  const title = chatTitle({ rename: renameDialog, remove: deleteDialog, move: moveProject, pinItem, pinInMenu: true,
     said: (text) => { notice.textContent = text; } });
   const projectLabel = el('span', { class: 'code-place-agent', hidden: true });
   const projectSep = el('span', { class: 'code-place-sep', 'aria-hidden': 'true', hidden: true }, ' / ');
@@ -993,14 +993,27 @@ function build(view, ctx) {
   const ctxWindow = contextWindow(root, { dialog: () => (chatId && chat?.chat.id === chatId ? chat : null),
     connection: () => connName.textContent, estimate: estimateContext,
     busy: summaryBusy, openWith });
+  const branchLabel = tr("Ветки диалога");
+  const branches = iconButton('fork', branchLabel, { id: 'chat-branches', hidden: true });
+  const branchMenu = el('div', { id: 'chat-branches-menu', 'aria-label': branchLabel });
+  const branchPopup = popupMenu(branches, branchMenu, { align: 'end', side: 'above', fill: (close) => {
+    const lastUser = chat?.messages.findLast((message) => message.role === 'user' && message.id);
+    const busy = summaryBusy();
+    const entries = [
+      menuItem(tr("Продолжить иначе"), { attrs: { disabled: busy || !lastUser }, onSelect: () => { close(); forkAt(lastUser); } }),
+      menuItem(tr("Новый диалог с итогом"), { attrs: { disabled: busy || !lastUser }, onSelect: () => { close(); ctxWindow.open({ startSummary: true }); } }),
+    ];
+    return [entries, entries];
+  } });
   const status = chatStatus(root, { ring: ring.node, job: () => jobs.get(chatId) || null,
+    history: () => chat?.chat.id === chatId ? chat.messages : [], modelIsMcp: () => !!chat?.chat.mcp_model_sid,
     last: () => {
       const m = chat?.chat.id === chatId ? chat.messages.findLast((x) => x.role === 'assistant') : null;
       return m ? liveOf(m) : null;
     },
     local: () => !!chat?.chat.local, stepNode, stats: () => statsDialog(root),
     files: showFiles, parts: partsButton({ root }),
-    buttons: [share, title.actions, title.menu, find.button, title.pin] });
+    buttons: [share, title.actions, title.menu, branches, branchMenu, find.button] });
   form.before(status.bar, status.metrics);
   const inputDraft = sectionDraft('chat', input);      // поле общее для диалогов — и черновик один на раздел
   if (input.value) autosize();
@@ -2674,6 +2687,7 @@ function build(view, ctx) {
 
   function syncBusy() {
     const busy = jobs.has(chatId) || remoteStream();
+    branches.hidden = !chatId || chat?.chat.id !== chatId;
     sampling.chip.disabled = !chat && sending;
     if (sampling.chip.disabled) sampling.close();
     editNote.querySelector('button').disabled = sending;
@@ -3256,7 +3270,7 @@ function build(view, ctx) {
         (a.transcript ? { ...a.meta, source: { transcript_id: a.transcript, exists: true } } : a.meta))] };
     const message = { id: null, role: 'assistant', content: '', status: 'streaming', via: null, attachments: [],
       model: chat.chat.model, cleanerTurn: !!cleanerTicket };
-    const job = { chatId: id, connId: chat.chat.connection_id, user, message, started: Date.now(), first: false,
+    const job = { chatId: id, connId: chat.chat.connection_id, user, message, priorTokens: sessionTotal(before), started: Date.now(), first: false,
       lost: false, controller: new AbortController() };
     let kept = before;
     if (edit) kept = before.slice(0, before.findIndex((m) => m.id === edit.id));
@@ -3343,7 +3357,8 @@ function build(view, ctx) {
     }
     delete m.pending;
     m.status = 'streaming';
-    const job = { chatId: id, connId: chat?.chat.connection_id, user: null, message: m, started: Date.now(),
+    const job = { chatId: id, connId: chat?.chat.connection_id, user: null, message: m,
+      priorTokens: sessionTotal(chat?.messages, m), started: Date.now(),
       first: !!m.content, lost: false, controller: new AbortController() };
     jobs.set(id, job);
     notice.textContent = '';
@@ -3525,6 +3540,7 @@ function build(view, ctx) {
       clearTimeout(idleTimer);
       ring.hide();
       status.unmount();
+      branchPopup.unmount();
       skills.unmount();
       inputDraft.save(false);
       sharing.unmount();

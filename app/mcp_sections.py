@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field, ValidationError
 import access
 import cleaner_route
 import clock
+from connections import context_size
 import forms
 import images
 import mcp_client as mcp
@@ -240,27 +241,49 @@ async def chat_models(session, uid):
     except (HTTPException, TimeoutError):
         return [], None
 
-    models = {name: model_mode(item) for name, item in model_catalog(result.get("structuredContent")).items()}
+    entries = model_catalog(result.get("structuredContent"))
+    models = {name: model_mode(item) for name, item in entries.items()}
     schema = tool["schema"].get("properties", {}).get("model", {})
     choices = schema.get("enum")
     if isinstance(schema.get("const"), str):
         choices = [schema["const"]]
     if isinstance(choices, list):
-        return [name for name, mode in models.items() if name in choices and mode in (None, "chat")], tool
-
-    data = None
-    if None in models.values() and "services_list" in names and access.tool_allowed(uid, session.sid, "services_list"):
-        try:
-            async with asyncio.timeout(DISCOVERY_TIMEOUT):
-                data = (await call(session, "services_list", {}, timeout=DISCOVERY_TIMEOUT)).get("structuredContent")
-        except (HTTPException, TimeoutError):
-            pass   # explicit chat modes and the tool default are still usable
-    chat_names, other_names, split_catalog = chat_service_models(data)
-    default = schema.get("default")
-    # Older providers can classify untyped aliases by service. A live roster or typed IDs are more precise.
-    choices = [name for name, mode in models.items() if mode == "chat" or (mode is None and (
-        name in chat_names or (name not in other_names and (split_catalog or name == default))))]
+        choices = [name for name, mode in models.items() if name in choices and mode in (None, "chat")]
+    else:
+        data = None
+        if None in models.values() and "services_list" in names and access.tool_allowed(uid, session.sid, "services_list"):
+            try:
+                async with asyncio.timeout(DISCOVERY_TIMEOUT):
+                    data = (await call(session, "services_list", {}, timeout=DISCOVERY_TIMEOUT)).get("structuredContent")
+            except (HTTPException, TimeoutError):
+                pass   # explicit chat modes and the tool default are still usable
+        chat_names, other_names, split_catalog = chat_service_models(data)
+        default = schema.get("default")
+        # Older providers can classify untyped aliases by service.
+        choices = [name for name, mode in models.items() if mode == "chat" or (mode is None and (
+            name in chat_names or (name not in other_names and (split_catalog or name == default))))]
+    found.chat_windows.clear()
+    found.chat_windows.update((name, context_size(entries[name])) for name in choices)
     return choices, tool
+
+
+async def chat_model_window(uid, sid, model):
+    try:
+        if cleaner_route.forced() or not all(access.tool_allowed(uid, sid, name) for name in ("models_list", "llm_ask")):
+            return None
+        item = mcp.row(uid, sid)
+        if not item["enabled"]:
+            return None
+        session = mcp.Session(item, uid=uid)
+        try:
+            found = await mcp_sources.catalog(session, DISCOVERY_TIMEOUT)
+            if model not in found.chat_windows:
+                await chat_models(session, uid)
+            return found.chat_windows.get(model)
+        finally:
+            await session.close()
+    except (HTTPException, TimeoutError):
+        return None
 
 
 def chat_sampling(tool):

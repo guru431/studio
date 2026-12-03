@@ -6,7 +6,7 @@ import { locale, tr } from './i18n.js';
 import { api } from './api.js';
 import { button, el, openDialog, words } from './ui.js';
 import { duration } from './time.js';
-import { speedOf } from './chat-usage.js';
+import { answerVariants, speedOf } from './chat-usage.js';
 
 const NO_DATA = () => tr("нет данных");
 const number = (value) => (Number.isFinite(value) ? value.toLocaleString(locale()) : NO_DATA());
@@ -15,12 +15,12 @@ const number = (value) => (Number.isFinite(value) ? value.toLocaleString(locale(
  * Promise `{tokens, limit}` или null; `busy()` — ответ идёт; `openWith(id, text)` — открыть диалог с текстом в поле. */
 export function contextWindow(host, { dialog, connection, estimate, busy, openWith }) {
   let refresh = null;
-  function open() {
+  function open({ startSummary = false } = {}) {
     const data = dialog();
     if (!data) return null;
     const id = data.chat.id;
-    const answers = data.messages.filter((m) => m.role === 'assistant');
-    const last = answers.at(-1) || null;
+    const answers = answerVariants(data.messages);
+    const last = data.messages.findLast(m => m.role === 'assistant');
     const total = (key) => {
       const values = answers.map((m) => m.usage?.[key]).filter(Number.isFinite);
       return values.length ? values.reduce((sum, value) => sum + value, 0) : null;
@@ -83,7 +83,7 @@ export function contextWindow(host, { dialog, connection, estimate, busy, openWi
         sync();
       }
     });
-    fresh.addEventListener('click', async () => {
+    async function continueWithSummary() {
       if (working || busy() || !current()) return;
       working = true;
       sync();
@@ -99,7 +99,9 @@ export function contextWindow(host, { dialog, connection, estimate, busy, openWi
         working = false;
         sync();
       }
-    });
+    }
+    fresh.addEventListener('click', continueWithSummary);
+    if (startSummary) continueWithSummary();
     return box;
   }
   return { open, sync: () => refresh?.() };

@@ -42,11 +42,34 @@ export function totalOf(usage) {
     ? usage.in + usage.out : null;
 }
 
-/** Скорость ответа, ток/с целым: выходные токены на время генерации; чисел нет — null. */
+/** Includes older regenerated variants, once per stored message. */
+export function answerVariants(messages) {
+  return (messages || []).filter(message => message.role === 'assistant')
+    .flatMap(message => message.variants?.length ? message.variants : [message]);
+}
+
+export function sessionTotal(messages, exclude) {
+  let total = null;
+  for (const answer of answerVariants(messages)) {
+    if (answer === exclude || (exclude?.id && answer.id === exclude.id)) continue;
+    const tokens = totalOf(answer.usage);
+    if (tokens !== null) total = (total ?? 0) + tokens;
+  }
+  return total;
+}
+
+/** Use overall response time when generation was not timed (including older MCP replies). */
+export function rateTime(message) {
+  return message?.gen_ms > 0 ? message.gen_ms : message?.total_ms;
+}
+
+/** Скорость ответа, ток/с: выходные токены на измеренное время. */
 export function speedOf(message) {
   const out = message?.usage?.out;
-  const ms = message?.gen_ms;
-  return Number.isFinite(out) && out > 0 && Number.isFinite(ms) && ms > 0 ? Math.round(out / (ms / 1000)) : null;
+  const ms = rateTime(message);
+  if (!Number.isFinite(out) || out <= 0 || !Number.isFinite(ms) || ms <= 0) return null;
+  const rate = out * 1000 / ms;
+  return rate < 1 ? Number(rate.toPrecision(1)) : Math.round(rate);
 }
 
 /** Подпись модели под ответом со скоростью: «модель · 25 ток/с»; скорости нет — подпись как есть. */

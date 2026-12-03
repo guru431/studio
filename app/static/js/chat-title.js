@@ -22,7 +22,7 @@ export function paintPin(button, pinned) {
   button.title = label;
 }
 
-export function chatTitle({ rename, remove, move, pinItem, said, prefix = 'chat', heading = 'h1',
+export function chatTitle({ rename, remove, move, pinItem, pinInMenu = false, said, prefix = 'chat', heading = 'h1',
   fallback = NAMES.chat, name = 'chat-title', href = (item) => `#/chat/${item.id}` }) {
   const id = `${prefix}-title`;
   const node = el(heading, { id, class: name }, fallback);
@@ -37,7 +37,7 @@ export function chatTitle({ rename, remove, move, pinItem, said, prefix = 'chat'
   const note = el('span', { id: `${id}-note`, class: 'chat-title-note muted small', role: 'status', hidden: true });
   let noteTimer = null;
   let current = null;
-  pin.addEventListener('click', async () => {
+  async function togglePin() {
     if (!current || pin.disabled) return;
     pin.disabled = true;
     try {
@@ -47,13 +47,16 @@ export function chatTitle({ rename, remove, move, pinItem, said, prefix = 'chat'
     } finally {
       pin.disabled = false;
     }
-  });
+  }
+  pin.addEventListener('click', togglePin);
   const popup = popupMenu(actions, menu, { side: 'above', align: 'end', fill: (close) => {
     const item = current;
     const items = [
       menuItem(tr("Переименовать"), { attrs: { id: `${id}-rename` }, onSelect: () => { close(); rename(item); } }),
       ...(move ? [menuItem(tr("Переместить в проект"), { attrs: { id: `${id}-move-project` },
         onSelect: () => { close(); move(item); } })] : []),
+      ...(pinInMenu && pinItem ? [menuItem(item.pinned ? tr("Открепить") : tr("Закрепить"), {
+        onSelect: () => { close(); togglePin(); } })] : []),
       menuItem(tr("Удалить"), { attrs: { id: `${id}-delete`, class: 'danger' }, onSelect: () => { close(); remove(item); } }),
       menuItem(tr("Скопировать адрес"), { attrs: { id: `${id}-copy` }, onSelect: async () => {
         close();
@@ -91,7 +94,7 @@ export function chatTitle({ rename, remove, move, pinItem, said, prefix = 'chat'
       if (chat) node.title = text;
       else node.removeAttribute('title');
       actions.hidden = !chat;
-      pin.hidden = !chat || !pinItem;
+      pin.hidden = !chat || !pinItem || pinInMenu;
       if (!pin.hidden) paintPin(pin, chat.pinned);
     },
     unmount() {

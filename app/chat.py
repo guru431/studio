@@ -2166,6 +2166,7 @@ class StreamTask:
         try:
             async with asyncio.timeout(max(0, deadline - clock.NOW())):
                 messages = await fill_photos(self.chat_id, self.user_id, payload["messages"], self.photos)
+                started = clock.NOW()
                 text, ending, usage, reply = await mcp_sections.ask_chat(
                     self.user_id, self.mcp_model_sid, self.model, messages,
                     target=self.mcp_model_target, tool=self.mcp_model_tool,
@@ -2179,6 +2180,7 @@ class StreamTask:
             return STORAGE, None, [], ""
         text = _sane(text)
         if not silent:
+            self.gen_sec = (self.gen_sec or 0.0) + max(0.0, clock.NOW() - started)
             spent = _usage_of(usage)
             self._report_tokens(spent)
             for key, value in spent.items():
@@ -3554,6 +3556,8 @@ async def _estimated(uid: int, row, body: EstimateIn) -> dict:
         "SELECT * FROM attachments WHERE id = ? AND user_id = ? AND message_id IS NULL", (att_id, uid))
         if a["kind"] != "document" or a["text"] is not None]
     limit = await model_window(conn, model) if conn is not None else None
+    if row["mcp_model_sid"] is not None:
+        limit = await mcp_sections.chat_model_window(uid, row["mcp_model_sid"], model)
     rate = ratio(conn, model)
     specs = await _turn_specs(uid, row, conn, model) if conn is not None and conn.proxied and not conn.cleaner else []
     spec = spec_tokens(specs, rate)

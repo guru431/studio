@@ -10,24 +10,30 @@ export function turnMetrics(id) {
   let sampled = 0;
   let sampledAt = 0;
   let confirmed = null;
+  let session = null;
   let speed = null;
+  let reportedSpeed = null;
   let timer = null;
   const number = (value) => value.toLocaleString(locale());
 
   function paint() {
-    const count = confirmed !== null ? tr("Учтено {0} ток.", number(confirmed))
-      : chars ? tr("≈{0} ток. текста", number(Math.ceil(chars / CHARS_PER_TOKEN))) : '';
-    const rate = speed === null ? '' : `≈${tr("{0} ток/с", number(speed))}`;
+    const used = confirmed !== null ? number(confirmed) : chars ? `≈${number(Math.ceil(chars / CHARS_PER_TOKEN))}` : '—';
+    const count = used === '—' && session === null ? '' : tr("Использовано {0} / {1} ток.", used, session === null ? '—' : number(session));
+    const rateValue = reportedSpeed ?? speed;
+    const rate = rateValue === null ? '' : `${reportedSpeed === null ? '≈' : ''}${tr("{0} ток/с",
+      rateValue < 0.1 ? `<${number(0.1)}` : rateValue.toLocaleString(locale(), { maximumFractionDigits: rateValue < 10 ? 1 : 0 }))}`;
     const value = [rate, count].filter(Boolean).join(' · ');
     if (node.textContent !== value) node.textContent = value;
     node.hidden = !value;
+    node.title = reportedSpeed === null ? tr("Скорость поступления видимого текста. Токены ответа / сессии.")
+      : tr("Средняя скорость по выходным токенам. Токены ответа / сессии.");
   }
 
   function sample() {
     const now = performance.now();
     const elapsed = now - sampledAt;
     if (elapsed <= 0) return;
-    speed = Math.round((chars - sampled) / CHARS_PER_TOKEN * 1000 / elapsed);
+    if (chars > sampled) speed = (chars - sampled) / CHARS_PER_TOKEN * 1000 / elapsed;
     sampled = chars;
     sampledAt = now;
     paint();
@@ -35,15 +41,17 @@ export function turnMetrics(id) {
 
   function pause() {
     clearInterval(timer);
-    timer = speed = null;
+    timer = null;
     paint();
   }
 
-  function report(tokens) {
-    if (Number.isSafeInteger(tokens) && tokens >= (confirmed ?? 0)) {
-      confirmed = tokens;
-      paint();
+  function report({ tokens, sessionTokens, output, elapsed } = {}) {
+    if (Number.isSafeInteger(tokens) && tokens >= (confirmed ?? 0)) confirmed = tokens;
+    if (Number.isSafeInteger(sessionTokens) && sessionTokens >= 0) session = sessionTokens;
+    if (Number.isSafeInteger(output) && output > 0 && Number.isFinite(elapsed) && elapsed > 0) {
+      reportedSpeed = output * 1000 / elapsed;
     }
+    paint();
   }
 
   function update(length, live = true) {
@@ -65,11 +73,11 @@ export function turnMetrics(id) {
 
   return {
     node, pause, report,
-    start(text, tokens) {
+    start(text, usage) {
       chars = typeof text === 'string' ? text.length : 0;
-      confirmed = null;
+      confirmed = session = reportedSpeed = speed = null;
       pause();
-      report(tokens);
+      report(usage);
     },
     update,
     append(text) { update(chars + text.length); },

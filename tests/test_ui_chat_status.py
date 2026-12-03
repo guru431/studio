@@ -44,10 +44,10 @@ def test_status_bar_shows_stages_and_fits(browser, live, width, lang):
     live.add_user(login)
     mobile = width == 320
     live.gw.chat_hold = True
-    live.gw.chat_usage = {"prompt_tokens": 100, "completion_tokens": 5}
+    live.gw.chat_script = [{"text": live.gw.chat_reply, "usage": {"prompt_tokens": 100, "completion_tokens": 5}}]
     metrics = "document.querySelector('#chat-turn-metrics')"
     rate = 'tok/s' if lang == 'en' else 'ток/с'
-    counted = '105 tokens reported' if lang == 'en' else 'Учтено 105 ток.'
+    counted = 'Used 105 / 105 tokens' if lang == 'en' else 'Использовано 105 / 105 ток.'
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), *go("settings"),
             ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(mobile),
@@ -65,11 +65,12 @@ def test_status_bar_shows_stages_and_fits(browser, live, width, lang):
             width=width, mobile=mobile, init=EN if lang == "en" else None)
     finally:
         live.gw.chat_hold = False
+        live.gw.chat_script = []
     assert not r.get("failed"), r
     r2 = browser.drive(live.url + "/", [("wait", READY),
         ("eval", "go", f"location.hash = '#/chat/{r['values']['cid']}'"),
         ("wait", f"{ANSWERED} && {ACTIVITY}.dataset.stage === 'idle'"),
-        ("wait", f"{metrics}.textContent === '{counted}'"),
+        ("wait", f"{metrics}.textContent.endsWith('{counted}')"),
         ("eval", "done", f"{ACTIVITY}.dataset.state"), ("eval", "fits", FITS)],
         width=width, mobile=mobile, init=EN if lang == "en" else None)
     assert not r2.get("failed"), r2
@@ -80,7 +81,7 @@ def test_status_bar_shows_stages_and_fits(browser, live, width, lang):
     assert not problems(r) and not problems(r2), (r.get("log"), r2.get("log"))
 
 
-def test_full_english_status_at_320_keeps_parts_live_in_overflow(browser, live):
+def test_full_english_status_at_320_keeps_parts_live_in_the_agent_order(browser, live):
     login = "status-overflow-en"
     live.add_user(login)
     setup = """(async () => {
@@ -89,22 +90,26 @@ def test_full_english_status_at_320_keeps_parts_live_in_overflow(browser, live):
       const { contextRing } = await import('/static/js/chat-context.js');
       const host = document.querySelector('#view').appendChild(document.createElement('div'));
       const part = { kind: 'part', n: 1, title: 'Report', state: 'running' };
-      const answer = { id: 'answer', status: 'streaming', via: 'server', tools: [part] };
+      const answer = { id: 'answer', role: 'assistant', status: 'streaming', via: 'server', tools: [part], turn_tokens: 10 };
+      const earlier = { role: 'assistant', variants: [{ id: 'first', usage: { in: 10, out: 2 } },
+        { id: 'replacement', usage: { in: 13, out: 3 } }] };
       const ring = contextRing(async () => ({ tokens: 2000, limit: 8000 }));
-      const status = chatStatus(host, { ring: ring.node, job: () => null, last: () => answer, local: () => true,
+      const status = chatStatus(host, { ring: ring.node, job: () => null, last: () => answer, history: () => [earlier, answer],
+        local: () => true, modelIsMcp: () => false,
         stepNode: partNode, stats: () => {}, files: () => {}, parts: partsButton({ root: host }) });
-      host.append(status.bar); status.dialog({ file_count: 2 }); status.paint(); ring.schedule(true);
+      host.append(status.bar, status.metrics); status.dialog({ file_count: 2 }); status.paint(); ring.schedule(true);
       window.finishPart = () => { Object.assign(part, {state: 'done', text: 'Here is the result'}); status.paint(); };
       return true;
     })()"""
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("settings"),
         ("wait", "document.querySelector('.settings-nav')"), ("eval", "setup", setup),
-        ("wait", "!document.querySelector('#chat-status-more').hidden && !document.querySelector('#ctx-meter').hidden"),
-        ("eval", "fit", FITS), ("click", "#chat-status-more"),
-        ("wait", "document.querySelector('#chat-status-menu:popover-open #chat-parts')"),
+        ("wait", "!document.querySelector('#ctx-meter').hidden && !document.querySelector('#chat-parts').hidden"),
+        ("eval", "fit", FITS),
+        ("eval", "order", "[...document.querySelectorAll('.chat-status-bar .code-status-fixed > button')].map(b => b.id)"),
+        ("eval", "tokens", "document.querySelector('#chat-turn-metrics').textContent"),
         ("eval", "labels", "[...document.querySelectorAll('.chat-status-bar button, #chat-status-menu button')]"
                            ".filter(b => !b.hidden).map(b => b.getAttribute('aria-label'))"),
-        ("click", "#chat-status-menu #chat-parts"),
+        ("click", "#chat-parts"),
         ("wait", "document.querySelector('#chat-parts-dialog .part-state')?.textContent === 'running'"),
         ("eval", "finish", "window.finishPart(); true"),
         ("wait", "document.querySelector('#chat-parts-dialog .part-state')?.textContent === 'done'"),
@@ -113,6 +118,8 @@ def test_full_english_status_at_320_keeps_parts_live_in_overflow(browser, live):
     assert not r.get("failed"), r
     v = r["values"]
     assert {"Parts: 0 of 1", "Conversation files: 2", "Statistics", "Tool calls: 1"} <= set(v["labels"])
+    assert v["order"] == ["chat-parts", "chat-tools", "chat-files-open", "chat-cache", "ctx-meter", "chat-stats-open"]
+    assert v["tokens"] == "Used 10 / 38 tokens"
     assert any(label and label.startswith("Context ~25%") for label in v["labels"])
     assert v["fit"] and v["result"] == "Here is the result"
     assert not problems(r), problems(r)
@@ -228,7 +235,7 @@ def test_context_window_numbers_buttons_and_no_data(browser, live, width):
             ("type", "#chat-input", "Вопрос"), ("press", "Enter"),
             ("wait", f"{ANSWERED} && !document.querySelector('#ctx-meter').hidden"),
             ("eval", "ring", """(() => { const r = document.querySelector('#ctx-meter');
-              return [r.tagName, !!r.closest('.code-status-bar'), r.querySelector('.ctx-ring').getBoundingClientRect().width === 18]; })()"""),
+              return [r.tagName, !!r.closest('.code-status-bar'), r.classList.contains('code-context')]; })()"""),
             ("click", "#ctx-meter"), ("wait", is_open("#chat-context-dialog")),
             ("wait", "document.querySelector('#chat-context-dialog dd[data-row=limit]').textContent !== '…'"),
             ("eval", "empty", ROWS), ("eval", "cid", CHAT),
@@ -249,6 +256,8 @@ def test_context_window_numbers_buttons_and_no_data(browser, live, width):
             ("wait", f"{ANSWERED} && !document.querySelector('#ctx-meter').hidden"),
             ("eval", "fake", FAKE_FETCH), ("eval", "other", f"window.other = {other!r}"),
             ("eval", "under", f"{LAST_ANSWER}.querySelector('.msg-model').textContent"),
+            ("click", "#chat-cache"), ("wait", "document.querySelector('#chat-cache-dialog dd')?.textContent === '40'"),
+            ("eval", "closeCache", "document.querySelector('#chat-cache-dialog').close(); true"),
             ("click", "#ctx-meter"), ("wait", is_open("#chat-context-dialog")),
             ("wait", "document.querySelector('#chat-context-dialog dd[data-row=limit]').textContent !== '…'"),
             ("eval", "rows", ROWS), ("eval", "fits", NO_OVERFLOW),
@@ -293,8 +302,10 @@ def test_context_window_continue_goes_to_the_real_route(browser, live, width):
         ("type", "#chat-input", "Вопрос"), ("press", "Enter"),
         ("wait", f"{ANSWERED} && !document.querySelector('#ctx-meter').hidden"),
         ("eval", "cid", CHAT),
-        ("click", "#ctx-meter"), ("wait", is_open("#chat-context-dialog")),
-        ("click", "#chat-context-continue"),
+        ("eval", "branches", "if (document.querySelector('#chat-branches').closest('#chat-status-menu:not(:popover-open)'))"
+                            " document.querySelector('#chat-status-more').click(); true"),
+        ("click", "#chat-branches"), ("wait", "document.querySelector('#chat-branches-menu:popover-open')"),
+        ("click", "#chat-branches-menu button:nth-of-type(2)"),
         ("wait", "document.querySelector('#chat-input').value !== ''"),
         ("eval", "moved", f"[{CHAT}, document.querySelector('#chat-input').value]"),
         ("eval", "fits", NO_OVERFLOW)], width=width, mobile=mobile)
@@ -315,7 +326,7 @@ def test_context_window_without_usage_says_no_data(browser, live):
         ("type", "#chat-input", "Вопрос"), ("press", "Enter"),
         ("wait", f"{ANSWERED} && !document.querySelector('#ctx-meter').hidden"),
         ("eval", "ring", """(() => { const r = document.querySelector('#ctx-meter');
-          return [r.tagName, !!r.closest('.code-status-bar'), r.querySelector('.ctx-ring').getBoundingClientRect().width === 18]; })()"""),
+          return [r.tagName, !!r.closest('.code-status-bar'), r.classList.contains('code-context')]; })()"""),
         ("click", "#ctx-meter"), ("wait", is_open("#chat-context-dialog")),
         ("eval", "empty", ROWS)])
     assert not r.get("failed"), r
@@ -397,7 +408,7 @@ def test_title_files_tools_counter_and_stats(browser, live, width):
               [...document.querySelectorAll('#chat-files-dialog li.chat-file .chat-file-open')].map(n => n.textContent.trim())]"""),
             ("eval", "close_files", "document.querySelector('#chat-files-dialog').close(); true"),
             ("type", "#chat-input", "Составь план"), ("press", "Enter"),
-            ("wait", "!document.querySelector('#chat-tools').hidden"),
+            ("wait", "document.querySelector('#chat-tools .code-active-count').textContent === '1'"),
             ("eval", "tools_count", """[document.querySelector('#chat-tools').hidden,
               document.querySelector('#chat-tools .code-active-count').textContent]"""),
             ("click", "#chat-tools"), ("wait", "document.querySelector('#chat-tools-menu:popover-open')"),
@@ -414,7 +425,7 @@ def test_title_files_tools_counter_and_stats(browser, live, width):
     cid = r["values"]["cid"]
     r2 = browser.drive(live.url + "/", [("wait", READY), ("eval", "go", f"location.hash = '#/chat/{cid}'"),
         ("wait", f"{ANSWERED} && document.querySelector('#chat-tools')"),
-        ("eval", "tools_after", "document.querySelector('#chat-tools').hidden"),
+        ("eval", "tools_after", "document.querySelector('#chat-tools .code-active-count').textContent === '0'"),
         ("eval", "open_stats", "document.querySelector('#chat-stats-open').click(); true"),
         ("wait", is_open("#chat-stats-dialog") + " && document.querySelector('#chat-stats-dialog tbody tr')"),
         ("eval", "stats", """[...document.querySelectorAll('#chat-stats-dialog tbody tr')]
@@ -431,7 +442,7 @@ def test_title_files_tools_counter_and_stats(browser, live, width):
     assert not r2.get("failed"), r2
     v = {**r["values"], **r2["values"]}
     assert v["new"] == ["Без проекта", True] and v["title"] == ["Мой план", False]
-    assert v["menu"] == ["Переименовать", "Переместить в проект", "Удалить", "Скопировать адрес"]
+    assert v["menu"] == ["Переименовать", "Переместить в проект", "Закрепить", "Удалить", "Скопировать адрес"]
     assert v["renamed"] == "Новое имя" and v["copied"].endswith(f"/#/chat/{cid}")
     assert v["copy_note"] == "Адрес скопирован"                   # видимая отметка успеха, уходит сама
     assert v["copy_fail"] == ["Не удалось скопировать адрес", True, True]   # отказ — видимой строкой #chat-error
@@ -481,11 +492,11 @@ def test_auto_knowledge_step_is_not_counted_as_a_tool_call(browser, live, width)
             ("wait", "document.querySelector('#chat-input') && document.querySelector('#model-chip')"
                      ".textContent.includes('local-gemma-abl')"),
             ("type", "#chat-input", "Составь план"), ("press", "Enter"),
-            ("wait", "!document.querySelector('#chat-tools').hidden")], width=width, mobile=mobile)
+            ("wait", "document.querySelector('#chat-tools .code-active-count').textContent === '1'")], width=width, mobile=mobile)
         assert not r.get("failed"), r
         cid = r["values"]["cid"]
         r2 = browser.drive(live.url + "/", [("wait", READY), ("eval", "go", f"location.hash = '#/chat/{cid}'"),
-            ("wait", "!document.querySelector('#chat-tools').hidden"),
+            ("wait", "document.querySelector('#chat-tools .code-active-count').textContent === '1'"),
             ("eval", "stored", f"""(async () => {{ const m = {API};
               const last = (await m.api('GET', '/api/chats/' + {CHAT})).messages.at(-1);
               return [last.status, last.tools.map(s => [s.kind, !!s.auto])]; }})()"""),
@@ -523,7 +534,7 @@ def test_direct_answer_reports_usage_and_survives_a_gateway_without_it(browser, 
             ("wait", "document.querySelector('#model-chip').textContent.includes('cloud-chat')"),
             ("type", "#chat-input", "Первый"), ("press", "Enter"),
             ("wait", ANSWERED), ("eval", "saved", SAVED_NUMBERS),
-            ("wait", "document.querySelector('#chat-turn-metrics').textContent === 'Учтено 17 ток.'")])
+            ("wait", "document.querySelector('#chat-turn-metrics').textContent.endsWith('Использовано 17 / 17 ток.')")])
         assert not r.get("failed"), r
         assert live.cloud.chat_requests[-1]["stream_options"] == {"include_usage": True}
         live.cloud.reject_usage = True
@@ -532,7 +543,7 @@ def test_direct_answer_reports_usage_and_survives_a_gateway_without_it(browser, 
             ("wait", f"{ANSWERED} && document.querySelectorAll('#messages .msg').length === 2"),
             ("type", "#chat-input", "Второй"), ("press", "Enter"),
             ("wait", f"{ANSWERED} && document.querySelectorAll('#messages .msg').length === 4"),
-            ("wait", "document.querySelector('#chat-turn-metrics').textContent.endsWith('ток. текста')"),
+            ("wait", "document.querySelector('#chat-turn-metrics').textContent.includes('Использовано ≈')"),
             ("eval", "second", SAVED_NUMBERS),
             ("type", "#chat-input", "Третий"), ("press", "Enter"),
             ("wait", f"{ANSWERED} && document.querySelectorAll('#messages .msg').length === 6")])

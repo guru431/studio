@@ -4,7 +4,7 @@ import pytest
 
 import capabilities
 import upstream
-from test_mcp_sections import service
+from test_mcp_sections import JOB, service
 from test_ui_browser import ANSWERED, API, EXA_KEY_SET, NO_OVERFLOW, READY, add_cloud, add_gateway, browser, go, live
 from test_ui_browser import open_new_chat, problems
 from test_ui_browser import reload_page, set_value, signin
@@ -52,7 +52,12 @@ def test_composer_sampling_saves_the_first_api_request_and_resets_after_reload(b
 def test_composer_sampling_shows_the_mcp_models_declared_fields(browser, live, monkeypatch):
     login = "sampling-mcp"
     live.add_user(login)
-    calls = service(live.gw, catalogs=True, monkeypatch=monkeypatch, chat_sampling={"temperature": {"type": "number"}})
+    calls = service(live.gw, catalogs=True, monkeypatch=monkeypatch, chat_sampling={"temperature": {"type": "number"}},
+                    catalog_results={"models_list": {"data": [{"id": "chat-b", "mode": "chat", "max_input_tokens": 98304}]},
+                                     "llm_ask": {"id": JOB}, "job_status": {"status": "completed"},
+                                     "job_result": {"result": {"choices": [{"message": {"content": "Reply from MCP"},
+                                                                             "finish_reason": "stop"}],
+                                                               "usage": {"prompt_tokens": 42, "completion_tokens": 13}}}})
     begin = start(login)
     result = browser.drive(live.url + "/", [*begin[:-1], *go("translate"), ("wait", "document.querySelector('#tl-input')"),
         ("eval", "chat", "(async () => { const sid = await " + begin[-1][2] + ";"
@@ -62,6 +67,8 @@ def test_composer_sampling_shows_the_mcp_models_declared_fields(browser, live, m
         set_value(TEMPERATURE, "0.4"), ("click", "#sampling-save"), ("wait", f"!({OPEN})"),
         ("type", "#chat-input", "MCP answer"), ("click", "#send"),
         ("wait", "document.querySelector('.chat-history').textContent.includes('Reply from MCP')"),
+        ("wait", "document.querySelector('#ctx-meter').dataset.limit === '98304'"),
+        ("wait", "document.querySelector('#chat-turn-metrics').textContent.includes('ток/с · Использовано 55 / 55 ток.')"),
     ], width=1280)
     assert not result.get("failed"), result
     assert result["values"]["topPHidden"]

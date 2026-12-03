@@ -56,7 +56,7 @@ export function partsOf(m) {
 }
 
 export function partsButton({ root }) {
-  const count = el('span', { class: 'chat-parts-count', 'aria-hidden': 'true' });
+  const count = el('span', { class: 'code-subagents-count chat-parts-count', 'aria-hidden': 'true' });
   const node = el('button', { type: 'button', id: 'chat-parts', class: 'icon-btn', 'aria-haspopup': 'dialog', hidden: true },
     icon('subagents'), count);
   let shown = null;            // ответ, чьи части считает кнопка
@@ -75,27 +75,27 @@ export function partsButton({ root }) {
       if (detail && expanded.has(s.n)) detail.open = true;
       return item;
     }));
+    if (!parts.length) body.append(el('li', { class: 'muted' }, tr("Нет частей ответа")));
   }
 
   node.addEventListener('click', () => {
-    if (!shown || dialog?.open) return;
+    if (dialog?.open) return;
     drawn = '';
     body.replaceChildren();
-    paintDialog(partsOf(shown), shown.status !== 'streaming');
+    paintDialog(partsOf(shown), shown?.status !== 'streaming');
     dialog = openDialog(root, { id: 'chat-parts-dialog', title: tr("Части ответа"), cancelText: tr("Закрыть"), body: [body] });
   });
 
   return {
     node,
-    paint(m) {
+    paint(m, available = !!m) {
       const list = partsOf(m);
-      if (dialog?.open && (!list.length || shown?.id !== m?.id)) dialog.close();
-      if (dialog?.open) paintDialog(list, m.status !== 'streaming');
+      if (dialog?.open && (!available || (shown && shown.id !== m?.id))) dialog.close();
+      if (dialog?.open) paintDialog(list, m?.status !== 'streaming');
       shown = list.length ? m : null;
-      node.hidden = !list.length;
-      if (!list.length) return;
+      node.hidden = !available;
       const done = list.filter((s) => s.state === 'done').length;
-      const words = tr("{0} из {1}", done, list.length);
+      const words = list.length ? tr("{0} из {1}", done, list.length) : '0';
       if (count.textContent !== words) count.textContent = words;
       const label = tr("Части: {0} из {1}", done, list.length);
       if (node.getAttribute('aria-label') !== label) {

@@ -60,7 +60,7 @@ import { projectFilePath } from './code-file-links.js';
 import { visualizationsView } from './code-visualizations.js';
 import { shareMenu } from './chat-share.js';
 import { menuItem, popupMenu } from './menu.js';
-import { statusActions } from './status-bar.js';
+import { fixedStatus, statusActions } from './status-bar.js';
 import { messageNav } from './message-nav.js';
 import { historyImages } from './code-chat-images.js';
 import { commandsView } from './code-commands.js';
@@ -349,7 +349,6 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     actions.append(trigger, menu);
   }
   actions.append(reloadButton);
-  const statusFixed = el('div', { class: 'code-status-fixed' }, context.cacheButton, contextBox, usage.button);
   const statusBar = el('div', { class: 'code-status-bar' });
   const metrics = turnMetrics('code-turn-metrics');
   const field = fieldBox(text, { fold: true });
@@ -535,7 +534,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   if (engine === 'deepseek') subtaskControl.button.hidden = true;     // у DeepSeek Harness подагентов нет
   const children = subtaskControl.button.disabled ? null : subtaskControl;
   const commands = commandsView(host, { stepNode, repaint: node => stepPaint.get(node)?.() });
-  statusFixed.prepend(subtaskControl.button, commands.button, changedFiles.button);
+  const statusFixed = fixedStatus({ subtasks: subtaskControl.button, commands: commands.button,
+    files: changedFiles.button, cache: context.cacheButton, context: contextBox, usage: usage.button });
   if (context.cacheButton.hidden) {
     context.cacheButton.hidden = false;
     context.cacheButton.disabled = true;
@@ -589,6 +589,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
 
   function paintContext(data) {
     context.update(data);
+    metrics.report({ sessionTokens: context.sessionTokens() });
   }
 
   function acceptSettings(data) {
@@ -1325,7 +1326,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   function finish(data) {
     historyCache.delete(historyKey);
     context.turnDone(data);
-    metrics.report(data.turn_tokens);
+    metrics.report({ ...turnUsage(data), elapsed: data.turn_ms ?? data.token_elapsed_ms });
     for (const item of Array.isArray(data.unsent) ? data.unsent : []) {
       unsentFollowups.add(item.id);
       const queued = queuedInputs.get(draftKey)?.get(item.id);
@@ -1387,6 +1388,11 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     idlePoll();
   }
 
+  function turnUsage(data) {
+    return { tokens: data.turn_tokens, sessionTokens: context.sessionTokens(),
+      output: data.turn_output_tokens, elapsed: data.token_elapsed_ms };
+  }
+
   /** Событие потока; true — поток кончился. */
   function handle(event, data) {
     if (['turn', 'snapshot', 'done'].includes(event)) children?.refresh();
@@ -1397,7 +1403,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       case 'turn':
         foreign = false;
         writerNotice.hidden = true;
-        metrics.start();
+        metrics.start('', turnUsage(data));
         setRunning(true);
         activeTools.clear();
         paintActivity('thinking');
@@ -1422,10 +1428,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         setRunning(true);
         activeTools.clear();
         context.turnLost();
-        metrics.start(data.text, data.turn_tokens);
         const t = current();
         if (data.settings) acceptSettings(data.settings);
         paintContext(data.context);
+        metrics.start(data.text, turnUsage(data));
         openCode.progress(data.progress?.opencode);
         children?.update(data.progress?.agents, true);
         clearTimeout(paintTimer);
@@ -1494,8 +1500,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         acceptSettings(data);
         return false;
       case 'context':
-        metrics.report(data.turn_tokens);
         paintContext(data);
+        metrics.report(turnUsage(data));
         return false;
       case 'text': {
         paintActivity(turn?.asks.querySelector('.code-ask') ? 'waiting' : 'responding');
