@@ -41,7 +41,7 @@ TOOLS = {
 }
 
 
-def bridge(gateway, *, upscale_first=False):
+def bridge(gateway, *, upscale_first=False, schemas=TOOLS):
     calls, polls = [], {}
 
     def artifact(aid, name):
@@ -61,7 +61,7 @@ def bridge(gateway, *, upscale_first=False):
         if method == "initialize":
             result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}}
         elif method == "tools/list":
-            tools = list(TOOLS.items())
+            tools = list(schemas.items())
             if upscale_first:
                 tools.sort(key=lambda item: item[0] != "upscale_image")
             result = {"tools": [{"name": name, "inputSchema": {"type": "object", **schema}} for name, schema in tools]}
@@ -168,6 +168,33 @@ def test_bridge_section_tools_run_from_photo_video_and_scan_forms(browser, live,
     assert not problems(result), result.get("log")
 
 
+def test_model_menu_filters_by_media_operation(browser, live):
+    login = "mcp-model-operations"
+    live.add_user(login)
+    model = {"type": "string", "enum": ["wan2.2-remix-i2v-v3", "minimax-h3-dr34ml4y"]}
+    schemas = dict(TOOLS)
+    for tool in ("video_create", "video_estimate"):
+        schemas[tool] = {**TOOLS["video_create"],
+                         "properties": {**TOOLS["video_create"]["properties"], "model": model}}
+    bridge(live.gw, schemas=schemas)
+    choices = "[...document.querySelectorAll('#section-mcp-tool-menu [data-model]')].map(e => e.textContent)"
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
+        ("eval", "settings", "location.hash='#/settings/chat'"), ("wait", "document.querySelector('#mcp-add')"),
+        ("click", "#mcp-add"), ("type", "#mcp-name", "Video server"), ("type", "#mcp-url", URL),
+        ("type", "#mcp-token", TOKEN), ("click", "#mcp-save"),
+        ("wait", "!document.querySelector('#mcp-editor') && document.querySelector('#mcp-servers [data-mcp-id]')"),
+        ("eval", "video", "location.hash='#/video'"),
+        ("wait", "document.querySelector('#section-video-operation option[value=estimate]')"),
+        ("click", "#section-mcp-tool-pick"), ("eval", "create", choices), ("press", "Escape"),
+        set_value("#section-video-operation", "estimate"),
+        ("click", "#section-mcp-tool-pick"), ("eval", "estimate", choices),
+        ("eval", "selected", "document.querySelector('#section-mcp-tool').value")])
+    assert not result.get("failed"), result
+    assert result["values"]["create"] == result["values"]["estimate"] == ["Wan", "H3 · DR34ML4Y"]
+    assert result["values"]["selected"].endswith(":video_estimate")
+    assert not problems(result), result.get("log")
+
+
 def test_photo_upscaler_appears_in_mcp_menu_and_saves_the_result(browser, live):
     login = "mcp-upscale"
     live.add_user(login)
@@ -184,10 +211,11 @@ def test_photo_upscaler_appears_in_mcp_menu_and_saves_the_result(browser, live):
         ("wait", "!document.querySelector('#mcp-editor') && document.querySelector('#mcp-servers [data-mcp-id]')"),
         ("eval", "photo", "location.hash='#/photo'"),
         ("wait", "document.querySelector('#section-mcp-tool option[value$=\":upscale_image\"]')"),
+        set_value("#section-photo-operation", "upscale"),
         ("click", "#section-mcp-tool-pick"),
         ("eval", "menu", f"{choices}.map(e => e.querySelector('.pick-option-text').textContent)"),
         ("eval", "group", "document.querySelector('#section-mcp-tool-menu .model-group-name').textContent"),
-        ("eval", "chooseUpscale", choose("Улучшить фото")),
+        ("eval", "chooseUpscale", choose("SeedVR2")),
         ("wait", "document.querySelector('#photo-prompt').closest('.field-box').hidden"),
         ("eval", "uploadVisible", "document.querySelector('#chip-photo').getBoundingClientRect().width > 0"),
         put_files("#photo-file", [("source.png", original.getvalue())]),
@@ -211,7 +239,7 @@ def test_photo_upscaler_appears_in_mcp_menu_and_saves_the_result(browser, live):
         width=390, mobile=True)
     assert not result.get("failed"), result
     assert result["values"]["group"] == "MCP (личное): srvllm"
-    assert "Улучшить фото" in result["values"]["menu"]
+    assert result["values"]["menu"] == ["SeedVR2", "RealESRGAN"]
     assert result["values"]["uploadVisible"] and result["values"]["fits"] and result["values"]["share"]
     assert [args for name, args in calls if name == "upscale_image"] == [
         {"artifact_id": UPLOADED, "mode": "restore", "scale": 1}, {"artifact_id": UPLOADED, "mode": "fast", "scale": 2}]

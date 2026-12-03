@@ -155,9 +155,12 @@ async def section_models(section, session, tools, listed, uid):
     """Some MCP servers expose model choices in services_list instead of the tool schema."""
     candidates = [tool for tool in tools
                   if (section != "photo" or tool["name"] in {"image_generate", "image_edit"})
-                  and (prop := tool["schema"].get("properties", {}).get("model", {})).get("type") == "string"
+                  and ((prop := tool["schema"].get("properties", {}).get("model", {})).get("type") == "string"
+                       or (section == "ocr" and not prop))
                   and not prop.keys() & {"enum", "const", "default"}]
-    if not candidates or not any(isinstance(tool, dict) and tool.get("name") == "services_list" for tool in listed):
+    describers = [tool for tool in tools if tool["name"] in {"image_describe", "describe_image"}
+                  and not tool["schema"].get("properties", {}).get("model")]
+    if not (candidates or describers) or not any(isinstance(tool, dict) and tool.get("name") == "services_list" for tool in listed):
         return
     if not access.tool_allowed(uid, session.sid, "services_list"):
         return
@@ -182,6 +185,12 @@ async def section_models(section, session, tools, listed, uid):
                 for tool in candidates:
                     tool["models"] = choices
         return
+    vision = services.get("vision") if isinstance(services, dict) else None
+    if isinstance(vision, dict):
+        fixed = list(model_catalog({"data": [{"id": vision.get("model")}]}))
+        if fixed:
+            for tool in describers:
+                tool["models"] = fixed
     declarations = data.get("declarations")
     images_catalog = declarations.get("images") if isinstance(declarations, dict) else None
     video = services.get("video") if isinstance(services, dict) else None

@@ -4509,6 +4509,8 @@ globalThis.StudioEnglish = Object.freeze({
   "{0} (общее): {1}": "{0} (shared): {1}",
   "{0} (личное): {1}": "{0} (personal): {1}",
   "Порядок подключений": "Connection order",
+  "Модель не объявлена": "Model not declared",
+  "Операция": "Operation",
   "Модели в меню чата появляются у MCP, которые умеют отдавать каталог и отвечать выбранной моделью.": "The chat model menu lists MCP sources that provide a model catalog and can answer with the selected model.",
   "Не удалось загрузить файл": "Could not load the file",
   "Закрыть просмотр": "Close preview",

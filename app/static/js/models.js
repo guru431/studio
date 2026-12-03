@@ -11,11 +11,23 @@ export const LABELS = { lustify: 'Lustify', flux: 'FLUX', wan: 'Wan', 'wan-2.2':
   'f5-tts': 'F5-TTS', 'silero-tts-ru': 'Silero TTS', gigaam: 'GigaAM', snofs: 'SNOFS Krea 2', 'big-love': 'Big Love Eryn1',
   fineview: 'FineView QW21', h3: 'H3 · DR34ML4Y', muse: 'Muse 3.5 Krea 2',
   'jib-moss': 'Jib Mix Moss V2', fineporn: 'FinePorn v5', 'moody-krea': 'Moody Krea v8',
-  'hunyuan-ocr': 'HunyuanOCR' };
+  'hunyuan-ocr': 'HunyuanOCR', 'paddleocr-vl-1.6': 'PaddleOCR-VL 1.6', zimage: 'Z-Image Turbo', chroma: 'Chroma',
+  'gemma4-abl': 'Gemma 4' };
+
+const MODEL_ALIASES = new Map([
+  ['flux-3-image-klein', 'flux'], ['snofs-krea2-v1.6', 'snofs'],
+  ['fineview-qw21', 'fineview'], ['jib-moss-v2', 'jib-moss'], ['wan2.2-remix-i2v-v3', 'wan'],
+  ['minimax-h3-dr34ml4y', 'h3'], ['tencent/HunyuanOCR', 'hunyuan-ocr'], ['ocr-ru', 'paddleocr-vl-1.6'],
+]);
+
+export function canonicalModel(id) {
+  return MODEL_ALIASES.get(id) || id;
+}
 
 /** Подпись модели: короткие имена шлюза — словами, прочие — как есть. */
 export function modelLabel(id) {
-  return Object.hasOwn(LABELS, id) ? LABELS[id] : id;
+  const canonical = canonicalModel(id);
+  return Object.hasOwn(LABELS, canonical) ? LABELS[canonical] : id;
 }
 
 export function sourceTitle(type, source) {

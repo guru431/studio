@@ -166,7 +166,7 @@ function build(view, ctx) {
   mcp.bindMcpModel(mcpModelPick);
   const textBox = fieldBox(text, { fit: true, attach });
   const form = el('form', { class: 'composer', id: 'speech-composer', hidden: !!ctx.hint }, editNote, textBox.box, textFile, textBox.error, over, hint,
-    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, mcp.control, modelPick, mcpModelPick,
+    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, mcp.control, mcp.operations, modelPick, mcpModelPick,
       voiceBox, addVoice, langView.wrap, mcp.fields, count, cancelEdit), go));
   const nativeHint = ctx.hint?.('hint-bar');
   const root = el('div', { class: 'speech' }, head, feed.node, error, mcp.output, nativeHint || form, selection.bar);
