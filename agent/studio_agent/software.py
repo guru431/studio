@@ -1,6 +1,7 @@
 """Версии локальных CLI и обновление штатным установщиком; адреса и команды задаёт только мост."""
 import asyncio
 import contextlib
+import hashlib
 import http.client
 import json
 import os
@@ -16,16 +17,28 @@ from .errors import Refused
 
 TOOLS = {'codex': '@openai/codex', 'claude': '@anthropic-ai/claude-code', 'opencode': 'opencode-ai',
          'deepseek': deepseek_rpc.PACKAGE}
+EDITORS = ('vscode', 'vscode-insiders')
+PROGRAMS = (*TOOLS, *EDITORS)
+STORE_CODEX = '9PLM9XGG6VKS'
+WINGET = {'codex': (STORE_CODEX, 'msstore'), 'vscode': ('Microsoft.VisualStudioCode', 'winget'),
+          'vscode-insiders': ('Microsoft.VisualStudioCode.Insiders', 'winget')}
+PYTHON_PACKAGES = ('deepseek-harness-sdk', 'deepseek-harness-runtime-bin')
 PACKAGES = {tool: (package,) for tool, package in TOOLS.items()}
 PACKAGES['opencode'] = ('opencode-ai', '@opencode/cli', '@opencode-ai/cli')
 EXTENSIONS = {'codex': 'openai.chatgpt', 'claude': 'anthropic.claude-code'}
-HOMEBREW = {'codex': ('codex',), 'claude': ('claude-code', 'claude-code@latest')}
+OPENCODE_EXTENSIONS = ('sst-dev.opencode', 'sst-dev.opencode-v2')
+HOMEBREW = {'codex': ('codex',), 'claude': ('claude-code', 'claude-code@latest'),
+            'opencode': ('opencode-desktop',), 'vscode': ('visual-studio-code',),
+            'vscode-insiders': ('visual-studio-code@insiders',)}
 CLAUDE_RELEASES = f"https://{limits.HOSTS['claude_releases']}/claude-code-releases"
 NPM = f"https://{limits.HOSTS['npm']}"
 VERSION = re.compile(r'[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}')
 INSTALLED_VERSION = re.compile(VERSION.pattern + r'(?:-[A-Za-z0-9][A-Za-z0-9.-]{0,48})?')
+APP_VERSION = re.compile(r'[0-9]{1,6}(?:\.[0-9]{1,6}){2,3}')
+INSTALLATION = re.compile(r'[0-9a-f]{24}')
 UPDATE_SEC = 300
 CACHE_SEC = 600
+WINGET_NO_UPDATE = 0x8A15002B
 
 
 def version(value):
@@ -42,8 +55,16 @@ def newer(left, right):
         # Предварительные выпуски (`0.2.2-rc.5` < `0.2.2-rc.6` < `0.2.2`) сравниваются по полям, как в semver.
         core, _, pre = value.partition('-')
         fields = tuple((0, int(part), '') if part.isdigit() else (1, 0, part) for part in pre.split('.')) if pre else ()
-        return (*map(int, core.split('.')), not bool(pre), fields)
+        return (tuple(map(int, core.split('.'))), not bool(pre), fields)
     return key(left) > key(right)
+
+
+def _python_version(value):
+    if not isinstance(value, str):
+        return None
+    # PyPI нормализует предварительные версии: 0.2.2-rc.7 → 0.2.2rc7.
+    normalized = re.sub(r'^(\d+\.\d+\.\d+)(a|b|rc)(\d+)$', r'\1-\2.\3', value)
+    return normalized if INSTALLED_VERSION.fullmatch(normalized) else None
 
 
 def _payload(request, limit):
@@ -63,19 +84,25 @@ def _json(request):
 
 
 def latest(tool, source, package=None):
+    if source == 'python':
+        if tool != 'deepseek' or package not in PYTHON_PACKAGES:
+            raise ValueError('package')
+        value = _json(f"https://{limits.HOSTS['pypi']}/pypi/{package}/json")['info'].get('version')
+        return _python_version(value)
     if source == 'homebrew':
         if package not in HOMEBREW.get(tool, ()):
             raise ValueError('package')
         data = _json(f"https://{limits.HOSTS['homebrew']}/api/cask/" + package + '.json')
         value = data.get('version')
         return value if isinstance(value, str) and VERSION.fullmatch(value) else None
-    if host.MACOS and tool == 'claude' and source in ('native', 'sdk'):
+    if tool == 'claude' and (source == 'native' or source == 'sdk' and host.MACOS):
         config = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
         channel = 'stable' if _manifest(config / 'settings.json').get('autoUpdatesChannel') == 'stable' else 'latest'
         value = _payload(f'{CLAUDE_RELEASES}/{channel}', 64).decode('ascii').strip()
         return value if VERSION.fullmatch(value) else None
-    if source == 'vscode':
-        body = {'filters': [{'criteria': [{'filterType': 7, 'value': EXTENSIONS[tool]}]}], 'flags': 17}
+    if source in ('vscode', 'vscode_insiders'):
+        extension = _extension_id(tool, package)
+        body = {'filters': [{'criteria': [{'filterType': 7, 'value': extension}]}], 'flags': 17}
         request = urllib.request.Request(
             f"https://{limits.HOSTS['marketplace']}/_apis/public/gallery/extensionquery",
             data=json.dumps(body).encode(), headers={'Content-Type': 'application/json',
@@ -105,26 +132,43 @@ def _manifest(path):
         return {}
 
 
-def _vscode():
+def _extension_id(tool, package):
+    if tool == 'opencode' and package in OPENCODE_EXTENSIONS:
+        return package
+    if tool in EXTENSIONS:
+        return EXTENSIONS[tool]
+    raise ValueError('extension')
+
+
+def _vscode(insiders=False):
+    product = 'Visual Studio Code' + (' - Insiders' if insiders else '')
+    name = 'code-insiders' if insiders else 'code'
     if host.MACOS:
         for root in (Path('/Applications'), Path.home() / 'Applications'):
-            app = root / 'Visual Studio Code.app/Contents'
-            exe, script = app / 'MacOS/Electron', app / 'Resources/app/out/cli.js'
+            app = root / f'{product}.app/Contents'
+            exe = app / 'MacOS' / ('Code - Insiders' if insiders else 'Electron')
+            script = app / 'Resources/app/out/cli.js'
             if exe.is_file() and script.is_file():
                 return [str(exe), str(script)]
         return None
     if host.LINUX:
-        code = host.find_tool('code')
+        code = host.find_tool(name)
         return [str(code)] if code else None
-    command = shutil.which('code.cmd')
-    if command:
-        root = Path(command).parent.parent
-        exe, script = root / 'Code.exe', root / 'resources/app/out/cli.js'
+    command = shutil.which(name + '.cmd')
+    roots = [Path(command).parent.parent] if command else []
+    if local := os.environ.get('LOCALAPPDATA'):
+        roots.append(Path(local) / 'Programs' / f'Microsoft VS Code{" Insiders" if insiders else ""}')
+    if program := os.environ.get('ProgramFiles'):
+        roots.append(Path(program) / f'Microsoft VS Code{" Insiders" if insiders else ""}')
+    for root in dict.fromkeys(roots):
+        shim = root / 'bin' / (name + '.cmd')
+        exe = root / ('Code - Insiders.exe' if insiders else 'Code.exe')
+        script = root / 'resources/app/out/cli.js'
         if not script.is_file():
             # Новые установки VS Code держат resources в каталоге текущего commit hash.
             try:
                 match = re.search(r'%~dp0\.\.[\\/]([0-9a-f]{6,40})[\\/]resources[\\/]app[\\/]out[\\/]cli\.js',
-                                  Path(command).read_text('utf-8-sig'))
+                                  shim.read_text('utf-8-sig'))
                 if match:
                     script = root / match[1] / 'resources/app/out/cli.js'
             except (OSError, ValueError):
@@ -132,6 +176,53 @@ def _vscode():
         if exe.is_file() and script.is_file():
             return [str(exe), str(script)]
     return None
+
+
+def _winget():
+    exe = shutil.which('winget.exe')
+    return Path(exe) if exe and Path(exe).is_absolute() else None
+
+
+def _capture_version(args, env=None):
+    try:
+        result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, timeout=4,
+                                creationflags=host.NO_WINDOW, env=env)
+        if result.returncode == 0:
+            return version(result.stdout.decode('utf-8', 'replace').splitlines()[0]) if result.stdout else None
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _brew_cask(tool):
+    for root in (Path('/opt/homebrew'), Path('/usr/local')):
+        brew = root / 'bin/brew'
+        for package in HOMEBREW.get(tool, ()):
+            if brew.is_file() and (root / 'Caskroom' / package / '.metadata').is_dir():
+                return package, brew
+    return None, None
+
+
+def _editor(tool):
+    launch = _vscode(True) if tool == 'vscode-insiders' else _vscode()
+    if not launch:
+        return _missing(tool)
+    path = Path(launch[0])
+    installed = version(_manifest(Path(launch[1]).parents[1] / 'package.json').get('version')) if len(launch) > 1 else None
+    installed = installed or _capture_version([*launch, '--version'], {**os.environ, 'ELECTRON_RUN_AS_NODE': '1'})
+    package, brew = _brew_cask(tool) if host.MACOS else (None, None)
+    installed_dir = 'microsoft vs code insiders' if tool == 'vscode-insiders' else 'microsoft vs code'
+    manager = _winget() if not (host.MACOS or host.LINUX) and path.parent.name.lower() == installed_dir else None
+    scope = 'user' if path.is_relative_to(Path(os.environ.get('LOCALAPPDATA', ''))) else 'machine'
+    return {**_missing(tool), 'installed': True, 'version': installed, '_path': path,
+            'source': 'winget' if manager else 'homebrew' if brew else 'native',
+            'reason': None if manager or brew else 'manual', '_brew': brew,
+            '_package': package, '_manager': manager, '_scope': scope}
+
+
+def _missing(tool):
+    return {'id': tool, 'installed': False, 'version': None, 'cli_version': None, 'source': 'native',
+            'reason': 'not_installed', '_path': None, '_prefix': None, '_package': TOOLS.get(tool), '_brew': None}
 
 
 def _npm():
@@ -160,81 +251,94 @@ def _bundled_claude():
     return path.resolve() if path.is_file() else None
 
 
-def _inspect_deepseek():
-    """Установка DeepSeek Harness, которой идут ходы (`deepseek_rpc.choose`): npm обновляется мостом, Python-пакет и
-    Desktop — вручную. Пригодной нет, а установка есть — она же с причиной `node` (Node.js старше нужного)."""
-    order = ('npm', 'python', 'desktop')
-    try:
-        found = sorted(deepseek_rpc.find_installs(), key=lambda install: order.index(install.kind))
-        install = deepseek_rpc.choose(found, deepseek_settings.source(deepseek_settings.dsh_home()))
-    except (OSError, ValueError):
-        found, install = [], None
-    result = {'id': 'deepseek', 'installed': False, 'version': None, 'cli_version': None, 'source': 'native',
-              'reason': 'not_installed', '_path': None, '_prefix': None, '_package': TOOLS['deepseek'], '_brew': None}
-    if not found:
-        return result
-    install = install or found[0]
+def _python_install(install, path):
+    launcher = install.launcher
+    if not launcher:
+        return None, None, None
+    directory = launcher.resolve().parent
+    python = directory / ('python' if host.MACOS or host.LINUX else 'python.exe')
+    if not python.is_file() or not (directory.parent / 'pyvenv.cfg').is_file():
+        return None, None, None
+    for package in PYTHON_PACKAGES:
+        prefix = package.replace('-', '_') + '-'
+        info = next(path.parents[2].glob(prefix + '*.dist-info'), None)
+        if info and (installed := _python_version(info.name[len(prefix):-len('.dist-info')])):
+            return package, installed, python
+    return None, None, None
+
+
+def _inspect_deepseek_install(install):
+    result = _missing('deepseek')
     path = (install.package_dir or Path(install.command[0])).resolve()
-    cli_version = None
-    try:
-        done = subprocess.run([*install.command, '--version'], stdin=subprocess.DEVNULL, capture_output=True,
-                              timeout=4, creationflags=host.NO_WINDOW, env={**os.environ, **install.env})
-        if done.returncode == 0:
-            cli_version = version(done.stdout.decode('utf-8', 'replace').strip())
-    except (OSError, subprocess.SubprocessError):
-        pass
-    source, installed, prefix = 'native', None, None
+    cli_version = _capture_version([*install.command, '--version'], {**os.environ, **install.env})
+    source, installed, prefix, manager = 'native', None, None, None
+    package = TOOLS['deepseek']
     modules = path.parent.parent
     if install.kind == 'npm' and modules.name == 'node_modules':
         source, prefix = 'npm', _npm_prefix(modules)
         installed = version(_manifest(path / 'package.json').get('version'))
+    elif install.kind == 'python':
+        package, installed, manager = _python_install(install, path)
+        source = 'python'
+    elif install.kind == 'desktop':
+        source = 'desktop'
     result.update(installed=True, version=installed or cli_version, cli_version=cli_version, source=source,
-                  _path=path, _prefix=prefix)
+                  _path=path, _prefix=prefix, _package=package, _manager=manager)
     result['reason'] = ('node' if install.reason == 'node' else 'manager' if source == 'npm' and not _npm()
-                        else 'manual' if source == 'native' else None)
+                        else 'manual' if source in ('native', 'desktop') or source == 'python' and not manager else None)
     return result
 
 
-def inspect(tool):
-    """Тот же поиск exe, что у ходов; для расширения показываем также версию его пакета."""
-    if tool == 'deepseek':
-        return _inspect_deepseek()
-    path = {'claude': cli.find_cli, 'codex': codex_rpc.find_cli, 'opencode': opencode_rpc.find_cli}[tool]()
-    source, installed, prefix, package = 'native', None, None, TOOLS[tool]
-    if path is None and tool == 'claude':
-        # SDK поставляет собственный CLI, обновляемый вместе с мостом.
-        path = _bundled_claude()
-        source = 'sdk'
-    cli_version = None
-    if path is not None:
-        path = path.resolve()
-        for parent in path.parents:
-            manifest = _manifest(parent / 'package.json')
-            if str(manifest.get('publisher', '')).lower() + '.' + str(manifest.get('name', '')).lower() == EXTENSIONS.get(tool):
-                source, installed = 'vscode', version(manifest.get('version'))
-                break
-            if manifest.get('name') in PACKAGES[tool] and parent.parent.name in ('node_modules', '@openai', '@anthropic-ai', '@opencode', '@opencode-ai'):
-                source, installed = 'npm', version(manifest.get('version'))
-                package = manifest['name']
-                modules = parent.parent if parent.parent.name == 'node_modules' else parent.parent.parent
-                prefix = _npm_prefix(modules)
-                break
-            # npm может вынести платформенный пакет в соседний node_modules, вне основного пакета.
-            candidate = manifest.get('name')
-            if isinstance(candidate, str) and (tool == 'codex' and candidate.startswith('@openai/codex-')
-                    or tool == 'opencode' and candidate.startswith(('opencode-windows-', 'opencode-darwin-', 'opencode-linux-'))):
-                modules = parent.parent.parent if tool == 'codex' else parent.parent
-                primary = _manifest(modules / TOOLS[tool] / 'package.json')
-                if primary.get('name') == TOOLS[tool]:
-                    source, installed, prefix = 'npm', version(primary.get('version')), _npm_prefix(modules)
-                    break
-        try:
-            result = subprocess.run([str(path), '--version'], stdin=subprocess.DEVNULL,
-                capture_output=True, timeout=4, creationflags=host.NO_WINDOW)
-            if result.returncode == 0:
-                cli_version = version(result.stdout.decode('utf-8', 'replace').strip())
-        except (OSError, subprocess.SubprocessError):
-            pass
+_PLATFORM_PACKAGES = {'codex': ('@openai/codex-',), 'claude': ('@anthropic-ai/claude-code-',),
+                      'opencode': ('opencode-windows-', 'opencode-darwin-', 'opencode-linux-', '@opencode/cli-')}
+
+
+def _inspect_cli(tool, path, *, bundled=False):
+    original = path
+    path = path.resolve()
+    source, installed, prefix, package = 'sdk' if bundled else 'native', None, None, TOOLS[tool]
+    anchor, manager = original, None
+    desktop = (tool == 'codex' and codex_rpc.is_desktop(original)
+               or tool == 'opencode' and opencode_rpc.is_desktop(original))
+    if desktop:
+        source = 'desktop'
+        if not (host.MACOS or host.LINUX):
+            anchor = Path.home() / f'.{tool}-desktop'
+            if tool == 'codex' and (store_cli := codex_rpc._store_cli(int(time.monotonic() // 60))):
+                # Версия приложения MSIX отличается от версии встроенного CLI.
+                folder = store_cli[0].parents[2].name.split('_')
+                installed = folder[1] if len(folder) > 1 and APP_VERSION.fullmatch(folder[1]) else None
+                manager = _winget()
+                source = 'store' if manager else 'desktop'
+    for parent in (() if desktop or bundled else path.parents):
+        manifest = _manifest(parent / 'package.json')
+        if str(manifest.get('publisher', '')).lower() + '.' + str(manifest.get('name', '')).lower() == EXTENSIONS.get(tool):
+            anchor = parent.parent
+            source = 'vscode_insiders' if '.vscode-insiders' in anchor.parts else 'vscode'
+            installed = version(manifest.get('version'))
+            break
+        candidate = manifest.get('name')
+        if not isinstance(candidate, str):
+            continue
+        scoped = parent.parent.name.startswith('@')
+        directory_package = f'{parent.parent.name}/{parent.name}' if scoped else parent.name
+        modules = parent.parent.parent if scoped else parent.parent
+        if modules.name != 'node_modules':
+            continue
+        if candidate == directory_package and candidate in PACKAGES[tool]:
+            package, installed, prefix = candidate, version(manifest.get('version')), _npm_prefix(modules)
+        elif directory_package.startswith(_PLATFORM_PACKAGES[tool]):
+            primary = next((meta for label in PACKAGES[tool] if
+                            (meta := _manifest(modules / label / 'package.json')).get('name') == label), None)
+            if primary is None:
+                # Вложенный alias может называться как основной пакет. Его управляющий манифест лежит выше.
+                continue
+            package, installed, prefix = primary['name'], version(primary.get('version')), _npm_prefix(modules)
+        else:
+            continue
+        source, anchor = 'npm', prefix / package
+        break
+    cli_version = _capture_version([str(path), '--version'])
     brew = None
     if host.MACOS and source == 'native' and path is not None and tool in HOMEBREW:
         for root in (Path('/opt/homebrew'), Path('/usr/local')):
@@ -242,25 +346,110 @@ def inspect(tool):
             if cask and (root / 'bin/brew').is_file():
                 source, package, brew = 'homebrew', cask, root / 'bin/brew'
                 break
-    native_claude = ((host.MACOS or host.LINUX) and tool == 'claude' and path is not None
-                     and path.is_relative_to(Path.home() / '.local/share/claude/versions'))
-    bundled_opencode = (tool == 'opencode' and path is not None and
-                        path.name == 'opencode-cli' and path.parent.name == 'Resources')
-    reason = ('not_installed' if path is None else 'bridge' if source == 'sdk' and not host.MACOS else
-              'manager' if source == 'vscode' and not _vscode() or source == 'npm' and not _npm() else
-              'manual' if source == 'native' and not native_claude and (tool != 'opencode' or bundled_opencode) else None)
-    return {'id': tool, 'installed': path is not None, 'version': installed or cli_version,
+    if host.MACOS and source == 'desktop' and path.is_relative_to(Path('/Applications')):
+        if (cask := _brew_cask(tool))[0]:
+            package, brew = cask
+            source = 'homebrew'
+    native_claude = tool == 'claude' and (path.is_relative_to(Path.home() / '.local/share/claude/versions')
+                                        or original == Path.home() / '.local/bin/claude.exe')
+    if native_claude:
+        anchor = Path.home() / '.local/share/claude/versions'
+    codex_root = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'packages/standalone'
+    native_codex = tool == 'codex' and source == 'native' and path.is_relative_to(codex_root / 'releases')
+    if native_codex:
+        anchor = codex_root
+    editor = _vscode(True) if source == 'vscode_insiders' else _vscode() if source == 'vscode' else None
+    reason = ('bridge' if source == 'sdk' and not host.MACOS else
+              'manager' if source in ('vscode', 'vscode_insiders') and not editor or source == 'npm' and not _npm() else
+              'manual' if source == 'desktop' or source == 'native' and not (
+                  native_claude or native_codex or tool == 'opencode') else None)
+    return {'id': tool, 'installed': True, 'version': installed or cli_version,
             'cli_version': cli_version, 'source': source, 'reason': reason,
-            '_path': path, '_prefix': prefix, '_package': package, '_brew': brew}
+            '_path': path, '_prefix': prefix, '_package': package, '_brew': brew, '_anchor': anchor,
+            '_manager': manager, '_self_update': native_claude or native_codex, 'desktop': desktop}
+
+
+def _installation_id(item):
+    anchor = item.get('_anchor') or item.get('_prefix') or item['_path']
+    key = f"{item['id']}:{item['source']}:{item.get('_package')}:{os.path.normcase(str(anchor))}"
+    return hashlib.sha256(key.encode('utf-8', 'surrogatepass')).hexdigest()[:24]
+
+
+def _opencode_extensions():
+    for editor, source in ((".vscode", "vscode"), (".vscode-insiders", "vscode_insiders")):
+        root = Path.home() / editor / 'extensions'
+        manager = _vscode(True) if source == 'vscode_insiders' else _vscode()
+        for package in OPENCODE_EXTENSIONS:
+            found = []
+            for path in root.glob(package + '-[0-9]*/package.json'):
+                meta = _manifest(path)
+                installed = version(meta.get('version'))
+                if installed and f"{meta.get('publisher')}.{meta.get('name')}" == package:
+                    found.append((installed, path))
+            if found:
+                installed, path = found[0]
+                for candidate, location in found[1:]:
+                    if newer(candidate, installed):
+                        installed, path = candidate, location
+                yield {**_missing('opencode'), 'installed': True, 'version': installed, 'source': source,
+                       'reason': None if manager else 'manager', '_path': path, '_anchor': root, '_package': package}
+
+
+def inspect(tool):
+    """Инвентарь использует те же пути и порядок выбора, что и ходы."""
+    rows = {}
+    if tool in EDITORS:
+        item = _editor(tool)
+        if item['installed']:
+            rows[_installation_id(item)] = item
+        selected = None
+    elif tool == 'deepseek':
+        found = deepseek_rpc.find_installs()
+        chosen = deepseek_rpc.choose(found, deepseek_settings.source(deepseek_settings.dsh_home()))
+        selected = None
+        for install in found:
+            item = _inspect_deepseek_install(install)
+            key = _installation_id(item)
+            rows.setdefault(key, item)
+            if install == chosen:
+                selected = key
+    else:
+        module = {'claude': cli, 'codex': codex_rpc, 'opencode': opencode_rpc}[tool]
+        paths = module.find_clis()
+        selected = None
+        for path in paths:
+            item = _inspect_cli(tool, path)
+            key = _installation_id(item)
+            usable = tool != 'codex' or codex_rpc.usable(path)
+            if key not in rows or usable and rows[key].get('reason') == 'unusable':
+                rows[key] = item if usable else {**item, 'reason': 'unusable'}
+            if selected is None and usable:
+                selected = key
+        if tool == 'claude' and (bundled := _bundled_claude()):
+            item = _inspect_cli(tool, bundled, bundled=True)
+            key = _installation_id(item)
+            rows[key] = item
+            selected = selected or key
+        if tool == 'opencode':
+            for item in _opencode_extensions():
+                rows[_installation_id(item)] = item
+    primary = rows.get(selected) or next((item for item in rows.values() if item.get('_package') not in OPENCODE_EXTENSIONS),
+                                        _missing(tool))
+    return {**primary, '_installations': {key: {**item, 'used': key == selected} for key, item in rows.items()}}
 
 
 def command(item, target):
     """Ни shell, ни полученных с сервера адресов, пакетов или аргументов."""
     tool = item['id']
-    if tool not in TOOLS or not isinstance(target, str) or not (
+    env = dict(os.environ)
+    if item['source'] in ('winget', 'store') and tool in WINGET and item.get('_manager') == (exe := _winget()) and exe:
+        package, source = WINGET[tool]
+        scope = ['--scope', item['_scope']] if tool in EDITORS and item.get('_scope') in ('user', 'machine') else []
+        return [str(exe), 'upgrade', '--id', package, '--exact', '--source', source, *scope,
+                '--disable-interactivity', '--silent'], env
+    if tool not in PROGRAMS or not isinstance(target, str) or not (
             INSTALLED_VERSION if tool == 'deepseek' else VERSION).fullmatch(target):
         raise ValueError('target')
-    env = dict(os.environ)
     if item['source'] == 'homebrew':
         package = item.get('_package')
         brew = item.get('_brew')
@@ -274,21 +463,29 @@ def command(item, target):
         if binary is None or item.get('_path') != binary:
             raise ValueError('manager')
         return [str(binary), 'install', target], env
-    if item['source'] == 'native' and tool == 'claude' and item.get('reason') is None:
-        if not (host.MACOS or host.LINUX) or not item['_path'].is_relative_to(Path.home() / '.local/share/claude/versions'):
+    if item['source'] == 'native' and tool in ('claude', 'codex') and item.get('reason') is None:
+        if not item.get('_self_update'):
             raise ValueError('manager')
         return [str(item['_path']), 'update'], env
     if item['source'] == 'native' and tool == 'opencode':
         return [str(item['_path']), 'upgrade', target], env
-    if item['source'] == 'vscode' and (launcher := _vscode()):
+    editor = _vscode(True) if item['source'] == 'vscode_insiders' else _vscode() if item['source'] == 'vscode' else None
+    if editor:
         env['ELECTRON_RUN_AS_NODE'] = '1'
-        return [*launcher, '--install-extension', EXTENSIONS[tool] + '@' + target, '--force'], env
+        extensions = ['--extensions-dir', str(item['_anchor'])] if item.get('_anchor') else []
+        return [*editor, *extensions, '--install-extension', _extension_id(tool, item.get('_package')) + '@' + target,
+                '--force'], env
     if item['source'] == 'npm' and item['_prefix'] is not None and (launcher := _npm()):
         package = item.get('_package', TOOLS[tool])
         if package not in PACKAGES[tool]:
             raise ValueError('package')
         return [*launcher, 'install', '--global', '--prefix', str(item['_prefix']),
                 package + '@' + target, '--registry=' + NPM, '--no-audit', '--no-fund'], env
+    if tool == 'deepseek' and item['source'] == 'python' and item.get('_package') in PYTHON_PACKAGES:
+        python = item.get('_manager')
+        if python and python.is_file() and (python.parent.parent / 'pyvenv.cfg').is_file():
+            return [str(python), '-m', 'pip', '--isolated', 'install', '--upgrade', '--index-url',
+                    f"https://{limits.HOSTS['pypi']}/simple", item['_package'] + '==' + target], env
     raise ValueError('manager')
 
 
@@ -300,7 +497,8 @@ async def install(item, target):
     job = None
     try:
         job = jobs.attach(process.pid)
-        if await asyncio.wait_for(process.wait(), UPDATE_SEC) != 0:
+        result = await asyncio.wait_for(process.wait(), UPDATE_SEC)
+        if result != 0 and not (item['source'] in ('winget', 'store') and (result & 0xFFFFFFFF) == WINGET_NO_UPDATE):
             raise ValueError('installer')
     finally:
         if job is not None:
@@ -317,6 +515,7 @@ class Software:
         self.items, self.cache = {}, {}
         self.checked = None
         self.state, self.tool, self.task = 'idle', None, None
+        self.installation = None
         self.results = None
         self.lock = asyncio.Lock()
 
@@ -328,45 +527,84 @@ class Software:
         try:
             item = await asyncio.to_thread(inspect, tool)
         except (OSError, ValueError):
-            item = {'id': tool, 'installed': False, 'version': None, 'cli_version': None,
-                    'source': 'native', 'reason': 'check', '_path': None, '_prefix': None, '_package': TOOLS[tool]}
-        key = (tool, item['source'], item.get('_package', TOOLS[tool]))
+            item = {**_missing(tool), 'reason': 'check'}
+        variants = dict(sorted(item.get('_installations', {}).items(), key=lambda pair: not pair[1]['used'])[:12])
+        if not variants:
+            return await self._check_latest(item, refresh)
+        primary = _installation_id(item)
+        await asyncio.gather(*(self._check_latest(variant, refresh) for variant in variants.values()))
+        return {**variants.get(primary, item), '_installations': variants}
+
+    async def _check_latest(self, item, refresh):
+        tool, source = item['id'], item['source']
+        if source in ('winget', 'store'):
+            item.update(latest=None, update_available=False,
+                        can_update=bool(item['version'] and item['reason'] in (None, 'unusable')))
+            return item
+        key = (tool, source, item.get('_package', TOOLS.get(tool)))
         saved = self.cache.get(key)
         if refresh or saved is None or self.now() - saved[0] >= CACHE_SEC:
-            try:
-                value = await asyncio.to_thread(latest, *key)
-            except (OSError, ValueError, KeyError, IndexError, TypeError, http.client.HTTPException):
-                value = None
+            value = None
+            if item['reason'] not in ('manual', 'unusable') and (tool in TOOLS or item['installed']):
+                try:
+                    value = await asyncio.to_thread(latest, *key)
+                except (OSError, ValueError, KeyError, IndexError, TypeError, http.client.HTTPException):
+                    pass
             self.cache[key] = (self.now(), value)
         item['latest'] = self.cache[key][1]
         item['update_available'] = newer(item['latest'], item['version'])
         item['can_update'] = bool(item['update_available'] and not item['reason'])
         return item
 
-    def snapshot(self):
-        return {'items': [{k: v for k, v in item.items() if not k.startswith('_')} for item in self.items.values()],
+    def snapshot(self, *, local=False):
+        def public(item):
+            data = {k: v for k, v in item.items() if not k.startswith('_')}
+            if local and item.get('_path'):
+                data['path'] = str(item['_path'])
+            return data
+        return {'items': [{**public(item), **({'installations': [dict(public(variant), installation=key)
+                    for key, variant in item['_installations'].items()]} if item.get('_installations') else {})}
+                    for item in self.items.values()],
                 'update': {'tool': self.tool, 'state': self.state,
+                           **({'installation': self.installation} if self.installation else {}),
                            **({'results': dict(self.results)} if self.results is not None else {})}}
 
     async def read(self, refresh=False):
         async with self.lock:
             if not self.items or not self.busy and (refresh or self.checked is None or self.now() - self.checked >= 60):
-                values = await asyncio.gather(*(self._read(tool, refresh) for tool in TOOLS))
+                if refresh:
+                    codex_rpc._store_cli.cache_clear()
+                values = await asyncio.gather(*(self._read(tool, refresh) for tool in PROGRAMS))
                 self.items = {item['id']: item for item in values}
                 self.checked = self.now()
         return self.snapshot()
 
-    def start(self, tool):
+    def start(self, tool, installation=None):
         if (self.busy or self.task is not None and not self.task.done() or self.agent.local_exit_pending
                 or self.lock.locked() or self.agent.updater is not None and self.agent.updater.busy):
             raise Refused('busy')
-        names = TOOLS if tool == 'all' else (tool,)
-        candidates = [(name, item['latest'], item['source'], item.get('_package', TOOLS[name]))
-                      for name in names if (item := self.items.get(name)) and item['can_update']
-                      and not (tool == 'all' and item['source'] == 'sdk')]
+        if installation is not None and (tool == 'all' or not isinstance(installation, str)
+                                         or not INSTALLATION.fullmatch(installation)):
+            raise Refused('invalid')
+        candidates = []
+        for name in TOOLS if tool == 'all' else (tool,):
+            item = self.items.get(name, {})
+            variants = item.get('_installations', {})
+            if tool == 'all' and variants:
+                selected = variants.items()
+            elif installation:
+                selected = [(installation, variants.get(installation, {}))]
+            else:
+                key = _installation_id(item) if variants else None
+                selected = [(key, item)]
+            for key, candidate in selected:
+                if candidate.get('can_update') and not (tool == 'all' and candidate['source'] == 'sdk'):
+                    candidates.append((name, candidate['latest'], candidate['source'],
+                                       candidate.get('_package', TOOLS.get(name)), key))
         if not candidates:
             raise Refused('unsupported', 'Сначала проверьте доступные обновления программ')
         self.tool, self.state = tool, 'waiting'
+        self.installation = installation
         self.results = {} if tool == 'all' else None
         self.task = asyncio.create_task(self._run(candidates))
         return self.snapshot()
@@ -395,28 +633,37 @@ class Software:
                     status = 'error'
                     failed = True
                 if self.results is not None:
-                    self.results[candidate[0]] = status
+                    name = candidate[0]
+                    if self.results.get(name) != 'error':
+                        self.results[name] = status
             self.state = 'error' if failed else 'done'
         except asyncio.CancelledError:
             self.state = 'cancelled'
             raise
 
-    async def _update(self, tool, target, source, package):
+    async def _update(self, tool, target, source, package, installation=None):
         backend = {'claude': self.agent.runner, 'codex': self.agent.codex, 'opencode': self.agent.opencode,
-                   'deepseek': self.agent.deepseek}[tool]
+                   'deepseek': self.agent.deepseek}.get(tool)
         if backend is not None:
             await backend.close()
         item = await asyncio.to_thread(inspect, tool)
-        if (not item['installed'] or item['reason'] or item['source'] != source
-                or item.get('_package', TOOLS[tool]) != package or item['version'] is None):
+        if installation:
+            item = item.get('_installations', {}).get(installation, _missing(tool))
+        unusable_store = source == 'store' and item['reason'] == 'unusable'
+        if (not item['installed'] or item['reason'] and not unusable_store or item['source'] != source
+                or item.get('_package', TOOLS.get(tool)) != package or item['version'] is None):
             raise ValueError('installation')
         # Автообновление вне моста может опередить очередь.
-        if newer(target, item['version']):
+        previous = item['version']
+        if source in ('winget', 'store') or newer(target, previous):
             await install(item, target)
+        if source == 'store':
+            codex_rpc._store_cli.cache_clear()
         item = await self._read(tool, True)
         self.items[tool] = item
-        if (item['version'] is None or newer(target, item['version'])
-                or source == 'sdk' and (item['source'] != 'native' or item['reason'] is not None)):
+        updated = item.get('_installations', {}).get(installation, _missing(tool)) if installation and source != 'sdk' else item
+        if (updated['version'] is None or newer(target or previous, updated['version'])
+                or source == 'sdk' and (updated['source'] != 'native' or updated['reason'] is not None)):
             raise ValueError('verification')
         if tool == 'claude':
             self.agent.runner.cli_path = await asyncio.to_thread(cli.find_cli)

@@ -86,6 +86,41 @@ def test_short_screen_keeps_all_controls_reachable(monkeypatch, request, scale, 
 
 
 @pytest.mark.integration
+def test_programs_window_identifies_used_cli_and_updates_a_separate_installation(home, monkeypatch, tk_root):
+    from studio_agent.app import Controller
+
+    store.save_config(home, store.Config(projects_root='C:/work/projects'))
+    ctrl = Controller(home, autostart=SimpleNamespace(enabled=lambda: False))
+    ctrl.state = 'online'
+    key = 'b' * 24
+    requests = []
+    data = {'items': [{'id': 'codex', 'installations': [
+        {'installation': 'a' * 24, 'source': 'store', 'version': '26.1123.13983.0', 'used': True, 'installed': True},
+        {'installation': key, 'source': 'npm', 'version': '0.163.0', 'installed': True, 'can_update': True}]}],
+        'update': {'state': 'idle'}}
+
+    def programs(**kwargs):
+        requests.append(kwargs)
+        return data
+
+    monkeypatch.setattr(ctrl, 'programs', programs)
+    monkeypatch.setattr(window.MainWindow, 'lift', lambda self: None)
+    monkeypatch.setattr(window.MainWindow, 'work', lambda self, fn, done, **kwargs: done(fn(), False))
+    main = window.MainWindow(tk_root, ctrl)
+    main.show_programs()
+    tk_root.update()
+    panel = main.programs_window
+    tree = next(child for child in panel.winfo_children() if child.winfo_class() == 'Treeview')
+    assert tree.item('a' * 24, 'values')[-1] == 'Используется мостом'
+    tree.selection_set(key)
+    tk_root.update()
+    bar = next(child for child in panel.winfo_children() if child.winfo_class() == 'TFrame')
+    update = next(child for child in bar.winfo_children() if child.cget('text') == 'Обновить')
+    update.invoke()
+    assert requests[-1]['update'] == ('codex', key)
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize('persistent', [False, True])
 def test_macos_permission_indicators_refresh_without_requesting_permissions(home, monkeypatch, tk_root, persistent):
     from studio_agent.app import Controller

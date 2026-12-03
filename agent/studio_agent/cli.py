@@ -11,7 +11,7 @@ from pathlib import Path
 
 from claude_agent_sdk import ClaudeAgentOptions
 
-from . import VERSION, host, limits
+from . import VERSION, cli_paths, host, limits
 from .claude_sdk import ClaudeSDKClient
 
 log = logging.getLogger(__name__)
@@ -47,19 +47,27 @@ def _vscode_path(value: str) -> bool:
     return any(mark in v for mark in VSCODE_MARKS)
 
 
-def find_cli(extensions: Path = VSCODE_EXTENSIONS) -> Path | None:
+def find_clis(extensions: Path | None = None) -> list[Path]:
     """`claude.exe` новейшего расширения; версии — числами (2.1.312 > 2.1.99), папка без файла пропускается."""
     pattern = re.compile(r"anthropic\.claude-code-(\d+(?:\.\d+)*)-" + host.vscode_platform())
     found = []
-    with contextlib.suppress(OSError):
-        for entry in extensions.iterdir():
-            match = pattern.fullmatch(entry.name)
-            exe = entry / "resources" / "native-binary" / ("claude" if host.MACOS or host.LINUX else "claude.exe")
-            if match and exe.is_file():
-                found.append((tuple(int(part) for part in match.group(1).split(".")), exe))
-    if found:
-        return max(found, key=lambda item: item[0])[1]
-    return host.find_tool("claude") if host.MACOS or host.LINUX else None
+    name = "claude" if host.MACOS or host.LINUX else "claude.exe"
+    for root in (extensions,) if extensions is not None else (VSCODE_EXTENSIONS, Path.home() / ".vscode-insiders/extensions"):
+        with contextlib.suppress(OSError):
+            for entry in root.iterdir():
+                match = pattern.fullmatch(entry.name)
+                exe = entry / "resources/native-binary" / name
+                if match and exe.is_file():
+                    found.append((tuple(map(int, match.group(1).split("."))), exe))
+    npm = [path for root in cli_paths.npm_roots("claude") for path in cli_paths.matches(root,
+        f"@anthropic-ai/claude-code/bin/{name}", f"@anthropic-ai/claude-code/vendor/*/{name}",
+        f"@anthropic-ai/claude-code-*/{name}", f"@anthropic-ai/claude-code/node_modules/@anthropic-ai/claude-code-*/{name}")]
+    return cli_paths.files([*(path for _, path in sorted(found, reverse=True)), *npm, *cli_paths.on_path(name),
+                            Path.home() / ".local/bin" / name])
+
+
+def find_cli(extensions: Path | None = None) -> Path | None:
+    return next(iter(find_clis(extensions)), None)
 
 
 def current(path: Path | None, find=find_cli) -> Path | None:

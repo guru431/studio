@@ -166,6 +166,32 @@ def test_software_versions_update_progress_and_verified_result(browser, live, wi
     assert not problems(result), problems(result)
 
 
+def test_software_shows_desktop_and_updates_the_separate_npm_installation(browser, live):
+    login = 'software-installations'
+    live.add_user(login)
+    machine = computer()
+    machine.software_versions = machine.software_installations = True
+    key = 'b' * 24
+    machine.software_data = {'items': [{'id': 'codex', 'installations': [
+        {'installation': 'a' * 24, 'source': 'store', 'version': '26.1123.13983.0', 'used': True, 'installed': True},
+        {'installation': key, 'source': 'npm', 'version': '0.163.0', 'latest': '0.173.0', 'installed': True,
+         'can_update': True, 'update_available': True}]}], 'update': {'tool': None, 'state': 'idle'}}
+    aid, server = code_online(live, login, machine)
+    try:
+        result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), *go('code'),
+            ('wait', '!!document.querySelector("#code-projects li")'),
+            ('click', f'#code-agents li[data-id="{aid}"] .code-agent-info'),
+            ('wait', 'document.querySelectorAll("[data-installation]").length === 2'),
+            ('eval', 'used', 'document.querySelector(".code-software-row").textContent'),
+            ('click', f'[data-installation="{key}"]'),
+            ('wait', '!!document.querySelector("[data-software-cancel]")')], width=320, mobile=True)
+    finally:
+        server.stop()
+    assert not result.get('failed'), result
+    assert 'Используется мостом' in result['values']['used'] and '26.1123.13983.0' in result['values']['used']
+    assert [r['installation'] for r in machine.requests if r['op'] == 'software_update'] == [key]
+
+
 @pytest.mark.parametrize('width', [320, 1280])
 def test_deepseek_harness_row_in_software_versions(browser, live, width):
     """Четвёртый помощник в «Программах»: имя, предварительный выпуск, ручное обновление Desktop/Python."""

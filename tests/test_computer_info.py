@@ -113,6 +113,26 @@ def test_software_response_drops_paths_output_and_invalid_versions():
     assert 'private' not in str(data)
 
 
+def test_software_installation_update_requires_capability_and_keeps_paths_local(studio):
+    aid, machine, link = setup(studio)
+    link.hello['software_versions'] = True
+    path = f'/api/code/agents/{aid}/software'
+    key = 'b' * 24
+    query = path + '/codex/update?installation=' + key
+    assert studio.c.post(query).json()['detail']['code'] == 'unsupported'
+    link.hello['software_installations'] = True
+    assert studio.c.post(path + '/all/update?installation=' + key).status_code == 422
+    assert studio.c.post(path + '/codex/update?installation=../../bin/tool').status_code == 422
+    machine.software_data = {'items': [{'id': 'codex', 'installations': [
+        {'installation': key, 'version': '26.1123.13983.0', 'source': 'store', 'used': True, 'path': 'private'},
+        {'installation': '/some/path', 'source': 'npm'}]}], 'update': {'state': 'idle'}}
+    variants = studio.c.get(path).json()['items'][0]['installations']
+    assert len(variants) == 1 and variants[0]['installation'] == key and variants[0]['used']
+    assert variants[0]['version'] == '26.1123.13983.0' and 'private' not in str(variants)
+    assert studio.c.post(query).status_code == 200
+    assert machine.requests[-1]['installation'] == key
+
+
 def test_self_check_and_log_require_capability_pin_ownership_and_never_log(studio, caplog):
     """Мост 0.47.0: самопроверка и хвост журнала — владельцу после PIN; ретрансляция без журнала сервера."""
     aid, machine, link = setup(studio, pin='2468', opened=False)

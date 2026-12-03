@@ -227,6 +227,21 @@ class Controller:
         return asyncio.run_coroutine_threadsafe(selfcheck.run(self.agent, self.h, self.state),
                                                 self._loop).result(SELF_CHECK_WAIT)
 
+    def programs(self, *, refresh=False, update=None):
+        """Окно вызывает в рабочем потоке, очередь остаётся общей со Студией."""
+        if self.agent is None or self._loop is None or not self._loop.is_running():
+            return None
+        manager = self.agent.software
+
+        async def run():
+            if update:
+                manager.start(*update)
+            else:
+                await manager.read(refresh)
+            return manager.snapshot(local=True)
+
+        return asyncio.run_coroutine_threadsafe(run(), self._loop).result(60)
+
     def studio_url(self) -> str | None:
         """Раздел «Агенты» студии из `config.json` (щелчок по уведомлению трея); адрес неверен — `None`."""
         try:
@@ -777,7 +792,7 @@ class Controller:
             self.agent._software_requests -= 1
 
     async def _read_cli(self) -> None:
-        path = self.runner.cli_path = await asyncio.to_thread(cli.current, self.runner.cli_path, self._find_cli)
+        path = self.runner.cli_path = await asyncio.to_thread(self._find_cli)
         if path != self._versioned:
             first = self._versioned is _UNKNOWN
             self.agent.cc_version = await asyncio.to_thread(self._cli_version, path)

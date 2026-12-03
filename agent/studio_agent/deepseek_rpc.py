@@ -44,6 +44,7 @@ class Install:
     profile: Literal["web", "desktop"] = "web"
     package_dir: Path | None = None
     reason: str | None = None
+    launcher: Path | None = None
 
 
 def _which(name: str, environ: Mapping[str, str]) -> Path | None:
@@ -225,7 +226,7 @@ def _python(launcher: Path, environ: Mapping[str, str], home: Path) -> Install |
         return None
     # консольная команда Python-пакета без явного DSH_HOME отказывает: берём тот же каталог, что у CLI
     dsh_home = environ.get("DSH_HOME", "").strip() or str(home / ".dsh")
-    return Install("python", (str(runtime),), {"DSH_HOME": dsh_home}, "web", None, None)
+    return Install("python", (str(runtime),), {"DSH_HOME": dsh_home}, "web", launcher=launcher)
 
 
 def _desktop(root: Path, *, mac: bool) -> Install | None:
@@ -316,19 +317,23 @@ def find_installs(*, environ: Mapping[str, str] | None = None, home: Path | None
             if (package := _package_of(resolved)) is not None:
                 roots.append(package.parent.parent)
                 near.setdefault(package.parent.parent, launcher)
-            elif not python and (install := _python(launcher, environ, home)) is not None:
-                python = [install]
+            elif (install := _python(launcher, environ, home)) is not None:
+                python.append(install)
         npm = _packages(roots, environ, near)
     else:
         npm = _npm_windows(environ)
-        if (launcher := _which("dsh.exe", environ)) is not None and (install := _python(launcher, environ, home)):
-            python = [install]
-    return [*npm, *python, *_desktops(environ, home)]
+        python = [install for launcher in _which_all("dsh.exe", environ)
+                  if (install := _python(launcher, environ, home)) is not None]
+    found = {}
+    for install in (*npm, *python, *_desktops(environ, home)):
+        key = (install.kind, _key(install.package_dir or Path(install.command[0])))
+        found.setdefault(key, install)
+    return list(found.values())
 
 
 def pick(installs: list[Install], source: str | None) -> Install | None:
-    """Пригодная установка профиля-источника; без источника — npm, затем Python-пакет, затем Desktop."""
-    order = ("npm", "python", "desktop")
+    """Desktop первым; профиль-источник имеет приоритет для совместимости истории."""
+    order = ("desktop", "npm", "python")
     ready = sorted((install for install in installs if install.reason is None), key=lambda i: order.index(i.kind))
     if source is not None:
         ready = [install for install in ready if install.profile == source]

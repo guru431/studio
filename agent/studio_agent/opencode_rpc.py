@@ -2,34 +2,42 @@
 
 import asyncio
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
-from . import acp, host
+from . import acp, cli_paths, host
 from .acp import RPC_SEC, RpcError  # noqa: F401
 
 
-def find_cli() -> Path | None:
-    """Настоящий exe из PATH или npm; обёртки cmd/ps1 через shell не исполняются."""
+def is_desktop(path):
+    return path.name.lower() in ("opencode-cli", "opencode-cli.exe")
+
+
+def find_clis() -> list[Path]:
+    desktop = []
+    windows = not (host.MACOS or host.LINUX)
+    name = "opencode.exe" if windows else "opencode"
     if host.MACOS:
-        if path := host.find_tool("opencode"):
-            return path
-        for root in (Path.home() / "Applications", Path("/Applications")):
-            path = root / "OpenCode.app/Contents/Resources/opencode-cli"
-            if path.is_file() and os.access(path, os.X_OK):
-                return path
-        return None
-    if host.LINUX:
-        return host.find_tool("opencode")
-    if exe := shutil.which("opencode.exe"):
-        return Path(exe)
-    npm = Path(os.environ.get("APPDATA", "")) / "npm/node_modules"
-    for pattern in ("@opencode/cli/bin/opencode.exe", "@opencode-ai/cli/bin/opencode*.exe",
-                    "opencode-windows-*/bin/opencode.exe", "opencode-ai/node_modules/opencode-windows-*/bin/opencode.exe"):
-        if found := sorted(npm.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True):
-            return found[0]
-    return None
+        desktop = [root / "OpenCode.app/Contents/Resources/opencode-cli"
+                   for root in (Path.home() / "Applications", Path("/Applications"))]
+    elif windows:
+        for root in (Path(os.environ.get("LOCALAPPDATA", "")), Path(os.environ.get("ProgramFiles", ""))):
+            desktop.extend(cli_paths.matches(root, "Programs/OpenCode*/resources/opencode-cli.exe",
+                                             "OpenCode*/resources/opencode-cli.exe", "OpenCode*/opencode-cli.exe"))
+        desktop.extend(cli_paths.matches(Path(os.environ.get("APPDATA", "")),
+                                         "ai.opencode.desktop/cli/*/opencode-cli.exe"))
+    else:
+        desktop = cli_paths.matches(Path.home() / ".local/share", "ai.opencode.desktop/cli/*/opencode-cli")
+        desktop.extend(cli_paths.matches(Path("/usr/lib"), "opencode*/resources/opencode-cli", "opencode*/opencode-cli"))
+    npm = [path for root in cli_paths.npm_roots("opencode") for path in cli_paths.matches(root,
+        f"@opencode/cli/bin/{name}", f"@opencode-ai/cli/bin/{name}", f"opencode-*/bin/{name}",
+        f"opencode-ai/node_modules/opencode-*/bin/{name}", f"@opencode/cli/node_modules/@opencode/*/bin/{name}")]
+    candidates = [*desktop, *npm, *cli_paths.on_path(name), Path.home() / ".opencode/bin" / name]
+    return cli_paths.files(path for path in candidates if windows or os.access(path, os.X_OK))
+
+
+def find_cli() -> Path | None:
+    return next(iter(find_clis()), None)
 
 
 def version(path: Path) -> str:

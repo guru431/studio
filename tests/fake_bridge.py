@@ -103,6 +103,7 @@ class FakeMachine:
         self.terminal = False
         self.software_versions = False
         self.software_update_all = False
+        self.software_installations = False
         self.self_check = False                  # самопроверка и хвост журнала (мост 0.47.0)
         self.agent_log = False
         self.answer_takeover = False             # ответ из чужого окна, если владельца не смотрят (мост 0.47.0)
@@ -169,7 +170,7 @@ class FakeMachine:
                 **{name: True for name in ("attachments", "project_activity", "subscription_usage", "usage_reset", "claude_usage_reset", "opencode_usage", "opencode_features", "project_summary", "computer_info", "software_versions", "visualizations", "desktop", "terminal", "file_stats", "file_operations", "passive_requests",
                                            "file_suggestions", "chat_search", "queue_edit", "chat_fork", "subagents", "worktrees", "history_images", "project_sharing",
                                            "completions", "visualization_scope", "visualization_images", "agent_update_cancel", "large_attachments", "project_create", "codex_models",
-                                           "software_update_all", "git_compare", "deepseek_models", "deepseek_usage", "file_upload", "file_search",
+                                           "software_update_all", "software_installations", "git_compare", "deepseek_models", "deepseek_usage", "file_upload", "file_search",
                                            "self_check", "agent_log", "answer_takeover", "chat_manage", "open_asks",
                                            "claude_models", "chat_search_all", "skills")
                    if getattr(self, name)},

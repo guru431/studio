@@ -27,6 +27,9 @@ def test_linux_layout_cli_and_architecture(tmp_path, monkeypatch):
     codex.parent.mkdir(parents=True)
     codex.touch()
     assert codex_rpc.find_cli() == codex
+    (tmp_path / 'bin').mkdir()
+    for name in ('claude', 'opencode'):
+        (tmp_path / 'bin' / name).touch(mode=0o755)
     monkeypatch.setattr(host, "find_tool", lambda name: tmp_path / "bin" / name)
     assert cli.find_cli(tmp_path) == tmp_path / "bin/claude"
     assert opencode_rpc.find_cli() == tmp_path / "bin/opencode"
@@ -66,7 +69,7 @@ def test_linux_update_uses_existing_global_prefix(tmp_path, monkeypatch):
     (binary.parent.parent / "package.json").write_text('{"name":"opencode-linux-x64"}')
     (modules / "opencode-ai").mkdir()
     (modules / "opencode-ai/package.json").write_text('{"name":"opencode-ai","version":"1.2.3"}')
-    monkeypatch.setattr(opencode_rpc, "find_cli", lambda: binary)
+    monkeypatch.setattr(opencode_rpc, "find_clis", lambda: [binary])
     monkeypatch.setattr(software, "_npm", lambda: ["node", "npm-cli.js"])
     monkeypatch.setattr(software.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"1.2.3"))
     item = software.inspect("opencode")

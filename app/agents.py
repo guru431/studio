@@ -233,6 +233,7 @@ async def list_agents(request: Request, refresh: bool = False):
                       "computer_info": hello.get("computer_info", False),
                       "software_versions": hello.get("software_versions", False),
                       "software_update_all": hello.get("software_update_all", False),
+                      "software_installations": hello.get("software_installations", False),
                       "self_check": hello.get("self_check", False), "agent_log": hello.get("agent_log", False),
                       "desktop": hello.get("desktop", False),
                       "terminal": hello.get("platform") == "linux" and hello.get("terminal") is True,

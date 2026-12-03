@@ -277,7 +277,7 @@ def test_python_package_runs_bundled_runtime_with_explicit_dsh_home(tmp_path, mo
     launcher.touch()
     which(monkeypatch, **{"dsh.exe": launcher})
     (found,) = rpc.find_installs(environ={}, home=tmp_path)
-    assert found == rpc.Install("python", (str(exe),), {"DSH_HOME": str(tmp_path / ".dsh")}, "web", None, None)
+    assert found == rpc.Install("python", (str(exe),), {"DSH_HOME": str(tmp_path / ".dsh")}, "web", launcher=launcher)
     (found,) = rpc.find_installs(environ={"DSH_HOME": "D:/dsh"}, home=tmp_path)
     assert found.env == {"DSH_HOME": "D:/dsh"}
 
@@ -300,8 +300,8 @@ def test_pick_follows_source_profile():
     assert rpc.pick([desktop, python, npm], "desktop") is desktop
     assert rpc.pick([desktop, python, npm], "web") is npm
     assert rpc.pick([desktop, python], "web") is python
-    assert rpc.pick([desktop, python, npm], None) is npm
-    assert rpc.pick([desktop, python], None) is python
+    assert rpc.pick([desktop, python, npm], None) is desktop
+    assert rpc.pick([desktop, python], None) is desktop
     assert rpc.pick([desktop], None) is desktop
     assert rpc.pick([npm], "desktop") is None and rpc.pick([], None) is None
 

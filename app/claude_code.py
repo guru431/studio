@@ -758,16 +758,21 @@ async def agent_log(aid: int, request: Request):
 
 
 @router.post('/agents/{aid}/software/{tool}/update')
-async def software_update(aid: int, tool: str, request: Request):
-    from computer_info import software
+async def software_update(aid: int, tool: str, request: Request, installation: str | None = None):
+    from computer_info import INSTALLATION, SOFTWARE, software
 
     own_agent(request, aid)
     require_capability(aid, 'software_versions')
-    if tool not in ('claude', 'codex', 'opencode', 'deepseek', 'all'):
+    if tool not in (*SOFTWARE, 'all'):
         raise _refuse(422, 'invalid', 'неизвестная программа')
+    if installation is not None and (tool == 'all' or not INSTALLATION.fullmatch(installation)):
+        raise _refuse(422, 'invalid', 'неизвестная установка')
+    if installation is not None or tool in ('vscode', 'vscode-insiders'):
+        require_capability(aid, 'software_installations')
     if tool == 'all':
         require_capability(aid, 'software_update_all')
-    return _BridgeJSON(software(await ask(request, aid, 'software_update', software=tool)),
+    selector = {'installation': installation} if installation is not None else {}
+    return _BridgeJSON(software(await ask(request, aid, 'software_update', software=tool, **selector)),
                        headers={'Cache-Control': 'no-store'})
 
 

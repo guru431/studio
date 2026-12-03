@@ -71,16 +71,18 @@ def test_deepseek_npm_prerelease_is_offered_as_update(monkeypatch, tmp_path):
 def test_deepseek_desktop_and_python_installs_are_manual(monkeypatch, tmp_path, kind):
     fake_dsh(monkeypatch, [deepseek_install(tmp_path, kind)], version='DeepSeek Harness 0.2.2-rc.5')
     data = software.inspect('deepseek')
-    assert (data['installed'], data['source'], data['reason'], data['version']) == (True, 'native', 'manual', '0.2.2-rc.5')
+    assert (data['installed'], data['source'], data['reason'], data['version']) == (True, kind, 'manual', '0.2.2-rc.5')
     with pytest.raises(ValueError):
         software.command(data, '0.2.2-rc.6')
 
 
-def test_deepseek_not_installed_and_npm_wins_over_the_rest(monkeypatch, tmp_path):
+def test_deepseek_prefers_desktop_unless_the_profile_is_web(monkeypatch, tmp_path):
     fake_dsh(monkeypatch, [])
     data = software.inspect('deepseek')
     assert (data['installed'], data['reason'], data['version']) == (False, 'not_installed', None)
     fake_dsh(monkeypatch, [deepseek_install(tmp_path / 'a', 'desktop'), deepseek_install(tmp_path / 'b')])
+    assert software.inspect('deepseek')['source'] == 'desktop'
+    monkeypatch.setattr(software.deepseek_settings, 'source', lambda home: 'web')
     assert software.inspect('deepseek')['source'] == 'npm'
 
 
@@ -89,7 +91,7 @@ def test_deepseek_card_shows_the_install_turns_use_and_names_old_node(monkeypatc
     installs = [deepseek_install(tmp_path / 'a', 'desktop'), deepseek_install(tmp_path / 'b')]
     fake_dsh(monkeypatch, installs)
     monkeypatch.setattr(software.deepseek_settings, 'source', lambda home: 'desktop')
-    assert (software.inspect('deepseek')['source'], software.inspect('deepseek')['reason']) == ('native', 'manual')
+    assert (software.inspect('deepseek')['source'], software.inspect('deepseek')['reason']) == ('desktop', 'manual')
     # I3: DSH стоит, но Node старше `engines` — причина `node`, а не «не установлено»; обновление DSH не предлагается
     old = replace(deepseek_install(tmp_path / 'c'), reason='node')
     fake_dsh(monkeypatch, [old])
@@ -160,7 +162,7 @@ def test_homebrew_updates_only_known_casks_and_preserves_old_installations(monke
 def test_detects_homebrew_cask_from_the_resolved_cli_path(monkeypatch, tool, cask):
     path = Path("/opt/homebrew/Caskroom") / cask / "1.2.3" / tool
     monkeypatch.setattr(software.host, 'MACOS', True)
-    monkeypatch.setattr(software.codex_rpc if tool == "codex" else software.cli, 'find_cli', lambda: path)
+    monkeypatch.setattr(software.codex_rpc if tool == "codex" else software.cli, 'find_clis', lambda: [path])
     monkeypatch.setattr(Path, 'resolve', lambda path: path)
     monkeypatch.setattr(Path, 'is_file', lambda path: path == Path('/opt/homebrew/bin/brew'))
     monkeypatch.setattr(software.subprocess, 'run', lambda *args, **kwargs:
@@ -179,12 +181,12 @@ def test_native_claude_uses_its_installer_and_bundled_opencode_is_read_only(monk
     monkeypatch.setattr(software.subprocess, 'run', lambda *args, **kwargs:
         SimpleNamespace(returncode=0, stdout=b'1.2.3'))
     binary = tmp_path / '.local/share/claude/versions/1.2.3'
-    monkeypatch.setattr(software.cli, 'find_cli', lambda: binary)
+    monkeypatch.setattr(software.cli, 'find_clis', lambda: [binary])
     result = software.inspect('claude')
     assert result['reason'] is None
     assert software.command(result, '1.2.10')[0] == [str(binary), 'update']
     bundled = tmp_path / 'OpenCode.app/Contents/Resources/opencode-cli'
-    monkeypatch.setattr(software.opencode_rpc, 'find_cli', lambda: bundled)
+    monkeypatch.setattr(software.opencode_rpc, 'find_clis', lambda: [bundled])
     monkeypatch.setattr(software.subprocess, 'run', lambda *args, **kwargs:
         SimpleNamespace(returncode=0, stdout=b'opencode v2.3.0\n'))
     result = software.inspect('opencode')
@@ -194,7 +196,7 @@ def test_native_claude_uses_its_installer_and_bundled_opencode_is_read_only(monk
 def test_macos_sdk_claude_offers_the_official_native_installer(monkeypatch, tmp_path):
     binary = tmp_path / "sdk" / "claude"
     monkeypatch.setattr(software.host, "MACOS", True)
-    monkeypatch.setattr(software.cli, "find_cli", lambda: None)
+    monkeypatch.setattr(software.cli, "find_clis", lambda: [])
     monkeypatch.setattr(software, "_bundled_claude", lambda: binary)
     monkeypatch.setattr(software.subprocess, "run", lambda *a, **k:
                         SimpleNamespace(returncode=0, stdout=b"2.1.310 (Claude Code)"))
@@ -275,7 +277,7 @@ def test_detects_hoisted_npm_binary_and_preserves_install_prefix(monkeypatch, tm
     binary.parent.mkdir(parents=True)
     binary.touch()
     (binary.parent.parent / 'package.json').write_text(json.dumps({'name': package}))
-    monkeypatch.setattr(software.codex_rpc if tool == 'codex' else software.opencode_rpc, 'find_cli', lambda: binary)
+    monkeypatch.setattr(software.codex_rpc if tool == 'codex' else software.opencode_rpc, 'find_clis', lambda: [binary])
     monkeypatch.setattr(software, '_npm', lambda: ['node.exe', 'npm-cli.js'])
     def run(args, **kwargs):
         assert args == [str(binary.resolve()), '--version'] and kwargs['timeout'] == 4
@@ -297,14 +299,32 @@ def test_extension_versions_and_update_do_not_launch_shell(monkeypatch, tmp_path
     binary.parent.mkdir(parents=True)
     binary.touch()
     (extension / 'package.json').write_text(json.dumps({'name': 'claude-code', 'publisher': 'anthropic', 'version': '2.1.3'}))
-    monkeypatch.setattr(software.cli, 'find_cli', lambda: binary)
+    monkeypatch.setattr(software.cli, 'find_clis', lambda: [binary])
     monkeypatch.setattr(software, '_vscode', lambda: ['Code.exe', 'cli.js'])
     monkeypatch.setattr(software.subprocess, 'run', lambda *a, **k: SimpleNamespace(returncode=0, stdout=b'2.1.3 (Claude Code)'))
     data = software.inspect('claude')
     assert data['source'] == 'vscode' and data['reason'] is None and data['version'] == '2.1.3'
     command, env = software.command(data, '2.1.10')
-    assert command == ['Code.exe', 'cli.js', '--install-extension', 'anthropic.claude-code@2.1.10', '--force']
+    assert command == ['Code.exe', 'cli.js', '--extensions-dir', str(tmp_path),
+                       '--install-extension', 'anthropic.claude-code@2.1.10', '--force']
     assert env['ELECTRON_RUN_AS_NODE'] == '1'
+
+
+def test_codex_platform_alias_updates_the_global_npm_package(monkeypatch, tmp_path):
+    package = tmp_path / 'node_modules/@openai/codex'
+    alias = package / 'node_modules/@openai/codex-win32-x64'
+    binary = alias / 'vendor/x86_64-pc-windows-msvc/bin/codex.exe'
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    (alias / 'package.json').write_text('{"name":"@openai/codex","version":"0.163.0-win32-x64"}')
+    (package / 'package.json').write_text('{"name":"@openai/codex","version":"0.163.0"}')
+    monkeypatch.setattr(software.codex_rpc, 'find_clis', lambda: [binary])
+    monkeypatch.setattr(software, '_capture_version', lambda *_: '0.163.0')
+    monkeypatch.setattr(software, '_npm', lambda: ['node.exe', 'npm-cli.js'])
+    result = software.inspect('codex')
+    assert (result['version'], result['_prefix']) == ('0.163.0', tmp_path)
+    args, _ = software.command(result, '0.173.0')
+    assert args[4:7] == ['--prefix', str(tmp_path), '@openai/codex@0.173.0']
 
 
 def test_vscode_versioned_resources_follow_launcher_without_shell(monkeypatch, tmp_path):
@@ -317,6 +337,55 @@ def test_vscode_versioned_resources_follow_launcher_without_shell(monkeypatch, t
     script.touch()
     monkeypatch.setattr(software.shutil, 'which', lambda _: str(launcher))
     assert software._vscode() == [str(exe), str(script)]
+
+
+@pytest.mark.skipif(software.host.MACOS or software.host.LINUX, reason='WinGet')
+def test_vscode_editor_update_uses_exact_winget_product_and_scope(monkeypatch, tmp_path):
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path))
+    binary = tmp_path / 'Programs/Microsoft VS Code Insiders/Code - Insiders.exe'
+    script = binary.parent / 'resources/app/out/cli.js'
+    script.parent.mkdir(parents=True)
+    (script.parents[1] / 'package.json').write_text('{"version":"1.121.0-insider"}')
+    manager = tmp_path / 'winget.exe'
+    monkeypatch.setattr(software, '_vscode', lambda insiders: [str(binary), str(script)] if insiders else None)
+    monkeypatch.setattr(software, '_winget', lambda: manager)
+    result = software.inspect('vscode-insiders')
+    assert (result['version'], result['source']) == ('1.121.0-insider', 'winget')
+    args, _ = software.command(result, None)
+    assert args[:10] == [str(manager), 'upgrade', '--id', 'Microsoft.VisualStudioCode.Insiders',
+                         '--exact', '--source', 'winget', '--scope', 'user', '--disable-interactivity']
+
+
+async def test_updates_only_the_selected_npm_prefix_and_checks_its_version(monkeypatch, tmp_path):
+    m = manager()
+    desktop = item(source='desktop', reason='manual', _path=tmp_path / 'desktop', used=True)
+    first = item(_prefix=tmp_path / 'first', used=False)
+    second = item(_prefix=tmp_path / 'second', used=False)
+    key = software._installation_id(second)
+
+    def inspect(tool):
+        if tool != 'codex':
+            return software._missing(tool)
+        return {**desktop, '_installations': {software._installation_id(row): row.copy()
+                                              for row in (desktop, first, second)}}
+
+    async def install(row, target):
+        assert row['_prefix'] == second['_prefix']
+        second['version'] = target
+
+    monkeypatch.setattr(software, 'inspect', inspect)
+    monkeypatch.setattr(software, 'latest', lambda *_: '1.2.10')
+    monkeypatch.setattr(software, 'install', install)
+    data = await m.read()
+    rows = data['items'][0]['installations']
+    assert [row['source'] for row in rows] == ['desktop', 'npm', 'npm']
+    assert rows[0]['used'] and '_prefix' not in str(rows)
+    with pytest.raises(Refused):
+        m.start('codex', 'f' * 24)
+    m.start('codex', key)
+    await m.task
+    assert m.state == 'done'
+    assert first['version'] == '1.2.3' and second['version'] == '1.2.10'
 
 
 async def test_install_cancellation_reaps_the_installer_and_closes_its_job(monkeypatch):
@@ -349,7 +418,7 @@ async def test_install_cancellation_reaps_the_installer_and_closes_its_job(monke
 
 async def test_partial_lookup_failure_cache_and_unknown_installation(monkeypatch):
     m = manager(now=lambda: 100)
-    monkeypatch.setattr(software, 'inspect', lambda tool: item(tool))
+    monkeypatch.setattr(software, 'inspect', lambda tool: item(tool) if tool in software.TOOLS else software._missing(tool))
     calls = []
     def latest(tool, source, package):
         calls.append(tool)
@@ -358,7 +427,7 @@ async def test_partial_lookup_failure_cache_and_unknown_installation(monkeypatch
         return '1.2.10'
     monkeypatch.setattr(software, 'latest', latest)
     data = await m.read()
-    assert [r['latest'] for r in data['items']] == ['1.2.10', None, '1.2.10', '1.2.10']
+    assert [r['latest'] for r in data['items'] if r['id'] in software.TOOLS] == ['1.2.10', None, '1.2.10', '1.2.10']
     assert not data['items'][1]['can_update']
     assert '_path' not in str(data) and 'private' not in str(data)
     await m.read()
