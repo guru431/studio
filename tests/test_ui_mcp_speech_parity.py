@@ -14,7 +14,9 @@ def test_speech_common_model_voice_language_and_long_text_on_mobile(browser, liv
     calls = serve_speech(live.gw)
     tool = "speech_synthesize"
     result = browser.drive(live.url + "/", [*start(login), add_gateway(), *go("speech"),
-        ("wait", ready(tool)), choose(tool), set_value("#chip-mcp-model", "second"),
+        ("wait", ready(tool)), choose(tool),
+        ("eval", "modelGroup", "document.querySelector('#chip-mcp-model optgroup').label"),
+        set_value("#chip-mcp-model", "second"),
         set_value("#chip-voice", "nova"), set_value("#chip-language", "en"),
         set_value("#speech-text", TEXT),
         ("eval", "count", "document.querySelector('#speech-count').textContent"),
@@ -28,6 +30,7 @@ def test_speech_common_model_voice_language_and_long_text_on_mobile(browser, liv
         ("eval", "edit", "[document.querySelector('#speech-text').value, document.querySelector('#chip-voice').value]")],
         width=320, mobile=True, timeout=40000)
     assert not result.get("failed"), result
+    assert result["values"]["modelGroup"].startswith("MCP (личное): ")
     assert "200 000" in result["values"]["count"] and "3 части" in result["values"]["count"]
     assert result["values"]["fits"] and not result["values"]["transport"]
     assert result["values"]["edit"] == [PARTS[0], "nova"]

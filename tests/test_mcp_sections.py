@@ -456,7 +456,7 @@ def test_unavailable_mcp_does_not_hide_other_servers(studio):
     reply = studio.c.get("/api/mcp-tools/photo").json()
     assert [server["id"] for server in reply["items"]] == [sid, other["id"]]
     assert reply["items"][0]["tools"][0]["name"] == "image_generate"
-    assert reply["items"][1] == {"id": other["id"], "name": "Offline", "unavailable": True}
+    assert reply["items"][1] == {"id": other["id"], "name": "Offline", "shared": False, "unavailable": True}
 
 
 def test_overflow_in_one_tool_schema_keeps_the_servers_other_tools(studio):
@@ -524,6 +524,7 @@ def test_catalog_keeps_photo_video_and_chat_models_separate(studio):
     video = studio.c.get("/api/mcp-tools/video").json()["items"][0]["tools"][0]
     assert video["schema"]["properties"]["model"]["enum"] == ["wan", "h3"]
     chat = studio.c.get("/api/mcp-tools/chat").json()["items"][0]
+    assert chat["shared"] is False
     assert chat["models"] == ["chat-a", "chat-b"]
     assert calls == [("services_list", {}), ("models_list", {})]
 

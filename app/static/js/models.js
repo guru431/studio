@@ -1,3 +1,6 @@
+import { tr } from './i18n.js';
+import { el } from './ui.js';
+
 /* Подписи моделей шлюза — единственная таблица страницы: настройки и поля разделов (settings.js `modelLabel`),
  * цепочка и лента фото (chain.js), «Поиск» (search.js). Копия подписей картинок на сервере — `jobs.MODEL_NAMES`
  * (строки «В работе»), её сверяет tests/test_docs.py. Прочие модели (прямые подключения) — своим id. */
@@ -12,4 +15,29 @@ export const LABELS = { lustify: 'Lustify', flux: 'FLUX', wan: 'Wan', whisperx: 
 /** Подпись модели: короткие имена шлюза — словами, прочие — как есть. */
 export function modelLabel(id) {
   return Object.hasOwn(LABELS, id) ? LABELS[id] : id;
+}
+
+export function sourceTitle(type, source) {
+  return source.shared ? tr("{0} (общее): {1}", type, source.name) : tr("{0} (личное): {1}", type, source.name);
+}
+
+export function sourceOptions(type, source, options) {
+  return el('optgroup', { label: sourceTitle(type, source), 'data-model-source': true }, ...options);
+}
+
+export function apiModelOptions(links, option) {
+  return links.filter(link => link.models.length).map(link =>
+    sourceOptions('API', link.connection, link.models.map(model => option(link, model))));
+}
+
+export function modelChoiceOptions(choices) {
+  const groups = new Map();
+  choices.forEach(({ connection, server, label }, index) => {
+    const type = server ? 'MCP' : 'API';
+    const source = server || connection;
+    const key = `${type}:${source.id}`;
+    if (!groups.has(key)) groups.set(key, { type, source, options: [] });
+    groups.get(key).options.push(el('option', { value: String(index) }, label));
+  });
+  return [...groups.values()].map(({ type, source, options }) => sourceOptions(type, source, options));
 }

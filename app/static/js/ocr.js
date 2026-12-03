@@ -40,7 +40,7 @@ import { shareDialog } from './chat-share.js';
 import { sectionMcp } from './mcp-sections.js';
 import { markdownHtml, renderMarkdown } from './markdown.js';
 import { clearRead, readAloud } from './speech-read.js';
-import { modelLabel } from './settings.js';
+import { modelChoiceOptions, modelLabel } from './models.js';
 import { picker } from './picker.js';
 import { DOCUMENT_PHOTO_SIDE, resizePhoto } from './resize-photo.js';
 import { el, field, openDialog, plural, renameDialog, withCard, words } from './ui.js';
@@ -321,9 +321,9 @@ function build(view, ctx) {
     try {
       const { sections } = await api('GET', '/api/sections');
       const section = sections.find((s) => s.id === 'ocr');
-      engines = !section ? [] : section.links.filter((l) => l.connection.proxied).flatMap(({ connection: c, models }) =>
-        models.map((m) => ({ connection_id: c.id, model: m, label: `${c.name} · ${modelLabel(m)}` })));
-      engine.replaceChildren(...engines.map((e, i) => el('option', { value: String(i) }, e.label)));
+      engines = (section?.links || []).filter(link => link.connection.proxied).flatMap(({ connection, models, model_labels }) =>
+        models.map(model => ({ connection, connection_id: connection.id, model, label: model_labels?.[model] || modelLabel(model) })));
+      engine.replaceChildren(...modelChoiceOptions(engines));
       const chosen = section && section.default;
       engine.selectedIndex = Math.max(0, engines.findIndex((e) => chosen && e.connection_id === chosen.connection_id
         && e.model === chosen.model));
@@ -337,7 +337,7 @@ function build(view, ctx) {
   /** Чем распознан документ: «подключение · модель» из движков раздела, иначе — имя модели. */
   function engineName(item) {
     const found = engines.find((e) => e.connection_id === item.connection_id && e.model === item.model);
-    return found ? found.label : modelLabel(item.model);
+    return found ? `${found.connection.name} · ${found.label}` : modelLabel(item.model);
   }
 
   /** «Распознать заново» с выбором движка (их больше одного): тот же — нераспознанные страницы на месте, другой —
@@ -345,9 +345,10 @@ function build(view, ctx) {
   function retryDialog(item) {
     if (root.querySelector('#ocr-retry-dialog')) return;
     const choices = [...engines, ...mcp.sources().map(choice => ({ ...choice, same: item.mcp?.server_id === choice.server_id
-      && item.mcp?.tool === choice.tool.name, mcp: { server_id: choice.server_id, tool: choice.tool.name } }))];
+      && item.mcp?.tool === choice.tool.name, label: choice.tool.title || tr("По умолчанию"),
+    mcp: { server_id: choice.server_id, tool: choice.tool.name } }))];
     const pick = el('select', { class: 'input', id: 'ocr-retry-model' },
-      ...choices.map((e, i) => el('option', { value: String(i) }, e.label)));
+      ...modelChoiceOptions(choices));
     pick.selectedIndex = Math.max(0, choices.findIndex(e => e.same || (e.connection_id === item.connection_id && e.model === item.model)));
     const fail = el('p', { class: 'error', 'aria-live': 'polite' });
     const yes = el('button', { type: 'button', class: 'btn btn-accent', id: 'ocr-retry-confirm' }, tr("Распознать"));
@@ -652,10 +653,9 @@ function build(view, ctx) {
     keep(body, nodes);
   }
 
-  /** Выбор модели — только когда есть из чего выбрать и скан идёт своим распознаванием: при инструменте MCP он
-   * ни на что не влияет. */
+  /** Модели выбранного инструмента MCP показываются в его собственных полях. */
   function paintEngine() {
-    enginePick.wrap.hidden = engines.length < 2 || !!mcp.tool;
+    enginePick.wrap.hidden = !engines.length || !!mcp.tool;
     enginePick.sync();
   }
 

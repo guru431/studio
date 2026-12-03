@@ -8,7 +8,15 @@ import { popupMenu } from './menu.js';
 const EFFORT_NAMES = { minimal: tr("Минимальное"), low: tr("Низкое"), medium: tr("Среднее"), high: tr("Высокое"),
   xhigh: tr("Очень высокое"), max: tr("Максимальное"), ultra: tr("Предельное"), auto: tr("Автоматически"), adaptive: tr("Адаптивное") };
 
-const shown = (select) => select.selectedOptions[0]?.textContent || tr("По умолчанию");
+const shown = (select) => {
+  const option = select.selectedOptions[0];
+  return option?.dataset.triggerLabel || option?.textContent || tr("По умолчанию");
+};
+
+export function modelGroup(title, items, attrs = {}) {
+  return el('div', { ...attrs, class: 'model-group', role: 'group', 'aria-label': title },
+    el('div', { class: 'model-group-name', 'aria-hidden': 'true', title }, title), ...items);
+}
 
 /** Пункты меню одного select: выбор пишет значение и шлёт change, как родной select. */
 function optionItems(select, close) {
@@ -46,17 +54,24 @@ export function picker(host, label, select) {
   host.append(menu);
   const popup = popupMenu(trigger, menu, { side: 'above', blocked: () => select.disabled || wrap.hidden, fill: close => {
     const items = optionItems(select, close);
-    // группы select (optgroup) — подзаголовками перед первым своим пунктом
-    const nodes = items.flatMap((item, n) => {
-      const group = select.options[n].parentElement;
-      const first = group.tagName === 'OPTGROUP' && group.querySelector('option') === select.options[n];
-      return first ? [el('div', { class: 'pick-heading pick-group', 'aria-hidden': 'true' }, group.label), item] : [item];
+    let index = 0;
+    const nodes = [...select.children].flatMap(option => {
+      if (option.tagName === 'OPTION') return [items[index++]];
+      if (option.tagName !== 'OPTGROUP' || !option.children.length) return [];
+      const end = index + option.querySelectorAll('option').length;
+      const group = modelGroup(option.label, items.slice(index, end));
+      index = end;
+      return [group];
     });
-    return [[el('div', { class: 'pick-heading', 'aria-hidden': 'true' }, label), ...nodes], items];
+    if (!select.querySelector('[data-model-source]')) nodes.unshift(el('div', { class: 'pick-heading', 'aria-hidden': 'true' }, label));
+    return [nodes, items];
   } });
   const sync = () => {
     value.textContent = shown(select);
+    const option = select.selectedOptions[0];
+    const source = option?.parentElement;
     trigger.title = `${label}: ${value.textContent}`;
+    if (!option?.dataset.triggerLabel && source?.hasAttribute('data-model-source')) trigger.title += ` · ${source.label}`;
     trigger.setAttribute('aria-label', trigger.title);
     trigger.disabled = select.disabled;
     if (select.disabled || wrap.hidden) popup.close();

@@ -51,7 +51,7 @@ import { check, passportBlock, probe, PROBE_WARNING } from './passport.js';
 import { agentDownload, button, el, field, openDialog, plural, showError, words } from './ui.js';
 import { icon } from './icons.js';
 import { pageVersion } from './stale.js';
-import { modelLabel } from './models.js';
+import { apiModelOptions, modelLabel } from './models.js';
 import { editModelOptions } from './model-options.js';
 import { deviceZone, offsetOf } from './timezone-offer.js';
 import { chatMcpBlock, agentMcpBlock } from './mcp-settings.js';
@@ -1380,12 +1380,13 @@ function probeVoice(host, voice) {
     body: [field(tr("Фраза (до 200 знаков)"), phrase, 'text'), modelRow, player, fail], actions: [go] });
   api('GET', '/api/sections').then(({ sections }) => {
     const section = sections.find((s) => s.id === 'speech');
-    const options = (section?.links || []).filter(({ connection: c }) => c.kind === 'srvllm')
-      .flatMap(({ connection: c, models }) => models.map((m) => el('option', { value: `${c.id}:${m}` }, `${modelLabel(m)} · ${c.name}`)));
+    const options = apiModelOptions((section?.links || []).filter(({ connection }) => connection.kind === 'srvllm'),
+      ({ connection, model_labels }, model) =>
+        el('option', { value: `${connection.id}:${model}` }, model_labels?.[model] || modelLabel(model)));
     modelPick.replaceChildren(...options);
     const preferred = section?.default ? `${section.default.connection_id}:${section.default.model}` : '';
-    if (options.some((o) => o.value === preferred)) modelPick.value = preferred;
-    modelRow.hidden = options.length < 2;
+    if ([...modelPick.options].some(option => option.value === preferred)) modelPick.value = preferred;
+    modelRow.hidden = modelPick.options.length < 2;
   }).catch(() => {});
   let url = null;
   dialog.addEventListener('close', () => {

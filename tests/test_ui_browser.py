@@ -4462,9 +4462,10 @@ def test_chat_chip_lists_only_checked_models_grouped_by_connection(browser, live
         *go("settings"), ("wait", "document.querySelector('.settings-nav')"),
         *open_new_chat(), ("click", "#model-chip"), ("wait", "document.querySelector('.model-option')"),
         ("eval", "models", "[...document.querySelectorAll('.model-option')].map(o => o.dataset.model)"),
-        ("eval", "groups", "document.querySelectorAll('.model-group-name').length")])
+        ("eval", "groups", "[...document.querySelectorAll('.model-group-name')].map(e => e.textContent)")])
     assert not r.get("failed"), r
-    assert r["values"]["models"] == ["local-gemma-abl", "gemma4-abl"] and r["values"]["groups"] == 0
+    assert r["values"]["models"] == ["local-gemma-abl", "gemma4-abl"]
+    assert r["values"]["groups"] == ["API (личное): Шлюз"]
     assert not problems(r), problems(r)
 
 
@@ -7615,6 +7616,7 @@ def add_translator():
     return ("eval", "gateway", f"""(async () => {{ const m = {API};
       const c = await m.api('POST', '/api/connections', {{ name: 'Шлюз', kind: 'srvllm', base_url: {GATEWAY_URL!r},
         token: {GW_TOKEN!r}, sections: ['chat', 'ocr', 'translate'] }});
+      await m.api('POST', '/api/test/gateway/' + c.id);
       await m.api('PUT', '/api/sections/translate/links/' + c.id, {{ models: ['local-gemma-abl', 'gemma4-abl'] }});
       await m.loadMe(); return true; }})()""")
 
@@ -7649,6 +7651,7 @@ def test_translate_text_goes_right_and_into_history(browser, live, translator, w
     translator.chat_script = [["При", "вет"]]
     r = browser.drive(live.url + "/", [*translating(login),
         ("eval", "models", "[...document.querySelectorAll('#tl-model option')].map(o => o.textContent)"),
+        ("eval", "group", "document.querySelector('#tl-model optgroup').label"),
         ("eval", "model", "document.querySelector('#tl-model').selectedOptions[0].textContent"),
         ("eval", "langs", TL_LANGS),
         ("eval", "swap", "document.querySelector('#tl-swap').disabled"),
@@ -7667,8 +7670,9 @@ def test_translate_text_goes_right_and_into_history(browser, live, translator, w
         width=width, mobile=width < 760)
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["models"] == ["Шлюз · local-gemma-abl", "Шлюз · gemma4-abl · облако"]
-    assert v["model"] == "Шлюз · local-gemma-abl" and v["langs"] == ["auto", "ru"] and v["swap"] is True
+    assert v["models"] == ["local-gemma-abl", "gemma4-abl · облако"]
+    assert v["group"] == "API (личное): Шлюз"
+    assert v["model"] == "local-gemma-abl" and v["langs"] == ["auto", "ru"] and v["swap"] is True
     assert v["count"] == "5 / 300 000"
     assert v["pair"] == "EN → RU" and v["row"] == ["Hello", "Привет", "true"]
     assert v["auto"] == "Определить язык · английский"
@@ -7727,7 +7731,7 @@ def test_translate_swap_uses_the_detected_language(browser, live, translator):
         ("eval", "again", TL_LANGS)])
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["cloud"] == "Шлюз · gemma4-abl · облако"
+    assert v["cloud"] == "gemma4-abl · облако"
     assert v["before"] is False
     assert v["after"] == ["ru", "en", "Привет", "Hello"]
     assert v["back"] == ["en", "ru", "Hello", "Привет"]
