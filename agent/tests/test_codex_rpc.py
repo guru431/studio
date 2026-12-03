@@ -10,23 +10,94 @@ from studio_agent import codex_rpc, host, limits
 from studio_agent.codex_rpc import Client, RpcError
 
 
-@pytest.mark.skipif(host.MACOS or host.LINUX, reason='установка npm Windows')
-def test_find_cli_handles_npm_native_package_and_vscode_without_shell(tmp_path, monkeypatch):
-    from studio_agent import codex_rpc
-    monkeypatch.setenv("APPDATA", str(tmp_path))
+@pytest.fixture
+def windows_codex_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "Local"))
+    for variable in ("CODEX_HOME", "CODEX_INSTALL_DIR", "NPM_CONFIG_PREFIX", "ProgramFiles"):
+        monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setattr(codex_rpc.shutil, "which", lambda name: None)
+    return tmp_path
+
+
+@pytest.mark.skipif(host.MACOS or host.LINUX, reason='установка npm Windows')
+def test_find_cli_handles_npm_native_package_and_vscode_without_shell(windows_codex_home, monkeypatch):
+    tmp_path = windows_codex_home
     assert codex_rpc.find_cli() is None
     vscode = tmp_path / ".vscode/extensions/openai.chatgpt-1/bin/windows-x86_64/codex.exe"
     vscode.parent.mkdir(parents=True)
     vscode.touch()
     assert codex_rpc.find_cli() == vscode
-    npm = tmp_path / "npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/windows/codex/codex.exe"
+    npm = tmp_path / "Roaming/npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/windows/codex/codex.exe"
     npm.parent.mkdir(parents=True)
     npm.touch()
     assert codex_rpc.find_cli() == npm
     monkeypatch.setattr(codex_rpc.shutil, "which", lambda name: str(vscode))
     assert codex_rpc.find_cli() == vscode
+
+
+@pytest.mark.skipif(host.MACOS or host.LINUX, reason='установки Codex на Windows')
+@pytest.mark.parametrize("relative", [
+    "Roaming/npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe",
+    "Roaming/npm/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe",
+    "Roaming/npm/node_modules/@openai/codex/vendor/x86_64-pc-windows-msvc/bin/codex.exe",
+    "Local/OpenAI/Codex/bin/codex.exe",
+    "Local/OpenAI/Codex/bin/45e749ac65b97f3a/codex.exe",
+    "Local/Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local/OpenAI/Codex/bin/45e749ac65b97f3a/codex.exe",
+    "Local/Programs/OpenAI/Codex/bin/codex.exe",
+    ".codex/packages/standalone/current/bin/codex.exe",
+    "Local/Microsoft/WinGet/Links/codex.exe",
+    ".vscode-insiders/extensions/openai.chatgpt-1/bin/windows-x86_64/codex.exe",
+], ids=["npm-nested", "npm-hoisted", "npm-embedded", "desktop", "desktop-versioned", "desktop-msix-cache",
+        "standalone", "standalone-current", "winget", "vscode-insiders"])
+def test_find_cli_handles_windows_installations(windows_codex_home, relative):
+    exe = windows_codex_home / relative
+    exe.parent.mkdir(parents=True)
+    exe.touch()
+    assert codex_rpc.find_cli() == exe
+
+
+@pytest.mark.skipif(host.MACOS or host.LINUX, reason='установка npm Windows')
+def test_find_cli_uses_npm_wrapper_location_without_executing_wrapper(windows_codex_home, monkeypatch):
+    prefix = windows_codex_home / "custom-npm"
+    wrapper = prefix / "codex.cmd"
+    exe = prefix / "node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"
+    exe.parent.mkdir(parents=True)
+    exe.touch()
+    wrapper.touch()
+    monkeypatch.setattr(codex_rpc.shutil, "which", lambda name: str(wrapper) if name == "codex.cmd" else None)
+    assert codex_rpc.find_cli() == exe
+
+
+@pytest.mark.skipif(host.MACOS or host.LINUX, reason='установка npm Windows')
+@pytest.mark.parametrize("machine, expected", [("AMD64", "x64"), ("ARM64", "arm64")])
+def test_find_cli_prefers_native_windows_npm_binary(windows_codex_home, monkeypatch, machine, expected):
+    scope = windows_codex_home / "Roaming/npm/node_modules/@openai"
+    paths = {}
+    for arch, target in (("x64", "x86_64-pc-windows-msvc"), ("arm64", "aarch64-pc-windows-msvc")):
+        path = scope / f"codex-win32-{arch}/vendor/{target}/bin/codex.exe"
+        path.parent.mkdir(parents=True)
+        path.touch()
+        paths[arch] = path
+    monkeypatch.setattr(codex_rpc.platform, "machine", lambda: machine)
+    assert codex_rpc.find_cli() == paths[expected]
+
+
+@pytest.mark.skipif(host.MACOS or host.LINUX, reason='установка приложения Codex на Windows')
+def test_find_cli_ignores_desktop_staging_and_keeps_stable_npm_first(windows_codex_home):
+    tmp_path = windows_codex_home
+    staging = tmp_path / "Local/OpenAI/Codex/bin/.staging-1/codex.exe"
+    staging.parent.mkdir(parents=True)
+    staging.touch()
+    assert codex_rpc.find_cli() is None
+    desktop = staging.parent.parent / "45e749ac65b97f3a/codex.exe"
+    desktop.parent.mkdir()
+    desktop.touch()
+    npm = tmp_path / "Roaming/npm/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"
+    npm.parent.mkdir(parents=True)
+    npm.touch()
+    assert codex_rpc.find_cli() == npm
 
 
 class Writer:

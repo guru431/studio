@@ -4,8 +4,10 @@ import asyncio
 import contextlib
 import json
 import os
+import platform
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
@@ -21,8 +23,71 @@ _HEAD_ID = re.compile(rb'\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?"id"\s*:\s*(-
 _TAIL_ID = re.compile(rb',\s*"id"\s*:\s*(-?\d+)\s*\}\s*$')
 
 
+def _newest_exe(root: Path, *patterns: str) -> Path | None:
+    if not root.is_absolute():
+        return None
+    found = []
+    for pattern in patterns:
+        for path in root.glob(pattern):
+            try:
+                info = path.stat()
+            except OSError:
+                continue  # Установка могла заменить файл во время поиска.
+            if stat.S_ISREG(info.st_mode):
+                found.append((info.st_mtime_ns, path))
+    return max(found)[1] if found else None
+
+
+def _windows_cli() -> Path | None:
+    if exe := shutil.which("codex.exe"):
+        path = Path(exe)
+        if path.is_absolute() and path.name.lower() == "codex.exe":
+            return path
+
+    home = Path.home()
+    local = Path(os.environ.get("LOCALAPPDATA", ""))
+    roaming = Path(os.environ.get("APPDATA", ""))
+    wrapper = shutil.which("codex.cmd")
+    npm_prefixes = (Path(wrapper).parent if wrapper else Path(),
+                    Path(os.environ.get("NPM_CONFIG_PREFIX", "")), roaming / "npm")
+    platforms = [("x86_64", "x86_64-pc-windows-msvc")]
+    if platform.machine().lower() in ("arm64", "aarch64"):
+        platforms.insert(0, ("arm64", "aarch64-pc-windows-msvc"))
+    # npm может вложить платформенный пакет или поднять его рядом с @openai/codex.
+    npm_packages = ("codex*/vendor", "codex/node_modules/@openai/codex-*/vendor")
+    for prefix in dict.fromkeys(npm_prefixes):
+        scope = prefix / "node_modules/@openai"
+        for _, target in platforms:
+            if path := _newest_exe(scope, *(f"{package}/{target}/bin/codex.exe" for package in npm_packages)):
+                return path
+        if path := _newest_exe(scope, *(f"{package}/*/codex/codex.exe" for package in npm_packages)):
+            return path
+
+    codex_home = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    if path := _newest_exe(Path(os.environ.get("CODEX_INSTALL_DIR", "")), "codex.exe"):
+        return path
+    if path := _newest_exe(codex_home / "packages/standalone/current", "bin/codex.exe", "codex.exe"):
+        return path
+    if path := _newest_exe(local, "Programs/OpenAI/Codex/bin/codex.exe", "Microsoft/WinGet/Links/codex.exe"):
+        return path
+    if path := _newest_exe(Path(os.environ.get("ProgramFiles", "")), "WinGet/Links/codex.exe"):
+        return path
+
+    for arch, _ in platforms:
+        if path := _newest_exe(home, *(f"{root}/extensions/openai.chatgpt-*/bin/windows-{arch}/codex.exe"
+                                       for root in (".vscode", ".vscode-insiders"))):
+            return path
+
+    # Store перемещает запускаемые файлы в профиль. Пропускаем каталоги .staging-*.
+    desktop = "OpenAI/Codex/bin"
+    msix_cache = "Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local"
+    return _newest_exe(local, *(f"{root}/{layout}codex.exe"
+                                for root in (desktop, f"{msix_cache}/{desktop}")
+                                for layout in ("", "[0-9a-f]*/")))
+
+
 def find_cli() -> Path | None:
-    """Настоящий exe из PATH, npm или расширения VS Code; cmd/ps1 не запускаются через shell."""
+    """Нативный CLI; оболочки cmd/ps1 не запускаются."""
     if host.MACOS or host.LINUX:
         if path := host.find_tool("codex"):
             return path
@@ -31,18 +96,7 @@ def find_cli() -> Path | None:
         found = sorted((Path.home() / ".vscode/extensions").glob(f"openai.chatgpt-*/bin/{platform}/codex"),
                        key=lambda p: p.stat().st_mtime, reverse=True)
         return found[0] if found else None
-    exe = shutil.which("codex.exe")
-    if exe:
-        return Path(exe)
-    roots = [Path(os.environ.get("APPDATA", "")) / "npm/node_modules/@openai",
-             Path.home() / ".vscode/extensions"]
-    for root, pattern in ((roots[0], "codex*/vendor/*/codex/codex.exe"),
-                          (roots[0], "codex/node_modules/@openai/codex-*/vendor/*/codex/codex.exe"),
-                          (roots[1], "openai.chatgpt-*/bin/windows-x86_64/codex.exe")):
-        found = sorted(root.glob(pattern), key=lambda p: p.stat().st_mtime, reverse=True)
-        if found:
-            return found[0]
-    return None
+    return _windows_cli()
 
 
 def version(path: Path) -> str:
