@@ -143,7 +143,7 @@ function build(view, ctx) {
   const main = el('section', { class: 'split-main' }, pane, error, composer);
   const root = el('div', { class: 'split ocr' }, aside, backdrop, main);
   view.append(head, root);
-  mcp.control.after(engine, mcp.fields);
+  mcp.control.after(mcp.operations, engine, mcp.fields);
 
   function panel(open) {
     root.classList.toggle('panel-open', open);
@@ -340,9 +340,17 @@ function build(view, ctx) {
    * новый документ со всеми страницами (ocr.again), он и открывается. */
   function retryDialog(item) {
     if (root.querySelector('#ocr-retry-dialog')) return;
-    const choices = [...engines, ...mcp.sources().map(choice => ({ ...choice, same: item.mcp?.server_id === choice.server_id
-      && item.mcp?.tool === choice.tool.name, label: choice.tool.title || tr("По умолчанию"),
-    mcp: { server_id: choice.server_id, tool: choice.tool.name } }))];
+    const choices = [...engines, ...mcp.sources().flatMap(choice => {
+      const property = choice.tool.schema.properties?.model;
+      const defaultModel = property?.const ?? property?.default ?? choice.models[0]?.[0];
+      const previous = item.mcp?.arguments?.model || defaultModel;
+      const available = choice.models.length ? choice.models : [[null, tr("Модель не объявлена")]];
+      return available.map(([model, label]) => ({
+        ...choice, label, same: item.mcp?.server_id === choice.server_id && item.mcp?.tool === choice.tool.name
+          && (!model || model === previous),
+        mcp: { server_id: choice.server_id, tool: choice.tool.name, arguments: property && model ? { model } : {} },
+      }));
+    })];
     const pick = el('select', { class: 'input', id: 'ocr-retry-model' },
       ...modelChoiceOptions(choices));
     pick.selectedIndex = Math.max(0, choices.findIndex(e => e.same || (e.connection_id === item.connection_id && e.model === item.model)));

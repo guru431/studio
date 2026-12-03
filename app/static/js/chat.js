@@ -120,7 +120,7 @@ import { kick } from './jobs.js';
 import { renderMarkdown, renderMarkdownInto } from './markdown.js';
 import { saveMedia } from './save.js';
 import { CORS } from './settings.js';
-import { orderSourceGroups, sourceKey, sourceTitle } from './models.js';
+import { modelLabel, orderSourceGroups, sourceKey, sourceTitle } from './models.js';
 import { modelGroup } from './picker.js';
 import { readSSE } from './sse.js';
 import { chatList } from './chat-list.js';
@@ -2034,7 +2034,7 @@ function build(view, ctx) {
     }
     const groups = shown.map(({ connection: conn, models: ids, model_labels: labels }) => {
       const options = ids.map(id =>
-        menuItem(labels?.[id] || id, { radio: true, checked: conn.id === now.connection_id && id === now.model,
+        menuItem(labels?.[id] || modelLabel(id), { radio: true, checked: conn.id === now.connection_id && id === now.model,
           attrs: { class: 'model-option', 'data-conn': String(conn.id), 'data-model': id },
           onSelect: () => { close(true); choose(conn.id, id); } }));
       return { key: sourceKey('API', conn.id), options, title: sourceTitle('API', conn), attrs: { 'data-conn': String(conn.id) } };
@@ -2042,7 +2042,7 @@ function build(view, ctx) {
     if (!chat?.chat.routed && !chat?.chat.cleaner) {
       for (const server of mcpModelServers) {
         const options = server.models.map(id =>
-          menuItem(id, { radio: true, checked: server.id === now.mcp_model_sid && id === now.model,
+          menuItem(modelLabel(id), { radio: true, checked: server.id === now.mcp_model_sid && id === now.model,
             attrs: { class: 'model-option', 'data-mcp': String(server.id), 'data-model': id },
             onSelect: () => { close(true); choose(null, id, server.id); } }));
         groups.push({ key: sourceKey('MCP', server.id), options, title: sourceTitle('MCP', server) });

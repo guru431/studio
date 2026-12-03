@@ -7670,7 +7670,7 @@ def test_translate_text_goes_right_and_into_history(browser, live, translator, w
         width=width, mobile=width < 760)
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["models"] == ["local-gemma-abl", "gemma4-abl · облако"]
+    assert v["models"] == ["local-gemma-abl", "Gemma 4 · облако"]
     assert v["group"] == "API (личное): Шлюз"
     assert v["model"] == "local-gemma-abl" and v["langs"] == ["auto", "ru"] and v["swap"] is True
     assert v["count"] == "5 / 300 000"
@@ -7731,7 +7731,7 @@ def test_translate_swap_uses_the_detected_language(browser, live, translator):
         ("eval", "again", TL_LANGS)])
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["cloud"] == "gemma4-abl · облако"
+    assert v["cloud"] == "Gemma 4 · облако"
     assert v["before"] is False
     assert v["after"] == ["ru", "en", "Привет", "Hello"]
     assert v["back"] == ["en", "ru", "Hello", "Привет"]

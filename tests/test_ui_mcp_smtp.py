@@ -235,7 +235,8 @@ def test_scan_model_menu_switches_between_api_and_mcp(browser, live, monkeypatch
     from fakes import TOKEN as GW_TOKEN
     login = 'mcp-ocr-model'
     live.add_user(login)
-    service(live.gw, uploads=True, monkeypatch=monkeypatch)
+    service(live.gw, uploads=True, catalogs=True, monkeypatch=monkeypatch,
+            catalog_results={"services_list": {"services": {"ocr": {"model": "tencent/HunyuanOCR"}}}})
     result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), add_gateway(),
         ('eval', 's06', f"""(async () => {{ const m = {API};
           await m.api('POST', '/api/connections', {{ name: 's06', kind: 'openai', s06: true,

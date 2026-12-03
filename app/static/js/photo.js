@@ -193,7 +193,7 @@ function build(view, ctx) {
   const upscaleAttach = el('span', { hidden: true });
   const seriesWrap = el('div', { class: 'chip-wrap' }, chipSeries, seriesMenu);
   const form = el('form', { class: 'composer', id: 'photo-composer', hidden: !!ctx.hint }, sourceBox, promptBox.box, promptBox.error,
-    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, mcp.control, upscaleAttach, chipSize.wrap, chipTranslate,
+    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, mcp.control, mcp.operations, upscaleAttach, chipSize.wrap, chipTranslate,
       chipUndo, seriesWrap, mcp.fields, presets.wrap), go));
   const nativeHint = ctx.hint?.('hint-bar');
   const root = el('div', { class: 'photo' }, head, status, feedBox, error, orphanLine, mcp.output, nativeHint || form,
@@ -301,7 +301,7 @@ function build(view, ctx) {
     }
     choices = section.links.flatMap(({ connection: c, models, model_labels: labels, strength_models: force,
       mask_models: mask, seed_models: seed }) => models.map((m) => {
-      const label = labels && Object.hasOwn(labels, m) ? labels[m] : m;
+      const label = labels && Object.hasOwn(labels, m) ? labels[m] : modelLabel(m);
       const pick = { connection_id: c.id, model: m, kind: c.kind, label,
         strength: !!force?.includes(m), mask: !!mask?.includes(m), seed: !!seed?.includes(m) };
       return [choiceKey(pick), label, pick];
@@ -309,7 +309,7 @@ function build(view, ctx) {
     const def = section.default && choices.find((c) => c[0] === `${section.default.connection_id}:${section.default.model}`);
     choice = (def || choices[0] || [])[2] || null;
     mcp.bindApiModels(apiModelOptions(section.links, ({ connection, model_labels }, model) =>
-      el('option', { value: `${connection.id}:${model}` }, model_labels?.[model] || model)),
+      el('option', { value: `${connection.id}:${model}` }, model_labels?.[model] || modelLabel(model))),
       () => choiceKey(choice), value => {
         choice = choices.find(entry => entry[0] === value)?.[2] || null;
         paintSource();
@@ -329,6 +329,7 @@ function build(view, ctx) {
     file.value = '';
     if (source?.file) URL.revokeObjectURL(source.url);
     source = f ? { file: f, original, url: URL.createObjectURL(f) } : mediaId ? { mediaId, url: media(mediaId, '?thumb=1') } : null;
+    mcp.syncPhotoSource(!!source);
     if (source) sourceImg.src = source.url;
     else sourceImg.removeAttribute('src');
     chipPhoto.classList.toggle('on', !!source);
@@ -349,7 +350,7 @@ function build(view, ctx) {
     }
     const blocked = !!source && active && !mcp.hasFile('artifact_id');
     const edit = blocked && (mcp.editSource(mcp.serverId) || mcp.editSource());
-    sourceBox.hidden = !source;
+    sourceBox.hidden = !source || !active && mcp.operation === 'create';
     sourceNote.hidden = !blocked;
     sourceNote.textContent = blocked ? tr("Текущий инструмент не принимает исходное фото.") : '';
     sourceChange.hidden = !blocked || !(edit || !ctx.hint);
@@ -373,7 +374,8 @@ function build(view, ctx) {
     presets.wrap.hidden = upscale;
     chipTranslate.hidden = !translating && (!canTranslate || !prompt.value);
     chipUndo.hidden = upscale || !undo;
-    go.textContent = upscale ? tr("Улучшить фото") : describe ? tr("Описать фото") : tr("Создать");
+    go.textContent = upscale ? tr("Улучшить фото") : describe ? tr("Описать фото")
+      : mcp.operation === 'edit' ? tr("Изменить фото") : tr("Создать");
     paintSizes();
     series.refresh();
   }
@@ -798,6 +800,11 @@ function build(view, ctx) {
       error.textContent = tr("Напишите промпт");
       return;
     }
+    if (withSource && mcp.operation === 'edit' && !source) {
+      error.textContent = tr("Выберите исходное фото");
+      return;
+    }
+    withSource = withSource && mcp.operation === 'edit';
     let body;
     try {
       body = compose(text, withSource);

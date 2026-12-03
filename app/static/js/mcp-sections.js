@@ -5,17 +5,23 @@ import { icon } from './icons.js';
 import { menuItem } from './menu.js';
 import { modelGroup, picker } from './picker.js';
 import { dateTime } from './time.js';
-import { modelLabel, orderSourceGroups, sourceKey, sourceOptions, sourceTitle } from './models.js';
+import { canonicalModel, modelLabel, orderSourceGroups, sourceKey, sourceOptions, sourceTitle } from './models.js';
 
 const records = new Map();
 document.addEventListener('studio-locked', () => {
   for (const [section, record] of records) if (!record.job && !record.starting) records.delete(section);
 });
-const imageNames = {
-  image_generate: tr("Создать фото"), generate_image: tr("Создать фото"),
-  image_edit: tr("Изменить фото"), edit_image: tr("Изменить фото"),
-  image_describe: tr("Описать фото"), describe_image: tr("Описать фото"),
-  upscale_image: tr("Улучшить фото"),
+const mediaOperations = {
+  photo: {
+    create: [tr("Создать фото"), ['image_generate', 'generate_image']],
+    edit: [tr("Изменить фото"), ['image_edit', 'edit_image']],
+    upscale: [tr("Улучшить фото"), ['upscale_image']],
+    describe: [tr("Описать фото"), ['image_describe', 'describe_image']],
+  },
+  video: {
+    create: [tr("Оживить"), ['video_create', 'generate_video']],
+    estimate: [tr("Оценить время генерации"), ['video_estimate']],
+  },
 };
 const sectionActions = {
   video: tr("Оживить"), speech: tr("Озвучить текст"), transcribe: tr("Расшифровать запись"),
@@ -63,14 +69,14 @@ export function schemaLimits(prop) {
 }
 
 function declaredModels(tool, prop) {
-  if (prop?.type !== 'string') return [];
-  const declared = tool.models || schemaLimits(prop)?.enum || [prop.const ?? prop.default];
+  if (!tool) return [];
+  const declared = tool.models || (prop?.type === 'string' ? schemaLimits(prop)?.enum || [prop.const ?? prop.default] : []);
   return Array.isArray(declared) ? declared.filter(value => typeof value === 'string' && value) : [];
 }
 
 function toolLabel(section, tool) {
-  if (Object.hasOwn(imageNames, tool.name)) return imageNames[tool.name];
-  if (tool.name === 'video_estimate') return tr("Оценить время генерации");
+  const action = Object.values(mediaOperations[section] || {}).find(([, names]) => names.includes(tool.name));
+  if (action) return action[0];
   const prop = tool.schema.properties?.model;
   const models = declaredModels(tool, prop);
   const names = models.filter(name => !['auto', 'default'].includes(name));
@@ -96,6 +102,7 @@ const FIELD_NAMES = { model: tr("Модель"), engine: tr("Движок"), pro
   diarize: tr("Разделить по говорящим"), diarization: tr("Разделить по говорящим") };
 const UPSCALE_FIELDS = { mode: tr("Режим улучшения"), scale: tr("Масштаб от 1 до 4") };
 const UPSCALE_MODES = { restore: tr("Восстановление · SeedVR2"), fast: tr("Быстрое увеличение · RealESRGAN") };
+const UPSCALE_MODELS = { restore: 'SeedVR2', fast: 'RealESRGAN' };
 const LANGUAGE_NAMES = { auto: tr("Авто"), ru: tr("Русский"), russian: tr("Русский"), en: 'English', english: 'English' };
 const TEXT_MAX = 200;
 
@@ -235,6 +242,8 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
   const urls = [];
   const options = new Map();
   const combined = place === section;
+  const actions = combined ? mediaOperations[section] : null;
+  let nativeAction = 'create';
   let limit, timer, rendered, polling = false;
   let apiGroups = [], apiValue = () => '', mcpModel;
   let states = {};             // состояние серверов со `studio/status` (GET /api/mcp/status)
@@ -246,6 +255,12 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
   const control = pick.wrap;
   control.classList.add('mcp-tool');
   control.hidden = true;
+  const operation = combined ? el('select', { id: `section-${section}-operation` }) : null;
+  const actionPicker = operation ? picker(document.body, tr("Операция"), operation) : null;
+  if (actionPicker) {
+    actionPicker.wrap.hidden = true;
+    operation.addEventListener('change', () => selectOperation(operation.value));
+  }
   const status = el('p', { class: 'status', 'aria-live': 'polite' });
   const result = el('div', { class: 'mcp-result', id: `section-mcp-result${suffix}` });
   const retry = button(tr("Обновить"), { class: 'btn btn-sm', hidden: true }, () => {
@@ -340,16 +355,64 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
   const has = key => Object.hasOwn(picked()?.tool.schema.properties || {}, key);
   const hasFile = key => Object.hasOwn(picked()?.tool.files || {}, key);
 
-  function modelControl() {
-    return mcpModel || extra?.querySelector('[data-field=model]');
+  function modelControl(tool = picked()?.tool) {
+    return mcpModel || extra?.querySelector(tool?.name === 'upscale_image' ? '[data-field=mode]' : '[data-field=model]');
+  }
+
+  function actionFor(tool) {
+    return actions && Object.keys(actions).find(id => actions[id][1].includes(tool.name));
+  }
+
+  function currentOperation() {
+    const choice = picked();
+    return choice && actions ? actionFor(choice.tool) || 'create' : nativeAction;
+  }
+
+  function apiCan(action) {
+    return !!apiGroups.length && (action === 'create' || section === 'photo' && action === 'edit');
   }
 
   function modelRows(tool) {
+    if (tool.name === 'upscale_image') {
+      const modes = schemaLimits(tool.schema.properties?.mode)?.enum || [];
+      return modes.filter(mode => Object.hasOwn(UPSCALE_MODELS, mode)).map(mode => [mode, UPSCALE_MODELS[mode]]);
+    }
     const models = declaredModels(tool, tool.schema.properties?.model);
-    const action = Object.hasOwn(imageNames, tool.name) ? imageNames[tool.name] : '';
-    const concrete = models.filter(model => !['auto', 'default'].includes(model));
-    return concrete.length ? concrete.map(model => [model, [modelLabel(model), action].filter(Boolean).join(' · ')])
-      : [[null, toolLabel(section, tool)]];
+    return models.filter(model => !['auto', 'default'].includes(model)).map(model => [model, modelLabel(model)]);
+  }
+
+  function preferredRow(tool, wanted) {
+    const rows = modelRows(tool);
+    const prop = tool.schema.properties?.[tool.name === 'upscale_image' ? 'mode' : 'model'];
+    return rows.find(([id, label]) => id === wanted || label === wanted)
+      || rows.find(([id]) => id === (prop?.const ?? prop?.default)) || rows[0];
+  }
+
+  function selectToolModel(key, tool, model) {
+    return tool.name === 'upscale_image' ? chooseSource(key, null, model ? { mode: model } : {})
+      : chooseSource(key, model);
+  }
+
+  function selectOperation(action) {
+    if (action.startsWith('tool:')) {
+      chooseSource(action.slice(5));
+      return;
+    }
+    const selected = picked();
+    if (!selected && apiCan(action)) {
+      useNative(action);
+      return;
+    }
+    const candidates = [...options].filter(([, { tool }]) => actionFor(tool) === action);
+    const wanted = displayModel();
+    const groups = orderSourceGroups(candidates.map(([key, { server, tool }]) => ({
+      key: sourceKey('MCP', server.id), toolKey: key, server, tool, model: preferredRow(tool, wanted),
+    })));
+    const row = groups.find(item => item.server.id === selected?.server.id && item.model?.[1] === wanted)
+      || groups.find(item => item.server.id === selected?.server.id && item.model)
+      || groups.find(item => item.model) || groups[0];
+    if (row) selectToolModel(row.toolKey, row.tool, row.model?.[0]);
+    else if (apiCan(action)) useNative(action);
   }
 
   function displayModel() {
@@ -357,30 +420,37 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     const choice = picked();
     if (choice) {
       const current = modelControl()?.value;
+      if (current === 'auto' || current === 'default') return tr("Авто");
       const rows = modelRows(choice.tool);
-      return rows.find(([id]) => id === current)?.[1] || toolLabel(section, choice.tool);
+      return rows.find(([id]) => id === current)?.[1] || preferredRow(choice.tool)?.[1] || tr("Модель не объявлена");
     }
     return apiGroups.flatMap(group => group.choices).find(entry => entry.value === apiValue())?.label;
   }
 
   function fillModelMenu(close) {
-    const groups = apiGroups.map(group => ({ key: group.key, title: group.title, items: group.choices.map(choice =>
+    const action = currentOperation();
+    const groups = (apiCan(action) ? apiGroups : []).map(group => ({ key: group.key, title: group.title, items: group.choices.map(choice =>
       menuItem(choice.label, { radio: true, checked: !picked() && choice.value === apiValue(),
         attrs: { 'data-api-model': choice.value }, onSelect: () => { close(true); choice.select(); } })) }));
     const servers = new Map();
-    const activeModel = modelControl()?.value || null;
+    const choice = picked();
+    const activeModel = modelControl()?.value || (choice && preferredRow(choice.tool)?.[0]);
     for (const [key, { server, tool }] of options) {
-      if (!servers.has(server.id)) servers.set(server.id, { key: sourceKey('MCP', server.id),
-        title: sourceTitle('MCP', server), items: [] });
+      if (actions && actionFor(tool) !== action) continue;
       for (const [model, label] of modelRows(tool)) {
-        const checked = select.value === key && (model === activeModel || !activeModel && model === tool.schema.properties?.model?.default);
-        servers.get(server.id).items.push(menuItem(el('span', { class: 'pick-option-text' }, label), {
+        if (!servers.has(server.id)) servers.set(server.id, { key: sourceKey('MCP', server.id),
+          title: sourceTitle('MCP', server), entries: new Map() });
+        const entries = servers.get(server.id).entries;
+        const checked = select.value === key && model === activeModel;
+        if (entries.has(canonicalModel(model)) && !checked) continue;
+        entries.set(canonicalModel(model), menuItem(el('span', { class: 'pick-option-text' }, label), {
           radio: true, checked, attrs: { 'data-mcp-tool': key, 'data-model': model },
-          onSelect: () => { close(true); chooseSource(key, model); },
+          onSelect: () => { close(true); selectToolModel(key, tool, model); },
         }));
       }
     }
-    const ordered = orderSourceGroups([...groups, ...servers.values()]);
+    const ordered = orderSourceGroups([...groups, ...[...servers.values()].map(({ key, title, entries }) =>
+      ({ key, title, items: [...entries.values()] }))]);
     return [ordered.map(({ title, items }) => modelGroup(title, items)), ordered.flatMap(group => group.items)];
   }
 
@@ -542,7 +612,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     const current = record();
     const last = section === 'photo' && !native && !busy() ? null : current?.key;
     const photoCreate = section === 'photo'
-      ? [...options].find(([, { tool }]) => tool.name === 'image_generate' || tool.name === 'generate_image')?.[0] : null;
+      ? [...options].find(([, { tool }]) => tool.name === 'image_generate')?.[0] : null;
     select.value = options.has(last) ? last : native ? '' : photoCreate || options.keys().next().value;
     control.hidden = !combined && !!sourceLabel && !native && options.size === 1;
     paintFields();
@@ -567,6 +637,17 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     const shown = section === 'transcribe' && declaredModels(tool, model).length
       ? [...fields, 'model', ...(model['x-studio-asr'] ? ['engine'] : [])] : fields;
     extra = tool ? extraFields(tool, shown, suffix, choice.server, combined) : null;
+    if (combined && tool?.name === 'upscale_image') {
+      const mode = extra.querySelector('[data-field=mode]')?.closest('.pick');
+      if (mode && modelRows(tool).length) mode.hidden = true;
+    }
+    if (combined && section === 'photo') {
+      const field = extra?.querySelector('[data-field=model]');
+      if (field && ['auto', 'default'].includes(field.value)) {
+        const row = preferredRow(tool);
+        if (row) field.value = row[0];
+      }
+    }
     extras.replaceChildren(...(extra ? [extra] : []));
     extra?.disable(busy());
   }
@@ -574,7 +655,22 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
   /** Подпись выбора и точка состояния выбранного сервера на кнопке; подсказка — «Инструмент MCP: …, работает». */
   function paintState() {
     if (combined) control.hidden = !apiGroups.length && !options.size;
+    if (actionPicker) {
+      const available = Object.entries(actions || {}).filter(([id]) =>
+        apiCan(id) || [...options.values()].some(({ tool }) => actionFor(tool) === id));
+      const unlabelled = [...options].filter(([, { tool }]) => !modelRows(tool).length);
+      if (!actions && unlabelled.length && apiCan('create')) available.push(['create', [sectionActions[section]]]);
+      operation.replaceChildren(...available.map(([id, [label]]) => el('option', { value: id }, label)),
+        ...unlabelled.map(([key, { server, tool }]) => el('option', { value: `tool:${key}` },
+          `${toolLabel(section, tool)} · ${sourceTitle('MCP', server)}`)));
+      operation.value = unlabelled.some(([key]) => key === select.value) ? `tool:${select.value}` : currentOperation();
+      operation.disabled = select.disabled;
+      actionPicker.wrap.hidden = !unlabelled.length && available.length < 2;
+      actionPicker.sync();
+    }
     pick.sync();
+    if (combined && !apiCan(currentOperation()) && ![...options.values()].some(({ tool }) =>
+      (!actions || actionFor(tool) === currentOperation()) && modelRows(tool).length)) pick.trigger.disabled = true;
     const item = states[picked()?.server.id];
     if (item) {
       pick.trigger.dataset.mcpState = item.state;
@@ -592,8 +688,9 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     load();
     loadHistory().catch(err => { if (!controller.signal.aborted) warn(words(err)); });
   });
-  function useNative() {
+  function useNative(action = nativeAction) {
     if (!native) return;
+    nativeAction = action;
     select.value = '';
     paintFields();
     onChange?.();
@@ -624,7 +721,12 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     return true;
   }
 
-  return { control, output, fields: extras, has, hasFile, run, clear, useNative,
+  return { control, operations: actionPicker?.wrap, output, fields: extras, has, hasFile, run, clear, useNative,
+    get operation() { return currentOperation(); },
+    syncPhotoSource(attached) {
+      nativeAction = attached ? 'edit' : 'create';
+      paintState();
+    },
     selectSource: chooseSource, syncModels: paintState,
     bindMcpModel(select) { mcpModel = select; },
     bindApiModels(groupOptions, read, selectModel) {
@@ -633,7 +735,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
       apiGroups = [...groupOptions].filter(group => group.children.length).map(group => ({
         key: group.dataset.modelSource, title: group.label,
         choices: [...group.children].map(option => ({ value: option.value, label: option.textContent,
-          select() { useNative(); selectModel(option.value); paintState(); } })),
+          select() { useNative(currentOperation()); selectModel(option.value); paintState(); } })),
       }));
       paintState();
     },
@@ -649,7 +751,9 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
       return { server_id: choice.server.id, tool: choice.tool.name, arguments: extra?.values(omit) || {} };
     },
     sources() {
-      return [...options].map(([key, { server, tool }]) => ({ key, tool, server, label: toolLabel(section, tool), server_id: server.id }));
+      return [...options].map(([key, { server, tool }]) => ({
+        key, tool, server, label: toolLabel(section, tool), models: modelRows(tool), server_id: server.id,
+      }));
     },
     option(key) { return options.get(key)?.tool; },
     fileInput(file) { return fileData(file, limit); },
@@ -686,6 +790,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
       clearTimeout(timer);
       if (place !== section) records.delete(place);      // своё место запуска с ним и уходит
       pick.unmount();
+      actionPicker?.unmount();
       extra?.destroy();
       for (const url of urls.splice(0)) URL.revokeObjectURL(url);
     } };

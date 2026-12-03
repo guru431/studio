@@ -303,7 +303,7 @@ function build(view, ctx) {
     });
     if (!mcp.tool) paintMcp();
   });
-  mcp.control.after(modelSelect, languagePick.wrap, customLanguage, optionsToggle);
+  mcp.control.after(mcp.operations, modelSelect, languagePick.wrap, customLanguage, optionsToggle);
   modelSelect.addEventListener('change', () => {
     if (!mcp.tool) nativeSelected = modelSelect.value;
     paintModelOptions();
