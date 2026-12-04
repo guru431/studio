@@ -127,7 +127,7 @@ def test_clarify_now_stops_the_answer_and_sends_ahead_of_the_queue(browser, live
             ("click", f"{menu} [role=menuitemradio]:last-child"),
             ("eval", "mode", f"document.querySelector('{picker}').textContent"),
             ("type", "#chat-input", "Уточнение"), ("click", "#queue-add"),
-            ("wait", f"{USERS}.length === 2 && {RUNNING}"),
+            ("wait", f"{USERS}.length === 2 && {RUNNING} && {QUEUED}.length === 1"),
             ("eval", "during", f"[{USERS}, {QUEUED}]"),
             ("eval", "stopped", f"""(async () => {{ const m = {API};
               return (await m.api('GET', '/api/chats/' + {CHAT})).messages[1].status; }})()"""),
