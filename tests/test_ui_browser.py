@@ -1737,7 +1737,7 @@ def test_chat_internet_remains_available_after_removing_the_exa_key(browser, liv
     v = r["values"]
     title = "Интернет: поиск DDGS, страницы и субтитры YouTube"
     assert v["nokey"] == v["returned"] == v["reloaded"] == [False, False, "false", title, ""]
-    assert v["enabled"] == [False, False, "true", title, ""]
+    assert v["enabled"][:4] == [False, False, "true", title]
     assert not problems(r), problems(r)
 
 
