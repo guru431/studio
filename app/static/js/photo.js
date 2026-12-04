@@ -1062,7 +1062,7 @@ function build(view, ctx) {
       act(tr("Поделиться"), 'act-share', () => shareDialog(dialog, `/api/images/${encodeURIComponent(item.id)}/share`,
         tr("Картинка"), api, { kind: 'images' })),
       act(tr("Удалить"), 'btn-danger act-delete', () => confirmDelete(item, dialog)));
-    for (const b of starts) gated.add(b);
+    for (const b of starts) if (b) gated.add(b);
     syncBusy();
     const missing = el('p', { id: 'photo-viewer-error', class: 'error small', 'aria-live': 'polite' });
     const onOpen = async (id) => {
