@@ -17,6 +17,57 @@ def live(tmp_path_factory):
 
 
 @pytest.mark.parametrize("width", [320, 1280])
+def test_project_files_open_in_place_and_import_a_folder(browser, live, width):
+    login = f"project-files-{width}"
+    live.add_user(login)
+    window = "#chat-project-files"
+    tree = f"{window} #code-files"
+    action = '.project-actions [title="Файлы проекта"]'
+    folder_picker = """(() => {
+      const input = document.querySelector('#chat-project-files-directory');
+      input.click = () => {
+        const data = new DataTransfer();
+        const file = new File(['# Проверка'], 'readme.md', { type: 'text/markdown', lastModified: 1700000000000 });
+        Object.defineProperty(file, 'webkitRelativePath', { value: 'Отчёты/2026/readme.md' });
+        data.items.add(file);
+        input.files = data.files;
+        input.dispatchEvent(new Event('change'));
+      };
+      return input.webkitdirectory;
+    })()"""
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
+        ("click", action), ("wait", f"document.querySelector('{window}[open]')"),
+        ("eval", "route", "location.hash"),
+        ("eval", "buttons", """['#chat-project-files-import', '#chat-all-files'].map(selector =>
+          document.querySelector(selector).textContent)"""),
+        ("click", "#code-new-folder"), ("type", "#code-file-operation-path", "Документы"),
+        ("click", "#code-file-operation-submit"),
+        ("click", f"{tree} > li[data-name=Документы] > button"),
+        ("eval", "directory", folder_picker), ("click", "#chat-project-files-import"),
+        ("click", f"{tree} > li[data-name=Документы] li[data-name=Отчёты] > button"),
+        ("click", f'{tree} li[data-name="2026"] > button'),
+        ("click", f'{tree} li[data-name="readme.md"] > button'),
+        ("wait", f"document.querySelector('{window} #code-md')?.textContent.includes('Проверка')"),
+        ("eval", "fits", f"document.querySelector('{window}').getBoundingClientRect().width <= innerWidth"),
+        ("click", f"{window} #code-path button:nth-of-type(2)"),
+        ("click", f"{tree} li[data-name=Отчёты] > .code-file-menu"),
+        ("click", '#code-file-actions [data-action="delete"]'), ("click", "#code-file-operation-submit"),
+        ("wait", f"!document.querySelector('{tree} li[data-name=Отчёты]') && "
+         f"!!document.querySelector('{tree} > li[data-name=Документы]')"),
+        ("click", f"{window} .dialog-close"),
+        ("wait", f"!document.querySelector('{window}[open]')"),
+        ("eval", "returned", "location.hash"),
+        ("click", action), ("click", "#chat-all-files"),
+        ("wait", "location.hash === '#/myfiles' && document.querySelector('#myfiles-projects button')"),
+    ], width=width, mobile=width == 320)
+    assert not result.get("failed"), (result.get("failed"), result.get("where"), result.get("log"))
+    assert result["values"]["route"] == result["values"]["returned"]
+    assert result["values"]["buttons"] == ["Импортировать папку", "Все мои файлы"]
+    assert result["values"]["fits"] and result["values"]["directory"]
+    assert not problems(result), problems(result)
+
+
+@pytest.mark.parametrize("width", [320, 1280])
 def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, width):
     mobile = width == 320
     login = f"projects-{width}"
@@ -72,10 +123,10 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
         ("click", "#chat-title-actions"), ("click", "#chat-title-move-project"), ("click", "#choose-chat-project .btn-accent"),
         ("wait", "!document.querySelector('#choose-chat-project[open]')"
          " && document.querySelector('.project-list [aria-current=page] .code-project-name')?.textContent === 'Каталог'"),
-        ("click", ".code-head .project-actions a[href^='#/myfiles']"),
-        ("wait", "document.querySelector('#myfiles-path [aria-current=location]')?.textContent === 'Каталог'"),
+        ("click", '.code-head .project-actions [title="Файлы проекта"]'),
+        ("wait", "document.querySelector('#chat-project-files #code-path')?.textContent === 'Каталог'"),
         ("eval", "upload", """(() => {
-          const input = document.querySelector('#project-files-picker');
+          const input = document.querySelector('#chat-project-files #code-upload-input');
           const picked = new DataTransfer();
           for (const name of ['one.txt', 'two.txt']) picked.items.add(new File([name], name, {type:'text/plain'}));
           input.files = picked.files;
@@ -83,7 +134,9 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
           input.dispatchEvent(new Event('change'));
           return count;
         })()"""),
-        ("wait", "document.querySelectorAll('#myfiles-list .myfiles-item').length === 2"),
+        ("wait", "document.querySelectorAll('#chat-project-files #code-files > li[data-name]').length === 2"),
+        ("click", "#chat-all-files"),
+        ("wait", "location.hash === '#/myfiles' && document.querySelector('#myfiles-projects')"),
         ("eval", "add_for_sort", f"(async () => (await {API}.api('POST', '/api/chat-projects', {{name: 'Зебра'}})).id)()"),
         ("eval", "projects", "location.hash = '#/chat?history=1'"),
         ("wait", "document.querySelectorAll('.project-list .project-link').length === 3"),
@@ -158,10 +211,16 @@ def test_project_owner_can_share_and_viewer_can_read_the_project(browser, cdp_pr
         result = other.drive(live.url + "/", [*signin(viewer), ("wait", READY), ("click", "#chats-toggle"),
             ("click", f".project-list li[data-pid='{pid}'] a"),
             ("wait", "document.querySelector('#chat-project-access').hidden && document.querySelector('#chat-new').hidden"),
+            ("click", '.project-actions [title="Файлы проекта"]'),
+            ("wait", "document.querySelector('#chat-project-files[open] #code-files')"),
+            ("eval", "files", """['#chat-project-files-import', '#code-upload', '#code-new-folder', '#chat-all-files']
+                .map(selector => Boolean(document.querySelector(selector).getClientRects().length))"""),
+            ("click", "#chat-project-files .dialog-close"),
             ("click", f".chat-item[data-chat='{cid}'] .chat-link"),
             ("wait", "document.querySelector('#chat-project-dialog-reader[open] h2')?.textContent === 'Общий чат'")],
             width=320, mobile=True)
     assert not result.get("failed"), (result.get("failed"), result.get("where"), result.get("log"))
+    assert result["values"]["files"] == [False, False, False, True]
     assert not problems(result), problems(result)
 
 

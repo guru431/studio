@@ -123,6 +123,7 @@ import { CORS } from './settings.js';
 import { modelLabel, orderSourceGroups, sourceKey, sourceTitle } from './models.js';
 import { modelGroup } from './picker.js';
 import { readSSE } from './sse.js';
+import { lazy } from './stale.js';
 import { chatList } from './chat-list.js';
 import { chooseProject, projectAccess, projectEditor, projectFilePicker, projectMemory, projectName, projectsPanel, PROJECTS_API } from './chat-projects.js';
 import { chatTabs } from './chat-tabs.js';
@@ -829,7 +830,24 @@ function build(view, ctx) {
     said: (text) => { notice.textContent = text; } });
   const projectLabel = el('span', { class: 'code-place-agent', hidden: true });
   const projectSep = el('span', { class: 'code-place-sep', 'aria-hidden': 'true', hidden: true }, ' / ');
-  const filesLink = el('a', { class: 'chip', title: tr("Файлы проекта") }, tr("Файлы"));
+  let closeProjectFiles = null;
+  const filesButton = button(tr("Файлы"), { class: 'chip', title: tr("Файлы проекта"), 'aria-haspopup': 'dialog' }, async () => {
+    const project = currentProject();
+    if (!project || closeProjectFiles) return;
+    const mine = opened;
+    filesButton.disabled = true;
+    try {
+      const { projectFilesDialog } = await lazy(() => import('./chat-project-files.js'), tr("Файлы не загрузились"));
+      if (alive && mine === opened && currentProject()?.id === project.id
+          && !document.documentElement.classList.contains('shrouded') && !root.querySelector('dialog[open]')) {
+        closeProjectFiles = projectFilesDialog(root, project, () => { closeProjectFiles = null; });
+      }
+    } catch (err) {
+      if (alive && mine === opened) notice.textContent = words(err);
+    } finally {
+      filesButton.disabled = false;
+    }
+  });
   const accessButton = button(tr("Доступ"), { id: 'chat-project-access', class: 'chip', hidden: true }, () => {
     const project = currentProject();
     if (!project || project.inbox || project.role) return;
@@ -847,7 +865,7 @@ function build(view, ctx) {
     paintProjects();
   }));
   const projectRole = el('span', { class: 'code-project-shared', hidden: true });
-  const projectTools = el('div', { class: 'code-views project-actions' }, filesLink, accessButton, memoryButton, settingsButton, projectRole);
+  const projectTools = el('div', { class: 'code-views project-actions' }, filesButton, accessButton, memoryButton, settingsButton, projectRole);
   const head = el('header', { class: 'code-head' },
     el('div', { class: 'code-location' }, toggle,
       el('div', { class: 'code-place' }, projectLabel, projectSep, title.label)), title.note,
@@ -1137,10 +1155,7 @@ function build(view, ctx) {
       : tr("Доступ к проекту"));
     projectRole.hidden = !current?.role;
     projectRole.textContent = viewing ? tr("Наблюдатель") : tr("Редактор");
-    if (current) {
-      filesLink.href = `#/myfiles?p=${current.id}`;
-      description.textContent = current.description;
-    }
+    if (current) description.textContent = current.description;
     description.hidden = !current?.description;
     projectLabel.hidden = projectSep.hidden = !chatId || !current;
     projectLabel.textContent = current ? projectName(current) : '';
@@ -2798,6 +2813,7 @@ function build(view, ctx) {
       }
     }
     if (id === chatId && (id === null ? historyView === inHistory && requested === projectId : chat)) return;
+    closeProjectFiles?.();
     find.reset();
     dropPreviews(root);
     root.querySelector('#chat-project-dialog-reader[open]')?.close();
@@ -3519,6 +3535,7 @@ function build(view, ctx) {
       else if (sid) fromScan(sid, query.get('ask') || 'discuss');
     },
     destroy() {
+      closeProjectFiles?.();
       if (talking) talking();
       closeEdit();
       unqueueField();
