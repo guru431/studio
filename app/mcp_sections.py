@@ -24,6 +24,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 
 import access
+import auth
 import cleaner_route
 import clock
 from connections import context_size
@@ -141,20 +142,76 @@ def supported(section, tools, *, uid=None, sid=None, item=None):
                "limits": {"max_seconds": seconds} if seconds else None}
 
 
+def valid_model_id(model):
+    return (isinstance(model, str) and 0 < len(model) <= MODEL_ID_MAX
+            and model.isprintable() and model == model.strip())
+
+
 def model_catalog(payload):
     """Models from the OpenAI-style listing returned by an MCP catalog tool, by valid ID."""
     items = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(items, list):
         return {}
     return {model: item for item in items[:MODEL_CHOICES_MAX] if isinstance(item, dict)
-            and isinstance(model := item.get("id"), str) and 0 < len(model) <= MODEL_ID_MAX
-            and model.isprintable() and model == model.strip()}
+            and valid_model_id(model := item.get("id"))}
 
 
-async def section_models(section, session, tools, listed, uid):
+def declared_models(tool):
+    prop = tool["schema"].get("properties", {}).get("model", {})
+    models = tool.get("models")
+    if models is None:
+        models = [prop["const"]] if "const" in prop else prop.get("enum", [prop.get("default")])
+    return [model for model in models[:MODEL_CHOICES_MAX] if valid_model_id(model)
+            and model not in {"auto", "default"}] if isinstance(models, list) else []
+
+
+def model_selection(sid, section):
+    saved = state.DB.execute("SELECT models FROM mcp_section_models WHERE server_id=? AND section=?",
+                             (sid, section)).fetchone()
+    return json.loads(saved["models"]) if saved is not None else None
+
+
+def restrict_tools(tools, chosen):
+    if chosen is None:
+        return tools
+    result = []
+    for tool in tools:
+        prop = tool["schema"].get("properties", {}).get("model")
+        known = declared_models(tool)
+        if not known and prop is None:
+            result.append(tool)
+            continue
+        models = [model for model in known if model in chosen]
+        if not models:
+            continue
+        tool["models"] = models
+        if prop is not None:
+            tool["model_filtered"] = True
+            prop["enum"] = models
+            if prop.get("default") not in models:
+                prop["default"] = models[0]
+        result.append(tool)
+    return result
+
+
+def selected_model_argument(tool, args):
+    if tool.get("model_filtered"):
+        prop = tool["schema"]["properties"]["model"]
+        args.setdefault("model", prop["default"])
+        if args["model"] not in prop["enum"]:
+            raise mcp.refused("Эта модель MCP недоступна в разделе. Выберите другую модель.", "invalid", 422)
+
+
+async def service_declarations(session):
+    async with asyncio.timeout(DISCOVERY_TIMEOUT):
+        await session.initialize()
+        return (await call(session, "services_list", {}, timeout=DISCOVERY_TIMEOUT)).get("structuredContent")
+
+
+async def section_models(section, session, tools, listed, uid, *, load_services=None):
     """Some MCP servers expose model choices in services_list instead of the tool schema."""
     candidates = [tool for tool in tools
-                  if (section != "photo" or tool["name"] in {"image_generate", "image_edit"})
+                  if (section != "photo" or tool["name"] in {"image_generate", "image_edit", "generate_image", "edit_image"})
                   and ((prop := tool["schema"].get("properties", {}).get("model", {})).get("type") == "string"
                        or (section == "ocr" and not prop))
                   and not prop.keys() & {"enum", "const", "default"}]
@@ -165,12 +222,9 @@ async def section_models(section, session, tools, listed, uid):
     if not access.tool_allowed(uid, session.sid, "services_list"):
         return
     try:
-        async with asyncio.timeout(DISCOVERY_TIMEOUT):
-            await session.initialize()
-            result = await call(session, "services_list", {}, timeout=DISCOVERY_TIMEOUT)
+        data = await load_services() if load_services is not None else await service_declarations(session)
     except (HTTPException, TimeoutError):
         return
-    data = result.get("structuredContent")
     if not isinstance(data, dict):
         return
     services = data.get("services")
@@ -244,9 +298,9 @@ def chat_service_models(data):
     return chat_names, other_names, split_catalog and not authoritative
 
 
-async def chat_models(session, uid):
+async def chat_models(session, uid, *, managing=False, load_services=None):
     """Return the eligible models and their llm_ask tool from the same catalog."""
-    if cleaner_route.forced():
+    if not managing and cleaner_route.forced():
         return [], None
     try:
         async with asyncio.timeout(DISCOVERY_TIMEOUT):
@@ -256,12 +310,15 @@ async def chat_models(session, uid):
             if not {"models_list", "llm_ask"} <= names or not all(
                     access.tool_allowed(uid, session.sid, name) for name in ("models_list", "llm_ask")):
                 return [], None
-            tool = next(supported("chat", found.tools, uid=uid, sid=session.sid, item=mcp.row(uid, session.sid)), None)
+            item = None if managing else mcp.row(uid, session.sid)
+            tool = next(supported("chat", found.tools, uid=uid, sid=session.sid, item=item), None)
             if tool is None:
                 return [], None
             await session.initialize()
             result = await call(session, "models_list", {}, timeout=DISCOVERY_TIMEOUT)
     except (HTTPException, TimeoutError):
+        if managing:
+            raise
         return [], None
 
     entries = model_catalog(result.get("structuredContent"))
@@ -276,8 +333,7 @@ async def chat_models(session, uid):
         data = None
         if None in models.values() and "services_list" in names and access.tool_allowed(uid, session.sid, "services_list"):
             try:
-                async with asyncio.timeout(DISCOVERY_TIMEOUT):
-                    data = (await call(session, "services_list", {}, timeout=DISCOVERY_TIMEOUT)).get("structuredContent")
+                data = await load_services() if load_services is not None else await service_declarations(session)
             except (HTTPException, TimeoutError):
                 pass   # explicit chat modes and the tool default are still usable
         chat_names, other_names, split_catalog = chat_service_models(data)
@@ -285,8 +341,12 @@ async def chat_models(session, uid):
         # Older providers can classify untyped aliases by service.
         choices = [name for name, mode in models.items() if mode == "chat" or (mode is None and (
             name in chat_names or (name not in other_names and (split_catalog or name == default))))]
-    found.chat_windows.clear()
-    found.chat_windows.update((name, context_size(entries[name])) for name in choices)
+    if not managing:
+        chosen = model_selection(session.sid, "chat")
+        if chosen is not None:
+            choices = [name for name in choices if name in chosen]
+        found.chat_windows.clear()
+        found.chat_windows.update((name, context_size(entries[name])) for name in choices)
     return choices, tool
 
 
@@ -404,6 +464,9 @@ async def ask_chat(uid, sid, model, messages, *, target, tool, options, continui
     item = mcp.row(uid, sid)
     if target != (item["url"], mcp_sources.stamp(item["secret_enc"])):
         raise mcp.refused("Подключение MCP изменилось — отправьте запрос заново", "changed")
+    chosen = model_selection(sid, "chat")
+    if chosen is not None and model not in chosen:
+        raise mcp.refused("Эта модель MCP недоступна для чата. Выберите другую модель.")
     if len(messages) > 100:
         raise mcp.refused("Контекст превышает предел модели MCP. Продолжите в новом диалоге", "too_large", 413)
     images = [len(part["image_url"]["url"]) for message in messages if isinstance(message["content"], list)
@@ -481,7 +544,7 @@ async def catalog(section: str, request: Request, internal_only: bool = False):
                         "attachments": bool(choices) and chat_attachments(tool),
                         "sampling": chat_sampling(tool) if choices else []}
             await section_models(section, session, tools, found.tools, uid)
-            return {**source, "tools": tools}
+            return {**source, "tools": restrict_tools(tools, model_selection(session.sid, section))}
         except (HTTPException, TimeoutError, ValueError, RecursionError):
             return {**source, "unavailable": True}
         finally:
@@ -490,6 +553,74 @@ async def catalog(section: str, request: Request, internal_only: bool = False):
     servers = await asyncio.gather(*(discover(item) for item in rows))
     return {"items": [server for server in servers if server.get("tools") or server.get("unavailable")],
             "max_upload_bytes": UPLOAD_MAX}
+
+
+def model_settings_owner(request, shared):
+    if shared:
+        auth.require_admin(request)
+        return None
+    return request.state.user.id
+
+
+@router.get("/servers/{sid}/models")
+async def model_settings(sid: int, request: Request, shared: bool = False):
+    owner = model_settings_owner(request, shared)
+    uid = request.state.user.id
+    session = mcp.Session(mcp.row(owner, sid, own=True), uid=uid, disabled_ok=True)
+    sections = {}
+    error = None
+    loaded = False
+    declarations = None
+
+    async def load_services():
+        nonlocal loaded, declarations, error
+        if not loaded:
+            loaded = True
+            try:
+                declarations = await service_declarations(session)
+            except HTTPException as err:
+                error = err.detail
+            except TimeoutError:
+                error = {"message": "MCP не успел вернуть список инструментов"}
+        return declarations
+
+    try:
+        found = await mcp_sources.catalog(session, DISCOVERY_TIMEOUT, refresh=True)
+        for section in (name for name in TOOLS if name != "chat"):
+            tools = list(supported(section, found.tools, uid=uid, sid=sid))
+            await section_models(section, session, tools, found.tools, uid, load_services=load_services)
+            models = [model for tool in tools for model in declared_models(tool)]
+            if models:
+                sections[section] = list(dict.fromkeys(models))[:MODEL_CHOICES_MAX]
+        models, _ = await chat_models(session, uid, managing=True, load_services=load_services)
+        if models:
+            sections["chat"] = models
+    except (HTTPException, TimeoutError) as err:
+        error = err.detail if isinstance(err, HTTPException) else {"message": "MCP не успел вернуть список инструментов"}
+    finally:
+        await session.close()
+    saved = {row["section"]: json.loads(row["models"]) for row in state.DB.execute(
+        "SELECT section, models FROM mcp_section_models WHERE server_id=?", (sid,))}
+    return {"sections": {section: {"available": sections.get(section, []), "selected": saved.get(section)}
+                         for section in TOOLS if section in sections or section in saved}, "error": error}
+
+
+class ModelSelectionIn(BaseModel):
+    models: list[str] | None = Field(max_length=MODEL_CHOICES_MAX)
+
+
+@router.put("/servers/{sid}/models/{section}", status_code=204)
+async def update_model_settings(sid: int, section: str, body: ModelSelectionIn, request: Request, shared: bool = False):
+    section_tools(section)
+    mcp.row(model_settings_owner(request, shared), sid, own=True)
+    if body.models is None:
+        state.DB.execute("DELETE FROM mcp_section_models WHERE server_id=? AND section=?", (sid, section))
+    else:
+        if any(not valid_model_id(model) or section != "chat" and model in {"auto", "default"} for model in body.models):
+            raise mcp.refused("Неверный ID модели", "invalid", 422)
+        state.DB.execute("INSERT INTO mcp_section_models(server_id,section,models) VALUES(?,?,?)"
+                         " ON CONFLICT(server_id,section) DO UPDATE SET models=excluded.models",
+                         (sid, section, json.dumps(list(dict.fromkeys(body.models)), ensure_ascii=False)))
 
 
 class FileIn(BaseModel):
@@ -725,7 +856,8 @@ async def media_tool(uid, section, source):
             found = await mcp_sources.catalog(session, DISCOVERY_TIMEOUT)
         except TimeoutError:
             raise mcp.refused("MCP не успел вернуть список инструментов") from None
-        tool = next((tool for tool in supported(section, found.tools, uid=uid, sid=session.sid, item=item)
+        tools = await tools_for_run(section, session, found.tools, uid, item)
+        tool = next((tool for tool in tools
                      if tool["name"] == source["tool"]
                      and (section in ("speech", "translate") or "artifact_id" in tool["files"])), None)
         if tool is None:
@@ -750,6 +882,7 @@ def asr_model_options(tool, values):
 def media_arguments(section, tool, values, supplied):
     properties = tool["schema"].get("properties", {})
     args = {key: value for key, value in values.items() if key in properties and key not in supplied}
+    selected_model_argument(tool, args)
     if section == "transcribe" and properties.get("diarization", {}).get("type") == "boolean":
         options = asr_model_options(tool, args)
         if options.get("diarization") is False and (args.get("engine") == "dictation" or args.get("model") in ("dictation", "gigaam-v3")):
@@ -779,6 +912,7 @@ async def run_media(uid, section, source, session, tool, listed, data, mime, nam
 
 async def media_result(uid, section, source, session, tool, listed, args):
     item = media_source_item(uid, section, source)
+    selected_model_argument(tool, args)
     if item["protected"] and mcp.has_url(args):
         raise mcp.refused("Защищённый источник MCP не принимает адреса")
     operations.check(uid)
@@ -1138,7 +1272,7 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
                 raise mcp.refused("Подключение или права MCP изменились")
         async with asyncio.timeout(DISCOVERY_TIMEOUT):
             listed = await session.tools()
-        tools = list(supported(section, listed, uid=uid, sid=sid, item=item))
+        tools = await tools_for_run(section, session, listed, uid, item)
         named = accepts_name(listed)
         transfer = artifact_transfer(listed)
         tool = next((item for item in tools if item["name"] == body.tool), None)
@@ -1147,6 +1281,7 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
         args = {key: value for key, value in body.arguments.items() if key not in body.files}
         if stamp is not None:  # Replay may restore parameters from an older tool schema.
             args = {key: value for key, value in args.items() if key in tool["schema"].get("properties", {})}
+        selected_model_argument(tool, args)
         if not body.files.keys() <= tool["files"].keys():
             raise mcp.refused("Инструмент не принимает этот файл MCP", "invalid", 422)
         mask_file = body.files.get("mask_artifact_id")
@@ -1225,6 +1360,14 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
             for mid in new_gallery_files:
                 if not media.referenced(uid, mid):
                     await media.delete_async(uid, mid)
+
+
+async def tools_for_run(section, session, listed, uid, item):
+    tools = list(supported(section, listed, uid=uid, sid=session.sid, item=item))
+    chosen = model_selection(session.sid, section)
+    if chosen is not None:
+        await section_models(section, session, tools, listed, uid)
+    return restrict_tools(tools, chosen)
 
 
 class JobIn(BaseModel):
@@ -1457,16 +1600,19 @@ async def start_speech_part(session, row, item):
     try:
         with operations.bind(session.uid):
             operations.check(session.uid)
-            if cleaner_route.web_only():
+            args = {**batch["args"], "text": batch["parts"][0]}
+            if cleaner_route.web_only() or model_selection(session.sid, "speech") is not None:
                 async with asyncio.timeout(DISCOVERY_TIMEOUT):
-                    tools = await session.tools()
-                if not any(tool["name"] == row["tool"] for tool in supported("speech", tools, uid=session.uid,
-                                                                                  sid=session.sid, item=item)):
+                    listed = await session.tools()
+                tools = await tools_for_run("speech", session, listed, session.uid, item)
+                tool = next((tool for tool in tools if tool["name"] == row["tool"]), None)
+                if tool is None:
                     raise mcp.refused("Подключение или права MCP изменились")
+                selected_model_argument(tool, args)
             if not access.tool_allowed(session.uid, session.sid, row["tool"]):
                 raise mcp.refused("Подключение или права MCP изменились")
             operations.check(session.uid)
-            result = await call(session, row["tool"], {**batch["args"], "text": batch["parts"][0]})
+            result = await call(session, row["tool"], args)
             operations.check(session.uid)
             data = result.get("structuredContent")
             remote = data.get("id") if isinstance(data, dict) else None

@@ -419,7 +419,7 @@ def test_server_model_names_copy_the_page_labels():
 
 def test_guide_explains_the_provider_catalog_and_model_options():
     text = GUIDE.read_text(encoding="utf-8")
-    assert "«Обновить модели»" in text and "«Настройки модели»" in text and "ID для запроса к API" in text
+    assert "«Модели»" in text and "«Настройки модели»" in text and "ID для запроса к API" in text
 
 
 def _account_settings() -> dict:

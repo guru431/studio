@@ -529,6 +529,54 @@ def test_catalog_keeps_photo_video_and_chat_models_separate(studio):
     assert calls == [("services_list", {}), ("models_list", {})]
 
 
+def test_shared_mcp_model_selection_filters_sections_and_is_enforced_for_members(studio):
+    add_gateway(studio)
+    calls = service(studio.gw, catalogs=True,
+                    translate_schema={"model": {"type": "string", "enum": ["tr-a", "tr-b"], "default": "tr-a"}})
+    make_user(studio, "admin", is_admin=True)
+    make_user(studio, "member")
+    signin(studio, "admin")
+    made = studio.c.post("/api/admin/shared/mcp", json={"name": "Shared MCP", "url": URL, "token": TOKEN})
+    assert made.status_code == 201, made.text
+    sid = made.json()["id"]
+    path = f"/api/mcp-tools/servers/{sid}/models"
+
+    def select(section, models):
+        return studio.c.put(f"{path}/{section}?shared=true", json={"models": models})
+
+    setup = studio.c.get(path + "?shared=true").json()
+    assert setup["sections"]["chat"] == {"available": ["chat-a", "chat-b"], "selected": None}
+    assert setup["sections"]["photo"]["available"] == ["photo-a"]
+    assert select("chat", ["chat-b"]).status_code == 204
+    assert select("translate", ["tr-b"]).status_code == 204
+    assert select("video", []).status_code == 204
+    assert studio.c.get(path + "?shared=true").json()["sections"]["chat"]["selected"] == ["chat-b"]
+    assert select("chat", [" bad-id"]).status_code == 422
+
+    signin(studio, "member")
+    assert studio.c.get(path + "?shared=true").status_code == 403
+    assert select("chat", None).status_code == 403
+    assert studio.c.put(f"{path}/chat", json={"models": None}).status_code == 404
+    chat, = studio.c.get("/api/mcp-tools/chat").json()["items"]
+    assert chat["models"] == ["chat-b"]
+    assert studio.c.post("/api/chats", json={"mcp_model_sid": sid, "model": "chat-a"}).status_code == 409
+    assert studio.c.get("/api/mcp-tools/video").json()["items"] == []
+    assert studio.c.get("/api/mcp-tools/photo").json()["items"][0]["tools"][0]["models"] == ["photo-a"]
+    translation, = studio.c.get("/api/mcp-tools/translate").json()["items"][0]["tools"]
+    assert translation["schema"]["properties"]["model"] == {"type": "string", "enum": ["tr-b"], "default": "tr-b"}
+    run = f"/api/mcp-tools/translate/servers/{sid}/run"
+    args = {"text": "test", "source_lang": "en", "target_lang": "ru"}
+    assert studio.c.post(run, json={"tool": "text_translate", "arguments": {**args, "model": "tr-a"}}).status_code == 422
+    assert studio.c.post(run, json={"tool": "text_translate", "arguments": args}).status_code == 200
+    assert [arguments["model"] for name, arguments in calls if name == "text_translate"] == ["tr-b"]
+
+    signin(studio, "admin")
+    assert select("chat", None).status_code == 204
+    assert studio.c.get("/api/mcp-tools/chat").json()["items"][0]["models"] == ["chat-a", "chat-b"]
+    assert studio.c.delete(f"/api/admin/shared/mcp/{sid}").status_code == 204
+    assert state.DB.execute("SELECT COUNT(*) FROM mcp_section_models WHERE server_id=?", (sid,)).fetchone()[0] == 0
+
+
 def test_mixed_gateway_models_use_the_services_declaration(studio):
     sid = add(studio)
     chat_names = ["qwen-27b", "qwen-native", "qwen-27b-fast", "qwen-native-fast"]

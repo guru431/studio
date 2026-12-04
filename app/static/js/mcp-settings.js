@@ -3,6 +3,8 @@ import { api } from './api.js';
 import { tr } from './i18n.js';
 import { button, computerPin, el, field, openDialog, words } from './ui.js';
 import { byteSize } from './chat-files.js';
+import { modelLabel } from './models.js';
+import { sectionName } from './sections-meta.js';
 
 const input = (id, type = 'text', value = '') => el('input', { id, type, value, class: 'input', autocomplete: 'off' });
 const area = (id, text = '') => el('textarea', { id, class: 'input', rows: '4', spellcheck: 'false' }, text);
@@ -236,6 +238,96 @@ function userFilesBlock(item) {
   return box;
 }
 
+function mcpModelsDialog(host, item, shared) {
+  const base = `/api/mcp-tools/servers/${item.id}/models`, scope = shared ? '?shared=true' : '';
+  const section = el('select', { id: 'mcp-model-section', class: 'input' });
+  const selector = field(tr("Раздел"), section, section.id); selector.hidden = true;
+  const content = el('div', { class: 'mcp-model-picker' });
+  const error = el('p', { class: 'error', 'aria-live': 'polite' });
+  const status = el('p', { class: 'status', 'aria-live': 'polite' });
+  const save = button(tr("Сохранить"), { class: 'btn btn-accent', id: 'mcp-model-save', disabled: true });
+  const dialog = openDialog(host, { id: 'mcp-models-dialog', title: tr("Модели — {0}", item.name),
+    cancelText: tr("Закрыть"), actions: [save],
+    body: [el('p', { class: 'muted small' }, tr("Выберите, какие модели этого сервера доступны в разделе Studio.")),
+      selector, content, status, error] });
+  let sections = {};
+  let catalogError = false;
+  const drafts = new Map();
+  let pending = false;
+
+  function paint() {
+    const id = section.value;
+    const { available, selected } = sections[id];
+    const chosen = drafts.has(id) ? drafts.get(id) : selected;
+    const names = [...new Set([...available, ...(selected || []), ...(chosen || [])])];
+    const all = input('mcp-model-all', 'checkbox'); all.checked = chosen === null;
+    const search = el('input', { class: 'input model-search', type: 'search',
+      placeholder: tr("Поиск модели"), 'aria-label': tr("Поиск модели") });
+    const list = el('ul', { class: 'models mcp-model-list' });
+    for (const name of names) {
+      const label = modelLabel(name);
+      const check = el('input', { type: 'checkbox', value: name, checked: (chosen || available).includes(name) });
+      list.append(el('li', { class: 'model', 'data-model': name }, el('label', { class: 'check' }, check,
+        el('span', { class: 'mcp-model-name' }, label, label !== name ? el('span', { class: 'muted small' }, name) : null)),
+      catalogError || available.includes(name) ? null : el('span', { class: 'tag model-missing' }, tr("не найдена"))));
+    }
+    const count = el('p', { class: 'muted small mcp-model-count', 'aria-live': 'polite' });
+    const checks = [...list.querySelectorAll('input')];
+    function update() {
+      const checked = checks.filter(control => control.checked).map(control => control.value);
+      const next = all.checked ? null : checked;
+      count.textContent = all.checked ? tr("Моделей в каталоге: {0}", available.length) : tr("Выбрано: {0}", checked.length);
+      checks.forEach(control => { control.disabled = all.checked; });
+      if (next === selected || (next && selected && next.length === selected.length && next.every(name => selected.includes(name)))) drafts.delete(id);
+      else drafts.set(id, next);
+      save.disabled = !drafts.has(id);
+    }
+    search.addEventListener('input', () => {
+      const query = search.value.trim().toLowerCase();
+      for (const row of list.children) row.hidden = !row.textContent.toLowerCase().includes(query);
+    });
+    list.addEventListener('change', update);
+    all.addEventListener('change', () => {
+      if (all.checked) checks.forEach(control => { control.checked = available.includes(control.value); });
+      update();
+    });
+    content.replaceChildren(el('label', { class: 'check' }, all, tr("Все модели сервера")), count,
+      names.length > 1 ? search : null, list);
+    update();
+  }
+
+  section.addEventListener('change', () => { status.textContent = ''; paint(); });
+  save.addEventListener('click', async () => {
+    if (pending) return;
+    const id = section.value, models = drafts.get(id);
+    pending = true; save.disabled = section.disabled = content.inert = true;
+    error.textContent = status.textContent = '';
+    try {
+      await api('PUT', `${base}/${id}${scope}`, { models });
+      sections[id].selected = models;
+      drafts.delete(id);
+      status.textContent = tr("Модели сохранены");
+      if (dialog.open) paint();
+    } catch (err) {
+      error.textContent = words(err);
+      save.disabled = false;
+    } finally { pending = section.disabled = content.inert = false; }
+  });
+  status.textContent = tr("Загружаю…");
+  api('GET', base + scope).then(data => {
+    if (!dialog.open) return;
+    sections = data.sections;
+    catalogError = Boolean(data.error);
+    status.textContent = '';
+    if (data.error) error.textContent = words(data.error);
+    const ids = Object.keys(sections);
+    selector.hidden = !ids.length;
+    section.replaceChildren(...ids.map(id => el('option', { value: id }, sectionName(id))));
+    if (ids.length) paint();
+    else if (!data.error) status.textContent = tr("Сервер не объявляет модели для разделов Studio");
+  }).catch(err => { status.textContent = ''; error.textContent = words(err); });
+}
+
 export function chatMcpBlock({ admin = false } = {}) {
   const base = admin ? '/api/admin/shared/mcp' : '/api/mcp';
   const list = el('div', { id: 'mcp-servers' }), note = el('p', { class: 'status', 'aria-live': 'polite' });
@@ -253,6 +345,7 @@ export function chatMcpBlock({ admin = false } = {}) {
       el('b', {}, item.name), item.url ? el('p', { class: 'muted' }, item.url) : el('p', { class: 'muted' }, tr("Общее подключение")),
       el('p', {}, item.enabled ? tr("Включено") : tr("Выключено")),
       admin && item.dialog_default === false ? el('p', { class: 'muted small mcp-manual' }, tr("В диалог — вручную")) : null, item.shared && !admin ? null : el('div', { class: 'row' },
+        button(tr("Модели"), { class: 'btn mcp-models' }, () => mcpModelsDialog(root, item, admin)),
         button(tr("Изменить"), { class: 'btn' }, () => run(async () => edit(await api('GET', `${base}/${item.id}`)))),
         button(tr("Проверить"), { class: 'btn' }, event => run(async () => {
           const control = event.currentTarget; control.disabled = true;

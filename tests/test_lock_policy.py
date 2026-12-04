@@ -378,6 +378,7 @@ ROUTES = {
         ("GET", "/api/admin/shared/mcp"), ("POST", "/api/admin/shared/mcp"),
         ("GET", "/api/admin/shared/mcp/{sid}"), ("PUT", "/api/admin/shared/mcp/{sid}"),
         ("DELETE", "/api/admin/shared/mcp/{sid}"), ("POST", "/api/admin/shared/mcp/{sid}/check"),
+        ("GET", "/api/mcp-tools/servers/{sid}/models"), ("PUT", "/api/mcp-tools/servers/{sid}/models/{section}"),
         ("GET", "/api/admin/groups"), ("POST", "/api/admin/groups"), ("PATCH", "/api/admin/groups/{gid}"),
         ("DELETE", "/api/admin/groups/{gid}"), ("PUT", "/api/admin/groups/{gid}/members"),
         ("GET", "/api/admin/shared/connections/{cid}/access"), ("PUT", "/api/admin/shared/connections/{cid}/access"),

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 93
+VERSION = 94
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
 
@@ -1310,6 +1310,12 @@ ALTER TABLE connections ADD COLUMN local_models INTEGER NOT NULL DEFAULT 0;
 """
 SCHEMA += MODEL_OPTIONS_93
 
+MCP_SECTION_MODELS_94 = """CREATE TABLE mcp_section_models(
+       server_id INTEGER NOT NULL REFERENCES mcp_servers ON DELETE CASCADE,
+       section TEXT NOT NULL, models TEXT NOT NULL, PRIMARY KEY(server_id, section));
+"""
+SCHEMA += MCP_SECTION_MODELS_94
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1482,6 +1488,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     91: TRANSCRIPT_HISTORY_91,
     92: CHAT_SAMPLING_92,
     93: MODEL_OPTIONS_93 + MODEL_OPTIONS_BACKFILL,
+    94: MCP_SECTION_MODELS_94,
 }
 
 
