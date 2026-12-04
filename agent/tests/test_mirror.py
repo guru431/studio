@@ -82,6 +82,23 @@ def test_failed_replacement_restores_previous_files_and_clears_staging(tmp_path,
     assert not transfer.temp.exists()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Символические ссылки POSIX")
+@pytest.mark.parametrize("names", [("a", "z"), ("z", "a")])
+def test_mirror_removes_a_directory_and_its_symlink_in_either_order(tmp_path, names):
+    destination = tmp_path / "copy"
+    destination.mkdir()
+    folder_name, link_name = names
+    (destination / folder_name).mkdir()
+    (destination / link_name).symlink_to(folder_name, target_is_directory=True)
+    before = mirror.scan(destination)["entries"]
+    transfer = mirror.Transfer(destination, "test", "ticket")
+    try:
+        transfer.apply(mirror.fingerprint(before), {}, sorted(names))
+    finally:
+        transfer.close()
+    assert not list(destination.iterdir())
+
+
 @pytest.mark.skipif(os.name != "posix", reason="В Windows нет исполняемых битов POSIX")
 def test_replacing_posix_file_keeps_its_execute_bits(tmp_path):
     destination = tmp_path / "copy"

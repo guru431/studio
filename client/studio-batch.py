@@ -73,6 +73,14 @@ BAD_NAME = re.compile(r'[\x00-\x1f"<>|:*?\\/]')
 SEPARATORS = re.compile(r"[\t\n\v\f\r\x1c-\x1e\x85\u2028\u2029]+")
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect())
+
+
 class Fail(Exception):
     """Отказ с понятной причиной: печатается без трассировки."""
 
@@ -207,7 +215,7 @@ def call(url, token, path, body, timeout, image=None):
         data = None
     request = urllib.request.Request(url + path, data=data, headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with OPENER.open(request, timeout=timeout) as response:
             return response.status, response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         text = e.read().decode("utf-8", "replace")

@@ -977,7 +977,7 @@ DIFFERS = {"ru": "{0}: копия на «{1}» отличается — посл
            "en": "{0}: the copy on “{1}” differs; not sent after the turn, open the comparison"}
 
 
-def after_turn(request: Request, aid: int, pid: str, place: str) -> None:
+def after_turn(request: Request, aid: int, pid: str, place: str, *, expired=False) -> None:
     """Успешный ход владельца в проекте `pid` (`bridge.deliver`, запрос хода — `bridge.TURN_REQUESTS`): копия с флажком
     `auto` сравнивается с каждой другой копией группы той же сессией, что начала ход, фоном и без открытой страницы
     (как ручная передача: блокировка экрана не мешает; выход, отключение учётки и отзыв компьютера — обрывают).
@@ -985,18 +985,23 @@ def after_turn(request: Request, aid: int, pid: str, place: str) -> None:
     изменений копии, без удалений и не в отсутствующую копию; иначе — ход `differs` и push вида `service`. Копия,
     в которую уже идёт передача, пропускается."""
     mine = mirror_groups.find(aid, pid)
-    if mine is None or not mine["auto"] or not code._session_open(request.state.digest, True):
+    if mine is None or not mine["auto"]:
         return
     try:
         project_access.owner(request, aid)
     except HTTPException:
         return
+    live = code._session_open(request.state.digest, True)
     background = Request({**request.scope, "headers": [*request.scope["headers"], (b"x-studio-passive", b"1")]})
     for other in mirror_groups.members(mine["grp"]):
         destination = other["agent"]
         if other["id"] == mine["id"] or destination in TRANSFERS or len(TRANSFERS) >= 4:
             continue
         progress = _started(mine, other, auto=True)
+        if expired or not live:
+            progress.update(state="failed", error={"code": "closed", "message":
+                "Срок автоматической сверки истёк" if expired else "Сессия исходного хода завершена"})
+            continue
         TRANSFERS[destination] = asyncio.get_running_loop().create_task(
             _auto(background, mine, other, progress, place))
 

@@ -359,6 +359,10 @@ async def confirm_password(uid: int, password: str, what: str, message: str = "�
     if not ok or not still_valid(uid, stored):
         log.warning("пользователь %d: %s — неверный пароль", uid, what)
         raise HTTPException(403, {"code": "password", "message": message})
+    if state.DB.execute("SELECT 1 FROM sessions WHERE digest = ? AND user_id = ? AND expires > ?",
+                        (digest, uid, clock.NOW())).fetchone() is None:
+        _forget(key, attempt)
+        raise HTTPException(401, {"code": "login", "message": "нужен вход"})
     FAILS.pop(key, None)
     return stored
 

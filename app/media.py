@@ -786,31 +786,36 @@ class ZipWriter:
 
 
 def _zip(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo):
+    for _, block in _zip_chunks(entries, zone):
+        yield block
+
+
+def _zip_chunks(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo):
     """ZIP_STORED на лету; Starlette крутит обычный генератор в пуле потоков. Файла уже нет —
     пропускается; шара оборвала чтение — исключение без пути: ответ рвётся, браузер покажет сбой."""
     out = ZipWriter(zone)
     try:
         for name, file, created in entries:
             if file is None:
-                yield out.entry(name, created, 0, 0)
+                yield None, out.entry(name, created, 0, 0)
                 continue
             try:
                 f, crc, size, _ = open_summed(file)
             except FileNotFoundError:
                 continue
             with f:
-                yield out.entry(name, created, crc, size)
+                yield file, out.entry(name, created, crc, size)
                 left = size
                 while left > 0:
                     block = f.read(min(CHUNK, left))
                     if not block:
                         raise OSError("файл стал короче")
                     left -= len(block)
-                    yield block
+                    yield file, block
     except OSError:
         log.warning("archive: хранилище оборвало чтение")
         raise StorageError("хранилище оборвало чтение") from None
-    yield out.end()
+    yield None, out.end()
 
 
 @router.post("/media/archives")

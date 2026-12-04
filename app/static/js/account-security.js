@@ -201,17 +201,20 @@ export function accessBlock(host) {
   }
 
   function memberRow(m) {
-    const where = `${m.computer} · ${project(m)}`;
+    const chat = !m.computer_id;
+    const where = chat ? `${tr("Проекты")} · ${m.name}` : `${m.computer} · ${project(m)}`;
+    const role = m.role === 'viewer' ? tr("Наблюдатель") : chat ? tr("Редактор") : tr("Соавтор");
     return el('li', { class: 'agent session access-member', 'data-project': m.project },
       el('div', { class: 'session-info' },
         el('div', { class: 'row' }, el('b', {}, m.login), m.disabled ? el('span', { class: 'tag' }, tr("заблокирован")) : null,
           m.missing ? el('span', { class: 'tag access-missing' }, tr("папки нет")) : null),
         el('p', { class: 'small' }, where),
-        el('p', { class: 'muted small' }, [m.role === 'viewer' ? tr("Наблюдатель") : tr("Соавтор"),
-          tr("Выдан {0}", moment(m.created)), m.expires ? tr("до {0}", moment(m.expires)) : tr("бессрочно")].join(' · '))),
+        el('p', { class: 'muted small' }, chat ? role : [role, tr("Выдан {0}", moment(m.created)),
+          m.expires ? tr("до {0}", moment(m.expires)) : tr("бессрочно")].join(' · '))),
       el('div', { class: 'session-actions' }, button(tr("Отозвать"), { class: 'btn btn-sm btn-danger access-revoke',
         'aria-label': tr("Отозвать доступ: {0}, {1}", m.login, where) }, () => act(() => api('DELETE',
-        `/api/me/access/members/${m.computer_id}/${encodeURIComponent(m.project)}/${m.user_id}`), tr("Доступ отозван")))));
+        chat ? `/api/chat-projects/${encodeURIComponent(m.project)}/members/${m.user_id}`
+          : `/api/me/access/members/${m.computer_id}/${encodeURIComponent(m.project)}/${m.user_id}`), tr("Доступ отозван")))));
   }
 
   function shareRow(s) {
@@ -276,7 +279,7 @@ export function accessBlock(host) {
   function revokeAll() {
     const yes = button(tr("Отозвать всё"), { class: 'btn btn-danger solid', id: 'access-revoke-all-confirm' });
     const dialog = openDialog(host, { id: 'access-revoke-all-dialog', title: tr("Отозвать все доступы и ссылки?"),
-      actions: [yes], body: [el('p', {}, tr("Участники потеряют доступ к проектам ваших компьютеров, все ссылки «Поделиться» и ссылки на файлы отключатся. Вернуть их можно, только выдав доступ и создав ссылки заново."))] });
+      actions: [yes], body: [el('p', {}, tr("Участники потеряют доступ к проектам чата и компьютеров. Все ссылки «Поделиться» и ссылки на файлы отключатся."))] });
     yes.addEventListener('click', () => {
       dialog.close();
       act(() => api('DELETE', '/api/me/access'), tr("Все доступы и ссылки отозваны")).then(() => refresh.focus({ preventScroll: true }));
@@ -290,15 +293,16 @@ export function accessBlock(host) {
       const data = await api('GET', '/api/me/access');
       if (version !== reading) return false;
       say(note, '');
-      members.replaceChildren(...(data.members.length ? data.members.map(memberRow)
-        : [el('li', { class: 'muted small' }, tr("Проекты ваших компьютеров никому не открыты."))]));
+      const grants = [...data.members, ...(data.chat_members || [])];
+      members.replaceChildren(...(grants.length ? grants.map(memberRow)
+        : [el('li', { class: 'muted small' }, tr("Вы не открывали доступ к проектам."))]));
       shares.replaceChildren(...(data.shares.length ? data.shares.map(shareRow)
         : [el('li', { class: 'muted small' }, tr("Ссылок нет."))]));
       // ссылки на файлы — только счёт: список с «Отозвать» — в «Моих файлах»
       files.replaceChildren(data.file_links ? tr("Действующих ссылок на файлы: {0}.", data.file_links) : tr("Ссылок на файлы нет."),
         ...(data.file_links ? [' ', el('a', { class: 'btn btn-sm access-open', id: 'access-file-links-open', href: '#/myfiles?links=1' },
           sectionName('myfiles'))] : []));
-      all.hidden = !data.members.length && !data.shares.length && !data.file_links;
+      all.hidden = !grants.length && !data.shares.length && !data.file_links;
       return true;
     } catch (err) {
       if (version === reading) say(note, words(err), 'error');
@@ -310,7 +314,7 @@ export function accessBlock(host) {
 
   reload();
   return el('section', { class: 'block access-block' }, el('h2', {}, tr("Доступы и ссылки")),
-    el('p', { class: 'muted small' }, tr("Кому открыты проекты ваших компьютеров и какие чаты и записи доступны по ссылке. Доступ привязан к имени папки: удаление или переименование папки его не снимает — отзовите его здесь.")),
+    el('p', { class: 'muted small' }, tr("Кому открыты проекты чата и компьютеров и какие чаты и записи доступны по ссылке.")),
     el('h3', {}, tr("Участники проектов")), members,
     el('h3', {}, tr("Ссылки «Поделиться»")), shares,
     el('h3', {}, tr("Ссылки на файлы")), files,
@@ -332,7 +336,7 @@ export function emergencyBlock(host) {
     const yes = button(tr("Выйти везде"), { class: 'btn btn-danger solid', id: 'emergency-confirm' });
     const fail = el('p', { class: 'error' });
     const dialog = openDialog(host, { id: 'emergency-dialog', title: tr("Выйти на всех устройствах?"), actions: [yes], body: [
-      el('p', {}, tr("Все сессии, включая эту, завершатся; ссылки «Поделиться», ссылки на файлы, почтовые ссылки и коды отключатся; участники потеряют доступ к проектам ваших компьютеров; push и ntfy придётся включить заново. После выхода смените пароль: со старым можно войти снова.")
+      el('p', {}, tr("Все сессии завершатся. Ссылки «Поделиться», ссылки на файлы, почтовые ссылки и коды отключатся. Участники потеряют доступ к проектам чата и компьютеров. Push и ntfy придётся включить заново. После выхода смените пароль.")
         + (agents.checked ? tr(" Компьютеры будут отвязаны — мосты войдут снова только с паролем.") : '')),
       fail] });
     yes.addEventListener('click', async () => {

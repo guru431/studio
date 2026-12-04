@@ -184,7 +184,9 @@ function Invoke-Gateway([string]$Path, $Body, [int]$Timeout, [string]$ImageFile 
     # оно развернуло бы массив байтов в object[]
     $imageBytes = $null
     if ($ImageFile) { $imageBytes = [IO.File]::ReadAllBytes($ImageFile) }
-    $client = New-Object Net.Http.HttpClient
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    $client = [Net.Http.HttpClient]::new($handler)
     $content = $null
     $response = $null
     try {

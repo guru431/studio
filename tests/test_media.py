@@ -359,9 +359,9 @@ def test_wipe_keeps_the_paths_the_share_refused_until_it_is_back(studio, env, mo
     r = erase_history(studio)
     assert r.status_code == 200 and r.json() == {"pending_files": 1}
     assert state.DB.execute("SELECT COUNT(*) FROM media").fetchone()[0] == 0
-    assert queued() == [(kept, uid, 0)] and len(files(env.media_dir)) == 2     # файл и превью — ещё на шаре
+    assert queued() == [(kept, uid, 1)] and len(files(env.media_dir)) == 2     # файл и превью — ещё на шаре
     assert erase_history(studio).json() == {"pending_files": 1}      # шара всё ещё недоступна
-    assert queued() == [(kept, uid, 1)]
+    assert queued() == [(kept, uid, 2)]
     monkeypatch.setattr(media, "_remove", real)
     assert erase_history(studio).json() == {"pending_files": 0}
     assert files(env.media_dir) == [] and queued() == []
@@ -377,7 +377,7 @@ def test_files_of_a_deleted_account_wait_in_the_queue(studio, env, monkeypatch):
     r = studio.c.delete(f"/api/admin/users/{bob}")
     assert r.status_code == 200 and r.json() == {"pending_files": 1}
     assert state.DB.execute("SELECT COUNT(*) FROM users WHERE id = ?", (bob,)).fetchone()[0] == 0
-    assert queued() == [(mid, bob, 0)]
+    assert queued() == [(mid, bob, 1)]
     monkeypatch.setattr(media, "_remove", real)
     asyncio.run(media.purge())
     assert files(env.media_dir) == [] and queued() == []

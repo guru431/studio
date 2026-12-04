@@ -78,7 +78,8 @@ def test_step_64_widens_engine_check_and_keeps_origin():
         db.migrate(conn)
         db.migrate(conn)
         assert conn.execute("PRAGMA user_version").fetchone()[0] == db.VERSION
-        assert [tuple(row) for row in conn.execute("SELECT * FROM code_chats ORDER BY id")] == before
+        assert [tuple(row) for row in conn.execute("SELECT * FROM code_chats ORDER BY id")] == [
+            (*row, 0) for row in before]
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'code_chats_user'").fetchone() is not None
         conn.execute("INSERT INTO code_chats(user_id, agent_id, project, session_id, state, created, updated, engine,"

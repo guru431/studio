@@ -903,6 +903,31 @@ def test_sync_after_turn_applies_only_clean_plans_and_tells_about_differences(st
     assert client.put(f"/api/code/mirrors/{own['copy']}/auto", json={"auto": "yes"}).status_code == 422
 
 
+def test_recovered_completion_matches_the_original_turn_once(studio, computers, monkeypatch):
+    import project_mirrors
+
+    source, first, second = computers
+    aid, _ = signed_in(studio, first, second)
+    project = pid(source.name)
+    scheduled = []
+    monkeypatch.setattr(project_mirrors, "after_turn", lambda *args, **kwargs: scheduled.append((args, kwargs)))
+    first.script = []
+    with studio.c.stream("POST", f"/api/code/agents/{aid}/projects/{project}/chats/{CHAT}/turn",
+                         json={"text": "x"}) as response:
+        assert response.status_code == 200
+        assert next(line for line in response.iter_lines() if line.startswith("event:")) == "event: turn"
+    turn_id = first.running.pop(CHAT)["turn"]
+    link = bridge.LINKS[aid]
+    link.hello["completions"] = True
+    item = {"project": project, "chat": CHAT, "status": "done", "ago": 3, "turn": "different"}
+    studio.c.portal.call(bridge.deliver, link, {"t": "completions", "items": [item]})
+    assert scheduled == []
+    item["turn"] = turn_id
+    for _ in range(2):
+        studio.c.portal.call(bridge.deliver, link, {"t": "completions", "items": [item]})
+    assert len(scheduled) == 1 and scheduled[0][1] == {"expired": False}
+
+
 def test_sync_after_turn_opens_the_closed_pinless_computer_while_the_studio_is_locked(studio, trio):
     """Ход шёл долго, страница ушла, студия заперлась по таймеру, компьютер без PIN закрылся для сессии по простою:
     синхронизация после хода открывает его сама (блокировка экрана не мешает) и отправляет изменения. Закрыт
@@ -937,8 +962,8 @@ def test_sync_after_turn_opens_the_closed_pinless_computer_while_the_studio_is_l
         state.DB.execute("UPDATE sessions SET seen = 0")
         closed.open_sessions.clear()
         before = opens()
-        first.running.pop(CHAT, None)
-        emit(studio, bridge.LINKS[a], project, CHAT, {"k": "done", "status": "done"})
+        turn_id = first.running.pop(CHAT)["turn"]
+        emit(studio, bridge.LINKS[a], project, CHAT, {"k": "done", "status": "done"}, turn=turn_id)
 
         async def finish():
             for task in list(project_mirrors.TRANSFERS.values()):

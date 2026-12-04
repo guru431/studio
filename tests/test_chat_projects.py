@@ -1,5 +1,6 @@
 """Projects preserve existing chats and files and isolate context at the model boundary."""
 import io
+import json
 import zipfile
 from contextlib import closing
 from urllib.parse import quote
@@ -12,7 +13,7 @@ from historical_schema import install_schema
 from test_chat import attach, messages, new_chat, png, sse, turn
 from test_chat_pending import answer, pending_of
 from test_chat_web import call
-from test_takeout import save
+from test_takeout import download, save, unzip
 
 BASE = "/api/chat-projects"
 
@@ -21,6 +22,40 @@ def project(studio, name, **data):
     response = studio.c.post(BASE, json={"name": name} | data)
     assert response.status_code == 201, response.text
     return response.json()["id"]
+
+
+def test_project_preview_is_read_only_and_bulk_revocation_removes_the_grant(studio):
+    make_user(studio, "project-owner")
+    make_user(studio, "project-reader")
+    signin(studio, "project-owner")
+    add_gateway(studio)
+    pid = project(studio, "Preview")
+    base = f"{BASE}/{pid}/members"
+    cid = new_chat(studio, project_id=pid)
+    state.DB.execute("UPDATE chats SET title = 'Visible' WHERE id = ?", (cid,))
+    body = {"login": "project-reader", "role": "viewer"}
+    preview = studio.c.post(f"{base}/preview", json=body)
+    assert preview.status_code == 200 and preview.json()["dialogs"] == [{"title": "Visible", "writable": 0}]
+    assert studio.c.get(base).json()["items"] == []
+    assert studio.c.post(base, json=body).status_code == 201
+    assert studio.c.get("/api/me/access").json()["chat_members"][0]["project"] == pid
+    assert studio.c.delete("/api/me/access").json()["members"] == 1
+    signin(studio, "project-reader")
+    assert studio.c.get(f"{BASE}/{pid}/chats/{cid}").status_code == 404
+
+
+def test_import_preview_applies_the_upload_names_and_limits_without_writing(studio):
+    make_user(studio, "import-owner")
+    signin(studio, "import-owner")
+    url = f"{BASE}/{project(studio, 'Import')}/files"
+    assert studio.c.post(url + "/folders", json={"name": "Docs"}).status_code == 201
+    result = studio.c.post(url + "/import-preview", json={"files": [
+        {"path": "docs/Readme.txt", "size": 1}, {"path": "DOCS/readme.TXT", "size": 1},
+        {"path": "docs/con.txt", "size": 1}, {"path": "docs/huge.txt", "size": (1 << 30) + 1},
+    ]})
+    assert result.status_code == 200
+    assert result.json() == {"issues": [None, "exists", "invalid", "too_large"]}
+    assert len(studio.c.get(url).json()["entries"]) == 1
 
 
 def test_step_84_backfills_existing_and_future_users(tmp_path):
@@ -226,6 +261,14 @@ def test_shared_project_hides_protected_chat_and_its_file_aliases(studio):
     folder = studio.c.post(f"{files}/folders", json={"name": "Docs"}).json()["id"]
     state.DB.execute("INSERT INTO chat_project_files(id, project_id, user_id, parent_id, name, name_key, created, media_id)"
                      " VALUES ('alias', ?, ?, ?, 'alias.png', 'alias.png', ?, ?)", (pid, author, folder, T0, media_id))
+    for query in ({"parent": folder, "check": True}, {"parent": folder}, {"item": folder}):
+        response = studio.c.get(f"{files}/zip", params=query)
+        assert response.status_code == 409 and response.json()["detail"]["code"] == "protected", response.text
+    _, payload = download(studio, ["chat"])
+    with unzip(payload) as export:
+        names = {entry["name"] for entry in json.loads(export.read(f"projects/{pid}.json"))["files"]}
+        assert names == {"Docs"}
+        assert all(media_id not in name for name in export.namelist())
     assert studio.c.post(f"{base}/members", json={"login": "project-viewer", "role": "viewer"}).status_code == 201
     signin(studio, "project-viewer")
     assert studio.c.get("/api/chats").json()["items"] == []

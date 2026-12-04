@@ -305,7 +305,8 @@ async def invalid_request(_request: Request, exc: RequestValidationError):
 @app.api_route("/health", methods=PAGE)
 async def health():
     # static — хеш снимка статики: страница прежней выкладки по нему предлагает «Обновить» (stale.js)
-    return {"status": "ok", "version": release.VERSION, "static": STATIC_VERSION}
+    return {"status": "ok", "version": release.VERSION, "static": STATIC_VERSION, "revision": release.REVISION,
+            "instance": release.instance(state.CFG.origin)}
 
 
 @app.api_route("/robots.txt", methods=PAGE)

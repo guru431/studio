@@ -29,6 +29,8 @@ STUDIO_GATEWAY_TOKEN и STUDIO_VIDEO_MODEL. --list-models читает ката�
 по имени картинки, длительности, качеству, дорисовке и варианту — смены промпта, seed, модели
 и содержимого картинки по ним не видно, скрипт об этом предупреждает. --redo — сделать заново.
 
+Принятые задания записываются в .studio-video-pending и опрашиваются при запуске с тем же
+шлюзом и отпечатком. Окончательный отказ и три временных сбоя прерывают опрос.
 Если готовый ролик не удалось скачать или записать, задание остаётся у шлюза до истечения
 срока хранения (30 минут с готовности). Скрипт печатает URL для повторного GET с тем же ключом.
 
@@ -75,6 +77,8 @@ URL = ""
 TIMEOUT = 300                          # один запрос к шлюзу: загрузка картинки или выдача mp4 (маршрут шлюза — 180 с)
 POLL = 5                               # опрос заданий и пауза перед повтором отправки после 503, с
 SEND_TRIES = 3                         # попыток отправки задания, на которые служба отвечает 503
+LIST_TRIES = 3
+RECEIPT_SEC = 86400
 MAX_PROMPT = 4000                      # предел API видео
 MAX_IMAGE = 20 * 1024 * 1024
 MAX_SEED = 4294967295
@@ -89,6 +93,14 @@ LINES = re.compile(r"\r\n|\r|\n")
 SEPARATORS = re.compile(r"[\t\n\v\f\r\x1c-\x1e\x85\u2028\u2029]+")
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect())
+
+
 class Fail(Exception):
     """Отказ с понятной причиной: печатается без трассировки."""
 
@@ -99,6 +111,10 @@ def say(text):
 
 def warn(text):
     print("ВНИМАНИЕ: " + text, file=sys.stderr, flush=True)
+
+
+def valid_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value) is not None
 
 
 def bounded(low, high):
@@ -192,7 +208,11 @@ def make_local(vault_path, vault_key, gateway_url=""):
     say(f"Готово: {target} — {what} (файл в .gitignore). Дальше запускайте его.")
 
 
-def multipart(fields, file_field, image):
+def multipart(fields, file_field, image, digest):
+    with image.open("rb") as source:
+        image_bytes = source.read(MAX_IMAGE + 1)
+    if len(image_bytes) > MAX_IMAGE or hashlib.sha256(image_bytes).hexdigest() != digest:
+        raise Fail("исходник изменился после планирования — запустите пакет заново")
     boundary = uuid.uuid4().hex
     chunks = []
     for name, value in fields.items():
@@ -202,7 +222,7 @@ def multipart(fields, file_field, image):
     # Имя файла — своё, не владельца: в журналы службы оно попадать не должно
     chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{file_field}"; filename="input{ext}"\r\n'
                   f"Content-Type: {MIME.get(ext, 'application/octet-stream')}\r\n\r\n".encode()
-                  + image.read_bytes() + b"\r\n")
+                  + image_bytes + b"\r\n")
     chunks.append(f"--{boundary}--\r\n".encode())
     return b"".join(chunks), "multipart/form-data; boundary=" + boundary
 
@@ -261,19 +281,65 @@ class Videos:
         self.total = 0
         self.auto_saved = set()
         self.list_error = ""
+        self.list_permanent = False
+        self.receipts = folder / ".studio-video-pending"
 
-    def call(self, method, path, json_body=None, form=None, image=None):
+    def receipt(self, job):
+        key = hashlib.sha256(f"{self.url}\n{job.key}".encode()).hexdigest()
+        return self.receipts / (key + ".json")
+
+    def remember(self, job):
+        self.receipts.mkdir(exist_ok=True)
+        path = self.receipt(job)
+        temp = self.receipts / (uuid.uuid4().hex + ".part")
+        try:
+            with temp.open("x", encoding="utf-8") as file:
+                json.dump({"id": job.id, "fingerprint": job.key, "gateway": self.url, "created": time.time()}, file)
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+    def restore(self, job):
+        try:
+            entry = json.loads(self.receipt(job).read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError):
+            entry = None
+        if (not isinstance(entry, dict) or entry.get("fingerprint") != job.key or entry.get("gateway") != self.url
+                or not valid_id(entry.get("id")) or type(entry.get("created")) not in (int, float)):
+            warn(f"{self.label(job)}: состояние принятого задания неизвестно, квитанция не читается")
+        elif time.time() - entry["created"] < RECEIPT_SEC:
+            job.id = entry["id"]
+            job.sent = time.monotonic()
+            say(f"{self.label(job)}: продолжаю опрос задания {job.id}")
+            return True
+        else:
+            warn(f"{self.label(job)}: истёк срок проверки задания {entry['id']}")
+            self.receipt(job).unlink(missing_ok=True)
+        self.failed += 1
+        return False
+
+    def forget(self, job):
+        try:
+            self.receipt(job).unlink(missing_ok=True)
+        except OSError as e:
+            warn(f"{self.label(job)}: не удалось убрать квитанцию — {e}")
+
+    def call(self, method, path, json_body=None, form=None, image=None, digest=None):
         """Запрос к шлюзу: (код ответа, тело байтами). Сбой сети — Fail с понятной причиной."""
         headers = {"Authorization": "Bearer " + self.token}
         data = None
         if image is not None:
-            data, headers["Content-Type"] = multipart(form, "input_reference", image)
+            data, headers["Content-Type"] = multipart(form, "input_reference", image, digest)
         elif json_body is not None:
             data = json.dumps(json_body, ensure_ascii=False).encode()
             headers["Content-Type"] = "application/json; charset=utf-8"
         request = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(request, timeout=self.args.timeout) as response:
+            with OPENER.open(request, timeout=self.args.timeout) as response:
                 return response.status, response.read()
         except urllib.error.HTTPError as e:
             data = e.read()
@@ -315,7 +381,7 @@ class Videos:
         if job.prompt:
             form["prompt"] = job.prompt
         try:
-            return self.call("POST", "/videos", form=form, image=job.image)
+            return self.call("POST", "/videos", form=form, image=job.image, digest=job.digest)
         except OSError as e:
             raise Fail(f"не удалось прочитать исходник: {e}") from e
 
@@ -329,6 +395,7 @@ class Videos:
         """Список заданий службы одним запросом (id → объект): опрос по заданию упёрся бы в предел
         запросов ключа (rpm) уже на паре десятков роликов. None — список не получен (list_error)."""
         self.list_error = ""
+        self.list_permanent = False
         try:
             status, data = self.call("GET", "/videos")
         except Fail as e:
@@ -337,6 +404,7 @@ class Videos:
         obj = read_json(data) if status == 200 else None
         if status != 200:
             self.list_error = fail_text(status, data)
+            self.list_permanent = status < 500 and status not in (408, 425, 429)
             return None
         entries = obj.get("data") if isinstance(obj, dict) else None
         if not isinstance(entries, list) or any(
@@ -352,7 +420,7 @@ class Videos:
             self.show(job, self.list_error)
             return False
         if job.id not in listing:
-            warn(f"{self.label(job)}: служба не знает задание (перезапуск службы?)")
+            warn(f"{self.label(job)}: состояние задания {job.id} неизвестно — служба его не вернула")
             self.failed += 1
             return True
         obj = listing[job.id]
@@ -381,6 +449,7 @@ class Videos:
                 why = str(error["message"])
             warn(f"{self.label(job)}: не вышел — {why}")
             self.remove(job)
+            self.forget(job)
             self.failed += 1
             return True
         if status != "completed":
@@ -433,6 +502,7 @@ class Videos:
                 except OSError:
                     pass
         self.remove(job)
+        self.forget(job)
         self.done += 1
         say(f"{self.label(job)}: готово за {span(time.monotonic() - (job.running or job.sent))} → {file}")
         return True
@@ -540,7 +610,7 @@ class Videos:
                     legacy_skipped += 1
                     continue
                 todo.append(SimpleNamespace(n=len(todo) + 1, image=img, base=base, variant=k, seed=seed,
-                                            prompt=text, source=source, key=key, id="", detail="", sent=0.0,
+                                            prompt=text, source=source, key=key, digest=digest, id="", detail="", sent=0.0,
                                             running=0.0, tries=0, unavailable=0, completed=False))
                 added += 1
             if added:
@@ -554,18 +624,20 @@ class Videos:
         return todo
 
     def run(self):
-        todo = self.plan()
-        active = []
-        next_job = sent = 0
-        full = False
+        planned = [job for job in self.plan() if self.restore(job)]
+        active = [job for job in planned if job.id]
+        todo = [job for job in planned if not job.id]
+        next_job, sent = 0, len(active)
+        full = bool(active)
+        list_failures = 0
         started = time.monotonic()
         try:
-            while next_job < self.total or active:
+            while next_job < len(todo) or active:
                 moved = wait = False
                 if not active:
                     full = False     # своих в очереди нет — пробуем снова после паузы
                 before = sent
-                while next_job < self.total and not full:
+                while next_job < len(todo) and not full:
                     job = todo[next_job]
                     status, data, why = None, b"", ""
                     # Сетевой сбой не повторяется: запрос мог дойти, повтор сделал бы ролик дважды
@@ -588,11 +660,15 @@ class Videos:
                     next_job += 1
                     moved = True
                     obj = read_json(data) if status is not None and 200 <= status < 300 else None
-                    if isinstance(obj, dict) and obj.get("id"):
-                        job.id = str(obj["id"])
+                    if isinstance(obj, dict) and valid_id(obj.get("id")):
+                        job.id = obj["id"]
                         job.sent = time.monotonic()
                         active.append(job)
                         sent += 1
+                        try:
+                            self.remember(job)
+                        except OSError as e:
+                            raise Fail(f"квитанция задания {job.id} не записалась: {e}") from e
                     else:
                         if not why:
                             why = (fail_text(status, data) if status is not None and status >= 300
@@ -602,6 +678,11 @@ class Videos:
                 if sent != before:
                     say(f"Отправлено {sent} из {self.total}")
                 listing = self.listing() if active else None
+                list_failures = list_failures + 1 if active and listing is None else 0
+                if self.list_permanent or list_failures >= LIST_TRIES:
+                    warn(f"Опрос остановлен — {self.list_error}")
+                    self.failed += len(active) + len(todo) - next_job
+                    break
                 for job in list(active):
                     if self.update(job, listing):
                         active.remove(job)
@@ -610,14 +691,11 @@ class Videos:
                 if wait or (not moved and (active or full)):
                     time.sleep(POLL)
         finally:
-            # Ctrl+C или ошибка: свои незавершённые задания — снять, чтобы служба не рендерила впустую
-            unfinished = [job for job in active if not job.completed]
-            if unfinished:
-                warn(f"Отменяю свои незавершённые задания: {len(unfinished)}")
-                for job in unfinished:
-                    self.remove(job)
+            for job in active:
+                warn(f"{self.label(job)}: задание {job.id} сохранено для повторного опроса")
             # Освобождение — в своём try: сетевой сбой не должен затереть исходную ошибку и итог
-            if self.args.keep_card:
+            if self.args.keep_card or active or any(job.id and not job.completed and self.receipt(job).exists()
+                                                    for job in planned):
                 pass
             elif sent == 0:
                 say("Ничего не отправлено — карту не трогаю")

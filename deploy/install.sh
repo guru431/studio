@@ -22,10 +22,12 @@ PARTS=(app deploy requirements.txt constraints.txt docs/guide.ru.md)
 
 SECRET=0
 ADMIN=0
+REVISION=
 for arg in "$@"; do
     case "$arg" in
         --secret-stdin) SECRET=1 ;;
         --admin-stdin) ADMIN=1 ;;
+        --revision=*) REVISION=${arg#*=} ;;
         *) echo "ОШИБКА: неизвестный аргумент $arg (есть --secret-stdin и --admin-stdin)" >&2; exit 1 ;;
     esac
 done
@@ -34,6 +36,10 @@ done
 case "$NEW" in "$R"/.incoming-*) ;; *) echo "ОШИБКА: install.sh запускают из $R/.incoming-* (deploy.sh)" >&2; exit 1 ;; esac
 exec 9>"$R/.deploy.lock"
 flock -n 9 || { echo "ОШИБКА: уже идёт другая выкладка" >&2; exit 1; }
+if [ -n "$REVISION" ]; then
+    [[ $REVISION =~ ^[a-f0-9]{40}$ ]] || { echo "ОШИБКА: неверная ревизия" >&2; exit 1; }
+    printf '%s\n' "$REVISION" > "$NEW/app/.revision"
+fi
 
 getent passwd studio >/dev/null \
     || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin studio

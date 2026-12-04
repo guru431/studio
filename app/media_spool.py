@@ -9,6 +9,8 @@ IDENT = re.compile(r"[0-9a-f]{32}")
 ACTIVE = {"uploading", "queued", "running"}
 UPLOAD_MAX = 1024 ** 3
 OUTPUT_MAX = 2 * UPLOAD_MAX
+DISK_FLOOR = 2 * UPLOAD_MAX
+COOKIE_MAX = 1 << 20
 TTL = 24 * 3600
 
 
@@ -48,3 +50,24 @@ def files(directory):
         for file in directory.rglob("*"):
             if file.is_file() and not file.is_symlink():
                 yield file
+
+
+def usage(*directories):
+    sizes = []
+    for directory in directories:
+        for file in files(directory):
+            try:
+                sizes.append(file.stat().st_size)
+            except FileNotFoundError:
+                continue
+    return len(sizes), sum(sizes)
+
+
+def reservation(path, phase):
+    if phase == "uploading":
+        # A replacement is staged before the existing input is moved out of the way.
+        job = read(path / "job.json", {})
+        inputs = (2 * UPLOAD_MAX - usage(path / "inputs")[1] if job.get("edit") else
+                  2 * COOKIE_MAX if (job.get("download") or {}).get("cookies") else 0)
+        return max(0, inputs) + OUTPUT_MAX
+    return max(0, OUTPUT_MAX - usage(path / "output", path / "home", path / "run")[1])

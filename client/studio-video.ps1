@@ -28,6 +28,8 @@
   по имени картинки, длительности, качеству, дорисовке и варианту — смены промпта, seed, модели
   и содержимого картинки по ним не видно, скрипт об этом предупреждает. -Redo — сделать заново.
 
+  Принятые задания записываются в .studio-video-pending и опрашиваются при запуске с тем же
+  шлюзом и отпечатком. Окончательный отказ и три временных сбоя прерывают опрос.
   Если готовый ролик не удалось скачать или записать, задание остаётся у шлюза до истечения
   срока хранения (30 минут с готовности). Скрипт печатает URL для повторного GET с тем же ключом.
 
@@ -177,18 +179,23 @@ $releaseId = if ($ReleaseModel) { $ReleaseModel } else { $Model }
 $smoothText = if ($NoSmooth) { 'false' } else { 'true' }
 
 Add-Type -AssemblyName System.Net.Http
-$Http = New-Object Net.Http.HttpClient
+$handler = [Net.Http.HttpClientHandler]::new()
+$handler.AllowAutoRedirect = $false
+$Http = [Net.Http.HttpClient]::new($handler)
 $Http.Timeout = [TimeSpan]::FromSeconds($Timeout)
 $Http.DefaultRequestHeaders.Authorization = New-Object Net.Http.Headers.AuthenticationHeaderValue('Bearer', $Token)
 
 # Запрос к шлюзу: код ответа, тело байтами и текстом (UTF-8 — сами, без угадывания кодировки).
 # Ждём ответ кусочками по 250 мс: так Ctrl+C прерывает и долгий запрос.
 function Invoke-Gateway([string]$Method, [string]$Path, $Json = $null, $Form = $null, [string]$ImageFile = '',
-                        [switch]$Binary) {
+                        [string]$Digest = '', [switch]$Binary) {
     # Картинка читается до запроса: сбой чтения — не «шлюз недоступен». Не через if-выражение:
     # оно развернуло бы массив байтов в object[]
     $imageBytes = $null
-    if ($ImageFile) { $imageBytes = [IO.File]::ReadAllBytes($ImageFile) }
+    if ($ImageFile) { $imageBytes = Read-SourceImage $ImageFile }
+    if ($ImageFile -and ($imageBytes.Length -gt $MaxImage -or (Get-Sha256 $imageBytes) -ne $Digest)) {
+        throw 'исходник изменился после планирования — запустите пакет заново'
+    }
     $request = New-Object Net.Http.HttpRequestMessage -ArgumentList (New-Object Net.Http.HttpMethod $Method), "$Url$Path"
     $response = $null
     try {
@@ -305,7 +312,7 @@ function Remove-Video($Job) {
 function Send-Video($Job) {
     $form = [ordered]@{ model = $Model; seconds = $Seconds; quality = $Quality; smooth = $smoothText; seed = $Job.Seed }
     if ($Job.Prompt) { $form.prompt = $Job.Prompt }
-    return Invoke-Gateway 'POST' '/videos' -Form $form -ImageFile $Job.Image.FullName
+    return Invoke-Gateway 'POST' '/videos' -Form $form -ImageFile $Job.Image.FullName -Digest $Job.Digest
 }
 
 function Keep-CompletedVideo($Job, [string]$Why) {
@@ -319,9 +326,14 @@ function Keep-CompletedVideo($Job, [string]$Why) {
 # запросов ключа (rpm) уже на паре десятков роликов. $null — список не получен ($script:listError).
 function Get-Listing {
     $script:listError = ''
+    $script:listPermanent = $false
     try { $r = Invoke-Gateway 'GET' '/videos' }
     catch { $script:listError = "нет ответа: $($_.Exception.Message)"; return $null }
-    if ($r.Status -ne 200) { $script:listError = Get-FailText $r; return $null }
+    if ($r.Status -ne 200) {
+        $script:listError = Get-FailText $r
+        $script:listPermanent = $r.Status -lt 500 -and $r.Status -notin @(408, 425, 429)
+        return $null
+    }
     $obj = if ($r.Text.TrimStart().StartsWith('{')) { Read-Json $r.Text } else { $null }
     if ($obj.data -isnot [array]) {
         $script:listError = 'служба вернула неверный список заданий — повторю'
@@ -342,7 +354,7 @@ function Get-Listing {
 function Update-Video($Job, $Listing) {
     if ($null -eq $Listing) { Show-Detail $Job $script:listError; return $false }
     if (-not $Listing.ContainsKey($Job.Id)) {
-        Write-Warning "$(Get-Label $Job): служба не знает задание (перезапуск службы?)"
+        Write-Warning "$(Get-Label $Job): состояние задания $($Job.Id) неизвестно — служба его не вернула"
         $script:failed++
         return $true
     }
@@ -366,6 +378,7 @@ function Update-Video($Job, $Listing) {
         $why = if ($obj.error.message) { "$($obj.error.message)" } else { 'служба не назвала причину' }
         Write-Warning "$(Get-Label $Job): не вышел — $why"
         Remove-Video $Job
+        Remove-Receipt $Job
         $script:failed++
         return $true
     }
@@ -409,6 +422,7 @@ function Update-Video($Job, $Listing) {
         if ($ownPart) { try { [IO.File]::Delete("$path.part") } catch { } }
     }
     Remove-Video $Job
+    Remove-Receipt $Job
     $script:done++
     $from = if ($Job.Running) { $Job.Running } else { $Job.Sent }
     Write-Host "$(Get-Label $Job): готово за $(Format-Span ((Get-Date) - $from)) → $file"
@@ -445,6 +459,14 @@ if (-not @($rows | Where-Object { $_.Trim() }).Count) {
     Add-ManifestLine $header
 }
 $sha = [Security.Cryptography.SHA256]::Create()
+function Read-SourceImage([string]$File) {
+    $stream = [IO.File]::OpenRead($File)
+    try {
+        $reader = [IO.BinaryReader]::new($stream)
+        return ,($reader.ReadBytes($MaxImage + 1))
+    } finally { $stream.Dispose() }
+}
+
 function Get-Sha256([byte[]]$Bytes) { return ([BitConverter]::ToString($sha.ComputeHash($Bytes)) -replace '-', '').ToLowerInvariant() }
 
 # Файлы с точкой в начале имени («._IMG.jpg» macOS с флешки) — не картинки, как у Python-версии
@@ -490,7 +512,7 @@ foreach ($img in $images) {
     }
     # Отпечаток запроса (тот же у Python-версии): промпт — только свой; придуманный
     # службой и сохранённый автопромпт не входят, иначе повтор переделывал бы готовое
-    try { $imageBytes = [IO.File]::ReadAllBytes($img.FullName) }
+    try { $imageBytes = Read-SourceImage $img.FullName }
     catch {
         Write-Warning "$($img.Name): не удалось прочитать исходник — $($_.Exception.Message)"
         $failed += $Count
@@ -519,7 +541,7 @@ foreach ($img in $images) {
             continue
         }
         [void]$todo.Add([pscustomobject]@{ N = $todo.Count + 1; Image = $img; Base = $base; Variant = $k
-                                           Seed = $seedValue; Prompt = $text; Source = $source; Key = $key
+                                           Seed = $seedValue; Prompt = $text; Source = $source; Key = $key; Digest = $digest
                                            Id = ''; Detail = ''; Sent = $null; Running = $null; Tries = 0
                                            Unavailable = 0; Completed = $false })
         $added++
@@ -533,19 +555,67 @@ if ($legacySkipped) {
         'seed, модели или содержимого картинки по ним не видна; -Redo — сделать заново')
 }
 
+$receipts = Join-Path $Folder '.studio-video-pending'
+function Get-Receipt($Job) {
+    $id = Get-Sha256 ([Text.Encoding]::UTF8.GetBytes($Url + [char]10 + $Job.Key))
+    return Join-Path $receipts "$id.json"
+}
+
+function Save-Receipt($Job) {
+    [void][IO.Directory]::CreateDirectory($receipts)
+    $target = Get-Receipt $Job
+    $temp = Join-Path $receipts ([Guid]::NewGuid().ToString('N') + '.part')
+    try {
+        $entry = @{ id = $Job.Id; fingerprint = $Job.Key; gateway = $Url
+                    created = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+        [IO.File]::WriteAllText($temp, ($entry | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+        [IO.File]::Move($temp, $target)
+    } finally { [IO.File]::Delete($temp) }
+}
+
+function Remove-Receipt($Job) {
+    try { [IO.File]::Delete((Get-Receipt $Job)) }
+    catch { Write-Warning "$(Get-Label $Job): не удалось убрать квитанцию — $($_.Exception.Message)" }
+}
+
 $active = New-Object Collections.ArrayList
+$pending = New-Object Collections.ArrayList
+foreach ($job in $todo) {
+    $receipt = Get-Receipt $job
+    if (-not (Test-Path -LiteralPath $receipt)) { [void]$pending.Add($job); continue }
+    try { $entry = Read-Json ([IO.File]::ReadAllText($receipt)) } catch { $entry = $null }
+    if ($entry.fingerprint -cne $job.Key -or $entry.gateway -cne $Url -or
+        $entry.id -isnot [string] -or $entry.id -cnotmatch '^[A-Za-z0-9_-]{1,128}$' -or
+        ($entry.created -isnot [int] -and $entry.created -isnot [long] -and $entry.created -isnot [double])) {
+        Write-Warning "$(Get-Label $job): состояние принятого задания неизвестно, квитанция не читается"
+    } elseif ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $entry.created -lt 86400) {
+        $job.Id = $entry.id
+        $job.Sent = Get-Date
+        [void]$active.Add($job)
+        Write-Host "$(Get-Label $job): продолжаю опрос задания $($job.Id)"
+        continue
+    } else {
+        Write-Warning "$(Get-Label $job): истёк срок проверки задания $($entry.id)"
+        Remove-Receipt $job
+    }
+    $failed++
+}
+$planned = $todo
+$todo = $pending
 $autoSaved = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $next = 0
-$sent = 0
-$full = $false
+$sent = $active.Count
+$full = $active.Count -gt 0
+$script:listPermanent = $false
+$listFailures = 0
 $started = Get-Date
 try {
-    while ($next -lt $total -or $active.Count -gt 0) {
+    while ($next -lt $todo.Count -or $active.Count -gt 0) {
         $moved = $false
         $wait = $false
         if ($active.Count -eq 0) { $full = $false }    # своих в очереди нет — пробуем снова после паузы
         $before = $sent
-        while ($next -lt $total -and -not $full) {
+        while ($next -lt $todo.Count -and -not $full) {
             $job = $todo[$next]
             $r = $null
             $why = ''
@@ -569,11 +639,12 @@ try {
             $next++
             $moved = $true
             $obj = if ($r -and $r.Status -ge 200 -and $r.Status -lt 300) { Read-Json $r.Text } else { $null }
-            if ($obj -and $obj.id) {
+            if ($obj -and $obj.id -is [string] -and $obj.id -cmatch '^[A-Za-z0-9_-]{1,128}$') {
                 $job.Id = "$($obj.id)"
                 $job.Sent = Get-Date
                 [void]$active.Add($job)
                 $sent++
+                try { Save-Receipt $job } catch { throw "квитанция задания $($job.Id) не записалась: $($_.Exception.Message)" }
             } else {
                 if (-not $why) { $why = if ($r.Status -ge 300) { Get-FailText $r } else { 'в ответе службы нет id задания' } }
                 Write-Warning "$(Get-Label $job): не отправлен — $why"
@@ -582,6 +653,12 @@ try {
         }
         if ($sent -ne $before) { Write-Host "Отправлено $sent из $total" }
         $listing = if ($active.Count -gt 0) { Get-Listing } else { $null }
+        if ($active.Count -gt 0 -and $null -eq $listing) { $listFailures++ } else { $listFailures = 0 }
+        if ($script:listPermanent -or $listFailures -ge 3) {
+            Write-Warning "Опрос остановлен — $script:listError"
+            $failed += $active.Count + $todo.Count - $next
+            break
+        }
         foreach ($job in @($active)) {
             if (Update-Video $job $listing) {
                 [void]$active.Remove($job)
@@ -592,14 +669,11 @@ try {
         if ($wait -or (-not $moved -and ($active.Count -gt 0 -or $full))) { Start-Sleep -Seconds $PollSec }
     }
 } finally {
-    # Ctrl+C или ошибка: свои незавершённые задания — снять, чтобы служба не рендерила впустую
-    $unfinished = @($active | Where-Object { -not $_.Completed })
-    if ($unfinished.Count -gt 0) {
-        Write-Warning "Отменяю свои незавершённые задания: $($unfinished.Count)"
-        foreach ($job in $unfinished) { Remove-Video $job }
+    foreach ($job in $active) {
+        Write-Warning "$(Get-Label $job): задание $($job.Id) сохранено для повторного опроса"
     }
-    # Освобождение — в своём try: сетевой сбой не должен затереть исходную ошибку и итог
-    if ($KeepCard) { }
+    $unresolved = @($planned | Where-Object { $_.Id -and -not $_.Completed -and (Test-Path -LiteralPath (Get-Receipt $_)) })
+    if ($KeepCard -or $active.Count -gt 0 -or $unresolved.Count -gt 0) { }
     elseif ($sent -eq 0) { Write-Host 'Ничего не отправлено — карту не трогаю' }
     else {
         try {

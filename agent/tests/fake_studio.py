@@ -27,6 +27,7 @@ class FakeStudio:
         self.silent = False
         self.login: str | None = "owner"
         self.completions = False  # `welcome.completions`: студия принимает досланные завершения (§18)
+        self.completion_turn = False
         self.pending_asks = False  # `welcome.pending_asks`: и открытые карточки в том же кадре
         self.open_asks = False  # `welcome.open_asks`: и все открытые карточки ходов (`known`)
         self.links = []
@@ -64,6 +65,8 @@ class FakeStudio:
                 welcome["login"] = self.login
             if self.completions:
                 welcome["completions"] = True
+            if self.completion_turn:
+                welcome["completion_turn"] = True
             if self.pending_asks:
                 welcome["pending_asks"] = True
             if self.open_asks:

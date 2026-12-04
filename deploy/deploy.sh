@@ -141,11 +141,10 @@ done
 if [ "$NEW_SECRET" = 0 ] && ! "${SSH[@]}" "sudo grep -qs '^STUDIO_DATA_KEY=' /etc/studio/studio.env"; then
     NEW_SECRET=1        # первая установка или studio.env прежней студии (подпись сессии)
 fi
-args=()
+args=("--revision=$REV")
 installer=install.sh
 if [ "$RUNTIME" = docker ]; then
     installer=install-docker.sh
-    args+=("--revision=$REV")
     if [ "$PREPARE" = 1 ]; then args+=(--prepare-only); fi
     if [ "$REFRESH_BASE" = 1 ]; then args+=(--refresh-base); fi
 fi
@@ -191,7 +190,17 @@ if [ "$RUNTIME" = docker ]; then
 fi
 
 echo "==> снаружи через Apache: $URL/health"
-code=$(curl "${curl_tls[@]}" -sS -o /dev/null -m 15 -w '%{http_code}' "$URL/health") \
-    || die "не удалось проверить $URL/health"
-[ "$code" = 200 ] || die "$URL/health ответил ${code:-нет ответа}: vhost не подключён в apache2.conf или нет reload Apache"
+health=$(curl "${curl_tls[@]}" -fsS -m 15 "${URL%/}/health") || die "не удалось проверить $URL/health"
+printf '%s\n' "$health" | "$PYTHON" -c '
+import hashlib, json, sys
+revision, origin = sys.argv[1:]
+expected = hashlib.sha256(origin.rstrip("/").lower().encode()).hexdigest()[:16]
+try:
+    reply = json.load(sys.stdin)
+    if reply["status"] != "ok" or reply["revision"] != revision or reply["instance"] != expected:
+        raise ValueError
+except (KeyError, TypeError, ValueError):
+    sys.exit(1)
+print("Studio {} {} · {}".format(reply["version"], revision[:12], expected))
+' "$REV" "$URL" || die "$URL/health: ответила неожиданная ревизия или экземпляр"
 echo "==> готово: $URL/"

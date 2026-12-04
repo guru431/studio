@@ -497,7 +497,7 @@ def test_odd_bridge_answers_are_502_and_long_words_are_cut(studio, monkeypatch):
     r = studio.c.get(url(aid, "projects", ALPHA, "chats", A))
     assert (r.status_code, r.json()) == (200, {})
     assert studio.c.get(url(aid, "projects")).json() == {"items": []}
-    assert studio.c.get(url(aid, "projects", ALPHA, "chats")).json() == {"items": []}
+    assert studio.c.get(url(aid, "projects", ALPHA, "chats")).json() == {"items": [], "complete": False}
     answer.update(ok=True, data={"items": [{"pid": "../x", "name": "x"}, "x", {"pid": ALPHA, "name": "alpha"},
                                            {"pid": BETA, "name": "beta", "dir": "C:\\x\n"}]})
     assert studio.c.get(url(aid, "projects")).json() == {"items": [{"pid": ALPHA, "name": "alpha", "shared": False},

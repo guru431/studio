@@ -3,11 +3,12 @@ import re
 import sqlite3
 import unicodedata
 import uuid
-from urllib.parse import unquote
+from urllib.parse import unquote, urlencode
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.concurrency import iterate_in_threadpool
 
 import auth
 import chat_projects
@@ -38,6 +39,16 @@ class FolderIn(BaseModel):
     name: str = Field(max_length=NAME_MAX)
     parent: str | None = Field(None, max_length=64)
     reuse: bool = False
+
+
+class ImportFile(BaseModel):
+    path: str = Field(max_length=(DEPTH_MAX + 1) * (NAME_MAX + 1))
+    size: int = Field(ge=0)
+
+
+class ImportPreview(BaseModel):
+    parent: str | None = Field(None, max_length=64)
+    files: list[ImportFile] = Field(min_length=1, max_length=4000)
 
 
 class SelectionIn(BaseModel):
@@ -79,7 +90,7 @@ def _entry(pid: str, item_id: str):
     return row
 
 
-def _folder(pid: str, parent: str | None, *, mkdir=False) -> None:
+def _folder(pid: str, parent: str | None, *, mkdir=False) -> int:
     depth = 0
     while parent:
         row = _entry(pid, parent)
@@ -89,6 +100,7 @@ def _folder(pid: str, parent: str | None, *, mkdir=False) -> None:
         parent = row["parent_id"]
     if mkdir and depth >= DEPTH_MAX:
         raise _error(422, "invalid", "достигнут предел вложенности папок")
+    return depth
 
 
 def _touch_folder(pid, parent, when):
@@ -248,11 +260,32 @@ def _visible(uid, mid):
     return not closed or not (lock_policy.media_sections(uid, mid) & closed)
 
 
-def _readable(uid, author, mid):
-    return _visible(author, mid) and (uid == author or not state.DB.execute(
+def protected_media(author, mid):
+    return mid is not None and state.DB.execute(
         "SELECT 1 FROM (" + ATTACHED_MEDIA + ") WHERE media_id = ? AND user_id = ? AND protected_used = 1 LIMIT 1",
-        (mid, author)).fetchone())
+        (mid, author)).fetchone() is not None
 
+
+def _readable(uid, author, mid):
+    return _visible(author, mid) and (uid == author or not protected_media(author, mid))
+
+
+def member_preview(uid, pid):
+    entries = []
+
+    def visit(parent=None, prefix=""):
+        for row in _children(pid, parent):
+            name, mid = prefix + row["name"], row["media_id"]
+            if mid is None:
+                entries.append({"path": name + "/", "dir": True})
+                visit(row["id"], name + "/")
+            elif row["size"] is not None and _readable(uid, row["user_id"], mid):
+                entries.append({"path": name, "dir": False})
+
+    visit()
+    entries.extend({"path": _source_name(row["download_name"]), "dir": False, "from_chat": True}
+                   for row in _chat_files(uid, pid, limit=-1) if _visible(row["user_id"], row["id"]))
+    return entries
 
 def _folder_totals(uid, pid, parent, children):
     totals = {row["id"]: {"size": 0, "files": 0, "folders": 0} for row in children if row["media_id"] is None}
@@ -386,6 +419,50 @@ async def mkdir(pid: str, body: FolderIn, request: Request):
         if row is not None:
             return {"id": row["id"]}
     return _insert(uid, pid, body.parent, name)
+
+
+@router.post("/import-preview")
+async def import_preview(pid: str, body: ImportPreview, request: Request):
+    uid = request.state.user.id
+    chat_projects.access(uid, pid, write=True)
+    depth = _folder(pid, body.parent)
+    children = {}
+    planned = {}
+    results = []
+    for file in body.files:
+        try:
+            parts = [_name(part).casefold() for part in file.path.split("/")]
+        except HTTPException:
+            results.append("invalid")
+            continue
+        if len(parts) < 2 or depth + len(parts) - 1 > DEPTH_MAX:
+            results.append("invalid")
+            continue
+        if file.size > UPLOAD_MAX:
+            results.append("too_large")
+            continue
+        parent = body.parent
+        existing = True
+        issue = None
+        for index, name in enumerate(parts):
+            final = index == len(parts) - 1
+            key = tuple(parts[:index + 1])
+            if existing and parent not in children:
+                children[parent] = {row["name_key"]: row for row in _children(pid, parent)}
+            row = children[parent].get(name) if existing else None
+            if row is not None and (final or row["media_id"] is not None):
+                issue = "exists"
+                break
+            if key in planned and (final or planned[key]):
+                issue = "exists"
+                break
+            existing = row is not None
+            parent = row["id"] if existing else None
+        if issue is None:
+            for index in range(len(parts)):
+                planned[tuple(parts[:index + 1])] = index == len(parts) - 1
+        results.append(issue)
+    return {"issues": results}
 
 
 @router.post("/upload", status_code=201)
@@ -534,9 +611,7 @@ async def preview(pid: str, item_id: str, request: Request, page: int | None = Q
     if source:
         return await my_files.local_source(author, mid)
     kind = _preview_kind(name, mime)
-    if kind in ("html", "svg") and state.DB.execute(
-        "SELECT 1 FROM (" + ATTACHED_MEDIA + ") WHERE media_id = ? AND user_id = ? AND protected_used = 1 LIMIT 1",
-        (mid, author)).fetchone():
+    if kind in ("html", "svg") and protected_media(author, mid):
         raise _error(409, "protected", my_files.PROTECTED)
     return await my_files.local_preview(author, mid, name, kind=kind, page=page)
 
@@ -547,24 +622,33 @@ async def content(pid: str, item_id: str, request: Request):
     return await media.serve(author, mid, request, filename=name, cache="no-store")
 
 
-def _append_archive_rows(uid, pid, entries, rows, prefix=""):
+def _archive_asset(assets, row, mid):
+    author = row["user_id"]
+    if protected_media(author, mid):
+        raise _error(409, "protected", "в архиве есть файлы диалогов с защищённым источником")
+    file = state.CFG.media_dir / row["rel_path"]
+    assets[file] = (author, mid)
+    return file
+
+
+def _append_archive_rows(uid, pid, entries, assets, rows, prefix=""):
     for row in rows:
         name = prefix + row["name"]
         mid = row["media_id"]
         if mid is None:
             entries.append((name + "/", None, row["created"]))
-            _append_archive_rows(uid, pid, entries, _children(pid, row["id"]), name + "/")
+            _append_archive_rows(uid, pid, entries, assets, _children(pid, row["id"]), name + "/")
         else:
             lock_policy.require_media(row["user_id"], mid)
             if _readable(uid, row["user_id"], mid):
-                entries.append((name, state.CFG.media_dir / row["rel_path"], row["created"]))
+                entries.append((name, _archive_asset(assets, row, mid), row["created"]))
 
 
-def _archive_entries(uid, pid, parent):
+def _archive_entries(uid, pid, parent, assets):
     entries = []
     if parent != CHAT_FILES:
         _folder(pid, parent)
-        _append_archive_rows(uid, pid, entries, _children(pid, parent))
+        _append_archive_rows(uid, pid, entries, assets, _children(pid, parent))
     if parent is None or parent == CHAT_FILES:
         rows = _chat_files(uid, pid, limit=-1)
         if any(row["protected"] for row in rows):
@@ -577,14 +661,16 @@ def _archive_entries(uid, pid, parent):
         safe = [{"download_name": _source_name(row["download_name"])} for row in rows]
         for name, row in zip(media._entry_names(safe), rows):
             lock_policy.require_media(row["user_id"], row["id"])
-            entries.append((prefix + name, state.CFG.media_dir / row["rel_path"], row["created"]))
+            entries.append((prefix + name, _archive_asset(assets, row, row["id"]), row["created"]))
     return entries
 
 
 @router.get("/zip")
-async def download_zip(pid: str, request: Request, parent: str | None = None, item: list[str] | None = Query(default=None)):
+async def download_zip(pid: str, request: Request, parent: str | None = None,
+                       item: list[str] | None = Query(default=None), check: bool = False):
     uid = request.state.user.id
     project = chat_projects.access(uid, pid)
+    assets = {}
     if item:
         entries = []
         if parent == CHAT_FILES:
@@ -598,13 +684,30 @@ async def download_zip(pid: str, request: Request, parent: str | None = None, it
             chosen = [rows[key] for key in selection]
             for name, row in zip(media._entry_names(chosen), chosen, strict=True):
                 lock_policy.require_media(row["user_id"], row["id"])
-                entries.append((name, state.CFG.media_dir / row["rel_path"], row["created"]))
+                entries.append((name, _archive_asset(assets, row, row["id"]), row["created"]))
         else:
-            _append_archive_rows(uid, pid, entries, _selection(pid, item))
+            _append_archive_rows(uid, pid, entries, assets, _selection(pid, item))
         title = project["name"]
     else:
-        entries = _archive_entries(uid, pid, parent)
+        entries = _archive_entries(uid, pid, parent, assets)
         title = _entry(pid, parent)["name"] if parent and parent != CHAT_FILES else project["name"]
-    return StreamingResponse(media._zip(entries, media.user_zone(uid)), media_type="application/zip",
+    if check:
+        query = urlencode([(key, value) for key, value in request.query_params.multi_items() if key != "check"])
+        return {"url": request.url.path + ("?" + query if query else "")}
+
+    async def stream():
+        chunks = media._zip_chunks(entries, media.user_zone(uid))
+        try:
+            async for file, block in iterate_in_threadpool(chunks):
+                if auth.session_user(request.cookies.get(auth.COOKIE), renew=False) is None:
+                    raise media.StorageError("доступ к файлу архива изменился")
+                chat_projects.access(uid, pid)
+                if file is not None and protected_media(*assets[file]):
+                    raise media.StorageError("доступ к файлу архива изменился")
+                yield block
+        finally:
+            chunks.close()
+
+    return StreamingResponse(stream(), media_type="application/zip",
                              headers={"Content-Disposition": media.disposition(_source_name(title) + ".zip"),
                                       "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})

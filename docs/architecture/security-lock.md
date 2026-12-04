@@ -136,20 +136,20 @@
 - `POST /api/me/emergency {password, agents}` — все сессии, все ссылки «Поделиться» (и на чаты своих компьютеров),
   все ссылки на файлы «Моих файлов» (`file_links`; уже открытый по ссылке файл закрывается на следующем запросе
   `/f/file` — строка ссылки проверяется на каждый запрос),
-  всегда — выдачи проектов своих компьютеров (`project_access.granted`, `project_access.drop`,
+  всегда — выдачи проектов своих чатов (`chat_projects.revoke_all`) и компьютеров (`project_access.granted`, `project_access.drop`,
   `project_access.wake`), push/ntfy (и шаблон `ntfy_settings`), по выбору — отзыв компьютеров (DELETE agents,
   `bridge.record('revoke')`, `bridge.drop`).
 - `GET /api/me/access` — «Доступы и ссылки»: выдачи проектов компьютеров учётки (участник, компьютер, проект; имя
   проекта — фоновой просьбой `projects` к мосту не дольше `account.ACCESS_NAMES_SEC`, иначе null; `missing` — папки
-  нет) и её ссылки «Поделиться» (срок, открытия, неверные PIN, куда перейти — `chat_id` или `computer_id`/`project`/
+  нет), выдачи проектов чата (`chat_members`) и ссылки «Поделиться» (срок, открытия, неверные PIN, куда перейти — `chat_id` или `computer_id`/`project`/
   `session_id`; без адреса ссылки) и `file_links` — число действующих ссылок на файлы (`account._file_links`; сами
   ссылки с «Отозвать» — в «Моих файлах», страница ведёт туда). Адрес — только по «Копировать ссылку»: `GET /api/me/access/shares/<id>/link`
   (`account.share_link`) расшифровывает `token_enc` лишь владельцу живой ссылки (чужая или истёкшая — 404, сменили
   ключ данных — 409 `share_key`), ответ `no-store`, в журнал ничего. Отзыв одной —
   `DELETE /api/me/access/members/<компьютер>/<проект>/<участник>` (`project_access.revoke`, без моста) и
-  `DELETE /api/me/access/shares/<id>`; `DELETE /api/me/access` — «Отозвать всё» (`project_access.revoke_all`, все
+  `DELETE /api/me/access/shares/<id>`. `DELETE /api/me/access` — «Отозвать всё» для проектов чата и компьютеров. Все
   ссылки «Поделиться» — `share_revoke` с `detail` all, все ссылки на файлы — `file_link_revoke` с `detail` all;
-  ответ `{members, shares, file_links}`). Чужие строки не видны и не отзываются (404 / 204 без изменений).
+  ответ `{members, shares, file_links}`. Чужие строки не видны и не отзываются (404 / 204 без изменений).
   Участник сам покидает совместные проекты чужого компьютера — `DELETE /api/me/access/shared/<компьютер>`
   (`project_access.leave`, без моста; «Покинуть» в «Настройки → Агенты → Компьютеры»): его выдачи этого компьютера
   со вкладками и местом — прочь, ему `project_leave`, владельцу — строка `member_remove` истории подключений с

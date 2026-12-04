@@ -161,10 +161,10 @@ class DeepSeekRunner(acp.AcpRunner):
                             "defaults": _plain(self.catalog["defaults"])}
         return ready
 
-    async def chats(self, project):
+    async def chat_listing(self, project):
         token = _LIST.set(True)  # процесс списка запускается здесь и живёт до `close()` — без наложения
         try:
-            items = await super().chats(project)
+            items, complete = await super().chat_listing(project)
         finally:
             _LIST.reset(token)
         # `session/list` DSH даёт только id и cwd: название и время — из файлов сессий (только чтение)
@@ -177,7 +177,7 @@ class DeepSeekRunner(acp.AcpRunner):
                 item["title"] = item["title"] or info.get("title", "")[:200]
                 item["created"] = item["created"] or info.get("created")
                 item["modified"] = item["modified"] or info.get("modified")
-        return items
+        return items, complete
 
     def _overviews(self, project, targets):
         """Название, создание и изменение сессий по файлам; разобранное живёт до смены ревизии файла."""

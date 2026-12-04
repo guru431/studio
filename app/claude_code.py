@@ -1085,8 +1085,10 @@ async def chats(aid: int, pid: str, request: Request):
     refresh = request.query_params.get("refresh") == "true" or request.headers.get('x-studio-refresh') == 'true'
     data = await ask(request, aid, "chats", project=pid, refresh=refresh)
     found = data.get("items")
+    complete = isinstance(found, list) and data.get("complete") is not False
     marks = {r["session_id"]: r for r in state.DB.execute(
-        "SELECT project, session_id, state, created, updated, engine, origin FROM code_chats WHERE agent_id = ? AND user_id = ? AND project = ?",
+        "SELECT project, session_id, state, created, updated, engine, origin, new_draft FROM code_chats"
+        " WHERE agent_id = ? AND user_id = ? AND project = ?",
         (aid, agent["user_id"], pid))}
     items, seen = [], set()
     for i in (found if isinstance(found, list) else []):
@@ -1094,12 +1096,15 @@ async def chats(aid: int, pid: str, request: Request):
         if (not isinstance(i, dict) or not isinstance(i.get("chat"), str) or not bridge.UUID.fullmatch(i["chat"])
                 or i["chat"] in seen):
             continue
-        seen.add(i["chat"])
         mark = marks.get(i["chat"])
         title = i.get("title")
         engine = i.get("engine", "claude")
         if engine not in ACCESS:
             continue
+        seen.add(i["chat"])
+        if mark is not None and mark["new_draft"]:
+            state.DB.execute("UPDATE code_chats SET new_draft = 0 WHERE agent_id = ? AND project = ? AND session_id = ?",
+                             (aid, pid, i["chat"]))
         items.append({"chat": i["chat"], "engine": mark["engine"] if mark is not None else engine,
                       "title": title if isinstance(title, str) else None,
                       "created": _time(i.get("created")), "modified": _time(i.get("modified")),
@@ -1109,10 +1114,12 @@ async def chats(aid: int, pid: str, request: Request):
                       **({"queue_paused": True} if i.get("running") and i.get("queue_paused") is True else {})})
     for chat, mark in marks.items():
         if chat not in seen and mark["project"] == pid and mark["state"] == "open":
+            empty = mark["new_draft"] and complete
             items.append({"chat": chat, "engine": mark["engine"], "title": None, "created": mark["created"], "modified": mark["updated"],
-                          "origin": "studio", "state": mark["state"], "running": False, "asking": False, "empty": True})
+                          "origin": "studio", "state": mark["state"], "running": False, "asking": False,
+                          **({"empty": True} if empty else {"unknown": True})})
     items.sort(key=lambda i: (i["state"] == "closed", -(i["modified"] or 0)))
-    return {"items": items, **({"complete": False} if data.get("complete") is False else {})}
+    return {"items": items, **({"complete": False} if not complete else {})}
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats")
@@ -1134,8 +1141,9 @@ async def new_chat(aid: int, pid: str, request: Request):
         recent.popleft()
     if len(recent) >= NEW_CHATS_PER_MIN:
         raise _refuse(429, "too_many", TOO_MANY)
-    state.DB.execute("INSERT INTO code_chats(user_id, agent_id, project, session_id, state, created, updated, engine, origin)"
-                     " VALUES (?, ?, ?, ?, 'open', ?, ?, ?, 'studio')", (agent["user_id"], aid, pid, chat, now, now, engine))
+    state.DB.execute("INSERT INTO code_chats(user_id, agent_id, project, session_id, state, created, updated, engine,"
+                     " origin, new_draft) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, 'studio', 1)",
+                     (agent["user_id"], aid, pid, chat, now, now, engine))
     recent.append(now)  # Между проверкой лимита и INSERT нет await; отказ БД не расходует лимит.
     _event(request, agent, "session_start")
     return JSONResponse({"chat": chat, "engine": engine}, status_code=201)
@@ -1496,12 +1504,14 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
                                                 **({"mode": "queue"} if body.mode == "queue" else {}),
                                                 **({"attachments": attachments} if attachments else {}),
                                                 **({"images": images} if images else {}))))
+    state.DB.execute("UPDATE code_chats SET new_draft = 0 WHERE agent_id = ? AND project = ? AND session_id = ?",
+                     (aid, pid, chat))
     # Push хода — начавшему его участнику; не принят — прежний адресат идущего хода.
     member = request.state.user.id if agent["user_id"] != request.state.user.id else None
     initiator_back = bridge.initiated(aid, chat, member)
     # до просьбы, как `initiated`: зеркало после хода — той же сессией; ход участника зеркала не трогает;
     # не принят — запись идущего хода остаётся какой была
-    owner_back = bridge.owner_turn(aid, chat, request if member is None else None)
+    owner_back, owner_accepted = bridge.owner_turn(aid, chat, pid, request if member is None else None)
     # до просьбы, как `_watched`; окно, начавшее ход, читает этот поток — оно смотрит чат (`bridge.windows`)
     q = bridge.watch(aid, chat, bridge.tag(request.state.digest), request.state.user.id, _window(request))
     try:
@@ -1521,6 +1531,7 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
         raise
     log.info("пользователь %d: компьютер %d — ход", request.state.user.id, aid)
     turn_id = data.get("turn")
+    owner_accepted(turn_id)
     return _Watch(aid, chat, q, request.state.digest,
                   first=("turn", {"turn": turn_id if isinstance(turn_id, str) else None}), pid=pid)
 

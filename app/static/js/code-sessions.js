@@ -119,7 +119,7 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
 
   /** Открытые строки без хода и вопроса — их можно закрыть пачкой. */
   function idle(chat) {
-    return chat.state !== 'closed' && !chat.running && !chat.asking && !exclude.has(chat.chat);
+    return chat.state !== 'closed' && !chat.unknown && !chat.running && !chat.asking && !exclude.has(chat.chat);
   }
 
   const tidyEmpty = button('', { class: 'btn btn-sm', id: 'code-close-empty', hidden: true },

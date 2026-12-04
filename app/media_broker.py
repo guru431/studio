@@ -129,10 +129,11 @@ async def socks_proxy(reader, writer, proxy, host, port):
 
 
 class Broker:
-    def __init__(self, socket, policy):
+    def __init__(self, socket, policy, *, job_allowed=None):
         self.socket, self.policy = socket, policy
         self.server = None
         self.clients = set()
+        self.job_allowed = job_allowed
 
     async def start(self):
         self.server = await asyncio.start_unix_server(self.accept, path=self.socket, limit=HEADERS)
@@ -159,6 +160,10 @@ class Broker:
                 # The worker identifies the job before any HTTP bytes. Only its own control
                 # connection may request service configuration for the running job.
                 mode, token = identity[0], identity[1:]
+                if mode == "A" and self.job_allowed is not None:
+                    writer.write(b"1" if self.job_allowed(token) else b"0")
+                    await writer.drain()
+                    return
                 allowed, proxy, service = self.policy(token)
                 if mode == "C":
                     writer.write(json.dumps(service).encode("ascii"))
@@ -178,6 +183,7 @@ class Broker:
                     raise ValueError("proxy scheme")
                 if allowed is not None and (host, port) not in allowed:
                     raise ValueError("service")
+                self.policy(token)
                 if proxy:
                     ip = (await addresses(host, port, public=True))[0]
                     upstream_reader, upstream_writer = await via_proxy(proxy, ip, port)

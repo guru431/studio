@@ -113,6 +113,7 @@ class FakeVideos:
         self.busy_posts = set(busy_posts)    # номера попыток POST, на которые 429
         self.unavailable = unavailable       # столько первых попыток POST — 503
         self.first_listing = first_listing
+        self.list_status = 200
         self.empty_reads = empty_reads
         self.remove_after_post = remove_after_post
         self.reject_posts = reject_posts     # все создания — 400
@@ -179,6 +180,8 @@ class FakeVideos:
                 with fake.lock:
                     fake.log.append(("GET", self.path))
                     if self.path == "/slot/videos":
+                        if fake.list_status != 200:
+                            return self.reply(fake.list_status, {})
                         if fake.first_listing is not None:
                             broken, fake.first_listing = fake.first_listing, None
                             return self.reply(200, broken)
@@ -247,6 +250,22 @@ def manifest_rows(folder):
     lines = (folder / "video-manifest.tsv").read_text(encoding="utf-8-sig").splitlines()
     assert lines[0].split("\t") == HEADER
     return [dict(zip(HEADER, line.split("\t"))) for line in lines[1:]]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_accepted_video_resumes_after_polling_loses_authorization(runner, service, tmp_path):
+    (tmp_path / "source.png").write_bytes(b"test image")
+    fake = service()
+    fake.list_status = 401
+    run_script(runner, fake, tmp_path, code=3)
+    receipts = list((tmp_path / ".studio-video-pending").glob("*.json"))
+    assert len(receipts) == 1 and "test-key" not in receipts[0].read_text(encoding="utf-8-sig")
+    assert len(fake.jobs) == 1 and fake.post_attempts == 1
+    fake.list_status = 200
+    run_script(runner, fake, tmp_path)
+    assert fake.post_attempts == 1 and len(manifest_rows(tmp_path)) == 1
+    assert not list((tmp_path / ".studio-video-pending").glob("*.json"))
 
 
 def fingerprint(image, prompt="", seed=None, seconds=5, quality="standard", smooth="true", variant=1, model=MODEL):

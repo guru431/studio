@@ -13,12 +13,16 @@ export function uploadProjectFile(url, file, name, parent, signal) {
 }
 
 /** Последовательно сохраняем дерево выбора, создавая каждую родительскую папку один раз. */
-export async function uploadFileTree(files, { root, directory, ensureFolder, upload, signal }) {
+export async function uploadFileTree(files, { root, directory, ensureFolder, upload, signal, report }) {
   const folders = new Map();
   const failures = [];
   for (const file of files) {
-    if (signal.aborted) break;
     const path = directory ? file.webkitRelativePath || file.name : file.name;
+    if (signal.aborted) {
+      report?.unsent.push(path);
+      continue;
+    }
+    let sending = false;
     try {
       const parts = path.split('/');
       if (directory && parts.length < 2) throw new Error(tr("Браузер не передал путь к файлу в папке"));
@@ -30,9 +34,20 @@ export async function uploadFileTree(files, { root, directory, ensureFolder, upl
         if (!folders.has(prefix)) folders.set(prefix, ensureFolder(parent, part));
         parent = await folders.get(prefix);
       }
+      if (signal.aborted) {
+        report?.unsent.push(path);
+        continue;
+      }
+      sending = true;
       await upload(parent, name, file);
+      report?.saved.push(path);
     } catch (err) {
-      failures.push(`${path} — ${words(err)}`);
+      if (signal.aborted && report) (sending ? report.pending : report.unsent).push(path);
+      else {
+        const reason = `${path} — ${words(err)}`;
+        failures.push(reason);
+        report?.failed.push(reason);
+      }
     }
   }
   return failures;

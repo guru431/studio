@@ -23,7 +23,6 @@ YTDLP = "Downloading_from_YouTube_v21.sh"
 FFMPEG = "FFmpeg_Converter_run_v21.sh"
 MAX_RUNTIME = 4 * 3600
 MAX_RESULTS = 12000
-SOFT_DISK_LIMIT = 2 * spool.UPLOAD_MAX
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 PERCENT = re.compile(r"^\s*\[(?:download|[# -]+)\]\s*(\d{1,3}(?:\.\d+)?)\s*%")
 BASE_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
@@ -190,6 +189,23 @@ async def job_services(path):
         writer.close()
 
 
+async def job_allowed(path):
+    """True for an active owner, False for a revoked job, None while Studio is offline."""
+    writer = None
+    try:
+        async with asyncio.timeout(3):
+            reader, writer = await asyncio.open_unix_connection(path.parent / "egress.sock")
+            writer.write(b"A" + path.name.encode("ascii"))
+            await writer.drain()
+            answer = await reader.readexactly(1)
+            return answer == b"1"
+    except (OSError, EOFError, TimeoutError):
+        return None
+    finally:
+        if writer is not None:
+            writer.close()
+
+
 def output_paths(path):
     output = path / "output"
     return sorted((file for file in spool.files(output)
@@ -198,13 +214,8 @@ def output_paths(path):
                    and not file.name.endswith((".part", ".ytdl", ".tmp", ".part-frag"))), key=str)
 
 
-def resource_usage(path):
-    files = 0
-    size = 0
-    for file in spool.files(path / "output"):
-        files += 1
-        size += file.stat().st_size
-    return files, size
+class DiskBudgetExceeded(OSError):
+    pass
 
 
 def seed_output(path, job):
@@ -221,14 +232,21 @@ def seed_output(path, job):
     if not candidates:
         return
     old = max(candidates)[1]
+    pending = spool.OUTPUT_MAX
     for file in spool.files(old / "output"):
         if not file.resolve().is_relative_to(old / "output"):
             continue
         target = path / "output" / file.relative_to(old / "output")
+        if file.name.endswith((".part", ".ytdl", ".tmp")):
+            continue
+        size = file.stat().st_size
+        pending -= size
+        if pending < 0 or shutil.disk_usage(path).free < spool.DISK_FLOOR + size:
+            raise DiskBudgetExceeded()
         target.parent.mkdir(parents=True, exist_ok=True)
         if file.name.startswith(".") and file.suffix == ".ffconv":
             target.write_bytes(file.read_bytes().replace(os.fsencode(old) + b"/", os.fsencode(path) + b"/"))
-        elif not file.name.endswith((".part", ".ytdl", ".tmp")):
+        else:
             shutil.copyfile(file, target)
 
 
@@ -300,10 +318,11 @@ class Job:
                 elif time.monotonic() >= next_check:
                     next_check = time.monotonic() + 1
                     try:
-                        files, size = await asyncio.to_thread(resource_usage, self.path)
+                        files, size = await asyncio.to_thread(
+                            spool.usage, self.path / "output", self.path / "home", self.path / "run")
                     except FileNotFoundError:
                         continue
-                    if files > MAX_RESULTS or size > spool.OUTPUT_MAX or shutil.disk_usage(self.path).free < SOFT_DISK_LIMIT:
+                    if files > MAX_RESULTS or size > spool.OUTPUT_MAX or shutil.disk_usage(self.path).free < spool.DISK_FLOOR:
                         reason = "size"
                 if reason:
                     break
@@ -361,6 +380,8 @@ class Job:
                         break
                     self.status["progress"] = (index + 1) * 100 / len(commands)
                     self.save()
+        except DiskBudgetExceeded:
+            reason = "size"
         except (OSError, ValueError, subprocess.SubprocessError):
             failed, reason = True, "worker"
         finally:
@@ -428,10 +449,15 @@ async def main():
             if task is None:
                 reap(root)
                 if env["ready"]:
-                    queued = [path for path in spool.jobs(root) if spool.status(path).get("state") == "queued"]
+                    queued = [path for path in spool.jobs(root) if spool.status(path).get("state") == "queued"
+                              and not (path / "cancel").exists()]
                     if queued:
                         selected = min(queued, key=lambda path: (path / "status.json").stat().st_mtime)
-                        task = asyncio.create_task(Job(selected, spool.read(selected / "job.json")).process())
+                        verdict = await job_allowed(selected)
+                        if verdict is True and not (selected / "cancel").exists():
+                            task = asyncio.create_task(Job(selected, spool.read(selected / "job.json")).process())
+                        elif verdict is False and selected.exists():
+                            (selected / "cancel").touch()
             spool.write(root / "worker.json", {**env, "seen": time.time()})
             await asyncio.sleep(1)
     finally:

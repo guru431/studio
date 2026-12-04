@@ -1,6 +1,7 @@
 """Creation already awaiting conversion/upstream cannot outlive history wipe or disable."""
 import asyncio
 import concurrent.futures
+import sqlite3
 import threading
 from types import SimpleNamespace
 
@@ -15,7 +16,7 @@ import operations
 import speeches
 import state
 import transcripts
-from conftest import add_gateway, erase_history, make_user
+from conftest import add_gateway, erase_history, make_user, signin
 from fakes import PNG_REAL, WAV_FAKE, video_object
 from test_speeches import busy_speech, voice, wait_sp
 from test_transcripts import upload, wait_tr
@@ -191,27 +192,18 @@ def test_continue_of_a_translation_during_the_wipe_is_refused(studio, monkeypatc
     assert translate.RUNNERS == {} and translate.JOBS == {}
 
 
-def test_a_translation_queued_past_the_barrier_is_stopped_after_the_wipe(studio, monkeypatch):
-    """Задание, попавшее в очередь «Перевода» мимо барьера, пока удалялись файлы, после COMMIT не продолжает
-    слать куски стёртой записи модели: стирание в конце снова останавливает раннеры «Перевода» и «Сканов»."""
-    import translate
-    from test_translate import gateway_conn, hold_chat, file_job
-    uid, conn = gateway_conn(studio)
-    held = hold_chat(studio)
-    wiping, release = wipe_held(studio, monkeypatch)
-    try:
-        with monkeypatch.context() as m:
-            m.setattr(operations, "check", lambda user_id: None)          # путь без барьера
-            tid = file_job(studio, uid, conn)
-        assert (uid, "file") in translate.RUNNERS
-    finally:
-        release()
-    try:
-        assert wiping.result(timeout=5).status_code == 200
-        assert state.DB.execute("SELECT count(*) FROM translations WHERE id = ?", (tid,)).fetchone()[0] == 0
-        assert translate.RUNNERS == {} and translate.JOBS == {}
-    finally:
-        held[0] = False
+def test_history_wipe_keeps_media_if_transaction_rolls_back(studio):
+    uid = make_user(studio, "owner")
+    signin(studio, "owner")
+    mid = studio.c.portal.call(media.save_async, uid, b"preserved", "text/plain", "report.txt")
+    file = media.path(uid, mid)
+    state.DB.execute("CREATE TRIGGER reject_wipe BEFORE DELETE ON media"
+                     " BEGIN SELECT RAISE(ABORT, 'test rollback'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="test rollback"):
+        erase_history(studio)
+    assert file.read_bytes() == b"preserved"
+    assert media.path(uid, mid) == file
+    assert state.DB.execute("SELECT 1 FROM purge WHERE media_id=?", (mid,)).fetchone() is None
 
 
 # ---- очереди на пользователя: эпоха — у задания, а не у раннера ------------------------

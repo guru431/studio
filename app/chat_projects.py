@@ -163,17 +163,47 @@ async def grant(pid: str, body: MemberIn, request: Request):
     _member_owner(request, pid)
     uid = request.state.user.id
     operations.check(uid)
-    identity = body.login.strip().lower()
-    recipients = state.DB.execute("SELECT id FROM users WHERE (login = ? OR email = ?) AND disabled = 0",
-                                  (identity, identity)).fetchall()
-    if len(recipients) != 1 or recipients[0]["id"] == uid:
-        raise HTTPException(404, {"code": "gone", "message": "пользователь не найден"})
-    member_id = recipients[0]["id"]
+    member_id = _recipient(uid, body.login)
     if not state.DB.execute("INSERT INTO chat_project_members(project_id, user_id, role) VALUES (?, ?, ?)"
                             " ON CONFLICT(project_id, user_id) DO NOTHING", (pid, member_id, body.role)).rowcount:
         raise HTTPException(409, {"code": "conflict", "message": "пользователю уже открыт доступ"})
     _access_log(request, "add")
     return {"id": member_id}
+
+
+def _recipient(uid, login):
+    identity = login.strip().lower()
+    recipients = state.DB.execute("SELECT id FROM users WHERE (login = ? OR email = ?) AND disabled = 0",
+                                  (identity, identity)).fetchall()
+    if len(recipients) != 1 or recipients[0]["id"] == uid:
+        raise HTTPException(404, {"code": "gone", "message": "пользователь не найден"})
+    return recipients[0]["id"]
+
+
+DIALOG_WRITABLE = "(c.user_id = :uid AND (p.user_id = :uid OR p.role = 'editor'))"
+DIALOG_VISIBLE = "c.deleted IS NULL AND (writable OR c.protected_used = 0)"
+
+
+@router.post("/{pid}/members/preview")
+async def member_preview(pid: str, body: MemberIn, request: Request):
+    _member_owner(request, pid)
+    member = _recipient(request.state.user.id, body.login)
+    dialogs = state.DB.execute(
+        "WITH p AS (SELECT id, user_id, :role AS role FROM chat_projects WHERE id = :pid)"
+        f" SELECT c.title, {DIALOG_WRITABLE} AS writable FROM p JOIN chats c ON c.project_id = p.id"
+        f" WHERE {DIALOG_VISIBLE} ORDER BY c.updated DESC, c.rowid DESC",
+        {"pid": pid, "uid": member, "role": body.role})
+    import chat_project_files
+    return {"dialogs": [dict(row) for row in dialogs], "files": chat_project_files.member_preview(member, pid),
+            "write": body.role == "editor"}
+
+
+def revoke_all(uid):
+    state.DB.execute("DELETE FROM chat_project_pins WHERE (project_id, user_id) IN ("
+                     " SELECT m.project_id, m.user_id FROM chat_project_members m JOIN chat_projects p"
+                     " ON p.id = m.project_id WHERE p.user_id = ?)", (uid,))
+    return state.DB.execute("DELETE FROM chat_project_members WHERE project_id IN"
+                            " (SELECT id FROM chat_projects WHERE user_id = ?)", (uid,)).rowcount
 
 
 @router.patch("/{pid}/members/{member_id}", status_code=204)

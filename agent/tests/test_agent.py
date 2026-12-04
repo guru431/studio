@@ -676,7 +676,8 @@ async def test_rename_and_delete_claude_session_with_the_sdk(agent, root, monkey
     for title in ("", " с пробелом", "a\nb", "x" * 201, None):
         assert (await agent.handle(req("chat_rename", project=pid, chat=CHAT, title=title)))[0]["code"] == "invalid"
     listed = []
-    agent.opencode = SimpleNamespace(catalog={"models": []}, live=lambda: {}, chats=AsyncMock(side_effect=lambda _: listed))
+    agent.opencode = SimpleNamespace(catalog={"models": []}, live=lambda: {},
+                                     chat_listing=AsyncMock(side_effect=lambda _: (listed, True)))
     res = (await agent.handle(req("chat_delete", engine="opencode", project=pid, chat=CHAT)))[0]
     assert res["code"] == "not_found"                     # «Новый чат» без хода: студия уберёт свою строку
     listed.append({"chat": CHAT})
@@ -708,7 +709,7 @@ async def test_opencode_routes_use_its_catalog_and_share_the_turn_limit(agent, r
     backend = SimpleNamespace(models=[{"id": model, "label": "OpenCode"}], efforts=["default", "high"],
                               catalog={"version": "2.2.4", "models": [{"id": model, "label": "OpenCode"}],
                                        "efforts": ["default", "high"]},
-                              chats=AsyncMock(return_value=[{"chat": CHAT, "engine": "opencode"}]),
+                              chat_listing=AsyncMock(return_value=([{"chat": CHAT, "engine": "opencode"}], True)),
                               history=AsyncMock(return_value={"messages": []}),
                               state=AsyncMock(return_value={"settings": {"model": model}}),
                               live=Mock(return_value={}), activity=Mock(return_value=[]), start=Mock(return_value="turn-id"),
@@ -753,6 +754,7 @@ def deepseek_backend(model="[\"deepseek-official\",\"deepseek-v4\"]", **extra):
                "defaults": {"model": model, "effort": None}, "settings": {"applied": [], "skipped": []}}
     return SimpleNamespace(models=catalog["models"], efforts=catalog["efforts"], catalog=catalog,
                            chats=AsyncMock(return_value=[{"chat": CHAT, "engine": "deepseek"}]),
+                           chat_listing=AsyncMock(return_value=([{"chat": CHAT, "engine": "deepseek"}], True)),
                            history=AsyncMock(return_value={"messages": []}),
                            state=AsyncMock(return_value={"settings": {"model": model}}),
                            live=Mock(return_value={}), activity=Mock(return_value=[]), start=Mock(return_value="turn-id"),
@@ -801,7 +803,7 @@ async def test_chats_include_deepseek_rows(agent, root, monkeypatch):
     pid = projects.pid("demo")
     res = (await agent.handle(req("chats", project=pid)))[0]
     assert res["data"]["items"][-1]["engine"] == "deepseek" and res["data"]["complete"] is True
-    backend.chats.assert_awaited_once_with(root / "demo")
+    backend.chat_listing.assert_awaited_once_with(root / "demo")
     frame = {"engine": "deepseek", "project": pid, "chat": CHAT}
     model = backend.models[0]["id"]
     assert (await agent.handle(req("history", **frame, before=None, limit=20)))[0]["ok"]
@@ -813,7 +815,7 @@ async def test_chats_include_deepseek_rows(agent, root, monkeypatch):
     # Поиск по чатам видит и DSH.
     monkeypatch.setattr(sessions, "chats", lambda *args: [])
     assert (await agent.handle(req("chat_search", project=pid, query="x")))[0]["ok"]
-    assert backend.chats.await_count == 2
+    backend.chats.assert_awaited_once_with(root / "demo")
 
 
 async def test_models_refresh_for_deepseek_without_new_channel(agent):

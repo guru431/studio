@@ -780,11 +780,11 @@ def _can_continue(row) -> bool:
 async def resume(user_id: int, tid: str) -> None:
     """«Продолжить»: той же моделью и на тот же язык — только непереведённые куски. Модели больше нет среди
     отмеченных, подключение удалено или убрано из списка — отказ `sections.resolve` словами (повтор — новая запись)."""
+    operations.check(user_id)
     row = _row(user_id, tid)
     if not _can_continue(row):
         raise HTTPException(409, {"code": "nothing", "message": "нечего продолжать — переведите заново"})
     conn, model, source = _saved_source(user_id, row)
-    operations.check(user_id)                    # стирание истории идёт: запись не возвращается в очередь
     _check_queue(user_id, lane_of(row["kind"]))
     state.DB.execute("BEGIN")
     try:

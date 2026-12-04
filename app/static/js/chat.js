@@ -1166,6 +1166,7 @@ function build(view, ctx) {
           if (projectFiles !== pending) return null;
           const mounted = mountProjectFiles(filesPane, project);
           pending.unmount = mounted.unmount;
+          pending.importRoute = mounted.importRoute;
           return mounted;
         });
     }
@@ -3600,6 +3601,16 @@ function build(view, ctx) {
   return {
     open,
     refresh,
+    hold() {
+      const importing = projectFiles?.importRoute?.();
+      if (!importing || location.hash === importing.hash) return false;
+      if (window.confirm(tr("Импорт папки ещё идёт. Остановить импорт и уйти?"))) {
+        clearProjectFiles();
+        return false;
+      }
+      history.replaceState(importing.state, '', importing.hash);
+      return true;
+    },
     query(query) {                                 // #/chat?transcript=<id>&ask=… или ?ocr=<id>&ask=…
       const tid = query && query.get('transcript');
       const sid = query && query.get('ocr');
@@ -3667,6 +3678,10 @@ export function update(ctx) {
   if (!screen) return;
   screen.open(ctx.id, false, ctx.query);
   screen.query(ctx.query);
+}
+
+export function hold() {
+  return screen?.hold() || false;
 }
 
 export function unmount() {

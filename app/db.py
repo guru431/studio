@@ -7,7 +7,7 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 96
+VERSION = 97
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
 
@@ -1330,6 +1330,11 @@ THINKING_DEFAULT_96 = """UPDATE chats SET thinking = 1 WHERE thinking = 0 AND NO
  c.local_models) = 1);"""
 ARTIFACT_NAMES_96 = "ALTER TABLE attachments ADD COLUMN artifact_name TEXT;"
 SCHEMA += THINKING_DEFAULT_96 + ARTIFACT_NAMES_96
+ROUTE_AND_FILE_VERSION_97 = """ALTER TABLE images ADD COLUMN route TEXT;
+ALTER TABLE file_links ADD COLUMN content_digest TEXT;
+ALTER TABLE code_chats ADD COLUMN new_draft INTEGER NOT NULL DEFAULT 0;
+UPDATE file_links SET revoked = created WHERE revoked IS NULL AND content_digest IS NULL;"""
+SCHEMA += ROUTE_AND_FILE_VERSION_97
 
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
@@ -1506,6 +1511,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     94: MCP_SECTION_MODELS_94,
     95: MCP_MANUAL_95 + CHAT_PROJECT_PINS_95,
     96: THINKING_DEFAULT_96 + ARTIFACT_NAMES_96,
+    97: ROUTE_AND_FILE_VERSION_97,
 }
 
 

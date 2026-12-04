@@ -16,7 +16,7 @@ def worker(tmp_path, monkeypatch):
     # Fake the worker handshake only. The API runs its real upload, ownership and streaming code.
     monkeypatch.setenv("STUDIO_MEDIA_WORKBENCH", str(tmp_path))
     monkeypatch.setattr(media_workbench.shutil, "disk_usage",
-                        lambda _: type("Disk", (), {"free": 5 * media_spool.UPLOAD_MAX})())
+                        lambda _: type("Disk", (), {"free": 10 * media_spool.UPLOAD_MAX})())
     media_spool.write(tmp_path / "worker.json", {"ready": True, "seen": time.time(), "versions": {"ffmpeg": "test"}})
     return tmp_path
 
@@ -71,17 +71,36 @@ def test_cancelled_queue_cannot_be_started_and_config_injection_is_rejected(stud
     assert c.post(path + "/start").status_code == 409
 
 
-def test_broker_scopes_local_endpoints_to_the_configured_editor_job(worker, monkeypatch):
+def test_parallel_upload_budget_and_disabled_owner_stop_at_admission(studio, worker, monkeypatch):
+    uid = make_user(studio, "owner")
+    signin(studio, "owner")
+    monkeypatch.setattr(media_workbench.shutil, "disk_usage",
+                        lambda _: type("Disk", (), {"free": 7 * media_spool.UPLOAD_MAX})())
+    body = {"kind": "edit", "edit": {"copy_codecs": True}}
+    job = studio.c.post(BASE + "/jobs", json=body)
+    assert job.status_code == 201
+    assert studio.c.post(BASE + "/jobs", json=body).status_code == 507
+    ident = job.json()["id"]
+    assert media_workbench._job_allowed(ident)
+    import state
+    state.DB.execute("UPDATE users SET disabled = 1 WHERE id = ?", (uid,))
+    assert not media_workbench._job_allowed(ident)
+    media_workbench.stop_user(uid)
+    assert (worker / ident / "cancel").is_file()
+
+
+def test_broker_scopes_local_endpoints_to_the_configured_editor_job(studio, worker, monkeypatch):
+    uid = make_user(studio, "owner")
     monkeypatch.setenv("STUDIO_MEDIA_ASR_URL", "https://asr.example.com:8040")
     monkeypatch.setenv("STUDIO_MEDIA_ASR_KEY", "example-token")
     folder = worker / ("a" * 32)
     folder.mkdir()
     media_spool.write(folder / "status.json", {"state": "running"})
-    media_spool.write(folder / "job.json", {"kind": "download", "download": {"proxy": "default"}})
+    media_spool.write(folder / "job.json", {"owner": uid, "kind": "download", "download": {"proxy": "default"}})
     assert media_workbench._policy(folder.name) == (None, "", {})
-    media_spool.write(folder / "job.json", {"kind": "edit", "edit": {}})
+    media_spool.write(folder / "job.json", {"owner": uid, "kind": "edit", "edit": {}})
     assert media_workbench._policy(folder.name) == (set(), "", {})
-    media_spool.write(folder / "job.json", {"kind": "edit", "edit": {"asr": True}})
+    media_spool.write(folder / "job.json", {"owner": uid, "kind": "edit", "edit": {"asr": True}})
     allowed, proxy, service = media_workbench._policy(folder.name)
     assert allowed == {("asr.example.com", 8040)} and not proxy
     assert service["asr_key"] == "example-token"

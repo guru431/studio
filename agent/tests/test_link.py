@@ -124,7 +124,8 @@ def _done(chat, status="done", project="0123456789abcdef"):
             "e": {"k": "done", "status": status}}
 
 
-async def test_turns_finished_without_link_are_sent_after_welcome_once(fake_studio, agent):
+@pytest.mark.parametrize("with_turn", [False, True])
+async def test_turns_finished_without_link_are_sent_after_welcome_once(fake_studio, agent, with_turn):
     """Конец хода без канала (обрыв, выкладка) — кадр `completions` первым после `welcome`, если студия его
     принимает; прежней студии — не шлётся и ждёт. Повтор того же чата — последний итог, прочие события — нет."""
     clock = [100.0]
@@ -143,13 +144,15 @@ async def test_turns_finished_without_link_are_sent_after_welcome_once(fake_stud
     await lk.stop()
     await task
     fake_studio.completions = True
+    fake_studio.completion_turn = with_turn
     lk, states, task = start(fake_studio, agent)
     await fake_studio.connected(2)
     await until(lambda: any(n == 1 for n, _ in fake_studio.frames))
     n, frame = next((n, f) for n, f in fake_studio.frames if n == 1)
+    turn = {"turn": "t1"} if with_turn else {}
     assert frame == {"t": "completions", "items": [
-        {"project": "0123456789abcdef", "chat": other, "status": "stopped", "project_name": "demo", "ago": 5},
-        {"project": "0123456789abcdef", "chat": CHAT, "status": "done", "project_name": "demo", "ago": 5}]}
+        {"project": "0123456789abcdef", "chat": other, "status": "stopped", "project_name": "demo", "ago": 5, **turn},
+        {"project": "0123456789abcdef", "chat": CHAT, "status": "done", "project_name": "demo", "ago": 5, **turn}]}
     assert not agent._missed
     agent.emit(_done(CHAT))                                             # канал есть — обычное событие
     await until(lambda: fake_studio.events)

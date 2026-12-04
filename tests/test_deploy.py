@@ -314,7 +314,7 @@ def test_admin_secrets_travel_by_stdin_only():
 def test_install_and_deploy_ship_the_same_parts():
     parts = {re.search(r"^PARTS=\((.*)\)$", text, re.M).group(1) for text in (INSTALL, DEPLOY_SH)}
     assert parts == {"app deploy requirements.txt constraints.txt docs/guide.ru.md"}
-    assert "URL=${STUDIO_URL:-https://studio.example.com}" in DEPLOY_SH and '"$URL/health"' in DEPLOY_SH
+    assert "URL=${STUDIO_URL:-https://studio.example.com}" in DEPLOY_SH and '"${URL%/}/health"' in DEPLOY_SH
 
 
 def test_help_guide_ships_with_the_app():
@@ -459,7 +459,7 @@ def test_deploy_resolves_the_revision_once_and_uploads_into_its_own_folder():
     gits = re.findall(r'git -C "\$D" .*', code)
     assert [g for g in gits if "HEAD" in g] == ["git -C \"$D\" rev-parse --verify 'HEAD^{commit}')"]
     assert all('"$REV' in g for g in gits if re.search(r" (show|archive|cat-file) ", g)), gits
-    assert len([g for g in gits if " archive " in g]) == 2 and 'args+=("--revision=$REV")' in code
+    assert len([g for g in gits if " archive " in g]) == 2 and 'args=("--revision=$REV")' in code
     assert "IN=$R/.incoming-${REV:0:12}-$$-$RANDOM" in code and "sudo mkdir -m 0700 $IN" in code
     assert "$R/.incoming" not in code.replace("$R/.incoming-${REV", "") and "rm -rf $R/.incoming" not in code
     assert '"${SSH[@]}" "sudo bash $IN/deploy/$installer ${args[*]:-}"' in code
