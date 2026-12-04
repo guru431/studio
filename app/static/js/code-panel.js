@@ -433,14 +433,14 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     const size = bytes === undefined ? '—' : tr("{0} КБ", (bytes / 1000).toLocaleString(locale(), { maximumFractionDigits: 3 }));
     summary.replaceChildren(el('span', { class: 'code-project-size',
       title: bytes !== undefined && data?.code_bytes == null ? tr("Последний успешный замер") : '' }, tr("Код: {0}", size)),
+    el('span', { class: 'code-project-modified', title: tr("Изменён: {0}", dateText(data?.modified)) }, dateText(data?.modified, true)),
+    el('span', { 'aria-hidden': 'true' }, ' · '),
     el('a', { class: 'code-project-git', href: `${href}?tab=git`,
       'data-git-level': data?.git === 'ok' && !data?.stale ? gitLevel(data.changed, data.unpushed) : 'unknown',
       title: tr("Изменено файлов: {0}. Не запушено коммитов: {1}. По локальным данным Git, без fetch.", value('changed'), value('unpushed')) }, git),
     ...(github ? [el('a', { class: 'code-project-github', href: `${href}?tab=git`,
       'data-git-level': data.stale ? 'unknown' : github[1], title: githubTitle, 'aria-label': githubTitle }, `GitHub ${data.github_pending ? '…' : github[0]}`)] : []),
     ...remotes,
-    el('span', { 'aria-hidden': 'true' }, ' · '),
-    el('span', { class: 'code-project-modified', title: tr("Изменён: {0}", dateText(data?.modified)) }, dateText(data?.modified, true)),
     ...(data?.stale ? [el('span', { class: 'error', title: tr("Не удалось обновить"), 'aria-label': tr("Не удалось обновить") }, ' ⚠')] : []));
     for (const link of metrics.querySelectorAll('a')) link.addEventListener('click', (event) => {
       if (link.hash === location.hash && openJournal && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {

@@ -570,9 +570,13 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .composer > .field-box.field-folded > textarea { max-height: 6em; }
 .composer > .composer-bar { position: sticky; bottom: 0; z-index: var(--z-raised); background: var(--surface-1);
   box-shadow: 0 var(--space-3) 0 var(--surface-1); }
-/* строка под полем: слева параметры (переносятся внутри себя), справа главная кнопка — на последней их строке */
+/* строка под полем: параметры слева, отправка и остановка справа */
 .composer-bar { flex: none; display: flex; align-items: flex-end; gap: var(--space-3); }
 .composer-opts { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.composer-actions { display: flex; align-items: center; gap: inherit; margin-inline-start: auto; max-width: 100%; }
+.composer-actions > .composer-go { flex: none; white-space: nowrap; }
+.composer-bar:has(.composer-actions > .pick:not([hidden])) { flex-wrap: wrap; }
+.composer-bar:has(.composer-actions > .pick:not([hidden])) > .composer-opts { flex-basis: 160px; }
 .btn.composer-go { height: var(--h-icon); min-height: var(--h-icon); padding: 0 var(--space-7); }
 .dialog-send { flex: none; white-space: nowrap; }
 @media (max-width: 760px) {
@@ -625,6 +629,7 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
   .composer-bar, .composer-opts { gap: var(--space-2); }
   .pick { flex: 1 1 0; }
   .pick:first-child { flex-grow: 1.5; }
+  .composer-actions > .pick { flex: 0 1 auto; }
   .pick-trigger, .ctl-chip { padding: var(--ctl-pad-y) var(--space-2); gap: var(--space-2); font-size: var(--ctl-font-tight); }
   .ctl-primary { font-size: var(--ctl-font-tight); }
   .go-label { display: none; }
@@ -2741,7 +2746,6 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   margin: 0; min-width: 0; min-height: 0; max-height: none; width: 100%; overflow: auto; overscroll-behavior: contain; }
 .code-composer .composer-bar { align-items: center; }
 .code-composer .composer-opts { flex-wrap: nowrap; }
-.code-composer .composer-go { flex: none; white-space: nowrap; }
 .code-activity { display: flex; flex: 1; align-items: center; gap: var(--space-3); min-width: 0;
   margin: 0 var(--space-2); color: var(--text-2); font-size:var(--fs-xs); }
 .code-activity > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

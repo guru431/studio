@@ -510,8 +510,9 @@ def test_project_opens_by_tapping_empty_area_of_either_line(iphone):
         position = row.evaluate("""(row, line) => {
           const band = row.querySelector('.code-project-' + line).getBoundingClientRect();
           const heading = line === 'heading';
-          const left = row.querySelector(heading ? '.code-project-metrics' : '.code-project-modified')
-            .getBoundingClientRect().right;
+          const last = heading ? row.querySelector('.code-project-metrics')
+            : row.querySelector('.code-project-summary').lastElementChild;
+          const left = last.getBoundingClientRect().right;
           const right = heading ? row.querySelector('.code-project-pin').getBoundingClientRect().left : band.right;
           // WebKit can snap a tap at the edge of the gap to a nearby link or pin.
           const x = Math.round((left + right) / 2);
@@ -535,7 +536,7 @@ def test_git_popup_fits_and_respects_busy_chat(iphone, tmp_path, monkeypatch):
     page.locator('#code-git .code-git-branch').wait_for()
     pw.expect(page.locator('.code-git-actions')).to_have_count(0)
     assert page.locator('.code-project-tools button').evaluate_all('buttons=>buttons.map(b=>b.id)') == [
-        'code-repo-status', 'code-tab-git', 'code-tab-files', 'code-project-mirror', 'code-project-access',
+        'code-repo-status', 'code-tab-git', 'code-project-mirror', 'code-project-access', 'code-tab-files',
         'code-tab-chat']
     page.locator('#code-repo-status').tap()
     pw.expect(page.locator('#code-git-dialog')).to_be_visible()

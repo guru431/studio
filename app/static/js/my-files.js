@@ -7,6 +7,7 @@ import { locale, tr } from './i18n.js';
  * действующие ссылки с «Отозвать». Каждый видит только свою папку, администратор — тоже свою. */
 import { api, unknownOutcome } from './api.js';
 import { dropFiles } from './chat-drop.js';
+import { showFilePreview } from './chat-preview.js';
 import { chooseProject, projectEditor, projectName, PROJECTS_API } from './chat-projects.js';
 import { icon } from './icons.js';
 import { createProjectFolder, uploadFileTree, uploadProjectFile } from './project-file-uploads.js';
@@ -420,22 +421,8 @@ export function mount(view, ctx) {
     load();
   }
 
-  async function preview(ticket, name) {
-    const type = ticket.kind.split('/')[0];
-    let content;
-    if (type === 'text') {
-      const shown = await api('GET', ticket.url, undefined, { signal });
-      content = el('pre', {}, shown.text);
-    } else if (type === 'audio' || type === 'video') {
-      content = el(type, { src: ticket.url, controls: true, playsinline: true, preload: 'metadata' });
-    } else {
-      content = el('img', { src: ticket.url, alt: name });
-    }
-    if (signal.aborted) return;
-    const body = el('div', { class: 'mcp-result myfiles-preview' }, content);
-    if (type === 'pdf') body.prepend(el('p', { class: 'muted small' }, tr("Первая страница PDF")));
-    content.addEventListener('error', () => body.replaceChildren(el('p', { class: 'error' }, tr("Не удалось открыть файл"))));
-    openDialog(host, { id: 'myfiles-preview', title: name, body: [body], cancelText: tr("Закрыть") });
+  function preview(ticket, name) {
+    return showFilePreview(host, { ...ticket, name }, () => !signal.aborted, signal);
   }
 
   async function paintThumbnail(tile, kind, getPreview, local) {

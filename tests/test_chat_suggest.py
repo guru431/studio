@@ -76,10 +76,11 @@ def test_estimate_counts_system_history_and_attachments(studio):
         assert r.status_code == 200, r.text
         return r.json()
 
-    uid = state.DB.execute("SELECT user_id FROM chats WHERE id = ?", (cid,)).fetchone()[0]
+    uid, project_id = state.DB.execute("SELECT user_id, project_id FROM chats WHERE id = ?", (cid,)).fetchone()
     conn = connections.get(uid, conn_id)
     empty = estimate()
-    system_only = chat.estimate_tokens(chat_system.wrap(chat_system.base(uid, conn, None), [{"role": "user", "content": ""}]))
+    system = chat_system.base(uid, conn, None, project_id)
+    system_only = chat.estimate_tokens(chat_system.wrap(system, [{"role": "user", "content": ""}]))
     # ход через сервер шлёт и описания встроенных инструментов (вопрос, план)
     builtin = chat.spec_tokens(chat_tools.specs(SimpleNamespace(user_id=uid, chat_id=cid)))
     assert builtin > 0

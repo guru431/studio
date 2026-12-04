@@ -462,7 +462,7 @@ function enter(aid, pid) {
     accessButton: el('button', { type: 'button', id: 'code-project-access', class: 'chip',
       title: tr("Совместная работа"), 'aria-label': tr("Доступ к проекту"), hidden: true }, tr("Доступ"),
       el('span', { class: 'code-access-count', 'aria-hidden': 'true', hidden: true })) };
-  ui.views.insertBefore(p.accessButton, document.getElementById('code-tab-chat'));
+  ui.views.insertBefore(p.accessButton, document.getElementById('code-tab-files'));
   ui.views.insertBefore(p.mirrorButton, p.accessButton);
   const cached = chatLists.get(cacheKey(p));
   if (cached) {

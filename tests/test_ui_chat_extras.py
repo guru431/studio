@@ -55,21 +55,22 @@ def test_html_and_svg_blocks_open_in_a_sandbox_without_network(browser, live, wi
     login = f"preview-{width}"
     mobile = width == 320
     live.add_user(login)
-    live.gw.chat_script = [["Вот:\n\n```html\n" + PROBE + "\n```\n\n```svg\n<svg xmlns='http://www.w3.org/2000/svg'/>\n```"
-                            "\n\n```js\n1\n```\n"]]
+    live.gw.chat_script = [["Вот:\n\n```html preview.html\n" + PROBE +
+                            "\n```\n\n```svg\n<svg xmlns='http://www.w3.org/2000/svg'/>\n```"
+                            "\n\n```js\n1\n```\n\n```csv data.csv\nname,count\nfish,2\n```\n"]]
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), *go("settings"),
             ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(mobile),
             ("wait", "document.querySelector('#model-chip').textContent.includes('local-gemma-abl')"),
             ("type", "#chat-input", "Нарисуй"), ("press", "Enter"),
-            ("wait", f"{ANSWERED} && {LAST_ANSWER}.querySelector('.preview-open')"),
+            ("wait", f"{ANSWERED} && {LAST_ANSWER}.querySelector('.msg-web-preview')"),
             ("eval", "buttons", f"[...{LAST_ANSWER}.querySelectorAll('.preview-open')].map(b => b.dataset.kind)"),
             ("eval", "label", f"{LAST_ANSWER}.querySelector('.preview-open').textContent"),
             ("eval", "listen", LISTEN), ("eval", "cid", CHAT),
-            ("click", ".msg.assistant .preview-open[data-kind=html]"),
+            ("click", ".msg.assistant .msg-web-preview"),
             ("wait", f"{is_open('#chat-preview-dialog')} && window.probe"),
             ("eval", "frame", f"[{FRAME}.getAttribute('sandbox'), {FRAME}.getAttribute('referrerpolicy'),"
-                              f" {FRAME}.getAttribute('src').startsWith('/api/chats/preview/')]"),
+                              f" {FRAME}.getAttribute('src').includes('/attachments/')]"),
             ("eval", "note", "document.querySelector('#chat-preview-dialog .chat-preview-note').textContent"),
             ("eval", "probe", "window.probe"), ("eval", "fits", NO_OVERFLOW),
             ("eval", "protect", f"""(() => {{ const real = window.fetch; const path = '/api/chats/' + {CHAT};
@@ -81,7 +82,10 @@ def test_html_and_svg_blocks_open_in_a_sandbox_without_network(browser, live, wi
               }};
               window.dispatchEvent(new Event('online')); return true;
             }})()"""),
-            ("wait", f"!{is_open('#chat-preview-dialog')} && !{LAST_ANSWER}.querySelector('.preview-open')"),
+            ("wait", f"!{is_open('#chat-preview-dialog')} && !{LAST_ANSWER}.querySelector('.preview-open, .msg-web-preview')"),
+            ("click", ".msg.assistant a[href*='/attachments/']:not([download])"),
+            ("wait", f"{is_open('#myfiles-preview')} && document.querySelector('#myfiles-preview pre')"),
+            ("eval", "csv", "document.querySelector('#myfiles-preview pre').textContent"),
             ("eval", "big", BIG)], width=width, mobile=mobile)
     finally:
         live.gw.chat_script = []
@@ -103,6 +107,7 @@ def test_html_and_svg_blocks_open_in_a_sandbox_without_network(browser, live, wi
     assert v["probe"] == {"ran": True, "fetch": ["rejected", "rejected"], "img": "blocked",
                           "cookie": "denied", "storage": "denied", "parent": "denied"}
     assert v["big"] == [1, 0] and v["fits"] is True
+    assert v["csv"].strip() == "name,count\nfish,2"
     assert v["protected"] == [0, 409, "protected"]      # после перечитывания кнопок нет; прямой POST — отказ
 
 

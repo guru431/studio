@@ -61,6 +61,7 @@ PURGE_SEC = 300
 #: оставляют ~60 с на чтение тела и разбор фото. Сверяет test_deploy.
 SAVE_TIMEOUT_SEC = 45
 LARGE_UPLOAD_MAX = 1 << 30                   # streaming source files for transcripts and project folders
+WEB_PREVIEW_MAX = 2 << 20                     # bytes accepted by the isolated HTML and SVG viewer
 STALLED = "не удалось сохранить файл: хранилище не отвечает"
 #: Сколько «Удалить» ждёт удаления своих файлов: строки уже нет, путь в очереди — дальше ответ не ждёт шару.
 DELETE_WAIT_SEC = 5

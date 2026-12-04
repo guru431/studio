@@ -204,6 +204,9 @@ PREVIEW_MAX = 16 << 20
 PREVIEW_MEDIA = {suffix: mime for mime, suffix in media.EXT.items() if mime.startswith(("image/", "audio/", "video/"))}
 PREVIEW_MEDIA[".jpeg"] = "image/jpeg"
 PREVIEW_TEXT = set(documents.SUFFIXES) | {".srt", ".vtt"}
+WEB_PREVIEW_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; "
+                   "font-src data:; media-src data:; frame-src 'none'; object-src 'none'; base-uri 'none'; "
+                   "form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts")
 
 
 def preview_kind(path):
@@ -407,6 +410,24 @@ def local_kind(name: str, mime: str) -> str:
     return kind if kind in ("pdf", "text") or kind == mime else ""
 
 
+def stored_preview_kind(name: str, mime: str) -> str:
+    if mime in ("text/plain", "text/html", "image/svg+xml", "application/octet-stream"):
+        if name.lower().endswith((".html", ".htm")):
+            return "html"
+        if name.lower().endswith(".svg"):
+            return "svg"
+    return local_kind(name, mime) or ("text" if mime == "text/plain" else "")
+
+
+def web_preview(document):
+    return Response(document, media_type="text/html", headers={"Content-Security-Policy": WEB_PREVIEW_CSP,
+                    "Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+def web_document(kind, text):
+    return '<!doctype html><meta charset="utf-8"><body style="margin:0">' + text if kind == "svg" else text
+
+
 @router.get("/servers")
 async def servers(request: Request, sections: bool = False):
     """[{sid, name, max_upload, chunk, protected}] серверов учётки с «Моими файлами»; кусок — не больше CHUNK;
@@ -520,16 +541,18 @@ async def studio_preview(mid: str, request: Request):
     return await local_preview(uid, mid, rows[0]["download_name"])
 
 
-async def local_preview(uid: int, mid: str, name: str):
-    kind = preview_kind(name)
-    if kind not in ("pdf", "text"):
+async def local_preview(uid: int, mid: str, name: str, *, kind=None):
+    kind = kind or preview_kind(name)
+    if kind not in ("pdf", "text", "html", "svg"):
         raise _not_found()
 
     path = media.path(uid, mid)
+    is_web = kind in ("html", "svg")
+    limit = media.WEB_PREVIEW_MAX if is_web else PREVIEW_MAX
 
     def read():
         with path.open("rb") as file:
-            return file.read(PREVIEW_MAX + 1)
+            return file.read(limit + 1)
 
     try:
         content = await asyncio.to_thread(read)
@@ -537,8 +560,15 @@ async def local_preview(uid: int, mid: str, name: str):
         raise _not_found() from None
     except OSError:
         raise mcp.refused("хранилище недоступно", "storage", 503) from None
-    if len(content) > PREVIEW_MAX:
+    if len(content) > limit:
         raise mcp.refused("Файл слишком велик для предпросмотра", "too_large", 413)
+    if is_web:
+        try:
+            return web_preview(web_document(kind, content.decode("utf-8-sig")))
+        except UnicodeDecodeError:
+            raise mcp.refused("Не удалось открыть предпросмотр файла", "invalid", 422) from None
+    if kind == "text" and preview_kind(name) != "text":
+        name += ".txt"
     return await render_document_preview(kind, name, content)
 
 

@@ -62,7 +62,11 @@ def test_result_image_reaches_a_vision_model_and_stays_under_the_answer(studio, 
     reply = messages(studio, cid)[1]
     (attached,) = reply["attachments"]
     assert (attached["kind"], attached["name"]) == ("image", "lookup-1.png") and reply["tools"][-1]["pictures"] == 1
-    assert studio.c.get(f"/api/media/{attached['media_id']}").status_code == 200
+    stored = studio.c.get(f"/api/media/{attached['media_id']}")
+    preview = studio.c.get(f"/api/chats/{cid}/attachments/{attached['id']}/preview")
+    assert stored.status_code == preview.status_code == 200
+    assert attached["preview_kind"] == preview.headers["content-type"] == "image/png"
+    assert preview.content == stored.content
     assert PIC[:60] not in json.dumps(steps_of(reply["id"])) and PIC[:60] not in caplog.text   # не в шаги и не в журнал
     assert "картинок результата 1" in caplog.text
     sse(turn(studio, cid, "Ещё"))

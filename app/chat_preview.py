@@ -9,22 +9,21 @@ import secrets
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response
 from pydantic import BaseModel
 
 import chat
 import clock
+import lock_policy
+import media
+import my_files
 import state
 
-PREVIEW_MAX = 2 * 1024 * 1024    # байты UTF-8 блока
+PREVIEW_MAX = media.WEB_PREVIEW_MAX
 TTL_SEC = 300
-CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; "
-       "media-src data:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; "
-       "frame-ancestors 'self'; sandbox allow-scripts")
+CSP = my_files.WEB_PREVIEW_CSP
 TOO_BIG = "блок больше 2 МиБ — в окне не открывается"
 #: одно окно на учётку: uid → (токен, digest сессии, id диалога, документ, срок по clock.NOW())
 VIEWS: dict[int, tuple] = {}
-SVG_HEAD = '<!doctype html><meta charset="utf-8"><body style="margin:0">'
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api")
@@ -51,7 +50,7 @@ async def open_preview(chat_id: str, body: PreviewIn, request: Request):
         size = PREVIEW_MAX + 1
     if size > PREVIEW_MAX:
         raise HTTPException(413, {"code": "preview_size", "message": TOO_BIG})
-    document = body.text if body.kind == "html" else SVG_HEAD + body.text
+    document = my_files.web_document(body.kind, body.text)
     token = secrets.token_hex(16)
     now = clock.NOW()
     for owner in [owner for owner, kept in VIEWS.items() if kept[4] <= now]:   # истёкшие окна всех учёток — из памяти
@@ -72,5 +71,25 @@ async def preview(token: str, request: Request):
     if kept[4] <= clock.NOW() or fresh is None or fresh["protected_used"]:
         del VIEWS[uid]
         raise _closed()
-    return Response(kept[3], media_type="text/html", headers={
-        "Content-Security-Policy": CSP, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"})
+    return my_files.web_preview(kept[3])
+
+
+@router.get("/chats/{chat_id}/attachments/{attachment_id}/preview")
+async def preview_attachment(chat_id: str, attachment_id: str, request: Request):
+    uid = request.state.user.id
+    chat_row = chat._chat_row(uid, chat_id)
+    row = state.DB.execute(
+        "SELECT a.name, a.media_id, media.mime FROM attachments a JOIN messages msg ON msg.id = a.message_id"
+        " JOIN media ON media.id = a.media_id AND media.user_id = a.user_id"
+        " WHERE msg.chat_id = ? AND a.id = ? AND a.user_id = ?", (chat_id, attachment_id, uid)).fetchone()
+    if row is None:
+        raise HTTPException(404, media.GONE)
+    lock_policy.require_media(uid, row["media_id"])
+    kind = my_files.stored_preview_kind(row["name"], row["mime"])
+    if kind in ("html", "svg") and chat_row["protected_used"]:
+        raise HTTPException(409, {"code": "protected", "message": chat.PROTECTED_PREVIEW})
+    if kind in ("html", "svg", "pdf", "text"):
+        return await my_files.local_preview(uid, row["media_id"], row["name"], kind=kind)
+    if kind:
+        return await media.serve(uid, row["media_id"], request, cache="no-store")
+    raise HTTPException(404, media.GONE)

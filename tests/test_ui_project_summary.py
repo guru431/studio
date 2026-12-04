@@ -310,8 +310,8 @@ def test_project_summaries_sort_refresh_and_stay_visible_while_scrolling(browser
               const summaryNode = row.querySelector('.code-project-summary');
               const lineHeight = parseFloat(getComputedStyle(summaryNode).lineHeight);
               return metrics.left >= name.right && metrics.top < heading.bottom
-                && summary.top >= heading.bottom && date.left >= git.right
-                && date.right <= summary.left + summaryNode.scrollWidth + 1
+                && summary.top >= heading.bottom && git.left >= date.right
+                && git.right <= summary.left + summaryNode.scrollWidth + 1
                 && summaryNode.clientHeight >= lineHeight - 1 && summaryNode.clientHeight <= lineHeight + 1
                 && Math.abs(date.top - summary.top) < 2
                 && [...row.children].filter(child => child.getClientRects().length).length === 2;

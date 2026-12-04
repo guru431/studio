@@ -130,7 +130,7 @@ import { shareMenu } from './chat-share.js';
 import { roleChooser } from './roles.js';
 import { readAloud } from './speech-read.js';
 import { startConversation } from './chat-voice.js';
-import { dropPreviews, previewLinks } from './chat-preview.js';
+import { dropPreviews, filePreviewLink, previewLinks } from './chat-preview.js';
 import { continueOffer, lengthError, lengthRefusal } from './chat-continue.js';
 import { knowledgeStep, sourceClicks } from './chat-knowledge-sources.js';
 import { imageThumb, resultImages } from './chat-result-images.js';
@@ -836,10 +836,7 @@ function build(view, ctx) {
   let filesOpen = false;
   const filesButton = button(tr("Файлы"), { class: 'chip', title: tr("Файлы проекта"), 'aria-controls': 'chat-project-files',
     'aria-pressed': 'false' }, showProjectFiles);
-  const chatButton = button(tr("Чат"), { id: 'chat-project-chat', class: 'chip', hidden: true }, () => {
-    showProjectChat();
-    filesButton.focus();
-  });
+  const chatButton = button(tr("Чат"), { id: 'chat-project-chat', class: 'chip', 'aria-pressed': 'true' }, showProjectChat);
   const accessButton = button(tr("Доступ"), { id: 'chat-project-access', class: 'chip', hidden: true }, () => {
     const project = currentProject();
     if (!project || project.inbox || project.role) return;
@@ -857,8 +854,8 @@ function build(view, ctx) {
     paintProjects();
   }));
   const projectRole = el('span', { class: 'code-project-shared', hidden: true });
-  const projectTools = el('div', { class: 'code-views project-actions' }, filesButton, accessButton, memoryButton,
-    settingsButton, projectRole, chatButton);
+  const projectTools = el('div', { class: 'code-views project-actions' }, memoryButton,
+    settingsButton, projectRole, accessButton, filesButton, chatButton);
   const head = el('header', { class: 'code-head' },
     el('div', { class: 'code-location' }, toggle,
       el('div', { class: 'code-place' }, projectLabel, projectSep, title.label)), title.note,
@@ -884,9 +881,15 @@ function build(view, ctx) {
   const file = el('input', { type: 'file', id: 'attach', class: 'sr', accept: ACCEPT, multiple: true });
   const clip = el('label', { class: 'icon-btn attach', title: tr("Прикрепить файл") }, icon('clip'),
     el('span', { class: 'sr' }, tr("Прикрепить файл")), file);
-  const send = el('button', { type: 'submit', id: 'send', class: 'btn btn-accent composer-go dialog-send' }, tr("Отправить"));
-  const stop = el('button', { type: 'button', id: 'stop', class: 'send composer-go composer-stop', 'aria-label': tr("Остановить"),
-    title: tr("Остановить"), hidden: true }, icon('stop'));
+  const send = el('button', { type: 'submit', id: 'send', class: 'btn btn-accent composer-go',
+    'aria-label': tr("Отправить"), title: tr("Отправить") },
+    icon('send', 'ico go-icon'), el('span', { class: 'go-label' }, tr("Отправить")));
+  const stop = el('button', { type: 'button', id: 'stop', class: 'btn composer-go composer-stop', hidden: true,
+    'aria-label': tr("Остановить"), title: tr("Остановить") },
+    icon('stop', 'ico go-icon'), el('span', { class: 'go-label' }, tr("Остановить")));
+  const queueAdd = el('button', { type: 'button', id: 'queue-add', class: 'btn btn-accent composer-go', hidden: true,
+    'aria-label': tr("Отправить уточнение"), title: tr("После ответа") },
+    icon('wait', 'ico go-icon'), el('span', { class: 'go-label' }, tr("Отправить уточнение")));
   // на узком экране слово кнопки прячется (.toggle-word), остаётся значок: слово — в aria-label и title
   const webToggle = el('button', { type: 'button', id: 'web-toggle', class: 'chip ctl-chip web-toggle', 'aria-pressed': 'false',
     'aria-label': tr("Интернет"), title: WEB_TITLE, hidden: true }, icon('globe'), el('span', { class: 'toggle-word' }, tr("Интернет")));
@@ -973,7 +976,7 @@ function build(view, ctx) {
   const skillHost = el('div', { class: 'chat-skill', id: 'chat-skill', hidden: true });
   const form = el('form', { class: 'composer', id: 'composer' }, mediaBox, chipsBox, passportNote, attachmentNote, moveNote, editNote, skillHost, inputBox.box, inputBox.error,
     el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, modelWrap, routedTag, webToggle, roles.chip, roles.menu, mcpToggle, sampling.chip,
-      kbs.chip, kbs.panel, thinkToggle, effort.chip, effort.menu), send, stop),
+      kbs.chip, kbs.panel, thinkToggle, effort.chip, effort.menu), el('div', { class: 'composer-actions' }, stop, send, queueAdd)),
     webNote, talkNote);
   const skills = chatSkills({ input, host: skillHost, changed: () => {
     ring.schedule();
@@ -1045,8 +1048,6 @@ function build(view, ctx) {
   feedWatch.observe(feed, { childList: true });
   feed.addEventListener('toggle', () => nav.paint(), true);       // шаг раскрыли рукой — подпись «Развернуть все»
   // очередь «После ответа» (chat-queue.js): уходит сама, когда ответ кончился и карточки нет
-  const queueAdd = iconButton('wait', tr("После ответа"), { id: 'queue-add', class: 'send composer-go', hidden: true });
-  stop.before(queueAdd);
   const queueHost = el('div', { hidden: true });
   form.before(queueHost);
   const queue = chatQueue(queueHost, { send: (item) => queuedTurn(item),
@@ -1141,8 +1142,9 @@ function build(view, ctx) {
     const viewerHistory = currentProject()?.role === 'viewer' && !chatId;
     projectHistory.hidden = filesOpen || !(inHistory || viewerHistory);
     conversation.hidden = filesOpen || inHistory || viewerHistory;
-    filesPane.hidden = chatButton.hidden = !filesOpen;
+    filesPane.hidden = !filesOpen;
     filesButton.setAttribute('aria-pressed', String(filesOpen));
+    chatButton.setAttribute('aria-pressed', String(!filesOpen));
   }
 
   function showProjectChat() {
@@ -2187,9 +2189,22 @@ function build(view, ctx) {
   function resultDocuments(message) {
     const files = (message.attachments || []).filter((item) => item.kind === 'document' && item.media_id);
     if (!files.length) return null;
-    return el('div', { class: 'msg-files' }, ...files.map((item) => el('div', { class: 'msg-file' },
-      el('a', { class: 'msg-file-link', href: `/api/media/${encodeURIComponent(item.media_id)}?download=1`,
-        download: item.name }, icon('save'), tr("Скачать «{0}»", item.name)))));
+    const id = chatId;
+    return el('div', { class: 'msg-files' }, ...files.map((item) => {
+      const { preview_kind: kind, name } = item;
+      const download = el('a', { class: 'msg-file-link', href: `/api/media/${encodeURIComponent(item.media_id)}?download=1`,
+        download: name }, icon('save'), tr("Скачать «{0}»", name));
+      const file = el('div', { class: 'msg-file' }, download);
+      if (!kind) return file;
+      const url = `/api/chats/${encodeURIComponent(id)}/attachments/${encodeURIComponent(item.id)}/preview`;
+      file.prepend(filePreviewLink(root, { url, kind, name }, previewContext(id)));
+      return file;
+    }));
+  }
+
+  function previewContext(id) {
+    return { allowed: (active) => alive && id === chatId && (!active || !chat?.chat.protected),
+      failed: (err) => { notice.textContent = words(err); } };
   }
 
   /* «Очищенная копия» диалога с Cleaner: текст сообщения с его документами (у ответа — восстановленный текст) после
@@ -2432,7 +2447,8 @@ function build(view, ctx) {
     const plan = el('div', { class: 'msg-todo' });
     const compare = el('div', { class: 'msg-compare' });
     const node = el('div', { class: 'msg assistant', 'data-id': m.id }, el('span', { class: 'mark', 'aria-hidden': 'true' }),
-      el('div', { class: 'msg-body' }, badge, think, plan, md, compare, pending, resultFiles(chatId, m, root),
+      el('div', { class: 'msg-body' }, badge, think, plan, md, compare, pending,
+        resultFiles(chatId, m, root, previewContext(chatId)),
         resultDocuments(m),
         resultImages(m, showPhoto), consent, steps,
         model, meta, nowait, actions));

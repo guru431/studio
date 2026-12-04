@@ -48,7 +48,7 @@ def test_project_names_dates_and_navigation(desktop_browser, live, width, tmp_pa
                     const date=li.querySelector('.code-project-modified').getBoundingClientRect();
                     const current=li.getBoundingClientRect(), next=li.nextElementSibling.getBoundingClientRect();
                     return {weight:+getComputedStyle(name).fontWeight, metrics:+getComputedStyle(metrics).fontWeight,
-                        dateGap:date.left-git.right, baseline:Math.abs(date.top-git.top),
+                        dateGap:git.left-date.right, baseline:Math.abs(date.top-git.top),
                         rowGap:next.top-current.bottom, width:document.documentElement.scrollWidth, viewport:innerWidth};
                 }""")
                 assert layout["weight"] > layout["metrics"], layout

@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import zipfile
+from datetime import datetime, timezone
 
 import pytest
 
@@ -22,7 +23,7 @@ def live(tmp_path_factory):
 def test_project_date_and_pin_are_visible_and_persist_after_reload(browser, live):
     login = "project-star"
     uid = live.add_user(login)
-    stamp = 1796342400
+    stamp = int(datetime(2026, 12, 3, 4, 3, tzinfo=timezone.utc).timestamp())
     for pid, name, created in (("pin-first", "Первый", stamp), ("pin-second", "Второй", stamp + 1)):
         live_sql(live, "INSERT INTO chat_projects(id,user_id,name,created) VALUES(?,?,?,?)", (pid, uid, name, created))
     first = ".project-list li[data-pid=pin-first]"
@@ -40,7 +41,7 @@ def test_project_date_and_pin_are_visible_and_persist_after_reload(browser, live
     ], width=1280)
     assert not result.get("failed"), result
     values = result["values"]
-    assert values["date"] == "04.12.26"
+    assert values["date"] == "03.12.26, 07:03"
     assert values["before"][-2:] == ["pin-second", "pin-first"]
     assert values["after"][-2:] == values["restored"][-2:] == ["pin-first", "pin-second"]
 
@@ -52,6 +53,17 @@ def test_project_files_open_inline_create_import_and_download_zip(browser, live,
     window = "#chat-project-files"
     tree = f"{window} #code-files"
     action = '.project-actions [title="Файлы проекта"]'
+    chat_view = """(() => {
+      const chat = document.querySelector('#chat-project-chat');
+      const files = chat.parentElement.querySelector('[aria-controls="chat-project-files"]');
+      const rect = chat.getBoundingClientRect();
+      const fileRect = files.getBoundingClientRect();
+      return { placed: rect.width > 0 && Math.abs(rect.right - chat.parentElement.getBoundingClientRect().right) < 2
+          && rect.left >= fileRect.right && Math.abs(rect.top - fileRect.top) < 2
+          && files.nextElementSibling === chat,
+        chat: chat.getAttribute('aria-pressed'), files: files.getAttribute('aria-pressed'),
+        chatColor: getComputedStyle(chat).backgroundColor, filesColor: getComputedStyle(files).backgroundColor };
+    })()"""
     folder_picker = """(() => {
       const input = document.querySelector('#chat-project-files-directory');
       input.click = () => {
@@ -65,7 +77,9 @@ def test_project_files_open_inline_create_import_and_download_zip(browser, live,
       return input.webkitdirectory;
     })()"""
     result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
+        ("eval", "chat_view", chat_view),
         ("click", action), ("wait", f"document.querySelector('.chat-main > {window}:not([hidden]) #code-files')"),
+        ("eval", "files_view", chat_view),
         ("eval", "inline", f"document.querySelector('{window}').tagName === 'SECTION' && "
          "!document.querySelector('dialog[open]') && document.querySelector('.project-history').hidden"),
         ("eval", "route", "location.hash"),
@@ -101,11 +115,19 @@ def test_project_files_open_inline_create_import_and_download_zip(browser, live,
          f"!!document.querySelector('{tree} > li[data-name=Документы]')"),
         ("click", "#chat-project-chat"),
         ("wait", f"document.querySelector('{window}').hidden && !document.querySelector('.project-history').hidden"),
+        ("eval", "back_to_chat", chat_view),
         ("eval", "returned", "location.hash"),
         ("click", action), ("click", "#chat-all-files"),
         ("wait", "location.hash === '#/myfiles' && document.querySelector('#myfiles-projects button')"),
     ], width=width, mobile=width == 320)
     assert not result.get("failed"), (result.get("failed"), result.get("where"), result.get("log"))
+    chat_view = result["values"]["chat_view"]
+    files_view = result["values"]["files_view"]
+    assert chat_view["placed"] and files_view["placed"]
+    assert (chat_view["chat"], chat_view["files"]) == ("true", "false")
+    assert (files_view["chat"], files_view["files"]) == ("false", "true")
+    assert chat_view["chatColor"] == files_view["filesColor"] != files_view["chatColor"]
+    assert result["values"]["back_to_chat"] == chat_view
     assert result["values"]["route"] == result["values"]["returned"]
     assert result["values"]["buttons"] == ["Новый файл", "Импортировать папку", "Скачать ZIP", "Все мои файлы"]
     assert result["values"]["inline"] and result["values"]["fits"] and result["values"]["directory"]
@@ -149,6 +171,12 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
         ("click", "#chat-project-editor .btn-accent"),
         ("wait", "document.querySelector('#chat-title')?.textContent === 'Каталог'"),
         ("wait", "document.querySelector('.project-history:not([hidden]) .chat-list-note')?.textContent === 'Диалогов пока нет'"),
+        ("eval", "project_toolbar", """(() => {
+          const buttons = [...document.querySelectorAll('.project-actions > button:not([hidden])')];
+          const [access, files, chat] = buttons.slice(-3).map(button => button.getBoundingClientRect());
+          return { names: buttons.map(button => button.textContent),
+            adjacent: files.left >= access.right && chat.left >= files.right && Math.abs(chat.top - access.top) < 2 };
+        })()"""),
         ("click", "#chat-tab-add"),
         ("wait", "location.hash.includes('history=1') && !document.querySelector('.project-history').hidden"),
         ("click", "#chat-new"),
@@ -198,8 +226,11 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
     assert not result.get("failed"), (result.get("failed"), result.get("where"), result.get("log"))
     assert result["values"].get("system_label") == "Служебный проект"
     assert result["values"]["upload"] == 2 and result["values"]["fits"], result
+    assert result["values"]["project_toolbar"] == {
+        "names": ["Память", "Настройки", "Доступ", "Файлы", "Чат"], "adjacent": True,
+    }
     assert result["values"]["layout"] == {
-        "footer": True, "left": True, "toolbar": ["Файлы", "Память", "Настройки"], "plus": True,
+        "footer": True, "left": True, "toolbar": ["Память", "Настройки", "Файлы", "Чат"], "plus": True,
         "create_label": not mobile, "create_icon": mobile, "create_name": "Новый проект",
     }
     assert result["values"]["sorted"] == ["Без проекта", "Зебра", "Каталог"]

@@ -36,6 +36,11 @@ def test_model_creates_word_and_pdf_attachments_without_mcp(studio, monkeypatch)
     assert any(item["function"]["name"] == "create_document" for item in studio.gw.chat_requests[0]["tools"])
     answer = messages(studio, cid)[-1]
     assert answer["tools"] == [{"kind": "document", "documents": 2}]
+    word, pdf = answer["attachments"]
+    assert (word["preview_kind"], pdf["preview_kind"]) == ("text", "pdf")
+    assert "Закупка" in studio.c.get(f"/api/chats/{cid}/attachments/{word['id']}/preview").json()["text"]
+    page = studio.c.get(f"/api/chats/{cid}/attachments/{pdf['id']}/preview")
+    assert page.status_code == 200 and page.headers["content-type"] == "image/png"
     files = studio.c.get(f"/api/chats/{cid}/files").json()["items"]
     assert [item["name"] for item in files] == ["Отчёт.docx", "Отчёт.pdf"]
     project_url = f"/api/chat-projects/{project}/files"

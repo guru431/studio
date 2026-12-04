@@ -61,10 +61,13 @@ def test_empty_chat_composer_and_status_toolbar_stay_at_bottom(browser, live, wi
             set_value("#code-text", "Начать работу"), ("click", "#code-send"),
             ("wait", "document.querySelector('#code-chat').dataset.running === '1'"),
             ("eval", "delivery", """(() => {
-              const rights = document.querySelector('#code-access').closest('.pick').getBoundingClientRect();
-              const delivery = document.querySelector('#code-delivery').getBoundingClientRect();
-              return delivery.left >= rights.right && Math.abs(delivery.top - rights.top) < 2
-                && !!document.querySelector('#code-composer #code-delivery');
+              const delivery = document.querySelector('#code-delivery').closest('.pick').getBoundingClientRect();
+              const stop = document.querySelector('#code-stop').getBoundingClientRect();
+              const send = document.querySelector('#code-send').getBoundingClientRect();
+              const bar = document.querySelector('#code-composer .composer-bar').getBoundingClientRect();
+              return delivery.width > 0 && stop.left - delivery.right >= 0 && stop.left - delivery.right < 10
+                && Math.abs(stop.top + stop.bottom - delivery.top - delivery.bottom) < 2
+                && send.left >= stop.right && Math.abs(bar.right - send.right) < 2;
             })()"""), ("eval", "working", shape),
             ("screenshot", str(tmp_path / f"working-chat-{width}.png")),
             ("click", "#code-stop"), ("wait", "document.querySelector('#code-chat').dataset.running === '0'"),
