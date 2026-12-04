@@ -75,6 +75,20 @@ def test_document_creation_refuses_protected_history_and_leaves_no_files(studio)
     assert response["attachments"] == []
 
 
+def test_document_creation_needs_a_format_from_the_current_user_message(studio):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    studio.gw.chat_script = [["Да, могу подготовить PDF."]]
+    assert sse(turn(studio, cid, "Подготовь PDF"))[-1][0] == "done"
+    studio.gw.chat_script = [{"tool_calls": [call("create_document", filename="visual",
+                                                  formats=["docx", "pdf"], markdown=MARKDOWN)]},
+                             ["```html visual.html\n<p>Результат</p>\n```"]]
+    assert sse(turn(studio, cid, "Всё ещё пусто, исправь визуализацию"))[-1][0] == "done"
+    assert all(item["function"]["name"] != "create_document" for item in studio.gw.chat_requests[1]["tools"])
+    answer = messages(studio, cid)[-1]
+    assert [item["name"] for item in answer["attachments"]] == ["visual.html"]
+
+
 @pytest.mark.integration
 @pytest.mark.timeout(90)
 def test_real_pdf_is_generated_and_downloaded_as_reply_attachment(studio):

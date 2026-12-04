@@ -26,6 +26,7 @@
 import asyncio
 import base64
 import io
+import zipfile
 import json
 import logging
 import math
@@ -1717,6 +1718,13 @@ async def visualization_frame(aid: int, pid: str, token: str, request: Request):
     # Cached HTML must not bypass the computer's PIN or a lost link.
     projects = await ask(request, aid, "projects")
     fragment, source = kept[4:6]
+    if source is None:
+        from my_files import web_preview
+
+        own_agent(request, aid)
+        if not _session_open(request.state.digest) or code_visualizations.VIEWS.get(request.state.user.id) is not kept:
+            raise _refuse(404, "not_found", "Визуализация закрыта — откройте её заново")
+        return web_preview(fragment)
     images = []
     if source:
         project_dir = next((row['dir'] for row in projects.get('items', []) if isinstance(row, dict)
@@ -1749,6 +1757,30 @@ async def visualization_frame(aid: int, pid: str, token: str, request: Request):
         "Cache-Control": "no-store"})
 
 
+@router.post("/agents/{aid}/projects/{pid}/files/web-preview")
+async def project_web_preview(aid: int, pid: str, body: PathBody, request: Request):
+    from my_files import web_document
+
+    own_agent(request, aid)
+    check_pid(pid)
+    path = check_path(body.path)
+    if not path.lower().endswith((".html", ".htm", ".svg")):
+        raise _refuse(422, "invalid", "Не удалось открыть предпросмотр файла")
+    result = await ask(request, aid, "read", project=pid, path=path)
+    text = _strings(result, "text")["text"]
+    try:
+        if len(text.encode("utf-8")) > media.WEB_PREVIEW_MAX:
+            raise _refuse(413, "too_large", TOO_LARGE)
+    except UnicodeEncodeError:
+        raise _refuse(502, "bridge", ODD) from None
+    own_agent(request, aid)
+    if not _session_open(request.state.digest):
+        raise _refuse(409, "closed", "Сеанс Студии закрыт")
+    document = web_document("svg" if path.lower().endswith(".svg") else "html", text)
+    token = code_visualizations.keep(request.state.user.id, bridge.tag(request.state.digest), aid, pid, document, source=None)
+    return {"token": token, "text": text, "version": result.get("version")}
+
+
 class PdfPage(PathBody):
     page: StrictInt = Field(ge=1)
 
@@ -1756,6 +1788,10 @@ class PdfPage(PathBody):
 class FileOperation(PathBody):
     operation: Literal["create_file", "create_dir", "move", "delete"]
     destination: Any = None
+
+
+class FileSelection(BaseModel):
+    paths: list[str] = Field(min_length=1, max_length=100)
 
 
 def check_path(path: object) -> str:
@@ -1870,6 +1906,29 @@ async def file_download(aid: int, pid: str, body: PathBody, request: Request):
     return Response(raw, media_type="application/octet-stream", headers={
         "Content-Disposition": media.disposition(path.rsplit("/", 1)[-1]), "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff"})
+
+
+@router.post("/agents/{aid}/projects/{pid}/files/archive")
+async def file_archive(aid: int, pid: str, body: FileSelection, request: Request):
+    own_agent(request, aid)
+    check_pid(pid)
+    paths = list(dict.fromkeys(check_path(path) for path in body.paths))
+    if not all(paths) or len({path.rpartition("/")[0] for path in paths}) != 1:
+        raise _refuse(422, "path", BAD_PATH)
+    names = media._entry_names([{"download_name": path.rsplit("/", 1)[-1]} for path in paths])
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        for path, name in zip(paths, names, strict=True):
+            data = await ask(request, aid, "raw", project=pid, path=path)
+            raw = await asyncio.to_thread(_raw_bytes, data)
+            if output.tell() + len(raw) > 64 << 20:
+                raise _refuse(413, "too_large", "Архив выбранных файлов больше 64 МиБ")
+            archive.writestr(name, raw)
+    own_agent(request, aid)
+    if not _session_open(request.state.digest):
+        raise _refuse(409, "closed", "Сеанс Студии закрыт")
+    return Response(output.getvalue(), media_type="application/zip", headers={
+        "Content-Disposition": media.disposition("files.zip"), "Cache-Control": "no-store"})
 
 
 @router.post("/agents/{aid}/projects/{pid}/read")
@@ -2017,7 +2076,18 @@ async def pdf(aid: int, pid: str, body: PdfPage, request: Request):
         await ask(request, aid, "projects")
         _, data, pages, _ = kept
     else:
-        data, pages = await _pdfium(_pdf_load, await ask(request, aid, "raw", project=pid, path=path))
+        import office_preview
+
+        result = await ask(request, aid, "raw", project=pid, path=path)
+        suffix = "." + path.rsplit(".", 1)[-1].lower()
+        if suffix in office_preview.EXTENSIONS:
+            try:
+                data = await office_preview.convert(await asyncio.to_thread(_raw_bytes, result), suffix)
+            except office_preview.PreviewError:
+                raise _refuse(422, "invalid", "Не удалось открыть предпросмотр файла") from None
+            pages = await _pdfium(ocr_render.pdf_page_count, data)
+        else:
+            data, pages = await _pdfium(_pdf_load, result)
     if body.page > pages:
         raise _refuse(404, "page", NO_PAGE)
     png = await _pdfium(ocr_render.render_page, data, body.page - 1)

@@ -19,8 +19,10 @@
 """
 import json
 import logging
+import re
 from typing import Literal, get_args
 
+import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -47,8 +49,10 @@ Effort = Literal["low", "medium", "high"]
 EFFORTS = get_args(Effort)
 EFFORT_PROVIDERS = ("openai", "openrouter")
 #: отказ сервиса по параметру уровня (`reasoning_effort`, `reasoning`) — вместо REFUSED
-EFFORT_REFUSED = "модель не принимает уровень рассуждения — выберите «Как у модели»"
+EFFORT_REFUSED = "модель не принимает настройку рассуждения"
 EFFORT_PARAMS = ("reasoning_effort", "reasoning")   # имена параметра уровня в теле запроса (effort_params)
+OPENAI_TOGGLE = re.compile(r"gpt-5\.(?:1|2|4|5)(?:-\d{4}-\d{2}-\d{2})?$")
+ALWAYS_THINKS = re.compile(r"^(?:gpt-6|o[134](?:-|$)|gemini-[34]|glm-5\.3|kimi-k2\.7-code|gpt-5\.[0-9]+-pro)")
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/connections")
@@ -188,6 +192,48 @@ def effort_params(conn: connections.Connection, level: "str | None") -> dict:
     if capabilities.profile(conn) == "openai":
         return {"reasoning_effort": level}
     return {"reasoning": {"effort": level}}
+
+
+def thinking_mode(conn: connections.Connection, model: str, *, local: bool = False) -> str:
+    """Only return a switch for protocols and model families with a usable off setting."""
+    if conn.cleaner:
+        return ""
+    if conn.s06 and model.lower() in ("qwen-flash-next", "qwen-27b", "qwen-27b-fast"):
+        return "template"
+    if local or conn.base_url == getattr(state.CFG, "spark_chat_url", None):
+        return "template"
+    model = model.rsplit("/", 1)[-1].lower()
+    host = httpx.URL(conn.base_url).host
+    if ALWAYS_THINKS.search(model):
+        return ""
+    profile = capabilities.profile(conn)
+    if profile == "openrouter" and model.startswith(("gpt-5.", "deepseek-", "qwen", "gemini-2.5", "kimi-k2.5")):
+        return "router"
+    if profile == "openai" and OPENAI_TOGGLE.fullmatch(model):
+        return "effort"
+    if host == "api.deepseek.com" and model.startswith("deepseek-"):
+        return "native"
+    if host in ("api.moonshot.ai", "api.moonshot.cn") and model.startswith(("kimi-k2.5", "kimi-k2.6")):
+        return "native"
+    if host == "generativelanguage.googleapis.com" and model.startswith("gemini-2.5-flash"):
+        return "effort"
+    if profile in ("srvllm", "s06") and model.startswith(("ocg-deepseek-v4", "deepseek-v4", "deepseek-flash")):
+        return "deepseek_effort"
+    return ""
+
+
+def thinking_params(mode: str, enabled: bool, level: "str | None") -> dict:
+    if mode == "template":
+        return {"chat_template_kwargs": {"enable_thinking": enabled}}
+    if mode == "native":
+        return {"thinking": {"type": "enabled" if enabled else "disabled"}}
+    if mode == "router":
+        return {"reasoning": {"effort": level or "medium" if enabled else "none"}}
+    if mode == "effort":
+        return {"reasoning_effort": level or "medium" if enabled else "none"}
+    if mode == "deepseek_effort":
+        return {"reasoning_effort": ("low" if level == "low" else "high") if enabled else "none"}
+    return {}
 
 
 def max_images(conn: connections.Connection, model: "str | None" = None) -> int:

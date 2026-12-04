@@ -314,8 +314,8 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
         raise
     log.info("чат %s: ответ %s — продолжение после паузы %s (%s)", chat_id[:8], mid[:8], pending_id[:8], body.action)
     sampling = json.loads(fresh["sampling"] or "{}")
-    params = (profiles.request_params(conn, model) | profiles.effort_params(conn, fresh["effort"])
-              if conn is not None else {"reasoning_effort": fresh["effort"]})
+    thinking, reasoning = chat.reasoning_options(conn, model, fresh, model_tool)
+    params = (profiles.request_params(conn, model) if conn is not None else {}) | sampling | reasoning
     st = chat.StreamTask(user_id=uid, chat_id=chat_id, message_id=mid, conn=conn, model=model,
                          messages=payload["messages"], content=message["content"], tools=kinds,
                          mcp_model_sid=sid, mcp_model_target=target, mcp_model_tool=model_tool, limit=limit,
@@ -323,8 +323,7 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
                          known=chat._known_links(chat_id) if kinds else {},
                          mcp_ids=mcp_ids,
                          mcp_explicit=mcp_client.present(uid, fresh["mcp_ids"]), sampling=sampling,
-                         params=params | sampling,
-                         thinking=bool(fresh["thinking"]) if conn is not None and sections.is_local(conn, model) else None,
+                         params=params, thinking=thinking,
                          steps=payload["steps"], reasoning=message["reasoning"] or "",
                          reasoning_sec=message["reasoning_sec"] or 0.0, user_message_id=user["id"] if user else None,
                          # токены и время до паузы: продолжение прибавляет своё (ожидание человека не в счёт)

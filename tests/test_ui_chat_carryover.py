@@ -106,6 +106,44 @@ def test_queue_sends_once_after_the_answer(browser, live, width):          # Rev
     assert not problems(r), problems(r)
 
 
+@pytest.mark.parametrize("width", [320, 1280])
+def test_clarify_now_stops_the_answer_and_sends_ahead_of_the_queue(browser, live, width):
+    login, marker = f"clarify-{width}", f"go-clarify-{width}"
+    live.add_user(login)
+    live.gw.chat_hold = held_until(marker)
+    picker = "#chat-delivery-pick"
+    menu = "#chat-delivery-menu"
+    try:
+        r = browser.drive(live.url + "/", [*start(login, width == 320),
+            ("type", "#chat-input", "Первый"), ("press", "Enter"), ("wait", RUNNING),
+            ("type", "#chat-input", "Потом"), ("press", "Enter"), ("wait", f"{QUEUED}.length === 1"),
+            ("eval", "placement", f"""(() => {{
+              const pick = document.querySelector('{picker}'), action = pick.getBoundingClientRect();
+              const stop = document.querySelector('#stop').getBoundingClientRect();
+              return [pick.textContent, action.width > 0 && stop.left - action.right >= 0
+                && stop.left - action.right < 10 && Math.abs(stop.top + stop.bottom - action.top - action.bottom) < 2];
+            }})()"""),
+            ("click", picker), ("wait", f"document.querySelector('{menu}:popover-open')"),
+            ("click", f"{menu} [role=menuitemradio]:last-child"),
+            ("eval", "mode", f"document.querySelector('{picker}').textContent"),
+            ("type", "#chat-input", "Уточнение"), ("click", "#queue-add"),
+            ("wait", f"{USERS}.length === 2 && {RUNNING}"),
+            ("eval", "during", f"[{USERS}, {QUEUED}]"),
+            ("eval", "stopped", f"""(async () => {{ const m = {API};
+              return (await m.api('GET', '/api/chats/' + {CHAT})).messages[1].status; }})()"""),
+            release(marker), ("wait", f"{USERS}.length === 3 && {ANSWERED} && {QUEUED}.length === 0"),
+            ("eval", "sent", USERS)], width=width, mobile=width == 320)
+    finally:
+        live.gw.chat_hold = False
+    assert not r.get("failed"), r
+    assert r["values"]["placement"] == ["После ответа", True]
+    assert r["values"]["mode"] == "Уточнить сейчас"
+    assert r["values"]["during"] == [["Первый", "Уточнение"], ["Потом"]]
+    assert r["values"]["stopped"] == "stopped"
+    assert r["values"]["sent"] == ["Первый", "Уточнение", "Потом"]
+    assert not problems(r), problems(r)
+
+
 def test_queue_takes_text_without_the_skill_chip(browser, live):
     """Навык (чип над полем) в очередь не встаёт — отказ словами; сообщение очереди уходит без чипа, выбранного в поле
     после постановки, а чип и набранное остаются в поле."""

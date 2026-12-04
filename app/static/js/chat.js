@@ -2,7 +2,7 @@ import { locale, message, tr } from './i18n.js';
 import { chooseDialogMcp, draftCount, draftOf, stateOf } from './chat-mcp.js';
 import { knowledgeChip } from './knowledge.js';
 import { MEDIA_ACCEPT, byteSize, consentAsks, consentNode, draftIds, isMedia, mediaChip, mediaTargets, resultFiles,
-  uploadMedia, resultPathLinks } from './chat-files.js';
+  uploadMedia, resultFileButtons, resultPathLinks } from './chat-files.js';
 import { paintPending } from './chat-pending.js';
 import { paintSuggestions } from './chat-suggest.js';
 import { contextRing } from './chat-context.js';
@@ -118,7 +118,7 @@ import { renderMarkdown, renderMarkdownInto } from './markdown.js';
 import { saveMedia } from './save.js';
 import { CORS } from './settings.js';
 import { modelLabel, orderSourceGroups, sourceKey, sourceTitle } from './models.js';
-import { modelGroup } from './picker.js';
+import { modelGroup, picker } from './picker.js';
 import { readSSE } from './sse.js';
 import { lazy } from './stale.js';
 import { chatList } from './chat-list.js';
@@ -130,11 +130,10 @@ import { shareMenu } from './chat-share.js';
 import { roleChooser } from './roles.js';
 import { readAloud } from './speech-read.js';
 import { startConversation } from './chat-voice.js';
-import { dropPreviews, filePreviewLink, previewLinks } from './chat-preview.js';
+import { dropPreviews, previewLinks } from './chat-preview.js';
 import { continueOffer, lengthError, lengthRefusal } from './chat-continue.js';
 import { knowledgeStep, sourceClicks } from './chat-knowledge-sources.js';
 import { imageThumb, resultImages } from './chat-result-images.js';
-import { effortChooser } from './chat-effort.js';
 import { samplingChooser, SAMPLING_FIELDS } from './chat-sampling.js';
 import { answerSignal } from './sound.js';
 import { quoteChip, selectionQuote } from './quote.js';
@@ -438,7 +437,7 @@ async function serviceRefusal(response, params, sampling = []) {
   const refused = response.status === 400 && REJECTED.some((marker) => lowered.includes(marker))
     && Object.keys(params || {}).find((name) => lowered.includes(name));
   // уровень рассуждения — выбор диалога, а не профиля (profiles.EFFORT_REFUSED)
-  if (['reasoning_effort', 'reasoning'].includes(refused)) return tr("модель не принимает уровень рассуждения — выберите «Как у модели»");
+  if (['reasoning_effort', 'reasoning'].includes(refused)) return tr("модель не принимает настройку рассуждения");
   if (sampling.includes(refused)) return tr("модель не принимает параметр «{0}» — сбросьте его в параметрах ответа", refused);
   if (refused) return tr("подключение не принимает параметр «{0}» — уберите его в профиле подключения", refused);
   let detail = '';
@@ -758,6 +757,7 @@ function build(view, ctx) {
   let chatDefault = null;      // { connection_id, model } — умолчание раздела
   let draft = null;            // { connection_id, model } нового диалога
   let atts = [];               // вложения поля ввода: { file, meta, error, busy, transcript }; из расшифровки — без file
+  const attachmentPreviews = new Map();
   let needModel = false;       // диалог из расшифровки без локальной модели: «Отправить» — после явного выбора
   let draftWeb = false;        // «Интернет» нового диалога: PATCH после его создания
   let draftMcp = null;         // MCP нового диалога (тело PATCH, chat-mcp.js); null — общие серверы по умолчанию
@@ -768,7 +768,6 @@ function build(view, ctx) {
   let creating = null;         // идущее создание нового диалога (ensureChat)
   let draftThink = null;       // null — умолчание модели с переключателем «Рассуждение»
   let draftRole = null;        // роль нового диалога {id, name}: PATCH {role_id} после его создания
-  let draftEffort = null;      // уровень рассуждения нового диалога (chat-effort.js): PATCH {effort} после его создания
   let draftSampling = {};
   let savingSampling = null;
   let draftKbs = [];           // базы знаний нового диалога (чип «Знания»): PUT …/knowledge после его создания
@@ -835,7 +834,7 @@ function build(view, ctx) {
   let projectFiles = null;
   let filesOpen = false;
   const filesButton = button(tr("Файлы"), { class: 'chip', title: tr("Файлы проекта"), 'aria-controls': 'chat-project-files',
-    'aria-pressed': 'false' }, showProjectFiles);
+    'aria-pressed': 'false' }, () => showProjectFiles());
   const chatButton = button(tr("Чат"), { id: 'chat-project-chat', class: 'chip', 'aria-pressed': 'true' }, showProjectChat);
   const accessButton = button(tr("Доступ"), { id: 'chat-project-access', class: 'chip', hidden: true }, () => {
     const project = currentProject();
@@ -874,7 +873,7 @@ function build(view, ctx) {
   const notice = el('p', { class: 'chat-error error', id: 'chat-error', 'aria-live': 'polite' });
   // скринридеру — начало и конец ответа короткой фразой; сам текст ответа сюда не кладётся (поток не зачитывается кусками)
   const answering = el('p', { class: 'sr', id: 'chat-status', role: 'status' });
-  const chipsBox = el('div', { class: 'att-chips' });
+  const chipsBox = el('div', { class: 'att-chips code-images composer-attachments' });
   const mediaBox = el('div', { class: 'att-chips chat-media', id: 'chat-media', 'aria-label': tr("Звук и видео диалога для MCP") });
   const input = el('textarea', { id: 'chat-input', rows: '1', placeholder: tr("Напишите сообщение…"), 'aria-label': tr("Сообщение"),
     maxlength: '200000' });
@@ -887,16 +886,20 @@ function build(view, ctx) {
   const stop = el('button', { type: 'button', id: 'stop', class: 'btn composer-go composer-stop', hidden: true,
     'aria-label': tr("Остановить"), title: tr("Остановить") },
     icon('stop', 'ico go-icon'), el('span', { class: 'go-label' }, tr("Остановить")));
+  const deliverNow = el('option', { value: 'now', 'data-trigger-label': tr("Уточнить сейчас") },
+    tr("Уточнить сейчас (с остановкой ответа)"));
+  const delivery = el('select', { id: 'chat-delivery' },
+    el('option', { value: 'queue' }, tr("После ответа")), deliverNow);
   const queueAdd = el('button', { type: 'button', id: 'queue-add', class: 'btn btn-accent composer-go', hidden: true,
-    'aria-label': tr("Отправить уточнение"), title: tr("После ответа") },
-    icon('wait', 'ico go-icon'), el('span', { class: 'go-label' }, tr("Отправить уточнение")));
+    'aria-label': tr("Отправить уточнение"), title: tr("Отправить уточнение") },
+    icon('send', 'ico go-icon'), el('span', { class: 'go-label' }, tr("Отправить уточнение")));
   // на узком экране слово кнопки прячется (.toggle-word), остаётся значок: слово — в aria-label и title
   const webToggle = el('button', { type: 'button', id: 'web-toggle', class: 'chip ctl-chip web-toggle', 'aria-pressed': 'false',
     'aria-label': tr("Интернет"), title: WEB_TITLE, hidden: true }, icon('globe'), el('span', { class: 'toggle-word' }, tr("Интернет")));
   const mcpToggle = el('button', { type: 'button', id: 'mcp-toggle', class: 'chip ctl-chip', hidden: true,
     'aria-label': tr("Инструменты MCP"), 'aria-haspopup': 'dialog' }, 'MCP');
-  const thinkToggle = el('button', { type: 'button', id: 'think-toggle', class: 'chip ctl-chip think-toggle', 'aria-pressed': 'false',
-    'aria-label': tr("Рассуждение"), title: THINK_TITLE, hidden: true }, icon('bulb'),
+  const thinkToggle = el('button', { type: 'button', id: 'think-toggle', class: 'chip ctl-chip think-toggle', 'aria-pressed': 'true',
+    'aria-label': tr("Рассуждение"), title: THINK_TITLE }, icon('bulb'),
   el('span', { class: 'toggle-word' }, tr("Рассуждение")));
   // «Разговор» (chat-voice.js) — значок в поле ввода над микрофоном: нажат — круг идёт, его состояние — строкой под полем
   const talkToggle = iconButton('talk', tr("Разговор"), { id: 'talk-toggle', class: 'icon-btn talk', 'aria-pressed': 'false',
@@ -921,21 +924,6 @@ function build(view, ctx) {
       const current = chat;
       const out = await api('PUT', `/api/chats/${chat.chat.id}/knowledge`, { kb_ids: ids });
       if (current === chat) chat.knowledge = out.kb_ids;
-    },
-    failed: (err) => { notice.textContent = words(err); } });
-  // уровень рассуждения (chat-effort.js): у открытого — `effort` сервера, у нового — черновик до создания
-  const effort = effortChooser({ current: () => (chat ? chat.chat.effort : draftEffort),
-    offered: () => {
-      if (chat) return chat.chat.effort_levels || [];
-      const { connection_id: id, mcp_model_sid: sid } = chosen();
-      if (sid) return mcpModelServers.find(server => server.id === sid)?.effort_levels || [];
-      return links.find(l => l.connection.id === id)?.connection.effort ? ['low', 'medium', 'high'] : [];
-    },
-    choose: async (level) => {
-      if (!chat) { draftEffort = level; return; }
-      const current = chat;
-      const out = await api('PATCH', `/api/chats/${chat.chat.id}`, { effort: level });
-      if (current === chat) chat.chat = out;
     },
     failed: (err) => { notice.textContent = words(err); } });
   const sampling = samplingChooser({ current: () => chat ? chat.chat.sampling || {} : draftSampling,
@@ -975,8 +963,8 @@ function build(view, ctx) {
   // навык над полем (chat-skills.js): меню «/» и чип #skill-chip; выбор и снятие — новая оценка контекста
   const skillHost = el('div', { class: 'chat-skill', id: 'chat-skill', hidden: true });
   const form = el('form', { class: 'composer', id: 'composer' }, mediaBox, chipsBox, passportNote, attachmentNote, moveNote, editNote, skillHost, inputBox.box, inputBox.error,
-    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, modelWrap, routedTag, webToggle, roles.chip, roles.menu, mcpToggle, sampling.chip,
-      kbs.chip, kbs.panel, thinkToggle, effort.chip, effort.menu), el('div', { class: 'composer-actions' }, stop, send, queueAdd)),
+    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, modelWrap, routedTag, webToggle, thinkToggle,
+      roles.chip, roles.menu, mcpToggle, sampling.chip, kbs.chip, kbs.panel), el('div', { class: 'composer-actions' }, stop, send, queueAdd)),
     webNote, talkNote);
   const skills = chatSkills({ input, host: skillHost, changed: () => {
     ring.schedule();
@@ -999,6 +987,9 @@ function build(view, ctx) {
     'aria-label': tr("Файлы проекта"), hidden: true });
   const main = el('section', { class: 'code-main chat-main' }, top, notice, projectHistory, conversation, filesPane);
   const root = el('div', { class: 'code-ws chat project-workspace' }, projectsUI.node, main, backdrop);
+  const deliveryPick = picker(root, tr("Когда передать сообщение"), delivery);
+  deliveryPick.wrap.hidden = true;
+  stop.before(deliveryPick.wrap);
   view.append(root);
   const findHost = el('div', { class: 'chat-find' });
   scroller.before(findHost);
@@ -1052,6 +1043,7 @@ function build(view, ctx) {
   form.before(queueHost);
   const queue = chatQueue(queueHost, { send: (item) => queuedTurn(item),
     failed: (err) => { notice.textContent = words(err); } });
+  const stopping = new Set();
   let queuing = null;          // { item, typed, back } — сообщение очереди уходит: его текст в поле на время submit
   let forkNote = null;         // { id, text } — слова для #chat-error ветки после её загрузки
   let idleTimer = 0;
@@ -1090,7 +1082,7 @@ function build(view, ctx) {
       if (chat !== shown) return;
       chat.file_count = count;
       status.dialog(chat);
-    });
+    }, showProjectFiles);
   }
 
   /* выдвижная панель списка (≤ 760px) */
@@ -1143,6 +1135,7 @@ function build(view, ctx) {
     projectHistory.hidden = filesOpen || !(inHistory || viewerHistory);
     conversation.hidden = filesOpen || inHistory || viewerHistory;
     filesPane.hidden = !filesOpen;
+    tabsHost.classList.toggle('file-view-chats-hidden', filesOpen);
     filesButton.setAttribute('aria-pressed', String(filesOpen));
     chatButton.setAttribute('aria-pressed', String(!filesOpen));
   }
@@ -1160,17 +1153,26 @@ function build(view, ctx) {
     showProjectChat();
   }
 
-  async function showProjectFiles() {
+  async function showProjectFiles(mediaId = null) {
     const project = currentProject();
-    if (!project || filesOpen) return;
+    if (!project) return;
     filesOpen = true;
     paintProjectContent();
-    if (projectFiles) return;
-    const pending = projectFiles = { project };
-    filesPane.append(el('p', { class: 'muted small', role: 'status' }, tr("Загружаю…")));
+    if (!projectFiles) {
+      const pending = projectFiles = { project };
+      filesPane.append(el('p', { class: 'muted small', role: 'status' }, tr("Загружаю…")));
+      pending.ready = lazy(() => import('./chat-project-files.js'), tr("Файлы не загрузились"))
+        .then(({ mountProjectFiles }) => {
+          if (projectFiles !== pending) return null;
+          const mounted = mountProjectFiles(filesPane, project);
+          pending.unmount = mounted.unmount;
+          return mounted;
+        });
+    }
+    const pending = projectFiles;
     try {
-      const { mountProjectFiles } = await lazy(() => import('./chat-project-files.js'), tr("Файлы не загрузились"));
-      if (projectFiles === pending) pending.unmount = mountProjectFiles(filesPane, project);
+      const mounted = await pending.ready;
+      if (mounted && filesOpen && mediaId) await mounted.openMedia(mediaId);
     } catch (err) {
       if (projectFiles !== pending) return;
       clearProjectFiles();
@@ -1683,20 +1685,21 @@ function build(view, ctx) {
     paintWeb();
   }
 
-  /* «Рассуждение» (как chat._thinking_ok сервера): у открытого диалога — `thinking_ok`, у нового — модель чипа
-   * локальная (роль `local-*` srvllm через сервер, `local_models` подключения) */
   function thinkOk() {
-    return chat ? !!chat.chat.thinking_ok : isLocal(chosen());
+    if (chat) return !!chat.chat.thinking_ok;
+    const { connection_id: id, model, mcp_model_sid: sid } = chosen();
+    if (sid) return !!mcpModelServers.find((server) => server.id === sid)?.thinking_ok;
+    return !!links.find((link) => link.connection.id === id)?.thinking_models?.includes(model);
   }
 
   function thinkOn() {
-    return thinkOk() && (chat ? !!chat.chat.thinking : (draftThink ?? true));
+    return !thinkOk() || (chat ? !!chat.chat.thinking : (draftThink ?? true));
   }
 
   function paintThink() {
-    thinkToggle.hidden = !thinkOk();
+    thinkToggle.disabled = !thinkOk();
     thinkToggle.setAttribute('aria-pressed', String(thinkOn()));
-    effort.paint();
+    thinkToggle.title = thinkOk() ? THINK_TITLE : tr("Выключение рассуждения недоступно для этого подключения");
   }
 
   /* «Разговор»: нажатие — круг chat-voice.js (звук разблокируется этим нажатием), ещё нажатие — стоп */
@@ -1747,9 +1750,8 @@ function build(view, ctx) {
     });
   }
 
-  /* «После ответа» (chat-queue.js): текст поля — в очередь открытого диалога; правка сообщения, вложения и навык
-     (чип chat-skills.js) в очередь не встают. Принято — поле и черновик диалога пусты */
-  function enqueue() {
+  /* Уточнение во время ответа использует очередь диалога, которая принимает только текст. */
+  function queueText() {
     const text = quote.composed();
     if (!chatId) return;
     if (editing) {                    // ответ пошёл (с другого устройства), пока открыта правка: она ждёт конца ответа
@@ -1765,11 +1767,18 @@ function build(view, ctx) {
       notice.textContent = tr("В очередь встаёт только текст — навык выберите после ответа");
       return;
     }
+    return text;
+  }
+
+  function queueBlocked(first) {
+    const reason = queue.blocked(chatId, first);
+    if (reason) notice.textContent = reason === 'paused' ? tr("Очередь на паузе") : tr("В очереди не больше {0} сообщений", QUEUE_MAX);
+    return !!reason;
+  }
+
+  function enqueue(text, first = false) {
     // текст черновика с квитанцией (ушло ли — неизвестно) встаёт в очередь с тем же `request_id`
-    if (!queue.add(chatId, text, dialogDrafts.receipt(chatId, text))) {
-      notice.textContent = tr("В очереди не больше {0} сообщений", QUEUE_MAX);
-      return;
-    }
+    if (!queue.add(chatId, text, dialogDrafts.receipt(chatId, text), first)) return queueBlocked(first);
     notice.textContent = '';
     quote.clear();
     inputDraft.sent(text);
@@ -1777,6 +1786,42 @@ function build(view, ctx) {
     autosize();
     dialogDrafts.typed(chatId);
     ring.schedule();
+  }
+
+  function followUp() {
+    if (stopping.has(chatId)) return;
+    const text = queueText();
+    if (!text) return;
+    if (delivery.value === 'queue') enqueue(text);
+    else if (!queueBlocked(true)) stopAnswer(text);
+  }
+
+  async function stopAnswer(clarification = null) {
+    const id = chatId;
+    if (!id || stopping.has(id)) return;
+    const mine = opened;
+    const job = jobs.get(id);
+    const message = job?.message || remoteAnswer();
+    if (clarification !== null && !message?.id) {
+      notice.textContent = tr("Дождитесь начала ответа, чтобы уточнить сейчас");
+      return;
+    }
+    stopping.add(id);
+    syncBusy();
+    try {
+      if (clarification === null || job?.message.via === 'browser') job?.controller.abort();
+      if (job?.message.via !== 'browser') {
+        const query = clarification === null ? '' : `?message_id=${encodeURIComponent(message.id)}`;
+        await api('POST', `/api/chats/${id}/stop${query}`);
+      }
+      if (alive && mine === opened && !job) await reload();
+      if (alive && mine === opened && clarification !== null && clarification === queueText()) enqueue(clarification, true);
+    } catch (err) {
+      if (alive && mine === opened) notice.textContent = words(err);
+    } finally {
+      stopping.delete(id);
+      if (alive) syncBusy();
+    }
   }
 
   /* сообщение очереди уходит обычным ходом (как voiceTurn): его текст — в поле на время submit (поле только для
@@ -1856,12 +1901,6 @@ function build(view, ctx) {
     paintWeb();
   }
 
-  /* У локальной модели включается кнопка «Рассуждение». */
-  function isLocal({ connection_id: connId, model }) {
-    const link = links.find((l) => l.connection.id === connId);
-    return !!link && (link.local_models || []).includes(model);
-  }
-
   /* ход унесёт расшифровку во внешний сервис без подтверждения: в этом ходе (новое вложение) или в
    * истории открытого диалога (`external` сервера — после смены модели, и для «Ответить заново») */
   function needsConsent(regenerate) {
@@ -1901,7 +1940,7 @@ function build(view, ctx) {
 
   function paintGuard() {
     modelNote.textContent = blocked() ? EXTERNAL_NOTE : droppedNote;
-    send.disabled = sending || samplingSaving() || blocked();
+    send.disabled = sending || samplingSaving() || blocked() || stopping.has(chatId);
     paintPassport();
   }
 
@@ -2189,17 +2228,15 @@ function build(view, ctx) {
   function resultDocuments(message) {
     const files = (message.attachments || []).filter((item) => item.kind === 'document' && item.media_id);
     if (!files.length) return null;
-    const id = chatId;
-    return el('div', { class: 'msg-files' }, ...files.map((item) => {
-      const { preview_kind: kind, name } = item;
-      const download = el('a', { class: 'msg-file-link', href: `/api/media/${encodeURIComponent(item.media_id)}?download=1`,
-        download: name }, icon('save'), tr("Скачать «{0}»", name));
-      const file = el('div', { class: 'msg-file' }, download);
-      if (!kind) return file;
-      const url = `/api/chats/${encodeURIComponent(id)}/attachments/${encodeURIComponent(item.id)}/preview`;
-      file.prepend(filePreviewLink(root, { url, kind, name }, previewContext(id)));
-      return file;
+    const buttons = (items) => el('div', { class: 'msg-files' }, ...items.map((item) => {
+      const href = `/api/media/${encodeURIComponent(item.media_id)}?download=1`;
+      return resultFileButtons({ name: item.name, href, open: () => showProjectFiles(item.media_id) });
     }));
+    const saved = files.filter((item) => item.saved_to_project);
+    const other = files.filter((item) => !item.saved_to_project);
+    return el('div', { class: 'msg-artifacts' }, saved.length ? el('section', { class: 'msg-artifact-step' },
+      el('div', { class: 'msg-artifact-step-title' }, icon('save'), tr("Сохранено в проект: {0}", saved.length)),
+      buttons(saved)) : null, other.length ? buttons(other) : null);
   }
 
   function previewContext(id) {
@@ -2448,9 +2485,9 @@ function build(view, ctx) {
     const compare = el('div', { class: 'msg-compare' });
     const node = el('div', { class: 'msg assistant', 'data-id': m.id }, el('span', { class: 'mark', 'aria-hidden': 'true' }),
       el('div', { class: 'msg-body' }, badge, think, plan, md, compare, pending,
-        resultFiles(chatId, m, root, previewContext(chatId)),
+        resultFiles(chatId, m, root, { ...previewContext(chatId), openMedia: showProjectFiles }),
         resultDocuments(m),
-        resultImages(m, showPhoto), consent, steps,
+        resultImages(m, (item) => showProjectFiles(item.media_id)), consent, steps,
         model, meta, nowait, actions));
     parts.set(m, { badge, steps, think, thought: '', said: '', md, meta, nowait, actions, last, shown: null, consent, consentKey: '',
       pending, plan, model, planKey: '', node, compare });
@@ -2573,7 +2610,7 @@ function build(view, ctx) {
       p.final = final;
       // «Открыть» у блоков html/svg — только у перечитанного с сервера: отметка защищённого источника к этому мигу верна
       const id = chatId;
-      const fileLinks = final ? previewLinks(resultPathLinks(id, m), { host: root, chatId: id,
+      const fileLinks = final ? previewLinks(resultPathLinks(id, m, showProjectFiles), { host: root, chatId: id,
         allowed: () => alive && id === chatId && received.has(m) && !chat?.chat.protected,
         failed: (err) => { notice.textContent = words(err); } }) : null;
       if (displayed.length <= 2000) p.md.replaceChildren(renderMarkdown(displayed, { highlight: final, fileLinks }));
@@ -2717,10 +2754,12 @@ function build(view, ctx) {
     scroller.scrollTop += node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - REVEAL_PX;
   }
 
-  function remoteStream() {
-    return !!chat && chat.messages.some((m) => m.role === 'assistant' && m.status === 'streaming' && m.via === 'server'
+  function remoteAnswer() {
+    return chat?.messages.find((m) => m.role === 'assistant' && m.status === 'streaming' && m.via === 'server'
       && liveOf(m) === m);
   }
+
+  function remoteStream() { return !!remoteAnswer(); }
 
   /* ответ из браузера, который читает другая вкладка: остановить его отсюда нельзя, только дождаться */
   function otherTab() {
@@ -2734,13 +2773,19 @@ function build(view, ctx) {
 
   function syncBusy() {
     const busy = jobs.has(chatId) || remoteStream();
+    const stoppingAnswer = stopping.has(chatId);
     branches.hidden = !chatId || chat?.chat.id !== chatId;
     sampling.chip.disabled = !chat && sending;
     if (sampling.chip.disabled) sampling.close();
     editNote.querySelector('button').disabled = sending;
     send.hidden = busy;
     stop.hidden = !busy;
+    stop.disabled = queueAdd.disabled = delivery.disabled = stoppingAnswer;
     queueAdd.hidden = !(busy || otherTab());
+    deliverNow.disabled = !busy;
+    if (!busy) delivery.value = 'queue';
+    deliveryPick.wrap.hidden = queueAdd.hidden;
+    deliveryPick.sync();
     offer.sync();
     ctxWindow.sync();
     paintGuard();
@@ -2752,7 +2797,7 @@ function build(view, ctx) {
 
   /* очередь уходит, когда ответ кончился, свой ход не отправляется, нет правки и ждущей карточки, лента перечитана */
   function queueFree() {
-    return !jobs.has(chatId) && !remoteStream() && !otherTab() && !sending && !samplingSaving() && !editing && !historyRead && !!chatId
+    return !stopping.has(chatId) && !jobs.has(chatId) && !remoteStream() && !otherTab() && !sending && !samplingSaving() && !editing && !historyRead && !!chatId
       && chat?.chat.id === chatId && !chat.messages.some((m) => liveOf(m).pending);
   }
 
@@ -2890,7 +2935,6 @@ function build(view, ctx) {
     draftMcp = null;
     draftThink = null;
     draftRole = null;
-    draftEffort = null;
     draftSampling = {};
     offer.hide();
     draftKbs = [];
@@ -2959,10 +3003,17 @@ function build(view, ctx) {
 
   /* поле ввода и вложения */
   function paintAtts() {
+    const stored = new Set(atts.map((a) => a.file));
+    for (const [file, url] of attachmentPreviews) {
+      if (!stored.has(file)) {
+        URL.revokeObjectURL(url);
+        attachmentPreviews.delete(file);
+      }
+    }
     chipsBox.replaceChildren(...atts.map((a) => {
       const name = a.file ? a.file.name : a.meta.name;
       const image = a.file ? a.file.type.startsWith('image/') : a.meta.kind === 'image';
-      const remove = iconButton('x', tr("Убрать {0}", name), { class: 'icon-btn att-remove' });
+      const remove = iconButton('x', tr("Убрать {0}", name), { class: 'icon-btn att-remove code-image-remove' });
       remove.addEventListener('click', () => {
         atts = atts.filter((x) => x !== a);
         dropWaiting();
@@ -2975,11 +3026,17 @@ function build(view, ctx) {
         label = el('button', { type: 'button', class: 'att-name att-open', title: tr("Показать текст") }, name);
         label.addEventListener('click', () => showText(a));
       }
-      return el('span', { class: `att-chip${a.error ? ' bad' : ''}` }, icon(image ? 'photo' : 'doc'), label,
+      let thumb;
+      if (image && !a.error) {
+        if (a.file && !attachmentPreviews.has(a.file)) attachmentPreviews.set(a.file, URL.createObjectURL(a.file));
+        const src = a.file ? attachmentPreviews.get(a.file) : `/api/media/${encodeURIComponent(a.meta.media_id)}?thumb=1`;
+        thumb = el('img', { src, alt: name });
+      }
+      return el('div', { class: `att-chip code-image${thumb ? '' : ' code-file'}${a.error ? ' bad' : ''}`, title: name },
+        thumb || el('span', { class: 'composer-attachment-label' }, icon(image ? 'photo' : 'doc'), label),
         a.transcript || a.scan ? el('span', { class: 'muted att-state' }, tr("{0} зн.", a.meta.chars.toLocaleString(locale()))) : null,
         a.busy ? el('span', { class: 'muted att-state' }, tr("загружаю…")) : null,
-        a.error ? el('span', { class: 'error att-state' }, a.error) : null,
-        sending ? null : remove);
+        a.error ? el('span', { class: 'error att-state' }, a.error) : null, sending ? null : remove);
     }));
     paintGuard();
     ring.schedule();
@@ -3063,11 +3120,10 @@ function build(view, ctx) {
   }
 
   async function submit(regenerate, externalOk = false, webOk = false) {
-    if (samplingSaving()) return;
-    // ответ идёт (здесь или через сервер с другого устройства): Enter ставит текст в очередь. Ответ другой вкладки
-    // (`otherTab`) — только кнопкой «После ответа»: его признак у страницы бывает устаревшим, сервер решит сам
+    if (samplingSaving() || stopping.has(chatId)) return;
+    // Enter во время ответа использует выбранный режим. При прямом ответе другой вкладки очередь — только кнопкой.
     if (!regenerate && !queuing && !voiceWait && chatId && (jobs.has(chatId) || remoteStream())) {
-      enqueue();
+      followUp();
       return null;
     }
     if (!regenerate && !queuing && !voiceWait) quote.fold();   // цитата — в начало поля (очередь и «Разговор» не трогаем)
@@ -3147,7 +3203,6 @@ function build(view, ctx) {
       draftMcp = draftOf(was, mcpServers);
       draftThink = !!was.thinking;
       draftRole = was.role || null;
-      draftEffort = was.effort || null;
       draftSampling = was.sampling || {};
       draftKbs = knew;
       if (alive && location.hash === `#/chat/${id}`) {
@@ -3220,12 +3275,6 @@ function build(view, ctx) {
       draftKbs = [];
       chat.knowledge = (await api('PUT', `/api/chats/${created.id}/knowledge`, { kb_ids: ids })).kb_ids;
       kbs.paint();
-    }
-    if (draftEffort) {                          // уровень рассуждения, выбранный до создания диалога
-      const level = draftEffort;
-      draftEffort = null;
-      if (chat.chat.effort_levels?.includes(level)) chat.chat = await api('PATCH', `/api/chats/${created.id}`, { effort: level });
-      paintThink();
     }
     if (draftWeb && webState() === 'ready') {   // «Интернет», включённый до создания диалога
       draftWeb = false;
@@ -3499,7 +3548,7 @@ function build(view, ctx) {
     ring.schedule();
     if (!editing) dialogDrafts.typed(chatId);
   });
-  queueAdd.addEventListener('click', enqueue);
+  queueAdd.addEventListener('click', followUp);
   enterSends(input, () => form.requestSubmit());
   form.addEventListener('submit', (event) => {
     event.preventDefault();
@@ -3510,21 +3559,7 @@ function build(view, ctx) {
     file.value = '';
     addFiles(picked);
   });
-  stop.addEventListener('click', async () => {
-    const job = jobs.get(chatId);
-    stop.disabled = true;
-    try {
-      if (job) job.controller.abort();             // прямое подключение: обрыв запроса и PUT stopped
-      if (chatId && (!job || job.message.via !== 'browser')) {
-        await api('POST', `/api/chats/${chatId}/stop`);
-        if (!job) reload();
-      }
-    } catch (err) {
-      notice.textContent = words(err);
-    } finally {
-      stop.disabled = false;
-    }
-  });
+  stop.addEventListener('click', () => stopAnswer());
 
   const sectionsReady = api('GET', '/api/sections').then(({ sections }) => {
     const section = sections.find((s) => s.id === 'chat');
@@ -3576,6 +3611,8 @@ function build(view, ctx) {
     },
     destroy() {
       clearProjectFiles();
+      for (const url of attachmentPreviews.values()) URL.revokeObjectURL(url);
+      attachmentPreviews.clear();
       document.removeEventListener('studio-locked', clearProjectFiles);
       if (talking) talking();
       closeEdit();
@@ -3598,6 +3635,7 @@ function build(view, ctx) {
       listing.unmount();
       tabs.unmount();
       projectsUI.close();
+      deliveryPick.unmount();
       alive = false;
       historyRead?.controller.abort();
       window.removeEventListener('online', resume);
@@ -3607,7 +3645,6 @@ function build(view, ctx) {
       document.removeEventListener('keydown', onKey);
       models.close();
       roles.close();
-      effort.close();
       sampling.close();
       document.removeEventListener('studio-me', paintWeb);
       clearInterval(tick);

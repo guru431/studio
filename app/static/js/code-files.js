@@ -38,7 +38,6 @@ import { locale, tr } from './i18n.js';
  * только textContent и markdown.js. */
 import { api } from './api.js';
 import { dropFiles } from './chat-drop.js';
-import { showFilePreview } from './chat-preview.js';
 import { icon as svgIcon } from './icons.js';
 import { dateTime } from './time.js';
 import { fileMark } from './code-git.js';
@@ -51,6 +50,11 @@ const SAVED = tr("Сохранено");
 const CONFLICT = tr("Файл изменился на компьютере — сравните версии и выберите, какую оставить");
 const TOO_LARGE = tr("Файл больше 2 МиБ — не открывается");
 const BINARY = tr("Двоичный файл — не открывается");
+const OFFICE = /\.(?:docx?|odt|rtf|xlsx?|ods|pptx?|odp)$/i;
+const WEB_FILE = /\.(?:html?|svg)$/i;
+const MARKDOWN = /\.(?:md|markdown|mdown)$/i;
+const workspaces = new Map();
+window.addEventListener('studio-locked', () => workspaces.clear());
 const NO_CHANGES = tr("Изменений нет");
 const NOT_GIT = tr("Не репозиторий git");
 const UPLOAD_MAX = 10 * 1024 * 1024;   // предел `raw` моста: файл больше 10 МиБ не загружается и не скачивается
@@ -86,7 +90,7 @@ const FILE_COLUMNS = [
 const edits = new Map();
 
 export function filesView(host, { aid, pid, name, failed, path: start = null, git, operations = false, readonly = false,
-  upload = false, search = false, studio = null }) {
+  upload = false, search = false, studio = null, workspaceKey }) {
   const url = `/api/code/agents/${aid}/projects/${pid}`;
   let alive = true;
   let dir = '';
@@ -103,6 +107,12 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   const statistics = new Map();
   let statsGen = 0;
   let operating = false;
+  let selecting = false;
+  let openGeneration = 0;
+  const selection = new Set();
+  const selectionLimit = 100;
+  const workspace = workspaces.get(workspaceKey) || { tabs: new Map(), active: null };
+  if (workspaceKey) workspaces.set(workspaceKey, workspace);
 
   const crumbs = el('nav', { id: 'code-path', class: 'code-crumbs code-path', 'aria-label': tr("Путь файла") });
   const calculate = button(tr("Просчитать все подпапки"), { id: 'code-files-calculate', class: 'btn btn-sm', hidden: !!studio,
@@ -129,17 +139,38 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     () => operationDialog('create_file', dir));
   const newFolder = button(tr("Новая папка"), { id: 'code-new-folder', class: 'btn btn-sm', hidden: !operations && !(studio && upload) },
     () => operationDialog('create_dir', dir));
+  const select = button(tr("Выбрать файлы"), { id: 'code-files-select', class: 'btn btn-sm', 'aria-pressed': 'false' }, () => {
+    selecting = !selecting;
+    selection.clear();
+    paintSelection();
+  });
+  const selectAll = button(tr("Выбрать все в папке"), { class: 'btn btn-sm' }, () => {
+    for (const node of folderFiles()) {
+      if (selection.size >= selectionLimit) break;
+      selection.add(node.path);
+    }
+    paintSelection();
+  });
+  const downloadSelection = button(tr("Скачать выбранные"), { class: 'btn btn-sm' }, () => batchDownload());
+  const deleteSelection = button(tr("Удалить выбранные"), { class: 'btn btn-sm btn-danger' }, () => batchDelete());
+  const selectionCount = el('span', { class: 'muted small', 'aria-live': 'polite' });
+  const selectionBar = el('div', { class: 'code-files-create code-files-selection', hidden: true },
+    selectionCount, selectAll, downloadSelection, deleteSelection);
   const uploadStatus = el('p', { id: 'code-upload-status', class: 'muted small', 'aria-live': 'polite' });
-  const create = el('div', { class: 'code-files-create', hidden: !operations && !upload && !studio },
-    newFile, newFolder, uploadButton, uploadInput, ...(studio ? [importButton, folderInput, archive, studio.allFiles] : []));
+  const create = el('div', { class: 'code-files-create' }, select, newFile, newFolder, uploadButton, uploadInput,
+    ...(studio ? [importButton, folderInput, archive, studio.allFiles] : []));
+  const searchLabel = studio ? tr("Найти по имени файла") : tr("Найти в файлах папки");
   const searchInput = el('input', { id: 'code-files-search', class: 'input', type: 'search', maxlength: '200',
-    placeholder: tr("Найти в файлах папки"), 'aria-label': tr("Найти в файлах папки"), autocomplete: 'off',
+    placeholder: searchLabel, 'aria-label': searchLabel, autocomplete: 'off',
     autocapitalize: 'off', spellcheck: 'false' });
   const searchButton = button(tr("Найти"), { type: 'submit', id: 'code-files-search-go', class: 'btn btn-sm' });
   const searchForm = el('form', { class: 'code-files-search', role: 'search', hidden: !search }, searchInput, searchButton);
   const found = el('div', { id: 'code-files-found', class: 'code-files-found', 'aria-live': 'polite' });
+  const tabs = el('div', { class: 'code-tabbar file-tabbar', role: 'tablist', 'aria-label': tr("Открытые файлы"), hidden: true });
+  file.setAttribute('role', 'tabpanel');
   const view = el('div', { class: 'code-files-view' }, el('div', { class: 'code-files-toolbar' }, crumbs, create, calculate),
-    searchForm, found, statsStatus, uploadStatus, listError, el('div', { class: 'code-files-workspace' }, table, file));
+    searchForm, found, selectionBar, tabs, statsStatus, uploadStatus, listError,
+    el('div', { class: 'code-files-workspace' }, table, file));
   host.replaceChildren(view);
 
   const contains = (parent, path) => path != null && (path === parent || path.startsWith(`${parent}/`));
@@ -151,6 +182,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   };
   const canWrite = (path) => upload && !nodes.get(path)?.item.from_chat;
   const paintWrite = () => {
+    paintSelection();
     if (!studio) return;
     for (const control of [newFile, newFolder, uploadButton, importButton]) control.disabled = operating || !canWrite(dir);
     archive.href = studio.archiveUrl(nameOf(dir));
@@ -158,6 +190,168 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     studio.allFiles.setAttribute('aria-disabled', String(operating));
   };
   archive?.addEventListener('click', (event) => { if (operating) event.preventDefault(); });
+
+  function folderFiles() {
+    return [...nodes.values()].filter((node) => !node.item.dir && parentOf(node.path) === dir);
+  }
+
+  function paintTabs() {
+    const paths = [...workspace.tabs.keys()];
+    tabs.hidden = !paths.length;
+    tabs.replaceChildren(...paths.map((path, index) => {
+      const title = workspace.tabs.get(path);
+      const active = path === workspace.active;
+      const close = button(svgIcon('x'), { class: 'code-tab-close', tabindex: '-1', 'aria-label': tr("Закрыть вкладку") },
+        () => closeTab(path));
+      const tab = el('div', { class: 'code-tab', role: 'tab', 'aria-selected': String(active),
+        'aria-controls': 'code-file', tabindex: active || (!workspace.active && index === 0) ? '0' : '-1' },
+      el('span', { class: 'code-tab-title', title }, title), close);
+      const activate = () => {
+        if (path !== workspace.active || file.hidden) leave(() => open(path));
+      };
+      tab.addEventListener('click', (event) => { if (!close.contains(event.target)) activate(); });
+      tab.addEventListener('keydown', (event) => {
+        if (event.target !== tab) return;
+        const keys = { ArrowLeft: (index + paths.length - 1) % paths.length,
+          ArrowRight: (index + 1) % paths.length, Home: 0, End: paths.length - 1 };
+        if (Object.hasOwn(keys, event.key)) tabs.children[keys[event.key]]?.focus();
+        else if (event.key === 'Delete') closeTab(path);
+        else if (event.key === 'Enter' || event.key === ' ') activate();
+        else return;
+        event.preventDefault();
+      });
+      return tab;
+    }));
+    tabs.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function closeTab(path) {
+    if (path !== workspace.active) {
+      workspace.tabs.delete(path);
+      paintTabs();
+      return;
+    }
+    leave(() => {
+      const paths = [...workspace.tabs.keys()];
+      const index = paths.indexOf(path);
+      workspace.tabs.delete(path);
+      workspace.active = paths[index + 1] ?? paths[index - 1] ?? null;
+      if (workspace.active) open(workspace.active);
+      else {
+        closeFile();
+        showPath(dir, false);
+        paintTabs();
+      }
+    });
+  }
+
+  function paintSelection() {
+    const selectable = folderFiles();
+    const paths = new Set(selectable.map((node) => node.path));
+    for (const path of selection) if (!paths.has(path)) selection.delete(path);
+    select.setAttribute('aria-pressed', String(selecting));
+    selectionBar.hidden = !selecting;
+    view.classList.toggle('selecting-files', selecting);
+    selectionCount.textContent = tr("Выбрано файлов: {0} из {1}", selection.size, selectable.length);
+    if (selectable.length > selectionLimit) selectionCount.textContent += ` ${tr("За один раз можно выбрать до {0} файлов.", selectionLimit)}`;
+    select.disabled = operating;
+    selectAll.disabled = operating || selection.size >= Math.min(selectable.length, selectionLimit);
+    downloadSelection.disabled = operating || !selection.size;
+    deleteSelection.hidden = !(studio ? canWrite(dir) : operations);
+    deleteSelection.disabled = operating || !selection.size;
+    for (const node of nodes.values()) {
+      if (!node.check) continue;
+      node.check.hidden = !selecting || !paths.has(node.path);
+      node.check.checked = selection.has(node.path);
+      node.check.disabled = operating || (!node.check.checked && selection.size >= selectionLimit);
+    }
+  }
+
+  function downloadLink(href, name) {
+    const link = el('a', { href, download: name, hidden: true });
+    view.append(link);
+    link.click();
+    link.remove();
+  }
+
+  async function batchDownload() {
+    if (operating || !selection.size) return;
+    const paths = [...selection];
+    if (studio) {
+      downloadLink(studio.archiveUrl(nameOf(dir), paths.map(nameOf)), '');
+      return;
+    }
+    operating = true;
+    paintWrite();
+    try {
+      const response = await api('POST', `${url}/files/archive`, { paths });
+      const blob = await response.blob();
+      if (!alive) return;
+      const href = URL.createObjectURL(blob);
+      downloadLink(href, 'files.zip');
+      setTimeout(() => URL.revokeObjectURL(href), 60_000);
+    } catch (err) {
+      refuse(err, listError, null);
+    } finally {
+      operating = false;
+      if (alive) paintWrite();
+    }
+  }
+
+  function batchDelete() {
+    if (operating || !selection.size) return;
+    const paths = [...selection];
+    if (dirty() && paths.includes(selected)) {
+      listError.textContent = tr("Сначала сохраните изменения открытого файла");
+      return;
+    }
+    const submit = button(tr("Удалить"), { class: 'btn btn-danger' });
+    const dialog = openDialog(host, { id: 'code-file-selection-delete', title: tr("Удалить выбранные"),
+      body: [el('p', {}, tr("Будут удалены выбранные файлы ({0}).", paths.length))], actions: [submit] });
+    submit.addEventListener('click', async () => {
+      if (operating || !alive) return;
+      operating = true;
+      submit.disabled = true;
+      paintWrite();
+      const removed = new Set();
+      try {
+        if (studio) {
+          await studio.removeSelection(paths.map(nameOf));
+          paths.forEach((path) => removed.add(path));
+        } else {
+          for (const path of paths) {
+            await api('POST', `${url}/files/operate`, { operation: 'delete', path });
+            removed.add(path);
+          }
+        }
+      } catch (err) {
+        refuse(err, listError, null);
+      } finally {
+        dialog.close();
+        operating = false;
+        if (alive) {
+          if (removed.has(selected)) {
+            closeFile();
+            workspace.active = null;
+            showPath(dir, false);
+          }
+          for (const path of removed) {
+            selection.delete(path);
+            workspace.tabs.delete(path);
+          }
+          paintTabs();
+          const error = listError.textContent;
+          if (removed.size) {
+            clearStats();
+            await loadDir(parentOf(paths[0]), true);
+            git?.refresh(true);
+            if (error) listError.textContent = error;
+          }
+          paintWrite();
+        }
+      }
+    });
+  }
 
   async function refreshTree(operation, path, destination) {
     const remap = (value) => {
@@ -168,7 +362,17 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       .filter((node) => operation !== 'delete' || !contains(path, node.path)).map((node) => remap(node.path));
     const currentDir = remap(dir);
     const movedFile = selected && contains(path, selected) && operation === 'move' ? remap(selected) : null;
-    if (operation === 'delete' && contains(path, selected)) closeFile();
+    if (operation === 'delete') {
+      for (const tab of workspace.tabs.keys()) if (contains(path, tab)) workspace.tabs.delete(tab);
+      if (contains(path, selected)) {
+        closeFile();
+        workspace.active = null;
+      }
+    } else if (operation === 'move') {
+      workspace.tabs = new Map([...workspace.tabs].map(([tab, title]) => [remap(tab), tab === path ? nameOf(destination) : title]));
+      workspace.active = workspace.active && remap(workspace.active);
+    }
+    paintTabs();
     treeGen += 1;
     listGen += 1;
     nodes.clear();
@@ -297,10 +501,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   async function download(path) {
     if (studio) {
       const { download: href, name } = nodes.get(path).item;
-      const link = el('a', { href, download: name, hidden: true });
-      view.append(link);
-      link.click();
-      link.remove();
+      downloadLink(href, name);
       return;
     }
     uploadStatus.textContent = tr("Скачиваю {0}…", nameOf(path));
@@ -310,10 +511,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       const blob = await response.blob();
       if (!alive) return;
       const href = URL.createObjectURL(blob);
-      const link = el('a', { href, download: nameOf(path), hidden: true });
-      view.append(link);
-      link.click();
-      link.remove();
+      downloadLink(href, nameOf(path));
       setTimeout(() => URL.revokeObjectURL(href), 60_000);
       uploadStatus.textContent = '';
     } catch (err) {
@@ -408,6 +606,11 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   }
 
   let searchGen = 0;
+  searchInput.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    if (!searchButton.disabled) searchForm.requestSubmit(searchButton);
+  });
   /** Поиск строк в файлах открытой папки; найденное — только здесь, нажатие открывает файл на строке. */
   searchForm.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -421,22 +624,23 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     searchButton.disabled = true;
     found.replaceChildren(el('p', { class: 'muted small' }, tr("Ищу…")));
     try {
-      const result = await api('POST', `${url}/files/search`, { path: scope, query });
+      const result = studio ? await studio.search(query) : await api('POST', `${url}/files/search`, { path: scope, query });
       if (!alive || mine !== searchGen) return;
       const where = scope || name || tr("Проект");
-      const summary = !result.items.length ? tr("В папке «{0}» ничего не найдено.", where)
-        : tr("В папке «{0}» найдено строк: {1}.", where, result.items.length);
+      const summary = studio ? tr("Найдено файлов: {0}", result.items.length)
+        : !result.items.length ? tr("В папке «{0}» ничего не найдено.", where)
+          : tr("В папке «{0}» найдено строк: {1}.", where, result.items.length);
       const note = el('p', { class: 'muted small' }, summary
         + (result.more ? tr(" Показаны не все — уточните запрос.") : '')
         + (!result.complete ? tr(" Поиск неполный: достигнут предел обхода или часть файлов недоступна.") : ''));
       const rows = result.items.map((item) => {
         const row = el('button', { type: 'button', class: 'code-found-item', 'data-path': item.path,
-          'data-line': String(item.line) }, el('span', { class: 'code-found-path' }, `${item.path}:${item.line}`),
-        el('span', { class: 'code-found-text' }, item.text));
+          'data-line': item.line == null ? null : String(item.line) },
+        el('span', { class: 'code-found-path' }, studio ? item.label : `${item.path}:${item.line}`),
+        item.text ? el('span', { class: 'code-found-text' }, item.text) : null);
         row.addEventListener('click', () => leave(() => {
-          closeFile();
-          listDir(parentOf(item.path));
-          openFile(item.path, item.line);
+          if (studio) found.replaceChildren();
+          open(item.path, { refresh: !!studio, line: item.line });
         }));
         return el('li', {}, row);
       });
@@ -633,6 +837,17 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       'aria-label': item.name, class: item.dir ? 'dir' : null }, row);
     const node = { path, item, row, badge, li, cells };
     nodes.set(path, node);
+    if (!item.dir) {
+      const check = el('input', { type: 'checkbox', class: 'code-file-check', hidden: true,
+        'aria-label': tr("Выбрать {0}", item.name) });
+      check.addEventListener('change', () => {
+        if (check.checked && selection.size < selectionLimit) selection.add(path);
+        else selection.delete(path);
+        paintSelection();
+      });
+      node.check = check;
+      li.append(check);
+    }
     if (hasActions(item.dir, path)) {
       const menu = button(svgIcon('more'), { class: 'code-file-menu', 'aria-label': tr("Действия: {0}", item.name),
         title: tr("Действия с файлом или папкой"), 'aria-haspopup': 'dialog' }, () => actionsMenu(path, node.item.dir));
@@ -718,6 +933,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
         if (truncated) group.append(el('li', { class: 'muted code-tree-note' }, tr("Показаны первые 5000 записей")));
         if (!items.length) group.append(el('li', { class: 'muted code-tree-note' }, tr("Папка пуста")));
         directory.loaded = true;
+        paintSelection();
         return true;
       } catch (err) {
         if (alive && tree === treeGen && directories.get(path) === directory) refuse(err, listError, file.hidden ? { dir: path } : null);
@@ -739,16 +955,16 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     }
   }
 
-  async function listDir(path) {
+  async function listDir(path, refresh = false) {
     const mine = ++listGen;
-    if (!(await loadDir('')) || !alive || mine !== listGen) return;
+    if (!(await loadDir('', refresh)) || !alive || mine !== listGen) return false;
     const parts = path ? path.split('/') : [];
     for (let i = 0; i < parts.length; i += 1) {
       const target = parts.slice(0, i + 1).join('/');
       const node = nodes.get(target);
-      if (!node?.item.dir) return;
+      if (!node?.item.dir) return false;
       expand(node, true);
-      if (!(await loadDir(target)) || !alive || mine !== listGen) return;
+      if (!(await loadDir(target, refresh)) || !alive || mine !== listGen) return false;
     }
     dir = path;
     for (const [target, node] of nodes) {
@@ -758,6 +974,8 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       }
     }
     if (file.hidden) showPath(path, false);
+    paintSelection();
+    return true;
   }
 
   function closeFile() {
@@ -774,6 +992,9 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   function fileFrame(path) {
     closeFile();
     selected = path;
+    workspace.tabs.set(path, nodes.get(path)?.item.name || nameOf(path));
+    workspace.active = path;
+    paintTabs();
     for (const node of nodes.values()) node.li.setAttribute('aria-selected', String(node.path === path));
     showPath(path, true);
     const status = el('p', { id: 'code-file-status', class: 'code-file-status', 'aria-live': 'polite' });
@@ -804,9 +1025,12 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   async function openText(path, line = null) {
     const { mine, bar, status } = fileFrame(path);
     const fileName = nodes.get(path)?.item.name || nameOf(path);
+    const webFile = WEB_FILE.test(fileName);
+    const studioPreview = studio ? nodes.get(path).item.preview : null;
     let got;
     try {
-      got = studio ? await studio.readText(nodes.get(path).item.preview.url) : await api('POST', `${url}/read`, { path });
+      got = studio ? await studio.readText(studioPreview.url + (webFile ? '?source=1' : ''))
+        : await api('POST', `${url}/read`, { path });
     } catch (err) {
       if (!alive || mine !== fileGen) return;
       if (err.code === 'binary') say(status, BINARY, true);
@@ -832,11 +1056,27 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       editor.value = kept.text;
       version = kept.version;                           // правка Claude за это время — conflict, а не затирание
     }
-    let shown = null;                                   // разметка .md
-    // Разметка — как в чате: свыше 8000 знаков разбор в Worker, построение кадрами по 6 мс (файл до 2 МиБ).
-    const paintMarkdown = () => {
+    let shown = null;
+    let rendering = 0;
+    const paintMarkdown = async () => {
       if (!shown || shown.hidden) return;
       const target = shown;
+      if (webFile) {
+        const run = ++rendering;
+        const current = () => alive && mine === fileGen && run === rendering && !target.hidden;
+        try {
+          let src = studioPreview?.url;
+          if (!studio) {
+            const { token } = await api('POST', `${url}/files/web-preview`, { path });
+            src = `${url}/visualization/${encodeURIComponent(token)}`;
+          }
+          if (current()) target.replaceChildren(el('iframe', { class: 'code-web-preview', title: fileName, src,
+            sandbox: 'allow-scripts', referrerpolicy: 'no-referrer' }));
+        } catch (err) {
+          if (current()) refuse(err, status, path);
+        }
+        return;
+      }
       renderMarkdownInto(target, editor.value, { valid: () => alive && mine === fileGen && !target.hidden && target.isConnected });
     };
     const mark = { editor, base, keep() { edits.set(key, { text: editor.value, version }); }, reset() {
@@ -930,12 +1170,12 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       });
     }
     file.append(editor);
-    if (/\.md$/i.test(fileName)) {
+    if (MARKDOWN.test(fileName) || webFile) {
       const first = line ? 'text' : 'view';             // к найденной строке — исходный текст
       editor.hidden = first === 'view';
-      shown = el('div', { id: 'code-md', class: 'md code-md', hidden: first !== 'view' });
+      shown = el('div', { id: 'code-md', class: webFile ? 'code-md code-web-view' : 'md code-md', hidden: first !== 'view' });
       const modes = el('div', { id: 'code-md-view', class: 'code-md-view', role: 'group', 'aria-label': tr("Показ") });
-      for (const [mode, text] of [['view', tr("Разметка")], ['text', tr("Исходный")]]) {
+      for (const [mode, text] of [['view', webFile ? tr("Просмотр") : tr("Разметка")], ['text', tr("Исходный")]]) {
         const b = el('button', { type: 'button', class: 'chip', 'data-mode': mode, 'aria-pressed': String(mode === first) }, text);
         b.addEventListener('click', () => {
           for (const other of modes.children) other.setAttribute('aria-pressed', String(other === b));
@@ -954,9 +1194,9 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     if (line) goToLine(editor, line);
   }
 
-  function openPdf(path) {
+  function openPdf(path, preview = null) {
     const { mine, bar, status } = fileFrame(path);
-    const img = el('img', { alt: nameOf(path) });
+    const img = el('img', { alt: nodes.get(path)?.item.name || nameOf(path) });
     const prev = el('button', { type: 'button', id: 'code-pdf-prev', class: 'btn btn-sm', 'aria-label': tr("Предыдущая страница"), disabled: true }, '‹');
     const next = el('button', { type: 'button', id: 'code-pdf-next', class: 'btn btn-sm', 'aria-label': tr("Следующая страница"), disabled: true }, '›');
     const label = el('span', { id: 'code-pdf-page', class: 'code-pdf-page' });
@@ -970,7 +1210,8 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       next.disabled = true;
       say(status, '', false);
       try {
-        const response = await api('POST', `${url}/pdf`, { path, page: n });
+        const response = preview ? await api('GET', `${preview.url}?page=${n}`)
+          : await api('POST', `${url}/pdf`, { path, page: n });
         const total = Number(response.headers.get('X-Studio-Pages'));
         const blob = await response.blob();
         if (!alive || mine !== fileGen) return;
@@ -1000,9 +1241,10 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     dir = parentOf(path);
     if (studio) {
       const item = nodes.get(path)?.item;
-      if (item?.preview?.kind === 'text') openText(path);
+      if (['text', 'html', 'svg'].includes(item?.preview?.kind)) openText(path, line);
+      else if (['pdf', 'office'].includes(item?.preview?.kind)) openPdf(path, item.preview);
       else if (item) openStudioPreview(path, item);
-    } else if (/\.pdf$/i.test(path)) openPdf(path);
+    } else if (/\.pdf$/i.test(path) || OFFICE.test(path)) openPdf(path);
     else if (/\.(?:png|jpe?g|webp|gif)$/i.test(path)) openImage(path);
     else openText(path, line);
   }
@@ -1014,19 +1256,10 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       return;
     }
     const type = preview.kind.split('/')[0];
-    if (type === 'html' || type === 'svg') {
-      const current = () => alive && mine === fileGen;
-      const buttonOpen = button(tr("Открыть"), { class: 'btn btn-sm' }, () =>
-        showFilePreview(host, { ...preview, name }, current));
-      file.append(buttonOpen);
-      showFilePreview(host, { ...preview, name }, current);
-      return;
-    }
     const options = { src: preview.url, 'aria-label': name };
     const content = type === 'audio' || type === 'video'
       ? el(type, { ...options, controls: true, playsinline: true, preload: 'metadata' })
       : el('img', { ...options, alt: name });
-    if (type === 'pdf') say(status, tr("Первая страница PDF"), false);
     content.addEventListener('error', () => {
       if (alive && mine === fileGen) say(status, tr("Не удалось открыть файл"), true);
     });
@@ -1052,18 +1285,30 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     }
   }
 
-  function open(path) {
+  async function open(path, { refresh = false, line = null } = {}) {
+    const mine = ++openGeneration;
     closeFile();
-    if (typeof path === 'object') listDir(path.dir);
+    if (typeof path === 'object') {
+      workspace.active = null;
+      paintTabs();
+      await listDir(path.dir);
+      return;
+    }
+    const listed = listDir(parentOf(path), refresh);
+    if (!studio) openFile(path, line);
     else {
-      listDir(parentOf(path));
-      openFile(path);
+      const ready = await listed;
+      if (!alive || mine !== openGeneration) return;
+      if (ready && nodes.has(path)) { openFile(path, line); return; }
+      workspace.tabs.delete(path);
+      workspace.active = null;
+      paintTabs();
     }
   }
 
   window.addEventListener('beforeunload', unload);
-  if (start) open(start);
-  else listDir('');
+  if (start || workspace.active) open(start || workspace.active);
+  else { paintTabs(); listDir(''); }
   return {
     open,
     leave,

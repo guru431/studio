@@ -503,7 +503,11 @@ def _link_out(user_id: int | None, section: str, link: Link, passport: bool) -> 
         import speech
         result["preset_voices"] = {m: voices for m in link.models if (voices := speech.preset_voices(conn, m))}
     if section == "chat":
+        import profiles
+
         result["transcript_local_models"] = transcript_local_models(conn, link.models)
+        result["thinking_models"] = [m for m in link.models if profiles.thinking_mode(
+            conn, model_options.api_id(conn, "chat", m), local=is_local(conn, m))]
     if section == "chat" and passport:
         # Unverified models remain absent. Never expose the passport's routes, probes or ungranted model IDs.
         checked = connections.passport_of(conn) if inherited else item.get("passport")

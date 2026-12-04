@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import media_spool as spool
+import office_preview
 from media_broker import exchange
 from media_sandbox import restrict, supported
 
@@ -415,6 +416,11 @@ async def main():
     stop = asyncio.Event()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
     try:
+        office = await office_preview.start(root)
+    except OSError as error:
+        print("Office preview unavailable:", type(error).__name__, flush=True)
+        office = None
+    try:
         while not stop.is_set():
             if task and task.done():
                 await task
@@ -429,6 +435,9 @@ async def main():
             spool.write(root / "worker.json", {**env, "seen": time.time()})
             await asyncio.sleep(1)
     finally:
+        if office is not None:
+            office.close()
+            await office.wait_closed()
         if task:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

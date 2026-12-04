@@ -352,7 +352,9 @@ def chat_result(uid, row, step, *, servers=None, with_previews=False):
             if not isinstance(entry, dict):
                 continue
             kind = stored_preview_kind(entry.get("name", ""), entry.get("mime", "")) if entry.get("local_media") else ""
-            files.append({**entry, "preview_kind": kind} if kind in ("html", "svg", "pdf", "text") else entry)
+            local = entry.get("local_media")
+            files.append(entry | ({"project_media_id": local} if local else {})
+                         | ({"preview_kind": kind} if kind in ("html", "svg", "pdf", "text") else {}))
         return {**step, "files": files}
     if step.get("files") or step.get("kind") != "mcp" or "error" in step:
         return step

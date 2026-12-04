@@ -52,7 +52,7 @@ def expire() -> None:
             del VIEWS[user_id]
 
 
-def keep(user_id: int, session: str, aid: int, pid: str, text: str, source: str = '') -> str:
+def keep(user_id: int, session: str, aid: int, pid: str, text: str, source: str | None = '') -> str:
     expire()
     token = secrets.token_hex(16)
     VIEWS[user_id] = (token, session, aid, pid, text, source, clock.NOW() + TTL)

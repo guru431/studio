@@ -9,6 +9,7 @@ import pytest
 
 import capabilities
 import mcp_client
+import profiles
 from fakes import PNG_REAL
 from test_chat_web import call
 from test_knowledge import big_text
@@ -47,7 +48,7 @@ BIG = """(async () => { const { previewLinks, PREVIEW_MAX } = await import('/sta
     const code = document.createElement('code'); code.className = 'language-html'; code.textContent = 'я'.repeat(n);
     pre.append(code); f.append(pre); links.decorate(f); return f.querySelectorAll('.preview-open').length; };
   return [block(PREVIEW_MAX / 2), block(PREVIEW_MAX / 2 + 1)]; })()"""
-FRAME = "document.querySelector('#chat-preview-dialog iframe.chat-preview-frame')"
+FRAME = "document.querySelector('#code-file iframe.code-web-preview')"
 
 
 @pytest.mark.parametrize("width", [320, 1280])
@@ -63,29 +64,38 @@ def test_html_and_svg_blocks_open_in_a_sandbox_without_network(browser, live, wi
             ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(mobile),
             ("wait", "document.querySelector('#model-chip').textContent.includes('local-gemma-abl')"),
             ("type", "#chat-input", "Нарисуй"), ("press", "Enter"),
-            ("wait", f"{ANSWERED} && {LAST_ANSWER}.querySelector('.msg-web-preview')"),
+            ("wait", f"{ANSWERED} && {LAST_ANSWER}.querySelector('.msg-artifact-step-title')?.textContent.includes('3')"),
             ("eval", "buttons", f"[...{LAST_ANSWER}.querySelectorAll('.preview-open')].map(b => b.dataset.kind)"),
             ("eval", "label", f"{LAST_ANSWER}.querySelector('.preview-open').textContent"),
             ("eval", "listen", LISTEN), ("eval", "cid", CHAT),
-            ("click", ".msg.assistant .msg-web-preview"),
-            ("wait", f"{is_open('#chat-preview-dialog')} && window.probe"),
+            ("click", '.msg.assistant .msg-file-open[title="preview.html"]'),
+            ("wait", f"{FRAME} && window.probe"),
             ("eval", "frame", f"[{FRAME}.getAttribute('sandbox'), {FRAME}.getAttribute('referrerpolicy'),"
-                              f" {FRAME}.getAttribute('src').includes('/attachments/')]"),
-            ("eval", "note", "document.querySelector('#chat-preview-dialog .chat-preview-note').textContent"),
+                              f" {FRAME}.getAttribute('src').includes('/files/preview/')]"),
+            ("eval", "layout", "[document.querySelector('.file-tabbar [aria-selected=true]').textContent.trim(),"
+             "!document.querySelector('#chat-tabs').getClientRects().length, !document.querySelector('dialog[open]')]"),
             ("eval", "probe", "window.probe"), ("eval", "fits", NO_OVERFLOW),
-            ("eval", "protect", f"""(() => {{ const real = window.fetch; const path = '/api/chats/' + {CHAT};
-              window.fetch = async (url, opts) => {{
-                const response = await real(url, opts);
-                if (String(url) !== path || opts.method !== 'GET') return response;
-                const data = await response.json(); data.chat.protected = true;
-                return new Response(JSON.stringify(data), {{ headers: response.headers }});
-              }};
-              window.dispatchEvent(new Event('online')); return true;
-            }})()"""),
-            ("wait", f"!{is_open('#chat-preview-dialog')} && !{LAST_ANSWER}.querySelector('.preview-open, .msg-web-preview')"),
-            ("click", ".msg.assistant a[href*='/attachments/']:not([download])"),
-            ("wait", f"{is_open('#myfiles-preview')} && document.querySelector('#myfiles-preview pre')"),
-            ("eval", "csv", "document.querySelector('#myfiles-preview pre').textContent"),
+            ("click", '#code-md-view [data-mode="text"]'),
+            ("eval", "source", "document.querySelector('#code-editor').value.includes('parent.postMessage')"),
+            ("type", "#code-files-search", "data.csv"), ("press", "Enter"),
+            ("wait", "document.querySelector('.code-found-item')?.textContent.includes('data.csv')"),
+            ("click", "#chat-project-chat"),
+            ("click", '.msg.assistant .msg-file-open[title="data.csv"]'),
+            ("wait", "document.querySelector('.file-tabbar [aria-selected=true]')?.textContent.trim()==='data.csv'"),
+            ("wait", "document.querySelector('#code-editor')?.value.includes('fish,2')"),
+            ("eval", "csv", "document.querySelector('#code-editor').value"),
+            ("eval", "tabs", "[...document.querySelectorAll('.file-tabbar .code-tab-title')].map(t=>t.textContent)"),
+            ("click", "#chat-project-chat"),
+            ("click", '[aria-controls="chat-project-files"]'),
+            ("wait", "document.querySelector('#chat-project-files:not([hidden]) .file-tabbar [aria-selected=true]')?.textContent.trim()==='data.csv'"),
+            ("eval", "other", f"""(async () => {{ const m = {API}; window.fileChat = location.hash;
+                const p = await m.api('POST', '/api/chat-projects', {{name:'Other project'}});
+                location.hash = '#/chat?p=' + p.id + '&history=1'; return true; }})()"""),
+            ("wait", "document.querySelector('.project-history:not([hidden])')"),
+            ("eval", "back", "location.hash = window.fileChat"),
+            ("wait", f"{ANSWERED} && document.querySelector('#chat-project-files').hidden"),
+            ("click", '[aria-controls="chat-project-files"]'),
+            ("wait", "document.querySelector('.file-tabbar [aria-selected=true]')?.textContent.trim()==='data.csv'"),
             ("eval", "big", BIG)], width=width, mobile=mobile)
     finally:
         live.gw.chat_script = []
@@ -103,11 +113,12 @@ def test_html_and_svg_blocks_open_in_a_sandbox_without_network(browser, live, wi
     v = {**r["values"], **r2["values"]}
     assert v["buttons"] == ["html", "svg"] and v["label"] == "Открыть"      # у блока js кнопки нет
     assert v["frame"] == ["allow-scripts", "no-referrer", True]
-    assert v["note"] == "Окно изолировано: без сети и без доступа к Студии"
+    assert v["layout"] == ["preview.html", True, True] and v["source"] is True
     assert v["probe"] == {"ran": True, "fetch": ["rejected", "rejected"], "img": "blocked",
                           "cookie": "denied", "storage": "denied", "parent": "denied"}
     assert v["big"] == [1, 0] and v["fits"] is True
     assert v["csv"].strip() == "name,count\nfish,2"
+    assert v["tabs"] == ["preview.html", "data.csv"]
     assert v["protected"] == [0, 409, "protected"]      # после перечитывания кнопок нет; прямой POST — отказ
 
 
@@ -197,7 +208,7 @@ def test_knowledge_sources_and_result_pictures_under_the_answer(browser, live, w
         ("wait", "document.querySelector('.settings-nav')"), ("eval", "cid", KB_CHAT),
         ("wait", "document.querySelector('#chat-input') && document.querySelector('#model-chip')"
                  ".textContent.includes('local-gemma-abl')"),
-        ("eval", "local", "document.querySelector('#effort-chip').hidden"),     # у srvllm уровня нет
+        ("eval", "local", "!document.querySelector('#think-toggle').hidden"),
         ("type", "#chat-input", "Какой пароль от сейфа?"), ("press", "Enter"),
         ("wait", f"{ANSWERED} && {LAST_ANSWER}.querySelector('.kb-source')"),
         ("eval", "hits", HITS), ("eval", "sources", SOURCES),
@@ -252,39 +263,42 @@ def test_knowledge_sources_and_result_pictures_under_the_answer(browser, live, w
     assert not problems(r) and not problems(r2), (r.get("log"), r2.get("log"))
 
 
-EFFORT_ITEMS = "[...document.querySelectorAll('#effort-menu [role=menuitemradio]')].map(i => i.textContent.trim())"
-LEVEL = "document.querySelector('#effort-chip .effort-level').textContent"
+THINKING = "document.querySelector('#think-toggle').getAttribute('aria-pressed')"
 
 
 @pytest.mark.parametrize("width,lang", [(320, "en"), (1280, "ru")])
-def test_effort_chip_reaches_the_provider_and_stays(browser, live, monkeypatch, width, lang):
+def test_thinking_toggle_reaches_the_provider_persists_and_uses_mobile_icons(browser, live, monkeypatch, width, lang):
     login = f"effort-{width}"
     mobile = width == 320
     live.add_user(login)
     monkeypatch.setitem(capabilities.PROFILES, httpx.URL(live.cloud.base_url).host, "openai")
+    mode = profiles.thinking_mode
+    monkeypatch.setattr(profiles, "thinking_mode", lambda conn, model, **kw:
+                       "effort" if model == "cloud-chat" and capabilities.profile(conn) == "openai" else mode(conn, model, **kw))
     init = EN if lang == "en" else None
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_cloud(live.cloud), *go("settings"),
         ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(mobile),
         ("wait", "document.querySelector('#model-chip').textContent.includes('cloud-chat')"
-                 " && !document.querySelector('#effort-chip').hidden"),
-        ("eval", "fresh", LEVEL),
-        ("click", "#effort-chip"), ("wait", "document.querySelector('#effort-menu:popover-open')"),
-        ("eval", "items", EFFORT_ITEMS), ("eval", "menu_fits", NO_OVERFLOW),
-        ("click", "#effort-menu [data-effort=high]"), ("wait", "!document.querySelector('#effort-menu:popover-open')"),
-        ("eval", "chosen", LEVEL),
+                 " && document.querySelector('#think-toggle:not([disabled])')"),
+        ("eval", "fresh", THINKING),
+        ("eval", "order", "document.querySelector('#web-toggle').nextElementSibling.id"),
+        ("eval", "labels", "['web-toggle','think-toggle','send','stop'].map(id => { const b=document.getElementById(id);"
+         "return [!!b.getAttribute('aria-label'), getComputedStyle(b.querySelector('.toggle-word,.go-label')).display === 'none',"
+         " getComputedStyle(b.querySelector('svg')).display !== 'none']; })"),
+        ("click", "#think-toggle"), ("eval", "chosen", THINKING),
         ("type", "#chat-input", "Привет"), ("press", "Enter"), ("wait", ANSWERED), ("eval", "cid", CHAT),
         ("eval", "fits", NO_OVERFLOW)], width=width, mobile=mobile, init=init)
     assert not r.get("failed"), r
     cid = r["values"]["cid"]
-    assert live.cloud.chat_requests[-1]["reasoning_effort"] == "high"
+    assert live.cloud.chat_requests[-1]["reasoning_effort"] == "none"
     r2 = browser.drive(live.url + "/", [("wait", READY), ("eval", "go", f"location.hash = '#/chat/{cid}'"),
-        ("wait", f"{ANSWERED} && !document.querySelector('#effort-chip').hidden"),
-        ("eval", "kept", LEVEL), ("eval", "fits", NO_OVERFLOW),
-        ("eval", "chip_fits", """(() => { const r = document.querySelector('#effort-chip').getBoundingClientRect();
+        ("wait", f"{ANSWERED} && !document.querySelector('#think-toggle').hidden"),
+        ("eval", "kept", THINKING), ("eval", "fits", NO_OVERFLOW),
+        ("eval", "chip_fits", """(() => { const r = document.querySelector('#think-toggle').getBoundingClientRect();
           return r.left >= 0 && r.right <= innerWidth; })()""")], width=width, mobile=mobile, init=init)
     assert not r2.get("failed"), r2
     v = {**r["values"], **r2["values"]}
-    words = {"ru": ["Как у модели", "Низкий", "Средний", "Высокий"], "en": ["Model default", "Low", "Medium", "High"]}[lang]
-    assert v["fresh"] == words[0] and v["items"] == words and v["chosen"] == v["kept"] == words[3]
-    assert v["fits"] is True and v["menu_fits"] is True and v["chip_fits"] is True
+    assert v["fresh"] == "true" and v["chosen"] == v["kept"] == "false" and v["order"] == "think-toggle"
+    assert all(named and hidden == mobile and (icon or not mobile) for named, hidden, icon in v["labels"])
+    assert v["fits"] is True and v["chip_fits"] is True
     assert not problems(r) and not problems(r2), (r.get("log"), r2.get("log"))

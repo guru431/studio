@@ -101,6 +101,8 @@ services:
     cpus: 4
     pids_limit: 128
     stop_grace_period: 15s
+    tmpfs:
+      - /tmp:mode=1777,size=256m
     healthcheck:
       test: [CMD, python, -c, "import pathlib,time; assert time.time()-pathlib.Path('/var/lib/studio-media/worker.json').stat().st_mtime < 15"]
       interval: 10s

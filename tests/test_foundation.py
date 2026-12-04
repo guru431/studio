@@ -16,7 +16,7 @@ import upstream
 from historical_schema import install_schema
 
 #: номер последнего шага схемы — точная проверка `db.VERSION`; перенумерация шага при слиянии меняет только его
-SCHEMA_VERSION = 95
+SCHEMA_VERSION = 96
 
 
 @pytest.fixture
@@ -1080,8 +1080,7 @@ def test_previous_code_still_works_on_a_version_14_base(migration_db, stepped):
 
 
 def test_migrate_adds_the_reasoning_columns_to_a_version_14_base(migration_db):
-    """Шаг 15 (кнопка «Рассуждение»): у прежних диалогов кнопка выключена, у сообщений нет рассуждения и его
-    длительности; строки целы."""
+    """Шаг 15 добавляет поля рассуждения, шаг 96 включает режим по умолчанию у диалога без настройки."""
     conn = migration_db
     install_schema(conn, 14)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
@@ -1091,7 +1090,7 @@ def test_migrate_adds_the_reasoning_columns_to_a_version_14_base(migration_db):
                  " VALUES ('m1', 'c1', 'assistant', 'Ответ', 'done', 'server', 'm', 6, '[]')")
     db.migrate(conn)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.VERSION
-    assert conn.execute("SELECT id, title, web, thinking FROM chats").fetchone()[:] == ("c1", "Про отпуск", 1, 0)
+    assert conn.execute("SELECT id, title, web, thinking FROM chats").fetchone()[:] == ("c1", "Про отпуск", 1, 1)
     assert conn.execute("SELECT content, tools, reasoning, reasoning_sec FROM messages").fetchone()[:] == (
         "Ответ", "[]", None, None)
 

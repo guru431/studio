@@ -7,7 +7,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 ARG REFRESH=none
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       ca-certificates chromium curl fonts-dejavu-core ffmpeg nginx-light nodejs npm util-linux \
+       ca-certificates chromium curl fonts-dejavu-core fonts-liberation ffmpeg nginx-light nodejs npm util-linux \
+       libreoffice-writer libreoffice-calc libreoffice-impress \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 studio \
     && useradd --uid 10001 --gid 10001 --no-create-home studio

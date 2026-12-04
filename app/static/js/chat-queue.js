@@ -136,14 +136,23 @@ export function chatQueue(host, { send, failed }) {
     run(id, entry, item);
   }
 
+  function blocked(id, first) {
+    const entry = queues.get(id);
+    if (first && entry?.paused) return 'paused';
+    return entry && entry.items.length >= QUEUE_MAX ? 'full' : null;
+  }
+
   return {
+    blocked,
     /** Текст в очередь диалога `id`; false — очередь полна. `receipt` — квитанция черновика (chat-drafts.js): ушло ли
      * это сообщение — неизвестно, оно встаёт с тем же id (`request_id`) и отметкой `uncertain` — сервер не задвоит. */
-    add(id, text, receipt = null) {
+    add(id, text, receipt = null, first = false) {
+      if (blocked(id, first)) return false;
       const entry = entryOf(id);
-      if (entry.items.length >= QUEUE_MAX) return false;
       const known = !!receipt && !entry.items.some((item) => item.id === receipt);
-      entry.items.push({ id: known ? receipt : crypto.randomUUID(), text, version: 1, sending: false, uncertain: known });
+      const item = { id: known ? receipt : crypto.randomUUID(), text, version: 1, sending: false, uncertain: known };
+      if (first) entry.items.unshift(item);
+      else entry.items.push(item);
       if (id === shown) paint();
       return true;
     },

@@ -1058,7 +1058,7 @@ def test_chat_mcp_preserves_and_continues_truncated_output(studio, completion, s
     assert answer["usage"] == {"in": 20, "out": 24}
     first, follow_up = [args for name, args in calls if name == "llm_ask"]
     assert first["max_tokens"] == follow_up["max_tokens"] == 16000
-    assert "reasoning_effort" not in first and follow_up["reasoning_effort"] == "none"
+    assert first["reasoning_effort"] == follow_up["reasoning_effort"] == "high"
     assert follow_up["messages"][-2]["content"] == partial
 
 

@@ -1,7 +1,7 @@
 # Docker Compose: установка, перенос и восстановление
 
 Основной запуск — контейнеры из одного образа: `web` (FastAPI, Unix-сокет), `ingress` (nginx)
-и `media-worker` (задания раздела «Медиа»). Образ включает Python 3.13, зависимости из `requirements.txt` с закреплёнными
+и `media-worker` (задания раздела «Медиа» и рендеринг офисных документов). Образ включает Python 3.13, зависимости из `requirements.txt` с закреплёнными
 транзитивными пакетами `constraints.txt` (`pip install -r requirements.txt -c constraints.txt`), ffmpeg, Chromium,
 закреплённый yt-dlp, общий `md2pdf.py` с проверкой SHA-256, обёртку Chromium экспорта без сети
 `deploy/chromium-offline.sh` ([sharing-export](sharing-export.md)) и EXE/ZIP Windows-моста из того же HEAD.

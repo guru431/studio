@@ -375,11 +375,20 @@ def chat_sampling(tool):
     return [key for key in SamplingParams.model_fields if properties.get(key, {}).get("type") == "number"]
 
 
+def _thinking_field(properties):
+    return next((name for name in ("enable_thinking", "thinking")
+                 if properties.get(name, {}).get("type") == "boolean" and "const" not in properties[name]
+                 and properties[name].get("enum") in (None, [True, False], [False, True])), None)
+
+
 def chat_controls(tool):
     properties = tool["schema"].get("properties", {}) if tool else {}
     effort = properties.get("reasoning_effort", {})
     levels = [effort["const"]] if "const" in effort else effort.get("enum")
+    toggle = _thinking_field(properties)
     return {"mcp_ok": properties.get("tools", {}).get("type") == "array",
+            "thinking_ok": bool(toggle or (effort.get("type") == "string" and isinstance(levels, list)
+                                           and "none" in levels and any(level in levels for level in ("low", "medium", "high")))),
             "effort_levels": [level for level in ("low", "medium", "high")
                               if effort.get("type") == "string"
                               and (levels is None or isinstance(levels, list) and level in levels)]}
@@ -482,6 +491,17 @@ async def ask_chat(uid, sid, model, messages, *, target, tool, options, continui
             overrides["tool_choice"] = "auto"
     if options.get("reasoning_effort") in controls["effort_levels"]:
         overrides["reasoning_effort"] = options["reasoning_effort"]
+    if isinstance(options.get("thinking"), bool) and controls["thinking_ok"]:
+        toggle = _thinking_field(properties)
+        if toggle:
+            overrides[toggle] = options["thinking"]
+            if not options["thinking"]:
+                overrides.pop("reasoning_effort", None)
+        elif not options["thinking"]:
+            overrides["reasoning_effort"] = "none"
+        elif "reasoning_effort" not in overrides:
+            levels = controls["effort_levels"]
+            overrides["reasoning_effort"] = "medium" if "medium" in levels else levels[0]
     max_tokens = properties.get("max_tokens")
     limits = field_limits(max_tokens)
     if limits and max_tokens.get("type") == "integer" and limits["max"] is not None and limits["enum"] is None:
@@ -489,7 +509,7 @@ async def ask_chat(uid, sid, model, messages, *, target, tool, options, continui
         if budget >= max(limits["min"] or 1, 1):
             overrides["max_tokens"] = budget
     effort = properties.get("reasoning_effort")
-    if continuing and isinstance(effort, dict) and effort.get("type") == "string":
+    if continuing and "thinking" not in options and isinstance(effort, dict) and effort.get("type") == "string":
         choices = effort.get("enum")
         if isinstance(choices, list) and "none" in choices:
             overrides["reasoning_effort"] = "none"

@@ -120,6 +120,16 @@ function preview(host, url, name) {
 }
 
 /** Файлы результатов MCP под ответом `message` диалога `chatId` (`files` шагов); нет — null. */
+export function resultFileButtons({ name, href, open }) {
+  const label = tr("Скачать «{0}»", name);
+  const show = el('a', { class: 'btn btn-sm msg-file-open', href, title: name },
+    icon('doc'), el('span', {}, name));
+  show.addEventListener('click', (event) => { event.preventDefault(); open(); });
+  const download = el('a', { class: 'icon-btn msg-file-download', href, download: name,
+    title: label, 'aria-label': label }, icon('save'));
+  return el('div', { class: 'msg-file msg-file-controls' }, show, download);
+}
+
 export function resultFiles(chatId, message, host, previewContext) {
   if (!message.id || !Array.isArray(message.tools)) return null;
   const items = [];
@@ -128,6 +138,10 @@ export function resultFiles(chatId, message, host, previewContext) {
     step.files.forEach((f, n) => {
       const url = `/api/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(message.id)}/files/${i}/${n}`;
       const name = f.name || tr("файл");
+      if (f.project_media_id && previewContext?.openMedia) {
+        items.push(resultFileButtons({ name, href: url, open: () => previewContext.openMedia(f.project_media_id) }));
+        return;
+      }
       const mime = String(f.mime || '');
       let node;
       if (mime.startsWith('image/')) {
@@ -151,27 +165,35 @@ export function resultFiles(chatId, message, host, previewContext) {
 }
 
 /** Кликабельны только пути к подтверждённым результатам инструментов этого ответа. */
-export function resultPathLinks(chatId, message) {
+export function resultPathLinks(chatId, message, openMedia) {
   if (!message.id) return null;
   const urls = new Map();
+  const add = (path, target) => urls.set(path, urls.has(path) ? null : target);
+  for (const file of message.attachments || []) {
+    if (file.media_id) add(file.name, { name: file.name, mediaId: file.media_id,
+      href: `/api/media/${encodeURIComponent(file.media_id)}?download=1` });
+  }
   message.tools?.forEach((step, i) => step.files?.forEach((file, n) => {
     if (!file.has_path) return;
     const path = `out/${file.name}`;
     const url = `/api/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(message.id)}/files/${i}/${n}`;
-    urls.set(path, urls.has(path) ? null : url);
+    add(path, { name: file.name, href: url, mediaId: file.project_media_id });
   }));
   if (!urls.size) return null;
   return { decorate(fragment) {
     for (const node of fragment.querySelectorAll('code, a')) {
       const path = node.tagName === 'A' ? node.getAttribute('href') : !node.closest('pre, a') && node.textContent;
-      const url = urls.get(path);
-      if (!url) continue;
-      if (node.tagName === 'A') {
-        node.href = url;
-        node.download = path.slice(4);
-        node.removeAttribute('target');
-        node.removeAttribute('title');
-      } else node.replaceWith(el('a', { href: url, download: path.slice(4) }, node.cloneNode(true)));
+      const target = urls.get(path);
+      if (!target) continue;
+      const link = node.tagName === 'A' ? node : el('a', {}, node.cloneNode(true));
+      link.href = target.href;
+      link.removeAttribute('target');
+      link.removeAttribute('title');
+      if (target.mediaId && openMedia) {
+        link.removeAttribute('download');
+        link.addEventListener('click', (event) => { event.preventDefault(); openMedia(target.mediaId); });
+      } else link.download = target.name;
+      if (link !== node) node.replaceWith(link);
     }
   } };
 }

@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 import chat_artifacts
 import media
+import state
 
 MAX_MARKDOWN = 80_000
 MAX_FILES = 4
@@ -27,6 +28,32 @@ PARSER = MarkdownIt("commonmark", {"html": False}).enable("table").enable("strik
 INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 INVALID_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 PROTECTED = "В диалоге с защищённым источником создание файлов недоступно."
+FORMAT_REQUIRED = "Word и PDF создаются, когда пользователь явно просит этот формат."
+FORMAT_WORDS = {"docx": re.compile(r"(?<!\w)(?:docx?|word|ворд\w*)(?!\w)", re.I),
+                "pdf": re.compile(r"(?<!\w)(?:pdf|пдф)(?!\w)", re.I)}
+FORMAT_INTENT = re.compile(r"\b(?:сделай(?:те)?|создай(?:те)?|подготовь(?:те)?|сохрани(?:те)?|оформи(?:те)?|"
+                           r"выгрузи(?:те)?|экспортируй(?:те)?|преобразуй(?:те)?|переведи(?:те)?|нужен|нужна|"
+                           r"create|make|prepare|generate|save|export|convert|output)\b|\b(?:в формате|формат|format)\b", re.I)
+FORMAT_DENIAL = re.compile(r"\b(?:без|without|не\s+(?:надо|нужен|нужна|делай|создавай|сохраняй))\b", re.I)
+
+
+def requested_formats(task) -> set[str]:
+    text = getattr(task, "user_text", "")
+    if user_mid := getattr(task, "user_message_id", None):
+        row = state.DB.execute("SELECT content FROM messages WHERE id = ? AND chat_id = ? AND role = 'user'",
+                               (user_mid, task.chat_id)).fetchone()
+        text = row[0] if row else ""
+    found = set()
+    for line in text.splitlines():
+        candidate = line.strip(" `.!?")
+        for kind, pattern in FORMAT_WORDS.items():
+            match = pattern.search(candidate)
+            if not match or FORMAT_DENIAL.search(candidate[:match.start()]):
+                continue
+            if (pattern.fullmatch(candidate) or FORMAT_INTENT.search(candidate)
+                    or re.search(r"\b(?:в|as|to)\s+$", candidate[:match.start()], re.I)):
+                found.add(kind)
+    return found
 
 
 class DocumentIn(BaseModel):
@@ -165,7 +192,10 @@ async def create(task, arguments: str) -> dict:
             return step | {"error": PROTECTED}
         if chat_artifacts.WEB_FILENAME.search(body.filename):
             return step | {"error": "Для HTML и SVG верни полный исходник в именованном блоке кода. Studio сохранит файл."}
-        formats = list(dict.fromkeys(body.formats))
+        requested = requested_formats(task)
+        formats = [kind for kind in dict.fromkeys(body.formats) if kind in requested]
+        if not formats:
+            return step | {"error": FORMAT_REQUIRED}
         name = INVALID_NAME.sub("_", INVALID_XML.sub("_", body.filename)).strip(" .")
         name = re.sub(r"\.(docx|pdf)$", "", name, flags=re.IGNORECASE).strip(" .") or "Документ"
         if ready_attachment_count(task.user_id, task.chat_id, task.message_id) + len(formats) > MAX_FILES:

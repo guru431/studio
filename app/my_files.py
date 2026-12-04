@@ -48,6 +48,7 @@ import mcp_contracts
 import mcp_sections
 import mcp_sources
 import media
+import office_preview
 import ocr_render
 import security
 import security_log
@@ -204,6 +205,7 @@ PREVIEW_MAX = 16 << 20
 PREVIEW_MEDIA = {suffix: mime for mime, suffix in media.EXT.items() if mime.startswith(("image/", "audio/", "video/"))}
 PREVIEW_MEDIA[".jpeg"] = "image/jpeg"
 PREVIEW_TEXT = set(documents.SUFFIXES) | {".srt", ".vtt"}
+OFFICE_CACHE = {}
 WEB_PREVIEW_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; "
                    "font-src data:; media-src data:; frame-src 'none'; object-src 'none'; base-uri 'none'; "
                    "form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts")
@@ -541,14 +543,8 @@ async def studio_preview(mid: str, request: Request):
     return await local_preview(uid, mid, rows[0]["download_name"])
 
 
-async def local_preview(uid: int, mid: str, name: str, *, kind=None):
-    kind = kind or preview_kind(name)
-    if kind not in ("pdf", "text", "html", "svg"):
-        raise _not_found()
-
+async def _preview_bytes(uid: int, mid: str, limit: int):
     path = media.path(uid, mid)
-    is_web = kind in ("html", "svg")
-    limit = media.WEB_PREVIEW_MAX if is_web else PREVIEW_MAX
 
     def read():
         with path.open("rb") as file:
@@ -562,6 +558,51 @@ async def local_preview(uid: int, mid: str, name: str, *, kind=None):
         raise mcp.refused("хранилище недоступно", "storage", 503) from None
     if len(content) > limit:
         raise mcp.refused("Файл слишком велик для предпросмотра", "too_large", 413)
+    return content
+
+
+async def local_source(uid: int, mid: str):
+    content = await _preview_bytes(uid, mid, media.WEB_PREVIEW_MAX)
+    try:
+        return JSONResponse({"text": content.decode("utf-8-sig")}, headers={"Cache-Control": "no-store"})
+    except UnicodeDecodeError:
+        raise mcp.refused("Не удалось открыть предпросмотр файла", "invalid", 422) from None
+
+
+async def local_preview(uid: int, mid: str, name: str, *, kind=None, page=None):
+    kind = kind or preview_kind(name)
+    if kind not in ("pdf", "text", "html", "svg", "office"):
+        raise _not_found()
+    is_web = kind in ("html", "svg")
+    if kind == "office":
+        key, now = (uid, mid), clock.NOW()
+        for expired in [item for item, (until, _) in OFFICE_CACHE.items() if until <= now]:
+            del OFFICE_CACHE[expired]
+        kept = OFFICE_CACHE.get(key)
+        if kept is None:
+            content = await _preview_bytes(uid, mid, office_preview.LIMIT)
+            try:
+                content = await office_preview.convert(content, "." + name.rsplit(".", 1)[-1].lower())
+            except office_preview.PreviewError:
+                raise mcp.refused("Не удалось открыть предпросмотр файла", "invalid", 422) from None
+            while len(OFFICE_CACHE) >= 4:
+                del OFFICE_CACHE[next(iter(OFFICE_CACHE))]
+            OFFICE_CACHE[key] = (clock.NOW() + 120, content)
+        else:
+            content = kept[1]
+        page = page or 1
+    else:
+        content = await _preview_bytes(uid, mid, media.WEB_PREVIEW_MAX if is_web else PREVIEW_MAX)
+    if page is not None and kind in ("pdf", "office"):
+        try:
+            pages = await asyncio.to_thread(ocr_render.pdf_page_count, content)
+            if not 1 <= page <= pages:
+                raise _not_found()
+            png = await asyncio.to_thread(ocr_render.render_page, content, page - 1)
+        except ocr_render.ScanError:
+            raise mcp.refused("Не удалось открыть предпросмотр файла", "invalid", 422) from None
+        return Response(png, media_type="image/png", headers={"X-Studio-Pages": str(pages),
+                        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
     if is_web:
         try:
             return web_preview(web_document(kind, content.decode("utf-8-sig")))

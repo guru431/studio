@@ -16,6 +16,7 @@ import forms
 import lock_policy
 import media
 import my_files
+import office_preview
 import operations
 import state
 
@@ -41,6 +42,10 @@ class FolderIn(BaseModel):
 
 class SelectionIn(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=SELECTION_MAX)
+
+
+class SearchIn(BaseModel):
+    query: str = Field(min_length=1, max_length=200)
 
 
 class SourceIn(BaseModel):
@@ -187,9 +192,10 @@ async def store_attachments(uid, chat_id, message_id, rendered, *, limit, finali
             attachments = [(name, mid) for name, (_, mid) in zip(names, saved, strict=True)]
             state.DB.executemany("UPDATE media SET download_name = ? WHERE id = ? AND user_id = ?",
                                  [(name, mid, uid) for name, mid in attachments])
-            state.DB.executemany("INSERT INTO attachments(id,user_id,message_id,kind,name,media_id,chars,created)"
-                                 " VALUES (?,?,?,'document',?,?,0,?)",
-                                 [(uuid.uuid4().hex, uid, message_id, name, mid, now) for name, mid in attachments])
+            state.DB.executemany("INSERT INTO attachments(id,user_id,message_id,kind,name,media_id,chars,created,artifact_name)"
+                                 " VALUES (?,?,?,'document',?,?,0,?,?)",
+                                 [(uuid.uuid4().hex, uid, message_id, name, mid, now, original)
+                                  for (name, mid), (original, _) in zip(attachments, saved, strict=True)])
             if finalize is not None and not finalize():
                 raise _error(409, "state", "ответ уже завершён")
             state.DB.execute("COMMIT")
@@ -275,12 +281,67 @@ def _folder_totals(uid, pid, parent, children):
 
 
 def _file(pid, item_id, name, size, mime, *, created, mtime=None, from_chat=False):
-    kind = my_files.stored_preview_kind(name, mime)
+    kind = _preview_kind(name, mime)
     source = f"/api/chat-projects/{pid}/files/content/{item_id}"
-    preview = f"/api/chat-projects/{pid}/files/preview/{item_id}" if kind in ("pdf", "text", "html", "svg") else source
+    preview = f"/api/chat-projects/{pid}/files/preview/{item_id}" if kind in ("pdf", "text", "html", "svg", "office") else source
     return {"id": item_id, "name": name, "dir": False, "size": size, "from_chat": from_chat,
             "created": created, "mtime": mtime,
             "download": source + "?download=1", "preview": {"url": preview, "kind": kind} if kind else None}
+
+
+def _preview_kind(name, mime):
+    suffix = name.lower().rpartition(".")[2]
+    if "." + suffix in office_preview.EXTENSIONS:
+        return "office"
+    if suffix in ("markdown", "mdown"):
+        return "text"
+    return my_files.stored_preview_kind(name, mime)
+
+
+def _tree_path(pid, row):
+    path, labels = [], []
+    while row is not None:
+        path.append(row["id"])
+        labels.append(row["name"])
+        row = _entry(pid, row["parent_id"]) if row["parent_id"] else None
+    return {"path": "/".join(reversed(path)), "label": "/".join(reversed(labels))}
+
+
+@router.get("/locate/{mid}")
+async def locate(pid: str, mid: str, request: Request):
+    uid = request.state.user.id
+    chat_projects.access(uid, pid)
+    for row in state.DB.execute("SELECT id, name, parent_id, user_id FROM chat_project_files"
+                                " WHERE project_id = ? AND media_id = ? ORDER BY created, id", (pid, mid)):
+        if _readable(uid, row["user_id"], mid):
+            return _tree_path(pid, row)
+    rows = _chat_files(uid, pid, mid=mid, limit=1) if _ID.fullmatch(mid) else []
+    if rows and _visible(rows[0]["user_id"], mid):
+        return {"path": f"{CHAT_FILES}/chat-{mid}", "label": rows[0]["download_name"]}
+    raise _error(404, "gone", "файл или папка не найдены")
+
+
+@router.post("/search")
+async def search(pid: str, body: SearchIn, request: Request):
+    uid = request.state.user.id
+    chat_projects.access(uid, pid)
+    query = unicodedata.normalize("NFC", body.query.strip()).casefold()
+    if not query:
+        return {"items": [], "more": False, "complete": True}
+    items = []
+    for row in state.DB.execute("SELECT * FROM chat_project_files WHERE project_id = ? AND media_id IS NOT NULL"
+                                " AND instr(name_key, ?) > 0 ORDER BY name_key, id", (pid, query)):
+        if _readable(uid, row["user_id"], row["media_id"]):
+            items.append(_tree_path(pid, row))
+        if len(items) > PAGE:
+            break
+    if len(items) <= PAGE:
+        for row in _chat_files(uid, pid, limit=-1, sort="name", direction="asc"):
+            if query in row["download_name"].casefold() and _visible(row["user_id"], row["id"]):
+                items.append({"path": f"{CHAT_FILES}/chat-{row['id']}", "label": row["download_name"]})
+            if len(items) > PAGE:
+                break
+    return {"items": items[:PAGE], "more": len(items) > PAGE, "complete": True}
 
 
 @router.get("")
@@ -468,14 +529,16 @@ def _asset(uid: int, pid: str, item_id: str):
 
 
 @router.get("/preview/{item_id}")
-async def preview(pid: str, item_id: str, request: Request):
+async def preview(pid: str, item_id: str, request: Request, page: int | None = Query(None, ge=1), source: bool = False):
     author, mid, name, mime = _asset(request.state.user.id, pid, item_id)
-    kind = my_files.stored_preview_kind(name, mime)
+    if source:
+        return await my_files.local_source(author, mid)
+    kind = _preview_kind(name, mime)
     if kind in ("html", "svg") and state.DB.execute(
         "SELECT 1 FROM (" + ATTACHED_MEDIA + ") WHERE media_id = ? AND user_id = ? AND protected_used = 1 LIMIT 1",
         (mid, author)).fetchone():
         raise _error(409, "protected", my_files.PROTECTED)
-    return await my_files.local_preview(author, mid, name, kind=kind)
+    return await my_files.local_preview(author, mid, name, kind=kind, page=page)
 
 
 @router.get("/content/{item_id}")
@@ -524,7 +587,20 @@ async def download_zip(pid: str, request: Request, parent: str | None = None, it
     project = chat_projects.access(uid, pid)
     if item:
         entries = []
-        _append_archive_rows(uid, pid, entries, _selection(pid, item))
+        if parent == CHAT_FILES:
+            selection = list(dict.fromkeys(item))
+            if len(selection) > SELECTION_MAX or any(not key.startswith("chat-") or not _ID.fullmatch(key[5:])
+                                                     for key in selection):
+                raise _error(422, "invalid", "неверный список файлов проекта")
+            rows = {f"chat-{row['id']}": row for row in _chat_files(uid, pid, limit=-1)}
+            if any(key not in rows or rows[key]["protected"] for key in selection):
+                raise _error(404, "gone", "файл или папка не найдены")
+            chosen = [rows[key] for key in selection]
+            for name, row in zip(media._entry_names(chosen), chosen, strict=True):
+                lock_policy.require_media(row["user_id"], row["id"])
+                entries.append((name, state.CFG.media_dir / row["rel_path"], row["created"]))
+        else:
+            _append_archive_rows(uid, pid, entries, _selection(pid, item))
         title = project["name"]
     else:
         entries = _archive_entries(uid, pid, parent)

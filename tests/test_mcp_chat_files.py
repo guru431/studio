@@ -481,6 +481,8 @@ def test_document_result_path_is_downloaded_from_the_chat(studio, legacy):
     expected = {"name": "План по отделам.docx", "mime": mime, "has_path": True}
     if not legacy:
         expected["preview_kind"] = "text"
+        step = json.loads(state.DB.execute("SELECT tools FROM messages WHERE id = ?", (mid,)).fetchone()[0])[0]
+        expected["project_media_id"] = step["files"][0]["local_media"]
     assert files == [expected]
     response = studio.c.get(f"/api/chats/{cid}/messages/{mid}/files/0/0")
     assert response.content == CONTENT and response.headers["content-disposition"].startswith("attachment;")
@@ -507,10 +509,10 @@ def test_result_files_under_the_answer_with_range(studio):
     sid, calls = setup(studio)
     cid, mid = made(studio, sid)
     step = messages(studio, cid)[-1]["tools"][0]
-    assert step["files"] == [{"name": "out.png", "mime": "image/png"}]
     assert "sid" not in step and "stamp" not in step
     stored = json.loads(state.DB.execute("SELECT tools FROM messages WHERE id = ?", (mid,)).fetchone()[0])[0]
     cached = stored["files"][0]
+    assert step["files"] == [{"name": "out.png", "mime": "image/png", "project_media_id": cached["local_media"]}]
     assert stored["sid"] == sid and cached == {"aid": ART, "mime": "image/png", "name": "out.png",
                                                 "local_media": cached["local_media"]}
     url = f"/api/chats/{cid}/messages/{mid}/files/0/0"

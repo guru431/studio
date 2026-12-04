@@ -21,10 +21,10 @@ def test_switch_is_stored_only_for_a_local_model(studio):
     assert (view["thinking"], view["thinking_ok"]) == (True, False)
     other = new_chat(studio, connection_id=gw, model="gemma4-abl")
     r = studio.c.patch(f"/api/chats/{other}", json={"thinking": True, "title": "x"})
-    assert r.status_code == 409 and r.json()["detail"] == {"code": "no_thinking",
-                                                           "message": "эта модель не умеет рассуждать по кнопке"}
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "no_thinking"
     assert chat_of(studio, other)["title"] is None
-    assert patch(studio, other, thinking=False)["thinking"] is False      # выключить можно всегда
+    skipped = studio.c.patch(f"/api/chats/{other}", json={"thinking": False})
+    assert skipped.status_code == 409 and skipped.json()["detail"]["code"] == "no_thinking"
 
 
 def test_request_carries_enable_thinking_only_for_a_local_model(studio):
