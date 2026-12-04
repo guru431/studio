@@ -5,8 +5,8 @@
 <h1 align="center">Studio</h1>
 
 <p align="center">
-  <strong>Your AI workspace, on your own server.</strong><br>
-  Projects, images, video, speech, documents, Open WebUI and coding agents — in one installable web app.
+  <strong>A self-hosted workspace for AI projects and remote coding.</strong><br>
+  Project chats and files, media tools, transcription, OCR, translation and coding agents in one installable web app.
 </p>
 
 <p align="center">
@@ -24,7 +24,7 @@
 
 ![Studio coding workspace: project navigation, agent steps, code and chat controls](docs/screenshots/agents.png)
 
-Studio brings everyday AI tools and remote development into a single account. Ask a model about a document, create an image, animate it, transcribe a meeting, translate a scan or continue a coding session from your phone. History, settings and open agent tabs follow your account across devices.
+Keep conversations, source files and generated documents together in a project. Generate or edit media, transcribe a meeting, translate a scan or continue a coding session from your phone. History, settings and open agent tabs follow your account across devices.
 
 The server runs on infrastructure you control. Connect local models through the **srvllm gateway** or use **OpenAI-compatible services** for supported tasks. The Windows/macOS/Linux bridge connects the agents already installed on your computers, using their existing accounts and project permissions.
 
@@ -34,20 +34,21 @@ The server runs on infrastructure you control. Connect local models through the 
 
 ## Features
 
-- Connect **MCP servers** in Settings. Choose tools per chat or run compatible tools from Photos, Video, Audio, Sound, Scans and Translation. Each run in those sections has its own model, status and result history. Open returned files in **My files** or from the result. Coding agents have separate project MCP settings.
+- Connect **MCP servers** in Settings. Use them as chat tools or select a compatible MCP tool and model from the same picker as API models in Photos, Video, Audio, Sound, Scans and Translation. Runs keep their model, status and result in section history. Open returned files from the result or **My files**. Coding agents have separate project MCP settings.
 
 ### Projects
 
 - Project conversations with shared instructions and memory. Unassigned conversations appear under **No project** and can move between projects.
-- Project files with nested folders, multi-file upload, and ZIP export. Results from other workspaces can be added to a project from **My files**.
+- Open **Files** next to **Chat** for the project tree, file tabs and previews. Import a folder with its structure, check naming conflicts before upload and download a folder or the project as ZIP. Add results from other workspaces through **My files**.
+- Invite another Studio user to a named project as a viewer or editor. Editors can run their own chats and manage the project files. Each user keeps their connections and credentials private.
 - Streaming answers with Markdown, tables, syntax highlighting, copy, stop and regenerate.
 - Generate another answer from the same prompt, switch between variants and compare them side by side on wider screens. Studio can summarize older turns and continue answers that hit a length limit in server-routed chats.
 - Up to 10 attachments per message: images, PDF, DOCX, text and code files; scanned PDFs can pass through OCR before the model answers, and large documents and **knowledge bases** reach the model as excerpts found for the question.
 - Tool-call confirmation and model questions as buttons under the answer, a work plan above the answer and optional personal **memory** across conversations.
 - Profile and MCP prompt suggestions, a context-usage ring and **Talk** mode: speak and hear the answer read aloud.
-- Optional reasoning controls for supported local models, with a collapsible reasoning history.
-- The Internet switch enables DDGS search, public page reading and YouTube subtitles without a key. An account can add an Exa key for page reading and search fallback.
-- Models with tool support can create downloadable Word (DOCX) and PDF files directly in Studio from Markdown.
+- Set reasoning effort when the selected model exposes it. Expand reasoning on completed answers and inspect context use and token counts reported by the provider.
+- The **Internet** switch enables DDGS search, public page reading and YouTube subtitles without a key. An account can add an Exa key for page reading and search fallback. Retrieved sources appear with the answer.
+- Create Word and PDF documents from chat with supported tools. Studio keeps generated documents, named code artifacts and eligible MCP output files in the project's chat results folder. Open saved files in the project workspace and preview HTML or SVG in an isolated viewer.
 - Send transcripts and recognized documents to a new chat with a prepared question, summary or task extraction prompt.
 - Server-routed answers continue after the page closes. Direct browser connections are also available for compatible chat endpoints.
 - Export complete conversations to **PDF or Markdown**, including agent tool steps where available, or a chat **ZIP** archive with its files.
@@ -100,6 +101,11 @@ The server runs on infrastructure you control. Connect local models through the 
 - **Searchable PDF**: the original pages with invisible recognized text placed on the lines, so any viewer can search and select it.
 - The same OCR pipeline handles scanned PDFs attached to Chat and Translation.
 
+### Media
+
+- Queue video and playlist downloads with quality, format, audio and subtitle options.
+- Process files or folders in the **Editor** with batch conversion, audio extraction, merging, frame export, trimming and speed changes. Follow progress, cancel jobs and download results individually or as ZIP.
+
 ### Translation
 
 - Translate text, PDF, DOCX, TXT, Markdown and photos using a selected local or connected model.
@@ -109,11 +115,11 @@ The server runs on infrastructure you control. Connect local models through the 
 - Display translated text **over the original photo**, switch to plain text or save the translated image.
 - Persistent history, copy, TXT/DOCX exports, translate again with another language/model and resume interrupted translations.
 - Separate queues for text and file/photo work, so a short paragraph can run alongside a long document.
-- Optional **Cleaner integration** for chat and translation with data cleaning: a "Via Cleaner" switch on a user's
-  own external model connection (the provider key stays in Studio; MCP tools, web search and knowledge keep working,
-  "What the model received" shows the cleaned request), an administrator flag that sends every external model
-  through Cleaner, and the older Cleaner connection with its own Cleaner account; see the [user guide](docs/guide.ru.md#cleaner-чат-и-перевод-с-очисткой-данных).
-- Administrators can require Cleaner for chat web search, page reading and MCP tools marked as web tools.
+
+### Redaction with Cleaner
+
+- The **Redaction** workspace compares original and redacted text and restores values in a reply through a configured Cleaner account.
+- Chat and Translation can redact text before sending it to an external model and restore values in the response. The provider key stays in Studio. **What the model received** shows the redacted request. Administrators can require Cleaner for external models and web tools. [Cleaner setup](docs/guide.ru.md#cleaner-чат-и-перевод-с-очисткой-данных)
 
 ### Open WebUI
 
@@ -141,7 +147,7 @@ Use installed coding agents on your own Windows, macOS or Linux computers from a
 - Mirror projects across your connected computers. Review file differences, set shared exclusions and optionally sync changes after a successful agent run. [Project mirrors](docs/guide.ru.md)
 - Rename Claude/Codex sessions, delete sessions started in Studio, and close empty or month-old sessions in bulk.
 - DeepSeek Harness (npm CLI, Python package or Desktop) runs with the models, providers, MCP servers and memory from its own Web or Desktop profile; Studio lists any profile settings it could not apply and shows the DeepSeek balance for the official provider. A chat open in DeepSeek Harness on the computer cannot be continued from Studio until that app is closed; there is no forking, subagent tree or chat deletion, and access is chosen when the chat is created.
-- Browse and edit files, preview Markdown/PDF/images, create folders, rename, move and delete. Conflict checks protect against overwriting a file changed on the computer.
+- Open several project files in tabs, edit text, preview Markdown, images, PDFs and supported Office files, and manage files and folders. Conflict checks protect against overwriting a file changed on the computer.
 - Inspect Git changes and diffs, branch/upstream status, unpushed commits, configured remotes and public GitHub synchronization.
 - Ask the current agent to validate, commit, push or deploy through project-aware Git actions; these run as agent tasks under its permissions.
 - View context use, cache information and subscription usage/reset times when the installed agent reports them.
@@ -186,11 +192,13 @@ Agent features depend on the installed CLI and bridge capabilities. Agent conver
 
 Click any image to open it at full size. The [complete gallery](docs/screenshots/README.md) explains each screen and how to reproduce the captures.
 
-| Chat | Scans and OCR |
+| Project chat | Project files |
 | --- | --- |
-| [![Chat with formatted answers](docs/screenshots/chat.png)](docs/screenshots/chat.png) | [![Document preview and OCR](docs/screenshots/ocr.png)](docs/screenshots/ocr.png) |
-| Translation | Files and Markdown |
-| [![Translation and history](docs/screenshots/translation.png)](docs/screenshots/translation.png) | [![Project files and Markdown preview](docs/screenshots/files.png)](docs/screenshots/files.png) |
+| [![Project chat with a formatted answer](docs/screenshots/chat.png)](docs/screenshots/chat.png) | [![Project file tree and Markdown preview](docs/screenshots/project-files.png)](docs/screenshots/project-files.png) |
+| Photo generation | Media editor |
+| [![Image prompt and generation controls](docs/screenshots/images.png)](docs/screenshots/images.png) | [![Media conversion and editing controls](docs/screenshots/media.png)](docs/screenshots/media.png) |
+| Scans and OCR | Translation |
+| [![Document preview and OCR](docs/screenshots/ocr.png)](docs/screenshots/ocr.png) | [![Translation and history](docs/screenshots/translation.png)](docs/screenshots/translation.png) |
 | Appearance | Active Directory |
 | [![Theme and display settings](docs/screenshots/appearance.png)](docs/screenshots/appearance.png) | [![Active Directory settings](docs/screenshots/directory.png)](docs/screenshots/directory.png) |
 
@@ -265,7 +273,7 @@ flowchart LR
     BRIDGE --> PROJECTS["Local projects, files and Git"]
 ```
 
-The main server uses FastAPI, SQLite/FTS5 and encrypted credentials. The image includes ffmpeg, Chromium and yt-dlp for audio, PDF export and subtitle workflows. The Windows/macOS/Linux bridge is part of this repository under [agent/](agent/).
+The main server uses FastAPI, SQLite/FTS5 and encrypted credentials. The Docker profile runs a separate media worker for downloads, conversion and Office previews. The image includes ffmpeg, yt-dlp, LibreOffice and Chromium. The Windows/macOS/Linux bridge is part of this repository under [agent/](agent/).
 
 ## Documentation
 

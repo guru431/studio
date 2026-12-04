@@ -18,6 +18,15 @@
     "language": "en"
   },
   {
+    "file": "project-files.png",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "theme": "dark",
+    "language": "en"
+  },
+  {
     "file": "files.png",
     "viewport": [
       1440,
@@ -28,6 +37,15 @@
   },
   {
     "file": "images.png",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "theme": "dark",
+    "language": "en"
+  },
+  {
+    "file": "media.png",
     "viewport": [
       1440,
       1000
