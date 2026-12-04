@@ -39,26 +39,28 @@ export function roleChooser({ current, choose, failed = () => {} }) {
       }
       paint();
     };
-    const items = [
-      ...roles.map((role) => menuItem(role.name, { radio: true, checked: chosen?.id === role.id,
-        attrs: { class: 'role-option', 'data-role': role.id }, onSelect: pick(role) })),
+    const choices = [
       menuItem(tr("Без роли"), { radio: true, checked: !chosen, attrs: { class: 'role-none' }, onSelect: pick(null) }),
-      menuItem(tr("Настроить роли"), { attrs: { class: 'role-configure' }, onSelect: () => {
-        close();
-        location.hash = SETTINGS;
-      } })];
-    return [items, items];
+      ...roles.map((role) => menuItem(role.name, { radio: true, checked: chosen?.id === role.id,
+        attrs: { class: 'role-option', 'data-role': role.id }, onSelect: pick(role) }))];
+    const settings = menuItem(tr("Настроить роли"), { attrs: { class: 'role-configure' }, onSelect: () => {
+      close();
+      location.hash = SETTINGS;
+    } });
+    return [[...choices, el('hr', { class: 'role-divider', role: 'separator' }), settings], [...choices, settings]];
   } });
 
   function paint() {
     const role = current();
-    name.textContent = role ? role.name : tr("Роль");
+    name.textContent = role ? role.name : tr("Без роли");
     chip.setAttribute('aria-label', role ? tr("Роль диалога: {0}", role.name) : tr("Роль диалога: без роли"));
     chip.setAttribute('aria-pressed', String(!!role));
   }
 
   async function reload() {
-    roles = (await api('GET', `/api/roles?lang=${lang()}`)).items;
+    const locale = lang();
+    roles = (await api('GET', `/api/roles?lang=${locale}`)).items
+      .sort((a, b) => a.name.localeCompare(b.name, locale, { sensitivity: 'base' }));
   }
 
   paint();

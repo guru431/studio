@@ -46,7 +46,8 @@ The server runs on infrastructure you control. Connect local models through the 
 - Tool-call confirmation and model questions as buttons under the answer, a work plan above the answer and optional personal **memory** across conversations.
 - Profile and MCP prompt suggestions, a context-usage ring and **Talk** mode: speak and hear the answer read aloud.
 - Optional reasoning controls for supported local models, with a collapsible reasoning history.
-- Optional web search and page reading through Exa, plus YouTube subtitles. Tool activity and saved sources show what was actually retrieved.
+- The Internet switch enables DDGS search, public page reading and YouTube subtitles without a key. An account can add an Exa key for page reading and search fallback.
+- Models with tool support can create downloadable Word (DOCX) and PDF files directly in Studio from Markdown.
 - Send transcripts and recognized documents to a new chat with a prepared question, summary or task extraction prompt.
 - Server-routed answers continue after the page closes. Direct browser connections are also available for compatible chat endpoints.
 - Export complete conversations to **PDF or Markdown**, including agent tool steps where available, or a chat **ZIP** archive with its files.

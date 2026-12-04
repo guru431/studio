@@ -343,7 +343,8 @@ def shared_tools(studio) -> int:
     from test_shared_integrations import add_models
     signin(studio, "admin")
     add_models(studio)
-    response = studio.c.post("/api/admin/shared/mcp", json={"name": "Shared tools", "url": MCP_URL, "token": MCP_KEY})
+    response = studio.c.post("/api/admin/shared/mcp", json={"name": "Shared tools", "url": MCP_URL, "token": MCP_KEY,
+                                                            "dialog_default": True})
     assert response.status_code == 201, response.text
     return response.json()["id"]
 

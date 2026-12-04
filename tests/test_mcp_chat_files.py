@@ -299,7 +299,7 @@ def test_no_upload_without_dialog_consent(studio):
     calls = server(studio)
     signin(studio, "admin")
     sid = studio.c.post("/api/admin/shared/mcp", json={"name": "Shared tools", "url": MCP_URL,
-                                                        "token": MCP_KEY}).json()["id"]
+                                                        "token": MCP_KEY, "dialog_default": True}).json()["id"]
     signin(studio, "member")
     events = send(studio, cid, "Просто вопрос")
     assert uploads(calls) == []
@@ -355,7 +355,7 @@ def test_media_upload_contract(studio, monkeypatch):
     small = server(studio, "/small", limit=16)
     signin(studio, "admin")
     other = studio.c.post("/api/admin/shared/mcp", json={"name": "Small", "url": MCP_URL.replace("/mcp", "/small"),
-                                                          "token": MCP_KEY}).json()["id"]
+                                                          "token": MCP_KEY, "dialog_default": True}).json()["id"]
     signin(studio, "member")
     cid = new_chat(studio)
     refused = post_media(studio, cid, b"x" * 10)

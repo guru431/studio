@@ -87,7 +87,8 @@ def offered(request):
 
 def add_shared(studio, name, path):
     """Ещё один общий MCP (вход — администратором)."""
-    response = studio.c.post("/api/admin/shared/mcp", json={"name": name, "url": HOST + path, "token": MCP_KEY})
+    response = studio.c.post("/api/admin/shared/mcp", json={"name": name, "url": HOST + path, "token": MCP_KEY,
+                                                            "dialog_default": True})
     assert response.status_code == 201, response.text
     return response.json()["id"]
 
@@ -525,35 +526,31 @@ def test_open_world_only_with_internet_and_rechecked_midturn(studio):
 
 
 def test_internet_without_exa_key_for_mcp_web_tools(studio):
-    """Находка 2026-11-22 (s06): без ключа Exa «Интернет» включается, если набор диалога даёт веб-инструмент MCP;
-    ход предлагает его и исполняет вызов, а встроенных инструментов и записки о поиске Studio — нет."""
+    """Веб-инструменты явно включённого MCP работают вместе со встроенными, независимо от ключа Exa."""
     sid, calls, _ = setup(studio, tools=[tool("lookup"), tool("search", annotations={"openWorldHint": True})])
     cid = new_chat(studio)
     changed = studio.c.patch(f"/api/chats/{cid}", json={"web": True})
     assert changed.status_code == 200, changed.text
-    assert changed.json()["web"] is True and changed.json()["web_tools"] == []
+    assert changed.json()["web"] is True and changed.json()["web_tools"] == list(web.KINDS)
     calls.clear()
     studio.gw.chat_script = [{"tool_calls": [call(name_of(sid, "search"))]}, ["Готово"]]
     assert sse(turn(studio, cid, "Search"))[-1] == ("done", {"status": "done"})
     request = studio.gw.chat_requests[-2]
     assert offered(request) == ["Shared tools: lookup", "Shared tools: search"]
     builtin = {spec["function"]["name"] for spec in web.specs(list(web.KINDS))}
-    assert builtin and not builtin & {t["function"]["name"] for t in request["tools"]}
-    assert chat.WEB_NOTE.split("{", 1)[0] not in request["messages"][0]["content"]
+    assert builtin <= {t["function"]["name"] for t in request["tools"]}
+    assert chat.WEB_NOTE.split("{", 1)[0] in request["messages"][0]["content"]
     assert ("tools/call", {"name": "search", "arguments": {}}) in calls
     assert messages(studio, cid)[-1]["tools"] == [{"kind": "mcp", "server": "Shared tools", "tool": "search"}]
     assert "result-search" in json.dumps(studio.gw.chat_requests[-1]["messages"], ensure_ascii=False)
 
 
-def test_internet_without_exa_key_refused_without_mcp_web_tools(studio):
-    """Без ключа и без доступного веб-инструмента MCP (нет пометки, выключен в диалоге, закрыт защищённым
-    источником) — прежние отказы."""
+def test_builtin_web_is_independent_of_mcp_and_respects_protection(studio):
     sid, _, _ = setup(studio, tools=[tool("lookup"), tool("search", annotations={"openWorldHint": True})])
     cid = new_chat(studio)
     off = studio.c.patch(f"/api/chats/{cid}", json={"mcp_tools_off": {str(sid): ["search"]}})
     assert off.status_code == 200
-    refused = studio.c.patch(f"/api/chats/{cid}", json={"web": True})
-    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "no_exa_key"
+    assert studio.c.patch(f"/api/chats/{cid}", json={"web": True}).status_code == 200
     assert studio.c.patch(f"/api/chats/{cid}", json={"mcp_tools_off": {}}).status_code == 200
     state.DB.execute("UPDATE chats SET protected_used = 1 WHERE id = ?", (cid,))
     refused = studio.c.patch(f"/api/chats/{cid}", json={"web": True})
@@ -561,9 +558,8 @@ def test_internet_without_exa_key_refused_without_mcp_web_tools(studio):
     plain = new_chat(studio)
     server(studio, tools=[tool("lookup")])
     mcp_sources.CACHE.clear()
-    refused = studio.c.patch(f"/api/chats/{plain}", json={"web": True})
-    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "no_exa_key"
-    assert view(studio, plain)["web"] is False
+    assert studio.c.patch(f"/api/chats/{plain}", json={"web": True}).status_code == 200
+    assert view(studio, plain)["web"] is True
 
 
 def test_confirm_tools_offered_and_paused_by_condition(studio):
@@ -645,8 +641,7 @@ def test_default_off_shared_server_joins_only_when_switched_on(studio):
     assert shown["mcp_ids"] == [sid]
     fresh = studio.c.get("/api/chats/suggestions", params={"connection_id": shown["connection_id"]}).json()
     assert [i for i in fresh if i["source"] == "mcp"] == []
-    refused = studio.c.patch(f"/api/chats/{cid}", json={"web": True})
-    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "no_exa_key"
+    assert studio.c.patch(f"/api/chats/{cid}", json={"web": True}).status_code == 200
     studio.gw.chat_script = [["Готово"]]
     sse(turn(studio, cid))
     assert offered(studio.gw.chat_requests[-1]) == ["Shared tools: lookup"]
@@ -681,6 +676,15 @@ def test_admin_round_trips_dialog_default(studio):
     mine = studio.c.post("/api/mcp", json={"name": "Mine", "url": HOST + "/mine", "dialog_default": False})
     assert mine.status_code == 201 and "dialog_default" not in mine.json()
     assert state.DB.execute("SELECT dialog_default FROM mcp_servers WHERE id = ?", (mine.json()["id"],)).fetchone()[0] == 1
+
+
+def test_shared_mcp_is_manual_when_default_is_omitted(studio):
+    _, _, _ = setup(studio)
+    signin(studio, "admin")
+    made = studio.c.post("/api/admin/shared/mcp", json={"name": "Manual by default", "url": HOST + "/new"})
+    assert made.status_code == 201 and made.json()["dialog_default"] is False
+    signin(studio, "member")
+    assert made.json()["id"] not in view(studio, new_chat(studio))["mcp_ids"]
 
 
 def many_servers(studio, sizes):

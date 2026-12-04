@@ -19,6 +19,32 @@ def live(tmp_path_factory):
     app.stop()
 
 
+def test_project_date_and_pin_are_visible_and_persist_after_reload(browser, live):
+    login = "project-star"
+    uid = live.add_user(login)
+    stamp = 1796342400
+    for pid, name, created in (("pin-first", "Первый", stamp), ("pin-second", "Второй", stamp + 1)):
+        live_sql(live, "INSERT INTO chat_projects(id,user_id,name,created) VALUES(?,?,?,?)", (pid, uid, name, created))
+    first = ".project-list li[data-pid=pin-first]"
+    order = "[...document.querySelectorAll('.project-list li[data-pid]')].map(e => e.dataset.pid)"
+    selected = f"document.querySelector('{first} .code-project-pin[aria-pressed=true]')"
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
+        ("wait", f"document.querySelector('{first} .code-project-pin')"),
+        ("eval", "date", f"document.querySelector('{first} .code-project-modified').textContent"),
+        ("eval", "before", order),
+        ("click", f"{first} .code-project-pin"), ("wait", selected),
+        ("eval", "after", order), ("eval", "reload", "location.reload()"),
+        ("wait", f"performance.getEntriesByType('navigation')[0].type === 'reload' && {selected}"),
+        ("eval", "restored", order),
+        ("click", f"{first} .code-project-pin"), ("wait", f"!{selected}"),
+    ], width=1280)
+    assert not result.get("failed"), result
+    values = result["values"]
+    assert values["date"] == "04.12.26"
+    assert values["before"][-2:] == ["pin-second", "pin-first"]
+    assert values["after"][-2:] == values["restored"][-2:] == ["pin-first", "pin-second"]
+
+
 @pytest.mark.parametrize("width", [320, 1280])
 def test_project_files_open_inline_create_import_and_download_zip(browser, live, width):
     login = f"project-files-{width}"
@@ -129,7 +155,7 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
         ("wait", "location.hash.includes('new=1') && !document.querySelector('.project-conversation').hidden"),
         ("click", "#chat-tab-add"),
         ("wait", "!document.querySelector('.project-history').hidden"),
-        *drawer, ("click", ".project-list [data-inbox] > a"),
+        *drawer, ("click", ".project-list [data-inbox] a.code-project-name"),
         ("wait", "document.querySelector('.project-list [data-inbox] [aria-current=page]')"
          " && document.querySelector('.project-history:not([hidden]) .chat-item')"),
         ("click", "#chat-project-settings"),

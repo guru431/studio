@@ -214,7 +214,8 @@ def test_vision_comes_from_model_options_without_a_passport(studio):
 def test_pictures_do_not_go_through_cleaner(cleaner_gw):
     s, gw = cleaner_gw
     server(s, tools=[tool("lookup")], results={"lookup": RESULT})
-    response = s.c.post("/api/admin/shared/mcp", json={"name": "Shared tools", "url": MCP_URL, "token": MCP_KEY})
+    response = s.c.post("/api/admin/shared/mcp", json={"name": "Shared tools", "url": MCP_URL, "token": MCP_KEY,
+                                                       "dialog_default": True})
     assert response.status_code == 201, response.text
     sid = response.json()["id"]
     cid = routed_chat(s, gw)

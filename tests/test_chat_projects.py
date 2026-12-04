@@ -50,7 +50,31 @@ def test_inbox_name_and_project_survive_changes(studio):
     assert saved["name"] == inbox["name"]
     assert saved["description"] == "Черновики"
     assert studio.c.delete(path).status_code == 405
-    assert studio.c.get(BASE).json()["items"][0] == {**saved, "member_count": 0}
+    assert studio.c.get(BASE).json()["items"][0] == {**saved, "member_count": 0, "pinned": False}
+
+
+def test_project_pins_follow_the_account_and_do_not_grant_access(studio):
+    make_user(studio, "pin-owner")
+    signin(studio, "pin-owner")
+    pid = project(studio, "First")
+    other = project(studio, "Second")
+    member = make_user(studio, "pin-member")
+    inbox, *_ = studio.c.get(BASE).json()["items"]
+    assert studio.c.put(f"{BASE}/{inbox['id']}/pin", json={"pinned": False}).status_code == 404
+    assert studio.c.post(f"{BASE}/{pid}/members", json={"login": "pin-member", "role": "viewer"}).status_code == 201
+    signin(studio, "pin-member")
+    assert studio.c.put(f"{BASE}/{other}/pin", json={"pinned": True}).status_code == 404
+    assert studio.c.put(f"{BASE}/{pid}/pin", json={"pinned": True}).json() == {"pinned": True}
+    assert studio.c.put(f"{BASE}/{pid}/pin", json={"pinned": True}).json() == {"pinned": True}
+    assert studio.c.get(BASE).json()["items"][-1]["pinned"] is True
+    signin(studio, "pin-owner")
+    assert next(item for item in studio.c.get(BASE).json()["items"] if item["id"] == pid)["pinned"] is False
+    assert studio.c.put(f"{BASE}/{pid}/pin", json={"pinned": True}).json() == {"pinned": True}
+    assert studio.c.get(BASE).json()["items"][1]["id"] == pid
+    assert studio.c.put(f"{BASE}/{pid}/pin", json={"pinned": False}).json() == {"pinned": False}
+    assert studio.c.delete(f"{BASE}/{pid}/members/{member}").status_code == 204
+    signin(studio, "pin-member")
+    assert all(item["id"] != pid for item in studio.c.get(BASE).json()["items"])
 
 
 def test_project_instructions_and_confirmed_memory_are_used_only_in_its_chats(studio):

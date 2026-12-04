@@ -291,11 +291,13 @@ def studio(env, studio_db, monkeypatch, request):
     import transcripts
     import translate
     import videos
+    import web
     from fast_http import FastTestClient
     from fakes import FakeGateway
 
     # scrypt N=16384 — ~0.1 с на хеш; здесь дешёвый (настоящие параметры сверяет test_foundation)
     monkeypatch.setattr(security, "_N", 16)
+    monkeypatch.setattr(web, "ddgs_search", lambda query: None)
     monkeypatch.setattr(security, "DUMMY_HASH", security.hash_password("dummy"))
     gw = FakeGateway()
     now, sleeps = [T0], []

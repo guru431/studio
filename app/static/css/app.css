@@ -1744,6 +1744,7 @@ label.chip { cursor: pointer; }
 .kb-doc { overflow-wrap: anywhere; }
 .kb-doc .btn { margin-left: var(--space-3); }
 .role-menu .menu-option { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.role-menu .role-divider { border: 0; border-top: 1px solid var(--line); margin: var(--space-1) 0; }
 .role-list { list-style: none; margin: 0 0 var(--space-5); padding: 0; display: flex; flex-direction: column; gap: var(--space-4); }
 .role-item { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3) var(--space-5);
   padding-bottom: var(--space-4); border-bottom: 1px solid var(--line); min-width: 0; }

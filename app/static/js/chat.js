@@ -1,5 +1,5 @@
 import { locale, message, tr } from './i18n.js';
-import { chooseDialogMcp, draftCount, draftOf, hasWebTools, stateOf } from './chat-mcp.js';
+import { chooseDialogMcp, draftCount, draftOf, stateOf } from './chat-mcp.js';
 import { knowledgeChip } from './knowledge.js';
 import { MEDIA_ACCEPT, byteSize, consentAsks, consentNode, draftIds, isMedia, mediaChip, mediaTargets, resultFiles,
   uploadMedia, resultPathLinks } from './chat-files.js';
@@ -58,15 +58,12 @@ import { mcpStateWords } from './mcp-sections.js';
  *
  * «Интернет» (спека 2026-10-21-studio-chat-internet, 6.8 и 6.10): кнопка #web-toggle рядом со скрепкой —
  * `web` диалога (PATCH {web}); у нового диалога — в памяти до создания, затем тем же PATCH. Видна, если
- * подключение идёт через сервер (`proxied` диалога; у нового — подключения из чипа); без ключа Exa
- * (`me.exa_key`, оболочка перечитывает профиль при возвращении на экран — событие `studio-me`) выключена, не
- * нажата и с подсказкой WEB_HINT — если набор MCP диалога не даёт веб-инструментов («интернет» по каталогу):
- * тогда кнопка включается ради них с подсказкой WEB_MCP_TITLE; 409 `no_exa_key` (ключ убрали в другой вкладке) —
- * его слова, кнопка выключена. Событие SSE `tool` — плашка над ответом с крутилкой («🌐 Ищу: …»), ответ с ходом
+ * подключение идёт через сервер (`proxied` диалога; у нового — подключения из чипа). Поиск DDGS не требует ключа.
+ * Событие SSE `tool` — плашка над ответом с крутилкой («🌐 Ищу: …»), ответ с ходом
  * перечитывается: над ним плашка из `tools` (спека 2026-10-22-studio-chat-tools-badge-reasoning, раздел 3) —
  * виды и числа вызовов, зелёная без ошибок и красная с ними, нажатие раскрывает «Источники» под ответом —
  * ссылки в новую вкладку без адреса студии. Ход, чьи
- * запросы к Exa модель составит из расшифровки (`external_web` диалога или новое вложение из неё), — после
+ * запросы во внешний поиск модель составит из расшифровки (`external_web` диалога или новое вложение из неё), — после
  * окна #web-dialog (ход с `web_ok`; 409 `external_web` — то же окно); окно внешней модели — первым.
  *
  * «Рассуждение» (спека 2026-10-22-studio-chat-tools-badge-reasoning, раздел 4): кнопка #think-toggle рядом с
@@ -178,7 +175,6 @@ const SCAN_RUNNING = ['queued', 'working', 'cancelling'];   // как ocr.RUNNIN
 const NOT_READY = tr("скан ещё распознаётся — отправлю, когда будет готов");
 const EXTERNAL_NOTE = tr("Запись уйдёт во внешний сервис — выберите модель");
 const MCP_TEXT_CHAT = tr("Ответы через MCP доступны в текстовых диалогах без вложений и баз знаний");
-const WEB_HINT = tr("Задайте ключ Exa в Настройках → Ввод и интернет → Интернет");
 // chats.protected_used: в диалоге сработал «Защищённый источник» MCP — сервер не включит «Интернет» (409 `protected`)
 const PROTECTED_HINT = tr("В этом диалоге сработал защищённый источник — «Интернет» здесь недоступен");
 // флажок администратора «Веб и внешние MCP — только через Cleaner» (`me.cleaner_web`, cleaner_route.web_allowed):
@@ -186,17 +182,15 @@ const PROTECTED_HINT = tr("В этом диалоге сработал защи�
 const CLEANER_WEB_HINT = tr("Администратор разрешил «Интернет» только в диалогах через Cleaner");
 // и «Поделиться», и экспорт такого диалога сервер отклонит (409 `protected`, chat.unprotected)
 const PROTECTED_SHARE = tr("В этом диалоге сработал защищённый источник — им нельзя поделиться и его нельзя скачать");
-const WEB_KINDS = ['search', 'page', 'youtube'];   // как web.KINDS: с ключом через сервер — все
-const WEB_TITLE = tr("Интернет: поиск, страницы и субтитры YouTube");
-// Без ключа Exa «Интернет» доступен, если в диалоге есть веб-инструменты MCP.
-const WEB_MCP_TITLE = tr("Интернет через MCP. Для резерва Exa задайте ключ в Настройках");
+const WEB_KINDS = ['search', 'page', 'youtube'];
+const WEB_TITLE = tr("Интернет: поиск DDGS, страницы и субтитры YouTube");
 const WEB_ASK = tr("Запросы, составленные из расшифровки, могут уйти во внешние сервисы — отправить?");
 const TOOL_WORDS = { search: tr("Ищу"), page: tr("Читаю"), youtube: tr("Субтитры"), mcp: 'MCP', part: tr("Часть"),
-  ask: tr("Вопрос модели"), todo: tr("План работы"), memory: tr("Память"), knowledge: tr("Знания") };   // строка хода по виду инструмента
+  ask: tr("Вопрос модели"), todo: tr("План работы"), memory: tr("Память"), knowledge: tr("Знания"), document: tr("Документ") };
 // встроенные инструменты (chat_tools.KIND_OF): подпись события — имя функции, на плашке — только слово вида
-const BUILTIN_KINDS = ['ask', 'todo', 'memory', 'knowledge'];
+const BUILTIN_KINDS = ['ask', 'todo', 'memory', 'knowledge', 'document'];
 // значок идущего инструмента; прочие — интернет 🌐
-const TOOL_MARKS = { youtube: '▶', mcp: '🧩', part: '📑', ask: '❓', todo: '📋', memory: '🧠', knowledge: '📚' };
+const TOOL_MARKS = { youtube: '▶', mcp: '🧩', part: '📑', ask: '❓', todo: '📋', memory: '🧠', knowledge: '📚', document: '📄' };
 const THINK_TITLE = tr("Рассуждение: модель думает перед ответом, ход мысли виден");
 const THINK_NOTE = tr("С рассуждением модель реже ищет в интернете");   // замер 2026-10-22: 5 поисков из 10 против 10
 const TALK_TITLE = tr("Разговор: говорите — модель ответит голосом, текст останется в диалоге");
@@ -666,6 +660,7 @@ function stepNode(s, { ended = false, sources = false } = {}) {
   else if (s.kind === 'knowledge') knowledgeStep(li, s, { buttons: sources });   // куски — кнопками под ответом
   else if (s.kind === 'duplicate') li.append(tr("Повтор пропущен: {0}", s.tool));   // chat.DUPLICATE
   else if (s.kind === 'todo') li.append(tr("План работы"));                        // chat_tools.TODO_WRITE
+  else if (s.kind === 'document') li.append(tr("Документ"));
   else if (s.kind === 'memory') li.append(s.refused || s.error || s.note ? tr("Память")
     : s.action === 'forget' ? tr("Память: запись удалена") : tr("Память: запись добавлена"));
   else li.append(tr("Инструмент"));
@@ -706,9 +701,12 @@ function badgeText(steps) {
   const exaSearch = of('search') - ddgs;
   const exa = [];
   if (exaSearch) exa.push(count(exaSearch, searches));
-  if (of('page')) exa.push(count(of('page'), [tr("страница"), tr("страницы"), tr("страниц")]));
+  const pages = [tr("страница"), tr("страницы"), tr("страниц")];
+  const directPages = steps.filter((s) => s.kind === 'page' && s.provider === 'direct').length;
+  if (of('page') > directPages) exa.push(count(of('page') - directPages, pages));
   const parts = [];
   if (ddgs) parts.push(tr("🌐 Интернет (DDGS): {0}", count(ddgs, searches)));
+  if (directPages) parts.push(tr("🌐 Страницы: {0}", count(directPages, pages)));
   if (exa.length) parts.push(tr("🌐 Интернет (Exa): {0}", exa.join(', ')));
   if (of('youtube')) parts.push(`▶ YouTube: ${count(of('youtube'), [tr("ролик"), tr("ролика"), tr("роликов")])}`);
   // заметка MCP (`note`: список урезан пределом) — не вызов и не ошибка
@@ -717,11 +715,13 @@ function badgeText(steps) {
   if (notes) parts.push(count(notes, [tr("заметка MCP"), tr("заметки MCP"), tr("заметок MCP")]));
   if (of('ask')) parts.push(count(of('ask'), [tr("вопрос"), tr("вопроса"), tr("вопросов")]));   // ask_user (chat-pending.js)
   if (of('knowledge')) parts.push(tr("Знания: {0}", count(of('knowledge'), [tr("поиск"), tr("поиска"), tr("поисков")])));
+  if (of('document')) parts.push(tr("Документы: {0}", of('document')));
   if (of('duplicate')) parts.push(count(of('duplicate'), [tr("повтор пропущен"), tr("повтора пропущено"), tr("повторов пропущено")]));
   if (of('todo')) parts.push(tr("план"));
   if (of('memory')) parts.push(tr("память: {0}", of('memory')));
   if (of('part')) parts.push(count(of('part'), [tr("часть"), tr("части"), tr("частей")]));   // run_part (chat-parts.js)
-  const wrong = steps.filter((s) => !WEB_KINDS.includes(s.kind) && !['mcp', 'ask', 'knowledge', 'duplicate', 'todo', 'memory', 'part'].includes(s.kind)).length;
+  const wrong = steps.filter((s) => !WEB_KINDS.includes(s.kind) && !BUILTIN_KINDS.includes(s.kind)
+    && !['mcp', 'duplicate', 'part'].includes(s.kind)).length;
   if (wrong) parts.push(count(wrong, [tr("неверный вызов"), tr("неверных вызова"), tr("неверных вызовов")]));
   const errors = steps.filter((s) => s.error).length;
   return parts.join(' · ') + (errors ? ` — ${count(errors, [tr("ошибка"), tr("ошибки"), tr("ошибок")])}` : '');
@@ -799,6 +799,7 @@ function build(view, ctx) {
   const list = el('ul', { class: 'chat-list code-chats', 'aria-label': tr("Диалоги") });
   const projectsUI = projectsPanel({
     user: ctx.me.id,
+    failed: (error) => { if (alive) notice.textContent = words(error); },
     select: (id) => {
       const route = `chat?p=${id}`;
       if (location.hash === `#/${route}`) open(null, false, new URLSearchParams({ p: id }));
@@ -970,7 +971,7 @@ function build(view, ctx) {
   // навык над полем (chat-skills.js): меню «/» и чип #skill-chip; выбор и снятие — новая оценка контекста
   const skillHost = el('div', { class: 'chat-skill', id: 'chat-skill', hidden: true });
   const form = el('form', { class: 'composer', id: 'composer' }, mediaBox, chipsBox, passportNote, attachmentNote, moveNote, editNote, skillHost, inputBox.box, inputBox.error,
-    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, modelWrap, routedTag, sampling.chip, roles.chip, roles.menu, webToggle, mcpToggle,
+    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, modelWrap, routedTag, webToggle, roles.chip, roles.menu, mcpToggle, sampling.chip,
       kbs.chip, kbs.panel, thinkToggle, effort.chip, effort.menu), send, stop),
     webNote, talkNote);
   const skills = chatSkills({ input, host: skillHost, changed: () => {
@@ -1412,26 +1413,15 @@ function build(view, ctx) {
     ring.schedule();
   }
 
-  /* «Интернет» (как web.tools_for): 'hidden' — прямое подключение, кнопки нет; 'nokey' — через сервер без
-   * ключа Exa, кнопка выключена с подсказкой; 'ready' — ход даст модели все инструменты; 'mcp' — ключа нет, но
-   * набор MCP диалога даёт веб-инструменты (как mcp_client.web_tools): кнопка включается только ради них; 'cleaner' —
-   * флажок администратора «Веб только через Cleaner», а диалог не через Cleaner: кнопка выключена с подсказкой.
-   * Путь — `proxied` открытого диалога или подключения из чипа нового, ключ — профиль (перечитывается при возвращении) */
+  /* «Интернет» доступен на серверном подключении и у модели MCP с инструментами. */
   function webState() {
-    const mode = webBase();
-    if (mode !== 'nokey') return mode;
-    const ids = chat ? chat.chat.mcp_ids || [] : draftIds(draftMcp, mcpServers);
-    return hasWebTools(catalog, ids, stateOf(chat ? chat.chat : draftMcp)) ? 'mcp' : 'nokey';
-  }
-
-  function webBase() {
     const sid = chosen().mcp_model_sid;
     const source = mcpModelServers.find(server => server.id === sid);
     if (sid) {
       if (!chatMcpOk()) return 'hidden';
       if (chat?.chat.protected || chat?.chat.model_protected || source?.protected) return 'protected';
       if (me?.cleaner_web) return 'cleaner';
-      return me?.exa_key ? 'ready' : 'nokey';
+      return 'ready';
     }
     if (chat?.chat.cleaner || links.find((l) => l.connection.id === chosen().connection_id)?.connection.cleaner) return 'hidden';
     let proxied;
@@ -1444,24 +1434,20 @@ function build(view, ctx) {
     if (chat?.chat.protected) return 'protected';
     const routed = chat ? !!chat.chat.routed : !!links.find((l) => l.connection.id === chosen().connection_id)?.connection.routed;
     if (me?.cleaner_web && !routed) return 'cleaner';
-    return me && me.exa_key ? 'ready' : 'nokey';
-  }
-
-  function webTools() {
-    return webState() === 'ready' ? WEB_KINDS : [];
+    return 'ready';
   }
 
   function webOn() {
-    return ['ready', 'mcp'].includes(webState()) && (chat ? !!chat.chat.web : draftWeb);
+    return webState() === 'ready' && (chat ? !!chat.chat.web : draftWeb);
   }
 
   function paintWeb() {
     const mode = webState();
-    const hint = { nokey: WEB_HINT, protected: PROTECTED_HINT, cleaner: CLEANER_WEB_HINT }[mode] || '';
+    const hint = { protected: PROTECTED_HINT, cleaner: CLEANER_WEB_HINT }[mode] || '';
     webToggle.hidden = mode === 'hidden';
-    webToggle.disabled = ['nokey', 'protected', 'cleaner'].includes(mode);
+    webToggle.disabled = ['protected', 'cleaner'].includes(mode);
     webToggle.setAttribute('aria-pressed', String(webOn()));
-    webToggle.title = hint || (mode === 'mcp' ? WEB_MCP_TITLE : WEB_TITLE);
+    webToggle.title = hint || WEB_TITLE;
     webNote.textContent = hint || (webOn() && thinkOn() ? THINK_NOTE : '');
     mcpToggle.hidden = !chatMcpOk();
     const count = mcpCount();
@@ -1676,15 +1662,6 @@ function build(view, ctx) {
     });
   });
 
-  /* 409 `no_exa_key`: ключ убрали в другой вкладке — профиль этой вкладки ещё не знал */
-  function noKey(err) {
-    if (err.code !== 'no_exa_key') return false;
-    if (me) me.exa_key = false;
-    notice.textContent = words(err);
-    paintWeb();
-    return true;
-  }
-
   async function switchWeb() {
     if (!chat) {
       draftWeb = !draftWeb;
@@ -1696,7 +1673,7 @@ function build(view, ctx) {
       chat.chat = await api('PATCH', `/api/chats/${chat.chat.id}`, { web: !webOn() });
       notice.textContent = '';
     } catch (err) {
-      if (!noKey(err)) notice.textContent = words(err);
+      notice.textContent = words(err);
     } finally {
       webToggle.disabled = false;
     }
@@ -1896,7 +1873,7 @@ function build(view, ctx) {
   /* ход даст модели Exa, а запросы она составит из расшифровки без подтверждения: в истории (`external_web`
    * сервера; он не считает неотправленное вложение) или в этом ходе (новое вложение из расшифровки) */
   function needsWebConsent(regenerate) {
-    if (!mcpCount() && (!webOn() || !webTools().includes('search'))) return false;
+    if (!mcpCount() && !webOn()) return false;
     const fresh = !regenerate && atts.some((a) => a.transcript);
     return fresh || (!!chat && !!chat.chat.external_web);
   }
@@ -2206,6 +2183,14 @@ function build(view, ctx) {
       }) : null);
   }
 
+  function resultDocuments(message) {
+    const files = (message.attachments || []).filter((item) => item.kind === 'document' && item.media_id);
+    if (!files.length) return null;
+    return el('div', { class: 'msg-files' }, ...files.map((item) => el('div', { class: 'msg-file' },
+      el('a', { class: 'msg-file-link', href: `/api/media/${encodeURIComponent(item.media_id)}?download=1`,
+        download: item.name }, icon('save'), tr("Скачать «{0}»", item.name)))));
+  }
+
   /* «Очищенная копия» диалога с Cleaner: текст сообщения с его документами (у ответа — восстановленный текст) после
      замен Cleaner — без обращения к модели */
   function cleanerCopy(m) {
@@ -2447,6 +2432,7 @@ function build(view, ctx) {
     const compare = el('div', { class: 'msg-compare' });
     const node = el('div', { class: 'msg assistant', 'data-id': m.id }, el('span', { class: 'mark', 'aria-hidden': 'true' }),
       el('div', { class: 'msg-body' }, badge, think, plan, md, compare, pending, resultFiles(chatId, m, root),
+        resultDocuments(m),
         resultImages(m, showPhoto), consent, steps,
         model, meta, nowait, actions));
     parts.set(m, { badge, steps, think, thought: '', said: '', md, meta, nowait, actions, last, shown: null, consent, consentKey: '',
@@ -3113,7 +3099,7 @@ function build(view, ctx) {
       } else if (err.code === 'busy') {           // ход начат на другом устройстве или вкладке — показать его
         await reload();                            // идущий ответ — в ленте, у сервера — с «Остановить»
         notice.textContent = words(err);
-      } else if (!noKey(err)) notice.textContent = words(err);
+      } else notice.textContent = words(err);
     } finally {
       sending = false;
       syncBusy();
@@ -3224,7 +3210,7 @@ function build(view, ctx) {
       if (chat.chat.effort_levels?.includes(level)) chat.chat = await api('PATCH', `/api/chats/${created.id}`, { effort: level });
       paintThink();
     }
-    if (draftWeb && ['ready', 'mcp'].includes(webState())) {   // «Интернет», включённый до создания диалога
+    if (draftWeb && webState() === 'ready') {   // «Интернет», включённый до создания диалога
       draftWeb = false;
       chat.chat = await api('PATCH', `/api/chats/${created.id}`, { web: true });
       paintWeb();

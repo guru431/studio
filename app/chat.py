@@ -221,7 +221,6 @@ USAGE_REFUSAL = re.compile(rf"\b{_REJECTED_PARAM}\b[^\r\n{{}}]{{0,48}}\b{_USAGE_
 RATIO_MIN_TOKENS = 500
 RATIO_RANGE = (1.5, 6.0)
 RATIO_BLEND = 0.3
-NO_EXA_KEY = "сначала задайте ключ Exa в Настройках → Ввод и интернет → Интернет"   # PATCH {web: true} без ключа — 409
 #: PATCH {web: true} диалога, где сработал «Защищённый источник» MCP (`chats.protected_used`), — 409 `protected`
 PROTECTED_WEB = "в этом диалоге сработал защищённый источник — «Интернет» здесь не включается"
 #: ссылка «Поделиться», экспорт Markdown/PDF и архив ZIP такого диалога — 409 `protected` (`unprotected`)
@@ -238,6 +237,8 @@ WEB_NOTE = ("У тебя есть доступ к интернету через 
             "интернете, прочитать ссылку или ролик YouTube или нужны свежие данные — вызови инструмент, а не "
             "отвечай по памяти. Говори, что нашёл что-то в интернете, только если инструмент в этом ответе вернул "
             "результат; если вернул ошибку — так и скажи и не выдумывай данные.")
+WEB_UNAVAILABLE_NOTE = ("Сейчас веб-поиск в этом ходе недоступен. Если нужны актуальные факты, сообщи об этом "
+                        "до выводов. Предложи включить «Интернет», если он доступен в диалоге.")
 STORAGE = "хранилище недоступно"
 #: 503 шлюза студии (srvllm, s06) — карта занята генерацией или распознаванием: ход ждёт и повторяет запрос раз в
 #: RETRY_SEC, не дольше WAIT_MAX_SEC (как ocr, translate); срок не идёт, пока карту держит своё распознавание
@@ -447,7 +448,7 @@ def _web_consent(chat_id, row, confirmed, now, kinds, mcp_ids):
     elif _needs_web_consent(chat_id, row["web_consent"]):
         raise HTTPException(409, {"code": "external_web", "message": (
             "Запросы из расшифровки могут уйти на MCP-серверы — подтвердите" if mcp_ids
-            else "Запросы, составленные из расшифровки, могут уйти в Exa — подтвердите")})
+            else "Запросы, составленные из расшифровки, могут уйти во внешний поиск — подтвердите")})
 
 
 def _chat_connection(user_id: int, conn_id: "int | None") -> "Connection | None":
@@ -503,8 +504,7 @@ async def _chat_view(user_id: int, row) -> dict:
     controls = mcp_sections.chat_controls(model_tool)
     mcp_ok = controls["mcp_ok"]
     out["model_protected"] = item is not None and bool(item["protected"])
-    out["web_tools"] = [] if out["cleaner"] or out["model_protected"] else web.tools_for(
-        conn, web.has_exa_key(user_id), mcp_model=mcp_ok)
+    out["web_tools"] = [] if out["cleaner"] or out["model_protected"] else web.tools_for(conn, mcp_model=mcp_ok)
     out["external_web"] = out["web"] and "search" in out["web_tools"] and _needs_web_consent(
         row["id"], row["web_consent"])
     out["thinking"] = bool(row["thinking"])
@@ -1332,7 +1332,6 @@ class StreamTask:
     mcp_ids: list[int] = field(default_factory=list)        # действующий набор (mcp_sources.dialog_servers)
     mcp_explicit: list[int] = field(default_factory=list)   # его явно включённые
     mcp_rules: str = field(default="", repr=False)          # кусок 5 (chat_system.mcp_block) — во всех кругах
-    exa_key: str | None = field(default=None, repr=False)
     limit: int | None = None     # предел контекста модели (chat.model_window); None — без обрезки результатов
     ratio: float = DEFAULT_RATIO     # знаков на токен пары (chat.ratio) — снимок на начало хода
     spec_size: int = 0               # токенов описаний инструментов идущего круга (spec_tokens)
@@ -1555,9 +1554,9 @@ class StreamTask:
         if offer:
             names = ", ".join(spec["function"]["name"] for spec in web.specs(self.tools))
             notes = [WEB_NOTE.format(tools=names)] if self.tools else []
-            if self.mcp and self.mcp.web_search_name is not None and "search" in self.tools:
-                notes.append("Для обычного поиска в интернете сначала вызывай web_search.")
             if self.mcp and self.mcp.specs:
+                if not self.tools:
+                    notes.append(WEB_UNAVAILABLE_NOTE)
                 notes.append(chat_system.MCP_NOTE)
         if self.mcp_rules:
             notes.append(self.mcp_rules)
@@ -2020,7 +2019,8 @@ class StreamTask:
             else:
                 self.put("tool", {"kind": kind, "label": web.label(kind, web.args_of(c.arguments) or {})})
                 primary = self.mcp.search if self.mcp and self.mcp.web_search_name is not None else None
-                step = self._fit(await web.call(c.name, c.arguments, self.exa_key, self.tools, self.known,
+                step = self._fit(await web.call(c.name, c.arguments, lambda: web.exa_key(self.user_id),
+                                                self.tools, self.known,
                                                 primary_search=primary, web_on=self._web_on))
                 self.known |= web.found_links(step)
             if "error" not in step and step["kind"] not in ("duplicate", "mcp"):   # MCP отмечен до проверки контекста
@@ -2910,13 +2910,6 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request):
             raise HTTPException(409, {"code": "cleaner_web", "message": cleaner_route.WEB_ONLY})
         if body.web and sid is not None and not controls["mcp_ok"]:
             raise mcp_client.refused("Модель MCP не объявляет поддержку инструментов")
-        # без ключа Exa «Интернет» — только ради веб-инструментов MCP диалога: встроенных ход без ключа не даст
-        if body.web and not web.has_exa_key(uid):
-            if not await mcp_client.web_tools(uid, dict(row) | changes, conn):
-                raise HTTPException(409, {"code": "no_exa_key", "message": NO_EXA_KEY})
-            auth.recheck(request)
-            if dict(_chat_row(uid, chat_id)) != dict(row) or not cleaner_route.web_allowed(conn):
-                raise mcp_client.refused("Диалог изменился — повторите настройку", "changed")
         changes["web"] = int(body.web)
     if body.thinking is not None:
         # по паре, какой она станет; смена пары кнопку не сбрасывает — у модели без поддержки она хранится
@@ -3771,9 +3764,9 @@ def note_usage(conn: Connection, model: str, chars: int, usage: dict) -> None:
 async def _turn_specs(uid: int, row, conn: Connection, model: str) -> list[dict]:
     """Описания инструментов, которые ход через сервер диалога `row` отправил бы модели (для оценки заполнения):
     «Интернет» (`web.tools_for`, как `create_turn`), MCP набора — отбор и каталоги как у хода (`mcp_client.Tools.discover`
-    с пределом подключения `profiles.max_tools`; холодный кэш — не дольше `mcp_sources.DEFAULT_WAIT_SEC`, как
-    `mcp_client.web_tools`) и встроенные (`chat_tools.specs`; без них, пока шлюз их недавно не принял — NO_TOOLS)."""
-    kinds = web.tools_for(conn, web.has_exa_key(uid)) if row["web"] and not row["protected_used"] else []
+    с пределом подключения `profiles.max_tools`; холодный кэш — не дольше `mcp_sources.DEFAULT_WAIT_SEC`)
+    и встроенные (`chat_tools.specs`; без них, пока шлюз их недавно не принял — NO_TOOLS)."""
+    kinds = web.tools_for(conn) if row["web"] and not row["protected_used"] else []
     tools = mcp_client.Tools(uid, row["id"], mcp_sources.dialog_servers(uid, row, conn), conn=conn, model=model)
     try:
         await tools.discover()
@@ -3812,11 +3805,7 @@ async def create_mcp_turn(uid, row, body, request):
     protected = bool(row["protected_used"] or item["protected"])
     mcp_ok = controls["mcp_ok"]
     mcp_ids = mcp_sources.dialog_servers(uid, row, None) if mcp_ok else []
-    kinds = web.tools_for(None, web.has_exa_key(uid), mcp_model=True) if mcp_ok and row["web"] and not protected else []
-    try:
-        exa_key = web.exa_key(uid) if "search" in kinds else None
-    except web.ToolError:
-        exa_key = None
+    kinds = web.tools_for(None, mcp_model=True) if mcp_ok and row["web"] and not protected else []
     edit = _edit_target(chat_id, body)
     atts = [] if body.regenerate else _free_attachments(uid, body.attachment_ids)
     saved = history.get(edit["id"], []) if edit is not None else []
@@ -3887,7 +3876,7 @@ async def create_mcp_turn(uid, row, body, request):
     params = sampling | {"reasoning_effort": row["effort"]}
     task = StreamTask(user_id=uid, chat_id=chat_id, message_id=answer_id, conn=None, model=model, messages=messages,
                       mcp_model_sid=sid, mcp_model_target=endpoint[2:], mcp_model_tool=model_tool, user_message_id=user_mid,
-                      tools=kinds, exa_key=exa_key, mcp_ids=mcp_ids, mcp_explicit=mcp_client.present(uid, row["mcp_ids"]),
+                      tools=kinds, mcp_ids=mcp_ids, mcp_explicit=mcp_client.present(uid, row["mcp_ids"]),
                       known=_known_links(chat_id) if kinds else {}, scans=scans, system=system, params=params,
                       sampling=sampling, cut=cut, search=search)
     STREAMS[answer_id] = task
@@ -3976,14 +3965,10 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         sampling = {} if conn.cleaner else json.loads(fresh["sampling"] or "{}")
         params |= sampling
         params |= profiles.effort_params(conn, fresh["effort"])   # уровень — настройка диалога, не профиля
-        kinds = (web.tools_for(conn, web.has_exa_key(uid))
+        kinds = (web.tools_for(conn)
                  if fresh["web"] and not fresh["protected_used"] and not conn.cleaner else [])
         mcp_ids = mcp_sources.dialog_servers(uid, fresh, conn)
         mcp_explicit = mcp_client.present(uid, fresh["mcp_ids"])
-        try:
-            exa_key = web.exa_key(uid) if "search" in kinds else None
-        except web.ToolError:
-            exa_key = None
         # ответ прямого подключения, который так и не сохранили (вкладку закрыли), — не вечная загрузка;
         # живой ответ сюда не доходит: его ждёт _busy
         state.DB.execute("UPDATE messages SET status = 'error' WHERE chat_id = ? AND via = 'browser'"
@@ -4098,7 +4083,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
                 "messages": messages, "params": params,
                 "sampling": list(sampling)}
     st = StreamTask(user_id=uid, chat_id=chat_id, message_id=answer_id, conn=conn, model=model, messages=messages,
-                    tools=kinds, exa_key=exa_key, limit=limit, known=known, mcp_ids=mcp_ids, params=params, sampling=sampling,
+                    tools=kinds, limit=limit, known=known, mcp_ids=mcp_ids, params=params, sampling=sampling,
                     mcp_explicit=mcp_explicit, ratio=rate, spec_size=spec,
                     system=system,
                     thinking=bool(fresh["thinking"]) if sections.is_local(conn, model) else None,

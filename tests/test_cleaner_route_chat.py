@@ -66,7 +66,8 @@ def stored_request(answer_id: str) -> "str | None":
 
 def shared_mcp(s, tools) -> int:
     server(s, tools=tools)
-    response = s.c.post("/api/admin/shared/mcp", json={"name": "Shared tools", "url": MCP_URL, "token": MCP_KEY})
+    response = s.c.post("/api/admin/shared/mcp", json={"name": "Shared tools", "url": MCP_URL, "token": MCP_KEY,
+                                                       "dialog_default": True})
     assert response.status_code == 201, response.text
     return response.json()["id"]
 

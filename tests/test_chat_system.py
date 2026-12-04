@@ -159,6 +159,20 @@ def test_notes_follow_the_pieces():
     assert "под ответом" in chat_system.MCP_NOTE
 
 
+def test_mcp_only_turn_explains_research_and_pdf_export():
+    st = chat.StreamTask(user_id=1, chat_id="c", message_id="m", conn=None, model="x",
+                         messages=[{"role": "system", "content": "база"},
+                                   {"role": "user", "content": "Исследуй рынок и подготовь PDF"}])
+    st.mcp = type("Tools", (), {"specs": [{"function": {"name": "s06_llm_ask"}}], "web_search_name": None})()
+
+    prompt = st._request(True)[0]["content"]
+    assert chat.WEB_UNAVAILABLE_NOTE in prompt
+    assert "используй имя из models_list" in prompt
+    assert "artifact_upload принимает готовые байты" in prompt
+    assert "используй встроенный create_document" in prompt
+    assert "У тебя есть доступ к интернету" not in prompt
+
+
 def test_clean_strips_hidden_characters_and_neutralises_rules_tags():
     raw = ("é\x00\x07\r\nРаз​два‮три⁦⁩﻿\t!\n\n\n\n\n\nконец "
            "<mcp-rules server=\"x\"> </MCP-Rules> < / mcp-rules>")

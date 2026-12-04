@@ -15,6 +15,7 @@ import json
 
 from fastapi import HTTPException
 
+import chat_documents
 import chat_pending
 import chat_projects
 import knowledge
@@ -102,7 +103,7 @@ PART_ROUNDS = 8                  # кругов инструментов вну�
 PART_TITLE_MAX = 200
 PART_TASK_MAX = 20_000
 #: внутри части не предлагаются и отказываются словами NOT_IN_PART: вложенные части, план, вопрос, запись в память
-PART_EXCLUDED = {"run_part", "todo_write", "ask_user", "memory_save"}
+PART_EXCLUDED = {"run_part", "todo_write", "ask_user", "memory_save", "create_document"}
 NOT_IN_PART = "этот инструмент недоступен внутри части"
 #: шаг части без итога и ошибки (ответ прервался, пока часть шла) — модели в следующих ходах
 PART_CUT = "часть не закончилась — итога нет"
@@ -123,6 +124,7 @@ RUN_PART = {"type": "function", "function": {
 KIND_OF: dict[str, str] = {"ask_user": "ask", "todo_write": "todo", "memory_save": "memory", "memory_forget": "memory",
                            "knowledge_search": "knowledge"}
 KIND_OF["run_part"] = "part"
+KIND_OF["create_document"] = "document"
 NAMES: set[str] = set(KIND_OF)
 KINDS: set[str] = set(KIND_OF.values())          # виды их шагов в `messages.tools`
 
@@ -141,6 +143,8 @@ def specs(task) -> list[dict]:
     вложения (`knowledge.offered`), `run_part` — последним, пока последний навык диалога «по частям» (`parts_offered`)."""
     scope = chat_projects.scope(task.user_id, task.chat_id)
     tools = [ASK_USER, TODO_WRITE]
+    if not getattr(task, "protected", False):
+        tools.append(chat_documents.SPEC)
     if memory.enabled(task.user_id, scope):
         tools.append(MEMORY_SAVE)
         if memory.entry_ids(task.user_id, scope):
@@ -305,6 +309,8 @@ async def call(task, call) -> dict:
         return await _memory(task, call)
     if call.name == "knowledge_search":
         return await _knowledge(task, call)
+    if call.name == "create_document":
+        return await chat_documents.create(task, call.arguments)
     view = _ask_view(call.arguments)
     if view is None:
         return {"kind": "ask", "error": BAD_ARGS}

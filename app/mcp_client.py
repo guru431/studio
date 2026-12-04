@@ -78,7 +78,7 @@ class ServerIn(BaseModel):
     protected: bool = False
     #: «В диалоге по умолчанию» (смысл — только у общих): выключенный входит в диалог, только когда его включат там
     #: (`chats.mcp_ids`, `mcp_sources.dialog_servers`)
-    dialog_default: bool = True
+    dialog_default: bool = False
 
 
 def _gate(uid):
@@ -192,8 +192,9 @@ def _save_values(uid, body, old=None):
         raise refused("Адрес общего MCP — без строки запроса. Передайте ключ в токене или HTTP-заголовке", "invalid", 422)
     if uid is not None and body.protected:
         raise refused("«Защищённый источник» — только у общих подключений MCP", "invalid", 422)
-    # у личного флажок не действует (он входит в диалог только явно) — хранится умолчание
-    return (*_values(body, old), int(body.protected), int(body.dialog_default or uid is not None))
+    dialog_default = old["dialog_default"] if old is not None and "dialog_default" not in body.model_fields_set else body.dialog_default
+    # У личного флажок не действует: он входит в диалог только явно.
+    return (*_values(body, old), int(body.protected), int(dialog_default or uid is not None))
 
 
 def create_for(uid, body):
@@ -993,15 +994,3 @@ class Tools:
 
     async def close(self):
         await asyncio.gather(*(session.close() for session in self.sessions))
-
-
-async def web_tools(uid, row, conn) -> bool:
-    """Даст ли ход диалога `row` (строка `chats`) при «Интернете» хоть один веб-инструмент MCP (пометка
-    «интернет»): отбор и каталоги — как у хода (`Tools.discover`), холодный кэш — не дольше
-    `mcp_sources.DEFAULT_WAIT_SEC`. Ради них «Интернет» включается и без ключа Exa (`chat.patch_chat`)."""
-    tools = Tools(uid, row["id"], mcp_sources.dialog_servers(uid, row, conn), conn=conn, model=row["model"])
-    try:
-        await tools.discover(web=True, chat=row)
-        return bool(tools.open_world)
-    finally:
-        await tools.close()
