@@ -28,7 +28,8 @@ def test_model_creates_word_and_pdf_attachments_without_mcp(studio, monkeypatch)
 
     monkeypatch.setattr(chat_exports, "render_pdf", render)
     add_gateway(studio)
-    cid = new_chat(studio)
+    project = studio.c.post("/api/chat-projects", json={"name": "Проверка вложений"}).json()["id"]
+    cid = new_chat(studio, project_id=project)
     studio.gw.chat_script = [{"tool_calls": [call("create_document", filename="Отчёт.docx",
                                                    formats=["docx", "pdf"], markdown=MARKDOWN)]}, ["Готово."]]
     assert sse(turn(studio, cid, "Подготовь Word и PDF"))[-1] == ("done", {"status": "done"})
@@ -37,6 +38,10 @@ def test_model_creates_word_and_pdf_attachments_without_mcp(studio, monkeypatch)
     assert answer["tools"] == [{"kind": "document", "documents": 2}]
     files = studio.c.get(f"/api/chats/{cid}/files").json()["items"]
     assert [item["name"] for item in files] == ["Отчёт.docx", "Отчёт.pdf"]
+    project_url = f"/api/chat-projects/{project}/files"
+    [folder] = studio.c.get(project_url).json()["entries"]
+    project_files = studio.c.get(project_url, params={"parent": folder["id"]}).json()["entries"]
+    assert {item["name"] for item in project_files} == {"Отчёт.docx", "Отчёт.pdf"}
     responses = [studio.c.get(item["url"]) for item in files]
     assert all(r.status_code == 200 and "attachment;" in r.headers["content-disposition"] for r in responses)
     doc = Document(io.BytesIO(responses[0].content))
