@@ -1752,6 +1752,7 @@ globalThis.StudioEnglish = Object.freeze({
   "Сведения о файлах": "File details",
   "Открытый файл": "Open file",
   "Новый файл": "New file",
+  "Содержимое файла": "File contents",
   "Новая папка": "New folder",
   "Загрузить файл": "Upload file",
   "Положить файл с этого устройства в открытую папку, до 10 МиБ": "Put a file from this device into the open folder, up to 10 MiB",

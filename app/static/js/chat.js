@@ -830,23 +830,13 @@ function build(view, ctx) {
     said: (text) => { notice.textContent = text; } });
   const projectLabel = el('span', { class: 'code-place-agent', hidden: true });
   const projectSep = el('span', { class: 'code-place-sep', 'aria-hidden': 'true', hidden: true }, ' / ');
-  let closeProjectFiles = null;
-  const filesButton = button(tr("Файлы"), { class: 'chip', title: tr("Файлы проекта"), 'aria-haspopup': 'dialog' }, async () => {
-    const project = currentProject();
-    if (!project || closeProjectFiles) return;
-    const mine = opened;
-    filesButton.disabled = true;
-    try {
-      const { projectFilesDialog } = await lazy(() => import('./chat-project-files.js'), tr("Файлы не загрузились"));
-      if (alive && mine === opened && currentProject()?.id === project.id
-          && !document.documentElement.classList.contains('shrouded') && !root.querySelector('dialog[open]')) {
-        closeProjectFiles = projectFilesDialog(root, project, () => { closeProjectFiles = null; });
-      }
-    } catch (err) {
-      if (alive && mine === opened) notice.textContent = words(err);
-    } finally {
-      filesButton.disabled = false;
-    }
+  let projectFiles = null;
+  let filesOpen = false;
+  const filesButton = button(tr("Файлы"), { class: 'chip', title: tr("Файлы проекта"), 'aria-controls': 'chat-project-files',
+    'aria-pressed': 'false' }, showProjectFiles);
+  const chatButton = button(tr("Чат"), { id: 'chat-project-chat', class: 'chip', hidden: true }, () => {
+    showProjectChat();
+    filesButton.focus();
   });
   const accessButton = button(tr("Доступ"), { id: 'chat-project-access', class: 'chip', hidden: true }, () => {
     const project = currentProject();
@@ -859,13 +849,14 @@ function build(view, ctx) {
     });
   });
   const memoryButton = button(tr("Память"), { class: 'chip' }, () => projectMemory(root, currentProject()));
-  const settingsButton = button(tr("Настройки"), { class: 'chip' }, () => projectEditor(root, currentProject(), (saved) => {
+  const settingsButton = button(tr("Настройки"), { id: 'chat-project-settings', class: 'chip' }, () => projectEditor(root, currentProject(), (saved) => {
     if (!alive) return;
     projects = projects.map((p) => p.id === saved.id ? { ...p, ...saved } : p);
     paintProjects();
   }));
   const projectRole = el('span', { class: 'code-project-shared', hidden: true });
-  const projectTools = el('div', { class: 'code-views project-actions' }, filesButton, accessButton, memoryButton, settingsButton, projectRole);
+  const projectTools = el('div', { class: 'code-views project-actions' }, filesButton, accessButton, memoryButton,
+    settingsButton, projectRole, chatButton);
   const head = el('header', { class: 'code-head' },
     el('div', { class: 'code-location' }, toggle,
       el('div', { class: 'code-place' }, projectLabel, projectSep, title.label)), title.note,
@@ -999,7 +990,9 @@ function build(view, ctx) {
   fieldTools.prepend(projectAttach);
   let suggestKey = null;       // подсказки пустого экрана: { query, items } последнего запроса (items — когда пришли)
   const conversation = el('div', { class: 'project-conversation' }, modelNote, scroller, answering, form, sampling.panel);
-  const main = el('section', { class: 'code-main chat-main' }, top, notice, projectHistory, conversation);
+  const filesPane = el('section', { id: 'chat-project-files', class: 'code-pane code-body chat-project-files-workspace',
+    'aria-label': tr("Файлы проекта"), hidden: true });
+  const main = el('section', { class: 'code-main chat-main' }, top, notice, projectHistory, conversation, filesPane);
   const root = el('div', { class: 'code-ws chat project-workspace' }, projectsUI.node, main, backdrop);
   view.append(root);
   const findHost = el('div', { class: 'chat-find' });
@@ -1106,8 +1099,13 @@ function build(view, ctx) {
   }
 
   // список (chat-list.js): метки, звезда, поиск по названиям; вкладки диалогов над лентой (chat-tabs.js)
-  const tabs = chatTabs({ open: (id) => (id ? ctx.navigate(`chat/${id}`) : ctx.navigate(projectRoute())),
-    history: () => ctx.navigate(projectRoute()), info: tabInfo, changed: paintSidebar });
+  const tabs = chatTabs({ open: (id) => {
+    showProjectChat();
+    ctx.navigate(id ? `chat/${id}` : projectRoute());
+  }, history: () => {
+    showProjectChat();
+    ctx.navigate(projectRoute());
+  }, info: tabInfo, changed: paintSidebar });
   const listing = chatList(list, { row: listItem, pinItem, project: () => currentProject()?.id,
     failed: (err) => { notice.textContent = words(err); },
     loaded: (items) => {
@@ -1137,16 +1135,56 @@ function build(view, ctx) {
       (item) => listing.activity(jobs.has(item.id) ? { ...item, busy: true, asking: false } : item));
   }
 
+  function paintProjectContent() {
+    const viewerHistory = currentProject()?.role === 'viewer' && !chatId;
+    projectHistory.hidden = filesOpen || !(inHistory || viewerHistory);
+    conversation.hidden = filesOpen || inHistory || viewerHistory;
+    filesPane.hidden = chatButton.hidden = !filesOpen;
+    filesButton.setAttribute('aria-pressed', String(filesOpen));
+  }
+
+  function showProjectChat() {
+    if (!filesOpen) return;
+    filesOpen = false;
+    paintProjectContent();
+  }
+
+  function clearProjectFiles() {
+    projectFiles?.unmount?.();
+    projectFiles = null;
+    filesPane.replaceChildren();
+    showProjectChat();
+  }
+
+  async function showProjectFiles() {
+    const project = currentProject();
+    if (!project || filesOpen) return;
+    filesOpen = true;
+    paintProjectContent();
+    if (projectFiles) return;
+    const pending = projectFiles = { project };
+    filesPane.append(el('p', { class: 'muted small', role: 'status' }, tr("Загружаю…")));
+    try {
+      const { mountProjectFiles } = await lazy(() => import('./chat-project-files.js'), tr("Файлы не загрузились"));
+      if (projectFiles === pending) pending.unmount = mountProjectFiles(filesPane, project);
+    } catch (err) {
+      if (projectFiles !== pending) return;
+      clearProjectFiles();
+      notice.textContent = words(err);
+    }
+  }
+
   function paintProjects() {
     const current = currentProject();
+    const cached = projectFiles?.project;
+    if (cached && (cached.id !== current?.id || cached.role !== current.role || cached.name !== current.name)) clearProjectFiles();
     if (chatId === null) tabs.show(current?.id || projectId, null, inHistory);
     paintSidebar();
     projectTools.parentElement.hidden = !current;
     const viewing = current?.role === 'viewer';
     projectAttach.hidden = !current || viewing;
     newChatButton.hidden = viewing;
-    projectHistory.hidden = !inHistory && !(viewing && !chatId);
-    conversation.hidden = inHistory || (viewing && !chatId);
+    paintProjectContent();
     memoryButton.hidden = settingsButton.hidden = !!current?.role;
     accessButton.hidden = !current || current.inbox || !!current.role;
     const count = current?.member_count || 0;
@@ -2796,6 +2834,7 @@ function build(view, ctx) {
   }
 
   async function open(id, restore = false, query = null) {
+    showProjectChat();
     panel(false);
     models.close();
     sampling.close();
@@ -2813,7 +2852,6 @@ function build(view, ctx) {
       }
     }
     if (id === chatId && (id === null ? historyView === inHistory && requested === projectId : chat)) return;
-    closeProjectFiles?.();
     find.reset();
     dropPreviews(root);
     root.querySelector('#chat-project-dialog-reader[open]')?.close();
@@ -2832,8 +2870,6 @@ function build(view, ctx) {
     draftProject = !historyView && id === null && requested && !requested.startsWith('inbox-') ? requested : null;
     projectId = id ? listed.find((item) => item.id === id)?.project_id || null : requested;
     if (previous !== currentProject()?.id) listing.search.value = '';
-    projectHistory.hidden = !inHistory;
-    conversation.hidden = inHistory;
     paintProjects();
     lastChat = id;
     dialogDrafts.enter(id);
@@ -3416,6 +3452,7 @@ function build(view, ctx) {
     panel(false);
   };
   document.addEventListener('keydown', onKey);
+  document.addEventListener('studio-locked', clearProjectFiles);
   document.addEventListener('studio-me', paintWeb);     // профиль перечитан: ключ Exa могли задать или убрать
   /* вкладка снова на виду или в фокусе, связь вернулась: диалог могли продолжить на другом устройстве — перечитать;
      ход, который отправляет или читает сама вкладка, перечитывание не трогает */
@@ -3535,7 +3572,8 @@ function build(view, ctx) {
       else if (sid) fromScan(sid, query.get('ask') || 'discuss');
     },
     destroy() {
-      closeProjectFiles?.();
+      clearProjectFiles();
+      document.removeEventListener('studio-locked', clearProjectFiles);
       if (talking) talking();
       closeEdit();
       unqueueField();
