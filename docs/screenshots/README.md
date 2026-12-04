@@ -12,13 +12,15 @@ All conversations, agent steps, project names and documents are fictional fixtur
 
 | Screen / Экран | What it shows / Что показано |
 | --- | --- |
-| [Chat / Чат](chat.png) | Conversation history, a table, code highlighting and the composer / История, таблица, подсветка кода и поле сообщения |
+| [Project chat / Чат проекта](chat.png) | A named project with a formatted answer and model controls / Именованный проект с форматированным ответом и управлением моделью |
+| [Project files / Файлы проекта](project-files.png) | File tree, open tabs, folder import and Markdown preview / Дерево и вкладки файлов, импорт папки и предпросмотр Markdown |
 | [Agents / Агенты](agents.png) | Connected computer, project, session tab, tool timeline and agent response / Компьютер, проект, вкладка сессии, шаги и ответ агента |
-| [Files / Файлы](files.png) | Project tree and Markdown preview / Дерево проекта и предпросмотр Markdown |
-| [Images / Фото](images.png) | Image prompt, model, format, variations and preset controls before generation / Промпт, модель, формат, серия и пресеты до генерации |
+| [Agent files / Файлы агента](files.png) | Files on a connected computer and Markdown preview / Файлы на подключённом компьютере и предпросмотр Markdown |
+| [Photos / Фото](images.png) | Generation tabs, image prompt, model, operation, format and variation controls / Вкладки генерации, промпт, модель, операция, формат и серия |
+| [Media editor / Редактор медиа](media.png) | Conversion controls and a completed demo job with downloads / Настройки конвертации и готовое демонстрационное задание со скачиванием |
 | [Translation / Перевод](translation.png) | French sample, English translation and history / Пример на французском, перевод на английский и история |
 | [Scans / Сканы](ocr.png) | An original demo document beside its recognized headings and table / Демонстрационный документ рядом с распознанными заголовками и таблицей |
-| [Appearance / Оформление](appearance.png) | Theme previews, accent, font size, scale and density / Предпросмотр тем, акцент, шрифт, масштаб и плотность |
+| [Appearance / Оформление](appearance.png) | Theme previews, accent, interface language, font size and scale / Предпросмотр тем, акцент, язык интерфейса, шрифт и масштаб |
 | [Active Directory](directory.png) | LDAP sign-in settings with sample directory fields / Настройки входа через LDAP с примерами полей каталога |
 | [Mobile chat / Чат на телефоне](chat-mobile.png) | Conversation and mobile bottom navigation / Переписка и нижняя навигация телефона |
 | [Mobile agents / Агенты на телефоне](agents-mobile.png) | Agent steps, composer and session controls in a narrow viewport / Шаги, поле задания и управление сессией на узком экране |
@@ -42,11 +44,11 @@ Install the repository's development dependencies and Edge/Chromium, then run fr
 ```
 
 Use `--output <directory>` to write to a different directory; `--help` lists the options.
-The script uses the existing test stand, a temporary SQLite database, a fake gateway and a fake agent
+The script uses the existing test stand, a temporary SQLite database, a fake gateway, a demo media job and a fake agent
 connected through the real local WebSocket. Browser requests outside the local stand are blocked.
 It checks page readiness, language, theme, image loading, horizontal overflow and uncaught browser errors before capture.
 
 Параметр `--output <каталог>` меняет папку результата, `--help` показывает справку.
-Скрипт использует существующий тестовый стенд, временную SQLite, подставной шлюз и подставного агента,
+Скрипт использует существующий тестовый стенд, временную SQLite, подставной шлюз, демонстрационное медиазадание и подставного агента,
 подключённого настоящим локальным WebSocket. Запросы браузера вне стенда заблокированы.
 Перед снимком проверяются готовность страницы, язык, тема, загрузка изображений, горизонтальное переполнение и ошибки JavaScript.

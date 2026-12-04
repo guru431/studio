@@ -30,6 +30,7 @@ AGENT_CHAT = "22222222-2222-4222-8222-222222222222"
 TRANSLATION = "33333333-3333-4333-8333-333333333333"
 SCAN = "44444444-4444-4444-8444-444444444444"
 PROJECT = "demo-workspace"
+CHAT_PROJECT = "demo-library"
 READY = "() => document.documentElement.dataset.ready === '1'"
 LANGUAGE = "en"
 THEME = "dark"
@@ -50,9 +51,11 @@ def seed(live, document: bytes) -> None:
         cid = conn.execute("SELECT id FROM connections WHERE user_id=?", (uid,)).fetchone()[0]
         conn.execute("UPDATE users SET name='Demo', theme=? WHERE id=?", (THEME, uid))
         conn.execute("UPDATE connections SET name='Local AI' WHERE id=?", (cid,))
-        conn.execute("INSERT INTO chats(id,user_id,title,connection_id,model,created,updated)"
-                     " VALUES (?,?,?,?,?,?,?)",
-                     (CHAT, uid, "Plan a home library app", cid, "local-gemma-abl", now, now))
+        conn.execute("INSERT INTO chat_projects(id,user_id,name,created) VALUES (?,?,?,?)",
+                     (CHAT_PROJECT, uid, "Home Library", now))
+        conn.execute("INSERT INTO chats(id,user_id,title,connection_id,model,created,updated,project_id)"
+                     " VALUES (?,?,?,?,?,?,?,?)",
+                     (CHAT, uid, "Plan a home library app", cid, "local-gemma-abl", now, now, CHAT_PROJECT))
         messages = [
             ("user", "Help me plan a small home library app. I want to catalog my books, "
              "track what I have read and find any title quickly."),
@@ -146,6 +149,19 @@ def demo_machine() -> FakeMachine:
     return machine
 
 
+def demo_media_job(page, base_url: str) -> None:
+    """Show a completed demo conversion while leaving the worker offline."""
+    media_url = base_url + "/api/media-workbench"
+    job = {"id": "demo-video", "kind": "edit", "created": time.time(),
+           "destination": "Library tour", "state": "done"}
+    responses = {
+        media_url: {"ready": True, "gpu": []},
+        f"{media_url}/jobs": {"items": [job]},
+        f"{media_url}/jobs/{job['id']}": {**job, "progress": 100, "files": ["library-tour.mp4"], "archive": True},
+    }
+    page.route(lambda url: url in responses, lambda route: route.fulfill(json=responses[route.request.url]))
+
+
 def capture(output: Path) -> None:
     executable = find_browser()
     if not executable:
@@ -192,15 +208,31 @@ def capture(output: Path) -> None:
                                              form={"login": "owner", "password": PASSWORD}, max_redirects=0)
             if response.status != 303:
                 raise RuntimeError(f"Demo login failed ({response.status}).")
+            if not mobile:
+                profile = context.request.get(live.url + "/api/me", fail_on_status_code=True).json()
+                for filename, content in (
+                    ("Project brief.md", b"# Home Library\n\nCatalog books and keep reading notes in one place.\n\n"
+                     b"## First release\n\n- Add books with title and author.\n- Search the catalog.\n- Save a reading note.\n"),
+                    ("Catalog.csv", b"Title,Author,Status\nThe Time Machine,H. G. Wells,To read\n"),
+                ):
+                    context.request.post(
+                        f"{live.url}/api/chat-projects/{CHAT_PROJECT}/files/upload", data=content,
+                        headers={"x-studio-name": filename, "x-studio-csrf": profile["csrf"]},
+                        fail_on_status_code=True,
+                    )
             page = context.new_page()
+            if not mobile:
+                demo_media_job(page, live.url)
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             agent_route = f"code/{aid}/{pid(PROJECT)}/{AGENT_CHAT}"
             shots = [("chat", f"chat/{CHAT}", ".msg"),
                      ("agents", agent_route, "#code-chat[data-loaded='1']")]
             if not mobile:
-                shots += [("files", f"code/{aid}/{pid(PROJECT)}?tab=files", "#code-files"),
+                shots += [("project-files", f"chat/{CHAT}", '[aria-controls="chat-project-files"]'),
+                          ("files", f"code/{aid}/{pid(PROJECT)}?tab=files", "#code-files"),
                           ("images", "photo", "#view textarea"),
+                          ("media", "media/edit", '#media-tab-edit[aria-selected="true"]'),
                           ("translation", f"translate?id={TRANSLATION}", "#tl-output"),
                           ("ocr", f"ocr?id={SCAN}", ".ocr-text"),
                           ("appearance", "settings/appearance", "#view h1"),
@@ -221,8 +253,17 @@ def capture(output: Path) -> None:
                 if name == "ocr":
                     page.wait_for_function("() => document.querySelector('img.ocr-scan')?.naturalWidth > 0")
                 if name == "images":
-                    page.locator("#photo-prompt").fill("A cozy home library with oak shelves, "
-                                                       "soft window light and watercolor textures")
+                    prompt = page.locator("#photo-prompt")
+                    prompt.fill("A cozy home library with oak shelves, soft window light and watercolor textures")
+                    prompt.blur()
+                if name == "project-files":
+                    page.locator(selector).click()
+                    project_files = page.locator("#chat-project-files")
+                    project_files.get_by_text("Catalog.csv", exact=True).click()
+                    project_files.get_by_text("Project brief.md", exact=True).click()
+                    project_files.locator("#code-md").get_by_role("heading", name="Home Library").wait_for()
+                if name == "media":
+                    page.locator("#media-edit").get_by_role("link", name="library-tour.mp4").wait_for(timeout=8000)
                 if name == "files":
                     page.get_by_text("README.md", exact=True).click()
                     page.locator("#code-file h1").wait_for(state="visible")
