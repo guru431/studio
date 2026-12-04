@@ -26,6 +26,7 @@ DEPTH_MAX = 20
 NAME_MAX = 180
 PAGE = 100
 SELECTION_MAX = 100
+RESULTS_FOLDER = "Результаты чата"
 _ID = re.compile(r"[0-9a-f]{32}")
 _MILLISECONDS = re.compile(r"-?[0-9]{1,16}")
 _UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f-\x9f]')
@@ -96,10 +97,7 @@ def _insert(uid, pid, parent, name, mid=None, section=None, *, mtime=None):
     now = clock.NOW()
     state.DB.execute("BEGIN")
     try:
-        state.DB.execute("INSERT INTO chat_project_files(id, project_id, user_id, parent_id, name, name_key, created,"
-                         " media_id, source_section, mtime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                         (item_id, pid, uid, parent, name, name.casefold(), now, mid, section, now if mid is None else mtime))
-        _touch_folder(pid, parent, now)
+        _add(item_id, uid, pid, parent, name, now, mid, section, mtime)
         state.DB.execute("COMMIT")
     except BaseException as exc:
         state.DB.execute("ROLLBACK")
@@ -107,6 +105,52 @@ def _insert(uid, pid, parent, name, mid=None, section=None, *, mtime=None):
             raise _error(409, "exists", "файл или папка с таким именем уже есть") from None
         raise
     return {"id": item_id}
+
+
+def _add(item_id, uid, pid, parent, name, now, mid=None, section=None, mtime=None):
+    state.DB.execute("INSERT INTO chat_project_files(id, project_id, user_id, parent_id, name, name_key, created,"
+                     " media_id, source_section, mtime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     (item_id, pid, uid, parent, name, name.casefold(), now, mid, section, now if mid is None else mtime))
+    _touch_folder(pid, parent, now)
+
+
+def _available_name(pid, parent, raw):
+    name = _source_name(raw)
+    if not state.DB.execute("SELECT 1 FROM chat_project_files WHERE project_id=? AND parent_id IS ? AND name_key=?",
+                            (pid, parent, name.casefold())).fetchone():
+        return name
+    stem, dot, extension = name.rpartition(".")
+    if not stem or len(extension) > 24:
+        stem, dot, extension = name, "", ""
+    names = {row[0] for row in state.DB.execute(
+        "SELECT name_key FROM chat_project_files WHERE project_id=? AND parent_id IS ?", (pid, parent))}
+    for index in range(2, len(names) + 2):
+        suffix = f" ({index}){dot}{extension}"
+        candidate = stem[:NAME_MAX - len(suffix)] + suffix
+        if candidate.casefold() not in names:
+            return candidate
+
+
+def save_chat_results(uid, chat_id, files):
+    """Keep local chat results in a regular project folder. Use within the caller's write transaction."""
+    row = state.DB.execute("SELECT project_id, protected_used FROM chats"
+                           " WHERE id=? AND user_id=? AND deleted IS NULL", (chat_id, uid)).fetchone()
+    if row is None or row["project_id"] is None:
+        raise _error(404, "gone", "проект диалога не найден")
+    if row["protected_used"]:
+        raise _error(409, "protected", my_files.PROTECTED)
+    pid = row["project_id"]
+    chat_projects.access(uid, pid, write=True)
+    folder_id = uuid.uuid5(uuid.NAMESPACE_URL, f"studio:chat-results:{pid}").hex
+    now = clock.NOW()
+    if not state.DB.execute("SELECT 1 FROM chat_project_files WHERE id=? AND project_id=? AND media_id IS NULL",
+                            (folder_id, pid)).fetchone():
+        _add(folder_id, uid, pid, None, _available_name(pid, None, RESULTS_FOLDER), now)
+    for name, mid in files:
+        if state.DB.execute("SELECT 1 FROM chat_project_files WHERE project_id=? AND parent_id=? AND media_id=?",
+                            (pid, folder_id, mid)).fetchone():
+            continue
+        _add(uuid.uuid4().hex, uid, pid, folder_id, _available_name(pid, folder_id, name), now, mid, "chat", now)
 
 
 def _children(pid, parent):

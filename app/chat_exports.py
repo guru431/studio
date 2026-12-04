@@ -472,7 +472,7 @@ def _plan(uid: int, chat_id: str, lang: str) -> tuple[str, bytes, list, list]:
         "SELECT c.name, m.rel_path, m.size, c.created FROM chat_media c"
         " LEFT JOIN media m ON m.id = c.media_id AND m.user_id = c.user_id"
         " WHERE c.chat_id = ? AND c.user_id = ? AND c.deleted IS NULL ORDER BY c.created, c.rowid", (chat_id, uid))]
-    results = []
+    results, copied = [], set()
     for row in state.DB.execute("SELECT tools FROM messages WHERE chat_id = ? AND unchosen = 0 ORDER BY created, rowid", (chat_id,)):
         try:
             steps = json.loads(row["tools"] or "[]")
@@ -480,9 +480,19 @@ def _plan(uid: int, chat_id: str, lang: str) -> tuple[str, bytes, list, list]:
             continue
         for step in steps if isinstance(steps, list) else ():
             files = step.get("files") if isinstance(step, dict) else None
-            if isinstance(files, list):
-                results += [(f.get("name"), step.get("sid"), step.get("stamp"), f.get("aid"), f.get("mime"))
-                            for f in files if isinstance(f, dict)]
+            for entry in files if isinstance(files, list) else ():
+                if not isinstance(entry, dict):
+                    continue
+                mid = entry.get("local_media")
+                if mid in copied:
+                    continue
+                local_file = state.DB.execute("SELECT download_name,rel_path,size,created FROM media WHERE id=? AND user_id=?",
+                                              (mid, uid)).fetchone() if mid else None
+                if local_file is not None:
+                    local.append(tuple(local_file))
+                    copied.add(mid)
+                else:
+                    results.append((entry.get("name"), step.get("sid"), step.get("stamp"), entry.get("aid"), entry.get("mime")))
     if len(text) + sum(item[2] or 0 for item in local) > ARCHIVE_MAX:
         raise HTTPException(413, ARCHIVE_BIG)
     return snapshot["title"], text, local, results
