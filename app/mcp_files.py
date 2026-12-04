@@ -25,6 +25,8 @@ import asyncio
 import json
 import logging
 import re
+import sqlite3
+from types import SimpleNamespace
 import uuid
 from urllib.parse import unquote
 
@@ -55,6 +57,8 @@ SYNC_BYTES = 256 << 20                       # байтов загрузок н�
 SYNC_SEC = 120                               # загрузки хода начинаются не позже стольких секунд от первой
 MEDIA_MAX = 64 << 20                         # потолок `max_bytes` сервера: тело загрузки (Apache) и память `sync`
 RESULT_FILES = 16                            # файлов результата на шаг
+RESULT_COPY_SEC = 120
+RESULT_COPY_FAILED = "Часть файлов MCP не удалось сохранить в проекте. Ссылка на сервер MCP остаётся под ответом."
 DOCUMENT_TOOLS = {
     "create_docx": (".docx",), "create_xlsx": (".xlsx",), "convert_document": (".docx", ".xlsx", ".pdf", ".odt"),
     "pdf_merge": (".pdf",), "pdf_rotate": (".pdf",), "pdf_delete_pages": (".pdf",), "pdf_compress": (".pdf",),
@@ -363,6 +367,112 @@ def chat_result_servers(uid, row):
     return servers
 
 
+_NO_RANGE = SimpleNamespace(headers={})
+_PATH_MIME = {".docx": media.DOCX, ".pdf": "application/pdf", ".md": "text/markdown"}
+
+
+async def _result_response(uid, server, tool, entry, request):
+    if "path" in entry:
+        if not _valid_output(entry["path"], tool) or not access.tool_allowed(uid, server["id"], tool):
+            raise HTTPException(404, {"code": "gone", "message": GONE})
+        import my_files
+        session, _ = await my_files._features(server, uid)
+        return await my_files._stream(session, "/files/content", {"X-Studio-Path": my_files._b64(entry["path"])},
+                                      request, entry.get("name") or "", my_files._not_found)
+    aid = entry.get("aid")
+    if not isinstance(aid, str) or not mcp_sections.ARTIFACT_ID.fullmatch(aid):
+        raise HTTPException(404, {"code": "gone", "message": GONE})
+    mime = entry.get("mime")
+    mime = mime if mime in mcp_sections.TICKET_MIME else "application/octet-stream"
+    return await mcp_sections.relay(mcp_client.Session(server, uid=uid), aid, mime, request, name=entry.get("name") or "")
+
+
+def _result_key(entry):
+    return entry.get("aid") or entry.get("path")
+
+
+def _copy_server(task, step):
+    if task.protected or not access.tool_allowed(task.user_id, step["sid"], step["tool"]):
+        return None
+    row = chat._chat_row(task.user_id, task.chat_id)
+    if row["protected_used"]:
+        return None
+    server = mcp_client.row(task.user_id, step["sid"])
+    if server["protected"] or not server["enabled"] or mcp_sources.stamp(server["secret_enc"]) != step["stamp"]:
+        return None
+    return server
+
+
+async def _keep_one(task, server, step, entry):
+    from chat_project_files import _source_name, save_chat_results
+
+    mime = entry["mime"]
+    if "path" in entry:
+        _, dot, extension = entry["path"].rpartition(".")
+        mime = _PATH_MIME.get(dot + extension.lower(), mime)
+    name = _source_name(entry.get("name") or "result" + media.EXT.get(mime, ".bin"))
+    saved = None
+    try:
+        response = await _result_response(task.user_id, server, step["tool"], entry, _NO_RANGE)
+        if not isinstance(response, mcp_sections.ArtifactStream):
+            raise ConnectionError("MCP file response")
+        try:
+            if response.status_code != 200:
+                raise ConnectionError("MCP file response")
+            saved = await media.save_stream(task.user_id, response.body_iterator, mime, name, mcp_sections.DOWNLOAD_MAX)
+        finally:
+            await response.stack.aclose()
+        operations.check(task.user_id)
+        if _copy_server(task, step) is None:
+            raise ConnectionError("MCP access changed")
+        state.DB.execute("BEGIN")
+        try:
+            save_chat_results(task.user_id, task.chat_id, [(name, saved)])
+            state.DB.execute("COMMIT")
+        except BaseException:
+            state.DB.execute("ROLLBACK")
+            raise
+    except BaseException:
+        if saved is not None:
+            await media.delete_async(task.user_id, saved)
+        raise
+    entry["local_media"] = saved
+    entry["mime"] = mime
+
+
+async def keep_results(task, step):
+    """Keep MCP outputs in the project while they are still available at their source."""
+    if task.protected or not step.get("files"):
+        return
+    try:
+        server = _copy_server(task, step)
+    except HTTPException:
+        server = None
+    if server is None:
+        step["artifact_store_warning"] = RESULT_COPY_FAILED
+        return
+    saved = {_result_key(entry): entry.get("local_media") for previous in task.steps
+             if previous.get("sid") == step["sid"] and previous.get("stamp") == step["stamp"]
+             for entry in previous.get("files", []) if entry.get("local_media")}
+    deadline = min(task.deadline, task.part_deadline) if task.part is not None else task.deadline
+    try:
+        async with asyncio.timeout(min(RESULT_COPY_SEC, max(0, deadline - clock.NOW()))):
+            for entry in step["files"]:
+                key = _result_key(entry)
+                if key in saved:
+                    entry["local_media"] = saved[key]
+                    continue
+                try:
+                    await _keep_one(task, server, step, entry)
+                    saved[key] = entry["local_media"]
+                except (HTTPException, OSError, sqlite3.Error, media.StorageError):
+                    step["artifact_store_warning"] = RESULT_COPY_FAILED
+    except TimeoutError:
+        step["artifact_store_warning"] = RESULT_COPY_FAILED
+    if "artifact_store_warning" in step:
+        log.info("чат %s: часть результатов MCP %d осталась на сервере", task.chat_id[:8], step["sid"])
+
+
 # ---- API -------------------------------------------------------------------------------------------------
 
 class ConsentIn(BaseModel):
@@ -499,21 +609,14 @@ async def result_file(chat_id: str, message_id: str, step: int, n: int, request:
     files = item.get("files")
     if not isinstance(files, list) or not 0 <= n < len(files) or type(item.get("sid")) is not int:
         raise HTTPException(404, {"code": "gone", "message": GONE})
-    server = mcp_client.row(uid, item["sid"])
     entry = files[n] if isinstance(files[n], dict) else {}
-    aid, mime = entry.get("aid"), entry.get("mime")
+    server = mcp_client.row(uid, item["sid"])
     if not server["enabled"] or mcp_sources.stamp(server["secret_enc"]) != item.get("stamp"):
         raise HTTPException(404, {"code": "gone", "message": GONE})
-    name = entry.get("name") or ""
-    if "path" in entry:
-        if (not _valid_output(entry["path"], item.get("tool"))
-                or not access.tool_allowed(uid, server["id"], item["tool"])):
-            raise HTTPException(404, {"code": "gone", "message": GONE})
-        import my_files
-        session, _ = await my_files._features(server, uid)
-        return await my_files._stream(session, "/files/content", {"X-Studio-Path": my_files._b64(entry["path"])},
-                                      request, name, my_files._not_found)
-    if not isinstance(aid, str) or not mcp_sections.ARTIFACT_ID.fullmatch(aid):
+    if "path" in entry and not access.tool_allowed(uid, server["id"], item.get("tool", "")):
         raise HTTPException(404, {"code": "gone", "message": GONE})
-    mime = mime if mime in mcp_sections.TICKET_MIME else "application/octet-stream"
-    return await mcp_sections.relay(mcp_client.Session(server, uid=uid), aid, mime, request, name=name)
+    local = entry.get("local_media")
+    if local and state.DB.execute("SELECT 1 FROM media WHERE id=? AND user_id=?", (local, uid)).fetchone():
+        return await media.serve(uid, local, request, cache="no-store",
+                                 download="" if entry.get("mime") in mcp_sections.INLINE_MIME else "1")
+    return await _result_response(uid, server, item.get("tool"), entry, request)

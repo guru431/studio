@@ -43,6 +43,7 @@ import base64
 import json
 import logging
 import math
+import sqlite3
 import uuid
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -1993,6 +1994,7 @@ class StreamTask:
                 finally:                             # дошёл до защищённого источника — отметка при любом исходе
                     if not self.protected and self.mcp.reached_protected():
                         self._protect()
+                await mcp_files.keep_results(self, step)
             elif (c.name == "run_part" and self.part is None and not self.builtin_off
                     and chat_tools.parts_offered(self.chat_id)):
                 held, self.round_images = self.round_images, []   # картинки части — в её запросе, не в круге хода
@@ -2038,7 +2040,7 @@ class StreamTask:
         `<инструмент>-<n>.png`), не больше RESULT_IMAGES_MAX на ответ; негодная — мимо. `step["pictures"]` — сколько
         сохранено. Модели, что видит картинки (`_sees_images`), id файлов копятся в `round_images` — кроме шага,
         ставшего ошибкой (`_fit`: NO_ROOM): результата модель не получила, картинки остаются только под ответом."""
-        saved = 0
+        saved = []
         stem = re.sub(r"[^\w.-]", "_", str(step.get("tool") or "mcp"))[:60]
         sees = _sees_images(self.conn, self.model) and "error" not in step
         for data, _ in images:
@@ -2059,11 +2061,21 @@ class StreamTask:
             state.DB.execute("INSERT INTO attachments(id, user_id, message_id, kind, name, media_id, chars, created)"
                              " VALUES (?, ?, ?, 'image', ?, ?, 0, ?)",
                              (uuid.uuid4().hex, self.user_id, self.message_id, name, media_id, clock.NOW()))
-            saved += 1
+            saved.append((name, media_id))
             if sees:
                 self.round_images.append(media_id)
-        step["pictures"] = saved
-        log.info("чат %s: ответ %s — картинок результата %d", self.chat_id[:8], self.message_id[:8], saved)
+        if saved and not self.protected:
+            from chat_project_files import save_chat_results
+
+            state.DB.execute("BEGIN")
+            try:
+                save_chat_results(self.user_id, self.chat_id, saved)
+                state.DB.execute("COMMIT")
+            except (HTTPException, sqlite3.Error):
+                state.DB.execute("ROLLBACK")
+                step["artifact_store_warning"] = mcp_files.RESULT_COPY_FAILED
+        step["pictures"] = len(saved)
+        log.info("чат %s: ответ %s — картинок результата %d", self.chat_id[:8], self.message_id[:8], len(saved))
 
     async def _flush_images(self) -> None:
         """Картинки результатов круга (`round_images`) — модели одним сообщением user после всех `tool` круга, в

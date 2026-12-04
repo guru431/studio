@@ -8,6 +8,7 @@ import logging
 import zipfile
 
 import httpx
+import pytest
 
 import chat_exports
 import state
@@ -19,9 +20,15 @@ from test_mcp_chat_files import ART, CONTENT, NOTE, consent, post_media, send, s
 from test_mcp_dialog import name_of
 
 
-def full_chat(studio):
+async def artifact_missing(request):
+    return httpx.Response(404)
+
+
+def full_chat(studio, *, result_missing=False):
     """Диалог с вложением, медиа диалога (одно — в корзине) и файлом результата MCP: (id диалога, id сервера)."""
     sid, _ = setup(studio)
+    if result_missing:
+        studio.gw.on[f"/artifacts/{ART}/content"] = artifact_missing
     cid = new_chat(studio)
     consent(studio, cid, sid)
     with_note(studio, cid, "notes.txt")
@@ -63,16 +70,18 @@ def test_archive_has_chat_md_attachments_media_and_result_files(studio, caplog):
         assert secret not in caplog.text
 
 
-def test_unavailable_result_files_go_to_missing_txt(studio):
-    cid, _ = full_chat(studio)
-    async def gone(request):
-        return httpx.Response(404)
-
-    studio.gw.on[f"/artifacts/{ART}/content"] = gone
+@pytest.mark.parametrize("retained", [False, True])
+def test_archiving_an_expired_mcp_file_uses_its_local_copy(studio, retained):
+    cid, _ = full_chat(studio, result_missing=not retained)
+    studio.gw.on[f"/artifacts/{ART}/content"] = artifact_missing
     zf = download(studio, archive(studio, cid))
-    assert "files/out.png" not in zf.namelist()
     assert "files/notes.txt" in zf.namelist()
-    assert zf.read("missing.txt").decode("utf-8").splitlines() == ["out.png"]
+    if retained:
+        assert zf.read("files/out.png") == CONTENT
+        assert "missing.txt" not in zf.namelist()
+    else:
+        assert "files/out.png" not in zf.namelist()
+        assert zf.read("missing.txt").decode("utf-8").splitlines() == ["out.png"]
 
 
 def test_trashed_chat_and_over_limit_refused(studio, monkeypatch):

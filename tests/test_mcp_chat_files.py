@@ -477,7 +477,8 @@ def test_document_result_path_is_downloaded_from_the_chat(studio, legacy):
         state.DB.execute("UPDATE messages SET tools = ? WHERE id = ?", (json.dumps(
             [{k: v for k, v in step.items() if k not in ("files", "sid", "stamp")}]), mid))
     files = messages(studio, cid)[-1]["tools"][0]["files"]
-    assert files == [{"name": "План по отделам.docx", "mime": "application/octet-stream", "has_path": True}]
+    mime = "application/octet-stream" if legacy else media.DOCX
+    assert files == [{"name": "План по отделам.docx", "mime": mime, "has_path": True}]
     response = studio.c.get(f"/api/chats/{cid}/messages/{mid}/files/0/0")
     assert response.content == CONTENT and response.headers["content-disposition"].startswith("attachment;")
     assert ("path", path) in calls
@@ -506,7 +507,9 @@ def test_result_files_under_the_answer_with_range(studio):
     assert step["files"] == [{"name": "out.png", "mime": "image/png"}]
     assert "sid" not in step and "stamp" not in step
     stored = json.loads(state.DB.execute("SELECT tools FROM messages WHERE id = ?", (mid,)).fetchone()[0])[0]
-    assert stored["sid"] == sid and stored["files"] == [{"aid": ART, "mime": "image/png", "name": "out.png"}]
+    cached = stored["files"][0]
+    assert stored["sid"] == sid and cached == {"aid": ART, "mime": "image/png", "name": "out.png",
+                                                "local_media": cached["local_media"]}
     url = f"/api/chats/{cid}/messages/{mid}/files/0/0"
     whole = studio.c.get(url)
     assert whole.status_code == 200 and whole.content == CONTENT
@@ -517,6 +520,34 @@ def test_result_files_under_the_answer_with_range(studio):
     for bad in (f"/api/chats/{cid}/messages/{mid}/files/0/1", f"/api/chats/{cid}/messages/{mid}/files/5/0",
                 f"/api/chats/{cid}/messages/nope/files/0/0"):
         assert studio.c.get(bad).status_code == 404
+
+
+def test_result_is_kept_in_the_project_after_remote_and_chat_are_gone(studio):
+    sid, _ = setup(studio)
+    cid, mid = made(studio, sid)
+    pid = view(studio, cid)["project_id"]
+    base = f"/api/chat-projects/{pid}/files"
+    [folder] = studio.c.get(base).json()["entries"]
+    assert folder["name"] == "Результаты чата"
+    [file] = studio.c.get(base, params={"parent": folder["id"]}).json()["entries"]
+    assert file["name"] == "out.png" and file["from_chat"] is False
+    async def expired(request):
+        return httpx.Response(404)
+
+    studio.gw.on[f"/artifacts/{ART}/content"] = expired
+    assert studio.c.get(f"/api/chats/{cid}/messages/{mid}/files/0/0").content == CONTENT
+    assert studio.c.delete(f"/api/chats/{cid}").status_code == 204
+    assert studio.c.request("DELETE", f"/api/trash/chats/{cid}", json={"password": "password-123"}).status_code == 204
+    assert studio.c.get(file["download"]).content == CONTENT
+
+
+def test_protected_result_is_not_copied_to_project(studio):
+    sid, _ = setup(studio)
+    state.DB.execute("UPDATE mcp_servers SET protected=1 WHERE id=?", (sid,))
+    cid, mid = made(studio, sid)
+    pid = view(studio, cid)["project_id"]
+    assert studio.c.get(f"/api/chat-projects/{pid}/files").json()["entries"] == []
+    assert studio.c.get(f"/api/chats/{cid}/messages/{mid}/files/0/0").content == CONTENT
 
 
 def test_result_file_of_closed_server_or_foreign_chat_is_404(studio):

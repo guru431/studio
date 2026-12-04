@@ -168,6 +168,8 @@ def _ready(task) -> int:
 
 
 async def _store(task, rendered) -> list[str]:
+    from chat_project_files import save_chat_results
+
     saved = []
     try:
         for name, mime, data in rendered:
@@ -176,6 +178,7 @@ async def _store(task, rendered) -> list[str]:
             raise HTTPException(409, {"message": "Достигнут предел файлов для одного ответа."})
         state.DB.execute("BEGIN")
         try:
+            save_chat_results(task.user_id, task.chat_id, saved)
             state.DB.executemany("INSERT INTO attachments(id,user_id,message_id,kind,name,media_id,chars,created)"
                                  " VALUES (?,?,?,'document',?,?,0,?)",
                                  [(uuid.uuid4().hex, task.user_id, task.message_id, name, media_id, clock.NOW())

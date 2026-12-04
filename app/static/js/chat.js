@@ -667,6 +667,7 @@ function stepNode(s, { ended = false, sources = false } = {}) {
   if (s.error) li.append(el('span', { class: 'error' }, ` — ${message(s.error)}`));
   else if (s.note) li.append(el('span', { class: 'muted web-note-step' }, ` — ${message(s.note)}`));   // mcp_client.TRIMMED
   else if (s.refused) li.append(el('span', { class: 'muted' }, ` — ${tr("Вызов отклонён")}`));
+  if (s.artifact_store_warning) li.append(el('span', { class: 'muted' }, ` — ${message(s.artifact_store_warning)}`));
   return li;
 }
 
