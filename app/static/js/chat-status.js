@@ -115,7 +115,7 @@ export function chatStatus(host, { ring, job, last, history = () => [], local, m
   const filesCount = el('span', { class: 'code-changed-count', 'aria-hidden': 'true' }, '0');
   const filesButton = el('button', { type: 'button', id: 'chat-files-open', class: 'icon-btn', 'aria-haspopup': 'dialog',
     hidden: true }, icon('changes'), filesCount);
-  const statsButton = el('button', { type: 'button', id: 'chat-stats-open', class: 'btn code-usage',
+  const statsButton = el('button', { type: 'button', id: 'chat-stats-open', class: 'icon-btn code-usage',
     hidden: true, 'aria-haspopup': 'dialog', 'aria-label': tr("Статистика"), title: tr("Статистика") }, icon('stats'));
   const cachedText = el('b', {}, '—');
   const cacheButton = el('button', { type: 'button', id: 'chat-cache', class: 'code-cache', hidden: true,

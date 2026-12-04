@@ -2251,7 +2251,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-repo-sync { flex: none; white-space: nowrap; }
 .code-repo-status.unavailable { font-family: inherit; }
 .code-views .chip { background: color-mix(in srgb, var(--accent) 18%, var(--surface-1)); border-color: var(--accent); }
-.code-views .chip[aria-selected="true"] { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+.code-views .chip:is([aria-selected="true"], [aria-pressed="true"]) { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
 .code-panel-toggle, .code-backdrop { display: none; }
 .code-status-box:empty { display: none; }
 #code-status { margin: var(--space-6) var(--space-7) 0; overflow-wrap: anywhere; }
@@ -2746,9 +2746,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 
 /* файлы и git (code-files.js): список, правка, .md, .pdf, статус */
 .code-files-view { display: flex; flex-direction: column; flex: 1; gap: var(--space-5); min-width: 0; min-height: 0; }
-#chat-project-files[open] { display: flex; flex-direction: column; width: min(1200px, calc(100 * var(--vw) - 24px));
-  height: min(800px, calc(100 * var(--dvh) - 24px)); }
-.chat-project-files-workspace { display: flex; flex: 1; min-height: 0; }
+.chat-project-files-workspace { max-width: none; min-height: 0; }
 .chat-project-files-workspace #code-files-error { max-height: 6em; overflow: auto; overflow-wrap: anywhere; white-space: pre-line; }
 .chat-project-files-workspace .code-pdf :is(video, audio) { width: 100%; }
 .code-files-workspace { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);

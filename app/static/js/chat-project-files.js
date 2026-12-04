@@ -3,21 +3,18 @@ import { projectName, PROJECTS_API } from './chat-projects.js';
 import { filesView } from './code-files.js';
 import { tr } from './i18n.js';
 import { createProjectFolder, uploadFileTree, uploadProjectFile } from './project-file-uploads.js';
-import { el, openDialog, words } from './ui.js';
+import { el, words } from './ui.js';
 
-export function projectFilesDialog(host, project, closed) {
+export function mountProjectFiles(host, project) {
   const controller = new AbortController();
   const { signal } = controller;
   const url = `${PROJECTS_API}/${encodeURIComponent(project.id)}/files`;
-  const workspace = el('div', { class: 'chat-project-files-workspace' });
   const allFiles = el('a', { id: 'chat-all-files', class: 'btn btn-sm', href: '#/myfiles' }, tr("Все мои файлы"));
-  let view;
-  const dialog = openDialog(host, { id: 'chat-project-files', title: tr("Файлы проекта"), body: [workspace],
-    cancelText: tr("Закрыть"), guard: () => !view?.busy() });
-  view = filesView(workspace, { name: projectName(project), upload: project.role !== 'viewer', readonly: true,
+  const view = filesView(host, { name: projectName(project), upload: project.role !== 'viewer', readonly: true,
     failed: (err, box) => { if (!signal.aborted) box.textContent = words(err); },
     studio: {
       allFiles,
+      archiveUrl: (parent) => `${url}/zip${parent ? `?parent=${encodeURIComponent(parent)}` : ''}`,
       async list(parent) {
         const query = new URLSearchParams({ sort: 'name', direction: 'asc' });
         if (parent) query.set('parent', parent);
@@ -34,6 +31,8 @@ export function projectFilesDialog(host, project, closed) {
       },
       readText: (path) => api('GET', path, undefined, { signal }),
       mkdir: (name, parent) => createProjectFolder(url, name, parent || null, signal),
+      create: (name, parent, content) => uploadProjectFile(url,
+        new Blob([content], { type: 'text/plain;charset=utf-8' }), name, parent || null, signal),
       remove: (id) => api('POST', `${url}/delete-selection`, { ids: [id] }, { signal }),
       upload: (files, parent, directory, progress) => uploadFileTree(files, { root: parent || null, directory, signal,
         ensureFolder: async (target, name) => (await createProjectFolder(url, name, target, signal, true)).id,
@@ -46,15 +45,9 @@ export function projectFilesDialog(host, project, closed) {
   });
   allFiles.addEventListener('click', (event) => { if (view.busy()) event.preventDefault(); });
   document.addEventListener('studio-before-auto-refresh', (event) => { if (view.busy()) event.preventDefault(); }, { signal });
-  function close() {
-    if (signal.aborted) return;
+  return () => {
     controller.abort();
     view.unmount();
-    dialog.close();
-    dialog.remove();
-    closed();
-  }
-  document.addEventListener('studio-locked', close, { signal });
-  dialog.addEventListener('close', close, { once: true });
-  return close;
+    host.replaceChildren();
+  };
 }

@@ -122,12 +122,15 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     webkitdirectory: true, multiple: true });
   const importButton = studio && button(tr("Импортировать папку"), { id: 'chat-project-files-import', class: 'btn btn-sm',
     hidden: !upload }, () => pickUpload(dir, folderInput));
+  const archive = studio && el('a', { id: 'chat-project-files-zip', class: 'btn btn-sm', href: studio.archiveUrl(''),
+    download: '' }, tr("Скачать ZIP"));
+  const newFile = button(tr("Новый файл"), { id: 'code-new-file', class: 'btn btn-sm', hidden: !operations && !(studio && upload) },
+    () => operationDialog('create_file', dir));
   const newFolder = button(tr("Новая папка"), { id: 'code-new-folder', class: 'btn btn-sm', hidden: !operations && !(studio && upload) },
     () => operationDialog('create_dir', dir));
   const uploadStatus = el('p', { id: 'code-upload-status', class: 'muted small', 'aria-live': 'polite' });
   const create = el('div', { class: 'code-files-create', hidden: !operations && !upload && !studio },
-    button(tr("Новый файл"), { id: 'code-new-file', class: 'btn btn-sm', hidden: !operations }, () => operationDialog('create_file', dir)),
-    newFolder, uploadButton, uploadInput, ...(studio ? [importButton, folderInput, studio.allFiles] : []));
+    newFile, newFolder, uploadButton, uploadInput, ...(studio ? [importButton, folderInput, archive, studio.allFiles] : []));
   const searchInput = el('input', { id: 'code-files-search', class: 'input', type: 'search', maxlength: '200',
     placeholder: tr("Найти в файлах папки"), 'aria-label': tr("Найти в файлах папки"), autocomplete: 'off',
     autocapitalize: 'off', spellcheck: 'false' });
@@ -148,9 +151,12 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   const canWrite = (path) => upload && !nodes.get(path)?.item.from_chat;
   const paintWrite = () => {
     if (!studio) return;
-    for (const control of [uploadButton, newFolder, importButton]) control.disabled = operating || !canWrite(dir);
+    for (const control of [newFile, newFolder, uploadButton, importButton]) control.disabled = operating || !canWrite(dir);
+    archive.href = studio.archiveUrl(nameOf(dir));
+    archive.setAttribute('aria-disabled', String(operating));
     studio.allFiles.setAttribute('aria-disabled', String(operating));
   };
+  archive?.addEventListener('click', (event) => { if (operating) event.preventDefault(); });
 
   async function refreshTree(operation, path, destination) {
     const remap = (value) => {
@@ -196,6 +202,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       move: tr("Переместить"), delete: tr("Удалить") }[action];
     const input = el('input', { id: 'code-file-operation-path', class: 'input', maxlength: '1024',
       autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+    const text = studio && action === 'create_file' ? el('textarea', { class: 'input', rows: '6', spellcheck: 'false' }) : null;
     input.value = action === 'rename' ? nameOf(path) : moving ? path : '';
     const error = el('p', { id: 'code-file-operation-error', class: 'error', 'aria-live': 'polite' });
     const submit = button(title, { id: 'code-file-operation-submit', class: `btn ${deleting ? 'btn-danger' : 'btn-accent'}` });
@@ -206,6 +213,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     else body.push(field(moving && action !== 'rename' ? tr("Новый путь от корня проекта, включая имя") : tr("Имя"), input),
       el('p', { class: 'muted small' }, studio || action === 'rename' ? tr("Введите имя без пути.")
         : tr("Разделитель папок — /. Родительская папка должна существовать.")));
+    if (text) body.push(field(tr("Содержимое файла"), text));
     body.push(error);
     const dialog = openDialog(host, { id: 'code-file-operation', title, body, actions: [submit] });
     if (!deleting) { input.focus(); if (action === 'rename') input.select(); }
@@ -236,6 +244,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       try {
         if (studio) {
           if (deleting) await studio.remove(nameOf(path));
+          else if (text) await studio.create(value, nameOf(path), text.value);
           else await studio.mkdir(value, nameOf(path));
         } else await api('POST', `${url}/files/operate`, { operation, path: source, destination });
         dialog.close();
@@ -266,7 +275,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     const actions = operations ? [['rename', tr("Переименовать")], ['move', tr("Переместить")], ['delete', tr("Удалить")]] : [];
     if (isDir && operations) actions.unshift(['create_file', tr("Новый файл")], ['create_dir', tr("Новая папка")]);
     if (studio && canWrite(path)) {
-      if (isDir) actions.push(['create_dir', tr("Новая папка")]);
+      if (isDir) actions.push(['create_file', tr("Новый файл")], ['create_dir', tr("Новая папка")]);
       actions.push(['delete', tr("Удалить")]);
     }
     if (isDir && canWrite(path)) actions.unshift(['upload', tr("Загрузить файл")]);

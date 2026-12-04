@@ -1,5 +1,8 @@
 """Project navigation, chat transfer and upload in the actual Studio browser shell."""
+import base64
+import io
 import json
+import zipfile
 
 import pytest
 
@@ -17,7 +20,7 @@ def live(tmp_path_factory):
 
 
 @pytest.mark.parametrize("width", [320, 1280])
-def test_project_files_open_in_place_and_import_a_folder(browser, live, width):
+def test_project_files_open_inline_create_import_and_download_zip(browser, live, width):
     login = f"project-files-{width}"
     live.add_user(login)
     window = "#chat-project-files"
@@ -36,13 +39,19 @@ def test_project_files_open_in_place_and_import_a_folder(browser, live, width):
       return input.webkitdirectory;
     })()"""
     result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
-        ("click", action), ("wait", f"document.querySelector('{window}[open]')"),
+        ("click", action), ("wait", f"document.querySelector('.chat-main > {window}:not([hidden]) #code-files')"),
+        ("eval", "inline", f"document.querySelector('{window}').tagName === 'SECTION' && "
+         "!document.querySelector('dialog[open]') && document.querySelector('.project-history').hidden"),
         ("eval", "route", "location.hash"),
-        ("eval", "buttons", """['#chat-project-files-import', '#chat-all-files'].map(selector =>
+        ("eval", "buttons", """['#code-new-file', '#chat-project-files-import', '#chat-project-files-zip', '#chat-all-files'].map(selector =>
           document.querySelector(selector).textContent)"""),
+        ("eval", "zip_root", "new URL(document.querySelector('#chat-project-files-zip').href).search"),
         ("click", "#code-new-folder"), ("type", "#code-file-operation-path", "Документы"),
         ("click", "#code-file-operation-submit"),
         ("click", f"{tree} > li[data-name=Документы] > button"),
+        ("click", "#code-new-file"), ("type", "#code-file-operation-path", "Заметки.txt"),
+        ("type", "#code-file-operation textarea", "Текст заметки"), ("click", "#code-file-operation-submit"),
+        ("wait", f"document.querySelector('{tree} li[data-name=Документы] li[data-name=\"Заметки.txt\"]')"),
         ("eval", "directory", folder_picker), ("click", "#chat-project-files-import"),
         ("click", f"{tree} > li[data-name=Документы] li[data-name=Отчёты] > button"),
         ("click", f'{tree} li[data-name="2026"] > button'),
@@ -50,20 +59,34 @@ def test_project_files_open_in_place_and_import_a_folder(browser, live, width):
         ("wait", f"document.querySelector('{window} #code-md')?.textContent.includes('Проверка')"),
         ("eval", "fits", f"document.querySelector('{window}').getBoundingClientRect().width <= innerWidth"),
         ("click", f"{window} #code-path button:nth-of-type(2)"),
+        ("eval", "capture_zip", """document.querySelector('#chat-project-files-zip').addEventListener('click', event => {
+          event.preventDefault();
+          event.currentTarget.dataset.request = event.currentTarget.href;
+        }, { once: true })"""),
+        ("click", "#chat-project-files-zip"),
+        ("eval", "zip", """(async () => {
+          const response = await fetch(document.querySelector('#chat-project-files-zip').dataset.request);
+          if (!response.ok) throw new Error(String(response.status));
+          return btoa(String.fromCharCode(...new Uint8Array(await response.arrayBuffer())));
+        })()"""),
         ("click", f"{tree} li[data-name=Отчёты] > .code-file-menu"),
         ("click", '#code-file-actions [data-action="delete"]'), ("click", "#code-file-operation-submit"),
         ("wait", f"!document.querySelector('{tree} li[data-name=Отчёты]') && "
          f"!!document.querySelector('{tree} > li[data-name=Документы]')"),
-        ("click", f"{window} .dialog-close"),
-        ("wait", f"!document.querySelector('{window}[open]')"),
+        ("click", "#chat-project-chat"),
+        ("wait", f"document.querySelector('{window}').hidden && !document.querySelector('.project-history').hidden"),
         ("eval", "returned", "location.hash"),
         ("click", action), ("click", "#chat-all-files"),
         ("wait", "location.hash === '#/myfiles' && document.querySelector('#myfiles-projects button')"),
     ], width=width, mobile=width == 320)
     assert not result.get("failed"), (result.get("failed"), result.get("where"), result.get("log"))
     assert result["values"]["route"] == result["values"]["returned"]
-    assert result["values"]["buttons"] == ["Импортировать папку", "Все мои файлы"]
-    assert result["values"]["fits"] and result["values"]["directory"]
+    assert result["values"]["buttons"] == ["Новый файл", "Импортировать папку", "Скачать ZIP", "Все мои файлы"]
+    assert result["values"]["inline"] and result["values"]["fits"] and result["values"]["directory"]
+    assert result["values"]["zip_root"] == ""
+    with zipfile.ZipFile(io.BytesIO(base64.b64decode(result["values"]["zip"]))) as archive:
+        assert archive.read("Заметки.txt").decode() == "Текст заметки"
+        assert archive.read("Отчёты/2026/readme.md").decode() == "# Проверка"
     assert not problems(result), problems(result)
 
 
@@ -109,7 +132,7 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
         *drawer, ("click", ".project-list [data-inbox] > a"),
         ("wait", "document.querySelector('.project-list [data-inbox] [aria-current=page]')"
          " && document.querySelector('.project-history:not([hidden]) .chat-item')"),
-        ("click", ".project-actions button:last-of-type"),
+        ("click", "#chat-project-settings"),
         ("wait", "document.querySelector('#chat-project-editor[open] input[required]:disabled')"),
         ("click", "#chat-project-editor .dialog-close"),
         ("click", f".project-history .chat-item[data-id='{cid}'] .chat-link"),
@@ -173,15 +196,28 @@ def test_project_chat_arrows_align_with_composer(browser, live, width):
         ("eval", "offsets", """(() => {
           const field = document.querySelector('#composer');
           const arrows = [...document.querySelectorAll('#chat-message-up, #chat-message-down')];
+          const stats = document.querySelector('#chat-stats-open');
+          const files = document.querySelector('#chat-files-open');
           return ['normal', 'wide', 'full'].map(mode => {
             document.documentElement.dataset.feed = mode;
             const edge = field.getBoundingClientRect().right;
-            return arrows.map(arrow => arrow.getBoundingClientRect().right - edge);
+            const rect = stats.getBoundingClientRect();
+            return {
+              offsets: arrows.map(arrow => arrow.getBoundingClientRect().right - edge),
+              statsHeight: stats.offsetHeight,
+              iconHeight: files.offsetHeight,
+              overlap: arrows.some(arrow => {
+                const box = arrow.getBoundingClientRect();
+                return rect.left < box.right && box.left < rect.right && rect.top < box.bottom && box.top < rect.bottom;
+              }),
+            };
           });
         })()""")], width=width, mobile=width < 760)
     assert not result.get("failed"), (result.get("failed"), result.get("where"), result.get("log"))
-    for offsets in result["values"]["offsets"]:
+    for layout in result["values"]["offsets"]:
+        offsets = layout["offsets"]
         assert len(offsets) == 2 and all(abs(offset) <= 1 for offset in offsets), offsets
+        assert layout["statsHeight"] == layout["iconHeight"] == 36 and not layout["overlap"], layout
     assert not problems(result), problems(result)
 
 
@@ -212,15 +248,16 @@ def test_project_owner_can_share_and_viewer_can_read_the_project(browser, cdp_pr
             ("click", f".project-list li[data-pid='{pid}'] a"),
             ("wait", "document.querySelector('#chat-project-access').hidden && document.querySelector('#chat-new').hidden"),
             ("click", '.project-actions [title="Файлы проекта"]'),
-            ("wait", "document.querySelector('#chat-project-files[open] #code-files')"),
-            ("eval", "files", """['#chat-project-files-import', '#code-upload', '#code-new-folder', '#chat-all-files']
+            ("wait", "document.querySelector('#chat-project-files:not([hidden]) #code-files')"),
+            ("eval", "files", """['#code-new-file', '#chat-project-files-import', '#code-upload', '#code-new-folder',
+                '#chat-project-files-zip', '#chat-all-files']
                 .map(selector => Boolean(document.querySelector(selector).getClientRects().length))"""),
-            ("click", "#chat-project-files .dialog-close"),
+            ("click", "#chat-project-chat"),
             ("click", f".chat-item[data-chat='{cid}'] .chat-link"),
             ("wait", "document.querySelector('#chat-project-dialog-reader[open] h2')?.textContent === 'Общий чат'")],
             width=320, mobile=True)
     assert not result.get("failed"), (result.get("failed"), result.get("where"), result.get("log"))
-    assert result["values"]["files"] == [False, False, False, True]
+    assert result["values"]["files"] == [False, False, False, False, True, True]
     assert not problems(result), problems(result)
 
 
