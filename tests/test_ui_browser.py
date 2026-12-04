@@ -1708,10 +1708,7 @@ def test_chat_thinking_text_opens_from_the_keyboard_and_stays_open(browser, live
     assert not problems(r), problems(r)
 
 
-def test_chat_internet_needs_an_exa_key(browser, live):
-    """Решение владельца 2026-10-21: без ключа Exa кнопка «Интернет» видна, но выключена, не нажата, с подсказкой
-    (title и строка под полем); ключ задан в другой вкладке — возвращение на экран (профиль перечитан) её
-    включает, и после перезагрузки тоже. Ключ убрали в другой вкладке — нажатие: 409 словами, кнопка выключена."""
+def test_chat_internet_remains_available_after_removing_the_exa_key(browser, live):
     live.add_user("nokey")
     state = (f"[{WEB_TOGGLE}.hidden, {WEB_TOGGLE}.disabled, {WEB_TOGGLE}.getAttribute('aria-pressed'),"
              f" {WEB_TOGGLE}.title, document.querySelector('#web-note').textContent]")
@@ -1734,16 +1731,14 @@ def test_chat_internet_needs_an_exa_key(browser, live):
         ("wait", f"/^#\\/chat\\/./.test(location.hash) && {enabled}"),
         ("eval", "drop", f"(async () => {{ await {API}.api('DELETE', '/api/me/exa-key'); return true; }})()"),
         ("click", "#web-toggle"),
-        ("wait", "document.querySelector('#chat-error').textContent.length > 0"),
-        ("eval", "refused", f"[document.querySelector('#chat-error').textContent, ...{state}]")], width=1280)
+        ("wait", f"{WEB_TOGGLE}.getAttribute('aria-pressed') === 'true'"),
+        ("eval", "enabled", state)], width=1280)
     assert not r.get("failed"), r
     v = r["values"]
-    hint = "Задайте ключ Exa в Настройках → Ввод и интернет → Интернет"
-    assert v["nokey"] == [False, True, "false", hint, hint]
-    title = "Интернет: поиск, страницы и субтитры YouTube"
-    assert v["returned"] == v["reloaded"] == [False, False, "false", title, ""]
-    assert v["refused"] == ["Сначала задайте ключ Exa в Настройках → Ввод и интернет → Интернет", False, True, "false", hint, hint]
-    assert known_refusals(problems(r), 409) == [], problems(r)
+    title = "Интернет: поиск DDGS, страницы и субтитры YouTube"
+    assert v["nokey"] == v["returned"] == v["reloaded"] == [False, False, "false", title, ""]
+    assert v["enabled"] == [False, False, "true", title, ""]
+    assert not problems(r), problems(r)
 
 
 def test_chat_context_refusal_keeps_the_text_and_the_attachments(browser, live):

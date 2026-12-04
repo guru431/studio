@@ -41,7 +41,7 @@ function editor(host, previous, { local = false, shared = false, save }) {
   const guard = shared ? el('div', {}, el('label', { class: 'check' }, guarded, tr("Защищённый источник")),
     el('p', { class: 'muted small' }, tr("После первого успешного вызова инструмента этого сервера в диалоге выключаются «Интернет» и веб-инструменты, а вызовы со ссылками в аргументах отклоняются."))) : null;
   // «В диалоге по умолчанию» (mcp_client.ServerIn.dialog_default) — тоже только у общего сервера
-  const byDefault = input('mcp-dialog-default', 'checkbox'); byDefault.checked = old.dialog_default !== false;
+  const byDefault = input('mcp-dialog-default', 'checkbox'); byDefault.checked = old.dialog_default === true;
   const dialogDefault = shared ? el('div', {}, el('label', { class: 'check' }, byDefault, tr("В диалоге по умолчанию")),
     el('p', { class: 'muted small' }, tr("Без отметки сервер не предлагается в новых диалогах: пользователь включает его в окне MCP диалога."))) : null;
   const remote = el('div', {}, field(tr("Адрес MCP"), url), field(tr("Токен Bearer"), token),

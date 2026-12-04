@@ -108,7 +108,7 @@ def test_dialog_files_do_not_go_to_a_web_server_even_through_cleaner(flagged):
     s, gw = flagged
     calls = files_server(s, "/files")
     sid = s.c.post("/api/admin/shared/mcp", json={"name": "Files", "url": MCP_URL.replace("/mcp", "/files"),
-                                                   "token": MCP_KEY}).json()["id"]
+                                                   "token": MCP_KEY, "dialog_default": True}).json()["id"]
     assert s.c.put(f"/api/admin/shared/mcp/{sid}/policy",
                    json={"tools": {"artifact_upload": {"open_world": True}}}).status_code == 200
     chat_id = new_chat(s, connection_id=gw.conn_id, model="gpt-x")

@@ -27,17 +27,14 @@ def patch(s, cid, **body) -> dict:
     return r.json()
 
 
-NO_KEY = {"code": "no_exa_key", "message": "сначала задайте ключ Exa в Настройках → Ввод и интернет → Интернет"}
-
-
 def web_of(cid) -> int:
     return state.DB.execute("SELECT web FROM chats WHERE id = ?", (cid,)).fetchone()[0]
 
 
-def test_switch_is_stored_and_tools_follow_the_exa_key(studio):
+def test_switch_is_stored_independently_of_the_exa_key(studio):
     add_gateway(studio); cid = new_chat(studio)
     chat = chat_of(studio, cid)
-    assert chat["web"] is False and chat["web_tools"] == [] and chat["proxied"] is True   # без ключа — ничего
+    assert chat["web"] is False and chat["web_tools"] == list(web.KINDS) and chat["proxied"] is True
     assert studio.c.put("/api/me/exa-key", json={"key": EXA_KEY}).status_code == 204
     chat = chat_of(studio, cid)
     assert chat["web"] is False and chat["web_tools"] == ["search", "page", "youtube"]   # ключ ничего не включает
@@ -60,19 +57,21 @@ def test_switch_of_someone_elses_chat_is_gone(studio):
     assert chat_of(studio, cid)["web"] is False
 
 
-def test_switch_does_not_turn_on_without_an_exa_key(studio):
-    """Решение владельца 2026-10-21: без ключа Exa «Интернет» не включается (и YouTube тоже) — 409, ничего не
-    меняется, и заголовок того же запроса тоже; выключить можно всегда."""
+def test_search_uses_local_ddgs_without_exa_key_or_mcp(studio, monkeypatch):
     add_gateway(studio); cid = new_chat(studio)
-    r = studio.c.patch(f"/api/chats/{cid}", json={"web": True, "title": "Новости"})
-    assert r.status_code == 409 and r.json()["detail"] == NO_KEY
-    assert web_of(cid) == 0 and chat_of(studio, cid)["title"] is None
-    assert patch(studio, cid, web=False)["web"] is False
-    state.DB.execute("UPDATE chats SET web = 1 WHERE id = ?", (cid,))  # включён до решения
-    assert patch(studio, cid, web=False)["web"] is False and web_of(cid) == 0
+    assert patch(studio, cid, web=True)["mcp_ids"] == []
+    queries = []
+    def search(query):
+        queries.append(query)
+        return {"provider": "ddgs", "results": [{"url": "https://docs.python.org/", "title": "Python", "snippet": "Docs"}]}
+    monkeypatch.setattr(web, "ddgs_search", search)
+    studio.gw.chat_script = [{"tool_calls": [call("web_search", query="Python")]}, ["Готово."]]
+    assert sse(turn(studio, cid, "Поищи Python"))[-1] == ("done", {"status": "done"})
+    assert queries == ["Python"] and studio.gw.exa_requests == []
+    assert messages(studio, cid)[-1]["tools"][0]["provider"] == "ddgs"
 
 
-def test_removing_the_exa_key_turns_the_switch_off_in_all_own_chats(studio):
+def test_removing_exa_key_preserves_internet_switch(studio):
     add_gateway(studio)
     assert studio.c.put("/api/me/exa-key", json={"key": EXA_KEY}).status_code == 204
     mine = [new_chat(studio), new_chat(studio)]
@@ -84,9 +83,10 @@ def test_removing_the_exa_key_turns_the_switch_off_in_all_own_chats(studio):
     patch(studio, bobs, web=True)
     signin(studio, "owner")
     assert studio.c.delete("/api/me/exa-key").status_code == 204
-    assert [web_of(c) for c in mine] == [0, 0] and web_of(bobs) == 1     # чужие диалоги не тронуты
+    assert not web.has_exa_key(studio.c.get("/api/me").json()["id"])
+    assert [web_of(c) for c in mine] == [1, 1] and web_of(bobs) == 1
     assert studio.c.put("/api/me/exa-key", json={"key": EXA_KEY}).status_code == 204
-    assert [web_of(c) for c in mine] == [0, 0]                            # сохранение ключа ничего не включает
+    assert [web_of(c) for c in mine] == [1, 1]
 
 
 def test_direct_connection_keeps_the_switch_but_offers_no_tools(studio):
@@ -101,15 +101,13 @@ def test_direct_connection_keeps_the_switch_but_offers_no_tools(studio):
     assert chat["web"] is True and chat["web_tools"] == []
 
 
-def test_tools_for_decides_by_the_path_and_the_key(studio):
+def test_tools_for_decides_by_the_path(studio):
     import connections
     gateway = add_gateway(studio); direct = add_connection(studio)
     uid = studio.c.get("/api/me").json()["id"]
     proxied, browser = connections.get(uid, gateway), connections.get(uid, direct)
-    assert web.tools_for(None, True) == []
-    assert web.tools_for(browser, True) == [] and web.tools_for(browser, False) == []
-    assert web.tools_for(proxied, False) == []                            # без ключа — и YouTube нет
-    assert web.tools_for(proxied, True) == list(web.KINDS) == ["search", "page", "youtube"]
+    assert web.tools_for(None) == [] and web.tools_for(browser) == []
+    assert web.tools_for(proxied) == list(web.KINDS) == ["search", "page", "youtube"]
 
 
 def test_specs_are_openai_functions_with_one_required_string():
@@ -616,9 +614,7 @@ def test_web_never_reaches_the_log(studio, monkeypatch, caplog):
         assert f"шаг {kind}: {result}" in caplog.text
 
 
-def test_without_a_key_nothing_is_offered_even_if_the_switch_is_on(studio, monkeypatch):
-    """Ключ убран мимо DELETE (`web` остался 1): ход — без tools и без строки о доступе в интернет, вызовы
-    модели (и YouTube) не исполняются."""
+def test_without_a_key_youtube_runs_and_failed_search_does_not_call_exa(studio, monkeypatch):
     fake = FakeYtDlp()
     monkeypatch.setattr(web, "RUN", fake)
     cid = web_chat(studio)
@@ -628,13 +624,13 @@ def test_without_a_key_nothing_is_offered_even_if_the_switch_is_on(studio, monke
                                                              call("web_search", query="q")]}]
     sse(turn(studio, cid, f"Перескажи {CANON}"))
     request = studio.gw.chat_requests[0]
-    assert names(request) == []
-    assert request["messages"][0] == {"role": "system", "content": chat.today_line(T0)}
-    assert studio.gw.exa_requests == [] and fake.calls == []
+    assert names(request) == ALL.split(", ")
+    assert studio.gw.exa_requests == [] and fake.calls
     answer = messages(studio, cid)[1]
-    assert [s["error"] for s in answer["tools"]] == [chat.WEB_OFF] * 2
+    assert answer["tools"][0]["kind"] == "youtube" and "error" not in answer["tools"][0]
+    assert answer["tools"][1]["provider"] == "ddgs" and "error" in answer["tools"][1]
     view = chat_of(studio, cid)
-    assert view["web"] is True and view["web_tools"] == [] and view["external_web"] is False
+    assert view["web"] is True and view["web_tools"] == list(web.KINDS) and view["external_web"] is False
 
 
 def test_unreadable_exa_key_answers_in_words(studio):
@@ -733,7 +729,7 @@ def test_history_search_does_not_look_into_the_found(studio):
 
 # ---- расшифровка в диалоге и Exa (6.10) -------------------------------------------------------
 
-WEB_ASK = {"code": "external_web", "message": "Запросы, составленные из расшифровки, могут уйти в Exa — подтвердите"}
+WEB_ASK = {"code": "external_web", "message": "Запросы, составленные из расшифровки, могут уйти во внешний поиск — подтвердите"}
 
 
 def consent_of(cid):
@@ -748,8 +744,8 @@ def test_transcript_goes_to_exa_only_when_confirmed(studio, fake_audio):
     assert messages(studio, cid) == [] and not studio.gw.chat_requests and studio.gw.exa_requests == []
     assert consent_of(cid) is None                                       # отказ ничего не тронул
     studio.gw.chat_script = [{"tool_calls": [call("web_search", query="Иван")]}, ["Итоги."]]
-    sse(turn(studio, cid, "Итоги?", attachment_ids=[a["id"]], web_ok=True))
     first = studio.clock[0]
+    sse(turn(studio, cid, "Итоги?", attachment_ids=[a["id"]], web_ok=True))
     assert len(studio.gw.exa_requests) == 1 and consent_of(cid) == first  # расшифровка этого хода покрыта
     assert chat_of(studio, cid)["external_web"] is False
     sse(turn(studio, cid, "Ещё?"))                                        # подтверждено — без вопроса
@@ -765,17 +761,19 @@ def test_transcript_goes_to_exa_only_when_confirmed(studio, fake_audio):
         r = studio.c.post(f"/api/chats/{cid}/turns", json=body)
         assert r.status_code == 409 and r.json()["detail"] == WEB_ASK, body
     assert (len(messages(studio, cid)), len(studio.gw.chat_requests)) == before and consent_of(cid) == first
+    renewed = studio.clock[0]
     sse(studio.c.post(f"/api/chats/{cid}/turns", json={"regenerate": True, "web_ok": True}))
-    assert consent_of(cid) == first + 1 and chat_of(studio, cid)["external_web"] is False
+    assert consent_of(cid) == renewed and chat_of(studio, cid)["external_web"] is False
 
 
-def test_transcript_without_a_key_or_with_web_off_asks_nothing(studio, fake_audio):
+def test_transcript_consent_depends_on_web_switch_not_exa_key(studio, fake_audio):
     cid = web_chat(studio); tid = done_transcript(studio)
     state.DB.execute("UPDATE users SET exa_key = NULL")                  # ключ убран мимо DELETE: web остался 1
-    sse(turn(studio, cid, "Итоги?", attachment_ids=[from_transcript(studio, tid).json()["id"]]))
-    assert chat_of(studio, cid)["external_web"] is False and consent_of(cid) is None
-    assert studio.c.put("/api/me/exa-key", json={"key": EXA_KEY}).status_code == 204
-    assert chat_of(studio, cid)["external_web"] is True                   # ключ появился — Exa будет дан
+    attachment = from_transcript(studio, tid).json()["id"]
+    refused = turn(studio, cid, "Итоги?", attachment_ids=[attachment])
+    assert refused.status_code == 409 and refused.json()["detail"] == WEB_ASK
+    sse(turn(studio, cid, "Итоги?", attachment_ids=[attachment], web_ok=True))
+    assert chat_of(studio, cid)["external_web"] is False and consent_of(cid) is not None
     off = new_chat(studio)                                                # «Интернет» выключен
     sse(turn(studio, off, "Итоги?", attachment_ids=[from_transcript(studio, tid).json()["id"]]))
     assert chat_of(studio, off)["external_web"] is False and consent_of(off) is None

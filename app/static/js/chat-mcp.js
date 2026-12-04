@@ -17,7 +17,7 @@ import { tr } from './i18n.js';
 import { api } from './api.js';
 import { button, el, openDialog, words } from './ui.js';
 
-const HINT = tr("Модель сможет вызывать инструменты выбранных серверов и передавать им данные диалога.");
+const HINT = tr("Выбранная модель задаёт канал ответа. Отмеченные серверы MCP предоставляют ей дополнительные инструменты.");
 const MAX_SERVERS = 16;   // как mcp_client.MAX_SERVERS
 
 /** Пустое состояние: новый диалог без черновика — общие серверы по умолчанию. */
@@ -31,15 +31,8 @@ export function stateOf(source) {
     toolsOn: source.mcp_tools_on || {} };
 }
 
-/** Есть ли у набора `ids` по каталогу (`GET /api/mcp/catalog`) веб-инструмент («интернет», `open_world`), не
- *  выключенный в диалоге, — как mcp_client.web_tools: ради него «Интернет» включается и без ключа Exa. */
-export function hasWebTools(catalog, ids, { toolsOff, toolsOn }) {
-  return catalog.some((s) => ids.includes(s.id) && s.state === 'ok' && s.tools.some((t) => t.open_world
-    && !(toolsOff[s.id] || []).includes(t.name) && (t.name !== UPLOAD || !t.confirm || (toolsOn[s.id] || []).includes(UPLOAD))));
-}
-
 /** Общий сервер, который действует в диалоге без явного включения (отметка «В диалоге по умолчанию»). */
-export const byDefault = (s) => s.shared && s.dialog_default !== false;
+export const byDefault = (s) => s.shared && s.dialog_default === true;
 
 /** Число действующих серверов черновика нового диалога (как mcp_sources.dialog_servers): явные плюс общие
  *  включённые «в диалоге по умолчанию», кроме выключенных в диалоге. `servers` — ответ `GET /api/mcp`. */
@@ -74,7 +67,7 @@ export function chooseDialogMcp(host, state, save) {
   const refresh = button(tr("Обновить список"), { class: 'btn', id: 'chat-mcp-refresh', disabled: true }, () => load(true));
   const submit = button(tr("Сохранить"), { class: 'btn btn-accent', id: 'chat-mcp-save', disabled: true });
   const dialog = openDialog(host, { id: 'chat-mcp-dialog', title: tr("Инструменты MCP"), actions: [refresh, submit], body: [
-    el('p', {}, HINT), el('p', { class: 'muted small' }, tr("Общие серверы включены по умолчанию, свои — включайте сами.")),
+    el('p', {}, HINT),
     status, list, el('a', { href: '#/settings/chat' }, tr("Настроить подключения MCP")), fail] });
 
   const named = (map, sid) => {

@@ -1,4 +1,4 @@
-"""Инструменты чата «Интернет» (спека 2026-10-21-studio-chat-internet): поиск и страницы Exa, субтитры
+"""Инструменты чата «Интернет»: встроенный поиск DDGS, чтение страниц, опциональный Exa и субтитры
 YouTube, определения инструментов для модели. Ключ Exa — у учётки (`users.exa_key`, шифром
 security.encrypt, как токены подключений); сохраняет и убирает его account_profile.py, наружу он не уходит и в
 журнал не пишется. Неудача инструмента — ToolError со словами для человека.
@@ -38,6 +38,7 @@ from cryptography.fernet import InvalidToken
 import cleaner_route
 import security
 import state
+import web_page
 from connections import Connection
 
 EXA_URL = "https://api.exa.ai"
@@ -87,12 +88,9 @@ class ToolError(Exception):
     """Неудача инструмента; args[0] — слова для человека (без ключей и ответов сервиса)."""
 
 
-def tools_for(conn: "Connection | None", has_key: bool, *, mcp_model: bool = False) -> list[str]:
-    """Виды инструментов, которые ход диалога даст модели: только путь через сервер (`conn.proxied`, как
-    `via` в chat.create_turn) и только с ключом Exa — без ключа ни одного, и YouTube тоже (решение владельца
-    2026-10-21). Флажок администратора «Веб и внешние MCP — только через Cleaner» — только ходу через Cleaner
-    (`cleaner_route.web_allowed`)."""
-    if not (mcp_model or (conn is not None and conn.proxied)) or not has_key or not cleaner_route.web_allowed(conn):
+def tools_for(conn: "Connection | None", *, mcp_model: bool = False) -> list[str]:
+    """Инструменты только через сервер или модель MCP, с соблюдением ограничения Cleaner."""
+    if not (mcp_model or (conn is not None and conn.proxied)) or not cleaner_route.web_allowed(conn):
         return []
     return list(KINDS)
 
@@ -503,7 +501,13 @@ def _ddgs_step(query: str, data) -> dict | None:
     results, blocks = [], []
     for row in rows[:SEARCH_RESULTS]:
         url = row.get("url") if isinstance(row, dict) else None
-        if not isinstance(url, str) or not url.startswith(("https://", "http://")) or len(url) > URL_MAX:
+        if not isinstance(url, str) or len(url) > URL_MAX or any(c.isspace() for c in url):
+            continue
+        try:
+            target = urlsplit(url)
+        except ValueError:
+            continue
+        if target.scheme not in ("https", "http") or not target.hostname or target.username is not None:
             continue
         title = row.get("title")
         title = title[:300] if isinstance(title, str) else ""
@@ -516,7 +520,29 @@ def _ddgs_step(query: str, data) -> dict | None:
     return None
 
 
-async def call(name: str, arguments: str, key: "str | None", kinds: "list[str] | None" = None,
+def ddgs_search(query: str) -> dict | None:
+    from ddgs import DDGS
+
+    try:
+        rows = DDGS(timeout=5).text(query, region="ru-ru", max_results=SEARCH_RESULTS, backend="yandex,yahoo")
+    except Exception:  # Provider diagnostics can contain the query.
+        return None
+    return {"provider": "ddgs", "results": [
+        {"url": row.get("href"), "title": row.get("title"), "snippet": row.get("body")}
+        for row in rows if isinstance(row, dict)]}
+
+
+async def _public_page(url: str) -> dict:
+    try:
+        title, text = await web_page.read(url)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    if len(text) > PAGE_MAX:
+        text = text[:PAGE_MAX] + PAGE_CUT
+    return {"kind": "page", "provider": "direct", "url": url, "title": title, "text": f"{title}\n{url}\n\n{text}"}
+
+
+async def call(name: str, arguments: str, key: "str | Callable[[], str | None] | None", kinds: "list[str] | None" = None,
                known: "dict[str, str] | None" = None, *, primary_search=None, web_on=None) -> dict:
     """Шаг инструмента по вызову модели: имя функции и аргументы JSON. Неизвестное имя (или вид не из `kinds`,
     которые модели давали) и битые аргументы — шаг `unknown` с ошибкой; неудача инструмента — шаг с `error`.
@@ -547,21 +573,24 @@ async def call(name: str, arguments: str, key: "str | None", kinds: "list[str] |
     try:
         if kind == "youtube":
             return await youtube(value)
-        if kind == "search" and primary_search is not None:
-            try:
-                preferred = _ddgs_step(value, await primary_search(value))
-            except TimeoutError:
-                preferred = None
+        if kind == "search":
+            preferred = _ddgs_step(value, await asyncio.to_thread(ddgs_search, value))
+            if preferred is None and primary_search is not None and (web_on is None or web_on()):
+                try:
+                    preferred = _ddgs_step(value, await primary_search(value))
+                except TimeoutError:
+                    pass
             if preferred is not None:
                 return preferred
             if web_on is not None and not web_on():
                 raise ToolError("Интернет выключен")
+            key = key() if callable(key) else key
             if key is None:
                 return {"kind": kind, "provider": "ddgs", param: value,
                         "error": "DDGS недоступен или ничего не нашёл — для резерва задайте ключ Exa"}
-        if key is None:
-            raise ToolError(NO_KEY)
-        return await (search(key, value) if kind == "search" else page(key, value))
+            return await search(key, value)
+        key = key() if callable(key) else key
+        return await (page(key, value) if key else _public_page(value))
     except ToolError as e:
         return {"kind": kind, param: value, "error": e.args[0]}
     except Exception as e:                       # noqa: BLE001 — сбой инструмента не рвёт ответ

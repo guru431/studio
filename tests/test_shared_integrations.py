@@ -78,7 +78,7 @@ def test_shared_mcp_uses_the_current_users_chat_and_keeps_result_tickets_private
     make_user(studio, "other")
     signin(studio, "admin")
     add_models(studio)
-    body = {"name": "Shared tools", "url": MCP_URL, "token": MCP_KEY}
+    body = {"name": "Shared tools", "url": MCP_URL, "token": MCP_KEY, "dialog_default": True}
     response = studio.c.post(f"{ADMIN}/mcp", json=body)
     assert response.status_code == 201, response.text
     sid = response.json()["id"]

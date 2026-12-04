@@ -29,6 +29,10 @@ class MemberIn(MemberRole):
     login: str = Field(min_length=1, max_length=254)
 
 
+class ProjectPin(BaseModel):
+    pinned: bool
+
+
 def inbox(uid: int) -> str:
     return f"inbox-{uid}"
 
@@ -86,11 +90,26 @@ def _name(body: ProjectIn) -> str:
 async def list_projects(request: Request):
     uid = request.state.user.id
     rows = state.DB.execute("SELECT p.*, g.role, (SELECT count(*) FROM chat_project_members WHERE project_id = p.id)"
-                            " AS members" + PROJECTS + " WHERE " + VISIBLE +
-                            " ORDER BY p.inbox DESC, p.created DESC, p.id", {"uid": uid})
-    return {"items": [_out(uid, row) | {"member_count": row["members"]} if uid == row["user_id"] else
-                      {key: row[key] for key in ("id", "name", "description", "created", "role")} | {"inbox": False}
-                      for row in rows]}
+                            " AS members, EXISTS (SELECT 1 FROM chat_project_pins"
+                            " WHERE user_id = :uid AND project_id = p.id) AS pinned" + PROJECTS + " WHERE " + VISIBLE +
+                            " ORDER BY p.inbox DESC, pinned DESC, p.created DESC, p.id", {"uid": uid})
+    return {"items": [(_out(uid, row) | {"member_count": row["members"]} if uid == row["user_id"] else
+                       {key: row[key] for key in ("id", "name", "description", "created", "role")} | {"inbox": False})
+                      | {"pinned": bool(row["pinned"])} for row in rows]}
+
+
+@router.put("/{pid}/pin")
+async def pin_project(pid: str, body: ProjectPin, request: Request):
+    uid = request.state.user.id
+    operations.check(uid)
+    if access(uid, pid)["inbox"]:
+        raise _gone()
+    if body.pinned:
+        state.DB.execute("INSERT INTO chat_project_pins(project_id,user_id) VALUES (?,?)"
+                         " ON CONFLICT(project_id,user_id) DO NOTHING", (pid, uid))
+    else:
+        state.DB.execute("DELETE FROM chat_project_pins WHERE project_id=? AND user_id=?", (pid, uid))
+    return {"pinned": body.pinned}
 
 
 @router.post("", status_code=201)
@@ -173,6 +192,7 @@ async def revoke(pid: str, member_id: int, request: Request):
     operations.check(request.state.user.id)
     if state.DB.execute("DELETE FROM chat_project_members WHERE project_id = ? AND user_id = ?",
                         (pid, member_id)).rowcount:
+        state.DB.execute("DELETE FROM chat_project_pins WHERE project_id=? AND user_id=?", (pid, member_id))
         _access_log(request, "remove")
 
 

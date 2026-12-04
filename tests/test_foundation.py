@@ -16,7 +16,7 @@ import upstream
 from historical_schema import install_schema
 
 #: номер последнего шага схемы — точная проверка `db.VERSION`; перенумерация шага при слиянии меняет только его
-SCHEMA_VERSION = 94
+SCHEMA_VERSION = 95
 
 
 @pytest.fixture
@@ -502,8 +502,7 @@ def test_step_61_trashes_voice_samples_aside_and_previous_writer_works():
 
 
 def test_step_62_marks_shared_mcp_dialog_default_and_previous_writer_works():
-    """Шаг 62: `mcp_servers.dialog_default` — прежние серверы и вставка прежнего кода (своим списком столбцов)
-    остаются «в диалоге по умолчанию»."""
+    """Шаг 95 снимает прежнее умолчание, старый SQL после отката сохраняет прежний DEFAULT."""
     from contextlib import closing
     with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 61)
@@ -514,7 +513,7 @@ def test_step_62_marks_shared_mcp_dialog_default_and_previous_writer_works():
         assert conn.execute("PRAGMA user_version").fetchone()[0] == db.VERSION == SCHEMA_VERSION
         conn.execute(add, ("previous",))
         assert [tuple(r) for r in conn.execute("SELECT name, dialog_default FROM mcp_servers ORDER BY id")] == [
-            ("before", 1), ("previous", 1)]
+            ("before", 0), ("previous", 1)]
 
 
 def test_step_63_adds_mirror_groups_and_previous_writer_works():

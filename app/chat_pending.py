@@ -303,12 +303,8 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
                                    " WHERE id = ?", (mid,)).fetchone()
         user = state.DB.execute("SELECT id FROM messages WHERE chat_id = ? AND role = 'user'"
                                 " ORDER BY created DESC, rowid DESC LIMIT 1", (chat_id,)).fetchone()
-        kinds = (web.tools_for(conn, web.has_exa_key(uid), mcp_model=sid is not None)
+        kinds = (web.tools_for(conn, mcp_model=sid is not None)
                  if fresh["web"] and not fresh["protected_used"] else [])
-        try:
-            exa_key = web.exa_key(uid) if "search" in kinds else None
-        except web.ToolError:
-            exa_key = None
         mcp_ids = mcp_sources.dialog_servers(uid, fresh, conn)
         state.DB.execute("INSERT INTO chat_turn_requests VALUES (?, ?, ?, ?, ?)",
                          (chat_id, body.request_id, _fingerprint(pending_id, body), user["id"] if user else "", mid))
@@ -321,7 +317,7 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     params = (profiles.request_params(conn, model) | profiles.effort_params(conn, fresh["effort"])
               if conn is not None else {"reasoning_effort": fresh["effort"]})
     st = chat.StreamTask(user_id=uid, chat_id=chat_id, message_id=mid, conn=conn, model=model,
-                         messages=payload["messages"], content=message["content"], tools=kinds, exa_key=exa_key,
+                         messages=payload["messages"], content=message["content"], tools=kinds,
                          mcp_model_sid=sid, mcp_model_target=target, mcp_model_tool=model_tool, limit=limit,
                          ratio=chat.ratio(conn, model) if conn is not None else chat.DEFAULT_RATIO,
                          known=chat._known_links(chat_id) if kinds else {},

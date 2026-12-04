@@ -97,11 +97,14 @@ def admin_client(live) -> httpx.Client:
     return client
 
 
-def shared_server(live, name: str, path: str, *, tools=TOOLS) -> int:
+def shared_server(live, name: str, path: str, *, tools=TOOLS, dialog_default=True) -> int:
     server(live, path, tools=tools, instructions=RULES)
     client = admin_client(live)
     try:
-        response = client.post("/api/admin/shared/mcp", json={"name": name, "url": HOST + path, "token": MCP_KEY})
+        body = {"name": name, "url": HOST + path, "token": MCP_KEY}
+        if dialog_default:
+            body["dialog_default"] = True
+        response = client.post("/api/admin/shared/mcp", json=body)
     finally:
         client.close()
     assert response.status_code == 201, response.text
@@ -273,11 +276,10 @@ WEB_TOGGLE = "document.querySelector('#web-toggle')"
 
 
 @pytest.mark.parametrize("width", [320, 1280])
-def test_internet_without_exa_key_opens_for_mcp_web_tools(browser, live, width):
-    """Находка 2026-11-22: без ключа Exa «Интернет» включается, когда набор MCP диалога даёт веб-инструмент; подсказка
-    — только веб-инструменты MCP; включённый до создания диалога уходит в него, и ход предлагает веб-инструмент."""
+def test_internet_without_exa_key_works_with_mcp_off(browser, live, width):
     login = f"mcp-web-{width}"
-    sid = shared_server(live, f"Веб {width}", f"/mcp-web-{width}", tools=[tool("lookup"), tool("web_search")])
+    sid = shared_server(live, f"Веб {width}", f"/mcp-web-{width}", tools=[tool("lookup"), tool("web_search")],
+                        dialog_default=False)
     live.add_user(login)
     mobile = width == 320
     try:
@@ -301,13 +303,12 @@ def test_internet_without_exa_key_opens_for_mcp_web_tools(browser, live, width):
             client.close()
     assert not result.get("failed"), result
     values = result["values"]
-    assert values["before"] == ["false", "Интернет: только веб-инструменты MCP — для поиска Studio задайте ключ Exa"
-                                         " в Настройках", ""]
+    assert values["before"] == ["false", "Интернет: поиск DDGS, страницы и субтитры YouTube", ""]
     _, chat = values["created"]
-    assert chat["web"] is True and chat["web_tools"] == []
+    assert chat["web"] is True and chat["web_tools"] == ["search", "page", "youtube"] and chat["mcp_ids"] == []
     assert values["after"] == ["true", False] and values["composerFits"] is True
     offered = {t["function"]["name"] for t in live.gw.chat_requests[-1].get("tools", [])}
-    assert mcp_client.tool_name(f"Веб {width}", "web_search") in offered
+    assert "web_search" in offered and mcp_client.tool_name(f"Веб {width}", "web_search") not in offered
     assert not problems(result), result.get("log")
 
 

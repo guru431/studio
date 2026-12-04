@@ -2,7 +2,7 @@ import { api } from './api.js';
 import { icon } from './icons.js';
 import { tr } from './i18n.js';
 import { popupPanel } from './menu.js';
-import { dialogDateTime } from './time.js';
+import { calendarDay } from './time.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
 export const PROJECTS_API = '/api/chat-projects';
@@ -215,7 +215,12 @@ export function projectFilePicker(host, item, pick) {
   load();
 }
 
-export function projectsPanel({ user, select, create }) {
+function shortDate(stamp) {
+  const { day, month, year } = calendarDay(stamp);
+  return [day, month, year % 100].map((part) => String(part).padStart(2, '0')).join('.');
+}
+
+export function projectsPanel({ user, select, create, failed = () => {} }) {
   const rows = el('ul', { class: 'code-projects project-list' });
   const orderKey = `studio-chat-project-sort:${user}`;
   const options = new Map([
@@ -261,10 +266,11 @@ export function projectsPanel({ user, select, create }) {
     const countOf = (item) => tabs.get(item.id) || 0;
     const byName = (a, b) => projectName(a).localeCompare(projectName(b), undefined, { numeric: true });
     const sorted = [...projects].sort((a, b) => Number(b.inbox) - Number(a.inbox)
+      || Number(!!b.pinned) - Number(!!a.pinned)
       || (order === 'count' ? countOf(b) - countOf(a) : 0)
       || (order === 'modified' ? updatedOf(b) - updatedOf(a) : 0) || byName(a, b));
     const signature = JSON.stringify(sorted.map((item) =>
-      [item.id, item.name, item.inbox, item.role, item.member_count, item.id === current?.id, activity.get(item.id), countOf(item)]));
+      [item.id, item.name, item.inbox, item.pinned, item.role, item.member_count, item.id === current?.id, activity.get(item.id), countOf(item)]));
     if (signature === drawn) return;
     drawn = signature;
     rows.replaceChildren(...sorted.map((item) => {
@@ -277,20 +283,46 @@ export function projectsPanel({ user, select, create }) {
         return total ? el('span', { class: `code-project-state ${kind}`, title: label(total),
           'aria-label': label(total) }, String(total)) : null;
       });
-      const link = el('a', { href: `#/chat?p=${item.id}`, class: 'code-project project-link',
-        'aria-current': item.id === current?.id ? 'page' : null, title: name },
+      const link = el('a', { href: `#/chat?p=${item.id}`, class: 'code-project-name',
+        'aria-current': item.id === current?.id ? 'page' : null, title: name }, name);
+      const pin = item.inbox ? null : el('button', { type: 'button', class: 'icon-btn code-project-pin',
+        title: item.pinned ? tr("Открепить проект") : tr("Закрепить проект"),
+        'aria-label': tr("Закрепить проект {0}", name), 'aria-pressed': String(!!item.pinned) }, icon('star'));
+      pin?.addEventListener('click', async () => {
+        const focused = document.activeElement === pin;
+        pin.disabled = true;
+        try {
+          const result = await api('PUT', `${PROJECTS_API}/${encodeURIComponent(item.id)}/pin`, { pinned: !item.pinned });
+          const project = projects.find((entry) => entry.id === item.id);
+          if (project) project.pinned = result.pinned;
+          render();
+          if (focused && document.activeElement === document.body) {
+            rows.querySelector(`[data-pid="${CSS.escape(item.id)}"] .code-project-pin`)?.focus({ preventScroll: true });
+          }
+        } catch (error) {
+          failed(error);
+        } finally {
+          pin.disabled = false;
+        }
+      });
+      const row = el('div', { class: 'code-project project-link', 'aria-current': item.id === current?.id ? 'page' : null },
       el('span', { class: 'code-project-heading' },
-        el('span', { class: 'code-project-title' }, el('span', { class: 'code-project-name' }, name)),
-        ...badges, count ? el('span', { class: 'code-project-count', title: tr("Открыто вкладок: {0}", count) }, String(count)) : null),
+        el('span', { class: 'code-project-title' }, link),
+        ...badges, count ? el('span', { class: 'code-project-count', title: tr("Открыто вкладок: {0}", count) }, String(count)) : null, pin),
       item.inbox ? el('span', { class: 'project-system-label' }, tr("Служебный проект")) : null,
-      updated ? el('span', { class: 'code-project-summary code-project-modified' }, dialogDateTime(updated)) : null,
+      updated ? el('span', { class: 'code-project-summary code-project-modified' }, shortDate(updated)) : null,
       item.role || item.member_count ? el('span', { class: 'code-project-shared' }, tr("Общий доступ")) : null);
       link.addEventListener('click', (event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
         select(item.id);
       });
-      return el('li', { 'data-pid': item.id, 'data-inbox': item.inbox ? 'true' : null }, link);
+      row.addEventListener('click', (event) => {
+        if (event.target.closest('a, button') || window.getSelection()?.toString()) return;
+        link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window,
+          ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, altKey: event.altKey }));
+      });
+      return el('li', { 'data-pid': item.id, 'data-inbox': item.inbox ? 'true' : null }, row);
     }));
   }
 

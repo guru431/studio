@@ -7,7 +7,7 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 94
+VERSION = 95
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
 
@@ -1316,6 +1316,15 @@ MCP_SECTION_MODELS_94 = """CREATE TABLE mcp_section_models(
 """
 SCHEMA += MCP_SECTION_MODELS_94
 
+# Preserve explicit chat choices. Earlier versions enabled all new shared MCP sources by default.
+MCP_MANUAL_95 = "UPDATE mcp_servers SET dialog_default = 0 WHERE user_id IS NULL;"
+CHAT_PROJECT_PINS_95 = """CREATE TABLE chat_project_pins(
+    project_id TEXT NOT NULL REFERENCES chat_projects ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    PRIMARY KEY (user_id, project_id)
+);"""
+SCHEMA += MCP_MANUAL_95 + CHAT_PROJECT_PINS_95
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1489,6 +1498,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     92: CHAT_SAMPLING_92,
     93: MODEL_OPTIONS_93 + MODEL_OPTIONS_BACKFILL,
     94: MCP_SECTION_MODELS_94,
+    95: MCP_MANUAL_95 + CHAT_PROJECT_PINS_95,
 }
 
 

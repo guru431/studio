@@ -337,30 +337,36 @@ def _stem(title: str, lang: str) -> str:
     return re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", title).strip(' .')[:100] or word("Чат", lang)
 
 
-async def _file(snapshot: dict, body: ExportIn, request: Request, section: str, check):
-    uid = request.state.user.id
-    if body.format == "pdf":
-        if uid in RUNNING:
-            raise HTTPException(429, {"code": "export_busy", "message": "PDF уже готовится — подождите"})
-        if len(RUNNING) >= 2:
-            raise HTTPException(429, {"code": "export_busy", "message": "сервер готовит другие PDF — повторите через минуту"})
-        RUNNING.add(uid)
+@contextlib.asynccontextmanager
+async def pdf_slot(uid: int):
+    if uid in RUNNING:
+        raise HTTPException(429, {"code": "export_busy", "message": "PDF уже готовится — подождите"})
+    if len(RUNNING) >= 2:
+        raise HTTPException(429, {"code": "export_busy", "message": "сервер готовит другие PDF — повторите через минуту"})
+    RUNNING.add(uid)
+    try:
+        yield
+    finally:
+        RUNNING.discard(uid)
+
+
+async def render_pdf_async(text: str, *, selection: bool = False) -> bytes:
+    task = asyncio.create_task(asyncio.to_thread(render_pdf, text, **({"selection": True} if selection else {})))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # The thread owns its temporary directory; let its bounded child finish cleanup.
         try:
-            text = body.selection if body.selection is not None else await asyncio.to_thread(pdf_html, snapshot, body.lang)
-        except BaseException:
-            RUNNING.discard(uid)
-            raise
-        task = asyncio.create_task(asyncio.to_thread(render_pdf, text, **(
-            {"selection": True} if body.selection is not None else {})))
-        try:
-            try:
-                raw = await asyncio.shield(task)
-            except asyncio.CancelledError:
-                # The thread owns its temporary directory; let its bounded child finish cleanup.
-                await asyncio.shield(task)
-                raise
+            await asyncio.shield(task)
         finally:
-            RUNNING.discard(uid)
+            raise
+
+
+async def _file(snapshot: dict, body: ExportIn, request: Request, section: str, check):
+    if body.format == "pdf":
+        async with pdf_slot(request.state.user.id):
+            text = body.selection if body.selection is not None else await asyncio.to_thread(pdf_html, snapshot, body.lang)
+            raw = await render_pdf_async(text, selection=body.selection is not None)
     else:
         raw = markdown(snapshot, body.lang).encode("utf-8")
     await check()

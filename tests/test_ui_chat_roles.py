@@ -40,6 +40,9 @@ def test_role_is_seeded_chosen_kept_and_edited_in_settings(browser, live, width)
         # первое открытие чата засеяло библиотеку умолчаниями языка страницы
         ("click", "#role-chip"), ("wait", f"{MENU_OPEN} && document.querySelectorAll('#role-menu .role-option').length"),
         ("eval", "menu", "[...document.querySelectorAll('#role-menu .menu-option')].map(e => e.textContent)"),
+        ("eval", "divider", "document.querySelector('#role-menu [role=separator]').nextElementSibling.classList.contains('role-configure')"),
+        ("eval", "order", "[...document.querySelectorAll('.composer-opts button')].map(e => e.id)"
+                         ".filter(id => ['model-chip','web-toggle','role-chip','mcp-toggle','sampling-chip'].includes(id))"),
         ("eval", "menuFits", "(() => { const r = document.querySelector('#role-menu').getBoundingClientRect();"
                              " return r.left >= 0 && r.right <= innerWidth; })()"),
         pick("Юрист"), ("wait", f"{CHIP}.textContent === 'Юрист'"),
@@ -54,7 +57,7 @@ def test_role_is_seeded_chosen_kept_and_edited_in_settings(browser, live, width)
           return [(await m.api('GET', '/api/chats/' + id)).chat.role.name, {CHIP}.getAttribute('aria-pressed')]; }})()"""),
         # «Без роли» снимает роль с открытого диалога
         ("click", "#role-chip"), ("wait", MENU_OPEN), ("click", "#role-menu .role-none"),
-        ("wait", f"{CHIP}.textContent === 'Роль'"),
+        ("wait", f"{CHIP}.textContent === 'Без роли'"),
         ("eval", "cleared", f"""(async () => {{ const m = {API};
           return (await m.api('GET', '/api/chats/' + location.hash.split('/')[2])).chat.role; }})()"""),
         # «Настроить роли» ведёт в «Настройки → Чат»: создать и изменить роль
@@ -71,9 +74,10 @@ def test_role_is_seeded_chosen_kept_and_edited_in_settings(browser, live, width)
     result = browser.drive(live.url + "/", steps, width=width, mobile=mobile)
     assert not result.get("failed"), result
     values = result["values"]
-    assert values["before"] == ["Роль", "false"]
-    assert values["menu"] == ["Юрист", "Медик", "Переводчик", "Редактор", "Программист", "Аналитик", "Без роли",
+    assert values["before"] == ["Без роли", "false"]
+    assert values["menu"] == ["Без роли", "Аналитик", "Медик", "Переводчик", "Программист", "Редактор", "Юрист",
                               "Настроить роли"]
+    assert values["divider"] and values["order"] == ["model-chip", "web-toggle", "role-chip", "mcp-toggle", "sampling-chip"]
     assert values["menuFits"] is True and values["composerFits"] is True and values["settingsFits"] is True
     assert values["after"] == ["Юрист", "true"]
     assert values["cleared"] is None
