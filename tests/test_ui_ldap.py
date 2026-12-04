@@ -39,11 +39,12 @@ def test_admin_configures_ldap_and_links_an_existing_account(browser, live_ldap)
         ("wait", "document.querySelector('#ldap-config-status').textContent === 'Настройки LDAP сохранены'"),
         ("eval", "secretCleared", "document.querySelector('#ldap-config-bind-password').value === ''"),
         ("wait", f"document.querySelector('{row} .user-ldap')"),
+        ("click", f"{row} .user-more"),
         ("click", f"{row} .user-ldap"), ("wait", is_open(dialog)),
         set_value("#ldap-login", "employee@example.com"), set_value("#ldap-admin-password", "password-123"),
         ("click", "#ldap-link-confirm"),
         ("wait", f"!{is_open(dialog)} && !document.querySelector('{row} .user-reset') && "
-                 f"document.querySelector('{row} .actions').textContent.includes('LDAP')")])
+                 f"document.querySelector('{row} .admin-user-tags').textContent.includes('LDAP')")])
     assert not r.get("failed"), r
     assert r["values"]["secretCleared"]
     assert not problems(r), problems(r)

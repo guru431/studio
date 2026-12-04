@@ -8,7 +8,7 @@ import { language, locale, message, tr } from './i18n.js';
  * account-security.js), «Уведомления» (push, ntfy), «Данные» (хранилище, выгрузка, удаление истории),
  * «Ввод и интернет» (голосовой ввод, ключ Exa). Прежние адреса (`other` — «Прочее», `dictation`) ведут
  * на новые (OLD_IDS). Справа — выбранный раздел: его
- * подключения карточками (имя, адрес, хвост ключа, «Обновить модели», меню «⋯»: изменить, профиль (в «Чате»,
+ * подключения карточками (имя, адрес, хвост ключа, «Модели», меню «⋯»: изменить, профиль (в «Чате»,
  * connection-profile.js), убрать из раздела, удалить подключение целиком), галочки моделей и одна модель по умолчанию (радио);
  * «+ Адрес для раздела» — уже заведённое подключение или новый адрес (у шлюзов srvllm и s06 — галочка «Добавить
  * во все разделы этого шлюза», отмечена, пока у учётки нет подключений). Галочка и радио сохраняются
@@ -1541,7 +1541,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
   const root = el('div', { class: 'settings' }, ...(download ? [download] : []), nav,
     el('div', { class: 'settings-pane' }, back, tabs.node, panel));
   const note = el('p', { class: 'status section-status', 'aria-live': 'polite' });
-  const found = new Map();        // `<раздел>:<подключение>` → найденные модели после «Обновить модели»
+  const found = new Map();        // `<раздел>:<подключение>` → модели, возвращённые API
   const checkErrors = new Map();  // подключение → отказ последней проверки (в блоке паспорта)
   const checking = new Set();     // подключения, которые проверяются сейчас
   const opened = new Set();       // `<раздел>:<подключение>` — паспорт раскрыт
@@ -1755,7 +1755,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
       search = el('input', { class: 'input model-search', type: 'search', placeholder: tr("Поиск модели"), 'aria-label': tr("Поиск модели") });
       search.addEventListener('input', () => {
         const q = search.value.trim().toLowerCase();
-        for (const li of box.children) li.hidden = !!q && !li.dataset.model.toLowerCase().includes(q);
+        for (const li of box.children) li.hidden = !!q && !`${li.dataset.model} ${label(li.dataset.model)}`.toLowerCase().includes(q);
       });
     }
     const actions = el('div', { class: 'link-actions', hidden: true },
@@ -1789,9 +1789,8 @@ export function settingsView(host, { sections: base, connections: connBase, sect
         onToggle: (open) => (open ? opened.add(key) : opened.delete(key)) }) : null;
     const checkButton = direct && !inherited ? button(tr("Проверить"), { class: 'btn btn-sm link-check', disabled: busy },
       () => runCheck(s, conn)) : null;
-    const refreshLabel = tr("Обновить модели");
-    const refreshButton = button(shared ? tr("Обновить") : refreshLabel,
-      { class: 'btn btn-sm link-refresh', 'aria-label': refreshLabel, title: refreshLabel }, () => refresh(s, conn));
+    const refreshButton = button(tr("Модели"), { class: 'btn btn-sm link-refresh',
+      title: tr("Загрузить список моделей") }, () => refresh(s, conn));
     let manual = null;
     if (!inherited && !conn.cleaner && !conn.routed) {
       const model = el('input', { class: 'input', name: 'model', maxlength: '200', autocomplete: 'off', required: true,
@@ -1831,7 +1830,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
       passport, inherited ? null : actions,
       inherited && conn.cleaner_locked ? el('p', { class: 'muted small link-cleaner-note' }, cleanerLocked()) : null, summary, search,
       names.length ? box : shared ? null : el('p', { class: 'muted small' }, inherited ? tr("Нет доступных моделей")
-        : tr("Нажмите «Обновить модели» и отметьте нужные")), manual);
+        : tr("Нажмите «Модели» и отметьте нужные")), manual);
   }
 
   async function addLink(s, cleaner = false) {

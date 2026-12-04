@@ -1,15 +1,11 @@
 import { locale, message, tr } from './i18n.js';
-/* Раздел «Панель» (#/admin, только администратору): пользователи, список разрешённых адресов и хранилище.
- *
- * Пользователи — таблица `#users` (логин, имя, админ, отключён, подключений) с действиями строки:
- * «Изменить» (логин и имя; себя тоже — тогда страница перезагружается за новым логином в меню),
- * «Подключения» (те же разделы, что в настройках пользователя), «Сбросить пароль», «Отключить» / «Включить»,
- * «Удалить» (окно с вводом логина). Себя отключить и удалить нельзя — эти кнопки у своей строки
- * выключены (сервер всё равно ответил бы 409). Чужую историю панель не показывает и не получает. */
+/* Администрирование (#/admin): учётки и доступ, подключения, настройки чата и хранилище. */
 import { api, loadMe, me } from './api.js';
 import { accessPicker, chatMcpBlock } from './mcp-settings.js';
 import { knowledgeAdminBlock } from './knowledge.js';
 import { ldapSettings } from './ldap-settings.js';
+import { icon } from './icons.js';
+import { menuItem, popupMenu } from './menu.js';
 import { roleDefaultsBlock } from './roles.js';
 import { skillDefaultsBlock } from './skills.js';
 import { NAMES } from './sections-meta.js';
@@ -18,15 +14,11 @@ import { momentText, queueText, settingsView, sizeText } from './settings.js';
 import { smtpDeliveryText } from './smtp-settings.js';
 import { button, el, field, openDialog, showError, words } from './ui.js';
 
-const COLUMNS = [['login', tr("Логин")], ['email', 'Email'], ['name', tr("Имя")], ['admin', tr("Админ")], ['disabled', tr("Отключён")],
-  ['activity', tr("Активность")], ['connections', tr("Подключений")], ['groups', tr("Группы")]];
+const COLUMNS = [['account', tr("Учётная запись")], ['activity', tr("Активность")],
+  ['groups', tr("Группы")], ['connections', tr("Подключения")]];
 const USER_ERRORS = { login: 'login', taken: 'login', name: 'name', short: 'password' };
 const ACTIVITY_POLL_MS = 15000;
 let stopActivity = null;
-
-function yesNo(value) {
-  return value ? tr("да") : tr("нет");
-}
 
 function activityCell(user) {
   const label = { working: tr("Активные задания"), recent: tr("Менее часа назад"),
@@ -44,10 +36,25 @@ function usersBlock(host) {
   const { signal } = controller;
   let version = 0, polling = false;
   let ldapConfigured = false;
+  const search = el('input', { class: 'input admin-user-search', type: 'search',
+    'aria-label': tr("Поиск по пользователям"), placeholder: tr("Поиск по пользователям") });
+  const empty = el('p', { class: 'muted small admin-users-empty', 'aria-live': 'polite', hidden: true });
   const note = el('p', { class: 'status error', id: 'admin-status', 'aria-live': 'polite' });
   const table = el('table', { class: 'users', id: 'users' },
     el('thead', {}, el('tr', {}, ...COLUMNS.map(([, title]) => el('th', { scope: 'col' }, title)),
       el('th', { scope: 'col' }, el('span', { class: 'sr' }, tr("Действия"))))), tbody);
+
+  function filterUsers() {
+    const query = search.value.trim().toLowerCase();
+    let visible = 0;
+    for (const row of tbody.rows) {
+      row.hidden = !row.dataset.search.includes(query);
+      if (!row.hidden) visible++;
+    }
+    empty.hidden = visible > 0;
+    empty.textContent = visible ? '' : tr("Пользователи не найдены");
+  }
+  search.addEventListener('input', filterUsers);
 
   async function reload() {
     const mine = ++version;
@@ -56,6 +63,7 @@ function usersBlock(host) {
       if (mine !== version || signal.aborted) return;
       ldapConfigured = ldap_configured;
       tbody.replaceChildren(...items.map(row));
+      filterUsers();
     } catch (err) {
       if (!signal.aborted && mine === version) fail(words(err));
     }
@@ -254,42 +262,59 @@ function usersBlock(host) {
 
   function row(user) {
     const self = user.id === me.id;
-    const values = { login: user.login, email: user.email || tr("Требует подтверждения"), name: user.name, admin: yesNo(user.is_admin), disabled: yesNo(user.disabled),
-      activity: activityCell(user), connections: String(user.connections), groups: (user.group_names || []).join(', ') || '—' };
-    return el('tr', { 'data-login': user.login, 'data-user-id': user.id, class: user.disabled ? 'off' : null },
-      ...COLUMNS.map(([key, title]) => el('td', { 'data-col': key, 'data-label': title }, values[key])),
-      el('td', { class: 'actions' }, el('div', { class: 'acts' },
-        button(tr("Изменить"), { class: 'btn btn-sm user-edit' }, () => edit(user)),
-        button(tr("Подключения"), { class: 'btn btn-sm user-conns' }, () => connections(user)),
-        user.cleaner_oidc_subject
-          ? button(tr("ID для Cleaner"), { class: 'btn btn-sm' }, () => {
-            const value = el('input', { class: 'input', readonly: true, value: user.cleaner_oidc_subject,
-              'aria-label': tr("ID для Cleaner") });
-            const copy = button(tr("Копировать"), { class: 'btn' }, async () => {
-              try { await navigator.clipboard.writeText(value.value); copy.textContent = tr("Скопировано"); }
-              catch { value.focus(); value.select(); }
-            });
-            openDialog(host, { id: 'cleaner-subject-dialog', title: tr("ID для Cleaner"), body: [value], actions: [copy] });
-          })
-          : null,
-        !self && !user.ldap && user.email && !user.disabled
-          ? button(tr("Отправить ссылку для нового пароля"), { class: 'btn btn-sm user-password-link' }, () => sendPasswordLink(user))
-          : null,
-        user.ldap ? el('span', { class: 'muted small' }, 'LDAP')
-          : button(tr("Сбросить пароль"), { class: 'btn btn-sm user-reset', disabled: self,
-            title: self ? tr("свой пароль — в «Настройках» → «Защита»") : null }, () => resetPassword(user)),
-        ldapConfigured && !user.ldap
-          ? button(tr("Привязать LDAP"), { class: 'btn btn-sm user-ldap' }, () => linkLdap(user)) : null,
-        button(user.disabled ? tr("Включить") : tr("Отключить"), { class: 'btn btn-sm user-toggle', disabled: self,
-          title: self ? tr("себя отключить нельзя") : null },
-        () => user.disabled ? act(api('PATCH', `/api/admin/users/${user.id}`, { disabled: false })) : disable(user)),
-        button(tr("Удалить"), { class: 'btn btn-sm btn-danger user-delete', disabled: self,
-          title: self ? tr("себя удалить нельзя") : null }, () => remove(user)))));
+    const groups = user.group_names || [];
+    const badge = (text, cls) => el('span', { class: `tag ${cls}` }, text);
+    const identity = el('div', { class: 'admin-user-identity' },
+      el('strong', {}, user.login),
+      user.name && user.name !== user.login ? el('span', {}, user.name) : null,
+      el('span', { class: 'muted' }, user.email || tr("Требует подтверждения")),
+      user.is_admin || user.ldap || user.disabled ? el('div', { class: 'admin-user-tags' },
+        user.is_admin ? badge(tr("Администратор"), 'user-admin-badge') : null,
+        user.ldap ? badge('LDAP', '') : null,
+        user.disabled ? badge(tr("Отключён"), 'user-disabled-badge') : null) : null);
+    const moreLabel = tr("Действия для {0}", user.login);
+    const more = button(icon('more'), { class: 'btn btn-sm user-more', 'aria-label': moreLabel, title: moreLabel });
+    const menu = el('div', { class: 'tr-formats admin-user-menu', role: 'menu', 'aria-label': moreLabel });
+    const popup = popupMenu(more, menu, { align: 'end' });
+    const item = (label, cls, action, attrs = {}) => menuItem(label, { attrs: { class: cls, ...attrs },
+      onSelect: () => { popup.close(true); action(); } });
+    menu.append(
+      ...(user.cleaner_oidc_subject ? [item(tr("ID для Cleaner"), '', () => cleanerId(user))] : []),
+      ...(!self && !user.ldap && user.email && !user.disabled
+        ? [item(tr("Отправить ссылку для нового пароля"), 'user-password-link', () => sendPasswordLink(user))] : []),
+      ...(!user.ldap ? [item(tr("Сбросить пароль"), 'user-reset', () => resetPassword(user), {
+        disabled: self, title: self ? tr("свой пароль — в «Настройках» → «Защита»") : null })] : []),
+      ...(ldapConfigured && !user.ldap ? [item(tr("Привязать LDAP"), 'user-ldap', () => linkLdap(user))] : []),
+      item(user.disabled ? tr("Включить") : tr("Отключить"), 'user-toggle',
+        () => user.disabled ? act(api('PATCH', `/api/admin/users/${user.id}`, { disabled: false })) : disable(user),
+        { disabled: self, title: self ? tr("себя отключить нельзя") : null }),
+      item(tr("Удалить"), 'btn-danger user-delete', () => remove(user),
+        { disabled: self, title: self ? tr("себя удалить нельзя") : null }));
+    const values = [identity, activityCell(user),
+      groups.length ? el('div', { class: 'admin-user-tags' }, ...groups.map(name => badge(name, ''))) : '—',
+      button(String(user.connections), { class: 'btn-link user-conns', 'aria-label': tr("Подключения: {0}", user.login) },
+        () => connections(user))];
+    return el('tr', { 'data-login': user.login, 'data-user-id': user.id, class: user.disabled ? 'off' : null,
+      'data-search': [user.login, user.name, user.email, ...groups].join(' ').toLowerCase() },
+    ...COLUMNS.map(([key, title], index) => el('td', { 'data-col': key, 'data-label': title }, values[index])),
+    el('td', { class: 'actions' }, el('div', { class: 'acts' },
+      button(tr("Изменить"), { class: 'btn btn-sm user-edit' }, () => edit(user)),
+      el('div', {}, more, menu))));
+  }
+
+  function cleanerId(user) {
+    const value = el('input', { class: 'input', readonly: true, value: user.cleaner_oidc_subject, 'aria-label': tr("ID для Cleaner") });
+    const copy = button(tr("Копировать"), { class: 'btn' }, async () => {
+      try { await navigator.clipboard.writeText(value.value); copy.textContent = tr("Скопировано"); }
+      catch { value.focus(); value.select(); }
+    });
+    openDialog(host, { id: 'cleaner-subject-dialog', title: tr("ID для Cleaner"), body: [value], actions: [copy] });
   }
 
   return {
-    el: el('section', { class: 'block' }, el('div', { class: 'block-head' }, el('h2', {}, tr("Пользователи"))),
-      el('div', { class: 'table-wrap' }, table), note),
+    el: el('section', { class: 'block admin-users' },
+      el('div', { class: 'block-head' }, el('h2', {}, tr("Пользователи")), search),
+      table, empty, note),
     reload,
     stop: () => { clearInterval(timer); controller.abort(); },
   };
@@ -1021,7 +1046,7 @@ export function mount(view, ctx) {
     ctx.navigate('chat');
     return;
   }
-  const root = el('div', { class: 'page wide' });
+  const root = el('div', { class: 'page wide admin-page' });
   const users = usersBlock(root);
   stopActivity = users.stop;
   const invitations = invitationsBlock(root);
@@ -1030,11 +1055,23 @@ export function mount(view, ctx) {
   const storage = storageBlock();
   const chatSettings = chatSettingsBlock();
   const groups = groupsBlock(root, users.reload);
-  root.append(invitations.el);
-  if (!me.ldap) root.append(ldapSettings(users.reload));
-  root.append(users.el, allow.el, cleaner.el, groups.el, sharedModelsBlock(root), chatSettings.el,
-    chatMcpBlock({ admin: true }), knowledgeAdminBlock(root), roleDefaultsBlock(), skillDefaultsBlock(), storage.el);
-  view.append(el('header', { class: 'head' }, el('h1', {}, NAMES.admin)), root);
+  const areas = [
+    ['accounts', tr("Пользователи и доступ"), users.el, invitations.el, groups.el, !me.ldap ? ldapSettings(users.reload) : null],
+    ['connections', tr("Модели и подключения"), sharedModelsBlock(root), chatMcpBlock({ admin: true }), allow.el, cleaner.el],
+    ['chat', tr("Настройки чата"), chatSettings.el, roleDefaultsBlock(), skillDefaultsBlock(), knowledgeAdminBlock(root)],
+    ['storage', tr("Хранилище и копии"), storage.el],
+  ];
+  const nav = el('nav', { class: 'admin-nav', 'aria-label': tr("Разделы администрирования") });
+  root.append(nav);
+  for (const [id, title, ...blocks] of areas) {
+    const heading = el('h2', { id: `admin-area-${id}`, tabindex: '-1' }, title);
+    root.append(el('section', { class: 'admin-area', 'aria-labelledby': heading.id }, heading, ...blocks));
+    nav.append(button(title, { class: 'btn btn-sm', 'aria-controls': heading.id }, () => {
+      heading.focus({ preventScroll: true });
+      heading.scrollIntoView({ block: 'start' });
+    }));
+  }
+  view.append(el('header', { class: 'head admin-head' }, el('h1', {}, NAMES.admin)), root);
   users.reload();
   groups.reload();
   invitations.reload();

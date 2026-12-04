@@ -85,13 +85,13 @@ def test_remapping_a_chat_alias_requires_fresh_transcript_consent(studio, fake_a
 
 def test_schema_upgrade_preserves_selections_and_moves_old_routes_into_data(env):
     with closing(db.connect(env.db_path)) as connection:
-        connection.executescript(db.SCHEMA.removesuffix(db.MODEL_OPTIONS_93) + "PRAGMA user_version=92;")
+        connection.executescript(db.SCHEMA.removesuffix(db.MODEL_OPTIONS_93 + db.MCP_SECTION_MODELS_94) + "PRAGMA user_version=92;")
         connection.execute("INSERT INTO connections(id,name,kind,base_url,token_enc,sections,created,s06,server_only)"
                            " VALUES(1,'Existing API','openai',?,x'1234','[\"chat\"]',0,1,1)", (GATEWAY_URL,))
         connection.execute("INSERT INTO section_links(user_id,section,connection_id,models,created)"
                            " VALUES(NULL,'chat',1,?,0)", ('["qwen-27b"]',))
         db.migrate(connection)
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 93
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == db.VERSION
         assert connection.execute("SELECT models FROM section_links").fetchone()[0] == '["qwen-27b"]'
         options = json.loads(connection.execute("SELECT model_options FROM connections").fetchone()[0])
         assert options["chat"]["qwen-27b"]["local"] is True

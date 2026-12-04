@@ -84,7 +84,7 @@
   настроенном Cleaner или уже включённый). У routed `sections.accepts` — только `sections.CLEANER`. Принудительный
   режим в остальных разделах — `cleaner_route.refuse_forced` в `sections.resolve` (все входы разделов, 409
   `cleaner_forced`) и `sections.check_link` (новая связь внешнего подключения вне чата и перевода). Через Cleaner
-  идут и «Обновить модели» (`connections.fetch_models` → `cleaner_route.models`), «Проверить» (`checks._check_routed`:
+  идут и «Модели» (`connections.fetch_models` → `cleaner_route.models`), «Проверить» (`checks._check_routed`:
   строки `/agent/openai/v1/models` и `/agent/openai/v1/cleaner/check`), «Пробный ответ» (свой контекст, ресурс
   `probe`) и «Перевод» (`translate._remote`: один контекст на запись; `translate_text.ContextLost` — контекст забыт,
   «Продолжить» создаёт новый). Предохранитель `upstream._cleaner_only` в `upstream._prepare`, `upstream.fetch_certificate`
@@ -104,12 +104,12 @@
   Пробы через сервер (`POST …/check`) — только `GET` через `upstream`: srvllm — `/v1/models` и
   `/slot/models`, openai — `models_url` и он же без ключа (`upstream.request(keyless=True)`),
   OpenRouter — `…/key`; ни генерации, ни release, ни `GET /slot/videos` (сторожит `test_checks.py`).
-  `context_length` модели в паспорте и в «Обновить модели» — `connections.context_size`: `context_length`,
+  `context_length` модели в паспорте и в списке «Модели» — `connections.context_size`: `context_length`,
   `max_model_len` (vLLM) или `max_input_tokens` (LiteLLM), первое целое больше нуля.
   Прямое проверяет браузер (`passport.js`) → `PUT …/passport` (`source: browser`, пределы формы,
   возможности выводит сервер). «Пробный ответ» (`POST …/probe`) — единственная тратящая проба, у
   srvllm его нет. Адрес, убранный из списка, — `connections.dropped` (не прямое): «Проверить» и
-  «Обновить модели» говорят это словами; `UpstreamRefused.reason` различает `unlisted`, `internal`,
+  «Модели» говорят это словами; `UpstreamRefused.reason` различает `unlisted`, `internal`,
   `changed`.
 - Профиль подключения (`profiles`, шаг схемы 57, спека 2026-11-21-studio-source-foundation-design §2) — таблица
   `connection_profiles` по id подключения (удаление подключения уносит профиль триггером): системный текст до

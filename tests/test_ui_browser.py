@@ -784,7 +784,7 @@ def test_friend_sees_no_owner_history(browser, live):
         *go("admin"), ("wait", "document.querySelector('#user-add') && document.querySelector('#users tbody tr')"),
         ("eval", "head", "[...document.querySelectorAll('#users thead th')].map(t => t.textContent)"),
         ("wait", "document.querySelector('#users tr[data-login=friend]')"),
-        ("eval", "row", "[...document.querySelectorAll('#users tr[data-login=friend] td')].slice(0, 7).map(t => t.textContent)"),
+        ("eval", "row", "[...document.querySelectorAll('#users tr[data-login=friend] td[data-col]')].map(t => t.textContent)"),
         ("eval", "overflow", f"!({NO_OVERFLOW})"),
         ("click", "#avatar"), ("click", "#menu-logout"),
         ("wait", "location.pathname === '/login' && document.querySelector('#login')"),
@@ -794,8 +794,9 @@ def test_friend_sees_no_owner_history(browser, live):
     assert not r.get("failed"), r
     v = r["values"]
     assert v["made"] is True and v["owner"][0] >= 1 and v["owner"][1] >= 1
-    assert v["head"][:7] == ["Логин", "Email", "Имя", "Админ", "Отключён", "Активность", "Подключений"]
-    assert v["row"] == ["friend", "friend@example.com", "friend", "нет", "нет", "Нет данных об активности", "0"]
+    assert v["head"] == ["Учётная запись", "Активность", "Группы", "Подключения", "Действия"]
+    assert v["row"] == ["friendfriend@example.com", "Нет данных об активности", "—", "0"]
+    assert not v["overflow"]
     assert v["friend"] == [0, 0] and v["menuAdmin"] is True
     assert not problems(r), problems(r)
 
@@ -805,6 +806,8 @@ def test_admin_renames_a_user_in_the_panel(browser, live):
     dialog = "#user-edit-dialog"
     r = browser.drive(live.url + "/", [*signin("chief"), ("wait", READY), *go("admin"),
         ("wait", "document.querySelector('tr[data-login=olduser] .user-edit')"),
+        ("type", ".admin-user-search", "olduser@example.com"),
+        ("wait", "document.querySelector('tr[data-login=chief]').hidden && !document.querySelector('tr[data-login=olduser]').hidden"),
         ("eval", "activity", "!!document.querySelector('tr[data-login=chief] [data-activity=recent]') && "
          "document.querySelector('tr[data-login=chief] .user-activity time')?.dateTime"),
         ("click", "tr[data-login=olduser] .user-edit"), ("wait", is_open(dialog)),
@@ -820,7 +823,7 @@ def test_admin_grants_and_revokes_admin_rights_in_the_edit_dialog(browser, live,
     chief, mate = f"boss{width}", f"aide{width}"
     live.add_user(chief, is_admin=True); live.add_user(mate)
     dialog, row = "#user-edit-dialog", f"#users tr[data-login={mate}]"
-    admin_cell = f"document.querySelector('{row} td[data-col=admin]').textContent"
+    admin_badge = f"document.querySelector('{row} .user-admin-badge')"
     r = browser.drive(live.url + "/", [*signin(chief), ("wait", READY), *go("admin"),
         ("wait", f"document.querySelector('{row} .user-edit')"),
         ("click", f"#users tr[data-login={chief}] .user-edit"), ("wait", is_open(dialog)),
@@ -832,10 +835,10 @@ def test_admin_grants_and_revokes_admin_rights_in_the_edit_dialog(browser, live,
                            " document.querySelector('#user-edit-admin').disabled]"),
         ("eval", "fits", NO_OVERFLOW),
         ("click", "#user-edit-admin"), ("click", "#user-edit-save"),
-        ("wait", f"!{is_open(dialog)} && {admin_cell} === 'да'"),
+        ("wait", f"!{is_open(dialog)} && {admin_badge}"),
         ("click", f"{row} .user-edit"), ("wait", is_open(dialog)),
         ("click", "#user-edit-admin"), ("click", "#user-edit-save"),
-        ("wait", f"!{is_open(dialog)} && {admin_cell} === 'нет'")], width=width, mobile=width == 320)
+        ("wait", f"!{is_open(dialog)} && !{admin_badge}")], width=width, mobile=width == 320)
     assert not r.get("failed"), r
     v = r["values"]
     assert v["selfLocked"] == [True, True] and v["before"] == [False, False] and v["fits"]
@@ -865,24 +868,32 @@ def test_admin_manages_users_connections_and_the_allowlist(browser, live, width)
         ("eval", "pathError", "document.querySelector('#link-dialog .error[data-for=base_url]').textContent"),
         set_value("#link-dialog [name=base_url]", GATEWAY_URL), ("click", "#link-save"),
         ("wait", "document.querySelector('#user-conns-dialog .link')"),
+        ("eval", "modelButton", "document.querySelector('#user-conns-dialog .link-refresh').textContent"),
+        ("click", "#user-conns-dialog .link-refresh"),
+        ("wait", "document.querySelector('#user-conns-dialog input.model-check[value=local-gemma-abl]')"),
+        ("click", "#user-conns-dialog input.model-check[value=local-gemma-abl]"),
+        ("wait", "document.querySelector('#user-conns-dialog .model-default[value=local-gemma-abl]:not([disabled])')"),
         ("eval", "conn", "[document.querySelector('#user-conns-dialog .link-hint .tag').textContent,"
-                         " [...document.querySelectorAll('#user-conns-dialog input.model-check')].map(c => c.value)]"),
+                         " [...document.querySelectorAll('#user-conns-dialog input.model-check:checked')].map(c => c.value)]"),
         # паспорт и проверка чужих подключений панели не даны
         ("eval", "noCheck", "!document.querySelector('#user-conns-dialog .link-check, #user-conns-dialog .passport,"
                             " #user-conns-dialog .model-probe')"),
         ("click", "#user-conns-dialog .dialog-close"), ("wait", "!" + is_open("#user-conns-dialog")),
         ("wait", f"document.querySelector('{rid} td[data-col=connections]').textContent === '1'"),
         # сброс пароля, отключение
+        ("click", f"{rid} .user-more"),
         ("click", f"{rid} .user-reset"), ("wait", is_open("#reset-dialog")),
         ("type", "#reset-dialog [name=password]", "brand-new-pass"), ("click", "#reset-save"),
         ("wait", "!" + is_open("#reset-dialog")),
+        ("click", f"{rid} .user-more"),
         ("click", f"{rid} .user-toggle"), ("wait", is_open("#disable-dialog")),   # отключение — с подтверждением
         ("click", "#disable-confirm"), ("wait", "!" + is_open("#disable-dialog")),
-        ("wait", f"document.querySelector('{rid} td[data-col=disabled]').textContent === 'да'"),
+        ("wait", f"document.querySelector('{rid} .user-disabled-badge')"),
         ("eval", "toggle", f"document.querySelector('{rid} .user-toggle').textContent"),
         ("eval", "selfDelete", "document.querySelector('#users tr[data-login=owner] .user-delete').disabled"),
         ("eval", "selfReset", "document.querySelector('#users tr[data-login=owner] .user-reset').disabled"),
         # удаление — только с логином
+        ("click", f"{rid} .user-more"),
         ("click", f"{rid} .user-delete"), ("wait", is_open("#delete-dialog")),
         ("eval", "deleteLocked", "document.querySelector('#delete-confirm').disabled"),
         ("type", "#delete-dialog [name=confirm]", login),
@@ -912,6 +923,7 @@ def test_admin_manages_users_connections_and_the_allowlist(browser, live, width)
     assert not r.get("failed"), r
     v = r["values"]
     assert v["tokenType"] == "password"
+    assert v["modelButton"] == "Модели"
     assert v["pathError"] == "Адрес через сервер — без пути"
     assert v["conn"] == ["через сервер", ["local-gemma-abl"]] and v["noCheck"]
     assert v["toggle"] == "Включить" and v["selfDelete"] is True and v["deleteLocked"] is True

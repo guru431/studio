@@ -2,6 +2,7 @@
 `#chat-mcp-dialog` — общий сервер включён по умолчанию, инструменты с метками, инструмент «с подтверждением»
 включён, как остальные (вызов ждёт «Запустить» в чате); политика инструментов общего MCP в окне «Доступ» панели администратора."""
 import json
+from contextlib import closing
 
 import httpx
 import pytest
@@ -12,6 +13,7 @@ import mcp_client
 from test_ui_speech_read import answer_chat
 from test_mcp import TOKEN as MCP_KEY
 from test_mcp_dialog import HOST, server, tool
+from test_mcp_sections import service
 from test_ui_browser import (ANSWERED, API, NO_OVERFLOW, READY, add_gateway, browser, go, is_open, live, open_new_chat,  # noqa: F401
                              problems, set_value, signin)
 
@@ -42,6 +44,47 @@ TOOLS = [tool("lookup", title="Поиск по базе"),
          tool("video_translate", _meta={"studio/confirm": True})]
 TOGGLE = "document.querySelector('#mcp-toggle')"
 DIALOG = "#chat-mcp-dialog"
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_admin_selects_models_for_a_shared_mcp_source(browser, live, width, monkeypatch):
+    service(live.gw, catalogs=True, monkeypatch=monkeypatch)
+    with closing(admin_client(live)) as client:
+        made = client.post("/api/admin/shared/mcp", json={"name": "Model catalog", "url": HOST + "/mcp", "token": MCP_KEY})
+        assert made.status_code == 201, made.text
+        sid = made.json()["id"]
+        row = f'#admin-shared-mcp [data-mcp-id="{sid}"]'
+        dialog = "#mcp-models-dialog"
+        try:
+            result = browser.drive(live.url + "/", [*signin(), ("wait", READY), *go("admin"),
+            ("wait", f"document.querySelector('{row} .mcp-models')"),
+            ("click", f"{row} .mcp-models"), ("wait", is_open(dialog)),
+            ("wait", "document.querySelector('#mcp-model-section').value === 'chat'"),
+            ("click", "#mcp-model-all"),
+            ("click", f"{dialog} input[value=chat-a]"),
+            ("click", "#mcp-model-save"),
+            ("wait", f"document.querySelector('{dialog} .status').textContent === 'Модели сохранены'"),
+            ("eval", "fits", NO_OVERFLOW),
+            ("click", f"{dialog} .dialog-close"),
+            ("click", f"{row} .mcp-models"),
+            ("wait", f"document.querySelector('{dialog} input[value=chat-b]')?.checked"),
+            ("eval", "saved", f"!document.querySelector('{dialog} input[value=chat-a]').checked"),
+            ("click", f"{dialog} .dialog-close"),
+            ("eval", "chat", f"""(async () => {{
+              const chat = await {API}.api('POST', '/api/chats', {{ mcp_model_sid: {sid}, model: 'chat-b' }});
+              location.hash = '#/chat/' + chat.id;
+              return chat.id;
+            }})()"""),
+            ("wait", "document.querySelector('#model-chip .chip-name')?.textContent === 'chat-b'"),
+            ("click", "#model-chip"),
+            ("wait", "document.querySelector('#model-menu .model-option[data-model=chat-b]')"),
+            ("eval", "filtered", "!document.querySelector('#model-menu .model-option[data-model=chat-a]')"),
+            ], width=width, mobile=width == 320)
+        finally:
+            client.delete(f"/api/admin/shared/mcp/{sid}")
+    assert not result.get("failed"), result
+    assert all(result["values"][key] for key in ("fits", "saved", "filtered"))
+    assert not problems(result), problems(result)
 
 
 def admin_client(live) -> httpx.Client:
