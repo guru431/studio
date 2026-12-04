@@ -327,8 +327,10 @@ function chatsOf(p, fresh = false, passive = false) {
     const headers = { ...(refresh ? { 'x-studio-refresh': 'true' } : {}), ...(passive ? { 'x-studio-passive': '1' } : {}) };
     const promise = api('GET', `${base(p.aid, p.pid)}/chats`, undefined, { headers }).then((out) => {
       if (p.listing === promise) {
-        p.items = out.complete === false
-          ? [...out.items, ...p.items.filter((old) => !out.items.some((item) => item.chat === old.chat))] : out.items;
+        const received = new Set(out.items.map((item) => item.chat));
+        p.items = out.items.map((item) => item.unknown ? { ...item, title: p.info.get(item.chat)?.title } : item);
+        if (out.complete === false) p.items.push(...[...p.info.values()].filter((old) => !received.has(old.chat))
+          .map((old) => ({ ...old, empty: false, unknown: true })));
         p.loaded = true;
         p.complete = out.complete !== false;
         p.info = new Map(p.items.map((c) => [c.chat, c]));

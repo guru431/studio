@@ -16,7 +16,7 @@ import upstream
 from historical_schema import install_schema
 
 #: номер последнего шага схемы — точная проверка `db.VERSION`; перенумерация шага при слиянии меняет только его
-SCHEMA_VERSION = 96
+SCHEMA_VERSION = 97
 
 
 @pytest.fixture
@@ -374,7 +374,7 @@ def test_step_58_adds_pause_trash_links_knowledge_and_previous_writer_works():
         assert "protected" in columns("mcp_servers") and "protected_used" in columns("chats")
         assert "language" in columns("transcripts") and "language" in columns("speeches")
         assert columns("file_links") == {"id", "token_hash", "user_id", "server_id", "stamp", "path_enc", "name_enc",
-                                         "size", "mtime", "created", "expires", "revoked"}
+                                         "size", "mtime", "created", "expires", "revoked", "content_digest"}
         assert conn.execute("SELECT deleted, protected_used FROM chats").fetchone()[:] == (None, 0)
 
         # прежний код: вставки своим списком столбцов

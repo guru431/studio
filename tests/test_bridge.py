@@ -94,7 +94,7 @@ def test_hello_brings_the_agent_online(studio):
         ws.send_json(HELLO)
         assert ws.receive_json() == {"t": "welcome", "agent_id": aid, "name": "Рабочий ПК", "login": "owner",
                                      "studio_version": release.VERSION, "completions": True, "pending_asks": True,
-                              "open_asks": True}
+                                     "open_asks": True, "completion_turn": True}
         [item] = agents(studio)
         assert {k: item[k] for k in ("online", "has_pin", "cc_version", "projects_root", "models", "efforts",
                                      "last_seen")} == {
@@ -433,7 +433,7 @@ def test_lock_and_unlock_preserve_computer_pin_but_block_access_while_locked(stu
     session = bridge.tag(security.digest(studio.c.cookies[auth.COOKIE]))
     assert link.sent == [{"t": "welcome", "agent_id": aid, "name": "Рабочий ПК", "login": "owner",
                           "studio_version": release.VERSION, "completions": True, "pending_asks": True,
-                              "open_asks": True}]
+                          "open_asks": True, "completion_turn": True}]
 
     def closes():
         settle(studio)
@@ -614,7 +614,7 @@ def test_welcome_carries_login(studio):
     link = connect(studio, aid, FakeMachine())
     assert link.sent == [{"t": "welcome", "agent_id": aid, "name": "Ноутбук", "login": "friend",
                           "studio_version": release.VERSION, "completions": True, "pending_asks": True,
-                              "open_asks": True}]
+                          "open_asks": True, "completion_turn": True}]
 
 
 def test_hanging_close_holds_neither_the_new_link_nor_the_revoke(studio, monkeypatch):

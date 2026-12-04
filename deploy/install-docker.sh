@@ -44,12 +44,18 @@ if [ "$SECRET" = 1 ]; then
         echo 'studio: invalid data key' >&2; exit 1;
     }
     # Explicit --new-secret is the only path that rotates an existing key.
-    (umask 077; printf '%s\n' "$line" > /etc/studio/studio.env.next)
-    if [ -f /etc/studio/studio.env ]; then
-        grep -E '^STUDIO_CLEANER_(CA|OIDC_REDIRECT_URI|OIDC_CLIENT_SECRET|OIDC_SIGNING_KEY)=' \
-            /etc/studio/studio.env >> /etc/studio/studio.env.next || true
+    next=$(mktemp /etc/studio/.studio.env.XXXXXX)
+    if printf '%s\n' "$line" > "$next" && {
+        if [ -f /etc/studio/studio.env ]; then
+            sed -E '/^[[:space:]]*(export[[:space:]]+)?STUDIO_DATA_KEY[[:space:]]*=/d' /etc/studio/studio.env
+        fi
+    } >> "$next"; then
+        mv -f "$next" /etc/studio/studio.env
+    else
+        rm -f "$next"
+        echo 'studio: could not preserve the current environment' >&2
+        exit 1
     fi
-    mv /etc/studio/studio.env.next /etc/studio/studio.env
 fi
 grep -qE '^STUDIO_DATA_KEY=[A-Za-z0-9_-]{43}=$' /etc/studio/studio.env
 install -d -o 10001 -g 10001 -m 0700 /var/lib/studio
@@ -66,7 +72,8 @@ for file in studio-agent.zip studio-agent-setup.exe studio-agent-setup.pkg studi
 done
 version=$(sed -nE 's/^VERSION = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$NEW/app/release.py")
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'studio: invalid application version' >&2; exit 1; }
-image="arcane.local/studio:$version-$REVISION"
+build_id=$(date -u +%Y%m%dT%H%M%S)-$(basename "$NEW" | sha256sum | cut -c1-12)
+image="arcane.local/studio:$version-$REVISION-$build_id"
 # --pull: a newer base image (Debian and Python patches) replaces the cached one. REFRESH: the
 # first build of each ISO week reinstalls apt packages. --refresh-base: rebuild every layer now.
 build=(docker build --pull --build-arg "STUDIO_VERSION=$version" --build-arg "STUDIO_REVISION=$REVISION" --build-arg "REFRESH=$(date -u +%G-W%V)")
@@ -79,33 +86,28 @@ esac
 if [ "$REFRESH_BASE" = 1 ]; then build+=(--no-cache); fi
 "${build[@]}" -t "$image" -f "$NEW/deploy/docker/Dockerfile" "$NEW"
 printf '\nSTUDIO_IMAGE=%s\n' "$image" >> "$NEW/deploy/docker/host.conf"
-docker compose --env-file "$NEW/deploy/docker/host.conf" -f "$NEW/deploy/docker/compose.yaml" config --quiet
+incoming=(docker compose --env-file "$NEW/deploy/docker/host.conf" -f "$NEW/deploy/docker/compose.yaml")
+"${incoming[@]}" config --quiet
 if [ "$PREPARE" = 1 ]; then
     printf 'studio: image %s prepared; application was not started\n' "$REVISION"
     exit 0
 fi
 
-# A schema step runs on the new image's first start and may rewrite data. Before switching, the running
-# release takes a consistent copy of the database (manage.py backup: lock, share, retention).
-schema=$(sed -nE 's/^VERSION = ([0-9]+)$/\1/p' "$NEW/app/db.py")
-[[ $schema =~ ^[0-9]+$ ]] || { echo 'studio: invalid schema version' >&2; exit 1; }
-running=(docker compose --env-file "$R/current/deploy/docker/host.conf" -f "$R/current/deploy/docker/compose.yaml")
-if [ -f "$R/current/deploy/docker/compose.yaml" ] && [ -n "$("${running[@]}" ps --status running --quiet web)" ]; then
-    database=$("${running[@]}" exec -T web python -c 'import os, sqlite3; print(sqlite3.connect("file:" + os.environ["STUDIO_DB"] + "?mode=ro", uri=True).execute("PRAGMA user_version").fetchone()[0])') || database=
-    [[ $database =~ ^[0-9]+$ ]] || { echo 'studio: cannot read the database schema version' >&2; exit 1; }
-    if [ "$schema" -gt "$database" ]; then
-        "${running[@]}" exec -T web python /opt/studio/app/manage.py backup || {
-            echo 'studio: backup before the schema change failed; the running release was kept' >&2; exit 1;
-        }
-    fi
-fi
+# A one-off command checks the actual mounted database even if the old web is stopped.
+"${incoming[@]}" run --rm --no-deps -T --entrypoint python web /opt/studio/app/manage.py migration-backup || {
+    echo 'studio: backup before the schema change failed; the previous release was kept' >&2; exit 1;
+}
 
-release="$R/releases/$REVISION-$(date -u +%Y%m%dT%H%M%S)"
+release="$R/releases/$REVISION-$build_id"
 previous=
 if [ -L "$R/current" ]; then previous=$(readlink -f "$R/current" || true); fi
 # Without this check a missing current resolved to its own path and a failed first start linked
 # current to itself.
 [ -d "$previous" ] || previous=
+if [ -n "$previous" ]; then
+    previous_image=$(sed -n 's/^STUDIO_IMAGE=//p' "$previous/deploy/docker/host.conf")
+    previous_id=$(docker image inspect --format '{{.Id}}' "$previous_image")
+fi
 mv "$NEW" "$release"
 ln -s "$release" "$R/.current-next"
 mv -Tf "$R/.current-next" "$R/current"
@@ -116,6 +118,10 @@ if ! "${compose[@]}" up -d --no-build --wait --wait-timeout 90; then
         ln -s "$previous" "$R/.current-next"
         mv -Tf "$R/.current-next" "$R/current"
         "${compose[@]}" up -d --no-build --wait --wait-timeout 90
+        restored_web=$("${compose[@]}" ps --status running --quiet web)
+        [ "$(docker inspect --format '{{.Image}}' "$restored_web")" = "$previous_id" ] || {
+            echo 'studio: rollback image verification failed' >&2; exit 1;
+        }
         echo 'studio: previous image restored; database retained' >&2
     else
         "${compose[@]}" stop --timeout 20
@@ -148,7 +154,7 @@ prune_releases() {
         dir="$R/$name"
         if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then continue; fi
         image=$(sed -n 's/^STUDIO_IMAGE=//p' "$dir/deploy/docker/host.conf") || return 1
-        [[ $image =~ ^(arcane\.local/)?studio:([0-9]+\.[0-9]+\.[0-9]+-)?[a-f0-9]{40}$ ]] || return 1
+        [[ $image =~ ^(arcane\.local/)?studio:([0-9]+\.[0-9]+\.[0-9]+-)?[a-f0-9]{40}(-[0-9]{8}T[0-9]{6}-[a-f0-9]{12})?$ ]] || return 1
         kept+=("$image")
     done
     [ "${#kept[@]}" -gt 0 ] || return 1
@@ -156,7 +162,7 @@ prune_releases() {
         --format '{{.Repository}}:{{.Tag}}') || return 1
     for dir in "$R"/releases/*; do
         name=${dir##*/}
-        [[ $name =~ ^[a-f0-9]{40}-[0-9]{8}T[0-9]{6}$ ]] || continue
+        [[ $name =~ ^[a-f0-9]{40}-[0-9]{8}T[0-9]{6}(-[0-9a-f]{12})?$ ]] || continue
         if [ ! -d "$dir" ] || [ -L "$dir" ] || [ "$dir" -ef "$R/current" ] || [ "$dir" -ef "$R/previous" ]; then continue; fi
         if rm -rf -- "$dir"; then removed=$((removed + 1)); else status=1; fi
     done

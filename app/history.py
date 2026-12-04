@@ -1,6 +1,5 @@
 """Вся история пользователя: чаты с сообщениями, вложения, картинки, ролики, расшифровки, голоса,
 озвучки, отметки чатов и рабочее место Claude Code, личная память и личные базы знаний «Чата» и файлы media."""
-import asyncio
 import logging
 
 import chat
@@ -35,34 +34,23 @@ async def _stop_user(user_id: int) -> None:
     await speeches.stop_user(user_id)
 
 
-async def delete_all(user_id: int) -> int:
+async def delete_all(user_id: int, *, authorize=None) -> int:
     """Закрыть поколение создания: начатые запросы и фоновые задачи не смогут
     вернуть историю после очистки, новые не смогут писать до её окончания."""
     with operations.barrier(user_id):
-        return await _delete_all(user_id)
+        return await _delete_all(user_id, authorize=authorize)
 
 
-async def _delete_all(user_id: int) -> int:
-    """Идущее останавливается, затем удаляются файлы (в потоке), затем строки.
-    Файл, который не удалился, удаление строк не останавливает
-    (иначе история застряла бы в базе из-за одного битого файла): его путь уходит в очередь удаления
-    той же транзакцией, что и строки, и доудалится, когда шара вернётся. Сначала — проход очереди
-    пользователя: оставшееся от прежних удалений. Итог — сколько его файлов ещё ждут в очереди."""
-    await stop_user(user_id)
-    await media.purge(user_id)
-    tried: set[str] = set()
-    failed = []
-    while rows := [(r["id"], r["rel_path"]) for r in
-                   state.DB.execute("SELECT id, rel_path FROM media WHERE user_id = ?", (user_id,))
-                   if r["id"] not in tried]:
-        failed += await asyncio.to_thread(media.remove_files, rows)
-        tried.update(media_id for media_id, _ in rows)
-    if failed:
-        log.warning("история пользователя %d: не удалилось файлов media — %d, ждут в очереди", user_id, len(failed))
-    images.forget_user(user_id)                   # и задания, начатые, пока удалялись файлы
+async def _delete_all(user_id: int, *, authorize=None) -> int:
+    """Фиксирует удаление истории и очередь файлов вместе, затем обрабатывает очередь."""
+    if authorize is not None:
+        authorize()
+    await _stop_user(user_id)
+    if authorize is not None:
+        authorize()
     state.DB.execute("BEGIN")
     try:
-        media.queue(user_id, failed)
+        media.queue(user_id, state.DB.execute("SELECT id, rel_path FROM media WHERE user_id = ?", (user_id,)))
         state.DB.execute("DELETE FROM attachments WHERE user_id = ?", (user_id,))
         state.DB.execute("DELETE FROM chats WHERE user_id = ?", (user_id,))      # сообщения — каскадом
         state.DB.execute("DELETE FROM cleaner_contexts WHERE resource = 'manual' AND user_id = ?", (user_id,))
@@ -90,13 +78,6 @@ async def _delete_all(user_id: int) -> int:
     except BaseException:
         state.DB.execute("ROLLBACK")
         raise
-    # и ответ хода без фото, начатого, пока удалялись файлы: его диалога уже нет, а модель держала бы
-    # карту до конца ответа, который некуда сохранить; и раннеры «Перевода» и «Сканов»: задание, попавшее в очередь
-    # мимо барьера, слало бы куски стёртой записи модели (у «Сканов» — только живой раннер: release фоном второй
-    # раз не нужен)
-    await chat.stop_user(user_id)
-    await translate.stop_user(user_id)
-    if user_id in ocr.RUNNERS:
-        await ocr.stop_user(user_id)
+    await media.purge(user_id)
     log.info("история пользователя %d удалена", user_id)
     return media.pending(user_id)

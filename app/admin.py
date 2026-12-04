@@ -345,10 +345,10 @@ async def patch_user(uid: int, body: UserPatch, admin: auth.User, *, request: Re
             raise HTTPException(503, {"code": "ldap_unavailable", "message": "Каталог LDAP временно недоступен"}) from None
         if guid not in allowed:
             raise HTTPException(409, {"code": "ldap_user", "message": "Учётная запись AD с доступом к Studio не найдена"})
-        if request is not None:
-            auth.recheck(request)
-            admin = auth.require_admin(request)
         operations.check(uid, allow_disabled=True)
+    if request is not None:
+        auth.recheck(request)
+        admin = auth.require_admin(request)
     with operations.barrier(uid) if body.disabled else nullcontext():
         return await _apply_user_patch(uid, body, admin, changes)
 

@@ -1049,7 +1049,7 @@ def test_restart_does_not_repeat_an_image_whose_model_left_the_section(studio):
     studio.c.__exit__(None, None, None)
     studio.c.__enter__()
     body = studio.c.get(f"/api/images/{'a' * 32}").json()
-    assert (body["state"], body["detail"]) == ("error", images.INTERRUPTED) and not studio.gw.generations
+    assert (body["state"], body["detail"]) == ("error", images.ROUTE_CHANGED) and not studio.gw.generations
 
 
 def test_running_image_cannot_be_deleted_and_done_one_can(studio, env, unlinks):
@@ -1310,10 +1310,11 @@ def test_restart_repeats_a_brush_edit_with_its_source_and_mask(studio):
 def test_a_repeat_cancelled_before_it_starts_sends_nothing(studio):
     add_gateway(studio)
     uid = state.DB.execute("SELECT id FROM users WHERE login = 'owner'").fetchone()[0]
+    conn, model = images.sections.resolve(uid, "photo", None, "flux")
     for key, created in (("a", T0), ("b", T0 - 1)):
-        state.DB.execute("INSERT INTO images(id, user_id, kind, model, prompt, size, seed, state, detail, created)"
-                         " VALUES (?, ?, 'generation', 'flux', 'p', '1024x1024', 1, 'queued', 'x', ?)",
-                         (key * 32, uid, created))
+        state.DB.execute("INSERT INTO images(id, user_id, kind, model, prompt, size, seed, state, detail, created, route)"
+                         " VALUES (?, ?, 'generation', 'flux', 'p', '1024x1024', 1, 'queued', 'x', ?, ?)",
+                         (key * 32, uid, created, images._route(conn, model)))
     studio.gw.hold = True
     studio.c.__exit__(None, None, None)
     studio.c.__enter__()

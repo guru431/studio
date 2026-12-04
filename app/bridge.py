@@ -170,8 +170,9 @@ INITIATORS_MAX = 10_000
 #: (agent_id, chat) → запрос последнего хода владельца в чате (`owner_turn`; ход участника — отметка `_MemberTurn`):
 #: после успешного `done` той же сессией идёт синхронизация зеркала (`project_mirrors.after_turn`). Очередь моста —
 #: часть того же хода: решает тот, кто ход начал. Только память
-TURN_REQUESTS: dict[tuple[int, str], "Request | _MemberTurn"] = {}
+TURN_REQUESTS: dict[tuple[int, str], "_MirrorTurn | _MemberTurn"] = {}
 TURN_REQUESTS_MAX = 256
+MIRROR_RECONNECT_SEC = 300
 #: (agent_id, chat) → ждущая карточка для напоминаний (`_card`, `remind`): проект, `request_id`, текст push, время
 #: карточки и последнего взгляда на чат, по сессиям — (повторов, время последнего). Только память: после перезапуска
 #: службы карточки, возникшие без канала, снова заводит досылка моста (`welcome.pending_asks`), прочие — забыты
@@ -392,7 +393,7 @@ async def attach(link: Link) -> None:
         # карточек в нём, `open_asks` — и всех открытых карточек ходов (`known`); старый мост поля не читает.
         await link.send({"t": "welcome", "agent_id": link.agent_id, "name": link.name, "login": row["login"],
                          "studio_version": release.VERSION, "completions": True, "pending_asks": True,
-                         "open_asks": True})
+                         "open_asks": True, "completion_turn": True})
     except Exception:
         pass                             # канал уже рвётся: его конец сделает detach
     if old is None and LINKS.get(link.agent_id) is link:
@@ -463,7 +464,7 @@ def deliver(link: Link, frame: dict) -> None:
         for q in list(WATCHERS.get((link.agent_id, frame["chat"]), ())):
             _put_event(link.agent_id, frame["chat"], q, frame["e"])
         _push(link, frame)
-        if frame["e"]["k"] == "done" and frame["e"].get("status") == "done":
+        if frame["e"]["k"] == "done" and frame["e"].get("status") in ("done", "stopped", "error"):
             _after_turn(link, frame)
     elif t == "completions" and link.hello.get("completions"):
         _completions(link, frame)
@@ -485,6 +486,7 @@ def _completions(link: Link, frame: dict) -> None:
             and type(i.get("ago")) is int and i["ago"] >= 0
             and _event_ok({"project": i.get("project"), "chat": i.get("chat"), "e": {"k": "done"}})
             and ("request_id" not in i or isinstance(i["request_id"], str) and REQUEST_ID.fullmatch(i["request_id"]))
+            and ("turn" not in i or isinstance(i["turn"], str) and REQUEST_ID.fullmatch(i["turn"]))
             and type(i.get("known", False)) is bool and (not i.get("known") or i["status"] in ASK_WORDS)
             for i in items)):
         log.warning("агент %d: неверные досланные завершения", link.agent_id)
@@ -505,6 +507,7 @@ def _completions(link: Link, frame: dict) -> None:
         code_attention.completed(link.agent_id, item["project"], item["chat"], finished)
         _push(link, {"project": item["project"], "chat": item["chat"], "project_name": item.get("project_name"),
                      "e": {"k": "done", "status": item["status"]}})
+        _after_turn(link, {**item, "e": {"status": item["status"]}}, recovered=True)
     if link.hello.get("open_asks") is True and len(items) < COMPLETIONS_MAX:   # полный кадр мог урезать карточки
         for key in [key for key, card in CARDS.items() if key[0] == link.agent_id and "check" in card]:
             del CARDS[key]                       # мост её не прислал: закрыта, пока канала не было
@@ -555,14 +558,20 @@ class _MemberTurn:
     __slots__ = ()
 
 
-def owner_turn(agent_id: int, chat: str, request: Request | None) -> Callable[[], None]:
+class _MirrorTurn:
+    def __init__(self, request, project):
+        self.request, self.project = request, project
+        self.turn = None
+
+
+def owner_turn(agent_id: int, chat: str, project: str, request: Request | None):
     """Ход в чате: запрос хода владельца компьютера — для синхронизации зеркала после хода (`_after_turn`); ход
     участника (`None`) ставит свою отметку на место запроса владельца. Ставится до просьбы `turn`, как `initiated`;
     возвращает возврат для хода, которого мост не принял: прежняя запись — только пока место за этим ходом (запись
     хода, принятого тем временем из другого запроса, отказ не снимает и не подменяет)."""
     key = (agent_id, chat)
     previous = TURN_REQUESTS.pop(key, None)
-    mine = request if request is not None else _MemberTurn()
+    mine = _MirrorTurn(request, project) if request is not None else _MemberTurn()
     TURN_REQUESTS[key] = mine
     while len(TURN_REQUESTS) > TURN_REQUESTS_MAX:
         del TURN_REQUESTS[next(iter(TURN_REQUESTS))]
@@ -573,17 +582,29 @@ def owner_turn(agent_id: int, chat: str, request: Request | None) -> Callable[[]
             if previous is not None:
                 TURN_REQUESTS[key] = previous
 
-    return back
+    def accepted(turn):
+        if isinstance(mine, _MirrorTurn) and isinstance(turn, str):
+            mine.turn = turn
+
+    return back, accepted
 
 
-def _after_turn(link: Link, frame: dict) -> None:
-    """Успешный ход, начатый владельцем из студии: зеркала проекта с «синхронизировать после хода». Ходы, кончившиеся
-    без канала (`_completions`), и ходы участников зеркала не трогают."""
-    request = TURN_REQUESTS.get((link.agent_id, frame["chat"]))
-    if request is None or isinstance(request, _MemberTurn):
+def _after_turn(link: Link, frame: dict, *, recovered=False) -> None:
+    key = (link.agent_id, frame["chat"])
+    intent = TURN_REQUESTS.get(key)
+    if not isinstance(intent, _MirrorTurn) or intent.project != frame["project"]:
+        return
+    turn = frame.get("turn")
+    if recovered and (not turn or intent.turn != turn):
+        return
+    if not recovered and turn and intent.turn and intent.turn != turn:
+        return
+    del TURN_REQUESTS[key]
+    if frame["e"].get("status") != "done":
         return
     import project_mirrors               # он импортирует этот модуль: на загрузке — кольцо
-    project_mirrors.after_turn(request, link.agent_id, frame["project"], _place(link, frame))
+    project_mirrors.after_turn(intent.request, link.agent_id, frame["project"], _place(link, frame),
+                               expired=recovered and frame["ago"] >= MIRROR_RECONNECT_SEC)
 
 
 def _addressee(link: Link, frame: dict) -> int | None:

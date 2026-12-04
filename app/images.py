@@ -114,6 +114,7 @@ SERIES_MAX = 4
 VARIANTS_MAX = 24
 CANCELLING = "отменяю — карта освободится сразу после текущей картинки (если шлюз ещё ждёт карту — после её получения и картинки)"
 INTERRUPTED = "прервано перезапуском студии"
+ROUTE_CHANGED = "Подключение задания изменилось или неизвестно — выберите модель и повторите задание"
 #: остановка службы посреди картинки (п. 10 шапки): строка ждёт повтора при запуске
 RESTARTING = "прервано перезапуском студии — повторю после запуска"
 #: повтор после перезапуска: слова строки в очереди и в работе; второй перезапуск — уже INTERRUPTED
@@ -388,6 +389,11 @@ def recover() -> None:
         log.warning("картинки: прервано перезапуском — %d, повторю — %d", count, again)
 
 
+def _route(conn, model):
+    return json.dumps([*connections.model_endpoint(conn), model_options.api_id(conn, "photo", model),
+                       _upscale_mode(conn, model)])
+
+
 def resume() -> None:
     """Старт службы (после recover и state.HTTP): строки, поставленные в повтор, — в память сразу (слот учётки
     занят, «Отменить» работает) и задачей на учётку по порядку ленты, как серия (п. 10 шапки). Модели больше нет
@@ -397,19 +403,24 @@ def resume() -> None:
     queues: dict[int, list[Job]] = {}
     for row in rows:
         upscale_scale = None
+        model = row["model"]
+        conn = None
         try:
-            step = chains.of_image(row["user_id"], row)[-1]
-            if step["kind"] == "upscale":
-                model = row["model"]
-                conn = next((conn for conn in _photo_gateways(row["user_id"]) if _upscale_mode(conn, model)), None)
-                upscale_scale = step.get("scale", 2)
-            else:
-                conn, model = sections.resolve(row["user_id"], "photo", None, row["model"])
-        except HTTPException:
+            if row["route"]:
+                saved_id = json.loads(row["route"])[0]
+                step = chains.of_image(row["user_id"], row)[-1]
+                if step["kind"] == "upscale":
+                    conn = next((c for c in _photo_gateways(row["user_id"])
+                                 if c.id == saved_id and _upscale_mode(c, model)), None)
+                    upscale_scale = step.get("scale", 2)
+                else:
+                    conn, model = sections.resolve(row["user_id"], "photo", saved_id, model)
+        except (HTTPException, ValueError, IndexError, TypeError):
             conn = None
-        if conn is None or (row["mask_media_id"] is not None and not _mask_allowed(conn, model)):
+        if (conn is None or _route(conn, model) != row["route"]
+                or (row["mask_media_id"] is not None and not _mask_allowed(conn, model))):
             state.DB.execute("UPDATE images SET state = 'error', detail = ?, finished = ? WHERE id = ?",
-                             (INTERRUPTED, clock.NOW(), row["id"]))
+                             (ROUTE_CHANGED, clock.NOW(), row["id"]))
             continue
         job = Job(id=row["id"], user_id=row["user_id"], conn=conn, model=model, prompt=row["prompt"], size=row["size"],
                   seed=row["seed"], started=row["created"], state="queued", detail=RESUMED, kind=row["kind"],
@@ -629,10 +640,10 @@ async def create_job(request: Request):
 
 def _insert(job: Job, chain: list[dict], strength: float | None = None) -> None:
     state.DB.execute("INSERT INTO images(id, user_id, kind, model, prompt, size, seed, strength, source_media_id,"
-                     " mask_media_id, state, detail, created, chain) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     " mask_media_id, state, detail, created, chain, route) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                      (job.id, job.user_id, job.kind, job.model, job.prompt, job.size, job.seed, strength,
                       job.source_media_id, job.mask_media_id, job.state, job.detail, job.started,
-                      json.dumps(chain, ensure_ascii=False)))
+                      json.dumps(chain, ensure_ascii=False), _route(job.conn, job.model)))
     JOBS[job.id] = job
 
 

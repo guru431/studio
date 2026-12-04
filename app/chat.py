@@ -2731,8 +2731,8 @@ async def list_chats(request: Request):
     rows = state.DB.execute(
         "WITH visible AS MATERIALIZED (SELECT p.id, p.user_id, g.role" + chat_projects.PROJECTS +
         " WHERE " + chat_projects.VISIBLE + ")"
-        " SELECT c.*, c.rowid AS sort_id, (c.user_id = :uid AND (p.user_id = :uid OR p.role = 'editor')) AS writable"
-        " FROM visible p JOIN chats c ON c.project_id = p.id WHERE c.deleted IS NULL AND (writable OR c.protected_used = 0)"
+        f" SELECT c.*, c.rowid AS sort_id, {chat_projects.DIALOG_WRITABLE} AS writable"
+        f" FROM visible p JOIN chats c ON c.project_id = p.id WHERE {chat_projects.DIALOG_VISIBLE}"
         " UNION ALL SELECT c.*, c.rowid, 1 FROM chats c WHERE c.user_id = :uid AND c.project_id IS NULL AND c.deleted IS NULL"
         " ORDER BY updated DESC, sort_id DESC", {"uid": uid}).fetchall()
     marks = chat_list.marks(uid, [row for row in rows if row["writable"]])
@@ -3957,6 +3957,7 @@ async def create_mcp_turn(uid, row, body, request):
 @router.post("/chats/{chat_id}/turns")
 async def create_turn(chat_id: str, body: TurnIn, request: Request):
     uid = request.state.user.id
+    operations.check(uid)
     row = _chat_row(uid, chat_id)
     receipt = _turn_receipt(chat_id, body.request_id, body)
     if receipt is not None:

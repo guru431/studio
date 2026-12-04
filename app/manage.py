@@ -31,12 +31,16 @@ import re
 import secrets
 import shutil
 import sqlite3
+import subprocess
 import sys
+import tempfile
+import time
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
+import httpx
 
 import auth
 import clock
@@ -46,7 +50,8 @@ import security
 import state
 
 USAGE = ("использование: manage.py create-admin < файл со строками KEY=VALUE | manage.py backup"
-         " | manage.py verify-backup [ПУТЬ] | manage.py set-email < KEY=VALUE | manage.py recover-email < KEY=VALUE")
+         " | manage.py verify-backup [ПУТЬ] | manage.py migration-backup | manage.py rehearse-restore ПУТЬ"
+         " | manage.py set-email < KEY=VALUE | manage.py recover-email < KEY=VALUE")
 BACKUP_KEEP = 7
 BACKUP_GLOB = "studio-????????.db"          # копии в $STUDIO_MEDIA_DIR/backup; их возраст видит панель (admin.py)
 COPY_KEY = "backup_copy"
@@ -325,12 +330,50 @@ def _copy_backup(cfg: config.Config) -> int:
     return 0
 
 
+def migration_backup(cfg: config.Config) -> int:
+    """Keep checked pre-migration snapshots outside the daily rotation."""
+    if not cfg.db_path.exists():
+        return 0
+    target_dir = cfg.media_dir / "backup" / "migrations"
+    with closing(sqlite3.connect(cfg.db_path.as_uri() + "?mode=ro", uri=True)) as src:
+        previous = src.execute("PRAGMA user_version").fetchone()[0]
+        if previous == db.VERSION:
+            return 0
+        if previous > db.VERSION:
+            print("migration backup: database schema is newer than the image", file=sys.stderr)
+            return 1
+        with tempfile.TemporaryDirectory(prefix=".studio-migration-", dir=cfg.db_path.parent) as temp:
+            local = Path(temp) / "snapshot.db"
+            with closing(sqlite3.connect(local)) as dst:
+                src.backup(dst)
+                dst.execute("PRAGMA journal_mode=DELETE")
+                if dst.execute("PRAGMA user_version").fetchone()[0] != previous:
+                    raise sqlite3.DatabaseError("schema changed during backup")
+            target_dir.mkdir(parents=True, exist_ok=True)
+            now = datetime.fromtimestamp(clock.NOW(), timezone.utc)
+            label = f"schema-{previous}-{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(6)}"
+            staged = target_dir / f".{label}.part"
+            try:
+                with local.open("rb") as source, staged.open("xb") as target:
+                    shutil.copyfileobj(source, target)
+                    target.flush()
+                    os.fsync(target.fileno())
+                with closing(sqlite3.connect(staged.as_uri() + "?immutable=1", uri=True)) as copy:
+                    if copy.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                        raise sqlite3.DatabaseError("backup integrity check failed")
+                os.replace(staged, target_dir / f"{label}.db")
+            finally:
+                staged.unlink(missing_ok=True)
+    print(f"migration backup: {label}.db")
+    return 0
+
+
 def _newest_backup(folder: Path) -> "Path | None":
     names = sorted(p.name for p in folder.glob(BACKUP_GLOB))
     return folder / names[-1] if names else None
 
 
-def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict) -> None:
+def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict, *, check_media=True) -> None:
     """Шаги 2–5 verify_backup на временной копии; итог — в out, провалы — словами в out["problems"]."""
     problems = out["problems"]
     try:
@@ -369,6 +412,8 @@ def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict) -> None
         if count["failed"]:
             problems.append(f"{words} не расшифрованы: {count['failed']} из "
                             f"{count['ok'] + count['failed']} — STUDIO_DATA_KEY не тот, что у копии")
+    if not check_media:
+        return
     files = out["files"]
     rels = [row[0] for row in conn.execute("SELECT rel_path FROM media")]
     files["total"] = len(rels)
@@ -496,6 +541,83 @@ def verify_command(argv: list[str]) -> int:
     return 0 if out["ok"] or out["skipped"] else 2 if out["backup"] is None else 1
 
 
+def rehearsal(source: Path) -> int:
+    """Run the image over an isolated copy with a temporary account and file."""
+    meta = {"ok": False, "stage": "key"}
+    try:
+        key = os.environ.get("STUDIO_DATA_KEY", "")
+        Fernet(key)
+        meta["stage"] = "copy"
+        with tempfile.TemporaryDirectory(prefix="studio-rehearsal-") as directory:
+            root = Path(directory)
+            copy, media_dir, sock = root / "studio.db", root / "media", root / "web.sock"
+            media_dir.mkdir()
+            (root / "tmp").mkdir()
+            shutil.copyfile(source, copy)
+            origin = "https://studio.example.com"
+            cfg = config.Config(key, copy, media_dir, origin)
+            report = {"problems": [], **{name: {"ok": 0, "failed": 0} for name, _, _ in ENCRYPTED_BACKUP_FIELDS}}
+            login, password, file_id = secrets.token_hex(12), secrets.token_urlsafe(24), secrets.token_hex(16)
+            with closing(db.connect(copy)) as conn:
+                _check_copy(conn, cfg, report, check_media=False)
+                meta.update(schema_from=report.get("schema_from"), schema_to=report.get("schema_to"))
+                if any(report[name]["failed"] for name, _, _ in ENCRYPTED_BACKUP_FIELDS):
+                    meta["stage"] = "key"
+                    return 1
+                if report.get("skipped") or report["problems"]:
+                    meta["stage"] = "schema"
+                    return 1
+                uid = db.next_user_id(conn)
+                conn.execute("INSERT INTO users(id, login, name, pw_hash, created, email) VALUES (?, ?, ?, ?, ?, ?)",
+                             (uid, login, "Rehearsal", security.hash_password(password), clock.NOW(),
+                              f"{login}@example.com"))
+                payload = b"Studio rehearsal\n"
+                (media_dir / "rehearsal.txt").write_bytes(payload)
+                conn.execute("INSERT INTO media(id, user_id, rel_path, mime, size, has_thumb, download_name, created)"
+                             " VALUES (?, ?, 'rehearsal.txt', 'text/plain', ?, 0, 'rehearsal.txt', ?)",
+                             (file_id, uid, len(payload), clock.NOW()))
+            env = {name: value for name, value in os.environ.items() if not name.startswith("STUDIO_")}
+            env.update(STUDIO_DATA_KEY=key, STUDIO_DB=str(copy), STUDIO_MEDIA_DIR=str(media_dir), STUDIO_ORIGIN=origin)
+            args = [sys.executable, "-m", "uvicorn", "main:app", "--app-dir", str(Path(__file__).parent),
+                    "--uds", str(sock), "--no-access-log"]
+            meta["stage"] = "startup"
+            with subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as web:
+                try:
+                    with httpx.Client(base_url=origin, transport=httpx.HTTPTransport(uds=str(sock)),
+                                      timeout=5, trust_env=False) as client:
+                        deadline = time.monotonic() + 30
+                        while web.poll() is None and time.monotonic() < deadline:
+                            try:
+                                if client.get("/health").json()["status"] == "ok":
+                                    break
+                            except (httpx.HTTPError, ValueError, KeyError):
+                                time.sleep(0.1)
+                        else:
+                            return 1
+                        meta["stage"] = "login"
+                        response = client.post("/login", data={"login": login, "password": password},
+                                               headers={"Origin": origin})
+                        if response.status_code != 303 or auth.COOKIE not in response.cookies:
+                            return 1
+                        meta["stage"] = "file"
+                        file = client.get(f"/api/media/{file_id}")
+                        if file.status_code != 200 or file.content != payload:
+                            return 1
+                finally:
+                    web.terminate()
+                    try:
+                        web.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        web.kill()
+                        web.wait()
+        meta.update(ok=True, stage="done")
+        return 0
+    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, httpx.HTTPError):
+        return 1
+    finally:
+        print(json.dumps(meta))
+
+
 def main(argv: list[str]) -> int:
     if argv == ["set-email"]:
         return set_email(read_pairs(sys.stdin.read()))
@@ -505,8 +627,16 @@ def main(argv: list[str]) -> int:
         return create_admin(read_pairs(sys.stdin.read()))
     if argv == ["backup"]:
         return backup()
+    if argv == ["migration-backup"]:
+        try:
+            return migration_backup(config.load())
+        except (OSError, sqlite3.Error, RuntimeError) as exc:
+            print(f"migration backup failed ({type(exc).__name__})", file=sys.stderr)
+            return 1
     if argv[:1] == ["verify-backup"] and len(argv) <= 2:
         return verify_command(argv[1:])
+    if argv[:1] == ["rehearse-restore"] and len(argv) == 2:
+        return rehearsal(Path(argv[1]))
     print(USAGE, file=sys.stderr)
     return 2
 

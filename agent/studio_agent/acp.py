@@ -447,8 +447,11 @@ class AcpRunner(Runner):
         return ready
 
     async def chats(self, project):
+        return (await self.chat_listing(project))[0]
+
+    async def chat_listing(self, project):
         if self.catalog is None:
-            return []
+            return [], False
         async with self._catalog_lock:
             try:
                 if self._catalog_rpc is None:
@@ -486,7 +489,7 @@ class AcpRunner(Runner):
                           "running": chat in live, "asking": bool(live.get(chat))})
         if added:
             await asyncio.to_thread(self.aliases.merge, added)
-        return items
+        return items, not next_cursor and len(rows) <= limits.CHATS_MAX
 
     async def close(self, final=False, hold=False):
         await super().close(final=final, hold=hold)

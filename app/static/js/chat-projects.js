@@ -22,15 +22,42 @@ export function projectAccess(host, project, changed) {
     autocapitalize: 'none', spellcheck: 'false' });
   const role = roleSelect('viewer', tr("Роль участника"));
   const add = button(tr("Дать доступ"), { class: 'btn btn-accent', type: 'submit' });
+  const preview = button(tr("Предпросмотр доступа"), { class: 'btn' }, () => {
+    if (login.reportValidity() && login.value.trim()) showPreview(login.value.trim(), role.value);
+  });
   const form = el('form', { class: 'stack' }, field(tr("Логин или email пользователя Студии"), login),
-    el('div', { class: 'row' }, role, add));
+    el('div', { class: 'row' }, role, preview, add));
   const list = el('ul', { class: 'project-members-list', 'aria-label': tr("Участники проекта") });
   const status = el('p', { class: 'muted small', role: 'status' });
   const fail = el('p', { class: 'error', role: 'alert' });
+  const overview = el('div', { class: 'small', 'aria-live': 'polite' });
   const dialog = openDialog(host, { id: 'chat-project-access-dialog', title: tr("Доступ · {0}", project.name),
     cancelText: tr("Закрыть"), body: [el('p', { class: 'muted small' }, tr("Наблюдатель читает диалоги и файлы. Редактор также ведёт свои диалоги и меняет файлы проекта.")),
       el('p', { class: 'muted small' }, tr("Доступ распространяется на уже созданные и новые диалоги и файлы. Память, подключения и защищённые диалоги остаются личными.")),
-      form, status, fail, list] });
+      form, status, fail, overview, list] });
+
+  let reading = 0;
+  async function showPreview(identity, level) {
+    const mine = ++reading;
+    overview.textContent = tr("Загружаю…");
+    try {
+      const { dialogs, files, write } = await api('POST', `${base}/preview`, { login: identity, role: level });
+      if (!dialog.open || mine !== reading) return;
+      const label = roles.find(([key]) => key === level)[1];
+      overview.replaceChildren(el('p', {}, `${identity} · ${tr(label)}`),
+        el('p', {}, write ? tr("Может вести свои диалоги и менять файлы проекта.") : tr("Может читать диалоги и файлы.")),
+        el('details', { open: true }, el('summary', {}, tr("Диалоги: {0}", dialogs.length)),
+          el('ul', {}, ...dialogs.map((item) => el('li', {}, (item.title || tr("Без названия"))
+            + (item.writable ? ` · ${tr("Может продолжить")}` : ''))))),
+        el('details', { open: true }, el('summary', {}, tr("Папки и файлы: {0}", files.length)),
+          el('ul', {}, ...files.map((item) => el('li', {}, item.from_chat
+            ? `${tr("Файлы диалогов")}/${item.path}` : item.path)))));
+    } catch (err) {
+      if (dialog.open && mine === reading) overview.textContent = words(err);
+    }
+  }
+  const clearPreview = () => { reading++; overview.replaceChildren(); };
+  form.addEventListener('input', clearPreview);
 
   async function update(work = null, message = '') {
     if (!dialog.open || form.inert) return;
@@ -58,7 +85,9 @@ export function projectAccess(host, project, changed) {
         }, tr("Роль изменена")));
         const remove = button(tr("Отозвать"), { class: 'btn', 'aria-label': tr("Отозвать доступ · {0}", member.login) },
           () => update(() => api('DELETE', `${base}/${member.id}`), tr("Доступ отозван")));
-        return el('li', {}, el('span', {}, member.login + (member.disabled ? tr(" · заблокирован") : '')), kind, remove);
+        const check = button(tr("Предпросмотр доступа"), { class: 'btn', disabled: !!member.disabled },
+          () => showPreview(member.login, kind.value));
+        return el('li', {}, el('span', {}, member.login + (member.disabled ? tr(" · заблокирован") : '')), kind, check, remove);
       }));
       if (!items.length) list.append(el('li', { class: 'muted' }, tr("Доступ есть только у владельца")));
       status.textContent = message;
@@ -77,6 +106,7 @@ export function projectAccess(host, project, changed) {
     if (identity) update(async () => {
       await api('POST', base, { login: identity, role: role.value });
       login.value = '';
+      clearPreview();
     }, tr("Доступ предоставлен"));
   });
   update();

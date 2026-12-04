@@ -211,6 +211,9 @@ async def change_password(body: PasswordChange, request: Request):
                                             digest=request.state.digest)
     auth.validate_new_password(body.new)
     pw_hash = await asyncio.to_thread(security.hash_password, body.new)
+    if not auth.still_valid(uid, confirmed):
+        raise HTTPException(403, {"code": "password", "message": "текущий пароль неверен"})
+    auth.recheck(request)
     state.DB.execute("BEGIN")
     try:
         # пока считался новый хеш, пароль могли сбросить из панели: сброс не перекрывается
@@ -286,7 +289,7 @@ async def delete_history(body: trash.Confirm, request: Request):
     выключения блокировки). pending_files — сколько файлов на шаре ещё ждут удаления (она была недоступна): страница
     так и скажет. Clear-Site-Data: "cache" — картинки и ролики не остаются в HTTP-кэше этого браузера до суток."""
     await auth.confirm_password(request.state.user.id, body.password, "удаление истории", digest=request.state.digest)
-    result = {"pending_files": await history.delete_all(request.state.user.id)}
+    result = {"pending_files": await history.delete_all(request.state.user.id, authorize=lambda: auth.recheck(request))}
     pending = state.DB.execute("SELECT COUNT(*) FROM cleaner_deletions WHERE user_id = ?",
                                (request.state.user.id,)).fetchone()[0]
     if pending:

@@ -292,6 +292,20 @@ def test_admin_cannot_open_foreign_files_or_links(studio):
     assert admin_user != access.studio_user(member, sid)
 
 
+def test_link_returns_a_verified_range_and_closes_after_revocation(studio):
+    _, sid, _ = member_with_files(studio)
+    assert upload(studio, sid, "range.txt", b"0123456789").status_code == 200
+    response = studio.c.post(f"/api/my-files/{sid}/links", json={"path": "range.txt"})
+    assert response.status_code == 200, response.text
+    token = response.json()["url"].split("#")[1]
+    assert studio.c.post("/f/check", json={"token": token}).json()["size"] == 10
+    assert studio.c.post("/f/open", json={"token": token}).status_code == 204
+    file = studio.c.get("/f/file", headers={"Range": "bytes=4-6"})
+    assert file.status_code == 206 and file.content == b"456" and file.headers["content-range"] == "bytes 4-6/10"
+    assert studio.c.delete(f"/api/my-files/links/{response.json()['id']}").status_code == 204
+    assert studio.c.get("/f/file").status_code == 404
+
+
 def test_previews_are_safely_typed_and_remain_private(studio):
     member, sid, server = member_with_files(studio)
     me = access.studio_user(member, sid)

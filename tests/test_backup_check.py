@@ -51,6 +51,23 @@ def roomy_disk(monkeypatch):
     monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10 ** 12, 0, 10 ** 12))
 
 
+def test_pre_migration_backup_from_stopped_database_survives_daily_backup(env, monkeypatch):
+    cfg = config.load()
+    monkeypatch.setattr(clock, "NOW", lambda: T0)
+    with closing(db.connect(cfg.db_path)) as conn:
+        db.migrate(conn)
+        conn.execute(f"PRAGMA user_version = {db.VERSION - 1}")
+    assert manage.migration_backup(cfg) == 0
+    snapshot, = (cfg.media_dir / "backup" / "migrations").glob("schema-*.db")
+    original = snapshot.read_bytes()
+    with closing(db.connect(cfg.db_path)) as conn:
+        conn.execute(f"PRAGMA user_version = {db.VERSION}")
+    assert manage.backup() == 0 and snapshot.read_bytes() == original
+    with closing(sqlite3.connect(snapshot)) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.VERSION - 1
+        assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
 @pytest.fixture
 def base(env, monkeypatch, schema_db):
     """Рабочая база с учёткой, тремя токенами и тремя файлами (одного на шаре нет)."""

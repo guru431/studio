@@ -302,11 +302,12 @@ class Agent:
             self._missed.pop(chat, None)
             self._missed[chat] = {"project": frame["project"], "chat": chat, "status": e["status"],
                                   **({"project_name": frame["project_name"]} if "project_name" in frame else {}),
+                                  **({"turn": frame["turn"]} if isinstance(frame.get("turn"), str) else {}),
                                   "at": place["at"]}
         while len(self._missed) > limits.COMPLETIONS_MAX:
             self._missed.pop(next(iter(self._missed)))
 
-    def completions(self, *, asks: bool = False, open_asks: bool = False) -> dict | None:
+    def completions(self, *, asks: bool = False, open_asks: bool = False, turns: bool = False) -> dict | None:
         """Кадр досылки завершений (и забыть их) или `None`, если досылать нечего. `asks` — студия принимает и
         открытые карточки (`welcome.pending_asks`); иначе они отбрасываются: прежняя студия отбила бы весь кадр.
         `open_asks` (`welcome.open_asks`) — ещё и все прочие открытые карточки ходов с `known: true` (о них студия
@@ -322,6 +323,8 @@ class Agent:
             return None
         now = self._now()
         hidden = ("at",) if open_asks else ("at", "request_id")
+        if not turns:
+            hidden += ("turn",)
         room = max(0, limits.COMPLETIONS_MAX - len(pending))
         missed = dict(list(self._missed.items())[len(self._missed) - room:]) if len(self._missed) > room else self._missed
         if len(missed) < len(self._missed):
@@ -859,7 +862,8 @@ class Agent:
             backend = self._runner(frame)
             if method == "delete_chat" and backend is not None:
                 project = await self._project(frame)
-                if all(item["chat"] != frame["chat"] for item in await backend.chats(project)):
+                rows, complete = await backend.chat_listing(project)
+                if complete and all(item["chat"] != frame["chat"] for item in rows):
                     raise Refused("not_found", "нет такого чата")
             raise Refused("unsupported", f"{NAMES[engine]} не даёт переименовать или удалить сессию из Студии")
         project = await self._project(frame)
@@ -973,22 +977,23 @@ class Agent:
             async def load():
                 async with asyncio.timeout(30):
                     if name == "claude":
-                        return await asyncio.to_thread(sessions.chats, project, {})
-                    if name == "codex" and frame.get("refresh"):
-                        # Ручное обновление: индекс Codex сверяется полным обходом в фоне.
-                        return await backend.chats(project, refresh=True)
-                    return await backend.chats(project)
+                        rows = await asyncio.to_thread(sessions.chats, project, {})
+                    elif name == "codex":
+                        rows = await backend.chats(project, **({"refresh": True} if frame.get("refresh") else {}))
+                    else:
+                        return await backend.chat_listing(project)
+                    return rows, len(rows) < limits.CHATS_MAX
             try:
                 # Срок ответа не отменяет общее чтение и не сбрасывает RPC других проектов.
                 async with asyncio.timeout(8):
-                    rows = await self._metadata.get((frame["project"], "chats", name), load, ttl=20,
-                                                    refresh=bool(frame.get("refresh")))
+                    rows, complete = await self._metadata.get((frame["project"], "chats", name), load, ttl=20,
+                                                              refresh=bool(frame.get("refresh")))
                 live = backend.live()
                 paused = {item["chat"] for item in backend.activity()
                           if item["project"] == frame["project"] and item.get("queue_paused") is True} if live else set()
                 return [{**item, **({"engine": name} if name != "claude" else {}),
                          "running": item["chat"] in live, "asking": bool(live.get(item["chat"])),
-                         **({"queue_paused": True} if item["chat"] in paused else {})} for item in rows], True
+                          **({"queue_paused": True} if item["chat"] in paused else {})} for item in rows], complete
             except Exception as e:
                 log.warning("%s: сессии: %s", name, type(e).__name__)
                 return [], False

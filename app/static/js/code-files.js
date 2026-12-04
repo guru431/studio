@@ -157,6 +157,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   const selectionBar = el('div', { class: 'code-files-create code-files-selection', hidden: true },
     selectionCount, selectAll, downloadSelection, deleteSelection);
   const uploadStatus = el('p', { id: 'code-upload-status', class: 'muted small', 'aria-live': 'polite' });
+  const importReport = studio ? el('div', { class: 'small', 'aria-live': 'polite' }) : null;
   const create = el('div', { class: 'code-files-create' }, select, newFile, newFolder, uploadButton, uploadInput,
     ...(studio ? [importButton, folderInput, archive, studio.allFiles] : []));
   const searchLabel = studio ? tr("Найти по имени файла") : tr("Найти в файлах папки");
@@ -169,7 +170,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   const tabs = el('div', { class: 'code-tabbar file-tabbar', role: 'tablist', 'aria-label': tr("Открытые файлы"), hidden: true });
   file.setAttribute('role', 'tabpanel');
   const view = el('div', { class: 'code-files-view' }, el('div', { class: 'code-files-toolbar' }, crumbs, create, calculate),
-    searchForm, found, selectionBar, tabs, statsStatus, uploadStatus, listError,
+    searchForm, found, selectionBar, tabs, statsStatus, uploadStatus, importReport, listError,
     el('div', { class: 'code-files-workspace' }, table, file));
   host.replaceChildren(view);
 
@@ -189,7 +190,10 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     archive.setAttribute('aria-disabled', String(operating));
     studio.allFiles.setAttribute('aria-disabled', String(operating));
   };
-  archive?.addEventListener('click', (event) => { if (operating) event.preventDefault(); });
+  archive?.addEventListener('click', (event) => {
+    event.preventDefault();
+    projectArchive(archive.href);
+  });
 
   function folderFiles() {
     return [...nodes.values()].filter((node) => !node.item.dir && parentOf(node.path) === dir);
@@ -274,12 +278,27 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     link.remove();
   }
 
+  async function projectArchive(href) {
+    if (operating) return;
+    operating = true;
+    paintWrite();
+    listError.textContent = '';
+    try {
+      const { url } = await studio.checkArchive(href);
+      if (alive) downloadLink(url, '');
+    } catch (err) {
+      refuse(err, listError, null);
+    } finally {
+      operating = false;
+      if (alive) paintWrite();
+    }
+  }
+
   async function batchDownload() {
     if (operating || !selection.size) return;
     const paths = [...selection];
     if (studio) {
-      downloadLink(studio.archiveUrl(nameOf(dir), paths.map(nameOf)), '');
-      return;
+      return projectArchive(studio.archiveUrl(nameOf(dir), paths.map(nameOf)));
     }
     operating = true;
     paintWrite();
@@ -522,6 +541,19 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   }
 
   let uploadTarget = '';
+  let importRoute = null;
+
+  function showImportReport() {
+    const report = studio?.report();
+    if (!report || !importReport) return;
+    const groups = [[report.saved, tr("Сохранено: {0}", report.saved.length)],
+      [report.pending, tr("Загрузка не подтверждена: {0}", report.pending.length)],
+      [report.unsent, tr("Не отправлено: {0}", report.unsent.length)],
+      [report.failed, tr("Ошибок: {0}", report.failed.length)],
+      [report.skipped, tr("Пропущено: {0}", report.skipped.length)]];
+    importReport.replaceChildren(...groups.filter(([paths]) => paths.length).map(([paths, label]) =>
+      el('details', {}, el('summary', {}, label), el('ul', {}, ...paths.map((path) => el('li', {}, path))))));
+  }
   function pickUpload(target, picker = uploadInput) {
     if (!canWrite(target) || operating || !alive) return;
     uploadTarget = target;
@@ -543,21 +575,31 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     paintWrite();
     listError.textContent = '';
     try {
+      let report = null;
+      if (directory) {
+        const plan = await studio.previewImport(files, nameOf(target));
+        if (!plan || !alive) return;
+        ({ files, report } = plan);
+        importRoute = { hash: location.hash, state: history.state };
+        showImportReport();
+      }
       const failures = await studio.upload(files, nameOf(target), directory, (file) => {
         uploadStatus.textContent = tr("Загружаю {0}…", file.name);
-      });
+      }, report);
       if (!alive) return;
       await refreshTree('create_file', target, null);
       if (!alive) return;
       uploadStatus.textContent = tr("Загружено файлов: {0}", files.length - failures.length);
+      if (report) showImportReport();
       if (failures.length) listError.textContent = failures.join('\n');
     } catch (err) {
       if (!alive) return;
       uploadStatus.textContent = '';
       refuse(err, listError, null);
     } finally {
+      importRoute = null;
       operating = false;
-      paintWrite();
+      if (alive) paintWrite();
     }
   }
 
@@ -722,7 +764,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
 
   /** Закрытие вкладки и перезагрузка с несохранённой правкой — вопрос браузера. */
   function unload(event) {
-    if (!dirty()) return;
+    if (!dirty() && !importRoute) return;
     event.preventDefault();
     event.returnValue = '';
   }
@@ -1307,6 +1349,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   }
 
   window.addEventListener('beforeunload', unload);
+  showImportReport();
   if (start || workspace.active) open(start || workspace.active);
   else { paintTabs(); listDir(''); }
   return {
@@ -1314,6 +1357,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     leave,
     dirty,
     busy: () => operating,
+    importRoute: () => importRoute,
     unmount() {
       alive = false;
       unsubscribeGit?.();

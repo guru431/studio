@@ -24,7 +24,6 @@ import state
 from media_options import NewJob
 
 router = APIRouter(prefix="/api/media-workbench")
-COOKIE_MAX = 1024 * 1024
 FILE_MAX = 256
 STAGED = set()
 RELEASES = {}
@@ -43,9 +42,18 @@ def config():
             "proxy": setting("DOWNLOAD_PROXY")}
 
 
-def _policy(token):
+def _job_allowed(token):
     if not spool.IDENT.fullmatch(token):
-        raise ValueError("job")
+        return False
+    path = spool.root() / token
+    job = spool.read(path / "job.json", {})
+    return not (path / "cancel").exists() and state.DB.execute(
+        "SELECT 1 FROM users WHERE id = ? AND disabled = 0", (job.get("owner"),)).fetchone() is not None
+
+
+def _policy(token):
+    if not _job_allowed(token):
+        raise ValueError("inactive owner")
     path = spool.root() / token
     if spool.status(path).get("state") != "running":
         raise ValueError("inactive job")
@@ -84,7 +92,7 @@ async def start_broker():
     socket = root / "egress.sock"
     if socket.exists() and stat.S_ISSOCK(socket.stat().st_mode):
         socket.unlink()
-    broker = media_broker.Broker(socket, _policy)
+    broker = media_broker.Broker(socket, _policy, job_allowed=_job_allowed)
     await broker.start()
     return broker
 
@@ -107,15 +115,17 @@ def owned(request, ident):
     fail(404, "not_found", "Задание не найдено")
 
 
-def purge_user(uid):
+def stop_user(uid, *, purge=False):
     path = spool.root()
     if path is None:
         return
     for folder in spool.jobs(path):
         try:
-            if spool.read(folder / "job.json", {}).get("owner") == uid:
+            if (spool.read(folder / "job.json", {}).get("owner") == uid
+                    and (purge or spool.status(folder).get("state") in spool.ACTIVE)):
                 (folder / "cancel").touch()
-                (folder / "purge").touch()
+                if purge:
+                    (folder / "purge").touch()
         except FileNotFoundError:
             continue
 
@@ -212,10 +222,14 @@ async def new_job(body: NewJob, request: Request):
         if body.edit.remote and not body.edit.asr and not (settings["remote"] and settings["remote_key"]):
             fail(409, "media_transcode", "Сервер конвертации не настроен")
     uid = request.state.user.id
-    active = [folder for folder in spool.jobs(path) if spool.status(folder).get("state") in spool.ACTIVE]
-    if len(active) >= 8 or sum(spool.read(folder / "job.json", {}).get("owner") == uid for folder in active) >= 3:
+    active = [(folder, phase) for folder in spool.jobs(path)
+              if (phase := spool.status(folder).get("state")) in spool.ACTIVE]
+    if len(active) >= 8 or sum(spool.read(folder / "job.json", {}).get("owner") == uid for folder, _ in active) >= 3:
         fail(409, "media_queue", "Очередь медиа заполнена")
-    if shutil.disk_usage(path).free < 2 * spool.OUTPUT_MAX:
+    reserved = sum(spool.reservation(folder, phase) for folder, phase in active)
+    inputs = (2 * spool.UPLOAD_MAX if body.edit else
+              2 * spool.COOKIE_MAX if body.download and body.download.cookies else 0)
+    if shutil.disk_usage(path).free < spool.DISK_FLOOR + reserved + inputs + spool.OUTPUT_MAX:
         fail(507, "media_space", "Недостаточно места для обработки медиа")
     folder = path / uuid.uuid4().hex
     folder.mkdir(mode=0o700)
@@ -250,7 +264,7 @@ async def upload(ident: str, request: Request):
             fail(413, "media_files", "Слишком много исходных файлов")
         limit = spool.UPLOAD_MAX - sum(item.stat().st_size for item in have if item != target)
     elif job["kind"] == "download" and job["download"]["cookies"]:
-        target, limit = path / "cookies.txt", COOKIE_MAX
+        target, limit = path / "cookies.txt", spool.COOKIE_MAX
     else:
         fail(422, "media_input", "Этому заданию не нужны исходные файлы")
     STAGED.add(path)
@@ -262,6 +276,10 @@ async def upload(ident: str, request: Request):
                 size += len(chunk)
                 if size > limit:
                     fail(413, "media_size", "Превышен предел размера исходных файлов")
+                if (path / "cancel").exists():
+                    fail(409, "media_state", "Задание остановлено")
+                if shutil.disk_usage(path).free < spool.DISK_FLOOR + len(chunk):
+                    fail(507, "media_space", "Недостаточно места для обработки медиа")
                 if chunk:
                     await asyncio.to_thread(stream.write, chunk)
         if size == 0:

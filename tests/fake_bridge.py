@@ -968,11 +968,11 @@ def connect(s, agent_id: int, machine: FakeMachine) -> InProcessBridge:
     return link
 
 
-def emit(s, link: InProcessBridge, project: str, chat: str, *events: dict) -> None:
+def emit(s, link: InProcessBridge, project: str, chat: str, *events: dict, turn="t-0") -> None:
     """Мост сам шлёт события хода (на цикле службы — очереди наблюдателей asyncio)."""
     def deliver():
         for e in events:
-            bridge.deliver(link, {"t": "ev", "project": project, "chat": chat, "turn": "t-0", "e": e})
+            bridge.deliver(link, {"t": "ev", "project": project, "chat": chat, "turn": turn, "e": e})
     s.c.portal.call(deliver)
 
 

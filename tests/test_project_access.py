@@ -314,7 +314,7 @@ def test_refused_turn_neither_drops_nor_installs_the_owner_turn_request(studio):
     response = studio.c.post(turn, json={"text": "x"})
     assert response.status_code == 409 and response.json()["detail"]["code"] == "running", response.text
     assert bridge.TURN_REQUESTS[(aid, A)] is owner_request
-    bridge.owner_turn(aid, A, None)                                     # идёт ход соавтора
+    bridge.owner_turn(aid, A, ALPHA, None)                              # идёт ход соавтора
     marker = bridge.TURN_REQUESTS[(aid, A)]
     signin(studio, "owner")
     assert studio.c.post(url(aid, "open"), json={"pin": "2468"}).status_code == 204
@@ -362,17 +362,19 @@ def test_turn_request_back_restores_only_while_the_record_is_its_own(monkeypatch
     for first, second, accepted in ((owner, None, "second"), (None, None, "second"), (None, owner, "second"),
                                     (owner, other, "first"), (owner, None, "first")):
         monkeypatch.setattr(bridge, "TURN_REQUESTS", {(1, A): old})
-        back_first = bridge.owner_turn(1, A, first)
+        back_first, _ = bridge.owner_turn(1, A, ALPHA, first)
         record_first = bridge.TURN_REQUESTS[(1, A)]
-        back_second = bridge.owner_turn(1, A, second)
+        back_second, _ = bridge.owner_turn(1, A, ALPHA, second)
         record_second = bridge.TURN_REQUESTS[(1, A)]
         (back_first if accepted == "second" else back_second)()        # отказ одного из двух
         assert bridge.TURN_REQUESTS[(1, A)] is (record_second if accepted == "second" else record_first)
     monkeypatch.setattr(bridge, "TURN_REQUESTS", {(1, A): old})
-    bridge.owner_turn(1, A, None)()                                     # единственный ход отказан
+    back, _ = bridge.owner_turn(1, A, ALPHA, None)
+    back()                                                            # единственный ход отказан
     assert bridge.TURN_REQUESTS == {(1, A): old}
     monkeypatch.setattr(bridge, "TURN_REQUESTS", {})
-    bridge.owner_turn(1, A, owner)()
+    back, _ = bridge.owner_turn(1, A, ALPHA, owner)
+    back()
     assert bridge.TURN_REQUESTS == {}
 
 
@@ -659,7 +661,7 @@ def test_access_list_shows_and_revokes_grants_of_vanished_folders_and_links(stud
     assert {(m["project"], m["name"], m["missing"]) for m in closed} == {(ALPHA, None, None), (BETA, None, None)}
     make_user(studio, "stranger")
     signin(studio, "stranger")
-    assert studio.c.get("/api/me/access").json() == {"members": [], "shares": [], "file_links": 0}
+    assert studio.c.get("/api/me/access").json() == {"members": [], "chat_members": [], "shares": [], "file_links": 0}
     assert studio.c.get(f"/api/me/access/shares/{shares['chat']['id']}/link").status_code == 404   # чужая — не видна
     assert studio.c.delete(f"/api/me/access/members/{aid}/{BETA}/{member}").status_code == 404
     assert studio.c.delete("/api/me/access/shares/" + data["shares"][0]["id"]).status_code == 204

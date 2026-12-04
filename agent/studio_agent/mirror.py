@@ -499,7 +499,12 @@ class Transfer:
         if full.parent.resolve(strict=True) != full.parent:
             raise Refused("outside")
         info = _stat(full)
-        if info is None or _entry(dest, full, info) != before[path]:
+        previous = before[path]
+        if info is not None and os.name != "nt" and previous[0] == "link":
+            unchanged = stat.S_ISLNK(info.st_mode) and os.readlink(full) == previous[1]
+        else:
+            unchanged = info is not None and _entry(dest, full, info) == previous
+        if not unchanged:
             raise Refused("conflict", "зеркало изменилось — обновите сравнение")
         if before[path] == DIRECTORY and any(full.iterdir()):
             raise Refused("conflict", "в зеркале появились новые файлы — обновите сравнение")

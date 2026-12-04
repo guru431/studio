@@ -12,7 +12,8 @@
 (`chat_shares.public_guard`), чужой `Origin` — 403, все отказы — одинаковый 404 без имени файла, неудачи —
 `email_accounts.throttle` по адресу (FAILS за FAIL_SEC, потом 429 `file_locked`). `POST /f/open` выдаёт cookie
 `studio_file` (OPEN_SEC, только `/f/file`) с зашифрованными id ссылки и временем выдачи; каждый запрос файла проверяет ссылку
-заново. Ссылка ведёт к файлу, а не к пути: размер и mtime при создании сверяются на каждом входе (`_same_file`).
+заново. Размер, mtime и SHA-256 содержимого сверяются на каждом входе (`_same_file`). Выдача берёт байты из
+проверенного временного файла.
 Файлы защищённого источника (`mcp_servers.protected`) ссылкой не выдаются: создание — 409 `protected`, прежняя ссылка
 сервера, ставшего защищённым, — тот же 404 на каждом входе (`_resolve`). В журнал — только id и числа: путей, имён и
 токенов там нет.
@@ -20,11 +21,14 @@
 import asyncio
 import base64
 from contextlib import AsyncExitStack, asynccontextmanager
+import hashlib
 import json
 import logging
 import math
 import re
 import secrets
+import shutil
+import tempfile
 from types import SimpleNamespace
 from typing import Literal
 from urllib.parse import quote, unquote
@@ -35,6 +39,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 import httpx
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 import auth
 import chat_shares
@@ -69,6 +74,9 @@ NAME_MAX = 255
 LIST_MAX = 4 * 1024 * 1024                    # JSON списка папки
 ENTRIES_MAX = 10_000
 LINKS_MAX = 100                               # действующих ссылок учётки
+LINK_DISK_RESERVE = 256 << 20
+LINK_TRANSFERS = asyncio.Semaphore(2)
+LINK_SNAPSHOTS = asyncio.Semaphore(2)
 STORAGE_SEC = 5                               # опрос объёма для «Хранилища»
 ZIP_SEC = mcp.TIMEOUT * 10                    # «ZIP папки» ждёт сборки архива сервером (Apache: свой ProxyPass)
 FAILS = 30                                    # неудач `/f` с адреса за FAIL_SEC
@@ -732,7 +740,15 @@ async def create_link(sid: int, body: PathIn, request: Request):
         raise mcp.refused(PROTECTED, "protected", 409)
     async with _server(request, sid) as (session, _):
         entry = await _entry(session, path)
+        try:
+            digest, size = await _link_content(session, path)
+        except HTTPException:
+            raise mcp.refused("Файл MCP недоступен") from None
         stamp = mcp_sources.stamp(session.stamp)
+    auth.recheck(request)
+    item = mcp.row(uid, sid)
+    if not item["enabled"] or item["protected"] or mcp_sources.stamp(item["secret_enc"]) != stamp:
+        raise mcp.refused("Файл MCP недоступен")
     _expire()
     active = state.DB.execute("SELECT COUNT(*) FROM file_links WHERE user_id = ? AND revoked IS NULL",
                               (uid,)).fetchone()[0]
@@ -740,9 +756,10 @@ async def create_link(sid: int, body: PathIn, request: Request):
         raise mcp.refused("Слишком много действующих ссылок — отзовите ненужные", "links", 409)
     token, lid, now = secrets.token_urlsafe(32), uuid.uuid4().hex, clock.NOW()
     state.DB.execute("INSERT INTO file_links(id, token_hash, user_id, server_id, stamp, path_enc, name_enc, size,"
-                     " mtime, created, expires) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                     " mtime, created, expires, content_digest) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                      (lid, security.digest(token), uid, sid, stamp, security.encrypt(path).decode(),
-                      security.encrypt(entry["name"]).decode(), entry["size"], entry["mtime"], now, now + LINK_SEC))
+                      security.encrypt(entry["name"]).decode(), size, entry["mtime"], now, now + LINK_SEC,
+                      security.encrypt(digest).decode()))
     security_log.record(uid, "file_link_create", digest=request.state.digest, ip=auth.client_ip(request))
     log.info("пользователь %d: ссылка на файл %s, mcp %d", uid, lid[:8], sid)
     origin = auth.request_origin(request) or state.CFG.origin.rstrip("/")
@@ -793,7 +810,7 @@ def _attempt(request):
 
 def _live(clause, value):
     return state.DB.execute(f"SELECT l.* FROM file_links l JOIN users u ON u.id = l.user_id WHERE {clause} = ?"
-                            " AND l.revoked IS NULL AND l.expires > ? AND u.disabled = 0",
+                            " AND l.content_digest IS NOT NULL AND l.revoked IS NULL AND l.expires > ? AND u.disabled = 0",
                             (value, clock.NOW())).fetchone()
 
 
@@ -813,16 +830,46 @@ def _resolve(row):
     return mcp.Session(item, uid=row["user_id"]), path, name
 
 
-async def _same_file(session, row, path):
-    """Ссылка ведёт к файлу, а не к пути: размер и mtime записи списка — те же, что при создании ссылки; файла
-    нет, он заменён другим или изменён — `_gone`."""
+async def _link_content(session, path, snapshot=None):
+    """Hash the exact full response. When serving it, keep that same response for Range reads."""
+    digest, size = hashlib.sha256(), 0
+    headers = {**session.headers(rpc=False), "X-Studio-Path": _b64(path), "Accept-Encoding": "identity"}
+    async with LINK_TRANSFERS:
+        try:
+            async with asyncio.timeout(2 * mcp.TIMEOUT), upstream.stream(
+                    SimpleNamespace(id=session.sid), "GET", mcp_sections.endpoint(session, "/files/content"),
+                    keyless=True, headers=headers, timeout=mcp.TIMEOUT) as response:
+                if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
+                    raise _gone()
+                async for chunk in response.aiter_bytes(media.CHUNK):
+                    size += len(chunk)
+                    digest.update(chunk)
+                    if snapshot is not None:
+                        if shutil.disk_usage(state.CFG.tmp_dir).free < LINK_DISK_RESERVE + len(chunk):
+                            raise _gone()
+                        await run_in_threadpool(snapshot.write, chunk)
+        except (OSError, TimeoutError, ValueError, httpx.HTTPError, upstream.UpstreamRefused):
+            raise _gone() from None
+    return digest.hexdigest(), size
+
+
+async def _same_file(session, row, path, snapshot=None):
     try:
         entry = await _entry(session, path)
+        if entry["size"] not in (None, row["size"]) or entry["mtime"] != row["mtime"]:
+            raise _gone()
+        digest, size = await _link_content(session, path, snapshot)
     except HTTPException:
         raise _gone() from None
-    if entry["size"] != row["size"] or entry["mtime"] != row["mtime"]:
+    _require_live_link(row["id"])
+    if digest != _plain(row["content_digest"]) or size != row["size"]:
         raise _gone()
-    return entry
+    return size
+
+
+def _require_live_link(lid):
+    row = _live("l.id", lid)
+    _resolve(row)
 
 
 async def _verified(body, request):
@@ -833,11 +880,11 @@ async def _verified(body, request):
     row = _live("l.token_hash", security.digest(body.token))
     session, path, name = _resolve(row)
     try:
-        entry = await _same_file(session, row, path)
+        size = await _same_file(session, row, path)
     finally:
         await session.close()
     email_accounts.refund("file_link", _ip(request))
-    return row, name, entry
+    return row, name, size
 
 
 @public.api_route("/f", methods=["GET", "HEAD"])
@@ -847,8 +894,8 @@ async def page():
 
 @public.post("/f/check")
 async def check(body: TokenIn, request: Request):
-    row, name, entry = await _verified(body, request)
-    return JSONResponse({"name": name, "size": entry["size"], "expires": row["expires"]},
+    row, name, size = await _verified(body, request)
+    return JSONResponse({"name": name, "size": size, "expires": row["expires"]},
                         headers=chat_shares.PUBLIC_HEADERS)
 
 
@@ -876,12 +923,36 @@ async def link_file(request: Request):
         raise _gone() from None
     row = _live("l.id", lid)
     session, path, name = _resolve(row)
-    try:
-        await _same_file(session, row, path)
-    except BaseException:
-        await session.close()
-        raise
-    try:
-        return await _stream(session, "/files/content", {"X-Studio-Path": _b64(path)}, request, name, _gone)
-    except HTTPException:                        # слова о MCP владельца получателю не нужны: любой отказ — `_gone`
-        raise _gone() from None
+    async with AsyncExitStack() as stack:
+        stack.push_async_callback(session.close)
+        await stack.enter_async_context(LINK_SNAPSHOTS)
+        try:
+            snapshot = stack.enter_context(tempfile.TemporaryFile(dir=state.CFG.tmp_dir))
+        except OSError:
+            raise _gone() from None
+        size = await _same_file(session, row, path, snapshot)
+        value = request.headers.get("range", "")
+        span = media.byte_range(value, size) if value else None
+        headers = {**chat_shares.PUBLIC_HEADERS, "Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff",
+                   "Content-Disposition": media.disposition(name), "Content-Security-Policy": "default-src 'none'; sandbox"}
+        if span == media.UNSATISFIABLE or (value and span is None):
+            return Response(status_code=416, headers=headers | {"Content-Range": f"bytes */{size}"})
+        start, end = span if span else (0, size - 1)
+        length = end - start + 1
+        headers["Content-Length"] = str(length)
+        if span:
+            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+
+        async def chunks():
+            await run_in_threadpool(snapshot.seek, start)
+            remaining = length
+            while remaining:
+                chunk = await run_in_threadpool(snapshot.read, min(media.CHUNK, remaining))
+                _require_live_link(lid)
+                if not chunk:
+                    raise OSError("file snapshot ended early")
+                remaining -= len(chunk)
+                yield chunk
+
+        return mcp_sections.ArtifactStream(stack.pop_all(), chunks(), media_type="application/octet-stream",
+                                           status_code=206 if span else 200, headers=headers)

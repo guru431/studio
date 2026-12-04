@@ -47,6 +47,7 @@ import media
 import operations
 import owui
 import project_access
+import chat_projects
 import screenlock
 import security
 import security_log
@@ -90,6 +91,7 @@ def keep_active_admin(uid: int) -> None:
 
 
 async def stop_disabled_user(uid: int) -> None:
+    await asyncio.to_thread(media_workbench.stop_user, uid)
     await bridge.drop_user(uid, disabled=True)
     await owui.drop_user(uid, revoke=False)
     await history.stop_user(uid)
@@ -105,7 +107,7 @@ async def delete_user_data(uid: int, *, allow_disabled: bool = False) -> int:
         await bridge.drop_user(uid)
         await owui.drop_user(uid)
         await history.delete_all(uid)
-        await asyncio.to_thread(media_workbench.purge_user, uid)
+        await asyncio.to_thread(media_workbench.stop_user, uid, purge=True)
         if not await images.settle_user(uid):
             log.warning("пользователь %d: задания картинок не кончились — карту освободит срок аренды", uid)
         pending = media.pending(uid)
@@ -208,6 +210,7 @@ async def emergency(body: Emergency, request: Request):
         # выдачи проектов её компьютеров — всегда: украденная сессия могла выдать доступ своей учётке
         grants = project_access.granted(uid)
         project_access.drop(grants)
+        chat_projects.revoke_all(uid)
         # и почтовые ссылки и коды (смена почты, восстановление, код входа): чужой, знающий пароль, мог их запросить;
         # и ссылки на файлы «Моих файлов» — уже открытый по ним файл закрывает проверка строки на каждом запросе
         for table in ("chat_shares", "file_links", "push_subs", "ntfy_devices", "ntfy_settings", "email_tokens",
@@ -306,7 +309,7 @@ def _file_links(uid) -> int:
 
 @router.get("/access")
 async def access(request: Request):
-    """Все выданные доступы к проектам компьютеров учётки (и к исчезнувшим папкам), все её ссылки «Поделиться» и
+    """Все выданные доступы к проектам чата и компьютеров учётки (и к исчезнувшим папкам), ссылки «Поделиться» и
     число действующих ссылок на файлы (`file_links`; сами ссылки — в «Моих файлах»)."""
     uid = request.state.user.id
     project_access.expire()
@@ -322,10 +325,15 @@ async def access(request: Request):
         " ORDER BY s.created DESC", (uid, clock.NOW()))]
     aids = sorted({r["agent_id"] for r in members} | {r["agent_id"] for r in shares if r["agent_id"] is not None})
     names = await _project_names(request, aids) if aids else {}
+    chat_members = [dict(row) for row in state.DB.execute(
+        "SELECT p.id AS project, p.name, u.id AS user_id, u.login, u.disabled, m.role"
+        " FROM chat_project_members m JOIN chat_projects p ON p.id = m.project_id"
+        " JOIN users u ON u.id = m.user_id WHERE p.user_id = ? ORDER BY p.name, u.login", (uid,))]
     return {"members": [{"computer_id": r["agent_id"], "computer": r["computer"], "project": r["project"],
                          **_place(names, r["agent_id"], r["project"]), "user_id": r["user_id"], "login": r["login"],
                          "disabled": bool(r["disabled"]), "created": r["created"], "role": r["role"],
                          "expires": r["expires"]} for r in members],
+            "chat_members": chat_members,
             "shares": [{"id": r["id"], "kind": r["section"] or ("code" if r["agent_id"] else "chat"),
                         "title": r["title"] if r["chat_id"] or r["section"] else _label(r["label"]),
                         # запись раздела (chat_shares.ITEMS): открыть — #/<раздел>?id=<item_id>
@@ -388,21 +396,32 @@ async def revoke_share(share_id: str, request: Request):
 
 @router.delete("/access")
 async def revoke_access(request: Request):
-    """«Отозвать всё»: выдачи проектов компьютеров учётки, все ссылки «Поделиться» (и на чаты её компьютеров) и все
+    """«Отозвать всё»: выдачи проектов чата и компьютеров, все ссылки «Поделиться» и все
     ссылки на файлы «Моих файлов» (открытый по ним файл закрывает проверка строки на каждом запросе `/f/file`)."""
     uid = request.state.user.id
-    members = project_access.revoke_all(request)
-    shares = state.DB.execute("DELETE FROM chat_shares WHERE user_id = ? OR agent_id IN"
-                              " (SELECT id FROM agents WHERE user_id = ?)", (uid, uid)).rowcount
-    files = _file_links(uid)
-    state.DB.execute("DELETE FROM file_links WHERE user_id = ?", (uid,))      # и отозванные, и истёкшие
+    state.DB.execute("BEGIN IMMEDIATE")
+    try:
+        grants = project_access.granted(uid)
+        project_access.drop(grants)
+        chat_grants = chat_projects.revoke_all(uid)
+        shares = state.DB.execute("DELETE FROM chat_shares WHERE user_id = ? OR agent_id IN"
+                                  " (SELECT id FROM agents WHERE user_id = ?)", (uid, uid)).rowcount
+        files = _file_links(uid)
+        state.DB.execute("DELETE FROM file_links WHERE user_id = ?", (uid,))      # и отозванные, и истёкшие
+        state.DB.execute("COMMIT")
+    except BaseException:
+        state.DB.execute("ROLLBACK")
+        raise
+    project_access.notify_revoked(request, grants)
+    if chat_grants:
+        security_log.record(uid, "project_member_remove", digest=request.state.digest, ip=auth.client_ip(request))
     if shares:
         security_log.record(uid, "share_revoke", detail="all", digest=request.state.digest, ip=auth.client_ip(request))
     if files:
         security_log.record(uid, "file_link_revoke", detail="all", digest=request.state.digest,
                             ip=auth.client_ip(request))
     log.info("пользователь %d: отозваны все ссылки «Поделиться» — %d, ссылки на файлы — %d", uid, shares, files)
-    return {"members": members, "shares": shares, "file_links": files}
+    return {"members": len(grants) + chat_grants, "shares": shares, "file_links": files}
 
 
 @router.delete("/password-reset", status_code=204)
