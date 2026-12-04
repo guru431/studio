@@ -218,12 +218,17 @@ def test_mcp_requiring_a_voice_sample_offers_to_add_it_in_speech(browser, live, 
         ('wait', "document.querySelector('#chip-voice option:checked')?.textContent === 'Мой первый голос' && "
                  "document.querySelector('#speech-go')?.offsetWidth > 0"),
         ('eval', 'draft', "document.querySelector('#speech-text').value"),
-        ('click', '#speech-go'), ('wait', "document.querySelector('#section-mcp-result pre')?.textContent === 'ok'")],
+        ('click', '#speech-go'), ('wait', "document.querySelector('#speech-feed .sp-item[data-state=done]')"),
+        ('click', '#speech-feed .sp-item[data-state=done]'),
+        ('wait', "document.querySelector('#sp-viewer[open] audio[src]')"),
+        ('eval', 'audio', "fetch(document.querySelector('#sp-viewer audio').src)"
+                          ".then(r => [r.status, r.headers.get('content-type')])")],
         width=width, mobile=width == 320)
     assert result['values']['blocked'] == [True, ''], result
     assert not result.get('failed'), result
     assert 'образец голоса' in result['values']['hint']
     assert result['values']['fits'] and result['values']['draft'] == phrase
+    assert result['values']['audio'] == [200, 'audio/mpeg']
     assert [name for name, _ in calls] == ['artifact_upload', 'speech_synthesize']
     assert calls[1][1] == {'text': phrase, 'model': 'qwen3-tts', 'engine': 'clone', 'reference_artifact_id': UPLOADED,
                            'reference_text': 'распознано'}

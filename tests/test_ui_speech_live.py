@@ -61,12 +61,15 @@ def test_ready_part_plays_while_the_speech_runs(browser, live, width):
             ("eval", "fill", f"(() => {{ const t = document.querySelector('#speech-text'); t.value = {TWO_PHRASES!r};"
                              " t.dispatchEvent(new Event('input', {bubbles: true})); return true; })()"),
             ("click", "#speech-go"),
-            ("wait", "document.querySelector('#sp-live')?.getAttribute('src')"),
-            ("eval", "src", "document.querySelector('#sp-live').getAttribute('src')"),
-            ("eval", "part", "fetch(document.querySelector('#sp-live').src).then(r => [r.status, r.headers.get('content-type')])"),
+            ("wait", "document.querySelector('#speech-feed .sp-item')"),
+            ("click", "#speech-feed .sp-item"), ("wait", is_open("#sp-viewer")),
+            ("wait", "document.querySelector('#sp-viewer #sp-live')?.getAttribute('src')"),
+            ("eval", "src", "document.querySelector('#sp-viewer #sp-live').getAttribute('src')"),
+            ("eval", "part", "fetch(document.querySelector('#sp-viewer #sp-live').src).then(r => [r.status, r.headers.get('content-type')])"),
             ("eval", "fits", NO_OVERFLOW),
-            ("click", "#sp-cancel"),
-            ("wait", "document.querySelector('.sp-item[data-state=cancelled]') && !document.querySelector('#sp-live')")],
+            ("click", "#sp-viewer #sp-cancel"),
+            ("wait", "document.querySelector('#speech-feed .sp-item[data-state=cancelled]') && "
+                     "!document.querySelector('#sp-viewer #sp-live')")],
             width=width, height=900, mobile=width == 320, timeout=20000)
     finally:
         gw.tts_replies = [(200, WAV_FAKE)]

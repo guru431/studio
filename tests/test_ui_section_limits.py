@@ -7,7 +7,7 @@ import pytest
 import httpx
 from PIL import Image
 
-from fakes import PNG_REAL
+from fakes import PNG_REAL, WAV_FAKE
 from test_mcp import TOKEN, URL
 from test_mcp_sections import LIMIT_CASES
 from test_ui_browser import API, browser, live, signin, READY, NO_OVERFLOW, NEWEST_DONE, problems, put_files, set_value  # noqa: F401
@@ -66,6 +66,8 @@ def serve(gateway, tools, *, photo_result=False, edit_result=False):
             result = {"content": [{"type": "text", "text": json.dumps(data)}], "structuredContent": data}
             if (name == "image_generate" and photo_result) or (name == "image_edit" and edit_result):
                 result["content"].append({"type": "image", "mimeType": "image/png", "data": base64.b64encode(PNG_REAL).decode()})
+            if name == "speech_synthesize":
+                result["content"].append({"type": "audio", "mimeType": "audio/wav", "data": base64.b64encode(WAV_FAKE).decode()})
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": payload["id"], "result": result})
 
     gateway.on["/mcp"] = rpc

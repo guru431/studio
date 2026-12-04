@@ -1138,9 +1138,12 @@ def test_admin_sets_chat_tool_rounds(browser, live):
     assert not problems(r), problems(r)
 
 
-def test_admin_checks_the_backup(browser, live):
+def test_admin_checks_the_backup(browser, live, monkeypatch):
     """«Хранилище» → «Проверить копию»: итог словами, зелёным, — копия живой базы поднимается."""
+    import shutil
     import sqlite3
+
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10**12, 0, 10**12))
     folder = live.db_path.parent / "media" / "backup"
     folder.mkdir(exist_ok=True)
     copy = folder / "studio-20990101.db"
@@ -4195,7 +4198,7 @@ def test_new_media_models_are_selectable_and_h3_controls_match_its_graph(browser
     assert not r.get('failed'), r
     assert all(name in r['values']['photos'] for name in ('SNOFS Krea 2', 'FineView QW21', 'Jib Mix Moss V2', 'FLUX'))
     assert not any(name in r['values']['photos'] for name in ('Lustify', 'Big Love', 'Muse', 'FinePorn', 'Moody'))
-    assert r['values']['controls'] == [True, '5', '768p', True, True]
+    assert r['values']['controls'] == [True, '5', 'Как у модели', True, True]
     assert r['values']['wanControls'] == [False, False, False, '576p']
     assert not problems(r), problems(r)
 
