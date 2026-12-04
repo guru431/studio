@@ -102,7 +102,7 @@ def test_verify_backup_of_a_whole_copy(base, env, monkeypatch):
     assert out["at"] == copy.stat().st_mtime
     assert out["integrity"] == "ok" and out["schema_from"] == out["schema_to"] == db.VERSION and out["users"] == 1
     assert out["tokens"] == {"ok": 3, "failed": 0} and out["exa_keys"] == {"ok": 0, "failed": 0}
-    assert out["files"] == {"state": "ok", "present": 2, "missing": 1, "checked": 3, "total": 3}
+    assert out["files"] == {"state": "ok", "present": 2, "missing": 1, "mismatched": 0, "checked": 3, "total": 3}
     assert digest(env.db_path) == working                          # рабочая база не тронута
     assert tmp_files(env) == []                                    # временной копии не осталось
     text = json.dumps(out)
@@ -196,7 +196,7 @@ def test_verify_backup_checks_the_exa_keys_too(base, env, monkeypatch):
     backup_of(base, env, monkeypatch)
     out = manage.verify_backup()
     assert out["ok"] is False and out["exa_keys"] == {"ok": 1, "failed": 1} and out["tokens"] == {"ok": 3, "failed": 0}
-    assert "ключи Exa не расшифрованы: 1 из 2 — STUDIO_DATA_KEY не тот, что у копии" in out["problems"]
+    assert "ключи Exa не расшифрованы: 1 из 2 — проверьте данные копии и STUDIO_DATA_KEY" in out["problems"]
     assert "exa-" not in json.dumps(out, ensure_ascii=False)
 
 
@@ -214,7 +214,7 @@ def test_verify_backup_checks_the_share_links_too(base, env, monkeypatch):
     backup_of(base, env, monkeypatch)
     out = manage.verify_backup()
     assert out["ok"] is False and out["shares"] == {"ok": 3, "failed": 2} and out["tokens"] == {"ok": 3, "failed": 0}
-    assert "ссылки «Поделиться» не расшифрованы: 2 из 5 — STUDIO_DATA_KEY не тот, что у копии" in out["problems"]
+    assert "ссылки «Поделиться» не расшифрованы: 2 из 5 — проверьте данные копии и STUDIO_DATA_KEY" in out["problems"]
 
 
 def test_verify_backup_with_the_share_down(base, env, monkeypatch, tmp_path):
@@ -256,8 +256,33 @@ def test_verify_backup_file_time_starts_after_the_copy(base, env, monkeypatch):
 
     monkeypatch.setattr(shutil, "copyfile", slow_copy)
     out = manage.verify_backup()
-    assert out["files"] == {"state": "ok", "present": 2, "missing": 1, "checked": 3, "total": 3}
+    assert out["files"] == {"state": "ok", "present": 2, "missing": 1, "mismatched": 0, "checked": 3, "total": 3}
     assert out["ok"] is True and out["took"] > manage.VERIFY_FILES_SEC
+
+
+@pytest.mark.parametrize("broken", ["totp", "project_memory"])
+def test_verify_backup_checks_totp_and_project_memory(base, env, monkeypatch, broken):
+    add_rows(base, files=())
+    base.execute("UPDATE users SET totp_secret = ?", ("bad" if broken == "totp" else security.encrypt("totp"),))
+    base.execute("INSERT INTO chat_project_memory SELECT 'memory', id, ?, ? FROM chat_projects",
+                 ("bad" if broken == "project_memory" else security.encrypt("memory"), T0))
+    backup_of(base, env, monkeypatch)
+    out = manage.verify_backup()
+    assert not out["ok"] and out[broken] == {"ok": 0, "failed": 1}
+    assert out["totp" if broken == "project_memory" else "project_memory"] == {"ok": 1, "failed": 0}
+    assert len(out["problems"]) == 1
+
+
+def test_verify_backup_counts_wrong_media_size_and_type_without_names(base, env, monkeypatch):
+    add_rows(base)
+    paths = [state.CFG.media_dir / row[0] for row in base.execute("SELECT rel_path FROM media ORDER BY id")]
+    paths[0].write_bytes(b"")
+    paths[1].unlink()
+    paths[1].mkdir()
+    backup_of(base, env, monkeypatch)
+    out = manage.verify_backup()
+    assert out["files"] == {"state": "ok", "present": 0, "missing": 1, "mismatched": 2, "checked": 3, "total": 3}
+    assert "a.png" not in json.dumps(out) and "b.png" not in json.dumps(out)
 
 
 def test_verify_backup_without_room_for_the_copy_does_not_copy(base, env, monkeypatch):

@@ -27,6 +27,7 @@ import asyncio
 import base64
 import io
 import zipfile
+import hashlib
 import json
 import logging
 import math
@@ -454,6 +455,8 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
             raise _refuse(409, "unsupported", "обновите мост на компьютере до 0.9.0 для настройки таймера PIN")
         if passive and link.hello.get("passive_requests"):
             args["passive"] = True
+        if op in ("steer", "watch", "unsent_ack") and link.hello.get("unsent_recovery"):
+            args["actor"] = request.state.user.id
         data = await bridge.call(aid, op, bridge.tag(request.state.digest),
                                  **({"timeout": reply_timeout} if reply_timeout is not None else {}), **args)
         # The computer may finish its work after logout, expiry, disable or a screen lock.
@@ -1349,7 +1352,7 @@ async def _events(q: bridge.Watch, first: tuple[str, dict] | None, live: bool, d
     проверяется заново; оставшийся срок PIN сохраняется. Свою сессию поток сверяет на каждом тике пинга
     и на событиях не чаще `CHECK_SEC`.
     Поток `live` до первого `snapshot` пропускает прочие события: мост шлёт снимок после них, они в нём есть."""
-    if access is not None and not _stream_open(digest, access):
+    if (access is not None or first and first[0] == "unsent") and not _stream_open(digest, access):
         yield _sse("closed", {})
         return
     if first is not None:
@@ -1377,6 +1380,8 @@ async def _events(q: bridge.Watch, first: tuple[str, dict] | None, live: bool, d
             continue
         try:
             data = {name: value for name, value in e.items() if name != "k"}
+            if k == "done" and "unsent" in data:
+                data["unsent"] = _unsent(data["unsent"], q.user_id)
             line = _sse(k, _without_overlay(data) if access is not None and k in ("settings", "snapshot") else data)
         except (ValueError, RecursionError):          # NaN или Infinity в событии моста — не JSON
             if k != "done":
@@ -1409,7 +1414,21 @@ class _Watch(StreamingResponse):
             await self.body_iterator.aclose()
 
 
-async def _idle():
+def _unsent(items, user_id):
+    if not isinstance(items, list):
+        return []
+    return [{"id": item["id"], "text": item["text"]} for item in items[:200]
+            if isinstance(item, dict) and item.get("actor", user_id) == user_id
+            and isinstance(item.get("id"), str) and re.fullmatch(r"[0-9a-f]{16}", item["id"])
+            and isinstance(item.get("text"), str) and not bridge.SURROGATE.search(item["text"])]
+
+
+async def _idle(unsent, digest, access):
+    if unsent:
+        if not _stream_open(digest, access):
+            yield _sse("closed", {})
+            return
+        yield _sse("unsent", {"unsent": unsent})
     yield _sse("idle", {})
 
 
@@ -1500,7 +1519,9 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
     if (prior := await _prior(key)) is not None:
         return _repeated(request, aid, *prior)
     if op == "steer":
+        receipt = hashlib.sha256(json.dumps(key).encode()).hexdigest() if key and link and link.hello.get("steer_receipts") else None
         return _relay(await _first(key, op, ask(request, aid, "steer", project=pid, chat=chat, text=body.text,
+                                                **({"receipt": receipt} if receipt else {}),
                                                 **({"mode": "queue"} if body.mode == "queue" else {}),
                                                 **({"attachments": attachments} if attachments else {}),
                                                 **({"images": images} if images else {}))))
@@ -1548,6 +1569,22 @@ class QueueEdit(BaseModel):
 
 class QueuePause(BaseModel):
     paused: bool = Field(strict=True)
+
+
+class UnsentAck(BaseModel):
+    items: list[str] = Field(min_length=1, max_length=200)
+
+
+@router.post("/agents/{aid}/projects/{pid}/chats/{chat}/queue/recovered", status_code=204)
+async def unsent_ack(aid: int, pid: str, chat: str, body: UnsentAck, request: Request):
+    own_agent(request, aid)
+    check_pid(pid)
+    check_chat(chat)
+    if any(not re.fullmatch(r"[0-9a-f]{16}", item) for item in body.items):
+        raise _refuse(422, "invalid", BAD_BODY)
+    link = bridge.LINKS.get(aid)
+    if link and link.hello.get("unsent_recovery"):
+        await ask(request, aid, "unsent_ack", project=pid, chat=chat, items=body.items, passive=True)
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/queue/pause")
@@ -1604,11 +1641,14 @@ async def live(aid: int, pid: str, chat: str, request: Request):
             _warn(request, aid, "watch", e)
             raise
         q, data = None, {}
+    unsent = _unsent(data.get("unsent"), request.state.user.id)
     if data.get("running") is not True:
         if q is not None:
             bridge.unwatch(aid, chat, q)
-        return StreamingResponse(_idle(), media_type="text/event-stream", headers=SSE_HEADERS)
-    return _Watch(aid, chat, q, request.state.digest, live=True, pid=pid)
+        return StreamingResponse(_idle(unsent, request.state.digest, (aid, pid)), media_type="text/event-stream",
+                                 headers=SSE_HEADERS)
+    first = ("unsent", {"unsent": unsent}) if unsent else None
+    return _Watch(aid, chat, q, request.state.digest, first=first, live=True, pid=pid)
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/answer", status_code=204)

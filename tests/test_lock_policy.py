@@ -3,6 +3,7 @@ from contextlib import closing
 
 import pytest
 from fastapi import HTTPException
+from starlette.requests import Request
 
 import db
 import bridge
@@ -11,6 +12,7 @@ import claude_code
 import lock_policy
 import media
 import auth
+import forms
 import security
 import state
 from conftest import make_user, signin
@@ -33,6 +35,36 @@ def enable(studio, sections, timeout=300):
 
 def expire(studio):
     assert studio.c.post("/api/lock/now").status_code == 204
+
+
+def test_streamed_body_refreshes_source_restrictions_for_unlocked_destination(studio, monkeypatch):
+    uid = owner(studio)
+    enable(studio, ["photo"])
+    cookie = studio.c.cookies[auth.COOKIE]
+    digest = security.digest(cookie)
+    pending = iter([b"first", b"second"])
+
+    async def receive():
+        chunk = next(pending, None)
+        if chunk == b"second":
+            state.DB.execute("UPDATE sessions SET seen = NULL WHERE digest = ?", (digest,))
+        return {"type": "http.request", "body": chunk or b"", "more_body": chunk is not None}
+
+    req = Request({"type": "http", "method": "POST", "path": "/api/videos",
+                   "headers": [(b"cookie", f"{auth.COOKIE}={cookie}".encode())]}, receive)
+    req.state.digest = digest
+    monkeypatch.setattr(lock_policy, "media_sections", lambda uid, mid: {"photo"})
+    async def check():
+        token = lock_policy.RESTRICTED.set(frozenset())
+        try:
+            assert await forms.read_body(req, 30) == b"firstsecond"
+            with pytest.raises(HTTPException) as error:
+                lock_policy.require_media(uid, "source")
+            assert error.value.status_code == 423
+        finally:
+            lock_policy.RESTRICTED.reset(token)
+
+    studio.c.portal.call(check)
 
 
 def test_migration_preserves_pin_and_sessions_and_adds_compatible_defaults():

@@ -6,6 +6,7 @@ from contextlib import closing
 from urllib.parse import quote
 
 import db
+import clock
 import memory
 import state
 from conftest import T0, add_gateway, erase_history, make_user, signin
@@ -42,6 +43,120 @@ def test_project_preview_is_read_only_and_bulk_revocation_removes_the_grant(stud
     assert studio.c.delete("/api/me/access").json()["members"] == 1
     signin(studio, "project-reader")
     assert studio.c.get(f"{BASE}/{pid}/chats/{cid}").status_code == 404
+
+
+def test_temporary_chat_project_access_expires_and_moves_members_own_dialogs(studio, monkeypatch):
+    now = [T0]
+    monkeypatch.setattr(clock, "NOW", lambda: now[0])
+    owner = make_user(studio, "term-owner")
+    member = make_user(studio, "term-member")
+    signin(studio, "term-owner")
+    add_gateway(studio)
+    pid = project(studio, "Temporary")
+    own_chat = new_chat(studio, project_id=pid)
+    base = f"{BASE}/{pid}/members"
+    assert studio.c.post(base, json={"login": "term-member", "role": "editor", "term": "day"}).status_code == 201
+    assert studio.c.get(base).json()["items"][0]["expires"] == T0 + 86400
+    signin(studio, "term-member")
+    add_gateway(studio)
+    assert studio.c.get(f"{BASE}/{pid}/chats/{own_chat}").status_code == 200
+    assert studio.c.put(f"{BASE}/{pid}/pin", json={"pinned": True}).status_code == 200
+    cid = new_chat(studio, project_id=pid)
+    now[0] += 86400
+    signin(studio, "term-member")
+    assert studio.c.get(f"{BASE}/{pid}/chats/{own_chat}").status_code == 404
+    assert state.DB.execute("SELECT project_id FROM chats WHERE id = ?", (cid,)).fetchone()[0] == f"inbox-{member}"
+    assert state.DB.execute("SELECT project_id FROM chats WHERE user_id = ?", (owner,)).fetchone()[0] == pid
+    assert not state.DB.execute("SELECT 1 FROM chat_project_pins WHERE project_id = ?", (pid,)).fetchone()
+
+
+def test_project_permission_preview_loads_files_in_pages_with_bounded_queries(studio):
+    uid = make_user(studio, "preview-owner")
+    make_user(studio, "preview-reader")
+    signin(studio, "preview-owner")
+    pid = project(studio, "Large project")
+    mid = save(uid, b"example", "text/plain", "one.txt")
+    state.DB.executemany("INSERT INTO chat_project_files(id, project_id, user_id, name, name_key, created, media_id,"
+                         " source_section) VALUES (?, ?, ?, ?, ?, ?, ?, 'photo')",
+                         [(f"{i:04d}", pid, uid, f"{i:04d}.txt", f"{i:04d}.txt", T0, mid) for i in range(1000)])
+    statements = []
+    preview = f"{BASE}/{pid}/members/preview"
+    body = {"login": "preview-reader", "role": "viewer"}
+    state.DB.set_trace_callback(statements.append)
+    try:
+        first = studio.c.post(preview, json=body).json()
+        second = studio.c.post(preview, json=body | {"offset": 100}).json()
+    finally:
+        state.DB.set_trace_callback(None)
+    assert first["file_count"] == second["file_count"] == 1000
+    assert len(first["files"]) == len(second["files"]) == 100
+    assert first["files"][0]["path"] == "0000.txt" and second["files"][0]["path"] == "0100.txt"
+    assert len(statements) < 60
+    state.DB.execute("UPDATE users SET screen_lock = 1, screen_lock_sections = '[\"photo\"]' WHERE id = ?", (uid,))
+    assert studio.c.post("/api/lock/now").status_code == 204
+    statements.clear()
+    state.DB.set_trace_callback(statements.append)
+    try:
+        locked = studio.c.post(preview, json=body).json()
+    finally:
+        state.DB.set_trace_callback(None)
+    assert locked["files"] == [] and locked["file_count"] == 0
+    assert len(statements) < 60
+
+
+def test_history_erase_preserves_foreign_branches_after_access_was_revoked(studio):
+    make_user(studio, "tree-owner")
+    editor = make_user(studio, "tree-editor")
+    signin(studio, "tree-owner")
+    pid = project(studio, "Mixed tree")
+    url = f"{BASE}/{pid}"
+    files = f"{url}/files"
+    top = studio.c.post(f"{files}/folders", json={"name": "Top"}).json()["id"]
+    assert studio.c.post(f"{url}/members", json={"login": "tree-editor", "role": "editor"}).status_code == 201
+    signin(studio, "tree-editor")
+    branch = studio.c.post(f"{files}/folders", json={"name": "Branch", "parent": top}).json()["id"]
+    nested = studio.c.post(f"{files}/folders", json={"name": "Nested", "parent": branch}).json()["id"]
+    signin(studio, "tree-owner")
+    assert studio.c.post(f"{files}/upload", headers={"x-studio-folder": top, "x-studio-name": "note.txt"},
+                         content=b"original").status_code == 201
+    saved = studio.c.post(f"{files}/upload", headers={"x-studio-folder": nested, "x-studio-name": "note.txt"},
+                          content=b"preserved").json()["id"]
+    assert studio.c.delete(f"{url}/members/{editor}").status_code == 204
+    signin(studio, "tree-editor")
+    assert erase_history(studio).status_code in (200, 204)
+    signin(studio, "tree-owner")
+    entries = studio.c.get(files, params={"parent": top}).json()["entries"]
+    assert {row["name"] for row in entries} == {"note.txt", "note (2).txt"}
+    assert studio.c.get(f"{files}/content/{saved}").content == b"preserved"
+
+
+def test_project_photo_access_follows_current_mcp_protection(studio):
+    uid = make_user(studio, "source-owner")
+    make_user(studio, "source-viewer")
+    signin(studio, "source-owner")
+    pid = project(studio, "MCP photo")
+    url = f"{BASE}/{pid}"
+    files = f"{url}/files"
+    sid = state.DB.execute("INSERT INTO mcp_servers(user_id, name, url, secret_enc) VALUES (?, 'M', 'https://m.test', '')",
+                           (uid,)).lastrowid
+    mid = save(uid, png(), "image/png", "mcp.png")
+    state.DB.execute("INSERT INTO mcp_section_jobs(id, user_id, section, server_id, server, tool, model, prompt,"
+                     " created, stamp, status) VALUES ('photo-job', ?, 'photo', ?, 'M', 'image_generate', 'm', '',"
+                     " ?, '', 'completed')", (uid, sid, T0))
+    state.DB.execute("INSERT INTO mcp_section_files VALUES ('photo-job', ?, ?)", (uid, mid))
+    added = studio.c.post(f"{files}/from-section", json={"media_id": mid, "section": "photo"})
+    assert added.status_code == 201, added.text
+    item = added.json()["id"]
+    assert studio.c.post(f"{url}/members", json={"login": "source-viewer", "role": "viewer"}).status_code == 201
+    signin(studio, "source-viewer")
+    assert studio.c.get(f"{files}/content/{item}").content == png()
+    state.DB.execute("DELETE FROM mcp_section_jobs WHERE id = 'photo-job'")
+    state.DB.execute("UPDATE mcp_servers SET protected = 1 WHERE id = ?", (sid,))
+    assert studio.c.get(files).json()["entries"] == []
+    assert studio.c.get(f"{files}/content/{item}").status_code == 404
+    assert studio.c.get(f"{files}/preview/{item}").status_code == 404
+    with zipfile.ZipFile(io.BytesIO(studio.c.get(f"{files}/zip").content)) as archive:
+        assert archive.namelist() == []
 
 
 def test_import_preview_applies_the_upload_names_and_limits_without_writing(studio):
@@ -189,7 +304,7 @@ def test_project_grant_roles_protect_private_data_and_revoke_access(studio):
     assert studio.c.post(f"{BASE}/inbox-{owner}/members", json={"login": "project-member", "role": "viewer"}).status_code == 404
     assert studio.c.post(f"{base}/members", json={"login": "member@example.test", "role": "viewer"}).status_code == 201
     assert studio.c.get(f"{base}/members").json()["items"] == [
-        {"id": member, "login": "project-member", "disabled": 0, "role": "viewer"}]
+        {"id": member, "login": "project-member", "disabled": 0, "role": "viewer", "expires": None}]
 
     signin(studio, "project-member")
     member_connection = add_gateway(studio)

@@ -200,7 +200,8 @@ class Link:
             log.info("канал: нет welcome")
             return None, welcomed
         finally:
-            self.agent.desktop.disconnect()
+            if welcomed:
+                self.agent.new_link(reconnect=True)
             if self._queue is queue:
                 self._queue = None
             if writer is not None and self._stop.is_set():  # выход: дослать, что уже в очереди (`done` ходов)
@@ -235,6 +236,8 @@ class Link:
 
     async def _answer(self, frame: dict, queue: asyncio.Queue) -> None:
         """Ответ просьбы и кадры после него — подряд в очередь канала, по которому она пришла."""
+        if self._queue is not queue:
+            return
         try:
             out = await self.agent.handle(frame)
         except Exception as e:

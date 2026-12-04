@@ -16,6 +16,8 @@ STUDIO_GATEWAY_TOKEN и STUDIO_IMAGE_MODEL. --list-models читает ката�
 
 Прерванный пакет (Ctrl+C, отказ шлюза) доделывает --resume с той же --out-dir: пропускаются пары
 «промпт × вариант», уже записанные в manifest.tsv с той же моделью и размером, если файл на месте.
+--resume-exact дополнительно сверяет исходное фото, силу, заданный seed и точный промпт по
+request_sha256 в журнале. Строки старого формата без отпечатка в этом режиме не пропускаются.
 «Лимит запросов» (429) и «карта или модель недоступна» (503) — повтор через 5 с, всего до 3 попыток.
 
 При необходимости соберите локальную копию с выбранным ключом из файла .env:
@@ -39,6 +41,7 @@ STUDIO_GATEWAY_TOKEN и STUDIO_IMAGE_MODEL. --list-models читает ката�
 import argparse
 import base64
 import errno
+import hashlib
 import http.client
 import json
 import os
@@ -46,6 +49,7 @@ import re
 import secrets
 import socket
 import stat
+import struct
 import sys
 import time
 import urllib.error
@@ -121,6 +125,8 @@ def parse_args(argv):
     p.add_argument("--resume", action="store_true",
                    help="пропустить пары «промпт × вариант», уже записанные в manifest.tsv папки --out-dir "
                         "с той же моделью и размером, если файл на месте")
+    p.add_argument("--resume-exact", action="store_true",
+                   help="возобновить с проверкой исходного фото, силы, заданного seed и точного текста")
     p.add_argument("--size", choices=["portrait", "square", "landscape"], default="portrait",
                    help="portrait (832x1216), square (1024x1024) или landscape (1216x832)")
     p.add_argument("--count", type=bounded(int, 1, 100), default=1, help="сколько картинок на каждый промпт")
@@ -145,7 +151,7 @@ def parse_args(argv):
         p.error("--make-local и --list-models запускаются отдельно")
     if args.gateway_url and not args.make_local:
         p.error("--gateway-url — только с --make-local (на один запуск — --url)")
-    if args.resume and not args.out_dir:
+    if (args.resume or args.resume_exact) and not args.out_dir:
         p.error("--resume — только с --out-dir прежнего запуска")
     return args
 
@@ -194,11 +200,11 @@ def multipart(fields, file_field, image):
     for name, value in fields.items():
         chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n'
                       f"Content-Type: text/plain; charset=utf-8\r\n\r\n".encode() + str(value).encode() + b"\r\n")
-    ext = image.suffix.lower()
+    ext, content = image
     # Имя файла — своё, не владельца: в журналы службы оно попадать не должно
     chunks.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{file_field}"; filename="input{ext}"\r\n'
                   f"Content-Type: {MIME.get(ext, 'application/octet-stream')}\r\n\r\n".encode()
-                  + image.read_bytes() + b"\r\n")
+                   + content + b"\r\n")
     chunks.append(f"--{boundary}--\r\n".encode())
     return b"".join(chunks), "multipart/form-data; boundary=" + boundary
 
@@ -327,10 +333,15 @@ def run(args):
     release_id = args.release_model or model_id
     timeout = args.timeout
     image = None
+    source_digest = strength_key = ""
     if args.image_path:
         image = Path(args.image_path).resolve()
         if not image.is_file() or not 0 < image.stat().st_size <= MAX_IMAGE:
             raise Fail("Фото должно быть непустым файлом до 10 МиБ")
+        image = (image.suffix.lower(), image.read_bytes())
+        source_digest = hashlib.sha256(image[1]).hexdigest()
+        if args.strength is not None:
+            strength_key = struct.pack(">d", args.strength).hex()
 
     # Строки — только по CR/LF, как Get-Content у PowerShell-версии: splitlines резал бы промпт и по
     # U+2028/VT/FF/NEL (копия с веба)
@@ -344,33 +355,45 @@ def run(args):
     out_dir = Path(args.out_dir or "studio-" + datetime.now().strftime("%Y%m%d-%H%M%S")).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest = out_dir / "manifest.tsv"
-    try:
-        with open(manifest, "x", encoding="utf-8", newline="\n") as f:
-            f.write("n\tfile\tseed\tsize\tmodel\tprompt\n")
-    except FileExistsError:
-        pass
+    with open(manifest, "a", encoding="utf-8", newline="\n") as f:
+        if f.tell() == 0:
+            f.write("n\tfile\tseed\tsize\tmodel\tprompt\trequest_sha256\n")
+
+    def fingerprint(prompt, variant):
+        seed_key = "" if args.seed is None else str(args.seed + variant - 1)
+        return hashlib.sha256("\n".join((source_digest, strength_key, seed_key, prompt)).encode()).hexdigest()
 
     # --resume: готовые пары «промпт × вариант» той же модели и размера; счётчик — на повторы промпта
     recorded = Counter()
-    if args.resume:
+    legacy = 0
+    if args.resume or args.resume_exact:
         rows = re.split(r"\r\n|\r|\n", manifest.read_text(encoding="utf-8-sig", errors="replace"))
-        for row in rows[1:]:
+        for row in rows:
             c = row.split("\t")
-            if len(c) < 6 or "-" not in c[0]:
+            if len(c) < 6 or not re.fullmatch(r"[0-9]+-[0-9]+", c[0]):
                 continue
             try:
                 saved = (out_dir / c[1]).stat()
             except OSError:
                 continue
             if stat.S_ISREG(saved.st_mode) and saved.st_size > 0:
-                recorded[(c[0].rsplit("-", 1)[1], c[3], c[4], c[5])] += 1
+                request = ""
+                if args.resume_exact:
+                    if len(c) < 7 or not re.fullmatch(r"[0-9a-f]{64}", c[6]):
+                        legacy += 1
+                        continue
+                    request = c[6]
+                recorded[(c[0].rsplit("-", 1)[1], c[3], c[4], c[5], request)] += 1
+    if legacy:
+        warn(f"Записей без отпечатка запроса: {legacy}. Исходное фото, силу и заданный seed по ним сверить нельзя.")
 
     todo = []                                       # (номер промпта, промпт, варианты к работе)
     skipped = 0
     for p, prompt in enumerate(prompts, 1):
         variants = []
         for k in range(1, args.count + 1):
-            key = (str(k), args.size, args.model, SEPARATORS.sub(" ", prompt))
+            key = (str(k), args.size, args.model, SEPARATORS.sub(" ", prompt),
+                   fingerprint(prompt, k) if args.resume_exact else "")
             if recorded[key]:
                 recorded[key] -= 1
                 skipped += 1
@@ -380,6 +403,7 @@ def run(args):
             todo.append((p, prompt, variants))
     total = sum(len(variants) for _, _, variants in todo)
     done = failed = 0
+    requested = False
     started = time.monotonic()
     if skipped:
         say(f"Уже в manifest.tsv — пропущено: {skipped}")
@@ -403,6 +427,7 @@ def run(args):
                     if image is not None and args.strength is not None:
                         body["strength"] = args.strength
                     # 429 и 503 — шлюз запрос не выполнил: повтор безопасен, до SEND_TRIES попыток
+                    requested = True
                     for attempt in range(1, SEND_TRIES + 1):
                         if image is not None:
                             status, text = call(url, token, "/images/edits", body, timeout, image)
@@ -424,7 +449,7 @@ def run(args):
                     file = write_picture(out_dir, stem, base64.b64decode(item["b64_json"]))
                     with open(manifest, "a", encoding="utf-8", newline="\n") as f:
                         f.write(f"{p}-{k}\t{file}\t{seed_out}\t{args.size}\t{args.model}\t"
-                                f"{SEPARATORS.sub(' ', prompt)}\n")
+                                f"{SEPARATORS.sub(' ', prompt)}\t{fingerprint(prompt, k)}\n")
                     done += 1
                     say(f"  готово за {time.monotonic() - t0:.0f} с → {file}")
                 except Exception as e:      # картинка не вышла — следующая; Ctrl+C сюда не попадает
@@ -432,7 +457,7 @@ def run(args):
                     warn(f"  не вышло: {e}")
     finally:
         # Освобождение — в своём try: сетевой сбой не должен затереть исходную ошибку и итог
-        if not args.keep_card:
+        if requested and not args.keep_card:
             try:
                 status, text = call(url, token, "/images/release", {"model": release_id}, 60)
                 if status == 200:

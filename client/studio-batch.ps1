@@ -42,6 +42,8 @@
 .PARAMETER Resume
   Пропустить пары «промпт × вариант», уже записанные в manifest.tsv папки -OutDir с той же моделью
   и размером, если файл на месте. Только с -OutDir.
+.PARAMETER ResumeExact
+  Возобновить с проверкой исходного фото, силы, заданного seed и точного текста. Только с -OutDir.
 .PARAMETER Size
   portrait (832x1216), square (1024x1024) или landscape (1216x832).
 .PARAMETER Count
@@ -83,6 +85,7 @@ param(
     [string]$OutDir = (Join-Path (Get-Location) ('studio-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))),
     [Parameter(ParameterSetName = 'Run')][ValidateSet('portrait', 'square', 'landscape')][string]$Size = 'portrait',
     [Parameter(ParameterSetName = 'Run')][switch]$Resume,
+    [Parameter(ParameterSetName = 'Run')][switch]$ResumeExact,
     [Parameter(ParameterSetName = 'Run')][ValidateRange(1, 100)][int]$Count = 1,
     [Parameter(ParameterSetName = 'Run')][Nullable[long]]$Seed = $null,
     [Parameter(ParameterSetName = 'Run')][switch]$KeepCard,
@@ -140,7 +143,7 @@ if ($MakeLocal) {
     return
 }
 
-if ($Resume -and -not $PSBoundParameters.ContainsKey('OutDir')) { throw '-Resume — только с -OutDir прежнего запуска' }
+if (($Resume -or $ResumeExact) -and -not $PSBoundParameters.ContainsKey('OutDir')) { throw '-Resume — только с -OutDir прежнего запуска' }
 if (-not $Token) { $Token = $env:STUDIO_GATEWAY_TOKEN }
 if (-not $Token) { $Token = $EmbeddedKey }
 if (-not $Token) {
@@ -167,6 +170,7 @@ if (-not $ListModels) {
             throw 'Фото должно быть непустым файлом до 10 МиБ'
         }
         $ImagePath = $imageInfo.FullName
+        $imageBytes = [IO.File]::ReadAllBytes($ImagePath)
     }
 
     $prompts = @(Get-Content -LiteralPath $PromptsFile -Encoding UTF8 |
@@ -180,10 +184,6 @@ if (-not $ListModels) {
 # тело — UTF-8 сами: ответ без charset Windows PowerShell прочёл бы как Latin-1.
 # Ждём ответ кусочками по 250 мс: так Ctrl+C прерывает и долгий запрос.
 function Invoke-Gateway([string]$Path, $Body, [int]$Timeout, [string]$ImageFile = '') {
-    # Фото читается до запроса: сбой чтения — не «шлюз недоступен». Не через if-выражение:
-    # оно развернуло бы массив байтов в object[]
-    $imageBytes = $null
-    if ($ImageFile) { $imageBytes = [IO.File]::ReadAllBytes($ImageFile) }
     $handler = [Net.Http.HttpClientHandler]::new()
     $handler.AllowAutoRedirect = $false
     $client = [Net.Http.HttpClient]::new($handler)
@@ -294,30 +294,50 @@ function Write-Picture([string]$Stem, [byte[]]$Bytes) {
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $manifest = Join-Path $OutDir 'manifest.tsv'
 $manifestEncoding = New-Object System.Text.UTF8Encoding($false)
-$newManifest = $null
-try { $newManifest = [IO.File]::Open($manifest, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write) }
-catch { if (-not [IO.File]::Exists($manifest)) { throw } }
-if ($newManifest) {
-    try {
-        $header = $manifestEncoding.GetBytes("n`tfile`tseed`tsize`tmodel`tprompt`n")
+$newManifest = [IO.File]::Open($manifest, [IO.FileMode]::Append, [IO.FileAccess]::Write)
+try {
+    if ($newManifest.Length -eq 0) {
+        $header = $manifestEncoding.GetBytes("n`tfile`tseed`tsize`tmodel`tprompt`trequest_sha256`n")
         $newManifest.Write($header, 0, $header.Length)
-    } finally { $newManifest.Dispose() }
+    }
+} finally { $newManifest.Dispose() }
+
+$hash = [Security.Cryptography.SHA256]::Create()
+function Get-RequestHash([byte[]]$Bytes) {
+    return [BitConverter]::ToString($hash.ComputeHash($Bytes)).Replace('-', '').ToLowerInvariant()
+}
+$sourceDigest = if ($ImagePath) { Get-RequestHash $imageBytes } else { '' }
+$strengthKey = if ($ImagePath -and $null -ne $Strength) {
+    [BitConverter]::DoubleToInt64Bits($Strength).ToString('x16')
+} else { '' }
+function Get-RequestFingerprint([string]$Prompt, [int]$Variant) {
+    $seedKey = if ($null -ne $Seed) { [string]($Seed + $Variant - 1) } else { '' }
+    return Get-RequestHash ([Text.Encoding]::UTF8.GetBytes(@($sourceDigest, $strengthKey, $seedKey, $Prompt) -join "`n"))
 }
 
 # -Resume: готовые пары «промпт × вариант» той же модели и размера; счётчик — на повторы промпта.
 # Словарь .NET, не @{}: ключи хеш-таблицы PowerShell не различают регистр, а промпты — различают
 $recorded = New-Object 'Collections.Generic.Dictionary[string,int]'
-if ($Resume) {
-    foreach ($row in @([IO.File]::ReadAllLines($manifest, $manifestEncoding) | Select-Object -Skip 1)) {
+$legacy = 0
+if ($Resume -or $ResumeExact) {
+    foreach ($row in [IO.File]::ReadAllLines($manifest, $manifestEncoding)) {
         $c = $row.Split("`t")
-        if ($c.Count -lt 6 -or -not $c[0].Contains('-')) { continue }
+        if ($c.Count -lt 6 -or $c[0] -cnotmatch '^[0-9]+-[0-9]+$') { continue }
         try { $saved = New-Object IO.FileInfo ([IO.Path]::Combine($OutDir, $c[1])) } catch { continue }
         if (-not $saved.Exists -or $saved.Length -eq 0) { continue }
-        $key = $c[0].Substring($c[0].LastIndexOf('-') + 1) + "`t" + $c[3] + "`t" + $c[4] + "`t" + $c[5]
+        $request = ''
+        if ($ResumeExact) {
+            if ($c.Count -lt 7 -or $c[6] -cnotmatch '^[0-9a-f]{64}$') { $legacy++; continue }
+            $request = $c[6]
+        }
+        $key = @($c[0].Substring($c[0].LastIndexOf('-') + 1), $c[3], $c[4], $c[5], $request) -join "`t"
         $have = 0
         [void]$recorded.TryGetValue($key, [ref]$have)
         $recorded[$key] = $have + 1
     }
+}
+if ($legacy) {
+    Write-Warning "Записей без отпечатка запроса: $legacy. Исходное фото, силу и заданный seed по ним сверить нельзя."
 }
 $todo = @()                            # номер промпта (с 0) и варианты к работе (с 0)
 $skipped = 0
@@ -325,7 +345,8 @@ for ($p = 0; $p -lt $prompts.Count; $p++) {
     $clean = $prompts[$p] -replace '[\t\n\v\f\r\x1c-\x1e\x85  ]+', ' '
     $variants = @()
     for ($k = 0; $k -lt $Count; $k++) {
-        $key = "$($k + 1)`t$Size`t$Model`t$clean"
+        $request = if ($ResumeExact) { Get-RequestFingerprint $prompts[$p] ($k + 1) } else { '' }
+        $key = "$($k + 1)`t$Size`t$Model`t$clean`t$request"
         $have = 0
         if ($recorded.TryGetValue($key, [ref]$have) -and $have -gt 0) { $recorded[$key] = $have - 1; $skipped++ }
         else { $variants += $k }
@@ -337,6 +358,7 @@ $total = 0
 foreach ($item in $todo) { $total += $item.Variants.Count }
 $done = 0
 $failed = 0
+$requested = $false
 $started = Get-Date
 if ($skipped) { Write-Host "Уже в manifest.tsv — пропущено: $skipped" }
 Write-Host "Шлюз: $total картинок ($($prompts.Count) промптов × $Count), $Model, размер $Size → $OutDir"
@@ -361,6 +383,7 @@ try {
                            seed = $seedValue; response_format = 'b64_json' }
                 if ($ImagePath -and $null -ne $Strength) { $body.strength = $Strength }
                 # 429 и 503 — шлюз запрос не выполнил: повтор безопасен, до $SendTries попыток
+                $requested = $true
                 for ($try = 1; ; $try++) {
                     if ($ImagePath) {
                         $r = Invoke-Gateway '/images/edits' $body $Timeout $ImagePath
@@ -378,8 +401,8 @@ try {
                 $seedOut = if ($null -ne $item.seed) { [long]$item.seed } else { $seedValue }
                 $stem = '{0:D3}-{1:D2}_{2}_s{3}' -f ($p + 1), ($k + 1), (Get-Slug $prompt), $seedOut
                 $file = Write-Picture $stem ([Convert]::FromBase64String($item.b64_json))
-                $manifestLine = "{0}-{1}`t{2}`t{3}`t{4}`t{5}`t{6}`n" -f ($p + 1), ($k + 1), $file, $seedOut, $Size, $Model,
-                    ($prompt -replace '[\t\n\v\f\r\x1c-\x1e\x85\u2028\u2029]+', ' ')
+                $manifestLine = "{0}-{1}`t{2}`t{3}`t{4}`t{5}`t{6}`t{7}`n" -f ($p + 1), ($k + 1), $file, $seedOut, $Size, $Model,
+                    ($prompt -replace '[\t\n\v\f\r\x1c-\x1e\x85\u2028\u2029]+', ' '), (Get-RequestFingerprint $prompt ($k + 1))
                 [IO.File]::AppendAllText($manifest, $manifestLine, $manifestEncoding)
                 $done++
                 Write-Host ("  готово за {0:N0} с → {1}" -f ((Get-Date) - $t0).TotalSeconds, $file)
@@ -391,7 +414,7 @@ try {
     }
 } finally {
     # Освобождение — в своём try: сетевой сбой не должен затереть исходную ошибку и итог
-    if (-not $KeepCard) {
+    if ($requested -and -not $KeepCard) {
         try {
             $r = Invoke-Gateway '/images/release' @{ model = $releaseId } 60
             if ($r.Status -eq 200) { Write-Host 'Карта освобождена — вернётся gemma4' }

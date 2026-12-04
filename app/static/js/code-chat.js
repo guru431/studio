@@ -1323,11 +1323,11 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
 
   /* ---- события хода ------------------------------------------------------------- */
 
-  function finish(data) {
-    historyCache.delete(historyKey);
-    context.turnDone(data);
-    metrics.report({ ...turnUsage(data), elapsed: data.turn_ms ?? data.token_elapsed_ms });
-    for (const item of Array.isArray(data.unsent) ? data.unsent : []) {
+  function recoverUnsent(data) {
+    const items = Array.isArray(data.unsent) ? data.unsent : [];
+    if (!items.length || !alive) return;
+    for (const item of items) {
+      if (unsentFollowups.has(item.id)) continue;
       unsentFollowups.add(item.id);
       const queued = queuedInputs.get(draftKey)?.get(item.id);
       const value = queued?.value ?? item.text;
@@ -1335,12 +1335,19 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       if (queued) images = [...images, ...queued.images.filter((i) => !images.includes(i))];
       queuedInputs.get(draftKey)?.delete(item.id);
     }
-    if (data.unsent?.length) {
-      if (text.value) drafts.set(draftKey, text.value);
-      keepImages();
-      autosize();
-      showStatus(tr("Очередь не выполнена — уточнения возвращены в поле"), false);
-    }
+    if (text.value) drafts.set(draftKey, text.value);
+    keepImages();
+    autosize();
+    showStatus(tr("Очередь не выполнена — уточнения возвращены в поле"), false);
+    if (agent?.unsent_recovery) api('POST', endpoint('/queue/recovered'), { items: items.map((item) => item.id) })
+      .catch(() => {});
+  }
+
+  function finish(data) {
+    historyCache.delete(historyKey);
+    context.turnDone(data);
+    metrics.report({ ...turnUsage(data), elapsed: data.turn_ms ?? data.token_elapsed_ms });
+    recoverUnsent(data);
     if (data.not_started) restoreInput();
     else acknowledgeInput();
     if (data.code === 'writer_active' && engine === 'deepseek') {
@@ -1575,6 +1582,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       case 'done':
         finish(data);
         return true;
+      case 'unsent':
+        recoverUnsent(data);
+        return false;
       case 'offline':
         if (data.wait === true) {     // live без компьютера: поток ждёт online, без опроса
           setRunning(false);

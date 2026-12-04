@@ -120,6 +120,39 @@ def unzip(z) -> zipfile.ZipFile:
     return zf
 
 
+def test_export_includes_mcp_photo_cards_and_transcript_files_with_their_manifest_entries(studio):
+    uid = make_user(studio, "export-mcp")
+    signin(studio, "export-mcp")
+    add_connection(studio)
+    history(uid, "mcp")
+    extra = save(uid, b"text attachment", "text/plain", "notes.txt")
+    put("INSERT INTO transcript_files VALUES ('mcptr', ?, ?)", uid, extra)
+    created = []
+    for label, protected in (("visible", 0), ("private", 1), ("trashed", 0)):
+        sid = state.DB.execute("INSERT INTO mcp_servers(user_id, name, url, secret_enc, protected)"
+                               " VALUES (?, ?, 'https://m.test', '', ?)", (uid, label, protected)).lastrowid
+        mid = save(uid, label.encode(), "image/png", f"{label}.png")
+        put("INSERT INTO mcp_section_jobs(id, user_id, section, server_id, server, tool, model, prompt, created, stamp, status)"
+            " VALUES (?, ?, 'photo', ?, ?, 'image_generate', 'img', ?, ?, '', 'completed')",
+            label, uid, sid, label, f"prompt {label}", T0)
+        put("INSERT INTO mcp_section_files VALUES (?, ?, ?)", label, uid, mid)
+        created.append(mid)
+    put("INSERT INTO mcp_gallery_trash(id, user_id, mcp_job_id, section, media_id, created, deleted)"
+        " VALUES (?, ?, 'trashed', 'photo', ?, ?, ?)", created[2], uid, created[2], T0, T0)
+    _, response = download(studio, ["photo", "transcribe"])
+    with unzip(response) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        photos = json.loads(archive.read("mcp_photos/0001.json"))
+        transcript, = json.loads(archive.read("transcripts/0001.json"))
+        assert manifest["counts"]["mcp_photos"] == 1 and manifest["missing"] == []
+        photo, = photos
+        attachment, = transcript["files"]
+        assert photo["id"] == created[0] and archive.read(photo["file"]) == b"visible"
+        assert attachment["name"] == "notes.txt" and archive.read(attachment["file"]) == b"text attachment"
+        ids = {file["media_id"] for file in manifest["files"]}
+        assert {extra, created[0]} <= ids and not ids.intersection(created[1:])
+
+
 def test_export_name_and_entry_times_follow_the_account_time_zone(studio):
     uid = make_user(studio, "owner"); signin(studio, "owner")
     state.DB.execute("UPDATE users SET timezone = 'Pacific/Kiritimati' WHERE id = ?", (uid,))   # UTC+14

@@ -83,6 +83,7 @@ BODIES = {
     ("POST", "/api/code/agents/1/projects/1/files/suggest"): {"query": "a"},
     ("POST", "/api/code/agents/1/projects/1/search"): {"query": "a"},
     ("POST", "/api/code/agents/1/projects/1/chats/1/queue"): {"request_id": "0" * 16, "version": 1, "text": "a"},
+    ("POST", "/api/code/agents/1/projects/1/chats/1/queue/recovered"): {"items": ["0" * 16]},
     ("GET", "/api/code/agents/1/usage"): None,
     ("POST", "/api/code/agents/1/usage/reset"): {"idempotency_key": "8ae96ff3-3425-4f4c-8772-b6fd61502868"},
     ("POST", "/api/code/agents/1/open"): {"pin": None},
@@ -735,6 +736,45 @@ def test_refused_turn_frees_its_request_id_and_steer_repeats_once(studio, monkey
             "repeat": "turn", "turn": "t-1"}
         assert len(m.running[A]["followups"]) == 1
     assert len(sent(m, "turn")) == 2 and len(sent(m, "steer")) == 1
+
+
+def test_steer_retry_forwards_same_receipt_after_lost_bridge_reply(studio, monkeypatch):
+    monkeypatch.setattr(claude_code, "RECEIPTS", {})
+    aid, _, _ = setup(studio)
+    bridge.LINKS[aid].hello.update(steer_receipts=True, unsent_recovery=True)
+    receipts = []
+
+    async def call(agent_id, op, session, **args):
+        assert agent_id == aid and op == "steer"
+        receipts.append((args["actor"], args["receipt"]))
+        if len(receipts) == 1:
+            raise bridge.Offline()
+        return {"mode": "queue", "id": "c" * 16}
+
+    monkeypatch.setattr(bridge, "call", call)
+    body = {"text": "Retry after reconnect", "request_id": RID}
+    assert studio.c.post(chat_url(aid, "steer"), json=body).status_code == 409
+    result = studio.c.post(chat_url(aid, "steer"), json=body)
+    assert result.status_code == 200 and result.json()["id"] == "c" * 16
+    assert len(receipts) == 2 and receipts[0] == receipts[1] and len(receipts[0][1]) == 64
+
+
+def test_live_returns_unsent_text_before_idle_and_forwards_its_ack(studio, monkeypatch):
+    aid, _, _ = setup(studio)
+    bridge.LINKS[aid].hello["unsent_recovery"] = True
+    items = [{"id": "c" * 16, "text": "From queue"}]
+    operations = []
+
+    async def call(agent_id, op, session, **args):
+        operations.append((op, args))
+        return {"running": False, "unsent": items} if op == "watch" else {}
+
+    monkeypatch.setattr(bridge, "call", call)
+    with studio.c.stream("GET", chat_url(aid, "live")) as response:
+        assert list(events_of(response.iter_lines())) == [("unsent", {"unsent": items}), ("idle", {})]
+    assert studio.c.post(chat_url(aid, "queue/recovered"), json={"items": [items[0]["id"]]}).status_code == 204
+    assert [name for name, _ in operations] == ["watch", "unsent_ack"]
+    assert operations[0][1]["actor"] == operations[1][1]["actor"]
 
 
 def test_receipt_repeat_waits_for_the_first_request_even_if_it_was_cut(monkeypatch):

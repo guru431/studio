@@ -762,9 +762,8 @@ class Controller:
         цел и канал переподключается сам: после «Включить» компьютер вернётся без новой привязки. Ходы не держатся
         (`hold`): пока учётка отключена, канала и просьб нет."""
         if gen == self._gen:
-            await self.agent.software.close()
-            await self._close_runners()
             self.agent.open.clear()
+            await asyncio.gather(self.agent.software.close(), self._close_runners())
 
     async def _close_runners(self, **kwargs):
         await asyncio.gather(*(backend.close(**kwargs) for backend in (self.runner, self.codex, self.opencode, self.deepseek)

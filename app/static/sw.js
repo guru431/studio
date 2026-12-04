@@ -15,6 +15,7 @@ const CACHE = `studio-shell-${VERSION}`;
 const RECEIVED = 'studio-received';
 const RECEIVE = '/receive';
 const RECEIVED_FILES = 10;
+let receiving = Promise.resolve();
 const BADGE = 'studio-badge';
 const SHELL = [
   '/offline.html',
@@ -161,17 +162,31 @@ async function receive(request) {
   try {
     const form = await request.formData();
     const value = (name) => (typeof form.get(name) === 'string' ? form.get(name) : '');
-    const files = form.getAll('files').filter((f) => typeof f === 'object' && f && f.size > 0).slice(0, RECEIVED_FILES);
-    await caches.delete(RECEIVED);
-    const cache = await caches.open(RECEIVED);
-    await Promise.all(files.map((f, i) => cache.put(`/received/${i}`,
-      new Response(f, { headers: { 'content-type': f.type || 'application/octet-stream' } }))));
-    await cache.put('/received/meta', new Response(JSON.stringify({ at: Date.now(), title: value('title'),
-      text: value('text'), url: value('url'), files: files.map((f) => ({ name: f.name || '', type: f.type || '' })) })));
+    const incoming = form.getAll('files').filter((f) => typeof f === 'object' && f && f.size > 0);
+    const files = incoming.slice(0, RECEIVED_FILES);
+    receiving = receiving.then(() => saveReceived(files, { title: value('title'), text: value('text'),
+      url: value('url'), total: incoming.length })).catch(() => {});
+    await receiving;
   } catch {
     // ничего не принято: студия откроется как обычно
   }
   return Response.redirect(new URL('/', self.location.origin).href, 303);
+}
+
+async function saveReceived(files, description) {
+  const name = `${RECEIVED}-${crypto.randomUUID()}`;
+  const previous = (await caches.keys()).filter((key) => key === RECEIVED || key.startsWith(`${RECEIVED}-`));
+  const cache = await caches.open(name);
+  try {
+    await Promise.all(files.map((f, i) => cache.put(`/received/${i}`,
+      new Response(f, { headers: { 'content-type': f.type || 'application/octet-stream' } }))));
+    await cache.put('/received/meta', new Response(JSON.stringify({ ...description, at: Date.now(),
+      files: files.map((f) => ({ name: f.name || '', type: f.type || '' })) })));
+  } catch (error) {
+    await caches.delete(name);
+    throw error;
+  }
+  await Promise.all(previous.map((key) => caches.delete(key)));
 }
 
 self.addEventListener('fetch', (event) => {

@@ -19,10 +19,13 @@
   // непринятое из листа «Поделиться» (js/share-target.js), уже показанное прежней сессии, — тоже чужое; принятое без
   // сессии (offered ещё нет) ждёт этого входа
   if (window.caches) {
-    caches.match('/received/meta', { cacheName: 'studio-received' })
-      .then(function (hit) { return hit ? hit.json() : null; })
-      .then(function (meta) { if (meta && meta.offered) return caches.delete('studio-received'); })
-      .catch(function () {});
+    caches.keys().then(function (names) {
+      return Promise.all(names.filter((name) => name === 'studio-received' || name.startsWith('studio-received-'))
+        .map(async (name) => {
+          const hit = await caches.match('/received/meta', { cacheName: name });
+          if (hit && (await hit.json()).offered) await caches.delete(name);
+        }));
+    }).catch(function () {});
   }
   var login = document.getElementById('login');     // после отказа логин уже набран (auth._login_page) — к паролю
   if (matchMedia('(hover: hover) and (pointer: fine)').matches) (login && login.value ? document.getElementById('password') : login)?.focus();

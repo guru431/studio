@@ -148,6 +148,7 @@ function memoryCaches(initial = {}) {
       };
     },
     async delete(name) { return store.delete(name); },
+    async keys() { return [...store.keys()]; },
     async match() { return undefined; },
   };
 }
@@ -157,7 +158,7 @@ function memoryCaches(initial = {}) {
   const handlers = new Map();
   const caches = memoryCaches({ 'studio-received': { '/received/0': new Response('old') } });
   vm.runInNewContext(source, {
-    VERSION: 'test', URL, Response, JSON, Date, caches,
+    VERSION: 'test', URL, Response, JSON, Date, caches, crypto,
     self: { location: { origin }, addEventListener: (name, fn) => handlers.set(name, fn) },
   });
   const form = new FormData();
@@ -172,7 +173,10 @@ function memoryCaches(initial = {}) {
   const got = await response;
   assert.equal(got.status, 303);
   assert.equal(got.headers.get('location'), `${origin}/`);
-  const received = caches.store.get('studio-received');
+  const names = await caches.keys();
+  assert.equal(names.length, 1);
+  assert.match(names[0], /^studio-received-/);
+  const received = caches.store.get(names[0]);
   assert.deepEqual([...received.keys()].sort(), ['/received/0', '/received/meta']);
   assert.equal(await received.get('/received/0').text(), 'RIFF');
   assert.equal(received.get('/received/0').headers.get('content-type'), 'audio/mp4');
@@ -180,6 +184,7 @@ function memoryCaches(initial = {}) {
   assert.equal(meta.title, 'Заметка');
   assert.equal(meta.text, 'текст');
   assert.equal(meta.url, 'https://example.com/a');
+  assert.equal(meta.total, 1);
   assert.deepEqual(meta.files, [{ name: 'запись.m4a', type: 'audio/mp4' }]);
   // GET to the same path and foreign POSTs pass by
   let touched = false;

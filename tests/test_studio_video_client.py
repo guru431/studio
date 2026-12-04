@@ -17,7 +17,6 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from email import policy
 from email.parser import BytesParser
-from urllib.request import Request, urlopen
 
 import pytest
 
@@ -475,33 +474,24 @@ def test_failed_job_is_deleted_and_not_recorded(runner, service, tmp_path):
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
-def test_failed_write_of_one_video_does_not_stop_the_run(runner, service, tmp_path):
-    # Ролик не записался (здесь имя .part занято каталогом — отказ записи и на Windows, и на Linux):
-    # раньше исключение роняло прогон и снимало у шлюза уже принятые задания
+def test_identical_sources_recover_separate_jobs_alongside_stale_partial_file(runner, service, tmp_path):
     fake = service()
     (tmp_path / "a.png").write_bytes(b"img-a")
-    (tmp_path / "b.png").write_bytes(b"img-b")
+    (tmp_path / "b.png").write_bytes(b"img-a")
     blocked = tmp_path / f"a_5s_s42_{fingerprint(b'img-a', seed=42)[:8]}.mp4.part"
-    blocked.mkdir()
-
-    out = run_script(runner, fake, tmp_path, "-Seed", "42", code=3)
-
-    assert "ролик 1/2 a.png: не записался —" in out and "готово 1, не вышло 1" in out
-    kept = "video_%024x" % 1
-    assert ("DELETE", f"/slot/videos/{kept}") not in fake.log and list(fake.jobs) == [kept]
-    assert f"{fake.url}/videos/{kept}/content" in out
-    assert [r["image"] for r in manifest_rows(tmp_path)] == ["b.png"]
-    assert [p.name for p in tmp_path.glob("*.mp4")] == [f"b_5s_s42_{fingerprint(b'img-b', seed=42)[:8]}.mp4"]
-    assert blocked.is_dir(), "чужой каталог не трогается: убирается только свой недописанный файл"
-    assert fake.release == [{"model": MODEL}]
-
-    blocked.rmdir()
-    request = Request(f"{fake.url}/videos/{kept}/content", headers={"Authorization": "Bearer test-key"})
-    with urlopen(request, timeout=2) as response:
-        recovered = response.read()
-    path = blocked.with_suffix("")
-    path.write_bytes(recovered)
-    assert path.read_bytes() == b"mp4-" + kept.encode()
+    blocked.write_bytes(b"partial bytes")
+    fake.list_status = 401
+    run_script(runner, fake, tmp_path, "-Seed", "42", code=3)
+    receipts = list((tmp_path / ".studio-video-pending").glob("*.json"))
+    assert len({json.loads(path.read_text(encoding="utf-8-sig"))["id"] for path in receipts}) == 2
+    fake.list_status = 200
+    run_script(runner, fake, tmp_path, "-Seed", "42")
+    rows = {r["image"]: r["video"] for r in manifest_rows(tmp_path)}
+    assert fake.post_attempts == 2 and sorted(rows) == ["a.png", "b.png"]
+    assert (tmp_path / rows["a.png"]).read_bytes() == ("mp4-video_%024x" % 1).encode()
+    assert (tmp_path / rows["b.png"]).read_bytes() == ("mp4-video_%024x" % 2).encode()
+    assert blocked.read_bytes() == b"partial bytes"
+    assert not list((tmp_path / ".studio-video-pending").glob("*.json"))
 
 
 @pytest.mark.parametrize("runner", RUNNERS)

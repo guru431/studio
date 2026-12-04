@@ -401,15 +401,20 @@ function Update-Video($Job, $Listing) {
     # перезаписывается (-Redo с тем же seed), а недописанный файл не ляжет под именем ролика
     $stem = '{0}_{1}s_s{2}_{3}' -f $Job.Base, $Seconds, $seedOut, $Job.Key.Substring(0, 8)
     $file = "$stem.mp4"
-    for ($n = 2; Test-Path -LiteralPath (Join-Path $Folder $file); $n++) { $file = "$stem-$n.mp4" }
-    $path = Join-Path $Folder $file
+    $part = Join-Path $Folder ('.studio-video-{0:N}.part' -f [Guid]::NewGuid())
     $ownPart = $false
     try {
-        $stream = [IO.File]::Open("$path.part", [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        $stream = [IO.File]::Open($part, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
         $ownPart = $true
         try { $stream.Write($c.Bytes, 0, $c.Bytes.Length) } finally { $stream.Dispose() }
-        [IO.File]::Move("$path.part", $path)
-        $ownPart = $false
+        for ($n = 2; ; $n++) {
+            $path = Join-Path $Folder $file
+            try { [IO.File]::Move($part, $path); break }
+            catch {
+                if (-not (Test-Path -LiteralPath $path)) { throw }
+                $file = "$stem-$n.mp4"
+            }
+        }
         $promptOut = if ($Job.Prompt) { $Job.Prompt } else { "$($obj.prompt)" }
         $sourceOut = if ($Job.Source) { $Job.Source } elseif ($obj.prompt_source) { "$($obj.prompt_source)" } else { 'auto' }
         Add-ManifestLine @($Job.Image.Name, $file, "$seedOut", "$Seconds", $Quality, $smoothText, "$($Job.Variant)",
@@ -419,7 +424,7 @@ function Update-Video($Job, $Listing) {
         if ($e.InnerException) { $e = $e.InnerException }
         return (Keep-CompletedVideo $Job "не записался — $($e.Message)")
     } finally {
-        if ($ownPart) { try { [IO.File]::Delete("$path.part") } catch { } }
+        if ($ownPart) { try { [IO.File]::Delete($part) } catch { } }
     }
     Remove-Video $Job
     Remove-Receipt $Job
@@ -427,6 +432,14 @@ function Update-Video($Job, $Listing) {
     $from = if ($Job.Running) { $Job.Running } else { $Job.Sent }
     Write-Host "$(Get-Label $Job): готово за $(Format-Span ((Get-Date) - $from)) → $file"
     return $true
+}
+
+$receipts = Join-Path $Folder '.studio-video-pending'
+function Get-Receipt($Job, [switch]$Legacy) {
+    $identity = $Url + [char]10 + $Job.Key
+    if (-not $Legacy) { $identity = "$identity`n$($Job.Image.Name)" }
+    $id = Get-Sha256 ([Text.Encoding]::UTF8.GetBytes($identity))
+    return Join-Path $receipts "$id.json"
 }
 
 $manifest = Join-Path $Folder 'video-manifest.tsv'
@@ -531,7 +544,11 @@ foreach ($img in $images) {
         $seedKey = if ($null -ne $Seed) { "$seedValue" } else { '' }
         $key = Get-Sha256 ([Text.Encoding]::UTF8.GetBytes((@($digest, $Model, $seedKey, "$Seconds", $Quality,
             $smoothText, "$k", $ownPrompt) -join "`n")))
-        if (-not $Redo -and $recorded.ContainsKey($key)) {
+        $job = [pscustomobject]@{ N = $todo.Count + 1; Image = $img; Base = $base; Variant = $k
+                                Seed = $seedValue; Prompt = $text; Source = $source; Key = $key; Digest = $digest
+                                Id = ''; Detail = ''; Sent = $null; Running = $null; Tries = 0
+                                Unavailable = 0; Completed = $false; RestoredReceipt = '' }
+        if (-not $Redo -and $recorded.ContainsKey($key) -and -not (Test-Path -LiteralPath (Get-Receipt $job))) {
             $skipped++
             continue
         }
@@ -540,10 +557,7 @@ foreach ($img in $images) {
             $legacySkipped++
             continue
         }
-        [void]$todo.Add([pscustomobject]@{ N = $todo.Count + 1; Image = $img; Base = $base; Variant = $k
-                                           Seed = $seedValue; Prompt = $text; Source = $source; Key = $key; Digest = $digest
-                                           Id = ''; Detail = ''; Sent = $null; Running = $null; Tries = 0
-                                           Unavailable = 0; Completed = $false })
+        [void]$todo.Add($job)
         $added++
     }
     if ($added) { Write-Host "  $($img.Name): роликов $added, промпт — $label" }
@@ -553,12 +567,6 @@ if ($skipped) { Write-Host "Уже в журнале — пропущено: $sk
 if ($legacySkipped) {
     Write-Warning ("из них $legacySkipped — по строкам журнала прежней версии без отпечатка: смена промпта, " +
         'seed, модели или содержимого картинки по ним не видна; -Redo — сделать заново')
-}
-
-$receipts = Join-Path $Folder '.studio-video-pending'
-function Get-Receipt($Job) {
-    $id = Get-Sha256 ([Text.Encoding]::UTF8.GetBytes($Url + [char]10 + $Job.Key))
-    return Join-Path $receipts "$id.json"
 }
 
 function Save-Receipt($Job) {
@@ -574,15 +582,27 @@ function Save-Receipt($Job) {
 }
 
 function Remove-Receipt($Job) {
-    try { [IO.File]::Delete((Get-Receipt $Job)) }
+    try {
+        $path = if ($Job.RestoredReceipt) { $Job.RestoredReceipt } else { Get-Receipt $Job }
+        [IO.File]::Delete($path)
+    }
     catch { Write-Warning "$(Get-Label $Job): не удалось убрать квитанцию — $($_.Exception.Message)" }
 }
 
 $active = New-Object Collections.ArrayList
 $pending = New-Object Collections.ArrayList
+$legacyReceipts = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($job in $todo) {
     $receipt = Get-Receipt $job
-    if (-not (Test-Path -LiteralPath $receipt)) { [void]$pending.Add($job); continue }
+    if (-not (Test-Path -LiteralPath $receipt)) {
+        $old = Get-Receipt $job -Legacy
+        if (-not (Test-Path -LiteralPath $old) -or -not $legacyReceipts.Add($old)) {
+            [void]$pending.Add($job)
+            continue
+        }
+        $receipt = $old
+    }
+    $job.RestoredReceipt = $receipt
     try { $entry = Read-Json ([IO.File]::ReadAllText($receipt)) } catch { $entry = $null }
     if ($entry.fingerprint -cne $job.Key -or $entry.gateway -cne $Url -or
         $entry.id -isnot [string] -or $entry.id -cnotmatch '^[A-Za-z0-9_-]{1,128}$' -or

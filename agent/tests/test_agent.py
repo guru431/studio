@@ -69,6 +69,39 @@ async def settle(a: Agent) -> None:
         await asyncio.wait({t.task for t in a.runner._turns.values()})
 
 
+async def test_steer_receipt_survives_lost_response_and_reconnect(agent, monkeypatch):
+    pid = projects.pid("demo")
+    steer = AsyncMock(return_value={"mode": "queue", "id": "b" * 16})
+    monkeypatch.setattr(agent.runner, "steer", steer)
+    await agent.handle(req("open", pin=None))
+    frame = {"project": pid, "chat": CHAT, "text": "once", "mode": "queue", "receipt": "a" * 64}
+    first = bare((await agent.handle(req("steer", **frame)))[0])["data"]
+    agent.new_link(reconnect=True)
+    repeated = bare((await agent.handle(req("steer", **frame)))[0])["data"]
+    assert first == repeated == {"mode": "queue", "id": "b" * 16}
+    steer.assert_awaited_once()
+
+
+async def test_only_sender_can_recover_unsent_text_until_acknowledged(agent):
+    pid = projects.pid("demo")
+    message = {"id": "b" * 16, "text": "recover after reconnect", "actor": 1}
+    agent.send = None
+    agent.emit({"t": "ev", "project": pid, "chat": CHAT, "e": {"k": "done", "status": "done", "unsent": [message]}})
+    agent.new_link(reconnect=True)
+    agent.completions()
+    await agent.handle(req("open", pin=None))
+
+    async def ask(op, actor, **fields):
+        return bare((await agent.handle(req(op, actor=actor, project=pid, chat=CHAT, **fields)))[0])["data"]
+
+    assert await ask("watch", 2) == {"running": False}
+    await ask("unsent_ack", 2, items=[message["id"]])
+    expected = {"running": False, "unsent": [{"id": message["id"], "text": message["text"]}]}
+    assert await ask("watch", 1) == await ask("watch", 1) == expected
+    await ask("unsent_ack", 1, items=[message["id"]])
+    assert await ask("watch", 1) == {"running": False}
+
+
 @pytest.mark.parametrize("engine", ["codex", "opencode"])
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_fork_reserves_source_chat_until_it_finishes(agent, root, monkeypatch, engine, cancel):
@@ -317,6 +350,7 @@ def test_hello(agent):
                              "chat_control": True, "attachments": True, "large_attachments": True, "project_activity": True, "mcp": True,
                              "subscription_usage": True, "usage_reset": True, "claude_usage_reset": True, "opencode_usage": True, "opencode_features": True, "project_summary": True, "file_stats": True, "file_operations": True,
                              "file_suggestions": True, "chat_search": True, "chat_search_all": True, "queue_edit": True,
+                             "steer_receipts": True, "unsent_recovery": True,
                              "chat_fork": True, "subagents": True, "worktrees": True, "project_create": True, "project_mirror": True, "pin_timeout": True,
                              "account_disabled": True, "git_compare": True, "file_upload": True, "file_search": True,
                              "project_mirror_discovery": True, "mirror_exclude": True, "mirror_groups": True,

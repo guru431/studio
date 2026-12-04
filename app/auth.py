@@ -283,6 +283,7 @@ def recheck(request: HTTPConnection) -> None:
         raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"},
                             headers={"Cache-Control": "no-store"})
     request.state.user, request.state.locked = user, screen
+    lock_policy.RESTRICTED.set(frozenset(lock_policy.hidden(digest)) if screen else frozenset())
 
 
 async def recheck_after_body(request: HTTPConnection) -> None:

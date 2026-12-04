@@ -31,6 +31,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -68,6 +69,8 @@ ENCRYPTED_BACKUP_FIELDS = (
     ("ldap", "настройки LDAP", "SELECT value FROM settings WHERE key = 'ldap'"),
     ("mcp", "настройки MCP", "SELECT secret_enc FROM mcp_servers"),
     ("memory", "личная память чата", "SELECT text_enc FROM user_memory"),
+    ("totp", "секреты TOTP", "SELECT totp_secret FROM users WHERE length(totp_secret) > 0"),
+    ("project_memory", "память проектов", "SELECT text_enc FROM chat_project_memory WHERE length(text_enc) > 0"),
     ("mirrors", "сведения о зеркалах", "SELECT location FROM project_mirrors UNION ALL"
      " SELECT baseline FROM project_mirrors WHERE baseline IS NOT NULL UNION ALL"
      " SELECT location FROM mirror_copies WHERE location IS NOT NULL UNION ALL"
@@ -411,12 +414,12 @@ def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict, *, chec
                 count["failed"] += 1
         if count["failed"]:
             problems.append(f"{words} не расшифрованы: {count['failed']} из "
-                            f"{count['ok'] + count['failed']} — STUDIO_DATA_KEY не тот, что у копии")
+                            f"{count['ok'] + count['failed']} — проверьте данные копии и STUDIO_DATA_KEY")
     if not check_media:
         return
     files = out["files"]
-    rels = [row[0] for row in conn.execute("SELECT rel_path FROM media")]
-    files["total"] = len(rels)
+    rows = conn.execute("SELECT rel_path, size FROM media").fetchall()
+    files["total"] = len(rows)
     try:
         cfg.media_dir.stat()
     except OSError:
@@ -424,13 +427,16 @@ def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict, *, chec
         problems.append("шара недоступна: файлы не проверены")
         return
     start = clock.NOW()                          # срок — на файлы: копия, integrity_check и migrate — не в счёт
-    for rel in rels:
+    for rel, expected_size in rows:
         if clock.NOW() - start > VERIFY_FILES_SEC:
             files["state"] = "partial"
             return
         try:
-            (cfg.media_dir / rel).stat()
-            files["present"] += 1
+            info = (cfg.media_dir / rel).stat()
+            if stat.S_ISREG(info.st_mode) and info.st_size == expected_size:
+                files["present"] += 1
+            else:
+                files["mismatched"] += 1
         except FileNotFoundError:
             files["missing"] += 1
         except OSError:
@@ -454,7 +460,7 @@ def verify_backup(path: "str | Path | None" = None) -> dict:
     cfg, start = state.CFG, clock.NOW()
     out = {"backup": None, "at": None, "size": None, "integrity": None, "schema_from": None, "schema_to": None,
            "users": None, **{name: {"ok": 0, "failed": 0} for name, _, _ in ENCRYPTED_BACKUP_FIELDS},
-           "files": {"state": "skipped", "present": 0, "missing": 0, "checked": 0, "total": 0},
+           "files": {"state": "skipped", "present": 0, "missing": 0, "mismatched": 0, "checked": 0, "total": 0},
            "ok": False, "skipped": False, "took": 0, "problems": []}
     try:
         source = Path(path) if path else _newest_backup(cfg.media_dir / "backup")

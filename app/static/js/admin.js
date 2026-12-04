@@ -763,6 +763,7 @@ function checkText(r) {
   if (r.schema_to !== null) parts.push(tr("токены расшифрованы {0} из {1}", r.tokens.ok, r.tokens.ok + r.tokens.failed));
   if (r.files.state === 'ok' || r.files.state === 'partial') {
     parts.push(tr("файлов нет на шаре {0} из {1}", count(r.files.missing), count(r.files.total)));
+    if (r.files.mismatched) parts.push(tr("расхождений по типу или размеру файла: {0}", count(r.files.mismatched)));
   }
   if (r.files.state === 'partial') parts.push(tr("проверено {0} из {1}", count(r.files.checked), count(r.files.total)));
   const verdict = r.ok ? tr("поднимается") : r.skipped ? tr("пропущена: база новее кода") : tr("не поднимается");

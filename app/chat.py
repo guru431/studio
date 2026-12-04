@@ -2728,13 +2728,15 @@ async def _ended(user_message_id: str, answer_id: str, status: str):
 @router.get("/chats")
 async def list_chats(request: Request):
     uid = request.state.user.id
+    now = clock.NOW()
+    chat_projects.expire(now)
     rows = state.DB.execute(
         "WITH visible AS MATERIALIZED (SELECT p.id, p.user_id, g.role" + chat_projects.PROJECTS +
         " WHERE " + chat_projects.VISIBLE + ")"
         f" SELECT c.*, c.rowid AS sort_id, {chat_projects.DIALOG_WRITABLE} AS writable"
         f" FROM visible p JOIN chats c ON c.project_id = p.id WHERE {chat_projects.DIALOG_VISIBLE}"
         " UNION ALL SELECT c.*, c.rowid, 1 FROM chats c WHERE c.user_id = :uid AND c.project_id IS NULL AND c.deleted IS NULL"
-        " ORDER BY updated DESC, sort_id DESC", {"uid": uid}).fetchall()
+        " ORDER BY updated DESC, sort_id DESC", {"uid": uid, "now": now}).fetchall()
     marks = chat_list.marks(uid, [row for row in rows if row["writable"]])
     return {"items": [_chat_out(row) | marks[row["id"]] if row["id"] in marks else
                       {key: row[key] for key in ("id", "title", "updated", "project_id")} | {"readonly": True}
@@ -3244,6 +3246,7 @@ async def sweep_attachments() -> None:
 async def _sweep() -> None:
     while True:
         try:
+            chat_projects.expire(clock.NOW())
             await sweep_attachments()
         except Exception as e:                       # noqa: BLE001 — уборка не должна вставать
             log.warning("уборка вложений: сбой (%s)", type(e).__name__)

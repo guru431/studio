@@ -325,8 +325,9 @@ async def access(request: Request):
         " ORDER BY s.created DESC", (uid, clock.NOW()))]
     aids = sorted({r["agent_id"] for r in members} | {r["agent_id"] for r in shares if r["agent_id"] is not None})
     names = await _project_names(request, aids) if aids else {}
+    chat_projects.expire(clock.NOW())
     chat_members = [dict(row) for row in state.DB.execute(
-        "SELECT p.id AS project, p.name, u.id AS user_id, u.login, u.disabled, m.role"
+        "SELECT p.id AS project, p.name, u.id AS user_id, u.login, u.disabled, m.role, m.expires"
         " FROM chat_project_members m JOIN chat_projects p ON p.id = m.project_id"
         " JOIN users u ON u.id = m.user_id WHERE p.user_id = ? ORDER BY p.name, u.login", (uid,))]
     return {"members": [{"computer_id": r["agent_id"], "computer": r["computer"], "project": r["project"],
