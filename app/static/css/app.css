@@ -2375,7 +2375,6 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .project-workspace .chat-heading { min-width: 0; }
 .project-workspace .chat-heading h1 { font: inherit; font-weight: 600; margin: 0; overflow: hidden; text-overflow: ellipsis; }
 .project-workspace .chat-heading time { display: none; }
-.project-actions .chip { text-decoration: none; }
 .project-list .code-project-heading { min-height: var(--h-sm); }
 .project-list [data-inbox] { position: sticky; top: 0; z-index: 1; background: var(--surface-side); }
 .project-history { max-width: none; gap: 0; min-height: 0; overflow-y: auto; }
@@ -2747,6 +2746,11 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 
 /* файлы и git (code-files.js): список, правка, .md, .pdf, статус */
 .code-files-view { display: flex; flex-direction: column; flex: 1; gap: var(--space-5); min-width: 0; min-height: 0; }
+#chat-project-files[open] { display: flex; flex-direction: column; width: min(1200px, calc(100 * var(--vw) - 24px));
+  height: min(800px, calc(100 * var(--dvh) - 24px)); }
+.chat-project-files-workspace { display: flex; flex: 1; min-height: 0; }
+.chat-project-files-workspace #code-files-error { max-height: 6em; overflow: auto; overflow-wrap: anywhere; white-space: pre-line; }
+.chat-project-files-workspace .code-pdf :is(video, audio) { width: 100%; }
 .code-files-workspace { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
   flex: 1; gap: var(--space-5); min-width: 0; min-height: 0; }
 .code-files-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-4); min-width: 0; }

@@ -9,6 +9,7 @@ import { api, unknownOutcome } from './api.js';
 import { dropFiles } from './chat-drop.js';
 import { chooseProject, projectEditor, projectName, PROJECTS_API } from './chat-projects.js';
 import { icon } from './icons.js';
+import { createProjectFolder, uploadFileTree, uploadProjectFile } from './project-file-uploads.js';
 import { sectionName } from './sections-meta.js';
 import { sizeText } from './settings.js';
 import { dateOnly, dateTime } from './time.js';
@@ -530,13 +531,13 @@ export function mount(view, ctx) {
     const save = button(tr("Создать"), { class: 'btn btn-accent' });
     const dialog = openDialog(host, { id: 'project-file-folder', title: tr("Новая папка"),
       body: [field(tr("Название"), input), error], actions: [save] });
-    const url = `${projectBase()}/folders`;
+    const url = projectBase();
     const parent = folder();
     save.addEventListener('click', async () => {
       if (!input.reportValidity()) return;
       save.disabled = true;
       try {
-        await api('POST', url, { name: input.value, parent }, { signal });
+        await createProjectFolder(url, input.value, parent, signal);
         dialog.close();
         await load();
       } catch (err) {
@@ -765,36 +766,22 @@ export function mount(view, ctx) {
     const source = server();
     const url = project ? projectBase() : base();
     const root = project ? folder() : state.path;
-    const folders = new Map();
-    const items = files.map((file) => ({ file, name: directory ? file.webkitRelativePath || file.name : file.name }));
     uploading = true;
     uploadButtons.forEach((control) => { control.disabled = true; });
     say('');
     try {
-      const failures = await each(items, async ({ file, name }) => {
-        const parts = name.split('/');
-        if (directory && parts.length < 2) throw new Error(tr("Браузер не передал путь к файлу в папке"));
-        const filename = parts.pop();
-        let parent = root;
-        let prefix = '';
-        for (const part of parts) {
-          prefix = join(prefix, part);
-          if (!folders.has(prefix)) {
-            const path = project ? null : join(parent, part);
-            folders.set(prefix, project
-              ? api('POST', `${url}/folders`, { name: part, parent, reuse: true }, { signal }).then((made) => made.id)
-              : api('POST', `${url}/mkdir`, { path }, { signal }).then(() => path));
-          }
-          parent = await folders.get(prefix);
-        }
-        if (target === place()) say(tr("Загружаю {0}…", file.name));
-        if (project) {
-          await api('POST', `${url}/upload`, file, { signal, headers: { 'x-studio-name': encodeURIComponent(filename),
-            ...(Number.isFinite(file.lastModified) ? { 'x-studio-mtime': String(file.lastModified) } : {}),
-            ...(parent ? { 'x-studio-folder': parent } : {}) } });
-        } else {
-          await uploadOne(file, join(parent, filename), url, source, target);
-        }
+      const failures = await uploadFileTree(files, { root, directory, signal,
+        ensureFolder: async (parent, name) => {
+          if (project) return (await createProjectFolder(url, name, parent, signal, true)).id;
+          const path = join(parent, name);
+          await api('POST', `${url}/mkdir`, { path }, { signal });
+          return path;
+        },
+        upload: (parent, name, file) => {
+          if (target === place()) say(tr("Загружаю {0}…", file.name));
+          return project ? uploadProjectFile(url, file, name, parent, signal)
+            : uploadOne(file, join(parent, name), url, source, target);
+        },
       });
       if (signal.aborted || target !== place()) return;
       await load();
