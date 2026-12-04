@@ -8,6 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 import cleaner_client as cleaner
+import chat_system
 import clock
 import knowledge
 import state
@@ -217,7 +218,7 @@ def test_cleaner_preview_and_send_share_the_account_calendar_date(protected):
     shown = preview(studio, cid)
     assert shown.status_code == 200
     assert remote.prepared[-1]["messages"][0] == {
-        "role": "system", "content": "Сегодня среда, 21 октября 2026 года (America/New_York)."}
+        "role": "system", "content": f"Сегодня среда, 21 октября 2026 года (America/New_York).\n\n{chat_system.ARTIFACT_NOTE}"}
     assert turn(studio, cid, f"Почта {EMAIL}", cleaner_ticket=shown.json()["ticket"]).status_code == 200
     assert len(remote.sent) == 1
 

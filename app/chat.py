@@ -59,6 +59,7 @@ import access
 import auth
 import card
 import capabilities
+import chat_artifacts
 import chat_info
 import chat_list
 import chat_parts
@@ -582,7 +583,9 @@ def _external(conn: Connection) -> HTTPException:
 
 def _attachments(chat_id: str) -> dict[str, list]:
     """Вложения сообщений диалога: id сообщения → строки по порядку загрузки."""
-    rows = state.DB.execute("SELECT a.* FROM attachments a JOIN messages m ON m.id = a.message_id"
+    rows = state.DB.execute("SELECT a.*, media.mime AS mime, m.role AS message_role"
+                            " FROM attachments a JOIN messages m ON m.id = a.message_id"
+                            " LEFT JOIN media ON media.id = a.media_id AND media.user_id = a.user_id"
                             " WHERE m.chat_id = ? ORDER BY a.created, a.rowid", (chat_id,))
     out: dict[str, list] = {}
     for row in rows:
@@ -700,6 +703,39 @@ def _finish(message_id: str, chat_id: str, content: str, status: str, reasoning:
     if done:
         state.DB.execute("UPDATE chats SET updated = ? WHERE id = ?", (clock.NOW(), chat_id))
     return done
+
+
+async def _finish_answer(uid, message_id, chat_id, content, status, *thought, guard=None, **fields):
+    from chat_project_files import ready_attachment_count, store_attachments
+
+    def finish():
+        if guard is not None:
+            guard()
+        return _finish(message_id, chat_id, content, status, *thought, **fields)
+
+    if status != "done":
+        return finish()
+    row = _chat_row(uid, chat_id)
+    if row["protected_used"] or row["project_id"] is None:
+        return finish()
+    rendered = chat_artifacts.collect(content)
+    if not rendered:
+        return finish()
+    try:
+        count = ready_attachment_count(uid, chat_id, message_id)
+        remaining = max(0, chat_artifacts.MAX_FILES - count)
+        if not remaining:
+            return finish()
+        async with asyncio.timeout(media.SAVE_TIMEOUT_SEC):
+            await store_attachments(uid, chat_id, message_id, rendered[:remaining],
+                                    limit=chat_artifacts.MAX_FILES, finalize=finish)
+    except HTTPException as exc:
+        if isinstance(exc.detail, dict) and exc.detail.get("code") in ("state", "gone", "protected"):
+            return finish()
+        raise
+    except (OSError, sqlite3.Error, media.StorageError):
+        raise HTTPException(503, {"code": "storage", "message": "Не удалось сохранить файлы ответа."}) from None
+    return True
 
 
 def recover() -> None:
@@ -2504,9 +2540,14 @@ class StreamTask:
         thought = self.thought_out()
         metrics = self.metrics()
         try:
-            if (_finish(self.message_id, self.chat_id, self.content + (INTERRUPTED if self.shutdown else ""), status,
-                        *thought, error=error if status == "error" else None, **metrics)
-                    and status != "stopped" and not self.shutdown and not self.paused):
+            try:
+                finished = await _finish_answer(self.user_id, self.message_id, self.chat_id,
+                                                self.content + (INTERRUPTED if self.shutdown else ""), status,
+                                                *thought, error=error if status == "error" else None, **metrics)
+            except HTTPException as e:
+                status, error = "error", e.detail.get("message", STORAGE) if isinstance(e.detail, dict) else STORAGE
+                finished = _finish(self.message_id, self.chat_id, self.content, status, *thought, error=error, **metrics)
+            if finished and status != "stopped" and not self.shutdown and not self.paused:
                 _answered(self, status)
         except Exception as e:                       # noqa: BLE001 — ответ не должен остаться в STREAMS
             status, error = "error", f"сбой службы: {type(e).__name__}"
@@ -2769,6 +2810,8 @@ async def suggestions(request: Request, connection_id: "int | None" = None, mode
 
 @router.get("/chats/{chat_id}")
 async def get_chat(chat_id: str, request: Request):
+    from my_files import stored_preview_kind
+
     uid = request.state.user.id
     row = _chat_row(uid, chat_id)
     view = await _chat_view(uid, row)
@@ -2797,11 +2840,17 @@ async def get_chat(chat_id: str, request: Request):
             f"SELECT id FROM transcripts WHERE user_id = ? AND deleted IS NULL AND id IN ({marks})", (uid, *linked))}
     excerpts = set(knowledge.big_attachments(chat_id)) if docs else set()
     views = {a["id"]: _attachment_out(a, scans, sources, rescan, excerpts) for a in all_atts}
+    for a in all_atts:
+        if a["message_role"] != "assistant" or not a["mime"]:
+            continue
+        kind = stored_preview_kind(a["name"], a["mime"])
+        if kind and not (kind in ("html", "svg") and row["protected_used"]):
+            views[a["id"]]["preview_kind"] = kind
     pending = chat_pending.open_views(chat_id)
     rows = _messages(chat_id, variants=True)
     servers = mcp_files.chat_result_servers(uid, row)
     def file_step(step):
-        return mcp_files.chat_result(uid, row, step, servers=servers)
+        return mcp_files.chat_result(uid, row, step, servers=servers, with_previews=True)
 
     return {"chat": view, "media": mcp_files.media_of(chat_id),
             "file_count": len(chat_info.file_items(uid, row, servers=servers)),
@@ -4117,13 +4166,22 @@ async def put_answer(chat_id: str, message_id: str, body: AnswerIn, request: Req
                            (message_id, chat_id)).fetchone()
     if row is None:
         raise _gone("такого сообщения нет")
-    if (row["role"], row["via"], row["status"], row["content"]) == ("assistant", "browser", body.status, body.content):
+    expected = ("assistant", body.status, "browser", body.content)
+    if tuple(row) == expected:
         return {"id": message_id, "status": body.status}
     error = (body.error or "").strip() or None if body.status == "error" else None
-    if (row["role"], row["status"], row["via"]) != ("assistant", "streaming", "browser") \
-            or not _finish(message_id, chat_id, body.content, body.status, error=error,
-                           usage=body.usage.model_dump(by_alias=True, exclude_none=True) if body.usage else None,
-                           gen_ms=body.gen_ms, total_ms=body.total_ms):
+    if (row["role"], row["status"], row["via"]) != ("assistant", "streaming", "browser"):
+        raise HTTPException(409, {"code": "state", "message": "этот ответ уже сохранён"})
+    finished = await _finish_answer(request.state.user.id, message_id, chat_id, body.content, body.status, error=error,
+                                    guard=lambda: auth.recheck(request),
+                                    usage=body.usage.model_dump(by_alias=True, exclude_none=True) if body.usage else None,
+                                    gen_ms=body.gen_ms, total_ms=body.total_ms)
+    if not finished:
+        # A concurrent retry may have committed the same answer while the files were being written.
+        saved = state.DB.execute("SELECT role, status, via, content FROM messages WHERE id = ? AND chat_id = ?",
+                                 (message_id, chat_id)).fetchone()
+        if saved is not None and tuple(saved) == expected:
+            return {"id": message_id, "status": body.status}
         raise HTTPException(409, {"code": "state", "message": "этот ответ уже сохранён"})
     log.info("чат %s: ответ %s от браузера — %s", chat_id[:8], message_id[:8], body.status)
     return {"id": message_id, "status": body.status}

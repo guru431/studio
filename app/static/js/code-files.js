@@ -38,6 +38,7 @@ import { locale, tr } from './i18n.js';
  * только textContent и markdown.js. */
 import { api } from './api.js';
 import { dropFiles } from './chat-drop.js';
+import { showFilePreview } from './chat-preview.js';
 import { icon as svgIcon } from './icons.js';
 import { dateTime } from './time.js';
 import { fileMark } from './code-git.js';
@@ -1013,6 +1014,14 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       return;
     }
     const type = preview.kind.split('/')[0];
+    if (type === 'html' || type === 'svg') {
+      const current = () => alive && mine === fileGen;
+      const buttonOpen = button(tr("Открыть"), { class: 'btn btn-sm' }, () =>
+        showFilePreview(host, { ...preview, name }, current));
+      file.append(buttonOpen);
+      showFilePreview(host, { ...preview, name }, current);
+      return;
+    }
     const options = { src: preview.url, 'aria-label': name };
     const content = type === 'audio' || type === 'video'
       ? el(type, { ...options, controls: true, playsinline: true, preload: 'metadata' })

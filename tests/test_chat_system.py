@@ -43,7 +43,8 @@ def test_pieces_go_in_order_with_profile_params_and_thinking(studio):
     with_role(studio, cid, role(studio))
     sse(turn(studio, cid, "Привет"))
     body = studio.gw.chat_requests[-1]
-    assert system_of(body) == "\n\n".join([chat.today_line(T0), TEXT, f"Роль в этом диалоге — «Редактор»:\n{ROLE_TEXT}"])
+    assert system_of(body) == "\n\n".join([chat.today_line(T0), TEXT, f"Роль в этом диалоге — «Редактор»:\n{ROLE_TEXT}",
+                                         chat_system.ARTIFACT_NOTE])
     assert [m["role"] for m in body["messages"]] == ["system", "user"]
     # параметры профиля — в корень JSON и рядом с chat_template_kwargs кнопки «Рассуждение», не вместо неё
     assert {k: body[k] for k in ("temperature", "top_p", "top_k", "presence_penalty", "max_tokens")} == {
@@ -57,7 +58,7 @@ def test_profile_and_params_only_for_their_connection(studio):
     assert studio.c.put(f"/api/connections/{cloud}/profile", json=FULL).status_code == 200
     sse(turn(studio, new_chat(studio, connection_id=gateway), "Привет"))
     body = studio.gw.chat_requests[-1]
-    assert system_of(body) == chat.today_line(T0)
+    assert system_of(body) == f"{chat.today_line(T0)}\n\n{chat_system.ARTIFACT_NOTE}"
     assert not {"temperature", "top_p", "top_k", "presence_penalty", "max_tokens", "max_completion_tokens"} & set(body)
 
 
@@ -71,7 +72,8 @@ def test_direct_turn_returns_pieces_and_params(studio):
     body = turn(studio, cid, "Привет").json()
     assert body["params"] == {"temperature": 0.3, "top_p": 0.9, "presence_penalty": -0.5, "max_completion_tokens": 500}
     assert "top_k" not in body["params"]
-    assert system_of(body) == "\n\n".join([chat.today_line(T0), TEXT, f"Роль в этом диалоге — «Редактор»:\n{ROLE_TEXT}"])
+    assert system_of(body) == "\n\n".join([chat.today_line(T0), TEXT, f"Роль в этом диалоге — «Редактор»:\n{ROLE_TEXT}",
+                                         chat_system.ARTIFACT_NOTE])
     plain = add_connection(studio, name="plain")
     assert turn(studio, new_chat(studio, connection_id=plain), "Привет").json()["params"] == {}
 
@@ -94,7 +96,7 @@ def test_role_patch_view_and_foreign_role(studio):
     assert studio.c.delete(f"/api/roles/{rid}").status_code == 204
     assert studio.c.get(f"/api/chats/{cid}").json()["chat"]["role"] is None
     sse(turn(studio, cid, "Привет"))
-    assert system_of(studio.gw.chat_requests[-1]) == chat.today_line(T0)
+    assert system_of(studio.gw.chat_requests[-1]) == f"{chat.today_line(T0)}\n\n{chat_system.ARTIFACT_NOTE}"
 
 
 def test_cleaner_gets_date_and_role_but_no_profile(protected):  # noqa: F811
@@ -107,7 +109,8 @@ def test_cleaner_gets_date_and_role_but_no_profile(protected):  # noqa: F811
     shown = preview(studio, cid)
     assert shown.status_code == 200, shown.text
     assert remote.prepared[-1]["messages"][0] == {
-        "role": "system", "content": f"{chat.today_line(T0)}\n\nРоль в этом диалоге — «Редактор»:\n{ROLE_TEXT}"}
+        "role": "system", "content": "\n\n".join([chat.today_line(T0), f"Роль в этом диалоге — «Редактор»:\n{ROLE_TEXT}",
+                                                  chat_system.ARTIFACT_NOTE])}
     assert turn(studio, cid, f"Почта {EMAIL}", cleaner_ticket=shown.json()["ticket"]).status_code == 200
     assert len(remote.sent) == 1 and "тайный-профиль-cleaner" not in str(remote.sent)
 

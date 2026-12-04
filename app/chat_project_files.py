@@ -66,7 +66,7 @@ def _source_name(raw: str) -> str:
 
 
 def _entry(pid: str, item_id: str):
-    row = state.DB.execute("SELECT f.*, m.rel_path FROM chat_project_files f LEFT JOIN media m ON m.id = f.media_id"
+    row = state.DB.execute("SELECT f.*, m.rel_path, m.mime FROM chat_project_files f LEFT JOIN media m ON m.id = f.media_id"
                            " AND m.user_id = f.user_id WHERE f.project_id = ? AND f.id = ?",
                            (pid, item_id)).fetchone()
     if row is None:
@@ -132,7 +132,7 @@ def _available_name(pid, parent, raw):
 
 
 def save_chat_results(uid, chat_id, files):
-    """Keep local chat results in a regular project folder. Use within the caller's write transaction."""
+    """Keep local chat results in a project folder and return their stored names in input order."""
     row = state.DB.execute("SELECT project_id, protected_used FROM chats"
                            " WHERE id=? AND user_id=? AND deleted IS NULL", (chat_id, uid)).fetchone()
     if row is None or row["project_id"] is None:
@@ -146,11 +146,61 @@ def save_chat_results(uid, chat_id, files):
     if not state.DB.execute("SELECT 1 FROM chat_project_files WHERE id=? AND project_id=? AND media_id IS NULL",
                             (folder_id, pid)).fetchone():
         _add(folder_id, uid, pid, None, _available_name(pid, None, RESULTS_FOLDER), now)
+    names = []
     for name, mid in files:
-        if state.DB.execute("SELECT 1 FROM chat_project_files WHERE project_id=? AND parent_id=? AND media_id=?",
-                            (pid, folder_id, mid)).fetchone():
-            continue
-        _add(uuid.uuid4().hex, uid, pid, folder_id, _available_name(pid, folder_id, name), now, mid, "chat", now)
+        existing = state.DB.execute("SELECT name FROM chat_project_files WHERE project_id=? AND parent_id=? AND media_id=?",
+                                    (pid, folder_id, mid)).fetchone()
+        if existing is None:
+            name = _available_name(pid, folder_id, name)
+            _add(uuid.uuid4().hex, uid, pid, folder_id, name, now, mid, "chat", now)
+        else:
+            name = existing["name"]
+        names.append(name)
+    return names
+
+
+def ready_attachment_count(uid, chat_id, message_id):
+    operations.check(uid)
+    row = state.DB.execute(
+        "SELECT c.protected_used, (SELECT count(*) FROM attachments WHERE message_id = msg.id AND kind = 'document')"
+        " FROM chats c JOIN messages msg ON msg.chat_id = c.id WHERE c.id = ? AND c.user_id = ? AND c.deleted IS NULL"
+        " AND msg.id = ? AND msg.status = 'streaming' AND msg.role = 'assistant'", (chat_id, uid, message_id)).fetchone()
+    if row is None:
+        raise _error(409, "state", "ответ уже завершён")
+    if row[0]:
+        raise _error(409, "protected", my_files.PROTECTED)
+    return row[1]
+
+
+async def store_attachments(uid, chat_id, message_id, rendered, *, limit, finalize=None):
+    """Publish the files and attachment rows together, optionally in the same commit as the finished answer."""
+    saved = []
+    try:
+        for name, mime, data in rendered:
+            saved.append((name, await media.save_async(uid, data, mime, name)))
+        if ready_attachment_count(uid, chat_id, message_id) + len(saved) > limit:
+            raise _error(409, "limit", "Достигнут предел файлов для одного ответа.")
+        state.DB.execute("BEGIN")
+        try:
+            names = save_chat_results(uid, chat_id, saved)
+            now = clock.NOW()
+            attachments = [(name, mid) for name, (_, mid) in zip(names, saved, strict=True)]
+            state.DB.executemany("UPDATE media SET download_name = ? WHERE id = ? AND user_id = ?",
+                                 [(name, mid, uid) for name, mid in attachments])
+            state.DB.executemany("INSERT INTO attachments(id,user_id,message_id,kind,name,media_id,chars,created)"
+                                 " VALUES (?,?,?,'document',?,?,0,?)",
+                                 [(uuid.uuid4().hex, uid, message_id, name, mid, now) for name, mid in attachments])
+            if finalize is not None and not finalize():
+                raise _error(409, "state", "ответ уже завершён")
+            state.DB.execute("COMMIT")
+        except BaseException:
+            state.DB.execute("ROLLBACK")
+            raise
+    except BaseException:
+        for _, mid in saved:
+            await media.delete_async(uid, mid)
+        raise
+    return names
 
 
 def _children(pid, parent):
@@ -179,6 +229,8 @@ def _chat_files(uid, pid, *, after="", mid="", limit=PAGE, sort: my_files.FileSo
         " ON media.id = a.media_id AND media.user_id = a.user_id WHERE a.project_id = :pid AND a.deleted IS NULL"
         " AND (a.user_id = :uid OR NOT EXISTS (SELECT 1 FROM attached hidden"
         " WHERE hidden.media_id = a.media_id AND hidden.user_id = a.user_id AND hidden.protected_used = 1))"
+        " AND (:mid != '' OR a.protected_used OR NOT EXISTS (SELECT 1 FROM chat_project_files f"
+        " WHERE f.project_id = :pid AND f.media_id = a.media_id AND f.user_id = a.user_id AND f.source_section = 'chat'))"
         " GROUP BY media.id) SELECT * FROM visible m"
         f" WHERE (:mid = '' OR m.id = :mid) AND (:after = '' OR ({key}, m.id) {later}"
         f" (SELECT {key}, m.id FROM visible m WHERE m.id = :after)) ORDER BY {order} LIMIT :limit",
@@ -223,9 +275,9 @@ def _folder_totals(uid, pid, parent, children):
 
 
 def _file(pid, item_id, name, size, mime, *, created, mtime=None, from_chat=False):
-    kind = my_files.local_kind(name, mime)
+    kind = my_files.stored_preview_kind(name, mime)
     source = f"/api/chat-projects/{pid}/files/content/{item_id}"
-    preview = f"/api/chat-projects/{pid}/files/preview/{item_id}" if kind in ("pdf", "text") else source
+    preview = f"/api/chat-projects/{pid}/files/preview/{item_id}" if kind in ("pdf", "text", "html", "svg") else source
     return {"id": item_id, "name": name, "dir": False, "size": size, "from_chat": from_chat,
             "created": created, "mtime": mtime,
             "download": source + "?download=1", "preview": {"url": preview, "kind": kind} if kind else None}
@@ -403,27 +455,32 @@ def _asset(uid: int, pid: str, item_id: str):
         rows = _chat_files(uid, pid, mid=item_id.removeprefix("chat-"), limit=1)
         if not rows:
             raise _error(404, "gone", "файл не найден")
-        author, mid, name = (rows[0][key] for key in ("user_id", "id", "download_name"))
+        author, mid, name, mime = (rows[0][key] for key in ("user_id", "id", "download_name", "mime"))
     else:
         row = _entry(pid, item_id)
-        author, mid, name = (row[key] for key in ("user_id", "media_id", "name"))
+        author, mid, name, mime = (row[key] for key in ("user_id", "media_id", "name", "mime"))
     if mid is None:
         raise _error(404, "gone", "файл не найден")
     lock_policy.require_media(author, mid)
     if not _readable(uid, author, mid):
         raise _error(404, "gone", "файл не найден")
-    return author, mid, name
+    return author, mid, name, mime
 
 
 @router.get("/preview/{item_id}")
 async def preview(pid: str, item_id: str, request: Request):
-    author, mid, name = _asset(request.state.user.id, pid, item_id)
-    return await my_files.local_preview(author, mid, name)
+    author, mid, name, mime = _asset(request.state.user.id, pid, item_id)
+    kind = my_files.stored_preview_kind(name, mime)
+    if kind in ("html", "svg") and state.DB.execute(
+        "SELECT 1 FROM (" + ATTACHED_MEDIA + ") WHERE media_id = ? AND user_id = ? AND protected_used = 1 LIMIT 1",
+        (mid, author)).fetchone():
+        raise _error(409, "protected", my_files.PROTECTED)
+    return await my_files.local_preview(author, mid, name, kind=kind)
 
 
 @router.get("/content/{item_id}")
 async def content(pid: str, item_id: str, request: Request):
-    author, mid, name = _asset(request.state.user.id, pid, item_id)
+    author, mid, name, _ = _asset(request.state.user.id, pid, item_id)
     return await media.serve(author, mid, request, filename=name, cache="no-store")
 
 

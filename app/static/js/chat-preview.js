@@ -33,7 +33,7 @@ export function previewLinks(links, { host, chatId, allowed, failed }) {
 
 /** Кнопки «Открыть» ленты — прочь (сработал защищённый источник). */
 export function dropPreviews(root) {
-  for (const open of root.querySelectorAll('.preview-open')) open.remove();
+  for (const open of root.querySelectorAll('.preview-open, .msg-web-preview')) open.remove();
   for (const dialog of root.querySelectorAll('#chat-preview-dialog[open]')) dialog.close();
 }
 
@@ -51,12 +51,52 @@ async function show(host, chatId, kind, text, open, allowed, failed) {
     open.disabled = false;
   }
   if (!current()) return;
-  const frame = el('iframe', { class: 'chat-preview-frame', title: kind === 'svg' ? 'SVG' : 'HTML',
+  openWebPreview(host, `/api/chats/preview/${encodeURIComponent(token)}`,
+    kind === 'svg' ? tr("Окно SVG") : tr("Окно HTML"));
+}
+
+function openWebPreview(host, url, title) {
+  const frame = el('iframe', { class: 'chat-preview-frame', title, src: url,
     sandbox: 'allow-scripts', referrerpolicy: 'no-referrer' });
-  const dialog = openDialog(host, { id: 'chat-preview-dialog', title: kind === 'svg' ? tr("Окно SVG") : tr("Окно HTML"),
+  const dialog = openDialog(host, { id: 'chat-preview-dialog', title,
     cancelText: tr("Закрыть"),
     body: [el('p', { class: 'muted small chat-preview-note' }, tr("Окно изолировано: без сети и без доступа к Студии")), frame] });
   dialog.classList.add('chat-preview-dialog');
   dialog.addEventListener('close', () => frame.removeAttribute('src'), { once: true });
-  frame.src = `/api/chats/preview/${encodeURIComponent(token)}`;
+}
+
+export function filePreviewLink(host, file, { allowed, failed }) {
+  const active = file.kind === 'html' || file.kind === 'svg';
+  const link = el('a', { href: file.url, class: `msg-file-link${active ? ' msg-web-preview' : ''}`,
+    title: tr("Открыть {0}", file.name) }, file.name);
+  const current = () => link.isConnected && allowed(active);
+  link.addEventListener('click', async (event) => {
+    event.preventDefault();
+    try { await showFilePreview(host, file, current); }
+    catch (err) { if (current()) failed(err); }
+  });
+  return link;
+}
+
+export async function showFilePreview(host, { url, kind, name }, current, signal) {
+  if (!current()) return;
+  if (kind === 'html' || kind === 'svg') {
+    openWebPreview(host, url, name);
+    return;
+  }
+  const type = kind.split('/')[0];
+  let content;
+  if (type === 'text') {
+    const shown = await api('GET', url, undefined, { signal });
+    content = el('pre', {}, shown.text);
+  } else if (type === 'audio' || type === 'video') {
+    content = el(type, { src: url, controls: true, playsinline: true, preload: 'metadata' });
+  } else {
+    content = el('img', { src: url, alt: name });
+  }
+  if (!current()) return;
+  const body = el('div', { class: 'mcp-result myfiles-preview' }, content);
+  if (type === 'pdf') body.prepend(el('p', { class: 'muted small' }, tr("Первая страница PDF")));
+  content.addEventListener('error', () => body.replaceChildren(el('p', { class: 'error' }, tr("Не удалось открыть файл"))));
+  openDialog(host, { id: 'myfiles-preview', title: name, body: [body], cancelText: tr("Закрыть") });
 }

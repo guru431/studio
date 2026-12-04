@@ -2,7 +2,7 @@ import { api } from './api.js';
 import { icon } from './icons.js';
 import { tr } from './i18n.js';
 import { popupPanel } from './menu.js';
-import { calendarDay } from './time.js';
+import { timeZone } from './time.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
 export const PROJECTS_API = '/api/chat-projects';
@@ -215,9 +215,9 @@ export function projectFilePicker(host, item, pick) {
   load();
 }
 
-function shortDate(stamp) {
-  const { day, month, year } = calendarDay(stamp);
-  return [day, month, year % 100].map((part) => String(part).padStart(2, '0')).join('.');
+function shortDateTime(stamp) {
+  return new Intl.DateTimeFormat('ru-RU', { timeZone: timeZone(), day: '2-digit', month: '2-digit', year: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(stamp * 1000));
 }
 
 export function projectsPanel({ user, select, create, failed = () => {} }) {
@@ -310,7 +310,7 @@ export function projectsPanel({ user, select, create, failed = () => {} }) {
         el('span', { class: 'code-project-title' }, link),
         ...badges, count ? el('span', { class: 'code-project-count', title: tr("Открыто вкладок: {0}", count) }, String(count)) : null, pin),
       item.inbox ? el('span', { class: 'project-system-label' }, tr("Служебный проект")) : null,
-      updated ? el('span', { class: 'code-project-summary code-project-modified' }, shortDate(updated)) : null,
+      updated ? el('span', { class: 'code-project-summary code-project-modified' }, shortDateTime(updated)) : null,
       item.role || item.member_count ? el('span', { class: 'code-project-shared' }, tr("Общий доступ")) : null);
       link.addEventListener('click', (event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;

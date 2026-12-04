@@ -1,10 +1,14 @@
 """Окно HTML и SVG ответа «Чата» (п. 25 спеки 2026-11-25): документ — в памяти процесса, отдаётся своей учётке по
 короткоживущему адресу с политикой содержимого без сети; защищённый диалог окна не получает (решение 17)."""
+import io
 import logging
+import zipfile
 
+import chat_exports
 import chat_preview
-from conftest import add_gateway, make_user, signin
-from test_chat import new_chat, sse, turn
+import state
+from conftest import add_connection, add_gateway, make_user, signin
+from test_chat import messages, new_chat, sse, turn
 from test_chat_web import call
 from test_mcp_dialog import name_of, setup
 from test_protected_source import code_of, flags, protect
@@ -85,3 +89,59 @@ def test_protected_dialog_has_no_preview(studio):                               
     assert flags(cid)[0] == 1
     assert code_of(post(studio, cid)) == "protected"
     assert studio.c.get(f"/api/chats/preview/{token}").status_code == 404           # и выданное закрыто
+
+
+def test_html_is_saved_once_as_a_project_file_and_previewed_from_the_attachment(studio, monkeypatch):
+    pdf_calls = []
+    monkeypatch.setattr(chat_exports, "render_pdf", lambda source: pdf_calls.append(source) or b"%PDF-1.4\n")
+    add_gateway(studio)
+    project = studio.c.post("/api/chat-projects", json={"name": "Визуализация"}).json()["id"]
+    cid = new_chat(studio, project_id=project)
+    html = f"<!doctype html><html><body>{HTML}</body></html>\n"
+    response = f"```html\n{html}```\n\nФайл `visual.html`."
+    studio.gw.chat_script = [{"tool_calls": [call("create_document", filename="Визуализация (visual.html)",
+                                                  formats=["docx", "pdf"], markdown=response)]}, [response]]
+    assert sse(turn(studio, cid, "Сохрани visual.html"))[-1][0] == "done"
+    answer = messages(studio, cid)[-1]
+    assert [a["name"] for a in answer["attachments"]] == ["visual.html"]
+    assert pdf_calls == []
+    base = f"/api/chat-projects/{project}/files"
+    (folder,) = studio.c.get(base).json()["entries"]
+    (file,) = studio.c.get(base, params={"parent": folder["id"]}).json()["entries"]
+    assert file["name"] == "visual.html" and file["preview"]["kind"] == "html"
+    assert studio.c.get(file["preview"]["url"]).text == html
+    archive = studio.c.get(f"{base}/zip")
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as files:
+        outputs = [name for name in files.namelist() if not name.endswith("/")]
+        assert outputs == ["Результаты чата/visual.html"]
+        assert files.read(outputs[0]).decode() == html
+    attachment = answer["attachments"][0]
+    url = f"/api/chats/{cid}/attachments/{attachment['id']}/preview"
+    page = studio.c.get(url)
+    assert page.status_code == 200, page.text
+    assert page.text == html and page.headers["content-security-policy"] == chat_preview.CSP
+    assert studio.c.get(f"/api/media/{attachment['media_id']}").headers["content-type"].startswith("text/plain")
+    state.DB.execute("UPDATE chats SET protected_used = 1 WHERE id = ?", (cid,))
+    assert code_of(studio.c.get(url)) == "protected"
+    assert code_of(studio.c.get(file["preview"]["url"])) == "protected"
+    make_user(studio, "artifact-visitor")
+    signin(studio, "artifact-visitor")
+    assert studio.c.get(url).status_code == 404
+
+
+def test_direct_answer_saves_complete_named_files_and_retries_idempotently(studio):
+    direct = add_connection(studio)
+    cid = new_chat(studio, connection_id=direct)
+    result = turn(studio, cid, "Сделай файлы").json()
+    path = f"/api/chats/{cid}/messages/{result['assistant_message_id']}"
+    content = ("```csv data.csv\nkey,value\nfish,2\n```\n\n"
+               "```text ../outside.txt\nignore\n```\n\n"
+               "```python\nprint('example')\n```\n\n"
+               "```text unfinished.txt\nnot complete")
+    body = {"content": content, "status": "done"}
+    assert studio.c.put(path, json=body).status_code == 200
+    assert studio.c.put(path, json=body).status_code == 200
+    (item,) = messages(studio, cid)[-1]["attachments"]
+    assert (item["name"], item["preview_kind"]) == ("data.csv", "text")
+    shown = studio.c.get(f"/api/chats/{cid}/attachments/{item['id']}/preview")
+    assert shown.json()["text"].strip() == "key,value\nfish,2"

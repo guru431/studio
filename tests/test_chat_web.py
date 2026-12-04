@@ -5,6 +5,7 @@ import json
 import logging
 
 import chat
+import chat_system
 import chat_tools
 import state
 import web
@@ -150,7 +151,10 @@ def steps_of(answer_id) -> "list | None":
 
 
 def noted(tools=ALL) -> dict:
-    return {"role": "system", "content": f"{chat.today_line(T0)}\n\n" + chat.WEB_NOTE.format(tools=tools)}
+    pieces = [chat.today_line(T0), chat_system.ARTIFACT_NOTE]
+    if tools:
+        pieces.append(chat.WEB_NOTE.format(tools=tools))
+    return {"role": "system", "content": "\n\n".join(pieces)}
 
 
 def names(request) -> list[str]:
@@ -169,7 +173,7 @@ def test_web_note_goes_only_with_tools(studio):
     sse(turn(studio, cid, "А ещё?"))
     third = studio.gw.chat_requests[2]
     assert names(third) == []
-    assert third["messages"][0] == {"role": "system", "content": chat.today_line(T0)}
+    assert third["messages"][0] == noted("")
 
 
 def test_web_off_sends_no_tools_and_calls_nothing(studio, monkeypatch):
@@ -185,7 +189,7 @@ def test_web_off_sends_no_tools_and_calls_nothing(studio, monkeypatch):
     events = sse(turn(studio, cid, f"Перескажи {CANON}"))
     request = studio.gw.chat_requests[0]                  # встроенные инструменты есть — вызовы получают ответ
     assert names(request) == []
-    assert request["messages"][0] == {"role": "system", "content": chat.today_line(T0)}
+    assert request["messages"][0] == noted("")
     assert studio.gw.exa_requests == [] and fake.calls == []
     assert "tool" not in [e for e, _ in events]
     answer = messages(studio, cid)[1]
@@ -290,7 +294,7 @@ def test_rounds_are_capped(studio):
     assert len(requests) == chat.TOOL_ROUNDS + 1
     assert all(names(r) == ALL.split(", ") and r["messages"][0] == noted() for r in requests[:-1])
     assert "tools" not in requests[-1] and "tool_choice" not in requests[-1]   # после TOOL_ROUNDS — без всех tools
-    assert requests[-1]["messages"][0] == {"role": "system", "content": chat.today_line(T0)}
+    assert requests[-1]["messages"][0] == noted("")
     assert sum(m["role"] == "tool" for m in requests[-1]["messages"]) == chat.TOOL_ROUNDS
     answer = messages(studio, cid)[1]
     assert len(steps_of(answer["id"])) == chat.TOOL_ROUNDS
@@ -484,7 +488,7 @@ def test_switch_off_during_an_answer_stops_the_next_calls(studio, monkeypatch):
     first, second = studio.gw.chat_requests
     assert names(first) == ALL.split(", ")
     assert names(second) == []
-    assert second["messages"][0] == {"role": "system", "content": chat.today_line(T0)}
+    assert second["messages"][0] == noted("")
     assert [m["role"] for m in second["messages"][-2:]] == ["tool", "tool"]
 
 
@@ -513,7 +517,7 @@ def test_switch_off_during_the_last_call_of_a_round_drops_the_tools(studio, monk
     assert [s.get("error") for s in steps_of(messages(studio, cid)[1]["id"])] == [None]
     second = studio.gw.chat_requests[1]
     assert names(second) == []
-    assert second["messages"][0] == {"role": "system", "content": chat.today_line(T0)}
+    assert second["messages"][0] == noted("")
 
 
 def test_switch_is_read_inside_the_turn_not_before_the_model_list(studio):

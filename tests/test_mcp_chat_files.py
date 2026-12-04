@@ -478,7 +478,10 @@ def test_document_result_path_is_downloaded_from_the_chat(studio, legacy):
             [{k: v for k, v in step.items() if k not in ("files", "sid", "stamp")}]), mid))
     files = messages(studio, cid)[-1]["tools"][0]["files"]
     mime = "application/octet-stream" if legacy else media.DOCX
-    assert files == [{"name": "План по отделам.docx", "mime": mime, "has_path": True}]
+    expected = {"name": "План по отделам.docx", "mime": mime, "has_path": True}
+    if not legacy:
+        expected["preview_kind"] = "text"
+    assert files == [expected]
     response = studio.c.get(f"/api/chats/{cid}/messages/{mid}/files/0/0")
     assert response.content == CONTENT and response.headers["content-disposition"].startswith("attachment;")
     assert ("path", path) in calls

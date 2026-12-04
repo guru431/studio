@@ -427,11 +427,14 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     picks.set(select, view);
     return view.wrap;
   };
+  const deliveryPick = pick(tr("Когда передать сообщение"), delivery);
+  deliveryPick.hidden = true;
+  delivery.addEventListener('change', paintPicks);
   const form = el('form', { class: 'composer code-composer', id: 'code-composer' }, attachments, picker, field.box, field.error,
     el('div', { class: 'composer-bar' },
       el('div', { class: 'composer-opts' },
         pick(tr("Модель"), model), pick(tr("Усилие"), effort), pick(tr("Права"), access)),
-      stop, send));
+      el('div', { class: 'composer-actions' }, deliveryPick, stop, send)));
   // «Цитировать» и меню сообщения (quote.js, message-menu.js): цитата — чипом над полем, при отправке — в начало поля
   const quote = quoteChip(form, text, { id: 'code-quote', changed: paintCopy });
   const quoteText = (node) => (node.matches('.user') ? node.querySelector('.code-user-text')?.textContent || ''
@@ -544,10 +547,6 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     context.cacheButton.removeAttribute('aria-haspopup');
   }
   const statusControls = statusActions(host, statusBar, activity, actions, statusFixed);
-  const deliveryPick = pick(tr("Когда передать сообщение"), delivery);
-  deliveryPick.hidden = true;
-  access.closest('.pick').after(deliveryPick);
-  delivery.addEventListener('change', paintPicks);
   const hintsHost = el('div', { hidden: true });
   form.insertBefore(hintsHost, field.box);
   const hints = agent?.file_suggestions ? fileHints(text, hintsHost, { aid, pid, failed: (err) => {

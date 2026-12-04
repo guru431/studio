@@ -14,6 +14,7 @@ import { tr } from './i18n.js';
  * окно с ней и «Скачать»), видео и звук с `preload="none"`, остальное — ссылка «Скачать «имя»»; файл не загрузился —
  * подпись вместо него. Адрес — GET /api/chats/<id>/messages/<id>/files/<номер шага>/<номер файла>. */
 import { api } from './api.js';
+import { filePreviewLink } from './chat-preview.js';
 import { stateOf } from './chat-mcp.js';
 import { icon } from './icons.js';
 import { button, el, openDialog } from './ui.js';
@@ -119,7 +120,7 @@ function preview(host, url, name) {
 }
 
 /** Файлы результатов MCP под ответом `message` диалога `chatId` (`files` шагов); нет — null. */
-export function resultFiles(chatId, message, host) {
+export function resultFiles(chatId, message, host, previewContext) {
   if (!message.id || !Array.isArray(message.tools)) return null;
   const items = [];
   message.tools.forEach((step, i) => {
@@ -141,7 +142,9 @@ export function resultFiles(chatId, message, host) {
       } else {
         node = el('a', { class: 'msg-file-link', href: url, download: name }, icon('save'), tr("Скачать «{0}»", name));
       }
-      items.push(el('div', { class: 'msg-file' }, node));
+      const open = f.preview_kind && previewContext
+        ? filePreviewLink(host, { url: `${url}?preview=1`, name, kind: f.preview_kind }, previewContext) : null;
+      items.push(el('div', { class: 'msg-file' }, open, node));
     });
   });
   return items.length ? el('div', { class: 'msg-files' }, ...items) : null;

@@ -3,7 +3,6 @@ import asyncio
 import io
 import re
 import sqlite3
-import uuid
 
 from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE
@@ -17,10 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 from urllib.parse import urlsplit
 
-import clock
+import chat_artifacts
 import media
-import operations
-import state
 
 MAX_MARKDOWN = 80_000
 MAX_FILES = 4
@@ -43,7 +40,8 @@ class DocumentIn(BaseModel):
 SPEC = {"type": "function", "function": {
     "name": "create_document",
     "description": ("Создать скачиваемое вложение ответа: настоящий DOCX (Word), PDF или оба файла. "
-                    "Если пользователь просит отчёт или документ файлом, передай сюда готовый текст Markdown. "
+                    "Используй только для отчёта или документа, которому нужен Word или PDF. Для HTML, SVG, кода "
+                    "и других файлов отдай полный файл в именованном блоке кода ответа. "
                     "Для актуальных фактов сначала используй веб-источники, если доступен Интернет. "
                     "Studio покажет вложения под ответом. Не кодируй файлы в base64."),
     "parameters": DocumentIn.model_json_schema(),
@@ -153,49 +151,9 @@ def docx_bytes(markdown: str, title: str) -> bytes:
     return target.getvalue()
 
 
-def _ready(task) -> int:
-    operations.check(task.user_id)
-    row = state.DB.execute(
-        "SELECT c.protected_used, (SELECT count(*) FROM attachments WHERE message_id = m.id AND kind = 'document')"
-        " FROM chats c JOIN messages m ON m.chat_id = c.id"
-        " WHERE c.id = ? AND c.user_id = ? AND c.deleted IS NULL AND m.id = ? AND m.status = 'streaming'"
-        " AND m.role = 'assistant'", (task.chat_id, task.user_id, task.message_id)).fetchone()
-    if row is None:
-        raise ValueError("turn ended")
-    if row[0] or task.protected:
-        raise HTTPException(409, {"message": PROTECTED})
-    return row[1]
-
-
-async def _store(task, rendered) -> list[str]:
-    from chat_project_files import save_chat_results
-
-    saved = []
-    try:
-        for name, mime, data in rendered:
-            saved.append((name, await media.save_async(task.user_id, data, mime, name)))
-        if _ready(task) + len(saved) > MAX_FILES:
-            raise HTTPException(409, {"message": "Достигнут предел файлов для одного ответа."})
-        state.DB.execute("BEGIN")
-        try:
-            save_chat_results(task.user_id, task.chat_id, saved)
-            state.DB.executemany("INSERT INTO attachments(id,user_id,message_id,kind,name,media_id,chars,created)"
-                                 " VALUES (?,?,?,'document',?,?,0,?)",
-                                 [(uuid.uuid4().hex, task.user_id, task.message_id, name, media_id, clock.NOW())
-                                  for name, media_id in saved])
-            state.DB.execute("COMMIT")
-        except BaseException:
-            state.DB.execute("ROLLBACK")
-            raise
-    except BaseException:
-        for _, media_id in saved:
-            await media.delete_async(task.user_id, media_id)
-        raise
-    return [name for name, _ in saved]
-
-
 async def create(task, arguments: str) -> dict:
     from chat_exports import _safe_html, pdf_slot, render_pdf_async
+    from chat_project_files import ready_attachment_count, store_attachments
 
     step = {"kind": "document"}
     try:
@@ -203,10 +161,14 @@ async def create(task, arguments: str) -> dict:
         markdown = INVALID_XML.sub("�", body.markdown).strip()
         if not markdown:
             raise ValueError("empty")
+        if task.protected:
+            return step | {"error": PROTECTED}
+        if chat_artifacts.WEB_FILENAME.search(body.filename):
+            return step | {"error": "Для HTML и SVG верни полный исходник в именованном блоке кода. Studio сохранит файл."}
         formats = list(dict.fromkeys(body.formats))
         name = INVALID_NAME.sub("_", INVALID_XML.sub("_", body.filename)).strip(" .")
         name = re.sub(r"\.(docx|pdf)$", "", name, flags=re.IGNORECASE).strip(" .") or "Документ"
-        if _ready(task) + len(formats) > MAX_FILES:
+        if ready_attachment_count(task.user_id, task.chat_id, task.message_id) + len(formats) > MAX_FILES:
             return step | {"error": "Достигнут предел файлов для одного ответа."}
         rendered = []
         for suffix in formats:
@@ -217,7 +179,7 @@ async def create(task, arguments: str) -> dict:
             else:
                 data = await asyncio.to_thread(docx_bytes, markdown, name)
             rendered.append((f"{name}.{suffix}", MIMES[suffix], data))
-        names = await _store(task, rendered)
+        names = await store_attachments(task.user_id, task.chat_id, task.message_id, rendered, limit=MAX_FILES)
     except HTTPException as error:
         message = error.detail.get("message") if isinstance(error.detail, dict) else None
         return step | {"error": message or "Studio не удалось подготовить документ."}

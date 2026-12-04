@@ -53,7 +53,12 @@ def test_project_membership_workflow(desktop_browser, live, width, tmp_path):
             button = page.locator('#code-project-access')
             access_count = button.locator('.code-access-count')
             button.wait_for()
-            assert page.locator('.code-views > button').all_text_contents() == ['Git', 'Файлы', 'Зеркало', 'Доступ', 'Чат']
+            assert page.locator('.code-views > button').all_text_contents() == ['Git', 'Зеркало', 'Доступ', 'Файлы', 'Чат']
+            access_tab = button.bounding_box()
+            files_tab = page.locator('#code-tab-files').bounding_box()
+            chat_tab = page.locator('#code-tab-chat').bounding_box()
+            assert files_tab['x'] >= access_tab['x'] + access_tab['width'] and abs(files_tab['y'] - access_tab['y']) < 2
+            assert chat_tab['x'] >= files_tab['x'] + files_tab['width'] and abs(chat_tab['y'] - files_tab['y']) < 2
             initial_hash = page.url
             button.tap() if width == 320 and engine != 'firefox' else button.click()
             popup = page.locator('.project-members:popover-open')

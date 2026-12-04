@@ -12,6 +12,7 @@ import pytest
 from PIL import Image
 
 import chat
+import chat_system
 import documents
 import profiles
 import state
@@ -612,7 +613,7 @@ def test_chat_date_matches_the_account_zone_for_server_and_direct_connections(st
     studio.clock[0] = 1_792_616_400  # Moscow is already on October 22; New York is still on October 21.
     add_gateway(studio)
     assert studio.c.patch("/api/me", json={"timezone": "America/New_York"}).status_code == 200
-    expected = "Сегодня среда, 21 октября 2026 года (America/New_York)."
+    expected = f"Сегодня среда, 21 октября 2026 года (America/New_York).\n\n{chat_system.ARTIFACT_NOTE}"
     sse(turn(studio, new_chat(studio), "Привет"))
     assert studio.gw.chat_requests[-1]["messages"][0]["content"] == expected
     direct = add_connection(studio)
@@ -621,7 +622,7 @@ def test_chat_date_matches_the_account_zone_for_server_and_direct_connections(st
 
 
 def test_every_chat_request_starts_with_today(studio):
-    today = {"role": "system", "content": chat.today_line(T0)}
+    today = {"role": "system", "content": f"{chat.today_line(T0)}\n\n{chat_system.ARTIFACT_NOTE}"}
     add_gateway(studio); cid = new_chat(studio)
     sse(turn(studio, cid, "Привет"))
     assert studio.gw.chat_requests[0]["messages"] == [today, {"role": "user", "content": "Привет"}]

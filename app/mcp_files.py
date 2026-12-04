@@ -41,6 +41,7 @@ import cleaner_route
 import clock
 import documents
 import forms
+import lock_policy
 import mcp_client
 import mcp_sections
 import mcp_sources
@@ -341,8 +342,18 @@ def document_result(tool, text):
     return {"path": path, "name": path.removeprefix("out/"), "mime": "application/octet-stream"}
 
 
-def chat_result(uid, row, step, *, servers=None):
+def chat_result(uid, row, step, *, servers=None, with_previews=False):
     """Результаты старых сообщений: привязать текстовый путь к единственному действующему серверу диалога."""
+    if step.get("files") and with_previews and not row["protected_used"]:
+        from my_files import stored_preview_kind
+
+        files = []
+        for entry in step["files"]:
+            if not isinstance(entry, dict):
+                continue
+            kind = stored_preview_kind(entry.get("name", ""), entry.get("mime", "")) if entry.get("local_media") else ""
+            files.append({**entry, "preview_kind": kind} if kind in ("html", "svg", "pdf", "text") else entry)
+        return {**step, "files": files}
     if step.get("files") or step.get("kind") != "mcp" or "error" in step:
         return step
     entry = document_result(step.get("tool"), step.get("text", ""))
@@ -598,7 +609,7 @@ async def purge_media(user_id: int, item_id: str) -> None:
 
 
 @router.get("/chats/{chat_id}/messages/{message_id}/files/{step}/{n}")
-async def result_file(chat_id: str, message_id: str, step: int, n: int, request: Request):
+async def result_file(chat_id: str, message_id: str, step: int, n: int, request: Request, preview: bool = False):
     """Файл результата MCP под ответом: диалог учётки, шаг с файлами, сервер открыт учётке и включён, его адрес и
     ключ — те же, что при результате (`stamp`); иначе 404."""
     uid = request.state.user.id
@@ -617,6 +628,17 @@ async def result_file(chat_id: str, message_id: str, step: int, n: int, request:
         raise HTTPException(404, {"code": "gone", "message": GONE})
     local = entry.get("local_media")
     if local and state.DB.execute("SELECT 1 FROM media WHERE id=? AND user_id=?", (local, uid)).fetchone():
+        if preview and not (row["protected_used"] or server["protected"]):
+            from my_files import local_preview, stored_preview_kind
+
+            lock_policy.require_media(uid, local)
+            name = entry.get("name", "")
+            kind = stored_preview_kind(name, entry.get("mime", ""))
+            return await local_preview(uid, local, name, kind=kind)
+        if preview:
+            raise HTTPException(404, {"code": "gone", "message": GONE})
         return await media.serve(uid, local, request, cache="no-store",
                                  download="" if entry.get("mime") in mcp_sections.INLINE_MIME else "1")
+    if preview:
+        raise HTTPException(404, {"code": "gone", "message": GONE})
     return await _result_response(uid, server, item.get("tool"), entry, request)

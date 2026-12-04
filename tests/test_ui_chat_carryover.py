@@ -52,13 +52,23 @@ def pause(ms: int):
     return ("eval", f"pause-{ms}", f"new Promise(r => setTimeout(() => r(true), {ms}))")
 
 
-def test_queue_sends_once_after_the_answer(browser, live):                 # Review Focus 4
-    live.add_user("queue-once")
+@pytest.mark.parametrize("width", [320, 1280])
+def test_queue_sends_once_after_the_answer(browser, live, width):          # Review Focus 4
+    login = f"queue-once-{width}"
+    marker = f"go-once-{width}"
+    live.add_user(login)
     before = len(live.gw.chat_requests)
-    live.gw.chat_hold = held_until("go-once")
+    live.gw.chat_hold = held_until(marker)
     try:
-        r = browser.drive(live.url + "/", [*start("queue-once"),
+        r = browser.drive(live.url + "/", [*start(login, width == 320),
             ("type", "#chat-input", "Первый"), ("press", "Enter"), ("wait", RUNNING),
+            ("eval", "actions", """(() => {
+              const stop = document.querySelector('#stop'), send = document.querySelector('#queue-add');
+              const s = stop.getBoundingClientRect(), q = send.getBoundingClientRect();
+              const bar = document.querySelector('#composer .composer-bar').getBoundingClientRect();
+              return [stop.textContent, send.textContent, s.width > 0 && q.left >= s.right
+                && Math.abs(s.top - q.top) < 2 && Math.abs(q.right - bar.right) < 2];
+            })()"""),
             ("type", "#chat-input", "Второй"), ("press", "Enter"),
             ("wait", f"{QUEUED}.length === 1"),
             ("eval", "queued", QUEUED), ("eval", "field", FIELD),
@@ -75,15 +85,17 @@ def test_queue_sends_once_after_the_answer(browser, live):                 # Rev
             ("eval", "sixth", f"[{ERROR}, {FIELD}]"),
             ("eval", "clear", "(() => { const f = document.querySelector('#chat-input'); f.value = '';"
                               " f.dispatchEvent(new Event('input', { bubbles: true })); return true; })()"),
-            release("go-once"),
+            release(marker),
             ("wait", f"{USERS}.length === 6 && {ANSWERED} && {QUEUED}.length === 0"),
             pause(1500),
             ("eval", "users", USERS),
-            ("eval", "unveto", "!document.dispatchEvent(new Event('studio-before-auto-refresh', { cancelable: true }))")])
+            ("eval", "unveto", "!document.dispatchEvent(new Event('studio-before-auto-refresh', { cancelable: true }))")],
+            width=width, mobile=width == 320)
     finally:
         live.gw.chat_hold = False
     assert not r.get("failed"), r
     v = r["values"]
+    assert v["actions"] == ["Остановить", "Отправить уточнение", True]
     assert v["queued"] == ["Второй"] and v["field"] == "" and v["later"] is True
     assert v["veto"] is True and v["unveto"] is False            # очередь пуста — перезагрузке не мешает
     # слова «Чата», а не «Агентов» (queueView, `labels`)

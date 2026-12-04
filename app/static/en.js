@@ -1001,6 +1001,8 @@ globalThis.StudioEnglish = Object.freeze({
   "Studio не удалось подготовить документ.": "Studio could not prepare the document.",
   "Нужны имя, формат docx и/или pdf и непустой текст Markdown. В таблице не более 20 столбцов.": "Provide a name, DOCX and/or PDF, and nonempty Markdown. Each table may have up to 20 columns.",
   "Не удалось сохранить документ в хранилище Studio.": "The document could not be saved to Studio storage.",
+  "Не удалось сохранить файлы ответа.": "The files from this reply could not be saved.",
+  "Для HTML и SVG верни полный исходник в именованном блоке кода. Studio сохранит файл.": "For HTML and SVG, return the complete source in a named code block. Studio will save the file.",
   "Часть файлов MCP не удалось сохранить в проекте. Ссылка на сервер MCP остаётся под ответом.": "Some MCP files could not be saved to the project. The MCP download link is still available below the answer.",
   "страница недоступна для чтения": "the page could not be read",
   "Выбранная модель задаёт канал ответа. Отмеченные серверы MCP предоставляют ей дополнительные инструменты.": "The selected model determines where the answer is generated. Enabled MCP servers provide extra tools.",
