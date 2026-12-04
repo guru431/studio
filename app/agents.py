@@ -245,6 +245,7 @@ async def list_agents(request: Request, refresh: bool = False):
                       "skills": hello.get("skills", False),
                       "chat_search": hello.get("chat_search", False),
                       "queue_edit": hello.get("queue_edit", False),
+                      "unsent_recovery": hello.get("unsent_recovery", False),
                       "chat_fork": hello.get("chat_fork", False),
                       "subagents": hello.get("subagents", False),
                       "worktrees": hello.get("worktrees", False),

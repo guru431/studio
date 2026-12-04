@@ -8,10 +8,12 @@ from pydantic import BaseModel, Field
 import clock
 import memory
 import operations
+from project_access import TERMS
 import security_log
 import state
 
 router = APIRouter(prefix="/api/chat-projects")
+PREVIEW_PAGE = 100
 
 
 class ProjectIn(BaseModel):
@@ -27,6 +29,11 @@ class MemberRole(BaseModel):
 
 class MemberIn(MemberRole):
     login: str = Field(min_length=1, max_length=254)
+    term: Literal["day", "week", "month"] | None = None
+
+
+class MemberPreview(MemberIn):
+    offset: int = Field(default=0, ge=0, le=2**31 - 1)
 
 
 class ProjectPin(BaseModel):
@@ -52,14 +59,23 @@ def require(uid: int, pid: str):
     return row
 
 
-GRANTS = " LEFT JOIN chat_project_members g ON g.project_id = p.id AND g.user_id = :uid"
+GRANTS = (" LEFT JOIN chat_project_members g ON g.project_id = p.id AND g.user_id = :uid"
+          " AND (g.expires IS NULL OR g.expires > :now)")
 VISIBLE = "(p.user_id = :uid OR (p.inbox = 0 AND g.role IS NOT NULL AND u.disabled = 0))"
 PROJECTS = " FROM chat_projects p JOIN users u ON u.id = p.user_id" + GRANTS
 
 
+def expire(now: float) -> None:
+    if not state.DB.in_transaction and state.DB.execute(
+            "SELECT 1 FROM chat_project_members WHERE expires <= ? LIMIT 1", (now,)).fetchone():
+        state.DB.execute("DELETE FROM chat_project_members WHERE expires <= ?", (now,))
+
+
 def access(uid: int, pid: str, *, write: bool = False):
+    now = clock.NOW()
+    expire(now)
     row = state.DB.execute("SELECT p.*, g.role" + PROJECTS + " WHERE p.id = :pid AND " + VISIBLE,
-                           {"uid": uid, "pid": pid}).fetchone()
+                           {"uid": uid, "pid": pid, "now": now}).fetchone()
     if row is None:
         raise _gone()
     if write and row["user_id"] != uid and row["role"] != "editor":
@@ -89,10 +105,12 @@ def _name(body: ProjectIn) -> str:
 @router.get("")
 async def list_projects(request: Request):
     uid = request.state.user.id
+    now = clock.NOW()
+    expire(now)
     rows = state.DB.execute("SELECT p.*, g.role, (SELECT count(*) FROM chat_project_members WHERE project_id = p.id)"
                             " AS members, EXISTS (SELECT 1 FROM chat_project_pins"
                             " WHERE user_id = :uid AND project_id = p.id) AS pinned" + PROJECTS + " WHERE " + VISIBLE +
-                            " ORDER BY p.inbox DESC, pinned DESC, p.created DESC, p.id", {"uid": uid})
+                            " ORDER BY p.inbox DESC, pinned DESC, p.created DESC, p.id", {"uid": uid, "now": now})
     return {"items": [(_out(uid, row) | {"member_count": row["members"]} if uid == row["user_id"] else
                        {key: row[key] for key in ("id", "name", "description", "created", "role")} | {"inbox": False})
                       | {"pinned": bool(row["pinned"])} for row in rows]}
@@ -144,6 +162,7 @@ def _memory_scope(uid: int, pid: str) -> str | None:
 def _member_owner(request: Request, pid: str):
     if require(request.state.user.id, pid)["inbox"]:
         raise _gone()
+    expire(clock.NOW())
 
 
 def _access_log(request: Request, kind: str) -> None:
@@ -154,7 +173,7 @@ def _access_log(request: Request, kind: str) -> None:
 async def members(pid: str, request: Request):
     _member_owner(request, pid)
     return {"items": [dict(row) for row in state.DB.execute(
-        "SELECT u.id, u.login, u.disabled, g.role FROM chat_project_members g JOIN users u ON u.id = g.user_id"
+        "SELECT u.id, u.login, u.disabled, g.role, g.expires FROM chat_project_members g JOIN users u ON u.id = g.user_id"
         " WHERE g.project_id = ? ORDER BY u.login", (pid,))]}
 
 
@@ -164,8 +183,9 @@ async def grant(pid: str, body: MemberIn, request: Request):
     uid = request.state.user.id
     operations.check(uid)
     member_id = _recipient(uid, body.login)
-    if not state.DB.execute("INSERT INTO chat_project_members(project_id, user_id, role) VALUES (?, ?, ?)"
-                            " ON CONFLICT(project_id, user_id) DO NOTHING", (pid, member_id, body.role)).rowcount:
+    expires = clock.NOW() + TERMS[body.term] if body.term else None
+    if not state.DB.execute("INSERT INTO chat_project_members(project_id, user_id, role, expires) VALUES (?, ?, ?, ?)"
+                            " ON CONFLICT(project_id, user_id) DO NOTHING", (pid, member_id, body.role, expires)).rowcount:
         raise HTTPException(409, {"code": "conflict", "message": "пользователю уже открыт доступ"})
     _access_log(request, "add")
     return {"id": member_id}
@@ -185,16 +205,21 @@ DIALOG_VISIBLE = "c.deleted IS NULL AND (writable OR c.protected_used = 0)"
 
 
 @router.post("/{pid}/members/preview")
-async def member_preview(pid: str, body: MemberIn, request: Request):
+async def member_preview(pid: str, body: MemberPreview, request: Request):
     _member_owner(request, pid)
     member = _recipient(request.state.user.id, body.login)
+    params = {"pid": pid, "uid": member, "role": body.role, "size": PREVIEW_PAGE, "offset": body.offset}
+    visible = ("WITH p AS (SELECT id, user_id, :role AS role FROM chat_projects WHERE id = :pid),"
+               f" visible AS (SELECT c.title, {DIALOG_WRITABLE} AS writable, c.updated, c.rowid"
+               f" FROM p JOIN chats c ON c.project_id = p.id WHERE {DIALOG_VISIBLE})")
+    total = state.DB.execute(visible + " SELECT count(*) FROM visible", params).fetchone()[0]
     dialogs = state.DB.execute(
-        "WITH p AS (SELECT id, user_id, :role AS role FROM chat_projects WHERE id = :pid)"
-        f" SELECT c.title, {DIALOG_WRITABLE} AS writable FROM p JOIN chats c ON c.project_id = p.id"
-        f" WHERE {DIALOG_VISIBLE} ORDER BY c.updated DESC, c.rowid DESC",
-        {"pid": pid, "uid": member, "role": body.role})
+        visible + " SELECT title, writable FROM visible ORDER BY updated DESC, rowid DESC LIMIT :size OFFSET :offset",
+        params)
     import chat_project_files
-    return {"dialogs": [dict(row) for row in dialogs], "files": chat_project_files.member_preview(member, pid),
+    files = chat_project_files.member_preview(member, pid)
+    return {"dialogs": [dict(row) for row in dialogs], "files": files[body.offset:body.offset + PREVIEW_PAGE],
+            "dialog_count": total, "file_count": len(files), "page_size": PREVIEW_PAGE,
             "write": body.role == "editor"}
 
 
@@ -222,7 +247,6 @@ async def revoke(pid: str, member_id: int, request: Request):
     operations.check(request.state.user.id)
     if state.DB.execute("DELETE FROM chat_project_members WHERE project_id = ? AND user_id = ?",
                         (pid, member_id)).rowcount:
-        state.DB.execute("DELETE FROM chat_project_pins WHERE project_id=? AND user_id=?", (pid, member_id))
         _access_log(request, "remove")
 
 

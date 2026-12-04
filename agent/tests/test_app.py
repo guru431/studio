@@ -247,6 +247,7 @@ async def test_update_preserves_a_write_across_reconnect_and_can_restart_with_a_
                                     sleep=sleep, holds=ctrl._update_holds)
     previous_link = ctrl._link = Link("https://studio.example", "key", agent)
     queue = asyncio.Queue()
+    previous_link._queue = queue
 
     def frame(op, **fields):
         return {"t": "req", "id": "1" * 16, "op": op, "session": session, **fields}

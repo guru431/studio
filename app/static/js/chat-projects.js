@@ -2,7 +2,7 @@ import { api } from './api.js';
 import { icon } from './icons.js';
 import { tr } from './i18n.js';
 import { popupPanel } from './menu.js';
-import { timeZone } from './time.js';
+import { dateTime, timeZone } from './time.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
 export const PROJECTS_API = '/api/chat-projects';
@@ -21,12 +21,15 @@ export function projectAccess(host, project, changed) {
   const login = el('input', { class: 'input', name: 'login', maxlength: '254', required: true, autocomplete: 'off',
     autocapitalize: 'none', spellcheck: 'false' });
   const role = roleSelect('viewer', tr("Роль участника"));
+  const term = el('select', { class: 'input', 'aria-label': tr("Срок доступа") },
+    el('option', { value: '' }, tr("Бессрочно")), el('option', { value: 'day' }, tr("На день")),
+    el('option', { value: 'week' }, tr("На неделю")), el('option', { value: 'month' }, tr("На месяц")));
   const add = button(tr("Дать доступ"), { class: 'btn btn-accent', type: 'submit' });
   const preview = button(tr("Предпросмотр доступа"), { class: 'btn' }, () => {
     if (login.reportValidity() && login.value.trim()) showPreview(login.value.trim(), role.value);
   });
   const form = el('form', { class: 'stack' }, field(tr("Логин или email пользователя Студии"), login),
-    el('div', { class: 'row' }, role, preview, add));
+    el('div', { class: 'row' }, role, term, preview, add));
   const list = el('ul', { class: 'project-members-list', 'aria-label': tr("Участники проекта") });
   const status = el('p', { class: 'muted small', role: 'status' });
   const fail = el('p', { class: 'error', role: 'alert' });
@@ -37,21 +40,29 @@ export function projectAccess(host, project, changed) {
       form, status, fail, overview, list] });
 
   let reading = 0;
-  async function showPreview(identity, level) {
+  async function showPreview(identity, level, offset = 0) {
     const mine = ++reading;
     overview.textContent = tr("Загружаю…");
     try {
-      const { dialogs, files, write } = await api('POST', `${base}/preview`, { login: identity, role: level });
+      const { dialogs, files, write, dialog_count, file_count, page_size } =
+        await api('POST', `${base}/preview`, { login: identity, role: level, offset });
       if (!dialog.open || mine !== reading) return;
       const label = roles.find(([key]) => key === level)[1];
       overview.replaceChildren(el('p', {}, `${identity} · ${tr(label)}`),
         el('p', {}, write ? tr("Может вести свои диалоги и менять файлы проекта.") : tr("Может читать диалоги и файлы.")),
-        el('details', { open: true }, el('summary', {}, tr("Диалоги: {0}", dialogs.length)),
+        el('details', { open: true }, el('summary', {}, tr("Диалоги: {0}", dialog_count ?? dialogs.length)),
           el('ul', {}, ...dialogs.map((item) => el('li', {}, (item.title || tr("Без названия"))
             + (item.writable ? ` · ${tr("Может продолжить")}` : ''))))),
-        el('details', { open: true }, el('summary', {}, tr("Папки и файлы: {0}", files.length)),
+        el('details', { open: true }, el('summary', {}, tr("Папки и файлы: {0}", file_count ?? files.length)),
           el('ul', {}, ...files.map((item) => el('li', {}, item.from_chat
             ? `${tr("Файлы диалогов")}/${item.path}` : item.path)))));
+      const hasNext = offset + page_size < Math.max(dialog_count, file_count);
+      if (offset > 0 || hasNext) overview.append(el('div', { class: 'row' },
+        button(tr("Назад"), { class: 'btn', disabled: offset === 0 },
+          () => showPreview(identity, level, Math.max(0, offset - page_size))),
+        el('span', {}, tr("Страница {0}", 1 + Math.floor(offset / page_size))),
+        button(tr("Далее"), { class: 'btn', disabled: !hasNext },
+          () => showPreview(identity, level, offset + page_size))));
     } catch (err) {
       if (dialog.open && mine === reading) overview.textContent = words(err);
     }
@@ -87,7 +98,10 @@ export function projectAccess(host, project, changed) {
           () => update(() => api('DELETE', `${base}/${member.id}`), tr("Доступ отозван")));
         const check = button(tr("Предпросмотр доступа"), { class: 'btn', disabled: !!member.disabled },
           () => showPreview(member.login, kind.value));
-        return el('li', {}, el('span', {}, member.login + (member.disabled ? tr(" · заблокирован") : '')), kind, check, remove);
+        const until = member.expires ? tr("до {0}", dateTime(member.expires,
+          { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })) : tr("бессрочно");
+        return el('li', {}, el('span', {}, member.login + (member.disabled ? tr(" · заблокирован") : ''),
+          el('span', { class: 'muted small project-member-term' }, until)), kind, check, remove);
       }));
       if (!items.length) list.append(el('li', { class: 'muted' }, tr("Доступ есть только у владельца")));
       status.textContent = message;
@@ -104,8 +118,9 @@ export function projectAccess(host, project, changed) {
     event.preventDefault();
     const identity = login.value.trim();
     if (identity) update(async () => {
-      await api('POST', base, { login: identity, role: role.value });
+      await api('POST', base, { login: identity, role: role.value, term: term.value || null });
       login.value = '';
+      term.value = '';
       clearPreview();
     }, tr("Доступ предоставлен"));
   });

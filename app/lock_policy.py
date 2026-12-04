@@ -131,6 +131,46 @@ def media_sections(uid: int, media_id: str) -> set[str]:
     return found
 
 
+def restricted_media(assets) -> set[tuple[int, str]]:
+    """Protected references for a batch of (owner, media ID) pairs in a project preview."""
+    closed = RESTRICTED.get()
+    if not closed or not assets:
+        return set()
+    item_kinds = {table for section in closed for table, _ in MEDIA_SOURCES.get(section, ())}
+    if "speech" in closed:
+        item_kinds.add("speech_chats")
+    queries = [
+        "SELECT w.* FROM wanted w JOIN chat_project_files f ON f.user_id = w.uid AND f.media_id = w.mid"
+        " WHERE f.source_section IN closed",
+        "SELECT w.* FROM wanted w JOIN mcp_section_files f ON f.user_id = w.uid AND f.media_id = w.mid"
+        " JOIN mcp_section_jobs j ON j.id = f.job_id WHERE j.section IN closed",
+        "SELECT w.* FROM wanted w JOIN mcp_gallery_trash g ON g.user_id = w.uid"
+        " AND w.mid IN (g.media_id, g.source_media_id) WHERE g.section IN closed",
+        "SELECT w.* FROM wanted w JOIN locked_scans s ON s.user_id = w.uid AND s.source_media_id = w.mid",
+        "SELECT w.* FROM wanted w JOIN scan_pages p ON p.media_id = w.mid AND p.user_id = w.uid"
+        " JOIN locked_scans s ON s.id = p.scan_id AND s.user_id = w.uid",
+        "SELECT w.* FROM wanted w JOIN chat_share_files f ON f.media_id = w.mid"
+        " JOIN chat_shares s ON s.id = f.share_id AND s.user_id = w.uid"
+        " WHERE (s.item_kind = 'scans' AND s.item_id IN (SELECT id FROM locked_scans WHERE user_id = w.uid))"
+        " OR s.item_kind IN (SELECT value FROM json_each(:item_kinds))"
+        " OR (COALESCE(s.item_kind, '') = '' AND CASE WHEN COALESCE(s.chat_id, '') != ''"
+        " THEN 'chat' ELSE 'code' END IN closed)",
+    ]
+    for section in closed:
+        for table, columns in MEDIA_SOURCES.get(section, ()):
+            keys = ", ".join(f"r.{col}" for col in columns)
+            queries.append(f"SELECT w.* FROM wanted w JOIN {table} r ON r.user_id = w.uid AND w.mid IN ({keys})")
+    return {tuple(row) for row in state.DB.execute(
+        "WITH wanted(uid, mid) AS (SELECT value ->> 0, value ->> 1 FROM json_each(:assets)),"
+        " closed(section) AS (SELECT value FROM json_each(:closed)), locked_scans AS ("
+        " SELECT s.id, s.user_id, s.source_media_id FROM scans s WHERE s.user_id IN (SELECT uid FROM wanted)"
+        " AND ('ocr' IN closed OR ('chat' IN closed AND s.origin = 'chat')"
+        " OR ('translate' IN closed AND EXISTS (SELECT 1 FROM translations t"
+        " WHERE t.user_id = s.user_id AND t.scan_id = s.id)))) "
+        + " UNION ".join(queries),
+        {"assets": json.dumps(list(assets)), "closed": json.dumps(list(closed)), "item_kinds": json.dumps(list(item_kinds))})}
+
+
 def blocks(request, uid: int, digest: str) -> bool:
     row = session(digest)
     if not expired(row):

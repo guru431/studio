@@ -22,6 +22,9 @@ ID_MAX = 64  # длиннее — без ответа: такой id не вер
 SESSION = re.compile(r"[0-9a-f]{32}")
 VERSION = re.compile(r"[0-9a-f]{64}")
 TURN_TEXT_MAX = 100_000
+STEER_RECEIPT_SEC = 1800
+STEER_RECEIPTS_MAX = 1000
+UNSENT_MAX = 200
 PIN_FIELD_MAX = 64
 ASK_KINDS = ("permission", "question")  # виды карточек, досылаемых после обрыва (протокол §18)
 NAMES = {"codex": "Codex", "opencode": "OpenCode", "deepseek": "DeepSeek Harness"}  # слова отказов о помощниках
@@ -73,6 +76,7 @@ OPS = {
     "queue_pause": ("project", "chat"),
     "claim": ("project", "chat"),
     "watch": ("project", "chat"),
+    "unsent_ack": ("project", "chat"),
     "answer": ("project", "chat", "request_id"),
     "stop": ("project", "chat"),
     "files": ("project", "path"),
@@ -106,7 +110,7 @@ RESTART_SAFE_OPS = frozenset({
     "agent_update", "agent_update_status", "agent_update_cancel", "software_update_cancel",
     "desktop_status", "desktop_frame", "computer_info", "terminal_info", "self_check", "agent_log", "software_versions",
     "usage", "models", "projects", "project_roots", "project_summary", "activity",
-    "mcp_get", "chats", "history", "history_image", "state", "watch",
+    "mcp_get", "chats", "history", "history_image", "state", "watch", "unsent_ack",
     "files", "file_stats", "file_suggestions", "file_search", "chat_search", "chat_search_all", "subagents", "subagent_history",
     "worktrees", "read", "raw", "visualization", "git", "git_compare", "mirror_identity", "mirror_candidates",
     "mirror_scan", "mirror_destination", "mirror_read", "mirror_text", "skills", "skill",
@@ -114,7 +118,7 @@ RESTART_SAFE_OPS = frozenset({
 
 # Новая операция получает доступ соавтора только после явного включения в контракт.
 SHARED_OPS = frozenset({"projects", "activity", "project_summary", "chats", "history", "history_image",
-    "state", "turn", "steer", "queue_edit", "queue_pause", "claim", "watch", "answer", "stop",
+    "state", "turn", "steer", "queue_edit", "queue_pause", "claim", "watch", "unsent_ack", "answer", "stop",
     "files", "file_stats", "file_operation", "file_suggestions", "file_search", "file_upload", "chat_search", "chat_fork",
     "subagents", "subagent_history", "read", "raw", "visualization", "save", "git", "skills", "skill"})
 # Наблюдатель проекта (`shared_readonly`, 0.47.0): только чтение — без хода, ответов, правки и новых чатов.
@@ -182,6 +186,8 @@ class Agent:
         self._histories = metadata.HistoryIndex()
         self._link = 0  # поколение канала (`new_link`): открытие, начатое прежним каналом, сессию не открывает
         self._now = now
+        self._steer_receipts: dict[tuple, tuple[float, asyncio.Future]] = {}
+        self._unsent: dict[tuple[str, str, int, str], str] = {}
         self._missed: dict[str, dict] = {}  # chat → конец хода, не ушедший в канал (протокол §18); только память
         self._sending: dict[str, dict] = {}  # последний кадр досылки: вернётся в `_missed`, если не уйдёт
         self._asks: dict[str, dict] = {}  # chat → открытая карточка, возникшая без канала (§18, `welcome.pending_asks`)
@@ -203,7 +209,8 @@ class Agent:
                  "has_pin": self.has_pin, "models": self.models, "efforts": self.efforts, "images": True,
                  "chat_state": True, "chat_control": True, "attachments": True, "large_attachments": True, "project_activity": True, "mcp": True,
                  "subscription_usage": True, "usage_reset": True, "claude_usage_reset": True, "opencode_usage": True, "opencode_features": True, "project_summary": True, "file_stats": True, "file_operations": True,
-                 "file_suggestions": True, "chat_search": True, "chat_search_all": True, "queue_edit": True,
+                 "file_suggestions": True, "chat_search": True, "chat_search_all": True, "queue_edit": True, "steer_receipts": True,
+                 "unsent_recovery": True,
                  "chat_fork": True, "subagents": True, "worktrees": True, "project_create": True, "project_mirror": True, "pin_timeout": True,
                  "git_compare": True, "file_upload": True, "file_search": True,
                  "account_disabled": True,  # 4403 — учётка отключена: ходы прочь, переподключение с паузами (`link`)
@@ -254,12 +261,18 @@ class Agent:
             self.open.clear()
             self._metadata.invalidate()
             self._histories.clear()
+            self._unsent.clear()
+            self._steer_receipts.clear()
 
     def emit(self, frame: dict) -> None:
         """Событие хода — в канал, если он есть; иначе пропадает (вернувшись, студия просит `watch`)."""
-        if frame.get("e", {}).get("k") == "done":
+        event = frame.get("e", {})
+        if event.get("k") == "done":
             self._metadata.invalidate(frame.get("project"))
             self._histories.clear()
+            for item in event.get("unsent", ()):
+                if (actor := item.get("actor")) is not None:
+                    self._unsent[(frame["project"], frame["chat"], actor, item["id"])] = item["text"]
         if self.send is None or self.send(frame) is False:
             self.missed(frame)
 
@@ -444,6 +457,8 @@ class Agent:
             raise Refused("busy", "Мост обновляется — дождитесь перезапуска")
         if frame.get("window") is not None and not (
                 isinstance(frame["window"], str) and SESSION.fullmatch(frame["window"])):
+            raise Refused("invalid")
+        if (actor := frame.get("actor")) is not None and (type(actor) is not int or actor <= 0):
             raise Refused("invalid")
         engine = frame.get("engine", "claude")
         if engine not in ("claude", "codex", "opencode", "deepseek"):
@@ -1079,6 +1094,7 @@ class Agent:
                 if value is not None}
 
     async def _op_turn(self, frame, after):
+        link = self._link
         images = frame.get("images", [])
         items = frame.get("attachments", [])
         await asyncio.to_thread(attachments.validate, items, images)
@@ -1087,6 +1103,8 @@ class Agent:
         project = await self._project(frame)
         runner = self._runner(frame)
         options = await self._opencode_options(frame)
+        if self._link != link:
+            raise Refused("closed")
         # Между проверками и start нет await: ветвление резервирует исходный чат на всё копирование.
         if (frame.get("engine", "claude"), frame["chat"]) in self._forking:
             raise Refused("running", "Дождитесь завершения ветвления чата")
@@ -1100,15 +1118,50 @@ class Agent:
                                      access=frame.get("access"), owner=frame.get("window"), **options)}
 
     async def _op_steer(self, frame, after):
+        receipt = frame.get("receipt")
+        if receipt is None:
+            return await self._steer(frame, self._link)
+        if not isinstance(receipt, str) or not VERSION.fullmatch(receipt):
+            raise Refused("invalid")
+        now = self._now()
+        saved = self._steer_receipts
+        for key, (at, task) in list(saved.items()):
+            if task.done() and now - at > STEER_RECEIPT_SEC:
+                del saved[key]
+        key = (frame.get("engine", "claude"), frame["project"], frame["chat"], receipt)
+        if key not in saved:
+            if len(saved) >= STEER_RECEIPTS_MAX:
+                oldest = next((name for name, (_, task) in saved.items() if task.done()), None)
+                if oldest is None:
+                    raise Refused("busy")
+                del saved[oldest]
+            task = asyncio.create_task(self._steer(frame, self._link))
+            saved[key] = (now, task)
+
+            def forget_failure(result):
+                if (result.cancelled() or result.exception() is not None) and saved.get(key, (None, None))[1] is result:
+                    saved.pop(key, None)
+
+            task.add_done_callback(forget_failure)
+        return await asyncio.shield(saved[key][1])
+
+    async def _steer(self, frame, link):
         images = frame.get("images", [])
         items = frame.get("attachments", [])
         await asyncio.to_thread(attachments.validate, items, images)
         if not frame["text"].strip() and not images and not items:
             raise Refused("invalid", "уточнение пустое")
         await self._project(frame)
+        if self._link != link:
+            raise Refused("closed")
+        if frame.get("actor") is not None:
+            place = self._queue_place(frame)
+            if len(self._unsent) >= UNSENT_MAX or sum(key[:3] == place for key in self._unsent) >= 20:
+                raise Refused("busy", "Сначала восстановите оставшиеся уточнения из очереди")
         return await self._runner(frame).steer(frame["project"], frame["chat"], frame["text"], images,
                                                **({"attachments": items} if items else {}),
                                                **({"mode": frame["mode"]} if "mode" in frame else {}),
+                                               **({"actor": frame["actor"]} if "actor" in frame else {}),
                                                owner=frame.get("window"))
 
     async def _op_queue_edit(self, frame, after):
@@ -1141,7 +1194,23 @@ class Agent:
         за ответом."""
         running, frames = await self._runner(frame).watch(frame["project"], frame["chat"])
         after.extend(frames)
-        return {"running": running}
+        place = self._queue_place(frame)
+        unsent = [{"id": key[-1], "text": text} for key, text in self._unsent.items() if key[:3] == place]
+        return {"running": running, **({"unsent": unsent} if unsent else {})}
+
+    async def _op_unsent_ack(self, frame, after):
+        items = frame.get("items")
+        if not isinstance(items, list) or not 1 <= len(items) <= UNSENT_MAX or any(
+                not isinstance(item, str) or not ID.fullmatch(item) for item in items):
+            raise Refused("invalid")
+        place = self._queue_place(frame)
+        for item in items:
+            self._unsent.pop((*place, item), None)
+        return {}
+
+    @staticmethod
+    def _queue_place(frame):
+        return frame["project"], frame["chat"], frame.get("actor")
 
     async def _op_answer(self, frame, after):
         watched = frame.get("watched")

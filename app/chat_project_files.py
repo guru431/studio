@@ -148,6 +148,28 @@ def _available_name(pid, parent, raw):
             return candidate
 
 
+def preserve_member_files(uid):
+    """Переносит чужие ветви к ближайшей остающейся папке перед очисткой истории автора."""
+    rows = state.DB.execute(
+        "SELECT id, project_id, parent_id, user_id, name FROM chat_project_files"
+        " WHERE project_id IN (SELECT DISTINCT f.project_id FROM chat_project_files f"
+        " JOIN chat_projects p ON p.id = f.project_id WHERE f.user_id = ? AND (p.user_id != ? OR p.inbox = 1))"
+        " ORDER BY name_key, id", (uid, uid)).fetchall()
+    by_id = {row["id"]: row for row in rows}
+    now = clock.NOW()
+    for row in rows:
+        parent = by_id.get(row["parent_id"])
+        if row["user_id"] == uid or parent is None or parent["user_id"] != uid:
+            continue
+        while parent is not None and parent["user_id"] == uid:
+            parent = by_id.get(parent["parent_id"])
+        pid, target = row["project_id"], parent["id"] if parent is not None else None
+        name = _available_name(pid, target, row["name"])
+        state.DB.execute("UPDATE chat_project_files SET parent_id = ?, name = ?, name_key = ? WHERE id = ?",
+                         (target, name, name.casefold(), row["id"]))
+        _touch_folder(pid, target, now)
+
+
 def save_chat_results(uid, chat_id, files):
     """Keep local chat results in a project folder and return their stored names in input order."""
     row = state.DB.execute("SELECT project_id, protected_used FROM chats"
@@ -238,15 +260,42 @@ ATTACHED_MEDIA = """
 """
 
 
+# Источник MCP проверяется по текущему флагу, даже для файлов, добавленных раньше.
+PROTECTED_MEDIA = """
+    SELECT media_id, user_id FROM (
+""" + ATTACHED_MEDIA + """
+    ) WHERE protected_used = 1
+    UNION ALL
+    SELECT f.media_id, f.user_id FROM mcp_section_files f
+      JOIN mcp_section_jobs j ON j.id = f.job_id AND j.user_id = f.user_id
+      JOIN mcp_servers s ON s.id = j.server_id
+      WHERE s.protected = 1
+    UNION ALL
+    SELECT f.media_id, f.user_id FROM chat_project_files f
+      JOIN chat_project_mcp_sources source ON source.file_id = f.id
+      JOIN mcp_servers s ON s.id = source.server_id
+      WHERE s.protected = 1
+    UNION ALL
+    SELECT f.media_id, f.user_id FROM transcript_files f
+      JOIN transcripts t ON t.id = f.transcript_id AND t.user_id = f.user_id
+      WHERE json_extract(t.mcp_source, '$.protected') = 1
+    UNION ALL
+    SELECT result_media_id, user_id FROM transcripts WHERE json_extract(mcp_source, '$.protected') = 1
+    UNION ALL
+    SELECT media_id, user_id FROM speeches WHERE json_extract(mcp_source, '$.protected') = 1
+"""
+
+
 def _chat_files(uid, pid, *, after="", mid="", limit=PAGE, sort: my_files.FileSort = "created",
                 direction: my_files.SortDirection = "desc"):
     key, order, later = my_files.media_file_order(sort, direction)
     return state.DB.execute(
-        "WITH attached AS NOT MATERIALIZED (" + ATTACHED_MEDIA + "), visible AS ("
+        "WITH attached AS NOT MATERIALIZED (" + ATTACHED_MEDIA + "), protected AS NOT MATERIALIZED ("
+        + PROTECTED_MEDIA + "), visible AS ("
         " SELECT media.*, MAX(a.protected_used) AS protected FROM attached a JOIN media"
         " ON media.id = a.media_id AND media.user_id = a.user_id WHERE a.project_id = :pid AND a.deleted IS NULL"
-        " AND (a.user_id = :uid OR NOT EXISTS (SELECT 1 FROM attached hidden"
-        " WHERE hidden.media_id = a.media_id AND hidden.user_id = a.user_id AND hidden.protected_used = 1))"
+        " AND (a.user_id = :uid OR NOT EXISTS (SELECT 1 FROM protected hidden"
+        " WHERE hidden.media_id = a.media_id AND hidden.user_id = a.user_id))"
         " AND (:mid != '' OR a.protected_used OR NOT EXISTS (SELECT 1 FROM chat_project_files f"
         " WHERE f.project_id = :pid AND f.media_id = a.media_id AND f.user_id = a.user_id AND f.source_section = 'chat'))"
         " GROUP BY media.id) SELECT * FROM visible m"
@@ -262,7 +311,7 @@ def _visible(uid, mid):
 
 def protected_media(author, mid):
     return mid is not None and state.DB.execute(
-        "SELECT 1 FROM (" + ATTACHED_MEDIA + ") WHERE media_id = ? AND user_id = ? AND protected_used = 1 LIMIT 1",
+        "SELECT 1 FROM (" + PROTECTED_MEDIA + ") WHERE media_id = ? AND user_id = ? LIMIT 1",
         (mid, author)).fetchone() is not None
 
 
@@ -272,19 +321,38 @@ def _readable(uid, author, mid):
 
 def member_preview(uid, pid):
     entries = []
+    children = {}
+    rows = state.DB.execute(
+        "WITH project_files AS MATERIALIZED (SELECT * FROM chat_project_files WHERE project_id = :pid),"
+        " protected AS MATERIALIZED (SELECT DISTINCT user_id, media_id FROM (" + PROTECTED_MEDIA + ")"
+        " WHERE user_id IN (SELECT user_id FROM project_files))"
+        " SELECT f.parent_id, f.id, f.name, f.media_id, f.user_id FROM chat_project_files f"
+        " LEFT JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id"
+        " LEFT JOIN protected p ON p.user_id = f.user_id AND p.media_id = f.media_id"
+        " WHERE f.project_id = :pid AND (f.media_id IS NULL OR (m.id IS NOT NULL AND"
+        " (f.user_id = :uid OR p.media_id IS NULL)))"
+        " ORDER BY f.media_id IS NOT NULL, f.name_key, f.id", {"pid": pid, "uid": uid})
+    assets = set()
+    for row in rows:
+        children.setdefault(row["parent_id"], []).append(row)
+        if row["media_id"] is not None:
+            assets.add((row["user_id"], row["media_id"]))
+    chat_files = _chat_files(uid, pid, limit=-1)
+    assets.update((row["user_id"], row["id"]) for row in chat_files)
+    hidden = lock_policy.restricted_media(assets)
 
     def visit(parent=None, prefix=""):
-        for row in _children(pid, parent):
+        for row in children.get(parent, ()):
             name, mid = prefix + row["name"], row["media_id"]
             if mid is None:
                 entries.append({"path": name + "/", "dir": True})
                 visit(row["id"], name + "/")
-            elif row["size"] is not None and _readable(uid, row["user_id"], mid):
+            elif (row["user_id"], mid) not in hidden:
                 entries.append({"path": name, "dir": False})
 
     visit()
     entries.extend({"path": _source_name(row["download_name"]), "dir": False, "from_chat": True}
-                   for row in _chat_files(uid, pid, limit=-1) if _visible(row["user_id"], row["id"]))
+                   for row in chat_files if (row["user_id"], row["id"]) not in hidden)
     return entries
 
 def _folder_totals(uid, pid, parent, children):
@@ -625,7 +693,7 @@ async def content(pid: str, item_id: str, request: Request):
 def _archive_asset(assets, row, mid):
     author = row["user_id"]
     if protected_media(author, mid):
-        raise _error(409, "protected", "в архиве есть файлы диалогов с защищённым источником")
+        raise _error(409, "protected", "в архиве есть файлы с защищённым источником")
     file = state.CFG.media_dir / row["rel_path"]
     assets[file] = (author, mid)
     return file

@@ -255,7 +255,7 @@ def test_resume_skips_recorded_pairs_with_the_file_in_place(runner, images, tmp_
     gens = [body["prompt"] for path, _, body in images.log if path == "/slot/images/generations"]
     assert gens == ["second", "First"]
     assert "пропущено: 1" in text and "2 готово, 0 не вышло" in text
-    lines = (out / "manifest.tsv").read_text(encoding="utf-8").splitlines()
+    lines = ["\t".join(line.split("\t")[:6]) for line in (out / "manifest.tsv").read_text(encoding="utf-8").splitlines()]
     assert lines == [*rows, f"2-1\t002-01_second_s5.png\t5\tportrait\t{IMAGE_MODEL}\tsecond",
                      f"3-1\t003-01_First_s5.png\t5\tportrait\t{IMAGE_MODEL}\tFirst"]
 
@@ -311,7 +311,10 @@ def test_prompts_file_run_names_files_writes_manifest_and_releases(runner, image
              "002-01_second_ab_s5.png", "002-02_second_ab_s6.png"]
     assert sorted(p.name for p in out.glob("*.png")) == names
     assert [(out / n).read_bytes() for n in names] == [b"png-1", b"png-2", b"png-3", b"png-4"]
-    assert (out / "manifest.tsv").read_text(encoding="utf-8").splitlines() == [
+    rows = (out / "manifest.tsv").read_text(encoding="utf-8").splitlines()
+    assert rows[0].endswith("\trequest_sha256")
+    assert all(re.fullmatch(r"[0-9a-f]{64}", row.split("\t")[-1]) for row in rows[1:])
+    assert ["\t".join(row.split("\t")[:6]) for row in rows] == [
         "n\tfile\tseed\tsize\tmodel\tprompt",
         f"1-1\t{names[0]}\t5\tsquare\tvendor/image-alias\tfirst prompt",
         f"1-2\t{names[1]}\t6\tsquare\tvendor/image-alias\tfirst prompt",
@@ -330,8 +333,45 @@ def test_response_seed_is_normalized_before_naming_and_manifest(runner, images, 
     run_script(runner, images, "-PromptsFile", str(prompts), "-KeepCard", "-OutDir", str(out))
 
     assert [p.name for p in out.glob("*.png")] == ["001-01_first_s42.png"]
-    assert (out / "manifest.tsv").read_text(encoding="utf-8").splitlines() == [
+    assert ["\t".join(row.split("\t")[:6]) for row in (out / "manifest.tsv").read_text(encoding="utf-8").splitlines()] == [
         "n\tfile\tseed\tsize\tmodel\tprompt", f"1-1\t001-01_first_s42.png\t42\tportrait\t{IMAGE_MODEL}\tfirst"]
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_empty_and_headerless_manifest_resume_without_contacting_gateway(runner, images, tmp_path):
+    prompts = tmp_path / "prompts.txt"
+    prompts.write_text("first\n", encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    manifest = out / "manifest.tsv"
+    manifest.touch()
+    args = ("-PromptsFile", str(prompts), "-OutDir", str(out), "-Resume")
+    run_script(runner, images, *args)
+    header, row = manifest.read_text(encoding="utf-8").splitlines()
+    assert header.startswith("n\tfile\t")
+    images.log.clear()
+    run_script(runner, images, *args)
+    manifest.write_text(row + "\n", encoding="utf-8")
+    run_script(runner, images, *args)
+    assert images.log == []
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_exact_resume_checks_photo_strength_and_requested_seed(runner, images, tmp_path):
+    prompts, photo = tmp_path / "prompts.txt", tmp_path / "photo.png"
+    prompts.write_text("first\n", encoding="utf-8")
+    photo.write_bytes(b"initial")
+    out = tmp_path / "out"
+    other = "py" if runner == "ps" else "ps"
+    args = ("-PromptsFile", str(prompts), "-OutDir", str(out), "-ImagePath", str(photo))
+    run_script(other, images, *args, "-Strength", "0.4", "-Seed", "7")
+    images.log.clear()
+    run_script(runner, images, *args, "-Strength", "0.4", "-Seed", "7", "-ResumeExact")
+    assert images.log == []
+    photo.write_bytes(b"changed")
+    for strength, seed in (("0.4", "7"), ("0.5", "7"), ("0.5", "8")):
+        run_script(runner, images, *args, "-Strength", strength, "-Seed", seed, "-ResumeExact")
+    assert len([path for path, _, _ in images.log if path == "/slot/images/edits"]) == 3
 
 
 @pytest.mark.parametrize("runner", RUNNERS)

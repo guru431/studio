@@ -837,7 +837,7 @@ function storageBlock(host) {
   reload();
   return { reload, el: el('section', { class: 'block storage-block' }, el('h2', {}, tr("Хранилище")), list, queue,
     trashLine, mcpLine, el('div', { class: 'row' }, failedLine, moveFailed), heavyBox,
-    el('p', { class: 'muted small' }, tr("Счёт — по записям истории, без миниатюр. Тексты чатов и промпты — в базе: удалённое из неё остаётся в копиях базы, пока его не вытеснят 7 новых копий (обычно неделю).")),
+    el('p', { class: 'muted small' }, tr("Счёт — по записям истории, без миниатюр. Удалённые тексты остаются в ночных копиях базы, пока их не вытеснят 7 более новых копий. Снимки перед обновлением схемы хранятся отдельно для отката до удаления администратором.")),
     el('div', { class: 'row' }, button(tr("Выгрузить мою историю"), { class: 'btn', id: 'export-open' },
       () => exportDialog(host)))) };
 }

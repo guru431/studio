@@ -38,6 +38,7 @@ import chains
 import chat_project_files
 import clock
 import db
+import images
 import media
 import memory
 import state
@@ -69,15 +70,22 @@ REFS = {
              f" AND message_id IN (SELECT id FROM messages WHERE chat_id IN ({_LIVE_CHATS}))"),
     "photo": ("images", ("media_id", "source_media_id", "mask_media_id"), LIVE),
     "video": ("videos", ("media_id", "source_media_id"), LIVE),
-    "transcribe": ("transcripts", ("source_media_id", "result_media_id", "listen_media_id"), LIVE),
+    "transcribe": ("transcripts", ("source_media_id", "result_media_id", "listen_media_id"),
+                   LIVE + " AND COALESCE(json_extract(mcp_source, '$.protected'), 0) = 0"),
     "ocr": ("scans", ("source_media_id",), LIVE),
     "speech": ("speeches", ("media_id",), LIVE),
     "voices": ("voices", ("media_id",), LIVE),
     "translate": ("translations", ("source_media_id",), LIVE),
 }
 #: вторые таблицы раздела с файлами — так же, со своим user_id (медиа диалога, фото страниц распознавания, образцы)
+MCP_PHOTOS = (f"SELECT p.* FROM ({images.MCP_PHOTOS}) p LEFT JOIN mcp_servers s ON s.id = p.server_id"
+              " WHERE COALESCE(s.protected, 0) = 0")
 MORE_REFS = {"chat": (("chat_media", ("media_id",), f"{LIVE} AND chat_id IN ({_LIVE_CHATS})"),
                       ("chat_project_files", ("media_id",), "")),
+             "photo": ((f"({MCP_PHOTOS})", ("media_id",), ""),),
+             "transcribe": (("transcript_files", ("media_id",),
+                             " AND transcript_id IN (SELECT id FROM transcripts WHERE deleted IS NULL"
+                             " AND COALESCE(json_extract(mcp_source, '$.protected'), 0) = 0)"),),
              "ocr": (("scan_pages", ("media_id",), " AND scan_id IN (SELECT id FROM scans WHERE deleted IS NULL)"),),
              "voices": (("voice_samples", ("media_id",),
                          " AND voice_id IN (SELECT id FROM voices WHERE deleted IS NULL)"
@@ -101,7 +109,8 @@ README = """Выгрузка истории студии
   у них только название, модель и время (protected: true), без сообщений, вложений и файлов.
 - images/0001.json, images/0002.json … — картинки страницами по 500: промпт, модель, размер, seed,
   цепочка промптов, файлы итога, исходника, маски.
-- videos/ — ролики, transcripts/ — расшифровки (и правки, если были), speeches/ — озвучки, voices/ —
+- mcp_photos/ — карточки фото из MCP, кроме защищённых источников и корзины.
+- videos/ — ролики, transcripts/ — расшифровки (правки и дополнительные файлы), speeches/ — озвучки, voices/ —
   образцы голосов, так же страницами. Файлы — ссылками «files/…».
 - scans/ — распознанные документы, так же страницами: имя, состояние, страницы с текстом (Markdown) и
   состоянием, у правленой страницы — ещё распознанный моделью текст (recognized); исходный PDF и
@@ -150,8 +159,9 @@ def _media_rows(user_id: int, sections: tuple[str, ...]) -> list:
         return []
     return state.DB.execute(
         "SELECT id, rel_path, mime, size, download_name, created FROM media WHERE user_id = ?"
-        f" AND id IN ({' UNION '.join(parts)}) AND NOT EXISTS (SELECT 1 FROM ({chat_project_files.ATTACHED_MEDIA}) a"
-        " WHERE a.media_id = media.id AND a.user_id = media.user_id AND a.protected_used = 1) ORDER BY created, id", (user_id,) * (len(parts) + 1)).fetchall()
+         f" AND id IN ({' UNION '.join(parts)}) AND NOT EXISTS (SELECT 1 FROM ({chat_project_files.PROTECTED_MEDIA}) a"
+         " WHERE a.media_id = media.id AND a.user_id = media.user_id) ORDER BY created, id",
+         (user_id,) * (len(parts) + 1)).fetchall()
 
 
 def _file_name(row) -> str:
@@ -271,6 +281,15 @@ def _images(user_id: int, rows: list, files: dict) -> list:
             for r in rows]
 
 
+def _mcp_photo_pages(uid):
+    after = (-1, "")
+    while rows := state.DB.execute(
+        f"SELECT * FROM ({MCP_PHOTOS}) WHERE user_id = ? AND (created, id) > (?, ?)"
+        " ORDER BY created, id LIMIT ?", (uid, *after, PAGE)).fetchall():
+        yield rows
+        after = (rows[-1]["created"], rows[-1]["id"])
+
+
 def _videos(user_id: int, rows: list, files: dict) -> list:
     return [_pick(r, "id", "model", "prompt", "prompt_source", "seconds", "quality", "smooth", "seed", "state", "progress",
                   "detail", "created", "finished")
@@ -280,10 +299,21 @@ def _videos(user_id: int, rows: list, files: dict) -> list:
 
 
 def _transcripts(user_id: int, rows: list, files: dict) -> list:
+    rows = [row for row in rows if not (_maybe_json(row["mcp_source"]) or {}).get("protected")]
+    extra = {}
+    if rows:
+        placeholders = ",".join("?" for _ in rows)
+        for row in state.DB.execute(
+            "SELECT f.transcript_id, f.media_id, m.download_name FROM transcript_files f"
+            " JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id"
+            f" WHERE f.user_id = ? AND f.transcript_id IN ({placeholders}) ORDER BY f.rowid",
+            (user_id, *(r["id"] for r in rows))):
+            if (file := files.get(row["media_id"])) is not None:
+                extra.setdefault(row["transcript_id"], []).append({"name": row["download_name"], "file": file})
     return [_pick(r, "id", "model", "name", "duration", "speakers", "state", "detail", "created", "finished")
             | {"file": files.get(r["source_media_id"]), "listen_file": files.get(r["listen_media_id"]),
                "result_file": files.get(r["result_media_id"]),
-               "edits": _maybe_json(r["edits"])}
+                "edits": _maybe_json(r["edits"]), "files": extra.get(r["id"], [])}
             | ({"result": json.loads(r["legacy_result"])} if r["legacy_result"] is not None else {})
             for r in rows]
 
@@ -410,11 +440,17 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
         if any(chat_project_files.protected_media(user_id, mid) for mid in ids):
             raise _Revoked()
 
-    async def record(name: str, value, listed: bool = True, chat_id: str | None = None):
+    async def record(name: str, value, listed: bool = True, chat_id: str | None = None,
+                     source_ids: set[int] | None = None):
         """Заголовок записи и её данные — разными кусками: склейка — ещё одна копия страницы."""
         def check():
             check_session()
             check_media(watched)
+            if source_ids:
+                placeholders = ",".join("?" for _ in source_ids)
+                if state.DB.execute(f"SELECT 1 FROM mcp_servers WHERE protected = 1 AND id IN ({placeholders})",
+                                    tuple(source_ids)).fetchone():
+                    raise _Revoked()
             if chat_id and not value.get("protected") and state.DB.execute(
                     "SELECT 1 FROM chats WHERE id = ? AND protected_used = 1", (chat_id,)).fetchone():
                 raise _Revoked()
@@ -456,9 +492,23 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
             if section in sections:
                 counts[name] = 0
                 for n, page in enumerate(_pages(name, user_id), 1):
-                    counts[name] += len(page)
-                    async for piece in record(f"{name}/{n:04d}.json", collect(user_id, page, files)):
+                    items = collect(user_id, page, files)
+                    counts[name] += len(items)
+                    async for piece in record(f"{name}/{n:04d}.json", items):
                         yield piece
+        if "photo" in sections:
+            counts["mcp_photos"] = 0
+            for n, page in enumerate(_mcp_photo_pages(user_id), 1):
+                photos = []
+                for row in page:
+                    file = files.get(row["media_id"])
+                    if row["media_id"] and file is None:
+                        continue
+                    photos.append({**images._mcp_photo_out(row), "file": file})
+                counts["mcp_photos"] += len(photos)
+                async for piece in record(f"mcp_photos/{n:04d}.json", photos,
+                                          source_ids={photo["mcp_server_id"] for photo in photos}):
+                    yield piece
         if "code" in sections:
             async for piece in record("code_chats/workspace.json", workspace.doc(user_id)):
                 yield piece

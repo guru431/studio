@@ -211,7 +211,7 @@ class Runner:
             self._send(t, {"k": "ownership", "owner": owner})
         return {}
 
-    async def steer(self, pid, chat, text, images, *, owner=None, attachments=None, mode="steer"):
+    async def steer(self, pid, chat, text, images, *, owner=None, attachments=None, mode="steer", actor=None):
         t = self._turn(pid, chat)
         if t is None:
             raise Refused("idle")
@@ -235,6 +235,8 @@ class Runner:
             if mode == "queue":
                 t.queue_meta[message_id] = {"suffix": prompt[len(text):], "version": 1,
                                            "text": text, "images": len(images), "attachments": len(attachments or [])}
+                if actor is not None:
+                    t.queue_meta[message_id]["actor"] = actor
             # В снимке нет повторных мегабайт картинок; оригиналы уже принял CLI.
             item = {"id": message_id, "text": text + (f"\n[Images: {len(images)}]" if images else "") +
                     (f"\n[Attachments: {len(attachments)}]" if attachments else ""),
@@ -943,8 +945,14 @@ class Runner:
             done["model"] = t.answer_model
         if t.queued:
             originals = {item["id"]: item["text"] for item in t.followups}
-            done["unsent"] = [{"id": message_id, "text": originals.get(message_id, text)}
-                              for message_id, text, _ in t.queued]
+            unsent = []
+            for message_id, text, _ in t.queued:
+                item = {"id": message_id, "text": originals.get(message_id, text)}
+                actor = t.queue_meta.get(message_id, {}).get("actor")
+                if actor is not None:
+                    item["actor"] = actor
+                unsent.append(item)
+            done["unsent"] = unsent
         log.info("ход %s: %s", t.turn, done["status"])
         return done
 

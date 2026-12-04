@@ -284,8 +284,9 @@ class Videos:
         self.list_permanent = False
         self.receipts = folder / ".studio-video-pending"
 
-    def receipt(self, job):
-        key = hashlib.sha256(f"{self.url}\n{job.key}".encode()).hexdigest()
+    def receipt(self, job, *, legacy=False):
+        identity = job.key if legacy else f"{job.key}\n{job.image.name}"
+        key = hashlib.sha256(f"{self.url}\n{identity}".encode()).hexdigest()
         return self.receipts / (key + ".json")
 
     def remember(self, job):
@@ -297,13 +298,19 @@ class Videos:
                 json.dump({"id": job.id, "fingerprint": job.key, "gateway": self.url, "created": time.time()}, file)
                 file.flush()
                 os.fsync(file.fileno())
-            os.replace(temp, path)
+            (os.rename if os.name == "nt" else os.link)(temp, path)
         finally:
             temp.unlink(missing_ok=True)
 
-    def restore(self, job):
+    def restore(self, job, legacy_receipts):
+        path = self.receipt(job)
+        if not path.exists():
+            old = self.receipt(job, legacy=True)
+            if old not in legacy_receipts and old.exists():
+                legacy_receipts.add(old)
+                path = old
         try:
-            entry = json.loads(self.receipt(job).read_text(encoding="utf-8-sig"))
+            entry = json.loads(path.read_text(encoding="utf-8-sig"))
         except FileNotFoundError:
             return True
         except (OSError, ValueError):
@@ -312,19 +319,20 @@ class Videos:
                 or not valid_id(entry.get("id")) or type(entry.get("created")) not in (int, float)):
             warn(f"{self.label(job)}: состояние принятого задания неизвестно, квитанция не читается")
         elif time.time() - entry["created"] < RECEIPT_SEC:
+            job.restored_receipt = path
             job.id = entry["id"]
             job.sent = time.monotonic()
             say(f"{self.label(job)}: продолжаю опрос задания {job.id}")
             return True
         else:
             warn(f"{self.label(job)}: истёк срок проверки задания {entry['id']}")
-            self.receipt(job).unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
         self.failed += 1
         return False
 
     def forget(self, job):
         try:
-            self.receipt(job).unlink(missing_ok=True)
+            (job.restored_receipt or self.receipt(job)).unlink(missing_ok=True)
         except OSError as e:
             warn(f"{self.label(job)}: не удалось убрать квитанцию — {e}")
 
@@ -476,19 +484,21 @@ class Videos:
         # перезаписывается (--redo с тем же seed), а недописанный файл не ляжет под именем ролика
         stem = f"{job.base}_{self.args.seconds}s_s{seed}_{job.key[:8]}"
         file, n = stem + ".mp4", 1
-        while (self.folder / file).exists():
-            n += 1
-            file = f"{stem}-{n}.mp4"
-        part = self.folder / (file + ".part")
+        part = self.folder / f".studio-video-{uuid.uuid4().hex}.part"
         own_part = False
         try:
             with part.open("xb") as stream:
                 own_part = True
                 stream.write(video)
-            if (self.folder / file).exists():
-                raise FileExistsError(file)
-            os.replace(part, self.folder / file)
-            own_part = False
+            publish = os.rename if os.name == "nt" else os.link
+            while True:
+                try:
+                    publish(part, self.folder / file)
+                except FileExistsError:
+                    n += 1
+                    file = f"{stem}-{n}.mp4"
+                else:
+                    break
             prompt = job.prompt or str(obj.get("prompt") or "")
             source = job.source or str(obj.get("prompt_source") or "") or "auto"
             self.add_row([job.image.name, file, str(seed), str(self.args.seconds), self.args.quality, self.smooth,
@@ -602,16 +612,17 @@ class Videos:
                 key = hashlib.sha256("\n".join([
                     digest, a.model, str(seed) if a.seed is not None else "", str(a.seconds), a.quality,
                     self.smooth, str(k), own_prompt]).encode()).hexdigest()
-                if not a.redo and key in recorded:
+                job = SimpleNamespace(n=len(todo) + 1, image=img, base=base, variant=k, seed=seed,
+                                      prompt=text, source=source, key=key, digest=digest, id="", detail="", sent=0.0,
+                                      running=0.0, tries=0, unavailable=0, completed=False, restored_receipt=None)
+                if not a.redo and key in recorded and not self.receipt(job).exists():
                     self.skipped += 1
                     continue
                 if not a.redo and (img.name, str(a.seconds), a.quality, self.smooth, str(k)) in legacy:
                     self.skipped += 1
                     legacy_skipped += 1
                     continue
-                todo.append(SimpleNamespace(n=len(todo) + 1, image=img, base=base, variant=k, seed=seed,
-                                            prompt=text, source=source, key=key, digest=digest, id="", detail="", sent=0.0,
-                                            running=0.0, tries=0, unavailable=0, completed=False))
+                todo.append(job)
                 added += 1
             if added:
                 say(f"  {img.name}: роликов {added}, промпт — {label}")
@@ -624,7 +635,8 @@ class Videos:
         return todo
 
     def run(self):
-        planned = [job for job in self.plan() if self.restore(job)]
+        legacy_receipts = set()
+        planned = [job for job in self.plan() if self.restore(job, legacy_receipts)]
         active = [job for job in planned if job.id]
         todo = [job for job in planned if not job.id]
         next_job, sent = 0, len(active)

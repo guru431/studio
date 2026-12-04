@@ -209,8 +209,8 @@ export function accessBlock(host) {
         el('div', { class: 'row' }, el('b', {}, m.login), m.disabled ? el('span', { class: 'tag' }, tr("заблокирован")) : null,
           m.missing ? el('span', { class: 'tag access-missing' }, tr("папки нет")) : null),
         el('p', { class: 'small' }, where),
-        el('p', { class: 'muted small' }, chat ? role : [role, tr("Выдан {0}", moment(m.created)),
-          m.expires ? tr("до {0}", moment(m.expires)) : tr("бессрочно")].join(' · '))),
+        el('p', { class: 'muted small' }, [role, chat ? null : tr("Выдан {0}", moment(m.created)),
+          m.expires ? tr("до {0}", moment(m.expires)) : tr("бессрочно")].filter(Boolean).join(' · '))),
       el('div', { class: 'session-actions' }, button(tr("Отозвать"), { class: 'btn btn-sm btn-danger access-revoke',
         'aria-label': tr("Отозвать доступ: {0}, {1}", m.login, where) }, () => act(() => api('DELETE',
         chat ? `/api/chat-projects/${encodeURIComponent(m.project)}/members/${m.user_id}`

@@ -208,6 +208,7 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
 | 0.51.1 | `update.details` — итог каждой установки, причина и код отказа; проверка запуска WinGet | §21 |
 | 0.52.0 | `turn_tokens` в `context`, `snapshot` и `done` — расход текущего хода по отчётам помощника | §27 |
 | 0.52.1 | `turn_output_tokens` и `token_elapsed_ms` для расчёта средней скорости по выходным токенам текущего хода | §27 |
+| 0.53.0 | `hello.steer_receipts` — `steer.receipt` повторяет результат принятого уточнения после потери подтверждения. `hello.unsent_recovery` — `watch.unsent` отдаёт отправителю тексты незавершённых уточнений. Мост держит их в памяти до `unsent_ack`. | §4 |
 
 ### `hello` по платформам
 

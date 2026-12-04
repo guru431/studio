@@ -40,6 +40,8 @@ SHARE = """async ({ png, title, text, url }) => {
 }"""
 
 #: счёт загрузок «Сканов» (POST /api/ocr XHR) без отправки
+HAS_RECEIVED = "caches.keys().then(keys => keys.some(k => k.startsWith('studio-received-')))"
+
 OCR_POSTS = """() => {
   window.ocrPosts = 0;
   const open = XMLHttpRequest.prototype.open;
@@ -111,7 +113,7 @@ def test_shared_photo_and_text_land_in_the_chosen_section(chromium, live, mobile
         page.locator('#received [data-section="photo"]').click()
         page.wait_for_url("**/#/photo")
         pw.expect(page.locator("#photo-source")).to_be_visible()     # фото стало исходным, как выбранное скрепкой
-        assert page.evaluate("caches.has('studio-received')") is False
+        until(page, f"{HAS_RECEIVED}.then((x) => !x)")
 
         # «Сканы» загружают выбранный файл сразу: принятое (его мог прислать и чужой сайт) — только явной кнопкой.
         # Загрузка (XHR) до службы не доходит: page.route запросы страницы под служебным работником не ловит
@@ -148,7 +150,7 @@ def test_shared_photo_and_text_land_in_the_chosen_section(chromium, live, mobile
         pw.expect(page.locator("#received")).to_be_visible()
         page.locator("#received .dialog-close").click()
         pw.expect(page.locator("#received")).to_have_count(0)
-        assert page.evaluate("caches.has('studio-received')") is False
+        until(page, f"{HAS_RECEIVED}.then((x) => !x)")
         page.reload()
         page.wait_for_selector("html[data-ready='1']")
         assert page.locator("#received").count() == 0
@@ -169,7 +171,7 @@ def test_shown_but_unsent_share_does_not_outlive_the_session(chromium, live):  #
           }
         }""")
         context.request.post(live.url + "/login", form={"login": "owner", "password": "password-123"})
-        has = "caches.has('studio-received')"
+        has = HAS_RECEIVED
         # явный выход: окно не закрыто (приложение свернули) — принятое уходит вместе с сессией
         page.evaluate(SHARE, {"png": "", "title": "", "text": "чужое", "url": ""})
         pw.expect(page.locator("#received")).to_be_visible()
@@ -184,6 +186,33 @@ def test_shown_but_unsent_share_does_not_outlive_the_session(chromium, live):  #
         context.clear_cookies()
         page.goto(live.url + "/login")
         until(page, f"{has}.then((x) => !x)")
+
+
+def test_dismissing_old_share_preserves_new_files_and_reports_the_limit(chromium, live):  # noqa: F811
+    with chromium.new_context() as context:
+        context.request.post(live.url + "/login", form={"login": "owner", "password": "password-123"})
+        page = context.new_page()
+        page.goto(live.url)
+        page.evaluate("""async () => {
+          await navigator.serviceWorker.register('/sw.js');
+          if (!navigator.serviceWorker.controller) {
+            await new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', resolve, {once:true}));
+          }
+        }""")
+        page.evaluate(SHARE, {"png": "", "title": "", "text": "old transfer", "url": ""})
+        pw.expect(page.locator("#received .received-what")).to_have_text("old transfer")
+        other = context.new_page()
+        other.goto(live.url + "/robots.txt")
+        other.evaluate("""async () => {
+          const form = new FormData();
+          for (let i = 0; i < 12; i++) form.append('files', new File(['x'], `new-${i}.png`, { type: 'image/png' }));
+          await fetch('/receive', { method: 'POST', body: form });
+        }""")
+        page.locator("#received").get_by_role("button", name="Не отправлять").click()
+        other.goto(live.url)
+        pw.expect(other.locator("#received")).to_contain_text("Принято 10 из 12 файлов")
+        pw.expect(other.locator("#received .received-what")).to_contain_text("new-9.png")
+        pw.expect(other.locator("#received .received-what")).not_to_contain_text("new-10.png")
 
 
 def test_app_badge_counts_unseen_finished_and_clears_with_the_panel(chromium, live):  # noqa: F811

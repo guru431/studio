@@ -7,7 +7,7 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 97
+VERSION = 98
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
 
@@ -1335,6 +1335,29 @@ ALTER TABLE file_links ADD COLUMN content_digest TEXT;
 ALTER TABLE code_chats ADD COLUMN new_draft INTEGER NOT NULL DEFAULT 0;
 UPDATE file_links SET revoked = created WHERE revoked IS NULL AND content_digest IS NULL;"""
 SCHEMA += ROUTE_AND_FILE_VERSION_97
+CHAT_PROJECT_ACCESS_98 = """
+ALTER TABLE chat_project_members ADD COLUMN expires REAL;
+CREATE INDEX chat_project_members_expires ON chat_project_members(expires) WHERE expires IS NOT NULL;
+CREATE TRIGGER chat_project_member_unpin AFTER DELETE ON chat_project_members BEGIN
+    DELETE FROM chat_project_pins WHERE project_id = old.project_id AND user_id = old.user_id;
+END;
+CREATE TABLE chat_project_mcp_sources(
+    file_id TEXT NOT NULL REFERENCES chat_project_files ON DELETE CASCADE,
+    server_id INTEGER NOT NULL,
+    PRIMARY KEY (file_id, server_id)
+);
+INSERT OR IGNORE INTO chat_project_mcp_sources(file_id, server_id)
+    SELECT p.id, j.server_id FROM chat_project_files p JOIN mcp_section_files f
+      ON f.user_id = p.user_id AND f.media_id = p.media_id
+      JOIN mcp_section_jobs j ON j.id = f.job_id AND j.user_id = f.user_id;
+CREATE TRIGGER chat_project_mcp_source_added AFTER INSERT ON chat_project_files WHEN new.media_id IS NOT NULL BEGIN
+    INSERT OR IGNORE INTO chat_project_mcp_sources(file_id, server_id)
+      SELECT new.id, j.server_id FROM mcp_section_files f JOIN mcp_section_jobs j
+        ON j.id = f.job_id AND j.user_id = f.user_id
+        WHERE f.user_id = new.user_id AND f.media_id = new.media_id;
+END;
+"""
+SCHEMA += CHAT_PROJECT_ACCESS_98
 
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
@@ -1512,6 +1535,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     95: MCP_MANUAL_95 + CHAT_PROJECT_PINS_95,
     96: THINKING_DEFAULT_96 + ARTIFACT_NAMES_96,
     97: ROUTE_AND_FILE_VERSION_97,
+    98: CHAT_PROJECT_ACCESS_98,
 }
 
 

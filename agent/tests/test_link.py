@@ -1,12 +1,13 @@
 import asyncio
 import json
 import logging
+from unittest.mock import Mock
 
 import pytest
 from websockets.asyncio.client import connect as real_connect
 
 from fake_sdk import FakeFactory, delta, result_ok
-from fake_studio import FakeStudio
+from fake_studio import SESSION, FakeStudio
 from studio_agent import VERSION, link, limits, projects, sessions, store
 from studio_agent.agent import Agent
 from studio_agent.link import Link
@@ -316,6 +317,37 @@ async def test_disabled_account_reconnects_with_pauses_after_on_disabled(fake_st
     assert states == ["connecting", "online", "disabled", "connecting", "online"]
     await lk.stop()
     assert await task == "stopped"
+
+
+async def test_turn_waiting_for_a_project_is_invalidated_by_account_disable(fake_studio, agent, root, monkeypatch):
+    entered, finish_lookup = asyncio.Event(), asyncio.Event()
+
+    async def delayed_project(_):
+        entered.set()
+        await finish_lookup.wait()
+        return root / "demo"
+
+    runner_start = Mock(return_value="started")
+    monkeypatch.setattr(agent, "_project", delayed_project)
+    monkeypatch.setattr(agent.runner, "start", runner_start)
+    lk, _, task = start(fake_studio, agent, on_disabled=agent.runner.close)
+    await fake_studio.connected()
+    await fake_studio.request("open", pin=None)
+    wire = {"t": "req", "id": "1" * 16, "op": "turn", "session": SESSION,
+            "project": projects.pid("demo"), "chat": CHAT, "text": "old", "model": None, "effort": None}
+    await fake_studio.send_raw(json.dumps(wire))
+    await asyncio.wait_for(entered.wait(), 3)
+    await fake_studio.close(link.CLOSE_DISABLED)
+    await fake_studio.connected(2)
+    finish_lookup.set()
+    await until(lambda: not lk._requests)
+    runner_start.assert_not_called()
+    await fake_studio.request("open", pin=None)
+    assert (await fake_studio.request("turn", project=wire["project"], chat=CHAT, text="new",
+                                      model=None, effort=None))["ok"]
+    runner_start.assert_called_once()
+    await lk.stop()
+    await task
 
 
 async def test_unknown_key_is_revoked_without_pauses(fake_studio, agent):

@@ -16,6 +16,8 @@ import { sectionName } from './sections-meta.js';
 
 const RECEIVED = 'studio-received';             // то же имя — в sw.js
 const RECEIVED_MS = 3600 * 1000;
+const receivedCaches = async () => (await caches.keys()).filter((name) =>
+  name === RECEIVED || name.startsWith(`${RECEIVED}-`));
 /** Поле файлов раздела (у «Перевода» — одно поле на один документ). */
 const FILES = { transcribe: '#transcribe-file', ocr: '#ocr-file', photo: '#photo-file', chat: '#attach',
   translate: '#tl-file-input' };
@@ -54,25 +56,27 @@ export function sharedText({ title = '', text = '', url = '' }) {
 async function take() {
   if (!('caches' in window)) return null;
   try {
-    if (!(await caches.has(RECEIVED))) return null;
-    const cache = await caches.open(RECEIVED);
-    const hit = await cache.match('/received/meta');
-    const meta = hit ? await hit.json() : null;
-    if (!meta || !(Date.now() - meta.at < RECEIVED_MS)) {
-      await caches.delete(RECEIVED);
-      return null;
+    for (const name of (await receivedCaches()).reverse()) {
+      const hit = await caches.match('/received/meta', { cacheName: name });
+      if (!hit) continue;
+      const meta = await hit.json();
+      if (!(Date.now() - meta.at < RECEIVED_MS)) {
+        await caches.delete(name);
+        continue;
+      }
+      const cache = await caches.open(name);
+      const files = [];
+      for (const [i, info] of (meta.files || []).entries()) {
+        const body = await cache.match(`/received/${i}`);
+        if (body) files.push(new File([await body.blob()], info.name || 'file', { type: info.type || '' }));
+      }
+      const text = sharedText(meta);
+      if (files.length || text) {
+        if (!meta.offered) await cache.put('/received/meta', new Response(JSON.stringify({ ...meta, offered: true })));
+        return { files, text, name, total: meta.total ?? files.length };
+      }
+      await caches.delete(name);
     }
-    const files = [];
-    for (const [i, info] of (meta.files || []).entries()) {
-      const body = await cache.match(`/received/${i}`);
-      if (body) files.push(new File([await body.blob()], info.name || 'file', { type: info.type || '' }));
-    }
-    const text = sharedText(meta);
-    if (files.length || text) {
-      if (!meta.offered) await cache.put('/received/meta', new Response(JSON.stringify({ ...meta, offered: true })));
-      return { files, text };
-    }
-    await caches.delete(RECEIVED);
     return null;
   } catch {
     return null;
@@ -122,8 +126,10 @@ function confirmUpload(section, files) {
 async function forgetReceived(onlyOffered) {
   if (!('caches' in window)) return;
   try {
-    const hit = onlyOffered && await caches.match('/received/meta', { cacheName: RECEIVED });
-    if (!onlyOffered || (hit && (await hit.json()).offered)) await caches.delete(RECEIVED);
+    await Promise.all((await receivedCaches()).map(async (name) => {
+      const hit = onlyOffered && await caches.match('/received/meta', { cacheName: name });
+      if (!onlyOffered || (hit && (await hit.json()).offered)) await caches.delete(name);
+    }));
   } catch {
     // кэш закрыт — стирать нечего
   }
@@ -169,6 +175,8 @@ export async function offerReceived() {
   const what = got.files.length ? got.files.map((f) => f.name).join(', ') : got.text;
   const choices = ids.map((id) => button(sectionName(id), { class: 'btn btn-accent', 'data-section': id }));
   const body = [el('p', { class: 'received-what' }, what), el('p', { class: 'muted small' }, UNTRUSTED())];
+  if (got.total > got.files.length) body.push(el('p', { class: 'muted small' },
+    tr("Принято {0} из {1} файлов. Остальные можно отправить отдельно.", got.files.length, got.total)));
   if (!ids.length) body.push(el('p', { class: 'muted' }, tr("Эти файлы вместе не принимает ни один раздел. Поделитесь ими по отдельности.")));
   let chosen = null;
   const dialog = openDialog(document.body, { id: 'received', title: tr("Куда отправить?"), body, actions: choices,
@@ -180,7 +188,7 @@ export async function offerReceived() {
     });
   }
   dialog.addEventListener('close', () => {
-    caches.delete(RECEIVED).catch(() => {});
+    caches.delete(got.name).catch(() => {});
     if (chosen) deliver(chosen, got);
   });
 }
