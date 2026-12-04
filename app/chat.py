@@ -229,7 +229,7 @@ PROTECTED_WEB = "в этом диалоге сработал защищённы�
 PROTECTED_OUT = "в этом диалоге сработал защищённый источник — им нельзя поделиться и его нельзя скачать"
 #: окно HTML и SVG ответа (chat_preview) в таком диалоге — 409 `protected`: песочница закрывает не все пути скрипта
 PROTECTED_PREVIEW = "в этом диалоге сработал защищённый источник — HTML и SVG из ответа здесь не открываются"
-NO_THINKING = "эта модель не умеет рассуждать по кнопке"   # PATCH {thinking: true} не у роли local-* srvllm — 409
+NO_THINKING = "это подключение не позволяет переключать рассуждение"
 #: PATCH {effort: уровень} у подключения без `profiles.effort_ok` — 409 `no_effort`
 NO_EFFORT = "у этого подключения уровень рассуждения не выбирается"
 # к системному сообщению даты, пока запрос несёт tools: без неё gemma-abl на «найди в интернете» отвечала по
@@ -510,7 +510,7 @@ async def _chat_view(user_id: int, row) -> dict:
     out["external_web"] = out["web"] and "search" in out["web_tools"] and _needs_web_consent(
         row["id"], row["web_consent"])
     out["thinking"] = bool(row["thinking"])
-    out["thinking_ok"] = out["local"]
+    out["thinking_ok"] = bool(_thinking_mode(conn, model) if conn is not None else controls["thinking_ok"])
     # уровень рассуждения диалога и выбирается ли он у подключения (profiles.effort_ok)
     out["effort"] = row["effort"]
     out["effort_levels"] = list(profiles.EFFORTS) if conn is not None and profiles.effort_ok(conn) else controls["effort_levels"]
@@ -532,16 +532,22 @@ async def _chat_view(user_id: int, row) -> dict:
     return out
 
 
-def _thinking_ok(user_id: int, conn_id: "int | None", model: "str | None") -> bool:
-    """Кнопка «Рассуждение» действует: локальная модель (sections.is_local: роль `local-*` srvllm, шлюз s06) — студия проверила,
-    что `chat_template_kwargs.enable_thinking` до неё доходит; облачной роли LiteLLM передал бы его провайдеру."""
-    if conn_id is None:
-        return False
-    try:
-        conn = connections.get(user_id, conn_id)
-    except HTTPException:                            # подключение удалено
-        return False
-    return bool(model and sections.is_local(conn, model))
+def _thinking_mode(conn, model):
+    return profiles.thinking_mode(conn, model_options.api_id(conn, "chat", model),
+                                  local=sections.is_local(conn, model)) if conn is not None and model else ""
+
+
+def reasoning_options(conn, model, row, tool=None):
+    enabled = bool(row["thinking"])
+    if conn is None:
+        params = {"reasoning_effort": row["effort"]}
+        if mcp_sections.chat_controls(tool)["thinking_ok"]:
+            return enabled, params | {"thinking": enabled}
+        return None, params
+    mode = _thinking_mode(conn, model)
+    if mode:
+        return enabled, profiles.thinking_params(mode, enabled, row["effort"])
+    return None, profiles.effort_params(conn, row["effort"])
 
 
 def _chat_pair(user_id: int, conn_id: "int | None", model: "str | None") -> tuple[Connection, str]:
@@ -1567,7 +1573,7 @@ class StreamTask:
             return None
         shown = piece[:REASONING_MAX - len(self.reasoning)]
         over = len(shown) < len(piece)
-        if over and self.thinking is None:           # облачная модель: её ответ оплачен — не терять (решение 2026-10-22)
+        if over and (self.conn is None or not sections.is_local(self.conn, self.model)):
             self.reasoning_cut = True
             shown += REASONING_CUT
             log.info("чат %s: ответ %s — рассуждение обрезано", self.chat_id[:8], self.message_id[:8])
@@ -1815,7 +1821,7 @@ class StreamTask:
         return None, ending, [calls[i] for i in sorted(calls)], text
 
     def _short_reasoning(self, payload):
-        if self.thinking is not None:
+        if self.conn is not None and self.thinking is not None and sections.is_local(self.conn, self.model):
             payload["chat_template_kwargs"] = {"enable_thinking": False}
         return payload
 
@@ -2374,7 +2380,7 @@ class StreamTask:
                        "messages": self._request(offer), "stream": True}
             if offer:
                 payload |= {"tools": specs, "tool_choice": "auto"}
-            if self.thinking is not None:
+            if self.conn is not None and self.thinking is not None and sections.is_local(self.conn, self.model):
                 payload["chat_template_kwargs"] = {"enable_thinking": self.thinking}
             if retries:
                 self._short_reasoning(payload)
@@ -2603,13 +2609,13 @@ async def _cancel(streams: list[StreamTask]) -> None:
                 del STREAMS[st.message_id]
 
 
-def _stop_unstarted(chat_ids: set[str]) -> None:
+def _stop_unstarted(chat_ids: set[str], message_id: str | None = None) -> None:
     """Ответы через сервер, чей поток ещё не запущен (ход читает фото), — сразу «остановлен»:
     дочитав фото, ход модель уже не зовёт (см. create_turn)."""
     for chat_id in chat_ids:
         for row in state.DB.execute("SELECT id FROM messages WHERE chat_id = ? AND via = 'server'"
                                     " AND status = 'streaming'", (chat_id,)).fetchall():
-            if row["id"] not in STREAMS:
+            if row["id"] not in STREAMS and (message_id is None or row["id"] == message_id):
                 _finish(row["id"], chat_id, "", "stopped")
 
 
@@ -2743,11 +2749,10 @@ async def create_chat(body: ChatIn, request: Request):
         await mcp_sections.check_chat_model(user.id, body.mcp_model_sid, body.model)
         operations.check(user.id)
         cid, model = None, body.model
-        thinking = False
     else:
         conn, model = _chat_pair(user.id, body.connection_id, body.model)
         cid = conn.id
-        thinking = sections.is_local(conn, model) and body.thinking is not False
+    thinking = body.thinking is not False
     pid = chat_projects.access(user.id, body.project_id, write=True)["id"] if body.project_id else chat_projects.inbox(user.id)
     chat_id, now = uuid.uuid4().hex, clock.NOW()
     sampling = body.sampling.model_dump_json(exclude_none=True) if body.sampling else None
@@ -2843,6 +2848,8 @@ async def get_chat(chat_id: str, request: Request):
     for a in all_atts:
         if a["message_role"] != "assistant" or not a["mime"]:
             continue
+        if a["artifact_name"]:
+            views[a["id"]]["saved_to_project"] = True
         kind = stored_preview_kind(a["name"], a["mime"])
         if kind and not (kind in ("html", "svg") and row["protected_used"]):
             views[a["id"]]["preview_kind"] = kind
@@ -2953,7 +2960,7 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request):
     destination = dict(row) | changes
     conn = _chat_connection(uid, destination["connection_id"])
     sid = destination["mcp_model_sid"]
-    if sid is not None and (body.web or body.effort is not None):
+    if sid is not None and (body.web or body.effort is not None or body.thinking is not None):
         item, model_tool = await mcp_sections.chat_source(uid, sid)
         auth.recheck(request)
         if dict(_chat_row(uid, chat_id)) != dict(row):
@@ -2974,8 +2981,8 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request):
         changes["web"] = int(body.web)
     if body.thinking is not None:
         # по паре, какой она станет; смена пары кнопку не сбрасывает — у модели без поддержки она хранится
-        conn_id, model = changes.get("connection_id", row["connection_id"]), changes.get("model", row["model"])
-        if body.thinking and not _thinking_ok(uid, conn_id, model):
+        model = destination["model"]
+        if not (_thinking_mode(conn, model) if conn is not None else controls["thinking_ok"]):
             raise HTTPException(409, {"code": "no_thinking", "message": NO_THINKING})
         changes["thinking"] = int(body.thinking)
     if "effort" in sent:
@@ -3294,8 +3301,8 @@ def _new_variant(chat_id: str) -> str:
 
 
 def _last_user(chat_id: str):
-    """Последнее сообщение пользователя (id, created, rowid): ответы после него — варианты последнего ответа."""
-    return state.DB.execute("SELECT id, created, rowid FROM messages WHERE chat_id = ? AND role = 'user'"
+    """Последнее сообщение пользователя: ответы после него — варианты последнего ответа."""
+    return state.DB.execute("SELECT id, created, rowid, content FROM messages WHERE chat_id = ? AND role = 'user'"
                             " ORDER BY created DESC, rowid DESC LIMIT 1", (chat_id,)).fetchone()
 
 
@@ -3613,7 +3620,7 @@ async def _estimated(uid: int, row, body: EstimateIn) -> dict:
     if row["mcp_model_sid"] is not None:
         limit = await mcp_sections.chat_model_window(uid, row["mcp_model_sid"], model)
     rate = ratio(conn, model)
-    specs = await _turn_specs(uid, row, conn, model) if conn is not None and conn.proxied and not conn.cleaner else []
+    specs = await _turn_specs(uid, row, conn, model, body.text) if conn is not None and conn.proxied and not conn.cleaner else []
     spec = spec_tokens(specs, rate)
     cap = _max_images(conn, model) if conn is not None else profiles.DEFAULT_MAX_IMAGES
     profiled = conn if conn is not None and (conn.proxied or not conn.shared) else None
@@ -3822,7 +3829,7 @@ def note_usage(conn: Connection, model: str, chars: int, usage: dict) -> None:
                      " updated = excluded.updated", (conn.id, model, ratio, clock.NOW()))
 
 
-async def _turn_specs(uid: int, row, conn: Connection, model: str) -> list[dict]:
+async def _turn_specs(uid: int, row, conn: Connection, model: str, user_text: str = "") -> list[dict]:
     """Описания инструментов, которые ход через сервер диалога `row` отправил бы модели (для оценки заполнения):
     «Интернет» (`web.tools_for`, как `create_turn`), MCP набора — отбор и каталоги как у хода (`mcp_client.Tools.discover`
     с пределом подключения `profiles.max_tools`; холодный кэш — не дольше `mcp_sources.DEFAULT_WAIT_SEC`)
@@ -3835,7 +3842,8 @@ async def _turn_specs(uid: int, row, conn: Connection, model: str) -> list[dict]
     finally:
         await tools.close()
     if clock.NOW() - NO_TOOLS.get((conn.id, model), -math.inf) >= NO_TOOLS_SEC:
-        specs += chat_tools.specs(SimpleNamespace(user_id=uid, chat_id=row["id"]))
+        specs += chat_tools.specs(SimpleNamespace(user_id=uid, chat_id=row["id"], user_text=user_text,
+                                                  protected=bool(row["protected_used"])))
     return specs
 
 
@@ -3934,12 +3942,13 @@ async def create_mcp_turn(uid, row, body, request):
         state.DB.execute("ROLLBACK")
         raise
     sampling = json.loads(row["sampling"] or "{}")
-    params = sampling | {"reasoning_effort": row["effort"]}
+    thinking, reasoning = reasoning_options(None, model, row, model_tool)
+    params = sampling | reasoning
     task = StreamTask(user_id=uid, chat_id=chat_id, message_id=answer_id, conn=None, model=model, messages=messages,
                       mcp_model_sid=sid, mcp_model_target=endpoint[2:], mcp_model_tool=model_tool, user_message_id=user_mid,
                       tools=kinds, mcp_ids=mcp_ids, mcp_explicit=mcp_client.present(uid, row["mcp_ids"]),
                       known=_known_links(chat_id) if kinds else {}, scans=scans, system=system, params=params,
-                      sampling=sampling, cut=cut, search=search)
+                      sampling=sampling, cut=cut, search=search, thinking=thinking)
     STREAMS[answer_id] = task
     task.task = asyncio.create_task(task.run())
     return _EventStream(task, user_mid, getattr(request.state, "digest", None))
@@ -3978,7 +3987,8 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
     # описания инструментов хода — в проверку окна (п. 31(в)); каталоги MCP — из кэша (холодный — не дольше
     # mcp_sources.DEFAULT_WAIT_SEC); окно не известно — проверки нет, и ждать каталоги незачем
     rate = ratio(conn, model)
-    spec = (spec_tokens(await _turn_specs(uid, row, conn, model), rate)
+    last_user = _last_user(chat_id) if body.regenerate else None
+    spec = (spec_tokens(await _turn_specs(uid, row, conn, model, last_user["content"] if last_user else body.text), rate)
             if limit is not None and conn.proxied and not conn.cleaner else 0)
     operations.check(uid)
     receipt = _turn_receipt(chat_id, body.request_id, body)
@@ -4025,7 +4035,8 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         params = profiles.request_params(profiled, model) if profiled is not None else {}
         sampling = {} if conn.cleaner else json.loads(fresh["sampling"] or "{}")
         params |= sampling
-        params |= profiles.effort_params(conn, fresh["effort"])   # уровень — настройка диалога, не профиля
+        thinking, reasoning = reasoning_options(conn, model, fresh)
+        params |= reasoning
         kinds = (web.tools_for(conn)
                  if fresh["web"] and not fresh["protected_used"] and not conn.cleaner else [])
         mcp_ids = mcp_sources.dialog_servers(uid, fresh, conn)
@@ -4142,12 +4153,12 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         return {"user_message_id": user_mid, "assistant_message_id": answer_id,
                 "url": connections.chat_url(conn), "model": model_options.api_id(conn, "chat", model),
                 "messages": messages, "params": params,
-                "sampling": list(sampling)}
+                "sampling": list(sampling)} | ({"thinking": thinking} if thinking is not None else {})
     st = StreamTask(user_id=uid, chat_id=chat_id, message_id=answer_id, conn=conn, model=model, messages=messages,
                     tools=kinds, limit=limit, known=known, mcp_ids=mcp_ids, params=params, sampling=sampling,
                     mcp_explicit=mcp_explicit, ratio=rate, spec_size=spec,
                     system=system,
-                    thinking=bool(fresh["thinking"]) if sections.is_local(conn, model) else None,
+                    thinking=thinking,
                     scans=scans, user_message_id=user_mid, cleaner_preview=preview, photos=refs, cut=cut,
                     search=search, cleaner_chat=remote)
     STREAMS[answer_id] = st
@@ -4246,8 +4257,8 @@ async def stop_waiting(chat_id: str, request: Request):
 
 
 @router.post("/chats/{chat_id}/stop", status_code=204)
-async def stop_turn(chat_id: str, request: Request):
+async def stop_turn(chat_id: str, request: Request, message_id: str | None = None):
     _chat_row(request.state.user.id, chat_id)
-    _stop_unstarted({chat_id})
-    await _cancel(_chat_streams(chat_id))
+    _stop_unstarted({chat_id}, message_id)
+    await _cancel([st for st in _chat_streams(chat_id) if message_id is None or st.message_id == message_id])
     return Response(status_code=204)

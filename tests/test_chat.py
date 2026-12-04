@@ -164,6 +164,23 @@ def test_stop_keeps_the_partial_answer(studio):
     assert studio.c.post(f"/api/chats/{cid}/stop").status_code == 204          # нечего останавливать
 
 
+def test_targeted_stop_leaves_a_newer_answer_running(studio):
+    add_gateway(studio); cid = new_chat(studio)
+    earlier = sse(turn(studio, cid))[0][1]["assistant_message_id"]
+    studio.gw.chat_hold = True
+    try:
+        with studio.c.stream("POST", f"/api/chats/{cid}/turns", json={"text": "Новый вопрос"}) as r:
+            events = events_of(r.iter_lines())
+            current = next(events)[1]["assistant_message_id"]
+            next(d for e, d in events if e == "delta")
+            assert studio.c.post(f"/api/chats/{cid}/stop?message_id={earlier}").status_code == 204
+            assert messages(studio, cid)[-1]["status"] == "streaming"
+            assert studio.c.post(f"/api/chats/{cid}/stop?message_id={current}").status_code == 204
+            assert next(d for e, d in events if e == "done")["status"] == "stopped"
+    finally:
+        studio.gw.chat_hold = False
+
+
 def test_gateway_refusal_ends_the_stream_with_error(studio):
     add_gateway(studio); cid = new_chat(studio)
     studio.gw.chat_error = (401, {"error": {"message": "Authentication Error"}})

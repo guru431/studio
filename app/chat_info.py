@@ -11,16 +11,23 @@
 Только своё: чужой диалог — 404 (`chat._chat_row`), статистика — по `chats.user_id` сессии; администратор чужого не
 видит. В журнал не пишет.
 """
+import asyncio
 import json
+import re
 from datetime import datetime, time, timedelta
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 import chat
 import clock
+import lock_policy
 import mcp_files
 import media
 import state
+
+CHANGES_LIMIT = 250
+DIFF_BYTES = 192 * 1024
+SUFFIXED_VERSION = re.compile(r" \((?:[2-9]|[1-9][0-9]+)\)(?=\.[^.]+$|$)")
 
 router = APIRouter(prefix="/api")
 
@@ -97,3 +104,71 @@ async def files(chat_id: str, request: Request):
     """`{items: [{kind, name, size, mime, url}]}`; `size` у файла результата MCP — null."""
     uid = request.state.user.id
     return {"items": file_items(uid, chat._chat_row(uid, chat_id))}
+
+
+def _session_versions(uid, row):
+    chat_id = row["id"]
+    recent = state.DB.execute(
+        "SELECT a.name, a.artifact_name, md.id AS mid, md.mime, m.created, m.rowid AS order_id FROM attachments a"
+        " JOIN messages m ON m.id = a.message_id JOIN media md ON md.id = a.media_id AND md.user_id = a.user_id"
+        " WHERE m.chat_id = ? AND m.role = 'assistant' AND m.unchosen = 0 AND a.user_id = ?"
+        " ORDER BY m.created DESC, m.rowid DESC, a.rowid DESC LIMIT ?", (chat_id, uid, CHANGES_LIMIT + 1)).fetchall()
+    events = [dict(item) for item in reversed(recent[:CHANGES_LIMIT])]
+    for msg in state.DB.execute("SELECT tools, created, rowid FROM messages WHERE chat_id = ? AND role = 'assistant' AND unchosen = 0"
+                                " AND tools IS NOT NULL ORDER BY created DESC, rowid DESC LIMIT ?", (chat_id, CHANGES_LIMIT)):
+        for step in json.loads(msg["tools"] or "[]"):
+            for item in (step.get("files") or ()) if isinstance(step, dict) else ():
+                if isinstance(item, dict) and item.get("local_media") and item.get("name"):
+                    events.append({"name": item["name"], "artifact_name": item["name"], "mid": item["local_media"],
+                                   "mime": item.get("mime", ""), "created": msg["created"], "order_id": msg["rowid"]})
+    grouped = {}
+    for item in sorted(events, key=lambda event: (event["created"], event["order_id"]))[-CHANGES_LIMIT:]:
+        name = item["artifact_name"] or item["name"]
+        base = SUFFIXED_VERSION.sub("", name)
+        if not item["artifact_name"] and base.casefold() in grouped:
+            name = base
+        group = grouped.setdefault(name.casefold(), {"name": name, "versions": []})
+        if not any(version["mid"] == item["mid"] for version in group["versions"]):
+            group["versions"].append(item)
+    return list(grouped.values()), len(recent) > CHANGES_LIMIT or len(events) > CHANGES_LIMIT
+
+
+@router.get("/chats/{chat_id}/changes")
+async def file_changes(chat_id: str, request: Request):
+    uid = request.state.user.id
+    groups, truncated = _session_versions(uid, chat.unprotected(chat._chat_row(uid, chat_id)))
+    return {"items": [{"name": group["name"], "media_id": group["versions"][-1]["mid"],
+                       "versions": len(group["versions"])} for group in groups], "truncated": truncated}
+
+
+@router.get("/chats/{chat_id}/changes/{mid}")
+async def file_change(chat_id: str, mid: str, request: Request):
+    uid = request.state.user.id
+    groups, _ = _session_versions(uid, chat.unprotected(chat._chat_row(uid, chat_id)))
+    group = next((group for group in groups if group["versions"][-1]["mid"] == mid), None)
+    if group is None:
+        raise HTTPException(404, media.GONE)
+    latest = group["versions"][-1]
+    pair = [group["versions"][0], latest] if len(group["versions"]) > 1 else [latest]
+    if not all(item["mime"].startswith("text/") or item["mime"] in ("application/json", "image/svg+xml") for item in pair):
+        return {"change": None}
+    paths = []
+    for item in pair:
+        lock_policy.require_media(uid, item["mid"])
+        paths.append(media.path(uid, item["mid"]))
+
+    def source(path):
+        with path.open("rb") as file:
+            chunk = file.read(DIFF_BYTES + 1)
+        if len(chunk) > DIFF_BYTES:
+            return None
+        return chunk.decode("utf-8-sig")
+
+    try:
+        texts = await asyncio.to_thread(lambda: [source(path) for path in paths])
+    except (OSError, UnicodeDecodeError):
+        return {"change": None}
+    if None in texts:
+        return {"change": None}
+    return {"change": {"path": group["name"], "before": texts[0] if len(texts) == 2 else "",
+                       "after": texts[-1], "whole": True}}

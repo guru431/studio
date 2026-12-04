@@ -406,6 +406,7 @@ def test_title_files_tools_counter_and_stats(browser, live, width):
             ("eval", "fcount", "document.querySelector('#chat-files-open .code-changed-count').textContent"),
             ("eval", "open_files", "document.querySelector('#chat-files-open').click(); true"),
             ("wait", is_open("#chat-files-dialog") + " && document.querySelectorAll('#chat-files-dialog li.chat-file').length === 2"),
+            ("click", '#chat-files-dialog [data-mode="files"]'),
             ("eval", "files", """[document.querySelector('#chat-files-dialog h2').textContent,
               [...document.querySelectorAll('#chat-files-dialog li.chat-file .chat-file-name')].map(n => n.textContent),
               [...document.querySelectorAll('#chat-files-dialog li.chat-file .chat-file-open')].map(n => n.textContent.trim())]"""),

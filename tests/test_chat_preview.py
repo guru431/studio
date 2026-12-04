@@ -6,7 +6,9 @@ import zipfile
 
 import chat_exports
 import chat_preview
+import office_preview
 import state
+from pypdf import PdfWriter
 from conftest import add_connection, add_gateway, make_user, signin
 from test_chat import messages, new_chat, sse, turn
 from test_chat_web import call
@@ -145,3 +147,36 @@ def test_direct_answer_saves_complete_named_files_and_retries_idempotently(studi
     assert (item["name"], item["preview_kind"]) == ("data.csv", "text")
     shown = studio.c.get(f"/api/chats/{cid}/attachments/{item['id']}/preview")
     assert shown.json()["text"].strip() == "key,value\nfish,2"
+
+
+def test_project_search_locates_an_office_file_and_previews_all_pages(studio, monkeypatch):
+    document = PdfWriter()
+    document.add_blank_page(width=320, height=480)
+    document.add_blank_page(width=480, height=320)
+    output = io.BytesIO()
+    document.write(output)
+    calls = []
+
+    async def convert(data, suffix):
+        calls.append((data, suffix))
+        return output.getvalue()
+
+    monkeypatch.setattr(office_preview, "convert", convert)
+    add_gateway(studio)
+    project = studio.c.post("/api/chat-projects", json={"name": "Документы"}).json()["id"]
+    url = f"/api/chat-projects/{project}/files"
+    parent = studio.c.post(f"{url}/folders", json={"name": "Отчёты"}).json()["id"]
+    made = studio.c.post(f"{url}/upload", content=b"fake Office", headers={"X-Studio-Name": "word.docx",
+                                                                          "X-Studio-Folder": parent})
+    assert made.status_code == 201
+    iid = made.json()["id"]
+    mid = state.DB.execute("SELECT media_id FROM chat_project_files WHERE id = ?", (iid,)).fetchone()[0]
+    location = {"path": f"{parent}/{iid}", "label": "Отчёты/word.docx"}
+    assert studio.c.get(f"{url}/locate/{mid}").json() == location
+    assert studio.c.post(f"{url}/search", json={"query": "WORD"}).json()["items"] == [location]
+    (item,) = studio.c.get(url, params={"parent": parent}).json()["entries"]
+    assert item["preview"]["kind"] == "office"
+    preview = item["preview"]["url"]
+    first, second = [studio.c.get(preview, params={"page": n}) for n in (1, 2)]
+    assert first.status_code == second.status_code == 200 and first.content != second.content
+    assert second.headers["x-studio-pages"] == "2" and calls == [(b"fake Office", ".docx")]

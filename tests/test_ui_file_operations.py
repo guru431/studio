@@ -2,8 +2,9 @@
 
 import pytest
 
-from fake_bridge import FakeMachine
-from test_ui_browser import CLICKS, READY, browser, code_item, code_online, code_tab, live, problems, set_value, signin
+from fake_bridge import FakeMachine, pid
+from test_ui_browser import (CLICKS, CODE_CHAT_A, READY, browser, code_chat, code_item, code_online, code_tab,
+                             code_three, live, problems, set_value, signin)
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
 
@@ -21,6 +22,43 @@ def exists(path):
 
 
 DONE = ("wait", "!document.querySelector('#code-file-operation[open]') && !document.querySelector('#code-files[aria-busy]')")
+
+
+def test_agent_file_tabs_return_after_chat_and_other_project(browser, live):
+    login = "agent-file-tabs"
+    live.add_user(login)
+    machine = code_three()
+    machine.projects["alpha"]["files"] = {"one.txt": b"one", "two.md": b"# Two"}
+    machine.projects["beta"]["files"] = {"elsewhere.txt": b"other project"}
+    machine.file_operations = True
+    aid, server = code_online(live, login, machine)
+    table = "document.querySelector('.code-file-table')"
+    active = "document.querySelector('.file-tabbar [aria-selected=true]')?.textContent.trim()"
+    tabs = "document.querySelectorAll('.file-tabbar [role=tab]').length"
+    try:
+        result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
+            ("click", "#code-tab-files"), ("wait", exists("one.txt")),
+            ("click", code_item("one.txt")), ("wait", f"{active} === 'one.txt'"),
+            ("click", code_item("two.md")), ("wait", "document.querySelector('#code-md h1')?.textContent === 'Two'"),
+            ("eval", "filesOnly", "!document.querySelector('.code-tabs-host').getClientRects().length"),
+            ("eval", "menuFits", f"""(() => {{ const table = {table}.getBoundingClientRect();
+                const menu = document.querySelector('#code-files li[data-name="two.md"] > .code-file-menu').getBoundingClientRect();
+                return menu.width >= 28 && menu.right <= table.right; }})()"""),
+            ("click", "#code-files-select"), ("click", ".code-files-selection button:first-of-type"),
+            ("eval", "selected", "document.querySelectorAll('#code-files .code-file-check:checked').length"),
+            ("click", "#code-tab-chat"), ("wait", "document.querySelector('.code-tabs-host').getClientRects().length"),
+            ("click", "#code-tab-files"), ("wait", f"{active} === 'two.md' && {tabs} === 2"),
+            ("eval", "other", f"location.hash = '#/code/{aid}/{pid('beta')}?tab=files'"),
+            ("wait", exists("elsewhere.txt")), ("eval", "isolated", f"{tabs} === 0"),
+            ("eval", "back", f"location.hash = '#/code/{aid}/{pid('alpha')}?tab=files'"),
+            ("wait", f"{active} === 'two.md' && {tabs} === 2 && document.querySelector('#code-md h1')"),
+            ("click", '.file-tabbar [title="one.txt"]'), ("wait", "document.querySelector('#code-editor')?.value === 'one'")],
+            width=1280)
+    finally:
+        server.stop()
+    assert not result.get("failed"), result
+    values = result["values"]
+    assert values["filesOnly"] and values["menuFits"] and values["isolated"] and values["selected"] == 2
 
 
 @pytest.mark.parametrize("width", [320, 1280])

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 95
+VERSION = 96
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
 
@@ -1324,6 +1324,12 @@ CHAT_PROJECT_PINS_95 = """CREATE TABLE chat_project_pins(
     PRIMARY KEY (user_id, project_id)
 );"""
 SCHEMA += MCP_MANUAL_95 + CHAT_PROJECT_PINS_95
+THINKING_DEFAULT_96 = """UPDATE chats SET thinking = 1 WHERE thinking = 0 AND NOT EXISTS (
+ SELECT 1 FROM connections c WHERE c.id = chats.connection_id AND COALESCE(
+ (SELECT json_extract(m.value, '$.local') FROM json_each(c.model_options, '$.chat') m WHERE m.key = chats.model),
+ c.local_models) = 1);"""
+ARTIFACT_NAMES_96 = "ALTER TABLE attachments ADD COLUMN artifact_name TEXT;"
+SCHEMA += THINKING_DEFAULT_96 + ARTIFACT_NAMES_96
 
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
@@ -1499,6 +1505,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     93: MODEL_OPTIONS_93 + MODEL_OPTIONS_BACKFILL,
     94: MCP_SECTION_MODELS_94,
     95: MCP_MANUAL_95 + CHAT_PROJECT_PINS_95,
+    96: THINKING_DEFAULT_96 + ARTIFACT_NAMES_96,
 }
 
 

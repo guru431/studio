@@ -2,9 +2,11 @@
 машины с отметками студии), история; чужое и недопустимое — до моста. Мост — подставной (tests/fake_bridge.py)."""
 import asyncio
 import hashlib
+import io
 import json
 import logging
 import uuid
+import zipfile
 
 import pytest
 
@@ -56,6 +58,8 @@ BODIES = {
     ("PUT", "/api/code/agents/1/projects/1/chats/1/share"): {},
     ("DELETE", "/api/code/agents/1/projects/1/chats/1/share"): None,
     ("POST", "/api/code/agents/1/projects/1/visualization"): {"source": "a.html"},
+    ("POST", "/api/code/agents/1/projects/1/files/web-preview"): {"path": "a.html"},
+    ("POST", "/api/code/agents/1/projects/1/files/archive"): {"paths": ["a.html"]},
     ("GET", "/api/code/agents/1/projects/1/visualization/1"): None,
     ("POST", "/api/code/agents/1/projects/1/chats/1/seen"): {"attention": "0" * 32},
     ("POST", "/api/code/agents/1/projects/1/seen"): {"items": [{"chat": "0f8e2a52-5d0e-4b8e-9a51-2f3c4d5e6f70",
@@ -1168,6 +1172,22 @@ def test_files_list_and_read_and_save(studio):
     assert r.status_code == 409
     assert {k: detail(r)[k] for k in ("code", "version")} == {"code": "conflict", "version": sha(new.encode())}
     assert m.projects["alpha"]["files"]["src/app.py"] == new.encode()
+
+
+def test_agent_file_workspace_offers_sandboxed_html_and_selected_zip(studio):
+    aid, machine, _ = with_files(studio)
+    html = "<!doctype html><p>Preview</p>"
+    machine.projects["alpha"]["files"]["preview.html"] = html.encode()
+    opened = studio.c.post(project_url(aid, "files", "web-preview"), json={"path": "preview.html"})
+    assert opened.status_code == 200 and opened.json()["text"] == html
+    preview = studio.c.get(project_url(aid, "visualization", opened.json()["token"]))
+    assert preview.status_code == 200 and preview.text == html
+    assert "sandbox allow-scripts" in preview.headers["content-security-policy"]
+    archive = studio.c.post(project_url(aid, "files", "archive"), json={"paths": ["README.md", "preview.html"]})
+    assert archive.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(archive.content)) as files:
+        assert files.namelist() == ["README.md", "preview.html"]
+        assert files.read("preview.html") == html.encode()
 
 
 def test_bad_paths_never_reach_the_bridge(studio):

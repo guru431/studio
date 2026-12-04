@@ -86,7 +86,8 @@ def test_remapping_a_chat_alias_requires_fresh_transcript_consent(studio, fake_a
 def test_schema_upgrade_preserves_selections_and_moves_old_routes_into_data(env):
     with closing(db.connect(env.db_path)) as connection:
         connection.executescript(db.SCHEMA.removesuffix(
-            db.MODEL_OPTIONS_93 + db.MCP_SECTION_MODELS_94 + db.MCP_MANUAL_95 + db.CHAT_PROJECT_PINS_95)
+            db.MODEL_OPTIONS_93 + db.MCP_SECTION_MODELS_94 + db.MCP_MANUAL_95 + db.CHAT_PROJECT_PINS_95
+            + db.THINKING_DEFAULT_96 + db.ARTIFACT_NAMES_96)
             + "PRAGMA user_version=92;")
         connection.execute("INSERT INTO connections(id,name,kind,base_url,token_enc,sections,created,s06,server_only)"
                            " VALUES(1,'Existing API','openai',?,x'1234','[\"chat\"]',0,1,1)", (GATEWAY_URL,))

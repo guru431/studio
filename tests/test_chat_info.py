@@ -22,6 +22,20 @@ def answer(chat_id, created, model, *, usage=None, gen_ms=None, unchosen=0, stat
     return mid
 
 
+def test_session_changes_compare_saved_revisions_and_keep_file_links(studio):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    studio.gw.chat_script = [["```text notes.txt\nfirst version\n```"], ["```text notes.txt\nsecond version\n```"]]
+    sse(turn(studio, cid, "Создай файл"))
+    sse(turn(studio, cid, "Исправь файл"))
+    newest = messages(studio, cid)[-1]["attachments"][0]
+    assert newest["saved_to_project"] is True and newest["name"] == "notes (2).txt"
+    base = f"/api/chats/{cid}/changes"
+    assert studio.c.get(base).json()["items"] == [{"name": "notes.txt", "media_id": newest["media_id"], "versions": 2}]
+    change = studio.c.get(f"{base}/{newest['media_id']}").json()["change"]
+    assert change == {"path": "notes.txt", "before": "first version\n", "after": "second version\n", "whole": True}
+
+
 def test_stats_group_answers_by_account_day_and_model(studio):
     add_gateway(studio)
     now = studio.clock[0]

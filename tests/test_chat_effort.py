@@ -59,6 +59,18 @@ def test_effort_params_by_provider(studio, monkeypatch):
     assert profiles.effort_params(conn, "high") == {"reasoning": {"effort": "high"}}
 
 
+def test_thinking_toggle_reaches_openai_compatible_direct_requests_and_respects_fixed_models(studio):
+    cloud = add_connection(studio, base_url="https://api.openai.com/v1", chat_models=("gpt-5.2", "gpt-6.2-sol"))
+    cid = new_chat(studio, connection_id=cloud, model="gpt-5.2")
+    assert view(studio, cid)["thinking"] is True and view(studio, cid)["thinking_ok"] is True
+    assert studio.c.patch(f"/api/chats/{cid}", json={"thinking": False}).json()["thinking"] is False
+    sent = turn(studio, cid).json()
+    assert sent["params"]["reasoning_effort"] == "none" and sent["thinking"] is False
+    always_on = new_chat(studio, connection_id=cloud, model="gpt-6.2-sol")
+    assert view(studio, always_on)["thinking"] is True and view(studio, always_on)["thinking_ok"] is False
+    assert code_of(studio.c.patch(f"/api/chats/{always_on}", json={"thinking": False})) == "no_thinking"
+
+
 def test_effort_reaches_a_server_request_and_its_continuation(studio, monkeypatch):
     """`openai` через сервер: тело запроса несёт `reasoning_effort`, продолжение после паузы — его же; уровень —
     настройка диалога, а не профиля подключения: смена модели его не сбрасывает."""

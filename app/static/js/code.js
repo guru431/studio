@@ -291,6 +291,7 @@ function frame(key) {
   ui.views.hidden = key === null;
   ui.repoStatus.hidden = key === null || !ui.repoStatus.textContent;
   if (key === null) ui.tabsHost.hidden = true;
+  ui.tabsHost.classList.toggle('file-view-chats-hidden', key === 'files');
   for (const button of ui.switches) button.setAttribute('aria-selected', String(button.id === `code-tab-${key}`));
   if (!proj) return;
   if (key !== 'git' && proj.git) {
@@ -792,6 +793,7 @@ async function files(mine, p, path, status) {
     if (proj === p) failed(err, p.aid, box, file);
   };
   if (!p.files) p.files = filesView(p.filesBox, { aid: p.aid, pid: p.pid, name: name || '', failed: refuse, path,
+    workspaceKey: `agent/${me.id}/${p.aid}/${p.pid}`,
     git: p.repo, operations: agent?.file_operations === true && !p.readonly, readonly: !!p.readonly,
     upload: agent?.file_upload === true && !p.readonly, search: agent?.file_search === true });
   else if (path !== null) p.files.open(path);

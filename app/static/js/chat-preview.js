@@ -34,6 +34,7 @@ export function previewLinks(links, { host, chatId, allowed, failed }) {
 /** Кнопки «Открыть» ленты — прочь (сработал защищённый источник). */
 export function dropPreviews(root) {
   for (const open of root.querySelectorAll('.preview-open, .msg-web-preview')) open.remove();
+  for (const frame of root.querySelectorAll('.code-web-preview')) frame.remove();
   for (const dialog of root.querySelectorAll('#chat-preview-dialog[open]')) dialog.close();
 }
 

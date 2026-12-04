@@ -651,7 +651,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       });
       return el('div', { class: `code-image${IMAGE_TYPES.has(image.mime) ? '' : ' code-file'}`, title: image.name },
         IMAGE_TYPES.has(image.mime) ? el('img', { src: `data:${image.mime};base64,${image.data}`, alt: image.name })
-          : el('span', { class: 'code-attachment-name' }, image.name), remove);
+          : el('span', { class: 'composer-attachment-label' }, icon('doc'),
+            el('span', { class: 'code-attachment-name' }, image.name)), remove);
     }));
   }
 

@@ -143,7 +143,7 @@ def specs(task) -> list[dict]:
     вложения (`knowledge.offered`), `run_part` — последним, пока последний навык диалога «по частям» (`parts_offered`)."""
     scope = chat_projects.scope(task.user_id, task.chat_id)
     tools = [ASK_USER, TODO_WRITE]
-    if not getattr(task, "protected", False):
+    if not getattr(task, "protected", False) and chat_documents.requested_formats(task):
         tools.append(chat_documents.SPEC)
     if memory.enabled(task.user_id, scope):
         tools.append(MEMORY_SAVE)

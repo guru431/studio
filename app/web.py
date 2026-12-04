@@ -439,6 +439,7 @@ def public(step: dict) -> dict:
     if isinstance(step.get("files"), list):
         out["files"] = [{"name": f.get("name", ""), "mime": f.get("mime", "")}
                         | ({"has_path": True} if "path" in f else {})
+                        | ({"project_media_id": f["project_media_id"]} if f.get("project_media_id") else {})
                         | ({"preview_kind": f["preview_kind"]} if f.get("preview_kind") else {})
                         for f in step["files"] if isinstance(f, dict)]
     return out
