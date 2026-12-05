@@ -21,13 +21,18 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
     machine = FakeMachine({'alpha': {'files': {}, 'chats': {CODE_CHAT_A: session}}})
     machine.codex = CATALOG
     expected = [f'Пояснение {index} 🛠' for index in range(7)]
+    powershell = r'C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe'
+    commands = [powershell + ' -NoProfile -Command Get-Date',
+                f'& "{powershell}" -NoProfile -Command Get-Date',
+                'pytest tests/очень_длинное_название_проверки.py ' * 3]
     machine.script = []
     for index, value in enumerate(expected):
         machine.script.extend([
             {'k': 'text', 'text': value, 'block': f'text-{index}'},
             {'k': 'step', 'id': f'cmd-{index}', 'tool': 'Shell',
-             'input': {'command': 'pytest tests/очень_длинное_название_проверки.py ' * 3}},
-            {'k': 'result', 'id': f'cmd-{index}', 'text': 'passed', 'status': 'completed'},
+             'input': {'command': commands[min(index, 2)]}},
+            {'k': 'result', 'id': f'cmd-{index}', 'text': 'passed', 'status': 'completed',
+             'duration_ms': 1220, 'exit_code': 0},
         ])
     machine.script.extend([{'k': 'text', 'text': 'Все проверки завершены', 'block': 'final'},
                            {'k': 'done', 'status': 'done'}])
@@ -61,6 +66,17 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
             assert page.locator('.code-step').count() == 7
             assert page.locator('.code-step[open]').count() == 0
             assert page.locator('.code-step-input').count() == 0
+            assert page.locator('.code-step-head').all_text_contents()[:2] == ['powershell -NoProfile -Command Get-Date'] * 2
+            command = page.locator('.code-step').first
+            assert command.locator('.code-step-state').inner_text() == 'Готово'
+            assert command.locator('.code-step-duration').inner_text() == '1,22 с · код 0'
+            assert command.evaluate("""node => {
+              const rect = part => node.querySelector(`.code-step-${part}`).getBoundingClientRect();
+              const tool = rect('tool'), state = rect('state'), duration = rect('duration'), head = rect('head');
+              return Math.max(tool.top, state.top, duration.top) < Math.min(tool.bottom, state.bottom, duration.bottom)
+                && head.top >= Math.max(tool.bottom, state.bottom, duration.bottom)
+                && Math.abs(head.left - tool.left) < 1 && Math.abs(head.right - duration.right) < 1;
+            }""")
             assert page.locator('.code-message-nav').evaluate('node => [...node.children].map(child => child.id)') == [
                 'code-message-up', 'code-toggle-steps', 'code-message-down']
             measure_navigation = """node => {
@@ -95,6 +111,7 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
             assert toggle.get_attribute('aria-pressed') == 'true'
             assert toggle.get_attribute('aria-label') == 'Свернуть все команды'
             assert page.locator('.code-step-result').all_text_contents() == ['passed'] * 7
+            assert page.locator('.code-step-input').all_text_contents()[:2] == commands[:2]
             page.locator('.code-step summary').first.click()
             page.wait_for_function("() => document.querySelector('#code-toggle-steps').getAttribute('aria-pressed') === 'false'")
             toggle.click()

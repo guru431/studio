@@ -1938,6 +1938,7 @@ globalThis.StudioEnglish = Object.freeze({
   "По убыванию": "Descending",
   "По дате изменения": "By modification date",
   "По последнему сообщению": "By latest message",
+  "Последнее сообщение: {0}": "Latest message: {0}",
   "По размеру кода": "By code size",
   "Код: {0}": "Code: {0}",
   "{0} КБ": "{0} kB",

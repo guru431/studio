@@ -92,7 +92,8 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
   const body = el('div', { class: 'code-panel-body' });
   const status = el('p', { id: 'code-panel-status', class: 'error', 'aria-live': 'polite' });
   const sort = el('select', { id: 'code-project-sort', hidden: true, 'aria-label': tr("Сортировка проектов") },
-    ...[['name', tr("По имени")], ['modified', tr("По дате изменения")], ['code_bytes', tr("По размеру кода")],
+    ...[['name', tr("По имени")], ['modified', tr("По дате изменения")], ['last_message', tr("По последнему сообщению")],
+      ['code_bytes', tr("По размеру кода")],
       ['findings', tr("По количеству проблем")],
       ['ideas', tr("По количеству идей")], ['unpushed', tr("Сначала незапушенные")],
       ['public', tr("Сначала публичные")], ['private', tr("Сначала приватные")]]
@@ -444,9 +445,12 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     ];
     const bytes = codeSizes.get(li.dataset.pid);
     const size = bytes === undefined ? '—' : tr("{0} КБ", (bytes / 1000).toLocaleString(locale(), { maximumFractionDigits: 3 }));
+    const byMessage = sort.value === 'last_message';
+    const stamp = byMessage ? data?.last_message : data?.modified;
+    const stampTitle = byMessage ? tr("Последнее сообщение: {0}", dateText(stamp)) : tr("Изменён: {0}", dateText(stamp));
     summary.replaceChildren(el('span', { class: 'code-project-size',
       title: bytes !== undefined && data?.code_bytes == null ? tr("Последний успешный замер") : '' }, tr("Код: {0}", size)),
-    el('span', { class: 'code-project-modified', title: tr("Изменён: {0}", dateText(data?.modified)) }, dateText(data?.modified, true)),
+    el('span', { class: 'code-project-modified', title: stampTitle }, dateText(stamp, true)),
     ...gitLinks.flatMap((link) => [el('span', { 'aria-hidden': 'true' }, ' · '), link]),
     ...(data?.stale ? [el('span', { class: 'error', title: tr("Не удалось обновить"), 'aria-label': tr("Не удалось обновить") }, ' ⚠')] : []));
     for (const link of metrics.querySelectorAll('a')) link.addEventListener('click', (event) => {
@@ -502,11 +506,12 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     const panelBounds = root.getBoundingClientRect();
     const onScreen = panelBounds.right > 0 && panelBounds.left < innerWidth;
     const withSize = sort.value === 'code_bytes';
+    const withMessage = sort.value === 'last_message';
     const queue = projectItems.filter((project) => {
       if (!force && !onScreen) return false;
       const cached = results.get(project.pid);
       if (!force && cached && performance.now() - cached.readAt < SUMMARY_MS
-        && (!withSize || 'code_bytes' in cached)) return false;
+        && (!withSize || 'code_bytes' in cached) && (!withMessage || 'last_message' in cached)) return false;
       if (force || sort.value !== 'name') return true;
       const row = body.querySelector(`li[data-pid="${project.pid}"]`)?.getBoundingClientRect();
       return row && row.bottom >= bounds.top && row.top <= bounds.bottom;
@@ -515,6 +520,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     const query = new URLSearchParams();
     if (force) query.set('refresh', 'true');
     if (withSize) query.set('code_size', 'true');
+    if (withMessage) query.set('last_message', 'true');
     const suffix = query.size ? `?${query}` : '';
     const own = new AbortController();
     requests.add(own);
@@ -525,12 +531,14 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     let blocked = false;
     function publish(project, data) {
       if (!alive || mine !== gen || own.signal.aborted) return;
-      const snapshot = { ...(withSize ? { code_bytes: null } : {}), ...data, readAt: performance.now() };
+      const previous = results.get(project.pid);
+      const snapshot = { ...(withSize ? { code_bytes: null } : {}),
+        ...(withMessage ? { last_message: previous?.last_message ?? null } : {}), ...data, readAt: performance.now() };
       if (Number.isSafeInteger(snapshot.code_bytes)) codeSizes.set(project.pid, snapshot.code_bytes);
       results.set(project.pid, snapshot);
       const row = body.querySelector(`li[data-pid="${project.pid}"]`);
       if (row) paintSummary(row, snapshot);
-      if (sort.value === 'public' || sort.value === 'private') sortProjects();
+      if (sort.value === 'public' || sort.value === 'private' || sort.value === 'last_message') sortProjects();
       return snapshot;
     }
     async function worker() {
@@ -543,7 +551,8 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
           if (snapshot && data.github_pending) remoteJobs.push(api('GET', `${url}?remote=true`, undefined, { signal: own.signal })
             .then((remote) => {
               if (results.get(project.pid) === snapshot) {
-                publish(project, withSize ? { ...remote, code_bytes: snapshot.code_bytes } : remote);
+                publish(project, { ...remote, ...(withSize ? { code_bytes: snapshot.code_bytes } : {}),
+                  ...(withMessage ? { last_message: snapshot.last_message } : {}) });
               }
             }).catch((err) => { if (force && alive && mine === gen && !own.signal.aborted) refreshAfterFailure(err); }));
         } catch (err) {
@@ -589,6 +598,8 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
   sort.addEventListener('change', () => {
     for (const radio of sortOptions.querySelectorAll('input')) radio.checked = radio.value === sort.value;
     sortText.textContent = sort.selectedOptions[0].textContent + (search.value.trim() ? tr(" · Поиск") : '');
+    const details = summaries.get(selected);
+    for (const row of body.querySelectorAll('#code-projects li[data-pid]')) paintSummary(row, details?.get(row.dataset.pid));
     sortProjects();
     visible();
     try { localStorage.setItem(sortKey, sort.value); } catch { /* Выбор действует в открытой панели. */ }
@@ -1061,12 +1072,17 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       if (!agent?.project_summary || selected !== Number(aid)) return;
       const mine = gen;
       try {
-        const sizeQuery = sort.value === 'code_bytes' ? '&code_size=true' : '';
-        const data = await api('GET', `/api/code/agents/${aid}/projects/${pid}/summary?refresh=true${sizeQuery}`, undefined,
+        const query = new URLSearchParams({ refresh: 'true' });
+        const withMessage = sort.value === 'last_message';
+        if (sort.value === 'code_bytes') query.set('code_size', 'true');
+        if (withMessage) query.set('last_message', 'true');
+        const data = await api('GET', `/api/code/agents/${aid}/projects/${pid}/summary?${query}`, undefined,
           { headers: { 'x-studio-passive': '1' } });
         if (!alive || mine !== gen) return;
         if (Number.isSafeInteger(data.code_bytes)) codeSizes.set(pid, data.code_bytes);
-        summaries.get(selected)?.set(pid, { ...data, readAt: performance.now() });
+        const details = summaries.get(selected);
+        if (withMessage && !('last_message' in data)) data.last_message = details?.get(pid)?.last_message ?? null;
+        details?.set(pid, { ...data, readAt: performance.now() });
         const row = body.querySelector(`li[data-pid="${pid}"]`);
         if (row) paintSummary(row, data);
         sortProjects();
