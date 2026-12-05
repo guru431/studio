@@ -791,6 +791,17 @@ async def test_expected_not_found_keeps_the_shared_metadata_process(runner):
     assert runner.fake.clients[0].closed and runner._meta is None
 
 
+async def test_subagents_of_a_new_chat_are_empty_until_codex_creates_the_thread(runner):
+    try:
+        assert await runner.subagents(runner.project, CHAT) == {"items": []}
+        runner.fake.exists = True
+        runner.aliases.put(runner.project, CHAT, THREAD)
+        assert await runner.subagents(runner.project, CHAT) == {"items": []}
+        assert [method for method, _ in runner.fake.calls].count("thread/read") == 2
+    finally:
+        await runner.close(final=True)
+
+
 async def test_oversized_history_is_refused_without_restarting_the_shared_process(runner):
     """`thread/read` длиннее `codex_rpc.LINE_MAX` — отказ `too_large` этому чтению; общий `_meta` живёт."""
     runner.fake.read_error = codex_rpc.RpcError(method="thread/read", too_large=True)

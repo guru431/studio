@@ -106,6 +106,40 @@ def test_find_cli_prefers_runnable_desktop_and_ignores_staging(windows_codex_hom
     assert codex_rpc.find_cli() == npm
 
 
+@pytest.mark.skipif(host.MACOS or host.LINUX, reason='установка приложения Codex на Windows')
+def test_find_cli_prefers_npm_to_legacy_msix_cache(windows_codex_home):
+    root = windows_codex_home
+    legacy = root / 'Local/Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local/OpenAI/Codex/bin/codex.exe'
+    current = legacy.parent / '45e749ac65b97f3a/codex.exe'
+    npm = root / 'Roaming/npm/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe'
+    for path in (legacy, current, npm):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    assert codex_rpc.find_cli() == current
+    current.unlink()
+    assert codex_rpc.find_cli() == npm
+    npm.unlink()
+    assert codex_rpc.find_cli() == legacy
+
+
+def test_desktop_version_timeout_is_retried(tmp_path, monkeypatch):
+    executable = tmp_path / 'OpenAI/Codex/bin/codex.exe'
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    versions = iter((False, True))
+
+    def run(args, **kwargs):
+        if not next(versions):
+            raise codex_rpc.subprocess.TimeoutExpired(args, kwargs['timeout'])
+        return codex_rpc.subprocess.CompletedProcess(args, 0, stdout=b'codex-cli 0.173.0')
+
+    monkeypatch.setattr(codex_rpc.subprocess, 'run', run)
+    assert not codex_rpc.usable(executable)
+    assert codex_rpc.usable(executable)
+    assert codex_rpc.usable(executable)
+
+
 class Writer:
     def __init__(self, process):
         self.process = process
