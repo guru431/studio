@@ -1,9 +1,14 @@
 """Synthetic functional contracts for the installed model services and document tools."""
 
+import base64
+import hashlib
+import io
 import json
 import math
 import re
 import uuid
+import xml.etree.ElementTree as ET
+import zipfile
 
 
 def translation(adapter, link, cell, directory, record):
@@ -70,8 +75,51 @@ def rerank(adapter, link, cell, directory, record):
     return {"top-one": len(rows) == 1, "relevant-document-first": bool(rows) and rows[0].get("index") == 1}
 
 
+def downloaded_content(ext, data, marker):
+    if ext == "pdf":
+        return data.startswith(b"%PDF-") and data.rstrip().endswith(b"%%EOF")
+    if ext == "txt":
+        return data.decode("utf-8-sig").strip().splitlines() == [marker, "Atlas 23"]
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+
+        def xml(path):
+            if archive.getinfo(path).file_size > 4_000_000:
+                raise ValueError("unexpected Office member size")
+            return ET.fromstring(archive.read(path))
+
+        if ext == "docx":
+            document = xml("word/document.xml")
+            rows = [["".join(c.itertext()) for c in r.findall("{*}tc")] for r in document.findall(".//{*}tr")]
+            return marker in "".join(document.itertext()) and rows == [["Item", "Units"], ["Atlas", "23"]]
+        if ext == "pptx":
+            slides = [p for p in archive.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", p)]
+            return len(slides) == 2 and any(
+                [e.text for e in xml(p).findall(".//{*}t")] == [marker, "Atlas", "23"] for p in slides
+            )
+        sheet = xml("xl/workbook.xml").find(".//{*}sheet")
+        rows = xml("xl/worksheets/sheet1.xml").findall(".//{*}row")
+        shared = (
+            ["".join(si.itertext()) for si in xml("xl/sharedStrings.xml").findall("{*}si")]
+            if "xl/sharedStrings.xml" in archive.namelist()
+            else []
+        )
+        values = []
+        for r in rows:
+            row = []
+            for c in r.findall("{*}c"):
+                raw = "".join(c.itertext())
+                row.append(shared[int(raw)] if c.get("t") == "s" else raw)
+            values.append(row)
+        return (
+            sheet is not None
+            and sheet.get("name") == "Revision"
+            and values == [["case", "item", "units"], [marker, "Atlas", "23"]]
+            and rows[-1].findall("{*}c")[-1].get("t", "n") == "n"
+        )
+
+
 def document_roundtrip(adapter, link, cell, directory, record):
-    ext = cell["case"].removeprefix("file-")
+    ext = cell["case"].rsplit("-", 1)[-1]
     stem = "eval-" + uuid.uuid4().hex[:12]
     name = f"{stem}.{ext}"
     marker = "REV-B2-74291"
@@ -110,6 +158,22 @@ def document_roundtrip(adapter, link, cell, directory, record):
     if ext == "xlsx":
         overview = adapter.resolve(adapter.call("excel_overview", {"path": path}))
         checks["sheet"] = "Revision" in json.dumps(overview, ensure_ascii=False)
+    if cell["case"].startswith("bytes-"):
+        declared = adapter.capabilities.get("experimental", {}).get("studio/files")
+        checks["http-file-contract"] = isinstance(declared, dict) and hasattr(link, "open")
+        if checks["http-file-contract"]:
+            headers = {
+                "X-Studio-Path": base64.urlsafe_b64encode(path.encode()).decode().rstrip("="),
+                "Accept": "application/octet-stream",
+                "Accept-Encoding": "identity",
+            }
+            with link.open("GET", "/files/content", origin_path=True, headers=headers) as response:
+                data = response.read(8_000_001)
+            checks["download-size"] = 0 < len(data) <= 8_000_000
+            if checks["download-size"]:
+                (directory / ("sample." + ext)).write_bytes(data)
+                record("file-bytes", format=ext, bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+                checks["valid-download"] = downloaded_content(ext, data, marker)
     return checks
 
 
@@ -118,4 +182,5 @@ CASES = {
     "embedding-shape": embeddings,
     "rerank-order": rerank,
     **{"file-" + ext: document_roundtrip for ext in ("txt", "docx", "pdf", "xlsx", "pptx")},
+    **{"bytes-" + ext: document_roundtrip for ext in ("txt", "docx", "pdf", "xlsx", "pptx")},
 }
