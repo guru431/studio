@@ -328,8 +328,11 @@ def workload(profile, window):
 
 
 def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), retry=False):
+    from tools.project_chat_provider import BUILTIN_ADAPTERS
+
     cells, jobs = [], {}
     source = hashlib.sha256()
+    direct_source = hashlib.sha256()
     for relative in (
         "app/chat.py",
         "app/chat_artifacts.py",
@@ -348,8 +351,16 @@ def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), re
         "tests/test_project_chat_eval.py",
         "tools/project_chat_provider.py",
     ):
+        data = (ROOT / relative).read_bytes()
         source.update(relative.encode())
-        source.update((ROOT / relative).read_bytes())
+        source.update(data)
+        if relative in (
+            "tests/project_chat_cases.py",
+            "tests/project_chat_challenges.py",
+            "tools/project_chat_provider.py",
+        ):
+            direct_source.update(relative.encode())
+            direct_source.update(data)
 
     def identity(cell):
         return tuple(
@@ -390,6 +401,14 @@ def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), re
                             "endpoint missing from inventory",
                         )
             for entry in endpoints:
+                selected = [
+                    case
+                    for case in cases
+                    if (not entry.get("cases") or case in entry["cases"])
+                    and (case in WORKLOAD or entry.get("suite"))
+                ]
+                if not selected:
+                    continue
                 location_env = entry.get("stdio_env") or entry["url_env"]
                 url, token = os.environ.get(location_env), os.environ.get(entry.get("token_env", ""), "")
                 if entry.get("auth") == "none":
@@ -443,7 +462,13 @@ def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), re
                 fingerprint = hashlib.sha256(url.encode()).hexdigest() if url else None
                 if "stdio_env" in entry and url and Path(url).is_file():
                     fingerprint = hashlib.sha256(Path(url).read_bytes()).hexdigest()
-                implementation = source.copy()
+                adapter = entry.get("adapter", "mcp" if transport == "mcp" else "openai")
+                builtin_direct = (
+                    entry.get("layer") == "provider"
+                    and not entry.get("suite")
+                    and adapter in BUILTIN_ADAPTERS
+                )
+                implementation = (direct_source if builtin_direct else source).copy()
                 for dep in ("adapter", "suite"):
                     if entry.get(dep) and Path(entry[dep]).is_file():
                         implementation.update(Path(entry[dep]).read_bytes())
@@ -462,14 +487,7 @@ def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), re
                             )
                         except ValueError as exc:
                             block = block or str(exc)
-                        for case in cases:
-                            if (
-                                entry.get("cases")
-                                and case not in entry["cases"]
-                                or case not in WORKLOAD
-                                and not entry.get("suite")
-                            ):
-                                continue
+                        for case in selected:
                             browser_only = case in ("isolation", "reconnect", "office", "archive", "stop")
                             native_only = case == "native-context" and (
                                 entry.get("layer") != "provider" or profile != "native"
@@ -508,7 +526,11 @@ def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), re
                             if not block:
                                 cell["load"] = load
                                 if (
-                                    old.get("implementation_digest") == cell["implementation_digest"]
+                                    (
+                                        old.get("implementation_digest") == cell["implementation_digest"]
+                                        or builtin_direct
+                                        and old.get("implementation_digest") == source.hexdigest()
+                                    )
                                     and old.get("route_digest") == fingerprint
                                     and old.get("load") == load
                                     and old.get("status")
@@ -516,6 +538,7 @@ def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), re
                                 ):
                                     if old.get("report") and (directory / old["report"]).is_file():
                                         cell.update(old)
+                                        cell["implementation_digest"] = implementation.hexdigest()
                                         continue
                                 jobs.setdefault(server, []).append((cell, url, token, ca, entry))
     return cells, jobs

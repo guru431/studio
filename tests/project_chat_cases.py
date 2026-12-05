@@ -1,14 +1,20 @@
 """Versioned synthetic work orders. The expected answers are calculated outside Studio."""
 import csv
+import hashlib
 import io
 import json
 import random
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 VERSION = 1
 CASES = ("stock", "rooms")
 BATCHES = 6
+
+
+def corpus_digest(case):
+    encoded = json.dumps({"case": asdict(case), "delivery": case.deliver}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(encoded.encode()).hexdigest()
 
 
 class AmbiguousJSON(ValueError):

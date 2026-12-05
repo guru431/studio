@@ -6,14 +6,13 @@ import os
 import secrets
 import uuid
 from contextlib import suppress
-from dataclasses import asdict
 from pathlib import Path
 
 import pytest
 
 from browser import CHROMIUM_ARGS, find_browser, run_playwright
 from live_app import localhost_tls, start_live_app
-from project_chat_cases import BATCHES, CASES, VERSION, build, check_file
+from project_chat_cases import BATCHES, CASES, VERSION, build, check_file, corpus_digest
 from project_chat_challenges import NAMES, ORACLE_VERSION, build_challenge
 from project_chat_reference import install
 
@@ -122,7 +121,6 @@ def test_project_chat_workload(tmp_path, monkeypatch, name, mode):
     ):
         source.update(relative.encode())
         source.update((root / relative).read_bytes())
-    corpus = json.dumps({"case": asdict(case), "delivery": case.deliver}, ensure_ascii=False, sort_keys=True)
     series_root = Path(os.environ.get("STUDIO_EVAL_SERIES_DIR") or root / ".tmp" / "project-chat-eval")
     directory = series_root / f"{mode}-{name}-{uuid.uuid4().hex[:10]}"
     if not reference and os.environ.get("STUDIO_EVAL_RESULT_DIR"):
@@ -160,7 +158,7 @@ def test_project_chat_workload(tmp_path, monkeypatch, name, mode):
         profile=profile,
         turn_timeout=turn_timeout,
         source_digest=source.hexdigest(),
-        corpus_digest=hashlib.sha256(corpus.encode()).hexdigest(),
+        corpus_digest=corpus_digest(case),
         thinking=thinking == "1",
         max_tokens=max_tokens,
     )
