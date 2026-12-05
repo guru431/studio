@@ -128,6 +128,38 @@ def test_supervisor_rolls_back_when_prepared_release_dies_before_ready(tmp_path,
     assert (stage / "_update_result").read_text() == "rolled_back"
 
 
+def test_unready_release_is_terminated_and_returns_failure(tmp_path, monkeypatch):
+    events = []
+
+    def recv(_):
+        raise TimeoutError
+
+    def wait(timeout=None):
+        events.append(timeout)
+        if timeout:
+            raise linux_service.subprocess.TimeoutExpired("synthetic-child", timeout)
+
+    reader = SimpleNamespace(settimeout=events.append, recv=recv)
+    writer = SimpleNamespace(close=lambda: None, fileno=lambda: 1)
+    child = SimpleNamespace(poll=lambda: None, terminate=lambda: events.append("terminate"),
+                            kill=lambda: events.append("kill"), wait=wait)
+    monkeypatch.setattr(linux_service.socket, "AF_UNIX", 1, raising=False)
+    monkeypatch.setattr(linux_service.socket, "SOCK_SEQPACKET", 5, raising=False)
+
+    class SocketContext(SimpleNamespace):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+    monkeypatch.setattr(linux_service.socket, "socketpair",
+                        lambda *_: (SocketContext(**vars(reader)), SocketContext(**vars(writer))))
+    monkeypatch.setattr(linux_service.subprocess, "Popen", lambda *args, **kwargs: child)
+    assert linux_service._run_release(tmp_path, None, tmp_path) == ("failed", "")
+    assert events == [linux_service.HANDOVER_SEC, "terminate", 5, "kill", None]
+
+
 def test_launcher_pins_effective_xdg_profile_for_the_user_service(tmp_path, monkeypatch):
     monkeypatch.setattr(linux_autostart.host, "LINUX", True)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)

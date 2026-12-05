@@ -70,6 +70,42 @@ def test_temporary_chat_project_access_expires_and_moves_members_own_dialogs(stu
     assert not state.DB.execute("SELECT 1 FROM chat_project_pins WHERE project_id = ?", (pid,)).fetchone()
 
 
+def test_preview_only_names_material_visible_to_both_people_and_editor_can_leave(studio):
+    make_user(studio, "preview-owner")
+    member = make_user(studio, "preview-editor")
+    signin(studio, "preview-owner")
+    pid = project(studio, "Shared")
+    base = f"{BASE}/{pid}"
+    role = {"login": "preview-editor", "role": "editor"}
+    assert studio.c.delete(f"{base}/membership").status_code == 404
+    assert studio.c.post(f"{base}/members", json=role).status_code == 201
+    signin(studio, "preview-editor")
+    add_gateway(studio)
+    assert studio.c.put(f"{base}/pin", json={"pinned": True}).status_code == 200
+    private = new_chat(studio, project_id=pid)
+    public = new_chat(studio, project_id=pid)
+    attachment = attach(studio, "hidden.png", png(), "image/png")
+    studio.gw.chat_script = [["Ready"]]
+    assert sse(turn(studio, private, "Hidden", attachment_ids=[attachment["id"]]))[-1][0] == "done"
+    mid = state.DB.execute("SELECT media_id FROM attachments WHERE id = ?", (attachment["id"],)).fetchone()[0]
+    state.DB.execute("UPDATE chats SET title = 'Private', protected_used = 1 WHERE id = ?", (private,))
+    state.DB.execute("UPDATE chats SET title = 'Public' WHERE id = ?", (public,))
+    state.DB.execute("INSERT INTO chat_project_files(id, project_id, user_id, name, name_key, created, media_id)"
+                     " VALUES ('alias', ?, ?, 'hidden-alias.png', 'hidden-alias.png', ?, ?)", (pid, member, T0, mid))
+    assert studio.c.get(f"{base}/files/content/chat-{mid}").status_code == 200
+    signin(studio, "preview-owner")
+    preview = studio.c.post(f"{base}/members/preview", json=role).json()
+    assert preview["dialogs"] == [{"title": "Public", "writable": 1}]
+    assert preview["files"] == []
+    assert preview["dialog_count"] == 1 and preview["file_count"] == 0
+    signin(studio, "preview-editor")
+    assert studio.c.delete(f"{base}/membership").status_code == 204
+    assert studio.c.get(f"{base}/files").status_code == 404
+    assert studio.c.get(f"/api/chats/{private}").json()["chat"]["project_id"] == f"inbox-{member}"
+    assert state.DB.execute("SELECT id FROM chat_project_files WHERE id = 'alias'").fetchone()
+    assert not state.DB.execute("SELECT 1 FROM chat_project_pins WHERE project_id = ?", (pid,)).fetchone()
+
+
 def test_project_permission_preview_loads_files_in_pages_with_bounded_queries(studio):
     uid = make_user(studio, "preview-owner")
     make_user(studio, "preview-reader")

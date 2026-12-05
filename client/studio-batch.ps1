@@ -264,10 +264,18 @@ function New-Seed {
     return [long][BitConverter]::ToUInt32($bytes, 0)
 }
 
+function Get-CodePointCount([string]$Text) {
+    return $Text.Length - [Regex]::Matches($Text, '[\uD800-\uDBFF][\uDC00-\uDFFF]').Count
+}
+
+function Limit-CodePoints([string]$Text, [int]$Count) {
+    return [Regex]::Match($Text, "^([\uD800-\uDBFF][\uDC00-\uDFFF]|[\s\S]){0,$Count}").Value
+}
+
 function Get-Slug([string]$Text) {
     $bad = [Regex]::Escape(-join [IO.Path]::GetInvalidFileNameChars())
     $slug = ($Text -replace "[$bad]", '' -replace '\s+', '_').Trim('_', '.')
-    if ($slug.Length -gt 40) { $slug = $slug.Substring(0, 40).TrimEnd('_', '.') }
+    $slug = (Limit-CodePoints $slug 40).TrimEnd('_', '.')
     if (-not $slug) { $slug = 'prompt' }
     return $slug
 }
@@ -294,13 +302,34 @@ function Write-Picture([string]$Stem, [byte[]]$Bytes) {
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $manifest = Join-Path $OutDir 'manifest.tsv'
 $manifestEncoding = New-Object System.Text.UTF8Encoding($false)
-$newManifest = [IO.File]::Open($manifest, [IO.FileMode]::Append, [IO.FileAccess]::Write)
-try {
-    if ($newManifest.Length -eq 0) {
-        $header = $manifestEncoding.GetBytes("n`tfile`tseed`tsize`tmodel`tprompt`trequest_sha256`n")
-        $newManifest.Write($header, 0, $header.Length)
-    }
-} finally { $newManifest.Dispose() }
+$oldHeader = "n`tfile`tseed`tsize`tmodel`tprompt"
+$column = "`trequest_sha256"
+$raw = if ([IO.File]::Exists($manifest)) { [IO.File]::ReadAllBytes($manifest) } else { @() }
+$bom = if ($raw.Length -ge 3 -and $raw[0] -eq 239 -and $raw[1] -eq 187 -and $raw[2] -eq 191) { 3 } else { 0 }
+$end = $bom + $oldHeader.Length
+if ($raw.Length -ge $end -and ($raw.Length -eq $end -or $raw[$end] -in 10, 13) -and
+        [Text.Encoding]::ASCII.GetString([byte[]]$raw, $bom, $oldHeader.Length) -ceq $oldHeader) {
+    $part = Join-Path $OutDir ('.studio-batch-{0:N}.part' -f [Guid]::NewGuid())
+    $stream = [IO.File]::Open($part, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+    try {
+        try {
+            $stream.Write([byte[]]$raw, 0, $end)
+            $suffix = $manifestEncoding.GetBytes($column)
+            $stream.Write($suffix, 0, $suffix.Length)
+            if ($raw.Length -eq $end) { $stream.WriteByte(10) }
+            else { $stream.Write([byte[]]$raw, $end, $raw.Length - $end) }
+        } finally { $stream.Dispose() }
+        [IO.File]::Replace($part, $manifest, [NullString]::Value)
+    } finally { [IO.File]::Delete($part) }
+} elseif ($raw.Length -eq $bom) {
+    $stream = [IO.File]::Open($manifest, [IO.FileMode]::Append, [IO.FileAccess]::Write)
+    try {
+        if ($stream.Length -eq $bom) {
+            $header = $manifestEncoding.GetBytes("$oldHeader$column`n")
+            $stream.Write($header, 0, $header.Length)
+        }
+    } finally { $stream.Dispose() }
+}
 
 $hash = [Security.Cryptography.SHA256]::Create()
 function Get-RequestHash([byte[]]$Bytes) {
@@ -367,8 +396,9 @@ try {
     foreach ($item in $todo) {
         $p = $item.P
         $prompt = $prompts[$p]
-        $preview = if ($prompt.Length -gt 60) { $prompt.Substring(0, 60) + '…' } else { $prompt }
-        if ($prompt.Length -gt $MaxPrompt) {
+        $length = Get-CodePointCount $prompt
+        $preview = if ($length -gt 60) { (Limit-CodePoints $prompt 60) + '…' } else { $prompt }
+        if ($length -gt $MaxPrompt) {
             Write-Warning "[$($p + 1)] промпт длиннее $MaxPrompt символов — пропущен: $preview"
             $failed += $item.Variants.Count
             continue
@@ -397,10 +427,15 @@ try {
                 if ($r.Status -ne 200) { throw (Get-FailText $r) }
                 $item = @(($r.Text | ConvertFrom-Json).data)[0]
                 if (-not $item.b64_json) { throw 'в ответе шлюза нет картинки (data[0].b64_json)' }
+                if ($item.b64_json -isnot [string] -or $item.b64_json -cmatch '[^A-Za-z0-9+/=]') {
+                    throw 'некорректная кодировка картинки'
+                }
+                $picture = [Convert]::FromBase64String($item.b64_json)
+                if (-not $picture.Length) { throw 'в ответе шлюза пустая картинка' }
                 # Если API не вернул seed, в manifest идёт запрошенный.
                 $seedOut = if ($null -ne $item.seed) { [long]$item.seed } else { $seedValue }
                 $stem = '{0:D3}-{1:D2}_{2}_s{3}' -f ($p + 1), ($k + 1), (Get-Slug $prompt), $seedOut
-                $file = Write-Picture $stem ([Convert]::FromBase64String($item.b64_json))
+                $file = Write-Picture $stem $picture
                 $manifestLine = "{0}-{1}`t{2}`t{3}`t{4}`t{5}`t{6}`t{7}`n" -f ($p + 1), ($k + 1), $file, $seedOut, $Size, $Model,
                     ($prompt -replace '[\t\n\v\f\r\x1c-\x1e\x85\u2028\u2029]+', ' '), (Get-RequestFingerprint $prompt ($k + 1))
                 [IO.File]::AppendAllText($manifest, $manifestLine, $manifestEncoding)

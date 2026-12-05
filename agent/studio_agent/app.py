@@ -274,26 +274,33 @@ class Controller:
 
     def start(self) -> None:
         """Поток ядра: Claude Code, Agent, Runner, модели и канал. Возвращается сразу, когда цикл готов."""
-        ready = threading.Event()
+        ready = concurrent.futures.Future()
 
         def run():
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            self._built = asyncio.Event()
-            self._quit = asyncio.Event()
-            self._relink_lock = asyncio.Lock()
-            self._loop = loop
-            ready.set()
+            loop = None
             try:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                self._built = asyncio.Event()
+                self._quit = asyncio.Event()
+                self._relink_lock = asyncio.Lock()
+                self._loop = loop
+                ready.set_result(None)
                 loop.run_until_complete(self._main())
-            except Exception as e:
-                log.error("ядро: %s", type(e).__name__)
+            except BaseException as error:
+                if not ready.done():
+                    ready.set_exception(error)
+                elif isinstance(error, Exception):
+                    log.error("ядро: %s", type(error).__name__)
+                else:
+                    raise
             finally:
-                loop.close()
+                if loop is not None:
+                    loop.close()
 
         self._thread = threading.Thread(target=run, name="studio-agent-core", daemon=True)
         self._thread.start()
-        ready.wait()
+        ready.result()
 
     def restart_link(self) -> concurrent.futures.Future:
         """Погасить канал и поднять новый с перечитанными ключом, настройками и PIN (новый `hello`)."""

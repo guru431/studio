@@ -6,12 +6,14 @@ import json
 import logging
 import shutil
 import sqlite3
+import sys
 import threading
 import time
 from contextlib import closing
 from pathlib import Path
 
 import pytest
+import httpx
 from cryptography.fernet import Fernet
 
 import admin
@@ -549,6 +551,7 @@ def test_overlapping_backups_do_not_share_a_part_file(base, env, monkeypatch):
 
 @pytest.mark.parametrize("category,statement", [
     ("smtp", "INSERT INTO settings(key,value) VALUES('smtp',?)"),
+    ("cleaner_gateway", "INSERT INTO settings(key,value) VALUES('cleaner_gateway',?)"),
     ("mcp", "INSERT INTO mcp_servers(user_id,name,url,secret_enc) VALUES(1,'test','https://mcp.test',?)"),
     ("mirrors", "INSERT INTO project_mirrors(source,project,destination,root,name_key,location)"
                 " VALUES(1,'project',1,'root','copy',?)"),
@@ -568,6 +571,83 @@ def test_verify_detects_wrong_key_with_only_one_encrypted_setting(base, env, mon
     out = manage.verify_backup()
     assert out[category] == {"ok": 0, "failed": 1}
     assert out["ok"] is False
+
+
+@pytest.mark.parametrize("column", ["path_enc", "name_enc", "content_digest"])
+def test_backup_checks_each_encrypted_file_link_field(base, env, monkeypatch, column):
+    add_rows(base, tokens=0, files=())
+    sid = base.execute("INSERT INTO mcp_servers(user_id,name,url,secret_enc) VALUES(1,'mcp','https://mcp.test',?)",
+                       (security.encrypt("synthetic"),)).lastrowid
+    fields = {name: security.encrypt(name).decode() for name in ("path_enc", "name_enc", "content_digest")}
+    fields[column] = "invalid"
+    base.execute("INSERT INTO file_links(id, token_hash, user_id, server_id, stamp, path_enc, name_enc, "
+                 " created, expires, content_digest) VALUES('link','hash',1,?,'stamp',?,?,1,2,?)",
+                 (sid, fields["path_enc"], fields["name_enc"], fields["content_digest"]))
+    backup_of(base, env, monkeypatch)
+    report = manage.verify_backup()
+    assert not report["ok"] and report["file_links"] == {"ok": 2, "failed": 1}
+    assert all(value not in str(report["problems"]) for value in fields.values())
+
+
+def test_rehearsal_uses_plain_http_on_the_wire_and_keeps_https_cookies(monkeypatch):
+    origin = "https://studio.example.com"
+    requests = []
+
+    def wire(_, request):
+        requests.append((request.url.scheme, request.headers))
+        if request.url.path == "/login":
+            return httpx.Response(303, headers={"Set-Cookie": "studio=synthetic; Secure; Path=/"})
+        return httpx.Response(200, content=b"file")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", wire)
+    with httpx.Client(base_url=origin, transport=manage._RehearsalTransport(uds="/isolated.sock")) as client:
+        client.post("/login", headers={"Origin": origin})
+        assert client.get("/api/media/file").content == b"file"
+    assert [scheme for scheme, _ in requests] == ["http", "http"]
+    assert requests[0][1]["origin"] == origin
+    assert requests[1][1]["cookie"] == "studio=synthetic"
+
+
+def test_reconcile_media_compares_references_and_thumbnails_without_writes(base, env, monkeypatch, capsys):
+    import media
+
+    add_rows(base, tokens=0, files=())
+    mid, rel = media._plan(1, "image/png")
+    _, removed = media._plan(1, "image/png")
+    _, extra = media._plan(1, "image/png")
+    folder = state.CFG.media_dir
+    (folder / rel).parent.mkdir(parents=True)
+    (folder / rel).write_bytes(b"kept")
+    (folder / extra).write_bytes(b"old mtime does not matter")
+    for key, path, thumb in ((mid, rel, 1), (Path(removed).stem, removed, 0)):
+        base.execute("INSERT INTO media(id,user_id,rel_path,mime,size,has_thumb,download_name,created)"
+                     " VALUES(?,1,?,'image/png',4,?,'x',?)", (key, path, thumb, T0))
+    copy = backup_of(base, env, monkeypatch)
+    before = copy.read_bytes()
+    thumb = str(Path(rel).with_name(f"{mid}.thumb.webp")).replace("\\", "/")
+    monkeypatch.delenv("STUDIO_DATA_KEY", raising=False)
+    monkeypatch.setenv("STUDIO_MEDIA_DIR", str(folder))
+    capsys.readouterr()
+    assert manage.main(["reconcile-media", str(copy), "--list"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "expected": 3, "available": 2, "missing": 2, "extra": 1,
+        "missing_paths": sorted([removed, thumb]), "extra_paths": [extra],
+    }
+    assert copy.read_bytes() == before and (folder / extra).exists()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform != "linux", reason="Uvicorn Unix socket requires Linux here")
+@pytest.mark.timeout(60)
+def test_restore_rehearsal_reaches_done_on_a_synthetic_backup(base, env, monkeypatch, capsys):
+    add_rows(base, tokens=0, files=())
+    copy = backup_of(base, env, monkeypatch)
+    capsys.readouterr()
+    key = state.CFG.data_key
+    monkeypatch.setenv("STUDIO_DATA_KEY", key.decode() if isinstance(key, bytes) else key)
+    assert manage.rehearsal(copy) == 0
+    assert json.loads(capsys.readouterr().out) == {"ok": True, "stage": "done",
+                                                 "schema_from": db.VERSION, "schema_to": db.VERSION}
 
 
 def test_admin_storage_shows_the_last_check(studio, check, monkeypatch):

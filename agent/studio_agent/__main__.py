@@ -147,6 +147,9 @@ def _transfer(h, cmd: str, path: str) -> int:
     if cmd == "export-chats":
         try:
             count = transfer.export(h, Path(path))
+        except transfer.CatalogError:
+            print(tr("Локальный каталог чатов повреждён или недоступен. Архив не записан."))
+            return 1
         except OSError:
             print(tr("Архив переноса не записан."))
             return 1
@@ -160,6 +163,9 @@ def _transfer(h, cmd: str, path: str) -> int:
         return 1
     try:
         added = transfer.import_(h, Path(path))
+    except transfer.CatalogError:
+        print(tr("Локальный каталог чатов повреждён или недоступен. Импорт остановлен."))
+        return 1
     except (OSError, zipfile.BadZipFile, transfer.TransferError):
         print(tr("Это не архив переноса моста или он не читается."))
         return 1

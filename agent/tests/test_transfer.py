@@ -2,6 +2,7 @@
 
 import json
 import zipfile
+from pathlib import Path
 
 import pytest
 
@@ -105,6 +106,38 @@ def test_hostile_archives_are_refused_without_a_traceback(machines, tmp_path, ma
     with pytest.raises(transfer.TransferError):
         transfer.import_(new, archive)
     assert not (new / "choices.json").exists()
+
+
+@pytest.mark.parametrize("broken", ["unreadable", "invalid_json"])
+def test_bad_local_catalog_aborts_before_altering_any_files(machines, tmp_path, monkeypatch, broken):
+    old, new, _, _ = machines
+    first, second = transfer.ALIASES[:2]
+    write(old / first, {"incoming": {"session": "a"}})
+    write(old / second, {"incoming": {"session": "b"}})
+    archive = tmp_path / "source.zip"
+    transfer.export(old, archive)
+    write(new / first, {"existing": {"session": "first"}})
+    write(new / second, {"existing": {"session": "second"}})
+    if broken == "invalid_json":
+        (new / second).write_bytes(b"{broken")
+    else:
+        original = Path.read_text
+
+        def guarded(path, *args, **kwargs):
+            if path == new / second:
+                raise PermissionError
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", guarded)
+    before = [(new / name).read_bytes() for name in (first, second)]
+    with pytest.raises(transfer.CatalogError):
+        transfer.import_(new, archive)
+    assert [(new / name).read_bytes() for name in (first, second)] == before
+    target = tmp_path / "export.zip"
+    target.write_bytes(b"previous export")
+    with pytest.raises(transfer.CatalogError):
+        transfer.export(new, target)
+    assert target.read_bytes() == b"previous export"
 
 
 def test_lone_surrogate_paths_survive_export_and_import(machines, tmp_path):

@@ -7,9 +7,11 @@
 на 127.0.0.1: она отвечает «готово» с первого опроса, поэтому скрипт не ждёт свои 5 с.
 """
 import hashlib
+import errno
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -17,6 +19,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from email import policy
 from email.parser import BytesParser
+from types import SimpleNamespace
 
 import pytest
 
@@ -94,6 +97,24 @@ def test_powershell_parses_script_and_defaults_match_contract():
 
 
 @pytest.mark.integration  # настоящий Python и кодировка трубы: > 1 с под нагрузкой Windows
+def test_python_publication_without_hard_links_preserves_existing_files(tmp_path, monkeypatch):
+    publish = runpy.run_path(str(CLIENT / "studio-video.py"))["publish_new"]
+
+    def unsupported(*_):
+        raise OSError(errno.EOPNOTSUPP, "hard links unsupported")
+
+    monkeypatch.setitem(publish.__globals__, "os", SimpleNamespace(name="posix", link=unsupported, fsync=os.fsync))
+    for extension, content in (("json", b'{"id":"accepted"}'), ("mp4", b"video")):
+        part = tmp_path / "source.part"
+        part.write_bytes(content)
+        target = tmp_path / f"result.{extension}"
+        publish(part, target)
+        part.write_bytes(b"other")
+        with pytest.raises(FileExistsError):
+            publish(part, target)
+        assert target.read_bytes() == content
+
+
 def test_python_help_survives_a_pipe_in_a_non_utf8_encoding():
     """В трубу и файл Python пишет кодировкой локали (Windows — cp1251): «→» справки ронял скрипт."""
     r = subprocess.run([sys.executable, str(SCRIPT.with_suffix(".py")), "--help"], capture_output=True,
@@ -492,6 +513,20 @@ def test_identical_sources_recover_separate_jobs_alongside_stale_partial_file(ru
     assert (tmp_path / rows["b.png"]).read_bytes() == ("mp4-video_%024x" % 2).encode()
     assert blocked.read_bytes() == b"partial bytes"
     assert not list((tmp_path / ".studio-video-pending").glob("*.json"))
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_new_name_with_identical_source_needs_its_own_video(runner, service, tmp_path):
+    fake = service()
+    (tmp_path / "a.png").write_bytes(b"same")
+    # The gateway contract counts Unicode code points, even when UTF-16 uses two code units.
+    (tmp_path / "a.txt").write_text("😀" * 4000, encoding="utf-8")
+    run_script(runner, fake, tmp_path, "-Seed", "42", "-KeepCard")
+    (tmp_path / "b.png").write_bytes(b"same")
+    (tmp_path / "b.txt").write_text("😀" * 4000, encoding="utf-8")
+    run_script(runner, fake, tmp_path, "-Seed", "42", "-KeepCard")
+    assert fake.post_attempts == 2
+    assert [r["image"] for r in manifest_rows(tmp_path)] == ["a.png", "b.png"]
 
 
 @pytest.mark.parametrize("runner", RUNNERS)

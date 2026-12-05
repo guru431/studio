@@ -22,6 +22,7 @@ import security
 import state
 import takeout
 from conftest import T0, add_connection, make_user, signin
+from tools.verify_studio_export import verify
 
 DATA = bytes(range(250)) * 4               # 1000 байт
 ALL = list(takeout.SECTIONS)
@@ -120,12 +121,15 @@ def unzip(z) -> zipfile.ZipFile:
     return zf
 
 
-def test_export_includes_mcp_photo_cards_and_transcript_files_with_their_manifest_entries(studio):
+def test_export_includes_mcp_galleries_and_transcript_files_with_their_manifest_entries(studio):
     uid = make_user(studio, "export-mcp")
     signin(studio, "export-mcp")
     add_connection(studio)
     history(uid, "mcp")
     extra = save(uid, b"text attachment", "text/plain", "notes.txt")
+    source = save(uid, b"source", "image/png", "source.png")
+    mask = save(uid, b"mask", "image/png", "mask.png")
+    video = save(uid, b"video", "video/mp4", "clip.mp4")
     put("INSERT INTO transcript_files VALUES ('mcptr', ?, ?)", uid, extra)
     created = []
     for label, protected in (("visible", 0), ("private", 1), ("trashed", 0)):
@@ -136,21 +140,69 @@ def test_export_includes_mcp_photo_cards_and_transcript_files_with_their_manifes
             " VALUES (?, ?, 'photo', ?, ?, 'image_generate', 'img', ?, ?, '', 'completed')",
             label, uid, sid, label, f"prompt {label}", T0)
         put("INSERT INTO mcp_section_files VALUES (?, ?, ?)", label, uid, mid)
+        if label == "visible":
+            put("UPDATE mcp_section_jobs SET tool = 'image_edit', result = ? WHERE id = ?",
+                json.dumps({"photo": {"source_media_id": source, "mask_media_id": mask}}), label)
+            for item in (source, mask):
+                put("INSERT INTO mcp_section_files VALUES (?, ?, ?)", label, uid, item)
+            put("INSERT INTO mcp_section_jobs(id,user_id,section,server_id,server,tool,model,prompt,created,stamp,status,result)"
+                " VALUES ('clip', ?, 'video', ?, 'visible', 'video_create', 'wan', '', ?, '', 'completed', ?)",
+                uid, sid, T0, json.dumps({"video": {"source_media_id": source}}))
+            put("INSERT INTO mcp_section_files VALUES ('clip', ?, ?)", uid, video)
         created.append(mid)
     put("INSERT INTO mcp_gallery_trash(id, user_id, mcp_job_id, section, media_id, created, deleted)"
         " VALUES (?, ?, 'trashed', 'photo', ?, ?, ?)", created[2], uid, created[2], T0, T0)
-    _, response = download(studio, ["photo", "transcribe"])
+    _, response = download(studio, ["photo", "video", "transcribe"])
     with unzip(response) as archive:
         manifest = json.loads(archive.read("manifest.json"))
         photos = json.loads(archive.read("mcp_photos/0001.json"))
         transcript, = json.loads(archive.read("transcripts/0001.json"))
         assert manifest["counts"]["mcp_photos"] == 1 and manifest["missing"] == []
         photo, = photos
+        clip, = json.loads(archive.read("mcp_videos/0001.json"))
         attachment, = transcript["files"]
         assert photo["id"] == created[0] and archive.read(photo["file"]) == b"visible"
+        assert archive.read(photo["source_file"]) == b"source" and archive.read(photo["mask_file"]) == b"mask"
+        assert clip["file"].endswith(".mp4") and archive.read(clip["file"]) == b"video"
+        assert clip["source_file"] == photo["source_file"] and manifest["counts"]["mcp_videos"] == 1
         assert attachment["name"] == "notes.txt" and archive.read(attachment["file"]) == b"text attachment"
         ids = {file["media_id"] for file in manifest["files"]}
-        assert {extra, created[0]} <= ids and not ids.intersection(created[1:])
+        assert {extra, created[0], source, mask, video} <= ids and not ids.intersection(created[1:])
+        assert sum(file["media_id"] == source for file in manifest["files"]) == 1
+
+
+def test_local_export_verifier_distinguishes_download_damage_and_declared_missing(studio, tmp_path):
+    uid = make_user(studio, "verify-zip")
+    signin(studio, "verify-zip")
+    history(uid, "verify")
+    _, response = download(studio, ["photo"])
+    target = tmp_path / "download.zip"
+    target.write_bytes(response.content)
+    assert verify(target)[0] == 0
+    with unzip(response) as source:
+        manifest = json.loads(source.read("manifest.json"))
+        first = manifest["files"][0]["path"]
+        second = manifest["files"][1]["path"]
+        manifest["missing"].append("declared")
+        with zipfile.ZipFile(target, "w") as damaged:
+            for name in source.namelist():
+                if name == first:
+                    continue
+                if name == second:
+                    data = b"changed"
+                elif name == "manifest.json":
+                    data = json.dumps(manifest)
+                else:
+                    data = source.read(name)
+                damaged.writestr(name, data)
+    code, report = verify(target)
+    assert code == 1
+    assert report["missing_paths"] == [first]
+    assert report["sha256_mismatch"] == [second]
+    assert report["broken_references"] == [{"card": "images/0001.json", "file": first}]
+    assert report["declared_missing"] == ["declared"]
+    target.write_bytes(target.read_bytes()[:-30])
+    assert verify(target) == (2, {"ok": False, "error": "invalid_or_unfinished_zip"})
 
 
 def test_export_name_and_entry_times_follow_the_account_time_zone(studio):
@@ -462,6 +514,33 @@ def drain(uid, token, on_piece=lambda piece: None) -> list:
             on_piece(piece)
         return pieces
     return asyncio.run(go())
+
+
+@pytest.mark.parametrize("reason", ["screen_lock", "expires"])
+@pytest.mark.parametrize("during", ["entry", "file"])
+def test_export_stops_before_emitting_the_next_part(studio, monkeypatch, reason, during):
+    uid = make_user(studio, "cut-off")
+    signin(studio, "cut-off")
+    history(uid, "cut")
+    put("UPDATE users SET screen_lock = 1, screen_lock_sections = '[\"chat\"]' WHERE id = ?", uid)
+    put("UPDATE sessions SET seen = ? WHERE user_id = ?", T0, uid)
+    monkeypatch.setattr(takeout, "CHUNK", 100)
+    token = prepare(studio, ["photo"]).json()["id"]
+    stopped_after = []
+
+    def update(piece):
+        if not stopped_after and (piece == DATA[:100] if during == "file" else b"README.txt" in piece):
+            if reason == "screen_lock":
+                put("UPDATE sessions SET seen = NULL WHERE user_id = ?", uid)
+            else:
+                put("UPDATE sessions SET expires = ? WHERE user_id = ?", T0, uid)
+            stopped_after.append(piece)
+
+    chunks = drain(uid, token, update)
+    assert stopped_after and chunks[-1] is stopped_after[0]
+    with pytest.raises(zipfile.BadZipFile):
+        zipfile.ZipFile(io.BytesIO(b"".join(chunks)))
+    assert uid not in takeout.RUNNING
 
 
 def test_export_builds_json_off_the_event_loop(studio, monkeypatch):

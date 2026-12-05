@@ -25,7 +25,7 @@ def require_media(uid: int, media_id: str) -> None:
 
 def session(digest: str):
     return state.DB.execute(
-        "SELECT u.screen_lock, u.screen_lock_sections, u.screen_lock_timeout, s.seen"
+        "SELECT u.screen_lock, u.screen_lock_sections, u.screen_lock_timeout, u.disabled, s.seen, s.expires, s.user_id"
         " FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.digest = ?", (digest,)).fetchone()
 
 

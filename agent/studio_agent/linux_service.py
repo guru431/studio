@@ -16,6 +16,8 @@ from .linux_autostart import switch_current
 
 _handover = None
 _next_release = None
+CORE_START_SEC = 90
+HANDOVER_SEC = CORE_START_SEC + 5
 
 
 def schedule_update(stage: Path) -> None:
@@ -70,9 +72,21 @@ def _run_release(repo, previous, h):
         except OSError:
             return "failed", ""
         writer.close()
-        if reader.recv(32) != b"ready":
-            child.wait()
+        reader.settimeout(HANDOVER_SEC)
+        try:
+            ready = reader.recv(32) == b"ready"
+        except OSError:
+            ready = False
+        if not ready:
+            if child.poll() is None:
+                child.terminate()
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
             return "failed", ""
+        reader.settimeout(None)
         try:
             if previous is not None:
                 switch_current(host.install_home(), repo, previous)
@@ -113,7 +127,7 @@ def serve(h: Path) -> int:
         try:
             with linux_menu.listener(h) as server:
                 ctrl.start()
-                deadline = time.monotonic() + 90
+                deadline = time.monotonic() + CORE_START_SEC
                 while not ctrl._built.is_set():
                     if not ctrl._thread.is_alive() or time.monotonic() >= deadline:
                         return 1

@@ -312,7 +312,12 @@ def test_project_owner_can_share_and_viewer_can_read_the_project(browser, cdp_pr
                 .map(selector => Boolean(document.querySelector(selector).getClientRects().length))"""),
             ("click", "#chat-project-chat"),
             ("click", f".chat-item[data-chat='{cid}'] .chat-link"),
-            ("wait", "document.querySelector('#chat-project-dialog-reader[open] h2')?.textContent === 'Общий чат'")],
+             ("wait", "document.querySelector('#chat-project-dialog-reader[open] h2')?.textContent === 'Общий чат'"),
+             ("click", "#chat-project-dialog-reader .dialog-close"),
+             ("click", "#chat-project-leave"),
+             ("wait", "document.querySelector('#chat-project-leave-dialog[open]')?.textContent.includes('Без проекта')"),
+             ("click", "#chat-project-leave-dialog .btn-danger"),
+             ("wait", f"location.hash.startsWith('#/chat?p=inbox-') && !document.querySelector('.project-list li[data-pid={pid}]')")],
             width=320, mobile=True)
     assert not result.get("failed"), (result.get("failed"), result.get("where"), result.get("log"))
     assert result["values"]["files"] == [False, False, False, False, True, True]

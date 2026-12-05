@@ -167,6 +167,7 @@ KINDS: dict[str, Kind] = {
     "transcripts": Kind("transcripts", "transcribe", transcripts.purge, lambda row: _head(row["name"]),
                         "SELECT source_media_id FROM transcripts WHERE id = :id"
                         " UNION SELECT result_media_id FROM transcripts WHERE id = :id"
+                        " UNION SELECT listen_media_id FROM transcripts WHERE id = :id"
                         " UNION SELECT media_id FROM transcript_files WHERE transcript_id = :id",
                         search="transcribe", fallback="Запись"),
     # скан, что ушёл в корзину со своим переводом, — часть строки перевода: объём — в ней, «Вернуть» перевода

@@ -157,24 +157,29 @@ async function shell(reason, fallback) {
 
 /** Системный лист «Поделиться» (share_target манифеста): POST RECEIVE с файлами, текстом и ссылкой до сервера не идёт —
  * принятое ложится в кэш RECEIVED (прежнее непринятое заменяет), окно уходит на `/`. Студия спросит раздел при запуске,
- * в том числе после входа (share-target.js). Кривая форма — студия просто откроется. */
+ * в том числе после входа (share-target.js). Фрагмент адреса связывает окно с результатом этой передачи. */
 async function receive(request) {
+  let transfer = 'failed';
   try {
     const form = await request.formData();
     const value = (name) => (typeof form.get(name) === 'string' ? form.get(name) : '');
     const incoming = form.getAll('files').filter((f) => typeof f === 'object' && f && f.size > 0);
     const files = incoming.slice(0, RECEIVED_FILES);
-    receiving = receiving.then(() => saveReceived(files, { title: value('title'), text: value('text'),
-      url: value('url'), total: incoming.length })).catch(() => {});
-    await receiving;
+    const description = { title: value('title'), text: value('text'), url: value('url'), total: incoming.length };
+    if (files.length || [description.title, description.text, description.url].some((text) => text.trim())) {
+      const saved = receiving.then(() => saveReceived(files, description));
+      receiving = saved.catch(() => {});
+      transfer = await saved;
+    }
   } catch {
-    // ничего не принято: студия откроется как обычно
+    // В адресе остаётся результат именно этой попытки.
   }
-  return Response.redirect(new URL('/', self.location.origin).href, 303);
+  return Response.redirect(new URL(`/#/chat?received=${transfer}`, self.location.origin).href, 303);
 }
 
 async function saveReceived(files, description) {
-  const name = `${RECEIVED}-${crypto.randomUUID()}`;
+  const id = crypto.randomUUID();
+  const name = `${RECEIVED}-${id}`;
   const previous = (await caches.keys()).filter((key) => key === RECEIVED || key.startsWith(`${RECEIVED}-`));
   const cache = await caches.open(name);
   try {
@@ -186,7 +191,8 @@ async function saveReceived(files, description) {
     await caches.delete(name);
     throw error;
   }
-  await Promise.all(previous.map((key) => caches.delete(key)));
+  await Promise.allSettled(previous.map((key) => caches.delete(key)));
+  return id;
 }
 
 self.addEventListener('fetch', (event) => {

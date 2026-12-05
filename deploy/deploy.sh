@@ -62,6 +62,7 @@ for arg in "$@"; do
         *) die "неизвестный аргумент: $arg (есть --new-secret, --create-admin, --prepare-only, --refresh-base)" ;;
     esac
 done
+if [ "$PREPARE" = 1 ] && [ "$CREATE_ADMIN" = 1 ]; then die '--prepare-only cannot be combined with --create-admin'; fi
 if [ "$PREPARE" = 1 ] && [ "$RUNTIME" != docker ]; then die '--prepare-only requires Docker'; fi
 if [ "$REFRESH_BASE" = 1 ] && [ "$RUNTIME" != docker ]; then die '--refresh-base requires Docker'; fi
 if [ "$CREATE_ADMIN" = 1 ]; then
