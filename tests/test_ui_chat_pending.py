@@ -67,7 +67,8 @@ def test_confirm_card_refuse_continues_and_run_calls_once(browser, live, width):
     login, name, path = f"confirm-{width}", f"Подтверждение {width}", f"/mcp-confirm-{width}"
     calls = server(live, path, tools=[tool("lookup"), tool("translate", _meta={"studio/confirm": True})])
     client = admin_client(live)
-    response = client.post("/api/admin/shared/mcp", json={"name": name, "url": HOST + path, "token": MCP_KEY})
+    response = client.post("/api/admin/shared/mcp", json={"name": name, "url": HOST + path, "token": MCP_KEY,
+                                                          "dialog_default": True})
     assert response.status_code == 201, response.text
     sid = response.json()["id"]
     translate = mcp_client.tool_name(name, "translate")
