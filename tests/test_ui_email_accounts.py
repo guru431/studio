@@ -2,7 +2,6 @@
 import json
 import re
 from dataclasses import replace
-from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -14,7 +13,7 @@ import account_mail
 import db
 import site_https
 import state
-from live_app import start_live_app
+from live_app import localhost_tls, start_live_app
 
 pw = pytest.importorskip("playwright.sync_api")
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
@@ -22,24 +21,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
 
 @pytest.fixture(scope="module")
 def live(tmp_path_factory):
-    from cryptography import x509
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
-    from cryptography.x509.oid import NameOID
-
     root = tmp_path_factory.mktemp("email-live")
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
-    certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
-                   .serial_number(1).not_valid_before(datetime(2020, 1, 1, tzinfo=timezone.utc))
-                   .not_valid_after(datetime(2040, 1, 1, tzinfo=timezone.utc))
-                   .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
-                   .sign(key, hashes.SHA256()))
-    certfile, keyfile = root / "localhost.crt", root / "localhost.key"
-    certfile.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
-    keyfile.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                         serialization.NoEncryption()))
-    app = start_live_app(root, tls=(certfile, keyfile))
+    app = start_live_app(root, tls=localhost_tls(root))
     yield app
     app.stop()
 

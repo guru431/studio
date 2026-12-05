@@ -1,0 +1,375 @@
+import json
+import sys
+
+import pytest
+
+from project_chat_challenges import NAMES, build_challenge, check_download
+from tools import project_chat_matrix as matrix
+from tools.project_chat_provider import Binding, artifacts, load_adapter, sse_data
+from tools.project_chat_provider import main as provider_main
+
+
+@pytest.mark.integration
+def test_stdio_mcp_uses_real_pipes_and_only_registered_environment(tmp_path, monkeypatch):
+    server = tmp_path / "stdio_server.py"
+    server.write_text(
+        """import json, os, sys
+def send(obj):
+    print(json.dumps(dict(jsonrpc="2.0", **obj)), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request:
+        continue
+    rpc = request["method"]
+    if rpc == "initialize":
+        result = {"protocolVersion": request["params"]["protocolVersion"]}
+    elif rpc == "tools/list":
+        send({"method":"notifications/message", "params":{"data":"ready"}})
+        send({"method":"ping","id":"server-ping"})
+        assert json.loads(sys.stdin.readline()) == {"jsonrpc":"2.0","id":"server-ping","result":{}}
+        result = {"tools":[{"name":"models_list"},{"name":"inspect_revision"}]}
+    elif request["params"]["name"] == "models_list":
+        result = {"structuredContent":{"data":[{"id":"local","mode":"chat","context_length":8192}]}}
+    else:
+        assert request["params"]["name"] == "inspect_revision"
+        result = {"structuredContent":{"rev":os.environ["EVAL_REV"],"scoped":"EVAL_UNRELATED" not in os.environ}}
+    send({"id":request["id"], "result":result})
+""",
+        encoding="utf-8",
+    )
+    registration = tmp_path / "registration.json"
+    registration.write_text(
+        json.dumps({"command": sys.executable, "args": [str(server)], "env_names": ["EVAL_REV"]})
+    )
+    suite = tmp_path / "probe.py"
+    suite.write_text(
+        "def check(adapter, link, cell, directory, record):\n"
+        "    return {'scoped-revision': adapter.call('inspect_revision', {}) == "
+        "{'rev': 'v2', 'scoped': True}}\nCASES = {'revision': check}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("EVAL_STDIO", str(registration))
+    monkeypatch.setenv("EVAL_REV", "v2")
+    monkeypatch.setenv("EVAL_UNRELATED", "must-not-reach-child")
+    entries = matrix.inventory(
+        [
+            dict(
+                server="local",
+                id="pipes",
+                layer="provider",
+                transport="mcp",
+                stdio_env="EVAL_STDIO",
+                models=["local"],
+                suite=str(suite),
+                cases=["revision"],
+            )
+        ]
+    )
+    assert matrix.run_matrix(entries, ["revision"], tmp_path, {"local": False}, ["boundary"])
+    (cell,) = json.loads((tmp_path / "matrix.json").read_text())["cells"]
+    assert cell["status"] == "pass" and cell["checks"] == {"scoped-revision": True}
+    assert cell["protocol"] == "stdio" and set(cell["advertised_tools"]) == {
+        "models_list",
+        "inspect_revision",
+    }
+    assert cell["tool_calls"] == {"inspect_revision": {"attempted": 1, "succeeded": 1}}
+    entries[0]["models"] = ["(service)"]
+    cells, _ = matrix.plan_matrix(
+        entries, ["revision"], tmp_path, {"local": False}, ["boundary", "stress", "native"]
+    )
+    assert [(c["profile"], c["load"], c["status"]) for c in cells] == [("service", {}, "queued")]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_extended_oracles_reject_stale_rows_and_unapproved_codes(name):
+    case = build_challenge(name, 41, 3, 7)
+    table = "\n".join("\t".join(row) for row in [case.columns, *case.rows]).encode()
+    assert check_download(case, "plan.tsv", table)
+    assert not check_download(case, "plan.tsv", table + b"\nwrong\t0")
+    audit = "\n".join(json.dumps(row) for row in case.audit).encode()
+    assert check_download(case, "audit.jsonl", audit)
+    assert not check_download(case, "audit.jsonl", audit.replace(case.codes[0].encode(), b"draft"))
+    assert all(f"{code};2;approved;" in packet for code, packet in zip(case.codes, case.packets, strict=True))
+
+
+def test_any_server_may_register_multiple_independent_endpoints(tmp_path, monkeypatch):
+    monkeypatch.delenv("EVAL_TEST_KEY", raising=False)
+    base = dict(
+        server="fourth",
+        kind="openai",
+        transport="api",
+        url_env="EVAL_TEST_URL",
+        token_env="EVAL_TEST_KEY",
+        models=["same-model"],
+    )
+    entries = matrix.inventory([dict(base, id="one"), dict(base, id="two")])
+    assert not matrix.run_matrix(entries, ["catalog"], tmp_path, {"fourth": True}, ["boundary"])
+    cells = json.loads((tmp_path / "matrix.json").read_text())["cells"]
+    assert [c["status"] for c in cells] == ["blocked"] * 3
+    assert {c["endpoint"] for c in cells} == {"one", "two", ""}
+    assert all("EVAL_TEST_KEY" in c["detail"] for c in cells if c["transport"] == "api")
+    with pytest.raises(ValueError):
+        matrix.inventory([dict(base, id="one", token="literal-secret")])
+    huge = matrix.workload("native", 1_048_576)
+    assert huge["max_tokens"] == 8192 and huge["records"] <= 1600 and huge["batches"] > 20
+
+
+class FixtureHTTP:
+    def __init__(self):
+        self.headers, self.calls = {}, []
+
+    def record(self, *args, **kw):
+        pass
+
+    def request(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        if path:
+            return (
+                {"catalog": [{"name": "unusual"}]} if method == "GET" else {"answer": [{"value": "done"}]}
+            ), {}
+        rpc, params = body["method"], body.get("params", {})
+        if rpc == "notifications/initialized":
+            return {}, {}
+        if rpc == "initialize":
+            data = {"protocolVersion": "2025-06-18"}
+        elif rpc == "tools/list":
+            data = {"tools": [{"name": "my_models"}, {"name": "my_generate"}]}
+        else:
+            value = (
+                {"catalog": [{"name": "unusual"}]}
+                if params["name"] == "my_models"
+                else {"answer": [{"value": "done"}]}
+            )
+            data = {"structuredContent": value}
+        return {"jsonrpc": "2.0", "id": body["id"], "result": data}, {}
+
+
+def test_resource_only_mcp_discovery_reads_all_advertised_pages_without_a_model():
+    from tools.project_chat_mcp_contracts import discovery
+
+    link = FixtureHTTP()
+    methods = []
+
+    def request(method, path, body):
+        rpc, params = body["method"], body.get("params", {})
+        methods.append(rpc)
+        if rpc == "notifications/initialized":
+            return {}, {}
+        if rpc == "initialize":
+            value = {"protocolVersion": "2025-06-18", "capabilities": {"resources": {}, "prompts": {}}}
+        elif rpc == "resources/list":
+            value = (
+                {"resources": [{"uri": "example://first"}], "nextCursor": "next"}
+                if not params
+                else {"resources": [{"uri": "example://last"}]}
+            )
+        else:
+            assert rpc == "prompts/list"
+            value = {"prompts": []}
+        return {"jsonrpc": "2.0", "id": body["id"], "result": value}, {}
+
+    link.request = request
+    adapter = load_adapter("mcp", link)
+    assert all(discovery(adapter, link, {}, None, link.record).values())
+    assert methods == [
+        "initialize",
+        "notifications/initialized",
+        "resources/list",
+        "resources/list",
+        "prompts/list",
+    ]
+
+
+@pytest.mark.parametrize("transport", ["api", "mcp"])
+def test_declarative_adapters_use_actual_custom_operations_and_nested_fields(transport):
+    http = FixtureHTTP()
+    binding = Binding(
+        http,
+        dict(
+            transport=transport,
+            catalog={
+                "path": "/engines",
+                "method": "GET",
+                "tool": "my_models",
+                "items": ["catalog"],
+                "fields": {"id": ["name"]},
+            },
+            completion={
+                "tool": "my_generate",
+                "path": "/generate",
+                "text": ["answer", 0, "value"],
+                "arguments": {"engine": "$model", "history": "$messages", "limit": "$budget"},
+            },
+        ),
+    )
+    assert binding.models() == [{"id": "unusual"}]
+    messages = [{"role": "user", "content": "test"}]
+    assert binding.ask("unusual", messages, 8192) == ("done", None, {})
+    last = http.calls[-1][2]
+    args = last if transport == "api" else last["params"]["arguments"]
+    assert args == {"engine": "unusual", "history": messages, "limit": 8192}
+    binding.close()
+
+
+def test_incomplete_or_unrequested_provider_artifacts_never_become_files():
+    assert artifacts('~~~studio file="audit.jsonl"\n{}\n~~~\n```plan.tsv\na\tb\n```') == {
+        "audit.jsonl": b"{}\n",
+        "plan.tsv": b"a\tb\n",
+    }
+    assert artifacts("### **plan.tsv**\n\n```tsv\na\tb\n```") == {"plan.tsv": b"a\tb\n"}
+    assert artifacts("```tsv plan.tsv\na\tb\n") == {}
+    assert artifacts("```txt ../outside.txt\nsample\n```\n```jsonl audit.jsonl\n{}\n```") == {
+        "audit.jsonl": b"{}\n"
+    }
+
+
+def test_matrix_lock_survives_reopen_and_excludes_a_second_writer(tmp_path):
+    with matrix.writer_lock(tmp_path):
+        with pytest.raises(RuntimeError, match="owns this run"):
+            with matrix.writer_lock(tmp_path):
+                pytest.fail("another writer acquired the lock")
+    with matrix.writer_lock(tmp_path):
+        assert (tmp_path / ".writer.lock").is_file()
+
+
+def test_resume_preserves_completed_cells_and_retries_only_requested_failures(tmp_path, monkeypatch):
+    entry = {
+        "server": "fourth",
+        "id": "one",
+        "transport": "api",
+        "url_env": "TEST_MATRIX_URL",
+        "token_env": "TEST_MATRIX_TOKEN",
+        "models": ["local"],
+    }
+    monkeypatch.setenv("TEST_MATRIX_URL", "http://127.0.0.1:8000/v1")
+    monkeypatch.setenv("TEST_MATRIX_TOKEN", "fixture")
+    monkeypatch.setattr(matrix, "discover", lambda *args: {"local": 16384})
+
+    def run(directory, cell, *_):
+        path = directory / (cell["case"] + ".log")
+        path.write_text("test", encoding="utf-8")
+        return {"status": "pass" if cell["case"] == "stock" else "fail", "report": path.name}
+
+    monkeypatch.setattr(matrix, "execute_cell", run)
+    args = ([entry], ["stock", "rooms"], tmp_path, {"fourth": False}, ["boundary"])
+    assert not matrix.run_matrix(*args)
+    before = json.loads((tmp_path / "matrix.json").read_text())["cells"]
+    _, jobs = matrix.plan_matrix(*args, previous=before, retry=False)
+    assert not jobs
+    _, jobs = matrix.plan_matrix(*args, previous=before, retry=True)
+    assert [item[0]["case"] for item in jobs["fourth"]] == ["rooms"]
+    monkeypatch.setenv("TEST_MATRIX_URL", "http://127.0.0.1:8001/v1")
+    _, jobs = matrix.plan_matrix(*args, previous=before, retry=False)
+    assert len(jobs["fourth"]) == 2
+
+
+def test_custom_service_suite_can_test_a_non_chat_operation_without_catalog(tmp_path, monkeypatch):
+    import sys
+
+    adapter = tmp_path / "service_adapter.py"
+    adapter.write_text(
+        "class Adapter:\n    def __init__(self,http): pass\n    def close(self): pass\n"
+        "    def probe(self): return [0.25, 0.75]\n",
+        encoding="utf-8",
+    )
+    suite = tmp_path / "contracts.py"
+    suite.write_text(
+        "def check(adapter,http,cell,directory,record):\n"
+        "    v=adapter.probe(); record('embedding',dimensions=len(v))\n"
+        "    return {'dimension':len(v)==2}\nCASES={'vector':check}\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "out"
+    monkeypatch.setenv("STUDIO_EVAL_GATEWAY", "http://127.0.0.1:8000")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "eval",
+            "--adapter",
+            str(adapter),
+            "--suite",
+            str(suite),
+            "--cases",
+            "vector",
+            "--server",
+            "other",
+            "--endpoint",
+            "vectors",
+            "--transport",
+            "api",
+            "--output",
+            str(out),
+        ],
+    )
+    assert provider_main() == 0
+    row = json.loads((out / "matrix.json").read_text())[0]
+    assert row["model"] == "(service)" and row["checks"] == {"dimension": True}
+
+
+@pytest.mark.parametrize(
+    ("adapter_name", "path", "response"),
+    [
+        (
+            "messages",
+            "/messages",
+            {
+                "content": [{"type": "thinking", "thinking": "private"}, {"type": "text", "text": "ok"}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 11},
+            },
+        ),
+        (
+            "responses",
+            "/responses",
+            {
+                "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}],
+                "status": "completed",
+                "usage": {"input_tokens": 11},
+            },
+        ),
+        (
+            "completions",
+            "/completions",
+            {"choices": [{"text": "ok", "finish_reason": "stop"}], "usage": {"prompt_tokens": 11}},
+        ),
+        (
+            "ollama",
+            "/api/chat",
+            {"message": {"content": "ok"}, "done_reason": "stop", "prompt_eval_count": 11, "eval_count": 1},
+        ),
+    ],
+)
+def test_native_wires_preserve_history_system_and_output_budget(adapter_name, path, response):
+    http = FixtureHTTP()
+
+    def request(method, p, body=None):
+        http.calls.append((method, p, body))
+        return response, {}
+
+    http.request = request
+    adapter = load_adapter(adapter_name, http)
+    history = [{"role": "system", "content": "project"}, {"role": "user", "content": "question"}]
+    text, ending, usage = adapter.ask("model", history, 8192)
+    method, actual_path, body = http.calls[-1]
+    assert (method, actual_path, text) == ("POST", path, "ok") and ending and 11 in usage.values()
+    assert "project" in json.dumps(body) and "question" in json.dumps(body) and "8192" in json.dumps(body)
+    if adapter_name == "messages":
+        assert body["system"] == "project" and body["messages"] == history[1:]
+    if adapter_name == "responses":
+        assert body["store"] is False
+
+
+def test_event_decoder_handles_multiline_data_notifications_and_keepalive():
+    raw = [
+        b": ping\r\n",
+        b"\r\n",
+        b"event: message\r\n",
+        b'data: {"id": 2,\r\n',
+        b'data: "result": {}}\r\n',
+        b"\r\n",
+        b"data: [DONE]\n",
+        b"\n",
+    ]
+    first, done = sse_data(raw)
+    assert json.loads(first) == {"id": 2, "result": {}} and done == "[DONE]"
