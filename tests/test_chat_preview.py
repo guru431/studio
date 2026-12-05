@@ -5,6 +5,7 @@ import logging
 import zipfile
 
 import chat_exports
+import chat_artifacts
 import chat_preview
 import office_preview
 import state
@@ -163,6 +164,18 @@ def test_project_saves_explicit_file_attributes_and_requested_bare_filenames(stu
     for name, body in (("plan.tsv", "item\tunits"), ("audit.jsonl", '{"revision":2}')):
         got = studio.c.get(f"/api/chats/{cid}/attachments/{saved[name]['id']}/preview")
         assert got.json()["text"].strip() == body
+
+
+def test_repeated_first_line_filename_convention_preserves_explicit_file_content():
+    first = "```tsv\nplan.tsv\nsku\tprice\n```"
+    second = "```jsonl\naudit.jsonl\n{}\n```"
+    requested = "Сдай plan.tsv и audit.jsonl."
+    assert chat_artifacts.collect(first, requested) == []
+    assert chat_artifacts.collect(first + "\n" + second, "Сдай только plan.tsv.") == []
+    assert [(n, b) for n, _, b in chat_artifacts.collect(first + "\n" + second, requested)] == [
+        ("plan.tsv", b"sku\tprice\n"), ("audit.jsonl", b"{}\n")]
+    explicit = "```tsv plan.tsv\nplan.tsv\noriginal\n```"
+    assert chat_artifacts.collect(explicit + "\n" + first + "\n" + second, requested)[0][2] == b"plan.tsv\noriginal\n"
 
 
 def test_project_search_locates_an_office_file_and_previews_all_pages(studio, monkeypatch):
