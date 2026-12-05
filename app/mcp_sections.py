@@ -583,6 +583,7 @@ async def ask_chat(uid, sid, model, messages, *, target, tool, options, continui
             overrides["reasoning_effort"] = "none"
     check_bounds(tool, overrides)
     session = mcp.Session(item, uid=uid)
+    job_id = None
     try:
         await session.initialize()
         require_chat_policy()
@@ -601,6 +602,7 @@ async def ask_chat(uid, sid, model, messages, *, target, tool, options, continui
         while True:
             status = (await call(session, "job_status", args)).get("structuredContent")
             if isinstance(status, dict) and status.get("status") == "completed":
+                job_id = None
                 reply = (await call(session, "job_result", args)).get("structuredContent")
                 value = reply.get("result") if isinstance(reply, dict) else None
                 return chat_reply(value) if isinstance(value, dict) else ("", None, {}, {})
@@ -609,6 +611,21 @@ async def ask_chat(uid, sid, model, messages, *, target, tool, options, continui
                 words = clean_text(error.get("message"), 600) if isinstance(error, dict) else ""
                 raise mcp.refused(words or "Не удалось получить ответ модели MCP")
             await asyncio.sleep(2)
+    except asyncio.CancelledError:
+        # A closed SSE reader leaves the server task running. Only cancellation of the task itself
+        # reaches this branch. Never guess a job ID or send it to a changed connector.
+        if isinstance(job_id, str) and JOB_ID.fullmatch(job_id):
+            try:
+                async with asyncio.timeout(DISCOVERY_TIMEOUT):
+                    current = mcp.row(uid, sid)
+                    if (current["enabled"] and target == (current["url"], mcp_sources.stamp(current["secret_enc"]))
+                            and access.tool_allowed(uid, sid, "job_cancel")):
+                        catalog = await mcp_sources.catalog(session, DISCOVERY_TIMEOUT)
+                        if any(t.get("name") == "job_cancel" for t in catalog.tools):
+                            await call(session, "job_cancel", {"job_id": job_id}, timeout=DISCOVERY_TIMEOUT)
+            except (HTTPException, TimeoutError):
+                pass  # The backend may already be executing a non-cancellable request.
+        raise
     finally:
         await session.close()
 
