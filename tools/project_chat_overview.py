@@ -1,0 +1,229 @@
+"""Merge local evidence from provider runs, isolated Studio instances and matrices. No network access."""
+
+import argparse
+import html
+import json
+import os
+import time
+from collections import Counter
+from pathlib import Path
+
+
+def collect(directory):
+    source = directory / "matrix.json"
+    if source.is_file():
+        value = json.loads(source.read_text(encoding="utf-8"))
+        rows = value if isinstance(value, list) else value["cells"]
+    elif (directory / "result.json").is_file():
+        data = json.loads((directory / "result.json").read_text(encoding="utf-8"))
+        if not data["completed"]:
+            state = "error" if (directory / "report.html").is_file() else "running"
+        elif not data["passed"]:
+            state = "fail"
+        else:
+            state = "limited" if data.get("coverage_gaps") else "pass"
+        rows = [{**data, "layer": "studio", "status": data.get("outcome", state)}]
+    else:
+        for child in sorted(directory.iterdir()):
+            if not child.name.startswith(".") and child.is_dir() and not child.is_symlink():
+                yield from collect(child)
+        return
+    for row in rows:
+        row = dict(row)
+        row.setdefault("layer", "studio")
+        base = (directory / row.get("evidence", "")).resolve()
+        if not base.is_relative_to(directory.resolve()):
+            raise ValueError("evidence outside run directory")
+        path = directory / row["report"] if row.get("report") else base / "report.html"
+        if not path.resolve().is_relative_to(directory.resolve()):
+            raise ValueError("report outside run directory")
+        if not path.is_file():
+            path = base / "events.jsonl" if (base / "events.jsonl").is_file() else source
+        if row.get("case") == "native-context" and path.name == "events.jsonl":
+            with path.open(encoding="utf-8") as trace:
+                for line in trace:
+                    if line.startswith('{"event": "occupancy"'):
+                        metric = json.loads(line)
+                        row["input_tokens"] = metric["input_tokens"]
+                        row["declared_window"] = metric["declared_window"]
+        yield row, path
+
+
+def render(runs, directory):
+    cells = []
+    for root in runs:
+        for row, path in collect(root.resolve()):
+            row["run"] = root.name
+            row["report"] = Path(os.path.relpath(path, directory)).as_posix()
+            cells.append(row)
+    if not cells:
+        raise ValueError("no runs to compare")
+    labels = (
+        "run",
+        "server",
+        "endpoint",
+        "layer",
+        "transport",
+        "model",
+        "profile",
+        "case",
+        "status",
+        "stage",
+        "seconds",
+        "input_tokens",
+    )
+    counts = Counter(c["status"] for c in cells)
+    stats = " · ".join(f"{html.escape(state)} {count}" for state, count in sorted(counts.items()))
+    coverage = {}
+    for cell in cells:
+        key = (cell.get("server", ""), cell.get("transport", ""), cell.get("layer", "studio"))
+        coverage.setdefault(key, Counter())[cell["status"]] += 1
+    parts = [
+        '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+        "<title>Испытания моделей</title><style>body{font:15px system-ui;margin:1.5em}th,td{padding:.35em .6em;"
+        "border:1px solid #bbb;text-align:left}table{border-collapse:collapse}input{font:inherit;margin:0 0 1em}</style>"
+        f"<h1>Испытания моделей</h1><p>Ячейки серий, включая повторы: {len(cells)}. {stats}</p>"
+        "<table><thead><tr><th>Сервер<th>Транспорт<th>Уровень<th>Завершено сценариев"
+        "<th>Прошли все проверки<th>Прерваны с ошибкой<th>Ожидают или выполняются<th>Без доступа</tr></thead><tbody>"
+    ]
+    for (server, transport, layer), states in sorted(coverage.items()):
+        values = [
+            server,
+            transport,
+            layer,
+            states["pass"] + states["fail"] + states["limited"],
+            states["pass"],
+            states["error"],
+            states["queued"] + states["running"],
+            states["blocked"],
+        ]
+        parts.append("<tr>" + "".join("<td>" + html.escape(str(v)) + "</td>" for v in values) + "</tr>")
+    parts.append("</tbody></table>")
+    operations = {}
+    for cell in cells:
+        if not any(k in cell for k in ("advertised_tools", "tool_calls", "http_operations")):
+            continue
+        endpoint = tuple(str(cell.get(k, "")) for k in ("server", "endpoint", "transport", "layer"))
+        tools_seen, calls, routes = operations.setdefault(endpoint, (set(), {}, {}))
+        tools_seen.update(cell.get("advertised_tools", []))
+        for field, counts in (("tool_calls", calls), ("http_operations", routes)):
+            for name, results in cell.get(field, {}).items():
+                counts.setdefault(name, Counter()).update(results)
+    if operations:
+        parts.append("<h2>Покрытие операций</h2>")
+    for endpoint, (advertised, calls, routes) in sorted(operations.items()):
+        reached = {name for name, counts in calls.items() if counts["succeeded"]}
+        total = (
+            f" · успешный вызов {len(reached & advertised)} из {len(advertised)} объявленных инструментов"
+            if advertised
+            else ""
+        )
+        parts.append("<details><summary>" + html.escape(" · ".join(endpoint) + total) + "</summary><ul>")
+        for name in sorted(advertised | calls.keys()):
+            counts = calls.get(name, {})
+            parts.append(
+                "<li>" + html.escape(name) + f" · попыток {counts.get('attempted', 0)}, "
+                f"успешных ответов {counts.get('succeeded', 0)}, отказов инструмента {counts.get('failed', 0)}</li>"
+            )
+        for path, codes in sorted(routes.items()):
+            parts.append(
+                "<li>"
+                + html.escape(path)
+                + " · "
+                + html.escape(", ".join(f"HTTP {code} × {count}" for code, count in sorted(codes.items())))
+                + "</li>"
+            )
+        parts.append("</ul></details>")
+    parts.append(
+        '<h2>Сценарии</h2><label>Фильтр <input id="q" type="search"></label><table id="cases"><thead><tr>'
+    )
+    parts.extend(
+        "<th>" + label + "</th>"
+        for label in (
+            "Серия",
+            "Сервер",
+            "Подключение",
+            "Уровень",
+            "Транспорт",
+            "Модель",
+            "Нагрузка",
+            "Задание",
+            "Состояние",
+            "Этап",
+            "Секунды",
+            "Ввод в проверке окна",
+            "Подробности",
+        )
+    )
+    parts.append("</tr></thead><tbody>")
+    for row in cells:
+        reason = (
+            row.get("detail")
+            or row.get("error")
+            or ", ".join(k for k, v in row.get("checks", {}).items() if not v)
+        )
+        parts.append(
+            "<tr>"
+            + "".join("<td>" + html.escape(str(row.get(k, ""))) + "</td>" for k in labels)
+            + '<td><a href="'
+            + html.escape(row["report"], quote=True)
+            + '">Ход</a> '
+            + html.escape(reason)
+            + "</td></tr>"
+        )
+    parts.append(
+        '</tbody></table><script>document.getElementById("q").oninput=e=>{const q=e.target.value.toLowerCase();'
+        'for(const row of document.querySelectorAll("#cases tbody tr"))row.hidden=!row.textContent.toLowerCase().includes(q)'
+        "}</script></html>"
+    )
+    for name, value in (
+        ("index.html", "\n".join(parts)),
+        ("overview.json", json.dumps(cells, ensure_ascii=False, indent=2)),
+    ):
+        tmp = directory / (name + ".tmp")
+        tmp.write_text(value, encoding="utf-8")
+        tmp.replace(directory / name)
+    return cells
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("runs", type=Path, nargs="*")
+    parser.add_argument(
+        "--runs-file", type=Path, help="JSON list of series directories relative to this file"
+    )
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--watch", type=int, metavar="SECONDS", help="refresh until all registered cells are terminal"
+    )
+    args = parser.parse_args()
+    if args.watch is not None and args.watch < 1:
+        parser.error("watch interval must be positive")
+    directory = args.output.resolve()
+    if not args.runs and not args.runs_file:
+        parser.error("provide runs or --runs-file")
+    directory.mkdir(parents=True, exist_ok=True)
+    print(directory / "index.html", flush=True)
+    while True:
+        runs = list(args.runs)
+        if args.runs_file:
+            runs.extend(
+                args.runs_file.parent / name
+                for name in json.loads(args.runs_file.read_text(encoding="utf-8-sig"))
+            )
+        if directory in {root.resolve() for root in runs}:
+            parser.error("use a separate directory for the combined report")
+        try:
+            cells = render(list(dict.fromkeys(runs)), directory)
+        except (FileNotFoundError, json.JSONDecodeError):
+            if not args.watch:
+                raise
+            time.sleep(args.watch)
+            continue
+        if not args.watch or not any(c["status"] in ("running", "queued") for c in cells):
+            return
+        time.sleep(args.watch)
+
+
+if __name__ == "__main__":
+    main()

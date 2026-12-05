@@ -2,7 +2,8 @@
 
 Короткая сводка и правила — [CLAUDE.md](../../CLAUDE.md#тесты); здесь — полный текст.
 
-Длинные проектные чаты, приёмка следующей локальной модели и разбор ошибок по ходам — [стенд и команды запуска](../project-chat-eval.md).
+Длинные проектные чаты, испытания API и MCP на разных серверах, пользовательские адаптеры и разбор по ходам —
+[матрица и команды запуска](../project-chat-matrix.md), [контрольные задания](../project-chat-eval.md).
 
 s06: `.venv/Scripts/python -m pytest -q -n0 tests/test_s06.py tests/test_foundation.py tests/test_connections.py tests/test_sections.py tests/test_speech.py tests/test_ocr.py`;
 настройки 320/1280: `.venv/Scripts/python -m pytest -q -n0 -m integration tests/test_ui_s06.py`.

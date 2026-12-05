@@ -1,0 +1,116 @@
+{
+  "required_servers": [
+    "srvllm",
+    "s06",
+    "spark"
+  ],
+  "endpoints": [
+    {
+      "server": "srvllm",
+      "transport": "api",
+      "id": "gateway",
+      "kind": "srvllm",
+      "url_env": "EVAL_SRVLLM_API",
+      "token_env": "EVAL_SRVLLM_API_TOKEN",
+      "model_pattern": "local-.*",
+      "adapters": [
+        "openai",
+        "openai-stream",
+        "messages",
+        "responses",
+        "completions"
+      ]
+    },
+    {
+      "server": "srvllm",
+      "transport": "mcp",
+      "id": "models",
+      "url_env": "EVAL_SRVLLM_MCP",
+      "token_env": "EVAL_SRVLLM_MCP_TOKEN",
+      "model_pattern": "local-.*",
+      "adapters": [
+        "mcp"
+      ]
+    },
+    {
+      "server": "s06",
+      "transport": "api",
+      "id": "gateway",
+      "kind": "s06",
+      "url_env": "EVAL_S06_API",
+      "token_env": "EVAL_S06_API_TOKEN",
+      "model_pattern": "qwen.*",
+      "adapters": [
+        "openai",
+        "openai-stream",
+        "messages",
+        "responses",
+        "completions"
+      ]
+    },
+    {
+      "server": "s06",
+      "transport": "api",
+      "id": "vllm",
+      "kind": "openai",
+      "url_env": "EVAL_S06_VLLM_API",
+      "token_env": "EVAL_S06_VLLM_TOKEN",
+      "model_pattern": "qwen.*",
+      "adapters": [
+        "openai",
+        "openai-stream",
+        "messages",
+        "responses",
+        "completions"
+      ]
+    },
+    {
+      "server": "s06",
+      "transport": "mcp",
+      "id": "models",
+      "url_env": "EVAL_S06_MCP",
+      "token_env": "EVAL_S06_MCP_TOKEN",
+      "adapters": [
+        "mcp"
+      ]
+    },
+    {
+      "server": "spark",
+      "transport": "api",
+      "id": "vllm",
+      "kind": "openai",
+      "url_env": "EVAL_SPARK_API",
+      "token_env": "EVAL_SPARK_API_TOKEN",
+      "model_pattern": ".*",
+      "adapters": [
+        "openai",
+        "openai-stream",
+        "messages",
+        "responses",
+        "completions"
+      ]
+    },
+    {
+      "server": "spark",
+      "transport": "mcp",
+      "id": "models",
+      "url_env": "EVAL_SPARK_MCP",
+      "token_env": "EVAL_SPARK_MCP_TOKEN",
+      "model_pattern": "qwen.*",
+      "adapters": [
+        "mcp"
+      ]
+    },
+    {
+      "server": "spark",
+      "transport": "mcp",
+      "id": "aitools",
+      "shared": true,
+      "url_env": "EVAL_SPARK_AITOOLS_MCP",
+      "token_env": "EVAL_SPARK_AITOOLS_TOKEN",
+      "adapters": [
+        "mcp"
+      ]
+    }
+  ]
+}

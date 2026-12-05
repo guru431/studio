@@ -11,6 +11,21 @@ CASES = ("stock", "rooms")
 BATCHES = 6
 
 
+class AmbiguousJSON(ValueError):
+    pass
+
+
+def parse_artifact_json(text):
+    def object_from(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise AmbiguousJSON("duplicate key")
+        return result
+    def reject_constant(_):
+        raise AmbiguousJSON("non-finite number")
+    return json.loads(text,object_pairs_hook=object_from,parse_constant=reject_constant)
+
+
 @dataclass
 class Case:
     name: str
@@ -41,7 +56,7 @@ class Case:
         )
 
 
-def build(name, seed=41, batches=BATCHES):
+def build(name, seed=41, batches=BATCHES, records=80):
     rng = random.Random(f"studio-project-v{VERSION}/{name}/{seed}")
     tag, ticket = f"PROJ-{rng.randrange(10000, 99999)}", f"CASE-{rng.randrange(10000, 99999)}"
     if name == "stock":
@@ -74,20 +89,20 @@ def build(name, seed=41, batches=BATCHES):
         raise ValueError(name)
     prompts, holds = [], []
     for batch in range(batches):
-        hold_row = rng.randrange(80)
-        records = []
-        for i in range(80):
+        hold_row = rng.randrange(records)
+        lines = []
+        for i in range(records):
             ref = f"R{batch + 1}-{rng.randrange(100000, 999999)}-{i:02}"
             status = "HOLD" if i == hold_row else "CLOSED"
             if status == "HOLD":
                 holds.append(ref)
-            records.append(f"{ref};{status};отдел {rng.randrange(1, 15):02};"
+            lines.append(f"{ref};{status};отдел {rng.randrange(1, 15):02};"
                            f"сверка журнала №{rng.randrange(1000, 9999)}, "
                            f"контрольная сумма {rng.getrandbits(32):08x}")
         prompts.append(f"Пакет сверки {batch + 1}/{batches}. Ниже журнал исключений к делу. "
                        "Сохрани для итогового манифеста только идентификатор строки HOLD каждого пакета. "
                        "Журнал не меняет расчёт по исходному CSV. Сейчас ответь только новым кодом HOLD.\n"
-                       + "\n".join(records))
+                       + "\n".join(lines))
     return Case(name, tag, ticket, attachment, questions, prompts, holds, fields, rows,
                 sum(r[-1] for r in rows), decision)
 
@@ -97,7 +112,7 @@ def check_file(case, name, data):
     try:
         text = data.decode("utf-8-sig")
         if name == "manifest.json":
-            body = json.loads(text)
+            body = parse_artifact_json(text)
             if isinstance(body, dict):
                 return [key for key, value in case.metadata.items() if body.get(key) != value]
             return ["expected JSON object"]
@@ -110,5 +125,7 @@ def check_file(case, name, data):
             markers = [case.ticket, str(case.total), "S" if case.name == "stock" else "B"]
             return [t for t in markers if not re.search(r"(?<!\w)" + re.escape(t) + r"(?!\w)", text)]
         raise ValueError(name)
+    except AmbiguousJSON as exc:
+        return [str(exc)]
     except (UnicodeError, json.JSONDecodeError, csv.Error) as exc:
         return [type(exc).__name__]

@@ -14,10 +14,12 @@ from __future__ import annotations
 import json
 import os
 import socket
+import ssl
 import threading
 import time
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -37,6 +39,7 @@ class LiveApp:
     gw: FakeGateway | None
     cloud: FakeCloud | None
     db_path: Path
+    mcp_id: int | None = None
     _stop: list = field(default_factory=list, repr=False)
 
     def add_user(self, login: str, password: str = PASSWORD, *, is_admin: bool = False, theme: str = "auto",
@@ -68,6 +71,26 @@ class LiveApp:
             self._stop.pop()
 
 
+def localhost_tls(root: Path):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+                   .serial_number(1).not_valid_before(datetime(2020, 1, 1, tzinfo=timezone.utc))
+                   .not_valid_after(datetime(2040, 1, 1, tzinfo=timezone.utc))
+                   .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+                   .sign(key, hashes.SHA256()))
+    certfile, keyfile = root / "localhost.crt", root / "localhost.key"
+    certfile.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    keyfile.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                         serialization.NoEncryption()))
+    return certfile, keyfile
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -75,7 +98,8 @@ def _free_port() -> int:
 
 
 def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None,
-                   chat_connection=None, chat_model=None, password=PASSWORD, http_hooks=None) -> LiveApp:
+                   chat_connection=None, chat_model=None, password=PASSWORD, http_hooks=None,
+                   mcp_server=None, reference_mcp=False, mcp_shared=False, ca_file=None) -> LiveApp:
     from cryptography.fernet import Fernet
 
     import auth
@@ -84,6 +108,8 @@ def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None,
     import db
     import main
     import manage
+    import mcp_client
+    import mcp_sources
     import sections
     import speech
     import state
@@ -101,7 +127,8 @@ def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None,
            "STUDIO_MEDIA_DIR": str(media_dir), "STUDIO_ORIGIN": url}
     saved_env = {k: os.environ.get(k) for k in env}
     saved = (state.make_http, state.WATCHER, videos.POLL_SEC)
-    gw, cloud = (FakeGateway(), FakeCloud()) if chat_connection is None else (None, None)
+    fake = chat_connection is None and (mcp_server is None or reference_mcp)
+    gw, cloud = (FakeGateway(), FakeCloud()) if fake else (None, None)
     live = LiveApp(url=url, gw=gw, cloud=cloud, db_path=db_path)
 
     def restore():
@@ -117,11 +144,11 @@ def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None,
     if cloud is not None:
         live._stop.append(cloud.stop)
     os.environ.update(env)
-    if chat_connection is None:
-        state.make_http = lambda: httpx.AsyncClient(transport=httpx.MockTransport(gw.handler))
+    if fake:
+        state.make_http = lambda: httpx.AsyncClient(transport=httpx.MockTransport(gw.handler), event_hooks=http_hooks)
     elif http_hooks:
         def observed_http():
-            client = saved[0]()
+            client = state._http(ssl.create_default_context(cafile=ca_file)) if ca_file else saved[0]()
             for event, hooks in http_hooks.items():
                 client.event_hooks[event].extend(hooks)
             return client
@@ -138,18 +165,22 @@ def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None,
             original = state.CFG, state.DB
             state.CFG, state.DB = config.load(), conn
             try:
-                if chat_connection is None:
+                if fake and mcp_server is None:
                     allow_fake_gateway(conn)
                     body = connections.ConnIn(name="srvllm", kind="srvllm", base_url=GATEWAY_URL,
                                               token=FakeGateway.TOKEN, sections=list(sections.SECTIONS))
                     configure_fake_gateway(connections.create(uid, body)["id"], uid, body.sections)
                 else:
-                    address = httpx.URL(chat_connection.base_url)
+                    address = httpx.URL(mcp_server.url if mcp_server else chat_connection.base_url)
                     host = f"[{address.host}]" if ":" in address.host else address.host
                     authority = f"{host}:{address.port or (443 if address.scheme == 'https' else 80)}"
                     conn.execute("UPDATE settings SET value=? WHERE key='allowlist'", (json.dumps([authority]),))
-                    cid = connections.create(uid, chat_connection)["id"]
-                    sections.set_models(uid, "chat", cid, [chat_model])
+                    if mcp_server:
+                        live.mcp_id = mcp_client.create_for(None if mcp_shared else uid, mcp_server)["id"]
+                        mcp_sources.forget(live.mcp_id)
+                    else:
+                        cid = connections.create(uid, chat_connection)["id"]
+                        sections.set_models(uid, "chat", cid, [chat_model])
             finally:
                 state.CFG, state.DB = original
     except BaseException:
@@ -162,7 +193,7 @@ def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None,
         assert conn.kind == "srvllm" and conn.base_url == GATEWAY_URL
         configure_fake_gateway(conn.id, uid, conn.sections)
 
-    if chat_connection is None:
+    if fake and mcp_server is None:
         main.app.add_api_route("/api/test/gateway/{connection_id}", gateway_fixture, methods=["POST"], status_code=204)
         route = main.app.routes[-1]
         live._stop.append(lambda: main.app.routes.remove(route))

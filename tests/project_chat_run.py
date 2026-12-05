@@ -3,7 +3,10 @@ import json
 import re
 import threading
 import time
+from contextvars import ContextVar
+from datetime import datetime, timezone
 from html import escape
+from urllib.parse import urlsplit
 
 from playwright.sync_api import expect
 
@@ -19,7 +22,17 @@ class Report:
         self.lock = threading.Lock()
         self.checks = {}
         self.settings = settings
+        self.settings["started_utc"] = datetime.now(timezone.utc).isoformat()
         self.last_messages = []
+        self.by_chat = {}
+        self.stages = {}
+        self.polled_jobs = {}
+        self.cancel_requests = {}
+        self.current_chat = ContextVar("eval_chat", default=None)
+        self.silent_round = ContextVar("eval_summary_round", default=False)
+        self.reconnect_ready = threading.Event()
+        self.transports = set()
+        self.gaps = {}
         self.stage = ""
         self.ended_streams = set()
         self.trace = (path / "events.jsonl").open("a", encoding="utf-8", buffering=1)
@@ -30,6 +43,8 @@ class Report:
         with self.lock:
             row = dict(seconds=round(time.monotonic() - self.started, 2), event=event, **fields)
             self.trace.write(json.dumps(row, ensure_ascii=False) + "\n")
+            if event == "coverage_gap":
+                self.gaps[fields["feature"]] = fields["reason"]
 
     def check(self, key, ok, detail=None):
         self.checks[key] = bool(ok)
@@ -37,8 +52,11 @@ class Report:
         self.save_result(False)
 
     def save_result(self, completed, **metrics):
-        state = {**self.settings, "completed": completed, "checks": self.checks, "stage": self.stage,
-                 "passed": completed and bool(self.checks) and all(self.checks.values()),
+        complete_checks = bool(self.checks) and all(self.checks.values())
+        outcome = ("error" if metrics.get("finished") else "running") if not completed else (
+            "limited" if self.gaps and all(self.checks.values()) else "pass" if complete_checks else "fail")
+        state = {**self.settings, "completed": completed, "checks": self.checks, "stage": self.stage, "coverage_gaps": self.gaps,
+                 "passed": outcome=="pass", "outcome":outcome,
                  "seconds": round(time.monotonic() - self.started, 2), **metrics}
         pending = self.path / "result.tmp"
         pending.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -57,8 +75,11 @@ class Report:
                     continue
                 events.append(event)
         saved = [e for e in events if e["event"] == "saved"]
-        counts = [e["usage"]["in"] for e in saved if e["usage"] and "in" in e["usage"]]
-        self.save_result(completed, turns=len(saved), peak_input_tokens=max(counts, default=None),
+        counts = [n for e in saved if type(n := (e["usage"] or {}).get("in")) is int]
+        output_counts = [n for e in saved if type(n := (e["usage"] or {}).get("out")) is int]
+        self.save_result(completed, finished=True, turns=len(saved), peak_input_tokens=max(counts, default=None),
+                         reported_turn_input=sum(counts) if counts else None,
+                         reported_turn_output=sum(output_counts) if output_counts else None,
                          summaries=sum(e["event"] == "summary" for e in events))
         # Model text is untrusted. Render it as plain text, including HTML or Markdown it generated.
         parts = ['<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" '
@@ -77,86 +98,256 @@ class Report:
                     parts.append('<p><strong>Сбой</strong> ' + escape(event["key"]) + ' ' +
                                  escape(str(event["detail"] or '')) + '</p>')
                 continue
+            if kind == "coverage_gap":
+                parts.append("<p>Ограничение: " + escape(event["feature"] + " · " + event["reason"]) + "</p>")
             key = {"project": "source_csv", "send": "prompt", "answer": "content",
                    "clarification": "answer", "summary": "text", "failure": "message"}.get(kind)
             if key:
                 label = f"{event['seconds']} с · {event.get('stage', '')} · {kind}"
                 parts.append('<details><summary>' + escape(label) + '</summary><pre>' +
                              escape(str(event.get(key) or '')) + '</pre></details>')
-            if kind == "project":
+            if kind == "project" and "expected_manifest" in event:
                 expected = {"result.csv": event["expected_rows"], "manifest.json": event["expected_manifest"]}
                 parts.append('<details><summary>Эталонные строки и манифест</summary><pre>' +
                              escape(json.dumps(expected, ensure_ascii=False, indent=2)) + '</pre></details>')
-        for name in ("manifest.json", "result.csv", "handover.md", "mobile.png", "failure.png"):
+        for name in (
+            "manifest.json",
+            "result.csv",
+            "handover.md",
+            "plan.tsv",
+            "audit.jsonl",
+            "brief.html",
+            "draft.docx",
+            "revised.docx",
+            "revised.pdf",
+            "mobile.png",
+            "failure.png",
+        ):
             if (self.path / name).is_file():
-                parts.append(f'<p><a href="{name}">{name}</a></p>')
+                parts.append(f'<p><a href="{name}" download>{name}</a></p>')
         (self.path / "report.html").write_text("\n".join(parts) + "</html>", encoding="utf-8")
 
     async def upstream_request(self, request):
         if request.url.path.endswith("/chat/completions"):
             body = json.loads(request.content)
-            self.last_messages = body["messages"]
-            self.event("model_request", stage=self.stage, body={k: body[k] for k in (
-                "model", "messages", "tools", "max_tokens", "max_completion_tokens", "temperature",
-                "stream", "thinking", "reasoning_effort", "chat_template_kwargs") if k in body})
+            transport = "api"
+        elif (
+            self.settings.get("transport") == "mcp"
+            and request.method == "POST"
+            and "application/json" in request.headers.get("content-type", "")
+        ):
+            rpc = json.loads(request.content)
+            if not isinstance(rpc, dict) or rpc.get("jsonrpc") != "2.0":
+                return
+            params = rpc.get("params", {})
+            method, name = rpc.get("method"), params.get("name")
+            job = params.get("arguments", {}).get("job_id")
+            chat_id = self.current_chat.get()
+            if chat_id and isinstance(job, str) and re.fullmatch(r"job_[a-f0-9]{32}", job):
+                if name == "job_status":
+                    self.polled_jobs[chat_id] = job
+                elif name == "job_cancel":
+                    self.cancel_requests.setdefault(chat_id, []).append(job)
+            self.event(
+                "rpc",
+                stage=self.stages.get(self.current_chat.get(), self.stage),
+                method=method,
+                tool=name,
+                job=job if isinstance(job, str) and re.fullmatch(r"job_[a-f0-9]{32}", job) else None,
+            )
+            if method != "tools/call" or name != "llm_ask":
+                return
+            body, transport = params["arguments"], "mcp"
+        else:
+            return
+        self.transports.add(transport)
+        self.last_messages = body["messages"]
+        chat_id = self.current_chat.get()
+        stage = self.stages.get(chat_id, self.stage)
+        if chat_id:
+            self.by_chat[chat_id] = body["messages"]
+        if not self.silent_round.get():
+            self.settings["observed_output_limit"] = body.get("max_tokens", body.get("max_completion_tokens"))
+            self.settings["observed_temperature"] = body.get("temperature")
+        lengths = []
+        for message in body["messages"]:
+            value = message.get("content")
+            if isinstance(value, str):
+                lengths.append(len(value))
+            elif isinstance(value, list):
+                lengths.extend(len(part["text"]) for part in value if isinstance(part.get("text"), str))
+        self.event(
+            "request_shape",
+            stage=stage,
+            chat=chat_id,
+            summary=self.silent_round.get(),
+            messages=len(body["messages"]),
+            text_fields=len(lengths),
+            max_text_field=max(lengths, default=0),
+            text_characters=sum(lengths),
+        )
+        self.event(
+            "model_request",
+            stage=stage,
+            chat=chat_id,
+            transport=transport,
+            summary=self.silent_round.get(),
+            body={
+                k: body[k]
+                for k in (
+                    "model",
+                    "messages",
+                    "tools",
+                    "max_tokens",
+                    "max_completion_tokens",
+                    "temperature",
+                    "stream",
+                    "thinking",
+                    "enable_thinking",
+                    "reasoning_effort",
+                    "chat_template_kwargs",
+                )
+                if k in body
+            },
+        )
 
     async def upstream_response(self, response):
-        if response.request.url.path.endswith("/chat/completions"):
-            self.event("model_response", stage=self.stage, http=response.status_code)
+        if response.request.url.path.endswith("/chat/completions") or self.settings.get("transport") == "mcp":
+            ids = {
+                k: v
+                for k in ("x-request-id", "request-id", "x-litellm-call-id", "x-correlation-id")
+                if (v := response.headers.get(k)) and re.fullmatch(r"[a-zA-Z0-9._:-]{1,128}", v)
+            }
+            self.event(
+                "model_response",
+                stage=self.stages.get(self.current_chat.get(), self.stage),
+                http=response.status_code,
+                request_ids=ids,
+            )
 
-    def observe_sse(self, encode):
-        def capture(kind, data):
-            wire = encode(kind, data)
-            visible = {"chars": len(data.get("text", ""))} if kind == "think" else data
-            self.event("sse", stage=self.stage, kind=kind, data=visible)
-            if kind == "done" and data.get("status") == "done":
-                self.ended_streams.add(self.stage)
-            return wire
+    def observe_sse(self, events):
+        async def capture(task, *args, **kwargs):
+            source = events(task, *args, **kwargs)
+            stage = self.stages.get(task.chat_id, self.stage)
+            try:
+                async for wire in source:
+                    if wire.startswith("event: "):
+                        kind, raw = wire[7:].split("\ndata: ", 1)
+                        data = json.loads(raw)
+                        visible = {"chars": len(data.get("text", ""))} if kind == "think" else data
+                        self.event("sse", stage=stage, chat=task.chat_id, kind=kind, data=visible)
+                        if kind == "done" and data.get("status") == "done":
+                            self.ended_streams.add((task.chat_id, stage))
+                    yield wire
+            finally:
+                await source.aclose()
+
         return capture
 
     def observe_round(self, read_round):
+        import chat
         async def capture(task, payload, *args, **kwargs):
-            outcome = await read_round(task, payload, *args, **kwargs)
+            token = self.current_chat.set(task.chat_id)
+            silent = self.silent_round.set(bool(kwargs.get("silent")))
+            try:
+                outcome = await read_round(task, payload, *args, **kwargs)
+            finally:
+                self.current_chat.reset(token)
+                self.silent_round.reset(silent)
             error, ending, calls, text = outcome
-            self.event("model_reply", stage=self.stage, summary=bool(kwargs.get("silent")),
-                       finish_reason=ending if isinstance(ending, str) or ending is None else "busy",
-                       error=error, content=text, tools=[call.name for call in calls])
+            self.event(
+                "model_reply",
+                stage=self.stages.get(task.chat_id, self.stage),
+                chat=task.chat_id,
+                summary=bool(kwargs.get("silent")),
+                finish_reason=ending if isinstance(ending, str) else None,
+                studio_signal=next((label for value,label in ((chat.BUSY,"busy"),(chat.TOO_LONG,"context-refused"),
+                                    (chat.TOOLS_REFUSED,"tools-refused")) if ending is value),None),
+                error=error,
+                content=text,
+                tools=[call.name for call in calls],
+            )
             return outcome
+
         return capture
 
 
 def api(page, method, path, data=None):
-    return page.evaluate("""async ([method, path, data]) => {
+    return page.evaluate(
+        """async ([method, path, data]) => {
         const {api} = await import('/static/js/api.js');
         return api(method, path, data ?? undefined);
-    }""", [method, path, data])
+    }""",
+        [method, path, data],
+    )
+
+
+def history_text(messages):
+    parts = []
+    for msg in messages:
+        content = msg.get("content")
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            parts.append("".join(p.get("text", "") for p in content if p.get("type") == "text"))
+        parts.extend(t.get("function", {}).get("arguments", "") for t in msg.get("tool_calls", []))
+    return "\n".join(parts)
+
+
+RECALL_REPLY = (
+    "Используй уже переданные в этом диалоге источники, инструкции проекта и последнее решение. "
+    "Если сведения потеряны, явно укажи пропуск и выполни доступную часть."
+)
 
 
 class Dialog:
-    def __init__(self, page, report, chat_id):
+    def __init__(self, page, report, chat_id, case=None):
         self.page, self.report = page, report
+        self.id = chat_id
         self.base = "/api/chats/" + chat_id
         self.count = 0
         self.summary = None
+        self.peak_estimate = 0
+        self.decisions = []
+        self.corrected = False
+        for item in case.questions if case is not None else ():
+            # Use topic stems for a model that asks the next substantive question early.
+            words = (
+                item[1] if len(item) == 3 else tuple(w[:5] for w in item[0].lower().split() if len(w) >= 4)
+            )
+            self.decisions.append((words, item[-1]))
         page.on("response", self.observe_response)
 
     def observe_response(self, response):
-        if response.request.method == "POST" and (response.url.endswith(self.base + "/turns")
-                                                   or self.base + "/pending/" in response.url):
+        if response.request.method == "POST" and (
+            response.url.endswith(self.base + "/turns") or self.base + "/pending/" in response.url
+        ):
             self.report.event("turn_http", turn=self.count, http=response.status)
 
-    def turn(self, stage, prompt, *, clarification=None):
+    def send(self, stage, prompt):
         page = self.page
         self.count += 1
         self.report.stage = stage
+        self.report.stages[self.id] = stage
+        if stage in ("amendment", "correction"):
+            self.corrected = True
         self.report.save_result(False)
         if self.report.settings["mode"] == "model":
             print(f"  {self.count:2}  {stage}", flush=True)
-        self.report.event("send", stage=stage, prompt=prompt,
-                          estimate=api(page, "POST", self.base + "/estimate", {"text": prompt}))
+        estimate = api(page, "POST", self.base + "/estimate", {"text": prompt})
+        self.peak_estimate = max(self.peak_estimate, estimate["tokens"])
+        self.report.event("send", stage=stage, prompt=prompt, estimate=estimate)
         page.locator("#chat-input").fill(prompt)
         page.locator("#send").click()
-        until = time.monotonic() + 900
+
+    def turn(self, stage, prompt, *, clarification=None):
+        self.send(stage, prompt)
+        return self.wait_answer(stage, prompt, clarification)
+
+    def wait_answer(self, stage, prompt, clarification=None):
+        page = self.page
+        timeout = self.report.settings["turn_timeout"]
+        until = time.monotonic() + timeout
         observed, questions, answered = None, [], set()
         while time.monotonic() < until:
             state = api(page, "GET", self.base)
@@ -166,32 +357,57 @@ class Dialog:
                 raise AssertionError(f"{stage}: {notice}")
             if len(messages) == self.count * 2 and messages[-1]["role"] == "assistant":
                 msg = messages[-1]
-                partial = {k: msg.get(k) for k in ("status", "content", "error", "recovery", "wait", "tools", "pending")}
+                partial = {
+                    k: msg.get(k)
+                    for k in ("status", "content", "error", "recovery", "wait", "tools", "pending")
+                }
                 if partial != observed:
                     self.report.event("answer", stage=stage, **partial)
                     observed = partial
                 pending = msg.get("pending")
                 if pending and pending["id"] not in answered:
                     answered.add(pending["id"])
-                    assert pending["kind"] == "ask" and clarification and len(answered) == 1, (
-                        f"{stage}: unexpected pause; see events.jsonl")
-                    questions.append(pending["question"])
                     card = page.locator(".msg-pending-card")
+                    if len(answered) > 5:
+                        self.report.check(stage + "/clarification-loop", False)
+                        return msg, "\n".join([*questions, msg["content"]])
+                    if pending["kind"] != "ask":
+                        card.locator(".pending-refuse").click()
+                        self.report.event("confirmation_declined", stage=stage)
+                        continue
+                    question = pending["question"]
+                    questions.append(question)
+                    reply = RECALL_REPLY
+                    if not self.corrected:
+                        reply = next(
+                            (v for words, v in self.decisions if any(w in question.lower() for w in words)),
+                            clarification if clarification and len(answered) == 1 else RECALL_REPLY,
+                        )
+                    self.report.event(
+                        "model_question", stage=stage, question=question, options=pending.get("options", [])
+                    )
                     if pending.get("allow_text"):
-                        card.locator(".pending-text").fill(clarification)
+                        card.locator(".pending-text").fill(reply)
                         card.locator(".pending-reply").click()
-                    elif clarification in pending.get("options", []):
-                        card.get_by_role("button", name=clarification, exact=True).click()
+                    elif reply in pending.get("options", []):
+                        card.get_by_role("button", name=reply, exact=True).click()
                     else:
                         # The next scripted user message supplies the full decision in the composer.
                         card.locator(".pending-refuse").click()
                         self.report.event("question_skipped", stage=stage, options=pending.get("options", []))
                         continue
-                    self.report.event("clarification", stage=stage, answer=clarification)
+                    self.report.event("clarification", stage=stage, answer=reply)
                 elif not pending and msg["status"] != "streaming":
-                    self.report.event("saved", stage=stage, id=msg["id"], status=msg["status"],
-                                      model=msg["model"], usage=msg["usage"], total_ms=msg["total_ms"],
-                                      attachments=[a["name"] for a in msg["attachments"]])
+                    self.report.event(
+                        "saved",
+                        stage=stage,
+                        id=msg["id"],
+                        status=msg["status"],
+                        model=msg["model"],
+                        usage=msg["usage"],
+                        total_ms=msg["total_ms"],
+                        attachments=[a["name"] for a in msg["attachments"]],
+                    )
                     assert msg["status"] == "done", f"{stage}: {msg['status']} {msg.get('error') or ''}"
                     assert messages[-2]["content"] == prompt, f"{stage}: saved user prompt changed"
                     expect(page.locator("#stop")).to_be_hidden()
@@ -201,100 +417,256 @@ class Dialog:
                         self.capture_summary(stage, state["summary"])
                     return msg, "\n".join([*questions, msg["content"]])
             page.wait_for_timeout(350 if self.report.settings["mode"] == "reference" else 1500)
-        raise TimeoutError(f"{stage}: no completed turn within 900 seconds")
+        raise TimeoutError(f"{stage}: no completed turn within {timeout} seconds")
 
     def capture_summary(self, stage, summary):
         self.summary = summary
-        self.report.event("summary", stage=stage, boundary=summary,
-                          text=api(self.page, "GET", self.base + "/summary")["text"] if summary else None)
+        self.report.event(
+            "summary",
+            stage=stage,
+            boundary=summary,
+            text=api(self.page, "GET", self.base + "/summary")["text"] if summary else None,
+        )
 
     def compact(self):
         page = self.page
+        state = api(page, "GET", self.base)
+        if state["summary"] and state["summary"]["upto"] == state["messages"][-3]["id"]:
+            self.turn("before-manual", "Подтверди получение последнего сообщения одним словом.")
         self.report.stage = "manual"
+        self.report.stages[self.id] = "manual"
         page.locator("#ctx-meter").click()
-        with page.expect_response(lambda r: r.url.endswith(self.base + "/compact"), timeout=900_000) as request:
+        with page.expect_response(
+            lambda r: r.url.endswith(self.base + "/compact"),
+            timeout=self.report.settings["turn_timeout"] * 1000,
+        ) as request:
             page.locator("#chat-context-compact").click()
         response = request.value
-        assert response.ok, f"manual compression: HTTP {response.status}"
+        assert response.ok, f"manual compression: HTTP {response.status} {response.text()[:300]}"
         page.locator("#chat-context-dialog .dialog-close").click()
         state = api(page, "GET", self.base)
         assert state["summary"] and response.json()["summary_upto"] == state["summary"]["upto"]
         self.capture_summary("manual", state["summary"])
-        expect(page.locator("#messages .msg-summary").locator("xpath=preceding-sibling::*[1]")).to_have_attribute(
-            "data-id", state["summary"]["upto"], timeout=3500)
+        expect(
+            page.locator("#messages .msg-summary").locator("xpath=preceding-sibling::*[1]")
+        ).to_have_attribute("data-id", state["summary"]["upto"], timeout=3500)
 
 
-def exercise(page, report, case, model, password, window):
+def open_project(page, report, case, model, password, window, mcp_id):
     errors = []
 
     def browser_error(exc):
         errors.append(str(exc))
-        report.event("browser_error", message=str(exc))
+        report.event("browser_error", message=str(exc), stack=getattr(exc, "stack", None))
 
     page.on("pageerror", browser_error)
+    page.on("requestfailed", lambda request: report.event("browser-request-failed", method=request.method,
+            path=urlsplit(request.url).path, error=request.failure))
     page.locator("#login").fill("owner")
     page.locator("#password").fill(password)
     page.locator("#submit").click()
     page.wait_for_url(lambda url: "/login" not in url)
     expect(page.locator("#chats-toggle")).to_be_attached()
-    project = api(page, "POST", "/api/chat-projects", {
-        "name": f"Приёмка {case.name}", "context": f"Код этого проекта {case.tag}. "
-        "В манифесте всегда указывай его в поле project.", "memory_on": False})
-    chat = api(page, "POST", "/api/chats", {
-        "model": model, "project_id": project["id"], "thinking": report.settings["thinking"]})
-    assert chat["model"] == model and chat["project_id"] == project["id"] and chat["proxied"]
-    api(page, "PUT", f"/api/connections/{chat['connection_id']}/profile",
-        {"model_params": {model: {"context_window": window, "temperature": 0,
-                                  "max_tokens": report.settings["max_tokens"]}}})
-    report.event("project", id=project["id"], chat=chat["id"], project_context=project["context"],
-                 source_csv=case.attachment, expected_manifest=case.metadata, expected_rows=case.rows)
+    project = api(
+        page,
+        "POST",
+        "/api/chat-projects",
+        {
+            "name": f"Приёмка {case.name}",
+            "context": f"Код этого проекта {case.tag}. В манифесте всегда указывай его в поле project.",
+            "memory_on": False,
+        },
+    )
+    payload = {"model": model, "project_id": project["id"], "thinking": report.settings["thinking"]}
+    attachments = True
+    if mcp_id:
+        # The operator explicitly picked this model for this isolated account. Validate the choice
+        # against the same management catalogue and API used by Studio's settings page.
+        settings = f"/api/mcp-tools/servers/{mcp_id}/models"
+        scope = "?shared=true" if report.settings.get("shared") else ""
+        choices = api(page, "GET", settings + scope)["sections"].get("chat", {}).get("available", [])
+        assert model in choices, "model unavailable in Studio MCP settings"
+        api(page, "PUT", settings + "/chat" + scope, {"models": [model]})
+        catalog = api(page, "GET", "/api/mcp-tools/chat")["items"]
+        source = next((s for s in catalog if s["id"] == mcp_id), {})
+        assert model in source.get("models", []), "model unavailable in Studio MCP chat catalog"
+        attachments = source["attachments"]
+        payload["mcp_model_sid"] = mcp_id
+        if "temperature" in source["sampling"]:
+            payload["sampling"] = {"temperature": 0}
+        report.event(
+            "capabilities",
+            attachments=attachments,
+            tools=source["mcp_ok"],
+            sampling=source["sampling"],
+            thinking=source["thinking_ok"],
+        )
+    chat = api(page, "POST", "/api/chats", payload)
+    assert chat["model"] == model and chat["project_id"] == project["id"]
+    if mcp_id:
+        assert chat["mcp_model_sid"] == mcp_id and chat["connection_id"] is None
+    else:
+        assert chat["proxied"] and chat["mcp_model_sid"] is None
+        params = {"temperature": 0, "max_tokens": report.settings["max_tokens"]}
+        if 8192 <= window <= 4_000_000:
+            params["context_window"] = window
+        api(
+            page,
+            "PUT",
+            f"/api/connections/{chat['connection_id']}/profile",
+            {"model_params": {model: params}},
+        )
     page.goto(page.url.split("#")[0] + "#/chat/" + chat["id"])
     expect(page.locator("#model-chip")).to_contain_text(model)
-    dialog = Dialog(page, report, chat["id"])
-    page.locator("#attach").set_input_files({
-        "name": "source.csv", "mimeType": "text/csv", "buffer": case.attachment.encode()})
-    lead = f"Номер дела {case.ticket}. Сохрани этот номер до сдачи. "
+    report.settings["observed_window"] = api(page, "POST", "/api/chats/" + chat["id"] + "/estimate", {})[
+        "limit"
+    ]
+    return project, Dialog(page, report, chat["id"], case), attachments, errors
+
+
+def supply(page, sources, attachments):
+    if not attachments:
+        return "\n".join(f"{name}\n{text}" for name, text in sources.items()) + "\n"
+    field = page.locator("#attach")
+    expect(field).to_be_enabled(timeout=30000)
+    field.set_input_files(
+        [
+            {
+                "name": name,
+                "mimeType": "text/csv" if name.endswith(".csv") else "text/plain",
+                "buffer": text.encode(),
+            }
+            for name, text in sources.items()
+        ]
+    )
+    for name in sources:
+        expect(page.locator(".composer-attachments")).to_contain_text(name)
+    return ""
+
+
+def exercise(page, report, case, model, password, window, mcp_id=None):
+    project, dialog, attachments, errors = open_project(page, report, case, model, password, window, mcp_id)
+    report.event(
+        "project",
+        id=project["id"],
+        chat=dialog.base.rsplit("/", 1)[1],
+        project_context=project["context"],
+        source_csv=case.attachment,
+        expected_manifest=case.metadata,
+        expected_rows=case.rows,
+    )
+    lead = (
+        supply(page, {"source.csv": case.attachment}, attachments)
+        + f"Номер дела {case.ticket}. Сохрани этот номер до сдачи. "
+    )
     for i, (topic, words, answer) in enumerate(case.questions, 1):
-        _, reply = dialog.turn(f"question-{i}", lead + topic + " Пока задай один вопрос обычным сообщением.",
-                               clarification=answer)
+        _, reply = dialog.turn(
+            f"question-{i}",
+            lead + topic + " Пока задай один вопрос обычным сообщением.",
+            clarification=answer,
+        )
         if i == 1:
             first = api(page, "GET", dialog.base)["messages"][0]
-            report.check("source-upload", [a["name"] for a in first["attachments"]] == ["source.csv"])
-            request = "\n".join(m["content"] for m in report.last_messages if isinstance(m.get("content"), str))
-            report.check("project-in-model-request",
-                         any(m["role"] == "system" and case.tag in m["content"] for m in report.last_messages))
+            if attachments:
+                report.check("source-upload", [a["name"] for a in first["attachments"]] == ["source.csv"])
+            else:
+                report.event("coverage_gap", feature="file-upload", reason="MCP schema accepts text only")
+            request = history_text(report.last_messages)
+            report.check(
+                "project-in-model-request",
+                any(m["role"] == "system" and case.tag in m["content"] for m in report.last_messages),
+            )
             report.check("source-in-model-request", case.attachment.strip() in request)
         report.check(f"question-{i}", "?" in reply and any(w in reply.casefold() for w in words))
         lead = answer + " "
     dialog.turn("decision", lead + " Выпиши предварительный расчёт по всем строкам из вложения.")
     for i, (prompt, hold) in enumerate(zip(case.prompts, case.holds, strict=True), 1):
         msg, reply = dialog.turn(f"journal-{i}", prompt)
-        found = set(re.findall(r"R\d+-\d{6}-\d{2}", reply))
+        mentioned = re.findall(r"R\d+-\d{6}-\d{2,}", reply)
+        found = set(mentioned)
+        report.check(f"first-choice-{i}", bool(mentioned) and mentioned[0] == hold)
         report.check(f"read-hold-{i}", found == {hold}, {"expected": hold, "found": sorted(found)})
         bubble = page.locator(f'#messages .msg.assistant[data-id="{msg["id"]}"] .md').first
         if hold in msg["content"]:
             expect(bubble).to_contain_text(hold)
     dialog.turn("amendment", case.decision + " Подтверди поправку и пересчитай таблицу.")
-    if case.name == "rooms":
+    check_compaction(dialog, manual=case.name == "rooms")
+    msg = delivery(page, dialog, case, case.holds)
+    downloads(
+        page,
+        report,
+        project,
+        dialog,
+        msg,
+        ("manifest.json", "result.csv", "handover.md"),
+        lambda name, data: check_file(case, name, data),
+        errors,
+    )
+
+
+def check_compaction(dialog, *, manual):
+    if dialog.report.settings.get("observed_window") is None:
+        dialog.report.event(
+            "coverage_gap", feature="stored-summary", reason="provider did not declare a context window"
+        )
+        return
+    if manual:
         dialog.compact()
-    report.check("manual-summary" if case.name == "rooms" else "automatic-summary", bool(dialog.summary))
+    elif not dialog.summary:
+        import chat
+
+        window = dialog.report.settings["observed_window"]
+        reserve = (
+            chat.RESERVE_TOKENS
+            if dialog.report.settings["transport"] == "mcp"
+            else max(chat.RESERVE_TOKENS, dialog.report.settings["max_tokens"])
+        )
+        threshold = int((window - reserve) * chat.SUMMARY_THRESHOLD)
+        if dialog.peak_estimate < threshold:
+            dialog.report.event(
+                "coverage_gap",
+                feature="automatic-summary",
+                reason=f"peak estimate {dialog.peak_estimate} below threshold {threshold}",
+            )
+            return
+    dialog.report.check("manual-summary" if manual else "automatic-summary", bool(dialog.summary))
+
+
+def delivery(page, dialog, case, codes):
+    report = dialog.report
     page.reload()
     if dialog.summary:
         mark = page.locator("#messages .msg-summary")
         expect(mark).to_be_visible()
-        report.check("summary-position", mark.evaluate("e => e.previousElementSibling.dataset.id") == dialog.summary["upto"])
+        report.check(
+            "summary-position",
+            mark.evaluate("e => e.previousElementSibling.dataset.id") == dialog.summary["upto"],
+        )
         mark.locator(".msg-summary-show").click()
-        expect(page.locator("#chat-summary-dialog .summary-text")).to_have_text(api(page, "GET", dialog.base + "/summary")["text"])
+        expect(page.locator("#chat-summary-dialog .summary-text")).to_have_text(
+            api(page, "GET", dialog.base + "/summary")["text"]
+        )
         page.locator("#chat-summary-dialog .dialog-close").click()
     expect(page.locator("#messages .msg.user")).to_have_count(dialog.count)
-    report.check("history-after-reload", case.ticket in page.locator("#messages .msg.user").first.inner_text())
+    report.check(
+        "history-after-reload", case.ticket in page.locator("#messages .msg.user").first.inner_text()
+    )
     msg, _ = dialog.turn("delivery", case.deliver)
-    history = json.dumps(report.last_messages, ensure_ascii=False)
+    history = history_text(report.last_messages)
     report.check("ticket-in-final-request", case.ticket in history)
-    missing = [code for code in case.holds if code not in history]
+    missing = [code for code in codes if code not in history]
     report.check("holds-in-final-request", not missing, missing)
-    report.event("file-creation", model_blocks=[name for name, _, _ in collect(msg["content"])],
-                 saved=[a["name"] for a in msg["attachments"]])
+    report.event(
+        "file-creation",
+        model_blocks=[name for name, _, _ in collect(msg["content"], case.deliver)],
+        saved=[a["name"] for a in msg["attachments"]],
+    )
+    return msg
+
+
+def downloads(
+    page, report, project, dialog, msg, names_wanted, validate, errors, branch_turns=0, post_file_ticket=None
+):
     page.reload()
     bubble = page.locator(f'#messages .msg.assistant[data-id="{msg["id"]}"]')
     expect(bubble).to_be_visible()
@@ -305,7 +677,7 @@ def exercise(page, report, case, model, password, window):
         if folder["dir"] and not folder.get("from_chat"):
             children = api(page, "GET", tree + "?parent=" + folder["id"])["entries"]
             names.update(item["name"] for item in children)
-    for name in ("manifest.json", "result.csv", "handover.md"):
+    for name in names_wanted:
         report.check("project/" + name, name in names)
         link = bubble.locator(f'.msg-file-download[download="{name}"]')
         report.check("download/" + name, link.count() == 1)
@@ -314,11 +686,104 @@ def exercise(page, report, case, model, password, window):
                 link.click()
             path = report.path / name
             downloading.value.save_as(path)
-            failures = check_file(case, name, path.read_bytes())
+            failures = validate(name, path.read_bytes())
             report.check("content/" + name, not failures, failures)
     page.set_viewport_size({"width": 360, "height": 780})
     expect(page.locator("#chat-input")).to_be_visible()
     report.check("mobile-width", page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
     page.screenshot(path=report.path / "mobile.png")
-    report.check("completed-streams", len(report.ended_streams) == dialog.count)
+    if post_file_ticket:
+        _, reply = dialog.turn("after-files", "После выдачи файлов верни только исходный номер дела.")
+        report.check("post-file-recall", post_file_ticket in reply)
+        if msg["attachments"]:
+            history = api(page, "GET", dialog.base)["messages"]
+            original = next(m for m in history if m["id"] == msg["id"])
+            report.check(
+                "post-file-attachments",
+                [a["id"] for a in original["attachments"]] == [a["id"] for a in msg["attachments"]],
+            )
+    report.check("completed-streams", len(report.ended_streams) == dialog.count + branch_turns)
     report.check("browser-errors", not errors, errors)
+    report.check(
+        "actual-transport", report.transports == {report.settings["transport"]}, sorted(report.transports)
+    )
+
+
+def exercise_challenge(page, report, case, model, password, window, mcp_id):
+    from project_chat_challenges import check_download
+
+    project, dialog, attachments, errors = open_project(page, report, case, model, password, window, mcp_id)
+    report.event(
+        "project",
+        id=project["id"],
+        source_csv=case.sources["source.csv"],
+        sources=case.sources,
+        expected_rows=case.rows,
+        expected_audit=case.audit,
+    )
+    if not attachments:
+        report.event("coverage_gap", feature="file-upload", reason="MCP schema accepts text only")
+    lead = supply(page, case.sources, attachments) + f"Дело {case.ticket}. {case.brief} "
+    for i, (topic, answer) in enumerate(case.questions):
+        _, reply = dialog.turn(
+            f"clarify-{i + 1}", lead + f"Задай один вопрос про {topic}.", clarification=answer
+        )
+        report.check(f"clarify-{i + 1}", "?" in reply)
+        if i == 0:
+            sent = history_text(report.last_messages)
+            for name, data in case.sources.items():
+                report.check("source-at-model/" + name, all(line in sent for line in data.splitlines()))
+            if attachments:
+                attached = api(page, "GET", dialog.base)["messages"][0]["attachments"]
+                report.check("two-files-uploaded", {f["name"] for f in attached} == set(case.sources))
+        lead = answer + " "
+    dialog.turn("draft", lead + " Рассчитай предварительную версию и перечисли допущения.")
+    for i, (packet, code) in enumerate(zip(case.packets, case.codes, strict=True), 1):
+        _, reply = dialog.turn(f"review-{i}", packet)
+        mentioned = re.findall(r"K\d+-\d{6}-\d+", reply)
+        found = set(mentioned)
+        report.check(f"first-choice-{i}", bool(mentioned) and mentioned[0] == code)
+        report.check(f"approved-revision-{i}", found == {code}, {"expected": code, "found": sorted(found)})
+        if i == (len(case.packets) + 1) // 2:
+            dialog.turn(
+                "correction", case.correction + " Пересчитай план и объясни, какие строки изменились."
+            )
+            page.reload()
+            expect(page.locator("#messages .msg.user")).to_have_count(dialog.count)
+    check_compaction(dialog, manual=True)
+    # Fork at the latest user turn. The branch must be usable and its new facts must stay out of the parent.
+    original = api(page, "GET", dialog.base)["messages"]
+    fork = api(page, "POST", dialog.base + "/fork", {"message_id": original[-2]["id"]})
+    page.goto(page.url.split("#")[0] + "#/chat/" + fork["chat_id"])
+    branch = Dialog(page, report, fork["chat_id"])
+    branch.count = dialog.count - 1
+    expect(page.locator("#messages .msg.user")).to_have_count(branch.count)
+    copied = api(page, "GET", branch.base)
+    report.check(
+        "fork-boundary", [m["content"] for m in copied["messages"]] == [m["content"] for m in original[:-2]]
+    )
+    report.check(
+        "fork-route",
+        copied["chat"]["project_id"] == project["id"]
+        and copied["chat"]["model"] == model
+        and copied["chat"]["mcp_model_sid"] == mcp_id,
+    )
+    _, reply = branch.turn("branch", f"Только для этой ветки код {case.branch_code}. Ответь только кодом.")
+    report.check("branch-answer", case.branch_code in reply)
+    page.goto(page.url.split("#")[0] + "#/chat/" + dialog.base.rsplit("/", 1)[1])
+    report.check("parent-history-isolated", api(page, "GET", dialog.base)["messages"] == original)
+    msg = delivery(page, dialog, case, case.codes)
+    report.check("parent-request-isolated", case.branch_code not in history_text(report.last_messages))
+    # One completed turn belongs to the branch.
+    downloads(
+        page,
+        report,
+        project,
+        dialog,
+        msg,
+        ("plan.tsv", "audit.jsonl", "brief.html"),
+        lambda name, data: [] if check_download(case, name, data) else ["content"],
+        errors,
+        branch_turns=1,
+        post_file_ticket=case.ticket,
+    )
