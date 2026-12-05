@@ -684,7 +684,13 @@ class CodexRunner(Runner):
         async with self._children_lock:
             cached = self._children_cache.get(key)
             if cached is None or not 0 <= self.now() - cached[0] < CHILDREN_CACHE_SEC:
-                source = (await self._metadata(project, "thread/read", {"threadId": target, "includeTurns": True})).get("thread", {})
+                try:
+                    source = (await self._metadata(project, "thread/read", {
+                        "threadId": target, "includeTurns": True})).get("thread", {})
+                except codex_rpc.RpcError as e:
+                    if e.not_found and target == chat:
+                        return {"items": []}  # В новом чате Codex ещё не создал thread.
+                    raise
                 if not same_project(source.get("cwd"), project):
                     raise Refused("not_found")
                 children = codex_progress.children([item for turn in source.get("turns", []) for item in turn.get("items", [])], limit=None)

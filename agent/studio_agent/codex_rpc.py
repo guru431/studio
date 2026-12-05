@@ -56,7 +56,7 @@ def _extension_version(path):
 
 
 def find_clis() -> list[Path]:
-    """Desktop → расширение VS Code → npm → остальные нативные установки."""
+    """Desktop → расширение VS Code → npm → остальные установки → устаревшая копия MSIX."""
     home = Path.home()
     local = Path(os.environ.get("LOCALAPPDATA", ""))
     windows = not (host.MACOS or host.LINUX)
@@ -66,13 +66,16 @@ def find_clis() -> list[Path]:
     os_name, _, arch = host.vscode_platform().partition("-")
     arch = {"arm64": "aarch64", "x64": "x86_64"}.get(arch, arch)
     targets = [(f"{os_name}-{arch}", f"{arch}-{'pc-windows-msvc' if windows else 'apple-darwin' if host.MACOS else 'unknown-linux-musl'}")]
+    legacy_msix = None
     if windows:
         targets = [("windows-x86_64", "x86_64-pc-windows-msvc")]
         if platform.machine().lower() in ("arm64", "aarch64"):
             targets.insert(0, ("windows-arm64", "aarch64-pc-windows-msvc"))
         desktop.extend(_store_cli(int(time.monotonic() // 60)))
+        msix_cache = "Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local"
+        legacy_msix = local / msix_cache / f"OpenAI/Codex/bin/{name}"
         desktop.extend(cli_paths.matches(local, *(f"{root}/OpenAI/Codex/bin/{layout}{name}"
-            for root in (".", "Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local")
+            for root in (".", msix_cache)
             for layout in ("", "[0-9a-f]*/"))))  # без .staging-*
     elif host.MACOS:
         desktop.extend(root / f"Codex.app/Contents/Resources/{binary}"
@@ -93,23 +96,23 @@ def find_clis() -> list[Path]:
     if windows:
         standalone += [local / "Programs/OpenAI/Codex/bin/codex.exe", local / "Microsoft/WinGet/Links/codex.exe",
                        Path(os.environ.get("ProgramFiles", "")) / "WinGet/Links/codex.exe"]
-    return cli_paths.files([*desktop, *extensions, *npm, *path_clis, *standalone])
+    candidates = cli_paths.files([*desktop, *extensions, *npm, *path_clis, *standalone])
+    # Старый бинарник в кэше запускается, но может отвергнуть актуальную конфигурацию Codex.
+    return sorted(candidates, key=lambda path: path == legacy_msix)
 
 
 @functools.lru_cache(maxsize=32)
 def _desktop_version(path, stamp):
-    try:
-        result = subprocess.run([str(path), "--version"], capture_output=True, stdin=subprocess.DEVNULL,
-                                timeout=4, creationflags=host.NO_WINDOW)
-        return result.stdout.strip() if result.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError):
-        return None
+    # Исключение не попадёт в кэш: при следующем поиске проверим Desktop снова.
+    result = subprocess.run([str(path), "--version"], capture_output=True, stdin=subprocess.DEVNULL,
+                            timeout=4, creationflags=host.NO_WINDOW, check=True)
+    return result.stdout.strip()
 
 
 def usable(path):
     try:
         return not is_desktop(path) or bool(_desktop_version(path, path.stat().st_mtime_ns))
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
