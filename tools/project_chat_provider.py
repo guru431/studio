@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import html
 import importlib.util
 import json
 import os
@@ -474,9 +475,25 @@ class MCP:
         """Read an already-accepted job or return a synchronous tool result."""
         if isinstance(data, dict) and isinstance(data.get("id"), str) and data["id"].startswith("job_"):
             ref = {"job_id": data["id"]}
+            observed_id = data["id"] if re.fullmatch(r"job_[a-zA-Z0-9_-]{1,96}", data["id"]) else None
+            self.http.record("job-accepted", job_id=observed_id)
             deadline = time.monotonic() + 1800
+            previous = None
             while time.monotonic() < deadline:
-                status = self.call("job_status", ref)["status"]
+                progress = self.call("job_status", ref)
+                status = progress["status"]
+                if status != previous:
+                    error = progress.get("error")
+                    code = error.get("code") if isinstance(error, dict) else None
+                    self.http.record(
+                        "job-state",
+                        job_id=observed_id,
+                        status=status,
+                        error_code=code
+                        if isinstance(code, str) and re.fullmatch(r"[a-zA-Z0-9_.-]{1,96}", code)
+                        else None,
+                    )
+                    previous = status
                 if status == "completed":
                     data = self.call("job_result", ref)["result"]
                     break
@@ -811,6 +828,71 @@ def builtin_case(adapter, cell, args, path, record):
     return checks
 
 
+def write_provider_report(directory, cell):
+    """Render a recorded run without issuing requests or embedding its entire context in the page."""
+    meta = " · ".join(
+        str(cell.get(k, "")) for k in ("server", "endpoint", "transport", "model", "case", "status")
+    )
+    parts = [
+        '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">',
+        "<title>Прямой тест сервиса</title><style>body{font:16px/1.5 system-ui;max-width:80ch;margin:2em auto;padding:0 1em}"
+        "pre{white-space:pre-wrap;overflow-wrap:anywhere}details{margin:.5em 0}</style><h1>Прямой тест сервиса</h1>",
+        "<p>" + html.escape(meta) + '</p><a href="events.jsonl">Полный журнал запросов и ответов</a>',
+    ]
+    if cell.get("error"):
+        parts.append("<p>" + html.escape(str(cell["error"])) + "</p>")
+    for key, passed in cell.get("checks", {}).items():
+        parts.append("<div>" + ("✓ " if passed else "✗ ") + html.escape(key) + "</div>")
+    with (directory / "events.jsonl").open(encoding="utf-8") as trace:
+        for line in trace:
+            event = json.loads(line)
+            kind = event["event"]
+            if kind == "request" and isinstance(event.get("messages"), list):
+                messages = event["messages"]
+                content = messages[-1].get("content", "") if messages else ""
+                if not isinstance(content, str):
+                    content = json.dumps(content, ensure_ascii=False)
+                detail = f"Сообщений {len(messages)}, знаков в последнем {len(content)}.\n\n"
+                detail += content if len(content) <= 12000 else content[:6000] + "\n[…]\n" + content[-6000:]
+            elif kind == "reply":
+                detail = f"{event.get('finish_reason')} · {event.get('usage') or {}}\n\n{event.get('content') or ''}"
+            elif kind in (
+                "job-accepted",
+                "job-state",
+                "occupancy",
+                "native-refusal",
+                "document-readback",
+                "translated-text",
+                "ranked-indices",
+                "embedding-shape",
+                "listed",
+                "unexpected-result",
+            ) or (kind == "http" and isinstance(event.get("status"), int) and event["status"] >= 400):
+                detail = json.dumps(event, ensure_ascii=False, indent=2)
+            else:
+                continue
+            title = f"{event.get('seconds', '')} с · {event.get('stage', '')} · {kind}"
+            parts.append(
+                "<details><summary>"
+                + html.escape(title)
+                + "</summary><pre>"
+                + html.escape(detail)
+                + "</pre></details>"
+            )
+    for name in (
+        "plan.tsv",
+        "audit.jsonl",
+        "brief.html",
+        "result.csv",
+        "manifest.json",
+        "handover.md",
+        "context.txt",
+    ):
+        if (directory / name).is_file():
+            parts.append(f'<p><a href="{name}" download>{name}</a></p>')
+    (directory / "report.html").write_text("\n".join(parts) + "</html>", encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1044,6 +1126,9 @@ def main():
             finally:
                 cell["seconds"] = round(time.monotonic() - started, 2)
                 save()
+        write_provider_report(path, cell)
+        cell["report"] = path.name + "/report.html"
+        save()
     return 0 if all(cell["status"] == "pass" for cell in cells) else 1
 
 

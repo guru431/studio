@@ -69,7 +69,7 @@ class Report:
         with (self.path / "events.jsonl").open(encoding="utf-8") as trace:
             for line in trace:
                 event = json.loads(line)
-                if event["event"] in ("model_request", "model_reply", "sse"):
+                if event["event"] in ("model_request", "sse"):
                     continue
                 if event["event"] == "answer" and event["status"] == "streaming":
                     continue
@@ -100,8 +100,17 @@ class Report:
                 continue
             if kind == "coverage_gap":
                 parts.append("<p>Ограничение: " + escape(event["feature"] + " · " + event["reason"]) + "</p>")
-            key = {"project": "source_csv", "send": "prompt", "answer": "content",
-                   "clarification": "answer", "summary": "text", "failure": "message"}.get(kind)
+            if kind == "request_shape":
+                parts.append("<p>" + escape(f'{event["seconds"]} с · {event["stage"]} · '
+                    f'{"пересказ" if event["summary"] else "запрос модели"} · сообщений {event["messages"]}, '
+                    f'знаков {event["text_characters"]}, наибольшее поле {event["max_text_field"]}') + "</p>")
+            if kind == "model_reply":
+                status = event["finish_reason"] or event.get("studio_signal") or event.get("error") or "—"
+                label = f'{event["seconds"]} с · {event["stage"]} · {"ответ на пересказ" if event["summary"] else "ответ модели"} · {status}'
+                parts.append("<details><summary>" + escape(label) + "</summary><pre>" +
+                             escape(event.get("content") or "") + "</pre></details>")
+            key = {"project": "source_csv", "send": "prompt", "answer": "content", "model_question": "question",
+                   "clarification": "answer", "summary": "text", "failure": "message", "browser_error": "message"}.get(kind)
             if key:
                 label = f"{event['seconds']} с · {event.get('stage', '')} · {kind}"
                 parts.append('<details><summary>' + escape(label) + '</summary><pre>' +

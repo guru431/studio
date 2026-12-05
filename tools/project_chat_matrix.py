@@ -110,6 +110,8 @@ def inventory(entries):
             for c in entry.get("cases", [])
         ):
             raise ValueError("invalid custom case name")
+        if entry.get("suite") and entry.get("cases") and all(case not in WORKLOAD for case in entry["cases"]):
+            entry.setdefault("models", ["(service)"])
         models = entry.get("models", "catalog")
         if models != "catalog" and (
             not isinstance(models, list)
@@ -619,6 +621,9 @@ def execute_cell(directory, cell, url, token, ca, entry, progress, stop):
                     progress(cell, stage=current.get("stage", ""), report=name + "/" + snapshot.name)
     if cell["layer"] == "provider" and (target / "matrix.json").is_file():
         result = json.loads((target / "matrix.json").read_text(encoding="utf-8"))[0]
+        report = (target / result.get("report", "matrix.json")).resolve()
+        if not report.is_relative_to(target.resolve()) or not report.is_file():
+            report = target / "matrix.json"
         return {
             "status": result["status"],
             "seconds": result.get("seconds"),
@@ -641,7 +646,7 @@ def execute_cell(directory, cell, url, token, ca, entry, progress, stop):
             },
             "detail": result.get("error", "")
             or ", ".join(k for k, v in result.get("checks", {}).items() if not v),
-            "report": name + "/matrix.json",
+            "report": report.relative_to(directory.resolve()).as_posix(),
         }
     path = target / "result.json"
     result = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}

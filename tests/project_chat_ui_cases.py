@@ -195,14 +195,20 @@ def exercise_office(page, report, case, model, password, window, mcp_id):
         with page.expect_download() as downloading:
             links.click()
         filename = downloading.value.suggested_filename
-        report.check("filename/" + target,
-                     bool(advertised and re.fullmatch(r"packet(?: \([0-9]+\))?\." + ext, advertised)), advertised)
+        report.check(
+            "filename/" + target,
+            bool(advertised and re.fullmatch(r"packet(?: \([0-9]+\))?\." + ext, advertised)),
+            advertised,
+        )
         # WebKitGTK substitutes underscores for spaces in a native download's suggested filename.
         candidates = [advertised]
         if advertised and report.settings["engine"] == "webkit":
             candidates.append(advertised.replace(" ", "_"))
-        report.check("browser-filename/" + target, filename in candidates,
-                     {"download_attribute": advertised, "suggested_filename": filename})
+        report.check(
+            "browser-filename/" + target,
+            filename in candidates,
+            {"download_attribute": advertised, "suggested_filename": filename},
+        )
         output = report.path / target
         downloading.value.save_as(output)
         try:
