@@ -5,13 +5,21 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 # install-docker.sh passes the ISO week: the first build of each week misses the cache here and
 # installs current Debian security updates. `docker build --pull` refreshes the base image itself.
 ARG REFRESH=none
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+# On a layer cache miss, reuse already downloaded packages. Keep apt's cleanup config in the image.
+RUN --mount=type=cache,id=studio-trixie-apt,target=/var/cache/apt/archives,sharing=locked \
+    set -eu; \
+    cleanup=/etc/apt/apt.conf.d/docker-clean; \
+    if [ -f "$cleanup" ]; then \
+        mv "$cleanup" /etc/apt/docker-clean; \
+        trap 'mv /etc/apt/docker-clean "$cleanup"' EXIT; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
        ca-certificates chromium curl fonts-dejavu-core fonts-liberation ffmpeg nginx-light nodejs npm util-linux \
-       libreoffice-writer libreoffice-calc libreoffice-impress \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 10001 studio \
-    && useradd --uid 10001 --gid 10001 --no-create-home studio
+       libreoffice-writer libreoffice-calc libreoffice-impress; \
+    rm -rf /var/lib/apt/lists/*; \
+    groupadd --gid 10001 studio; \
+    useradd --uid 10001 --gid 10001 --no-create-home studio
 WORKDIR /opt/studio
 COPY requirements.txt constraints.txt ./
 # yt-dlp with its `default` extra (yt-dlp-ejs) and deno, the JavaScript runtime YouTube now requires;

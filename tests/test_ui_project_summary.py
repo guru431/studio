@@ -1,11 +1,49 @@
 """Сведения о проектах, сортировка и автоматическое обновление в браузере."""
 
+import uuid
+
 import pytest
 
 from fake_bridge import FakeMachine, T0, pid
 from test_ui_browser import READY, browser, code_online, code_requests, go, live, problems, set_value, signin
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_project_sort_uses_latest_session_across_agents_and_survives_reload(browser, live, width):
+    login = f"code-latest-message-{width}"
+    live.add_user(login)
+    machine = FakeMachine({
+        "alpha": {"summary": {"modified": T0 + 500}, "chats": {str(uuid.UUID(int=1)): {"modified": T0}}},
+        "beta": {"summary": {"modified": T0}, "chats": {
+            str(uuid.UUID(int=2)): {"modified": T0 - 20},
+            str(uuid.UUID(int=3)): {"modified": T0 + 120, "engine": "codex"},
+        }},
+        "empty": {"summary": {"modified": T0 + 900}},
+    })
+    machine.project_summary = True
+    _, server = code_online(live, login, machine)
+    order = "[...document.querySelectorAll('#code-projects .code-project-name')].map(a => a.textContent).join(',')"
+    try:
+        result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("code"),
+            ("wait", f"{order} === 'alpha,beta,empty'"),
+            ("click", "#code-project-sort-open"), ("click", "#code-project-sort-options input[value=modified]"),
+            ("wait", f"{order} === 'empty,alpha,beta'"),
+            ("click", "#code-project-sort-open"), ("click", "#code-project-sort-options input[value=last_message]"),
+            ("wait", f"{order} === 'beta,alpha,empty'"),
+            ("eval", "reload", "location.reload(); true"), ("wait", READY),
+            ("wait", f"{order} === 'beta,alpha,empty'"),
+            ("eval", "label", "document.querySelector('#code-project-sort-open').textContent"),
+            ("eval", "empty", "document.querySelector('#code-projects li:last-child .code-project-modified').textContent"),
+        ], width=width, mobile=width == 320)
+    finally:
+        server.stop()
+    assert not result.get("failed"), result
+    assert result["values"]["label"] == "По последнему сообщению"
+    assert result["values"]["empty"] == "—"
+    assert not problems(result), problems(result)
+
 
 def reread_projects():
     """Истёк кэш: повторный выбор компьютера заново читает сводки без отдельной кнопки."""

@@ -667,6 +667,16 @@ async def project_summary(aid: int, pid: str, request: Request):
                 continue
             seen.add(name)
             result["remotes"].append({"name": name, **_remote_status(item)})
+    if request.query_params.get("last_message") == "true":
+        listing = await ask(request, aid, "chats", project=pid, refresh=request.query_params.get("refresh") == "true")
+        rows = listing.get("items")
+        # История на компьютере. Мост отдаёт время активности сессии из каталога её агента.
+        if isinstance(rows, list):
+            stamps = (_time(row.get("modified")) for row in rows if isinstance(row, dict)
+                      and isinstance(row.get("chat"), str) and bridge.UUID.fullmatch(row["chat"]))
+            latest = max((stamp for stamp in stamps if stamp is not None), default=None)
+            if latest is not None or listing.get("complete") is not False:
+                result["last_message"] = latest
     return {**result, **({"github_pending": True} if data.get("github_pending") is True else {}),
             "modified": _time(data.get("modified")), "checked_at": _time(data.get("checked_at")),
             "git": data.get("git") if data.get("git") in ("ok", "not_git", "error") else "error"}

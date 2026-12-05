@@ -2517,6 +2517,8 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   min-width: 0; }
 .code-step-head { flex: 1 1 120px; min-width: 0; color: var(--text-2); font-family: var(--mono); font-size:var(--fs-sm);
   overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.code-step-shell > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
+.code-step-shell .code-step-head { grid-column: 1 / -1; grid-row: 2; display: block; white-space: nowrap; text-overflow: ellipsis; }
 .code-step-files { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); min-width: 0; overflow-wrap: anywhere; }
 .code-step-files:empty { display: none; }
 .code-step pre { padding: var(--space-4) var(--space-5); }
@@ -2541,6 +2543,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-timeline-text:empty { display: none; }
 .code-timeline > .code-msg.user { align-self: flex-end; }
 .code-step-state, .code-step-duration { color: var(--text-2); font-size: var(--fs-2xs); }
+.code-step-shell .code-step-duration:empty { display: none; }
 .code-step[data-state="running"] .code-step-state { color: var(--accent); }
 .code-step[data-state="failed"] .code-step-state { color: var(--danger); }
 .code-step-progress { padding: var(--space-3) var(--space-5); margin: 0; }
