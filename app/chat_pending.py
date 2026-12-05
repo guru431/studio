@@ -128,6 +128,7 @@ async def pause(task, kind: str, call, view: dict) -> str:
     payload["parts"], payload["part_round"] = task.parts, task.part_round   # счёт частей ответа (chat_parts)
     payload["images"] = task.round_images            # id media картинок результатов круга (chat._flush_images)
     payload["history_end"], payload["compacted"] = task.history_end, task.compacted
+    payload["forced"] = task.forced
     sealed = security.encrypt(json.dumps(payload, ensure_ascii=False)).decode("ascii")
     shown = security.encrypt(json.dumps(view, ensure_ascii=False)).decode("ascii")   # выдаче сообщений — только он
     state.DB.execute("INSERT INTO chat_pending(id, chat_id, message_id, kind, payload, view, created)"
