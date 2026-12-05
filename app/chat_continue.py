@@ -18,7 +18,7 @@ NOTHING = "в диалоге ещё нет ответа — итог писат�
 CLEANER = "диалог через Cleaner не продолжается итогом: замены Cleaner привязаны к диалогу"
 #: свои слова отказов механизма «Сжать сейчас» (`chat.summarize_dialog`): коды прежние, речь — об итоге, не о сжатии
 BUSY = "идёт пересказ диалога — дождитесь"
-NO_SUMMARY = "новый диалог с итогом — только для моделей через сервер, кроме Cleaner и MCP"
+NO_SUMMARY = "новый диалог с итогом — для моделей через сервер Studio или MCP"
 NO_LIMIT = "предел контекста модели неизвестен — итог не составить"
 
 log = logging.getLogger("studio")
@@ -54,7 +54,7 @@ async def continue_chat(chat_id: str, request: Request):
     last = state.DB.execute("SELECT id FROM messages WHERE chat_id = ? AND unchosen = 0"
                             " ORDER BY created DESC, rowid DESC LIMIT 1", (chat_id,)).fetchone()
     try:
-        text = await chat.summarize_dialog(uid, row, last["id"], keep_skill=True)   # навык действует весь диалог
+        text = await chat.summarize_dialog(uid, row, last["id"], keep_skill=True, request=request)
     except HTTPException as exc:
         raise _reworded(exc) from None
     operations.check(uid)

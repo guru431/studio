@@ -432,6 +432,13 @@ def _mcp_chat_endpoint(item) -> tuple:
     return "mcp", item["id"], item["url"], mcp_sources.stamp(item["secret_enc"])
 
 
+def _check_mcp_history(tool, history):
+    if history and not mcp_sections.chat_attachments(tool):
+        raise mcp_client.refused("Этот инструмент MCP не принимает вложения диалога")
+    if any(a["cleaner_used"] for group in history.values() for a in group):
+        raise mcp_client.refused("Вложения, защищённые Cleaner, нельзя передавать через MCP", "cleaner_forced")
+
+
 def _needs_web_consent(chat_id: str, consent: "float | None") -> bool:
     """В истории диалога есть вложение из расшифровки новее подтверждения «расшифровка и Exa»
     (`chats.web_consent`; NULL — не было): запросы модели к Exa составлены из всей истории. Согласие модели
@@ -1227,11 +1234,11 @@ def _history_end(messages: list[dict]) -> int:
     return next((i for i in range(len(messages) - 1, -1, -1) if messages[i]["role"] == "user"), 0)
 
 
-def _can_summarize(conn, messages, limit, ratio: float, extra: int) -> bool:
+def _can_summarize(conn, messages, limit, ratio: float, extra: int, *, mcp_model=False) -> bool:
     """Ход поместится после пересказа: системное сообщение, сообщение хода, описания инструментов (`extra`
     токенов) и пересказ — в долю SUMMARY_THRESHOLD окна."""
     end = _history_end(messages)
-    return (conn.proxied and not conn.cleaner and end > 1
+    return ((mcp_model or (conn is not None and conn.proxied and not conn.cleaner)) and end > 1
             and estimate_tokens([messages[0], *messages[end:]], ratio) + extra + SUMMARY_TOKENS
             <= int((limit - RESERVE_TOKENS) * SUMMARY_THRESHOLD))
 
@@ -1844,6 +1851,8 @@ class StreamTask:
         if self.limit is None or self.compacted or self.history_end < 2:
             return None
         request = self._request(bool(specs))
+        if self.mcp_model_sid is not None and len(request) > mcp_sections.chat_message_limit(self.mcp_model_tool):
+            force = True
         budget = self.limit - max(RESERVE_TOKENS, self.params.get("max_tokens", 0),
                                   self.params.get("max_completion_tokens", 0))
         target = int(budget * SUMMARY_THRESHOLD)
@@ -1900,8 +1909,10 @@ class StreamTask:
         summary = seed
         for offset in range(0, len(transcript), batch):
             prompt = f"Summary so far:\n{summary}\n\nTranscript:\n{transcript[offset:offset + batch]}"
-            params = {"max_completion_tokens" if capabilities.profile(self.conn) == "openai"
+            params = {"max_completion_tokens" if self.conn is not None and capabilities.profile(self.conn) == "openai"
                       else "max_tokens": SUMMARY_TOKENS}
+            if self.mcp_model_sid is not None and mcp_sections.chat_controls(self.mcp_model_tool)["thinking_ok"]:
+                params["thinking"] = False
             payload = self._short_reasoning({**params, "model": model_options.api_id(self.conn, "chat", self.model), "stream": True,
                                              "messages": chat_system.wrap(SUMMARY_NOTE, [{"role": "user", "content": prompt}])})
             error, ending, _, text = await self._round(payload, False, silent=True)
@@ -2230,8 +2241,10 @@ class StreamTask:
                 text, ending, usage, reply = await mcp_sections.ask_chat(
                     self.user_id, self.mcp_model_sid, self.model, messages,
                     target=self.mcp_model_target, tool=self.mcp_model_tool,
-                    options=payload, continuing=self.recovery == "continue")
+                    options=payload, continuing=self.recovery == "continue", accepted=self._card_free)
         except HTTPException as exc:
+            if exc.detail.get("code") == "queue_full":
+                return None, BUSY, [], ""
             return exc.detail["message"], None, [], ""
         except TimeoutError:
             return (chat_parts.TIME if part else self._cut_time()), None, [], ""
@@ -2386,6 +2399,11 @@ class StreamTask:
                        "messages": self._request(offer), "stream": True}
             if offer:
                 payload |= {"tools": specs, "tool_choice": "auto"}
+            if self.mcp_model_sid is not None and self.limit is not None:
+                available = self.limit - self.spec_size - estimate_tokens(payload["messages"], self.ratio)
+                if available < 1:
+                    return TOO_LONG_WORDS
+                payload["max_tokens"] = min(available, mcp_sections.CHAT_MAX_OUTPUT)
             if self.conn is not None and self.thinking is not None and sections.is_local(self.conn, self.model):
                 payload["chat_template_kwargs"] = {"enable_thinking": self.thinking}
             if retries:
@@ -2518,7 +2536,8 @@ class StreamTask:
         try:
             self.messages = await _turn_context(self.user_id, self.chat_id, self.user_message_id, self.model,
                                                 self.conn, self.system, self.limit, self.cut, self.knowledge_cache,
-                                                self.photos, ratio=self.ratio, extra=self.spec_size, found=found)
+                                                self.photos, ratio=self.ratio, extra=self.spec_size, found=found,
+                                                mcp_model=self.mcp_model_sid is not None)
         except HTTPException as exc:
             return exc.detail["message"]
         except OSError as e:
@@ -3451,7 +3470,7 @@ def _excerpt_plan(uid: int, chat_id: str, upto: str, model: str, cap: int, syste
 
 async def _turn_context(uid: int, chat_id: str, upto: str, model: str, conn: "Connection | None", system: str,
                         limit: "int | None", cut: set, cache: dict, refs: "dict | None" = None, *,
-                        ratio: float = DEFAULT_RATIO, extra: int = 0, found: "list | None" = None) -> list[dict]:
+                        ratio: float = DEFAULT_RATIO, extra: int = 0, found: "list | None" = None, mcp_model=False) -> list[dict]:
     """Контекст хода после его записи: выдержки документов `cut` и блок баз диалога по сообщению `upto`
     (knowledge.for_turn, источник ждёт knowledge.TURN_TIMEOUT_SEC), проверка предела, фото (fill_photos; `refs` —
     StreamTask.photos для payload паузы), системное сообщение. Не помещается — HTTPException 413; файл фото не
@@ -3463,7 +3482,7 @@ async def _turn_context(uid: int, chat_id: str, upto: str, model: str, conn: "Co
     composed = _with_block(compose(chat_id, upto, model, _max_images(conn, model), excerpts), block)
     tokens = estimate_tokens(chat_system.wrap(system, composed), ratio) + extra
     if (limit is not None and tokens > limit - RESERVE_TOKENS
-            and not _can_summarize(conn, chat_system.wrap(system, composed), limit, ratio, extra)):
+            and not _can_summarize(conn, chat_system.wrap(system, composed), limit, ratio, extra, mcp_model=mcp_model)):
         log.info("чат %s: ход не помещается в контекст (~%d токенов)", chat_id[:8], tokens)
         raise _too_big(tokens, limit)
     photos = await fill_photos(chat_id, uid, composed, refs)
@@ -3661,24 +3680,37 @@ async def _estimated(uid: int, row, body: EstimateIn) -> dict:
     return {"tokens": estimate_tokens(chat_system.wrap(system, messages), rate) + spec, "limit": limit}
 
 
-NO_COMPACT = {"code": "no_compact", "message": "сжатие истории — только для моделей через сервер, кроме Cleaner и MCP"}
+NO_COMPACT = {"code": "no_compact", "message": "сжатие истории — для моделей через сервер Studio или MCP"}
 NOTHING_TO_COMPACT = "пересказывать нечего: последний ход остаётся целиком"
 
 
-async def summarize_dialog(uid: int, row, upto: str, *, keep_skill: bool = False) -> str:
-    """Пересказ диалога `row` (строка `chats` учётки `uid`) до сообщения `upto` включительно — механизм «Сжать
-    сейчас» (п. 30) без записи: из действующего пересказа (`chats.summary`, его граница не позже `upto`) и сообщений
-    после него, без шапки прежнего пересказа и текста последнего навыка (`_for_summary`; `keep_skill` — с ним:
-    «Новый диалог с итогом» пересказывает и его). Допуски — как у хода:
-    идёт ответ — 409 `busy`; MCP-модель, прямое подключение и предпросмотр Cleaner — 409 `no_compact`; нет
-    подключения — 409 `no_connection`; модель снята или принудительный Cleaner — `_admit`; расшифровка без
-    подтверждения — 409 `external`; окно модели неизвестно — 409 `no_limit`; сменилась модель — 409 `changed`;
-    пересказывать нечего — 409 `nothing`. Запрос ведёт StreamTask вне STREAMS тем же `_round` (через Cleaner —
-    `cleaner_route`); на это время диалог — в COMPACTING. Ошибки модели — 503 `card`, 502 `upstream`, 413 `context`."""
-    chat_id = row["id"]
+async def _summary_task(uid, row):
+    chat_id, model, sid = row["id"], row["model"], row["mcp_model_sid"]
     _busy(chat_id)
-    if row["mcp_model_sid"] is not None:
-        raise HTTPException(409, NO_COMPACT)
+    if sid is None:
+        return await _api_summary_task(uid, row)
+    history = _attachments(chat_id)
+    item, tool = await mcp_sections.check_chat_model(uid, sid, model, attachments=bool(history))
+    target = _mcp_chat_endpoint(item)
+    limit = await mcp_sections.chat_model_window(uid, sid, model)
+    operations.check(uid)
+    _busy(chat_id)
+    fresh = _chat_row(uid, chat_id)
+    current = mcp_client.row(uid, sid)
+    if (fresh["mcp_model_sid"], fresh["model"]) != (sid, model) or _mcp_chat_endpoint(current) != target:
+        raise mcp_client.refused("Модель диалога изменилась — повторите сжатие", "changed")
+    _check_mcp_history(tool, _attachments(chat_id))
+    if _transcript_consent(chat_id, target, model)[0]:
+        raise HTTPException(409, {"code": "external", "message": "Подтвердите отправку расшифровки этой модели в чате"})
+    if limit is None:
+        raise HTTPException(409, {"code": "no_limit", "message": "Предел контекста модели MCP неизвестен"})
+    return StreamTask(user_id=uid, chat_id=chat_id, message_id="", conn=None, model=model, messages=[],
+                      mcp_model_sid=sid, mcp_model_target=target[2:], mcp_model_tool=tool,
+                      limit=limit, listening=False, deadline=clock.NOW() + STREAM_TOTAL_SEC)
+
+
+async def _api_summary_task(uid, row):
+    chat_id = row["id"]
     conn = _chat_connection(uid, row["connection_id"])
     if conn is None:
         raise HTTPException(409, {"code": "no_connection", "message": "выберите подключение диалога"})
@@ -3687,36 +3719,52 @@ async def summarize_dialog(uid: int, row, upto: str, *, keep_skill: bool = False
     model = row["model"]
     if not model:
         raise HTTPException(409, {"code": "no_model", "message": "выберите модель диалога"})
-    _admit(uid, conn, model)                         # история уходит модели — допуски хода (create_turn)
-    # Для пересказа действует согласие, данное при отправке хода этому получателю.
+    _admit(uid, conn, model)
     if not _consent_free(conn, model) and _transcript_consent(chat_id, connections.chat_recipient(conn, model), model)[0]:
         raise _external(conn)
     limit = await model_window(conn, model)
     if limit is None:
         raise HTTPException(409, {"code": "no_limit", "message": "предел контекста модели неизвестен — сжимать не нужно"})
     operations.check(uid)
-    _busy(chat_id)                                   # пока ждали список моделей, мог начаться ход
+    _busy(chat_id)
     fresh = _chat_row(uid, chat_id)
-    if fresh["connection_id"] != conn.id or fresh["model"] != row["model"]:
+    if fresh["connection_id"] != conn.id or fresh["model"] != model:
         raise HTTPException(409, {"code": "changed", "message": "Модель диалога изменилась — отправьте запрос заново"})
     current = _chat_connection(uid, fresh["connection_id"])
     if current is None or connections.chat_recipient(current, model) != connections.chat_recipient(conn, model):
         raise HTTPException(409, {"code": "changed", "message": "Модель диалога изменилась — отправьте запрос заново"})
-    conn = current
-    _admit(uid, conn, model)                         # снятие модели или принудительный режим — тем временем
-    if not _consent_free(conn, model) and _transcript_consent(chat_id, connections.chat_recipient(conn, model), model)[0]:
-        raise _external(conn)
+    _admit(uid, current, model)
+    if not _consent_free(current, model) and _transcript_consent(chat_id, connections.chat_recipient(current, model), model)[0]:
+        raise _external(current)
+    return StreamTask(user_id=uid, chat_id=chat_id, message_id="", conn=current, model=model, messages=[],
+                      limit=limit, ratio=ratio(current, model), thinking=False if sections.is_local(current, model) else None,
+                      listening=False)
+
+
+async def summarize_dialog(uid: int, row, upto: str, *, keep_skill: bool = False, request=None) -> str:
+    """Пересказ диалога `row` (строка `chats` учётки `uid`) до сообщения `upto` включительно — механизм «Сжать
+    сейчас» (п. 30) без записи: из действующего пересказа (`chats.summary`, его граница не позже `upto`) и сообщений
+    после него, без шапки прежнего пересказа и текста последнего навыка (`_for_summary`; `keep_skill` — с ним:
+    «Новый диалог с итогом» пересказывает и его). Допуски — как у хода:
+    идёт ответ — 409 `busy`; прямое подключение и предпросмотр Cleaner — 409 `no_compact`; нет
+    подключения — 409 `no_connection`; модель снята или принудительный Cleaner — `_admit`; расшифровка без
+    подтверждения — 409 `external`; окно модели неизвестно — 409 `no_limit`; сменилась модель — 409 `changed`;
+    пересказывать нечего — 409 `nothing`. Запрос ведёт StreamTask вне STREAMS тем же `_round` (через Cleaner —
+    `cleaner_route`); на это время диалог — в COMPACTING. Ошибки модели — 503 `card`, 502 `upstream`, 413 `context`."""
+    st = await _summary_task(uid, row)
+    if request is not None:
+        auth.recheck(request)
+    chat_id, model = st.chat_id, st.model
     ids = []
     composed = compose(chat_id, upto, model, 0, excerpts=knowledge.heads(knowledge.big_attachments(chat_id)), ids=ids)
     turns, seed, _ = _for_summary(chat_id, upto, composed, ids, keep_skill=keep_skill)
     if not turns:
         raise HTTPException(409, {"code": "nothing", "message": NOTHING_TO_COMPACT})
-    rate = ratio(conn, model)
-    plan = _summary_plan(turns, limit, rate)
+    plan = _summary_plan(turns, st.limit, st.ratio)
     if plan is None:
-        raise _too_big(estimate_tokens(turns, rate), limit)
-    st = StreamTask(user_id=uid, chat_id=chat_id, message_id="", conn=conn, model=model, messages=[], limit=limit,
-                    ratio=rate, thinking=False if sections.is_local(conn, model) else None, listening=False)
+        raise _too_big(estimate_tokens(turns, st.ratio), st.limit)
+    if st.mcp_model_sid is not None and mcp_client.row(uid, st.mcp_model_sid)["protected"]:
+        state.DB.execute("UPDATE chats SET protected_used=1 WHERE id=?", (chat_id,))
     COMPACTING.add(chat_id)
     try:
         summary, words = await st._summarize(*plan, seed)
@@ -3746,7 +3794,7 @@ async def compact_chat(chat_id: str, request: Request):
         " ORDER BY created DESC, rowid DESC LIMIT 1", (chat_id, last["created"], last["rowid"])).fetchone()
     if not before or before["id"] == row["summary_upto"]:
         raise HTTPException(409, {"code": "nothing", "message": NOTHING_TO_COMPACT})
-    summary = await summarize_dialog(uid, row, before["id"])
+    summary = await summarize_dialog(uid, row, before["id"], request=request)
     operations.check(uid)
     row = _chat_row(uid, chat_id)
     if state.DB.execute("SELECT 1 FROM messages WHERE id = ? AND chat_id = ?", (before["id"], chat_id)).fetchone() is None:
@@ -3869,6 +3917,7 @@ async def create_mcp_turn(uid, row, body, request):
     chat_id, sid, model = row["id"], row["mcp_model_sid"], row["model"]
     history = _attachments(chat_id)
     item, model_tool = await mcp_sections.check_chat_model(uid, sid, model, attachments=bool(body.attachment_ids or history))
+    limit = await mcp_sections.chat_model_window(uid, sid, model)
     auth.recheck(request)
     row = _chat_row(uid, chat_id)
     if (row["mcp_model_sid"], row["model"]) != (sid, model):
@@ -3877,8 +3926,7 @@ async def create_mcp_turn(uid, row, body, request):
         return {"replayed": True, **receipt}
     _busy(chat_id)
     history = _attachments(chat_id)
-    if history and not mcp_sections.chat_attachments(model_tool):
-        raise mcp_client.refused("Этот инструмент MCP не принимает вложения диалога")
+    _check_mcp_history(model_tool, history)
     endpoint = _mcp_chat_endpoint(item)
     controls = mcp_sections.chat_controls(model_tool)
     protected = bool(row["protected_used"] or item["protected"])
@@ -3893,7 +3941,7 @@ async def create_mcp_turn(uid, row, body, request):
         raise HTTPException(422, {"code": "empty", "message": "пустое сообщение"})
     if len(atts) + len(saved) > ATTACH_MAX:
         raise HTTPException(422, {"code": "attachments", "message": ATTACHMENTS})
-    if any(a["cleaner_used"] for a in atts) or any(a["cleaner_used"] for rows in history.values() for a in rows):
+    if any(a["cleaner_used"] for a in atts):
         raise mcp_client.refused("Вложения, защищённые Cleaner, нельзя передавать через MCP", "cleaner_forced")
     if state.DB.execute("SELECT COUNT(*) FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.user_id = ?"
                         " AND m.via = 'server' AND m.status = 'streaming'", (uid,)).fetchone()[0] >= USER_STREAMS:
@@ -3935,7 +3983,7 @@ async def create_mcp_turn(uid, row, body, request):
         cut, search, messages = set(), False, []
         if not scans:
             kbs = bool(knowledge.chat_kbs(uid, chat_id))
-            cut, context = _excerpt_plan(uid, chat_id, user_mid, model, _max_images(None, model), system, None, kbs)
+            cut, context = _excerpt_plan(uid, chat_id, user_mid, model, _max_images(None, model), system, limit, kbs)
             search = bool(cut) or kbs
             messages = [] if search else chat_system.wrap(system, context)
         state.DB.execute("INSERT INTO messages(id, chat_id, role, content, status, via, model, created, alive_at,"
@@ -3956,6 +4004,7 @@ async def create_mcp_turn(uid, row, body, request):
     params = sampling | reasoning
     task = StreamTask(user_id=uid, chat_id=chat_id, message_id=answer_id, conn=None, model=model, messages=messages,
                       mcp_model_sid=sid, mcp_model_target=endpoint[2:], mcp_model_tool=model_tool, user_message_id=user_mid,
+                      limit=limit,
                       tools=kinds, mcp_ids=mcp_ids, mcp_explicit=mcp_client.present(uid, row["mcp_ids"]),
                       known=_known_links(chat_id) if kinds else {}, scans=scans, system=system, params=params,
                       sampling=sampling, cut=cut, search=search, thinking=thinking)

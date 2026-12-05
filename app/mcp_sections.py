@@ -71,6 +71,7 @@ CHAT_PATHS = ("/v1/chat/completions", "/v1/messages")
 CHAT_IMAGE_URL_MAX = 12 << 20
 CHAT_IMAGE_TOTAL_MAX = 28 << 20
 CHAT_MAX_OUTPUT = 32768
+CHAT_MAX_MESSAGES = 100
 TICKET_AGE = 3 * 60 * 60
 JOB_ID = re.compile(r"job_[0-9a-f]{32}")
 ARTIFACT_ID = re.compile(r"art_[0-9a-f]{32}")
@@ -323,6 +324,7 @@ async def chat_models(session, uid, *, managing=False, load_services=None):
 
     entries = model_catalog(result.get("structuredContent"))
     models = {name: model_mode(item) for name, item in entries.items()}
+    chosen = model_selection(session.sid, "chat")
     schema = tool["schema"].get("properties", {}).get("model", {})
     choices = schema.get("enum")
     if isinstance(schema.get("const"), str):
@@ -331,18 +333,20 @@ async def chat_models(session, uid, *, managing=False, load_services=None):
         choices = [name for name, mode in models.items() if name in choices and mode in (None, "chat")]
     else:
         data = None
-        if None in models.values() and "services_list" in names and access.tool_allowed(uid, session.sid, "services_list"):
+        has_services = "services_list" in names and access.tool_allowed(uid, session.sid, "services_list")
+        if None in models.values() and has_services:
             try:
                 data = await load_services() if load_services is not None else await service_declarations(session)
             except (HTTPException, TimeoutError):
                 pass   # explicit chat modes and the tool default are still usable
         chat_names, other_names, split_catalog = chat_service_models(data)
         default = schema.get("default")
-        # Older providers can classify untyped aliases by service.
+        # A restricted client can expose only models_list and llm_ask. Let its owner explicitly
+        # select untyped catalogue entries. A provider roster, enum or explicit mode still wins.
+        selectable = set(models if managing else chosen or ()) if not has_services and schema.get("type") == "string" else set()
         choices = [name for name, mode in models.items() if mode == "chat" or (mode is None and (
-            name in chat_names or (name not in other_names and (split_catalog or name == default))))]
+            name in chat_names or (name not in other_names and (split_catalog or name == default or name in selectable))))]
     if not managing:
-        chosen = model_selection(session.sid, "chat")
         if chosen is not None:
             choices = [name for name in choices if name in chosen]
         found.chat_windows.clear()
@@ -373,6 +377,13 @@ def chat_sampling(tool):
     """Per-chat overrides are sent only for numeric fields declared by this llm_ask tool."""
     properties = tool["schema"].get("properties", {})
     return [key for key in SamplingParams.model_fields if properties.get(key, {}).get("type") == "number"]
+
+
+def chat_message_limit(tool):
+    """Respect narrower provider schemas, including during automatic history compaction."""
+    messages = tool["schema"].get("properties", {}).get("messages", {}) if tool else {}
+    maximum = messages.get("maxItems") if isinstance(messages, dict) else None
+    return min(maximum, CHAT_MAX_MESSAGES) if type(maximum) is int and maximum > 0 else CHAT_MAX_MESSAGES
 
 
 def _thinking_field(properties):
@@ -468,7 +479,7 @@ def chat_reply(data: dict) -> tuple[str, str | None, dict, dict]:
             usage if isinstance(usage, dict) else {}, message)
 
 
-async def ask_chat(uid, sid, model, messages, *, target, tool, options, continuing=False):
+async def ask_chat(uid, sid, model, messages, *, target, tool, options, continuing=False, accepted=None):
     require_chat_policy()
     item = mcp.row(uid, sid)
     if target != (item["url"], mcp_sources.stamp(item["secret_enc"])):
@@ -476,7 +487,7 @@ async def ask_chat(uid, sid, model, messages, *, target, tool, options, continui
     chosen = model_selection(sid, "chat")
     if chosen is not None and model not in chosen:
         raise mcp.refused("Эта модель MCP недоступна для чата. Выберите другую модель.")
-    if len(messages) > 100:
+    if len(messages) > chat_message_limit(tool):
         raise mcp.refused("Контекст превышает предел модели MCP. Продолжите в новом диалоге", "too_large", 413)
     images = [len(part["image_url"]["url"]) for message in messages if isinstance(message["content"], list)
               for part in message["content"] if part["type"] == "image_url"]
@@ -523,6 +534,8 @@ async def ask_chat(uid, sid, model, messages, *, target, tool, options, continui
                 or current["secret_enc"] != item["secret_enc"] or current["url"] != item["url"]):
             raise mcp.refused("Инструмент MCP недоступен")
         result = await call(session, "llm_ask", {"model": model, "messages": messages, "wait_seconds": 2, **overrides})
+        if accepted is not None:
+            accepted()
         data = result.get("structuredContent")
         job_id = data.get("id") if isinstance(data, dict) else None
         if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
@@ -743,6 +756,8 @@ async def call(session, name, args, *, timeout=mcp.TIMEOUT):
         data = result.get("structuredContent")
         error = data.get("error") if isinstance(data, dict) else None
         message = clean_text(error.get("message"), 600) if isinstance(error, dict) else ""
+        if name == "llm_ask" and isinstance(error, dict) and error.get("code") == "queue_full":
+            raise mcp.refused(message or "Очередь модели MCP занята", "queue_full", 429)
         raise mcp.refused(message or first_text(result, 600) or "Инструмент MCP вернул ошибку")
     return result
 
