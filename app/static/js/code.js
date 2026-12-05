@@ -47,6 +47,7 @@ import { svg } from './icons.js';
 import { projectGit, gitLevel, GIT_ACTIONS } from './code-git.js';
 import { projectMembers } from './project-members.js';
 import { projectMirrors } from './project-mirrors.js';
+import { projectPin } from './project-pin.js';
 import { engineOrder } from './code-options.js';
 import { panelView } from './code-panel.js';
 import { sessionList } from './code-sessions.js';
@@ -241,7 +242,8 @@ function layout() {
   const placeAgent = el('span', { class: 'code-place-agent' });
   const placeProject = el('b', { class: 'code-place-project' });
   const placeShared = el('span', { id: 'code-project-shared', class: 'code-project-shared', hidden: true }, tr("Общий доступ"));
-  const place = el('span', { id: 'code-place', class: 'code-place', hidden: true }, placeAgent,
+  const pin = projectPin(({ aid, pid }, pinned) => act('pin', { aid, pid, pinned }));
+  const place = el('span', { id: 'code-place', class: 'code-place', hidden: true }, pin.node, placeAgent,
     el('span', { class: 'code-place-sep', 'aria-hidden': 'true' }, ' / '), placeProject);
   const switches = VIEWS.map(([key, text]) => {
     const button = el('button', { type: 'button', role: 'tab', id: `code-tab-${key}`, class: 'chip', 'aria-selected': 'false' },
@@ -256,7 +258,7 @@ function layout() {
   repoStatus.addEventListener('click', openGitActions);
   const top = el('div', { class: 'code-top' },
     el('div', { class: 'code-head' }, el('div', { class: 'code-location' }, toggle, place), placeShared,
-      el('div', { class: 'code-project-tools' }, repoStatus, views)), tabsHost);
+      el('div', { class: 'code-project-tools' }, repoStatus, views)), pin.error, tabsHost);
   const statusBox = el('div', { class: 'code-status-box' });
   const body = el('div', { class: 'code-body' });
   const backdrop = el('div', { class: 'code-backdrop', hidden: true });
@@ -268,7 +270,7 @@ function layout() {
   document.addEventListener('keydown', onKey);
   document.addEventListener('visibilitychange', onVisibility);
   host.replaceChildren(root);
-  ui = { root, top, tabsHost, toggle, place, placeAgent, placeProject, placeShared, views, switches,
+  ui = { root, top, tabsHost, toggle, place, placeAgent, placeProject, placeShared, pin, views, switches,
     repoStatus, statusBox, body, backdrop };
 }
 
@@ -515,9 +517,21 @@ function enter(aid, pid) {
   plaque(proj);
 }
 
+function paintProjectPin() {
+  if (!proj?.name) {
+    ui.pin.paint(null);
+    return;
+  }
+  const { key, name, pid } = proj;
+  const aid = Number(proj.aid);
+  const pinned = (get().pins || []).some((item) => item.aid === aid && item.pid === pid);
+  ui.pin.paint({ key, name, aid, pid, pinned });
+}
+
 function closeProject() {
   if (!proj) return;
   ui.placeShared.hidden = true;
+  ui.pin.paint(null);
   proj.members?.unmount();
   proj.accessButton.remove();
   proj.mirrors?.unmount();
@@ -547,7 +561,9 @@ async function plaque(p) {
     // отказ скажет правая часть
   }
   if (proj === p) {
+    p.name = name;
     ui.placeProject.textContent = name || tr("Проект");
+    paintProjectPin();
     ui.placeShared.hidden = !p.shared;
     if (name && !agent.shared && !p.members) {
       p.mirrors = projectMirrors(ui.root, p.mirrorButton, p.aid, { pid: p.pid, name, capable: agent.project_mirror });
@@ -1046,7 +1062,7 @@ export function mount(node, context) {
     panel.agents().then((items) => {
       if (panel === shown && items && !items.length && !none) empty();
     });
-    subscribe(paintTabs);                 // рабочее место сменилось (действие здесь, ответ сервера) — ряд заново
+    subscribe(() => { paintTabs(); paintProjectPin(); });
     render();
   });
 }

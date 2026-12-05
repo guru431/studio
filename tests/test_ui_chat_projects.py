@@ -20,30 +20,44 @@ def live(tmp_path_factory):
     app.stop()
 
 
-def test_project_date_and_pin_are_visible_and_persist_after_reload(browser, live):
-    login = "project-star"
+@pytest.mark.parametrize("width", [320, 1280])
+def test_project_date_and_pin_are_visible_and_persist_after_reload(browser, live, width):
+    login = f"project-star-{width}"
     uid = live.add_user(login)
     stamp = int(datetime(2026, 12, 3, 4, 3, tzinfo=timezone.utc).timestamp())
-    for pid, name, created in (("pin-first", "Первый", stamp), ("pin-second", "Второй", stamp + 1)):
+    first_id, second_id = f"pin-first-{width}", f"pin-second-{width}"
+    for pid, name, created in ((first_id, "Первый", stamp), (second_id, "Второй", stamp + 1)):
         live_sql(live, "INSERT INTO chat_projects(id,user_id,name,created) VALUES(?,?,?,?)", (pid, uid, name, created))
-    first = ".project-list li[data-pid=pin-first]"
+    first = f".project-list li[data-pid={first_id}]"
+    pin = ".code-head .code-project-pin"
     order = "[...document.querySelectorAll('.project-list li[data-pid]')].map(e => e.dataset.pid)"
-    selected = f"document.querySelector('{first} .code-project-pin[aria-pressed=true]')"
-    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
-        ("wait", f"document.querySelector('{first} .code-project-pin')"),
+    unpinned = f"document.querySelector('{pin}[aria-pressed=false]:not([hidden])')"
+    selected = f"document.querySelector('{pin}[aria-pressed=true]:not([hidden])')"
+    drawer = [("click", "#chats-toggle")] if width == 320 else []
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *drawer,
+        ("wait", f"document.querySelector('{first} .code-project-name')"),
+        ("eval", "inbox", f"!document.querySelector('{pin}:not([hidden])')"),
         ("eval", "date", f"document.querySelector('{first} .code-project-modified').textContent"),
         ("eval", "before", order),
-        ("click", f"{first} .code-project-pin"), ("wait", selected),
+        ("click", f"{first} .code-project-name"), ("wait", unpinned),
+        ("eval", "placement", f"""(() => {{
+          const star = document.querySelector('{pin}').getBoundingClientRect();
+          const name = document.querySelector('#chat-title').getBoundingClientRect();
+          return !document.querySelector('.project-list .code-project-pin') && star.width > 0 && name.width > 0
+            && star.right <= name.left && star.top < name.bottom && name.top < star.bottom;
+        }})()"""),
+        ("click", pin), ("wait", selected),
         ("eval", "after", order), ("eval", "reload", "location.reload()"),
         ("wait", f"performance.getEntriesByType('navigation')[0].type === 'reload' && {selected}"),
         ("eval", "restored", order),
-        ("click", f"{first} .code-project-pin"), ("wait", f"!{selected}"),
-    ], width=1280)
+        ("click", pin), ("wait", unpinned), ("eval", "released", order),
+    ], width=width, mobile=width == 320)
     assert not result.get("failed"), result
     values = result["values"]
     assert values["date"] == "03.12.26, 07:03"
-    assert values["before"][-2:] == ["pin-second", "pin-first"]
-    assert values["after"][-2:] == values["restored"][-2:] == ["pin-first", "pin-second"]
+    assert values["inbox"] and values["placement"]
+    assert values["before"][-2:] == values["released"][-2:] == [second_id, first_id]
+    assert values["after"][-2:] == values["restored"][-2:] == [first_id, second_id]
 
 
 def test_project_sort_uses_latest_message_across_chats_and_survives_reload(browser, live):
@@ -108,6 +122,7 @@ def test_project_files_open_inline_create_import_and_download_zip(browser, live,
       return input.webkitdirectory;
     })()"""
     result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
+        ("wait", "document.querySelector('#chat-project-chat')?.getClientRects().length"),
         ("eval", "chat_view", chat_view),
         ("click", action), ("wait", f"document.querySelector('.chat-main > {window}:not([hidden]) #code-files')"),
         ("eval", "files_view", chat_view),

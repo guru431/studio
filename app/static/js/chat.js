@@ -123,6 +123,7 @@ import { readSSE } from './sse.js';
 import { lazy } from './stale.js';
 import { chatList } from './chat-list.js';
 import { chooseProject, projectAccess, projectEditor, projectFilePicker, projectMemory, projectName, projectsPanel, PROJECTS_API } from './chat-projects.js';
+import { projectPin } from './project-pin.js';
 import { chatTabs } from './chat-tabs.js';
 import { findView } from './code-find.js';
 import { button, el, field, focusDesktop, openDialog, plural, words } from './ui.js';
@@ -802,7 +803,6 @@ function build(view, ctx) {
   const list = el('ul', { class: 'chat-list code-chats', 'aria-label': tr("Диалоги") });
   const projectsUI = projectsPanel({
     user: ctx.me.id,
-    failed: (error) => { if (alive) notice.textContent = words(error); },
     select: (id) => {
       const route = `chat?p=${id}`;
       if (location.hash === `#/${route}`) open(null, false, new URLSearchParams({ p: id }));
@@ -832,6 +832,13 @@ function build(view, ctx) {
   // название в шапке, действия с открытым диалогом над полем ввода (chat-title.js)
   const title = chatTitle({ rename: renameDialog, remove: deleteDialog, move: moveProject, pinItem, pinInMenu: true,
     said: (text) => { notice.textContent = text; } });
+  const pin = projectPin(async ({ key }, pinned) => {
+    const result = await api('PUT', `${PROJECTS_API}/${encodeURIComponent(key)}/pin`, { pinned });
+    if (!alive) return;
+    const project = projects.find((item) => item.id === key);
+    if (project) project.pinned = result.pinned;
+    paintProjects();
+  });
   const projectLabel = el('span', { class: 'code-place-agent', hidden: true });
   const projectSep = el('span', { class: 'code-place-sep', 'aria-hidden': 'true', hidden: true }, ' / ');
   let projectFiles = null;
@@ -884,10 +891,10 @@ function build(view, ctx) {
     settingsButton, projectRole, accessButton, leaveButton, filesButton, chatButton);
   const head = el('header', { class: 'code-head' },
     el('div', { class: 'code-location' }, toggle,
-      el('div', { class: 'code-place' }, projectLabel, projectSep, title.label)), title.note,
+      el('div', { class: 'code-place' }, pin.node, projectLabel, projectSep, title.label)), title.note,
     el('div', { class: 'code-project-tools', hidden: true }, projectTools));
   const tabsHost = el('div', { class: 'code-tabs-host' });
-  const top = el('div', { class: 'code-top' }, head, tabsHost);
+  const top = el('div', { class: 'code-top' }, head, pin.error, tabsHost);
   const description = el('p', { class: 'muted small project-description', hidden: true });
   const newChatButton = button(tr("Создать новый чат"), {
     id: 'chat-new', class: 'code-chat-link code-new-chat',
@@ -1210,6 +1217,7 @@ function build(view, ctx) {
 
   function paintProjects() {
     const current = currentProject();
+    pin.paint(current && !current.inbox ? { key: current.id, name: current.name, pinned: !!current.pinned } : null);
     const cached = projectFiles?.project;
     if (cached && (cached.id !== current?.id || cached.role !== current.role || cached.name !== current.name)) clearProjectFiles();
     if (chatId === null) tabs.show(current?.id || projectId, null, inHistory);

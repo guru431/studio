@@ -47,7 +47,7 @@ READY = {
 #: Инструменты проекта «Агентов» (Git, «Файлы», «Чат») на телефоне переносятся отдельным рядом под шапку — это ряд
 #: инструментов, как `.split-toolbar` у разделов, и в высоту шапки он не входит. У групп на телефоне
 #: замеряем строку вкладок, под верхним рядом действий и значков оболочки.
-#: У «Проектов» на узком экране название занимает отдельную строку под значками оболочки.
+#: У «Проектов» и «Агентов» на узком экране название занимает отдельную строку под значками оболочки.
 MEASURE = """() => {
   const view = document.querySelector('#view');
   const shown = e => { if (!e.getClientRects().length) return false;
@@ -62,8 +62,8 @@ MEASURE = """() => {
     if (innerWidth <= 760 && head.matches('.group-head')) {
       return head.querySelector('.section-tabs').getBoundingClientRect().height;
     }
-    const projectTitle = head.closest('.project-workspace') && head.querySelector('.code-place');
-    const projectsToggle = head.querySelector('#chats-toggle');
+    const projectTitle = head.querySelector('.code-place');
+    const projectsToggle = head.querySelector('#chats-toggle, #code-panel-toggle');
     if (projectTitle && projectsToggle && shown(projectsToggle)
         && projectTitle.getBoundingClientRect().top >= projectsToggle.getBoundingClientRect().bottom)
       return projectTitle.getBoundingClientRect().height;

@@ -8988,26 +8988,38 @@ def test_code_panel_hides_add_computer_when_already_enrolled(browser, live):
     assert not problems(r), problems(r)
 
 
-def test_code_project_pin_is_shared_across_browser_sessions(browser, live):
+@pytest.mark.parametrize("width", [320, 1280])
+def test_code_project_pin_is_shared_across_browser_sessions(browser, live, width):
     from fake_bridge import pid
 
-    login = "code-project-pin"
+    login = f"code-project-pin-{width}"
     live.add_user(login)
-    _, sb = code_online(live, login, code_three())
-    beta = f'#code-projects [data-pid="{pid("beta")}"] .code-project-pin'
+    aid, sb = code_online(live, login, code_three())
+    pin = '#code-place .code-project-pin'
+    pinned = f"document.querySelector('{pin}[aria-pressed=true]:not([hidden])')"
+    unpinned = f"document.querySelector('{pin}[aria-pressed=false]:not([hidden])')"
     first = "document.querySelector('#code-projects li .code-project-name')?.textContent"
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("code"),
-            ("wait", f"{first} === 'alpha'"), ("click", beta), ("wait", f"{first} === 'beta'"),
+            ("wait", f"{first} === 'alpha'"), *code_project(aid, "beta"), ("wait", unpinned),
+            ("eval", "placement", f"""(() => {{
+              const star = document.querySelector('{pin}').getBoundingClientRect();
+              const computer = document.querySelector('#code-place .code-place-agent').getBoundingClientRect();
+              return !document.querySelector('#code-projects .code-project-pin') && star.width > 0 && computer.width > 0
+                && star.right <= computer.left && star.top < computer.bottom && computer.top < star.bottom;
+            }})()"""),
+            ("click", pin), ("wait", f"{pinned} && {first} === 'beta'"),
             ("eval", "sort", """(() => { const s = document.querySelector('#code-project-sort');
              s.value = 'modified'; s.dispatchEvent(new Event('change')); return s.value; })()"""),
-            ("eval", "first", first), ("eval", "out", "fetch('/logout', { method: 'POST' }).then(r => r.ok)")])
-        again = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("code"),
-            ("wait", f"{first} === 'beta'"), ("click", beta), ("wait", f"{first} === 'alpha'")])
+            ("eval", "first", first), ("eval", "out", "fetch('/logout', { method: 'POST' }).then(r => r.ok)")],
+            width=width, mobile=width == 320)
+        again = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go(f"code/{aid}/{pid('beta')}"),
+            ("wait", f"{first} === 'beta'"), ("wait", pinned),
+            ("click", pin), ("wait", f"{unpinned} && {first} === 'alpha'")], width=width, mobile=width == 320)
     finally:
         sb.stop()
     assert not r.get("failed") and not again.get("failed"), (r, again)
-    assert r["values"]["first"] == "beta" and r["values"]["out"] is True
+    assert r["values"]["placement"] and r["values"]["first"] == "beta" and r["values"]["out"] is True
     assert not known_refusals([*problems(r), *problems(again)], 409), (problems(r), problems(again))
 
 
@@ -9374,8 +9386,9 @@ def test_code_place_is_one_line(browser, live):
     aid, sb = code_online(live, login, FakeMachine(projects={long_project: {}}), name="Компьютер-" + "к" * 54)
     shape = """(() => { const p = document.querySelector('#code-place'); const r = p.getBoundingClientRect();
       const a = document.querySelector('.code-place-agent');
+      const avatar = document.querySelector('#avatar').getBoundingClientRect();
       return [r.height < 2 * parseFloat(getComputedStyle(p).lineHeight), a.scrollWidth > a.clientWidth,
-        r.right <= innerWidth - 130]; })()"""
+        r.right <= innerWidth && (r.right <= avatar.left || r.top >= avatar.bottom)]; })()"""
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("code"),
             ("wait", "document.querySelector('#code-projects li[data-pid]')"),

@@ -513,8 +513,8 @@ def test_project_opens_by_tapping_empty_area_of_either_line(iphone):
           const last = heading ? row.querySelector('.code-project-metrics')
             : row.querySelector('.code-project-summary').lastElementChild;
           const left = last.getBoundingClientRect().right;
-          const right = heading ? row.querySelector('.code-project-pin').getBoundingClientRect().left : band.right;
-          // WebKit can snap a tap at the edge of the gap to a nearby link or pin.
+          const right = band.right;
+          // WebKit can snap a tap at the edge of the gap to a nearby link.
           const x = Math.round((left + right) / 2);
           const y = Math.round(band.top + band.height / 2);
           const target = document.elementFromPoint(x, y);
