@@ -1412,7 +1412,11 @@ function build(view, ctx) {
   }
 
   function mcpAllowsAttachments(sid = chosen().mcp_model_sid) {
-    return !sid || mcpModelServers.some(server => server.id === sid && server.attachments);
+    if (!sid) return true;
+    if (chat?.chat.mcp_model_sid === sid && typeof chat.chat.mcp_attachments === 'boolean') {
+      return chat.chat.mcp_attachments;
+    }
+    return mcpModelServers.some(server => server.id === sid && server.attachments);
   }
 
   function paintChip() {

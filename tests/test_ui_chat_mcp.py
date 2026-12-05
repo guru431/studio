@@ -97,6 +97,38 @@ def admin_client(live) -> httpx.Client:
     return client
 
 
+@pytest.mark.parametrize("accepts_files", [True, False])
+def test_open_mcp_chat_knows_its_attachment_schema_before_the_global_catalog(browser, live, accepts_files):
+    service(live.gw, catalogs=True, chat_attachments=accepts_files)
+    with closing(admin_client(live)) as client:
+        server = client.post("/api/mcp", json={"name": "Attachment contract", "url": HOST + "/mcp", "token": MCP_KEY})
+        server.raise_for_status()
+        sid = server.json()["id"]
+        try:
+            client.put(f"/api/mcp-tools/servers/{sid}/models/chat", json={"models": ["chat-b"]}).raise_for_status()
+            opened = client.post("/api/chats", json={"mcp_model_sid": sid, "model": "chat-b"}).raise_for_status()
+            cid = opened.json()["id"]
+            steps = [*signin(), ("wait", READY), *go("chat/" + cid),
+                     ("wait", "document.querySelector('#model-chip .chip-name')?.textContent === 'chat-b'"),
+                     ("eval", "enabled", "!document.querySelector('#attach').disabled")]
+            if accepts_files:
+                steps.extend([("eval", "select", """(() => {const files = new DataTransfer();
+                    files.items.add(new File(['amount=23'], 'source.txt', {type:'text/plain'}));
+                    const input = document.querySelector('#attach'); input.files = files.files;
+                    input.dispatchEvent(new Event('change', {bubbles:true})); return true;})()"""),
+                    ("eval", "chip", "document.querySelector('.composer-attachments').textContent.includes('source.txt')")])
+            init = """const fetchNow = window.fetch.bind(window); window.fetch = (input, ...args) =>
+                new URL(typeof input === 'string' ? input : input.url, location.href).pathname === '/api/mcp-tools/chat'
+                ? new Promise(() => {}) : fetchNow(input, ...args);"""
+            result = browser.drive(live.url + "/", steps, init=init)
+        finally:
+            client.delete(f"/api/mcp/{sid}")
+    assert not result.get("failed"), result
+    assert result["values"]["enabled"] is accepts_files
+    if accepts_files:
+        assert result["values"]["chip"]
+
+
 def shared_server(live, name: str, path: str, *, tools=TOOLS, dialog_default=True) -> int:
     server(live, path, tools=tools, instructions=RULES)
     client = admin_client(live)
