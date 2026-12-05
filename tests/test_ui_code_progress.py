@@ -311,7 +311,13 @@ def test_timeline_changes_agents_and_running_output_survive_reload(desktop_brows
 def test_web_search_updates_in_place_and_long_chat_scrolls_above_composer(desktop_browser, live, width):
     login = f'search-scroll-{desktop_browser.browser_type.name}-{width}'
     live.add_user(login)
-    session = code_session('Поиск', messages=[])
+    earlier = {'id': 'earlier', 'role': 'assistant', 'text': 'Предыдущий поиск', 'time': T0, 'steps': [
+        {'id': 'old-search', 'tool': 'WebSearch', 'input': {'query': 'PWA', 'queries': ['PWA', 'PWA']}},
+        {'id': 'old-page', 'tool': 'WebSearch', 'input': {'action': 'openPage', 'url': 'https://example.com/pwa'}},
+        {'id': 'bad-page', 'tool': 'WebFetch', 'input': {'url': 'javascript:alert(1)'}},
+    ]}
+    fillers = [{'id': f'earlier-{n}', 'role': 'user', 'text': f'Вопрос {n}', 'time': T0} for n in range(13)]
+    session = code_session('Поиск', messages=[earlier, *fillers])
     session['engine'] = 'codex'
     machine = FakeMachine({'alpha': {'files': {}, 'chats': {CODE_CHAT_A: session}}})
     machine.codex = CATALOG
@@ -333,10 +339,21 @@ def test_web_search_updates_in_place_and_long_chat_scrolls_above_composer(deskto
             page.locator('#code-send').click()
             search = page.locator('.code-step[data-id="search"]')
             search.locator('summary').click()
+            sources = page.locator('#code-sources')
+            assert sources.locator('.code-changed-count').inner_text() == '…'
+            sources.click()
+            dialog = page.locator('#code-sources-dialog')
+            dialog.get_by_role('link', name='https://example.com/pwa').wait_for()
+            assert dialog.get_by_text('PWA', exact=True).count() == 1
+            assert dialog.get_by_role('link').count() == 1
+            assert sources.locator('.code-changed-count').inner_text() == '2'
             run = machine.running[CODE_CHAT_A]
             run['rest'] = [
                 {'k': 'result', 'id': 'search', 'input': {'query': 'Codex caching'},
                  'text': 'Prompt caching\nhttps://example.com/caching'},
+                {'k': 'step', 'id': 'linked', 'tool': 'web_run', 'input': {'open': [{'ref_id': 'turn0search0'}]}},
+                {'k': 'result', 'id': 'linked', 'text': 'Opened article (https://example.com/opened)\n'
+                 '【turn1view0】 [wordlim: 200] Crawled: today; Source: open({"ref_id":"turn0search0"}); Total lines: 1'},
                 {'k': 'text', 'text': 'Длинный ответ.\n\n' * 55 + 'Конец ответа.', 'block': 'final'},
                 {'k': 'done', 'status': 'done'},
             ]
@@ -344,6 +361,12 @@ def test_web_search_updates_in_place_and_long_chat_scrolls_above_composer(deskto
             machine._play(CODE_CHAT_A, frames)
             for frame in frames:
                 channel._send(frame)
+            dialog.get_by_role('link', name='Opened article').wait_for()
+            dialog.get_by_text('Codex caching', exact=True).wait_for()
+            assert dialog.get_by_role('link').count() == 2
+            assert sources.locator('.code-changed-count').inner_text() == '4'
+            assert dialog.get_by_role('link', name='Opened article').get_attribute('rel') == 'noopener noreferrer'
+            dialog.get_by_role('button', name='Закрыть').click()
             page.get_by_text('Конец ответа.', exact=True).wait_for(state='attached')
             assert search.locator('.code-step-head').inner_text() == 'Codex caching'
             assert 'Codex caching' in search.locator('.code-step-input').inner_text()

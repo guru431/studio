@@ -202,8 +202,9 @@ def test_model_searches_and_answers(studio):
     studio.gw.chat_script = [{"tool_calls": [call("web_search", query=query)]}, ["Python ", "3.14."]]
     events = [(e, d) for e, d in sse(turn(studio, cid, "Какая сейчас версия Python? Мой пароль 12345"))
               if e != "ping"]
-    assert [e for e, _ in events] == ["turn", "tool", "delta", "delta", "done"]
+    assert [e for e, _ in events] == ["turn", "tool", "source", "delta", "delta", "done"]
     assert events[1][1] == {"kind": "search", "label": query} and events[-1][1] == {"status": "done"}
+    assert events[2][1] == {"kind": "search", "query": query}
     # в Exa — только запрос модели и ключ
     assert studio.gw.exa_requests == [("/search", {"query": query, "type": "auto", "numResults": web.SEARCH_RESULTS,
                                                    "contents": {"highlights": True}}, EXA_KEY)]

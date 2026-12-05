@@ -1339,7 +1339,8 @@ def _text_calls(text: str) -> "tuple[str, list[ToolCall]]":
 @dataclass(eq=False)
 class StreamTask:
     """Запрос к модели ответа `message_id`; очередь — события для потока SSE: ("ping", None),
-    ("delta", текст), ("think", текст или None), ("tool", {kind, label}), ("ocr", {page, pages}) — ход скана, которого
+    ("delta", текст), ("think", текст или None), ("tool", {kind, label}), ("source", метаданные источника),
+    ("ocr", {page, pages}) — ход скана, которого
     ждёт ответ (`scans`), ("wait", {seconds} или None) — ожидание карты после 503 шлюза студии (None — шлюз
     принял запрос), ("done", статус) или ("error", слова). Поток SSE закрылся
     (клиент ушёл) — `listening` гаснет, и события больше не копятся: ответ только дочитывается и сохраняется.
@@ -2208,10 +2209,15 @@ class StreamTask:
         пустым `text` (ключ нужен прежнему compose при откате): следующим ходам итог идёт шагом самой части."""
         if self.part is not None:
             step = {**step, "text": "", "part": self.part}
-        if not any(s is step for s in self.steps):
+        new = not any(s is step for s in self.steps)
+        if new:
             self.steps.append(step)
         state.DB.execute("UPDATE messages SET tools = ? WHERE id = ? AND status = 'streaming'",
                          (json.dumps(self.steps, ensure_ascii=False), self.message_id))
+        if new and step["kind"] in ("search", "page", "youtube", "mcp", "knowledge") and not any(
+                key in step for key in ("error", "refused", "waiting")):
+            self.put("source", {key: step[key] for key in ("kind", "query", "url", "title", "server", "tool", "sources")
+                                if key in step})
         log.info("чат %s: ответ %s — шаг %s: %s", self.chat_id[:8], self.message_id[:8], step["kind"],
                  "ошибка" if "error" in step else "заметка" if "note" in step else "ok")
 
@@ -2686,7 +2692,7 @@ async def _events(st: StreamTask, user_message_id: str, digest: "str | None" = N
             yield _sse("ocr", data)
         elif kind == "wait":
             yield _sse("wait", data if data is not None else {})
-        elif kind in ("replace", "cleaner", "pending", "todo", "recovery", "usage"):
+        elif kind in ("replace", "cleaner", "pending", "todo", "recovery", "usage", "source"):
             yield _sse(kind, data)
         elif kind == "part":                         # часть ответа (chat_parts): {n, title, state[, ms]}
             yield _sse(kind, data)
@@ -2732,15 +2738,16 @@ async def list_chats(request: Request):
     chat_projects.expire(now)
     rows = state.DB.execute(
         "WITH visible AS MATERIALIZED (SELECT p.id, p.user_id, g.role" + chat_projects.PROJECTS +
-        " WHERE " + chat_projects.VISIBLE + ")"
+        " WHERE " + chat_projects.VISIBLE + "), accessible AS ("
         f" SELECT c.*, c.rowid AS sort_id, {chat_projects.DIALOG_WRITABLE} AS writable"
         f" FROM visible p JOIN chats c ON c.project_id = p.id WHERE {chat_projects.DIALOG_VISIBLE}"
-        " UNION ALL SELECT c.*, c.rowid, 1 FROM chats c WHERE c.user_id = :uid AND c.project_id IS NULL AND c.deleted IS NULL"
-        " ORDER BY updated DESC, sort_id DESC", {"uid": uid, "now": now}).fetchall()
+        " UNION ALL SELECT c.*, c.rowid, 1 FROM chats c WHERE c.user_id = :uid AND c.project_id IS NULL AND c.deleted IS NULL)"
+        " SELECT c.*, (SELECT MAX(m.created) FROM messages m WHERE m.chat_id = c.id) AS last_message_at"
+        " FROM accessible c ORDER BY c.updated DESC, c.sort_id DESC", {"uid": uid, "now": now}).fetchall()
     marks = chat_list.marks(uid, [row for row in rows if row["writable"]])
-    return {"items": [_chat_out(row) | marks[row["id"]] if row["id"] in marks else
-                      {key: row[key] for key in ("id", "title", "updated", "project_id")} | {"readonly": True}
-                      for row in rows]}
+    return {"items": [(_chat_out(row) | marks[row["id"]] if row["id"] in marks else
+                       {key: row[key] for key in ("id", "title", "updated", "project_id")} | {"readonly": True})
+                      | {"last_message_at": row["last_message_at"]} for row in rows]}
 
 
 @router.post("/chats", status_code=201)

@@ -14,24 +14,25 @@ export function turnMetrics(id) {
   let speed = null;
   let reportedSpeed = null;
   let timer = null;
+  let cacheAge = null;
   const number = (value) => value.toLocaleString(locale());
-  const tokens = (value, compact) => value === null ? '—' : compact && value >= 1000
-    ? tr("{0}к", Math.round(value / 1000)) : number(value);
+  const tokens = (value) => value === null ? '—' : number(value);
 
   function paint() {
     const used = confirmed ?? (chars ? Math.ceil(chars / CHARS_PER_TOKEN) : null);
     const prefix = confirmed === null && used !== null ? '≈' : '';
-    const count = (compact) => used === null && session === null ? ''
-      : tr("Токены: {0} ({1})", prefix + tokens(used, compact), tokens(session, compact));
+    const count = used === null && session === null ? ''
+      : tr("Токены: {0} ({1})", prefix + tokens(used), tokens(session));
     const rateValue = reportedSpeed ?? speed;
     const rate = rateValue === null ? '' : `${reportedSpeed === null ? '≈' : ''}${tr("{0} т/с",
       rateValue < 0.1 ? `<${number(0.1)}` : rateValue.toLocaleString(locale(), { maximumFractionDigits: rateValue < 10 ? 1 : 0 }))}`;
-    const value = [rate, count(true)].filter(Boolean).join(' · ');
+    const cache = rate || count || cacheAge ? tr("Возраст кэш: {0}", cacheAge?.text || '—') : '';
+    const value = [rate, count, cache].filter(Boolean).join(' · ');
     if (node.textContent !== value) node.textContent = value;
     node.hidden = !value;
     const detail = reportedSpeed === null ? tr("Скорость поступления видимого текста. Токены ответа (сессии).")
       : tr("Средняя скорость по выходным токенам. Токены ответа (сессии).");
-    node.title = [count(false), detail].filter(Boolean).join('\n');
+    node.title = [count, detail, cache && (cacheAge?.title || tr("Кэш: время не сообщается"))].filter(Boolean).join('\n');
   }
 
   function sample() {
@@ -78,6 +79,7 @@ export function turnMetrics(id) {
 
   return {
     node, pause, report,
+    cache(value) { cacheAge = value; paint(); },
     start(text, usage) {
       chars = typeof text === 'string' ? text.length : 0;
       confirmed = session = reportedSpeed = speed = null;

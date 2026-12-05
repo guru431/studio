@@ -374,6 +374,9 @@ async function readServer(job, response) {
         (job.message.calls ||= []).push(data.consent ? { kind: data.kind, server: data.label, consent: data.consent }
           : data.kind === 'part' ? { kind: 'part', label: data.label } : { kind: data.kind });   // часть — с названием
         notify(job, false);
+      } else if (event === 'source' && data) {
+        (job.message.sources ||= []).push(data);
+        notify(job, false);
       } else if (event === 'think' && data) {      // {text} — ход мысли виден, {} — модель только думает
         job.tool = null;                           // модель снова думает — инструмент кончился
         job.scan = null;

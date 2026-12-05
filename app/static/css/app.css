@@ -2552,6 +2552,14 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 :is(.code-changed-count, .code-active-count, .code-subagents-count, .code-mirror-count, .code-access-count) { position: absolute; right: -2px; top: -2px; min-width: 14px; padding: 0 var(--space-1);
   border-radius: var(--r-sm); background: var(--surface-1); color: var(--text-1); font-size: var(--code-meta-font);
   font-variant-numeric: tabular-nums; line-height: 1.4; }
+.sources-button { position: relative; flex: none; }
+.dialog.sources-dialog { width: min(680px, calc(100 * var(--vw) - 24px)); }
+.sources-group + .sources-group { margin-top: var(--space-6); }
+.sources-group h3 { margin: 0; font-size: var(--fs-sm); }
+.sources-group ul { margin: var(--space-3) 0 0; padding-inline-start: var(--space-8); }
+.sources-group li { margin-block: var(--space-3); overflow-wrap: anywhere; white-space: pre-wrap; }
+.sources-group .muted { display: block; }
+.sources-state:empty { display: none; }
 .code-progress-agents { display: grid; gap: var(--space-3); }
 .code-progress-agent { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); text-align: left; justify-content: space-between; white-space: normal; overflow-wrap: anywhere; }
 .code-progress-agent .small { flex-basis: 100%; }
@@ -2645,7 +2653,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-status-controls { display: flex; flex: 0 0 60%; justify-content: flex-end; align-items: center;
   min-width: 0; max-width: 60%; gap: var(--space-2); }
 .code-status-fixed { display: flex; flex: none; align-items: center; gap: var(--space-2); }
-.code-status-controls[data-compact="true"] :is(.code-cache, .code-usage, [data-status="cache"], [data-status="usage"]) > span { display: none; }
+.code-status-controls[data-compact="true"] :is(.code-usage, [data-status="usage"]) > span { display: none; }
 /* строка состояния «Чата» (chat-status.js): над полем, той же ширины, что поле */
 .chat-status-bar { flex: none; width: calc(100% - 2 * var(--space-7)); max-width: 900px; align-self: center;
   margin: 0 var(--space-7) var(--space-2); }
@@ -2796,12 +2804,6 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .pick:has(#code-effort) { max-width: 80px; }
 .pick:has(#code-access) { max-width: 150px; }
 .pick:has(#code-delivery) { max-width: 180px; }
-.code-cache { display:inline-flex; flex:none; flex-direction:column; align-items:center; justify-content:center;
-  min-width:52px; min-height:36px; padding:var(--space-1); border:0; border-radius:var(--r-control); background:transparent;
-  color:var(--text-1); font-family:inherit; font-size:var(--code-meta-font); cursor:pointer;
-  font-variant-numeric:tabular-nums; white-space:nowrap; }
-.code-cache span { color:var(--text-2); }
-@media (hover: hover) { .code-cache:hover { background:var(--line); } }
 .code-context { --context-color:var(--text-2); --context-percent:0%; position:relative; display:inline-grid; flex:none;
   border:0; padding:0; cursor:pointer; font-family:inherit;
   place-items:center; width:42px; height:42px; border-radius:50%; color:var(--text-1); white-space:nowrap;

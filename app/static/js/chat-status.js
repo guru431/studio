@@ -3,12 +3,13 @@ import { locale, tr } from './i18n.js';
  * «Агентами» каркас (status-bar.js). Слева — стадия хода с временем стадии и «последнее событие N с назад» после
  * SILENCE_MS тишины; справа — «Файлы диалога (N)», «Статистика», счётчик вызовов инструментов идущего ответа и
  * кольцо контекста. Сведения о карте (`wait`, очередь `card.py`) — здесь, под ответом — только «жду карту · м:сс». */
-import { el, openDialog, withCard } from './ui.js';
+import { el, withCard } from './ui.js';
 import { icon } from './icons.js';
 import { popupPanel } from './menu.js';
 import { fixedStatus, statusActions } from './status-bar.js';
 import { turnMetrics } from './turn-metrics.js';
 import { rateTime, sessionTotal, totalOf } from './chat-usage.js';
+import { projectSources, sourcesView } from './session-sources.js';
 
 export const SILENCE_MS = 10000;
 const QUIET = ['tool', 'think', 'write', 'load', 'wait'];   // у них тишина — признак, у карты и скана — нет
@@ -117,9 +118,6 @@ export function chatStatus(host, { ring, job, last, history = () => [], local, m
     hidden: true }, icon('changes'), filesCount);
   const statsButton = el('button', { type: 'button', id: 'chat-stats-open', class: 'icon-btn code-usage',
     hidden: true, 'aria-haspopup': 'dialog', 'aria-label': tr("Статистика"), title: tr("Статистика") }, icon('stats'));
-  const cachedText = el('b', {}, '—');
-  const cacheButton = el('button', { type: 'button', id: 'chat-cache', class: 'code-cache', hidden: true,
-    title: tr("Кэш"), 'aria-haspopup': 'dialog' }, el('span', {}, tr("Кэш")), cachedText);
   const toolsCount = el('span', { class: 'code-active-count', 'aria-hidden': 'true' }, '0');
   const toolsButton = el('button', { type: 'button', id: 'chat-tools', class: 'icon-btn', hidden: true }, icon('code'), toolsCount);
   const toolsList = el('ul', { class: 'web-list' });
@@ -127,20 +125,40 @@ export function chatStatus(host, { ring, job, last, history = () => [], local, m
     el('p', { class: 'small muted' }, tr("Шаги текущего ответа")), toolsList);
   host.append(toolsPanel);
   const toolsPopup = popupPanel(toolsButton, toolsPanel, { label: tr("Шаги текущего ответа"), side: 'above', align: 'end' });
+  const sources = sourcesView(host, { id: 'chat-sources', collect(rows) {
+    for (const m of history()) {
+      projectSources(rows, m.tools);
+      projectSources(rows, m.sources);
+      for (const variant of m.variants || []) projectSources(rows, variant.tools);
+    }
+    projectSources(rows, job()?.message.sources);
+  } });
+  sources.button.hidden = true;
   const actions = el('div', { class: 'code-chat-actions' }, ...buttons);
-  const fixed = fixedStatus({ subtasks: parts?.node, commands: toolsButton, files: filesButton,
-    cache: cacheButton, context: ring, usage: statsButton });
+  const fixed = fixedStatus({ subtasks: parts?.node, commands: toolsButton, sources: sources.button, files: filesButton,
+    context: ring, usage: statsButton });
   const bar = el('div', { class: 'code-status-bar chat-status-bar' });
   const metrics = turnMetrics('chat-turn-metrics');
   let measured = null;
   let measuring = false;
   let before = null;
   let hasDialog = false;
-  let cached = null;
+  let dialogId = null;
+  let sourceHistory, liveSources, liveSourceCount;
   const controls = statusActions(host, bar, activity, actions, fixed, { id: 'chat-status' });
   const remote = { id: null, stageKey: null, stageAt: 0 };   // стадия ответа, который читает не эта вкладка
   let steps = [];
   let stepsKey = '';
+
+  function paintSources() {
+    const messages = history();
+    const events = job()?.message.sources;
+    if (sourceHistory === messages && liveSources === events && liveSourceCount === events?.length) return;
+    sourceHistory = messages;
+    liveSources = events;
+    liveSourceCount = events?.length;
+    sources.update();
+  }
 
   function paintSteps() {
     const key = JSON.stringify(steps);
@@ -151,9 +169,6 @@ export function chatStatus(host, { ring, job, last, history = () => [], local, m
 
   filesButton.addEventListener('click', () => files());
   statsButton.addEventListener('click', () => stats());
-  cacheButton.addEventListener('click', () => openDialog(host, { id: 'chat-cache-dialog', title: tr("Кэш"),
-    cancelText: tr("Закрыть"), body: [el('dl', { class: 'code-usage-summary' }, el('dt', {}, tr("Из кэша")),
-      el('dd', {}, Number.isSafeInteger(cached) ? cached.toLocaleString(locale()) : tr("Не сообщается")))] }));
   toolsPanel.addEventListener('beforetoggle', (event) => { if (event.newState === 'open') paintSteps(); });
 
   return {
@@ -177,8 +192,6 @@ export function chatStatus(host, { ring, job, last, history = () => [], local, m
       activity.dataset.stage = stage?.key || 'idle';
       activity.dataset.state = stage?.state || 'idle';
       parts?.paint(m, hasDialog);
-      cached = current?.usage?.cached ?? m?.usage?.cached;
-      cachedText.textContent = Number.isSafeInteger(cached) ? cached.toLocaleString(locale()) : '—';
       const going = ongoing(current, m) ? m : null;
       const changed = measured !== m && (m?.id == null || m.id !== measured?.id);
       if (changed || (going && !measuring)) {
@@ -203,9 +216,16 @@ export function chatStatus(host, { ring, job, last, history = () => [], local, m
       toolsButton.hidden = !hasDialog;
       if (!hasDialog) toolsPopup.close();
       else if (toolsPopup.isOpen()) paintSteps();
+      if (hasDialog) paintSources();
     },
     /** Счёт «Файлов диалога» из ответа GET диалога. */
     dialog(chat) {
+      const nextId = chat?.chat?.id ?? null;
+      if (dialogId !== nextId) {
+        sources.close();
+        sourceHistory = liveSources = liveSourceCount = undefined;
+      }
+      dialogId = nextId;
       hasDialog = !!chat;
       const n = chat?.file_count ?? 0;
       filesCount.textContent = String(n);
@@ -214,12 +234,14 @@ export function chatStatus(host, { ring, job, last, history = () => [], local, m
         filesButton.setAttribute('aria-label', label);
         filesButton.title = label;
       }
-      filesButton.hidden = cacheButton.hidden = statsButton.hidden = !hasDialog;
+      filesButton.hidden = sources.button.hidden = statsButton.hidden = !hasDialog;
+      if (hasDialog) paintSources();
     },
     unmount() {
       metrics.pause();
       toolsPopup.close();
       toolsPanel.remove();
+      sources.close();
       controls.unmount();
     },
   };

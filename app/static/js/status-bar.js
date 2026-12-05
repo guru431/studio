@@ -1,7 +1,7 @@
 import { tr } from './i18n.js';
 /* Статусу — 40% строки; кнопки сохраняют размер и по одной уходят в «⋯». Строка «Агентов» и «Чата»:
- * id «⋯» — `${id}-more`, панели — `${id}-menu`. Вид закреплённой кнопки — `data-status` (`cache`, `usage`,
- * `ring` — квадрат), без атрибута — по классам `code-cache`, `code-usage`, `code-context`. */
+ * id «⋯» — `${id}-more`, панели — `${id}-menu`. Вид закреплённой кнопки — `data-status` (`usage`,
+ * `ring` — квадрат), без атрибута — по классам `code-usage`, `code-context`. */
 import { el } from './ui.js';
 import { icon } from './icons.js';
 import { popupPanel } from './menu.js';
@@ -9,13 +9,12 @@ import { popupPanel } from './menu.js';
 /** Вид закреплённой кнопки: от него наименьшие ширины и квадрат кольца. */
 function kind(button) {
   if (button.dataset.status) return button.dataset.status;
-  if (button.classList.contains('code-cache')) return 'cache';
   if (button.classList.contains('code-usage')) return 'usage';
   return button.classList.contains('code-context') ? 'ring' : '';
 }
 
-export function fixedStatus({ subtasks, commands, files, cache, context, usage }) {
-  return el('div', { class: 'code-status-fixed' }, subtasks, commands, files, cache, context, usage);
+export function fixedStatus({ subtasks, commands, sources, files, context, usage }) {
+  return el('div', { class: 'code-status-fixed' }, subtasks, commands, sources, files, context, usage);
 }
 
 export function statusActions(host, bar, activity, actions, fixed, { id = 'code-status' } = {}) {
@@ -87,14 +86,14 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
     const inline = shown ? inlineWidth(shown) + gap : 0;
     const kinds = pinned.map(kind);
     const minimum = pinned.map((button, index) => Math.min(preferred[index].width,
-      kinds[index] === 'cache' || kinds[index] === 'usage' ? 32
+      kinds[index] === 'usage' ? 32
         : kinds[index] === 'ring' ? 28 : 24));
     if (minimum.reduce((sum, width) => sum + width, 0) + fixedGap * (pinned.length - 1) + inline
         + (hidden ? 24 + gap : 0) > budget) {
       gap = fixedGap = 1;
       controls.style.columnGap = fixed.style.columnGap = '1px';
       for (const index of pinned.keys()) {
-        minimum[index] = Math.min(minimum[index], kinds[index] === 'cache' || kinds[index] === 'usage'
+        minimum[index] = Math.min(minimum[index], kinds[index] === 'usage'
           ? 28 : kinds[index] === 'ring' ? 24 : 20);
       }
     }
@@ -105,7 +104,7 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
       gap = fixedGap = 0;
       controls.style.columnGap = fixed.style.columnGap = '0px';
       for (const index of pinned.keys()) minimum[index] = Math.min(minimum[index],
-        kinds[index] === 'cache' ? 26 : kinds[index] === 'usage' ? 24
+        kinds[index] === 'usage' ? 24
           : kinds[index] === 'ring' ? 22 : 18);
     }
     if (hidden) moreWidth = Math.min(moreWidth, Math.max(20,

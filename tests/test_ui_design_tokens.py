@@ -402,7 +402,7 @@ def test_windows_and_small_text_follow_interface_scale(engine, live, cookie):
           document.body.append(d); d.showModal();
           const r = d.getBoundingClientRect(); d.close(); d.remove();
           const bar = document.createElement('div'); bar.className = 'code-status-bar';
-          bar.innerHTML = '<button class="code-cache">5 мин</button>'; document.body.append(bar);
+          bar.innerHTML = '<span class="turn-metrics">Токены: 1 000</span>'; document.body.append(bar);
           const small = parseFloat(getComputedStyle(bar.firstChild).fontSize); bar.remove();
           return {zoom: document.documentElement.style.zoom, width: r.width, height: r.height, small,
             innerWidth, innerHeight};

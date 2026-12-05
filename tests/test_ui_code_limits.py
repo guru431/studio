@@ -102,16 +102,17 @@ def test_agent_turn_metrics_show_estimated_speed_and_reported_usage(browser, liv
                        "turn_output_tokens": 70, "turn_ms": 3500}]
     aid, sb = code_online(live, login, machine)
     metrics = "document.querySelector('#code-turn-metrics')"
+    full = f"{metrics}.textContent.replace(/\\s/g, ' ')"
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
             *code_send("Задание"),
-            ("wait", f"{metrics}.textContent === '35 т/с · Токены: 2376к (50240к)'"),
+            ("wait", f"{full} === '35 т/с · Токены: 2 376 270 (50 240 220) · Возраст кэш: —'"),
             ("eval", "title", f"{metrics}.title.replace(/\\s/g, ' ').split(' Средняя')[0]"),
             ("eval", "right", f"""(() => {{ const node = {metrics}, range = document.createRange();
               range.selectNodeContents(node);
               return Math.abs(range.getBoundingClientRect().right - node.getBoundingClientRect().right) < 2; }})()"""),
             ("eval", "fits", NO_OVERFLOW), ("click", ".code-ask-yes"),
-            ("wait", f"{metrics}.textContent === '20 т/с · Токены: 2376к (50240к)'")], width=320, mobile=True)
+            ("wait", f"{full} === '20 т/с · Токены: 2 376 270 (50 240 220) · Возраст кэш: —'")], width=320, mobile=True)
     finally:
         sb.stop()
     assert not r.get("failed") and r["values"]["fits"] and r["values"]["right"], r
