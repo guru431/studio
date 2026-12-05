@@ -5,6 +5,7 @@ import json
 import logging
 
 import httpx
+import pytest
 
 import chat
 import chat_shares
@@ -134,6 +135,29 @@ def test_compact_now_keeps_the_last_turn_and_builds_on_the_previous_summary(stud
     assert "Итог" not in caplog.text and "бирюз" not in caplog.text        # журнал — без текстов
     uid = state.DB.execute("SELECT user_id FROM chats WHERE id = ?", (cid,)).fetchone()[0]
     assert "Итог-2" not in json.dumps(chat_shares.regular_snapshot(uid, cid)[0], ensure_ascii=False)
+
+
+@pytest.mark.parametrize("second_echo", [False, True])
+def test_last_reply_cannot_replace_the_existing_handoff(studio, second_echo):
+    add_gateway(studio)
+    cid = three_turns(studio)
+    original = "Keep the exact case number and deliver the revised document on Monday."
+    studio.gw.chat_script = [[original], ["Last answer"]]
+    assert compact(studio, cid).status_code == 200
+    before = tuple(stored(cid))
+    sse(turn(studio, cid, "Continue this case"))
+    echo = "Ответ-3"
+    studio.gw.chat_script = [[echo], [echo if second_echo else original + " A revision was requested."]]
+    count = len(studio.gw.chat_requests)
+    response = compact(studio, cid)
+    assert len(studio.gw.chat_requests) == count + 2
+    if second_echo:
+        assert code(response) == (502, "upstream")
+        assert tuple(stored(cid)) == before
+    else:
+        assert response.status_code == 200
+        assert stored(cid)["summary"] == original + " A revision was requested."
+    assert len(messages(studio, cid)) == 8
 
 
 def test_last_skill_stays_verbatim_and_earlier_ones_are_summarized(studio):    # решение 14 спеки
