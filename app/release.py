@@ -5,7 +5,7 @@ import os
 import re
 from pathlib import Path
 
-VERSION = "0.99.5"
+VERSION = "0.99.6"
 
 
 def _revision():

@@ -53,7 +53,7 @@ def collect(answer, requested=""):
             return []
         data = answer.encode("utf-8")
         return [("index.html" if kind == "html" else "image.svg", "text/plain", data)] if len(data) <= WEB_PREVIEW_MAX else []
-    fences, mentioned = [], set()
+    fences, mentioned, first_lines = [], set(), set()
     for token in PARSER.parse(answer):
         if token.type == "inline":
             mentioned.update(child.content for child in token.children or ()
@@ -66,9 +66,21 @@ def collect(answer, requested=""):
                 while pos >= 0 and not lines[pos].strip():
                     pos -= 1
                 caption = lines[pos] if pos >= 0 else ""
-                fences.append((_named(token.info.strip(), requested, caption), token.content))
+                language = token.info.strip()
+                name = _named(language, requested, caption)
+                first = token.content.partition("\n")[0]
+                inside = None
+                if (not name and language and first.lower().endswith("." + language.lower())
+                        and _named("", requested, first) == first):
+                    inside = first
+                    first_lines.add(first.casefold())
+                fences.append((name, token.content, inside))
     rendered = {}
-    for name, content in fences:
+    explicit = {name.casefold() for name, _, _ in fences if name}
+    for name, content, inside in fences:
+        # Some models consistently put each requested filename on line one of its own block.
+        if inside and len(first_lines) >= 2 and inside.casefold() not in explicit:
+            name, content = inside, content.partition("\n")[2]
         if not content.strip():
             continue
         data = content.encode("utf-8")
