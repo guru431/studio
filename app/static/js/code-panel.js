@@ -208,6 +208,8 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
   let gen = 0;             // номер показа компьютера: ответ прежнего показ не трогает
   let items = [];          // последний GET /api/agents
   let known = false;       // items хоть раз прочитан: agents() отдаёт его, а не первый ответ (опрос его обновляет)
+  let agentsError = '';
+  let summaryError = '';
   let agentsSignature = null; // что нарисовано в списке компьютеров (paintAgents)
   const updates = new Map(); // Только память панели: версия и стадия запрошенного обновления.
   let updateTimer = null;
@@ -247,7 +249,10 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
           else { update.state = 'failed'; update.message = words(err); }
         }
       }
-      if (alive) paintAgents();
+      if (alive) {
+        paintAgents();
+        if (summaryError) visible();
+      }
     } finally { updatePolling = false; scheduleUpdates(); }
   }
   async function updateAgent(agent) {
@@ -538,11 +543,11 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
               if (results.get(project.pid) === snapshot) {
                 publish(project, withSize ? { ...remote, code_bytes: snapshot.code_bytes } : remote);
               }
-            }).catch((err) => { if (alive && mine === gen && !own.signal.aborted) refreshAfterFailure(err); }));
+            }).catch((err) => { if (force && alive && mine === gen && !own.signal.aborted) refreshAfterFailure(err); }));
         } catch (err) {
           if (own.signal.aborted || !alive || mine !== gen) return;
           failures += 1;
-          if (!['closed', 'offline'].includes(err.code)) refreshAfterFailure();   // компьютер не на связи — не сбой страницы
+          if (force && !['closed', 'offline'].includes(err.code)) refreshAfterFailure(err);
           publish(project, { ...results.get(project.pid), stale: true });
           if (['closed', 'offline'].includes(err.code)) {
             blocked = true;
@@ -557,8 +562,14 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     try {
       await Promise.all(Array.from({ length: Math.min(4, queue.length) }, () => worker()));
       if (!alive || mine !== gen) return;
-      if (!failures) checked.set(agent.id, Date.now() / 1000);
-      else if (!blocked) status.textContent = tr("Не удалось обновить сведения: {0}. Студия повторит обновление.", failures);
+      if (!failures) {
+        checked.set(agent.id, Date.now() / 1000);
+        if (status.textContent === summaryError) status.textContent = '';
+        summaryError = '';
+      } else if (!blocked) {
+        summaryError = tr("Не удалось обновить сведения: {0}. Студия повторит обновление.", failures);
+        status.textContent = summaryError;
+      }
       for (const li of body.querySelectorAll('#code-projects li[data-pid]')) paintSummary(li, results.get(li.dataset.pid));
       sortProjects();
       paintUpdated();
@@ -588,13 +599,16 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       initialAgents = null;
       items = (await (initial || api('GET', '/api/agents'))).items;
       known = true;
+      if (status.textContent === agentsError) status.textContent = '';
+      agentsError = '';
       if ([...summaries.keys()].some((aid) => !items.some((agent) => agent.id === aid))) {
         document.dispatchEvent(new Event('studio-code-clear'));
       }
     } catch (err) {
       if (alive) {
-        status.textContent = words(err);
-        refreshAfterFailure(err);
+        agentsError = words(err);
+        status.textContent = agentsError;
+        if (!known) refreshAfterFailure(err);
       }
       return null;
     }
@@ -1069,7 +1083,9 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
         const row = body.querySelector(`li[data-pid="${pid}"]`);
         if (row) paintSummary(row, data);
         sortProjects();
-      } catch (err) { if (alive && mine === gen) refreshAfterFailure(err); }
+      } catch {
+        // Оставляем последнюю сводку до очередного обновления панели.
+      }
     },
     select,
     pin,
