@@ -433,7 +433,10 @@ def _mcp_chat_endpoint(item) -> tuple:
 
 
 def _check_mcp_history(tool, history):
-    if history and not mcp_sections.chat_attachments(tool):
+    # compose() forwards user uploads. Assistant documents are download links to generated results.
+    if not mcp_sections.chat_attachments(tool) and any(
+        a["message_role"] == "user" for group in history.values() for a in group
+    ):
         raise mcp_client.refused("Этот инструмент MCP не принимает вложения диалога")
     if any(a["cleaner_used"] for group in history.values() for a in group):
         raise mcp_client.refused("Вложения, защищённые Cleaner, нельзя передавать через MCP", "cleaner_forced")
@@ -1257,9 +1260,20 @@ def _summary_turns(messages):
         yield f'{item["role"]}: {content}'
 
 
-def _summary_plan(turns: list[dict], limit: int, rate: float) -> "tuple[str, int] | None":
+def _summary_plan(turns: list[dict], limit: int, rate: float, *, mcp_tool=None, seed="") -> "tuple[str, int] | None":
     transcript = "\n\n".join(_summary_turns(turns))
     batch = _summary_batch(limit, rate)
+    if mcp_tool:
+        plain, part, count = mcp_sections.chat_text_layout(mcp_tool)
+        framing = len("Summary so far:\n\n\nTranscript:\n")
+        if plain is not None and len(transcript) <= batch and len(transcript) + len(seed) + framing <= plain:
+            return transcript, batch
+        head = max(len(seed), int(SUMMARY_TOKENS * rate)) + framing
+        if plain is not None and batch + head > plain:
+            capacity = max(plain, part * count if part is not None else (batch + head if count else 0))
+            # MCP has no calibrated input ratio for this connection. Leave room for dense transcripts
+            # and for the previous handoff in both the token window and the JSON schema.
+            batch = min(_summary_batch(limit, min(rate, RATIO_RANGE[0])), capacity - head)
     return (transcript, batch) if batch > 0 and len(transcript) <= batch * SUMMARY_ROUNDS else None
 
 # ---- поток через сервер --------------------------------------------------------
@@ -1882,7 +1896,7 @@ class StreamTask:
         self.compacted = True
         # Сообщение запроса j ↔ ids[j - 1] (нулевое сообщение системное).
         turns, seed, kept = _for_summary(self.chat_id, self.user_message_id, request[1:boundary], ids[:boundary - 1])
-        plan = _summary_plan(turns, self.limit, self.ratio)
+        plan = _summary_plan(turns, self.limit, self.ratio, mcp_tool=self.mcp_model_tool, seed=seed)
         summary, words = await self._summarize(*plan, seed) if plan is not None else (None, None)
         if summary is None:
             self._recovery(None)
@@ -3689,8 +3703,7 @@ async def _summary_task(uid, row):
     _busy(chat_id)
     if sid is None:
         return await _api_summary_task(uid, row)
-    history = _attachments(chat_id)
-    item, tool = await mcp_sections.check_chat_model(uid, sid, model, attachments=bool(history))
+    item, tool = await mcp_sections.check_chat_model(uid, sid, model)
     target = _mcp_chat_endpoint(item)
     limit = await mcp_sections.chat_model_window(uid, sid, model)
     operations.check(uid)
@@ -3760,7 +3773,7 @@ async def summarize_dialog(uid: int, row, upto: str, *, keep_skill: bool = False
     turns, seed, _ = _for_summary(chat_id, upto, composed, ids, keep_skill=keep_skill)
     if not turns:
         raise HTTPException(409, {"code": "nothing", "message": NOTHING_TO_COMPACT})
-    plan = _summary_plan(turns, st.limit, st.ratio)
+    plan = _summary_plan(turns, st.limit, st.ratio, mcp_tool=st.mcp_model_tool, seed=seed)
     if plan is None:
         raise _too_big(estimate_tokens(turns, st.ratio), st.limit)
     if st.mcp_model_sid is not None and mcp_client.row(uid, st.mcp_model_sid)["protected"]:
@@ -3915,8 +3928,7 @@ async def turn_receipt(chat_id: str, request_id: str, request: Request):
 async def create_mcp_turn(uid, row, body, request):
     """MCP completion through the ordinary conversation and SSE lifecycle."""
     chat_id, sid, model = row["id"], row["mcp_model_sid"], row["model"]
-    history = _attachments(chat_id)
-    item, model_tool = await mcp_sections.check_chat_model(uid, sid, model, attachments=bool(body.attachment_ids or history))
+    item, model_tool = await mcp_sections.check_chat_model(uid, sid, model, attachments=bool(body.attachment_ids))
     limit = await mcp_sections.chat_model_window(uid, sid, model)
     auth.recheck(request)
     row = _chat_row(uid, chat_id)

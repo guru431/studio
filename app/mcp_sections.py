@@ -386,6 +386,67 @@ def chat_message_limit(tool):
     return min(maximum, CHAT_MAX_MESSAGES) if type(maximum) is int and maximum > 0 else CHAT_MAX_MESSAGES
 
 
+def _schema_at(schema, *keys):
+    for key in keys:
+        schema = schema.get(key) if isinstance(schema, dict) else None
+    return schema
+
+
+def chat_text_layout(tool):
+    """Limits for a user string and for an equivalent array of text parts, as advertised by llm_ask."""
+    content = _schema_at(tool, "schema", "properties", "messages", "items", "properties", "content")
+    if not isinstance(content, dict):
+        return None, None, 0
+    branches = content.get("anyOf") or content.get("oneOf") or [content]
+    plain, part, count = None, None, 0
+    for branch in branches:
+        if not isinstance(branch, dict):
+            continue
+        if branch.get("type") == "string" and type(branch.get("maxLength")) is int:
+            plain = branch["maxLength"]
+        if branch.get("type") != "array" or not isinstance(branch.get("items"), dict):
+            continue
+        items = branch["items"]
+        for variant in items.get("oneOf") or items.get("anyOf") or [items]:
+            props = variant.get("properties", {}) if isinstance(variant, dict) else {}
+            if _schema_at(props, "type", "const") == "text" and _schema_at(props, "text", "type") == "string":
+                part = props["text"].get("maxLength")
+                count = branch.get("maxItems", CHAT_MAX_MESSAGES)
+    if (part is not None and (type(part) is not int or part <= 0)) or type(count) is not int or count < 1:
+        part, count = None, 0
+    return plain, part, count
+
+
+def fit_chat_text(messages, layout):
+    """Preserve text and roles; use multipart only when a user string exceeds its declared field limit."""
+    plain, part, count = layout
+    if plain is None and part is None:
+        return messages
+    fitted = []
+    for message in messages:
+        content = message["content"]
+        if message["role"] == "user" and isinstance(content, str) and plain is not None and len(content) > plain:
+            stride = part or len(content)
+            if count == 0 or len(content) > stride * count:
+                raise mcp.refused("Текст сообщения превышает предел схемы модели MCP", "too_large", 413)
+            pieces = [{"type": "text", "text": content[i:i + stride]} for i in range(0, len(content), stride)]
+            message = {**message, "content": pieces}
+        elif message["role"] == "user" and isinstance(content, list) and part is not None:
+            needed = sum(max(1, (len(p["text"]) + part - 1) // part) if p["type"] == "text" else 1 for p in content)
+            if needed > count:
+                raise mcp.refused("Текст сообщения превышает предел схемы модели MCP", "too_large", 413)
+            if needed > len(content):
+                pieces = []
+                for p in content:
+                    if p["type"] == "text" and len(p["text"]) > part:
+                        pieces.extend({**p, "text": p["text"][i:i + part]} for i in range(0, len(p["text"]), part))
+                    else:
+                        pieces.append(p)
+                message = {**message, "content": pieces}
+        fitted.append(message)
+    return fitted
+
+
 def _thinking_field(properties):
     return next((name for name in ("enable_thinking", "thinking")
                  if properties.get(name, {}).get("type") == "boolean" and "const" not in properties[name]
@@ -426,24 +487,19 @@ async def chat_source(uid, sid):
 
 def chat_attachments(tool):
     """The llm_ask content schema must explicitly accept OpenAI text and image parts."""
-    def prop(schema, *keys):
-        for key in keys:
-            schema = schema.get(key) if isinstance(schema, dict) else None
-        return schema
-
-    content = prop(tool, "schema", "properties", "messages", "items", "properties", "content")
+    content = _schema_at(tool, "schema", "properties", "messages", "items", "properties", "content")
     if not isinstance(content, dict):
         return False
     for union in ("anyOf", "oneOf"):
         branches = content.get(union)
         for branch in branches if isinstance(branches, list) else ():
-            if prop(branch, "type") != "array":
+            if _schema_at(branch, "type") != "array":
                 continue
-            items = prop(branch, "items")
-            parts = prop(items, "anyOf") or prop(items, "oneOf")
+            items = _schema_at(branch, "items")
+            parts = _schema_at(items, "anyOf") or _schema_at(items, "oneOf")
             if not isinstance(parts, list):
                 continue
-            types = [prop(part, "properties", "type", "const") for part in parts]
+            types = [_schema_at(part, "properties", "type", "const") for part in parts]
             if "text" in types and "image_url" in types:
                 return True
     return False
@@ -489,6 +545,7 @@ async def ask_chat(uid, sid, model, messages, *, target, tool, options, continui
         raise mcp.refused("Эта модель MCP недоступна для чата. Выберите другую модель.")
     if len(messages) > chat_message_limit(tool):
         raise mcp.refused("Контекст превышает предел модели MCP. Продолжите в новом диалоге", "too_large", 413)
+    messages = fit_chat_text(messages, chat_text_layout(tool))
     images = [len(part["image_url"]["url"]) for message in messages if isinstance(message["content"], list)
               for part in message["content"] if part["type"] == "image_url"]
     if max(images, default=0) > CHAT_IMAGE_URL_MAX or sum(images) > CHAT_IMAGE_TOTAL_MAX:

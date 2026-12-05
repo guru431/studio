@@ -4,8 +4,10 @@ import json
 
 import httpx
 import pytest
+from fastapi import HTTPException
 
 import chat
+import mcp_sections
 import state
 from test_chat import attach, new_chat, sse, turn
 from test_mcp import add
@@ -18,7 +20,7 @@ def setup_chat(studio, window, protected=False, message_limit=None):
         state.DB.execute("UPDATE mcp_servers SET protected=1 WHERE id=?", (sid,))
     schema = {"thinking": {"type": "boolean"}, "max_tokens": {"type": "integer", "maximum": 32768}}
     if message_limit:
-        schema["messages"] = {"type":"array","maxItems":message_limit}
+        schema["messages"] = {"type": "array", "maxItems": message_limit}
     calls = service(
         studio.gw,
         catalogs=True,
@@ -156,8 +158,8 @@ def test_mcp_waits_only_for_an_explicit_unaccepted_submission(studio, refusal):
         assert len(submitted) == 1 and events[-1][0] == "error"
 
 
-@pytest.mark.parametrize("maximum",[100,12])
-def test_mcp_message_count_triggers_compaction_even_far_below_token_window(studio,maximum):
+@pytest.mark.parametrize("maximum", [100, 12])
+def test_mcp_message_count_triggers_compaction_even_far_below_token_window(studio, maximum):
     cid, _, calls = setup_chat(studio, 131072, message_limit=maximum)
     now = state.DB.execute("SELECT created FROM chats WHERE id=?", (cid,)).fetchone()[0]
     state.DB.executemany(
@@ -171,3 +173,92 @@ def test_mcp_message_count_triggers_compaction_even_far_below_token_window(studi
     sent = [args["messages"] for n, args in calls if n == "llm_ask"]
     assert any(msg[0]["content"] == chat.SUMMARY_NOTE for msg in sent)
     assert all(len(msg) <= maximum for msg in sent) and sent[-1][-1]["content"].endswith("last")
+
+
+def test_large_mcp_summary_respects_both_schema_and_context_without_losing_source_characters(studio):
+    cid, sid, calls = setup_chat(studio, 32768)
+    original = studio.gw.on["/mcp"]
+
+    async def declared(request):
+        body = json.loads(request.content)
+        result = await original(request)
+        if body["method"] == "tools/list":
+            data = result.json()
+            tool = next(t for t in data["result"]["tools"] if t["name"] == "llm_ask")
+            choices = tool["inputSchema"]["properties"]["messages"]["items"]["properties"]["content"]["anyOf"]
+            choices[0]["maxLength"] = 3000
+            choices[1]["maxItems"] = 16
+            choices[1]["items"]["oneOf"][0]["properties"]["text"] = {"type": "string", "maxLength": 2500}
+            return httpx.Response(200, json=data)
+        return result
+
+    import mcp_sources
+
+    mcp_sources.forget(sid)
+    studio.gw.on["/mcp"] = declared
+    old = "first-source\n" + "0123456789ab" * 1400 + "\nlast-source"
+    sse(turn(studio, cid, old))
+    sse(turn(studio, cid, "keep this turn"))
+    assert studio.c.post(f"/api/chats/{cid}/compact").status_code == 200
+    sent = [
+        args["messages"]
+        for n, args in calls
+        if n == "llm_ask" and args["messages"][0]["content"] == chat.SUMMARY_NOTE
+    ]
+    assert len(sent) == 1
+    parts = sent[0][1]["content"]
+    assert 1 < len(parts) <= 16 and all(p["type"] == "text" and len(p["text"]) <= 2500 for p in parts)
+    assert old in "".join(p["text"] for p in parts)
+    assert studio.c.get(f"/api/chats/{cid}").json()["messages"][0]["content"] == old
+    with pytest.raises(HTTPException) as rejected:
+        mcp_sections.fit_chat_text([{"role": "user", "content": "long"}], (2, 1, 2))
+    assert rejected.value.status_code == 413
+
+
+def test_mcp_text_part_splitting_preserves_image_order_and_rejects_part_overflow():
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}}
+    old = [
+        {
+            "role": "user",
+            "content": [{"type": "text", "text": "абвгде"}, image, {"type": "text", "text": "end"}],
+        }
+    ]
+    fitted = mcp_sections.fit_chat_text(old, (4, 3, 4))[0]["content"]
+    assert fitted == [
+        {"type": "text", "text": "абв"},
+        {"type": "text", "text": "где"},
+        image,
+        {"type": "text", "text": "end"},
+    ]
+    assert old[0]["content"][0]["text"] == "абвгде"
+    with pytest.raises(HTTPException) as refused:
+        mcp_sections.fit_chat_text(old, (4, 3, 3))
+    assert refused.value.status_code == 413
+
+
+def test_short_summary_fits_a_string_only_mcp_without_reserving_another_round():
+    tool={"schema":{"properties":{"messages":{"items":{"properties":{"content":{"type":"string","maxLength":160}}}}}}}
+    transcript,batch=chat._summary_plan([{"role":"user","content":"keep ABC"}],32768,3,mcp_tool=tool,seed="previous")
+    assert transcript=="user: keep ABC" and batch>=len(transcript)
+
+
+def test_text_only_mcp_keeps_working_after_its_own_downloadable_reply(studio):
+    sid = add(studio)
+    calls = service(
+        studio.gw,
+        catalogs=True,
+        catalog_results={
+            "llm_ask": {"text": "```txt note.txt\nOne\n```"},
+            "models_list": {"data": [{"id": "chat-b", "mode": "chat", "context_length": 12288}]},
+        },
+    )
+    cid = new_chat(studio, model="chat-b", mcp_model_sid=sid)
+    assert sse(turn(studio, cid, "Создай note.txt"))[-1] == ("done", {"status": "done"})
+    assert studio.c.get(f"/api/chats/{cid}").json()["messages"][-1]["attachments"][0]["name"] == "note.txt"
+    followup = turn(studio, cid, "Что было в файле?")
+    assert followup.status_code == 200, followup.text
+    assert sse(followup)[-1] == ("done", {"status": "done"})
+    assert studio.c.post(f"/api/chats/{cid}/compact").status_code == 200
+    assert all(isinstance(m["content"], str) for n, args in calls if n == "llm_ask" for m in args["messages"])
+    uploaded = attach(studio, "input.txt", b"input")["id"]
+    assert turn(studio, cid, "Прочитай", attachment_ids=[uploaded]).status_code == 409

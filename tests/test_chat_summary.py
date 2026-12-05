@@ -324,7 +324,7 @@ def test_compact_rejected_before_request_does_not_mark_cleaner_use(cleaner_gw, m
     sse(turn(s, cid, "Один", attachment_ids=[doc["id"]])); sse(turn(s, cid, "Два"))
     state.DB.execute("UPDATE attachments SET cleaner_used = 0")
     sent = len(gw.turns)
-    monkeypatch.setattr(chat, "_summary_plan", lambda *args: None)
+    monkeypatch.setattr(chat, "_summary_plan", lambda *args, **kwargs: None)
     assert code(compact(s, cid)) == (413, "context")
     assert used(doc["id"]) == 0 and len(gw.turns) == sent
 
