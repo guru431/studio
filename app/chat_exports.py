@@ -293,11 +293,13 @@ def render_pdf(text: str, *, selection: bool = False) -> bytes:
     if not tool.is_file():
         raise HTTPException(503, {"code": "pdf_unavailable", "message": "экспорт PDF ещё не настроен"})
     root = Path(tempfile.mkdtemp(prefix="chat-export-", dir=state.CFG.tmp_dir))
+    socket_tmp = None
     try:
         source, target = root / "chat.md", root / "chat.pdf"
         document = _html_block(selection_html(text)) if selection else text
         env = os.environ.copy()
         env.pop("STUDIO_DATA_KEY", None)
+        env.pop("STUDIO_PDF_SOCKET_DIR", None)
         env["MD2PDF_TIMEOUT"] = str(PDF_SECONDS)
         # Temporary HTML and the private browser profile stay in this local work directory.
         env["TMPDIR"] = env["TMP"] = env["TEMP"] = str(root)
@@ -309,6 +311,11 @@ def render_pdf(text: str, *, selection: bool = False) -> bytes:
         if sys.platform.startswith("linux"):
             # The server's Chromium: no network, whatever reaches the page (deploy/chromium-offline.sh).
             env["MD2PDF_BROWSER"] = str(OFFLINE_BROWSER)
+            # Chromium binds a filesystem socket below TMPDIR. sockaddr_un.sun_path on Linux is
+            # 108 bytes including NUL. Keep the Markdown, PDF and browser profile in the export directory.
+            if os.name == "posix" and len(os.fsencode(root / "org.chromium.Chromium.XXXXXX/SingletonSocket")) >= 108:
+                socket_tmp = Path(tempfile.mkdtemp(prefix="studio-pdf-", dir="/tmp"))
+                env["STUDIO_PDF_SOCKET_DIR"] = str(socket_tmp)
         started = clock.NOW()
         try:
             _printable(document)
@@ -331,6 +338,8 @@ def render_pdf(text: str, *, selection: bool = False) -> bytes:
             raise HTTPException(503, {"code": "pdf_failed", "message": "не удалось подготовить PDF — повторите позже"}) from None
     finally:
         _remove(root)
+        if socket_tmp is not None:
+            _remove(socket_tmp)
 
 
 def _stem(title: str, lang: str) -> str:

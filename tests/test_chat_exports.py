@@ -204,6 +204,7 @@ def test_pdf_timeout_cleans_work_and_never_passes_data_key(studio, monkeypatch, 
     tool = tmp_path / 'converter.py'
     tool.write_text('# converter fixture\n', encoding='utf-8')
     monkeypatch.setattr(chat_exports, 'converter', lambda: tool)
+    socket_dirs = []
 
     def timeout(argv, **kwargs):
         assert 'STUDIO_DATA_KEY' not in kwargs['env']
@@ -212,6 +213,10 @@ def test_pdf_timeout_cleans_work_and_never_passes_data_key(studio, monkeypatch, 
         assert kwargs['env']['HOME'] == str(directory)
         assert kwargs['env']['XDG_CONFIG_HOME'] == str(directory / 'config')
         assert kwargs['env']['XDG_CACHE_HOME'] == str(directory / 'cache')
+        if socket_dir := kwargs['env'].get('STUDIO_PDF_SOCKET_DIR'):
+            socket_dirs.append(Path(socket_dir))
+            assert Path(socket_dir).is_dir() and Path(socket_dir).stat().st_mode & 0o777 == 0o700
+            assert Path(socket_dir) != directory and kwargs['env']['TMPDIR'] == str(directory)
         assert kwargs['stdout'] == kwargs['stderr'] == subprocess.DEVNULL
         raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
 
@@ -220,6 +225,7 @@ def test_pdf_timeout_cleans_work_and_never_passes_data_key(studio, monkeypatch, 
     # a chat md2pdf cannot print within its budget: a retry would not help
     assert response.status_code == 503 and response.json()['detail']['code'] == 'pdf_timeout'
     assert not list(state.CFG.tmp_dir.glob('chat-export-*'))
+    assert all(not directory.exists() for directory in socket_dirs)
     assert not chat_exports.RUNNING
 
 

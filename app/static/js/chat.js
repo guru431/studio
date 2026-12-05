@@ -270,7 +270,7 @@ function notify(job, final, replaced = false) {
     job.voice.update(job.message.content, final, replaced);
     if (final) job.voice.resolve(job.message.status);
   }
-  if (screen) screen.refresh(job, final);
+  if (screen && !pageLeaving) screen.refresh(job, final);
 }
 
 function finish(job) {
@@ -400,7 +400,12 @@ async function readServer(job, response) {
   } catch {
     // связь оборвалась — ответ на сервере идёт дальше, диалог перечитается
   }
-  if (cut) job.lost = true;
+  if (cut) {
+    job.lost = true;
+    // A navigation can interrupt the stream just before pagehide. A genuine disconnect
+    // still rereads the saved chat after the same short grace period as a direct turn.
+    await new Promise(resolve => setTimeout(resolve, LEAVE_MS));
+  }
   thinkEnd(job);
   // секунды, что записал сервер, — а не часы страницы: иначе «1 с» до перечитывания и «2 с» после
   if (job.doneSec !== undefined) job.thinkSum = job.message.reasoning_sec = job.doneSec;
@@ -586,7 +591,10 @@ function partBody(content, limit = PART_BYTES, numbers = {}) {
  * другой вкладке». Уже сохраняемый итог — тем же телом ещё раз (сервер примет тот же итог повторно), а не влезающий
  * в квоту — началом со статусом stopped. Квота keepalive одна на все ответы страницы: каждый следующий получает
  * остаток, ответ без остатка не шлётся (браузер отверг бы такой fetch молча). */
+let pageLeaving = false;
+window.addEventListener('pageshow', () => { pageLeaving = false; });
 window.addEventListener('pagehide', () => {
+  pageLeaving = true;
   let left = PART_BYTES;
   for (const job of jobs.values()) {
     if (job.message.via !== 'browser' || !job.message.id) continue;
@@ -3570,6 +3578,7 @@ function build(view, ctx) {
     if (editing) editing.previous = dialogDrafts.text(chatId);
     else if (queuing && !queuing.back) queuing.typed = dialogDrafts.text(chatId);
     else dialogDrafts.enter(chatId);
+    resume();
   };
   window.addEventListener('pageshow', restored);
   const tick = setInterval(() => {

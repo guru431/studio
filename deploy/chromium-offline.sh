@@ -7,6 +7,9 @@
 #  - every host name, IP literals included, fails to resolve.
 # Measured 2026-11-19 with Edge and Chrome on an IP literal, loopback, LAN address, DNS name and CSS
 # url(): no request reached the server; the proxy without <-loopback> let loopback through.
+if [ -n "${STUDIO_PDF_SOCKET_DIR:-}" ]; then
+    export TMPDIR="$STUDIO_PDF_SOCKET_DIR"
+fi
 exec chromium \
     --proxy-server=socks5://255.255.255.255:9 \
     '--proxy-bypass-list=<-loopback>' \
