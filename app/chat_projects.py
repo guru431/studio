@@ -211,13 +211,13 @@ async def member_preview(pid: str, body: MemberPreview, request: Request):
     params = {"pid": pid, "uid": member, "role": body.role, "size": PREVIEW_PAGE, "offset": body.offset}
     visible = ("WITH p AS (SELECT id, user_id, :role AS role FROM chat_projects WHERE id = :pid),"
                f" visible AS (SELECT c.title, {DIALOG_WRITABLE} AS writable, c.updated, c.rowid"
-               f" FROM p JOIN chats c ON c.project_id = p.id WHERE {DIALOG_VISIBLE})")
+               " FROM p JOIN chats c ON c.project_id = p.id WHERE c.deleted IS NULL AND c.protected_used = 0)")
     total = state.DB.execute(visible + " SELECT count(*) FROM visible", params).fetchone()[0]
     dialogs = state.DB.execute(
         visible + " SELECT title, writable FROM visible ORDER BY updated DESC, rowid DESC LIMIT :size OFFSET :offset",
         params)
     import chat_project_files
-    files = chat_project_files.member_preview(member, pid)
+    files = chat_project_files.member_preview(request.state.user.id, pid)
     return {"dialogs": [dict(row) for row in dialogs], "files": files[body.offset:body.offset + PREVIEW_PAGE],
             "dialog_count": total, "file_count": len(files), "page_size": PREVIEW_PAGE,
             "write": body.role == "editor"}
@@ -248,6 +248,16 @@ async def revoke(pid: str, member_id: int, request: Request):
     if state.DB.execute("DELETE FROM chat_project_members WHERE project_id = ? AND user_id = ?",
                         (pid, member_id)).rowcount:
         _access_log(request, "remove")
+
+
+@router.delete("/{pid}/membership", status_code=204)
+async def leave(pid: str, request: Request):
+    uid = request.state.user.id
+    operations.check(uid)
+    if access(uid, pid)["role"] is None:
+        raise _gone()
+    state.DB.execute("DELETE FROM chat_project_members WHERE project_id = ? AND user_id = ?", (pid, uid))
+    security_log.record(uid, "project_leave", digest=request.state.digest, detail="chat")
 
 
 @router.get("/{pid}/chats/{chat_id}")

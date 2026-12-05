@@ -287,21 +287,21 @@ PROTECTED_MEDIA = """
 
 
 def _chat_files(uid, pid, *, after="", mid="", limit=PAGE, sort: my_files.FileSort = "created",
-                direction: my_files.SortDirection = "desc"):
+                direction: my_files.SortDirection = "desc", public_only=False):
     key, order, later = my_files.media_file_order(sort, direction)
     return state.DB.execute(
         "WITH attached AS NOT MATERIALIZED (" + ATTACHED_MEDIA + "), protected AS NOT MATERIALIZED ("
         + PROTECTED_MEDIA + "), visible AS ("
         " SELECT media.*, MAX(a.protected_used) AS protected FROM attached a JOIN media"
         " ON media.id = a.media_id AND media.user_id = a.user_id WHERE a.project_id = :pid AND a.deleted IS NULL"
-        " AND (a.user_id = :uid OR NOT EXISTS (SELECT 1 FROM protected hidden"
+        " AND ((NOT :public_only AND a.user_id = :uid) OR NOT EXISTS (SELECT 1 FROM protected hidden"
         " WHERE hidden.media_id = a.media_id AND hidden.user_id = a.user_id))"
         " AND (:mid != '' OR a.protected_used OR NOT EXISTS (SELECT 1 FROM chat_project_files f"
         " WHERE f.project_id = :pid AND f.media_id = a.media_id AND f.user_id = a.user_id AND f.source_section = 'chat'))"
         " GROUP BY media.id) SELECT * FROM visible m"
         f" WHERE (:mid = '' OR m.id = :mid) AND (:after = '' OR ({key}, m.id) {later}"
         f" (SELECT {key}, m.id FROM visible m WHERE m.id = :after)) ORDER BY {order} LIMIT :limit",
-        {"uid": uid, "pid": pid, "after": after, "mid": mid, "limit": limit}).fetchall()
+        {"uid": uid, "pid": pid, "after": after, "mid": mid, "limit": limit, "public_only": public_only}).fetchall()
 
 
 def _visible(uid, mid):
@@ -329,15 +329,14 @@ def member_preview(uid, pid):
         " SELECT f.parent_id, f.id, f.name, f.media_id, f.user_id FROM chat_project_files f"
         " LEFT JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id"
         " LEFT JOIN protected p ON p.user_id = f.user_id AND p.media_id = f.media_id"
-        " WHERE f.project_id = :pid AND (f.media_id IS NULL OR (m.id IS NOT NULL AND"
-        " (f.user_id = :uid OR p.media_id IS NULL)))"
-        " ORDER BY f.media_id IS NOT NULL, f.name_key, f.id", {"pid": pid, "uid": uid})
+        " WHERE f.project_id = :pid AND (f.media_id IS NULL OR (m.id IS NOT NULL AND p.media_id IS NULL))"
+        " ORDER BY f.media_id IS NOT NULL, f.name_key, f.id", {"pid": pid})
     assets = set()
     for row in rows:
         children.setdefault(row["parent_id"], []).append(row)
         if row["media_id"] is not None:
             assets.add((row["user_id"], row["media_id"]))
-    chat_files = _chat_files(uid, pid, limit=-1)
+    chat_files = _chat_files(uid, pid, limit=-1, public_only=True)
     assets.update((row["user_id"], row["id"]) for row in chat_files)
     hidden = lock_policy.restricted_media(assets)
 

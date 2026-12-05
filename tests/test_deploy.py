@@ -1240,11 +1240,11 @@ def test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sourc
 
 
 def _symlink_bash(tmp_path):
-    """Git Bash создаёт настоящие ссылки только с MSYS=winsymlinks:nativestrict (иначе — копию)."""
+    """Используем ссылки GNU или эмуляцию MSYS, когда Windows не выдаёт право на нативную ссылку."""
     bash = _bash()
     if not bash:
         pytest.skip("нет bash")
-    env = {**os.environ, "MSYS": "winsymlinks:nativestrict"}
+    env = {**os.environ, "MSYS": "winsymlinks:sys"}
     (tmp_path / "probe-target").mkdir()
     probe = subprocess.run([bash, "-c", 'ln -s "$1/probe-target" "$1/probe" && [ -L "$1/probe" ]', "x",
                             tmp_path.as_posix()], env=env, capture_output=True, timeout=20)
@@ -1262,26 +1262,49 @@ def test_failed_docker_start_never_links_current_to_itself(tmp_path, first):
     root = tmp_path / "r"
     (root / "releases").mkdir(parents=True)
     (root / ".incoming-x").mkdir()
+    (root / ".current-next.interrupted").mkdir()
+    (root / "releases" / "abandoned").mkdir()
+    subprocess.run([bash, "-c", 'ln -sT "$1/releases/abandoned" "$1/.current-next.interrupted/link" && '
+                    'ln -sT "$1/releases/abandoned" "$1/.current-next"', "x", root.as_posix()],
+                   env=env, check=True, timeout=20)
     if not first:
-        (root / "releases" / "old").mkdir()
+        old = root / "releases" / "old" / "deploy" / "docker"
+        old.mkdir(parents=True)
+        (old / "host.conf").write_text("STUDIO_IMAGE=old-image\n", encoding="utf-8")
         subprocess.run([bash, "-c", 'ln -s "$1/releases/old" "$1/current"', "x", root.as_posix()], env=env, check=True,
                        timeout=20)
     start = INSTALL_DOCKER.index('release="$R/releases/')
     block = INSTALL_DOCKER[start:INSTALL_DOCKER.index("    exit 1\nfi\n", start) + len("    exit 1\nfi\n")]
     # Первый `up` (новый релиз) не проходит проверку здоровья, повторный (прежний релиз) — проходит.
-    stubs = (f"set -euo pipefail\nR={root.as_posix()}; NEW=$R/.incoming-x; REVISION={'a' * 40}\n"
-             'docker() { echo "docker $*" >> "$R/calls"; if [ "$6" = up ]; then'
-             ' [ -e "$R/failed" ] && return 0; touch "$R/failed"; return 1; fi; }\n')
+    stubs = (f"set -euo pipefail\nR='{root.as_posix()}'; NEW=$R/.incoming-x; REVISION={'a' * 40}; build_id=fixture\n"
+             'docker() { echo "docker $*" >> "$R/calls"; '
+             'if [ "$1" = image ] || [ "$1" = inspect ]; then echo sha256:old; return; fi; '
+             'case "$6" in up) [ -e "$R/failed" ] && return 0; touch "$R/failed"; return 1;; '
+             'ps) echo restored-web;; esac; }\n')
     r = subprocess.run([bash, "-c", stubs + block], env=env, capture_output=True, text=True, timeout=20)
     assert r.returncode == 1 and "new release failed health checks" in r.stderr, r
-    release = next(p for p in (root / "releases").iterdir() if p.name != "old")
+    release = root / "releases" / ("a" * 40 + "-fixture")
     target = release if first else root / "releases" / "old"
     same = subprocess.run([bash, "-c", '[ -d "$1/current" ] && [ "$1/current" -ef "$2" ]',
                            "x", root.as_posix(), target.as_posix()], env=env, timeout=20)
     assert same.returncode == 0, "current → не тот релиз"
     calls = (root / "calls").read_text().splitlines()
+    assert sum("up -d --no-build" in call for call in calls) == (1 if first else 2)
     assert ("previous image restored" in r.stderr) is not first
     assert calls[-1].endswith("stop --timeout 20") is first
+
+
+@pytest.mark.integration
+def test_docker_prepare_rejects_admin_flag_before_privileged_operations(tmp_path):
+    bash = _bash()
+    if not bash:
+        pytest.skip("нет bash")
+    script = tmp_path / "install-docker.sh"
+    script.write_text(INSTALL_DOCKER, encoding="utf-8", newline="\n")
+    result = subprocess.run([bash, script.as_posix(), "--prepare-only", "--admin-stdin"],
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode == 1
+    assert "cannot be combined with --admin-stdin" in result.stderr
 
 
 def _posix(path: Path) -> str:

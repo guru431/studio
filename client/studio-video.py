@@ -22,7 +22,8 @@ STUDIO_GATEWAY_TOKEN и STUDIO_VIDEO_MODEL. --list-models читает ката�
 уходит в конец очереди и повторяется через 5 с, всего до 3 попыток. Сетевой сбой при отправке
 не повторяется: запрос мог дойти и начать рендер, повтор сделал бы ролик дважды, — несделанное
 доделает повторный запуск по журналу. Повторный запуск пропускает ролик, если в журнале
-есть ролик с тем же отпечатком и его файл на месте. Отпечаток — sha256 содержимого картинки,
+есть ролик для того же имени исходника с тем же отпечатком и его файл на месте. Переименование
+исходника создаёт новое задание. Отпечаток — sha256 содержимого картинки,
 модели, seed (если задан --seed), длительности, качества, дорисовки, номера варианта и своего
 промпта (<имя>.txt или --prompt; сохранённый автопромпт в него не входит): смена
 любого из них — новый ролик. Строки журнала прежней версии (без отпечатка) сверяются только
@@ -53,12 +54,14 @@ Ctrl+C отменяет собственные незавершённые зад
     python3 studio-video.py --folder ./photos --model video-model --seconds 8 --quality high --count 2 --seed 100
 """
 import argparse
+import errno
 import hashlib
 import http.client
 import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import stat
 import sys
@@ -69,6 +72,28 @@ import uuid
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
+
+
+def publish_new(source, target):
+    """Publish a complete file exclusively, including on volumes without hard links."""
+    if os.name == "nt":
+        os.rename(source, target)
+        return
+    try:
+        os.link(source, target)
+    except OSError as error:
+        if error.errno not in (errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM):
+            raise
+        with source.open("rb") as incoming:
+            output = target.open("xb")
+            try:
+                with output:
+                    shutil.copyfileobj(incoming, output)
+                    output.flush()
+                    os.fsync(output.fileno())
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
 
 # Строка-заглушка ключа: в репозитории пусто, --make-local вписывает ключ в локальную копию.
 EMBEDDED_KEY = ""
@@ -298,7 +323,8 @@ class Videos:
                 json.dump({"id": job.id, "fingerprint": job.key, "gateway": self.url, "created": time.time()}, file)
                 file.flush()
                 os.fsync(file.fileno())
-            (os.rename if os.name == "nt" else os.link)(temp, path)
+            publish_new(temp, path)
+            job.restored_receipt = path
         finally:
             temp.unlink(missing_ok=True)
 
@@ -490,10 +516,9 @@ class Videos:
             with part.open("xb") as stream:
                 own_part = True
                 stream.write(video)
-            publish = os.rename if os.name == "nt" else os.link
             while True:
                 try:
-                    publish(part, self.folder / file)
+                    publish_new(part, self.folder / file)
                 except FileExistsError:
                     n += 1
                     file = f"{stem}-{n}.mp4"
@@ -546,7 +571,7 @@ class Videos:
                 if not stat.S_ISREG(saved_video.st_mode) or saved_video.st_size == 0:
                     continue
                 if len(c) >= 11 and c[10]:
-                    recorded.add(c[10])
+                    recorded.add((c[0], c[10]))
                 else:
                     legacy.add((c[0], c[3], c[4], c[5], c[6]))
         if not any(row.strip() for row in rows):
@@ -615,7 +640,7 @@ class Videos:
                 job = SimpleNamespace(n=len(todo) + 1, image=img, base=base, variant=k, seed=seed,
                                       prompt=text, source=source, key=key, digest=digest, id="", detail="", sent=0.0,
                                       running=0.0, tries=0, unavailable=0, completed=False, restored_receipt=None)
-                if not a.redo and key in recorded and not self.receipt(job).exists():
+                if not a.redo and (img.name, key) in recorded and not self.receipt(job).exists():
                     self.skipped += 1
                     continue
                 if not a.redo and (img.name, str(a.seconds), a.quality, self.smooth, str(k)) in legacy:
@@ -704,7 +729,8 @@ class Videos:
                     time.sleep(POLL)
         finally:
             for job in active:
-                warn(f"{self.label(job)}: задание {job.id} сохранено для повторного опроса")
+                if job.restored_receipt is not None:
+                    warn(f"{self.label(job)}: задание {job.id} сохранено для повторного опроса")
             # Освобождение — в своём try: сетевой сбой не должен затереть исходную ошибку и итог
             if self.args.keep_card or active or any(job.id and not job.completed and self.receipt(job).exists()
                                                     for job in planned):

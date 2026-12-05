@@ -852,9 +852,33 @@ function build(view, ctx) {
     projects = projects.map((p) => p.id === saved.id ? { ...p, ...saved } : p);
     paintProjects();
   }));
+  const leaveButton = button(tr("Покинуть проект"), { id: 'chat-project-leave', class: 'chip', hidden: true }, () => {
+    const project = currentProject();
+    if (!project?.role) return;
+    const confirm = button(tr("Покинуть проект"), { class: 'btn btn-danger solid' });
+    const error = el('p', { class: 'error', role: 'alert' });
+    const dialog = openDialog(root, { id: 'chat-project-leave-dialog',
+      title: tr("Покинуть проект «{0}»?", project.name), actions: [confirm],
+      body: [el('p', {}, tr("Ваши диалоги перейдут в «Без проекта». Загруженные в общий проект файлы останутся в нём.")), error] });
+    confirm.addEventListener('click', async () => {
+      confirm.disabled = true;
+      try {
+        await api('DELETE', `${PROJECTS_API}/${project.id}/membership`);
+        dialog.close();
+        if (!alive) return;
+        projects = projects.filter((item) => item.id !== project.id);
+        const inbox = projects.find((item) => item.inbox);
+        if (projectId === project.id) ctx.navigate(inbox ? `chat?p=${inbox.id}` : 'chat');
+        else paintProjects();
+      } catch (err) {
+        error.textContent = words(err);
+        confirm.disabled = false;
+      }
+    });
+  });
   const projectRole = el('span', { class: 'code-project-shared', hidden: true });
   const projectTools = el('div', { class: 'code-views project-actions' }, memoryButton,
-    settingsButton, projectRole, accessButton, filesButton, chatButton);
+    settingsButton, projectRole, accessButton, leaveButton, filesButton, chatButton);
   const head = el('header', { class: 'code-head' },
     el('div', { class: 'code-location' }, toggle,
       el('div', { class: 'code-place' }, projectLabel, projectSep, title.label)), title.note,
@@ -1194,6 +1218,7 @@ function build(view, ctx) {
     paintProjectContent();
     memoryButton.hidden = settingsButton.hidden = !!current?.role;
     accessButton.hidden = !current || current.inbox || !!current.role;
+    leaveButton.hidden = !current?.role;
     const count = current?.member_count || 0;
     accessButton.textContent = count ? `${tr("Доступ")} · ${count}` : tr("Доступ");
     accessButton.setAttribute('aria-label', count ? tr("Доступ к проекту · {0} · участников: {1}", current.name, count)

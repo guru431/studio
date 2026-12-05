@@ -272,6 +272,28 @@ def slug(text):
     return s or "prompt"
 
 
+def prepare_manifest(path):
+    old = b"n\tfile\tseed\tsize\tmodel\tprompt"
+    column = b"\trequest_sha256"
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        raw = b""
+    bom = 3 if raw.startswith(b"\xef\xbb\xbf") else 0
+    end = bom + len(old)
+    if raw[bom:end] == old and raw[end:end + 1] in (b"", b"\r", b"\n"):
+        part = path.with_name(f".studio-batch-{uuid.uuid4().hex}.part")
+        write_exclusively(part, raw[:end] + column + (raw[end:] or b"\n"))
+        try:
+            os.replace(part, path)
+        finally:
+            part.unlink(missing_ok=True)
+    elif len(raw) == bom:
+        with path.open("ab") as stream:
+            if stream.tell() == bom:
+                stream.write(old + column + b"\n")
+
+
 def write_exclusively(path, content):
     stream = path.open("xb")
     try:
@@ -355,9 +377,7 @@ def run(args):
     out_dir = Path(args.out_dir or "studio-" + datetime.now().strftime("%Y%m%d-%H%M%S")).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest = out_dir / "manifest.tsv"
-    with open(manifest, "a", encoding="utf-8", newline="\n") as f:
-        if f.tell() == 0:
-            f.write("n\tfile\tseed\tsize\tmodel\tprompt\trequest_sha256\n")
+    prepare_manifest(manifest)
 
     def fingerprint(prompt, variant):
         seed_key = "" if args.seed is None else str(args.seed + variant - 1)
@@ -443,10 +463,13 @@ def run(args):
                     item = data[0]
                     if not item.get("b64_json"):
                         raise Fail("в ответе шлюза нет картинки (data[0].b64_json)")
+                    picture = base64.b64decode(item["b64_json"], validate=True)
+                    if not picture:
+                        raise Fail("в ответе шлюза пустая картинка")
                     # Если API не вернул seed, в manifest идёт запрошенный.
                     seed_out = int(item["seed"]) if item.get("seed") is not None else seed
                     stem = f"{p:03d}-{k:02d}_{slug(prompt)}_s{seed_out}"
-                    file = write_picture(out_dir, stem, base64.b64decode(item["b64_json"]))
+                    file = write_picture(out_dir, stem, picture)
                     with open(manifest, "a", encoding="utf-8", newline="\n") as f:
                         f.write(f"{p}-{k}\t{file}\t{seed_out}\t{args.size}\t{args.model}\t"
                                 f"{SEPARATORS.sub(' ', prompt)}\t{fingerprint(prompt, k)}\n")

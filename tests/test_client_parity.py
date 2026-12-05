@@ -8,6 +8,7 @@
 прежней версии, строки журнала и промпты с U+2028 / VT / FF / NEL (копия с веба) — .NET
 `ReadAllLines` и `Get-Content` режут строки только по CR/LF, так же должна и Python-версия.
 """
+import hashlib
 import json
 import shutil
 
@@ -84,8 +85,10 @@ def test_batch_clients_read_the_same_prompts_on_edge_inputs(runner, images, tmp_
     gens = [body["prompt"] for path, _, body in images.log if path == "/slot/images/generations"]
     assert gens == [f"turn{ODD}left", "plain"]
     lines = (out / "manifest.tsv").read_bytes().decode().split("\n")
-    assert lines[1:] == [f"1-1\t001-01_turn_left_s5.png\t5\tportrait\t{IMAGE_MODEL}\tturn left",
-                         f"2-1\t002-01_plain_s5.png\t5\tportrait\t{IMAGE_MODEL}\tplain", ""]
+    key_a, key_b = [hashlib.sha256(f"\n\n5\n{prompt}".encode()).hexdigest() for prompt in gens]
+    assert lines[0].endswith("\trequest_sha256")
+    assert lines[1:] == [f"1-1\t001-01_turn_left_s5.png\t5\tportrait\t{IMAGE_MODEL}\tturn left\t{key_a}",
+                         f"2-1\t002-01_plain_s5.png\t5\tportrait\t{IMAGE_MODEL}\tplain\t{key_b}", ""]
 
 
 GATEWAY = "http://gw.example.net:4000/slot"

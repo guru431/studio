@@ -19,6 +19,7 @@ import auth
 import media
 import media_broker
 import media_spool as spool
+import operations
 import security
 import state
 from media_options import NewJob
@@ -176,7 +177,8 @@ async def list_jobs(request: Request):
     if path is not None:
         for folder in spool.jobs(path):
             job = spool.read(folder / "job.json", {})
-            if job.get("owner") == request.state.user.id and spool.status(folder).get("state") != "uploading":
+            if (job.get("owner") == request.state.user.id and not (folder / "purge").exists()
+                    and spool.status(folder).get("state") != "uploading"):
                 items.append(describe(folder, job))
     return {"items": sorted(items, key=lambda item: item["created"], reverse=True)}
 
@@ -209,6 +211,8 @@ async def updates(kind: Literal["download", "edit"]):
 
 @router.post("/jobs", status_code=201)
 async def new_job(body: NewJob, request: Request):
+    uid = request.state.user.id
+    operations.check(uid)
     path, worker = root()
     settings = config()
     if body.download:
@@ -221,7 +225,6 @@ async def new_job(body: NewJob, request: Request):
             fail(409, "media_asr", "Распознавание речи не настроено на сервере")
         if body.edit.remote and not body.edit.asr and not (settings["remote"] and settings["remote_key"]):
             fail(409, "media_transcode", "Сервер конвертации не настроен")
-    uid = request.state.user.id
     active = [(folder, phase) for folder in spool.jobs(path)
               if (phase := spool.status(folder).get("state")) in spool.ACTIVE]
     if len(active) >= 8 or sum(spool.read(folder / "job.json", {}).get("owner") == uid for folder, _ in active) >= 3:
@@ -255,6 +258,8 @@ def uploading(path):
 
 @router.put("/jobs/{ident}/input", status_code=204)
 async def upload(ident: str, request: Request):
+    uid = request.state.user.id
+    operations.check(uid)
     path, job = owned(request, ident)
     uploading(path)
     if job["kind"] == "edit":
@@ -285,6 +290,7 @@ async def upload(ident: str, request: Request):
         if size == 0:
             fail(422, "media_input", "Пустой файл")
         auth.recheck(request)
+        operations.check(uid)
         if (path / "cancel").exists():
             fail(409, "media_state", "Задание остановлено")
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -298,6 +304,7 @@ async def upload(ident: str, request: Request):
 
 @router.post("/jobs/{ident}/start")
 async def start(ident: str, request: Request):
+    operations.check(request.state.user.id)
     path, job = owned(request, ident)
     if spool.status(path).get("state") in {"queued", "running", "done"}:
         return describe(path, job)

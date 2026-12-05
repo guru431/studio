@@ -658,6 +658,21 @@ def test_history_erase_takes_personal_knowledge_live_and_trashed_and_keeps_share
     assert live_kb not in {b["id"] for b in s.c.get("/api/knowledge").json()["items"]}
 
 
+@pytest.mark.parametrize("separate", [False, True])
+def test_transcript_storage_counts_listening_copy_once(s, separate):
+    uid = owner(s)
+    made = make_transcript(s, uid)
+    transcript = "tr1"
+    source = state.DB.execute("SELECT source_media_id FROM transcripts WHERE id = ?", (transcript,)).fetchone()[0]
+    listen = save(uid, b"mp3", "audio/mpeg", "listen.mp3") if separate else source
+    state.DB.execute("UPDATE transcripts SET listen_media_id = ? WHERE id = ?", (listen, transcript))
+    expected = state.DB.execute("SELECT SUM(size) FROM media WHERE user_id = ?", (uid,)).fetchone()[0]
+    assert next(item["bytes"] for item in s.c.get("/api/me/storage").json()["heaviest"]
+                if item["id"] == transcript) == expected
+    assert made.delete().status_code == 204
+    assert s.c.get("/api/me/storage").json()["trash"]["transcribe"]["bytes"] == expected
+
+
 def test_storage_heaviest_and_failed_move_to_trash(s):
     """«Хранилище»: самые тяжёлые живые записи (по сумме `media.size` их файлов), корзина и неудачные по разделам;
     `POST /api/me/storage/failed` переносит неудачные и отменённые записи разделов в корзину."""

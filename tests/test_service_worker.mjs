@@ -153,7 +153,7 @@ function memoryCaches(initial = {}) {
   };
 }
 
-// Share target: POST /receive never reaches the server — files, text and link go to the device cache, the window to /.
+// Share target: POST /receive never reaches the server. The redirect names the cache of this transfer.
 {
   const handlers = new Map();
   const caches = memoryCaches({ 'studio-received': { '/received/0': new Response('old') } });
@@ -172,10 +172,10 @@ function memoryCaches(initial = {}) {
   handlers.get('fetch')({ request, respondWith(promise) { response = promise; } });
   const got = await response;
   assert.equal(got.status, 303);
-  assert.equal(got.headers.get('location'), `${origin}/`);
   const names = await caches.keys();
   assert.equal(names.length, 1);
   assert.match(names[0], /^studio-received-/);
+  assert.equal(got.headers.get('location'), `${origin}/#/chat?received=${names[0].slice('studio-received-'.length)}`);
   const received = caches.store.get(names[0]);
   assert.deepEqual([...received.keys()].sort(), ['/received/0', '/received/meta']);
   assert.equal(await received.get('/received/0').text(), 'RIFF');
@@ -191,6 +191,27 @@ function memoryCaches(initial = {}) {
   handlers.get('fetch')({ request: { method: 'POST', url: `${origin}/api/chats`, mode: 'cors' },
     respondWith() { touched = true; } });
   assert.equal(touched, false);
+}
+
+for (const previous of [false, true]) {
+  const handlers = new Map();
+  const caches = memoryCaches(previous ? { 'studio-received-old': { '/received/0': new Response('old') } } : {});
+  const open = caches.open;
+  caches.open = async (name) => {
+    const cache = await open(name);
+    return { ...cache, async put() { throw new Error('device storage unavailable'); } };
+  };
+  vm.runInNewContext(source, {
+    VERSION: 'test', URL, Response, JSON, Date, caches, crypto,
+    self: { location: { origin }, addEventListener: (name, fn) => handlers.set(name, fn) },
+  });
+  const form = new FormData();
+  form.append('files', new File(['new'], 'new.png', { type: 'image/png' }));
+  const request = new Request(`${origin}/receive`, { method: 'POST', body: form });
+  let response;
+  handlers.get('fetch')({ request, respondWith(promise) { response = promise; } });
+  assert.equal((await response).headers.get('location'), `${origin}/#/chat?received=failed`);
+  assert.deepEqual(await caches.keys(), previous ? ['studio-received-old'] : []);
 }
 
 // App badge from push: the page's last number plus one for a new notification; the same tag on screen is not new.

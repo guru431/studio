@@ -1,6 +1,6 @@
 import { tr } from './i18n.js';
 /* Принятое системным листом «Поделиться» установленной студии (share_target манифеста). POST /receive до сервера не
- * идёт: sw.js кладёт файлы, текст и ссылку в кэш устройства RECEIVED и открывает `/`. Оболочка после первого раздела
+ * идёт: sw.js кладёт файлы, текст и ссылку в кэш устройства RECEIVED и открывает Studio с id передачи. Оболочка после первого раздела
  * (app.js enter — и после входа: кэш переживает /login) спрашивает, куда отправить, по типу принятого: запись —
  * «Расшифровка», фото — «Сканы», «Фото» или «Чат», PDF — «Сканы», «Перевод» или «Чат», другой документ — «Перевод» или
  * «Чат», текст и ссылка — «Чат» или «Перевод». Выбор кладёт принятое в поле раздела, как выбор файла или набор текста:
@@ -28,6 +28,14 @@ const SINGLE = new Set(['photo', 'translate']);
 /** Разделы, где выбор файла сразу загружает его: кнопка подтверждения — как кнопка загрузки раздела. */
 const UPLOAD = { transcribe: () => tr("Загрузить запись"), ocr: () => tr("Загрузить скан") };
 const UNTRUSTED = () => tr("Получено из другого приложения или сайта. Отправляйте, только если делились этим сами.");
+const EXPIRED = () => tr("Срок передачи истёк. Поделитесь файлами или текстом ещё раз.");
+const FAILED = () => tr("Не удалось принять передачу. Поделитесь файлами или текстом ещё раз.");
+const isFresh = (at) => Date.now() - at < RECEIVED_MS;
+
+function showReceiveError(message) {
+  openDialog(document.body, { id: 'received-error', title: tr("Системная передача"),
+    body: [el('p', { role: 'alert' }, message)] });
+}
 
 /** Разделы для одного файла по типу. */
 function targetsOf(file) {
@@ -53,27 +61,30 @@ export function sharedText({ title = '', text = '', url = '' }) {
 }
 
 /** Принятое из кэша: { files: [File], text } или null (нет, устарело, кэш закрыт). Устаревшее — стирается. */
-async function take() {
+async function take(transfer) {
   if (!('caches' in window)) return null;
   try {
     for (const name of (await receivedCaches()).reverse()) {
       const hit = await caches.match('/received/meta', { cacheName: name });
       if (!hit) continue;
       const meta = await hit.json();
-      if (!(Date.now() - meta.at < RECEIVED_MS)) {
+      if (!isFresh(meta.at)) {
         await caches.delete(name);
+        if (name === `${RECEIVED}-${transfer}`) return { expired: true };
         continue;
       }
+      if (transfer && name !== `${RECEIVED}-${transfer}`) continue;
       const cache = await caches.open(name);
       const files = [];
       for (const [i, info] of (meta.files || []).entries()) {
         const body = await cache.match(`/received/${i}`);
-        if (body) files.push(new File([await body.blob()], info.name || 'file', { type: info.type || '' }));
+        if (!body) return null;
+        files.push(new File([await body.blob()], info.name || 'file', { type: info.type || '' }));
       }
       const text = sharedText(meta);
       if (files.length || text) {
         if (!meta.offered) await cache.put('/received/meta', new Response(JSON.stringify({ ...meta, offered: true })));
-        return { files, text, name, total: meta.total ?? files.length };
+        return { files, text, name, at: meta.at, total: meta.total ?? files.length };
       }
       await caches.delete(name);
     }
@@ -143,7 +154,8 @@ document.addEventListener('submit', (event) => {
 document.addEventListener('studio-signed-out', () => forgetReceived(true));
 
 /** В поле раздела: файлы — как выбор файла (change), текст — как набор (input), к уже набранному. */
-async function deliver(section, { files, text }) {
+async function deliver(section, { files, text, at }) {
+  if (!isFresh(at)) return showReceiveError(EXPIRED());
   const draft = section === 'chat' ? new URLSearchParams(location.hash.split('?')[1]).has('new') : true;
   if (sectionOf() !== section || location.hash.includes('/', 2) || !draft) {
     const moved = new Promise((resolve) => window.addEventListener('hashchange', resolve, { once: true }));
@@ -153,6 +165,7 @@ async function deliver(section, { files, text }) {
   if (files.length) {
     const input = await fieldOf(section, FILES[section]);
     if (!input || (UPLOAD[section] && !(await confirmUpload(section, files) && input.isConnected))) return;
+    if (!isFresh(at)) return showReceiveError(EXPIRED());
     const list = new DataTransfer();
     for (const file of files) list.items.add(file);
     input.files = list.files;
@@ -161,6 +174,7 @@ async function deliver(section, { files, text }) {
   if (text && TEXT[section] && (!files.length || section === 'chat')) {
     const area = await fieldOf(section, TEXT[section]);
     if (!area) return;
+    if (!files.length && !isFresh(at)) return showReceiveError(EXPIRED());
     area.value = area.value ? `${area.value}\n${text}` : text;
     area.dispatchEvent(new Event('input', { bubbles: true }));
     area.focus();
@@ -169,26 +183,49 @@ async function deliver(section, { files, text }) {
 
 /** Оболочка зовёт после первого раздела: есть принятое — окно выбора раздела. */
 export async function offerReceived() {
-  const got = await take();
-  if (!got) return;
-  const ids = targets(got.files, got.text);
-  const what = got.files.length ? got.files.map((f) => f.name).join(', ') : got.text;
-  const choices = ids.map((id) => button(sectionName(id), { class: 'btn btn-accent', 'data-section': id }));
-  const body = [el('p', { class: 'received-what' }, what), el('p', { class: 'muted small' }, UNTRUSTED())];
+  const [route, search] = location.hash.split('?');
+  const params = new URLSearchParams(search);
+  const transfer = params.get('received');
+  if (transfer !== null) {
+    params.delete('received');
+    const remaining = params.toString();
+    history.replaceState(history.state, '', route + (remaining ? '?' + remaining : ''));
+  }
+  const got = await take(transfer);
+  if (got?.expired) return showReceiveError(EXPIRED());
+  if (!got) {
+    if (transfer !== null) showReceiveError(FAILED());
+    return;
+  }
+  const checks = got.files.length > 1 ? got.files.map(() => el('input', { type: 'checkbox', checked: true })) : [];
+  const what = checks.length ? el('fieldset', { class: 'received-what' },
+    el('legend', {}, tr("Выберите файлы")),
+    ...checks.map((check, i) => el('label', { class: 'row' }, check, el('span', {}, got.files[i].name))))
+    : el('p', { class: 'received-what' }, got.files[0]?.name || got.text);
+  const body = [what, el('p', { class: 'muted small' }, UNTRUSTED())];
   if (got.total > got.files.length) body.push(el('p', { class: 'muted small' },
     tr("Принято {0} из {1} файлов. Остальные можно отправить отдельно.", got.files.length, got.total)));
-  if (!ids.length) body.push(el('p', { class: 'muted' }, tr("Эти файлы вместе не принимает ни один раздел. Поделитесь ими по отдельности.")));
+  const hint = el('p', { class: 'muted', role: 'status' });
+  body.push(hint);
+  const choices = el('div', { class: 'row' });
   let chosen = null;
-  const dialog = openDialog(document.body, { id: 'received', title: tr("Куда отправить?"), body, actions: choices,
+  const dialog = openDialog(document.body, { id: 'received', title: tr("Куда отправить?"), body, actions: [choices],
     cancelText: tr("Не отправлять") });
-  for (const choice of choices) {
-    choice.addEventListener('click', () => {
-      chosen = choice.dataset.section;
+  function update() {
+    const files = checks.length ? got.files.filter((_, i) => checks[i].checked) : got.files;
+    const ids = checks.length && !files.length ? [] : targets(files, got.text);
+    hint.hidden = !!ids.length;
+    hint.textContent = files.length ? tr("Эти файлы вместе не принимает ни один раздел. Измените выбор.")
+      : tr("Отметьте хотя бы один файл.");
+    choices.replaceChildren(...ids.map((id) => button(sectionName(id), { class: 'btn btn-accent', 'data-section': id }, () => {
+      chosen = { id, files };
       dialog.close();
-    });
+    })));
   }
+  for (const check of checks) check.addEventListener('change', update);
+  update();
   dialog.addEventListener('close', () => {
     caches.delete(got.name).catch(() => {});
-    if (chosen) deliver(chosen, got);
+    if (chosen) deliver(chosen.id, { ...got, files: chosen.files });
   });
 }

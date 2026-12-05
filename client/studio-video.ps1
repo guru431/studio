@@ -21,7 +21,8 @@
   уходит в конец очереди и повторяется через 5 с, всего до 3 попыток. Сетевой сбой при отправке
   не повторяется: запрос мог дойти и начать рендер, повтор сделал бы ролик дважды, — несделанное
   доделает повторный запуск по журналу. Повторный запуск пропускает ролик, если в журнале
-  есть ролик с тем же отпечатком и его файл на месте. Отпечаток — sha256 содержимого картинки,
+  есть ролик для того же имени исходника с тем же отпечатком и его файл на месте. Переименование
+  исходника создаёт новое задание. Отпечаток — sha256 содержимого картинки,
   модели, seed (если задан -Seed), длительности, качества, дорисовки, номера варианта и своего
   промпта (<имя>.txt или -Prompt; сохранённый автопромпт в него не входит): смена
   любого из них — новый ролик. Строки журнала прежней версии (без отпечатка) сверяются только
@@ -165,6 +166,10 @@ if (-not $Token) {
 if (-not $Url) { $Url = $env:STUDIO_GATEWAY_URL }
 if ($Url -notmatch '^https?://[^\s''"`?#]+\z') { throw 'Укажите базу API через -Url или STUDIO_GATEWAY_URL' }
 $Url = $Url.TrimEnd('/')
+function Get-CodePointCount([string]$Text) {
+    return $Text.Length - [Regex]::Matches($Text, '[\uD800-\uDBFF][\uDC00-\uDFFF]').Count
+}
+
 if (-not $ListModels) {
     if ([string]::IsNullOrWhiteSpace($Model)) {
         throw 'Укажите -Model или STUDIO_VIDEO_MODEL. Каталог доступен через -ListModels'
@@ -172,7 +177,7 @@ if (-not $ListModels) {
     if (-not (Test-Path -LiteralPath $Folder -PathType Container)) { throw "Нет папки: $Folder" }
     $Folder = (Resolve-Path -LiteralPath $Folder).ProviderPath
     $common = $Prompt.Trim()
-    if ($common.Length -gt $MaxPrompt) { throw "Общий промпт длиннее $MaxPrompt символов" }
+    if ((Get-CodePointCount $common) -gt $MaxPrompt) { throw "Общий промпт длиннее $MaxPrompt символов" }
     if ($null -ne $Seed -and ($Seed -lt 0 -or $Seed + $Count - 1 -gt $MaxSeed)) { throw "Seed — от 0 до $MaxSeed" }
 }
 $releaseId = if ($ReleaseModel) { $ReleaseModel } else { $Model }
@@ -446,7 +451,7 @@ $manifest = Join-Path $Folder 'video-manifest.tsv'
 $autoDir = Join-Path $Folder '.studio-video-prompts'
 $header = @('image', 'video', 'seed', 'seconds', 'quality', 'smooth', 'variant', 'prompt_source', 'prompt', 'model',
             'fingerprint')
-$recorded = @{}
+$recorded = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $legacy = @{}
 $rows = @()
 if (Test-Path -LiteralPath $manifest) {
@@ -462,7 +467,7 @@ if (Test-Path -LiteralPath $manifest) {
         if ($c.Count -lt 9 -or $c[0] -eq 'image') { continue }
         $savedVideo = Get-Item -LiteralPath (Join-Path $Folder $c[1]) -ErrorAction SilentlyContinue
         if (-not $savedVideo -or $savedVideo.PSIsContainer -or -not $savedVideo.Length) { continue }
-        if ($c.Count -ge 11 -and $c[10]) { $recorded[$c[10]] = $true }
+        if ($c.Count -ge 11 -and $c[10]) { [void]$recorded.Add("$($c[0])`t$($c[10])") }
         else { $legacy[(@($c[0], $c[3], $c[4], $c[5], $c[6]) -join "`t")] = $true }
     }
 }
@@ -518,7 +523,7 @@ foreach ($img in $images) {
         if (Test-Path -LiteralPath $saved -PathType Leaf) { $text = [IO.File]::ReadAllText($saved, [Text.Encoding]::UTF8).Trim() }
         if ($text) { $source = 'auto'; $label = 'авто (сохранён)' } else { $label = 'придумает служба' }
     }
-    if ($text.Length -gt $MaxPrompt) {
+    if ((Get-CodePointCount $text) -gt $MaxPrompt) {
         Write-Warning "$($img.Name): промпт длиннее $MaxPrompt символов — пропущена"
         $failed += $Count
         continue
@@ -548,7 +553,7 @@ foreach ($img in $images) {
                                 Seed = $seedValue; Prompt = $text; Source = $source; Key = $key; Digest = $digest
                                 Id = ''; Detail = ''; Sent = $null; Running = $null; Tries = 0
                                 Unavailable = 0; Completed = $false; RestoredReceipt = '' }
-        if (-not $Redo -and $recorded.ContainsKey($key) -and -not (Test-Path -LiteralPath (Get-Receipt $job))) {
+        if (-not $Redo -and $recorded.Contains("$($img.Name)`t$key") -and -not (Test-Path -LiteralPath (Get-Receipt $job))) {
             $skipped++
             continue
         }
@@ -578,6 +583,7 @@ function Save-Receipt($Job) {
                     created = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
         [IO.File]::WriteAllText($temp, ($entry | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
         [IO.File]::Move($temp, $target)
+        $Job.RestoredReceipt = $target
     } finally { [IO.File]::Delete($temp) }
 }
 
@@ -690,7 +696,9 @@ try {
     }
 } finally {
     foreach ($job in $active) {
-        Write-Warning "$(Get-Label $job): задание $($job.Id) сохранено для повторного опроса"
+        if ($job.RestoredReceipt) {
+            Write-Warning "$(Get-Label $job): задание $($job.Id) сохранено для повторного опроса"
+        }
     }
     $unresolved = @($planned | Where-Object { $_.Id -and -not $_.Completed -and (Test-Path -LiteralPath (Get-Receipt $_)) })
     if ($KeepCard -or $active.Count -gt 0 -or $unresolved.Count -gt 0) { }

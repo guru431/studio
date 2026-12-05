@@ -30,28 +30,33 @@ class TransferError(Exception):
     """Не архив переноса этого формата или файл в нём — не JSON-объект."""
 
 
+class CatalogError(TransferError):
+    """Существующий локальный каталог нельзя прочитать целиком."""
+
+
 def _read(path: Path) -> dict | None:
-    """Файл каталога моста: объект JSON; нет файла или он битый — None."""
+    """Только отсутствующий файл можно считать пустым."""
     try:
         data = json.loads(path.read_text("utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return None
-    return data if isinstance(data, dict) else None
+    except (OSError, ValueError, RecursionError):
+        raise CatalogError(path.name) from None
+    if not isinstance(data, dict):
+        raise CatalogError(path.name)
+    return data
 
 
 def export(h: Path, target: Path) -> int:
     """Архив `target` из файлов каталога моста `h`; итог — сколько файлов в нём (без `manifest.json`)."""
     cfg = store.load_config(h)
     roots = [r for r in dict.fromkeys([*cfg.projects_roots, cfg.projects_legacy_root]) if r]
-    count = 0
+    files = {name: data for name in FILES if (data := _read(h / name)) is not None}
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr(MANIFEST, json.dumps({"format": FORMAT, "platform": host.platform_id(), "roots": roots}))
-        for name in FILES:
-            data = _read(h / name)
-            if data is not None:  # ASCII, как сам мост: имена Windows бывают с одиночными суррогатами
-                archive.writestr(name, json.dumps(data, ensure_ascii=True))
-                count += 1
-    return count
+        for name, data in files.items():  # имена Windows бывают с одиночными суррогатами
+            archive.writestr(name, json.dumps(data, ensure_ascii=True))
+    return len(files)
 
 
 def _json(archive: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int):
@@ -114,18 +119,21 @@ def import_(h: Path, source: Path) -> int:
     """Записи архива `source` — в файлы каталога моста `h`, где их ещё нет; итог — сколько записей добавлено."""
     manifest, found = _load(source)
     move = _mover(manifest, store.load_config(h).projects_roots)
+    catalog = {name: _read(h / name) or {} for name in found}
     added = 0
     for name, data in found.items():
         if name in ALIASES:
             data = {chat: move(item) for chat, item in data.items()}
         path = h / name
-        current = _read(path) or {}
-        merged = {**{k: v for k, v in data.items() if k not in current}, **current}  # свои — свежее, в конце
+        current = catalog[name]
+        fresh = {k: v for k, v in data.items() if k not in current}
         if name in CHOICES:
-            merged = dict(list(merged.items())[-store.CHOICES_MAX:])
-        if len(merged) == len(current):
+            room = store.CHOICES_MAX - len(current)
+            fresh = dict(list(fresh.items())[-room:]) if room > 0 else {}
+        if not fresh:
             continue
-        added += len(merged) - len(current)
+        merged = {**fresh, **current}  # свои — свежее, в конце
+        added += len(fresh)
         host.private_dir(path.parent, parents=True, exist_ok=True)
         write_atomic(path, json.dumps(merged, ensure_ascii=True).encode("utf-8"))  # `\udc80` из архива — не сбой
     return added

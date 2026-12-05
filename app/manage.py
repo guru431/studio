@@ -16,8 +16,9 @@ backup — согласованная копия SQLite (`Connection.backup`, с
 отдельно от проверки, чтобы отказ записи на шару был виден даже при наличии прежней копии.
 
 verify-backup [ПУТЬ] — поднимется ли студия из копии (без пути — из новейшей): verify_backup на
-временной копии в tmp_dir, рабочая база не открывается. Итог — JSON в stdout; код 0 — поднимается,
-1 — нет, 2 — копии нет или неверный вызов. Та же функция — у панели (admin.py, «Проверить копию»).
+временной копии в tmp_dir, рабочая база не открывается. Итог — JSON в stdout; код 0 — проверка
+успешна или пропущена (см. ok и skipped), 1 — копия не прошла, 2 — копии нет или неверный вызов.
+Та же функция — у панели (admin.py, «Проверить копию»).
 Без пути краткий итог (check_summary: флаг, число проблем, время) ложится в рабочую базу — `settings`
 CHECK_KEY: его показывает панель, а провал служба сообщает администраторам (admin.notify_failed_check).
 Ночной юнит копии зовёт verify-backup сразу после backup.
@@ -38,7 +39,7 @@ import tempfile
 import time
 from contextlib import closing
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from cryptography.fernet import Fernet, InvalidToken
 import httpx
@@ -52,6 +53,7 @@ import state
 
 USAGE = ("использование: manage.py create-admin < файл со строками KEY=VALUE | manage.py backup"
          " | manage.py verify-backup [ПУТЬ] | manage.py migration-backup | manage.py rehearse-restore ПУТЬ"
+         " | manage.py reconcile-media ПУТЬ [--list]"
          " | manage.py set-email < KEY=VALUE | manage.py recover-email < KEY=VALUE")
 BACKUP_KEEP = 7
 BACKUP_GLOB = "studio-????????.db"          # копии в $STUDIO_MEDIA_DIR/backup; их возраст видит панель (admin.py)
@@ -80,6 +82,10 @@ ENCRYPTED_BACKUP_FIELDS = (
      " SELECT state_b FROM mirror_pairs WHERE state_b IS NOT NULL"),
     ("cleaner", "токены Cleaner", "SELECT token_enc FROM cleaner_contexts UNION ALL"
      " SELECT token_enc FROM cleaner_deletions UNION ALL SELECT token_enc FROM cleaner_manual_access"),
+    ("cleaner_gateway", "настройки шлюза Cleaner", "SELECT value FROM settings WHERE key = 'cleaner_gateway'"),
+    ("file_links", "данные файловых ссылок", "SELECT path_enc FROM file_links UNION ALL"
+     " SELECT name_enc FROM file_links UNION ALL"
+     " SELECT content_digest FROM file_links WHERE content_digest IS NOT NULL"),
     ("notifications", "ключи уведомлений", "SELECT value FROM settings WHERE key = 'vapid' UNION ALL"
      " SELECT token_enc FROM ntfy_devices WHERE token_enc IS NOT NULL UNION ALL"
      " SELECT token_enc FROM ntfy_settings WHERE token_enc IS NOT NULL"),
@@ -408,7 +414,7 @@ def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict, *, chec
         count = out[name]
         for (blob,) in conn.execute(sql):
             try:
-                key.decrypt(blob).decode("utf-8")    # значение не сохраняется и не печатается
+                key.decrypt(blob.encode("utf-8") if isinstance(blob, str) else blob).decode("utf-8")
                 count["ok"] += 1
             except (InvalidToken, TypeError, UnicodeError):
                 count["failed"] += 1
@@ -547,6 +553,51 @@ def verify_command(argv: list[str]) -> int:
     return 0 if out["ok"] or out["skipped"] else 2 if out["backup"] is None else 1
 
 
+def reconcile_media(source: Path, folder: Path, *, list_paths=False) -> dict:
+    """Compare a standalone SQLite backup with regular files in the user directories."""
+    import media
+
+    expected = set()
+    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
+        for uid, mid, relative, thumb in conn.execute("SELECT user_id, id, rel_path, has_thumb FROM media"):
+            path = PurePosixPath(relative)
+            if not path.parts or path.parts[0] != f"u{uid}" or ".." in path.parts or not media.HEX.fullmatch(mid):
+                raise ValueError("invalid media path")
+            expected.add(path.as_posix())
+            if thumb:
+                expected.add(media._thumb_of(path, mid).as_posix())
+
+    def unreadable(error):
+        raise error
+
+    available = set()
+    for user in folder.iterdir():
+        if not re.fullmatch(r"u[0-9]+", user.name) or not stat.S_ISDIR(user.lstat().st_mode):
+            continue
+        for directory, _, names in os.walk(user, onerror=unreadable):
+            for name in names:
+                file = Path(directory) / name
+                if stat.S_ISREG(file.lstat().st_mode):
+                    available.add(file.relative_to(folder).as_posix())
+    missing, extra = expected - available, available - expected
+    result = {"expected": len(expected), "available": len(available), "missing": len(missing), "extra": len(extra)}
+    if list_paths:
+        result.update(missing_paths=sorted(missing), extra_paths=sorted(extra))
+    return result
+
+
+class _RehearsalTransport(httpx.HTTPTransport):
+    """Keep the HTTPS origin and cookie handling in the client, speak HTTP on the Unix socket."""
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        url = request.url
+        request.url = url.copy_with(scheme="http")
+        try:
+            return super().handle_request(request)
+        finally:
+            request.url = url
+
+
 def rehearsal(source: Path) -> int:
     """Run the image over an isolated copy with a temporary account and file."""
     meta = {"ok": False, "stage": "key"}
@@ -589,7 +640,7 @@ def rehearsal(source: Path) -> int:
             meta["stage"] = "startup"
             with subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as web:
                 try:
-                    with httpx.Client(base_url=origin, transport=httpx.HTTPTransport(uds=str(sock)),
+                    with httpx.Client(base_url=origin, transport=_RehearsalTransport(uds=str(sock)),
                                       timeout=5, trust_env=False) as client:
                         deadline = time.monotonic() + 30
                         while web.poll() is None and time.monotonic() < deadline:
@@ -643,6 +694,18 @@ def main(argv: list[str]) -> int:
         return verify_command(argv[1:])
     if argv[:1] == ["rehearse-restore"] and len(argv) == 2:
         return rehearsal(Path(argv[1]))
+    if argv[:1] == ["reconcile-media"] and (len(argv) == 2 or (len(argv) == 3 and argv[2] == "--list")):
+        folder = os.environ.get("STUDIO_MEDIA_DIR")
+        if not folder:
+            print("укажите каталог хранилища в STUDIO_MEDIA_DIR", file=sys.stderr)
+            return 2
+        try:
+            report = reconcile_media(Path(argv[1]), Path(folder), list_paths=len(argv) == 3)
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            print("сверка медиа не выполнена: копия или хранилище недоступны либо повреждены", file=sys.stderr)
+            return 1
+        print(json.dumps(report, ensure_ascii=False))
+        return 0
     print(USAGE, file=sys.stderr)
     return 2
 

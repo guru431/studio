@@ -29,6 +29,7 @@ import secrets
 import weakref
 import zlib
 from datetime import datetime
+from functools import partial
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -39,10 +40,12 @@ import chat_project_files
 import clock
 import db
 import images
+import lock_policy
 import media
 import memory
 import state
 import trash
+import videos
 import voices
 import workspace
 
@@ -78,11 +81,19 @@ REFS = {
     "translate": ("translations", ("source_media_id",), LIVE),
 }
 #: вторые таблицы раздела с файлами — так же, со своим user_id (медиа диалога, фото страниц распознавания, образцы)
-MCP_PHOTOS = (f"SELECT p.* FROM ({images.MCP_PHOTOS}) p LEFT JOIN mcp_servers s ON s.id = p.server_id"
+MCP_PHOTOS = (f"SELECT p.*, json_extract(p.photo, '$.source_media_id') AS source_media_id,"
+              f" json_extract(p.photo, '$.mask_media_id') AS mask_media_id FROM ({images.MCP_PHOTOS}) p"
+              " LEFT JOIN mcp_servers s ON s.id = p.server_id WHERE COALESCE(s.protected, 0) = 0")
+MCP_VIDEOS = ("SELECT v.* FROM (" + videos.MCP_VIDEOS + ") v LEFT JOIN mcp_servers s ON s.id = v.server_id"
               " WHERE COALESCE(s.protected, 0) = 0")
+MCP_GALLERIES = {"photo": ("mcp_photos", MCP_PHOTOS, images._mcp_photo_out,
+                           ("media_id", "source_media_id", "mask_media_id")),
+                 "video": ("mcp_videos", MCP_VIDEOS, partial(videos._mcp_video_out, with_chain=False),
+                           ("media_id", "source_media_id"))}
 MORE_REFS = {"chat": (("chat_media", ("media_id",), f"{LIVE} AND chat_id IN ({_LIVE_CHATS})"),
                       ("chat_project_files", ("media_id",), "")),
-             "photo": ((f"({MCP_PHOTOS})", ("media_id",), ""),),
+             **{section: ((f"({query})", columns, ""),)
+                for section, (_, query, _, columns) in MCP_GALLERIES.items()},
              "transcribe": (("transcript_files", ("media_id",),
                              " AND transcript_id IN (SELECT id FROM transcripts WHERE deleted IS NULL"
                              " AND COALESCE(json_extract(mcp_source, '$.protected'), 0) = 0)"),),
@@ -109,7 +120,8 @@ README = """Выгрузка истории студии
   у них только название, модель и время (protected: true), без сообщений, вложений и файлов.
 - images/0001.json, images/0002.json … — картинки страницами по 500: промпт, модель, размер, seed,
   цепочка промптов, файлы итога, исходника, маски.
-- mcp_photos/ — карточки фото из MCP, кроме защищённых источников и корзины.
+- mcp_photos/, mcp_videos/ — фото и ролики MCP с файлами результата и исходника, у фото также с маской.
+  Защищённые источники и записи из корзины исключены.
 - videos/ — ролики, transcripts/ — расшифровки (правки и дополнительные файлы), speeches/ — озвучки, voices/ —
   образцы голосов, так же страницами. Файлы — ссылками «files/…».
 - scans/ — распознанные документы, так же страницами: имя, состояние, страницы с текстом (Markdown) и
@@ -281,10 +293,10 @@ def _images(user_id: int, rows: list, files: dict) -> list:
             for r in rows]
 
 
-def _mcp_photo_pages(uid):
+def _mcp_pages(uid, query):
     after = (-1, "")
     while rows := state.DB.execute(
-        f"SELECT * FROM ({MCP_PHOTOS}) WHERE user_id = ? AND (created, id) > (?, ?)"
+        f"SELECT * FROM ({query}) WHERE user_id = ? AND (created, id) > (?, ?)"
         " ORDER BY created, id LIMIT ?", (uid, *after, PAGE)).fetchall():
         yield rows
         after = (rows[-1]["created"], rows[-1]["id"])
@@ -432,8 +444,11 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
     entries, counts = [], {}
 
     def check_session():
-        if session_digest is not None and state.DB.execute('SELECT 1 FROM sessions WHERE digest = ? AND user_id = ?',
-                                                           (session_digest, user_id)).fetchone() is None:
+        if session_digest is None:
+            return
+        row, now = lock_policy.session(session_digest), clock.NOW()
+        if (row is None or row["user_id"] != user_id or row["disabled"] or row["expires"] <= now
+                or lock_policy.expired(row, now)):
             raise _Revoked()
 
     def check_media(ids):
@@ -496,18 +511,27 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
                     counts[name] += len(items)
                     async for piece in record(f"{name}/{n:04d}.json", items):
                         yield piece
-        if "photo" in sections:
-            counts["mcp_photos"] = 0
-            for n, page in enumerate(_mcp_photo_pages(user_id), 1):
-                photos = []
+        for section, (name, query, collect, columns) in MCP_GALLERIES.items():
+            if section not in sections:
+                continue
+            counts[name] = 0
+            for n, page in enumerate(_mcp_pages(user_id, query), 1):
+                items = []
+                sources = set()
                 for row in page:
                     file = files.get(row["media_id"])
                     if row["media_id"] and file is None:
                         continue
-                    photos.append({**images._mcp_photo_out(row), "file": file})
-                counts["mcp_photos"] += len(photos)
-                async for piece in record(f"mcp_photos/{n:04d}.json", photos,
-                                          source_ids={photo["mcp_server_id"] for photo in photos}):
+                    item = collect(row) | {"file": file}
+                    for column in columns[1:]:
+                        reference = files.get(row[column])
+                        item[column.removesuffix("_media_id") + "_file"] = reference
+                        if reference is None:
+                            item[column] = None
+                    items.append(item)
+                    sources.add(row["server_id"])
+                counts[name] += len(items)
+                async for piece in record(f"{name}/{n:04d}.json", items, source_ids=sources):
                     yield piece
         if "code" in sections:
             async for piece in record("code_chats/workspace.json", workspace.doc(user_id)):
@@ -559,6 +583,7 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
         watched.update(item["media_id"] for item in listed)
         async for piece in record("manifest.json", manifest, listed=False):
             yield piece
+        check_session()
         yield out.end()
     except _Revoked:
         return

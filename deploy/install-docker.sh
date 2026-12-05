@@ -19,6 +19,9 @@ for arg in "$@"; do
         *) echo 'studio: unsupported Docker install argument' >&2; exit 1 ;;
     esac
 done
+if [ "$PREPARE" = 1 ] && [ "$CREATE_ADMIN" = 1 ]; then
+    echo 'studio: --prepare-only cannot be combined with --admin-stdin' >&2; exit 1
+fi
 [[ $REVISION =~ ^[a-f0-9]{40}$ ]] || { echo 'studio: invalid revision' >&2; exit 1; }
 [ "$(id -u)" = 0 ] || { echo 'studio: root required' >&2; exit 1; }
 # deploy.sh uploads every deployment into its own $R/.incoming-<revision>-<id>.
@@ -109,14 +112,18 @@ if [ -n "$previous" ]; then
     previous_id=$(docker image inspect --format '{{.Id}}' "$previous_image")
 fi
 mv "$NEW" "$release"
-ln -s "$release" "$R/.current-next"
-mv -Tf "$R/.current-next" "$R/current"
+switch_dir=$(mktemp -d "$R/.current-next.XXXXXX")
+trap 'rm -f -- "$switch_dir/link"; rmdir -- "$switch_dir"' EXIT
+switch_current() {
+    ln -sT -- "$1" "$switch_dir/link"
+    mv -Tf -- "$switch_dir/link" "$R/current"
+}
+switch_current "$release"
 compose=(docker compose --env-file "$R/current/deploy/docker/host.conf" -f "$R/current/deploy/docker/compose.yaml")
 if ! "${compose[@]}" up -d --no-build --wait --wait-timeout 90; then
     echo 'studio: new release failed health checks' >&2
     if [ -n "$previous" ]; then
-        ln -s "$previous" "$R/.current-next"
-        mv -Tf "$R/.current-next" "$R/current"
+        switch_current "$previous"
         "${compose[@]}" up -d --no-build --wait --wait-timeout 90
         restored_web=$("${compose[@]}" ps --status running --quiet web)
         [ "$(docker inspect --format '{{.Image}}' "$restored_web")" = "$previous_id" ] || {

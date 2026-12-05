@@ -2,6 +2,7 @@
 спрашивает раздел по типу принятого и кладёт его в поле раздела; принятое переживает вход."""
 import base64
 import io
+import re
 import time
 
 import pytest
@@ -102,7 +103,7 @@ def test_shared_photo_and_text_land_in_the_chosen_section(chromium, live, mobile
         }""")
         # без сессии: лист открыл студию, сервер увёл на вход — принятое ждёт в кэше устройства
         page.evaluate(SHARE, {"png": png(), "title": "", "text": "", "url": ""})
-        page.wait_for_url("**/login")
+        page.wait_for_url(re.compile(r"/login#/chat\?received="))
         page.fill("#login", "owner")
         page.fill("#password", "password-123")
         page.click("#submit")
@@ -213,6 +214,38 @@ def test_dismissing_old_share_preserves_new_files_and_reports_the_limit(chromium
         pw.expect(other.locator("#received")).to_contain_text("Принято 10 из 12 файлов")
         pw.expect(other.locator("#received .received-what")).to_contain_text("new-9.png")
         pw.expect(other.locator("#received .received-what")).not_to_contain_text("new-10.png")
+
+
+def test_mixed_share_recomputes_sections_and_cannot_deliver_after_expiry(chromium, live):  # noqa: F811
+    with chromium.new_context() as context:
+        context.request.post(live.url + "/login", form={"login": "owner", "password": "password-123"})
+        page = context.new_page()
+        page.goto(live.url + "/robots.txt")
+        page.evaluate("""async () => {
+          await navigator.serviceWorker.register('/sw.js');
+          await navigator.serviceWorker.ready;
+          if (!navigator.serviceWorker.controller) {
+            await new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', resolve, {once:true}));
+          }
+          const form = new FormData();
+          form.append('files', new File(['image'], 'picture.png', {type:'image/png'}));
+          form.append('files', new File(['audio'], 'voice.wav', {type:'audio/wav'}));
+          const response = await fetch('/receive', {method:'POST', body:form});
+          location.href = response.url;
+        }""")
+        # A fetch redirect's URL can omit its fragment. The device cache still holds the accepted set.
+        pw.expect(page.locator("#received")).to_be_visible()
+        assert choices(page) == []
+        page.get_by_role("checkbox", name="voice.wav").uncheck()
+        assert choices(page) == [["ocr", "Сканы"], ["photo", "Фото"], ["chat", "Проекты"]]
+        page.locator('#received [data-section="ocr"]').click()
+        pw.expect(page.locator("#received-confirm")).to_be_visible()
+        pw.expect(page.locator("#received-confirm .received-what")).to_have_text("picture.png")
+        page.evaluate(OCR_POSTS)
+        page.evaluate("Date.now = () => 10 ** 13")
+        page.locator("#received-upload").click()
+        pw.expect(page.locator("#received-error")).to_contain_text("Срок передачи истёк")
+        assert page.evaluate("window.ocrPosts") == 0
 
 
 def test_app_badge_counts_unseen_finished_and_clears_with_the_panel(chromium, live):  # noqa: F811

@@ -300,6 +300,8 @@ EN = {
         "chat mappings and model choices from the old computer's archive",
     "файл архива ZIP": "ZIP archive file",
     "Архив переноса не записан.": "The transfer archive was not written.",
+    "Локальный каталог чатов повреждён или недоступен. Архив не записан.": "The local chat catalog is damaged or unavailable. The archive was not written.",
+    "Локальный каталог чатов повреждён или недоступен. Импорт остановлен.": "The local chat catalog is damaged or unavailable. Import stopped.",
     "Сохранено файлов: {0}. Ключа и PIN в архиве нет. На новом компьютере: import-chats.":
         "Files saved: {0}. The archive has no key or PIN. On the new computer: import-chats.",
     "Это не архив переноса моста или он не читается.": "This is not a bridge transfer archive, or it cannot be read.",

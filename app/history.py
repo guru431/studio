@@ -1,11 +1,13 @@
 """Вся история пользователя: чаты с сообщениями, вложения, картинки, ролики, расшифровки, голоса,
 озвучки, отметки чатов и рабочее место Claude Code, личная память и личные базы знаний «Чата» и файлы media."""
+import asyncio
 import logging
 
 import chat
 import chat_project_files
 import images
 import media
+import media_workbench
 import ocr
 import operations
 import speeches
@@ -80,6 +82,7 @@ async def _delete_all(user_id: int, *, authorize=None) -> int:
     except BaseException:
         state.DB.execute("ROLLBACK")
         raise
+    await asyncio.to_thread(media_workbench.stop_user, user_id, purge=True)
     await media.purge(user_id)
     log.info("история пользователя %d удалена", user_id)
     return media.pending(user_id)

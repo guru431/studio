@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import base64
+import csv
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from email import policy
 from email.parser import BytesParser
@@ -96,6 +97,7 @@ def images():
     files = []
     seeds = []
     statuses = []
+    encoded = []
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -128,7 +130,8 @@ def images():
             elif self.path == "/slot/images/edits":
                 reply = {"data": [{"b64_json": base64.b64encode(b"result-png").decode(), "seed": 7}]}
             elif self.path == "/slot/images/generations":
-                reply = {"data": [{"b64_json": base64.b64encode(b"png-%d" % len(log)).decode()}]}
+                value = encoded.pop(0) if encoded else base64.b64encode(b"png-%d" % len(log)).decode()
+                reply = {"data": [{"b64_json": value}]}
                 if seeds:
                     reply["data"][0]["seed"] = seeds.pop(0)
             else:
@@ -146,7 +149,7 @@ def images():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
-    yield SimpleNamespace(log=log, files=files, seeds=seeds, statuses=statuses,
+    yield SimpleNamespace(log=log, files=files, seeds=seeds, statuses=statuses, encoded=encoded,
                           url=f"http://127.0.0.1:{server.server_port}/slot")
     server.shutdown()
     server.server_close()
@@ -258,6 +261,23 @@ def test_resume_skips_recorded_pairs_with_the_file_in_place(runner, images, tmp_
     lines = ["\t".join(line.split("\t")[:6]) for line in (out / "manifest.tsv").read_text(encoding="utf-8").splitlines()]
     assert lines == [*rows, f"2-1\t002-01_second_s5.png\t5\tportrait\t{IMAGE_MODEL}\tsecond",
                      f"3-1\t003-01_First_s5.png\t5\tportrait\t{IMAGE_MODEL}\tFirst"]
+    with (out / "manifest.tsv").open(encoding="utf-8-sig", newline="") as stream:
+        named = list(csv.DictReader(stream, delimiter="\t"))
+    assert [row["request_sha256"] for row in named[:4]] == [None] * 4
+    assert all(len(row["request_sha256"]) == 64 for row in named[4:])
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_bad_base64_and_supplementary_unicode_names(runner, images, tmp_path):
+    prompts = tmp_path / "prompts.txt"
+    prompts.write_text("bad response\n" + "a" * 39 + "😀b\n", encoding="utf-8")
+    images.encoded[:] = ["%%%", "eA=="]
+    out = tmp_path / "out"
+    run_script(runner, images, "-PromptsFile", str(prompts), "-Seed", "5", "-KeepCard", "-OutDir", str(out), code=3)
+    assert [item.name for item in out.glob("*.png")] == ["002-01_" + "a" * 39 + "😀_s5.png"]
+    with (out / "manifest.tsv").open(encoding="utf-8", newline="") as stream:
+        row, = csv.DictReader(stream, delimiter="\t")
+    assert row["n"] == "2-1" and row["prompt"].endswith("😀b")
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
