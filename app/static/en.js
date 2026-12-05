@@ -3863,6 +3863,7 @@ globalThis.StudioEnglish = Object.freeze({
   "предел контекста модели неизвестен — сжимать не нужно": "model context limit unknown, no need to compact",
   "сжатие истории — для моделей через сервер Studio или MCP": "history compaction is available for Studio server and MCP models",
   "Предел контекста модели MCP неизвестен": "The MCP model context window is unknown",
+  "Текст сообщения превышает предел схемы модели MCP": "The message text exceeds the MCP model schema limit",
   "Модель диалога изменилась — повторите сжатие": "The conversation model has changed. Try compacting again",
   "Очередь модели MCP занята": "The MCP model queue is full",
   "Подтвердите отправку расшифровки этой модели в чате": "Confirm sending the transcript to this model in the chat",
