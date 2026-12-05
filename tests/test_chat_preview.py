@@ -149,6 +149,21 @@ def test_direct_answer_saves_complete_named_files_and_retries_idempotently(studi
     assert shown.json()["text"].strip() == "key,value\nfish,2"
 
 
+def test_project_saves_explicit_file_attributes_and_requested_bare_filenames(studio):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    studio.gw.chat_reply = ['```studio file="audit.jsonl"\n{"revision":2}\n```\n'
+                            '```plan.tsv\nitem\tunits\n```\n'
+                            '```node.js\nexample\n```\n'
+                            '```plan.tsv.old\nwrong extension\n```']
+    assert sse(turn(studio, cid, "Сдай plan.tsv и audit.jsonl."))[-1][0] == "done"
+    saved = {item["name"]: item for item in messages(studio, cid)[-1]["attachments"]}
+    assert set(saved) == {"plan.tsv", "audit.jsonl"}
+    for name, body in (("plan.tsv", "item\tunits"), ("audit.jsonl", '{"revision":2}')):
+        got = studio.c.get(f"/api/chats/{cid}/attachments/{saved[name]['id']}/preview")
+        assert got.json()["text"].strip() == body
+
+
 def test_project_search_locates_an_office_file_and_previews_all_pages(studio, monkeypatch):
     document = PdfWriter()
     document.add_blank_page(width=320, height=480)

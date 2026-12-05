@@ -736,7 +736,14 @@ async def _finish_answer(uid, message_id, chat_id, content, status, *thought, gu
     row = _chat_row(uid, chat_id)
     if row["protected_used"] or row["project_id"] is None:
         return finish()
-    rendered = chat_artifacts.collect(content)
+    request_text = ""
+    if "```" in content or "~~~" in content:
+        source = state.DB.execute(
+            "SELECT content FROM messages WHERE chat_id=? AND role='user' AND (created, rowid) < "
+            "(SELECT created, rowid FROM messages WHERE chat_id=? AND id=?) ORDER BY created DESC, rowid DESC LIMIT 1",
+            (chat_id, chat_id, message_id)).fetchone()
+        request_text = source[0] if source else ""
+    rendered = chat_artifacts.collect(content, request_text)
     if not rendered:
         return finish()
     try:
