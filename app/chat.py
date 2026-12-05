@@ -1860,9 +1860,9 @@ class StreamTask:
         """Сжать только завершённые старые ходы, оставив запрос и вызовы текущего хода целиком. `force` — шлюз
         отказал по длине (`TOO_LONG`): сжать всё до сообщения хода (`history_end`) без проверки «и так помещается»;
         сжимать нечего — TOO_LONG_WORDS."""
-        if force and (self.limit is None or self.compacted or self.history_end < 2):
-            return TOO_LONG_WORDS
-        if self.limit is None or self.compacted or self.history_end < 2:
+        if self.limit is None or self.history_end < 2:
+            return TOO_LONG_WORDS if force else None
+        if self.compacted and not force:
             return None
         request = self._request(bool(specs))
         if self.mcp_model_sid is not None and len(request) > mcp_sections.chat_message_limit(self.mcp_model_tool):
@@ -1893,10 +1893,13 @@ class StreamTask:
             remaining += estimate_tokens([request[i - 1]], self.ratio)
         if boundary is None:
             return None
+        # A proactive cut is based on an estimate. A real length refusal can still leave many
+        # completed turns. Fold that remainder once, in smaller batches, carrying the stored handoff.
+        rate = min(self.ratio, RATIO_RANGE[0]) if force and self.compacted else self.ratio
         self.compacted = True
         # Сообщение запроса j ↔ ids[j - 1] (нулевое сообщение системное).
         turns, seed, kept = _for_summary(self.chat_id, self.user_message_id, request[1:boundary], ids[:boundary - 1])
-        plan = _summary_plan(turns, self.limit, self.ratio, mcp_tool=self.mcp_model_tool, seed=seed)
+        plan = _summary_plan(turns, self.limit, rate, mcp_tool=self.mcp_model_tool, seed=seed)
         summary, words = await self._summarize(*plan, seed) if plan is not None else (None, None)
         if summary is None:
             self._recovery(None)
@@ -2388,6 +2391,7 @@ class StreamTask:
         else:
             self.history_end = self.resume.get("history_end", 0)   # старая пауза: граница не сохранена, сжатие небезопасно
             self.compacted = self.resume.get("compacted", False)
+            self.forced = self.resume.get("forced", False)
             error = await self._resume()
             if error is PAUSED:
                 return None

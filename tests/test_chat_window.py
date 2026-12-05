@@ -21,6 +21,34 @@ def limit_of(studio, cid):
     return r.json()["limit"]
 
 
+@pytest.mark.parametrize("reject_retry", [False, True])
+def test_real_length_refusal_after_estimated_compaction_can_fold_remaining_old_turns_once(studio, reject_retry):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    for i in range(5):
+        assert sse(turn(studio,cid,f"archive-{i} " + "abcd"*2000))[-1][1]["status"]=="done"
+    window(studio,16384)
+    requests, summaries = [], []
+    async def actual_window(request):
+        body=json.loads(request.content)
+        if body["messages"][0]["content"]==chat.SUMMARY_NOTE:
+            summaries.append(body["messages"][1]["content"])
+            studio.gw.chat_script.append([f"handoff-{len(summaries)}"])
+            return await studio.gw.builtin(request)
+        requests.append(body["messages"])
+        if len(requests)==1 or reject_retry:
+            return httpx.Response(400,json={"error":{"message":"maximum context length exceeded"}})
+        studio.gw.chat_script.append(["finished"])
+        return await studio.gw.builtin(request)
+    studio.gw.on["/v1/chat/completions"]=actual_window
+    result=sse(turn(studio,cid,"last instruction"))
+    assert len(requests)==2 and len(requests[0])>2 and len(requests[1])==2
+    assert len(summaries)>=2 and any("handoff-1" in s for s in summaries[1:])
+    assert requests[1][-1]["content"].endswith("last instruction")
+    assert result[-1][0]==("error" if reject_retry else "done")
+    assert len(messages(studio,cid))==12
+
+
 def test_window_is_manual_then_listed_then_remembered_then_configured(studio):       # п. 31(б)
     gw = add_gateway(studio); cid = new_chat(studio); url = f"/api/connections/{gw}/profile"
     window(studio, 65536)
