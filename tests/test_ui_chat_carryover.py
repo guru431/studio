@@ -603,7 +603,7 @@ def test_draft_stays_with_its_dialog(browser, live):
 
 NAV = "document.querySelector('.chat-history .code-message-nav')"
 #: свои сообщения и ответы — левее стрелок: последнее сообщение не лежит под ними
-CLEAR = f"""(() => {{ const nav = {NAV}.getBoundingClientRect();
+CLEAR = f"""(() => {{ const nav = {NAV}.querySelector('button').getBoundingClientRect();
   return [...document.querySelectorAll('#messages .msg')].every(m => m.getBoundingClientRect().right <= nav.left + 0.5); }})()"""
 AT_TOP = """(() => { const top = document.querySelector('#messages').getBoundingClientRect().top;
   const u = [...document.querySelectorAll('#messages .msg.user')].find(m => Math.abs(m.getBoundingClientRect().top - top) < 3);
@@ -658,7 +658,8 @@ def transfer(*files) -> str:
 
 def test_pasted_and_dropped_files_become_attachments(browser, live):
     live.add_user("paste")
-    chips = "[...document.querySelectorAll('#composer .att-chip .att-name')].map(n => n.textContent)"
+    chips = ("[...document.querySelectorAll('#composer .att-chip')]"
+             ".map(n => n.querySelector('img')?.alt || n.querySelector('.att-name')?.textContent)")
     r = browser.drive(live.url + "/", [*start("paste"),
         ("eval", "pasted", f"""(() => {{ const ev = new ClipboardEvent('paste', {{ clipboardData: {transfer(("p.png", "image/png"))},
           bubbles: true, cancelable: true }}); document.querySelector('#chat-input').dispatchEvent(ev); return ev.defaultPrevented; }})()"""),

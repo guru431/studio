@@ -246,7 +246,8 @@ if True:
               document.dispatchEvent(new Event('selectionchange'));
             }''')
             if not trigger.is_visible():
-                page.locator('#code-status-more').tap() if mobile else page.locator('#code-status-more').click()
+                more = page.locator(f'#{section}-status-more')
+                more.tap() if mobile else more.click()
             trigger.tap() if mobile else trigger.click()
             menu = page.locator('#' + trigger_id + '-menu')
             selected = menu.locator('[data-action="selection"]')
@@ -300,7 +301,7 @@ if True:
             page.locator(f'#{content_id}').click(position={'x': 4, 'y': 4})
             page.evaluate('getSelection().removeAllRanges(); document.dispatchEvent(new Event("selectionchange"))')
             if not trigger.is_visible():
-                page.locator('#code-status-more').click()
+                page.locator(f'#{section}-status-more').click()
             trigger.click()
             pw.expect(selected).to_be_disabled()
     finally:
