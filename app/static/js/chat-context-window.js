@@ -13,7 +13,7 @@ const number = (value) => (Number.isFinite(value) ? value.toLocaleString(locale(
 
 /** `dialog()` — открытый диалог `{chat, messages}` или null; `connection()` — имя подключения; `estimate()` —
  * Promise `{tokens, limit}` или null; `busy()` — ответ идёт; `openWith(id, text)` — открыть диалог с текстом в поле. */
-export function contextWindow(host, { dialog, connection, estimate, busy, openWith }) {
+export function contextWindow(host, { dialog, connection, estimate, busy, openWith, reload }) {
   let refresh = null;
   function open({ startSummary = false } = {}) {
     const data = dialog();
@@ -76,6 +76,7 @@ export function contextWindow(host, { dialog, connection, estimate, busy, openWi
         const out = await api('POST', `/api/chats/${encodeURIComponent(id)}/compact`);
         cells.used.textContent = number(out.tokens);
         if (Number.isFinite(out.limit) && out.limit > 0) cells.limit.textContent = number(out.limit);
+        if (dialog()?.chat.id === id) await reload();
       } catch (err) {
         fail.textContent = words(err);
       } finally {

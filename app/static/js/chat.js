@@ -1035,7 +1035,7 @@ function build(view, ctx) {
   // строка состояния над полем (chat-status.js), окна «Диалог и контекст», «Статистика», «Файлы диалога»
   const ctxWindow = contextWindow(root, { dialog: () => (chatId && chat?.chat.id === chatId ? chat : null),
     connection: () => connName.textContent, estimate: estimateContext,
-    busy: summaryBusy, openWith });
+    busy: summaryBusy, openWith, reload: () => reload(true) });
   const branchLabel = tr("Ветки диалога");
   const branches = iconButton('fork', branchLabel, { id: 'chat-branches', hidden: true });
   const branchMenu = el('div', { id: 'chat-branches-menu', 'aria-label': branchLabel });
@@ -2866,11 +2866,14 @@ function build(view, ctx) {
     paintAtts();
   }
 
-  async function reload() {
+  async function reload(afterCurrent = false) {
     if (!alive || !chatId || document.visibilityState === 'hidden') return;
     const id = chatId;
     const mine = opened;
-    if (historyRead && historyRead.mine === mine) return;
+    if (historyRead && historyRead.mine === mine) {
+      if (afterCurrent === true) historyRead.readAgain = true;
+      return;
+    }
     const own = { mine, controller: new AbortController() };
     historyRead = own;
     const timeout = setTimeout(() => own.controller.abort(), 15000);
@@ -2909,7 +2912,10 @@ function build(view, ctx) {
       return;
     } finally {
       clearTimeout(timeout);
-      if (historyRead === own) historyRead = null;
+      if (historyRead === own) {
+        historyRead = null;
+        if (own.readAgain) queueMicrotask(reload);
+      }
     }
     renderFeed();
     paintChip();

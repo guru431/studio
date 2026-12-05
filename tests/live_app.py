@@ -34,8 +34,8 @@ _server_thread: threading.Thread | None = None
 @dataclass
 class LiveApp:
     url: str
-    gw: FakeGateway
-    cloud: FakeCloud
+    gw: FakeGateway | None
+    cloud: FakeCloud | None
     db_path: Path
     _stop: list = field(default_factory=list, repr=False)
 
@@ -74,7 +74,8 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None) -> LiveApp:
+def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None,
+                   chat_connection=None, chat_model=None, password=PASSWORD, http_hooks=None) -> LiveApp:
     from cryptography.fernet import Fernet
 
     import auth
@@ -100,7 +101,7 @@ def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None) -> L
            "STUDIO_MEDIA_DIR": str(media_dir), "STUDIO_ORIGIN": url}
     saved_env = {k: os.environ.get(k) for k in env}
     saved = (state.make_http, state.WATCHER, videos.POLL_SEC)
-    gw, cloud = FakeGateway(), FakeCloud()
+    gw, cloud = (FakeGateway(), FakeCloud()) if chat_connection is None else (None, None)
     live = LiveApp(url=url, gw=gw, cloud=cloud, db_path=db_path)
 
     def restore():
@@ -113,25 +114,42 @@ def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None) -> L
         auth.FAILS.clear()
 
     live._stop.append(restore)
-    live._stop.append(cloud.stop)
+    if cloud is not None:
+        live._stop.append(cloud.stop)
     os.environ.update(env)
-    state.make_http = lambda: httpx.AsyncClient(transport=httpx.MockTransport(gw.handler))
+    if chat_connection is None:
+        state.make_http = lambda: httpx.AsyncClient(transport=httpx.MockTransport(gw.handler))
+    elif http_hooks:
+        def observed_http():
+            client = saved[0]()
+            for event, hooks in http_hooks.items():
+                client.event_hooks[event].extend(hooks)
+            return client
+        state.make_http = observed_http
     state.WATCHER = True
     videos.POLL_SEC = POLL_SEC
     auth.FAILS.clear()
     speech.LIMITS.clear()            # пределы речи другой живой студии (ключ — id подключения её базы)
     try:
-        assert manage.create_admin({"STUDIO_ADMIN_LOGIN": "owner", "STUDIO_ADMIN_PASSWORD": PASSWORD,
+        assert manage.create_admin({"STUDIO_ADMIN_LOGIN": "owner", "STUDIO_ADMIN_PASSWORD": password,
                                     "STUDIO_ADMIN_EMAIL": "owner@example.com"}) == 0
         with closing(db.connect(db_path)) as conn:
-            allow_fake_gateway(conn)
             uid = conn.execute("SELECT id FROM users WHERE login = ?", ("owner",)).fetchone()["id"]
             original = state.CFG, state.DB
             state.CFG, state.DB = config.load(), conn
             try:
-                body = connections.ConnIn(name="srvllm", kind="srvllm", base_url=GATEWAY_URL,
-                                          token=FakeGateway.TOKEN, sections=list(sections.SECTIONS))
-                configure_fake_gateway(connections.create(uid, body)["id"], uid, body.sections)
+                if chat_connection is None:
+                    allow_fake_gateway(conn)
+                    body = connections.ConnIn(name="srvllm", kind="srvllm", base_url=GATEWAY_URL,
+                                              token=FakeGateway.TOKEN, sections=list(sections.SECTIONS))
+                    configure_fake_gateway(connections.create(uid, body)["id"], uid, body.sections)
+                else:
+                    address = httpx.URL(chat_connection.base_url)
+                    host = f"[{address.host}]" if ":" in address.host else address.host
+                    authority = f"{host}:{address.port or (443 if address.scheme == 'https' else 80)}"
+                    conn.execute("UPDATE settings SET value=? WHERE key='allowlist'", (json.dumps([authority]),))
+                    cid = connections.create(uid, chat_connection)["id"]
+                    sections.set_models(uid, "chat", cid, [chat_model])
             finally:
                 state.CFG, state.DB = original
     except BaseException:
@@ -144,9 +162,10 @@ def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None) -> L
         assert conn.kind == "srvllm" and conn.base_url == GATEWAY_URL
         configure_fake_gateway(conn.id, uid, conn.sections)
 
-    main.app.add_api_route("/api/test/gateway/{connection_id}", gateway_fixture, methods=["POST"], status_code=204)
-    route = main.app.routes[-1]
-    live._stop.append(lambda: main.app.routes.remove(route))
+    if chat_connection is None:
+        main.app.add_api_route("/api/test/gateway/{connection_id}", gateway_fixture, methods=["POST"], status_code=204)
+        route = main.app.routes[-1]
+        live._stop.append(lambda: main.app.routes.remove(route))
 
     ssl_options = {"ssl_certfile": str(tls[0]), "ssl_keyfile": str(tls[1])} if tls else {}
     server = uvicorn.Server(uvicorn.Config(main.app, host="127.0.0.1", port=port, log_level="warning",

@@ -27,6 +27,7 @@ DELIBERATE_SKIPS = (
     "нет прав на символические ссылки",
     # живая приёмка без реквизитов владельца
     "GATEWAY_KEY_OWNER_IMAGES is required",
+    "set STUDIO_EVAL_MODEL, STUDIO_EVAL_GATEWAY and STUDIO_EVAL_TOKEN",
     "STUDIO_ADMIN_LOGIN and STUDIO_ADMIN_PASSWORD are required",
     "STUDIO_LIVE_VOICE (запись",
     "PowerShell and studio-batch.local.ps1 are required",
