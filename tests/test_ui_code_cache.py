@@ -53,7 +53,7 @@ def test_cache_countdown_survives_reload_and_handles_unknown_data(focus_browser,
             page.goto(live.url + f"/#/code/{aid}/{pid('alpha')}/{CODE_CHAT_A}")
             pw.expect(page.locator("#code-chat")).to_have_attribute("data-loaded", "1")
             timer = page.locator("#code-turn-metrics")
-            pw.expect(timer).to_have_text("Возраст кэш: " + ("≈28:00" if engine == "codex" else "≈58:00"))
+            pw.expect(timer).to_have_text("Таймер кэша: " + ("≈28:00" if engine == "codex" else "≈58:00"))
             assert page.evaluate("""() => {
                 const metrics = document.querySelector('#code-turn-metrics');
                 return !document.querySelector('#code-cache, #code-cache-dialog')
@@ -63,7 +63,7 @@ def test_cache_countdown_survives_reload_and_handles_unknown_data(focus_browser,
                 page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
                 page.screenshot(path=str(tmp_path / f"cache-{engine}-{width}-{theme}.png"))
             page.evaluate(f"sessionStorage.setItem('cache-test-now', '{(NOW + 62) * 1000}')")
-            expected = "Возраст кэш: " + ("≈26:58" if engine == "codex" else "≈56:58")
+            expected = "Таймер кэша: " + ("≈26:58" if engine == "codex" else "≈56:58")
             pw.expect(timer).to_have_text(expected)
             page.locator('.code-tab[aria-selected="true"] .code-tab-title').click()
             pw.expect(timer).to_have_text(expected)
@@ -78,13 +78,13 @@ def test_cache_countdown_survives_reload_and_handles_unknown_data(focus_browser,
             if engine == "claude":
                 machine.context["cache"]["ttl_seconds"] = 300
                 reload_chat()
-                pw.expect(timer).to_have_text("Возраст кэш: ≈1:58")
+                pw.expect(timer).to_have_text("Таймер кэша: ≈1:58")
             page.evaluate(f"sessionStorage.setItem('cache-test-now', '{(NOW + 4000) * 1000}'); document.dispatchEvent(new Event('visibilitychange'))")
-            pw.expect(timer).to_have_text("Возраст кэш: ≈0:00")
+            pw.expect(timer).to_have_text("Таймер кэша: ≈0:00")
             assert "неизвестно" in timer.get_attribute("title")
             machine.context["cache"].pop("updated_at")
             reload_chat()
-            pw.expect(timer).to_have_text("Возраст кэш: —")
+            pw.expect(timer).to_have_text("Таймер кэша: —")
             assert not errors, errors
     finally:
         bridge.stop()

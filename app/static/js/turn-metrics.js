@@ -26,7 +26,7 @@ export function turnMetrics(id) {
     const rateValue = reportedSpeed ?? speed;
     const rate = rateValue === null ? '' : `${reportedSpeed === null ? '≈' : ''}${tr("{0} т/с",
       rateValue < 0.1 ? `<${number(0.1)}` : rateValue.toLocaleString(locale(), { maximumFractionDigits: rateValue < 10 ? 1 : 0 }))}`;
-    const cache = rate || count || cacheAge ? tr("Возраст кэш: {0}", cacheAge?.text || '—') : '';
+    const cache = rate || count || cacheAge ? tr("Таймер кэша: {0}", cacheAge?.text || '—') : '';
     const value = [rate, count, cache].filter(Boolean).join(' · ');
     if (node.textContent !== value) node.textContent = value;
     node.hidden = !value;
