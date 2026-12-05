@@ -42,7 +42,7 @@ class HTTP:
         if (
             parsed.scheme not in ("http", "https")
             or not parsed.hostname
-            or parsed.username
+            or parsed.username is not None
             or parsed.fragment
         ):
             raise ValueError("expected an HTTP(S) endpoint without userinfo or a fragment")
@@ -63,7 +63,9 @@ class HTTP:
         )
 
     @contextmanager
-    def open(self, method, path, body=None):
+    def open(self, method, path, body=None, *, origin_path=False, headers=None):
+        if path and (not path.startswith("/") or path.startswith("//")):
+            raise ValueError("expected a relative API path on the registered endpoint")
         if isinstance(body, dict):
             payload = body
             if body.get("method") == "tools/call":
@@ -87,7 +89,20 @@ class HTTP:
                     settings["num_predict"] = payload["options"]["num_predict"]
                 self.record("wire-options", settings=settings)
         raw = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
-        req = urllib.request.Request(self.base + path, raw, self.headers, method=method)
+        base = self.base
+        outgoing = dict(self.headers)
+        if origin_path:
+            if not path or "?" in path or "#" in path:
+                raise ValueError("expected a fixed path on the registered origin")
+            url = urllib.parse.urlsplit(base)
+            base = urllib.parse.urlunsplit((url.scheme, url.netloc, "", "", ""))
+            outgoing = {
+                k: v
+                for k, v in outgoing.items()
+                if k.lower() not in ("mcp-session-id", "mcp-protocol-version")
+            }
+        outgoing.update(headers or {})
+        req = urllib.request.Request(base + path, raw, outgoing, method=method)
         try:
             with self.client.open(req, timeout=1800) as response:
                 ids = {
@@ -871,6 +886,7 @@ def write_provider_report(directory, cell):
                 "occupancy",
                 "native-refusal",
                 "document-readback",
+                "file-bytes",
                 "translated-text",
                 "ranked-indices",
                 "embedding-shape",
@@ -896,6 +912,11 @@ def write_provider_report(directory, cell):
         "manifest.json",
         "handover.md",
         "context.txt",
+        "sample.txt",
+        "sample.docx",
+        "sample.pdf",
+        "sample.xlsx",
+        "sample.pptx",
     ):
         if (directory / name).is_file():
             parts.append(f'<p><a href="{name}" download>{name}</a></p>')

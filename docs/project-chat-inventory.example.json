@@ -146,7 +146,8 @@
       "server": "spark", "transport": "mcp", "layer": "provider", "id": "aitools.functions", "shared": true,
       "url_env": "EVAL_SPARK_AITOOLS_MCP", "token_env": "EVAL_SPARK_AITOOLS_TOKEN",
       "suite": "tools/project_chat_service_cases.py",
-      "cases": ["translate-text", "file-txt", "file-docx", "file-pdf", "file-xlsx", "file-pptx"]
+      "cases": ["translate-text", "file-txt", "file-docx", "file-pdf", "file-xlsx", "file-pptx",
+                "bytes-txt", "bytes-docx", "bytes-pdf", "bytes-xlsx", "bytes-pptx"]
     }
   ]
 }
