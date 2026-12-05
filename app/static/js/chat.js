@@ -186,7 +186,8 @@ const WEB_KINDS = ['search', 'page', 'youtube'];
 const WEB_TITLE = tr("Интернет: поиск DDGS, страницы и субтитры YouTube");
 const WEB_ASK = tr("Запросы, составленные из расшифровки, могут уйти во внешние сервисы — отправить?");
 const TOOL_WORDS = { search: tr("Ищу"), page: tr("Читаю"), youtube: tr("Субтитры"), mcp: 'MCP', part: tr("Часть"),
-  ask: tr("Вопрос модели"), todo: tr("План работы"), memory: tr("Память"), knowledge: tr("Знания"), document: tr("Документ") };
+  ask: tr("Вопрос модели"), todo: tr("План работы"), memory: tr("Память"), knowledge: tr("Знания"),
+  table: tr("Расчёт по таблице"), document: tr("Документ") };
 // встроенные инструменты (chat_tools.KIND_OF): подпись события — имя функции, на плашке — только слово вида
 const BUILTIN_KINDS = ['ask', 'todo', 'memory', 'knowledge', 'document'];
 // значок идущего инструмента; прочие — интернет 🌐
@@ -672,6 +673,7 @@ function stepNode(s, { ended = false, sources = false } = {}) {
   else if (s.kind === 'duplicate') li.append(tr("Повтор пропущен: {0}", s.tool));   // chat.DUPLICATE
   else if (s.kind === 'todo') li.append(tr("План работы"));                        // chat_tools.TODO_WRITE
   else if (s.kind === 'document') li.append(tr("Документ"));
+  else if (s.kind === 'table') li.append(tr("Расчёт по таблице"));
   else if (s.kind === 'memory') li.append(s.refused || s.error || s.note ? tr("Память")
     : s.action === 'forget' ? tr("Память: запись удалена") : tr("Память: запись добавлена"));
   else li.append(tr("Инструмент"));

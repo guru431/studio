@@ -1,0 +1,159 @@
+"""Read-only decimal subtotals for small, complete CSV/TSV sources in this chat."""
+
+import csv
+import io
+import json
+import re
+from decimal import Decimal, localcontext
+from html import escape
+
+import state
+
+
+MAX_CHARS = 32_768
+NUMBER = re.compile(r"[+-]?(?:[0-9]{1,24}(?:\.[0-9]{1,12})?|\.[0-9]{1,12})")
+SPEC = {
+    "type": "function",
+    "function": {
+        "name": "sum_table",
+        "description": (
+            "Compute exact subtotals from an uploaded CSV or TSV visible in this chat. For revisions and "
+            "statuses use group_by or exact-match filters to keep categories separate. Apply the user's "
+            "latest corrections to these source subtotals."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "filename": {"type": "string"},
+                "column": {"type": "string"},
+                "group_by": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
+                "where": {"type": "object", "additionalProperties": {"type": "string"}},
+            },
+            "required": ["filename", "column"],
+            "additionalProperties": False,
+        },
+    },
+}
+
+
+SELECTION = (
+    " FROM attachments a JOIN messages m ON m.id=a.message_id JOIN chats c ON c.id=m.chat_id "
+    "WHERE c.id=? AND c.user_id=? AND c.protected_used=0 AND a.user_id=c.user_id AND m.role='user' AND m.unchosen=0 "
+    "AND m.status IN ('done','stopped') AND a.kind='document' AND a.source_transcript_id IS NULL AND a.cleaner_used=0 "
+    "AND (lower(a.name) LIKE '%.csv' OR lower(a.name) LIKE '%.tsv') AND length(a.text) BETWEEN 1 AND ?"
+)
+
+
+def _restricted(task):
+    conn = getattr(task, "conn", None)
+    return (
+        getattr(task, "protected", False)
+        or getattr(task, "part", None) is not None
+        or getattr(conn, "cleaner", False)
+        or getattr(conn, "routed", False)
+    )
+
+
+def offered(task):
+    if _restricted(task):
+        return False
+    if getattr(task, "estimating", False):
+        return (
+            task.pending_table
+            or state.DB.execute(
+                "SELECT 1" + SELECTION + " LIMIT 1", (task.chat_id, task.user_id, MAX_CHARS)
+            ).fetchone()
+            is not None
+        )
+    return bool(sources(task))
+
+
+def sources(task):
+    if _restricted(task):
+        return {}
+    visible = []
+    for msg in getattr(task, "messages", ()):
+        if msg["role"] == "user":
+            content = msg["content"]
+            parts = (
+                [content]
+                if isinstance(content, str)
+                else [p["text"] for p in content if p.get("type") == "text"]
+            )
+            visible.extend(s for s in parts if "<document " in s)
+    if not visible:
+        return {}
+    rows = state.DB.execute("SELECT a.name, a.text" + SELECTION, (task.chat_id, task.user_id, MAX_CHARS))
+    result = {}
+    for row in rows:
+        name, text = row["name"], row["text"]
+        block = f'<document name="{escape(name, quote=True)}">\n{text}\n</document>'
+        if any(block in part for part in visible):
+            # Two different visible versions sharing a filename are ambiguous.
+            result[name] = text if name not in result or result[name] == text else None
+    return {name: text for name, text in result.items() if text is not None}
+
+
+def subtotal(text, delimiter, column, groups, where):
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+    header = next(reader, [])
+    if (
+        not header
+        or len(set(header)) != len(header)
+        or column not in header
+        or not isinstance(groups, list)
+        or len(groups) > 4
+        or not all(isinstance(k, str) and k in header for k in groups)
+        or len(set(groups)) != len(groups)
+        or not isinstance(where, dict)
+        or any(k not in header or not isinstance(v, str) for k, v in where.items())
+    ):
+        raise ValueError("Проверьте имена столбцов, группы и условия отбора.")
+    sums, count = {}, 0
+    with localcontext() as ctx:
+        ctx.prec = 48  # 24 integer + 12 fractional digits and at most MAX_CHARS input rows.
+        for line in reader:
+            if not line:
+                continue
+            if len(line) != len(header):
+                raise ValueError("В исходной таблице строка другой ширины.")
+            row = dict(zip(header, line))
+            if any(row[k] != v for k, v in where.items()):
+                continue
+            value = row[column].strip()
+            if not NUMBER.fullmatch(value):
+                raise ValueError("В выбранном столбце есть значение, которое нельзя точно сложить.")
+            key = tuple(row[k] for k in groups)
+            sums[key] = sums.get(key, 0) + Decimal(value)
+            count += 1
+            if len(sums) > 100:
+                raise ValueError("Уточните фильтр: получилось больше 100 групп.")
+        return {
+            "column": column,
+            "group_by": groups,
+            "where": where,
+            "matched_rows": count,
+            "groups": [{"key": key, "sum": format(v, "f")} for key, v in sums.items()],
+            "total": format(sum(sums.values(), Decimal(0)), "f"),
+        }
+
+
+def call(task, args):
+    name = args.get("filename")
+    text = sources(task).get(name) if isinstance(name, str) else None
+    if text is None:
+        return {
+            "kind": "table",
+            "error": "Для этого вызова нужна одна видимая исходная таблица с указанным именем.",
+        }
+    try:
+        result = subtotal(
+            text,
+            "\t" if name.lower().endswith(".tsv") else ",",
+            args.get("column"),
+            args.get("group_by", []),
+            args.get("where", {}),
+        )
+    except (ValueError, csv.Error) as exc:
+        return {"kind": "table", "error": str(exc)}
+    return {"kind": "table", "text": json.dumps(result, ensure_ascii=False)}

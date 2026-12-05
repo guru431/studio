@@ -231,6 +231,14 @@ def test_declarative_adapters_use_actual_custom_operations_and_nested_fields(tra
 
 
 def test_incomplete_or_unrequested_provider_artifacts_never_become_files():
+    from chat_artifacts import collect
+    requested = {"plan.tsv", "audit.jsonl"}
+    formats = ['<studio-block file="plan.tsv">\na\tb\n</studio-block>\n<file name="audit.jsonl">\n{}\n</file>',
+               '```tsv:plan.tsv\na\tb\n```\n```studio:file name="audit.jsonl" mode="create"\n{}\n```']
+    for answer in formats:
+        expected = {"plan.tsv": b"a\tb\n", "audit.jsonl": b"{}\n"}
+        assert artifacts(answer, requested) == expected
+        assert {name: data for name, _, data in collect(answer, "plan.tsv и audit.jsonl")} == expected
     inner = "```tsv\nplan.tsv\nsku\tprice\n```"
     assert artifacts(inner) == {}
     assert artifacts(inner + "\n```jsonl\naudit.jsonl\n{}\n```") == {
@@ -461,6 +469,35 @@ def test_native_wires_preserve_history_system_and_output_budget(adapter_name, pa
         assert body["system"] == "project" and body["messages"] == history[1:]
     if adapter_name == "responses":
         assert body["store"] is False
+
+
+def test_single_code_contract_preserves_prefix_and_rejects_explanations_and_duplicates():
+    from project_chat_cases import only_code
+    code = "ID-8402"
+    assert only_code("  **ID-8402**\n", code) and only_code("`ID-8402`", code)
+    assert only_code("```text\nID-8402\n```", code)
+    assert not any(only_code(text, code) for text in
+                   ["8402", "ID-84020", "ID-8402 ID-8402", "ID-8402\nOther rows were drafts."])
+
+
+def test_provider_failure_records_request_id_and_only_structured_error_fields(monkeypatch):
+    import io
+    from urllib.error import HTTPError
+    from tools.project_chat_provider import HTTP
+    events = []
+    client = HTTP("http://localhost:9000", None, None, lambda kind, **data: events.append((kind, data)))
+
+    def reject(*args, **kwargs):
+        body = io.BytesIO(b'{"error":{"code":"all_deployments_in_cooldown","message":"private"}}')
+        raise HTTPError("http://localhost:9000/models", 429, "busy",
+                        {"x-request-id": "req-42", "Authorization": "private"}, body)
+
+    monkeypatch.setattr(client.client, "open", reject)
+    with pytest.raises(RuntimeError, match="HTTP 429"):
+        client.request("GET", "/models")
+    assert events == [("http", {"method": "GET", "path": "/models", "status": 429,
+                                "error": {"code": "all_deployments_in_cooldown"},
+                                "request_ids": {"x-request-id": "req-42"}})]
 
 
 def test_provider_report_preserves_the_full_trace_and_displays_model_markup_as_text(tmp_path):

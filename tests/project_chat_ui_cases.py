@@ -4,6 +4,7 @@ import re
 import time
 from playwright.sync_api import expect
 
+from project_chat_cases import only_code
 from project_chat_run import Dialog, api, history_text, open_project
 
 
@@ -43,8 +44,9 @@ def exercise_stop(page, report, case, model, password, window, mcp_id):
         report.check("cancel-accepted-job-id", report.cancel_requests.get(dialog.id) == [job])
     else:
         report.check("no-unowned-cancel", not report.cancel_requests.get(dialog.id))
-    _, reply = dialog.turn("after-stop", "После остановки ответь только READY-408.")
+    msg, reply = dialog.turn("after-stop", "После остановки ответь только READY-408.")
     report.check("new-turn-after-stop", "READY-408" in reply)
+    report.check("after-stop-only-code", only_code(msg["content"], "READY-408"))
     report.check("actual-transport", report.transports == {report.settings["transport"]})
     report.check("browser-errors", not errors, errors)
 

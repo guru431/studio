@@ -62,6 +62,7 @@ function popover(trigger, node, { side, align, blocked = () => false, before = (
   trigger.setAttribute('aria-expanded', 'false');
   if (node.id) trigger.setAttribute('aria-controls', node.id);
   let wasOpen = false;                     // кнопку нажали при открытом: light dismiss уже закрыл на pointerdown
+  let anchor;
   const isOpen = () => node.matches(':popover-open');
   const close = (focus = false) => {
     if (isOpen()) node.hidePopover();
@@ -71,11 +72,16 @@ function popover(trigger, node, { side, align, blocked = () => false, before = (
   // прокрутка закрывает, только если сдвинула кнопку: лента чата, что дописывается под открытым меню, — нет
   const scrolled = (event) => {
     const target = event.target;
-    if (target === document || (target instanceof Node && !node.contains(target) && target.contains(trigger))) moved();
+    if (target !== document && !(target instanceof Node && !node.contains(target) && target.contains(trigger))) return;
+    const box = trigger.getBoundingClientRect();
+    if (!anchor || box.left !== anchor.left || box.top !== anchor.top || box.right !== anchor.right || box.bottom !== anchor.bottom) moved();
   };
   const hidden = () => { if (document.hidden) close(); };
   const moved = () => {
-    if (followViewport && isOpen()) placePopup(node, trigger, { side, align });
+    if (followViewport && isOpen()) {
+      placePopup(node, trigger, { side, align });
+      anchor = trigger.getBoundingClientRect();
+    }
     else close();
   };
   const listen = (on) => {
@@ -90,6 +96,7 @@ function popover(trigger, node, { side, align, blocked = () => false, before = (
     if (blocked() || isOpen() || !trigger.isConnected) return;
     before(...args);
     placePopup(node, trigger, { side, align });
+    anchor = trigger.getBoundingClientRect();
     trigger.setAttribute('aria-expanded', 'true');
     after(...args);
   };

@@ -60,6 +60,7 @@ import auth
 import card
 import capabilities
 import chat_artifacts
+import chat_handoff
 import chat_info
 import chat_list
 import chat_parts
@@ -68,6 +69,7 @@ import chat_projects
 from chat_sampling import SamplingParams
 import chat_skills
 import chat_system
+import chat_tables
 import chat_tools
 import clock
 import connections
@@ -261,7 +263,7 @@ NOT_READY = "скан ещё распознаётся"
 NO_PHOTO = "[фото недоступно: файла нет в хранилище]"
 REFUSED = "[вложение «{}» не передано: на это сообщение модель ответила ошибкой]"
 #: начала слов ошибки, при которой запрос до модели не дошёл: вложения хода — не причина отказа (compose)
-UNSENT = (SCAN_FAILED, STORAGE, GAVE_UP, CARD_BUSY.split("{")[0])
+UNSENT = (SCAN_FAILED, STORAGE, GAVE_UP, CARD_BUSY.split("{")[0], "модель прервала ответ: litellm.APIConnectionError")
 #: пометка вместо картинки сверх предела подключения (`profiles.max_images`): {} — предел
 DROPPED = "[фото убрано из контекста: модель принимает не больше {} картинок на запрос]"
 #: картинки из результатов MCP (спека 2026-11-25 п. 39): вложениями ответа — не больше RESULT_IMAGES_MAX на ответ;
@@ -738,7 +740,7 @@ async def _finish_answer(uid, message_id, chat_id, content, status, *thought, gu
     if row["protected_used"] or row["project_id"] is None:
         return finish()
     request_text = ""
-    if "```" in content or "~~~" in content:
+    if "```" in content or "~~~" in content or content.lstrip().startswith("<"):
         source = state.DB.execute(
             "SELECT content FROM messages WHERE chat_id=? AND role='user' AND (created, rowid) < "
             "(SELECT created, rowid FROM messages WHERE chat_id=? AND id=?) ORDER BY created DESC, rowid DESC LIMIT 1",
@@ -874,7 +876,7 @@ def _refused_turns(rows, model: "str | None") -> set[str]:
         words = row["error"] or ""
         said = "" if row["content"] == words else row["content"]
         if (row["status"] == "error" and not said and model in (None, row["model"])
-                and not (words or row["content"]).startswith(UNSENT)):
+                and not (words or row["content"]).startswith((*UNSENT, upstream.DEPLOYMENT_DOWN))):
             refused.update(asked)
         asked = []
     return refused
@@ -1712,9 +1714,6 @@ class StreamTask:
             async with opened as r:
                 if routed and r.status_code == 200 and not (silent or part):
                     self._cleaner_request(r)
-                if r.status_code == 503 and self._card_gateway():
-                    await r.aread()
-                    return None, BUSY, [], text                 # карта занята — ждать (_read)
                 if r.status_code != 200:
                     await r.aread()
                     own = cleaner_route.refusal(r) if routed else None
@@ -1727,6 +1726,8 @@ class StreamTask:
                             cleaner_route.forget(self.conn, "chat", self.chat_id)
                             self.cleaner_chat = None
                         return cleaner_route.words(r), None, [], text
+                    if r.status_code == 503 and self._card_gateway() and not upstream.deployment_failure(r):
+                        return None, BUSY, [], text
                     lowered = r.text.lower()
                     if send_usage and _usage_refused(r):
                         if self.conn.id not in NO_USAGE and len(NO_USAGE) >= CONTEXT_KEEP:
@@ -1785,6 +1786,8 @@ class StreamTask:
                     if chunk.get("error"):
                         error = chunk["error"]
                         words = error.get("message") if isinstance(error, dict) else error
+                        if isinstance(words, str) and words.lower().startswith("litellm.apiconnectionerror"):
+                            return upstream.DEPLOYMENT_DOWN, None, [], text
                         return f"модель прервала ответ: {str(words)[:300]}", None, [], text
                     if isinstance(chunk.get("usage"), dict):    # vLLM — отдельным куском, иные шлюзы — в каждом
                         usage = {**usage, **_usage_of(chunk["usage"])}
@@ -1917,6 +1920,7 @@ class StreamTask:
             if force:
                 return words or TOO_LONG_WORDS
             return (words or _too_big(used, self.limit).detail["message"]) if used > budget else None
+        summary = self._retain_summary(summary, seed, turns)
         rest = self.messages[boundary:]
         head = _summary_head(summary, kept)
         self.messages = [self.messages[0], {**rest[0], "content": _prefix(head, rest[0]["content"])}, *rest[1:]]
@@ -1927,6 +1931,26 @@ class StreamTask:
         log.info("чат %s: ответ %s — пересказ сохранён до %s", self.chat_id[:8], self.message_id[:8], upto[:8])
         self._recovery(None)
         return None
+
+    def _retain_summary(self, summary, seed, turns):
+        if self.protected or self.conn and self.conn.routed:
+            return summary
+        limit = int(SUMMARY_TOKENS * self.ratio)
+        if self.mcp_model_tool:
+            plain, part, count = mcp_sections.chat_text_layout(self.mcp_model_tool)
+            if plain is not None and plain < limit and (not count or part is not None and part * count < limit):
+                return summary
+        row = state.DB.execute("SELECT protected_used FROM chats WHERE id=? AND user_id=?",
+                               (self.chat_id, self.user_id)).fetchone()
+        if row is None or row[0]:
+            return summary
+        files = state.DB.execute(
+            "SELECT a.name, a.text FROM attachments a JOIN messages m ON m.id=a.message_id "
+            "WHERE m.chat_id=? AND a.user_id=? AND m.role='user' AND m.unchosen=0 AND m.status IN ('done','stopped') "
+            "AND a.kind='document' AND a.source_transcript_id IS NULL AND a.cleaner_used=0 "
+            "AND a.chars BETWEEN 1 AND 1024 AND length(a.text) BETWEEN 1 AND 1024", (self.chat_id, self.user_id))
+        documents = {_document(f, None).rstrip("\n") for f in files}
+        return chat_handoff.retain(summary, seed, turns, limit, documents)
 
     async def _summarize(self, transcript: str, batch: int, seed: str) -> "tuple[str | None, str | None]":
         """Пересказ расшифровки партиями: первая получает прежний пересказ `seed`, каждая следующая — итог
@@ -2101,8 +2125,11 @@ class StreamTask:
                     step = await chat_tools.call(self, c)
                     if self.paused:
                         return PAUSED
-                    if step["kind"] == "knowledge":     # найденное — до 9 тыс. знаков, как результат «Интернета»
-                        step = self._fit(step)
+                    if step["kind"] in ("knowledge", "table"):
+                        fitted = self._fit(step)
+                        if step["kind"] == "table" and fitted.get("text") != step.get("text") and "error" not in fitted:
+                            fitted = {"kind": "table", "error": "Сводка не помещается в контекст. Сузьте фильтр или число групп."}
+                        step = fitted
             elif n >= CALLS_PER_ROUND:
                 step = {"kind": kind, **web.asked(kind, c.arguments), "error": TOO_MANY}
             elif kind == "unknown":                  # не инструмент «Интернета» и не MCP — не «Интернет выключен»
@@ -3688,7 +3715,7 @@ async def _estimated(uid: int, row, body: EstimateIn) -> dict:
     if row["mcp_model_sid"] is not None:
         limit = await mcp_sections.chat_model_window(uid, row["mcp_model_sid"], model)
     rate = ratio(conn, model)
-    specs = await _turn_specs(uid, row, conn, model, body.text) if conn is not None and conn.proxied and not conn.cleaner else []
+    specs = await _turn_specs(uid, row, conn, model, body.text, atts) if conn is not None and conn.proxied and not conn.cleaner else []
     spec = spec_tokens(specs, rate)
     cap = _max_images(conn, model) if conn is not None else profiles.DEFAULT_MAX_IMAGES
     profiled = conn if conn is not None and (conn.proxied or not conn.shared) else None
@@ -3815,7 +3842,7 @@ async def summarize_dialog(uid: int, row, upto: str, *, keep_skill: bool = False
         if words:
             raise HTTPException(502, {"code": "upstream", "message": words})
         raise HTTPException(502, {"code": "upstream", "message": SUMMARY_FAILED})
-    return summary
+    return summary if keep_skill else st._retain_summary(summary, seed, turns)
 
 
 @router.post("/chats/{chat_id}/compact")
@@ -3925,7 +3952,7 @@ def note_usage(conn: Connection, model: str, chars: int, usage: dict) -> None:
                      " updated = excluded.updated", (conn.id, model, ratio, clock.NOW()))
 
 
-async def _turn_specs(uid: int, row, conn: Connection, model: str, user_text: str = "") -> list[dict]:
+async def _turn_specs(uid: int, row, conn: Connection, model: str, user_text: str = "", attachments=()) -> list[dict]:
     """Описания инструментов, которые ход через сервер диалога `row` отправил бы модели (для оценки заполнения):
     «Интернет» (`web.tools_for`, как `create_turn`), MCP набора — отбор и каталоги как у хода (`mcp_client.Tools.discover`
     с пределом подключения `profiles.max_tools`; холодный кэш — не дольше `mcp_sources.DEFAULT_WAIT_SEC`)
@@ -3938,8 +3965,12 @@ async def _turn_specs(uid: int, row, conn: Connection, model: str, user_text: st
     finally:
         await tools.close()
     if clock.NOW() - NO_TOOLS.get((conn.id, model), -math.inf) >= NO_TOOLS_SEC:
-        specs += chat_tools.specs(SimpleNamespace(user_id=uid, chat_id=row["id"], user_text=user_text,
-                                                  protected=bool(row["protected_used"])))
+        pending_table = not (conn.cleaner or conn.routed or row["protected_used"]) and any(
+            a["name"].lower().endswith((".csv", ".tsv")) and a["kind"] == "document" and not a["cleaner_used"]
+            and a["source_transcript_id"] is None and 0 < a["chars"] <= chat_tables.MAX_CHARS for a in attachments)
+        specs += chat_tools.specs(SimpleNamespace(user_id=uid, chat_id=row["id"], user_text=user_text, conn=conn,
+                                                  protected=bool(row["protected_used"]), estimating=True,
+                                                  pending_table=pending_table))
     return specs
 
 
@@ -4085,7 +4116,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
     # mcp_sources.DEFAULT_WAIT_SEC); окно не известно — проверки нет, и ждать каталоги незачем
     rate = ratio(conn, model)
     last_user = _last_user(chat_id) if body.regenerate else None
-    spec = (spec_tokens(await _turn_specs(uid, row, conn, model, last_user["content"] if last_user else body.text), rate)
+    spec = (spec_tokens(await _turn_specs(uid, row, conn, model, last_user["content"] if last_user else body.text, atts), rate)
             if limit is not None and conn.proxied and not conn.cleaner else 0)
     operations.check(uid)
     receipt = _turn_receipt(chat_id, body.request_id, body)

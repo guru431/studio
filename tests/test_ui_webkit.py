@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from browser import run_playwright
+from browser import document_errors, run_playwright
 
 from fake_bridge import pid
 from test_codex import CATALOG
@@ -54,19 +54,7 @@ def iphone(webkit, live, request):
             page.studio_bridge = bridge
             page.studio_cookie = cookie
             page.set_default_timeout(10000)
-            errors = []
-            # WebKit r2370 ошибочно превращает отмену fetch при reload в pageerror:
-            # https://github.com/microsoft/playwright/issues/8443
-            # Проверяем настоящие необработанные ошибки JS во всех документах страницы.
-            marker = 'studio-test-uncaught: '
-            page.on('console', lambda message: errors.append(message.text)
-                    if message.type == 'error' and message.text.startswith(marker) else None)
-            page.add_init_script("""addEventListener('error', event => {
-                if (event.error) console.error('studio-test-uncaught: ' + String(event.error.stack || event.message));
-            });
-            addEventListener('unhandledrejection', event => {
-                console.error('studio-test-uncaught: ' + String(event.reason?.stack || event.reason));
-            });""")
+            errors = document_errors(page)
             page.goto(live.url + "/#/code")
             page.locator("#code-projects li[data-pid]").first.wait_for()
             yield page, aid

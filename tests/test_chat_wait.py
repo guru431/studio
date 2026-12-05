@@ -12,7 +12,7 @@ import ocr_render
 import state
 from conftest import add_gateway
 from scans import scan_pdf
-from test_chat import events_of, messages, new_chat, sse, turn, window
+from test_chat import attach, events_of, messages, new_chat, sse, turn, window
 
 
 @pytest.fixture(autouse=True)
@@ -79,6 +79,33 @@ def test_local_model_frees_image_models_once_on_a_busy_card(studio):
     assert sent == ["/v1/chat/completions", "/slot/images/release", "/slot/images/release",
                     "/v1/chat/completions", "/v1/chat/completions", "/v1/chat/completions"]
     assert studio.gw.releases == [(m, f"Bearer {FakeGateway.TOKEN}") for m in IMAGE_RELEASE_SLOTS]
+
+
+@pytest.mark.parametrize(("status", "label"), [(503, "internal_server_error"), (429, "all_deployments_in_cooldown")])
+def test_reported_deployment_failure_is_recorded_without_releasing_models_or_replaying(studio, status, label):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    calls = []
+
+    async def down(request):
+        calls.append(request.url.path)
+        return httpx.Response(status, json={"error": {"type": label, "message": "model backend unavailable"}})
+
+    studio.gw.on["/v1/chat/completions"] = down
+    aid = attach(studio, "input.csv", b"status,qty\nok,13")["id"]
+    events = sse(turn(studio, cid, "One request", attachment_ids=[aid]))
+    assert calls == ["/v1/chat/completions"] and not studio.gw.releases
+    assert events[-1][0] == "error" and not any(k == "wait" for k, _ in events)
+    assert str(status) in messages(studio, cid)[-1]["error"]
+    del studio.gw.on["/v1/chat/completions"]
+    assert sse(turn(studio, cid, "Read the original input."))[-1][0] == "done"
+    assert "ok,13" in studio.gw.chat_requests[-1]["messages"][-1]["content"]
+
+
+def test_explicit_slot_busy_takes_precedence_over_a_generic_error_type():
+    import upstream
+    reply = httpx.Response(503, json={"error": {"type": "internal_server_error", "message": "slot busy"}})
+    assert not upstream.deployment_failure(reply)
 
 
 def test_busy_card_too_long_is_an_error_kept_after_reload(studio, monkeypatch):

@@ -89,6 +89,8 @@ def test_owner_shares_and_anonymous_reader_must_enter_pin_on_each_open(focus_bro
             assert page.evaluate('window.copiedShare') == url
             page.locator('#chat-share-dialog .dialog-close').click()
             toolbar_button(page, '#chat-share', 'chat').click()
+            page.evaluate("document.dispatchEvent(new Event('scroll'))")
+            pw.expect(page.locator('#chat-share-menu:popover-open')).to_be_visible()
             page.locator('#chat-share-menu [data-action="link"]').click()
             pw.expect(link).to_have_value(url)
             pw.expect(page.locator('#chat-share-pin')).to_have_value('')

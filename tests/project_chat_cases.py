@@ -12,6 +12,14 @@ CASES = ("stock", "rooms")
 BATCHES = 6
 
 
+def only_code(reply, code):
+    """A sole visible identifier may be inline code or emphasis. Its spelling and prefix must be exact."""
+    text = reply.strip()
+    if text == code or any(text == mark + code + mark for mark in ("`", "**", "__", "*", "_")):
+        return True
+    return re.fullmatch(r"(`{3,}|~{3,})(?:text|txt|plaintext)?[ \t]*\r?\n" + re.escape(code) + r"\r?\n\1", text) is not None
+
+
 def corpus_digest(case):
     encoded = json.dumps({"case": asdict(case), "delivery": case.deliver}, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(encoded.encode()).hexdigest()

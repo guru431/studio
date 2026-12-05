@@ -160,6 +160,37 @@ def test_last_reply_cannot_replace_the_existing_handoff(studio, second_echo):
     assert len(messages(studio, cid)) == 8
 
 
+def test_two_compactions_preserve_a_real_table_and_previously_selected_codes(studio):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    table = "site,status,qty\nS,ok,13\nS,draft,70"
+    aid = attach(studio, "orders.csv", table.encode())["id"]
+    studio.gw.chat_script = [["**ID-719**\n\nDiscarded option ID-883."], ["ID-426"], ["First handoff."]]
+    sse(turn(studio, cid, "Choose ID-719 or ID-883.", attachment_ids=[aid]))
+    sse(turn(studio, cid, "Select ID-426."))
+    assert compact(studio, cid).status_code == 200
+    studio.gw.chat_script = [["OK"], ["Revised handoff."], ["Final answer"]]
+    sse(turn(studio, cid, "Transfer the reserve"))
+    assert compact(studio, cid).status_code == 200
+    summary = stored(cid)["summary"]
+    assert table in summary and "ID-719" in summary and "ID-426" in summary and "ID-883" not in summary
+    assert sse(turn(studio, cid, "Deliver the revised report."))[-1][0] == "done"
+    assert summary in studio.gw.chat_requests[-1]["messages"][1]["content"]
+
+
+def test_verbatim_handoff_respects_budget_and_only_uses_eligible_documents():
+    import chat_handoff
+    first = '<document name="orders.csv">\nstatus,qty\nok,13\n</document>'
+    other = '<document name="private.csv">\nstatus,qty\ndraft,70\n</document>'
+    turns = [{"role": "user", "content": first + "\n\n" + other + "\n\nChoose A-13."},
+             {"role": "assistant", "content": "A-13"}]
+    result = chat_handoff.retain("Handoff", "", turns, 2048, {first})
+    assert first in result and "A-13" in result and other not in result
+    assert chat_handoff.retain("x" * 250, result, turns, 250, {first}) == "x" * 250
+    revised = chat_handoff.retain("Next handoff", result, [], 2048, set())
+    assert "A-13" in revised and first not in revised
+
+
 def test_last_skill_stays_verbatim_and_earlier_ones_are_summarized(studio):    # решение 14 спеки
     add_gateway(studio); cid = three_turns(studio); ms = messages(studio, cid)
     with_skill(ms[0]["id"], "РАННИЙ НАВЫК"); with_skill(ms[2]["id"], SKILL)

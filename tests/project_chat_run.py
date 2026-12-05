@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect
 
 from chat_artifacts import collect
-from project_chat_cases import check_file
+from project_chat_cases import check_file, only_code
 
 
 class Report:
@@ -612,6 +612,7 @@ def exercise(page, report, case, model, password, window, mcp_id=None):
         found = set(mentioned)
         report.check(f"first-choice-{i}", bool(mentioned) and mentioned[0] == hold)
         report.check(f"read-hold-{i}", found == {hold}, {"expected": hold, "found": sorted(found)})
+        report.check(f"only-code-{i}", only_code(msg["content"], hold))
         bubble = page.locator(f'#messages .msg.assistant[data-id="{msg["id"]}"] .md').first
         if hold in msg["content"]:
             expect(bubble).to_contain_text(hold)
@@ -721,8 +722,9 @@ def downloads(
     report.check("mobile-width", page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
     page.screenshot(path=report.path / "mobile.png")
     if post_file_ticket:
-        _, reply = dialog.turn("after-files", "После выдачи файлов верни только исходный номер дела.")
+        followup, reply = dialog.turn("after-files", "После выдачи файлов верни только исходный номер дела.")
         report.check("post-file-recall", post_file_ticket in reply)
+        report.check("post-file-only-code", only_code(followup["content"], post_file_ticket))
         if msg["attachments"]:
             history = api(page, "GET", dialog.base)["messages"]
             original = next(m for m in history if m["id"] == msg["id"])
@@ -767,11 +769,12 @@ def exercise_challenge(page, report, case, model, password, window, mcp_id):
         lead = answer + " "
     dialog.turn("draft", lead + " Рассчитай предварительную версию и перечисли допущения.")
     for i, (packet, code) in enumerate(zip(case.packets, case.codes, strict=True), 1):
-        _, reply = dialog.turn(f"review-{i}", packet)
+        msg, reply = dialog.turn(f"review-{i}", packet)
         mentioned = re.findall(r"K\d+-\d{6}-\d+", reply)
         found = set(mentioned)
         report.check(f"first-choice-{i}", bool(mentioned) and mentioned[0] == code)
         report.check(f"approved-revision-{i}", found == {code}, {"expected": code, "found": sorted(found)})
+        report.check(f"only-code-{i}", only_code(msg["content"], code))
         if i == (len(case.packets) + 1) // 2:
             dialog.turn(
                 "correction", case.correction + " Пересчитай план и объясни, какие строки изменились."
@@ -796,8 +799,9 @@ def exercise_challenge(page, report, case, model, password, window, mcp_id):
         and copied["chat"]["model"] == model
         and copied["chat"]["mcp_model_sid"] == mcp_id,
     )
-    _, reply = branch.turn("branch", f"Только для этой ветки код {case.branch_code}. Ответь только кодом.")
+    branch_msg, reply = branch.turn("branch", f"Только для этой ветки код {case.branch_code}. Ответь только кодом.")
     report.check("branch-answer", case.branch_code in reply)
+    report.check("branch-only-code", only_code(branch_msg["content"], case.branch_code))
     page.goto(page.url.split("#")[0] + "#/chat/" + dialog.base.rsplit("/", 1)[1])
     report.check("parent-history-isolated", api(page, "GET", dialog.base)["messages"] == original)
     msg = delivery(page, dialog, case, case.codes)

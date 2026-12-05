@@ -336,6 +336,7 @@ globalThis.StudioEnglish = Object.freeze({
   "Вопрос: «{0}»": "Question: “{0}”",
   "Повтор пропущен: {0}": "Repeat skipped: {0}",
   "План работы": "Work plan",
+  "Расчёт по таблице": "Table calculation",
   "Память: запись удалена": "Memory: entry deleted",
   "Память: запись добавлена": "Memory: entry added",
   "Правка сообщения. После отправки последующие сообщения будут удалены.": "Editing a message. Later messages will be removed when you send it.",
