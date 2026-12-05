@@ -333,6 +333,9 @@ def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), re
     for relative in (
         "app/chat.py",
         "app/chat_artifacts.py",
+        "app/chat_system.py",
+        "app/chat_exports.py",
+        "deploy/chromium-offline.sh",
         "app/chat_pending.py",
         "app/chat_continue.py",
         "app/static/js/chat.js",

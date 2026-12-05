@@ -14,7 +14,7 @@ import pytest
 from browser import CHROMIUM_ARGS, find_browser, run_playwright
 from live_app import localhost_tls, start_live_app
 from project_chat_cases import BATCHES, CASES, VERSION, build, check_file
-from project_chat_challenges import NAMES, build_challenge
+from project_chat_challenges import NAMES, ORACLE_VERSION, build_challenge
 from project_chat_reference import install
 
 
@@ -112,6 +112,9 @@ def test_project_chat_workload(tmp_path, monkeypatch, name, mode):
     for relative in (
         "app/chat.py",
         "app/chat_artifacts.py",
+        "app/chat_system.py",
+        "app/chat_exports.py",
+        "deploy/chromium-offline.sh",
         "app/mcp_sections.py",
         "app/chat_continue.py",
         "app/chat_pending.py",
@@ -149,6 +152,7 @@ def test_project_chat_workload(tmp_path, monkeypatch, name, mode):
         initial_width=width,
         version=VERSION if name in CASES else challenge_version,
         seed=seed,
+        oracle_version=ORACLE_VERSION if name in NAMES else 1,
         window=window,
         batches=batches,
         records=records,

@@ -28,17 +28,43 @@ def collect(directory):
             if not child.name.startswith(".") and child.is_dir() and not child.is_symlink():
                 yield from collect(child)
         return
+    legacy_active = None
     for row in rows:
         row = dict(row)
         row.setdefault("layer", "studio")
         base = (directory / row.get("evidence", "")).resolve()
+        if row.get("status") == "running" and row["layer"] == "studio" and not row.get("evidence"):
+            if legacy_active is None:
+                legacy_active = []
+                for file in directory.glob("*/result.json"):
+                    if not file.resolve().is_relative_to(directory.resolve()):
+                        continue
+                    snapshot = json.loads(file.read_text(encoding="utf-8"))
+                    if not snapshot.get("finished"):
+                        legacy_active.append((file.parent, snapshot))
+            matching = [
+                (p, v)
+                for p, v in legacy_active
+                if all(
+                    v.get(k) == row.get(k)
+                    for k in ("server", "transport", "endpoint", "model", "profile", "case")
+                )
+            ]
+            if len(matching) == 1:
+                base, snapshot = matching[0]
+                row.update(stage=snapshot.get("stage"), seconds=snapshot.get("seconds"))
         if not base.is_relative_to(directory.resolve()):
             raise ValueError("evidence outside run directory")
         path = directory / row["report"] if row.get("report") else base / "report.html"
         if not path.resolve().is_relative_to(directory.resolve()):
             raise ValueError("report outside run directory")
         if not path.is_file():
-            path = base / "events.jsonl" if (base / "events.jsonl").is_file() else source
+            fallback = (
+                ("result.json", "events.jsonl", "pytest.log", "runner.log")
+                if row.get("status") == "running"
+                else ("events.jsonl", "result.json", "pytest.log")
+            )
+            path = next((base / name for name in fallback if (base / name).is_file()), source)
         if row.get("case") == "native-context" and path.name == "events.jsonl":
             with path.open(encoding="utf-8") as trace:
                 for line in trace:

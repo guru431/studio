@@ -114,6 +114,25 @@ def test_any_server_may_register_multiple_independent_endpoints(tmp_path, monkey
     assert huge["max_tokens"] == 8192 and huge["records"] <= 1600 and huge["batches"] > 20
 
 
+def test_html_brief_allows_a_supporting_table_but_rejects_conflicting_project_rows():
+    case = build_challenge("budget", 41, 8, 160)
+
+    def table(rows):
+        return (
+            "<table>"
+            + "".join("<tr>" + "".join(f"<td>{v}</td>" for v in row) + "</tr>" for row in rows)
+            + "</table>"
+        )
+
+    main = table([case.columns, *case.rows])
+    support = table([["packet", "code"], ["1", case.codes[0]]])
+    title = f"<h1>Дело {case.ticket}</h1>"
+    assert check_download(case, "brief.html", (title + main + support).encode())
+    conflict = table([case.columns, ["stale", "1", "99"]])
+    assert not check_download(case, "brief.html", (title + main + conflict).encode())
+    assert not check_download(case, "brief.html", (title + support).encode())
+
+
 class FixtureHTTP:
     def __init__(self):
         self.headers, self.calls = {}, []
@@ -212,6 +231,10 @@ def test_declarative_adapters_use_actual_custom_operations_and_nested_fields(tra
 
 
 def test_incomplete_or_unrequested_provider_artifacts_never_become_files():
+    inner = "```tsv\nplan.tsv\nsku\tprice\n```"
+    assert artifacts(inner) == {}
+    assert artifacts(inner + "\n```jsonl\naudit.jsonl\n{}\n```") == {
+        "plan.tsv": b"sku\tprice\n", "audit.jsonl": b"{}\n"}
     assert artifacts('~~~studio file="audit.jsonl"\n{}\n~~~\n```plan.tsv\na\tb\n```') == {
         "audit.jsonl": b"{}\n",
         "plan.tsv": b"a\tb\n",

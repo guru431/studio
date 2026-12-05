@@ -10,6 +10,7 @@ from project_chat_cases import AmbiguousJSON, parse_artifact_json
 
 NAMES = ("catalog", "dependencies", "budget", "translations", "meters", "dispatch")
 VERSION = 1
+ORACLE_VERSION = 2
 
 
 @dataclass
@@ -176,20 +177,22 @@ def build_challenge(name, seed, batches, records=80):
 class Table(HTMLParser):
     def __init__(self):
         super().__init__()
-        self.rows, self.cell, self.title = [], None, ""
+        self.tables, self.cell, self.title = [], None, ""
         self.in_title = False
-        self.tables = 0
         self.in_table = False
         self.in_row = False
 
     def handle_starttag(self, tag, attrs):
         if tag == "table":
-            self.tables += 1
+            self.tables.append([])
             self.in_table = True
-        elif tag == "title":
+            self.in_row = False
+            self.cell = None
+        elif tag in ("title", "h1"):
             self.in_title = True
+            self.title += "\n"
         elif tag == "tr" and self.in_table:
-            self.rows.append([])
+            self.tables[-1].append([])
             self.in_row = True
         elif tag in ("td", "th") and self.in_row:
             self.cell = ""
@@ -201,14 +204,14 @@ class Table(HTMLParser):
             self.cell += data
 
     def handle_endtag(self, tag):
-        if tag == "title":
+        if tag in ("title", "h1"):
             self.in_title = False
         elif tag == "table":
             self.in_table = self.in_row = False
         elif tag == "tr":
             self.in_row = False
         elif tag in ("td", "th") and self.cell is not None:
-            self.rows[-1].append(self.cell.strip())
+            self.tables[-1][-1].append(self.cell.strip())
             self.cell = None
 
 
@@ -228,7 +231,10 @@ def check_download(case, name, data):
             doc = Table()
             doc.feed(text)
             doc.close()
-            return doc.tables == 1 and case.ticket in doc.title and doc.rows == expected
+            matching = [table for table in doc.tables if table and table[0] == case.columns]
+            return (
+                bool(matching) and case.ticket in doc.title and all(table == expected for table in matching)
+            )
         raise ValueError(name)
     except (UnicodeError, json.JSONDecodeError, csv.Error, AmbiguousJSON):
         return False
