@@ -239,7 +239,8 @@ def test_knowledge_sources_and_result_pictures_under_the_answer(browser, live, w
     server(live, path, results={"lookup": RESULT})
     admin = admin_client(live)
     try:
-        made = admin.post("/api/admin/shared/mcp", json={"name": name, "url": HOST + path, "token": MCP_KEY})
+        made = admin.post("/api/admin/shared/mcp", json={"name": name, "url": HOST + path, "token": MCP_KEY,
+                                                        "dialog_default": True})
     finally:
         admin.close()
     assert made.status_code == 201, made.text
@@ -252,11 +253,16 @@ def test_knowledge_sources_and_result_pictures_under_the_answer(browser, live, w
             ("eval", "count", f"{LAST_ANSWER}.querySelectorAll('.msg-pictures .att-thumb').length"),
             ("eval", "loaded", f"{LAST_ANSWER}.querySelector('.msg-pictures .att-thumb img').naturalWidth > 0"),
             ("click", ".msg.assistant:last-child .msg-pictures .att-thumb"),
-            ("wait", is_open("#att-photo-dialog")),
-            ("eval", "photo", "document.querySelector('#att-photo-dialog h2').textContent"),
+            ("wait", """document.querySelector('#chat-project-files:not([hidden]) .code-pdf img[alt="lookup-1.png"]')?.naturalWidth > 0"""),
+            ("eval", "photo", "document.querySelector('#chat-project-files .code-pdf img').alt"),
             ("eval", "fits", NO_OVERFLOW)], width=width, mobile=mobile)
     finally:
         live.gw.chat_script = []
+        client = admin_client(live)
+        try:
+            client.delete(f"/api/admin/shared/mcp/{made.json()['id']}")
+        finally:
+            client.close()
     assert not r2.get("failed"), r2
     v2 = r2["values"]
     assert [v2["count"], v2["loaded"]] == [1, True] and v2["photo"] == "lookup-1.png" and v2["fits"] is True

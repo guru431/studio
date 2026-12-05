@@ -550,7 +550,7 @@ class FakeMachine:
         if run.get("owner") and run["owner"] != req.get("window"):
             raise Refused("owned", "задание выполняется в другом окне")
         mode = 'queue' if req.get('engine') in ('opencode', 'deepseek') or req.get('mode') == 'queue' else 'steer'
-        identifier = f"{len(run['followups']):016x}" if self.queue_edit else f"followup-{len(run['followups'])}"
+        identifier = uuid.uuid4().hex[:16]
         item = {"id": identifier, "text": req["text"], "mode": mode,
                 "position": {"text": len(run.get("text", "").encode("utf-16-le", errors="surrogatepass")) // 2,
                              "steps": len(run.get("steps", []))},

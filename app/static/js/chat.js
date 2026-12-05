@@ -270,7 +270,7 @@ function notify(job, final, replaced = false) {
     job.voice.update(job.message.content, final, replaced);
     if (final) job.voice.resolve(job.message.status);
   }
-  if (screen && !pageLeaving) screen.refresh(job, final);
+  if (screen && !(pageLeaving && job.lost)) screen.refresh(job, final);
 }
 
 function finish(job) {

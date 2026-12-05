@@ -1217,7 +1217,12 @@ def test_code_chat_tabs_files_and_git_show_their_content(iphone, tmp_path):
     pw.expect(page.locator('#code-files li[data-path="src/app.py"] .code-file-size')).to_have_text('9')
     pw.expect(page.locator('#code-files li[data-path="src/app.py"] .code-file-created')).not_to_have_text('—')
     table = page.locator('.code-file-table')
-    assert table.evaluate('el => { el.scrollLeft=el.scrollWidth; return el.scrollLeft>0; }')
+    if page.viewport_size["width"] <= 620:
+        pw.expect(page.locator('#code-files li[data-path="src/app.py"] .code-file-size')).to_be_hidden()
+        assert table.evaluate('el => el.scrollWidth <= el.clientWidth + 1')
+    else:
+        pw.expect(page.locator('#code-files li[data-path="src/app.py"] .code-file-size')).to_be_visible()
+        assert table.evaluate('el => { el.scrollLeft=el.scrollWidth; return el.scrollLeft>0; }')
     fits(page)
     page.screenshot(path=str(tmp_path / 'file-tree.png'))
     table.evaluate('el => el.scrollLeft=0')
