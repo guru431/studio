@@ -46,6 +46,37 @@ def test_project_date_and_pin_are_visible_and_persist_after_reload(browser, live
     assert values["after"][-2:] == values["restored"][-2:] == ["pin-first", "pin-second"]
 
 
+def test_project_sort_uses_latest_message_across_chats_and_survives_reload(browser, live):
+    login = "project-last-message"
+    uid = live.add_user(login)
+    stamp = int(datetime(2026, 12, 3, 4, 3, tzinfo=timezone.utc).timestamp())
+    for pid, name in (("old", "Первый"), ("recent", "Второй"), ("empty", "Пустой")):
+        live_sql(live, "INSERT INTO chat_projects(id,user_id,name,created) VALUES(?,?,?,?)",
+                 (pid, uid, name, stamp))
+    for key, pid, updated, created in (("a", "old", 500, 60), ("b", "recent", 300, 30), ("c", "recent", 400, 120)):
+        live_sql(live, "INSERT INTO chats(id,user_id,project_id,title,model,created,updated) VALUES(?,?,?,?,'m',?,?)",
+                 (key * 32, uid, pid, key, stamp, stamp + updated))
+        live_sql(live, "INSERT INTO messages(id,chat_id,role,content,status,via,created)"
+                       " VALUES(?,?,'user','Вопрос','done','server',?)",
+                 (key * 32, key * 32, stamp + created))
+    order = "[...document.querySelectorAll('.project-list > li:not([data-inbox])')].map(e => e.dataset.pid).join(',')"
+    sort = "#chat-project-sort"
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
+        ("wait", f"{order} === 'old,recent,empty'"), ("click", sort),
+        ("wait", "document.querySelector('.code-project-sort-menu:popover-open')"),
+        ("click", '.code-project-sort-menu label:has(input[value="last-message"])'),
+        ("wait", f"{order} === 'recent,old,empty'"),
+        ("eval", "date", "document.querySelector('[data-pid=recent] .code-project-modified').textContent"),
+        ("eval", "empty", "!!document.querySelector('[data-pid=empty] .code-project-modified')"),
+        ("eval", "reload", "location.reload()"),
+        ("wait", f"performance.getEntriesByType('navigation')[0].type === 'reload' && {order} === 'recent,old,empty'"),
+        ("eval", "mode", f"document.querySelector('{sort}').textContent")], width=1280)
+    assert not result.get("failed"), result
+    assert result["values"]["date"] == "03.12.26, 07:05"
+    assert result["values"]["empty"] is False and result["values"]["mode"] == "По последнему сообщению"
+    assert not problems(result), result.get("log")
+
+
 @pytest.mark.parametrize("width", [320, 1280])
 def test_project_files_open_inline_create_import_and_download_zip(browser, live, width):
     login = f"project-files-{width}"

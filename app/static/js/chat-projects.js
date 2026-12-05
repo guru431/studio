@@ -269,7 +269,8 @@ export function projectsPanel({ user, select, create, failed = () => {} }) {
   const rows = el('ul', { class: 'code-projects project-list' });
   const orderKey = `studio-chat-project-sort:${user}`;
   const options = new Map([
-    ['modified', tr("По дате изменения")], ['name', tr("По имени")], ['count', tr("По числу открытых вкладок")],
+    ['modified', tr("По дате изменения")], ['last-message', tr("По последнему сообщению")],
+    ['name', tr("По имени")], ['count', tr("По числу открытых вкладок")],
   ]);
   const activityLabels = {
     running: (n) => tr("В работе: {0}", n),
@@ -308,20 +309,21 @@ export function projectsPanel({ user, select, create, failed = () => {} }) {
 
   function render() {
     const updatedOf = (item) => activity.get(item.id)?.updated || item.created || 0;
+    const lastMessageOf = (item) => activity.get(item.id)?.lastMessage ?? 0;
     const countOf = (item) => tabs.get(item.id) || 0;
+    const valueOf = { modified: updatedOf, 'last-message': lastMessageOf, count: countOf }[order];
     const byName = (a, b) => projectName(a).localeCompare(projectName(b), undefined, { numeric: true });
     const sorted = [...projects].sort((a, b) => Number(b.inbox) - Number(a.inbox)
       || Number(!!b.pinned) - Number(!!a.pinned)
-      || (order === 'count' ? countOf(b) - countOf(a) : 0)
-      || (order === 'modified' ? updatedOf(b) - updatedOf(a) : 0) || byName(a, b));
-    const signature = JSON.stringify(sorted.map((item) =>
-      [item.id, item.name, item.inbox, item.pinned, item.role, item.member_count, item.id === current?.id, activity.get(item.id), countOf(item)]));
+      || (valueOf ? valueOf(b) - valueOf(a) : 0) || byName(a, b));
+    const signature = JSON.stringify([order, ...sorted.map((item) =>
+      [item.id, item.name, item.inbox, item.pinned, item.role, item.member_count, item.id === current?.id, activity.get(item.id), countOf(item)])]);
     if (signature === drawn) return;
     drawn = signature;
     rows.replaceChildren(...sorted.map((item) => {
       const name = projectName(item);
       const count = countOf(item);
-      const updated = updatedOf(item);
+      const stamp = order === 'last-message' ? lastMessageOf(item) : updatedOf(item);
       const details = activity.get(item.id);
       const badges = Object.entries(activityLabels).map(([kind, label]) => {
         const total = details?.[kind] || 0;
@@ -355,7 +357,7 @@ export function projectsPanel({ user, select, create, failed = () => {} }) {
         el('span', { class: 'code-project-title' }, link),
         ...badges, count ? el('span', { class: 'code-project-count', title: tr("Открыто вкладок: {0}", count) }, String(count)) : null, pin),
       item.inbox ? el('span', { class: 'project-system-label' }, tr("Служебный проект")) : null,
-      updated ? el('span', { class: 'code-project-summary code-project-modified' }, shortDateTime(updated)) : null,
+      stamp ? el('span', { class: 'code-project-summary code-project-modified' }, shortDateTime(stamp)) : null,
       item.role || item.member_count ? el('span', { class: 'code-project-shared' }, tr("Общий доступ")) : null);
       link.addEventListener('click', (event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -377,8 +379,9 @@ export function projectsPanel({ user, select, create, failed = () => {} }) {
     tabs = openCounts;
     activity = new Map();
     for (const chat of chats) {
-      const stats = activity.get(chat.project_id) || { updated: 0, running: 0, asking: 0, unread: 0 };
+      const stats = activity.get(chat.project_id) || { updated: 0, lastMessage: 0, running: 0, asking: 0, unread: 0 };
       stats.updated = Math.max(stats.updated, chat.updated);
+      if (Number.isFinite(chat.last_message_at)) stats.lastMessage = Math.max(stats.lastMessage, chat.last_message_at);
       const state = stateOf(chat);
       if (state) stats[state]++;
       activity.set(chat.project_id, stats);

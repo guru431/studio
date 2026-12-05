@@ -22,6 +22,7 @@ def test_list_marks_busy_unread_and_pinned(studio, no_pings):
         return next(i for i in studio.c.get("/api/chats").json()["items"] if i["id"] == cid)
 
     assert (row(a)["busy"], row(a)["unread"], row(a)["pinned"]) == (False, False, False)
+    assert row(a)["last_message_at"] is None
     studio.clock[0] += 1                                                       # ответ позже создания диалога
     studio.gw.chat_hold = True
     with studio.c.stream("POST", f"/api/chats/{a}/turns", json={"text": "Привет"}) as r:
@@ -33,9 +34,12 @@ def test_list_marks_busy_unread_and_pinned(studio, no_pings):
     studio.gw.chat_hold = False
     wait(studio, stream)
     assert (row(a)["busy"], row(a)["unread"]) == (False, True)                 # ответ кончился, диалог не открывали
+    last_message = row(a)["last_message_at"]
+    assert last_message is not None
     assert studio.c.post(f"/api/chats/{a}/seen").status_code == 204 and row(a)["unread"] is False
     state.DB.execute("UPDATE chats SET seen = NULL, updated = updated + 10 WHERE id = ?", (a,))
     assert row(a)["unread"] is False                                           # диалог до шага 82
+    assert row(a)["last_message_at"] == last_message < row(a)["updated"]
     pinned = studio.c.patch(f"/api/chats/{b}", json={"pinned": True})
     assert pinned.json()["pinned"] is True and row(b)["pinned"] is True
     assert studio.c.patch(f"/api/chats/{b}", json={"title": "Имя"}).json()["pinned"] is True   # прочая правка не снимает

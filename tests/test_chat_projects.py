@@ -350,7 +350,7 @@ def test_project_grant_roles_protect_private_data_and_revoke_access(studio):
     assert studio.c.get(f"{base}/members").status_code == 404
     assert studio.c.put(base, json={"name": "No"}).status_code == 404
     assert studio.c.get("/api/chats").json()["items"] == [
-        {"id": chat_id, "title": "Release chat", "updated": T0, "project_id": pid, "readonly": True}]
+        {"id": chat_id, "title": "Release chat", "updated": T0, "project_id": pid, "readonly": True, "last_message_at": T0}]
     assert studio.c.get(f"/api/chats/{chat_id}").status_code == 404
     assert studio.c.get(f"{base}/chats/{private}").status_code == 404
     assert studio.c.get(f"{base}/chats/{chat_id}").json() == {"title": "Release chat", "messages": [

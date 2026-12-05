@@ -63,6 +63,7 @@ import { fixedStatus, statusActions } from './status-bar.js';
 import { messageNav } from './message-nav.js';
 import { historyImages } from './code-chat-images.js';
 import { commandsView } from './code-commands.js';
+import { agentSources, sourcesView } from './session-sources.js';
 import { WINDOW } from './code-window.js';
 import { AGENT_DRAFTS, draftStore } from './dialog-drafts.js';
 import { codeActivity } from './code-activity.js';
@@ -268,8 +269,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     'aria-label': tr("Когда передать сообщение") },
     el('option', { value: 'steer' }, tr("Уточнить сейчас")), el('option', { value: 'queue' }, tr("После текущей задачи")));
   const picks = new Map();
+  const metrics = turnMetrics('code-turn-metrics');
   const context = contextView(host, { chat, engine, project,
-    messages: () => feed.querySelectorAll('.code-msg').length });
+    messages: () => feed.querySelectorAll('.code-msg').length, onCache: metrics.cache });
   const contextBox = context.button;
   let effectiveModel = '';
   const usage = usageView(host, { aid, engine, supported: agent?.subscription_usage, shared: !!agent?.shared,
@@ -354,7 +356,6 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   }
   actions.append(reloadButton);
   const statusBar = el('div', { class: 'code-status-bar' });
-  const metrics = turnMetrics('code-turn-metrics');
   const field = fieldBox(text, { fold: true });
   const attachments = el('div', { id: 'code-images', class: 'code-images' });
   const picker = el('input', { type: 'file', id: 'code-image-input',
@@ -541,15 +542,15 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   if (engine === 'deepseek') subtaskControl.button.hidden = true;     // у DeepSeek Harness подагентов нет
   const children = subtaskControl.button.disabled ? null : subtaskControl;
   const commands = commandsView(host, { stepNode, repaint: node => stepPaint.get(node)?.() });
-  const statusFixed = fixedStatus({ subtasks: subtaskControl.button, commands: commands.button,
-    files: changedFiles.button, cache: context.cacheButton, context: contextBox, usage: usage.button });
-  if (context.cacheButton.hidden) {
-    context.cacheButton.hidden = false;
-    context.cacheButton.disabled = true;
-    context.cacheButton.title = tr("Помощник не сообщает сведения о кэше");
-    context.cacheButton.setAttribute('aria-label', context.cacheButton.title);
-    context.cacheButton.removeAttribute('aria-haspopup');
-  }
+  const sources = sourcesView(host, { id: 'code-sources', closed,
+    collect(rows) {
+      for (const node of feed.children) agentSources(rows, messageViews.get(node)?.models);
+    },
+    earlier: (before, signal) => api('GET', historyEndpoint(before), undefined,
+      { signal, headers: { 'x-studio-passive': '1' } }),
+  });
+  const statusFixed = fixedStatus({ subtasks: subtaskControl.button, commands: commands.button, sources: sources.button,
+    files: changedFiles.button, context: contextBox, usage: usage.button });
   const statusControls = statusActions(host, statusBar, activity, actions, statusFixed);
   const hintsHost = el('div', { hidden: true });
   form.insertBefore(hintsHost, field.box);
@@ -954,7 +955,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       openChild: children ? (row) => children.open(row) : null });
     progress.update(m.progress || {}, m.steps || []);
     const previews = el('div', { class: 'code-result-images', hidden: true });
-    const view = { body, progress, previews, previewNodes: new Map(), ...renderTimeline(body, m) };
+    const view = { body, progress, previews, models: m.steps || [], previewNodes: new Map(), ...renderTimeline(body, m) };
     const node = el('div', { class: 'code-msg assistant' }, progress.root, body, previews);
     paintResultImages(view, m.steps || []);
     messageViews.set(node, view);
@@ -971,8 +972,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   function current() {
     if (!turn) {
       const node = messageNode({ role: 'assistant', text: '', steps: [], live: true });
-      turn = { node, steps: node.querySelector('.code-steps'), view: messageViews.get(node),
-        asks: el('div', { class: 'code-asks' }), models: [] };
+      const view = messageViews.get(node);
+      turn = { node, steps: view.body, view, asks: el('div', { class: 'code-asks' }), models: view.models };
       node.append(turn.asks);
       grow(() => { feed.append(node); paintChangedFiles(); });
     }
@@ -1006,6 +1007,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   }
 
   function updateControls() {
+    sources.button.disabled = historyLoading;
     send.disabled = copying || sending || composing || adding || resolving || historyLoading || !settingsReady || foreign || external || queue.paused() || (running && !agent?.chat_control);
     stop.disabled = foreign || external;
     deliveryPick.hidden = !running || !agent?.queue_edit || QUEUE_ONLY.has(engine);
@@ -1378,6 +1380,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         }
       }
       turn.view.progress.update({}, turn.models);
+      sources.update();
       attention = data.attention || null;
       for (const card of turn.asks.querySelectorAll('.code-ask')) card.remove();
       let end = null;
@@ -1457,7 +1460,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         children?.update(data.progress?.agents, true);
         clearTimeout(paintTimer);
         paintTimer = null;
-        t.models = Array.isArray(data.steps) ? data.steps : [];
+        t.view.models = t.models = Array.isArray(data.steps) ? data.steps : [];
         for (const step of t.models) if (step.status === 'running') activeTools.set(String(step.id), step.tool);
         grow(() => {
           Object.assign(t.view, renderTimeline(t.steps, { ...data, live: true }));
@@ -1472,6 +1475,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         });
         if (data.activity) paintActivity(data.activity.state, data.activity.tool);
         else continueActivity();
+        sources.update();
         for (const item of Array.isArray(data.followups) ? data.followups : []) showFollowup(item);
         if (agent?.queue_edit) {
           queue.update(data.queue || [], data.queue_paused === true);
@@ -1555,6 +1559,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
           t.steps.append(stepNode(model));
           t.view.progress.update({}, t.models);
         });
+        if (model.status === 'completed') sources.update();
         nav.paint();
         return false;
       }
@@ -1578,6 +1583,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
           turn.view.progress.update({}, turn.models);
           if (completed) paintResultImages(turn.view, turn.models);
         });
+        if (completed || data.status === 'completed') sources.update();
         continueActivity();
         return false;
       }
@@ -1724,6 +1730,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     more.hidden = start <= 0;
   }
 
+  function historyEndpoint(before) {
+    return `${endpoint()}${engine !== 'claude' ? '&' : '?'}before=${before}`;
+  }
+
   /** История заново. true — сама открыла live или отправила Git-действие, false — готово без этого, undefined —
    * не загрузилась или её обогнала более новая загрузка. Первая удачная загрузка (opened) — даже если не
    * thenLive: первую обогнали (возвращение на экран) или она упала — запрашивает состояние сессии, без него
@@ -1738,6 +1748,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     const cached = snapshot?.page;
     if (cached) {
       replaceHistory(cached, snapshot.serial);
+      sources.reset({ before: start, unavailable: !!cached.notice });
       paintChangedFiles();
       if (scroller) scroller.scrollTop = scroller.scrollHeight;
       const action = interactions;
@@ -1792,7 +1803,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     if (!unchanged) {
       replaceHistory(page, serial);
       if (tail) feed.append(tail);
-    }
+      sources.reset({ before: start, unavailable: unreadable });
+    } else sources.update({ before: start, unavailable: unreadable });
     paintChangedFiles();
     historyEmpty = page.total === 0 && !unreadable;
     paintQuickActions();
@@ -2088,7 +2100,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     const revision = historyRevision;
     nav.paint();
     try {
-      const page = await api('GET', `${endpoint()}${engine !== 'claude' ? '&' : '?'}before=${start}`);
+      const page = await api('GET', historyEndpoint(start));
       if (!alive || revision !== historyRevision) return false;
       const anchor = feed.firstElementChild;
       const top = anchor?.getBoundingClientRect().top;
@@ -2098,6 +2110,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       const oldStart = start;
       start = Number.isInteger(page.start) ? page.start : 0;
       more.hidden = start <= 0;
+      sources.update({ before: start });
       if (showStart) {
         nav.drop();
         followTail = false;
@@ -2220,6 +2233,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       context.unmount();
       usage.unmount();
       changedFiles.unmount();
+      sources.close();
       hints?.unmount();
       skills.unmount();
       queue.unmount();

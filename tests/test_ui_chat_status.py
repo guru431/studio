@@ -47,7 +47,7 @@ def test_status_bar_shows_stages_and_fits(browser, live, width, lang):
     live.gw.chat_script = [{"text": live.gw.chat_reply, "usage": {"prompt_tokens": 100, "completion_tokens": 5}}]
     metrics = "document.querySelector('#chat-turn-metrics')"
     rate = 'tok/s' if lang == 'en' else 'т/с'
-    counted = 'Tokens: 105 (105)' if lang == 'en' else 'Токены: 105 (105)'
+    counted = 'Tokens: 105 (105) · Cache age: —' if lang == 'en' else 'Токены: 105 (105) · Возраст кэш: —'
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), *go("settings"),
             ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(mobile),
@@ -121,8 +121,8 @@ def test_full_english_status_at_320_keeps_parts_live_in_the_agent_order(browser,
     assert not r.get("failed"), r
     v = r["values"]
     assert {"Parts: 0 of 1", "Conversation files: 2", "Statistics", "Tool calls: 1"} <= set(v["labels"])
-    assert v["order"] == ["chat-parts", "chat-tools", "chat-files-open", "chat-cache", "ctx-meter", "chat-stats-open"]
-    assert v["tokens"] == "Tokens: 10 (38)"
+    assert v["order"] == ["chat-parts", "chat-tools", "chat-sources", "chat-files-open", "ctx-meter", "chat-stats-open"]
+    assert v["tokens"] == "Tokens: 10 (38) · Cache age: —"
     assert any(label and label.startswith("Context ~25%") for label in v["labels"])
     assert v["fit"] and v["result"] == "Here is the result"
     assert not problems(r), problems(r)
@@ -249,8 +249,13 @@ def test_context_window_numbers_buttons_and_no_data(browser, live, width):
             width=width, mobile=mobile)
         assert not r1.get("failed"), r1
         cid = r1["values"]["cid"]
-        live_sql(live, "UPDATE messages SET usage = ?, gen_ms = 2000, total_ms = 2500 WHERE chat_id = ? AND role = 'assistant'",
-                 (json.dumps({"in": 100, "out": 50, "cached": 40}), cid))
+        tools = [{"kind": "search", "query": "Документация", "text": "Результаты", "results": [{"url": "https://example.org/result"}]},
+                 {"kind": "page", "url": "https://example.org/page", "title": "Документация Studio", "text": "Страница"},
+                 {"kind": "knowledge", "sources": ["Руководство", "Руководство"], "text": "Выдержки"},
+                 {"kind": "page", "url": "https://example.org/blocked", "error": "Недоступно"}]
+        live_sql(live, "UPDATE messages SET usage = ?, gen_ms = 2000, total_ms = 2500, tools = ?"
+                       " WHERE chat_id = ? AND role = 'assistant'",
+                 (json.dumps({"in": 1_482_922, "out": 78, "cached": 40}), json.dumps(tools), cid))
         other = uuid.uuid4().hex
         live_sql(live, "INSERT INTO chats(id, user_id, title, connection_id, model, created, updated)"
                        " SELECT ?, user_id, 'Итог', connection_id, model, created, updated FROM chats WHERE id = ?",
@@ -259,8 +264,13 @@ def test_context_window_numbers_buttons_and_no_data(browser, live, width):
             ("wait", f"{ANSWERED} && !document.querySelector('#ctx-meter').hidden"),
             ("eval", "fake", FAKE_FETCH), ("eval", "other", f"window.other = {other!r}"),
             ("eval", "under", f"{LAST_ANSWER}.querySelector('.msg-model').textContent"),
-            ("click", "#chat-cache"), ("wait", "document.querySelector('#chat-cache-dialog dd')?.textContent === '40'"),
-            ("eval", "closeCache", "document.querySelector('#chat-cache-dialog').close(); true"),
+            ("wait", "!document.querySelector('#chat-cache, #chat-cache-dialog')"),
+            ("wait", "document.querySelector('#chat-turn-metrics').textContent.replace(/\\s/g, ' ') === "
+                     "'39 т/с · Токены: 1 483 000 (1 483 000) · Возраст кэш: —'"),
+            ("wait", "document.querySelector('#chat-sources .code-changed-count').textContent === '3'"),
+            ("click", "#chat-sources"), ("wait", is_open('#chat-sources-dialog')),
+            ("eval", "sources", "[...document.querySelectorAll('#chat-sources-dialog li')].map(li => li.firstChild.textContent)"),
+            ("click", "#chat-sources-dialog .dialog-close"),
             ("click", "#ctx-meter"), ("wait", is_open("#chat-context-dialog")),
             ("wait", "document.querySelector('#chat-context-dialog dd[data-row=limit]').textContent !== '…'"),
             ("eval", "rows", ROWS), ("eval", "fits", NO_OVERFLOW),
@@ -281,12 +291,13 @@ def test_context_window_numbers_buttons_and_no_data(browser, live, width):
     v = {**r1["values"], **r["values"]}
     assert v["fresh"] is True
     assert v["ring"] == ["BUTTON", True, True] and v["empty"]["last_in"] == v["empty"]["speed"] == "нет данных"
-    assert v["under"].endswith("· 25 ток/с")
+    assert v["under"].endswith("· 39 ток/с")
+    assert v["sources"] == ["Документация Studio", "Документация", "Руководство"]
     rows = dict(v["rows"])
     assert rows.pop("used").split()[0].isdigit()
     assert v["tiny"] == "tiny" and rows == {"model": "tiny", "connection": "Шлюз", "role": "—", "messages": "2",
-                    "limit": "10 000", "last_in": "100", "last_out": "50", "last_cached": "40", "total_in": "100",
-                    "total_out": "50", "total_cached": "40", "time": "2,5 с", "speed": "25 ток/с"}
+                    "limit": "10 000", "last_in": "1 482 922", "last_out": "78", "last_cached": "40",
+                    "total_in": "1 482 922", "total_out": "78", "total_cached": "40", "time": "2,5 с", "speed": "39 ток/с"}
     assert v["compact"] == [f"POST /api/chats/{cid}/compact", "1 200"]
     assert v["continued"] == [f"#/chat/{other}", "Итог диалога"] and v["fits"] is True and v["fits2"] is True
     assert not problems(r), r.get("log")
@@ -538,7 +549,7 @@ def test_direct_answer_reports_usage_and_survives_a_gateway_without_it(browser, 
             ("wait", "document.querySelector('#model-chip').textContent.includes('cloud-chat')"),
             ("type", "#chat-input", "Первый"), ("press", "Enter"),
             ("wait", ANSWERED), ("eval", "saved", SAVED_NUMBERS),
-            ("wait", "document.querySelector('#chat-turn-metrics').textContent.endsWith('Токены: 17 (17)')")])
+            ("wait", "document.querySelector('#chat-turn-metrics').textContent.endsWith('Токены: 17 (17) · Возраст кэш: —')")])
         assert not r.get("failed"), r
         assert live.cloud.chat_requests[-1]["stream_options"] == {"include_usage": True}
         live.cloud.reject_usage = True

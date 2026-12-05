@@ -8,7 +8,7 @@ import { contextMeter } from './context-meter.js';
 const number = (value) => Number.isFinite(value) ? value.toLocaleString(locale()) : tr("Не сообщается");
 const NO_DATA = () => tr("нет данных");
 
-export function contextView(host, { chat, engine, project, messages }) {
+export function contextView(host, { chat, engine, project, messages, onCache }) {
   let context = null;
   let settings = {};
   let cacheTimer = null;
@@ -17,9 +17,6 @@ export function contextView(host, { chat, engine, project, messages }) {
   let speed = null;
   let startOutput;                   // usage.output при начале хода; undefined — ход начат не при этой странице
   const hasCache = engine === 'codex' || engine === 'claude';
-  const cacheText = el('b', { id: 'code-cache-text' }, '—');
-  const cacheButton = el('button', { type: 'button', id: 'code-cache', class: 'code-cache',
-    hidden: !hasCache, 'aria-haspopup': 'dialog' }, el('span', {}, tr("Кэш")), cacheText);
   const { node: button, set: setMeter } = contextMeter('code-context');
   const content = el('dl', { class: 'code-usage-summary code-session-summary', 'aria-live': 'polite' });
   const close = el('button', { type: 'button', class: 'btn' }, tr("Закрыть"));
@@ -33,19 +30,7 @@ export function contextView(host, { chat, engine, project, messages }) {
   el('p', { class: 'muted small' }, tr("Время хода — от принятия задания мостом до конца ответа, вместе с ожиданием ответов на карточки. Скорость — выходные токены хода, делённые на его время.")),
   el('div', { class: 'dialog-actions' }, close));
   host.append(dialog);
-  const cacheRead = el('dd');
-  const cacheWrite = el('dd');
-  const cacheDetail = el('dd', { 'aria-live': 'off' });
-  const cacheClose = el('button', { type: 'button', class: 'btn' }, tr("Закрыть"));
-  const cacheDialog = hasCache ? el('dialog', { id: 'code-cache-dialog', class: 'dialog code-usage-dialog',
-    'aria-labelledby': 'code-cache-title' }, el('h2', { id: 'code-cache-title' }, tr("Кэш")),
-    el('dl', { class: 'code-usage-summary' }, el('dt', {}, tr("Из кэша")), cacheRead,
-      el('dt', {}, tr("Запись в кэш")), cacheWrite, el('dt', {}, tr("Кэш: оценка оставшегося времени")), cacheDetail),
-    el('p', { class: 'muted small' }, engine === 'codex'
-      ? tr("Таймер кэша — оценка 30 минут от последней обработки контекста современной моделью Codex. Сервер не сообщает точное время хранения и не гарантирует попадание в кэш. Открытие чата отсчёт не продлевает.")
-      : tr("Таймер кэша — оценка по отчёту Claude: 5 минут или час, при смешанных сроках — короткий. Если срок или время обработки неизвестны, показано «—». Открытие чата отсчёт не продлевает.")),
-    el('div', { class: 'dialog-actions' }, cacheClose)) : null;
-  if (cacheDialog) host.append(cacheDialog);
+
   function cacheStatus() {
     const cache = context?.cache;
     const model = /^gpt-(\d+)(?:\.(\d+))?(?:-|$)/.exec(settings.model || '');
@@ -55,7 +40,7 @@ export function contextView(host, { chat, engine, project, messages }) {
     const now = Date.now() / 1000;
     if (!ttl || cache?.model !== settings.model || !Number.isFinite(cache?.updated_at)
         || cache.updated_at <= 0 || cache.updated_at > now) {
-      return { state: 'unknown', text: '—', title: tr("Кэш: время не сообщается. Сведения о кэше") };
+      return { state: 'unknown', text: '—', title: tr("Кэш: время не сообщается") };
     }
     const seconds = Math.max(0, Math.ceil(ttl - (now - cache.updated_at)));
     return { state: seconds ? 'estimated' : 'elapsed',
@@ -66,13 +51,7 @@ export function contextView(host, { chat, engine, project, messages }) {
   function paintCache() {
     if (!hasCache) return;
     const value = cacheStatus();
-    cacheText.textContent = value.text;
-    cacheButton.dataset.state = value.state;
-    cacheButton.title = value.title;
-    cacheButton.setAttribute('aria-label', value.title);
-    cacheDetail.textContent = value.text;
-    cacheRead.textContent = number(context?.usage?.cached);
-    cacheWrite.textContent = number(context?.usage?.cache_write);
+    onCache(value);
     if (value.state === 'estimated' && !document.hidden) {
       cacheTimer ??= setInterval(paintCache, 1000);
     } else {
@@ -93,6 +72,10 @@ export function contextView(host, { chat, engine, project, messages }) {
       [engine === 'opencode' || engine === 'deepseek' ? tr('Токены завершённых ходов Студии') : tr("Потрачено токенов за сессию"), number(usage.total)],
       [tr("Входные токены"), number(usage.input)], [tr("Выходные токены"), number(usage.output)],
       [tr("Рассуждения, токенов"), number(usage.reasoning)],
+      ...(hasCache || Number.isFinite(usage.cached) || Number.isFinite(usage.cache_write) ? [
+        [tr("Из кэша"), number(usage.cached), 'code-context-cache-read'],
+        [tr("Запись в кэш"), number(usage.cache_write), 'code-context-cache-write'],
+      ] : []),
       [tr("Время последнего хода"), duration(times.turn), 'code-turn-time'],
       [tr("Время ходов сессии"), duration(times.session), 'code-session-time'],
       [tr("Скорость последнего хода"), speed === null ? NO_DATA() : tr("{0} ток/с", speed.toLocaleString(locale())), 'code-turn-speed'],
@@ -107,13 +90,11 @@ export function contextView(host, { chat, engine, project, messages }) {
     times = { turn: ms(data?.turn_ms), session: ms(data?.session_ms) };
   }
   button.addEventListener('click', () => { paint(); dialog.showModal(); });
-  cacheButton.addEventListener('click', () => { paintCache(); cacheDialog?.showModal(); });
   close.addEventListener('click', () => dialog.close());
-  cacheClose.addEventListener('click', () => cacheDialog?.close());
   paintCache();
   if (hasCache) document.addEventListener('visibilitychange', paintCache);
   return {
-    button, cacheButton,
+    button,
     sessionTokens: () => context?.usage?.total,
     settings(data) { settings = { ...settings, ...data }; paintCache(); if (dialog.open) paint(); },
     /** Время хода и сессии из ответа `state` (`turn_ms`, `session_ms`; нет — «нет данных»). */
@@ -148,6 +129,6 @@ export function contextView(host, { chat, engine, project, messages }) {
       setMeter(data.used, data.limit);
       if (dialog.open) paint();
     },
-    unmount() { clearInterval(cacheTimer); document.removeEventListener('visibilitychange', paintCache); dialog.remove(); cacheDialog?.remove(); },
+    unmount() { clearInterval(cacheTimer); document.removeEventListener('visibilitychange', paintCache); dialog.remove(); },
   };
 }

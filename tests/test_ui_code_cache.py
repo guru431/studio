@@ -19,7 +19,7 @@ def test_cache_countdown_survives_reload_and_handles_unknown_data(focus_browser,
     model = "gpt-6.1-sol" if engine == "codex" else "opus"
     machine = code_free_machine({CODE_CHAT_A: {**code_session("Кэш"), "engine": engine}})
     machine.codex = {**CATALOG, "models": [{"id": model, "label": "Тестовая модель"}]}
-    machine.context = {"used": 85000, "limit": 100000, "usage": {"cached": 12345},
+    machine.context = {"used": 85000, "limit": 100000, "usage": {"cached": 12345, "cache_write": 6789},
                        "cache": {"updated_at": NOW - 120, "model": model, "ttl_seconds": 3600}}
     aid, bridge = code_online(live, login, machine)
     signed = httpx.post(live.url + "/login", data={"login": login, "password": "password-123"})
@@ -52,54 +52,39 @@ def test_cache_countdown_survives_reload_and_handles_unknown_data(focus_browser,
                 reloading = False
             page.goto(live.url + f"/#/code/{aid}/{pid('alpha')}/{CODE_CHAT_A}")
             pw.expect(page.locator("#code-chat")).to_have_attribute("data-loaded", "1")
-            timer = page.locator("#code-cache-text")
-            pw.expect(timer).to_have_text("≈28:00" if engine == "codex" else "≈58:00")
+            timer = page.locator("#code-turn-metrics")
+            pw.expect(timer).to_have_text("Возраст кэш: " + ("≈28:00" if engine == "codex" else "≈58:00"))
             assert page.evaluate("""() => {
-                const cache = document.querySelector('#code-cache'), context = document.querySelector('#code-context');
-                return cache.nextElementSibling === context && cache.getBoundingClientRect().right <= context.getBoundingClientRect().left
-                    && !!cache.getAttribute('aria-label') && document.documentElement.scrollWidth <= innerWidth;
+                const metrics = document.querySelector('#code-turn-metrics');
+                return !document.querySelector('#code-cache, #code-cache-dialog')
+                    && metrics.getBoundingClientRect().right <= innerWidth && document.documentElement.scrollWidth <= innerWidth;
             }""")
             for theme in ("light", "dark"):
                 page.evaluate("theme => document.documentElement.dataset.theme = theme", theme)
                 page.screenshot(path=str(tmp_path / f"cache-{engine}-{width}-{theme}.png"))
             page.evaluate(f"sessionStorage.setItem('cache-test-now', '{(NOW + 62) * 1000}')")
-            expected = "≈26:58" if engine == "codex" else "≈56:58"
+            expected = "Возраст кэш: " + ("≈26:58" if engine == "codex" else "≈56:58")
             pw.expect(timer).to_have_text(expected)
             page.locator('.code-tab[aria-selected="true"] .code-tab-title').click()
             pw.expect(timer).to_have_text(expected)
             reload_chat()
             pw.expect(timer).to_have_text(expected)
-            page.locator("#code-cache").click()
-            dialog = page.locator("#code-cache-dialog")
-            pw.expect(dialog).to_be_visible()
-            assert dialog.locator('dt').all_text_contents() == ['Из кэша', 'Запись в кэш', 'Кэш: оценка оставшегося времени']
-            pw.expect(dialog).to_contain_text("Из кэша")
-            pw.expect(dialog).to_contain_text("12\u00a0345")
-            pw.expect(dialog).to_contain_text("Открытие чата отсчёт не продлевает")
-            assert page.evaluate("""() => {
-                const first = document.querySelector('#code-cache-dialog dt');
-                document.dispatchEvent(new Event('visibilitychange'));
-                return first === document.querySelector('#code-cache-dialog dt')
-                    && document.querySelector('#code-cache-dialog dd:last-child').getAttribute('aria-live') === 'off';
-            }""")
-            page.locator("#code-cache-dialog .btn").click()
             page.locator("#code-context").click()
             details = page.locator("#code-context-dialog")
             pw.expect(details).to_contain_text('Общий размер контекста')
-            assert 'Из кэша' not in details.inner_text() and 'Таймер кэша' not in details.inner_text()
+            pw.expect(details.locator('#code-context-cache-read')).to_have_text('12 345')
+            pw.expect(details.locator('#code-context-cache-write')).to_have_text('6 789')
             page.locator("#code-context-dialog .btn").click()
             if engine == "claude":
                 machine.context["cache"]["ttl_seconds"] = 300
                 reload_chat()
-                pw.expect(timer).to_have_text("≈1:58")
+                pw.expect(timer).to_have_text("Возраст кэш: ≈1:58")
             page.evaluate(f"sessionStorage.setItem('cache-test-now', '{(NOW + 4000) * 1000}'); document.dispatchEvent(new Event('visibilitychange'))")
-            pw.expect(timer).to_have_text("≈0:00")
-            pw.expect(page.locator("#code-cache")).to_have_attribute("data-state", "elapsed")
-            assert "неизвестно" in page.locator("#code-cache").get_attribute("title")
+            pw.expect(timer).to_have_text("Возраст кэш: ≈0:00")
+            assert "неизвестно" in timer.get_attribute("title")
             machine.context["cache"].pop("updated_at")
             reload_chat()
-            pw.expect(timer).to_have_text("—")
-            pw.expect(page.locator("#code-cache")).to_have_attribute("data-state", "unknown")
-            assert not errors
+            pw.expect(timer).to_have_text("Возраст кэш: —")
+            assert not errors, errors
     finally:
         bridge.stop()
