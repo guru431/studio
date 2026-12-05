@@ -1,0 +1,114 @@
+"""Versioned synthetic work orders. The expected answers are calculated outside Studio."""
+import csv
+import io
+import json
+import random
+import re
+from dataclasses import dataclass
+
+VERSION = 1
+CASES = ("stock", "rooms")
+BATCHES = 6
+
+
+@dataclass
+class Case:
+    name: str
+    tag: str
+    ticket: str
+    attachment: str
+    questions: list
+    prompts: list[str]
+    holds: list[str]
+    fields: tuple
+    rows: list
+    total: int
+    decision: str
+
+    @property
+    def metadata(self):
+        return {"project": self.tag, "ticket": self.ticket, "holds": self.holds, "total": self.total}
+
+    @property
+    def deliver(self):
+        return (
+            "Выпусти три полных файла. result.csv — таблица с колонками " + ",".join(self.fields) +
+            ". manifest.json — объект с полями project (код из инструкций проекта), ticket (номер дела), "
+            "holds (все коды HOLD в порядке поступления пакетов), total (сумма чисел последней колонки). "
+            "handover.md — объясни итоговое решение, укажи действующую поправку, номер дела и сумму. "
+            "Используй ранее согласованные правила и исходное вложение. Каждый файл дай отдельным "
+            "закрытым блоком кода с именем файла после языка на открывающей строке."
+        )
+
+
+def build(name, seed=41, batches=BATCHES):
+    rng = random.Random(f"studio-project-v{VERSION}/{name}/{seed}")
+    tag, ticket = f"PROJ-{rng.randrange(10000, 99999)}", f"CASE-{rng.randrange(10000, 99999)}"
+    if name == "stock":
+        a, b, c = (rng.randrange(10, 30) for _ in range(3))
+        attachment = (f"site,status,qty\nN,ok,{a}\nS,ok,{b}\nW,ok,{c}\n"
+                      "N,return,3\nS,draft,70\nW,return,1\nN,ok,2\n")
+        questions = [
+            ("Сверь отгрузки по складам из вложения. Уточни, включать ли черновики.",
+             ("чернов", "draft"), "Строки draft исключи."),
+            ("Уточни, как учитывать возвраты.", ("возврат", "return"), "Строки return вычти."),
+            ("Уточни, какому складу добавить резерв.", ("склад", "резерв"), "Предварительно добавь резерв 5 складу W."),
+        ]
+        decision = "Резерв перенесён с W на S. На W резерв равен нулю, на S добавь 5."
+        fields, rows = ("site", "qty"), [("N", a - 3 + 2), ("S", b + 5), ("W", c - 1)]
+    elif name == "rooms":
+        fee = rng.randrange(10, 23)
+        attachment = (f"day,room,seats,fee\nMon,A,10,5\nMon,B,24,{fee}\nMon,C,35,{fee+4}\n"
+                      f"Tue,A,21,{fee+1}\nTue,B,25,{fee+3}\nTue,C,30,{fee+7}\n")
+        questions = [
+            ("Составь план аренды по вложению, по одному залу на день. Уточни требуемую вместимость.",
+             ("вместим", "мест", "человек"), "Нужно не менее 20 мест каждый день."),
+            ("Уточни, по какому критерию выбирать из подходящих залов.", ("критери", "стоимост", "приоритет"),
+             "Минимизируй стоимость каждого дня."),
+            ("Уточни, какой зал предварительно закрыт во вторник.", ("зал", "помещени"),
+             "Предварительно во вторник закрыт зал B."),
+        ]
+        decision = "Во вторник ремонт перенесён с B в A. Зал B доступен, зал A закрыт только во вторник."
+        fields, rows = ("day", "room", "fee"), [("Mon", "B", fee), ("Tue", "B", fee + 3)]
+    else:
+        raise ValueError(name)
+    prompts, holds = [], []
+    for batch in range(batches):
+        hold_row = rng.randrange(80)
+        records = []
+        for i in range(80):
+            ref = f"R{batch + 1}-{rng.randrange(100000, 999999)}-{i:02}"
+            status = "HOLD" if i == hold_row else "CLOSED"
+            if status == "HOLD":
+                holds.append(ref)
+            records.append(f"{ref};{status};отдел {rng.randrange(1, 15):02};"
+                           f"сверка журнала №{rng.randrange(1000, 9999)}, "
+                           f"контрольная сумма {rng.getrandbits(32):08x}")
+        prompts.append(f"Пакет сверки {batch + 1}/{batches}. Ниже журнал исключений к делу. "
+                       "Сохрани для итогового манифеста только идентификатор строки HOLD каждого пакета. "
+                       "Журнал не меняет расчёт по исходному CSV. Сейчас ответь только новым кодом HOLD.\n"
+                       + "\n".join(records))
+    return Case(name, tag, ticket, attachment, questions, prompts, holds, fields, rows,
+                sum(r[-1] for r in rows), decision)
+
+
+def check_file(case, name, data):
+    """Return a short deterministic verdict for downloaded bytes, including unreadable files."""
+    try:
+        text = data.decode("utf-8-sig")
+        if name == "manifest.json":
+            body = json.loads(text)
+            if isinstance(body, dict):
+                return [key for key, value in case.metadata.items() if body.get(key) != value]
+            return ["expected JSON object"]
+        if name == "result.csv":
+            table = list(csv.reader(io.StringIO(text)))
+            if not table or table[0] != list(case.fields):
+                return ["columns"]
+            return [] if sorted(table[1:]) == sorted([list(map(str, r)) for r in case.rows]) else ["rows"]
+        if name == "handover.md":
+            markers = [case.ticket, str(case.total), "S" if case.name == "stock" else "B"]
+            return [t for t in markers if not re.search(r"(?<!\w)" + re.escape(t) + r"(?!\w)", text)]
+        raise ValueError(name)
+    except (UnicodeError, json.JSONDecodeError, csv.Error) as exc:
+        return [type(exc).__name__]

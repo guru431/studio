@@ -26,9 +26,31 @@ def test_summary_mark_stands_after_the_summarized_part_and_shows_the_text(browse
             ("wait", f"{ANSWERED} && {ANSWERS} === 1"),
             ("type", "#chat-input", "Вопрос-2"), ("press", "Enter"),
             ("wait", f"{ANSWERED} && {ANSWERS} === 2 && location.hash.split('/')[2]"),
-            ("eval", "compact", f"""(async () => {{ const m = {API};
-              const out = await m.api('POST', '/api/chats/' + location.hash.split('/')[2] + '/compact');
-              return out.summary_upto; }})()"""),
+            ("click", "#ctx-meter"),
+            # A focus refresh already received the old boundary when the user compressed the chat.
+            ("eval", "stale", """(async () => {
+              const path = '/api/chats/' + location.hash.split('/')[2];
+              const original = window.fetch;
+              let ready;
+              const waiting = new Promise(resolve => { ready = resolve; });
+              const gate = new Promise(resolve => { window.releaseHistory = resolve; });
+              window.fetch = async (...args) => {
+                if (args[0] !== path || args[1]?.method !== 'GET') return original(...args);
+                window.fetch = original;
+                const response = await original(...args);
+                ready(); await gate;
+                return response;
+              };
+              window.dispatchEvent(new Event('focus'));
+              await waiting;
+              return true;
+            })()"""),
+            ("click", "#chat-context-compact"),
+            ("wait", "!document.querySelector('#chat-context-compact').disabled"),
+            ("eval", "release", "window.releaseHistory()"),
+            ("click", "#chat-context-dialog .dialog-close"),
+            ("wait", MARK),
+            ("eval", "compact", f"{MARK}.previousElementSibling.dataset.id"),
             ("eval", "reload", "location.reload()"),
             ("wait", f"{READY} && {MARK} && {ANSWERS} === 2"),
             ("eval", "order", """[...document.querySelector('#messages > .feed').children].map(n =>

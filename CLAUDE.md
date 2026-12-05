@@ -292,6 +292,10 @@ ffmpeg и yt-dlp внутри образа. `web` работает от uid/gid 
     .venv/Scripts/python -m pytest -q -m integration        # браузер (Edge/Chrome + node 22, Firefox, WebKit), PowerShell
     .venv/Scripts/python -m pytest -q -m manual             # живая приёмка после выкладки (команда — testing.md)
 
+При приёмке новой локальной чат-модели прогони оба задания в разделе «Проекты».
+Сравни с предыдущей моделью на одинаковых исходных данных, окне и режиме рассуждения.
+Команды, отчёт по ходам и воспроизведение с эталонным шлюзом — [приёмка проектных чатов](docs/project-chat-eval.md).
+
 - Точечно: s06 — `tests/test_s06.py` и соседи; Cleaner — `tests/test_cleaner.py` и `tests/test_cleaner_route*.py`,
   `tests/test_cleaner_forced.py`, сквозной — `-m integration tests/test_cleaner_contract.py tests/test_ui_cleaner.py
   tests/test_ui_cleaner_route.py` (нужен `cleaner/.venv` или `CLEANER_TEST_REPO`). Полные
