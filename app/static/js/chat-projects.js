@@ -265,7 +265,7 @@ function shortDateTime(stamp) {
     hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(stamp * 1000));
 }
 
-export function projectsPanel({ user, select, create, failed = () => {} }) {
+export function projectsPanel({ user, select, create }) {
   const rows = el('ul', { class: 'code-projects project-list' });
   const orderKey = `studio-chat-project-sort:${user}`;
   const options = new Map([
@@ -332,30 +332,10 @@ export function projectsPanel({ user, select, create, failed = () => {} }) {
       });
       const link = el('a', { href: `#/chat?p=${item.id}`, class: 'code-project-name',
         'aria-current': item.id === current?.id ? 'page' : null, title: name }, name);
-      const pin = item.inbox ? null : el('button', { type: 'button', class: 'icon-btn code-project-pin',
-        title: item.pinned ? tr("Открепить проект") : tr("Закрепить проект"),
-        'aria-label': tr("Закрепить проект {0}", name), 'aria-pressed': String(!!item.pinned) }, icon('star'));
-      pin?.addEventListener('click', async () => {
-        const focused = document.activeElement === pin;
-        pin.disabled = true;
-        try {
-          const result = await api('PUT', `${PROJECTS_API}/${encodeURIComponent(item.id)}/pin`, { pinned: !item.pinned });
-          const project = projects.find((entry) => entry.id === item.id);
-          if (project) project.pinned = result.pinned;
-          render();
-          if (focused && document.activeElement === document.body) {
-            rows.querySelector(`[data-pid="${CSS.escape(item.id)}"] .code-project-pin`)?.focus({ preventScroll: true });
-          }
-        } catch (error) {
-          failed(error);
-        } finally {
-          pin.disabled = false;
-        }
-      });
       const row = el('div', { class: 'code-project project-link', 'aria-current': item.id === current?.id ? 'page' : null },
       el('span', { class: 'code-project-heading' },
         el('span', { class: 'code-project-title' }, link),
-        ...badges, count ? el('span', { class: 'code-project-count', title: tr("Открыто вкладок: {0}", count) }, String(count)) : null, pin),
+        ...badges, count ? el('span', { class: 'code-project-count', title: tr("Открыто вкладок: {0}", count) }, String(count)) : null),
       item.inbox ? el('span', { class: 'project-system-label' }, tr("Служебный проект")) : null,
       stamp ? el('span', { class: 'code-project-summary code-project-modified' }, shortDateTime(stamp)) : null,
       item.role || item.member_count ? el('span', { class: 'code-project-shared' }, tr("Общий доступ")) : null);

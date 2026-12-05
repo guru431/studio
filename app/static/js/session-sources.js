@@ -104,7 +104,7 @@ export function sourcesView(host, { id, collect, earlier, closed }) {
     const rows = new Map(older);
     collect(rows);
     const more = Math.min(start, cursor ?? start) > 0;
-    const badge = `${more && rows.size ? '≥' : ''}${more && !rows.size ? '…' : rows.size}`;
+    const badge = `${more && rows.size ? '≥' : ''}${rows.size}`;
     if (count.textContent !== badge) count.textContent = badge;
     const label = tr("Источники ({0})", badge);
     if (button.title !== label) {

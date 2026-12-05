@@ -340,7 +340,7 @@ def test_web_search_updates_in_place_and_long_chat_scrolls_above_composer(deskto
             search = page.locator('.code-step[data-id="search"]')
             search.locator('summary').click()
             sources = page.locator('#code-sources')
-            assert sources.locator('.code-changed-count').inner_text() == '…'
+            assert sources.locator('.code-changed-count').inner_text() == '0'
             sources.click()
             dialog = page.locator('#code-sources-dialog')
             dialog.get_by_role('link', name='https://example.com/pwa').wait_for()

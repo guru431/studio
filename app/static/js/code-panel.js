@@ -783,9 +783,6 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       if (row.dataset.pinned === pinned) continue;
       changed = true;
       row.dataset.pinned = pinned;
-      const button = row.querySelector('.code-project-pin');
-      button.setAttribute('aria-pressed', pinned);
-      button.title = pinned === 'true' ? tr("Открепить проект") : tr("Закрепить проект");
     }
     if (changed) sortProjects();
   }
@@ -894,18 +891,6 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     }
     const rows = found.map((p) => {
       const link = el('a', { class: 'code-project-name', title: p.name, href: `#/code/${agent.id}/${p.pid}` }, p.name);
-      const pinButton = el('button', { type: 'button', class: 'icon-btn code-project-pin',
-        'aria-label': tr("Закрепить проект {0}", p.name) }, icon('star'));
-      pinButton.addEventListener('click', async () => {
-        pinButton.disabled = true;
-        try {
-          await act('pin', { aid: agent.id, pid: p.pid, pinned: pinButton.getAttribute('aria-pressed') !== 'true' });
-        } catch (error) {
-          if (alive && mine === gen) status.textContent = words(error);
-        } finally {
-          pinButton.disabled = false;
-        }
-      });
       const row = el('div', { class: 'code-project' },
         el('span', { class: 'code-project-heading' },
           el('span', { class: 'code-project-title' },
@@ -914,7 +899,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
           el('span', { class: 'code-project-state running', hidden: true }),
           el('span', { class: 'code-project-state asking', hidden: true }),
           el('span', { class: 'code-project-state unread', hidden: true }),
-          el('span', { class: 'code-project-count' }), pinButton),
+          el('span', { class: 'code-project-count' })),
         el('span', { class: 'code-project-shared', hidden: !p.shared }, tr("Общий доступ")),
         el('span', { class: 'code-project-summary' }));
       link.addEventListener('click', (event) => {
