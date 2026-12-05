@@ -7,7 +7,10 @@ import httpx
 import pytest
 
 from fake_bridge import SocketBridge, pid
-from test_ui_browser import CODE_CHAT_A, CODE_WAITING, code_free_machine, code_session, enroll_live, live, wait_for
+from test_ui_browser import (
+    CODE_CHAT_A, CODE_WAITING, code_free_machine, code_permission, code_session, code_start_elsewhere,
+    enroll_live, live, wait_for,
+)
 from test_ui_chat_focus import focus_browser, pw
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
@@ -59,6 +62,54 @@ def fits(page):
         return document.documentElement.scrollWidth <= innerWidth && bar.getBoundingClientRect().right <= innerWidth + 1
           && [...bar.children].every(e => !e.getClientRects().length || e.getBoundingClientRect().right <= innerWidth + 1);
     }""")
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_stream_reconnect_keeps_the_loaded_chat(focus_browser, live, width):
+    login = f"reload-stream-{focus_browser.browser_type.name}-{width}"
+    live.add_user(login)
+    history = [{"id": "m-1", "role": "user", "text": "Уже прочитанное сообщение", "steps": [], "time": 1}]
+    machine = code_free_machine({CODE_CHAT_A: code_session("Переподключение", messages=history)})
+    aid, _, bridge = online(live, login, machine)
+    failures = []
+    recovered = False
+
+    def interrupt(route):
+        if recovered:
+            route.continue_()
+        else:
+            failures.append(route.request.url)
+            route.fulfill(status=503)
+
+    try:
+        context, page = open_page(focus_browser, live, login, width)
+        with context:
+            page.add_init_script("""const delay = window.setTimeout;
+                window.setTimeout = (fn, ms, ...args) => delay(fn, ms === 5000 ? 600 : ms, ...args);""")
+            page.route(f"**/chats/{CODE_CHAT_A}/live", interrupt)
+            page.goto(live.url + f"/#/code/{aid}/{pid('alpha')}/{CODE_CHAT_A}")
+            ready(page)
+            feed = page.locator("#code-feed")
+            pw.expect(feed).to_contain_text(history[0]["text"])
+            page.evaluate("window.originalFeed = document.querySelector('#code-feed')")
+            page.wait_for_function("() => document.querySelector('#code-status').textContent.includes('503')")
+            page.locator("#code-text").fill("Черновик во время сбоя")
+            page.evaluate("window.dispatchEvent(new Event('online'))")
+            deadline = time.monotonic() + 10
+            while len(failures) < 3 and time.monotonic() < deadline:
+                page.wait_for_timeout(25)
+            assert len(failures) >= 3
+            assert page.evaluate("window.originalFeed === document.querySelector('#code-feed')")
+            history.append({"id": "m-2", "role": "assistant", "text": "Ответ за время обрыва", "steps": [], "time": 2})
+            recovered = True
+            page.evaluate("window.dispatchEvent(new Event('online'))")
+            pw.expect(feed).to_contain_text("Ответ за время обрыва")
+            pw.expect(page.locator("#code-status")).to_have_text("")
+            pw.expect(page.locator("#code-text")).to_have_value("Черновик во время сбоя")
+            assert page.evaluate("window.originalFeed === document.querySelector('#code-feed')")
+            assert [q["op"] for q in machine.requests].count("state") == 1
+    finally:
+        bridge.stop()
 
 
 @pytest.mark.parametrize("width", [320, 1280])
@@ -151,11 +202,11 @@ def test_failed_first_history_offers_retry_in_the_status_bar(focus_browser, live
 
 @pytest.mark.parametrize("width", [320, 1280])
 def test_returning_computer_resumes_the_chat_at_once(focus_browser, live, width):
-    """Компьютер пропал: история не загрузилась — «жду его», live ждёт потоком. Мост вернулся — студия шлёт
-    `online`, и страница сразу (раньше повтора через 5 с) загружает чат заново."""
+    """Мост вернулся: событие `online` восстанавливает наблюдение, даже пока сверка истории ждёт ответа."""
     login = f"reload-online-{focus_browser.browser_type.name}-{width}"
     live.add_user(login)
-    machine = code_free_machine({CODE_CHAT_A: code_session("Возврат")})
+    history = [{"id": "m-old", "role": "user", "text": "Сообщение до отключения", "steps": [], "time": 1}]
+    machine = code_free_machine({CODE_CHAT_A: code_session("Возврат", messages=history)})
     machine.open_sessions = KeptSessions()
     aid, key, bridge = online(live, login, machine)
     import bridge as studio_bridge
@@ -166,18 +217,39 @@ def test_returning_computer_resumes_the_chat_at_once(focus_browser, live, width)
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(live.url + f"/#/code/{aid}/{pid('alpha')}/{CODE_CHAT_A}")
             ready(page)
+            page.evaluate("window.originalMessage = document.querySelector('#code-feed .code-msg')")
             bridge.stop()
             wait_for(lambda: aid not in studio_bridge.LINKS)
             page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
             pw.expect(page.locator("#code-status")).to_have_text(CODE_WAITING)
             pw.expect(page.locator("#code-activity")).to_have_attribute("data-state", "offline")
             wait_for(lambda: any(chat == CODE_CHAT_A for aid_, chat in studio_bridge.WATCHERS if aid_ == aid))
+            code_start_elsewhere(machine, CODE_CHAT_A, "Задание с другого устройства", [
+                {"k": "text", "text": "Ответ уже идёт"}, code_permission("r1", False),
+                {"k": "text", "text": " и закончен"}, {"k": "done", "status": "done"},
+            ])
+            held = []
+            page.route(HISTORY, lambda route: held.append(route))
             before = len(machine.requests)
             started = time.monotonic()
             bridge = SocketBridge(live.url, key, machine).start()
             pw.expect(page.locator("#code-status")).to_have_text("", timeout=3000)
-            wait_for(lambda: {"history", "watch"} <= {q["op"] for q in machine.requests[before:]}, 3)
+            wait_for(lambda: any(q["op"] == "watch" for q in machine.requests[before:]), 3)
             assert time.monotonic() - started < 4
+            assert page.evaluate("window.originalMessage === document.querySelector('#code-feed .code-msg')")
+            deadline = time.monotonic() + 3
+            while not held and time.monotonic() < deadline:
+                page.wait_for_timeout(25)
+            assert len(held) == 1
+            pw.expect(page.locator("#code-feed")).to_contain_text("Ответ уже идёт")
+            stale = held[0].fetch()
+            page.locator(".code-ask-yes").click()
+            pw.expect(page.locator("#code-feed")).to_contain_text("Ответ уже идёт и закончен")
+            with page.expect_response(HISTORY):
+                held[0].fulfill(response=stale)
+            page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+            pw.expect(page.locator("#code-feed")).to_contain_text("Ответ уже идёт и закончен")
+            assert [q["op"] for q in machine.requests[before:]].count("history") == 1
             pw.expect(page.locator("#code-activity")).not_to_have_attribute("data-state", "offline")
             pw.expect(page.locator("#code-reload")).to_be_hidden()
             ready(page)

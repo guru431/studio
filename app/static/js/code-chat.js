@@ -20,11 +20,10 @@ import { deepseekView } from './code-deepseek.js';
  *   продлевает открытость компьютера (протокол §3), и забытая вкладка держала бы его открытым вечно;
  * - во время хода — steer; чужое окно сначала забирает управление через claim. Codex/Claude получают
  *   уточнение в текущем клиенте, OpenCode и DeepSeek Harness — очередь до конца ответа (QUEUE_ONLY). Отказ turn 409 running и 504 timeout — live;
- * - offline (событие или 409, и у «Отправить») — «Компьютер пропал со связи — жду его» и live раз в RETRY_MS,
- *   пока страница видна; live без компьютера — поток ожидания (offline {wait: true}), его online открывает live
- *   сразу; ошибка загрузки истории — слова и «Повторить» (#code-reload) в строке статуса, сбой связи, моста
- *   или шлюза — ещё и повтор через RETRY_MS; повтор на месте снимает ожидающую перезагрузку refresh.js (её срок совпадал
- *   с RETRY_MS: страница перезагружалась под нажатием «Повторить»), отказ повтора взводит её снова;
+ * - offline (событие или 409, и у «Отправить») — «Компьютер пропал со связи — жду его»; live без компьютера
+ *   ждёт online. При обрыве связи live переподключается на месте и после idle или snapshot сверяет историю
+ *   в фоне. Ошибка загрузки истории — слова и «Повторить» (#code-reload) в строке статуса; временные сбои
+ *   повторяются через RETRY_MS, пока страница видна;
  *   closed (событие или 409) — closed() из code.js: к панели PIN этого компьютера, после
  *   PIN — снова сюда; ответ, пришедший после ухода с чата, никуда не уводит;
  * - страница ушла с экрана — свой поток она снимает (push от сервера уходит, только если чат никто не
@@ -65,7 +64,6 @@ import { messageNav } from './message-nav.js';
 import { historyImages } from './code-chat-images.js';
 import { commandsView } from './code-commands.js';
 import { WINDOW } from './code-window.js';
-import { cancelRefresh, refreshAfterFailure } from './refresh.js';
 import { AGENT_DRAFTS, draftStore } from './dialog-drafts.js';
 import { codeActivity } from './code-activity.js';
 import { attachCounts, countRefusal, IMAGE_TYPES } from './code-attach-limits.js';
@@ -85,6 +83,7 @@ const OWN_MAX = 2000;            // claude_code.ANSWER_MAX
 const DEFAULT = tr("Загрузка…");
 const RETRY_MS = 5000;           // повтор live, пока компьютера нет
 const AGAIN_MS = 1000;           // поток кончился без конца хода (предел прокси, сеть) — снова live
+const transient = (err) => ['network', 'timeout', 'busy'].includes(err.code) || err.name === 'TimeoutError' || err.status >= 500;
 const IDLE_POLL_SEC = 20;        // опрос live на простое (тесты подменяют паузу setTimeout)
 const IDLE_POLL_FOR_SEC = 1800;  // ... не дольше этого после действия владельца в чате
 const PAINT_MS = 80;             // текст хода перерисовывается не чаще
@@ -192,6 +191,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   let touched = false;           // выбор модели или усилия меняли в этом чате
   let controller = null;         // поток (turn или live), который читает страница
   let retry = null;              // таймер следующего live
+  let historyRetry = null;
+  let stateRetry = null;
+  let reconnecting = false;
+  let liveError = null;
   let running = false;
   let sending = false;
   let composing = false;         // текст навыка ещё грузится: отправка заперта
@@ -218,6 +221,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const messageViews = new WeakMap();
   const pendingPaints = new Set();
   let historyRevision = 0;
+  let completedTurns = 0;        // ответ из истории может прийти уже после done в live
   let opened = false;            // история хоть раз загрузилась (и запрошено состояние сессии)
   let loadError = null;          // слова последней ошибки загрузки в строке статуса
   let renderedHistory = null;    // снимок и узлы хвоста: неизменившаяся история сохраняет раскрытие и выделение
@@ -607,7 +611,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     updateControls();
   }
 
-  async function loadState() {
+  async function loadState(passive = false) {
+    clearTimeout(stateRetry);
+    stateRetry = null;
     stateRequest?.abort();
     const own = new AbortController();
     stateRequest = own;
@@ -618,18 +624,24 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     send.disabled = true;
     try {
       const data = await api('POST', endpoint('/state'), { model: model.value || null, effort: effort.value || null,
-        access: access.value || null, ...openCode.options() }, { signal: own.signal });
+        access: access.value || null, ...openCode.options() },
+        { signal: own.signal, ...(passive ? { headers: { 'x-studio-passive': '1' } } : {}) });
       if (!alive || own.signal.aborted) return;
       acceptSettings(data.settings || {});
       paintContext(data.context);
       context.timing(data);
     } catch (err) {
-      if (!alive || own.signal.aborted) return;
-      paintSettings({});
-      settingsReady = !agent?.chat_state;
+      if (!alive || stateRequest !== own) return;
       if (err.code === 'closed') closed();
       else if (err.code === 'writer_active') writerActive(words(err));
-      else { stateError = words(err); showStatus(stateError); refreshAfterFailure(err); }
+      else {
+        if (!settingsReady) paintSettings({});
+        stateError = words(err);
+        showStatus(stateError);
+        if ((transient(err) || err.code === 'offline') && document.visibilityState === 'visible') {
+          stateRetry = setTimeout(() => loadState(true), RETRY_MS);
+        }
+      }
     } finally {
       if (stateRequest === own) {
         resolving = false;
@@ -1344,6 +1356,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   }
 
   function finish(data) {
+    completedTurns += 1;
     historyCache.delete(historyKey);
     context.turnDone(data);
     metrics.report({ ...turnUsage(data), elapsed: data.turn_ms ?? data.token_elapsed_ms });
@@ -1423,13 +1436,14 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         setRunning(false);
         context.turnLost();
         if (!['done', 'stopped', 'error'].includes(activity.dataset.state)) paintActivity('idle');
-        if (turn) {                // ход кончился, пока страница не смотрела: история его уже знает
+        if (turn || reconnecting) { // ход мог кончиться, пока вкладка не получала события
           turn = null;
-          loadHistory(false);
+          syncHistory();
         }
         idlePoll();
         return true;
       case 'snapshot': {
+        if (reconnecting) syncHistory();
         foreign = !!data.owner && data.owner !== WINDOW;
         if (data.owner === WINDOW && data.accepted) acknowledgeInput();
         setRunning(true);
@@ -1587,16 +1601,18 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         return false;
       case 'offline':
         if (data.wait === true) {     // live без компьютера: поток ждёт online, без опроса
+          reconnecting = true;
           setRunning(false);
           paintActivity('offline');
-          showStatus(WAITING);
+          liveError = WAITING;
+          showStatus(liveError);
           return false;
         }
         waitForComputer();
         return true;
-      case 'online':                  // компьютер вернулся — история и live сразу (поток его ожидания кончился)
-        if (status.textContent === WAITING) showStatus('');
-        reload(true);
+      case 'online':                  // компьютер вернулся — сначала live, история после подтверждения связи
+        if (opened) openLive(true);
+        else reload(true);
         return true;
       case 'closed':
         closed();
@@ -1628,16 +1644,32 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     retry = alive && document.visibilityState !== 'hidden' ? setTimeout(() => openLive(true), ms) : null;
   }
 
+  function syncHistory() {
+    reconnecting = false;
+    if (liveError && status.textContent === liveError) showStatus('');
+    liveError = null;
+    loadHistory(false, true, true);
+  }
+
   /** Хода нет: live снова через IDLE_POLL_SEC — пока владелец недавно что-то делал в чате. */
   function idlePoll() {
     if (Date.now() - acted < IDLE_POLL_FOR_SEC * 1000) later(IDLE_POLL_SEC * 1000);
   }
 
   function waitForComputer() {
+    reconnecting = true;
     setRunning(false);
     paintActivity('offline');
-    showStatus(WAITING);
+    liveError = WAITING;
+    showStatus(liveError);
     later(RETRY_MS);
+  }
+
+  function reconnectAfter(message, delay) {
+    reconnecting = true;
+    liveError = message;
+    showStatus(liveError);
+    later(delay);
   }
 
   async function follow(response, own) {
@@ -1654,8 +1686,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     if (controller === own) controller = null;
     if (!ended && alive && !own.signal.aborted) {
       metrics.pause();
-      refreshAfterFailure();
-      later(AGAIN_MS);
+      reconnectAfter(tr("Связь прервалась"), AGAIN_MS);
     }
   }
 
@@ -1667,20 +1698,22 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       response = await api('GET', endpoint('/live'), undefined,
         { signal: own.signal, ...(passive ? { headers: { 'x-studio-passive': '1' } } : {}) });
     } catch (err) {
-      if (!alive || own.signal.aborted) return;
-      if (controller === own) controller = null;
+      if (!alive || controller !== own) return;
+      controller = null;
       if (err.code === 'closed') closed();
+      else if (err.status === 404 && err.code === 'not_found') gone();
       else if (err.code === 'offline') waitForComputer();
+      else if (transient(err)) reconnectAfter(words(err), RETRY_MS);
       else {
-        showStatus(words(err));
-        refreshAfterFailure(err);
-        if (err.code === 'network' || err.status >= 500) later(RETRY_MS);
-        else reloadButton.hidden = false;      // само не повторится — «Повторить»
+        reconnecting = true;
+        liveError = words(err);
+        showStatus(liveError);
+        reloadButton.hidden = false;      // само не повторится — «Повторить»
       }
       return;
     }
-    reloadButton.hidden = opened;
-    if (status.textContent === WAITING) showStatus('');
+    if (!alive || controller !== own) return;
+    reloadButton.hidden = opened && !loadError;
     await follow(response, own);
   }
 
@@ -1696,9 +1729,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
    * thenLive: первую обогнали (возвращение на экран) или она упала — запрашивает состояние сессии, без него
    * «Отправить» и выбор модели остаются выключенными. */
   async function loadHistory(thenLive, preserveScroll = false, passive = false) {
-    const previousScroll = preserveScroll ? scroller?.scrollTop : 0;
-    const followed = !preserveScroll || stuck();
+    clearTimeout(historyRetry);
+    historyRetry = null;
     const revision = ++historyRevision;
+    const completed = completedTurns;
     const first = thenLive || !opened;
     const snapshot = thenLive && historyCache.get(historyKey);
     const cached = snapshot?.page;
@@ -1728,7 +1762,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       else if (revision === historyRevision) loadFailed(err);
       return;
     }
-    if (!alive || revision !== historyRevision) return;
+    if (!alive || revision !== historyRevision || completed !== completedTurns) return;
+    const previousScroll = scroller?.scrollTop;
+    const followed = !preserveScroll || stuck();
+    const action = interactions;
     loadRecovered();
     const serial = JSON.stringify([page.start, page.total, page.items]);
     historyCache.delete(historyKey);
@@ -1759,7 +1796,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     paintChangedFiles();
     historyEmpty = page.total === 0 && !unreadable;
     paintQuickActions();
-    followups.clear();
+    if (!tail) followups.clear();
     const pending = pendingInputs.get(draftKey);
     const lastUser = page.items?.findLast((m) => m.role === 'user');
     if (pending && page.total > pending.beforeTotal && lastUser?.text === pending.value) acknowledgeInput();
@@ -1767,9 +1804,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     if (thenLive) {
       if (settings) await settings;
       if (!settings || page.total === 0) await loadState();
-    } else if (first && resolving && !stateRequest) await loadState();
+    } else if (first && resolving && !stateRequest) await loadState(passive);
     await Promise.all([...pendingPaints]);
-    if (!alive || revision !== historyRevision) return;
+    if (!alive || revision !== historyRevision || completed !== completedTurns) return;
     opened = true;
     attention = page.attention || null;
     if (historyLoading) more.disabled = false;
@@ -1779,7 +1816,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     onReady?.();
     // Навигация вкладок с клавиатуры сохраняет фокус в ряду вкладок.
     if (thenLive && !interactions && !document.activeElement?.matches('[role="tab"]:focus-visible')) focusDesktop(text);
-    if (scroller) scroller.scrollTop = preserveScroll && !followed ? previousScroll : scroller.scrollHeight;
+    if (scroller && action === interactions && (!preserveScroll || !unchanged)) {
+      scroller.scrollTop = followed ? scroller.scrollHeight : previousScroll;
+    }
     nav.paint();
     markRead();
     const initialScroll = scroller?.scrollTop;
@@ -1815,15 +1854,18 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
 
   /** Ошибка загрузки истории: слова и «Повторить»; связь, сбой моста или шлюза — повтор сам через RETRY_MS. */
   function loadFailed(err) {
-    refreshAfterFailure(err);
     loadError = err.code === 'offline' ? WAITING : words(err);
     showStatus(loadError);
     if (err.code === 'offline') paintActivity('offline');
     reloadButton.hidden = false;
-    if (['offline', 'network', 'timeout'].includes(err.code) || err.status >= 500) {
-      clearTimeout(retry);
-      retry = alive && document.visibilityState !== 'hidden' ? setTimeout(() => reload(true), RETRY_MS) : null;
+    if ((err.code === 'offline' || transient(err)) && document.visibilityState === 'visible') {
+      historyRetry = setTimeout(retryHistory, RETRY_MS);
     }
+  }
+
+  function retryHistory() {
+    if (opened) loadHistory(false, true, true);
+    else reload(true);
   }
 
   function loadRecovered() {
@@ -1836,7 +1878,6 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   async function reload(passive = false) {
     clearTimeout(retry);
     retry = null;
-    cancelRefresh();         // повтор на месте; отказ (loadFailed) взводит перезагрузку снова
     if (!passive) acted = Date.now();
     reloadButton.hidden = true;
     if (await loadHistory(false, opened, passive) === false) openLive(passive);
@@ -2123,14 +2164,37 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       clearTimeout(claimTimer);
       clearTimeout(retry);
       retry = null;
+      clearTimeout(historyRetry);
+      historyRetry = null;
+      clearTimeout(stateRetry);
+      stateRetry = null;
       if (!sending) drop();      // идущий «Отправить» обрывает сам, узнав, принят ли ход
     } else if (!sending) {
       acted = Date.now();
       if (external && waitingForRelease) claimSession();
-      if (!(await loadHistory(false, true))) openLive();
+      if (stateError && !stateRequest) loadState(true);
+      if (opened) {
+        reconnecting = true;
+        openLive();
+      } else if (!(await loadHistory(false, true))) openLive();
     }
   }
+  function onOnline() {
+    if (document.visibilityState !== 'visible' || sending) return;
+    if (stateRetry) loadState(true);
+    if (opened) {
+      reconnecting = true;
+      openLive(true);
+    } else if (historyRetry) retryHistory();
+  }
+  function onOffline() {
+    if (!opened || sending || document.visibilityState !== 'visible') return;
+    drop();
+    reconnectAfter(tr("Нет связи с сервером"), RETRY_MS);
+  }
   document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('online', onOnline);
+  window.addEventListener('offline', onOffline);
   scroller?.addEventListener('scroll', markRead, { passive: true });
 
   setRunning(false);
@@ -2163,6 +2227,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       commands.unmount();
       stateRequest?.abort();
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
       nav.unmount();
       scroller.removeEventListener('scroll', trackScroll);
       tailObserver.disconnect();
@@ -2173,6 +2239,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       if (!sending) drop();      // «Отправить» оборвёт поток сам, сняв черновик принятого хода
       else metrics.pause();
       clearTimeout(retry);
+      clearTimeout(historyRetry);
+      clearTimeout(stateRetry);
       clearTimeout(paintTimer);
       clearTimeout(claimTimer);
     },

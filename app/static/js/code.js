@@ -340,7 +340,7 @@ function chatsOf(p, fresh = false, passive = false) {
             if (!p.complete) shownStatus.textContent = partial;
             else if (shownStatus.textContent === partial) shownStatus.textContent = '';
           }
-          if (!p.complete) refreshAfterFailure();
+          if (!p.complete && !passive) refreshAfterFailure();
           const key = cacheKey(p);
           chatLists.delete(key);
           // При возвращении метки активности ждут свежего ответа компьютера.
@@ -355,7 +355,7 @@ function chatsOf(p, fresh = false, passive = false) {
     p.listing = promise;
     promise.catch((err) => {
       if (p.listing === promise) p.listing = null;
-      if (proj === p) refreshAfterFailure(err);
+      if (proj === p && !passive) refreshAfterFailure(err);
     }).finally(() => { if (!p.listing || p.listing === promise) p.listingPending = false; });
   }
   return p.listing;
@@ -401,10 +401,10 @@ function ensurePoll() {
     if (!polling(p)) return;
     try {
       await Promise.all([p.repo.refresh(true, true), ...(tabsOf(p.aid, p.pid).tabs.length ? [chatsOf(p, true, true)] : [])]);
-      ensurePoll();
-    } catch {
-      // закрыт, не на связи — опрос до следующего действия; скажет о нём показанный чат
+    } catch (err) {
+      if (err.code === 'closed' || err.code === 'offline') return; // скажет о нём показанный чат
     }
+    if (proj === p) ensurePoll();
   }, IDLE_POLL_SEC * (p.items.some((row) => row.running || row.asking) ? 1000 : 3000));
 }
 
@@ -749,7 +749,11 @@ async function chat(mine, p, id, agent, section, status) {
     verifyWith: p.readonly ? null : (engine, text, skill) =>
       verifyWith(p, engine, text, skill, () => proj === p && mine === gen),
     separateCopy: p.worktrees && !p.readonly ? (text) => separateCopy(p, row?.engine || 'claude', text) : null,
-    onReady: () => { if (mine === gen && proj === p) p.bar?.restoreFocus(id); },
+    onReady: () => {
+      if (mine !== gen || proj !== p) return;
+      p.bar?.restoreFocus(id);
+      ensurePoll();
+    },
     verify: cached ? listing.then(() => {
       const current = p.info.get(id);
       if (current && (current.engine || 'claude') !== (row?.engine || 'claude')) {
