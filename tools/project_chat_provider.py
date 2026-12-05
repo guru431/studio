@@ -591,18 +591,20 @@ class Binding:
             self.session.close()
 
 
+BUILTIN_ADAPTERS = {
+    "openai": OpenAI,
+    "openai-stream": OpenAIStream,
+    "messages": AnthropicMessages,
+    "responses": Responses,
+    "completions": TextCompletions,
+    "ollama": Ollama,
+    "mcp": MCP,
+}
+
+
 def load_adapter(name, http):
-    builtin = {
-        "openai": OpenAI,
-        "openai-stream": OpenAIStream,
-        "messages": AnthropicMessages,
-        "responses": Responses,
-        "completions": TextCompletions,
-        "ollama": Ollama,
-        "mcp": MCP,
-    }
-    if name in builtin:
-        return builtin[name](http)
+    if name in BUILTIN_ADAPTERS:
+        return BUILTIN_ADAPTERS[name](http)
     if str(name).endswith(".json"):
         return Binding(http, json.loads(Path(name).read_text(encoding="utf-8-sig")))
     spec = importlib.util.spec_from_file_location(

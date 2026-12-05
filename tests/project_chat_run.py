@@ -1,4 +1,5 @@
 """Drive the ordinary project chat. Evidence is scoped to the new synthetic project."""
+import hashlib
 import json
 import re
 import threading
@@ -35,6 +36,8 @@ class Report:
         self.gaps = {}
         self.stage = ""
         self.ended_streams = set()
+        self.turn_signals = {}
+        self.active_streams = set()
         self.trace = (path / "events.jsonl").open("a", encoding="utf-8", buffering=1)
         self.event("settings", **settings)
         self.save_result(False)
@@ -238,6 +241,8 @@ class Report:
         async def capture(task, *args, **kwargs):
             source = events(task, *args, **kwargs)
             stage = self.stages.get(task.chat_id, self.stage)
+            signal = self.turn_signals.get(task.chat_id)
+            self.active_streams.add(task.chat_id)
             try:
                 async for wire in source:
                     if wire.startswith("event: "):
@@ -247,8 +252,13 @@ class Report:
                         self.event("sse", stage=stage, chat=task.chat_id, kind=kind, data=visible)
                         if kind == "done" and data.get("status") == "done":
                             self.ended_streams.add((task.chat_id, stage))
+                        if signal is not None and kind in ("done", "error", "pending", "closed"):
+                            signal.set()
                     yield wire
             finally:
+                self.active_streams.discard(task.chat_id)
+                if signal is not None:
+                    signal.set()
                 await source.aclose()
 
         return capture
@@ -313,6 +323,7 @@ class Dialog:
     def __init__(self, page, report, chat_id, case=None):
         self.page, self.report = page, report
         self.id = chat_id
+        self.turn_signal = report.turn_signals.setdefault(chat_id, threading.Event())
         self.base = "/api/chats/" + chat_id
         self.count = 0
         self.summary = None
@@ -359,6 +370,7 @@ class Dialog:
         until = time.monotonic() + timeout
         observed, questions, answered = None, [], set()
         while time.monotonic() < until:
+            self.turn_signal.clear()
             state = api(page, "GET", self.base)
             messages = state["messages"]
             notice = page.locator("#chat-error").inner_text()
@@ -425,7 +437,12 @@ class Dialog:
                     if state["summary"] != self.summary:
                         self.capture_summary(stage, state["summary"])
                     return msg, "\n".join([*questions, msg["content"]])
-            page.wait_for_timeout(350 if self.report.settings["mode"] == "reference" else 1500)
+            # The browser and the server continue independently. A real SSE event wakes the driver;
+            # the ordinary history API remains authoritative, including after a lost stream or reload.
+            interval = 0.35 if self.report.settings["mode"] == "reference" else 1.5
+            if self.id in self.report.active_streams:
+                interval = 5
+            self.turn_signal.wait(max(0, min(interval, until - time.monotonic())))
         raise TimeoutError(f"{stage}: no completed turn within {timeout} seconds")
 
     def capture_summary(self, stage, summary):
@@ -695,7 +712,9 @@ def downloads(
                 link.click()
             path = report.path / name
             downloading.value.save_as(path)
-            failures = validate(name, path.read_bytes())
+            data = path.read_bytes()
+            report.settings.setdefault("download_hashes", {})[name] = hashlib.sha256(data).hexdigest()
+            failures = validate(name, data)
             report.check("content/" + name, not failures, failures)
     page.set_viewport_size({"width": 360, "height": 780})
     expect(page.locator("#chat-input")).to_be_visible()

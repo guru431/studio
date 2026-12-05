@@ -234,7 +234,9 @@ def test_incomplete_or_unrequested_provider_artifacts_never_become_files():
     inner = "```tsv\nplan.tsv\nsku\tprice\n```"
     assert artifacts(inner) == {}
     assert artifacts(inner + "\n```jsonl\naudit.jsonl\n{}\n```") == {
-        "plan.tsv": b"sku\tprice\n", "audit.jsonl": b"{}\n"}
+        "plan.tsv": b"sku\tprice\n",
+        "audit.jsonl": b"{}\n",
+    }
     assert artifacts('~~~studio file="audit.jsonl"\n{}\n~~~\n```plan.tsv\na\tb\n```') == {
         "audit.jsonl": b"{}\n",
         "plan.tsv": b"a\tb\n",
@@ -284,6 +286,84 @@ def test_resume_preserves_completed_cells_and_retries_only_requested_failures(tm
     monkeypatch.setenv("TEST_MATRIX_URL", "http://127.0.0.1:8001/v1")
     _, jobs = matrix.plan_matrix(*args, previous=before, retry=False)
     assert len(jobs["fourth"]) == 2
+
+
+def test_targeted_resume_keeps_provider_evidence_when_only_studio_changes(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    endpoint = dict(
+        server="lab",
+        transport="api",
+        url_env="QA_ENDPOINT",
+        auth="bearer",
+        token_env="QA_TOKEN",
+        models=["local"],
+    )
+    entries = matrix.inventory(
+        [
+            dict(endpoint, id="ui"),
+            dict(endpoint, id="wire", layer="provider"),
+            dict(endpoint, id="other", cases=["rooms"]),
+        ]
+    )
+    monkeypatch.setenv("QA_ENDPOINT", "http://localhost:9000")
+    monkeypatch.setenv("QA_TOKEN", "test-token")
+    seen = []
+
+    def discover(entry, *args):
+        seen.append(entry["id"])
+        return {"local": 16384}
+
+    monkeypatch.setattr(matrix, "discover", discover)
+    args = (entries, ["stock"], tmp_path, {"lab": False}, ["boundary"])
+    first, _ = matrix.plan_matrix(*args)
+    assert seen == ["ui", "wire"]
+    for cell in first:
+        cell.update(report=cell["endpoint"] + ".html", status="pass")
+        (tmp_path / cell["report"]).write_text("completed")
+    changed = {matrix.ROOT / "app/chat.py"}
+    original = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda p: original(p) + (b"# changed" if p in changed else b""))
+    _, jobs = matrix.plan_matrix(*args, previous=first)
+    assert [job[0]["endpoint"] for job in jobs["lab"]] == ["ui"]
+    changed.add(matrix.ROOT / "tools/project_chat_provider.py")
+    _, jobs = matrix.plan_matrix(*args, previous=first)
+    assert {job[0]["endpoint"] for job in jobs["lab"]} == {"ui", "wire"}
+
+
+def test_offline_file_grade_requires_matching_corpus_and_checks_download_evidence(tmp_path):
+    import hashlib
+    from project_chat_cases import build, corpus_digest
+    from tools.project_chat_regrade import regrade
+
+    case = build("stock", 41, 6, 80)
+    data = json.dumps(case.metadata).encode()
+    (tmp_path / "manifest.json").write_bytes(data)
+    original = dict(
+        case="stock",
+        seed=41,
+        batches=6,
+        records=80,
+        finished=True,
+        completed=True,
+        outcome="fail",
+        corpus_digest=corpus_digest(case),
+        checks={
+            "download/manifest.json": True,
+            "content/manifest.json": True,
+            "download/result.csv": True,
+            "download/handover.md": False,
+        },
+    )
+    record = tmp_path / "result.json"
+    original["download_hashes"] = {"manifest.json": hashlib.sha256(data).hexdigest()}
+    row = regrade(record, original)
+    assert row["original_outcome"] == "fail" and row["files"]["manifest.json"]["passed"]
+    assert row["files"]["result.csv"]["unverified"] == "downloaded bytes unavailable"
+    assert row["files"]["handover.md"]["unverified"] == "not downloaded"
+    (tmp_path / "manifest.json").write_bytes(b"{}")
+    assert regrade(record, original)["files"]["manifest.json"]["unverified"] == "download hash changed"
+    assert "unverified" in regrade(record, dict(original, seed=97))
 
 
 def test_custom_service_suite_can_test_a_non_chat_operation_without_catalog(tmp_path, monkeypatch):
