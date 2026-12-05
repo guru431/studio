@@ -106,13 +106,13 @@ def test_agent_turn_metrics_show_estimated_speed_and_reported_usage(browser, liv
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
             *code_send("Задание"),
-            ("wait", f"{full} === '35 т/с · Токены: 2 376 270 (50 240 220) · Возраст кэш: —'"),
+            ("wait", f"{full} === '35 т/с · Токены: 2 376 270 (50 240 220) · Таймер кэша: —'"),
             ("eval", "title", f"{metrics}.title.replace(/\\s/g, ' ').split(' Средняя')[0]"),
             ("eval", "right", f"""(() => {{ const node = {metrics}, range = document.createRange();
               range.selectNodeContents(node);
               return Math.abs(range.getBoundingClientRect().right - node.getBoundingClientRect().right) < 2; }})()"""),
             ("eval", "fits", NO_OVERFLOW), ("click", ".code-ask-yes"),
-            ("wait", f"{full} === '20 т/с · Токены: 2 376 270 (50 240 220) · Возраст кэш: —'")], width=320, mobile=True)
+            ("wait", f"{full} === '20 т/с · Токены: 2 376 270 (50 240 220) · Таймер кэша: —'")], width=320, mobile=True)
     finally:
         sb.stop()
     assert not r.get("failed") and r["values"]["fits"] and r["values"]["right"], r

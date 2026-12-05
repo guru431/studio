@@ -47,7 +47,7 @@ def test_status_bar_shows_stages_and_fits(browser, live, width, lang):
     live.gw.chat_script = [{"text": live.gw.chat_reply, "usage": {"prompt_tokens": 100, "completion_tokens": 5}}]
     metrics = "document.querySelector('#chat-turn-metrics')"
     rate = 'tok/s' if lang == 'en' else 'т/с'
-    counted = 'Tokens: 105 (105) · Cache age: —' if lang == 'en' else 'Токены: 105 (105) · Возраст кэш: —'
+    counted = 'Tokens: 105 (105) · Cache timer: —' if lang == 'en' else 'Токены: 105 (105) · Таймер кэша: —'
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), *go("settings"),
             ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(mobile),
@@ -122,7 +122,7 @@ def test_full_english_status_at_320_keeps_parts_live_in_the_agent_order(browser,
     v = r["values"]
     assert {"Parts: 0 of 1", "Conversation files: 2", "Statistics", "Tool calls: 1"} <= set(v["labels"])
     assert v["order"] == ["chat-parts", "chat-tools", "chat-sources", "chat-files-open", "ctx-meter", "chat-stats-open"]
-    assert v["tokens"] == "Tokens: 10 (38) · Cache age: —"
+    assert v["tokens"] == "Tokens: 10 (38) · Cache timer: —"
     assert any(label and label.startswith("Context ~25%") for label in v["labels"])
     assert v["fit"] and v["result"] == "Here is the result"
     assert not problems(r), problems(r)
@@ -266,7 +266,7 @@ def test_context_window_numbers_buttons_and_no_data(browser, live, width):
             ("eval", "under", f"{LAST_ANSWER}.querySelector('.msg-model').textContent"),
             ("wait", "!document.querySelector('#chat-cache, #chat-cache-dialog')"),
             ("wait", "document.querySelector('#chat-turn-metrics').textContent.replace(/\\s/g, ' ') === "
-                     "'39 т/с · Токены: 1 483 000 (1 483 000) · Возраст кэш: —'"),
+                     "'39 т/с · Токены: 1 483 000 (1 483 000) · Таймер кэша: —'"),
             ("wait", "document.querySelector('#chat-sources .code-changed-count').textContent === '3'"),
             ("click", "#chat-sources"), ("wait", is_open('#chat-sources-dialog')),
             ("eval", "sources", "[...document.querySelectorAll('#chat-sources-dialog li')].map(li => li.firstChild.textContent)"),
@@ -549,7 +549,7 @@ def test_direct_answer_reports_usage_and_survives_a_gateway_without_it(browser, 
             ("wait", "document.querySelector('#model-chip').textContent.includes('cloud-chat')"),
             ("type", "#chat-input", "Первый"), ("press", "Enter"),
             ("wait", ANSWERED), ("eval", "saved", SAVED_NUMBERS),
-            ("wait", "document.querySelector('#chat-turn-metrics').textContent.endsWith('Токены: 17 (17) · Возраст кэш: —')")])
+            ("wait", "document.querySelector('#chat-turn-metrics').textContent.endsWith('Токены: 17 (17) · Таймер кэша: —')")])
         assert not r.get("failed"), r
         assert live.cloud.chat_requests[-1]["stream_options"] == {"include_usage": True}
         live.cloud.reject_usage = True

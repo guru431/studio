@@ -338,7 +338,8 @@ def test_project_summaries_sort_refresh_and_stay_visible_while_scrolling(browser
     assert values["initial-unpushed"] == pid("delta")
     assert values["before"][1] and values["after"][1]
     assert abs(values["before"][0] - values["after"][0]) < 1
-    assert "(П: 1 · И: 0)" in values["counts"] and "Git: 0 ↑0" in values["counts"]
+    assert "(П: 1 · И: 0)" in values["counts"]
+    assert " · Git: 0 ↑0 · GitHub ↓3 · cld ↓2" in values["counts"]
     assert values["twoLines"], values
     assert values["compactControls"], values
     assert [entry[:2] for entry in values["github"]] == [

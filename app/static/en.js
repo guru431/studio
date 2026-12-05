@@ -1689,7 +1689,7 @@ globalThis.StudioEnglish = Object.freeze({
   "{0} т/с": "{0} tok/s",
   "{0}к": "{0}k",
   "Токены: {0} ({1})": "Tokens: {0} ({1})",
-  "Возраст кэш: {0}": "Cache age: {0}",
+  "Таймер кэша: {0}": "Cache timer: {0}",
   "Кэш: время не сообщается": "Cache time is unavailable",
   "Скорость поступления видимого текста. Токены ответа (сессии).": "Visible text delivery speed. Response tokens (session tokens).",
   "Средняя скорость по выходным токенам. Токены ответа (сессии).": "Average output token rate. Response tokens (session tokens).",
