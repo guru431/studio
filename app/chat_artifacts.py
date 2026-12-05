@@ -15,14 +15,21 @@ SVG = re.compile(r"\s*(?:<\?xml[^?]*\?>\s*)?<svg\b[^>]*(?:/>|>.*?</svg\s*>)\s*\Z
 BINARY = {".pdf", ".docx", ".xlsx", ".pptx", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp3", ".mp4", ".zip"}
 
 
-def _named(info):
+def _named(info, requested):
     words = info.split(maxsplit=1)
-    if len(words) != 2:
+    if not words:
         return None
-    name = words[1].removeprefix("filename=").strip().strip('"\'')
-    if (not name.startswith(".") and FILENAME.fullmatch(name)
-            and name[name.rfind("."):].lower() not in BINARY):
-        return name
+    label = words[-1]
+    key, sep, value = label.partition("=")
+    explicit = bool(sep) and key in ("file", "filename")
+    name = (value if explicit else label).strip().strip('"\'')
+    if name.startswith(".") or not FILENAME.fullmatch(name) or name[name.rfind("."):].lower() in BINARY:
+        return None
+    if len(words) == 1 and not explicit:
+        # A bare dotted language tag can describe a snippet. Materialize it only when requested.
+        if not re.search(r"(?<![\w./\\-])" + re.escape(name) + r"(?![\w-]|\.\w)", requested):
+            return None
+    return name
 
 
 def _web_kind(text):
@@ -32,7 +39,7 @@ def _web_kind(text):
         return "svg"
 
 
-def collect(answer):
+def collect(answer, requested=""):
     """Only completed, named file blocks or complete web documents are materialized. Ordinary snippets stay in chat."""
     answer = answer.replace("\r\n", "\n").replace("\r", "\n")
     lines = answer.split("\n")
@@ -51,7 +58,7 @@ def collect(answer):
             _, end = token.map
             closing = lines[end - 1].strip()
             if closing.startswith(token.markup) and not closing.strip(token.markup[0]):
-                fences.append((_named(token.info.strip()), token.content))
+                fences.append((_named(token.info.strip(), requested), token.content))
     rendered = {}
     for name, content in fences:
         if not content.strip():
