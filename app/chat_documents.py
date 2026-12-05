@@ -37,12 +37,17 @@ FORMAT_INTENT = re.compile(r"\b(?:сделай(?:те)?|создай(?:те)?|п
 FORMAT_DENIAL = re.compile(r"\b(?:без|without|не\s+(?:надо|нужен|нужна|делай|создавай|сохраняй))\b", re.I)
 
 
-def requested_formats(task) -> set[str]:
+def _request_text(task):
     text = getattr(task, "user_text", "")
     if user_mid := getattr(task, "user_message_id", None):
         row = state.DB.execute("SELECT content FROM messages WHERE id = ? AND chat_id = ? AND role = 'user'",
                                (user_mid, task.chat_id)).fetchone()
         text = row[0] if row else ""
+    return text
+
+
+def requested_formats(task) -> set[str]:
+    text = _request_text(task)
     found = set()
     for line in text.splitlines():
         candidate = line.strip(" `.!?")
@@ -56,10 +61,32 @@ def requested_formats(task) -> set[str]:
     return found
 
 
+_EXPLICIT_NAME = re.compile(
+    r"\b(?:имя файла|назови файл|под именем|сохрани как|filename|save as|file named)\s*[:=]?\s*"
+    r'(?:«([^«»\r\n]+)»|"([^"\r\n]+)"|`([^`\r\n]+)`|([\w-]+(?:\.[\w-]+)*\.(?:docx|pdf)))'
+    r'(?=$|[\s,;!?)]|\.(?=\s|$))', re.I)
+
+
+def _requested_names(text):
+    names = {}
+    for match in _EXPLICIT_NAME.finditer(text):
+        if re.search(r"\b(?:не|not|never|don't)\s+$", text[:match.start()], re.I):
+            continue
+        name = next(v for v in match.groups() if v is not None)
+        stem, sep, ext = name.rpartition(".")
+        if (sep and ext.lower() in MIMES and stem.strip(" .") == stem and stem
+                and len(stem) <= 120 and not INVALID_NAME.search(name) and not INVALID_XML.search(name)
+                and len(re.findall(r"\." + ext + r"\b", text, re.I)) == 1):
+            names[ext.lower()] = stem
+    return names
+
+
 class DocumentIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    filename: str = Field(min_length=1, max_length=120, description="Имя документа без расширения.")
-    formats: list[Literal["docx", "pdf"]] = Field(min_length=1, max_length=2)
+    filename: str = Field(min_length=1, max_length=120,
+                          description="Точное имя файла, заданное пользователем, без расширения. Сохрани его при исправлении.")
+    formats: list[Literal["docx", "pdf"]] = Field(min_length=1, max_length=2,
+        description="Все форматы этого документа, запрошенные в текущем сообщении. Для Word и PDF вместе передай оба.")
     markdown: str = Field(min_length=1, max_length=MAX_MARKDOWN,
                           description="Полный текст документа с заголовками, списками, таблицами и ссылками.")
 
@@ -198,17 +225,24 @@ async def create(task, arguments: str) -> dict:
             return step | {"error": FORMAT_REQUIRED}
         name = INVALID_NAME.sub("_", INVALID_XML.sub("_", body.filename)).strip(" .")
         name = re.sub(r"\.(docx|pdf)$", "", name, flags=re.IGNORECASE).strip(" .") or "Документ"
+        requested_names = _requested_names(_request_text(task))
+        missing = requested.difference(formats)
+        if missing:
+            existing = state.DB.execute("SELECT name FROM attachments WHERE user_id=? AND message_id=? AND kind='document'",
+                                        (task.user_id, task.message_id))
+            missing.difference_update(r[0].rpartition(".")[2].lower() for r in existing)
         if ready_attachment_count(task.user_id, task.chat_id, task.message_id) + len(formats) > MAX_FILES:
             return step | {"error": "Достигнут предел файлов для одного ответа."}
         rendered = []
         for suffix in formats:
+            stem = requested_names.get(suffix, name)
             if suffix == "pdf":
                 async with pdf_slot(task.user_id):
                     pdf = await asyncio.to_thread(_safe_html, markdown)
                     data = await render_pdf_async(pdf)
             else:
-                data = await asyncio.to_thread(docx_bytes, markdown, name)
-            rendered.append((f"{name}.{suffix}", MIMES[suffix], data))
+                data = await asyncio.to_thread(docx_bytes, markdown, stem)
+            rendered.append((f"{stem}.{suffix}", MIMES[suffix], data))
         names = await store_attachments(task.user_id, task.chat_id, task.message_id, rendered, limit=MAX_FILES)
     except HTTPException as error:
         message = error.detail.get("message") if isinstance(error.detail, dict) else None
@@ -217,4 +251,7 @@ async def create(task, arguments: str) -> dict:
         return step | {"error": "Нужны имя, формат docx и/или pdf и непустой текст Markdown. В таблице не более 20 столбцов."}
     except (OSError, sqlite3.Error, media.StorageError):
         return step | {"error": "Не удалось сохранить документ в хранилище Studio."}
-    return step | {"documents": len(names), "text": "Под ответом доступны вложения: " + ", ".join(names)}
+    text = "Под ответом доступны вложения: " + ", ".join(names)
+    if missing:
+        text += ". Для завершения запроса подготовь ещё: " + ", ".join(sorted(missing))
+    return step | {"documents": len(names), "text": text}

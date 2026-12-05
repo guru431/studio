@@ -145,9 +145,9 @@ def test_turn_without_a_known_window_skips_tool_descriptions(studio, monkeypatch
     cid = new_chat(studio, connection_id=gw, model="gemma4-abl")
     asked, real = [], chat._turn_specs
 
-    async def spy(uid, row, conn, model, user_text=""):
+    async def spy(uid, row, conn, model, user_text="", attachments=()):
         asked.append(model)
-        return await real(uid, row, conn, model, user_text)
+        return await real(uid, row, conn, model, user_text, attachments)
     monkeypatch.setattr(chat, "_turn_specs", spy)
     assert limit_of(studio, cid) is None
     asked.clear()                                                          # оценка (`/estimate`) зовёт всегда

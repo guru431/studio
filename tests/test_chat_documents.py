@@ -62,6 +62,17 @@ def test_model_creates_word_and_pdf_attachments_without_mcp(studio, monkeypatch)
     assert all(studio.c.get(item["url"]).status_code == 404 for item in files)
 
 
+def test_explicit_download_name_wins_and_the_model_is_told_which_format_is_missing(studio):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    studio.gw.chat_script = [{"tool_calls": [call("create_document", filename="Draft", formats=["docx"],
+                                                 markdown=MARKDOWN)]}, ["done"]]
+    assert sse(turn(studio, cid, "Создай Word и PDF. Имя файла: «Итог месяца.docx»."))[-1][0] == "done"
+    assert [a["name"] for a in messages(studio, cid)[-1]["attachments"]] == ["Итог месяца.docx"]
+    tool_text = next(m["content"] for m in studio.gw.chat_requests[-1]["messages"] if m["role"] == "tool")
+    assert "Итог месяца.docx" in tool_text and "подготовь ещё: pdf" in tool_text
+
+
 def test_document_creation_refuses_protected_history_and_leaves_no_files(studio):
     add_gateway(studio)
     cid = new_chat(studio)

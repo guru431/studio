@@ -308,14 +308,35 @@ def _reason(response: httpx.Response) -> str:
     return message(response) or f"код {response.status_code}"
 
 
+def deployment_failure(response: httpx.Response) -> bool:
+    """Distinguish an explicit backend failure from the slot gate's retryable 503."""
+    body = json_body(response)
+    error = body.get("error")
+    if not isinstance(error, dict):
+        return False
+    labels = {v.lower() for k in ("type", "code") if isinstance(v := error.get(k), str)}
+    reason = (message(response, body=body) or "").lower()
+    if labels & {"slot_busy", "queue_full", "gpu_busy"} or any(
+            word in reason for word in ("slot busy", "slot is busy", "gpu busy", "gpu is busy", "queue full",
+                                        "карта занята", "слот занят", "очередь заполнена")):
+        return False
+    return bool(labels & {"internal_server_error", "apiconnectionerror", "api_connection_error",
+                          "all_deployments_in_cooldown"} or "litellm.apiconnectionerror" in reason)
+
+
 #: где правят ключ подключения (раздела «Профиль» больше нет)
 KEY_PLACE = "«Настройки» → раздел → «⋯» у подключения → «Изменить»"
+DEPLOYMENT_DOWN = "служба модели временно недоступна"
 
 
 def gateway_error(response: httpx.Response, conn) -> str:
     """Отказ сервиса словами. Шлюз студии (srvllm, s06) — словами шлюза и карты; облако и прочие
     OpenAI-совместимые (и Cleaner) — «сервис «имя» …»: карты у них нет."""
     code = response.status_code
+    if code in (429, 503) and deployment_failure(response):
+        words = f"{DEPLOYMENT_DOWN} ({code})"
+        return (words + " — обратитесь к администратору" if conn.shared and conn.user_id is not None
+                else f"{words}: {_reason(response)}")
     if conn.shared and conn.user_id is not None:
         return f"общее подключение «{conn.name}» ответило HTTP {code} — обратитесь к администратору"
     if code == 401:

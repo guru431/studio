@@ -39,6 +39,21 @@ BROWSERS = (
 CHROMIUM_ARGS = ["--disable-features=AutofillAiWalletPrivatePasses"]
 
 
+def document_errors(page):
+    """Capture uncaught page JS errors and rejected promises, including across reloads."""
+    errors = []
+    marker = 'studio-test-uncaught: '
+    page.on('console', lambda message: errors.append(message.text)
+            if message.type == 'error' and message.text.startswith(marker) else None)
+    page.add_init_script("""addEventListener('error', event => {
+        if (event.error || event.message) console.error('studio-test-uncaught: ' + String(event.error?.stack || event.message));
+    });
+    addEventListener('unhandledrejection', event => {
+        console.error('studio-test-uncaught: ' + String(event.reason?.stack || event.reason));
+    });""")
+    return errors
+
+
 @contextmanager
 def run_playwright(pw):
     """Use the test loop's Windows I/O recovery for the synchronous driver as well."""

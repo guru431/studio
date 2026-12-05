@@ -336,12 +336,19 @@ def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), re
     for relative in (
         "app/chat.py",
         "app/chat_artifacts.py",
+        "app/chat_file_labels.py",
+        "app/chat_handoff.py",
+        "app/chat_tables.py",
+        "app/chat_tools.py",
+        "app/upstream.py",
+        "app/chat_documents.py",
         "app/chat_system.py",
         "app/chat_exports.py",
         "deploy/chromium-offline.sh",
         "app/chat_pending.py",
         "app/chat_continue.py",
         "app/static/js/chat.js",
+        "app/static/js/menu.js",
         "app/mcp_sections.py",
         "tests/project_chat_cases.py",
         "tests/project_chat_challenges.py",
@@ -355,6 +362,7 @@ def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), re
         source.update(relative.encode())
         source.update(data)
         if relative in (
+            "app/chat_file_labels.py",
             "tests/project_chat_cases.py",
             "tests/project_chat_challenges.py",
             "tools/project_chat_provider.py",

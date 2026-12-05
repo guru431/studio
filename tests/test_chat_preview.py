@@ -178,6 +178,29 @@ def test_repeated_first_line_filename_convention_preserves_explicit_file_content
     assert chat_artifacts.collect(explicit + "\n" + first + "\n" + second, requested)[0][2] == b"plan.tsv\noriginal\n"
 
 
+def test_requested_wrapped_files_are_downloadable_with_their_literal_contents(studio):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    studio.gw.chat_reply = ['<file name="plan.tsv">\nname\tqty\nAtlas\t23\n</file>\n\n'
+                            '<studio:block name="audit.jsonl" format="jsonl">\n{"amount":23}\n</studio:block>']
+    assert sse(turn(studio, cid, "Приложи plan.tsv и audit.jsonl."))[-1][0] == "done"
+    saved = {item["name"]: item for item in messages(studio, cid)[-1]["attachments"]}
+    assert set(saved) == {"plan.tsv", "audit.jsonl"}
+    for name, body in (("plan.tsv", b"name\tqty\nAtlas\t23\n"), ("audit.jsonl", b'{"amount":23}\n')):
+        got = studio.c.get(f"/api/media/{saved[name]['media_id']}", params={"download": "1"})
+        assert got.status_code == 200 and got.content == body
+
+
+def test_wrappers_require_a_complete_delivery_of_requested_text_files():
+    known = '<file name="plan.tsv">\nA\t3\n</file>'
+    assert chat_artifacts.collect(known, "plan.tsv") == [("plan.tsv", "text/plain", b"A\t3\n")]
+    assert chat_artifacts.collect(known, "another.tsv") == []
+    assert chat_artifacts.collect(known + '\n<file name="audit.jsonl">\n{}', "plan.tsv audit.jsonl") == []
+    assert chat_artifacts.collect(known.replace("plan.tsv", "../plan.tsv"), "../plan.tsv") == []
+    assert chat_artifacts.collect(known.replace("plan.tsv", "plan.pdf"), "plan.pdf") == []
+    assert chat_artifacts.collect('Example:\n' + known, "plan.tsv") == []
+
+
 def test_project_search_locates_an_office_file_and_previews_all_pages(studio, monkeypatch):
     document = PdfWriter()
     document.add_blank_page(width=320, height=480)

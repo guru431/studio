@@ -6,6 +6,7 @@ Cleaner (`chat.StreamTask._read_model`). Спека 2026-11-21-studio-source-cap
 - `todo_write` (п. 18): видимый план многошаговой работы — `messages.todo` ответа и событие SSE `todo`;
 - `memory_save` / `memory_forget` (п. 18): личная память (`memory`), только при `users.memory_on`;
 - `knowledge_search` (п. 15): поиск по базам знаний и большим вложениям диалога (`knowledge`);
+- `sum_table`: точные суммы по видимому CSV/TSV с указанными моделью фильтрами и группами;
 - `run_part` (спека 2026-11-25-studio-skills-status-local-models, п. 7): часть задачи отдельным запросом — исполняет
   `chat_parts.run` (сюда — только описание, счёт и отказы: `chat_parts` импортирует этот модуль).
 
@@ -18,6 +19,7 @@ from fastapi import HTTPException
 import chat_documents
 import chat_pending
 import chat_projects
+import chat_tables
 import knowledge
 import memory
 import state
@@ -103,7 +105,7 @@ PART_ROUNDS = 8                  # кругов инструментов вну�
 PART_TITLE_MAX = 200
 PART_TASK_MAX = 20_000
 #: внутри части не предлагаются и отказываются словами NOT_IN_PART: вложенные части, план, вопрос, запись в память
-PART_EXCLUDED = {"run_part", "todo_write", "ask_user", "memory_save", "create_document"}
+PART_EXCLUDED = {"run_part", "todo_write", "ask_user", "memory_save", "create_document", "sum_table"}
 NOT_IN_PART = "этот инструмент недоступен внутри части"
 #: шаг части без итога и ошибки (ответ прервался, пока часть шла) — модели в следующих ходах
 PART_CUT = "часть не закончилась — итога нет"
@@ -125,6 +127,7 @@ KIND_OF: dict[str, str] = {"ask_user": "ask", "todo_write": "todo", "memory_save
                            "knowledge_search": "knowledge"}
 KIND_OF["run_part"] = "part"
 KIND_OF["create_document"] = "document"
+KIND_OF["sum_table"] = "table"
 NAMES: set[str] = set(KIND_OF)
 KINDS: set[str] = set(KIND_OF.values())          # виды их шагов в `messages.tools`
 
@@ -143,6 +146,8 @@ def specs(task) -> list[dict]:
     вложения (`knowledge.offered`), `run_part` — последним, пока последний навык диалога «по частям» (`parts_offered`)."""
     scope = chat_projects.scope(task.user_id, task.chat_id)
     tools = [ASK_USER, TODO_WRITE]
+    if chat_tables.offered(task):
+        tools.append(chat_tables.SPEC)
     if not getattr(task, "protected", False) and chat_documents.requested_formats(task):
         tools.append(chat_documents.SPEC)
     if memory.enabled(task.user_id, scope):
@@ -311,6 +316,8 @@ async def call(task, call) -> dict:
         return await _knowledge(task, call)
     if call.name == "create_document":
         return await chat_documents.create(task, call.arguments)
+    if call.name == "sum_table":
+        return chat_tables.call(task, _args(call.arguments) or {})
     view = _ask_view(call.arguments)
     if view is None:
         return {"kind": "ask", "error": BAD_ARGS}

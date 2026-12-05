@@ -2,6 +2,7 @@
 import httpx
 import pytest
 
+from browser import document_errors
 from fake_bridge import pid
 from test_codex import CATALOG
 from test_ui_browser import CODE_CHAT_A, code_free_machine, code_online, code_session, live
@@ -35,21 +36,15 @@ def test_cache_countdown_survives_reload_and_handles_unknown_data(focus_browser,
             context.add_init_script(f"Date.now = () => Number(sessionStorage.getItem('cache-test-now') || '{NOW * 1000}');")
             page = context.new_page()
             page.set_default_timeout(10000)
-            errors = []
-            reloading = False
-            def page_error(error):
-                # WebKit иногда сообщает об отменённом SSE старого документа во время reload.
-                if not (reloading and focus_browser.browser_type.name == "webkit"
-                        and f"/chats/{CODE_CHAT_A}/live" in str(error)
-                        and str(error).endswith(" due to access control checks.")):
-                    errors.append(str(error))
-            page.on("pageerror", page_error)
+            if focus_browser.browser_type.name == "webkit":
+                errors = document_errors(page)
+            else:
+                errors = []
+                page.on("pageerror", lambda exc: errors.append(str(exc)))
+
             def reload_chat():
-                nonlocal reloading
-                reloading = True
                 page.reload()
                 pw.expect(page.locator("#code-chat")).to_have_attribute("data-loaded", "1")
-                reloading = False
             page.goto(live.url + f"/#/code/{aid}/{pid('alpha')}/{CODE_CHAT_A}")
             pw.expect(page.locator("#code-chat")).to_have_attribute("data-loaded", "1")
             timer = page.locator("#code-turn-metrics")

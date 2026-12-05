@@ -215,6 +215,18 @@ def test_large_mcp_summary_respects_both_schema_and_context_without_losing_sourc
     assert rejected.value.status_code == 413
 
 
+def test_mcp_keeps_the_complete_small_source_table_after_manual_compaction(studio):
+    cid, _, calls = setup_chat(studio, 32768)
+    source = "store,status,units\nEast,accepted,13\nEast,draft,70"
+    aid = attach(studio, "ledger.csv", source.encode())["id"]
+    sse(turn(studio, cid, "Read the attached ledger.", attachment_ids=[aid]))
+    sse(turn(studio, cid, "Plan the delivery."))
+    assert studio.c.post(f"/api/chats/{cid}/compact").status_code == 200
+    sse(turn(studio, cid, "Apply the revised reserve."))
+    actual = [args["messages"] for name, args in calls if name == "llm_ask"][-1]
+    assert any(source in m["content"] for m in actual if m["role"] == "user" and isinstance(m["content"], str))
+
+
 def test_mcp_text_part_splitting_preserves_image_order_and_rejects_part_overflow():
     image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}}
     old = [

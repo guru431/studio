@@ -23,8 +23,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "app"))
+from chat_file_labels import alternate_fence, wrapped_files
 from project_chat_challenges import NAMES, ORACLE_VERSION, build_challenge, check_download
-from project_chat_cases import CASES, build, check_file
+from project_chat_cases import CASES, build, check_file, only_code
 
 
 def advertised_window(model):
@@ -34,6 +36,11 @@ def advertised_window(model):
                 if type(fields.get(key)) is int and fields[key] > 0:
                     return fields[key]
     return None
+
+
+def request_ids(headers):
+    return {k: v for k in ("x-request-id", "request-id", "x-litellm-call-id", "x-correlation-id")
+            if (v := (headers or {}).get(k)) and re.fullmatch(r"[a-zA-Z0-9._:-]{1,128}", v)}
 
 
 class HTTP:
@@ -105,17 +112,12 @@ class HTTP:
         req = urllib.request.Request(base + path, raw, outgoing, method=method)
         try:
             with self.client.open(req, timeout=1800) as response:
-                ids = {
-                    k: v
-                    for k in ("x-request-id", "request-id", "x-litellm-call-id", "x-correlation-id")
-                    if (v := response.headers.get(k)) and re.fullmatch(r"[a-zA-Z0-9._:-]{1,128}", v)
-                }
                 self.record(
                     "http",
                     method=method,
                     path=path.partition("?")[0] or "(endpoint)",
                     status=response.status,
-                    request_ids=ids,
+                    request_ids=request_ids(response.headers),
                 )
                 yield response
         except urllib.error.HTTPError as exc:
@@ -138,7 +140,8 @@ class HTTP:
                 else {}
             )
             self.record(
-                "http", method=method, path=path.partition("?")[0] or "(endpoint)", status=code, error=fields
+                "http", method=method, path=path.partition("?")[0] or "(endpoint)", status=code,
+                error=fields, request_ids=request_ids(exc.headers)
             )
             raise RuntimeError(f"HTTP {code}") from None
 
@@ -639,9 +642,14 @@ def provider_adapter(name, url, token, ca, record, headers, stdio=None):
             link.close()
 
 
-def artifacts(text):
+def artifacts(text, wanted=None):
     # Each workload explicitly requests these names. Keep paths and unfinished examples out of the result.
-    wanted = {"plan.tsv", "audit.jsonl", "brief.html", "result.csv", "manifest.json", "handover.md"}
+    if wanted is None:
+        wanted = {"plan.tsv", "audit.jsonl", "brief.html", "result.csv", "manifest.json", "handover.md"}
+    requested = "\n".join(wanted)
+    wrapped = wrapped_files(text, requested, len(wanted), 2 << 20)
+    if wrapped is not None:
+        return {name: data for name, data in wrapped if name in wanted}
     found = {}
     first_lines = {}
     fields = []
@@ -674,6 +682,7 @@ def artifacts(text):
                     if caption.startswith(marker) and caption.endswith(marker):
                         caption = caption[len(marker) : -len(marker)].strip()
                 name = caption
+            name = alternate_fence(match[2].strip(), requested) or name
         elif line.strip():
             previous = line.strip()
     if len(first_lines) >= 2:
@@ -723,6 +732,7 @@ def exercise_provider(adapter, model, case, budget, directory, record):
         mentioned = re.findall(r"[KR]\d+-\d{6}-\d+", reply)
         checks[f"first-choice-{i}"] = bool(mentioned) and mentioned[0] == code
         checks[f"revision-{i}"] = set(mentioned) == {code}
+        checks[f"only-code-{i}"] = only_code(reply, code)
         if not legacy and i == (len(packets) + 1) // 2:
             turn("correction", case.correction + " Пересчитай план.")
     if legacy:
@@ -736,12 +746,14 @@ def exercise_provider(adapter, model, case, budget, directory, record):
     answer, ending, usage = adapter.ask(model, branch, budget)
     record("reply", stage="branch", content=answer, finish_reason=ending, usage=usage)
     checks["branch"] = branch_code in answer
-    files = artifacts(turn("delivery", case.deliver))
-    for name in (
+    checks["branch-only-code"] = only_code(answer, branch_code)
+    wanted = (
         ("result.csv", "manifest.json", "handover.md")
         if legacy
         else ("plan.tsv", "audit.jsonl", "brief.html")
-    ):
+    )
+    files = artifacts(turn("delivery", case.deliver), wanted)
+    for name in wanted:
         checks[name] = name in files and (
             not check_file(case, name, files[name]) if legacy else check_download(case, name, files[name])
         )
@@ -808,6 +820,7 @@ def context_probe(adapter, model, window, seed, budget, directory, record):
         checks["native-context-accepted"] = False
     text, _ = request("after-pressure", "Reply with FRESH-448 only.")
     checks["recovery"] = "FRESH-448" in text
+    checks["recovery-only-code"] = only_code(text, "FRESH-448")
     return checks
 
 
@@ -841,7 +854,7 @@ def builtin_case(adapter, cell, args, path, record):
         record("request", stage="recall", messages=messages)
         reply, ending, usage = adapter.ask(cell["model"], messages, args.max_output)
         record("reply", stage="recall", content=reply, finish_reason=ending, usage=usage)
-        checks = {"history-recall": code in reply}
+        checks = {"history-recall": code in reply, "recall-only-code": only_code(reply, code)}
     elif cell["case"] == "native-context":
         window = advertised_window(metadata) or args.context
         if not window:
@@ -1067,7 +1080,7 @@ def main():
             cells.append(
                 dict(
                     layer="provider",
-                    suite_version=3,
+                    suite_version=4,
                     oracle_version=ORACLE_VERSION if case in NAMES else 1,
                     server=args.server,
                     endpoint=args.endpoint,

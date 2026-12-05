@@ -3,22 +3,26 @@ import re
 
 from markdown_it import MarkdownIt
 
+from chat_file_labels import FILENAME, TAGS, alternate_fence, requested_name, safe_name, wrapped_files
 from media import WEB_PREVIEW_MAX
 
 
 MAX_FILES = 16
 PARSER = MarkdownIt("commonmark")
-FILENAME = re.compile(r"[^<>:\"/\\|?*\x00-\x1f\x7f-\x9f]{1,160}\.[a-z0-9]{1,16}", re.IGNORECASE)
 WEB_FILENAME = re.compile(r"\.(?:html?|svg)(?=$|[)\s`])", re.IGNORECASE)
 HTML = re.compile(r"\s*(?:<!doctype\s+html\b[^>]*>\s*|<html\b[^>]*>).*?</html\s*>\s*\Z", re.I | re.S)
 SVG = re.compile(r"\s*(?:<\?xml[^?]*\?>\s*)?<svg\b[^>]*(?:/>|>.*?</svg\s*>)\s*\Z", re.I | re.S)
-BINARY = {".pdf", ".docx", ".xlsx", ".pptx", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp3", ".mp4", ".zip"}
 
 
 def _named(info, requested, caption=""):
+    alternative = alternate_fence(info, requested)
+    if alternative is not None:
+        return alternative
     words = info.split(maxsplit=1)
     label = words[-1] if words else ""
     key, sep, value = label.partition("=")
+    if len(words) == 2 and words[0] in TAGS and sep and key == "name":
+        return None  # An unmatched metadata attribute is not a literal filename.
     explicit = bool(sep) and key in ("file", "filename")
     name = (value if explicit else label).strip().strip('"\'')
     if len(words) < 2 and not explicit and not FILENAME.fullmatch(name):
@@ -27,11 +31,11 @@ def _named(info, requested, caption=""):
         for marker in ("**", "`"):
             if name.startswith(marker) and name.endswith(marker):
                 name = name[len(marker):-len(marker)].strip()
-    if name.startswith(".") or not FILENAME.fullmatch(name) or name[name.rfind("."):].lower() in BINARY:
+    if not safe_name(name):
         return None
     if len(words) < 2 and not explicit:
         # A bare dotted language tag can describe a snippet. Materialize it only when requested.
-        if not re.search(r"(?<![\w./\\-])" + re.escape(name) + r"(?![\w-]|\.\w)", requested):
+        if not requested_name(name, requested):
             return None
     return name
 
@@ -46,6 +50,9 @@ def _web_kind(text):
 def collect(answer, requested=""):
     """Only completed, named file blocks or complete web documents are materialized. Ordinary snippets stay in chat."""
     answer = answer.replace("\r\n", "\n").replace("\r", "\n")
+    wrapped = wrapped_files(answer, requested, MAX_FILES, WEB_PREVIEW_MAX)
+    if wrapped is not None:
+        return [(name, "text/plain", data) for name, data in wrapped]
     lines = answer.split("\n")
     if "```" not in answer and "~~~" not in answer:
         kind = _web_kind(answer)

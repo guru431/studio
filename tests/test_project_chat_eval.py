@@ -111,6 +111,12 @@ def test_project_chat_workload(tmp_path, monkeypatch, name, mode):
     for relative in (
         "app/chat.py",
         "app/chat_artifacts.py",
+        "app/chat_file_labels.py",
+        "app/chat_handoff.py",
+        "app/chat_tables.py",
+        "app/chat_tools.py",
+        "app/upstream.py",
+        "app/chat_documents.py",
         "app/chat_system.py",
         "app/chat_exports.py",
         "deploy/chromium-offline.sh",
@@ -118,6 +124,7 @@ def test_project_chat_workload(tmp_path, monkeypatch, name, mode):
         "app/chat_continue.py",
         "app/chat_pending.py",
         "app/static/js/chat.js",
+        "app/static/js/menu.js",
     ):
         source.update(relative.encode())
         source.update((root / relative).read_bytes())
@@ -151,6 +158,7 @@ def test_project_chat_workload(tmp_path, monkeypatch, name, mode):
         version=VERSION if name in CASES else challenge_version,
         seed=seed,
         oracle_version=ORACLE_VERSION if name in NAMES else 1,
+        scoring_version=2,
         window=window,
         batches=batches,
         records=records,
