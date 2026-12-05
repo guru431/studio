@@ -507,6 +507,7 @@ async def _chat_view(user_id: int, row) -> dict:
     out["transcript_consent_free"] = conn is not None and _consent_free(conn, model)
     endpoint = connections.chat_recipient(conn, model) if conn is not None else None
     if row["mcp_model_sid"] is not None:
+        out["mcp_attachments"] = mcp_sections.chat_attachments(model_tool)
         try:
             endpoint = _mcp_chat_endpoint(mcp_client.row(user_id, row["mcp_model_sid"]))
         except HTTPException:
