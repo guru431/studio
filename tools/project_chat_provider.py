@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-from project_chat_challenges import NAMES, build_challenge, check_download
+from project_chat_challenges import NAMES, ORACLE_VERSION, build_challenge, check_download
 from project_chat_cases import CASES, build, check_file
 
 
@@ -626,6 +626,8 @@ def artifacts(text):
     # Each workload explicitly requests these names. Keep paths and unfinished examples out of the result.
     wanted = {"plan.tsv", "audit.jsonl", "brief.html", "result.csv", "manifest.json", "handover.md"}
     found = {}
+    first_lines = {}
+    fields = []
     fence, name, body, previous = "", "", [], ""
     for line in text.splitlines(keepends=True):
         if fence:
@@ -634,6 +636,10 @@ def artifacts(text):
             if len(closing) - len(marker) <= 3 and marker.startswith(fence) and not marker.strip(fence[0]):
                 if name in wanted and body:
                     found[name] = "".join(body).encode()
+                elif len(fields) == 1 and len(body) >= 2:
+                    first = body[0].rstrip("\r\n")
+                    if first in wanted and first.endswith("." + fields[0].lower()):
+                        first_lines[first] = "".join(body[1:]).encode()
                 fence, name, body, previous = "", "", [], ""
             else:
                 body.append(line)
@@ -653,6 +659,9 @@ def artifacts(text):
                 name = caption
         elif line.strip():
             previous = line.strip()
+    if len(first_lines) >= 2:
+        for name, data in first_lines.items():
+            found.setdefault(name, data)
     return found
 
 
@@ -1036,6 +1045,7 @@ def main():
                 dict(
                     layer="provider",
                     suite_version=3,
+                    oracle_version=ORACLE_VERSION if case in NAMES else 1,
                     server=args.server,
                     endpoint=args.endpoint,
                     transport=args.transport,

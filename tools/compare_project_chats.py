@@ -19,7 +19,7 @@ def main():
     def row(label, values):
         print(" | ".join([label, *map(str, values)]))
 
-    for key, default in (("records", 80), ("profile", "boundary")):
+    for key, default in (("records", 80), ("profile", "boundary"), ("oracle_version", 1)):
         if any(r.get(key, default) != results[0].get(key, default) for r in results):
             parser.error(f"workload differs in {key}")
     for key in ("corpus_digest", "archive_digest"):
