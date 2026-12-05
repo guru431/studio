@@ -15,17 +15,21 @@ SVG = re.compile(r"\s*(?:<\?xml[^?]*\?>\s*)?<svg\b[^>]*(?:/>|>.*?</svg\s*>)\s*\Z
 BINARY = {".pdf", ".docx", ".xlsx", ".pptx", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp3", ".mp4", ".zip"}
 
 
-def _named(info, requested):
+def _named(info, requested, caption=""):
     words = info.split(maxsplit=1)
-    if not words:
-        return None
-    label = words[-1]
+    label = words[-1] if words else ""
     key, sep, value = label.partition("=")
     explicit = bool(sep) and key in ("file", "filename")
     name = (value if explicit else label).strip().strip('"\'')
+    if len(words) < 2 and not explicit and not FILENAME.fullmatch(name):
+        # A filename on its own Markdown heading or label immediately before the fence.
+        name = re.sub(r"^#{1,6}\s+", "", caption.strip())
+        for marker in ("**", "`"):
+            if name.startswith(marker) and name.endswith(marker):
+                name = name[len(marker):-len(marker)].strip()
     if name.startswith(".") or not FILENAME.fullmatch(name) or name[name.rfind("."):].lower() in BINARY:
         return None
-    if len(words) == 1 and not explicit:
+    if len(words) < 2 and not explicit:
         # A bare dotted language tag can describe a snippet. Materialize it only when requested.
         if not re.search(r"(?<![\w./\\-])" + re.escape(name) + r"(?![\w-]|\.\w)", requested):
             return None
@@ -55,10 +59,14 @@ def collect(answer, requested=""):
             mentioned.update(child.content for child in token.children or ()
                              if child.type == "code_inline" and FILENAME.fullmatch(child.content))
         if token.type == "fence" and token.map:
-            _, end = token.map
+            start, end = token.map
             closing = lines[end - 1].strip()
             if closing.startswith(token.markup) and not closing.strip(token.markup[0]):
-                fences.append((_named(token.info.strip(), requested), token.content))
+                pos = start - 1
+                while pos >= 0 and not lines[pos].strip():
+                    pos -= 1
+                caption = lines[pos] if pos >= 0 else ""
+                fences.append((_named(token.info.strip(), requested, caption), token.content))
     rendered = {}
     for name, content in fences:
         if not content.strip():
