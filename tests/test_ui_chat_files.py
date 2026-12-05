@@ -80,12 +80,16 @@ def member_client(live, login) -> httpx.Client:
     made = client.post("/api/connections", json={"name": "Шлюз", "kind": "srvllm", "base_url": GATEWAY_URL,
                                                  "token": GW_TOKEN, "sections": ["chat"]})
     assert made.status_code == 201, made.text
+    configured = client.post(f"/api/test/gateway/{made.json()['id']}")
+    assert configured.status_code == 204, configured.text
     return client
 
 
 def old_dialog(client, name, data, mime) -> str:
     """Диалог с вложением и ответом — до появления MCP с файлами чата."""
-    cid = client.post("/api/chats", json={}).json()["id"]
+    opened = client.post("/api/chats", json={})
+    assert opened.status_code == 201, opened.text
+    cid = opened.json()["id"]
     att = client.post("/api/attachments", files={"file": (name, data, mime)})
     assert att.status_code == 201, att.text
     done = client.post(f"/api/chats/{cid}/turns", json={"text": "Прочитай", "attachment_ids": [att.json()["id"]]})
@@ -131,7 +135,7 @@ def test_consent_media_and_result_files_in_chat(browser, live, width):
         # администратор включает общий MCP, принимающий файлы чата: прежние диалоги получают его по умолчанию
         uploads = files_server(live, f"/chat-files-{width}")
         made = admin.post("/api/admin/shared/mcp", json={"name": f"Файлы {width}", "url": HOST + f"/chat-files-{width}",
-                                                          "token": MCP_KEY})
+                                                          "token": MCP_KEY, "dialog_default": True})
         assert made.status_code == 201, made.text
         sid = made.json()["id"]
         assert client.patch(f"/api/chats/{without}", json={"mcp_off": [sid]}).status_code == 200
@@ -161,17 +165,19 @@ def test_consent_media_and_result_files_in_chat(browser, live, width):
             ("eval", "mediaChip", "document.querySelector('#chat-media .chat-media-chip').textContent"),
             # следующий ход: файлы уходят серверу, результат — картинка и docx под ответом
             *say("Сделай файлы"),
-            ("wait", f"{LAST}.querySelector('.msg-files img')?.complete"
-                     f" && {LAST}.querySelector('.msg-files img').naturalWidth > 0"),
+            ("eval", "answerFiles", f"{chat_of(with_pdf)}.then(d => d.messages.at(-1).tools.map(t => "
+                                    "({error:t.error, files:t.files?.map(f => f.name)})))"),
+            ("wait", f"""{LAST}.querySelector('.msg-file-download[download="report.docx"]')
+                     && {LAST}.querySelector('.msg-file-open[title="out.png"]')"""),
             ("eval", "files", f"""(async () => {{ const box = {LAST}.querySelector('.msg-files');
-              const link = box.querySelector('a.msg-file-link'); const r = await fetch(link.href);
-              return [box.querySelectorAll('img[loading=lazy]').length, link.textContent, link.hasAttribute('download'),
+              const link = box.querySelector('a.msg-file-download[download="report.docx"]'); const r = await fetch(link.href);
+              return [box.querySelectorAll('a.msg-file-download[download="out.png"]').length, link.getAttribute('aria-label'), link.hasAttribute('download'),
                 r.status, (await r.arrayBuffer()).byteLength]; }})()"""),
             ("eval", "filesFit", NO_OVERFLOW),
-            ("click", ".msg-files .msg-file-image"), ("wait", is_open("#msg-file-dialog")),
-            ("eval", "preview", "[document.querySelector('#msg-file-dialog img').src.includes('/files/0/0'),"
-                                " document.querySelector('#msg-file-save').getAttribute('href').includes('/files/0/0')]"),
-            ("click", "#msg-file-dialog .dialog-close"), ("wait", f"!{is_open('#msg-file-dialog')}"),
+            ("click", '.msg-files .msg-file-open[title="out.png"]'),
+            ("wait", """document.querySelector('#chat-project-files:not([hidden]) .code-pdf img[alt="out.png"]')?.naturalWidth > 0"""),
+            ("eval", "preview", """document.querySelector('#chat-project-files .code-pdf img[alt="out.png"]').src.includes('/files/content/')"""),
+            ("click", "#chat-project-chat"), ("wait", "document.querySelector('#chat-project-files').hidden"),
             ("click", "#chat-media .att-remove"), ("wait", is_open("#chat-media-delete-dialog")),
             ("click", "#chat-media-delete-confirm"), ("wait", "!document.querySelector('#chat-media .chat-media-chip')"),
             ("eval", "afterDelete", f"{chat_of(with_pdf)}.then(d => d.media)"),
@@ -198,7 +204,7 @@ def test_consent_media_and_result_files_in_chat(browser, live, width):
               const d = await m.api('GET', '/api/chats/' + location.hash.split('/')[2]);
               return [d.chat.mcp_file_consent, d.media.map(x => x.name), d.messages.length]; }})()""")]
         result = browser.drive(live.url + "/", steps, width=width, mobile=width == 320)
-        assert not result.get("failed"), result
+        assert not result.get("failed"), (result.get("failed"), result["values"].get("answerFiles"), result.get("log"))
         values = result["values"]
         assert "audio/*" in values["acceptAsk"]                  # сервер есть, решения ещё нет — спросим при выборе
         assert values["ask"] == f"Передать серверу «Файлы {width}» файлы диалога: договор.pdf?"
@@ -209,7 +215,7 @@ def test_consent_media_and_result_files_in_chat(browser, live, width):
         assert "big.mp3" in values["tooBig"] and "64 КиБ" in values["tooBig"] and values["noMedia"] == 0
         assert "voice.mp3" in values["mediaChip"] and "1 КиБ" in values["mediaChip"]
         assert values["files"] == [1, "Скачать «report.docx»", True, 200, len(DOCX)]
-        assert values["preview"] == [True, True]
+        assert values["preview"] is True
         assert values["afterDelete"] == []
         assert "не передаются" in values["refusedText"]
         assert "audio/*" not in values["acceptRefused"] and values["askedAgain"] is False
@@ -233,7 +239,7 @@ def test_media_picker_follows_upload_policy(browser, live):
     files_server(live, "/chat-files-policy")
     with closing(admin_client(live)) as admin, closing(member_client(live, login)) as client:
         made = admin.post("/api/admin/shared/mcp", json={"name": "Protected files", "url": HOST + "/chat-files-policy",
-                                                        "token": MCP_KEY})
+                                                        "token": MCP_KEY, "dialog_default": True})
         assert made.status_code == 201, made.text
         sid = made.json()["id"]
         try:

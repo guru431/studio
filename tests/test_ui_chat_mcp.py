@@ -143,10 +143,22 @@ def reload_chat() -> list:
                      f" && document.querySelector('#messages .msg') && {TOGGLE} && !{TOGGLE}.hidden")]
 
 
-@pytest.mark.parametrize("width", [320, 1280])
-def test_dialog_mcp_servers_and_tools_are_chosen_and_kept(browser, live, width):
-    login, name = f"mcp-dialog-{width}", f"Общие инструменты {width}"
+@pytest.fixture
+def dialog_mcp_source(live, width):
+    name = f"Общие инструменты {width}"
     sid = shared_server(live, name, f"/mcp-dialog-{width}")
+    try:
+        yield name, sid
+    finally:
+        with closing(admin_client(live)) as client:
+            assert client.delete(f"/api/admin/shared/mcp/{sid}").status_code == 204
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_dialog_mcp_servers_and_tools_are_chosen_and_kept(browser, live, width, dialog_mcp_source):
+    login = f"mcp-dialog-{width}"
+    name, sid = dialog_mcp_source
+    first_request = len(live.gw.chat_requests)
     live.add_user(login)
     mobile = width == 320
     pick = lambda n: ("eval", "toggle", f"{tool_switch(sid, n)}.click()")
@@ -210,8 +222,9 @@ def test_dialog_mcp_servers_and_tools_are_chosen_and_kept(browser, live, width):
     assert chat["mcp_tools_on"] == {}
     assert values["keptOff"] == [False, False, True, True]
     # первый ход: «с подтверждением» предложен; выключенный и веб-инструмент без «Интернета» — нет
-    offered = [t["function"]["description"].split(". ", 1)[0] for r in live.gw.chat_requests
-               for t in r.get("tools", []) if t["function"]["name"].startswith(mcp_client.tool_name(name, ""))]
+    names = {mcp_client.tool_name(name, item["name"]) for item in TOOLS}
+    offered = [t["function"]["description"].split(". ", 1)[0] for r in live.gw.chat_requests[first_request:]
+               for t in r.get("tools", []) if t["function"]["name"] in names]
     assert offered == [f"{name}: video_translate"]
     assert not problems(result), result.get("log")
 
