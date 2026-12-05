@@ -111,6 +111,42 @@
       "adapters": [
         "mcp"
       ]
+    },
+    {
+      "server": "srvllm", "transport": "mcp", "layer": "provider", "id": "models.protocol",
+      "url_env": "EVAL_SRVLLM_MCP", "token_env": "EVAL_SRVLLM_MCP_TOKEN",
+      "suite": "tools/project_chat_mcp_contracts.py", "cases": ["mcp-discovery"]
+    },
+    {
+      "server": "s06", "transport": "mcp", "layer": "provider", "id": "models.protocol",
+      "url_env": "EVAL_S06_MCP", "token_env": "EVAL_S06_MCP_TOKEN",
+      "suite": "tools/project_chat_mcp_contracts.py", "cases": ["mcp-discovery", "model-catalog", "service-catalog"]
+    },
+    {
+      "server": "s06", "transport": "mcp", "layer": "provider", "id": "models.functions",
+      "url_env": "EVAL_S06_MCP", "token_env": "EVAL_S06_MCP_TOKEN",
+      "suite": "tools/project_chat_service_cases.py", "cases": ["translate-text", "embedding-shape", "rerank-order"]
+    },
+    {
+      "server": "spark", "transport": "mcp", "layer": "provider", "id": "models.protocol",
+      "url_env": "EVAL_SPARK_MCP", "token_env": "EVAL_SPARK_MCP_TOKEN",
+      "suite": "tools/project_chat_mcp_contracts.py", "cases": ["mcp-discovery", "model-catalog"]
+    },
+    {
+      "server": "spark", "transport": "mcp", "layer": "provider", "id": "models.functions",
+      "url_env": "EVAL_SPARK_MCP", "token_env": "EVAL_SPARK_MCP_TOKEN",
+      "suite": "tools/project_chat_service_cases.py", "cases": ["translate-text"]
+    },
+    {
+      "server": "spark", "transport": "mcp", "layer": "provider", "id": "aitools.protocol", "shared": true,
+      "url_env": "EVAL_SPARK_AITOOLS_MCP", "token_env": "EVAL_SPARK_AITOOLS_TOKEN",
+      "suite": "tools/project_chat_mcp_contracts.py", "cases": ["mcp-discovery", "model-catalog"]
+    },
+    {
+      "server": "spark", "transport": "mcp", "layer": "provider", "id": "aitools.functions", "shared": true,
+      "url_env": "EVAL_SPARK_AITOOLS_MCP", "token_env": "EVAL_SPARK_AITOOLS_TOKEN",
+      "suite": "tools/project_chat_service_cases.py",
+      "cases": ["translate-text", "file-txt", "file-docx", "file-pdf", "file-xlsx", "file-pptx"]
     }
   ]
 }

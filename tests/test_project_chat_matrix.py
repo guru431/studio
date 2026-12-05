@@ -5,7 +5,7 @@ import pytest
 
 from project_chat_challenges import NAMES, build_challenge, check_download
 from tools import project_chat_matrix as matrix
-from tools.project_chat_provider import Binding, artifacts, load_adapter, sse_data
+from tools.project_chat_provider import Binding, artifacts, load_adapter, sse_data, write_provider_report
 from tools.project_chat_provider import main as provider_main
 
 
@@ -358,6 +358,21 @@ def test_native_wires_preserve_history_system_and_output_budget(adapter_name, pa
         assert body["system"] == "project" and body["messages"] == history[1:]
     if adapter_name == "responses":
         assert body["store"] is False
+
+
+def test_provider_report_preserves_the_full_trace_and_displays_model_markup_as_text(tmp_path):
+    source = "start " + "x" * 25000 + " end"
+    events = [
+        {"event": "request", "stage": "load", "messages": [{"role": "user", "content": source}]},
+        {"event": "reply", "stage": "load", "content": "<b>source</b>"},
+    ]
+    trace = "\n".join(json.dumps(e) for e in events)
+    (tmp_path / "events.jsonl").write_text(trace, encoding="utf-8")
+    write_provider_report(tmp_path, {"case": "context", "status": "pass"})
+    report = (tmp_path / "report.html").read_text(encoding="utf-8")
+    assert "&lt;b&gt;source&lt;/b&gt;" in report and "<b>source</b>" not in report
+    assert "start " in report and " end" in report and source not in report
+    assert (tmp_path / "events.jsonl").read_text(encoding="utf-8") == trace
 
 
 def test_event_decoder_handles_multiline_data_notifications_and_keepalive():
