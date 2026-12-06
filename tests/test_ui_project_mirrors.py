@@ -125,11 +125,18 @@ def test_project_tree_opens_mirror_settings_for_the_clicked_project(browser, liv
     tree = "#code-projects"
     badge = f'{tree} li[data-pid="{project}"] .code-project-mirror-count'
     visible = f"{tree} .code-project-mirror-count:not([hidden])"
+    order = f"[...document.querySelectorAll('{tree} .code-project-name')].map(link => link.textContent).join(',')"
     state_box = f"{PANEL} .project-mirror-state"
     current = f"code/{aid}/{pid('plain')}"
     try:
         result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go(current),
-            ("wait", f"document.querySelectorAll('{tree} li[data-pid]').length === 2"),
+            ("wait", f"{order} === 'plain,{source.name}'"),
+            ("click", "#code-panel-toggle"),
+            ("click", "#code-project-sort-open"),
+            ("click", "#code-project-sort-options input[value=mirrors]"),
+            ("wait", f"{order} === '{source.name},plain'"),
+            ("eval", "reload", "location.reload(); true"), ("wait", READY),
+            ("wait", f"{order} === '{source.name},plain'"),
             ("click", "#code-panel-toggle"),
             ("eval", "counts", f"[...document.querySelectorAll('{visible}')].map(button => button.textContent)"),
             ("eval", "placement", f"document.querySelector('{badge}')?.previousElementSibling.textContent.endsWith(')')"),
@@ -141,7 +148,7 @@ def test_project_tree_opens_mirror_settings_for_the_clicked_project(browser, liv
             ("click", f"{state_box} .actions button:nth-child(2)"),
             ("wait", f"document.querySelectorAll('{COPIES} li[data-copy]').length === 0 && {IDLE}"),
             ("click", f"{PANEL} .dialog-close"),
-            ("wait", f"!document.querySelector('{visible}')")], width=320, touch=True)
+            ("wait", f"!document.querySelector('{visible}') && {order} === 'plain,{source.name}'")], width=320, touch=True)
     finally:
         left.stop()
         right.stop()

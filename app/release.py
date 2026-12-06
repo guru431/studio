@@ -5,7 +5,7 @@ import os
 import re
 from pathlib import Path
 
-VERSION = "0.101.1"
+VERSION = "0.102.0"
 
 
 def _revision():
