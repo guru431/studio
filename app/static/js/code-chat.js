@@ -91,6 +91,7 @@ const PAINT_MS = 80;             // текст хода перерисовыва
 const STICK_PX = 80;             // лента у низа — новое её прокручивает
 // Codex can double the backslashes in a quoted Windows executable path.
 const WINDOWS_POWERSHELL = /^\s*(?:&\s*)?(["']?)[a-z]:[\\/]{1,2}windows[\\/]{1,2}system32[\\/]{1,2}windowspowershell[\\/]{1,2}v1\.0[\\/]{1,2}powershell\.exe\1(?=\s|$)/i;
+const POWERSHELL_COMMAND = /^(powershell(?:\s+-(?:NoExit|NoLogo|NoProfile|NonInteractive|Sta|Mta))*)\s+-Command(?=\s|$)/i;
 const FILE_TOOLS = new Set(['Read', 'Edit', 'Write']);
 // Пределы вложений, МиБ: мост с hello.large_attachments (0.22.1+) — 10 на файл и 30 на сообщение, старый — 5 и 8
 // (сервер, claude_code.py, отказал бы уже после загрузки всего сообщения).
@@ -154,16 +155,22 @@ function attachmentBody(items) {
   return { ...(images.length ? { images } : {}), ...(attachments.length ? { attachments } : {}) };
 }
 
-/** Начало ввода шага: первая строка-значение (команда, путь, шаблон), иначе JSON. */
+/** Краткий ввод шага. Для системного PowerShell отделяет запуск оболочки от команды. */
 function preview(input) {
+  let launcher = '';
   let text = '';
   if (typeof input?.command === 'string') {
     text = input.command.replace(WINDOWS_POWERSHELL, 'powershell');
+    const invocation = text !== input.command ? POWERSHELL_COMMAND.exec(text) : null;
+    if (invocation) {
+      launcher = `${invocation[1].replace(/\s+/g, ' ')} -c`;
+      text = text.slice(invocation[0].length);
+    }
   } else if (input && typeof input === 'object') {
     const first = Object.values(input).find((v) => typeof v === 'string');
     text = first ?? JSON.stringify(input);
   }
-  return text.replace(/\s+/g, ' ').trim();
+  return { launcher, text: text.replace(/\s+/g, ' ').trim() };
 }
 
 export function chatView(host, { aid, pid, chat, agent, project, origin, fresh = false, engine = 'claude', closed: toPin, gone,
@@ -779,10 +786,12 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     const state = el('span', { class: 'code-step-state' });
     const timing = el('span', { class: 'code-step-duration' });
     const fileCount = el('span', { class: 'code-step-file-count' });
+    const launcher = el('span', { class: 'code-step-launcher' });
+    const label = el('span', { class: 'code-step-tool' }, el('b', {}, message(String(s.tool ?? ''))), launcher);
     const head = el('span', { class: 'code-step-head' });
     const summaryContent = el('span', { class: 'code-step-preview' }, head, links);
     const details = el('details', { class: `code-step${s.error ? ' error' : ''}`, 'data-id': String(s.id ?? '') },
-      el('summary', {}, el('b', { class: 'code-step-tool' }, message(String(s.tool ?? ''))), state,
+      el('summary', {}, label, state,
         el('span', { class: 'code-step-metrics' }, timing, fileCount), summaryContent));
     stepData.set(details, s);
     let filled = false, changeSerial = null;
@@ -802,8 +811,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       const changedPaths = changes.map((change) => change?.path).filter((path) => typeof path === 'string');
       const paths = [...new Set(changedPaths.length ? changedPaths : typeof input?.file_path === 'string' ? [input.file_path] : [])];
       const multipleFiles = paths.length > 1;
+      const compact = multipleFiles || paths[0] ? null : preview(input);
       head.classList.toggle('code-step-command', !paths.length && typeof input?.command === 'string');
-      head.textContent = multipleFiles ? '' : paths[0] || preview(input);
+      launcher.textContent = compact?.launcher ? ` ${compact.launcher}` : '';
+      head.textContent = multipleFiles ? '' : paths[0] || compact?.text || '';
       const pathsKey = JSON.stringify(paths);
       if (filesSerial !== pathsKey) {
         filesSerial = pathsKey;
