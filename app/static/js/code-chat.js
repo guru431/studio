@@ -819,14 +819,15 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       if (filesSerial !== pathsKey) {
         filesSerial = pathsKey;
         fileCount.textContent = multipleFiles ? tr("Файлов: {0}", paths.length) : '';
+        head.classList.toggle('code-step-path', paths.length === 1);
+        head.title = paths.length === 1 ? paths[0] : '';
         summaryContent.classList.toggle('code-step-file-list', multipleFiles);
         links.replaceChildren();
         (s.tool === 'Edit' && paths.length === 1 ? heading : summaryContent).append(links);
         for (const path of paths) {
-          if (links.childElementCount) links.append(' ');
           const tail = FILE_TOOLS.has(s.tool) ? projectFilePath(path, agent, project) : null;
           if (!tail) {
-            if (multipleFiles) links.append(el('span', {}, path));
+            if (multipleFiles) links.append(el('span', { title: path }, path));
             continue;
           }
           const link = el('a', { href: `#/code/${aid}/${pid}`, class: 'code-step-file', title: tr("Открыть файл: {0}", path) },

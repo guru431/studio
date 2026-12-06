@@ -157,9 +157,12 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
             assert edit.evaluate("""node => {
               const rect = part => node.querySelector(`.code-step-${part}`).getBoundingClientRect();
               const tool = rect('tool'), link = rect('file'), preview = rect('head');
+              const path = node.querySelector('.code-step-head'), style = getComputedStyle(path);
               return link.top < tool.bottom && link.bottom > tool.top
                 && link.bottom <= preview.top && Math.abs(preview.left - tool.left) < 1
-                && Math.abs(preview.right - rect('duration').right) < 1;
+                && Math.abs(preview.right - rect('duration').right) < 1
+                && Math.abs(preview.height - parseFloat(style.lineHeight)) < 1
+                && style.textOverflow === 'ellipsis' && path.scrollWidth > path.clientWidth;
             }""")
             for step in (command, page.locator('.code-step[data-id="cmd-3"]'), page.locator('.code-step[data-id="cmd-4"]')):
                 assert step.evaluate("""node => {
@@ -169,7 +172,7 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
                     && preview.top >= Math.max(tool.bottom, state.bottom, duration.bottom)
                     && Math.abs(preview.left - tool.left) < 1 && Math.abs(preview.right - duration.right) < 1;
                 }""")
-            for index in (2, 3, 4, 5):
+            for index in (2, 4, 5):
                 head = page.locator(f'.code-step[data-id="cmd-{index}"] .code-step-head')
                 assert head.evaluate("""node => {
                   const line = parseFloat(getComputedStyle(node).lineHeight);
@@ -236,11 +239,14 @@ def test_timeline_changes_agents_and_running_output_survive_reload(desktop_brows
     login = f'progress-{desktop_browser.browser_type.name}-{width}'
     live.add_user(login)
     first, last = 'Проверю 🛠', 'Готово'
-    second_path = 'src/an-extended-file-name.py'
+    second_path = 'src/' + 'very-long-directory/' * 20 + 'b.py'
+    outside_path = 'C:/outside/report.txt'
     message = {'id': 'answer', 'role': 'assistant', 'text': first + last, 'time': T0,
         'steps': [{'id': 'edit', 'tool': 'Edit', 'input': {'file_path': 'src/a.py'}, 'text': '', 'status': 'completed',
                    'changes': [{'path': 'src/a.py', 'patch': PATCH},
                                {'path': second_path, 'before': 'old', 'after': 'new'},
+                               {'path': outside_path, 'before': 'draft', 'after': 'final'},
+                               {'path': 'src/d.py', 'before': '1', 'after': '2'},
                                {'path': 'src/a.py', 'before': 'extra = 2', 'after': 'extra = 3'}]}],
         'timeline': [{'kind': 'text', 'start': 0, 'end': 10, 'block': 'intro'}, {'kind': 'step', 'id': 'edit'},
                      {'kind': 'text', 'start': 10, 'end': 16, 'block': 'final'}],
@@ -277,16 +283,22 @@ def test_timeline_changes_agents_and_running_output_survive_reload(desktop_brows
             parts = page.locator('.code-timeline').evaluate("node => [...node.children].map(e => e.classList.contains('code-step') ? e.dataset.id : e.textContent.trim())")
             assert parts == [first, 'edit', last]
             assert page.locator('.code-step[open]').count() == 0
-            assert page.locator('.code-step-file-count').inner_text() == 'Файлов: 2'
-            assert page.locator('.code-step-file').all_text_contents() == ['src/a.py', second_path]
+            assert page.locator('.code-step-file-count').inner_text() == 'Файлов: 4'
+            assert page.locator('.code-step-files > *').all_text_contents() == [
+                'src/a.py', second_path, outside_path, 'src/d.py']
+            assert page.locator('.code-step-file').all_text_contents() == ['src/a.py', second_path, 'src/d.py']
             assert page.locator('.code-step').evaluate("""node => {
               const rect = part => node.querySelector(`.code-step-${part}`).getBoundingClientRect();
               const tool = rect('tool'), count = rect('file-count'), preview = rect('preview');
-              const [first, second] = [...node.querySelectorAll('.code-step-file')].map(link => link.getBoundingClientRect());
+              const list = node.querySelector('.code-step-files'), rows = [...list.children];
+              const boxes = rows.map(row => row.getBoundingClientRect());
               return Math.max(tool.top, count.top) < Math.min(tool.bottom, count.bottom)
-                && first.top >= Math.max(tool.bottom, count.bottom)
-                && Math.abs(first.left - preview.left) < 1
-                && (second.top < first.bottom || Math.abs(second.left - preview.left) < 1);
+                && boxes[0].top >= Math.max(tool.bottom, count.bottom)
+                && boxes.every((box, i) => Math.abs(box.left - preview.left) < 1
+                  && Math.abs(box.height - parseFloat(getComputedStyle(rows[i]).lineHeight)) < 1
+                  && (i === 0 || box.top >= boxes[i - 1].bottom - 1))
+                && boxes.at(-1).bottom <= preview.bottom + 1 && list.scrollHeight <= list.clientHeight
+                && rows[1].scrollWidth > rows[1].clientWidth && getComputedStyle(rows[1]).textOverflow === 'ellipsis';
             }""")
             page.locator('.code-step-tool').click()
             page.locator('.code-step .code-changes').wait_for()

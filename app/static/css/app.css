@@ -2271,7 +2271,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-project-metrics { flex: none; white-space: nowrap; }
 .code-project-mirror-count { min-inline-size: 1.65em; min-block-size: 1.65em; margin-inline-start: .35em;
   padding: 0 var(--space-1); border: 1px solid var(--line); border-radius: 2px; background: var(--surface-2);
-  color: var(--accent); line-height: 1; }
+  color: var(--text-2); line-height: 1; }
 @media (hover: hover) { .code-project-mirror-count:hover { border-color: var(--accent); } }
 .code-project-summary { display: flex; flex-wrap: nowrap; align-items: baseline; gap: var(--space-1); overflow-x: auto; }
 .code-project-metrics a { text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 2px; }
@@ -2524,14 +2524,16 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-step-tool, .code-step-state { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .code-step-launcher { color: var(--text-2); font-family: var(--mono); font-size: var(--fs-xs); }
 .code-step-preview { grid-column: 1 / -1; grid-row: 2; display: flex; align-items: baseline; gap: var(--space-4); min-width: 0; }
-.code-step-head { flex: 1; min-width: 0; color: var(--text-2); font-family: var(--mono); font-size:var(--fs-sm);
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; word-break: break-all; }
-.code-step-preview > .code-step-files { min-width: 0; max-width: 65%; max-block-size: 2lh; overflow: auto; word-break: break-all; }
+.code-step-head { flex: 1; min-width: 0; color: var(--text-2); font-family: var(--mono); font-size:var(--fs-sm); overflow: hidden; }
+.code-step-head:not(.code-step-path) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; word-break: break-all; }
+.code-step-preview > .code-step-files { min-width: 0; max-width: 65%; }
 .code-step-files:empty { display: none; }
 .code-step-heading:has(> .code-step-files) > .code-step-tool { flex: none; }
 .code-step-heading > .code-step-files { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); }
 .code-step-file-list .code-step-head { display: none; }
 .code-step-file-list .code-step-files { flex: 1; max-width: none; }
+.code-step-path, .code-step-file-list .code-step-files > * {
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .code-step pre { padding: var(--space-4) var(--space-5); }
 .code-step pre, .code-ask pre { margin: 0; max-height: calc(40 * var(--dvh)); overflow: auto; font-family: var(--mono);
   font-size:var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
