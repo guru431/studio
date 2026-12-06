@@ -778,10 +778,12 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     let filesSerial = null;
     const state = el('span', { class: 'code-step-state' });
     const timing = el('span', { class: 'code-step-duration' });
+    const fileCount = el('span', { class: 'code-step-file-count' });
     const head = el('span', { class: 'code-step-head' });
+    const summaryContent = el('span', { class: 'code-step-preview' }, head, links);
     const details = el('details', { class: `code-step${s.error ? ' error' : ''}`, 'data-id': String(s.id ?? '') },
-      el('summary', {}, el('b', { class: 'code-step-tool' }, message(String(s.tool ?? ''))), state, timing,
-        el('span', { class: 'code-step-preview' }, head, links)));
+      el('summary', {}, el('b', { class: 'code-step-tool' }, message(String(s.tool ?? ''))), state,
+        el('span', { class: 'code-step-metrics' }, timing, fileCount), summaryContent));
     stepData.set(details, s);
     let filled = false, changeSerial = null;
     let result, inputNode, changeNode;
@@ -799,20 +801,23 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       const changes = Array.isArray(s.changes) && s.changes.length ? s.changes : Array.isArray(input?.changes) ? input.changes : [];
       const changedPaths = changes.map((change) => change?.path).filter((path) => typeof path === 'string');
       const paths = [...new Set(changedPaths.length ? changedPaths : typeof input?.file_path === 'string' ? [input.file_path] : [])];
+      const multipleFiles = paths.length > 1;
       head.classList.toggle('code-step-command', !paths.length && typeof input?.command === 'string');
-      head.textContent = paths.length > 1 ? tr("Файлов: {0}", paths.length) : paths[0] || preview(input);
+      head.textContent = multipleFiles ? '' : paths[0] || preview(input);
       const pathsKey = JSON.stringify(paths);
       if (filesSerial !== pathsKey) {
         filesSerial = pathsKey;
+        fileCount.textContent = multipleFiles ? tr("Файлов: {0}", paths.length) : '';
+        summaryContent.classList.toggle('code-step-file-list', multipleFiles);
         links.replaceChildren();
-        if (FILE_TOOLS.has(s.tool)) for (const path of paths) {
-          const tail = projectFilePath(path, agent, project);
+        for (const path of paths) {
+          const tail = FILE_TOOLS.has(s.tool) ? projectFilePath(path, agent, project) : null;
           if (!tail) {
-            if (paths.length > 1) links.append(el('span', {}, path));
+            if (multipleFiles) links.append(el('span', {}, path));
             continue;
           }
           const link = el('a', { href: `#/code/${aid}/${pid}`, class: 'code-step-file', title: tr("Открыть файл: {0}", path) },
-            paths.length > 1 ? path : tr("Открыть файл"));
+            multipleFiles ? path : tr("Открыть файл"));
           link.addEventListener('click', (event) => {
             event.preventDefault();               // и заголовок шага не раскрывается
             openFile(tail);

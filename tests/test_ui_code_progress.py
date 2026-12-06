@@ -163,10 +163,11 @@ def test_timeline_changes_agents_and_running_output_survive_reload(desktop_brows
     login = f'progress-{desktop_browser.browser_type.name}-{width}'
     live.add_user(login)
     first, last = 'Проверю 🛠', 'Готово'
+    second_path = 'src/an-extended-file-name.py'
     message = {'id': 'answer', 'role': 'assistant', 'text': first + last, 'time': T0,
         'steps': [{'id': 'edit', 'tool': 'Edit', 'input': {'file_path': 'src/a.py'}, 'text': '', 'status': 'completed',
                    'changes': [{'path': 'src/a.py', 'patch': PATCH},
-                               {'path': 'src/b.py', 'before': 'old', 'after': 'new'},
+                               {'path': second_path, 'before': 'old', 'after': 'new'},
                                {'path': 'src/a.py', 'before': 'extra = 2', 'after': 'extra = 3'}]}],
         'timeline': [{'kind': 'text', 'start': 0, 'end': 10, 'block': 'intro'}, {'kind': 'step', 'id': 'edit'},
                      {'kind': 'text', 'start': 10, 'end': 16, 'block': 'final'}],
@@ -203,9 +204,18 @@ def test_timeline_changes_agents_and_running_output_survive_reload(desktop_brows
             parts = page.locator('.code-timeline').evaluate("node => [...node.children].map(e => e.classList.contains('code-step') ? e.dataset.id : e.textContent.trim())")
             assert parts == [first, 'edit', last]
             assert page.locator('.code-step[open]').count() == 0
-            assert page.locator('.code-step-head').inner_text() == 'Файлов: 2'
-            assert page.locator('.code-step-file').all_text_contents() == ['src/a.py', 'src/b.py']
-            page.locator('.code-step summary').click()
+            assert page.locator('.code-step-file-count').inner_text() == 'Файлов: 2'
+            assert page.locator('.code-step-file').all_text_contents() == ['src/a.py', second_path]
+            assert page.locator('.code-step').evaluate("""node => {
+              const rect = part => node.querySelector(`.code-step-${part}`).getBoundingClientRect();
+              const tool = rect('tool'), count = rect('file-count'), preview = rect('preview');
+              const [first, second] = [...node.querySelectorAll('.code-step-file')].map(link => link.getBoundingClientRect());
+              return Math.max(tool.top, count.top) < Math.min(tool.bottom, count.bottom)
+                && first.top >= Math.max(tool.bottom, count.bottom)
+                && Math.abs(first.left - preview.left) < 1
+                && (second.top < first.bottom || Math.abs(second.left - preview.left) < 1);
+            }""")
+            page.locator('.code-step-tool').click()
             page.locator('.code-step .code-changes').wait_for()
             assert page.locator('.code-diff-split').first.is_visible() == (width == 1280)
             assert page.locator('.code-diff-unified').first.is_visible() == (width == 320)
