@@ -100,7 +100,7 @@ def test_mirror_dialog_selects_destination_and_shows_diff(browser, live, compute
         right.stop()
     assert not result.get("failed"), result
     values = result["values"]
-    assert values["order"] == "Файлы/Доступ"
+    assert values["order"] == "Git/Доступ"
     assert values["before"] == [True, False]
     assert values["adding"] == [False, True, True]
     assert values["pin"] == ["text", False, "disc", "off"]
@@ -109,6 +109,46 @@ def test_mirror_dialog_selects_destination_and_shows_diff(browser, live, compute
     assert "синхронизирована с этим компьютером" in values["row"]
     assert values["label"] == "Зеркало · копий: 1"
     assert (destination / "local.env").read_bytes() == (source / "local.env").read_bytes()
+
+
+def test_project_tree_opens_mirror_settings_for_the_clicked_project(browser, live, computers):
+    login = "mirror-tree"
+    live.add_user(login)
+    source, first, second = computers
+    first.projects["plain"] = {}
+    second.pin = None
+    aid, left = code_online(live, login, first, "Source")
+    target, right = code_online(live, login, second, "Destination")
+    src_root, dest_root = (mirror.projects.list_roots(machine.roots)[0] for machine in (first, second))
+    project = pid(source.name)
+    group(aid, (aid, project, src_root, source.name), (target, None, dest_root, source.name))
+    tree = "#code-projects"
+    badge = f'{tree} li[data-pid="{project}"] .code-project-mirror-count'
+    visible = f"{tree} .code-project-mirror-count:not([hidden])"
+    state_box = f"{PANEL} .project-mirror-state"
+    current = f"code/{aid}/{pid('plain')}"
+    try:
+        result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go(current),
+            ("wait", f"document.querySelectorAll('{tree} li[data-pid]').length === 2"),
+            ("click", "#code-panel-toggle"),
+            ("eval", "counts", f"[...document.querySelectorAll('{visible}')].map(button => button.textContent)"),
+            ("eval", "placement", f"document.querySelector('{badge}')?.previousElementSibling.textContent.endsWith(')')"),
+            ("click", badge),
+            ("wait", f"document.querySelector('{PANEL}[open]') && {IDLE}"),
+            ("eval", "opened", f"[document.querySelector('{PANEL} h2').textContent, location.hash]"),
+            ("click", f"{COPIES} li[data-copy] button"),
+            ("wait", f"document.querySelector('{state_box}')?.textContent.includes('Отвязать копию') && {IDLE}"),
+            ("click", f"{state_box} .actions button:nth-child(2)"),
+            ("wait", f"document.querySelectorAll('{COPIES} li[data-copy]').length === 0 && {IDLE}"),
+            ("click", f"{PANEL} .dialog-close"),
+            ("wait", f"!document.querySelector('{visible}')")], width=320, touch=True)
+    finally:
+        left.stop()
+        right.stop()
+    assert not result.get("failed"), result
+    values = result["values"]
+    assert values["counts"] == ["1"] and values["placement"]
+    assert values["opened"] == [f"Зеркало · {source.name}", f"#/{current}"]
 
 
 def test_mirror_group_is_seen_from_the_copy_and_sends_to_all(browser, live, trio):
@@ -146,10 +186,12 @@ def test_mirror_group_is_seen_from_the_copy_and_sends_to_all(browser, live, trio
         same = browser.drive(page, [*signin(login), ("wait", READY), *go(f"code/{b}/{pid(source.name)}"),
             ("wait", f"document.querySelector('{COUNT}')?.textContent === '2'"),
             ("eval", "label", "document.querySelector('#code-project-mirror').getAttribute('aria-label')"),
+            ("eval", "tree_count", "document.querySelector('#code-projects .code-project-mirror-count:not([hidden])')?.textContent"),
             *send_all, *notes((ca, "совпадает"), (cc, "совпадает")),
             ("eval", "adding", "document.querySelector('#code-mirror-add-panel').hidden")], width=1280)
         assert not same.get("failed"), same
         assert same["values"]["label"] == "Зеркало · копий: 2" and same["values"]["adding"] is True
+        assert same["values"]["tree_count"] == "2"
         assert same["values"]["confirmations"] == []
         rows = same["values"]["rows"]
         assert rows[str(ca)].startswith("Source · ") and rows[str(cc)].startswith("Third · ")

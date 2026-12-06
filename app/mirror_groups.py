@@ -61,6 +61,14 @@ def find(aid: int, pid: str) -> sqlite3.Row | None:
                             (aid, pid)).fetchone()
 
 
+def project_counts(aid: int) -> dict[str, int]:
+    """Число остальных копий для списка проектов одного компьютера. Как `find`, берём первую запись проекта."""
+    return dict(state.DB.execute(
+        "SELECT mine.project, (SELECT count(*) - 1 FROM mirror_copies WHERE grp=mine.grp)"
+        " FROM mirror_copies mine WHERE mine.id IN (SELECT min(id) FROM mirror_copies"
+        " WHERE agent=? AND project IS NOT NULL GROUP BY project)", (aid,)))
+
+
 def get(cid: int) -> sqlite3.Row | None:
     return state.DB.execute(f"SELECT {COPY_COLUMNS} FROM mirror_copies c WHERE id=?", (cid,)).fetchone()
 

@@ -5,8 +5,10 @@ import auth
 import bridge
 import chat_shares
 import claude_code
+import mirror_groups
 import security
 import state
+from fake_bridge import enroll
 from fakes import PNG_REAL
 from conftest import erase_history, make_user, signin
 from test_code import A, ALPHA, BETA, DONE, setup, url
@@ -57,6 +59,13 @@ def test_project_shared_flag_tracks_grants_until_last_member_is_removed(studio):
 def test_member_sees_only_shared_project_and_can_work_without_owner_pin(studio):
     aid, machine, link, member, base = share(studio)
     machine.projects["alpha"]["files"]["a.txt"] = b"hello"
+    destination, _ = enroll(studio, name="Mirror")
+    uid = state.DB.execute("SELECT user_id FROM agents WHERE id=?", (aid,)).fetchone()[0]
+    with mirror_groups.transaction():
+        grp = mirror_groups.create_group(uid)
+        mirror_groups.add(grp, aid, ALPHA, None, None, None)
+        mirror_groups.add(grp, destination, None, None, None, None)
+    assert studio.c.get(url(aid, "projects")).json()["items"][0]["mirror_count"] == 1
     signin(studio, "friend")
     agent = studio.c.get("/api/agents").json()["items"][0]
     assert agent["id"] == aid and agent["shared"] and not agent["projects_root"]

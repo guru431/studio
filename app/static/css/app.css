@@ -2269,6 +2269,10 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-project-metrics, .code-project-summary { min-width: 0; font-weight: 400;
   font-size: var(--fs-2xs); font-variant-numeric: tabular-nums; color: var(--text-2); }
 .code-project-metrics { flex: none; white-space: nowrap; }
+.code-project-mirror-count { min-inline-size: 1.65em; min-block-size: 1.65em; margin-inline-start: .35em;
+  padding: 0 var(--space-1); border: 1px solid var(--line); border-radius: 2px; background: var(--surface-2);
+  color: var(--accent); line-height: 1; }
+@media (hover: hover) { .code-project-mirror-count:hover { border-color: var(--accent); } }
 .code-project-summary { display: flex; flex-wrap: nowrap; align-items: baseline; gap: var(--space-1); overflow-x: auto; }
 .code-project-metrics a { text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 2px; }
 .code-project-git, .code-project-github, .code-project-remote, .code-project-summary > [aria-hidden], .code-project-summary > .error { flex: none; }
