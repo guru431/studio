@@ -109,7 +109,10 @@ def test_passport_warning_and_context_ring(browser, live, width):
     ring, in_bar = v["sizes"]
     assert ring >= 22 and in_bar is True
     assert v["warn"][0] == "orange"
-    assert v["warn"][1].replace(" ", " ").endswith("из 10 000)") and "~7" in v["warn"][1]
+    usage, counts = v["warn"][1].replace(" ", " ").split(" % (")
+    used, limit = counts.removesuffix(")").split(" из ")
+    assert limit == "10 000"
+    assert usage == f"Контекст ~{(int(used.replace(' ', '')) + 50) // 100}"
     assert v["full"] == "red"
     assert v["fits"] is True
     assert not problems(r), problems(r)

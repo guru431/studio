@@ -409,6 +409,7 @@ def test_project_refresh_preserves_data_on_errors_and_ignores_previous_computer(
           if ((window.failList && path.endsWith('/projects'))
             || (window.failSummary && path.endsWith('/summary'))) throw new Error('test network failure');
           if (window.holdSummary && path.endsWith('/summary')) {{
+            window.holdSummary = false;
             window.heldSummaries++;
             await new Promise(resolve=>window.releaseSummary=resolve);
             window.heldSummaries--;

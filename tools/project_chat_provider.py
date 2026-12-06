@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "app"))
-from chat_file_labels import alternate_fence, wrapped_files
+from chat_file_labels import alternate_fence, leading_filename, wrapped_files
 from project_chat_challenges import NAMES, ORACLE_VERSION, build_challenge, check_download
 from project_chat_cases import CASES, build, check_file, only_code
 
@@ -662,8 +662,8 @@ def artifacts(text, wanted=None):
                 if name in wanted and body:
                     found[name] = "".join(body).encode()
                 elif len(fields) == 1 and len(body) >= 2:
-                    first = body[0].rstrip("\r\n")
-                    if first in wanted and first.endswith("." + fields[0].lower()):
+                    first = leading_filename(fields[0], body[0].rstrip("\r\n"), requested)
+                    if first in wanted:
                         first_lines[first] = "".join(body[1:]).encode()
                 fence, name, body, previous = "", "", [], ""
             else:
@@ -685,7 +685,7 @@ def artifacts(text, wanted=None):
             name = alternate_fence(match[2].strip(), requested) or name
         elif line.strip():
             previous = line.strip()
-    if len(first_lines) >= 2:
+    if found or len(first_lines) >= 2:
         for name, data in first_lines.items():
             found.setdefault(name, data)
     return found

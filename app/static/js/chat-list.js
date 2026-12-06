@@ -40,11 +40,15 @@ export function chatList(list, { row, pinItem, project = () => null, failed = ()
   const rows = new Map();     // id → { item, box } нарисованной строки
   let watching = null;        // { id, timer } открытого диалога с ждущей карточкой
 
+  function markSeen(id) {
+    api('POST', `/api/chats/${id}/seen`, undefined, { keepalive: true, unlock: false }).catch(() => {});
+  }
+
   function watch(id) {
     if (watching?.id === id) return;
     if (watching) clearInterval(watching.timer);
     watching = id === null ? null : { id, timer: setInterval(() => {
-      if (document.visibilityState === 'visible') api('POST', `/api/chats/${id}/seen`).catch(() => {});
+      if (document.visibilityState === 'visible') markSeen(id);
     }, SEEN_REPEAT_MS) };
   }
 
@@ -166,7 +170,7 @@ export function chatList(list, { row, pinItem, project = () => null, failed = ()
       watch(chat && waiting ? chat.id : null);
       if (!chat || document.visibilityState !== 'visible' || looked.get(chat.id) === chat.updated) return;
       looked.set(chat.id, chat.updated);
-      api('POST', `/api/chats/${chat.id}/seen`).catch(() => {});
+      markSeen(chat.id);
       paintMarks(chat.id);
     },
     unmount() {

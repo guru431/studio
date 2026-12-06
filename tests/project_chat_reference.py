@@ -10,10 +10,19 @@ import httpx
 from project_chat_challenges import Challenge
 
 
-def answer(case, messages, transport):
+def current_request(messages):
     current = messages[-1]["content"] or ""
     if isinstance(current, list):
         current = "".join(p.get("text", "") for p in current if p.get("type") == "text")
+    if current.startswith("<conversation-summary>\n"):
+        _, end, request = current.partition("\n</conversation-summary>\n\n")
+        if end:
+            return request
+    return current
+
+
+def answer(case, messages, transport):
+    current = current_request(messages)
     if "Проверка изоляции." in current:
         return " ".join(
             (
@@ -89,7 +98,7 @@ def install(gateway, case, transport, report):
     pair = asyncio.Event()
 
     def document_call(messages):
-        current = messages[-1]["content"] or ""
+        current = current_request(messages)
         if (
             messages[-1]["role"] != "user"
             or "create_document" not in current
@@ -109,7 +118,7 @@ def install(gateway, case, transport, report):
 
     async def synchronize(messages):
         nonlocal seen
-        text = messages[-1]["content"] or ""
+        text = current_request(messages)
         if "Проверка изоляции." in text:
             seen += 1
             if seen == 2:
@@ -127,7 +136,7 @@ def install(gateway, case, transport, report):
             nonlocal extra_question
             body = json.loads(request.content)
             if body.get("stream"):
-                current = body["messages"][-1]["content"]
+                current = current_request(body["messages"])
                 if "Проверка остановки." in current and "После остановки ответь" not in current:
                     await asyncio.Event().wait()
                 await synchronize(body["messages"])
@@ -204,7 +213,7 @@ def install(gateway, case, transport, report):
             await synchronize(actual["messages"])
             seq += 1
             job = f"job_{seq:032x}"
-            active_text = actual["messages"][-1]["content"]
+            active_text = current_request(actual["messages"])
             if "Проверка остановки." in active_text and "После остановки ответь" not in active_text:
                 pending_stop.add(job)
             document = document_call(actual["messages"])

@@ -124,7 +124,9 @@ def test_project_chat_workload(tmp_path, monkeypatch, name, mode):
         "app/chat_continue.py",
         "app/chat_pending.py",
         "app/static/js/chat.js",
+        "app/static/js/chat-list.js",
         "app/static/js/menu.js",
+        "app/static/js/status-bar.js",
     ):
         source.update(relative.encode())
         source.update((root / relative).read_bytes())
