@@ -799,6 +799,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       const changes = Array.isArray(s.changes) && s.changes.length ? s.changes : Array.isArray(input?.changes) ? input.changes : [];
       const changedPaths = changes.map((change) => change?.path).filter((path) => typeof path === 'string');
       const paths = [...new Set(changedPaths.length ? changedPaths : typeof input?.file_path === 'string' ? [input.file_path] : [])];
+      head.classList.toggle('code-step-command', !paths.length && typeof input?.command === 'string');
       head.textContent = paths.length > 1 ? tr("Файлов: {0}", paths.length) : paths[0] || preview(input);
       const pathsKey = JSON.stringify(paths);
       if (filesSerial !== pathsKey) {
