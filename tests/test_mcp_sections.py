@@ -1062,6 +1062,20 @@ def test_chat_mcp_preserves_and_continues_truncated_output(studio, completion, s
     assert follow_up["messages"][-2]["content"] == partial
 
 
+def test_chat_mcp_preserves_the_partial_answer_after_a_backend_abort(studio):
+    from test_chat import messages, new_chat, sse
+    sid = add(studio)
+    result = {"choices": [{"message": {"content": "Начало ответа"}, "finish_reason": "abort"}]}
+    calls = service(studio.gw, catalogs=True, catalog_results={"llm_ask": result})
+    cid = new_chat(studio, mcp_model_sid=sid, model="chat-b")
+
+    events = sse(studio.c.post(f"/api/chats/{cid}/turns", json={"text": "Вопрос"}))
+    assert events[-1] == ("error", {"message": "модель оборвала ответ"})
+    answer = messages(studio, cid)[-1]
+    assert (answer["status"], answer["content"]) == ("error", "Начало ответа")
+    assert [name for name, _ in calls].count("llm_ask") == 1
+
+
 def test_chat_mcp_sends_only_advertised_sampling_overrides(studio):
     sid = add(studio)
     calls = service(studio.gw, catalogs=True, chat_sampling={"temperature": {"type": "number", "maximum": 1}})
