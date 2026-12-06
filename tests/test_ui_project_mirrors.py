@@ -139,6 +139,17 @@ def test_project_tree_opens_mirror_settings_for_the_clicked_project(browser, liv
             ("wait", f"{order} === '{source.name},plain'"),
             ("click", "#code-panel-toggle"),
             ("eval", "counts", f"[...document.querySelectorAll('{visible}')].map(button => button.textContent)"),
+            ("eval", "neutral", f"""(() => {{
+                const root = document.documentElement, previous = root.getAttribute('data-theme');
+                const badge = document.querySelector('{badge}'), metrics = badge.closest('.code-project-metrics');
+                const matches = ['light', 'dark'].map(theme => {{
+                  root.dataset.theme = theme;
+                  return getComputedStyle(badge).color === getComputedStyle(metrics).color;
+                }});
+                if (previous === null) delete root.dataset.theme;
+                else root.dataset.theme = previous;
+                return matches;
+            }})()"""),
             ("eval", "placement", f"document.querySelector('{badge}')?.previousElementSibling.textContent.endsWith(')')"),
             ("click", badge),
             ("wait", f"document.querySelector('{PANEL}[open]') && {IDLE}"),
@@ -155,6 +166,7 @@ def test_project_tree_opens_mirror_settings_for_the_clicked_project(browser, liv
     assert not result.get("failed"), result
     values = result["values"]
     assert values["counts"] == ["1"] and values["placement"]
+    assert values["neutral"] == [True, True]
     assert values["opened"] == [f"Зеркало · {source.name}", f"#/{current}"]
 
 
