@@ -24,9 +24,10 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
     machine.codex = CATALOG
     expected = [f'Пояснение {index} 🛠' for index in range(7)]
     powershell = r'C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe'
+    long_argument = '"' + 'x' * 320 + '"'
     commands = [powershell + ' -NoProfile -Command Get-Date',
                 f'& "{powershell}" -NoProfile -Command Get-Date',
-                f'{json.dumps(powershell)} -Command Get-Date',
+                f'{json.dumps(powershell)} -Command {long_argument}',
                 'pytest tests/очень_длинное_название_проверки.py ' * 20]
     edited_path = 'src/' + 'very-long-directory/' * 45 + 'a.py'
     search_query = ('sqlite query planner ' * 45).strip()
@@ -76,8 +77,14 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
             assert page.locator('.code-step-input').count() == 0
             assert page.locator('.code-step-head').all_text_contents()[:5] == [
                 'powershell -NoProfile -Command Get-Date', 'powershell -NoProfile -Command Get-Date',
-                'powershell -Command Get-Date', edited_path, search_query,
+                f'powershell -Command {long_argument}', edited_path, search_query,
             ]
+            unused_width = page.locator('.code-step[data-id="cmd-2"] .code-step-head').evaluate("""node => {
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              return node.getBoundingClientRect().right - range.getClientRects()[0].right;
+            }""")
+            assert unused_width < 12, unused_width
             command = page.locator('.code-step').first
             assert command.locator('.code-step-state').inner_text() == 'Готово'
             assert command.locator('.code-step-duration').inner_text() == '1,22 с · код 0'
@@ -89,7 +96,7 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
                     && preview.top >= Math.max(tool.bottom, state.bottom, duration.bottom)
                     && Math.abs(preview.left - tool.left) < 1 && Math.abs(preview.right - duration.right) < 1;
                 }""")
-            for index in (3, 4, 5):
+            for index in (2, 3, 4, 5):
                 head = page.locator(f'.code-step[data-id="cmd-{index}"] .code-step-head')
                 assert head.evaluate("""node => {
                   const line = parseFloat(getComputedStyle(node).lineHeight);

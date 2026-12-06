@@ -2519,6 +2519,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-step-preview { grid-column: 1 / -1; grid-row: 2; display: flex; align-items: baseline; gap: var(--space-4); min-width: 0; }
 .code-step-head { flex: 1; min-width: 0; color: var(--text-2); font-family: var(--mono); font-size:var(--fs-sm);
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.code-step-command { word-break: break-all; }
 .code-step-files { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); min-width: 0; max-width: 65%;
   max-block-size: 2lh; overflow: auto; overflow-wrap: anywhere; }
 .code-step-files:empty { display: none; }
