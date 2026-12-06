@@ -97,7 +97,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       ['code_bytes', tr("По размеру кода")],
       ['findings', tr("По количеству проблем")],
       ['ideas', tr("По количеству идей")], ['unpushed', tr("Сначала незапушенные")],
-      ['public', tr("Сначала публичные")], ['private', tr("Сначала приватные")]]
+      ['public', tr("Сначала публичные")], ['private', tr("Сначала приватные")], ['mirrors', tr("Сначала с зеркалом")]]
       .map(([value, label]) => el('option', { value }, label)));
   const sortKey = `studio-code-project-sort:${me.id}`;
   try {
@@ -476,8 +476,13 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
 
   function mirrorCountChanged({ detail: { aid, pid, copies } }) {
     if (aid !== selected) return;
+    const project = projectItems.find((item) => item.pid === pid);
     const button = body.querySelector(`li[data-pid="${pid}"] .code-project-mirror-count`);
-    if (button) paintMirrorCount(button, copies);
+    if (!project || !button) return;
+    const hadMirror = project.mirror_count > 0;
+    project.mirror_count = copies;
+    paintMirrorCount(button, copies);
+    if (sort.value === 'mirrors' && hadMirror !== (copies > 0)) sortProjects();
   }
   host.addEventListener('studio-code-mirror-count', mirrorCountChanged);
 
@@ -486,7 +491,8 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     if (!listBox) return;
     listBox.classList.toggle('by-code-size', sort.value === 'code_bytes');
     const details = summaries.get(selected);
-    const names = new Map(projectItems.map((p) => [p.pid, p.name]));
+    const projectsByPid = new Map(projectItems.map((project) => [project.pid, project]));
+    const byMirror = sort.value === 'mirrors';
     const byVisibility = sort.value === 'public' || sort.value === 'private';
     const visibilityRank = (row) => {
       const data = details?.get(row.dataset.pid);
@@ -498,7 +504,11 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     rows.sort((a, b) => {
       const pinned = Number(b.dataset.pinned === 'true') - Number(a.dataset.pinned === 'true');
       if (pinned) return pinned;
-      if (byVisibility) {
+      const first = projectsByPid.get(a.dataset.pid), second = projectsByPid.get(b.dataset.pid);
+      if (byMirror) {
+        const diff = Number(second.mirror_count > 0) - Number(first.mirror_count > 0);
+        if (diff) return diff;
+      } else if (byVisibility) {
         const diff = visibilityRank(a) - visibilityRank(b);
         if (diff) return diff;
       } else if (sort.value !== 'name') {
@@ -507,7 +517,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
         const diff = (Number.isFinite(bv) ? bv : -1) - (Number.isFinite(av) ? av : -1);
         if (diff) return diff;
       }
-      return names.get(a.dataset.pid).localeCompare(names.get(b.dataset.pid), 'ru', { numeric: true });
+      return first.name.localeCompare(second.name, 'ru', { numeric: true });
     });
     listBox.append(...rows);
   }
@@ -528,7 +538,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       const cached = results.get(project.pid);
       if (!force && cached && performance.now() - cached.readAt < SUMMARY_MS
         && (!withSize || 'code_bytes' in cached) && (!withMessage || 'last_message' in cached)) return false;
-      if (force || sort.value !== 'name') return true;
+      if (force || (sort.value !== 'name' && sort.value !== 'mirrors')) return true;
       const row = body.querySelector(`li[data-pid="${project.pid}"]`)?.getBoundingClientRect();
       return row && row.bottom >= bounds.top && row.top <= bounds.bottom;
     }).sort((a, b) => Number(b.pid === shown?.pid) - Number(a.pid === shown?.pid));

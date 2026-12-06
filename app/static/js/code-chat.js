@@ -788,10 +788,11 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     const fileCount = el('span', { class: 'code-step-file-count' });
     const launcher = el('span', { class: 'code-step-launcher' });
     const label = el('span', { class: 'code-step-tool' }, el('b', {}, message(String(s.tool ?? ''))), launcher);
+    const heading = el('span', { class: 'code-step-heading' }, label);
     const head = el('span', { class: 'code-step-head' });
     const summaryContent = el('span', { class: 'code-step-preview' }, head, links);
     const details = el('details', { class: `code-step${s.error ? ' error' : ''}`, 'data-id': String(s.id ?? '') },
-      el('summary', {}, label, state,
+      el('summary', {}, heading, state,
         el('span', { class: 'code-step-metrics' }, timing, fileCount), summaryContent));
     stepData.set(details, s);
     let filled = false, changeSerial = null;
@@ -812,7 +813,6 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       const paths = [...new Set(changedPaths.length ? changedPaths : typeof input?.file_path === 'string' ? [input.file_path] : [])];
       const multipleFiles = paths.length > 1;
       const compact = multipleFiles || paths[0] ? null : preview(input);
-      head.classList.toggle('code-step-command', !paths.length && typeof input?.command === 'string');
       launcher.textContent = compact?.launcher ? ` ${compact.launcher}` : '';
       head.textContent = multipleFiles ? '' : paths[0] || compact?.text || '';
       const pathsKey = JSON.stringify(paths);
@@ -821,7 +821,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         fileCount.textContent = multipleFiles ? tr("Файлов: {0}", paths.length) : '';
         summaryContent.classList.toggle('code-step-file-list', multipleFiles);
         links.replaceChildren();
+        (s.tool === 'Edit' && paths.length === 1 ? heading : summaryContent).append(links);
         for (const path of paths) {
+          if (links.childElementCount) links.append(' ');
           const tail = FILE_TOOLS.has(s.tool) ? projectFilePath(path, agent, project) : null;
           if (!tail) {
             if (multipleFiles) links.append(el('span', {}, path));

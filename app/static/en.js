@@ -1948,6 +1948,7 @@ globalThis.StudioEnglish = Object.freeze({
   "Сначала незапушенные": "Unpushed first",
   "Сначала публичные": "Public first",
   "Сначала приватные": "Private first",
+  "Сначала с зеркалом": "Mirrored first",
   "Поиск и сортировка проектов": "Search and sort projects",
   "Обновить сведения": "Refresh details",
   "Ещё не обновлено": "Not refreshed yet",

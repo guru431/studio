@@ -14,6 +14,52 @@ PATCH = "diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n+++ b/src/a.py\n@@ -1
 CHILD = "01999999-2222-7333-8444-888888888888"
 
 
+def test_selecting_own_message_keeps_mobile_chat_in_place(desktop_browser, live):
+    engine = desktop_browser.browser_type.name
+    login = f'mobile-selection-{engine}'
+    live.add_user(login)
+    words = 'Проверь последние изменения в проекте и запусти проверки'
+    session = code_session('Выделение сообщения', messages=[{'id': 'user', 'role': 'user', 'text': words, 'time': T0}])
+    session['engine'] = 'codex'
+    machine = FakeMachine({'alpha': {'files': {}, 'chats': {CODE_CHAT_A: session}}})
+    machine.codex = CATALOG
+    aid, channel = code_online(live, login, machine)
+    signed = httpx.post(live.url + '/login', data={'login': login, 'password': 'password-123'})
+    cookie = '; '.join(f'{key}={value}' for key, value in signed.cookies.items())
+    try:
+        with desktop_browser.new_context(viewport={'width': 393, 'height': 850},
+                                         is_mobile=engine != 'firefox', has_touch=True,
+                                         extra_http_headers={'Cookie': cookie}) as context:
+            if engine == 'firefox':
+                context.add_cookies([{'name': key, 'value': value, 'url': live.url, 'secure': True,
+                    'httpOnly': True, 'sameSite': 'Lax'} for key, value in signed.cookies.items()])
+            context.add_init_script("localStorage.setItem('studio-ui-scale', '75'); localStorage.setItem('studio-font-size', '150');")
+            page = context.new_page()
+            page.goto(f'{live.url}/#/code/{aid}/{pid("alpha")}/{CODE_CHAT_A}')
+            message = page.locator('#code-chat[data-loaded="1"] .code-user-text')
+            message.wait_for()
+            measure = """() => ({ viewport: [innerWidth, innerHeight, visualViewport.width, visualViewport.scale],
+              boxes: ['#view', '.code-top', '#code-chat-scroll', '#code-composer']
+                .map(selector => document.querySelector(selector).getBoundingClientRect().toJSON()) })"""
+            before = page.evaluate(measure)
+            message.evaluate("""node => {
+              const selection = getSelection(); selection.removeAllRanges();
+              const range = document.createRange(); range.selectNodeContents(node); selection.addRange(range);
+            }""")
+            quote = page.locator('#quote-float')
+            quote.wait_for()
+            assert page.evaluate(measure) == before
+            assert page.evaluate('getSelection().toString()') == words
+            assert quote.evaluate("""node => {
+              const {right, bottom, left, top} = node.getBoundingClientRect();
+              return left >= 0 && top >= 0 && right <= visualViewport.width && bottom <= visualViewport.height;
+            }""")
+            quote.click()
+            assert words in page.locator('#code-quote').inner_text()
+    finally:
+        channel.stop()
+
+
 @pytest.mark.parametrize('width', [320, 1280])
 def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_browser, live, width, tmp_path):
     login = f'long-timeline-{desktop_browser.browser_type.name}-{width}'
@@ -84,12 +130,13 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
                 'Get-Date', 'Get-Date', long_argument, edited_path, search_query,
                 commands[3].strip(), 'powershell -File script.ps1 -Command Get-Date',
             ]
-            unused_width = page.locator('.code-step[data-id="cmd-2"] .code-step-head').evaluate("""node => {
-              const range = document.createRange();
-              range.selectNodeContents(node);
-              return node.getBoundingClientRect().right - range.getClientRects()[0].right;
-            }""")
-            assert unused_width < 12, unused_width
+            for index in (2, 4):
+                unused_width = page.locator(f'.code-step[data-id="cmd-{index}"] .code-step-head').evaluate("""node => {
+                  const range = document.createRange();
+                  range.selectNodeContents(node);
+                  return node.getBoundingClientRect().right - range.getClientRects()[0].right;
+                }""")
+                assert unused_width < 12, unused_width
             command = page.locator('.code-step').first
             assert command.locator('.code-step-state').inner_text() == 'Готово'
             assert command.locator('.code-step-duration').inner_text() == '1,22 с · код 0'
@@ -105,6 +152,15 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
               return { fits, available: titleRight - label.left, used: launcher.right - label.left };
             }""")
             assert layout['fits'], layout
+            edit = page.locator('.code-step[data-id="cmd-3"]')
+            assert edit.locator('.code-step-file').inner_text() == 'Открыть файл'
+            assert edit.evaluate("""node => {
+              const rect = part => node.querySelector(`.code-step-${part}`).getBoundingClientRect();
+              const tool = rect('tool'), link = rect('file'), preview = rect('head');
+              return link.top < tool.bottom && link.bottom > tool.top
+                && link.bottom <= preview.top && Math.abs(preview.left - tool.left) < 1
+                && Math.abs(preview.right - rect('duration').right) < 1;
+            }""")
             for step in (command, page.locator('.code-step[data-id="cmd-3"]'), page.locator('.code-step[data-id="cmd-4"]')):
                 assert step.evaluate("""node => {
                   const rect = part => node.querySelector(`.code-step-${part}`).getBoundingClientRect();

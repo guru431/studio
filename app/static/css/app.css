@@ -2520,18 +2520,18 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-step > summary { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, max-content) auto; align-items: baseline;
   gap: var(--space-2) var(--space-4); padding: var(--space-3) var(--space-5); cursor: pointer; min-width: 0; }
 .code-step > summary:has(.code-step-launcher:not(:empty)) { column-gap: var(--space-2); }
+.code-step-heading { display: flex; align-items: baseline; gap: var(--space-4); min-width: 0; }
 .code-step-tool, .code-step-state { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .code-step-launcher { color: var(--text-2); font-family: var(--mono); font-size: var(--fs-xs); }
 .code-step-preview { grid-column: 1 / -1; grid-row: 2; display: flex; align-items: baseline; gap: var(--space-4); min-width: 0; }
 .code-step-head { flex: 1; min-width: 0; color: var(--text-2); font-family: var(--mono); font-size:var(--fs-sm);
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-.code-step-command { word-break: break-all; }
-.code-step-files { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-5); min-width: 0; max-width: 65%;
-  max-block-size: 2lh; overflow: auto; overflow-wrap: anywhere; }
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; word-break: break-all; }
+.code-step-preview > .code-step-files { min-width: 0; max-width: 65%; max-block-size: 2lh; overflow: auto; word-break: break-all; }
 .code-step-files:empty { display: none; }
+.code-step-heading:has(> .code-step-files) > .code-step-tool { flex: none; }
+.code-step-heading > .code-step-files { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); }
 .code-step-file-list .code-step-head { display: none; }
 .code-step-file-list .code-step-files { flex: 1; max-width: none; }
-.code-step-file-list .code-step-files > * { max-inline-size: 100%; }
 .code-step pre { padding: var(--space-4) var(--space-5); }
 .code-step pre, .code-ask pre { margin: 0; max-height: calc(40 * var(--dvh)); overflow: auto; font-family: var(--mono);
   font-size:var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -3001,7 +3001,8 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 /* касание: значки и малые кнопки ловят палец в квадрате 44 px (с поправкой на масштаб) — раскладка прежняя,
  * область касания расширяет прозрачный ::after; у .card-save его нет: в таблице она static и накрыла бы строку */
 @media (pointer: coarse) {
-  :is(.btn-sm, .btn-link, .msg-actions .btn, .code-agent-update, .code-agent-info, .code-agent-desktop, .code-agent-terminal) { position: relative; }
+  :is(.btn-sm, .btn-link, .msg-actions .btn, .code-agent-update, .code-agent-info,
+    .code-agent-desktop, .code-agent-terminal):where(:not(.quote-float)) { position: relative; }
   :is(.icon-btn, .code-tab-close, .btn-sm, .btn-link, .msg-actions .btn, #avatar, .jobs-toggle, .search-toggle, .myfiles-toggle, .refresh-toggle, .copy,
       .code-agent-update, .code-agent-info, .code-agent-desktop, .code-agent-terminal)::after {
     content: ''; position: absolute; inset: min(0px, calc(50% - var(--h-touch) / 2 / var(--ui-scale, 1))); }
