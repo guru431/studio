@@ -1,4 +1,6 @@
 """Хронология, команды, правки и восстановление живого хода в трёх браузерах."""
+
+import json
 import httpx
 import pytest
 
@@ -24,15 +26,21 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
     powershell = r'C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe'
     commands = [powershell + ' -NoProfile -Command Get-Date',
                 f'& "{powershell}" -NoProfile -Command Get-Date',
-                'pytest tests/очень_длинное_название_проверки.py ' * 3]
+                f'{json.dumps(powershell)} -Command Get-Date',
+                'pytest tests/очень_длинное_название_проверки.py ' * 20]
+    edited_path = 'src/' + 'very-long-directory/' * 45 + 'a.py'
+    search_query = ('sqlite query planner ' * 45).strip()
     machine.script = []
     for index, value in enumerate(expected):
+        tool, inputs = {
+            3: ('Edit', {'file_path': edited_path}),
+            4: ('WebSearch', {'query': search_query}),
+        }.get(index, ('Shell', {'command': commands[min(index, 3)]}))
         machine.script.extend([
             {'k': 'text', 'text': value, 'block': f'text-{index}'},
-            {'k': 'step', 'id': f'cmd-{index}', 'tool': 'Shell',
-             'input': {'command': commands[min(index, 2)]}},
+            {'k': 'step', 'id': f'cmd-{index}', 'tool': tool, 'input': inputs},
             {'k': 'result', 'id': f'cmd-{index}', 'text': 'passed', 'status': 'completed',
-             'duration_ms': 1220, 'exit_code': 0},
+             'duration_ms': 1220, **({'exit_code': 0} if tool == 'Shell' else {})},
         ])
     machine.script.extend([{'k': 'text', 'text': 'Все проверки завершены', 'block': 'final'},
                            {'k': 'done', 'status': 'done'}])
@@ -66,17 +74,27 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
             assert page.locator('.code-step').count() == 7
             assert page.locator('.code-step[open]').count() == 0
             assert page.locator('.code-step-input').count() == 0
-            assert page.locator('.code-step-head').all_text_contents()[:2] == ['powershell -NoProfile -Command Get-Date'] * 2
+            assert page.locator('.code-step-head').all_text_contents()[:5] == [
+                'powershell -NoProfile -Command Get-Date', 'powershell -NoProfile -Command Get-Date',
+                'powershell -Command Get-Date', edited_path, search_query,
+            ]
             command = page.locator('.code-step').first
             assert command.locator('.code-step-state').inner_text() == 'Готово'
             assert command.locator('.code-step-duration').inner_text() == '1,22 с · код 0'
-            assert command.evaluate("""node => {
-              const rect = part => node.querySelector(`.code-step-${part}`).getBoundingClientRect();
-              const tool = rect('tool'), state = rect('state'), duration = rect('duration'), head = rect('head');
-              return Math.max(tool.top, state.top, duration.top) < Math.min(tool.bottom, state.bottom, duration.bottom)
-                && head.top >= Math.max(tool.bottom, state.bottom, duration.bottom)
-                && Math.abs(head.left - tool.left) < 1 && Math.abs(head.right - duration.right) < 1;
-            }""")
+            for step in (command, page.locator('.code-step[data-id="cmd-3"]'), page.locator('.code-step[data-id="cmd-4"]')):
+                assert step.evaluate("""node => {
+                  const rect = part => node.querySelector(`.code-step-${part}`).getBoundingClientRect();
+                  const tool = rect('tool'), state = rect('state'), duration = rect('duration'), preview = rect('preview');
+                  return Math.max(tool.top, state.top, duration.top) < Math.min(tool.bottom, state.bottom, duration.bottom)
+                    && preview.top >= Math.max(tool.bottom, state.bottom, duration.bottom)
+                    && Math.abs(preview.left - tool.left) < 1 && Math.abs(preview.right - duration.right) < 1;
+                }""")
+            for index in (3, 4, 5):
+                head = page.locator(f'.code-step[data-id="cmd-{index}"] .code-step-head')
+                assert head.evaluate("""node => {
+                  const line = parseFloat(getComputedStyle(node).lineHeight);
+                  return Math.abs(node.getBoundingClientRect().height - 2 * line) < 1;
+                }""")
             assert page.locator('.code-message-nav').evaluate('node => [...node.children].map(child => child.id)') == [
                 'code-message-up', 'code-toggle-steps', 'code-message-down']
             measure_navigation = """node => {
@@ -111,7 +129,7 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
             assert toggle.get_attribute('aria-pressed') == 'true'
             assert toggle.get_attribute('aria-label') == 'Свернуть все команды'
             assert page.locator('.code-step-result').all_text_contents() == ['passed'] * 7
-            assert page.locator('.code-step-input').all_text_contents()[:2] == commands[:2]
+            assert page.locator('.code-step-input').all_text_contents()[:3] == commands[:3]
             page.locator('.code-step summary').first.click()
             page.wait_for_function("() => document.querySelector('#code-toggle-steps').getAttribute('aria-pressed') === 'false'")
             toggle.click()
