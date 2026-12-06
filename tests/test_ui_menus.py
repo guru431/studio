@@ -35,8 +35,9 @@ def test_chat_menu_keys_and_escape_closes_only_the_top_menu(engine, live, cookie
         pw.expect(menu).to_be_visible()
         assert menu.get_attribute('role') == 'menu' and more.get_attribute('aria-expanded') == 'true'
         assert page.evaluate(FOCUS) == ['menuitem', 'Переименовать']
-        page.keyboard.press('ArrowDown')
-        assert page.evaluate(FOCUS)[1] == 'Удалить'
+        for label in ('Переместить в проект', 'Закрепить', 'Удалить'):
+            page.keyboard.press('ArrowDown')
+            assert page.evaluate(FOCUS)[1] == label
         page.keyboard.press('End')
         assert page.evaluate(FOCUS)[1] == 'Скопировать адрес'
         page.keyboard.press('ArrowDown')                       # по кругу
@@ -63,6 +64,8 @@ def test_chat_menu_keys_and_escape_closes_only_the_top_menu(engine, live, cookie
 def test_model_menu_is_a_radio_menu(engine, live, cookie, width):
     context, page = shell(engine, live, cookie, width=width, touch=width < 760)
     with context:
+        chat = page.evaluate(NEW_CHAT)
+        page.locator(f'.chat-item[data-id="{chat}"] [aria-current=page]').wait_for(state='attached')
         chip = page.locator('#model-chip')
         assert chip.get_attribute('aria-haspopup') == 'menu'
         chip.click()

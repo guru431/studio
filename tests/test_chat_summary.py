@@ -165,15 +165,19 @@ def test_two_compactions_preserve_a_real_table_and_previously_selected_codes(stu
     cid = new_chat(studio)
     table = "site,status,qty\nS,ok,13\nS,draft,70"
     aid = attach(studio, "orders.csv", table.encode())["id"]
-    studio.gw.chat_script = [["**ID-719**\n\nDiscarded option ID-883."], ["ID-426"], ["First handoff."]]
-    sse(turn(studio, cid, "Choose ID-719 or ID-883.", attachment_ids=[aid]))
-    sse(turn(studio, cid, "Select ID-426."))
+    opening = "Дело CASE-501. Выведи строки в порядке N,S,W."
+    studio.gw.chat_script = [["Noted."], ["**ID-719**\n\nDiscarded option ID-883."],
+                             ["ID-426;HOLD;13"], ["First handoff."]]
+    sse(turn(studio, cid, opening, attachment_ids=[aid]))
+    sse(turn(studio, cid, "Choose ID-719 or ID-883."))
+    sse(turn(studio, cid, "Select the identifier from the row.\nID-426;HOLD;13"))
     assert compact(studio, cid).status_code == 200
-    studio.gw.chat_script = [["OK"], ["Revised handoff."], ["Final answer"]]
+    studio.gw.chat_script = [["OK"], ["Revised handoff. " * 650 + "ID-426"], ["Final answer"]]
     sse(turn(studio, cid, "Transfer the reserve"))
     assert compact(studio, cid).status_code == 200
     summary = stored(cid)["summary"]
     assert table in summary and "ID-719" in summary and "ID-426" in summary and "ID-883" not in summary
+    assert opening in summary
     assert sse(turn(studio, cid, "Deliver the revised report."))[-1][0] == "done"
     assert summary in studio.gw.chat_requests[-1]["messages"][1]["content"]
 
@@ -186,9 +190,13 @@ def test_verbatim_handoff_respects_budget_and_only_uses_eligible_documents():
              {"role": "assistant", "content": "A-13"}]
     result = chat_handoff.retain("Handoff", "", turns, 2048, {first})
     assert first in result and "A-13" in result and other not in result
-    assert chat_handoff.retain("x" * 250, result, turns, 250, {first}) == "x" * 250
+    full = chat_handoff.retain("x" * 500, result, [], 500, {first})
+    assert len(full) <= 500 and first in full and "A-13" in full
     revised = chat_handoff.retain("Next handoff", result, [], 2048, set())
     assert "A-13" in revised and first not in revised
+    changed_row = [{"role": "user", "content": "A-13;approved"},
+                   {"role": "assistant", "content": "A-13;draft"}]
+    assert chat_handoff.retain("Summary", "", changed_row, 2048, set()) == "Summary"
 
 
 def test_last_skill_stays_verbatim_and_earlier_ones_are_summarized(studio):    # решение 14 спеки

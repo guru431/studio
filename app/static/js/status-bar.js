@@ -32,7 +32,7 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
   });
   bar.replaceChildren(activity, controls);
   host.append(panel);
-  const popup = popupPanel(more, panel, { label: tr("Действия чата"), side: 'above', align: 'end' });
+  const popup = popupPanel(more, panel, { label: tr("Действия чата"), side: 'above', align: 'end', followViewport: true });
   let frame = null;
 
   // Отдельное измерение обычного ряда не меняет фокус и состояние открытых popover.

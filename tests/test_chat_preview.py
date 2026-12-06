@@ -178,6 +178,19 @@ def test_repeated_first_line_filename_convention_preserves_explicit_file_content
     assert chat_artifacts.collect(explicit + "\n" + first + "\n" + second, requested)[0][2] == b"plan.tsv\noriginal\n"
 
 
+def test_downloads_requested_markdown_named_inside_a_mixed_file_delivery(studio):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    studio.gw.chat_reply = ["```csv result.csv\nsite,qty\nS,18\n```\n"
+                            "```json manifest.json\n{}\n```\n"
+                            "```markdown\nhandover.md\n\n# Final totals\nS: 18\n```"]
+    assert sse(turn(studio, cid, "Сдай result.csv, manifest.json и handover.md."))[-1][0] == "done"
+    saved = {item["name"]: item for item in messages(studio, cid)[-1]["attachments"]}
+    assert set(saved) == {"result.csv", "manifest.json", "handover.md"}
+    got = studio.c.get(f"/api/media/{saved['handover.md']['media_id']}", params={"download": "1"})
+    assert got.status_code == 200 and got.content == b"\n# Final totals\nS: 18\n"
+
+
 def test_requested_wrapped_files_are_downloadable_with_their_literal_contents(studio):
     add_gateway(studio)
     cid = new_chat(studio)

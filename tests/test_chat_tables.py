@@ -19,16 +19,21 @@ def test_model_can_verify_subtotals_on_the_uploaded_source(studio):
         call("sum_table", filename="source.csv", column="qty", group_by=["site"], where={"status": status})
         for status in ("ok", "return")
     ]
+    calls.append(call("sum_table", filename="source.csv", column="qty", group_by=["site"],
+                      where={"status": "ok"}, subtract={"status": "return"}))
     studio.gw.chat_script = [{"tool_calls": calls}, ["done"]]
     assert (
         sse(turn(studio, cid, "Check the approved rows and returns.", attachment_ids=[aid]))[-1][0] == "done"
     )
     assert any(t["function"]["name"] == "sum_table" for t in studio.gw.chat_requests[0]["tools"])
-    accepted, returned = [
+    accepted, returned, net = [
         json.loads(m["content"]) for m in studio.gw.chat_requests[-1]["messages"] if m["role"] == "tool"
     ]
     assert accepted["matched_rows"] == 4 and {"key": ["S"], "sum": "13"} in accepted["groups"]
     assert int(accepted["total"]) - int(returned["total"]) + 5 == 44
+    assert net["groups"] == [{"key": ["N"], "sum": "14"}, {"key": ["S"], "sum": "13"},
+                             {"key": ["W"], "sum": "12"}]
+    assert net["total"] == "39" and net["matched_rows"] == 6
 
     uid = state.DB.execute("SELECT user_id FROM chats WHERE id=?", (cid,)).fetchone()[0]
     task = SimpleNamespace(user_id=uid, chat_id=cid, messages=[{"role": "user", "content": "unrelated text"}])
@@ -41,6 +46,24 @@ def test_model_can_verify_subtotals_on_the_uploaded_source(studio):
     assert not chat_tables.sources(task)
 
 
+@pytest.mark.parametrize(("argument", "expected_keys"), [
+    ("site", [["S"]]), ("['site', 'status']", [["S", "ok"]]),
+])
+def test_model_grouping_sent_as_a_string_uses_the_declared_columns(studio, argument, expected_keys):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    rows = b"site,status,qty\nS,ok,13\nS,draft,70"
+    aid = attach(studio, "source.csv", rows)["id"]
+    studio.gw.chat_script = [{"tool_calls": [
+        call("sum_table", filename="source.csv", column="qty", group_by=argument, where={"status": "ok"})
+    ]}, ["done"]]
+    assert sse(turn(studio, cid, "Check the subtotals by status.", attachment_ids=[aid]))[-1][0] == "done"
+    result = next(m["content"] for m in studio.gw.chat_requests[-1]["messages"] if m["role"] == "tool")
+    parsed = json.loads(result)
+    assert [group["key"] for group in parsed["groups"]] == expected_keys
+    assert parsed["total"] == "13" and parsed["matched_rows"] == 1
+
+
 def test_table_sums_are_decimal_and_reject_bad_source_values():
     data = "site\tvalue\nA\t0.10\nA\t0.20\nB\tunknown"
     assert chat_tables.subtotal(data, "\t", "value", [], {"site": "A"})["total"] == "0.30"
@@ -49,3 +72,5 @@ def test_table_sums_are_decimal_and_reject_bad_source_values():
         chat_tables.subtotal(data, "\t", "value", [], {})
     with pytest.raises(ValueError):
         chat_tables.subtotal("value,value\n1,2", ",", "value", [], {})
+    with pytest.raises(ValueError):
+        chat_tables.subtotal(data, "\t", "value", [], {"site": "A"}, {"site": "A"})

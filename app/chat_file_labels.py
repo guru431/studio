@@ -24,6 +24,13 @@ def requested_name(name, requested):
     )
 
 
+def leading_filename(language, line, requested):
+    language = language.lower()
+    extensions = {"md", "markdown"} if language in ("md", "markdown") else {language}
+    if line.rpartition(".")[2].lower() in extensions and requested_name(line, requested):
+        return line
+
+
 def _attribute_name(attrs):
     name = None
     while attrs:

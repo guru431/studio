@@ -1950,7 +1950,12 @@ class StreamTask:
             "AND a.kind='document' AND a.source_transcript_id IS NULL AND a.cleaner_used=0 "
             "AND a.chars BETWEEN 1 AND 1024 AND length(a.text) BETWEEN 1 AND 1024", (self.chat_id, self.user_id))
         documents = {_document(f, None).rstrip("\n") for f in files}
-        return chat_handoff.retain(summary, seed, turns, limit, documents)
+        first_user = state.DB.execute(
+            "SELECT content, skill FROM messages WHERE chat_id=? AND role='user' AND unchosen=0 "
+            "AND status IN ('done','stopped') ORDER BY created, rowid LIMIT 1", (self.chat_id,)
+        ).fetchone()
+        opening = chat_skills.human(first_user) if first_user is not None else ""
+        return chat_handoff.retain(summary, seed, turns, limit, documents, opening)
 
     async def _summarize(self, transcript: str, batch: int, seed: str) -> "tuple[str | None, str | None]":
         """Пересказ расшифровки партиями: первая получает прежний пересказ `seed`, каждая следующая — итог

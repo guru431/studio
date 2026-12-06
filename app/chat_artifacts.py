@@ -3,7 +3,7 @@ import re
 
 from markdown_it import MarkdownIt
 
-from chat_file_labels import FILENAME, TAGS, alternate_fence, requested_name, safe_name, wrapped_files
+from chat_file_labels import FILENAME, TAGS, alternate_fence, leading_filename, requested_name, safe_name, wrapped_files
 from media import WEB_PREVIEW_MAX
 
 
@@ -75,18 +75,18 @@ def collect(answer, requested=""):
                 caption = lines[pos] if pos >= 0 else ""
                 language = token.info.strip()
                 name = _named(language, requested, caption)
-                first = token.content.partition("\n")[0]
-                inside = None
-                if (not name and language and first.lower().endswith("." + language.lower())
-                        and _named("", requested, first) == first):
-                    inside = first
-                    first_lines.add(first.casefold())
+                inside = None if name else leading_filename(language, token.content.partition("\n")[0], requested)
+                if inside:
+                    first_lines.add(inside.casefold())
                 fences.append((name, token.content, inside))
     rendered = {}
     explicit = {name.casefold() for name, _, _ in fences if name}
+    delivery = len(first_lines) >= 2 or any(
+        name and content.strip() and requested_name(name, requested) for name, content, _ in fences
+    )
     for name, content, inside in fences:
-        # Some models consistently put each requested filename on line one of its own block.
-        if inside and len(first_lines) >= 2 and inside.casefold() not in explicit:
+        # A requested filename on line one is also valid alongside conventionally named files.
+        if inside and delivery and inside.casefold() not in explicit:
             name, content = inside, content.partition("\n")[2]
         if not content.strip():
             continue

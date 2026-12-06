@@ -245,6 +245,10 @@ def test_incomplete_or_unrequested_provider_artifacts_never_become_files():
         "plan.tsv": b"sku\tprice\n",
         "audit.jsonl": b"{}\n",
     }
+    assert artifacts("```csv result.csv\nsite,qty\n```\n```markdown\nhandover.md\n\n# Final\n```") == {
+        "result.csv": b"site,qty\n",
+        "handover.md": b"\n# Final\n",
+    }
     assert artifacts('~~~studio file="audit.jsonl"\n{}\n~~~\n```plan.tsv\na\tb\n```') == {
         "audit.jsonl": b"{}\n",
         "plan.tsv": b"a\tb\n",

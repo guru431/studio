@@ -1,5 +1,6 @@
 """Read-only decimal subtotals for small, complete CSV/TSV sources in this chat."""
 
+import ast
 import csv
 import io
 import json
@@ -17,9 +18,10 @@ SPEC = {
     "function": {
         "name": "sum_table",
         "description": (
-            "Compute exact subtotals from an uploaded CSV or TSV visible in this chat. For revisions and "
-            "statuses use group_by or exact-match filters to keep categories separate. Apply the user's "
-            "latest corrections to these source subtotals."
+            "Compute exact subtotals from an uploaded CSV or TSV visible in this chat. Pass group_by as an "
+            "array of column names. For a net total, use where for rows to add and subtract for rows to "
+            "deduct. Both filters use exact matches. With subtract, other statuses are excluded. An "
+            "unfiltered total adds all rows, including drafts and returns."
         ),
         "parameters": {
             "type": "object",
@@ -28,6 +30,8 @@ SPEC = {
                 "column": {"type": "string"},
                 "group_by": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
                 "where": {"type": "object", "additionalProperties": {"type": "string"}},
+                "subtract": {"type": "object", "additionalProperties": {"type": "string"},
+                             "description": "Exact-match rows to deduct from the rows selected by where."},
             },
             "required": ["filename", "column"],
             "additionalProperties": False,
@@ -94,9 +98,10 @@ def sources(task):
     return {name: text for name, text in result.items() if text is not None}
 
 
-def subtotal(text, delimiter, column, groups, where):
+def subtotal(text, delimiter, column, groups, where, subtract=None):
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
     header = next(reader, [])
+    filters = (where,) if subtract is None else (where, subtract)
     if (
         not header
         or len(set(header)) != len(header)
@@ -105,8 +110,9 @@ def subtotal(text, delimiter, column, groups, where):
         or len(groups) > 4
         or not all(isinstance(k, str) and k in header for k in groups)
         or len(set(groups)) != len(groups)
-        or not isinstance(where, dict)
-        or any(k not in header or not isinstance(v, str) for k, v in where.items())
+        or not all(isinstance(f, dict) and all(k in header and isinstance(v, str) for k, v in f.items())
+                   for f in filters)
+        or (subtract is not None and (not where or not subtract))
     ):
         raise ValueError("Проверьте имена столбцов, группы и условия отбора.")
     sums, count = {}, 0
@@ -118,13 +124,18 @@ def subtotal(text, delimiter, column, groups, where):
             if len(line) != len(header):
                 raise ValueError("В исходной таблице строка другой ширины.")
             row = dict(zip(header, line))
-            if any(row[k] != v for k, v in where.items()):
+            added = all(row[k] == v for k, v in where.items())
+            deducted = subtract is not None and all(row[k] == v for k, v in subtract.items())
+            if added and deducted:
+                raise ValueError("Проверьте имена столбцов, группы и условия отбора.")
+            if not added and not deducted:
                 continue
             value = row[column].strip()
             if not NUMBER.fullmatch(value):
                 raise ValueError("В выбранном столбце есть значение, которое нельзя точно сложить.")
             key = tuple(row[k] for k in groups)
-            sums[key] = sums.get(key, 0) + Decimal(value)
+            amount = Decimal(value)
+            sums[key] = sums.get(key, 0) + (-amount if deducted else amount)
             count += 1
             if len(sums) > 100:
                 raise ValueError("Уточните фильтр: получилось больше 100 групп.")
@@ -132,6 +143,7 @@ def subtotal(text, delimiter, column, groups, where):
             "column": column,
             "group_by": groups,
             "where": where,
+            **({"subtract": subtract} if subtract is not None else {}),
             "matched_rows": count,
             "groups": [{"key": key, "sum": format(v, "f")} for key, v in sums.items()],
             "total": format(sum(sums.values(), Decimal(0)), "f"),
@@ -146,13 +158,24 @@ def call(task, args):
             "kind": "table",
             "error": "Для этого вызова нужна одна видимая исходная таблица с указанным именем.",
         }
+    groups = args.get("group_by", [])
+    if isinstance(groups, str):
+        # Some providers send one column directly or serialize the whole list again.
+        if len(groups) <= 512 and groups.strip().startswith("["):
+            try:
+                groups = ast.literal_eval(groups.strip())
+            except (SyntaxError, ValueError):
+                pass  # The normal type check reports an invalid group_by value.
+        else:
+            groups = [groups]
     try:
         result = subtotal(
             text,
             "\t" if name.lower().endswith(".tsv") else ",",
             args.get("column"),
-            args.get("group_by", []),
+            groups,
             args.get("where", {}),
+            args.get("subtract"),
         )
     except (ValueError, csv.Error) as exc:
         return {"kind": "table", "error": str(exc)}
