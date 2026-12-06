@@ -33,6 +33,7 @@ import { lazy } from './stale.js';
 import { agentDownload, agentInstallers, computerPin, el, openDialog, words } from './ui.js';
 import { gitLevel } from './code-git.js';
 import { codeActivity, codeActivityState, codeActivityLabel, refreshCodeActivity } from './code-activity.js';
+import { projectMirrors } from './project-mirrors.js';
 
 const OFFLINE = tr("Компьютер не на связи — включите его и запустите мост");
 const PIN_LOCKED = tr("PIN заблокирован после 5 ошибок — разблокируйте его в окне моста на самом компьютере");
@@ -211,6 +212,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
   let known = false;       // items хоть раз прочитан: agents() отдаёт его, а не первый ответ (опрос его обновляет)
   let agentsError = '';
   let summaryError = '';
+  let treeMirrors;
   let agentsSignature = null; // что нарисовано в списке компьютеров (paintAgents)
   const updates = new Map(); // Только память панели: версия и стадия запрошенного обновления.
   let updateTimer = null;
@@ -411,7 +413,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
 
   function paintSummary(li, data) {
     const summary = li.querySelector('.code-project-summary');
-    const metrics = li.querySelector('.code-project-metrics');
+    const metrics = li.querySelector('.code-project-journals');
     const href = li.querySelector('.code-project-name').getAttribute('href');
     const value = (key) => Number.isInteger(data?.[key]) ? String(data[key]) : '—';
     metrics.replaceChildren('(',
@@ -464,6 +466,20 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     li.classList.toggle('has-unpushed', data?.unpushed > 0);
     if (data?.checked_at) summary.title = tr("Проверено: {0}", dateText(data.checked_at));
   }
+
+  function paintMirrorCount(button, copies) {
+    button.hidden = !(copies > 0);
+    button.textContent = button.hidden ? '' : String(copies);
+    button.title = button.hidden ? '' : tr("Зеркало · копий: {0}", copies);
+    button.setAttribute('aria-label', button.title);
+  }
+
+  function mirrorCountChanged({ detail: { aid, pid, copies } }) {
+    if (aid !== selected) return;
+    const button = body.querySelector(`li[data-pid="${pid}"] .code-project-mirror-count`);
+    if (button) paintMirrorCount(button, copies);
+  }
+  host.addEventListener('studio-code-mirror-count', mirrorCountChanged);
 
   function sortProjects() {
     const listBox = body.querySelector('#code-projects');
@@ -904,11 +920,18 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     }
     const rows = found.map((p) => {
       const link = el('a', { class: 'code-project-name', title: p.name, href: `#/code/${agent.id}/${p.pid}` }, p.name);
+      const mirrors = el('button', { type: 'button', class: 'code-project-mirror-count', 'aria-haspopup': 'dialog' });
+      paintMirrorCount(mirrors, p.mirror_count);
+      mirrors.addEventListener('click', () => {
+        treeMirrors?.unmount();
+        treeMirrors = projectMirrors(host, null, agent.id, { ...p, capable: agent.project_mirror });
+        treeMirrors.open();
+      });
       const row = el('div', { class: 'code-project' },
         el('span', { class: 'code-project-heading' },
           el('span', { class: 'code-project-title' },
             link,
-            el('span', { class: 'code-project-metrics' })),
+            el('span', { class: 'code-project-metrics' }, el('span', { class: 'code-project-journals' }), mirrors)),
           el('span', { class: 'code-project-state running', hidden: true }),
           el('span', { class: 'code-project-state asking', hidden: true }),
           el('span', { class: 'code-project-state unread', hidden: true }),
@@ -1109,6 +1132,8 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     unmount() {
       alive = false;
       createDialog?.close();
+      treeMirrors?.unmount();
+      host.removeEventListener('studio-code-mirror-count', mirrorCountChanged);
       sortPopup.close();
       observer.disconnect();
       cancelAnimationFrame(summaryFrame);

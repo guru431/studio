@@ -51,6 +51,7 @@ import code_attention
 import code_visualizations
 import lock_policy
 import media
+import mirror_groups
 import ocr_render
 import operations
 import project_access
@@ -565,6 +566,7 @@ async def open_without_pin(request: Request, agent, call, *, while_locked: bool 
 async def projects(aid: int, request: Request):
     owner = own_agent(request, aid, shared=True)["user_id"] == request.state.user.id
     items = (await ask(request, aid, "projects", refresh=request.query_params.get("refresh") == "true")).get("items")
+    mirrors = mirror_groups.project_counts(aid) if owner else {}
     shared = dict(state.DB.execute("SELECT project, count(*) FROM project_members m WHERE agent_id = ? AND "
                                    + project_access.LIVE + " GROUP BY project", (aid, clock.NOW())))
     # участнику — его роль и срок выдачи: наблюдателю страница прячет поле ввода и правку (сервер их и так не пустит)
@@ -574,6 +576,7 @@ async def projects(aid: int, request: Request):
     # `dir` — настоящий путь папки для ссылок на файлы (протокол §5): только владельцу, как `projects_root`.
     return {"items": [{"pid": i["pid"], "name": i["name"], "shared": i["pid"] in shared,
                        **({"member_count": shared[i["pid"]]} if owner and i["pid"] in shared else {}),
+                       **({"mirror_count": copies} if (copies := mirrors.get(i["pid"])) else {}),
                        **({"readonly": grants[i["pid"]]["role"] == "viewer", "expires": grants[i["pid"]]["expires"]}
                           if i["pid"] in grants else {}),
                        **({"dir": folder} if owner and isinstance(folder := i.get("dir"), str)

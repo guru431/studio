@@ -41,7 +41,7 @@ export function mark(item) {
 
 export function projectMirrors(host, trigger, aid, project) {
   const url = `/api/code/agents/${aid}/projects/${project.pid}/mirrors`;
-  const count = trigger.querySelector('.code-mirror-count');
+  const count = trigger?.querySelector('.code-mirror-count');
   let dialog;
   let mounted = true;
   let counting = 0;
@@ -49,18 +49,21 @@ export function projectMirrors(host, trigger, aid, project) {
   /** Цифра на кнопке — число других копий группы, по списку без обращений к мостам. Копию, которой ещё не дописан
    * `pid` (перенос прежних зеркал), находит `locate` при открытии окна — до того цифры у неё нет. */
   async function refresh() {
-    if (!mounted) return;
+    if (!mounted || !project.capable) return;
     const mine = ++counting;
-    let copies = 0;
-    if (project.capable) {
-      try {
-        const listing = await api('GET', url);
-        copies = listing.items.length;
-      } catch {
-        copies = 0;
-      }
+    try {
+      const listing = await api('GET', url);
+      if (!mounted || mine !== counting) return;
+      host.dispatchEvent(new CustomEvent('studio-code-mirror-count', {
+        detail: { aid: Number(aid), pid: project.pid, copies: listing.items.length },
+      }));
+    } catch {
+      // При отказе оставляем последнее известное число.
     }
-    if (!mounted || mine !== counting) return;
+  }
+
+  function paintCount({ detail: { aid: computer, pid, copies } }) {
+    if (computer !== Number(aid) || pid !== project.pid) return;
     count.textContent = copies ? String(copies) : '';
     count.hidden = !copies;
     if (copies) trigger.setAttribute('aria-label', tr("Зеркало · копий: {0}", copies));
@@ -68,7 +71,7 @@ export function projectMirrors(host, trigger, aid, project) {
   }
 
   const open = () => {
-    if (dialog?.open) return;
+    if (!mounted || host.querySelector('#code-project-mirrors[open]')) return;
     const controller = new AbortController();
     const { signal } = controller;
     const request = (method, path, data) => api(method, path, data, { signal });
@@ -647,12 +650,15 @@ export function projectMirrors(host, trigger, aid, project) {
     if (project.capable) work(() => load(null, true));
     else tell(tr("Обновите мост на компьютере исходного проекта."), true);
   };
-  trigger.addEventListener('click', open);
+  trigger?.addEventListener('click', open);
+  if (count) host.addEventListener('studio-code-mirror-count', paintCount);
   return {
+    open,
     unmount() {
       mounted = false;
       dialog?.close();
-      trigger.removeEventListener('click', open);
+      trigger?.removeEventListener('click', open);
+      if (count) host.removeEventListener('studio-code-mirror-count', paintCount);
     },
     refresh,
   };
