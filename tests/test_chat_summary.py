@@ -310,7 +310,7 @@ def test_compact_rechecks_transcript_consent_after_waiting_for_the_window(studio
     sse(turn(studio, cid, "Второй"))
     sent = len(studio.gw.chat_requests)
 
-    async def window_after_the_history_changed(conn, model):
+    async def window_after_the_history_changed(conn, model, *, sending=False):
         state.DB.execute("UPDATE messages SET model = 'local-gemma-abl' WHERE chat_id = ? AND role = 'assistant'", (cid,))
         return 131072
 

@@ -138,7 +138,7 @@ def test_pause_is_not_a_completed_job_and_deleted_chat_cannot_resume(studio, mon
     mid = messages(studio, cid)[-1]["id"]
     assert mid not in chat.ANSWERED and notified == []
 
-    async def delete_while_waiting_for_limit(conn, model):
+    async def delete_while_waiting_for_limit(conn, model, *, sending=False):
         state.DB.execute("UPDATE chats SET deleted = ? WHERE id = ?", (studio.clock[0], cid))
         return GATEWAY_CONTEXT_WINDOW
 

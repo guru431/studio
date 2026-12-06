@@ -261,7 +261,7 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
         cleaner_route.refuse_forced(conn, "chat", model)
         if conn.shared:
             chat._chat_pair(uid, conn.id, model)
-        limit = await chat.model_window(conn, model)
+        limit = await chat.model_window(conn, model, sending=True)
         model_tool = target = None
     auth.recheck(request)
     operations.check(uid)

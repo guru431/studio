@@ -865,7 +865,7 @@ def _sees_images(conn: "Connection | None", model: str) -> bool:
                for m in passport.get("models") or ())
 
 
-def _refused_turns(rows, model: "str | None") -> set[str]:
+def _refused_turns(rows, model: "str | None", *, oversized_text=None) -> set[str]:
     """id сообщений пользователя, на которые модель `model` (None — любая) ответила ошибкой, не написав ни слова:
     вероятно, она отказала самим вложениям (фото текстовой модели, документ больше её контекста). Ошибки, при которых
     запрос до модели не дошёл (UNSENT: скан не распознан, хранилище, карта занята), — не отказ: вложения остаются."""
@@ -879,6 +879,8 @@ def _refused_turns(rows, model: "str | None") -> set[str]:
         if (row["status"] == "error" and not said and model in (None, row["model"])
                 and not (words or row["content"]).startswith((*UNSENT, upstream.DEPLOYMENT_DOWN))):
             refused.update(asked)
+            if oversized_text is not None and asked and words.startswith(CONTEXT_WORDS) and not json.loads(row["tools"] or "[]"):
+                oversized_text.add(asked[-1])
         asked = []
     return refused
 
@@ -1027,7 +1029,8 @@ def compose(chat_id: str, upto: str, model: "str | None" = None,
     начале первого сообщения. `ids` получает на каждое сообщение итога список id строк, из которых оно собрано."""
     atts = _attachments(chat_id)
     rows = _messages(chat_id)
-    refused = _refused_turns(rows, model) - {upto}      # сообщение этого хода (и повтора) — со своими вложениями
+    oversized_text = set()
+    refused = _refused_turns(rows, model, oversized_text=oversized_text) - {upto}
     head = _history_head(chat_id, rows, upto)
     out, sources = [], []
     for n, row in enumerate(rows):
@@ -1039,7 +1042,9 @@ def compose(chat_id: str, upto: str, model: "str | None" = None,
                     content = _content(replacement[0], replacement[1], excerpts)
                 elif row["id"] in refused:
                     marks = "".join(REFUSED.format(a["name"]) + "\n" for a in atts.get(row["id"], []))
-                    content = _content(marks + row["content"], [])
+                    text = ("[Предыдущий запрос превысил окно контекста и не был обработан.]"
+                            if row["id"] in oversized_text else row["content"])
+                    content = _content(marks + text, [])
                 else:
                     content = _content(row["content"], atts.get(row["id"], []), excerpts)
                 if out and out[-1]["role"] == "user":
@@ -1166,18 +1171,19 @@ def estimate_tokens(messages: list[dict], ratio: float = DEFAULT_RATIO) -> int:
     return math.ceil(chars / ratio) + 1000 * pics
 
 
-async def model_window(conn: Connection, model: str) -> int | None:
+async def model_window(conn: Connection, model: str, *, sending: bool = False) -> int | None:
     """Окно контекста модели (спека п. 31(б)): ручное значение профиля (`profiles.model_params`: модели, иначе
     подключения), иначе сообщённое шлюзом в списке моделей (`_listed`; оно же — в `model_facts.window`), иначе — если
     список прочитать не удалось — запомненное `model_facts.window`, затем размер из настроек модели; не узнать — None (тогда
-    без проверки)."""
+    без проверки). У s06 окно алиаса меняется вместе с набором: ручное значение может его сузить."""
     manual = profiles.model_params(conn, model).get("context_window")
-    if manual is not None:
+    if manual is not None and not conn.s06:
         return manual
     fallback = model_options.get(conn, "chat", model).get("context_window")
-    read, listed = await _listed(conn, model_options.api_id(conn, "chat", model), retry_cache=fallback is not None)
+    read, listed = await _listed(conn, model_options.api_id(conn, "chat", model), retry_cache=fallback is not None,
+                                 sending=sending)
     if not connections.current_model_endpoint(conn):
-        return fallback
+        return manual if manual is not None else fallback
     if listed is not None:
         known = state.DB.execute("SELECT window FROM model_facts WHERE connection_id = ? AND model = ?",
                                  (conn.id, model)).fetchone()
@@ -1185,7 +1191,10 @@ async def model_window(conn: Connection, model: str) -> int | None:
             state.DB.execute("INSERT INTO model_facts(connection_id, model, window, updated) VALUES (?, ?, ?, ?)"
                              " ON CONFLICT(connection_id, model) DO UPDATE SET window = excluded.window,"
                              " updated = excluded.updated", (conn.id, model, listed, clock.NOW()))
-        return listed
+        return min(manual, listed) if manual is not None else listed
+    if conn.s06:
+        # A remembered window can belong to a larger deployment behind the same alias.
+        return manual if manual is not None else fallback
     if not read:
         known = state.DB.execute("SELECT window FROM model_facts WHERE connection_id = ? AND model = ?",
                                  (conn.id, model)).fetchone()
@@ -1194,7 +1203,7 @@ async def model_window(conn: Connection, model: str) -> int | None:
     return fallback
 
 
-async def _listed(conn: Connection, model: str, *, retry_cache: bool = False) -> "tuple[bool, int | None]":
+async def _listed(conn: Connection, model: str, *, retry_cache: bool = False, sending: bool = False) -> "tuple[bool, int | None]":
     """Окно модели из списка моделей подключения через сервер (`connections.context_size`, список запомнен в LIMITS
     на CONTEXT_TTL_SEC): (список прочитан, окно или None). Прямое подключение сервер не опрашивает — (False, None);
     при известном резервном окне повтор после неудачи — через CONTEXT_RETRY_SEC."""
@@ -1206,8 +1215,10 @@ async def _listed(conn: Connection, model: str, *, retry_cache: bool = False) ->
         del LIMITS[key]
     key = (conn.user_id, *connections.model_endpoint(conn))
     if key in LIMITS:
-        lengths = LIMITS[key][1]
-        return (False, None) if lengths is None else (True, lengths.get(model))
+        at, lengths = LIMITS[key]
+        # Revalidate a rotating deployment before inference; debounce the typing indicator.
+        if not conn.s06 or (not sending and now - at < 5):
+            return (False, None) if lengths is None else (True, lengths.get(model))
     lengths = await _list_windows(conn)
     if lengths is not None or retry_cache:
         while len(LIMITS) >= CONTEXT_KEEP:
@@ -1230,13 +1241,8 @@ async def _list_windows(conn: Connection) -> "dict[str, int] | None":
     data = upstream.json_body(r).get("data") if r.is_success else None
     if not isinstance(data, list):
         return None
-    lengths = {}
-    for m in data:
-        if isinstance(m, dict) and isinstance(m.get("id"), str):
-            length = connections.context_size(m)
-            if length is not None:
-                lengths.setdefault(m["id"], length)
-    return lengths
+    items = await connections.catalogue_items(conn, data)
+    return {m["id"]: m["context_length"] for m in reversed(items) if "context_length" in m}
 
 
 def _too_big(tokens: int, limit: int) -> HTTPException:
@@ -3797,7 +3803,7 @@ async def _api_summary_task(uid, row):
     _admit(uid, conn, model)
     if not _consent_free(conn, model) and _transcript_consent(chat_id, connections.chat_recipient(conn, model), model)[0]:
         raise _external(conn)
-    limit = await model_window(conn, model)
+    limit = await model_window(conn, model, sending=True)
     if limit is None:
         raise HTTPException(409, {"code": "no_limit", "message": "предел контекста модели неизвестен — сжимать не нужно"})
     operations.check(uid)
@@ -4121,7 +4127,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         raise HTTPException(409, {"code": "cleaner_images", "message": CLEANER_IMAGES})
     # контекст Cleaner диалога — до записи хода: Cleaner недоступен или не настроен — отказ, история не меняется
     remote = await cleaner_route.context(conn, "chat", chat_id) if conn.routed else None
-    limit = await model_window(conn, model)
+    limit = await model_window(conn, model, sending=True)
     # описания инструментов хода — в проверку окна (п. 31(в)); каталоги MCP — из кэша (холодный — не дольше
     # mcp_sources.DEFAULT_WAIT_SEC); окно не известно — проверки нет, и ждать каталоги незачем
     rate = ratio(conn, model)
