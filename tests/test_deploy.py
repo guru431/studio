@@ -1452,7 +1452,7 @@ def docker_release_root(tmp_path):
 
 
 @pytest.mark.integration                   # bash со ссылками: под нагрузкой набора — больше 1 с
-@pytest.mark.parametrize('cleanup_failure', ['', 'builder prune', 'image rm'])
+@pytest.mark.parametrize('cleanup_failure', ['', 'image prune', 'image rm'])
 def test_docker_install_keeps_current_previous_and_cleans_orphan_images(docker_release_root, cleanup_failure):
     """Сохраняем теги из current/previous, в том числе legacy; старые и бесхозные образы удаляются.
     Ошибка уборки не отменяет здоровую выкладку, остальные приложения не затрагиваются."""
@@ -1491,8 +1491,7 @@ def test_docker_install_keeps_current_previous_and_cleans_orphan_images(docker_r
     assert (root / "calls").read_text().splitlines() == [
         "image ls --filter reference=arcane.local/studio:* --filter reference=studio:* --format {{.Repository}}:{{.Tag}}",
         *[f'image rm {image}' for image in [*images[1:-1], orphan, *legacy]],
-        "image prune -f --filter label=org.opencontainers.image.title=Studio --filter until=168h",
-        "builder prune -f --filter until=168h"]
+        "image prune -f --filter label=org.opencontainers.image.title=Studio --filter until=168h"]
     assert ("cleanup of old releases or images failed" in r.stderr) is bool(cleanup_failure)
 
 

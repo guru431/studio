@@ -86,7 +86,7 @@ export function projectSources(rows, steps) {
   }
 }
 
-/** Источники открытой сессии. Ранние страницы загружаются только по открытию окна. */
+/** Источники открытой сессии. История дочитывается в фоне, живые шаги учитываются сразу. */
 export function sourcesView(host, { id, collect, earlier, closed }) {
   const count = el('span', { class: 'code-changed-count', 'aria-hidden': 'true' });
   const button = el('button', { type: 'button', id, class: 'icon-btn sources-button',
@@ -104,19 +104,21 @@ export function sourcesView(host, { id, collect, earlier, closed }) {
     const rows = new Map(older);
     collect(rows);
     const more = Math.min(start, cursor ?? start) > 0;
-    const badge = `${more && rows.size ? '≥' : ''}${rows.size}`;
+    const badge = String(rows.size);
     if (count.textContent !== badge) count.textContent = badge;
     const label = tr("Источники ({0})", badge);
-    if (button.title !== label) {
-      button.title = label;
-      button.setAttribute('aria-label', label);
+    const status = missing ? tr("История источников недоступна")
+      : more && failed ? tr("Не удалось загрузить источники из ранней истории")
+      : more ? tr("Загружаем источники из ранней истории…") : '';
+    const title = status ? `${label} · ${status}` : label;
+    if (button.title !== title) {
+      button.title = title;
+      button.setAttribute('aria-label', title);
     }
     if (!dialog?.open) return;
-    retry.hidden = !failed;
-    const status = missing ? tr("История источников недоступна")
-      : failed ? tr("Не удалось загрузить источники из ранней истории")
-      : more ? tr("Загружаем источники из ранней истории…") : rows.size ? '' : tr("Источников пока нет");
-    if (note.textContent !== status) note.textContent = status;
+    retry.hidden = !more || !failed || missing;
+    const detail = status || (rows.size ? '' : tr("Источников пока нет"));
+    if (note.textContent !== detail) note.textContent = detail;
     const value = JSON.stringify([...rows]);
     if (value === serial) return;
     serial = value;
@@ -133,7 +135,7 @@ export function sourcesView(host, { id, collect, earlier, closed }) {
 
   async function loadEarlier() {
     const startBefore = Math.min(start, cursor ?? start);
-    if (!dialog?.open || !earlier || load || startBefore <= 0) return;
+    if (!earlier || load || missing || startBefore <= 0) return;
     failed = false;
     const request = new AbortController();
     load = request;
@@ -160,8 +162,6 @@ export function sourcesView(host, { id, collect, earlier, closed }) {
   }
 
   function close() {
-    load?.abort();
-    load = null;
     dialog?.close();
     dialog = null;
     body.replaceChildren();
@@ -182,14 +182,21 @@ export function sourcesView(host, { id, collect, earlier, closed }) {
   retry.addEventListener('click', loadEarlier);
   return {
     button, update, close,
-    reset(options) {
+    history({ before, unavailable, replace }) {
+      if (replace) {
+        load?.abort();
+        load = null;
+        older.clear();
+        cursor = null;
+        failed = false;
+      }
+      update({ before, unavailable });
+      loadEarlier();
+    },
+    unmount() {
       load?.abort();
       load = null;
-      older.clear();
-      cursor = null;
-      failed = false;
-      update(options);
-      loadEarlier();
+      close();
     },
   };
 }

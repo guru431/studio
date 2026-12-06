@@ -179,9 +179,8 @@ prune_releases() {
         # No --force: Docker protects images referenced by any other container.
         docker image rm "$image" >/dev/null || status=1
     done <<< "$images"
-    # Keep the classic builder's recent dependency layers available for this week's releases.
     docker image prune -f --filter label=org.opencontainers.image.title=Studio --filter until=168h >/dev/null || status=1
-    docker builder prune -f --filter until=168h >/dev/null || status=1
+    # Leave the shared build cache to BuildKit GC. Manual pruning can invalidate unrelated layers (moby/buildkit#7193).
     printf 'studio: removed %d old releases\n' "$removed"
     return "$status"
 }
