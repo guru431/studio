@@ -462,32 +462,39 @@ def test_project_refresh_finishes_when_the_same_computer_is_chosen_again(browser
         "modified": T0, "checked_at": T0, "git": "ok"}}})
     machine.project_summary = True
     aid, server = code_online(live, login, machine)
-    gate = """(() => {const real = window.fetch; window.heldSummaries = 0;
+    gate = """(() => {const real = window.fetch; window.summaryRequests = [];
       window.fetch = async (url, options) => {
-        if (window.holdOnce && new URL(String(url), location.href).pathname.endsWith('/summary')) {
-          window.holdOnce = false; window.heldSummaries++;
-          await new Promise(resolve => window.releaseSummary = resolve);
-        }
-        return real(url, options);
+        if (!new URL(String(url), location.href).pathname.endsWith('/summary')) return real(url, options);
+        const request = { signal: options.signal, settled: false };
+        window.summaryRequests.push(request);
+        await new Promise(resolve => { request.release = resolve; });
+        try { return await real(url, options); }
+        finally { request.settled = true; }
       };return true;})()"""
-    ready = "document.querySelector('.code-panel-footer')?.getAttribute('aria-busy') !== 'true' && document.querySelector('#code-projects')"
-    busy = "document.querySelector('.code-panel-footer').getAttribute('aria-busy')"
+    busy = "document.querySelector('.code-panel-footer')?.getAttribute('aria-busy')"
+    finished = (f"{busy} === 'false' && document.querySelector('.code-project-findings')?.textContent === 'П: 5'"
+                " && document.querySelector('#code-project-updated')?.textContent.startsWith('Обновлено:')")
     try:
-        result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), ("eval", "gate", gate),
-            ("eval", "open", f"location.hash='#/code/{aid}';true"), ("wait", ready),
-            ("eval", "hold", "window.holdOnce = true"), *reread_projects(),
-            ("wait", "window.heldSummaries === 1"),
+        result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
+            ("eval", "open", f"location.hash='#/code/{aid}';true"), ("wait", finished),
+            ("eval", "gate", gate), *reread_projects(), ("wait", "window.summaryRequests.length === 1"),
             ("click", f"#code-agents li[data-id='{aid}'] button"),
-            ("wait", f"{busy} === 'false' && document.querySelector('.code-project-findings')?.textContent === 'П: 5'"
-                     " && document.querySelector('#code-project-updated')?.textContent.startsWith('Обновлено:')"),
-            ("eval", "release", "window.releaseSummary(); true"),
-            ("wait", ready), ("eval", "busy", busy),
-            ("eval", "label", "document.querySelector('#code-project-updated').textContent")])
+            ("wait", "window.summaryRequests.length === 2"),
+            ("eval", "beforeRelease", f"[window.summaryRequests[0].signal.aborted, {busy}]"),
+            ("eval", "releaseOld", "window.summaryRequests[0].release(); true"),
+            ("wait", "window.summaryRequests[0].settled"),
+            ("eval", "releaseNew", f"""(() => {{
+              const stillBusy = {busy};
+              window.summaryRequests[1].release();
+              return stillBusy;
+            }})()"""),
+            ("wait", finished), ("eval", "requestCount", "window.summaryRequests.length")])
     finally:
         server.stop()
     assert not result.get("failed"), result
     values = result["values"]
-    assert values["busy"] == "false" and values["label"].startswith("Обновлено:"), values
+    assert values["beforeRelease"] == [True, "true"], values
+    assert values["releaseNew"] == "true" and values["requestCount"] == 2, values
     assert not problems(result), problems(result)
 
 
