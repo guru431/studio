@@ -204,6 +204,20 @@ def test_requested_wrapped_files_are_downloadable_with_their_literal_contents(st
         assert got.status_code == 200 and got.content == body
 
 
+def test_requested_files_with_claude_code_dash_labels_download_under_their_real_names(studio):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    files = {"result.csv": ("csv", "site,qty\nN,14\n"), "manifest.json": ("json", '{"total":44}\n'),
+             "handover.md": ("markdown", "# Summary\n")}
+    studio.gw.chat_reply = ["\n".join(f"```{lang} — {name}\n{text}```" for name, (lang, text) in files.items())]
+    assert sse(turn(studio, cid, "Сдай result.csv, manifest.json и handover.md."))[-1][0] == "done"
+    saved = {item["name"]: item for item in messages(studio, cid)[-1]["attachments"]}
+    assert saved.keys() == files.keys()
+    for name, (_, text) in files.items():
+        response = studio.c.get(f"/api/media/{saved[name]['media_id']}", params={"download": "1"})
+        assert response.status_code == 200 and response.content == text.encode()
+
+
 def test_wrappers_require_a_complete_delivery_of_requested_text_files():
     known = '<file name="plan.tsv">\nA\t3\n</file>'
     assert chat_artifacts.collect(known, "plan.tsv") == [("plan.tsv", "text/plain", b"A\t3\n")]

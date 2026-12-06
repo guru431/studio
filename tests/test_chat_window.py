@@ -83,6 +83,42 @@ def test_api_chat_estimate_reads_the_model_window_across_catalog_shapes(studio, 
     assert limit_of(studio, new_chat(studio)) == limit
 
 
+def test_s06_alias_follows_the_loaded_model_in_the_menu_and_the_open_chat(studio):
+    from conftest import add_connection
+    alias = "qwen-27b"
+    conn_id = add_connection(studio, base_url="http://10.77.1.15:4000", token=studio.gw.TOKEN,
+                             chat_models=(alias,))
+    state.DB.execute("UPDATE connections SET s06 = 1 WHERE id = ?", (conn_id,))
+    loaded = {"service": "vllm", "available": True, "client_alias": alias,
+              "gateway_fast_alias": alias + "-fast", "models": ["version-a", alias]}
+
+    async def limits(request):
+        return httpx.Response(200, json={"services": [loaded]})
+
+    studio.gw.on["/limits"] = limits
+    studio.gw.models = [{"id": alias, "max_input_tokens": 98304},
+                        {"id": "version-a", "max_input_tokens": 1048576}]
+    chat_id = new_chat(studio, connection_id=conn_id, model=alias)
+    def menu():
+        return {m["id"]: m.get("context_length") for m in
+                studio.c.get(f"/api/connections/{conn_id}/models").json()["items"]}
+
+    assert menu()[alias] == limit_of(studio, chat_id) == 1048576
+    assert studio.c.put(f"/api/connections/{conn_id}/profile",
+                        json={"params": {"context_window": 300000}}).status_code == 200
+    assert limit_of(studio, chat_id) == 300000
+    # A narrower deployment replaces the same alias. Its version is not granted to this client.
+    loaded.update(models=[alias, "version-b"], limits={"context_window": 204800})
+    studio.gw.models = [{"id": alias, "max_input_tokens": 98304}]
+    assert menu() == {alias: 204800}
+    assert sse(turn(studio, chat_id, "continue after the switch"))[-1][0] == "done"
+    assert limit_of(studio, chat_id) == 204800
+    loaded["available"] = False
+    assert menu()[alias] == 98304
+    studio.clock[0] += 6
+    assert limit_of(studio, chat_id) == 98304
+
+
 def test_model_list_failure_is_cached_briefly_and_endpoint_change_clears_facts(studio):
     gw = add_gateway(studio); cid = new_chat(studio)
     window(studio, 65536)
@@ -201,6 +237,27 @@ def test_context_refusal_round_returns_the_round_text_not_the_gateway_body(studi
     studio.gw.chat_error = (400, {"error": {"message": "This model's maximum context length is 8192 tokens"}})
     assert sse(turn(studio, cid))[-1] == ("error", {"message": chat.TOO_LONG_WORDS})
     assert rounds == [(None, chat.TOO_LONG, [], "")]
+
+
+def test_short_followup_does_not_send_the_text_already_rejected_by_the_tokenizer(studio):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    rejected = "SYNTHETIC-DENSE-INPUT"
+    sent = []
+
+    async def actual_limit(request):
+        body = json.loads(request.content)
+        sent.append(body["messages"])
+        if rejected in json.dumps(body["messages"]):
+            return httpx.Response(400, json={"error": {"message": "request exceeds the context window: "
+                                            "prompt (1245272 tokens) + max tokens (8192) exceeds the context (1048576)"}})
+        return await studio.gw.builtin(request)
+
+    studio.gw.on["/v1/chat/completions"] = actual_limit
+    assert sse(turn(studio, cid, rejected))[-1][0] == "error"
+    assert sse(turn(studio, cid, "продолжим"))[-1][0] == "done"
+    assert rejected not in json.dumps(sent[-1])
+    assert messages(studio, cid)[0]["content"] == rejected
 
 
 def test_context_refusal_from_a_profile_max_tokens_names_the_parameter(studio):

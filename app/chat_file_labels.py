@@ -50,6 +50,8 @@ def _attribute_name(attrs):
 
 def alternate_fence(info, requested):
     label, _, rest = info.partition(" ")
+    if rest.startswith("— ") and not requested_name(rest, requested):
+        return leading_filename(label, rest[2:].strip(), requested)
     if label in TAGS and rest:
         name = _attribute_name(" " + rest)
     else:

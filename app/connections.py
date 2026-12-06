@@ -596,7 +596,8 @@ async def fetch_models(conn: Connection, *, slot: bool = False) -> list[dict]:
         raise HTTPException(502, {"code": "upstream", "message": f"нет связи с подключением «{conn.name}»"}) from None
     if not r.is_success:
         raise HTTPException(502, {"code": "upstream", "message": upstream.gateway_error(r, conn)})
-    return model_items(upstream.json_body(r).get("data"))
+    data = upstream.json_body(r).get("data")
+    return await catalogue_items(conn, data) if not slot else model_items(data)
 
 
 def model_items(data) -> list[dict]:
@@ -608,6 +609,40 @@ def model_items(data) -> list[dict]:
             if (length := context_size(m)) is not None:
                 item["context_length"] = length
             items.append(item)
+    return items
+
+
+async def catalogue_items(conn: Connection, data) -> list[dict]:
+    """Resolve the s06 rotation aliases without adding models outside the caller's catalogue."""
+    items = model_items(data)
+    if not conn.s06 or not items:
+        return items
+    try:
+        response = await upstream.request(conn, "GET", conn.base_url.rstrip("/") + "/limits", timeout=5)
+    except (httpx.HTTPError, upstream.UpstreamRefused):
+        return items
+    services = upstream.json_body(response).get("services") if response.is_success else None
+    if not isinstance(services, list):
+        return items
+    engine = next((s for s in services if isinstance(s, dict) and s.get("service") == "vllm"
+                   and s.get("available") is True), {})
+    alias = engine.get("client_alias")
+    active = engine.get("models")
+    if not isinstance(alias, str) or not isinstance(active, list) or alias not in active:
+        return items
+    aliases = [alias, engine.get("gateway_fast_alias")]
+    limits = engine.get("limits")
+    window = limits.get("context_window") if isinstance(limits, dict) else None
+    if type(window) is not int or window <= 0:
+        # Older /limits returns the loaded IDs; /v1/models gives the version's own window.
+        versions = [name for name in active if isinstance(name, str) and name not in aliases]
+        if len(versions) != 1:
+            return items
+        window = next((m.get("context_length") for m in items if m["id"] == versions[0]), None)
+    if window:
+        for item in items:
+            if item["id"] in aliases:
+                item["context_length"] = window
     return items
 
 
