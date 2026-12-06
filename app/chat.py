@@ -206,6 +206,7 @@ TIME_WORDS = "ответ шёл слишком долго — обрезан"
 NO_ANSWER = "модель не ответила по найденному — переспросите"
 #: поток модели кончился без признака конца (ход и часть, chat_parts)
 CUT_OFF = "модель оборвала ответ: поток кончился без признака конца"
+MODEL_ABORTED = "модель оборвала ответ"
 CUT_CONTEXT = "\n[обрезано: не помещается в контекст модели]"
 TOOL_CONTEXT_CUT = "\n[результат сокращён в контексте текущего ответа]"
 NO_ROOM = "не помещается в контекст модели"
@@ -1854,6 +1855,8 @@ class StreamTask:
                     self.usage[key] = self.usage.get(key, 0) + value
             if (chars := request_chars(sent)) is not None:
                 note_usage(self.conn, self.model, chars, usage)
+        if ending == "abort":
+            return MODEL_ABORTED, None, [], text
         return None, ending, [calls[i] for i in sorted(calls)], text
 
     def _short_reasoning(self, payload):
@@ -2347,6 +2350,8 @@ class StreamTask:
                 return "Ответ слишком длинный", None, [], ""
             if text:
                 self._delta(text)
+        if ending == "abort":
+            return MODEL_ABORTED, None, [], text
         calls = {}
         tool_calls = reply.get("tool_calls")
         for i, call in enumerate(tool_calls if isinstance(tool_calls, list) else ()):

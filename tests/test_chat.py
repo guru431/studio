@@ -209,6 +209,20 @@ def test_stream_cut_without_an_ending_is_not_a_finished_answer(studio):
         assert (messages(studio, cid)[-1]["status"], messages(studio, cid)[-1]["content"]) == ("error", "")
 
 
+def test_backend_abort_saves_the_partial_answer_with_an_error(studio):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    studio.gw.chat_script = [
+        {"ending": "abort", "text": ["Начало ответа"], "tool_calls": [("unused", '{"partial":')]},
+    ]
+
+    events = sse(turn(studio, cid))
+    assert events[-1] == ("error", {"message": "модель оборвала ответ"})
+    answer = messages(studio, cid)[-1]
+    assert (answer["status"], answer["content"], answer["tools"]) == ("error", "Начало ответа", [])
+    assert len(studio.gw.chat_requests) == 1
+
+
 def test_answer_cut_by_the_models_length_limit_is_marked(studio):
     """finish_reason `length` — ответ обрезан пределом длины модели: ошибка с пометкой в тексте."""
     add_gateway(studio); cid = new_chat(studio)

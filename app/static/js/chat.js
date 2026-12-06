@@ -516,6 +516,7 @@ async function readBrowser(job, turn) {
       throw cut ? new Error(tr("Связь с сервисом оборвалась")) : err;
     }
     if (!ending) throw new Error(tr("Модель оборвала ответ: поток кончился без признака конца"));
+    if (ending === 'abort') throw new Error(tr("модель оборвала ответ"));
     if (ending === 'length') {
       job.message.content += CUT_LENGTH;
       throw new Error(tr("Ответ обрезан пределом длины модели"));
