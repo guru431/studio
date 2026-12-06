@@ -1771,7 +1771,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     const cached = snapshot?.page;
     if (cached) {
       replaceHistory(cached, snapshot.serial);
-      sources.reset({ before: start, unavailable: !!cached.notice });
+      sources.update({ before: start, unavailable: !!cached.notice });
       paintChangedFiles();
       if (scroller) scroller.scrollTop = scroller.scrollHeight;
       const action = interactions;
@@ -1826,8 +1826,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     if (!unchanged) {
       replaceHistory(page, serial);
       if (tail) feed.append(tail);
-      sources.reset({ before: start, unavailable: unreadable });
-    } else sources.update({ before: start, unavailable: unreadable });
+    }
+    sources.history({ before: start, unavailable: unreadable, replace: !unchanged });
     paintChangedFiles();
     historyEmpty = page.total === 0 && !unreadable;
     paintQuickActions();
@@ -2256,7 +2256,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       context.unmount();
       usage.unmount();
       changedFiles.unmount();
-      sources.close();
+      sources.unmount();
       hints?.unmount();
       skills.unmount();
       queue.unmount();
