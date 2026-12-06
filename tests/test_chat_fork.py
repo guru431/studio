@@ -60,7 +60,7 @@ def test_fork_copies_history_before_the_message_and_shares_files(studio, caplog)
     sse(turn(studio, cid, "", regenerate=True))                              # «Ответить заново»
     late = attach(studio, "late.txt", b"later", "text/plain")
     sse(turn(studio, cid, "Второй вопрос", attachment_ids=[late["id"]]))
-    # хранимый пересказ, закрепление и согласия ветка не наследует
+    # Пересказ целиком до точки ветки. Закрепление и согласия наследоваться не должны.
     state.DB.execute("UPDATE chats SET effort = 'high', mcp_off = '[7]', mcp_tools_off = '{\"7\": [\"x\"]}',"
                      " summary = 'Пересказ', summary_upto = ?, summary_at = 1, pinned = 1, web_consent = 5,"
                      " mcp_file_consent = '{\"7\": \"allowed\"}' WHERE id = ?", (messages(studio, cid)[1]["id"], cid))
@@ -82,17 +82,17 @@ def test_fork_copies_history_before_the_message_and_shares_files(studio, caplog)
     assert studio.c.get(f"/api/chats/{new}").json()["knowledge"] == [kb] and len(messages(studio, cid)) == 4
     source, branch = row_of(cid), row_of(new)
     assert [branch[k] for k in INHERITED] == [source[k] for k in INHERITED]
-    assert (branch["summary"], branch["summary_upto"], branch["summary_at"], branch["pinned"],
-            branch["web_consent"], branch["mcp_file_consent"]) == (None, None, None, 0, None, "{}")
+    assert (branch["summary"], branch["summary_upto"], branch["summary_at"]) == ("Пересказ", copy[1]["id"], 1)
+    assert (branch["pinned"], branch["web_consent"], branch["mcp_file_consent"]) == (0, None, "{}")
     # «не прочитано» списка диалогов (`updated > seen`) работает и у ветки: `seen` не NULL с вставки
     assert branch["seen"] is not None and branch["created"] == branch["updated"] == branch["seen"]
-    assert studio.c.get(f"/api/chats/{new}").json()["summary"] is None
+    assert studio.c.get(f"/api/chats/{new}").json()["summary"] == {"upto": copy[1]["id"], "at": 1}
     assert new in [c["id"] for c in studio.c.get("/api/chats").json()["items"]]
 
-    # ход в ветке видит скопированную историю
+    # Ход в ветке начинает с готового пересказа, история остаётся в диалоге.
     sse(turn(studio, new, "Третий вопрос"))
     sent = [m for m in studio.gw.chat_requests[-1]["messages"] if m["role"] != "system"]
-    assert sent[1] == {"role": "assistant", "content": "Другой ответ"}
+    assert sent == [{"role": "user", "content": chat.SUMMARY_BLOCK.format("Пересказ") + "Третий вопрос"}]
 
     assert studio.c.delete(f"/api/chats/{new}").status_code == 204
     studio.c.portal.call(chat.purge, uid, new)
@@ -101,6 +101,23 @@ def test_fork_copies_history_before_the_message_and_shares_files(studio, caplog)
     for secret in ("Первый вопрос", "Второй вопрос", "notes.txt", "p.png"):
         assert secret not in caplog.text
     assert f"чат {cid[:8]}: ветка {new[:8]}, сообщений 2" in caplog.text
+
+
+def test_fork_omits_summary_covering_turns_after_its_point(studio):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    sse(turn(studio, cid, "Ранняя запись"))
+    sse(turn(studio, cid, "Поздняя запись"))
+    _, early, point, late = messages(studio, cid)
+    state.DB.execute("UPDATE chats SET summary = ?, summary_upto = ?, summary_at = 1 WHERE id = ?",
+                     ("Поздний факт", late["id"], cid))
+
+    new = fork(studio, cid, point["id"])["chat_id"]
+    assert studio.c.get(f"/api/chats/{new}").json()["summary"] is None
+    sse(turn(studio, new, "Новая версия"))
+    sent = studio.gw.chat_requests[-1]["messages"]
+    assert {"role": "assistant", "content": early["content"]} in sent
+    assert all("Поздний факт" not in m["content"] for m in sent)
 
 
 def test_fork_point_rules(studio, monkeypatch):

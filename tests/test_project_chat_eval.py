@@ -112,6 +112,7 @@ def test_project_chat_workload(tmp_path, monkeypatch, name, mode):
         "app/chat.py",
         "app/chat_artifacts.py",
         "app/chat_file_labels.py",
+        "app/chat_fork.py",
         "app/chat_handoff.py",
         "app/chat_tables.py",
         "app/chat_tools.py",

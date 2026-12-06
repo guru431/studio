@@ -6,8 +6,8 @@
 для поля ввода.
 
 Ветка — диалог-наследник `new_dialog`: подключение, модель, роль, MCP, базы знаний и отметка защищённого источника
-(`chats.protected_used`) — как у исходного; хранимый пересказ, закрепление, согласия и медиа диалога — нет. Диалог
-через Cleaner (предпросмотр или шлюз `cleaner_route`) не ветвится: контексты замен Cleaner привязаны к диалогу."""
+(`chats.protected_used`) — как у исходного. Пересказ переносится, если его граница лежит в скопированной истории.
+Диалог через Cleaner (предпросмотр или шлюз `cleaner_route`) не ветвится: контексты замен привязаны к диалогу."""
 import logging
 import uuid
 
@@ -102,6 +102,10 @@ async def fork(chat_id: str, body: ForkIn, request: Request):
                 f"INSERT INTO messages(id, chat_id, {', '.join(MESSAGE_COLUMNS)})"
                 f" VALUES (?, ?, {', '.join('?' * len(MESSAGE_COLUMNS))})",
                 (ids[m["id"]], new, *(m[c] for c in MESSAGE_COLUMNS)))
+        summary_upto = ids.get(row["summary_upto"])
+        if row["summary"] is not None and summary_upto is not None:
+            state.DB.execute("UPDATE chats SET summary = ?, summary_upto = ?, summary_at = ? WHERE id = ?",
+                             (row["summary"], summary_upto, row["summary_at"], new))
         if ids:
             marks = ", ".join("?" * len(ids))
             for a in state.DB.execute(

@@ -337,6 +337,7 @@ def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), re
         "app/chat.py",
         "app/chat_artifacts.py",
         "app/chat_file_labels.py",
+        "app/chat_fork.py",
         "app/chat_handoff.py",
         "app/chat_tables.py",
         "app/chat_tools.py",
