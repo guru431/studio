@@ -28,7 +28,8 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
     commands = [powershell + ' -NoProfile -Command Get-Date',
                 f'& "{powershell}" -NoProfile -Command Get-Date',
                 f'{json.dumps(powershell)} -Command {long_argument}',
-                'pytest tests/очень_длинное_название_проверки.py ' * 20]
+                'pytest tests/очень_длинное_название_проверки.py ' * 20,
+                f'"{powershell}" -File script.ps1 -Command Get-Date']
     edited_path = 'src/' + 'very-long-directory/' * 45 + 'a.py'
     search_query = ('sqlite query planner ' * 45).strip()
     machine.script = []
@@ -36,6 +37,7 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
         tool, inputs = {
             3: ('Edit', {'file_path': edited_path}),
             4: ('WebSearch', {'query': search_query}),
+            6: ('Shell', {'command': commands[4]}),
         }.get(index, ('Shell', {'command': commands[min(index, 3)]}))
         machine.script.extend([
             {'k': 'text', 'text': value, 'block': f'text-{index}'},
@@ -75,9 +77,12 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
             assert page.locator('.code-step').count() == 7
             assert page.locator('.code-step[open]').count() == 0
             assert page.locator('.code-step-input').count() == 0
-            assert page.locator('.code-step-head').all_text_contents()[:5] == [
-                'powershell -NoProfile -Command Get-Date', 'powershell -NoProfile -Command Get-Date',
-                f'powershell -Command {long_argument}', edited_path, search_query,
+            assert [value.strip() for value in page.locator('.code-step-launcher').all_text_contents()] == [
+                'powershell -NoProfile -c', 'powershell -NoProfile -c', 'powershell -c', '', '', '', '',
+            ]
+            assert page.locator('.code-step-head').all_text_contents() == [
+                'Get-Date', 'Get-Date', long_argument, edited_path, search_query,
+                commands[3].strip(), 'powershell -File script.ps1 -Command Get-Date',
             ]
             unused_width = page.locator('.code-step[data-id="cmd-2"] .code-step-head').evaluate("""node => {
               const range = document.createRange();
@@ -88,6 +93,18 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
             command = page.locator('.code-step').first
             assert command.locator('.code-step-state').inner_text() == 'Готово'
             assert command.locator('.code-step-duration').inner_text() == '1,22 с · код 0'
+            layout = page.locator('.code-step[data-id="cmd-2"]').evaluate("""node => {
+              const title = node.querySelector('.code-step-tool');
+              const label = title.querySelector('b').getBoundingClientRect();
+              const launcher = title.querySelector('.code-step-launcher').getBoundingClientRect();
+              const command = node.querySelector('.code-step-head').getBoundingClientRect();
+              const titleRight = title.getBoundingClientRect().right;
+              const fits = launcher.left >= label.right - 1 && launcher.top < label.bottom
+                && launcher.right <= titleRight + 1
+                && command.top >= Math.max(label.bottom, launcher.bottom) && Math.abs(command.left - label.left) < 1;
+              return { fits, available: titleRight - label.left, used: launcher.right - label.left };
+            }""")
+            assert layout['fits'], layout
             for step in (command, page.locator('.code-step[data-id="cmd-3"]'), page.locator('.code-step[data-id="cmd-4"]')):
                 assert step.evaluate("""node => {
                   const rect = part => node.querySelector(`.code-step-${part}`).getBoundingClientRect();

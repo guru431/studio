@@ -2515,7 +2515,9 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   background: color-mix(in srgb, var(--danger) 5%, var(--surface-1)); }
 .code-step > summary { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, max-content) auto; align-items: baseline;
   gap: var(--space-2) var(--space-4); padding: var(--space-3) var(--space-5); cursor: pointer; min-width: 0; }
+.code-step > summary:has(.code-step-launcher:not(:empty)) { column-gap: var(--space-2); }
 .code-step-tool, .code-step-state { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.code-step-launcher { color: var(--text-2); font-family: var(--mono); font-size: var(--fs-xs); }
 .code-step-preview { grid-column: 1 / -1; grid-row: 2; display: flex; align-items: baseline; gap: var(--space-4); min-width: 0; }
 .code-step-head { flex: 1; min-width: 0; color: var(--text-2); font-family: var(--mono); font-size:var(--fs-sm);
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
