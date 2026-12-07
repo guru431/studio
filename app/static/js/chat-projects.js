@@ -2,6 +2,7 @@ import { api } from './api.js';
 import { icon } from './icons.js';
 import { tr } from './i18n.js';
 import { popupPanel } from './menu.js';
+import { openProjectPopup } from './project-popover.js';
 import { dateTime, timeZone } from './time.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
@@ -16,7 +17,7 @@ function roleSelect(role, label) {
   return select;
 }
 
-export function projectAccess(host, project, changed) {
+export function projectAccess(host, trigger, project, changed) {
   const base = `${PROJECTS_API}/${project.id}/members`;
   const login = el('input', { class: 'input', name: 'login', maxlength: '254', required: true, autocomplete: 'off',
     autocapitalize: 'none', spellcheck: 'false' });
@@ -34,7 +35,7 @@ export function projectAccess(host, project, changed) {
   const status = el('p', { class: 'muted small', role: 'status' });
   const fail = el('p', { class: 'error', role: 'alert' });
   const overview = el('div', { class: 'small', 'aria-live': 'polite' });
-  const dialog = openDialog(host, { id: 'chat-project-access-dialog', title: tr("Доступ · {0}", project.name),
+  const { node, isOpen } = openProjectPopup(host, trigger, { title: tr("Доступ · {0}", project.name),
     cancelText: tr("Закрыть"), body: [el('p', { class: 'muted small' }, tr("Наблюдатель читает диалоги и файлы. Редактор также ведёт свои диалоги и меняет файлы проекта.")),
       el('p', { class: 'muted small' }, tr("Доступ распространяется на уже созданные и новые диалоги и файлы. Память, подключения и защищённые диалоги остаются личными.")),
       form, status, fail, overview, list] });
@@ -46,7 +47,7 @@ export function projectAccess(host, project, changed) {
     try {
       const { dialogs, files, write, dialog_count, file_count, page_size } =
         await api('POST', `${base}/preview`, { login: identity, role: level, offset });
-      if (!dialog.open || mine !== reading) return;
+      if (!isOpen() || mine !== reading) return;
       const label = roles.find(([key]) => key === level)[1];
       overview.replaceChildren(el('p', {}, `${identity} · ${tr(label)}`),
         el('p', {}, write ? tr("Может вести свои диалоги и менять файлы проекта.") : tr("Может читать диалоги и файлы.")),
@@ -64,26 +65,26 @@ export function projectAccess(host, project, changed) {
         button(tr("Далее"), { class: 'btn', disabled: !hasNext },
           () => showPreview(identity, level, offset + page_size))));
     } catch (err) {
-      if (dialog.open && mine === reading) overview.textContent = words(err);
+      if (isOpen() && mine === reading) overview.textContent = words(err);
     }
   }
   const clearPreview = () => { reading++; overview.replaceChildren(); };
   form.addEventListener('input', clearPreview);
 
   async function update(work = null, message = '') {
-    if (!dialog.open || form.inert) return;
+    if (!isOpen() || form.inert) return;
     form.inert = list.inert = true;
     fail.textContent = '';
     status.textContent = work ? tr("Сохраняю…") : tr("Загружаю участников…");
     try {
       if (work) await work();
-      if (!dialog.open) {
+      if (!isOpen()) {
         if (work) changed(null);
         return;
       }
       const { items } = await api('GET', base);
-      if (work || dialog.open) changed(items.length);
-      if (!dialog.open) return;
+      if (work || isOpen()) changed(items.length);
+      if (!isOpen()) return;
       list.replaceChildren(...items.map((member) => {
         const kind = roleSelect(member.role, tr("Роль · {0}", member.login));
         kind.addEventListener('change', () => update(async () => {
@@ -105,7 +106,7 @@ export function projectAccess(host, project, changed) {
       }));
       if (!items.length) list.append(el('li', { class: 'muted' }, tr("Доступ есть только у владельца")));
       status.textContent = message;
-      if (work) dialog.querySelector('.dialog-close').focus({ preventScroll: true });
+      if (work) node.querySelector('.dialog-close').focus({ preventScroll: true });
     } catch (err) {
       fail.textContent = words(err);
       status.textContent = '';
@@ -127,7 +128,7 @@ export function projectAccess(host, project, changed) {
   update();
 }
 
-export function projectEditor(host, item, done) {
+export function projectEditor(host, item, done, trigger = null) {
   const name = el('input', { class: 'input', value: item ? projectName(item) : '', maxlength: '120',
     disabled: item?.inbox || null, required: true });
   const description = el('textarea', { class: 'input', rows: '2', maxlength: '2000' }, item?.description || '');
@@ -135,9 +136,10 @@ export function projectEditor(host, item, done) {
   const enabled = el('input', { type: 'checkbox', checked: item?.memory_on ?? true });
   const fail = el('p', { class: 'error', role: 'status' });
   const save = button(tr("Сохранить"), { class: 'btn btn-accent' });
-  const dialog = openDialog(host, { id: 'chat-project-editor', title: item ? tr("Настройки проекта") : tr("Новый проект"),
+  const options = { id: 'chat-project-editor', title: item ? tr("Настройки проекта") : tr("Новый проект"), cancelText: tr("Отмена"),
     body: [field(tr("Название"), name), field(tr("Описание"), description), field(tr("Инструкции для диалогов"), context),
-      el('label', { class: 'row' }, enabled, tr("Использовать память проекта")), fail], actions: [save] });
+      el('label', { class: 'row' }, enabled, tr("Использовать память проекта")), fail], actions: [save] };
+  const dialog = trigger ? openProjectPopup(host, trigger, options) : openDialog(host, options);
   save.addEventListener('click', async () => {
     if (!name.reportValidity()) return;
     save.disabled = true;
@@ -153,17 +155,17 @@ export function projectEditor(host, item, done) {
   });
 }
 
-export function projectMemory(host, item) {
+export function projectMemory(host, trigger, item) {
   const base = `${PROJECTS_API}/${item.id}/memory`;
   const list = el('ul', { class: 'project-memory-list' });
   const fail = el('p', { class: 'error', role: 'status' });
   const input = el('textarea', { class: 'input', rows: '2', maxlength: '500' });
   const add = button(tr("Запомнить"), { class: 'btn btn-accent' });
-  const dialog = openDialog(host, { id: 'chat-project-memory', title: tr("Память проекта"),
+  const { isOpen } = openProjectPopup(host, trigger, { title: tr("Память проекта"),
     body: [list, field(tr("Запись памяти"), input), fail], actions: [add] });
   async function refresh() {
     const { items } = await api('GET', base);
-    if (!dialog.open) return;
+    if (!isOpen()) return;
     list.replaceChildren(...items.map(({ id, text }) =>
       el('li', { class: 'row' }, el('span', {}, text),
         button(tr("Удалить"), { class: 'btn btn-sm btn-danger' },

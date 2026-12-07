@@ -2,7 +2,7 @@ import { tr } from './i18n.js';
 /* Доступ к одному проекту по логину или email существующей учётки. */
 import { api } from './api.js';
 import { el, words } from './ui.js';
-import { popupPanel } from './menu.js';
+import { openProjectPopup, projectPopupTrigger } from './project-popover.js';
 import { dateTime } from './time.js';
 
 /** Роль участника: соавтор работает в проекте, наблюдатель только смотрит (сервер не пустит изменения). */
@@ -22,22 +22,19 @@ export function projectMembers(host, trigger, aid, project, onChange) {
     el('option', { value: 'week' }, tr("На неделю")), el('option', { value: 'month' }, tr("На месяц")));
   const status = el('p', { class: 'muted', role: 'status', 'aria-live': 'polite' });
   const list = el('ul', { class: 'project-members-list', 'aria-label': tr("Участники проекта") });
-  const close = el('button', { class: 'btn', type: 'button' }, tr("Закрыть"));
+  const id = `project-members-${aid}-${project.pid}`;
   const form = el('form', {}, login, el('div', { class: 'project-members-options' }, role, term), add);
-  const panel = el('div', { class: 'project-members', id: `project-members-${aid}-${project.pid}` },
-    el('h3', {}, tr("Доступ · {0}", project.name)),
+  const body = el('div', {},
     el('p', { class: 'muted small' }, tr("Участник видит все чаты и файлы этого проекта, может менять файлы и запускать агентов. Агенты работают с правами и подключениями владельца компьютера.")),
     el('p', { class: 'muted small' }, tr("Наблюдатель только читает чаты, файлы и Git: писать агентам, отвечать на их вопросы и менять файлы он не может.")),
     el('p', { class: 'muted small' }, tr("Доступ привязан к имени папки. Все выданные доступы — «Настройки» → «Защита» → «Доступы и ссылки».")),
-    form, status, list, close);
-  host.append(panel);
-  const popup = popupPanel(trigger, panel, { label: tr("Доступ к проекту {0}", project.name), autoFocus: false,
-    followViewport: true, align: 'end' });
+    form, status, list);
+  let popup;
   let alive = true, busy = false;
   function pending(value) {
     busy = value;
     form.inert = value;
-    panel.setAttribute('aria-busy', String(value));
+    body.setAttribute('aria-busy', String(value));
     for (const button of list.querySelectorAll('button, select')) button.disabled = value;
   }
   async function load() {
@@ -68,7 +65,7 @@ export function projectMembers(host, trigger, aid, project, onChange) {
       await load();
       if (alive) {
         status.textContent = message;
-        if (popup.isOpen()) close.focus({ preventScroll: true });
+        if (popup?.isOpen()) popup.node.querySelector('.dialog-close').focus({ preventScroll: true });
       }
     } catch (err) { if (alive) status.textContent = words(err); }
     finally { if (alive) pending(false); }
@@ -79,14 +76,15 @@ export function projectMembers(host, trigger, aid, project, onChange) {
     if (value) change(() => api('POST', url, { login: value, role: role.value, term: term.value || null }),
       tr("Доступ предоставлен"));
   });
-  close.addEventListener('click', () => popup.close(true));
-  trigger.addEventListener('click', async () => {
-    if (!popup.isOpen() || busy) return;
+  const detach = projectPopupTrigger(trigger, id, async () => {
+    popup = openProjectPopup(host, trigger, { className: 'project-members', title: tr("Доступ · {0}", project.name),
+      label: tr("Доступ к проекту {0}", project.name), body: [body] });
+    if (busy) return;
     pending(true);
     status.textContent = tr("Загружаю участников…");
     try { await load(); if (alive) status.textContent = ''; }
     catch (err) { if (alive) status.textContent = words(err); }
     finally { if (alive) pending(false); }
   });
-  return { unmount() { alive = false; popup.close(); panel.remove(); } };
+  return { unmount() { alive = false; detach(); popup?.close(); } };
 }

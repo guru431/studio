@@ -43,10 +43,11 @@ import { tr } from './i18n.js';
  * спрашивает окно «Изменения не сохранены» «Файлов»; «Уйти без сохранения» — снова туда (hold — его зовёт роутер
  * app.js до смены адреса или раздела). */
 import { api, me } from './api.js';
-import { svg } from './icons.js';
+import { icon, svg } from './icons.js';
 import { projectGit, gitLevel, GIT_ACTIONS } from './code-git.js';
 import { projectMembers } from './project-members.js';
 import { projectMirrors } from './project-mirrors.js';
+import { closeProjectPopup, openProjectPopup, projectPopupTrigger } from './project-popover.js';
 import { projectPin } from './project-pin.js';
 import { engineOrder } from './code-options.js';
 import { panelView } from './code-panel.js';
@@ -56,7 +57,7 @@ import { act, get, load, reset, subscribe, tabs as tabsOf } from './code-workspa
 import { lazy } from './stale.js';
 import { refreshAfterFailure, refreshRequested } from './refresh.js';
 import { AGENT_DRAFTS, draftStore } from './dialog-drafts.js';
-import { agentDownload, el, openDialog, words } from './ui.js';
+import { agentDownload, el, words } from './ui.js';
 
 const OFFLINE = tr("Компьютер не на связи — включите его и запустите мост");
 const NONE = tr("Компьютеров пока нет.");
@@ -65,7 +66,7 @@ const NO_AGENT = tr("Нет такого компьютера");
 const AID_RE = /^\d+$/;
 const PID_RE = /^[0-9a-f]{16}$/;
 const CHAT_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const VIEWS = [['git', 'Git'], ['files', tr("Файлы")], ['chat', tr("Чат")]];
+const VIEWS = [['files', 'folder', tr("Файлы")], ['chat', 'chat', tr("Чат")]];
 const IDLE_POLL_SEC = 20;        // метки вкладок: GET …/chats открытого проекта (тесты подменяют паузу setTimeout)
 const IDLE_POLL_FOR_SEC = 1800;  // ... не дольше этого после действия владельца в разделе (как опрос live чата)
 
@@ -245,20 +246,22 @@ function layout() {
   const pin = projectPin(({ aid, pid }, pinned) => act('pin', { aid, pid, pinned }));
   const place = el('span', { id: 'code-place', class: 'code-place', hidden: true }, pin.node, placeAgent,
     el('span', { class: 'code-place-sep', 'aria-hidden': 'true' }, ' / '), placeProject);
-  const switches = VIEWS.map(([key, text]) => {
-    const button = el('button', { type: 'button', role: 'tab', id: `code-tab-${key}`, class: 'chip', 'aria-selected': 'false' },
-      text);
+  const switches = VIEWS.map(([key, glyph, text]) => {
+    const button = el('button', { type: 'button', role: 'tab', id: `code-tab-${key}`, class: 'project-mode',
+      'aria-selected': 'false' }, icon(glyph), text);
     button.addEventListener('click', () => switchTo(key));
     return button;
   });
-  const views = el('div', { class: 'code-views', role: 'tablist', 'aria-label': tr("Вид проекта"), hidden: true }, ...switches);
+  const modeSwitch = el('div', { class: 'project-mode-switch', role: 'tablist', 'aria-label': tr("Вид проекта") }, ...switches);
+  const gitButton = el('button', { type: 'button', id: 'code-tab-git', class: 'chip' }, 'Git');
+  projectPopupTrigger(gitButton, 'code-git-popup', () => openGitPopup(gitButton));
   const tabsHost = el('div', { class: 'code-tabs-host', hidden: true });
-  const repoStatus = el('button', { type: 'button', id: 'code-repo-status', class: 'code-repo-status',
-    'aria-haspopup': 'dialog', 'aria-controls': 'code-git-dialog', hidden: true });
-  repoStatus.addEventListener('click', openGitActions);
+  const repoStatus = el('button', { type: 'button', id: 'code-repo-status', class: 'code-repo-status', hidden: true });
+  projectPopupTrigger(repoStatus, 'code-git-dialog', () => openGitActions(repoStatus));
+  const views = el('div', { class: 'code-views', hidden: true }, repoStatus, gitButton, modeSwitch);
   const top = el('div', { class: 'code-top' },
     el('div', { class: 'code-head' }, el('div', { class: 'code-location' }, toggle, place), placeShared,
-      el('div', { class: 'code-project-tools' }, repoStatus, views)), pin.error, tabsHost);
+      el('div', { class: 'code-project-tools' }, views)), pin.error, tabsHost);
   const statusBox = el('div', { class: 'code-status-box' });
   const body = el('div', { class: 'code-body' });
   const backdrop = el('div', { class: 'code-backdrop', hidden: true });
@@ -270,7 +273,7 @@ function layout() {
   document.addEventListener('keydown', onKey);
   document.addEventListener('visibilitychange', onVisibility);
   host.replaceChildren(root);
-  ui = { root, top, tabsHost, toggle, place, placeAgent, placeProject, placeShared, pin, views, switches,
+  ui = { root, top, tabsHost, toggle, place, placeAgent, placeProject, placeShared, pin, views, modeSwitch, switches,
     repoStatus, statusBox, body, backdrop };
 }
 
@@ -305,7 +308,7 @@ function frame(key) {
   proj.gitBox.hidden = key !== 'git';
 }
 
-/** «Чат» — активная вкладка (её нет — сессии проекта), «Файлы» и «Git» — вид; адрес — заменой. */
+/** «Чат» — активная вкладка (её нет — сессии проекта), «Файлы» — вид; адрес — заменой. */
 function switchTo(key) {
   if (!proj) return;
   const { active } = tabsOf(proj.aid, proj.pid);
@@ -467,7 +470,7 @@ function enter(aid, pid) {
     accessButton: el('button', { type: 'button', id: 'code-project-access', class: 'chip',
       title: tr("Совместная работа"), 'aria-label': tr("Доступ к проекту"), hidden: true }, tr("Доступ"),
       el('span', { class: 'code-access-count', 'aria-hidden': 'true', hidden: true })) };
-  ui.views.insertBefore(p.accessButton, document.getElementById('code-tab-files'));
+  ui.views.insertBefore(p.accessButton, ui.modeSwitch);
   ui.views.insertBefore(p.mirrorButton, p.accessButton);
   const cached = chatLists.get(cacheKey(p));
   if (cached) {
@@ -530,13 +533,13 @@ function paintProjectPin() {
 
 function closeProject() {
   if (!proj) return;
+  closeProjectPopup(ui.root);
   ui.placeShared.hidden = true;
   ui.pin.paint(null);
   proj.members?.unmount();
   proj.accessButton.remove();
   proj.mirrors?.unmount();
   proj.mirrorButton.remove();
-  proj.gitActions?.unmount();
   stopPoll();
   if (proj.bar) proj.bar.unmount();
   if (proj.files) proj.files.unmount();
@@ -612,7 +615,7 @@ function failed(err, aid, status, file = null) {
   if (err && err.code === 'closed') {
     if (proj && String(proj.aid) === String(aid)) {
       proj.canStart = false;
-      proj.gitActions?.unmount();
+      closeProjectPopup(ui.root);
       proj.repo.clear();
       chatLists.delete(cacheKey(proj));
       proj.listing = null;
@@ -831,7 +834,7 @@ function gitControls(p) {
       : busy ? tr("Дождитесь завершения задания в выбранном чате") : '' };
 }
 
-function openGitActions() {
+function openGitActions(trigger) {
   const p = proj;
   if (!p || p.gitActions || p.readonly) return;     // действия Git — задание агенту, наблюдателю недоступно
   let hasGit = false;
@@ -846,7 +849,7 @@ function openGitActions() {
         p.gitActions.unmount();
         p.files.leave(() => {
           if (proj !== p || mine !== gen) return;
-          openGitActions();
+          openGitActions(trigger);
           runGitAction(p, prompt);
         });
       } else runGitAction(p, prompt);
@@ -854,8 +857,8 @@ function openGitActions() {
     return button;
   });
   const actions = el('div', { class: 'code-git-actions', role: 'group', 'aria-label': tr("Действия Git в чате проекта") }, ...buttons);
-  const dialog = openDialog(ui.root, { id: 'code-git-dialog', title: tr("Действия Git"),
-    body: [actions, hint, status], cancelText: tr("Закрыть") });
+  const popup = openProjectPopup(ui.root, trigger, { title: tr("Действия Git"),
+    body: [actions, hint, status], onClose() { unsubscribe(); p.gitActions = null; } });
   function controls() {
     const allowed = gitControls(p);
     for (const button of buttons) button.disabled = !hasGit || !allowed.enabled;
@@ -867,16 +870,9 @@ function openGitActions() {
     controls();
     if (error && !loading) status.textContent = error.code === 'not_git' ? tr("Не репозиторий git") : words(error);
   });
-  function unmount() {
-    unsubscribe();
-    dialog.close();
-    dialog.remove();
-    if (p.gitActions?.dialog === dialog) p.gitActions = null;
-  }
-  p.gitActions = { dialog, controls, unmount, status };
-  dialog.addEventListener('close', unmount, { once: true });
+  p.gitActions = { controls, unmount: popup.close, status };
   p.repo.refresh(true);
-  chatsOf(p, true).catch((err) => { if (p.gitActions?.dialog === dialog) failed(err, p.aid, status); });
+  chatsOf(p, true).catch((err) => { if (popup.isOpen()) failed(err, p.aid, status); });
 }
 
 async function runGitAction(p, prompt) {
@@ -916,20 +912,49 @@ async function runGitAction(p, prompt) {
   }
 }
 
+function mountGitView(gitView, p, host, id, close = () => {}) {
+  return gitView(host, { id, git: p.repo,
+    compare: (path) => api('POST', `${base(p.aid, p.pid)}/git/compare`, { path }),
+    openFile(path) {
+      close();
+      if (shownKey === 'files') {
+        if (p.files) p.files.leave(() => p.files.open(path));
+        else files(gen, p, path, shownStatus);
+        return;
+      }
+      wantFile = path;
+      ctx.navigate(`code/${p.aid}/${p.pid}?tab=files`);
+    },
+    failed: (err, box) => {
+      if (proj === p) failed(err, p.aid, box);
+    } });
+}
+
+async function openGitPopup(trigger) {
+  const p = proj;
+  if (!p) return;
+  const status = el('p', { class: 'muted small', role: 'status' }, tr("Загружаю…"));
+  const content = el('div', {}, status);
+  let mounted;
+  const popup = openProjectPopup(ui.root, trigger, { title: 'Git', body: [content],
+    onClose: () => mounted?.unmount() });
+  try {
+    const { gitView } = await lazy(() => import('./code-files.js'), tr("Не удалось загрузить Git"));
+    if (!popup.isOpen() || proj !== p) return;
+    mounted = mountGitView(gitView, p, content, shownKey === 'git' ? 'code-git-popup-content' : 'code-git', popup.close);
+    if (popup.isOpen()) p.repo.refresh(true);
+    else mounted.unmount();
+  } catch (err) {
+    if (popup.isOpen()) status.textContent = words(err);
+  }
+}
+
 async function git(p) {
   try {
     const { gitView } = await lazy(() => import('./code-files.js'), tr("Не удалось загрузить Git"));
     if (proj !== p || shownKey !== 'git') return;
     if (p.git) p.git.unmount();
-    p.git = gitView(p.gitBox, { git: p.repo,
-      compare: (path) => api('POST', `${base(p.aid, p.pid)}/git/compare`, { path }),
-      openFile(path) {
-        wantFile = path;
-        ctx.navigate(`code/${p.aid}/${p.pid}?tab=files`);
-      },
-      failed: (err, box) => {
-        if (proj === p) failed(err, p.aid, box);
-      } });
+    p.git = mountGitView(gitView, p, p.gitBox, 'code-git');
   } catch (err) {
     if (proj === p) failed({ message: err?.code === 'updated' ? err.message
       : tr("Не удалось загрузить Git. Проверьте связь и обновите страницу.") }, p.aid, shownStatus);
@@ -984,7 +1009,7 @@ async function project(mine, aid, pid, id, key, path, status) {
 
 function render() {
   const mine = ++gen;
-  proj?.gitActions?.unmount();
+  closeProjectPopup(ui.root);
   if (view) view.unmount();
   view = null;
   shownHash = location.hash;

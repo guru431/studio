@@ -20,23 +20,28 @@ export function rootZoom() {
 }
 
 /** Показать popover `menu` у `trigger`: side — 'below' | 'above' (куда предпочтительно), align — 'start' | 'end'
- * (край кнопки). Не помещается с предпочтительной стороны — с другой, иначе прижимается к краю видимой области. */
-export function placePopup(menu, trigger, { side = 'below', align = 'start' } = {}) {
+ * (край кнопки). Если задан verticalAnchor, высота и отступ по вертикали считаются от него, например от ряда кнопок.
+ * Не помещается с предпочтительной стороны — с другой, иначе прижимается к краю видимой области. */
+export function placePopup(menu, trigger, { side = 'below', align = 'start', verticalAnchor = null } = {}) {
   const zoom = rootZoom();
   const viewport = window.visualViewport;
   const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
   const width = viewport?.width || innerWidth, height = viewport?.height || innerHeight;
+  const anchor = verticalAnchor?.getBoundingClientRect();
+  const room = anchor ? Math.max(anchor.top - top, top + height - anchor.bottom) - EDGE - GAP : 0;
   menu.style.maxWidth = `${(width - 2 * EDGE) / zoom}px`;
-  menu.style.maxHeight = `${(height - 2 * EDGE) / zoom}px`;
+  menu.style.maxHeight = `${(room > 0 ? room : height - 2 * EDGE) / zoom}px`;
   menu.style.left = `${(left + EDGE) / zoom}px`;
   menu.style.top = `${(top + EDGE) / zoom}px`;
   menu.style.bottom = 'auto';
   if (!menu.matches(':popover-open')) {
     try { menu.showPopover({ source: trigger }); } catch { menu.showPopover(); }
   }
-  const box = trigger.getBoundingClientRect(), size = menu.getBoundingClientRect();
+  const box = trigger.getBoundingClientRect();
+  const size = menu.getBoundingClientRect();
   const x = align === 'end' ? box.right - size.width : box.left;
-  const above = box.top - size.height - GAP, below = box.bottom + GAP;
+  const { top: anchorTop, bottom: anchorBottom } = anchor || box;
+  const above = anchorTop - size.height - GAP, below = anchorBottom + GAP;
   const fitsAbove = above >= top + EDGE, fitsBelow = below + size.height <= top + height - EDGE;
   const up = side === 'above' ? fitsAbove : !fitsBelow && fitsAbove;
   const y = up ? above : fitsBelow ? below : top + height - size.height - EDGE;
@@ -44,7 +49,7 @@ export function placePopup(menu, trigger, { side = 'below', align = 'start' } = 
   if (up) {
     // над кнопкой — низом к ней: панель, что растёт (серия: ползунок «до»), растёт вверх, а не на кнопку
     menu.style.top = 'auto';
-    const bottom = Math.min(box.top - GAP, top + height - EDGE);
+    const bottom = Math.min(anchorTop - GAP, top + height - EDGE);
     menu.style.bottom = `${(innerHeight - bottom) / zoom}px`;
   } else {
     menu.style.top = `${Math.max(top + EDGE, y) / zoom}px`;

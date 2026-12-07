@@ -567,7 +567,7 @@ def test_git_popup_fits_and_respects_busy_chat(iphone, tmp_path, monkeypatch):
     page.locator('#code-git-commit').evaluate('b=>b.click()')
     assert len([r for r in machine.requests if r['op'] == 'turn']) == 2
     geometry = page.locator('.code-git-actions').evaluate("""toolbar => {
-      const r=toolbar.closest('dialog').getBoundingClientRect(), buttons=[...toolbar.querySelectorAll('button')].map(b=>b.getBoundingClientRect());
+      const r=toolbar.closest('.project-popup').getBoundingClientRect(), buttons=[...toolbar.querySelectorAll('button')].map(b=>b.getBoundingClientRect());
       return buttons.every(b=>b.left>=r.left && b.right<=r.right+1 && b.top>=r.top && b.bottom<=r.bottom)
         && toolbar.scrollWidth<=toolbar.clientWidth && r.left>=0 && r.right<=innerWidth;
     }""")

@@ -156,8 +156,10 @@ def test_git_actions_color_and_preserve_draft_in_current_chat(browser, live, wid
             ("eval", "order", "[...document.querySelectorAll('.code-project-tools button')].map(b=>b.id)"),
             ("eval", "headerFits", """(() => {
               const buttons = [...document.querySelectorAll('.code-project-tools button')].map(b=>b.getBoundingClientRect());
-              return buttons.every((b,i)=>b.left>=0 && b.right<=innerWidth && (!i ||
-                b.left>=buttons[i-1].right && Math.abs(b.top+b.height/2-buttons[0].top-buttons[0].height/2)<2));
+              const [files, chat] = buttons.slice(-2);
+              return Math.abs(files.top - chat.top) < 2 && chat.left >= files.right
+                && buttons.every((b, i) => b.left >= 0 && b.right <= innerWidth && (!i ||
+                  b.left >= buttons[i-1].right || b.top >= buttons[i-1].bottom));
             })()"""),
             set_value("#code-text", "Мой черновик"), ("eval", "gate", gate),
             ("click", "#code-repo-status"), ("wait", "!document.querySelector('#code-git-commit').disabled"),
@@ -165,9 +167,13 @@ def test_git_actions_color_and_preserve_draft_in_current_chat(browser, live, wid
               const toolbar = document.querySelector('.code-git-actions'), dialog = document.querySelector('#code-git-dialog');
               const buttons = [...toolbar.querySelectorAll('button')].map(b=>b.getBoundingClientRect());
               const r = dialog.getBoundingClientRect();
-              return { visible: dialog.open && dialog.matches(':modal'),
+              const anchor = document.querySelector('#code-repo-status').getBoundingClientRect();
+              const row = document.querySelector('.code-views').getBoundingClientRect();
+              return { visible: dialog.matches(':popover-open'),
                 buttonsFit: buttons.every(b=>b.left>=r.left && b.right<=r.right && b.top>=r.top && b.bottom<=r.bottom),
-                inside: toolbar.parentElement === dialog,
+                inside: toolbar.closest('.project-popup') === dialog,
+                anchored: r.left < anchor.right && r.right > anchor.left
+                  && Math.min(Math.abs(r.top - row.bottom), Math.abs(r.bottom - row.top)) <= 8,
                 fits: document.documentElement.scrollWidth <= innerWidth,
                 scrollable: toolbar.scrollWidth > toolbar.clientWidth };
             })()"""),
@@ -200,7 +206,7 @@ def test_git_actions_color_and_preserve_draft_in_current_chat(browser, live, wid
     assert values["order"] == ['code-repo-status', 'code-tab-git', 'code-project-mirror',
                                'code-project-access', 'code-tab-files', 'code-tab-chat']
     assert values["headerFits"]
-    assert all(values["toolbar"][key] for key in ("visible", "buttonsFit", "inside", "fits")), values
+    assert all(values["toolbar"][key] for key in ("visible", "buttonsFit", "inside", "anchored", "fits")), values
     assert not values["toolbar"]["scrollable"]
     assert values["colors"] == ["red", "yellow", "green"] and values["red"] == "red"
     assert values["yellow"] != values["green"] and values["busy"] and values["fits"]
@@ -230,7 +236,7 @@ def test_git_popup_keeps_unsaved_file_and_requires_leaving_before_start(browser,
             ('click', code_item('README.md')), ('wait', "document.querySelector('#code-editor')"),
             ('click', '#code-md-view [data-mode="text"]'),
             set_value('#code-editor', 'Несохранённый текст'), ('click', '#code-repo-status'),
-            ('wait', "document.querySelector('#code-git-dialog[open]')"),
+            ('wait', "document.querySelector('#code-git-dialog:popover-open')"),
             ('eval', 'noLeaveOnOpen', "!document.querySelector('#code-unsaved') && location.hash.endsWith('?tab=files')"),
             ('press', 'Escape'), ('wait', "!document.querySelector('#code-git-dialog')"),
             ('eval', 'draft', "document.querySelector('#code-editor').value"),

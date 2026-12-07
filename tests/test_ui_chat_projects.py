@@ -103,7 +103,9 @@ def test_project_files_open_inline_create_import_and_download_zip(browser, live,
       const files = chat.parentElement.querySelector('[aria-controls="chat-project-files"]');
       const rect = chat.getBoundingClientRect();
       const fileRect = files.getBoundingClientRect();
-      return { placed: rect.width > 0 && Math.abs(rect.right - chat.parentElement.getBoundingClientRect().right) < 2
+      const group = chat.closest('.project-mode-switch');
+      const bounds = group.getBoundingClientRect();
+      return { placed: group.contains(files) && rect.width > 0 && rect.right <= bounds.right && fileRect.left >= bounds.left
           && rect.left >= fileRect.right && Math.abs(rect.top - fileRect.top) < 2
           && files.nextElementSibling === chat,
         chat: chat.getAttribute('aria-pressed'), files: files.getAttribute('aria-pressed'),
@@ -207,7 +209,7 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
           return {
             footer: Math.abs(footer.getBoundingClientRect().bottom - panel.getBoundingClientRect().bottom) < 2,
             left: !panel.querySelector('.chat-item') && !!main.querySelector('.project-history .code-chat-link'),
-            toolbar: [...tools.children].filter(a => !a.hidden).map(a => a.textContent),
+            toolbar: [...tools.querySelectorAll('button:not([hidden])')].map(a => a.textContent),
             plus: plus.parentElement.id === 'chat-tabbar' && !!main.querySelector('.project-history .code-new-chat'),
             create_label: getComputedStyle(create.querySelector('.code-project-create-label')).display !== 'none',
             create_icon: getComputedStyle(create.querySelector('.ico')).display !== 'none',
@@ -219,10 +221,11 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
         ("wait", "document.querySelector('#chat-title')?.textContent === 'Каталог'"),
         ("wait", "document.querySelector('.project-history:not([hidden]) .chat-list-note')?.textContent === 'Диалогов пока нет'"),
         ("eval", "project_toolbar", """(() => {
-          const buttons = [...document.querySelectorAll('.project-actions > button:not([hidden])')];
+          const buttons = [...document.querySelectorAll('.project-actions button:not([hidden])')];
           const [access, files, chat] = buttons.slice(-3).map(button => button.getBoundingClientRect());
           return { names: buttons.map(button => button.textContent),
-            adjacent: files.left >= access.right && chat.left >= files.right && Math.abs(chat.top - access.top) < 2 };
+            adjacent: chat.left >= files.right && Math.abs(chat.top - files.top) < 2
+              && (files.left >= access.right || files.top >= access.bottom) };
         })()"""),
         ("click", "#chat-tab-add"),
         ("wait", "location.hash.includes('history=1') && !document.querySelector('.project-history').hidden"),
@@ -234,8 +237,11 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
         ("wait", "document.querySelector('.project-list [data-inbox] [aria-current=page]')"
          " && document.querySelector('.project-history:not([hidden]) .chat-item')"),
         ("click", "#chat-project-settings"),
-        ("wait", "document.querySelector('#chat-project-editor[open] input[required]:disabled')"),
-        ("click", "#chat-project-editor .dialog-close"),
+        ("wait", "document.querySelector('#chat-project-editor:popover-open input[required]:disabled')"),
+        ("click", "#chat-project-memory-open"),
+        ("wait", "document.querySelector('#chat-project-memory:popover-open') && !document.querySelector('#chat-project-editor')"),
+        ("press", "Escape"),
+        ("wait", "!document.querySelector('#chat-project-memory') && document.activeElement?.id === 'chat-project-memory-open'"),
         ("click", f".project-history .chat-item[data-id='{cid}'] .chat-link"),
         ("wait", "document.querySelector('#chat-title')?.textContent === 'Старый диалог'"),
         ("eval", "reveal_actions", """(() => {

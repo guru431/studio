@@ -11172,10 +11172,12 @@ def test_code_unsaved_edit_asks_before_leaving(browser, live, tmp_path):
             ("eval", "fits", NO_OVERFLOW),
             ("click", "#code-unsaved .dialog-close"), ("wait", f"!{CODE_UNSAVED}"),
             ("eval", "stayed", f"[{editor}, !document.querySelector('#code-file').hidden]"),
-            ("click", "#code-tab-git"), ("wait", CODE_UNSAVED),
-            ("eval", "gitWaits", "document.querySelector('#code-tab-files').getAttribute('aria-selected')"),
+            ("click", "#code-tab-git"), ("wait", "document.querySelector('#code-git-popup:popover-open')"),
+            ("eval", "gitKeepsFile", f"[{editor}, !{CODE_UNSAVED}, location.hash.endsWith('?tab=files')]"),
+            ("click", "#code-tab-git"), ("wait", "!document.querySelector('#code-git-popup')"),
+            ("click", "#code-tab-chat"), ("wait", CODE_UNSAVED),
             ("click", "#code-unsaved-leave"),
-            ("wait", f"!{CODE_UNSAVED} && document.querySelector('#code-tab-git').getAttribute('aria-selected') === 'true'"),
+            ("wait", f"!{CODE_UNSAVED} && document.querySelector('#code-tab-chat').getAttribute('aria-selected') === 'true'"),
             ("click", "#code-tab-files"),
             ("wait", "document.querySelector('#code-tab-files').getAttribute('aria-selected')==='true' && document.querySelector('#code-editor').getBoundingClientRect().width>0"),
             ("eval", "reverted", editor), set_value("#code-editor", "print('ещё')\n"),
@@ -11188,7 +11190,8 @@ def test_code_unsaved_edit_asks_before_leaving(browser, live, tmp_path):
     assert not r.get("failed"), r
     v = r["values"]
     assert v["dialog"] == ["Изменения не сохранены", ["Остаться", "Уйти без сохранения"]] and v["fits"] is True
-    assert v["stayed"] == ["print('правка')\n", True] and v["gitWaits"] == "true"
+    assert v["stayed"] == ["print('правка')\n", True]
+    assert v["gitKeepsFile"] == ["print('правка')\n", True, True]
     assert v["reverted"] == "print(1)\nprint(2)\n" and v["noDialog"] is True
     assert [q["text"] for q in code_requests(machine, "save")] == ["print('ещё')\r\n"]
     assert not known_refusals(problems(r), 409), problems(r)             # git: у проекта нет репозитория
@@ -11487,13 +11490,14 @@ def test_code_git_compares_the_selected_file_and_opens_it(browser, live):
     machine.git_compare = True
     aid, sb = code_online(live, login, machine)
     try:
-        r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_tab(aid, "git"),
+        r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_tab(aid, "files"),
+            ("click", "#code-tab-git"), ("wait", "document.querySelector('#code-git-popup:popover-open')"),
             ("click", "#code-git button.code-git-path"),
             ("wait", "document.querySelector('#code-git-compare .code-change-line.removed')"),
             ("eval", "diff", "['removed', 'added'].map(kind => document.querySelector("
                              "`#code-git-compare .code-change-line.${kind} .code-change-code`).textContent)"),
             ("click", "#code-git-open-file"),
-            ("wait", "document.querySelector('#code-editor')?.value === \"print('after')\\n\"" )])
+            ("wait", "!document.querySelector('#code-git-popup') && document.querySelector('#code-editor')?.value === \"print('after')\\n\"")])
     finally:
         sb.stop()
     assert not r.get("failed"), r
