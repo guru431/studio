@@ -33,6 +33,7 @@ import { lazy } from './stale.js';
 import { agentDownload, agentInstallers, computerPin, el, openDialog, words } from './ui.js';
 import { gitLevel } from './code-git.js';
 import { codeActivity, codeActivityState, codeActivityLabel, refreshCodeActivity } from './code-activity.js';
+import { ENGINE_NAMES } from './code-options.js';
 import { projectMirrors } from './project-mirrors.js';
 
 const OFFLINE = tr("Компьютер не на связи — включите его и запустите мост");
@@ -94,6 +95,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
   const status = el('p', { id: 'code-panel-status', class: 'error', 'aria-live': 'polite' });
   const sort = el('select', { id: 'code-project-sort', hidden: true, 'aria-label': tr("Сортировка проектов") },
     ...[['name', tr("По имени")], ['modified', tr("По дате изменения")], ['last_message', tr("По последнему сообщению")],
+      ['open_sessions', tr("По числу открытых сессий")],
       ['code_bytes', tr("По размеру кода")],
       ['findings', tr("По количеству проблем")],
       ['ideas', tr("По количеству идей")], ['unpushed', tr("Сначала незапушенные")],
@@ -492,6 +494,8 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     listBox.classList.toggle('by-code-size', sort.value === 'code_bytes');
     const details = summaries.get(selected);
     const projectsByPid = new Map(projectItems.map((project) => [project.pid, project]));
+    const openCounts = sort.value === 'open_sessions'
+      ? new Map(projectItems.map(({ pid }) => [pid, count(selected, pid)])) : null;
     const byMirror = sort.value === 'mirrors';
     const byVisibility = sort.value === 'public' || sort.value === 'private';
     const visibilityRank = (row) => {
@@ -505,7 +509,10 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       const pinned = Number(b.dataset.pinned === 'true') - Number(a.dataset.pinned === 'true');
       if (pinned) return pinned;
       const first = projectsByPid.get(a.dataset.pid), second = projectsByPid.get(b.dataset.pid);
-      if (byMirror) {
+      if (openCounts) {
+        const diff = openCounts.get(b.dataset.pid) - openCounts.get(a.dataset.pid);
+        if (diff) return diff;
+      } else if (byMirror) {
         const diff = Number(second.mirror_count > 0) - Number(first.mirror_count > 0);
         if (diff) return diff;
       } else if (byVisibility) {
@@ -519,7 +526,10 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       }
       return first.name.localeCompare(second.name, 'ru', { numeric: true });
     });
+    if (rows.every((row, index) => row === listBox.children[index])) return;
+    const focused = listBox.contains(document.activeElement) ? document.activeElement : null;
     listBox.append(...rows);
+    focused?.focus({ preventScroll: true });
   }
 
   async function refreshSummaries(mine, agent, force = false) {
@@ -533,12 +543,13 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     const onScreen = panelBounds.right > 0 && panelBounds.left < innerWidth;
     const withSize = sort.value === 'code_bytes';
     const withMessage = sort.value === 'last_message';
+    const sortBySummary = !['name', 'mirrors', 'open_sessions'].includes(sort.value);
     const queue = projectItems.filter((project) => {
       if (!force && !onScreen) return false;
       const cached = results.get(project.pid);
       if (!force && cached && performance.now() - cached.readAt < SUMMARY_MS
         && (!withSize || 'code_bytes' in cached) && (!withMessage || 'last_message' in cached)) return false;
-      if (force || (sort.value !== 'name' && sort.value !== 'mirrors')) return true;
+      if (force || sortBySummary) return true;
       const row = body.querySelector(`li[data-pid="${project.pid}"]`)?.getBoundingClientRect();
       return row && row.bottom >= bounds.top && row.top <= bounds.bottom;
     }).sort((a, b) => Number(b.pid === shown?.pid) - Number(a.pid === shown?.pid));
@@ -655,7 +666,11 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     return items;
   }
 
-  const unsubscribe = subscribe(() => { paintCounts(); paintPins(); });
+  const unsubscribe = subscribe(() => {
+    paintCounts();
+    paintPins();
+    if (sort.value === 'open_sessions') sortProjects();
+  });
   let loaded = readAgents();
   loaded.then((got) => {
     scheduleUpdates();
@@ -790,7 +805,10 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
         const kind = codeActivityState(item);
         link.dataset.state = kind;
         const title = item.title || tr("Сессия");
-        const label = codeActivityLabel(item);
+        const status = codeActivityLabel(item);
+        const engine = kind === 'running' && typeof item.engine === 'string' && Object.hasOwn(ENGINE_NAMES, item.engine)
+          ? ENGINE_NAMES[item.engine] : null;
+        const label = engine ? `${status} · ${engine}` : status;
         link.title = `${title} · ${label}`;
         link.setAttribute('aria-label', link.title);
         link.replaceChildren(el('span', { class: 'code-session-name' }, title),

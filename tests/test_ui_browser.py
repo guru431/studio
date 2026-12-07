@@ -12039,21 +12039,35 @@ def test_code_hidden_page_does_not_poll_marks(browser, live):
 
 
 def test_code_panel_counts_open_tabs(browser, live):
-    """Число у проекта в панели — сколько у него открытых вкладок (из рабочего места): alpha — 2, beta — пусто;
-    открыли третью — «3», сразу."""
+    """Счётчики и порядок проектов обновляются при открытии и закрытии вкладок."""
     from fake_bridge import pid
     login = "code-counts"
     live.add_user(login)
-    aid, sb = code_online(live, login, code_three())
+    machine = code_three()
+    chat_d = "d4444444-4444-4444-8444-444444444444"
+    machine.projects["beta"]["chats"][chat_d] = code_session("Чат D")
+    aid, sb = code_online(live, login, machine)
+    first = "document.querySelector('#code-projects li .code-project-name')?.textContent"
+    close = "#code-tabbar .code-tab[data-chat='{}'] .code-tab-close"
     try:
-        r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("code"), *code_project(aid, "alpha"),
-            *code_from_list(CODE_CHAT_A), *code_from_menu(CODE_CHAT_B), ("eval", "two", CODE_COUNTS),
-            *code_from_menu(CODE_CHAT_C), ("eval", "three", CODE_COUNTS)], width=1280)
+        r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("code"), *code_project(aid, "beta"),
+            *code_from_list(chat_d), ("wait", f"{first} === 'alpha'"), ("click", "#code-project-sort-open"),
+            ("click", "#code-project-sort-options input[value=open_sessions]"), ("wait", f"{first} === 'beta'"),
+            *code_project(aid, "alpha"), *code_from_list(CODE_CHAT_A), ("wait", f"{first} === 'alpha'"),
+            *code_from_menu(CODE_CHAT_B), ("eval", "two", CODE_COUNTS),
+            *code_from_menu(CODE_CHAT_C), ("eval", "three", CODE_COUNTS),
+            ("click", close.format(CODE_CHAT_C)), code_tab_ready(CODE_CHAT_B),
+            ("click", close.format(CODE_CHAT_B)), code_tab_ready(CODE_CHAT_A),
+            ("click", close.format(CODE_CHAT_A)), ("wait", f"{first} === 'beta'"),
+            ("eval", "savedWorkspace", "import('/static/js/code-workspace.js').then(m => m.load())"),
+            ("eval", "reload", "location.reload(); true"), ("wait", READY), ("wait", f"{first} === 'beta'"),
+            ("eval", "label", "document.querySelector('.code-project-sort-text').textContent")], width=1280)
     finally:
         sb.stop()
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["two"] == {pid("alpha"): "2", pid("beta"): ""} and v["three"] == {pid("alpha"): "3", pid("beta"): ""}
+    assert v["two"] == {pid("alpha"): "2", pid("beta"): "1"} and v["three"] == {pid("alpha"): "3", pid("beta"): "1"}
+    assert v["label"] == "По числу открытых сессий"
     assert not problems(r), problems(r)
 
 
