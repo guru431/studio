@@ -106,6 +106,13 @@ def test_file_table_sorts_selects_folders_and_keeps_editor_state(browser, live):
             ("eval", "status", info),
             set_value("#code-editor", "if ($false) {}"),
             ("wait", "document.querySelector('.code-editor-highlight').textContent === 'if ($false) {}'"),
+            ("eval", "closeAllSize", """(() => {
+                const button = document.querySelector('#code-close-all-files');
+                const box = getComputedStyle(button);
+                const small = parseFloat(box.getPropertyValue('--h-sm'));
+                return parseFloat(box.width) > small && parseFloat(box.height) > small
+                    && button.querySelector('svg').getBoundingClientRect().width >= 18;
+            })()"""),
             ("click", "#code-close-all-files"), ("click", "#code-unsaved .dialog-close"),
             ("eval", "keptTabs", "document.querySelectorAll('.file-tabbar [role=tab]').length"),
             ("eval", "draft", f"{editor}.value"),
@@ -123,6 +130,7 @@ def test_file_table_sorts_selects_folders_and_keeps_editor_state(browser, live):
     assert values["sourceSafe"] and values["lineNumbers"] == "1\n2\n3\n4"
     assert all(text in values["status"] for text in ("Строк: 4", "CRLF", "UTF-8"))
     assert values["keptTabs"] == 2 and values["draft"] == "if ($false) {}"
+    assert values["closeAllSize"]
     assert project["files"] == {"run.ps1": script, "readme.md": b"# Intro"}
     assert not problems(result), problems(result)
 

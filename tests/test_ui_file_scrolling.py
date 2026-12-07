@@ -89,8 +89,16 @@ def test_file_tree_and_content_keep_independent_scroll_positions(live, engine, w
                     pw.expect(image).to_have_js_property('complete', True)
                     assert image.evaluate('(node) => node.naturalWidth') > 0
                     pdf_tree = tree.evaluate('(node) => node.scrollTop')
-                    page.locator('#code-file').evaluate('(node) => { node.scrollTop = 200; }')
-                    assert page.locator('#code-file').evaluate('(node) => node.scrollTop') > 0
+                    document = page.locator('#code-file')
+                    navigation = page.locator('.code-pdf-nav')
+                    nav_top = navigation.bounding_box()['y']
+                    document.evaluate('(node) => { node.scrollTop = 200; }')
+                    assert document.evaluate('(node) => node.scrollTop') > 0
+                    assert abs(navigation.bounding_box()['y'] - nav_top) <= 1
+                    page.locator('#code-pdf-next').click()
+                    pw.expect(page.locator('#code-pdf-page')).to_have_text('Страница 2 из 2')
+                    page.locator('#code-pdf-prev').click()
+                    pw.expect(page.locator('#code-pdf-page')).to_have_text('Страница 1 из 2')
                     if width == 1280:
                         assert tree.evaluate('(node) => node.scrollTop') == pdf_tree
                     assert page.locator('#view').evaluate('(node) => node.scrollTop') == 0

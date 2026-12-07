@@ -14,12 +14,13 @@ def test_agent_sessions_in_jobs_and_project_panel_remain_unread_until_opened(bro
     login = f'attention-{width}'
     live.add_user(login)
     title = 'Готовый ответ с длинным названием сессии для проверки переноса строк на узком экране'
-    machine = code_free_machine({CODE_CHAT_A: code_session('Сессия в работе'),
+    engine, engine_name = ('deepseek', 'DeepSeek Harness') if width == 320 else ('codex', 'Codex')
+    machine = code_free_machine({CODE_CHAT_A: {**code_session('Сессия в работе'), 'engine': engine},
                                  CODE_CHAT_B: code_session('Сессия ждёт разрешения'),
                                  C: code_session(title, messages=[{'id': 'm1', 'role': 'assistant',
                                      'text': 'Готовый результат', 'steps': [], 'time': T0}])})
     machine.project_activity = True
-    machine.running = {CODE_CHAT_A: {'project': pid('alpha'), 'asks': {}, 'text': '', 'steps': []},
+    machine.running = {CODE_CHAT_A: {'project': pid('alpha'), 'asks': {}, 'text': '', 'steps': [], 'engine': engine},
                        CODE_CHAT_B: {'project': pid('alpha'), 'asks': {'r': {}}, 'text': '', 'steps': []}}
     aid, server = code_online(live, login, machine)
     server.send_events(pid('alpha'), C, {'k': 'done', 'status': 'done'})
@@ -33,6 +34,10 @@ def test_agent_sessions_in_jobs_and_project_panel_remain_unread_until_opened(bro
             ('screenshot', str(tmp_path / f'attention-jobs-{width}.png')),
             ('click', '#jobs-close'), *go(f'code/{aid}'),
             ('wait', "document.querySelectorAll('.code-project-sessions a').length === 3"),
+            ('eval', 'runningLabel', "document.querySelector('.code-project-sessions a[data-state=running] "
+             ".code-session-state').textContent"),
+            ('eval', 'runningAccessible', "document.querySelector('.code-project-sessions a[data-state=running]')"
+             ".getAttribute('aria-label')"),
             ('eval', 'unreadLink', f"document.querySelector('.code-project-sessions a[data-chat=\"{C}\"]').textContent"),
             ('screenshot', str(tmp_path / f'attention-projects-{width}.png')),
             ('eval', 'closeProjects', "document.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true})); true"),
@@ -51,6 +56,8 @@ def test_agent_sessions_in_jobs_and_project_panel_remain_unread_until_opened(bro
     assert not result.get('failed'), result
     assert set(result['values']['titles']) == {'Сессия в работе', 'Сессия ждёт разрешения', title}
     assert result['values']['states'] == ['asking', 'running', 'unread']
+    assert result['values']['runningLabel'] == f'Работает · {engine_name}'
+    assert result['values']['runningAccessible'] == f'Сессия в работе · Работает · {engine_name}'
     assert title in result['values']['unreadLink']
     assert result['values']['fits'] and result['values']['stillUnread'] and result['values']['noStoredText']
     assert result['values']['remaining'] == 2

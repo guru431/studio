@@ -1940,6 +1940,7 @@ globalThis.StudioEnglish = Object.freeze({
   "Текущая ветка ещё не опубликована на {0}": "Current branch is not published on {0} yet",
   "Не удалось проверить {0} или сравнить историю коммитов": "Could not check {0} or compare commit history",
   "Сортировка проектов": "Sort projects",
+  "По числу открытых сессий": "By number of open sessions",
   "По имени": "By name",
   "По размеру": "By size",
   "По дате создания / загрузки": "By creation / upload date",
