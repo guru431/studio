@@ -269,6 +269,95 @@ def test_matrix_lock_survives_reopen_and_excludes_a_second_writer(tmp_path):
         assert (tmp_path / ".writer.lock").is_file()
 
 
+def test_provider_preflight_and_repeated_http_refusal_preserve_pending_cells(tmp_path, monkeypatch):
+    source = {
+        "server": "local", "transport": "api", "endpoint": "gateway", "layer": "provider",
+        "model": "qwen", "status": "queued",
+        "load": {"window": 16384, "batches": 6, "records": 80, "max_tokens": 2048},
+    }
+    cells = [{**source, "case": case} for case in ("dialog", "stock", "rooms")]
+    cells.append({**source, "model": "version-alias", "case": "dialog"})
+    monkeypatch.setattr(
+        matrix, "plan_matrix", lambda *args, **kwargs: (cells, {"local": [
+            (cell, "http://127.0.0.1:8000/v1", "fixture", None, {"adapter": "openai-stream"})
+            for cell in cells
+        ]}),
+    )
+    calls = []
+
+    def run(directory, cell, url, token, ca, entry, progress, stop):
+        calls.append((cell["model"], cell["case"], cell["load"]["max_tokens"], entry["adapter"], token))
+        status = "pass" if cell["case"] == "route-check" and cell["model"] == "qwen" else "error"
+        return {"status": status, "report": cell["evidence"] + ".log",
+                "detail": "" if status == "pass" else "HTTP 429"}
+
+    monkeypatch.setattr(matrix, "execute_cell", run)
+    assert not matrix.run_matrix([], [], tmp_path, {}, ["boundary"], operator="operator")
+    assert calls == [
+        ("qwen", "route-check", 64, "openai-stream", "fixture"),
+        ("qwen", "dialog", 2048, "openai-stream", "fixture"),
+        ("qwen", "stock", 2048, "openai-stream", "fixture"),
+        ("version-alias", "route-check", 64, "openai-stream", "fixture"),
+    ]
+    report = json.loads((tmp_path / "matrix.json").read_text())
+    assert report["run"] == {"operator": "operator", "max_seconds": 3600}
+    assert [cell["status"] for cell in report["cells"]] == ["error", "error", "blocked", "blocked"]
+    assert report["cells"][2]["detail"] == "repeated route refusal: HTTP 429"
+    assert report["cells"][3]["report"].endswith("-route-check.log")
+
+
+def test_run_time_limit_keeps_the_interrupted_cell_and_remaining_queue(tmp_path, monkeypatch):
+    source = {"server": "local", "transport": "api", "layer": "studio",
+              "endpoint": "gateway", "model": "qwen", "status": "queued"}
+    cells = [{**source, "case": case} for case in ("dialog", "stock")]
+    monkeypatch.setattr(
+        matrix, "plan_matrix", lambda *args, **kwargs: (cells, {"local": [
+            (cell, "https://gateway.example", "", None, {}) for cell in cells
+        ]}),
+    )
+    expire = None
+
+    class Timer:
+        def __init__(self, seconds, callback):
+            assert seconds == 60
+            self.callback = callback
+
+        def start(self):
+            nonlocal expire
+            expire = self.callback
+
+        def cancel(self):
+            pass
+
+    def run(directory, cell, url, token, ca, entry, progress, stop):
+        expire()
+        assert stop.is_set()
+        return {"status": "interrupted"}
+
+    monkeypatch.setattr(matrix.threading, "Timer", Timer)
+    monkeypatch.setattr(matrix, "execute_cell", run)
+    assert not matrix.run_matrix([], [], tmp_path, {}, ["boundary"], max_seconds=60)
+    report = json.loads((tmp_path / "matrix.json").read_text())
+    assert report["run"]["stop_reason"] == "run time limit reached"
+    assert [cell["status"] for cell in report["cells"]] == ["interrupted", "queued"]
+
+
+def test_context_refusals_do_not_block_smaller_workloads(tmp_path, monkeypatch):
+    source = {"server": "local", "transport": "api", "endpoint": "gateway", "layer": "studio",
+              "model": "qwen", "status": "queued", "profile": "native"}
+    cells = [{**source, "case": case} for case in ("dispatch", "rooms", "catalog")]
+    cells.append({**source, "case": "dispatch", "profile": "boundary"})
+    items = [(cell, "https://gateway.example", "", None, {}) for cell in cells]
+    monkeypatch.setattr(matrix, "plan_matrix", lambda *args, **kwargs: (cells, {"local": items}))
+    monkeypatch.setattr(
+        matrix, "execute_cell",
+        lambda directory, cell, *args: {"status": "pass"} if cell["profile"] == "boundary" else
+        {"status": "error", "detail": "context-refused"},
+    )
+    assert not matrix.run_matrix([], [], tmp_path, {}, ["native", "boundary"])
+    assert [cell["status"] for cell in cells] == ["error", "error", "blocked", "pass"]
+
+
 def test_resume_preserves_completed_cells_and_retries_only_requested_failures(tmp_path, monkeypatch):
     entry = {
         "server": "fourth",

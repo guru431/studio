@@ -257,12 +257,14 @@ def discover(entry, url, token, ca):
     return {m: window for m, window in available.items() if pattern.fullmatch(m)}
 
 
-def persist(directory, cells):
+def persist(directory, cells, run=None):
     data = {
         "cells": cells,
         "complete": bool(cells)
         and all(c["status"] in ("pass", "fail", "limited", "not-applicable") for c in cells),
     }
+    if run is not None:
+        data["run"] = run
     for name, body in (
         ("matrix.json", json.dumps(data, ensure_ascii=False, indent=2)),
         ("index.html", page(cells)),
@@ -327,7 +329,7 @@ def workload(profile, window):
     }
 
 
-def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), retry=False):
+def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), retry=False, stop=None):
     from tools.project_chat_provider import BUILTIN_ADAPTERS
 
     cells, jobs = [], {}
@@ -436,7 +438,9 @@ def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), re
                     )
                     if k and not os.environ.get(k)
                 ]
-                if missing:
+                if stop is not None and stop.is_set():
+                    detail = "run time limit reached before discovery"
+                elif missing:
                     detail = "missing " + ", ".join(dict.fromkeys(missing))
                 elif (
                     entry.get("layer", "studio") == "studio"
@@ -636,6 +640,9 @@ def execute_cell(directory, cell, url, token, ca, entry, progress, stop):
         if "stdio_env" in entry:
             command.extend(["--stdio", url])
     snapshot = target / ("matrix.json" if cell["layer"] == "provider" else "result.json")
+    interrupted = {"status": "interrupted", "report": name + ".log", "detail": "runner interrupted"}
+    if stop.is_set():
+        return {**interrupted, "report": cell.get("report", "")}
     with (
         (directory / (name + ".log")).open("wb") as log,
         subprocess.Popen(command, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT) as proc,
@@ -647,9 +654,9 @@ def execute_cell(directory, cell, url, token, ca, entry, progress, stop):
                     proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-                return {"status": "interrupted", "report": name + ".log", "detail": "runner interrupted"}
+                return interrupted
             try:
-                proc.wait(timeout=5)
+                proc.wait(timeout=1)
             except subprocess.TimeoutExpired:
                 if snapshot.is_file():
                     current = json.loads(snapshot.read_text(encoding="utf-8"))
@@ -708,7 +715,7 @@ def execute_cell(directory, cell, url, token, ca, entry, progress, stop):
     else:
         output["report"] = name + ".log"
     if not result.get("completed"):
-        output.update(status="error", detail=f"pytest={proc.returncode}; see {name}.log")
+        output.update(status="error", detail=result.get("refusal") or f"pytest={proc.returncode}; see {name}.log")
     elif result.get("outcome") == "limited" or (result.get("passed") and output["coverage_gaps"]):
         output.update(status="limited", detail=", ".join(output["coverage_gaps"]))
     elif not result["passed"] or proc.returncode:
@@ -718,44 +725,97 @@ def execute_cell(directory, cell, url, token, ca, entry, progress, stop):
     return output
 
 
-def run_matrix(entries, cases, directory, servers, profiles, *, previous=(), retry=False, parallel=3):
-    cells, jobs = plan_matrix(entries, cases, directory, servers, profiles, previous=previous, retry=retry)
+def run_matrix(
+    entries, cases, directory, servers, profiles, *, previous=(), retry=False, parallel=3,
+    max_seconds=3600, operator="",
+):
+    from tools.project_chat_provider import BUILTIN_ADAPTERS
+
     lock = threading.Lock()
     stop = threading.Event()
-    persist(directory, cells)
+    run = {"operator": operator, "max_seconds": max_seconds}
+    timer = threading.Timer(max_seconds, stop.set)
 
     def progress(cell, **updates):
         with lock:
             if any(cell.get(k) != v for k, v in updates.items()):
                 cell.update(updates)
-                persist(directory, cells)
+                persist(directory, cells, run)
 
     def worker(items):
+        preflights = {}
+        refusals = {}
         for cell, url, token, ca, entry in items:
             if stop.is_set():
                 return
-            with lock:
-                cell["status"] = "running"
-                cell["evidence"] = (
-                    f"{cell['server']}-{cell['transport']}-{cell['endpoint']}-{cell['case']}-{uuid.uuid4().hex[:8]}"
-                )
-                cell["report"] = cell["evidence"] + ".log"
-                persist(directory, cells)
-                print(f"{cell['server']} {cell['transport']} {cell['model']} {cell['case']}", flush=True)
+            route = (cell["transport"], cell["endpoint"], cell["layer"], cell["model"])
+            workload_route = (*route, cell.get("profile"))
+            repeated = next(
+                (detail for detail, count in (refusals.get(route, ("", 0)), refusals.get(workload_route, ("", 0)))
+                 if count >= 2),
+                None,
+            )
+            if repeated:
+                progress(cell, status="blocked", detail=f"repeated route refusal: {repeated}")
+                continue
+            name = f"{cell['server']}-{cell['transport']}-{cell['endpoint']}-{cell['case']}-{uuid.uuid4().hex[:8]}"
+            progress(cell, status="running", evidence=name, report=name + ".log")
+            print(f"{cell['server']} {cell['transport']} {cell['model']} {cell['case']}", flush=True)
             try:
+                if (
+                    cell["layer"] == "provider" and cell["transport"] == "api"
+                    and not entry.get("suite") and entry.get("adapter", "openai") in BUILTIN_ADAPTERS
+                ):
+                    if route not in preflights:
+                        probe = {
+                            **cell, "case": "route-check", "evidence": name + "-route-check",
+                            "load": {**cell["load"], "batches": 1, "records": 3, "max_tokens": 64},
+                        }
+
+                        def probe_progress(_cell, **updates):
+                            progress(cell, stage="route-check", preflight_report=updates["report"])
+
+                        preflights[route] = execute_cell(directory, probe, url, token, ca, entry, probe_progress, stop)
+                    result = preflights[route]
+                    progress(cell, preflight_report=result["report"], stage="")
+                    if result["status"] != "pass":
+                        progress(
+                            cell, status="interrupted" if stop.is_set() else "blocked",
+                            detail=result.get("detail") or "route preflight failed", report=result["report"],
+                        )
+                        continue
                 updates = execute_cell(directory, cell, url, token, ca, entry, progress, stop)
             except (OSError, ValueError, KeyError, IndexError) as exc:
                 updates = {"status": "error", "detail": f"worker: {type(exc).__name__}"}
-            with lock:
-                cell.update(updates)
-                persist(directory, cells)
+            detail = updates.get("detail")
+            tracked = updates["status"] == "error" and detail in ("HTTP 401", "HTTP 403", "HTTP 429")
+            if not tracked:
+                refusals.pop(route, None)
+            if detail != "context-refused":
+                refusals.pop(workload_route, None)
+            if tracked or detail == "context-refused":
+                key = route if tracked else workload_route
+                previous_detail, count = refusals.get(key, ("", 0))
+                refusals[key] = (detail, count + 1 if detail == previous_detail else 1)
+            progress(cell, **updates)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(parallel, max(1, len(jobs)))) as pool:
-        try:
-            list(pool.map(worker, jobs.values()))
-        except KeyboardInterrupt:
-            stop.set()
-            raise
+    timer.start()
+    try:
+        cells, jobs = plan_matrix(
+            entries, cases, directory, servers, profiles, previous=previous, retry=retry, stop=stop
+        )
+        persist(directory, cells, run)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(parallel, max(1, len(jobs)))) as pool:
+            try:
+                list(pool.map(worker, jobs.values()))
+            except KeyboardInterrupt:
+                stop.set()
+                raise
+        if stop.is_set():
+            run["stop_reason"] = "run time limit reached"
+            persist(directory, cells, run)
+    finally:
+        timer.cancel()
     measured = [c for c in cells if c["status"] != "not-applicable"]
     return bool(measured) and all(c["status"] == "pass" for c in measured)
 
@@ -794,6 +854,8 @@ def main():
     )
     parser.add_argument("--output", type=Path)
     parser.add_argument("--parallel-servers", type=int, default=3)
+    parser.add_argument("--operator", required=True, help="person responsible for monitoring and results")
+    parser.add_argument("--max-minutes", type=int, default=60, help="time limit per invocation (default: 60)")
     parser.add_argument(
         "--resume", type=Path, help="continue an existing run without repeating completed cells"
     )
@@ -804,6 +866,8 @@ def main():
         parser.error("unexpected inventory fields")
     if args.parallel_servers < 1:
         parser.error("--parallel-servers must be positive")
+    if not args.operator.strip() or args.max_minutes < 1:
+        parser.error("--operator must be nonempty and --max-minutes must be positive")
     entries = inventory(spec["endpoints"])
     servers = dict.fromkeys((e["server"] for e in entries), False)
     servers.update(dict.fromkeys(spec.get("required_servers", []), True))
@@ -857,6 +921,8 @@ def main():
             previous=previous,
             retry=args.retry,
             parallel=args.parallel_servers,
+            max_seconds=args.max_minutes * 60,
+            operator=args.operator.strip(),
         )
         return 0 if passed else 1
 

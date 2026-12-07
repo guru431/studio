@@ -80,10 +80,19 @@ class Report:
         saved = [e for e in events if e["event"] == "saved"]
         counts = [n for e in saved if type(n := (e["usage"] or {}).get("in")) is int]
         output_counts = [n for e in saved if type(n := (e["usage"] or {}).get("out")) is int]
+        refusal = None
+        if not completed:
+            stage_events = [e for e in events if e.get("stage") == self.stage]
+            response = next((e for e in reversed(stage_events) if e["event"] == "model_response"), {})
+            reply = next((e for e in reversed(stage_events) if e["event"] == "model_reply"), {})
+            if response.get("http") in (401, 403, 429):
+                refusal = f"HTTP {response['http']}"
+            elif reply.get("studio_signal") == "context-refused":
+                refusal = "context-refused"
         self.save_result(completed, finished=True, turns=len(saved), peak_input_tokens=max(counts, default=None),
                          reported_turn_input=sum(counts) if counts else None,
                          reported_turn_output=sum(output_counts) if output_counts else None,
-                         summaries=sum(e["event"] == "summary" for e in events))
+                         summaries=sum(e["event"] == "summary" for e in events), refusal=refusal)
         # Model text is untrusted. Render it as plain text, including HTML or Markdown it generated.
         parts = ['<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" '
                  'content="width=device-width,initial-scale=1"><title>Приёмка проектного чата</title>'

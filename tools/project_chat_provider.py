@@ -839,6 +839,11 @@ def builtin_case(adapter, cell, args, path, record):
             if k in metadata
         },
     )
+    if cell["case"] == "route-check":
+        _, ending, _ = adapter.ask(
+            cell["model"], [{"role": "user", "content": "Reply OK."}], args.max_output
+        )
+        return {"request-completed": ending not in ("failed", "cancelled", "aborted", "abort")}
     if cell["case"] == "dialog":
         code = "ID-" + hashlib.sha256(f"dialog/{args.seed}".encode()).hexdigest()[:10]
         messages = [{"role": "user", "content": f"Запомни код {code} до следующего хода. Ответь ОК."}]
@@ -978,11 +983,11 @@ def main():
     extra = load_suite(args.suite) if args.suite else {}
     builtins = ("dialog", *CASES, *NAMES, "native-context")
     if any(
-        not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", k) or k in builtins or not callable(v)
+        not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", k) or k in (*builtins, "route-check") or not callable(v)
         for k, v in extra.items()
     ):
         parser.error("invalid or duplicate custom case")
-    names = (*builtins, *extra)
+    names = (*builtins, "route-check", *extra)
     args.cases = args.cases or (tuple(extra) if extra else builtins)
     if any(c not in names for c in args.cases):
         parser.error("unknown case")
