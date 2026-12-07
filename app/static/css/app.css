@@ -2355,12 +2355,17 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .project-mode-switch { display: inline-grid; flex: none; grid-template-columns: repeat(2, 1fr); gap: var(--space-1);
   padding: var(--space-1); border: 1px solid var(--line); border-radius: var(--r-control); background: var(--surface-2); }
 .project-mode { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
-  min-height: var(--h-sm); padding: 0 var(--space-3); border: 0; border-radius: var(--r-xs);
+  min-height: calc(var(--h-sm) - var(--space-3)); padding: 0 var(--space-3); border: 0; border-radius: var(--r-xs);
   background: transparent; color: var(--text-1); font: inherit; font-size: var(--fs-sm); font-weight: 600; cursor: pointer; }
 .project-mode .ico { width: 15px; height: 15px; flex: none; }
 .project-mode:is([aria-selected="true"], [aria-pressed="true"]) { background: var(--primary); color: var(--on-primary); }
 @media (hover: hover) { .project-mode:is([aria-selected="false"], [aria-pressed="false"]):hover { background: var(--surface-1); } }
-@media (pointer: coarse) { .project-mode { min-height: var(--h-touch); } }
+@media (pointer: coarse) {
+  .project-mode-switch { margin-block: var(--space-2); }
+  .project-mode { position: relative; }
+  .project-mode::after { content: ''; position: absolute; inset-inline: 0;
+    inset-block: min(0px, calc(50% - var(--h-touch) / 2)); }
+}
 .code-panel-toggle, .code-backdrop { display: none; }
 .code-status-box:empty { display: none; }
 #code-status { margin: var(--space-6) var(--space-7) 0; overflow-wrap: anywhere; }
