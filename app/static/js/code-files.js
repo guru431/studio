@@ -3,8 +3,8 @@ import { locale, tr } from './i18n.js';
  * 6.7, протокол канала §4 (files, read, raw, save, git) и §6 (пути).
  *
  * filesView(host, { aid, pid, name, failed, path, git }) → { open(path), leave(go), dirty(), unmount() }:
- * - путь #code-path (корень — имя проекта, части — к своей папке), дерево #code-files — li[data-path] в порядке
- *   моста (папки сначала); папки раскрываются на месте, Git помечает файлы и их родителей; на узком экране, пока открыт
+ * - путь #code-path (корень — имя проекта, части — к своей папке), дерево #code-files — li[data-path] с сортировкой
+ *   на каждом уровне (папки сначала); папки раскрываются на месте, Git помечает файлы и их родителей; на узком экране, пока открыт
  *   файл, список папки скрыт (назад ведёт путь), на широком — рядом;
  *   дерево и содержимое файла прокручиваются независимо в пределах рабочей области;
  * - текстовый — #code-editor и «Сохранить» (#code-save): PUT …/file с version открытого — файл изменился на
@@ -42,6 +42,8 @@ import { icon as svgIcon } from './icons.js';
 import { dateTime } from './time.js';
 import { fileMark } from './code-git.js';
 import { changeView } from './code-diff.js';
+import { codeEditor } from './code-editor.js';
+import { fileExtension, fileFormat } from './file-types.js';
 import { restoreEndings } from './line-endings.js';
 import { renderMarkdownInto } from './markdown.js';
 import { button, el, field, openDialog, plural, words } from './ui.js';
@@ -59,8 +61,9 @@ const NO_CHANGES = tr("Изменений нет");
 const NOT_GIT = tr("Не репозиторий git");
 const UPLOAD_MAX = 10 * 1024 * 1024;   // предел `raw` моста: файл больше 10 МиБ не загружается и не скачивается
 
-function icon(name) {
-  return el('span', { class: 'code-file-icon', 'aria-hidden': 'true' }, svgIcon(name));
+function fileIcon(item) {
+  const { kind, icon } = item.dir ? { kind: 'folder', icon: 'folder' } : fileFormat(item.name);
+  return el('span', { class: 'code-file-icon', 'data-kind': kind, 'aria-hidden': 'true' }, svgIcon(icon));
 }
 
 function parentOf(path) {
@@ -111,17 +114,26 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   let openGeneration = 0;
   const selection = new Set();
   const selectionLimit = 100;
-  const workspace = workspaces.get(workspaceKey) || { tabs: new Map(), active: null };
+  const workspace = workspaces.get(workspaceKey) || { tabs: new Map(), active: null, sort: null, descending: false };
   if (workspaceKey) workspaces.set(workspaceKey, workspace);
+  const collator = new Intl.Collator(locale(), { numeric: true, sensitivity: 'base' });
 
   const crumbs = el('nav', { id: 'code-path', class: 'code-crumbs code-path', 'aria-label': tr("Путь файла") });
   const calculate = button(tr("Просчитать все подпапки"), { id: 'code-files-calculate', class: 'btn btn-sm', hidden: !!studio,
     title: tr("Размеры и количество файлов и папок во всём проекте, включая вложенные папки") });
   const statsStatus = el('p', { id: 'code-files-stats', class: 'muted small', 'aria-live': 'polite' });
   const list = el('ul', { id: 'code-files', class: 'code-files', role: 'tree', 'aria-label': tr("Файлы проекта") });
+  const headers = FILE_COLUMNS.map(([key, label]) => button(label, {
+    class: `code-file-column code-file-${key}-column`, 'data-sort': key,
+  }, () => orderBy(key, workspace.sort === key && !workspace.descending)));
+  const sortPicker = el('select', { class: 'code-file-sort-picker', 'aria-label': tr("Сортировка файлов") },
+    ...FILE_COLUMNS.map(([key, label]) => el('option', { value: key }, label)));
+  const sortDirection = button(svgIcon('upward'), { class: 'code-file-sort-direction' },
+    () => orderBy(sortPicker.value, !workspace.descending));
+  sortPicker.addEventListener('change', () => orderBy(sortPicker.value, false));
   const table = el('div', { class: 'code-file-table', tabindex: '0', role: 'region', 'aria-label': tr("Сведения о файлах") },
-    el('div', { class: 'code-file-columns', 'aria-hidden': 'true' },
-      ...FILE_COLUMNS.map(([key, label]) => el('span', { class: `code-file-${key}-column` }, label))), list);
+    el('div', { class: 'code-file-columns' }, ...headers,
+      el('div', { class: 'code-file-sort-compact' }, sortPicker, sortDirection)), list);
   directories.set('', { group: list, loaded: false, pending: null });
   const listError = el('p', { id: 'code-files-error', class: 'error', 'aria-live': 'polite' });
   const file = el('section', { id: 'code-file', class: 'code-file', tabindex: '0',
@@ -139,13 +151,13 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     () => operationDialog('create_file', dir));
   const newFolder = button(tr("Новая папка"), { id: 'code-new-folder', class: 'btn btn-sm', hidden: !operations && !(studio && upload) },
     () => operationDialog('create_dir', dir));
-  const select = button(tr("Выбрать файлы"), { id: 'code-files-select', class: 'btn btn-sm', 'aria-pressed': 'false' }, () => {
+  const select = button(tr("Выбрать файлы и папки"), { id: 'code-files-select', class: 'btn btn-sm', 'aria-pressed': 'false' }, () => {
     selecting = !selecting;
     selection.clear();
     paintSelection();
   });
   const selectAll = button(tr("Выбрать все в папке"), { class: 'btn btn-sm' }, () => {
-    for (const node of folderFiles()) {
+    for (const node of folderEntries()) {
       if (selection.size >= selectionLimit) break;
       selection.add(node.path);
     }
@@ -167,12 +179,26 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   const searchButton = button(tr("Найти"), { type: 'submit', id: 'code-files-search-go', class: 'btn btn-sm' });
   const searchForm = el('form', { class: 'code-files-search', role: 'search', hidden: !search }, searchInput, searchButton);
   const found = el('div', { id: 'code-files-found', class: 'code-files-found', 'aria-live': 'polite' });
-  const tabs = el('div', { class: 'code-tabbar file-tabbar', role: 'tablist', 'aria-label': tr("Открытые файлы"), hidden: true });
+  const tabs = el('div', { class: 'code-tabbar file-tabbar', role: 'tablist', 'aria-label': tr("Открытые файлы") });
+  const closeAllLabel = tr("Закрыть все открытые файлы");
+  const closeAll = button(svgIcon('close-tabs'), { id: 'code-close-all-files', class: 'code-tab-close',
+    'aria-label': closeAllLabel, title: closeAllLabel }, () => leave(() => {
+    openGeneration += 1;
+    listGen += 1;
+    workspace.tabs.clear();
+    workspace.active = null;
+    closeFile();
+    showPath(dir, false);
+    paintTabs();
+    table.focus({ preventScroll: true });
+  }));
+  const tabStrip = el('div', { class: 'file-tabs', hidden: true }, tabs, closeAll);
   file.setAttribute('role', 'tabpanel');
   const view = el('div', { class: 'code-files-view' }, el('div', { class: 'code-files-toolbar' }, crumbs, create, calculate),
-    searchForm, found, selectionBar, tabs, statsStatus, uploadStatus, importReport, listError,
+    searchForm, found, selectionBar, tabStrip, statsStatus, uploadStatus, importReport, listError,
     el('div', { class: 'code-files-workspace' }, table, file));
   host.replaceChildren(view);
+  paintSort();
 
   const contains = (parent, path) => path != null && (path === parent || path.startsWith(`${parent}/`));
   const childPath = (parent, item) => join(parent, studio ? item.id : item.name);
@@ -195,13 +221,56 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     projectArchive(archive.href);
   });
 
-  function folderFiles() {
-    return [...nodes.values()].filter((node) => !node.item.dir && parentOf(node.path) === dir);
+  function folderEntries() {
+    return Array.from(directories.get(dir)?.group.children || [], (row) => nodes.get(row.dataset.path))
+      .filter((node) => node?.check);
+  }
+
+  function paintSort() {
+    const arrow = workspace.descending ? 'downward' : 'upward';
+    const direction = workspace.descending ? tr("По убыванию") : tr("По возрастанию");
+    for (const [index, header] of headers.entries()) {
+      const [key, label] = FILE_COLUMNS[index];
+      const active = key === workspace.sort;
+      header.setAttribute('aria-pressed', String(active));
+      header.setAttribute('aria-label', active ? `${label} · ${direction}` : label);
+      header.replaceChildren(label, svgIcon(active ? arrow : 'sort'));
+    }
+    sortPicker.value = workspace.sort || 'name';
+    sortDirection.setAttribute('aria-label', direction);
+    sortDirection.title = direction;
+    sortDirection.replaceChildren(svgIcon(arrow));
+  }
+
+  function sortNodes(left, right) {
+    if (left.item.dir !== right.item.dir) return left.item.dir ? -1 : 1;
+    const a = left.sortValues[workspace.sort], b = right.sortValues[workspace.sort];
+    if ((a == null) !== (b == null)) return a == null ? 1 : -1;
+    const order = a == null ? 0 : typeof a === 'number' ? a - b : collator.compare(a, b);
+    const sign = workspace.descending ? -1 : 1;
+    return sign * order || collator.compare(left.item.name, right.item.name);
+  }
+
+  function sortDirectory({ group }) {
+    const children = [...group.children].filter((row) => row.dataset.path !== undefined);
+    const ordered = [...children].sort((a, b) => sortNodes(nodes.get(a.dataset.path), nodes.get(b.dataset.path)));
+    if (ordered.every((row, index) => row === children[index])) return;
+    const active = group.contains(document.activeElement) ? document.activeElement : null;
+    const note = group.querySelector(':scope > .code-tree-note');
+    for (const row of ordered) group.insertBefore(row, note);
+    active?.focus({ preventScroll: true });
+  }
+
+  function orderBy(key, descending) {
+    workspace.sort = key;
+    workspace.descending = descending;
+    paintSort();
+    for (const directory of directories.values()) sortDirectory(directory);
   }
 
   function paintTabs() {
     const paths = [...workspace.tabs.keys()];
-    tabs.hidden = !paths.length;
+    tabStrip.hidden = !paths.length;
     tabs.replaceChildren(...paths.map((path, index) => {
       const title = workspace.tabs.get(path);
       const active = path === workspace.active;
@@ -250,14 +319,14 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   }
 
   function paintSelection() {
-    const selectable = folderFiles();
+    const selectable = folderEntries();
     const paths = new Set(selectable.map((node) => node.path));
     for (const path of selection) if (!paths.has(path)) selection.delete(path);
     select.setAttribute('aria-pressed', String(selecting));
     selectionBar.hidden = !selecting;
     view.classList.toggle('selecting-files', selecting);
-    selectionCount.textContent = tr("Выбрано файлов: {0} из {1}", selection.size, selectable.length);
-    if (selectable.length > selectionLimit) selectionCount.textContent += ` ${tr("За один раз можно выбрать до {0} файлов.", selectionLimit)}`;
+    selectionCount.textContent = tr("Выбрано файлов и папок: {0} из {1}", selection.size, selectable.length);
+    if (selectable.length > selectionLimit) selectionCount.textContent += ` ${tr("За один раз можно выбрать до {0} файлов и папок.", selectionLimit)}`;
     select.disabled = operating;
     selectAll.disabled = operating || selection.size >= Math.min(selectable.length, selectionLimit);
     downloadSelection.disabled = operating || !selection.size;
@@ -303,7 +372,8 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     operating = true;
     paintWrite();
     try {
-      const response = await api('POST', `${url}/files/archive`, { paths });
+      const directories = paths.filter((path) => nodes.get(path)?.item.dir);
+      const response = await api('POST', `${url}/files/archive`, { paths, directories });
       const blob = await response.blob();
       if (!alive) return;
       const href = URL.createObjectURL(blob);
@@ -320,25 +390,36 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   function batchDelete() {
     if (operating || !selection.size) return;
     const paths = [...selection];
-    if (dirty() && paths.includes(selected)) {
+    const discardsEdit = () => dirty() && paths.some((path) => contains(path, selected));
+    if (discardsEdit()) {
       listError.textContent = tr("Сначала сохраните изменения открытого файла");
       return;
     }
     const submit = button(tr("Удалить"), { class: 'btn btn-danger' });
+    const folders = paths.filter((path) => nodes.get(path)?.item.dir).length;
+    const summary = folders ? tr("Будут удалены выбранные файлы ({0}) и папки ({1}) со всем содержимым без возможности отмены.",
+      paths.length - folders, folders) : tr("Будут удалены выбранные файлы ({0}).", paths.length);
     const dialog = openDialog(host, { id: 'code-file-selection-delete', title: tr("Удалить выбранные"),
-      body: [el('p', {}, tr("Будут удалены выбранные файлы ({0}).", paths.length))], actions: [submit] });
+      body: [el('p', {}, summary)], actions: [submit], guard: () => !operating });
     submit.addEventListener('click', async () => {
       if (operating || !alive) return;
+      if (discardsEdit()) {
+        dialog.close();
+        listError.textContent = tr("Сначала сохраните изменения открытого файла");
+        return;
+      }
       operating = true;
       submit.disabled = true;
       paintWrite();
       const removed = new Set();
+      let refresh = false;
       try {
         if (studio) {
           await studio.removeSelection(paths.map(nameOf));
           paths.forEach((path) => removed.add(path));
         } else {
           for (const path of paths) {
+            if (nodes.get(path)?.item.dir) refresh = true;
             await api('POST', `${url}/files/operate`, { operation: 'delete', path });
             removed.add(path);
           }
@@ -349,19 +430,24 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
         dialog.close();
         operating = false;
         if (alive) {
-          if (removed.has(selected)) {
+          const removedPaths = [...removed];
+          const wasRemoved = (value) => removedPaths.some((path) => contains(path, value));
+          if (wasRemoved(selected)) {
+            dir = parentOf(paths[0]);
             closeFile();
             workspace.active = null;
             showPath(dir, false);
           }
-          for (const path of removed) {
-            selection.delete(path);
-            workspace.tabs.delete(path);
-          }
+          for (const path of removed) selection.delete(path);
+          for (const path of workspace.tabs.keys()) if (wasRemoved(path)) workspace.tabs.delete(path);
+          if (wasRemoved(workspace.active)) workspace.active = null;
           paintTabs();
           const error = listError.textContent;
-          if (removed.size) {
+          if (removed.size || refresh) {
             clearStats();
+            if (refresh) for (const path of paths) {
+              if (!removed.has(path) && directories.get(path)?.loaded) loadDir(path, true);
+            }
             await loadDir(parentOf(paths[0]), true);
             git?.refresh(true);
             if (error) listError.textContent = error;
@@ -701,6 +787,12 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     statistics.clear();
     statsStatus.textContent = '';
     for (const node of nodes.values()) decorate(node);
+    sortStats();
+  }
+
+  function sortStats() {
+    if (!['size', 'files', 'folders'].includes(workspace.sort)) return;
+    for (const directory of directories.values()) sortDirectory(directory);
   }
 
   calculate.addEventListener('click', async () => {
@@ -715,6 +807,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       statistics.clear();
       for (const item of result.items) statistics.set(item.path, item);
       for (const node of nodes.values()) decorate(node);
+      sortStats();
       const total = statistics.get('');
       const prefix = result.complete ? tr("Всего:") : tr("Подсчёт неполный — не менее");
       statsStatus.textContent = tr("{0} {1} Б · {2} ", prefix, total.size.toLocaleString(locale()), total.files.toLocaleString(locale()))
@@ -817,9 +910,13 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     row.dataset.git = mark?.kind || '';
     badge.textContent = mark ? item.dir ? '•' : mark.label : '';
     badge.title = mark ? item.dir ? tr("Изменений в папке: {0}", changes.length) : mark.title : '';
-    const ext = item.dir || item.name.lastIndexOf('.') <= 0 ? '' : item.name.slice(item.name.lastIndexOf('.') + 1);
+    const ext = item.dir ? '' : fileExtension(item.name);
     const recursive = item.dir && (studio ? { ...item, complete: true } : statistics.get(path));
     const counts = recursive || node.counts;
+    const numeric = (value) => Number.isFinite(value) ? value : null;
+    node.sortValues = { name: item.name, ext: ext || null, size: numeric(item.dir ? recursive?.size : item.size),
+      files: numeric(counts?.files), folders: numeric(counts?.folders),
+      created: numeric(item.created), modified: numeric(item.modified) };
     const lowerBound = recursive ? !recursive.complete : counts?.truncated;
     const count = (key) => counts ? `${lowerBound ? '≥' : ''}${counts[key].toLocaleString(locale())}` : '—';
     const values = { ext: ext || '—', size: item.dir ? recursive ? count('size') : tr("Папка")
@@ -874,12 +971,12 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       el('span', { class: `code-file-meta code-file-${key}`, 'data-column': key })]));
     const row = el('button', { type: 'button', class: `code-file-item${item.dir ? ' dir' : ''}`,
       style: `--tree-depth: ${path.split('/').length - 1}` }, el('span', { class: 'code-file-label' }, chevron,
-      icon(item.dir ? 'folder' : 'file'), el('span', { class: 'code-file-name' }, item.name), badge), ...Object.values(cells));
+      fileIcon(item), el('span', { class: 'code-file-name' }, item.name), badge), ...Object.values(cells));
     const li = el('li', { 'data-name': item.name, 'data-path': path, role: 'treeitem',
       'aria-label': item.name, class: item.dir ? 'dir' : null }, row);
     const node = { path, item, row, badge, li, cells };
     nodes.set(path, node);
-    if (!item.dir) {
+    if (!item.dir || !item.from_chat) {
       const check = el('input', { type: 'checkbox', class: 'code-file-check', hidden: true,
         'aria-label': tr("Выбрать {0}", item.name) });
       check.addEventListener('change', () => {
@@ -964,12 +1061,15 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
           if (!removed || kept.has(removed)) continue;
           dropNode(removed);
         }
+        // До первого выбора столбца сохраняется порядок источника списка.
+        if (workspace.sort) children.sort((a, b) => sortNodes(nodes.get(a.dataset.path), nodes.get(b.dataset.path)));
         group.replaceChildren(...children);
         const parent = nodes.get(path);
         if (parent) {
           parent.counts = { files: items.filter((item) => !item.dir).length,
             folders: items.filter((item) => item.dir).length, truncated: !!truncated };
           decorate(parent);
+          if (['files', 'folders'].includes(workspace.sort)) sortDirectory(directories.get(parentOf(path)));
         }
         if (active?.isConnected) active.focus({ preventScroll: true });
         if (truncated) group.append(el('li', { class: 'muted code-tree-note' }, tr("Показаны первые 5000 записей")));
@@ -1022,6 +1122,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
 
   function closeFile() {
     fileGen += 1;
+    editing?.dispose();
     editing = null;
     selected = null;
     for (const node of nodes.values()) node.li.setAttribute('aria-selected', 'false');
@@ -1098,6 +1199,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       editor.value = kept.text;
       version = kept.version;                           // правка Claude за это время — conflict, а не затирание
     }
+    const source = codeEditor(editor, fileName, original);
     let shown = null;
     let rendering = 0;
     const paintMarkdown = async () => {
@@ -1121,9 +1223,10 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       }
       renderMarkdownInto(target, editor.value, { valid: () => alive && mine === fileGen && !target.hidden && target.isConnected });
     };
-    const mark = { editor, base, keep() { edits.set(key, { text: editor.value, version }); }, reset() {
+    const mark = { editor, base, dispose: source.dispose, keep() { edits.set(key, { text: editor.value, version }); }, reset() {
       edits.delete(key);
       editor.value = mark.base;
+      source.sync();
       paintMarkdown();
     } };
     editing = mark;
@@ -1139,6 +1242,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
         ({ version } = await api('PUT', `${url}/file`, { path, text, version }));
         mark.base = sent;
         original = text;
+        source.setEndings(original);
         conflict?.remove();
         conflict = null;
         clearStats();
@@ -1191,6 +1295,8 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
         editor.value = mark.base = current;
         original = theirs.text;
         version = theirs.version;
+        source.setEndings(original);
+        source.sync();
         edits.delete(key);
         close();
         paintMarkdown();
@@ -1211,17 +1317,17 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
         }
       });
     }
-    file.append(editor);
+    file.append(source.block);
     if (MARKDOWN.test(fileName) || webFile) {
       const first = line ? 'text' : 'view';             // к найденной строке — исходный текст
-      editor.hidden = first === 'view';
+      source.hide(first === 'view');
       shown = el('div', { id: 'code-md', class: webFile ? 'code-md code-web-view' : 'md code-md', hidden: first !== 'view' });
       const modes = el('div', { id: 'code-md-view', class: 'code-md-view', role: 'group', 'aria-label': tr("Показ") });
       for (const [mode, text] of [['view', webFile ? tr("Просмотр") : tr("Разметка")], ['text', tr("Исходный")]]) {
         const b = el('button', { type: 'button', class: 'chip', 'data-mode': mode, 'aria-pressed': String(mode === first) }, text);
         b.addEventListener('click', () => {
           for (const other of modes.children) other.setAttribute('aria-pressed', String(other === b));
-          editor.hidden = mode === 'view';
+          source.hide(mode === 'view');
           shown.hidden = mode !== 'view';
           if (mode === 'view') paintMarkdown();
           else shown.replaceChildren();

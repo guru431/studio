@@ -1856,6 +1856,7 @@ class FileOperation(PathBody):
 
 class FileSelection(BaseModel):
     paths: list[str] = Field(min_length=1, max_length=100)
+    directories: list[str] = Field(default_factory=list, max_length=100)
 
 
 def check_path(path: object) -> str:
@@ -1972,26 +1973,65 @@ async def file_download(aid: int, pid: str, body: PathBody, request: Request):
         "X-Content-Type-Options": "nosniff"})
 
 
-@router.post("/agents/{aid}/projects/{pid}/files/archive")
-async def file_archive(aid: int, pid: str, body: FileSelection, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
-    paths = list(dict.fromkeys(check_path(path) for path in body.paths))
-    if not all(paths) or len({path.rpartition("/")[0] for path in paths}) != 1:
-        raise _refuse(422, "path", BAD_PATH)
-    names = media._entry_names([{"download_name": path.rsplit("/", 1)[-1]} for path in paths])
+def _file_archive_names(names):
+    # Эти имена попадут в ZIP: двоеточие Windows трактует как диск или поток файла.
+    return media._entry_names([{"download_name": name.replace(":", "_").rstrip(" .")} for name in names])
+
+
+async def _selected_zip(request, aid, pid, paths, directories):
+    entry_limit = 1000
+    names = _file_archive_names([path.rsplit("/", 1)[-1] for path in paths])
+    pending = list(reversed([(path, name, path in directories) for path, name in zip(paths, names, strict=True)]))
+    count = len(pending)
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
-        for path, name in zip(paths, names, strict=True):
+        while pending:
+            path, name, directory = pending.pop()
+            if directory:
+                listing = await ask(request, aid, "files", project=pid, path=path)
+                children = listing.get("items")
+                if not isinstance(children, list):
+                    raise _refuse(502, "bridge", ODD)
+                if listing.get("truncated") or count + len(children) > entry_limit:
+                    raise _refuse(413, "too_large", "В архиве больше 1000 файлов и папок")
+                if any(not isinstance(child, dict) or not isinstance(child.get("name"), str)
+                       or not child["name"] or "/" in child["name"] or type(child.get("dir")) is not bool
+                       for child in children):
+                    raise _refuse(502, "bridge", ODD)
+                count += len(children)
+                child_names = _file_archive_names([child["name"] for child in children])
+                entries = [(check_path(f"{path}/{child['name']}"), f"{name}/{child_name}", child["dir"])
+                           for child, child_name in zip(children, child_names, strict=True)]
+                pending.extend(reversed(entries))
+                archive.writestr(name + "/", b"")
+                continue
             data = await ask(request, aid, "raw", project=pid, path=path)
             raw = await asyncio.to_thread(_raw_bytes, data)
             if output.tell() + len(raw) > 64 << 20:
                 raise _refuse(413, "too_large", "Архив выбранных файлов больше 64 МиБ")
             archive.writestr(name, raw)
+    if output.tell() > 64 << 20:
+        raise _refuse(413, "too_large", "Архив выбранных файлов больше 64 МиБ")
+    return output.getvalue()
+
+
+@router.post("/agents/{aid}/projects/{pid}/files/archive")
+async def file_archive(aid: int, pid: str, body: FileSelection, request: Request):
+    own_agent(request, aid)
+    check_pid(pid)
+    paths = list(dict.fromkeys(check_path(path) for path in body.paths))
+    directories = {check_path(path) for path in body.directories}
+    if not all(paths) or not directories.issubset(paths) or len({path.rpartition("/")[0] for path in paths}) != 1:
+        raise _refuse(422, "path", BAD_PATH)
+    try:
+        async with asyncio.timeout(45):
+            output = await _selected_zip(request, aid, pid, paths, directories)
+    except TimeoutError:
+        raise _refuse(504, "timeout", "Подготовка архива заняла слишком много времени") from None
     own_agent(request, aid)
     if not _session_open(request.state.digest):
         raise _refuse(409, "closed", "Сеанс Студии закрыт")
-    return Response(output.getvalue(), media_type="application/zip", headers={
+    return Response(output, media_type="application/zip", headers={
         "Content-Disposition": media.disposition("files.zip"), "Cache-Control": "no-store"})
 
 

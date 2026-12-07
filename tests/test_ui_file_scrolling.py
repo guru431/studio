@@ -46,9 +46,12 @@ def test_file_tree_and_content_keep_independent_scroll_positions(live, engine, w
                     page.goto(f'{live.url}/#/code/{aid}/{pid("alpha")}?tab=files')
                     pw.expect(page.locator('#code-files > li')).to_have_count(len(files))
                     tree = page.locator('.code-file-table')
+                    header = page.locator('.code-file-columns')
+                    header_top = header.bounding_box()['y']
                     tree.evaluate('(node) => { node.scrollTop = 300; }')
                     before = tree.evaluate('(node) => node.scrollTop')
                     assert before > 0, 'The tree must scroll within the available height'
+                    assert abs(header.bounding_box()['y'] - header_top) <= 1
                     page.locator('#code-files li[data-name="file-012.txt"] > button.code-file-item').click()
                     page.locator('#code-editor').wait_for()
                     assert page.locator('#view').evaluate('(node) => node.scrollTop') == 0

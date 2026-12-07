@@ -1,10 +1,9 @@
 import { tr } from './i18n.js';
 /* Отображение предоставленных CLI правок. Старое содержимое с диска не восстанавливаем. */
 import { el } from './ui.js';
+import { fileFormat } from './file-types.js';
 
 const MAX_LINES = 240;
-const LANGUAGES = { py: 'python', js: 'javascript', mjs: 'javascript', ts: 'typescript', tsx: 'typescript',
-  json: 'json', css: 'css', html: 'xml', xml: 'xml', sh: 'bash', ps1: 'powershell', yaml: 'yaml', yml: 'yaml', md: 'markdown' };
 
 export function patchFiles(patch, truncated = false) {
   const files = [];
@@ -24,7 +23,7 @@ export function patchFiles(patch, truncated = false) {
 
 function codeCell(text, path) {
   const cell = el('span', { class: 'code-change-code' }, text);
-  const language = LANGUAGES[path.split('.').at(-1)?.toLowerCase()];
+  const { language } = fileFormat(path.split('/').at(-1));
   if (language && text.length <= 1000 && window.hljs?.getLanguage(language)) {
     cell.classList.add(`language-${language}`);
     window.hljs.highlightElement(cell);

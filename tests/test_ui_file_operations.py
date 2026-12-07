@@ -61,6 +61,72 @@ def test_agent_file_tabs_return_after_chat_and_other_project(browser, live):
     assert values["filesOnly"] and values["menuFits"] and values["isolated"] and values["selected"] == 2
 
 
+def test_file_table_sorts_selects_folders_and_keeps_editor_state(browser, live):
+    login = "file-workspace"
+    live.add_user(login)
+    script = b"if ($true) {\r\n    Write-Output '<img src=x>'\r\n}\r\n"
+    project = {"files": {"docs/report.txt": b"report", "run.ps1": script, "a.json": b"{}", "readme.md": b"# Intro"},
+               "dirs": {"empty"}}
+    machine = FakeMachine({"alpha": project})
+    machine.file_operations = True
+    aid, server = code_online(live, login, machine)
+    order = "[...document.querySelectorAll('#code-files > li[data-name]')].map(row => row.dataset.name)"
+    editor = "document.querySelector('#code-editor')"
+    info = "document.querySelector('.code-editor-info').textContent"
+    highlight = "document.querySelector('.code-editor-highlight .hljs-keyword')"
+    try:
+        result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_tab(aid, "files"),
+            ("wait", exists("run.ps1")), ("click", '.code-file-column[data-sort="size"]'),
+            ("eval", "ascending", order), ("click", '.code-file-column[data-sort="size"]'),
+            ("eval", "descending", order), ("click", '.code-file-column[data-sort="ext"]'),
+            ("eval", "byExtension", order),
+            ("eval", "icons", """(() => {
+                const icons = [...document.querySelectorAll('#code-files > li:not(.dir) .code-file-icon')];
+                return [new Set(icons.map(icon => icon.firstElementChild.innerHTML)).size,
+                    new Set(icons.map(icon => getComputedStyle(icon).color)).size];
+            })()"""),
+            ("eval", "extensionGap", """(() => {
+                const row = document.querySelector('#code-files li[data-path="run.ps1"]');
+                return row.querySelector('.code-file-ext').getBoundingClientRect().left
+                    - row.querySelector('.code-file-menu').getBoundingClientRect().right;
+            })()"""),
+            ("click", "#code-files-select"), ("click", '#code-files li[data-path="docs"] > input'),
+            ("click", '#code-files li[data-path="empty"] > input'),
+            ("click", '#code-files li[data-path="a.json"] > input'),
+            ("eval", "selection", "document.querySelectorAll('.code-file-check:checked').length"),
+            ("click", ".code-files-selection .btn-danger"),
+            ("eval", "confirmation", "document.querySelector('#code-file-selection-delete').textContent"),
+            ("click", "#code-file-selection-delete .btn-danger"), ("wait", "!" + exists("docs") + " && !" + exists("empty")),
+            ("click", code_item("readme.md")), ("wait", "document.querySelector('#code-md h1')"),
+            ("click", code_item("run.ps1")), ("wait", f"{highlight}?.textContent === 'if'"),
+            ("eval", "sourceSafe", "!document.querySelector('.code-editor-highlight img')"),
+            ("eval", "lineNumbers", "document.querySelector('.code-editor-numbers').textContent"),
+            ("eval", "caret", f"{editor}.setSelectionRange(14, 14)"),
+            ("wait", f"{info}.includes('Строка 2, столбец 2')"),
+            ("eval", "status", info),
+            set_value("#code-editor", "if ($false) {}"),
+            ("wait", "document.querySelector('.code-editor-highlight').textContent === 'if ($false) {}'"),
+            ("click", "#code-close-all-files"), ("click", "#code-unsaved .dialog-close"),
+            ("eval", "keptTabs", "document.querySelectorAll('.file-tabbar [role=tab]').length"),
+            ("eval", "draft", f"{editor}.value"),
+            ("click", "#code-close-all-files"), ("click", "#code-unsaved-leave"),
+            ("wait", "document.querySelector('.file-tabs').hidden && document.querySelector('#code-file').hidden")], width=1280)
+    finally:
+        server.stop()
+    assert not result.get("failed"), result
+    values = result["values"]
+    assert values["ascending"] == ["docs", "empty", "a.json", "readme.md", "run.ps1"]
+    assert values["descending"] == ["docs", "empty", "run.ps1", "readme.md", "a.json"]
+    assert values["byExtension"] == ["docs", "empty", "a.json", "readme.md", "run.ps1"]
+    assert values["icons"] == [3, 3] and values["extensionGap"] >= 8
+    assert values["selection"] == 3 and "со всем содержимым" in values["confirmation"]
+    assert values["sourceSafe"] and values["lineNumbers"] == "1\n2\n3\n4"
+    assert all(text in values["status"] for text in ("Строк: 4", "CRLF", "UTF-8"))
+    assert values["keptTabs"] == 2 and values["draft"] == "if ($false) {}"
+    assert project["files"] == {"run.ps1": script, "readme.md": b"# Intro"}
+    assert not problems(result), problems(result)
+
+
 @pytest.mark.parametrize("width", [320, 1280])
 def test_tree_create_rename_move_delete_and_unsaved_guard(browser, live, width, tmp_path):
     login = f"file-operations-{width}"
@@ -140,7 +206,11 @@ def test_old_bridge_keeps_reading_without_mutation_controls(browser, live):
     try:
         result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_tab(aid, "files"),
             ("wait", exists("a.txt")),
-            ("eval", "hidden", "document.querySelector('.code-files-create').hidden && document.querySelector('.code-files-search').hidden"),
+            ("eval", "hidden", """['#code-new-file', '#code-new-folder', '#code-upload', '.code-files-search']
+                .every(selector => document.querySelector(selector).hidden)"""),
+            ("click", "#code-files-select"), ("click", '#code-files li[data-path="a.txt"] > input'),
+            ("eval", "readOnlySelection", """document.querySelector('.code-files-selection .btn-danger').hidden
+                && !document.querySelector('.code-files-selection button:nth-of-type(2)').disabled"""),
             menu("a.txt"), ("eval", "actions", "[...document.querySelectorAll('#code-file-actions [data-action]')].map(b => b.dataset.action)"),
             ("click", "#code-file-actions .dialog-close"),
             ("click", code_item("a.txt")), ("wait", "document.querySelector('#code-editor')"),
@@ -148,7 +218,7 @@ def test_old_bridge_keeps_reading_without_mutation_controls(browser, live):
     finally:
         server.stop()
     assert not result.get("failed"), result
-    assert result["values"]["hidden"] and result["values"]["content"] == "old bridge"
+    assert result["values"]["hidden"] and result["values"]["readOnlySelection"] and result["values"]["content"] == "old bridge"
     assert result["values"]["actions"] == ["download"]      # скачать файл можно и старым мостом (`raw`)
     assert not problems(result), problems(result)
 

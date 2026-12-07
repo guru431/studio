@@ -1,3 +1,5 @@
+import io
+import zipfile
 from urllib.parse import quote
 
 import pytest
@@ -82,6 +84,24 @@ def test_download_sends_attachment_with_the_name_in_the_header_only(studio):
     assert studio.c.post(url, json={"path": "missing.bin"}).status_code == 404
     machine.projects["alpha"]["files"]["big.bin"] = b"x" * (claude_code.RAW_MAX + 1)
     assert studio.c.post(url, json={"path": "big.bin"}).status_code == 413
+
+
+def test_archive_downloads_selected_files_and_folders(studio):
+    aid, machine, _ = setup(studio)
+    project = machine.projects["alpha"]
+    project["files"] = {"docs/nested/report.txt": b"report", "plain.txt": b"plain", "other.txt": b"other"}
+    project["dirs"] = {"docs/empty"}
+    url = f"/api/code/agents/{aid}/projects/{ALPHA}/files/archive"
+    response = studio.c.post(url, json={"paths": ["docs", "plain.txt"], "directories": ["docs"]})
+    assert response.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert archive.namelist() == ["docs/", "docs/empty/", "docs/nested/", "docs/nested/report.txt", "plain.txt"]
+        assert archive.read("docs/nested/report.txt") == b"report"
+        assert archive.read("plain.txt") == b"plain"
+    count = len(machine.requests)
+    assert studio.c.post(url, json={"paths": ["plain.txt"], "directories": ["docs"]}).status_code == 422
+    assert len(machine.requests) == count
+    assert studio.c.post(url, json={"paths": ["plain.txt"]}).status_code == 200
 
 
 def test_content_search_relays_only_well_formed_lines_inside_the_folder(studio):
