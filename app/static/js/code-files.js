@@ -1473,9 +1473,9 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   };
 }
 
-export function gitView(host, { git, compare, openFile, failed }) {
-  const box = el('div', { id: 'code-git', class: 'code-git', 'aria-busy': 'true' });
-  const status = el('p', { id: 'code-git-error', class: 'error', 'aria-live': 'polite' });
+export function gitView(host, { id = 'code-git', git, compare, openFile, failed }) {
+  const box = el('div', { id, class: 'code-git', 'aria-busy': 'true' });
+  const status = el('p', { id: `${id}-error`, class: 'code-git-error error', 'aria-live': 'polite' });
   let dialog = null;
   async function showComparison(path) {
     const progress = el('p', { class: 'muted', 'aria-live': 'polite' }, tr("Загружаю…"));

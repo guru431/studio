@@ -1616,6 +1616,15 @@ label.chip { cursor: pointer; }
 /* popover у кнопки: место ставит menu.js (placePopup) в видимой области; пункт на сенсоре — 44 px */
 .popup-menu { position: fixed; inset: auto; margin: 0; padding: var(--space-2); min-width: 180px; overflow-y: auto;
   background: var(--surface-1); color: var(--text-1); border: 1px solid var(--line); border-radius: var(--r-menu); box-shadow: var(--shadow-1); }
+.project-popup { width: 520px; padding: var(--space-7); overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.project-popup h2 { margin: 0 0 var(--space-5); font-size: var(--fs-xl); }
+.project-popup-body > p { margin: 0 0 var(--space-4); }
+.project-popup-body > p:empty { display: none; }
+.project-popup > .actions { display: flex; justify-content: flex-end; flex-wrap: wrap;
+  gap: var(--space-3); margin-top: var(--space-5); padding-top: var(--space-4); border-top: 1px solid var(--line); }
+.project-popup .input { min-width: 0; max-width: 100%; }
+.project-popup textarea.input { resize: vertical; }
+@media (pointer: coarse) { .project-popup .input { font-size: max(16px, 1em); } }
 .menu-option { display: flex; align-items: center; gap: var(--space-5); width: 100%; min-height: var(--h-md);
   padding: var(--space-3) var(--space-5); border: 0; border-radius: var(--r-control); background: none; color: var(--text-1);
   text-align: left; font: inherit; font-size: var(--fs-md); cursor: pointer; }
@@ -2227,12 +2236,11 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   background: color-mix(in srgb, var(--accent) 12%, var(--surface-1)); white-space: nowrap; }
 .project-system-label { justify-self: start; }
 .code-head > .code-project-shared { align-self: center; }
-.project-members { width: 360px; padding: var(--space-4); overflow: auto; }
-.project-members h3 { margin-top: 0; overflow-wrap: anywhere; }
 .project-members form { display: grid; gap: var(--space-2); }
 .project-members input { min-width: 0; font-size: max(16px, 1em); }
 .project-members-list { list-style: none; padding: 0; }
-.project-members-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-block: var(--space-2); }
+.project-members-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--space-2); margin-block: var(--space-2); }
 .project-members-list li span { overflow-wrap: anywhere; min-width: 0; }
 .project-members .btn { min-height: 44px; }
 .project-members select { min-height: 44px; font-size: max(16px, 1em); min-width: 0; }
@@ -2242,7 +2250,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 /* Наблюдатель совместного проекта (code-chat.js readonly): без ввода и ответов */
 [data-readonly] :is(#code-composer, #code-ask-pin, .code-ask-actions, .code-fork, #code-session-notice,
   #code-quick-actions, #code-queue button) { display: none !important; }
-#code-project-mirrors { width: min(640px, calc(100 * var(--vw) - 32px)); }
+#code-project-mirrors { width: 640px; }
 #code-project-mirrors label, .project-mirror-form { display: grid; gap: var(--space-2); }
 .project-mirror-form { margin-block: var(--space-4); }
 .project-mirror-form .btn { justify-self: start; }
@@ -2281,7 +2289,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-project-git[data-git-level="green"], .code-project-github[data-git-level="green"], .code-project-remote[data-git-level="green"], .code-repo-status[data-git-level="green"] { color: var(--success); }
 .code-project-git[data-git-level="yellow"], .code-project-github[data-git-level="yellow"], .code-project-remote[data-git-level="yellow"], .code-repo-status[data-git-level="yellow"] { color: var(--warn); }
 .code-project-git[data-git-level="red"], .code-project-github[data-git-level="red"], .code-project-remote[data-git-level="red"], .code-repo-status[data-git-level="red"] { color: var(--danger); }
-#code-git-dialog { width:min(440px, calc(100 * var(--vw) - 32px)); }
+#code-git-dialog { width: 440px; }
 .code-git-actions { display:grid; gap:var(--space-4); margin-bottom:var(--space-6); }
 .code-git-actions .btn { min-width:0; white-space:normal; }
 .code-git-hint { margin:0 0 var(--space-5); }
@@ -2330,7 +2338,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-place-sep { flex: none; color: var(--text-2); white-space: pre; }
 .code-place-project { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .code-project-tools { display: flex; align-items: center; gap: var(--space-6); min-width: 0; margin-left: auto; }
-.code-views { flex: none; display: flex; gap: var(--space-3); }
+.code-views { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; min-width: 0; gap: var(--space-3); }
 .chat-share-trigger { flex: none; }
 .chat-share-trigger[aria-busy="true"] { opacity: .55; }
 .chat-share-menu { width: 240px; }
@@ -2342,8 +2350,17 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-repo-branch { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .code-repo-sync { flex: none; white-space: nowrap; }
 .code-repo-status.unavailable { font-family: inherit; }
-.code-views .chip { background: color-mix(in srgb, var(--accent) 18%, var(--surface-1)); border-color: var(--accent); }
-.code-views .chip:is([aria-selected="true"], [aria-pressed="true"]) { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+.code-views > .chip { background: var(--surface-1); border-color: var(--line); }
+.code-views > .chip[aria-expanded="true"], .code-repo-status[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent); }
+.project-mode-switch { display: inline-grid; flex: none; grid-template-columns: repeat(2, 1fr); gap: var(--space-1);
+  padding: var(--space-1); border: 1px solid var(--line); border-radius: var(--r-control); background: var(--surface-2); }
+.project-mode { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
+  min-height: var(--h-sm); padding: 0 var(--space-3); border: 0; border-radius: var(--r-xs);
+  background: transparent; color: var(--text-1); font: inherit; font-size: var(--fs-sm); font-weight: 600; cursor: pointer; }
+.project-mode .ico { width: 15px; height: 15px; flex: none; }
+.project-mode:is([aria-selected="true"], [aria-pressed="true"]) { background: var(--primary); color: var(--on-primary); }
+@media (hover: hover) { .project-mode:is([aria-selected="false"], [aria-pressed="false"]):hover { background: var(--surface-1); } }
+@media (pointer: coarse) { .project-mode { min-height: var(--h-touch); } }
 .code-panel-toggle, .code-backdrop { display: none; }
 .code-status-box:empty { display: none; }
 #code-status { margin: var(--space-6) var(--space-7) 0; overflow-wrap: anywhere; }
@@ -2449,9 +2466,8 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   .code-location { display: flex; flex-basis: 100%; align-items: center; gap: var(--space-5); min-width: 0; padding-right: calc(var(--fixed-icons-w) - 4px); }
   .code-place { flex: 0 1 auto; max-width: 100%; }
   .code-project-tools { order: 3; flex-basis: 100%; justify-content: flex-end; gap: var(--space-4); margin-left: 0; }
-  .code-repo-status { min-width: 32px; max-width: calc(100% - 176px); }
-  /* пять кнопок владельца при крупном шрифте не помещаются в 320 px: переносятся второй строкой */
-  .code-views { flex-wrap: wrap; justify-content: flex-end; max-width: calc(100% - 32px - var(--space-4)); gap: var(--space-2); }
+  .code-repo-status { min-width: 32px; max-width: 100%; }
+  .code-views { gap: var(--space-2); }
   .code-views .chip { padding-inline: var(--space-2); }
   #code-status { margin: var(--space-6) var(--space-6) 0; }
   .code-body { padding: var(--space-6); }
@@ -2477,7 +2493,6 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 }
 @media (max-width: 760px) {
   .project-workspace .icon-btn.code-panel-toggle { display: inline-grid; }
-  .project-actions.code-views { max-width: 100%; }
 }
 @media (max-width: 420px) {
   /* Системные значки делят верхний ряд с кнопкой проектов, у названия — вся ширина. */
@@ -3051,7 +3066,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-git-files button.code-git-path { text-align: start; }
 #code-git-compare { width: min(1080px, calc(100 * var(--vw) - 32px)); }
 .code-git-empty, .code-git-none { margin: 0; }
-#code-git-error:empty { display: none; }
+.code-git-error:empty { display: none; }
 
 /* ---- доступность: касание, высокая контрастность Windows, печать ----------------- */
 

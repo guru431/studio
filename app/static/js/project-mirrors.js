@@ -1,8 +1,9 @@
 import { tr } from './i18n.js';
 import { api } from './api.js';
 import { dateTime } from './time.js';
-import { computerPin, el, openDialog, words } from './ui.js';
+import { computerPin, el, words } from './ui.js';
 import { changeView } from './code-diff.js';
+import { openProjectPopup, projectPopupTrigger } from './project-popover.js';
 
 /* Отказы сервера (`project_mirrors`) окно узнаёт по признакам, а не по словам (их переводит `ApiError`):
  * `gone` — копии с этим id больше нет (отвязана или её строка слита с другой строкой той же папки), `local` —
@@ -39,10 +40,12 @@ export function mark(item) {
   return item.synced ? tr("синхронизирована с этим компьютером · {0}", dateTime(item.synced)) : tr("ещё не синхронизировалась");
 }
 
+export const MIRROR_POPUP_ID = 'code-project-mirrors';
+
 export function projectMirrors(host, trigger, aid, project) {
   const url = `/api/code/agents/${aid}/projects/${project.pid}/mirrors`;
   const count = trigger?.querySelector('.code-mirror-count');
-  let dialog;
+  let popup;
   let mounted = true;
   let counting = 0;
 
@@ -70,8 +73,8 @@ export function projectMirrors(host, trigger, aid, project) {
     else trigger.removeAttribute('aria-label');
   }
 
-  const open = () => {
-    if (!mounted || host.querySelector('#code-project-mirrors[open]')) return;
+  const open = (anchor = trigger) => {
+    if (!mounted || popup?.isOpen()) return;
     const controller = new AbortController();
     const { signal } = controller;
     const request = (method, path, data) => api(method, path, data, { signal });
@@ -104,8 +107,6 @@ export function projectMirrors(host, trigger, aid, project) {
       el('h3', {}, tr("Найденные копии")), foundStatus, foundList);
     const addPanel = el('section', { id: 'code-mirror-add-panel', hidden: true }, found, targetForm);
     const exclusionsBox = el('div', { hidden: true });
-    dialog = openDialog(host, { id: 'code-project-mirrors', title: tr("Зеркало · {0}", project.name),
-      body: [copiesBox, groupActions, autoBox, addPanel, pinSlot, exclusionsBox, status, state], cancelText: tr("Закрыть") });
     let devices = [];
     let listing = { copy: null, items: [], exclude: [] };
     let chosen = null;
@@ -114,7 +115,9 @@ export function projectMirrors(host, trigger, aid, project) {
     let search = 0;
     const discovered = new Map();
     const notes = new Map();  // id копии → пометка «Отправить во все копии»
-    dialog.addEventListener('close', () => { controller.abort(); clearTimeout(timer); refresh(); }, { once: true });
+    popup = openProjectPopup(host, anchor, { title: tr("Зеркало · {0}", project.name),
+      body: [copiesBox, groupActions, autoBox, addPanel, pinSlot, exclusionsBox, status, state],
+      onClose() { controller.abort(); clearTimeout(timer); refresh(); } });
 
     function tell(text, error = false) {
       status.textContent = text;
@@ -650,14 +653,14 @@ export function projectMirrors(host, trigger, aid, project) {
     if (project.capable) work(() => load(null, true));
     else tell(tr("Обновите мост на компьютере исходного проекта."), true);
   };
-  trigger?.addEventListener('click', open);
+  const detach = trigger && projectPopupTrigger(trigger, MIRROR_POPUP_ID, open);
   if (count) host.addEventListener('studio-code-mirror-count', paintCount);
   return {
     open,
     unmount() {
       mounted = false;
-      dialog?.close();
-      trigger?.removeEventListener('click', open);
+      popup?.close();
+      detach?.();
       if (count) host.removeEventListener('studio-code-mirror-count', paintCount);
     },
     refresh,

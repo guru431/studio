@@ -152,7 +152,7 @@ def test_project_tree_opens_mirror_settings_for_the_clicked_project(browser, liv
             }})()"""),
             ("eval", "placement", f"document.querySelector('{badge}')?.previousElementSibling.textContent.endsWith(')')"),
             ("click", badge),
-            ("wait", f"document.querySelector('{PANEL}[open]') && {IDLE}"),
+            ("wait", f"document.querySelector('{PANEL}:popover-open') && {IDLE}"),
             ("eval", "opened", f"[document.querySelector('{PANEL} h2').textContent, location.hash]"),
             ("click", f"{COPIES} li[data-copy] button"),
             ("wait", f"document.querySelector('{state_box}')?.textContent.includes('Отвязать копию') && {IDLE}"),

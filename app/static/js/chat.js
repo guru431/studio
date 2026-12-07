@@ -123,6 +123,7 @@ import { readSSE } from './sse.js';
 import { lazy } from './stale.js';
 import { chatList } from './chat-list.js';
 import { chooseProject, projectAccess, projectEditor, projectFilePicker, projectMemory, projectName, projectsPanel, PROJECTS_API } from './chat-projects.js';
+import { closeProjectPopup, projectPopupTrigger } from './project-popover.js';
 import { projectPin } from './project-pin.js';
 import { chatTabs } from './chat-tabs.js';
 import { findView } from './code-find.js';
@@ -854,25 +855,37 @@ function build(view, ctx) {
   const projectSep = el('span', { class: 'code-place-sep', 'aria-hidden': 'true', hidden: true }, ' / ');
   let projectFiles = null;
   let filesOpen = false;
-  const filesButton = button(tr("Файлы"), { class: 'chip', title: tr("Файлы проекта"), 'aria-controls': 'chat-project-files',
+  const filesButton = button('', { class: 'project-mode', title: tr("Файлы проекта"), 'aria-controls': 'chat-project-files',
     'aria-pressed': 'false' }, () => showProjectFiles());
-  const chatButton = button(tr("Чат"), { id: 'chat-project-chat', class: 'chip', 'aria-pressed': 'true' }, showProjectChat);
-  const accessButton = button(tr("Доступ"), { id: 'chat-project-access', class: 'chip', hidden: true }, () => {
+  filesButton.append(icon('folder'), tr("Файлы"));
+  const chatButton = button('', { id: 'chat-project-chat', class: 'project-mode', 'aria-pressed': 'true' }, showProjectChat);
+  chatButton.append(icon('chat'), tr("Чат"));
+  const accessButton = button(tr("Доступ"), { id: 'chat-project-access', class: 'chip', hidden: true });
+  projectPopupTrigger(accessButton, 'chat-project-access-dialog', () => {
     const project = currentProject();
     if (!project || project.inbox || project.role) return;
-    projectAccess(root, project, (count) => {
+    projectAccess(root, accessButton, project, (count) => {
       if (!alive) return;
       if (count === null) return loadProjects();
       projects = projects.map((item) => item.id === project.id ? { ...item, member_count: count } : item);
       paintProjects();
     });
   });
-  const memoryButton = button(tr("Память"), { class: 'chip' }, () => projectMemory(root, currentProject()));
-  const settingsButton = button(tr("Настройки"), { id: 'chat-project-settings', class: 'chip' }, () => projectEditor(root, currentProject(), (saved) => {
-    if (!alive) return;
-    projects = projects.map((p) => p.id === saved.id ? { ...p, ...saved } : p);
-    paintProjects();
-  }));
+  const memoryButton = button(tr("Память"), { id: 'chat-project-memory-open', class: 'chip' });
+  projectPopupTrigger(memoryButton, 'chat-project-memory', () => {
+    const project = currentProject();
+    if (project && !project.role) projectMemory(root, memoryButton, project);
+  });
+  const settingsButton = button(tr("Настройки"), { id: 'chat-project-settings', class: 'chip' });
+  projectPopupTrigger(settingsButton, 'chat-project-editor', () => {
+    const project = currentProject();
+    if (!project || project.role) return;
+    projectEditor(root, project, (saved) => {
+      if (!alive) return;
+      projects = projects.map((p) => p.id === saved.id ? { ...p, ...saved } : p);
+      paintProjects();
+    }, settingsButton);
+  });
   const leaveButton = button(tr("Покинуть проект"), { id: 'chat-project-leave', class: 'chip', hidden: true }, () => {
     const project = currentProject();
     if (!project?.role) return;
@@ -899,7 +912,8 @@ function build(view, ctx) {
   });
   const projectRole = el('span', { class: 'code-project-shared', hidden: true });
   const projectTools = el('div', { class: 'code-views project-actions' }, memoryButton,
-    settingsButton, projectRole, accessButton, leaveButton, filesButton, chatButton);
+    settingsButton, projectRole, accessButton, leaveButton,
+    el('div', { class: 'project-mode-switch', role: 'group', 'aria-label': tr("Вид проекта") }, filesButton, chatButton));
   const head = el('header', { class: 'code-head' },
     el('div', { class: 'code-location' }, toggle,
       el('div', { class: 'code-place' }, pin.node, projectLabel, projectSep, title.label)), title.note,
@@ -2940,6 +2954,7 @@ function build(view, ctx) {
   }
 
   async function open(id, restore = false, query = null) {
+    closeProjectPopup(root);
     showProjectChat();
     panel(false);
     models.close();
@@ -2961,7 +2976,6 @@ function build(view, ctx) {
     find.reset();
     dropPreviews(root);
     root.querySelector('#chat-project-dialog-reader[open]')?.close();
-    root.querySelector('#chat-project-access-dialog[open]')?.close();
     root.querySelector('#project-file-picker[open]')?.close();
     root.querySelector('#kb-source-dialog[open]')?.close();
     quote.clear();
@@ -3679,6 +3693,7 @@ function build(view, ctx) {
       else if (sid) fromScan(sid, query.get('ask') || 'discuss');
     },
     destroy() {
+      closeProjectPopup(root);
       clearProjectFiles();
       for (const url of attachmentPreviews.values()) URL.revokeObjectURL(url);
       attachmentPreviews.clear();

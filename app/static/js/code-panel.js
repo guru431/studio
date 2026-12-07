@@ -34,7 +34,8 @@ import { agentDownload, agentInstallers, computerPin, el, openDialog, words } fr
 import { gitLevel } from './code-git.js';
 import { codeActivity, codeActivityState, codeActivityLabel, refreshCodeActivity } from './code-activity.js';
 import { ENGINE_NAMES } from './code-options.js';
-import { projectMirrors } from './project-mirrors.js';
+import { MIRROR_POPUP_ID, projectMirrors } from './project-mirrors.js';
+import { projectPopupTrigger } from './project-popover.js';
 
 const OFFLINE = tr("Компьютер не на связи — включите его и запустите мост");
 const PIN_LOCKED = tr("PIN заблокирован после 5 ошибок — разблокируйте его в окне моста на самом компьютере");
@@ -948,12 +949,12 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     }
     const rows = found.map((p) => {
       const link = el('a', { class: 'code-project-name', title: p.name, href: `#/code/${agent.id}/${p.pid}` }, p.name);
-      const mirrors = el('button', { type: 'button', class: 'code-project-mirror-count', 'aria-haspopup': 'dialog' });
+      const mirrors = el('button', { type: 'button', class: 'code-project-mirror-count' });
       paintMirrorCount(mirrors, p.mirror_count);
-      mirrors.addEventListener('click', () => {
+      projectPopupTrigger(mirrors, MIRROR_POPUP_ID, () => {
         treeMirrors?.unmount();
         treeMirrors = projectMirrors(host, null, agent.id, { ...p, capable: agent.project_mirror });
-        treeMirrors.open();
+        treeMirrors.open(mirrors);
       });
       const row = el('div', { class: 'code-project' },
         el('span', { class: 'code-project-heading' },
