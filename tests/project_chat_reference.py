@@ -112,7 +112,7 @@ def install(gateway, case, transport, report):
         assert case.ticket in history and case.tag in messages[0]["content"]
         return {
             "filename": "packet",
-            "formats": ["docx", "pdf"] if revised else ["docx"],
+            "formats": ["docx", "pdf"] if revised and "и PDF" in current else ["docx"],
             "markdown": f"# {case.ticket} {case.tag} {marker}\n\n| Item | Units |\n|---|---|\n| Atlas | {amount} |",
         }
 

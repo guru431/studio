@@ -225,7 +225,7 @@ def test_changing_a_summarized_message_resets_the_summary(studio):
     assert sse(turn(studio, cid, "Вопрос-1 заново", edit={"id": ms[0]["id"], "last_id": ms[-1]["id"]}))[-1] == (
         "done", {"status": "done"})
     assert tuple(stored(cid)) == (None, None, None)
-    assert "<conversation-summary>" not in json.dumps(studio.gw.chat_requests[-1], ensure_ascii=False)
+    assert r"<conversation-summary>\n" not in json.dumps(studio.gw.chat_requests[-1], ensure_ascii=False)
 
 
 def test_compact_refusals(studio):

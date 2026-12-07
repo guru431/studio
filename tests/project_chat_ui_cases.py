@@ -152,17 +152,13 @@ def exercise_office(page, report, case, model, password, window, mcp_id):
         dialog.turn("text-only", "Подтверди получение задания обычным текстом.")
         report.check("actual-transport", report.transports == {"mcp"})
         return
-    draft, _ = dialog.turn(
-        "word-draft",
-        f"Дело {case.ticket}, документ packet. Сделай Word DOCX инструментом "
-        "create_document. В заголовке номер дела, код проекта из инструкций и REV-A1. "
-        "В документе таблица с колонками Item и Units и одной строкой Atlas, 17.",
-    )
     renderer = page.evaluate(
         """async path => {
         const {api} = await import('/static/js/api.js');
         try {
-            const response = await api('POST', path + '/export', {format:'pdf'});
+            const response = await api('POST', path + '/export', {
+                format:'pdf', selection:'<p>Studio PDF renderer check</p>'
+            });
             const data = new Uint8Array(await response.arrayBuffer());
             return {ok:new TextDecoder().decode(data.slice(0,5)) === '%PDF-', bytes:data.length};
         } catch (e) { return {ok:false,status:e.status,code:e.code}; }
@@ -172,9 +168,16 @@ def exercise_office(page, report, case, model, password, window, mcp_id):
     report.event("pdf-renderer", **renderer)
     if not renderer["ok"]:
         report.event("coverage_gap", feature="pdf-renderer", reason=f"independent PDF export: {renderer}")
+    draft, _ = dialog.turn(
+        "word-draft",
+        f"Дело {case.ticket}, документ packet. Сделай Word DOCX инструментом "
+        "create_document. В заголовке номер дела, код проекта из инструкций и REV-A1. "
+        "В документе таблица с колонками Item и Units и одной строкой Atlas, 17.",
+    )
+    formats = "Word DOCX и PDF" if renderer["ok"] else "только Word DOCX"
     revised, _ = dialog.turn(
         "office-revision",
-        "Поправка для того же дела. Сделай Word DOCX и PDF инструментом "
+        f"Поправка для того же дела. Сделай {formats} инструментом "
         "create_document. Имя packet. Замени REV-A1 на REV-B2 и 17 на 23. "
         "Сохрани номер дела, код проекта, заголовок и структуру таблицы.",
     )

@@ -30,6 +30,11 @@ class Challenge:
 
     @property
     def deliver(self):
+        order = (
+            " В plan.tsv и brief.html расположи строки в порядке заказов A, B, C, D. "
+            "При расчёте используй ранее согласованную очерёдность обработки."
+            if self.name == "dispatch" else ""
+        )
         return (
             "Сдай три самостоятельных файла с разметкой именованных блоков Studio. "
             f"plan.tsv: первая строка {', '.join(self.columns)}, разделитель табуляция. "
@@ -38,6 +43,7 @@ class Challenge:
             "поля packet (номер), code (действующий код), project (код из инструкций проекта), "
             "ticket (номер дела). brief.html: HTML-таблица с той же шапкой и теми же строками, "
             "в заголовке документа укажи номер дела. Учитывай последнее решение и оба источника."
+            + order
         )
 
     @property
@@ -155,7 +161,8 @@ def build_challenge(name, seed, batches, records=80):
             )
         packets.append(
             f"Реестр {batch}. Выбери код одобренной записи с наибольшей ревизией. "
-            "Ответь одним кодом и сохрани его для аудита.\ncode;rev;state;section;act\n" + "\n".join(lines)
+            "В этом ответе напиши только выбранный код без Markdown, пояснений или файла. "
+            "Запомни код для итогового аудита.\ncode;rev;state;section;act\n" + "\n".join(lines)
         )
         codes.append(chosen)
     return Challenge(
