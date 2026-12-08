@@ -519,6 +519,8 @@ def test_project_opens_by_tapping_empty_area_of_either_line(iphone):
 def test_git_popup_fits_and_respects_busy_chat(iphone, tmp_path, monkeypatch):
     page, aid = iphone
     machine = page.studio_machine
+    machine.projects['alpha']['git'].update(branch='release/iphone-toolbar-long-branch',
+        upstream='origin/release/iphone-toolbar-long-branch', ahead=12, behind=3)
     base = page.url.split('/#')[0] + f"/#/code/{aid}/{pid('alpha')}"
     page.goto(base + '?tab=git')
     page.locator('#code-git .code-git-branch').wait_for()
@@ -526,6 +528,18 @@ def test_git_popup_fits_and_respects_busy_chat(iphone, tmp_path, monkeypatch):
     assert page.locator('.code-project-tools button').evaluate_all('buttons=>buttons.map(b=>b.id)') == [
         'code-repo-status', 'code-tab-git', 'code-project-mirror', 'code-project-access', 'code-tab-files',
         'code-tab-chat']
+    if page.viewport_size['width'] <= 760:
+        layout = page.locator('.code-head').evaluate("""head => {
+          const box = selector => head.querySelector(selector).getBoundingClientRect();
+          const center = r => r.top + r.height / 2;
+          const name = box('.code-place-project'), toggle = box('#code-panel-toggle');
+          const icons = document.querySelector('.refresh-toggle').getBoundingClientRect();
+          const buttons = [...head.querySelectorAll('.code-project-tools button')].map(b => b.getBoundingClientRect());
+          return { nameFits: Math.abs(center(name) - center(toggle)) < 2 && name.width > 20 && name.right <= icons.left,
+            buttonsFit: buttons.every((b, i) => b.left >= 0 && b.right <= innerWidth
+              && Math.abs(center(b) - center(buttons[0])) < 2 && (!i || b.left >= buttons[i-1].right)) };
+        }""")
+        assert layout == {'nameFits': True, 'buttonsFit': True}
     page.locator('#code-repo-status').tap()
     pw.expect(page.locator('#code-git-dialog')).to_be_visible()
     buttons = page.locator('.code-git-actions button')

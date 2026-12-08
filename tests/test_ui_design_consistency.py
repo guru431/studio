@@ -163,12 +163,18 @@ def test_project_heading_at_large_font(engine, live, studio, lang, caption):
                           init=f"localStorage.setItem('studio-language', '{lang}');"
                                "localStorage.setItem('studio-font-size', '150');")
     with context:
-        page.get_by_role("heading", name=caption).wait_for()
+        title = page.get_by_role("heading", name=caption, exact=True)
+        title.wait_for()
         assert page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--font-scale')") == "1.5"
-        heading = page.evaluate(MEASURE)
-        assert heading["head"]["title"][0] == caption
-        assert heading["head"]["title"][1] <= heading["head"]["title"][2], heading["head"]
-        assert heading["scroll"][0] <= heading["scroll"][1], heading["scroll"]
+        assert title.evaluate("""node => {
+          const caption = node.getBoundingClientRect();
+          const toggle = document.querySelector('#chats-toggle').getBoundingClientRect();
+          const refresh = document.querySelector('.refresh-toggle').getBoundingClientRect();
+          return caption.width > 20 && caption.right <= refresh.left && caption.left >= toggle.right
+            && Math.abs(caption.top + caption.height / 2 - toggle.top - toggle.height / 2) < 2
+            && getComputedStyle(node).textOverflow === 'ellipsis'
+            && document.documentElement.scrollWidth <= innerWidth;
+        }""")
 
 
 @CHROMIUM

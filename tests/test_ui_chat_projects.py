@@ -222,10 +222,14 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
         ("wait", "document.querySelector('.project-history:not([hidden]) .chat-list-note')?.textContent === 'Диалогов пока нет'"),
         ("eval", "project_toolbar", """(() => {
           const buttons = [...document.querySelectorAll('.project-actions button:not([hidden])')];
-          const [access, files, chat] = buttons.slice(-3).map(button => button.getBoundingClientRect());
+          const boxes = buttons.map(button => button.getBoundingClientRect());
+          const center = box => box.top + box.height / 2;
+          const title = document.querySelector('.project-workspace .code-location h1').getBoundingClientRect();
+          const toggle = document.querySelector('#chats-toggle').getBoundingClientRect();
           return { names: buttons.map(button => button.textContent),
-            adjacent: chat.left >= files.right && Math.abs(chat.top - files.top) < 2
-              && (files.left >= access.right || files.top >= access.bottom) };
+            adjacent: boxes.every((box, i) => box.right <= innerWidth && Math.abs(center(box) - center(boxes[0])) < 2
+              && (!i || box.left >= boxes[i - 1].right)),
+            titleInline: !toggle.width || (title.width > 20 && Math.abs(center(title) - center(toggle)) < 2) };
         })()"""),
         ("click", "#chat-tab-add"),
         ("wait", "location.hash.includes('history=1') && !document.querySelector('.project-history').hidden"),
@@ -280,7 +284,7 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
     assert result["values"].get("system_label") == "Служебный проект"
     assert result["values"]["upload"] == 2 and result["values"]["fits"], result
     assert result["values"]["project_toolbar"] == {
-        "names": ["Память", "Настройки", "Доступ", "Файлы", "Чат"], "adjacent": True,
+        "names": ["Память", "Настройки", "Доступ", "Файлы", "Чат"], "adjacent": True, "titleInline": True,
     }
     assert result["values"]["layout"] == {
         "footer": True, "left": True, "toolbar": ["Память", "Настройки", "Файлы", "Чат"], "plus": True,
