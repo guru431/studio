@@ -1130,6 +1130,13 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 #users th:nth-child(2) { width: 23%; }
 #users th:nth-child(4) { width: 15%; }
 #users th:last-child { width: 132px; }
+#users .user-sort { display: inline-flex; align-items: center; gap: var(--space-2); padding: 0;
+  border: 0; background: none; font-weight: inherit; }
+#users th[aria-sort] .user-sort { color: var(--text-1); }
+@media (hover: hover) { #users .user-sort:hover { color: var(--text-1); } }
+.user-sort-arrow::before { content: '↕'; }
+[aria-sort="ascending"] .user-sort-arrow::before { content: '↑'; }
+[aria-sort="descending"] .user-sort-arrow::before { content: '↓'; }
 #users td { padding-block: var(--space-5); }
 #users .acts { justify-content: flex-end; align-items: center; flex-wrap: nowrap; }
 .admin-user-identity { display: grid; gap: var(--space-2); min-width: 0; }
@@ -1148,9 +1155,10 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .user-activity-state { display: flex; align-items: center; gap: var(--space-3); }
 .user-activity-state::before { content: ''; width: .55rem; height: .55rem; flex: none;
   border-radius: 50%; background: var(--activity-color); }
-.user-activity-state[data-activity="working"] { --activity-color: var(--success); }
-.user-activity-state[data-activity="recent"] { --activity-color: var(--warn); }
+.user-activity-state[data-activity="online"] { --activity-color: var(--success); }
+.user-activity-state[data-activity="recent"] { --activity-color: light-dark(#ae8300, #f3c746); }
 .user-activity-state[data-activity="inactive"] { --activity-color: var(--danger); }
+.user-activity-state[data-activity="unknown"] { --activity-color: var(--text-2); }
 .file-drop-active { outline: 2px dashed var(--accent); outline-offset: -3px; }
 @media (max-width: 760px) {
   .admin-nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -1165,7 +1173,12 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
     display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-3) var(--space-4);
     padding: var(--space-5) var(--space-4);
   }
-  #users tr[hidden], #users thead { display: none; }
+  #users tr[hidden], #users thead th:not(:has(.user-sort)) { display: none; }
+  #users thead { display: block; }
+  #users thead tr { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: var(--space-3);
+    padding-block: 0; border: 0; background: none; }
+  #users thead th:has(.user-sort) { width: auto; padding: 0; border: 0; }
+  #users .user-sort { min-height: var(--h-touch); }
   #users td { padding: 0; min-width: 0; }
   #users [data-col="account"], #users [data-col="activity"], #users [data-col="groups"] { grid-column: 1 / -1; }
   #users [data-col="account"], #users [data-col="activity"] { display: block; }

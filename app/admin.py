@@ -232,13 +232,15 @@ async def list_users():
     for row in state.DB.execute(USERS_SQL + ' ORDER BY u.id'):
         uid, last = row["id"], row["last_activity"]
         online = not row["disabled"] and uid in present
+        recently_active = not row["disabled"] and last is not None and now - last < RECENT_SEC
         status = "inactive"
         if not row["disabled"]:
             if uid in busy:
                 status = "working"
-            elif last is not None and now - last < RECENT_SEC:
+            elif recently_active:
                 status = "recent"
-        item = {**_user_doc(row), "activity": status, "last_activity": last, "online": online}
+        item = {**_user_doc(row), "activity": status, "last_activity": last, "online": online,
+                "recently_active": recently_active}
         if state.CFG.cleaner_oidc is not None:
             item["cleaner_oidc_subject"] = row["cleaner_oidc_subject"]
         items.append(item)
