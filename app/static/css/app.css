@@ -2468,16 +2468,34 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   .code-panel-toggle { display: inline-grid; margin-left: -6px; }
   /* плашка кончается слева от служебных значков, как .head */
   .code-head { flex-wrap: wrap; row-gap: var(--space-3); padding-top: calc(10px + env(safe-area-inset-top, 0px)); padding-right: var(--space-7); }
-  .code-location { display: flex; flex-basis: 100%; align-items: center; gap: var(--space-5); min-width: 0; padding-right: calc(var(--fixed-icons-w) - 4px); }
+  .code-location { display: flex; flex-basis: 100%; align-items: center; gap: var(--space-2); min-width: 0;
+    padding-right: calc(var(--fixed-icons-w) - var(--space-7) + var(--space-2)); }
   .code-place { flex: 0 1 auto; max-width: 100%; }
   .code-project-tools { order: 3; flex-basis: 100%; justify-content: flex-end; gap: var(--space-4); margin-left: 0; }
-  .code-repo-status { min-width: 32px; max-width: 100%; }
-  .code-views { gap: var(--space-2); }
-  .code-views .chip { padding-inline: var(--space-2); }
+  .code-repo-status { min-width: 28px; overflow: hidden; white-space: nowrap; }
+  .code-repo-status.unavailable { display: block; text-overflow: ellipsis; }
+  .code-views { flex-wrap: nowrap; justify-content: flex-start; max-width: 100%; gap: var(--space-2);
+    padding-block: var(--space-1); overflow-x: auto; scrollbar-width: none; }
+  .code-views > :is(.chip, .code-project-shared) { flex: none; }
+  .code-views > .chip { padding-inline: var(--space-2); }
   #code-status { margin: var(--space-6) var(--space-6) 0; }
   .code-body { padding: var(--space-6); }
 }
-@media (max-width: 360px) { .code-location { padding-right: calc(var(--fixed-icons-w) - 8px); } }
+@media (max-width: 760px) and (pointer: coarse) { .code-views { min-height: var(--h-touch); } }
+@media (max-width: 420px) {
+  .code-place { padding-inline: var(--space-1); }
+  #code-place :is(.code-place-agent, .code-place-sep) { display: none; }
+  .project-workspace .code-place { font-family: var(--font); }
+  .code-repo-status { gap: var(--space-1); padding-inline: var(--space-1); }
+  .code-repo-sync { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+  .code-views { gap: var(--space-1); }
+  .project-mode { gap: var(--space-1); padding-inline: var(--space-2); }
+}
+@media (max-width: 360px) {
+  .code-views > .chip { padding-inline: var(--space-1); }
+  .project-mode { min-width: var(--h-touch); }
+  .project-mode .ico { display: none; }
+}
 @media (prefers-reduced-motion: reduce) { .code-panel { transition: none !important; } }
 
 /* «Проекты» используют панель, шапку, вкладки и карточки истории «Агентов». */
@@ -2498,12 +2516,6 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 }
 @media (max-width: 760px) {
   .project-workspace .icon-btn.code-panel-toggle { display: inline-grid; }
-}
-@media (max-width: 420px) {
-  /* Системные значки делят верхний ряд с кнопкой проектов, у названия — вся ширина. */
-  .project-workspace .code-location, .code-location:has(#code-place:not([hidden])) {
-    display: grid; grid-template-columns: minmax(0, 1fr);
-    justify-items: start; gap: var(--space-2); padding-right: 0; }
 }
 
 /* чат (code-chat.js): лента, шаги, карточки, поле */

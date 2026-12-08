@@ -95,11 +95,22 @@ def test_project_membership_workflow(desktop_browser, live, width, tmp_path):
             popup.get_by_role('button', name=f'Отозвать доступ · {friend}').wait_for()
             page.evaluate("document.documentElement.dataset.theme = 'dark'; document.documentElement.style.setProperty('--font-scale', '1.5')")
             assert page.evaluate('''() => {
-                const buttons = [...document.querySelectorAll('.code-project-tools button')]
-                    .map(button => button.getBoundingClientRect());
-                const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
-                return buttons.every((box, index) => box.left >= 0 && box.right <= innerWidth
-                    && buttons.slice(0, index).every(other => apart(other, box))) && buttons[0].width >= 28;
+                const row = document.querySelector('.code-views');
+                const buttons = [...row.querySelectorAll('button')];
+                const boxes = buttons.map(button => button.getBoundingClientRect());
+                const center = box => box.top + box.height / 2;
+                const inline = boxes.every((box, index) => Math.abs(center(box) - center(boxes[0])) < 2
+                    && (!index || box.left >= boxes[index - 1].right));
+                if (!inline || boxes[0].width < 28) return false;
+                if (row.scrollWidth <= row.clientWidth) {
+                    return boxes.every(box => box.left >= 0 && box.right <= innerWidth);
+                }
+                const start = row.scrollLeft;
+                row.scrollLeft = row.scrollWidth;
+                const last = buttons.at(-1).getBoundingClientRect();
+                const viewport = row.getBoundingClientRect();
+                row.scrollLeft = start;
+                return last.left >= viewport.left && last.right <= viewport.right + 1;
             }''')
             assert page.evaluate('''() => {
                 const badge = document.querySelector('#code-project-shared').getBoundingClientRect();
