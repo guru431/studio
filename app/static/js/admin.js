@@ -21,13 +21,16 @@ const ACTIVITY_POLL_MS = 15000;
 let stopActivity = null;
 
 function activityCell(user) {
-  const label = { working: tr("Активные задания"), recent: tr("Менее часа назад"),
-    inactive: user.disabled ? tr("Отключён") : user.last_activity === null ? tr("Нет данных об активности") : tr("Час назад или раньше") };
   const stamp = user.last_activity;
+  const activity = user.online ? 'online' : user.disabled || stamp === null ? 'unknown'
+    : user.recently_active ? 'recent' : 'inactive';
+  const label = { online: tr("Сейчас в Studio"), recent: tr("Менее часа назад"), inactive: tr("Более часа назад"),
+    unknown: user.disabled ? tr("Отключён") : tr("Нет данных об активности") };
   const last = Number.isFinite(stamp) ? el('time', { datetime: new Date(stamp * 1000).toISOString() },
     dateTime(stamp, { dateStyle: 'short', timeStyle: 'short' })) : null;
-  return el('div', { class: 'user-activity' }, el('span', { class: 'user-activity-state', 'data-activity': user.activity },
-    label[user.activity]), user.online ? el('span', { class: 'muted small' }, tr("Сейчас в Studio")) : null, last);
+  return el('div', { class: 'user-activity' },
+    el('span', { class: 'user-activity-state', 'data-activity': activity }, label[activity]),
+    user.activity === 'working' ? el('span', { class: 'muted small' }, tr("Активные задания")) : null, last);
 }
 
 function usersBlock(host) {
@@ -36,13 +39,47 @@ function usersBlock(host) {
   const { signal } = controller;
   let version = 0, polling = false;
   let ldapConfigured = false;
+  let sortKey, sortDirection = 1;
+  const collator = new Intl.Collator(locale(), { numeric: true, sensitivity: 'base' });
   const search = el('input', { class: 'input admin-user-search', type: 'search',
     'aria-label': tr("Поиск по пользователям"), placeholder: tr("Поиск по пользователям") });
   const empty = el('p', { class: 'muted small admin-users-empty', 'aria-live': 'polite', hidden: true });
   const note = el('p', { class: 'status error', id: 'admin-status', 'aria-live': 'polite' });
   const table = el('table', { class: 'users', id: 'users' },
-    el('thead', {}, el('tr', {}, ...COLUMNS.map(([, title]) => el('th', { scope: 'col' }, title)),
+    el('thead', {}, el('tr', {}, ...COLUMNS.map(([key, title]) => columnHeader(key, title)),
       el('th', { scope: 'col' }, el('span', { class: 'sr' }, tr("Действия"))))), tbody);
+
+  function columnHeader(key, title) {
+    if (key !== 'account' && key !== 'activity') return el('th', { scope: 'col' }, title);
+    const control = button(title, { class: 'user-sort', 'data-sort': key }, () => {
+      sortDirection = sortKey === key ? -sortDirection : key === 'activity' ? -1 : 1;
+      sortKey = key;
+      table.querySelector('[aria-sort]')?.removeAttribute('aria-sort');
+      header.setAttribute('aria-sort', sortDirection === 1 ? 'ascending' : 'descending');
+      sortUsers();
+    });
+    control.append(el('span', { class: 'user-sort-arrow', 'aria-hidden': 'true' }));
+    const header = el('th', { scope: 'col' }, control);
+    return header;
+  }
+
+  function sortUsers() {
+    if (!sortKey) return;
+    const rows = [...tbody.rows].sort((a, b) => {
+      const byName = collator.compare(a.dataset.name, b.dataset.name) || collator.compare(a.dataset.login, b.dataset.login);
+      if (sortKey === 'account') return sortDirection * byName;
+      const first = a.dataset.lastActivity, second = b.dataset.lastActivity;
+      if (first === '' || second === '') return Number(first === '') - Number(second === '') || byName;
+      return sortDirection * (Number(first) - Number(second)) || byName;
+    });
+    const focused = document.activeElement;
+    let next = tbody.firstElementChild;
+    for (const row of rows) {
+      if (row === next) next = next.nextElementSibling;
+      else tbody.insertBefore(row, next);
+    }
+    if (focused !== document.activeElement && tbody.contains(focused)) focused.focus({ preventScroll: true });
+  }
 
   function filterUsers() {
     const query = search.value.trim().toLowerCase();
@@ -63,6 +100,7 @@ function usersBlock(host) {
       if (mine !== version || signal.aborted) return;
       ldapConfigured = ldap_configured;
       tbody.replaceChildren(...items.map(row));
+      sortUsers();
       filterUsers();
     } catch (err) {
       if (!signal.aborted && mine === version) fail(words(err));
@@ -79,8 +117,11 @@ function usersBlock(host) {
       const users = new Map(items.map(user => [String(user.id), user]));
       for (const row of tbody.rows) {
         const user = users.get(row.dataset.userId);
-        if (user) row.querySelector('[data-col="activity"]').replaceChildren(activityCell(user));
+        if (!user) continue;
+        row.dataset.lastActivity = user.last_activity ?? '';
+        row.querySelector('[data-col="activity"]').replaceChildren(activityCell(user));
       }
+      if (sortKey === 'activity') sortUsers();
     } catch {
       // The next poll can recover from a temporary loss of connection.
     } finally {
@@ -295,6 +336,7 @@ function usersBlock(host) {
       button(String(user.connections), { class: 'btn-link user-conns', 'aria-label': tr("Подключения: {0}", user.login) },
         () => connections(user))];
     return el('tr', { 'data-login': user.login, 'data-user-id': user.id, class: user.disabled ? 'off' : null,
+      'data-name': user.name || user.login, 'data-last-activity': user.last_activity ?? '',
       'data-search': [user.login, user.name, user.email, ...groups].join(' ').toLowerCase() },
     ...COLUMNS.map(([key, title], index) => el('td', { 'data-col': key, 'data-label': title }, values[index])),
     el('td', { class: 'actions' }, el('div', { class: 'acts' },

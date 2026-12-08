@@ -90,11 +90,15 @@ def test_account_activity_follows_interactions_after_logout_and_running_jobs(stu
     visible = users()
     assert (visible[member]["activity"], visible[member]["online"], visible[member]["last_activity"]) == ("recent", True, last)
     assert visible[never]["activity"] == "inactive" and visible[never]["last_activity"] is None
+    assert visible[member]["recently_active"] and not visible[never]["recently_active"]
     state.DB.execute("DELETE FROM sessions WHERE user_id = ?", (member,))
-    studio.clock[0] = last + 3600
+    studio.clock[0] = last + 3599
     transcript(member, "working")
+    assert users()[member]["recently_active"]
+    studio.clock[0] += 1
     visible = users()
     assert (visible[member]["activity"], visible[member]["online"], visible[member]["last_activity"]) == ("working", False, last)
+    assert not visible[member]["recently_active"]
     state.DB.execute("UPDATE transcripts SET state = 'done', finished = ? WHERE id = 'working'", (studio.clock[0],))
     assert users()[member]["activity"] == "inactive"
 

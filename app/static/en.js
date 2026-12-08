@@ -17,7 +17,7 @@ globalThis.StudioEnglish = Object.freeze({
   "Активность": "Activity",
   "Активные задания": "Active jobs",
   "Менее часа назад": "Less than an hour ago",
-  "Час назад или раньше": "An hour ago or earlier",
+  "Более часа назад": "More than an hour ago",
   "Нет данных об активности": "No activity recorded",
   "Сейчас в Studio": "Studio is open",
   "Загрузить текст из TXT или Markdown": "Import text from TXT or Markdown",

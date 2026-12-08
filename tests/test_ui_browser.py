@@ -808,13 +808,59 @@ def test_admin_renames_a_user_in_the_panel(browser, live):
         ("wait", "document.querySelector('tr[data-login=olduser] .user-edit')"),
         ("type", ".admin-user-search", "olduser@example.com"),
         ("wait", "document.querySelector('tr[data-login=chief]').hidden && !document.querySelector('tr[data-login=olduser]').hidden"),
-        ("eval", "activity", "!!document.querySelector('tr[data-login=chief] [data-activity=recent]') && "
-         "document.querySelector('tr[data-login=chief] .user-activity time')?.dateTime"),
+        ("eval", "activity", "document.querySelector('tr[data-login=chief] .user-activity time')?.dateTime"),
         ("click", "tr[data-login=olduser] .user-edit"), ("wait", is_open(dialog)),
         set_value(f"{dialog} [name=login]", "newuser"), ("click", "#user-edit-save"),
         ("wait", "document.querySelector('tr[data-login=newuser]')")])
     assert not r.get("failed"), r
     assert r["values"]["activity"]
+    assert not problems(r), problems(r)
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_admin_sorts_users_and_refreshes_last_visit(browser, live, width):
+    def user(uid, login, name, stamp, activity, *, recent=False, online=False):
+        return {"id": uid, "login": login, "name": name, "connections": 0, "last_activity": stamp,
+                "activity": activity, "recently_active": recent, "online": online}
+
+    users = [user(10, "alpha", "Яна", 200, "recent", recent=True),
+             user(11, "unknown", "Глеб", None, "inactive"),
+             user(12, "zulu", "Альфа", 100, "working"),
+             user(13, "middle", "Борис", 300, "recent", recent=True, online=True)]
+    url = "/api/admin/users"
+    names = "[...document.querySelectorAll('#users tbody tr')].map(row => row.dataset.login)"
+    states = """[...document.querySelectorAll('#users tbody tr')].map(row => {
+      const state = row.querySelector('.user-activity-state');
+      return [state.dataset.activity, state.textContent];
+    })"""
+    r = browser.drive(live.url + "/", [*signin(), ("wait", READY),
+        ("route", url, 200, json.dumps({"items": users})), *go("admin"),
+        ("wait", "document.querySelector('tr[data-login=zulu]')"), ("eval", "states", states),
+        ("eval", "jobs", "document.querySelector('tr[data-login=zulu] .user-activity').textContent"),
+        ("click", '#users [data-sort="account"]'), ("eval", "byName", names),
+        ("click", '#users [data-sort="account"]'), ("eval", "byNameDescending", names),
+        ("click", '#users [data-sort="activity"]'), ("eval", "newest", names),
+        ("click", '#users [data-sort="activity"]'), ("eval", "oldest", names),
+        ("eval", "direction", "document.querySelector('#users [aria-sort]').getAttribute('aria-sort')"),
+        ("type", ".admin-user-search", "zulu"),
+        ("route", url, 200, json.dumps({"items": [*users[:2], {**users[2], "last_activity": 400, "online": True}, users[3]]})),
+        ("eval", "refresh", "document.dispatchEvent(new Event('visibilitychange'))"),
+        ("wait", "document.querySelector('tr[data-login=zulu] [data-activity=online]')"),
+        ("eval", "refreshed", names),
+        ("eval", "visible", names.replace("tbody tr", "tbody tr:not([hidden])")),
+        ("eval", "fits", NO_OVERFLOW)], width=width, mobile=width == 320)
+    assert not r.get("failed"), r
+    v = r["values"]
+    assert v["states"] == [["recent", "Менее часа назад"], ["unknown", "Нет данных об активности"],
+                           ["inactive", "Более часа назад"], ["online", "Сейчас в Studio"]]
+    assert "Активные задания" in v["jobs"]
+    assert v["byName"] == ["zulu", "middle", "unknown", "alpha"]
+    assert v["byNameDescending"] == ["alpha", "unknown", "middle", "zulu"]
+    assert v["newest"] == ["middle", "alpha", "zulu", "unknown"]
+    assert v["oldest"] == ["zulu", "alpha", "middle", "unknown"]
+    assert v["direction"] == "ascending"
+    assert v["refreshed"] == ["alpha", "middle", "zulu", "unknown"]
+    assert v["visible"] == ["zulu"] and v["fits"]
     assert not problems(r), problems(r)
 
 
