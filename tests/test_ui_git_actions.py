@@ -157,8 +157,9 @@ def test_git_actions_color_and_preserve_draft_in_current_chat(browser, live, wid
             ("eval", "headerFits", """(() => {
               const status = document.querySelector('#code-repo-status').getBoundingClientRect();
               const buttons = [...document.querySelectorAll('.code-views button')].map(b=>b.getBoundingClientRect());
-              return status.left >= 0 && status.right <= innerWidth
-                && buttons.every((b, i) => b.left >= 0 && b.right <= innerWidth && b.bottom <= status.top
+              return status.left >= buttons.at(-1).right && status.right <= innerWidth && status.width > 0
+                && buttons.every((b, i) => b.left >= 0 && b.right <= innerWidth
+                  && Math.abs(b.top + b.height / 2 - status.top - status.height / 2) < 2
                   && (!i || b.left >= buttons[i-1].right));
             })()"""),
             set_value("#code-text", "Мой черновик"), ("eval", "gate", gate),

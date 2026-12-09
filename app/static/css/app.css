@@ -2360,12 +2360,15 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-place-sep { flex: none; color: var(--text-2); white-space: pre; }
 .code-place-project { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .code-project-tools { display: flex; align-items: center; gap: var(--space-6); min-width: 0; margin-left: auto; }
-.code-ws .code-project-tools { flex-direction: column; align-items: flex-end; gap: var(--space-1); }
+.code-ws .code-project-tools { --code-tools-gap: var(--space-2); gap: var(--code-tools-gap); }
 .code-views { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; min-width: 0; gap: var(--space-3); }
+.code-ws .code-views { flex-wrap: nowrap; }
+.code-project-tools:has(> .code-repo-status:not([hidden])) > .code-views {
+  flex-shrink: 0; max-width: calc(100% - 28px - var(--code-tools-gap)); }
 .chat-share-trigger { flex: none; }
 .chat-share-trigger[aria-busy="true"] { opacity: .55; }
 .chat-share-menu { width: 240px; }
-.code-repo-status { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 220px; padding: var(--space-2) var(--space-3);
+.code-repo-status { display: inline-flex; align-items: center; gap: 5px; min-width: 28px; max-width: 220px; padding: var(--space-2) var(--space-3);
   border: 0; border-radius: var(--r-xs); background: none; color: var(--text-2); font: var(--fs-xs) var(--mono); cursor: pointer; }
 @media (hover: hover) { .code-repo-status:hover { background: var(--surface-2); } }
 .code-repo-icon { display: inline-flex; flex: none; }
@@ -2495,7 +2498,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
     padding-right: calc(var(--fixed-icons-w) - var(--space-7) + var(--space-2)); }
   .code-place { flex: 0 1 auto; max-width: 100%; }
   .code-project-tools { order: 3; flex-basis: 100%; justify-content: flex-end; gap: var(--space-4); margin-left: 0; }
-  .code-repo-status { min-width: 28px; overflow: hidden; white-space: nowrap; }
+  .code-repo-status { overflow: hidden; white-space: nowrap; }
   .code-repo-status.unavailable { display: block; text-overflow: ellipsis; }
   .code-views { flex-wrap: nowrap; justify-content: flex-start; max-width: 100%; gap: var(--space-2);
     padding-block: var(--space-1); overflow-x: auto; scrollbar-width: none; }
@@ -2515,6 +2518,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   .project-mode { gap: var(--space-1); padding-inline: var(--space-2); }
 }
 @media (max-width: 360px) {
+  .code-ws .code-project-tools { --code-tools-gap: var(--space-1); }
   .code-views > .chip { padding-inline: var(--space-1); }
   .project-mode { min-width: var(--h-touch); }
   .project-mode .ico { display: none; }

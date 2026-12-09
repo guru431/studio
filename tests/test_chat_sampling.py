@@ -3,11 +3,25 @@ import json
 
 import httpx
 
+import chat_sampling
 import profiles
 from conftest import add_connection, add_gateway
 from test_chat import messages, new_chat, sse, turn
 from test_chat_pending import answer, pending_of
 from test_chat_web import call
+
+
+def test_catalogue_keeps_computed_policies_without_fabricating_values():
+    raw = {
+        "thinking_token_budget": {"supported": True, "default_mode": "automatic"},
+        "reasoning_effort": {"supported": False, "default": "high", "default_mode": "template"},
+        "min_p": {"supported": True, "default": 0, "default_mode": "automatic"},
+    }
+    assert chat_sampling.catalogue(raw) == {
+        "thinking_token_budget": {"supported": True, "default": None, "default_mode": "automatic"},
+        "reasoning_effort": {"supported": False, "default": None},
+        "min_p": {"supported": True, "default": 0},
+    }
 
 
 def test_managed_api_catalogue_reads_generation_metadata_for_the_selected_model(studio):

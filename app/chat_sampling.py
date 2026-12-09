@@ -5,6 +5,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+DEFAULT_MODES = {"thinking_token_budget": ("automatic", "unlimited"), "reasoning_effort": ("template",)}
+
+
 class SamplingParams(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     temperature: float | None = Field(None, ge=0, le=2, allow_inf_nan=False)
@@ -39,5 +42,10 @@ def catalogue(raw):
     for key in ReportedParams.model_fields.keys() & raw.keys():
         spec = raw[key]
         if isinstance(spec, dict) and (type(spec.get("supported")) is bool or spec.get("supported") is None):
-            fields[key] = {"supported": spec.get("supported"), "default": reported({key: spec.get("default")}).get(key)}
+            supported = spec.get("supported")
+            default = reported({key: spec.get("default")}).get(key) if supported is not False else None
+            fields[key] = {"supported": supported, "default": default}
+            mode = spec.get("default_mode")
+            if default is None and supported is True and mode in DEFAULT_MODES.get(key, ()):
+                fields[key]["default_mode"] = mode
     return fields
