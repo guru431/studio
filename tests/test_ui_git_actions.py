@@ -153,11 +153,11 @@ def test_git_actions_color_and_preserve_draft_in_current_chat(browser, live, wid
             ("wait", "document.querySelectorAll('.code-project-git[data-git-level]:not([data-git-level=unknown])').length === 3"),
             ("eval", "colors", "[...document.querySelectorAll('.code-project-git')].map(n=>n.dataset.gitLevel)"),
             ("eval", "red", "document.querySelector('#code-repo-status').dataset.gitLevel"),
-            ("eval", "order", "[...document.querySelectorAll('.code-views button')].map(b=>b.id)"),
+            ("eval", "order", "[...document.querySelectorAll('.code-project-tools button')].map(b=>b.id)"),
             ("eval", "headerFits", """(() => {
               const status = document.querySelector('#code-repo-status').getBoundingClientRect();
               const buttons = [...document.querySelectorAll('.code-views button')].map(b=>b.getBoundingClientRect());
-              return status.left >= buttons.at(-1).right && status.right <= innerWidth && status.width > 0
+              return status.left >= 0 && status.right <= buttons[0].left && status.width > 0
                 && buttons.every((b, i) => b.left >= 0 && b.right <= innerWidth
                   && Math.abs(b.top + b.height / 2 - status.top - status.height / 2) < 2
                   && (!i || b.left >= buttons[i-1].right));
@@ -204,7 +204,7 @@ def test_git_actions_color_and_preserve_draft_in_current_chat(browser, live, wid
     assert not result.get("failed"), result
     values = result["values"]
     assert values["chatHasNoActions"]
-    assert values["order"] == ['code-project-mirror', 'code-project-access', 'code-tab-files', 'code-tab-chat']
+    assert values["order"] == ['code-repo-status', 'code-project-mirror', 'code-project-access', 'code-tab-files', 'code-tab-chat']
     assert values["headerFits"]
     assert all(values["toolbar"][key] for key in ("visible", "buttonsFit", "inside", "anchored", "fits")), values
     assert not values["toolbar"]["scrollable"]

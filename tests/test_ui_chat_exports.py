@@ -53,7 +53,7 @@ def test_share_menu_location_keyboard_and_exported_files(focus_browser, live, mo
             pw.expect(repo).to_be_visible()
             status_box = repo.bounding_box()
             controls = page.locator('.code-views').bounding_box()
-            assert status_box['x'] >= controls['x'] + controls['width']
+            assert status_box['x'] + status_box['width'] <= controls['x']
             assert abs(status_box['y'] + status_box['height']/2 - controls['y'] - controls['height']/2) < 2
             assert 'M12 15V3' in trigger.locator('path').get_attribute('d')
             def open_share():
