@@ -153,27 +153,27 @@ def test_git_actions_color_and_preserve_draft_in_current_chat(browser, live, wid
             ("wait", "document.querySelectorAll('.code-project-git[data-git-level]:not([data-git-level=unknown])').length === 3"),
             ("eval", "colors", "[...document.querySelectorAll('.code-project-git')].map(n=>n.dataset.gitLevel)"),
             ("eval", "red", "document.querySelector('#code-repo-status').dataset.gitLevel"),
-            ("eval", "order", "[...document.querySelectorAll('.code-project-tools button')].map(b=>b.id)"),
+            ("eval", "order", "[...document.querySelectorAll('.code-views button')].map(b=>b.id)"),
             ("eval", "headerFits", """(() => {
-              const buttons = [...document.querySelectorAll('.code-project-tools button')].map(b=>b.getBoundingClientRect());
-              const [files, chat] = buttons.slice(-2);
-              return Math.abs(files.top - chat.top) < 2 && chat.left >= files.right
-                && buttons.every((b, i) => b.left >= 0 && b.right <= innerWidth && (!i ||
-                  b.left >= buttons[i-1].right || b.top >= buttons[i-1].bottom));
+              const status = document.querySelector('#code-repo-status').getBoundingClientRect();
+              const buttons = [...document.querySelectorAll('.code-views button')].map(b=>b.getBoundingClientRect());
+              return status.left >= 0 && status.right <= innerWidth
+                && buttons.every((b, i) => b.left >= 0 && b.right <= innerWidth && b.bottom <= status.top
+                  && (!i || b.left >= buttons[i-1].right));
             })()"""),
             set_value("#code-text", "Мой черновик"), ("eval", "gate", gate),
             ("click", "#code-repo-status"), ("wait", "!document.querySelector('#code-git-commit').disabled"),
+            ("wait", "document.querySelector('#code-git-dialog .code-git-path')?.textContent === 'a.py'"),
             ("eval", "toolbar", """(() => {
               const toolbar = document.querySelector('.code-git-actions'), dialog = document.querySelector('#code-git-dialog');
               const buttons = [...toolbar.querySelectorAll('button')].map(b=>b.getBoundingClientRect());
               const r = dialog.getBoundingClientRect();
               const anchor = document.querySelector('#code-repo-status').getBoundingClientRect();
-              const row = document.querySelector('.code-views').getBoundingClientRect();
               return { visible: dialog.matches(':popover-open'),
                 buttonsFit: buttons.every(b=>b.left>=r.left && b.right<=r.right && b.top>=r.top && b.bottom<=r.bottom),
                 inside: toolbar.closest('.project-popup') === dialog,
                 anchored: r.left < anchor.right && r.right > anchor.left
-                  && Math.min(Math.abs(r.top - row.bottom), Math.abs(r.bottom - row.top)) <= 8,
+                  && Math.min(Math.abs(r.top - anchor.bottom), Math.abs(r.bottom - anchor.top)) <= 8,
                 fits: document.documentElement.scrollWidth <= innerWidth,
                 scrollable: toolbar.scrollWidth > toolbar.clientWidth };
             })()"""),
@@ -203,8 +203,7 @@ def test_git_actions_color_and_preserve_draft_in_current_chat(browser, live, wid
     assert not result.get("failed"), result
     values = result["values"]
     assert values["chatHasNoActions"]
-    assert values["order"] == ['code-repo-status', 'code-tab-git', 'code-project-mirror',
-                               'code-project-access', 'code-tab-files', 'code-tab-chat']
+    assert values["order"] == ['code-project-mirror', 'code-project-access', 'code-tab-files', 'code-tab-chat']
     assert values["headerFits"]
     assert all(values["toolbar"][key] for key in ("visible", "buttonsFit", "inside", "anchored", "fits")), values
     assert not values["toolbar"]["scrollable"]

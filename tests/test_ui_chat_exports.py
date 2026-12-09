@@ -52,9 +52,8 @@ def test_share_menu_location_keyboard_and_exported_files(focus_browser, live, mo
             repo = page.locator('#code-repo-status')
             pw.expect(repo).to_be_visible()
             status_box = repo.bounding_box()
-            git_tab = page.locator('#code-tab-git').bounding_box()
-            assert 0 <= git_tab['x'] - status_box['x'] - status_box['width'] <= 12
-            assert abs(status_box['y'] + status_box['height']/2 - git_tab['y'] - git_tab['height']/2) < 4
+            controls = page.locator('.code-views').bounding_box()
+            assert status_box['y'] >= controls['y'] + controls['height']
             assert 'M12 15V3' in trigger.locator('path').get_attribute('d')
             def open_share():
                 if not trigger.is_visible():

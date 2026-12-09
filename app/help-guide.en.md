@@ -12,7 +12,7 @@ If no model is available, choose one in Settings or ask your administrator for a
 # work
 ## chat Projects
 
-Choose a project and select **New chat** to start a conversation. Use the paperclip to attach a file or the microphone to dictate. Select the sliders beside the model to change its response settings. Clear an override to use the model default. Models can also advertise top_k, min_p, reasoning effort and a reasoning token budget. The panel shows the server default and the value reported for the last response when available.
+Choose a project and select **New chat** to start a conversation. Use the paperclip to attach a file or the microphone to dictate. Select the sliders beside the model to change its response settings. The fields show the server defaults or your saved settings for this chat. Models can also advertise top_k, min_p, reasoning effort and a reasoning token budget. Use the reset button beside a field to restore its default. Values reported for the last response appear below each field.
 
 The project remembers open conversations. Use the star to pin one, the list search to find a title, or the magnifier to search inside a conversation. On a narrow screen, open the additional actions above the composer. **Share** creates a read-only snapshot with a PIN and an expiry. You can refresh or revoke it later.
 

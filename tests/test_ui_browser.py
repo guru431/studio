@@ -9522,7 +9522,7 @@ def test_code_project_lists_sessions_and_reopens_a_closed_one(browser, live):
             ("wait", "document.querySelectorAll('#code-chats li[data-chat]').length === 4"),
             ("eval", "hash", "location.hash"),
             ("eval", "first", "!!document.querySelector('.code-session-picker .code-new-chat')"),
-            ("eval", "views", "['#code-tab-chat', '#code-tab-files', '#code-tab-git'].map((s) => document.querySelector(s).textContent)"),
+            ("eval", "views", "[...document.querySelectorAll('.project-mode-switch button')].map(b => b.textContent)"),
             ("eval", "rows", CODE_CHATS), ("eval", "fits", NO_OVERFLOW),
             ("eval", "buttons", "[...document.querySelectorAll('#code-chats .code-chat-state')]"
              ".map((b) => [b.getAttribute('aria-label'), !b.textContent && !!b.querySelector('svg')])"),
@@ -9537,7 +9537,7 @@ def test_code_project_lists_sessions_and_reopens_a_closed_one(browser, live):
     assert not r.get("failed"), r
     v = r["values"]
     assert v["hash"] == f"#/code/{aid}/{pid('alpha')}" and v["fits"] is True
-    assert v["first"] is True and v["views"] == ["Чат", "Файлы", "Git"]
+    assert v["first"] is True and v["views"] == ["Файлы", "Чат"]
     assert v["buttons"] == [["Закрыть чат · Новый чат", True], ["Закрыть чат · Сборка", True],
                             ["Закрыть чат · Тесты", True], ["Открыть чат снова · Починить вход", False]]
     assert v["rows"] == [[other, "Новый чат", True, ["Claude Code", "VS Code или терминал"]],
@@ -10928,12 +10928,13 @@ def code_files_machine(chats=None):
 def code_tab(aid, tab, project="alpha"):
     """«Код» (панель сама открывает компьютер без PIN) → проект → вид."""
     from fake_bridge import pid
+    trigger = '#code-repo-status' if tab == 'git' else f'#code-tab-{tab}'
     return [*go("code"), ("wait", f"document.querySelector(\"#code-agents li[data-id='{aid}']\")"),
             ("wait", f"document.querySelector(\"#code-projects li[data-pid='{pid(project)}']\")"),
             ("click", f"#code-projects li[data-pid='{pid(project)}'] a"),
             ("wait", f"document.querySelector('#code-place .code-place-project')?.textContent === '{project}'"
-                     f" && !!document.querySelector('#code-tab-{tab}')"),
-            ("click", f"#code-tab-{tab}")]
+                     f" && document.querySelector('{trigger}')?.getClientRects().length"),
+            ("click", trigger)]
 
 
 def code_item(name):
@@ -10965,9 +10966,9 @@ def test_code_compact_header_and_git_file_tree(browser, live, width):
             ("eval", "header", "document.querySelector('#code-repo-status').textContent"),
             ("eval", "duplicates", "document.querySelectorAll('#code-chats .code-new-chat').length"),
             ("eval", "oneLine", "!document.querySelector('.code-starts')"),
-            ("eval", "gitBeforeChat", "(() => { const g = document.querySelector('#code-repo-status').getBoundingClientRect();"
+            ("eval", "gitBelowChat", "(() => { const g = document.querySelector('#code-repo-status').getBoundingClientRect();"
                                          " const c = document.querySelector('#code-tab-chat').getBoundingClientRect();"
-                                         " return g.right <= c.left && Math.abs(g.top + g.height / 2 - c.top - c.height / 2) < 2; })()"),
+                                         " return g.top >= c.bottom; })()"),
             ("click", code_item("src")), ("wait", "document.querySelector(\"#code-files li[data-name='app.py']\")"),
             ("eval", "rootStays", "!!document.querySelector(\"#code-files > li[data-name='README.md']\")"),
             ("eval", "expanded", "document.querySelector(\"#code-files li[data-name='src']\").getAttribute('aria-expanded')"),
@@ -10987,7 +10988,7 @@ def test_code_compact_header_and_git_file_tree(browser, live, width):
     v = r["values"]
     assert "stage-5g*" in v["header"] and "↑2" in v["header"] and "↓1" in v["header"]
     assert v["duplicates"] == 0 and (width == 320 or v["oneLine"])
-    assert v["gitBeforeChat"]
+    assert v["gitBelowChat"]
     assert v["rootStays"] and v["expanded"] == "true" and v["modified"] == "M"
     assert v["parentMark"] == "•" and v["untracked"] == "U" and v["fits"]
     assert v["collapsed"] and v["nestedKept"] == "true"
@@ -11030,7 +11031,7 @@ def test_code_git_refresh_updates_tree_without_losing_the_editor(browser, live):
             ("click", "#code-save"),
             ("wait", "document.querySelector('#code-repo-status').textContent.includes('main*')"
                      " && document.querySelector(\"li[data-path='src/app.py'] > button\").dataset.git === 'modified'"),
-            ("click", "#code-tab-git"),
+            ("click", "#code-repo-status"),
             ("wait", "document.querySelector('#code-git .code-git-branch')?.textContent === 'release'"
                      " && document.querySelector(\"li[data-path='src/new.py']\")"),
             ("eval", "header", "document.querySelector('#code-repo-status').textContent"),
@@ -11219,9 +11220,9 @@ def test_code_unsaved_edit_asks_before_leaving(browser, live, tmp_path):
             ("eval", "fits", NO_OVERFLOW),
             ("click", "#code-unsaved .dialog-close"), ("wait", f"!{CODE_UNSAVED}"),
             ("eval", "stayed", f"[{editor}, !document.querySelector('#code-file').hidden]"),
-            ("click", "#code-tab-git"), ("wait", "document.querySelector('#code-git-popup:popover-open')"),
+            ("click", "#code-repo-status"), ("wait", "document.querySelector('#code-git-dialog:popover-open')"),
             ("eval", "gitKeepsFile", f"[{editor}, !{CODE_UNSAVED}, location.hash.endsWith('?tab=files')]"),
-            ("click", "#code-tab-git"), ("wait", "!document.querySelector('#code-git-popup')"),
+            ("click", "#code-repo-status"), ("wait", "!document.querySelector('#code-git-dialog')"),
             ("click", "#code-tab-chat"), ("wait", CODE_UNSAVED),
             ("click", "#code-unsaved-leave"),
             ("wait", f"!{CODE_UNSAVED} && document.querySelector('#code-tab-chat').getAttribute('aria-selected') === 'true'"),
@@ -11503,7 +11504,7 @@ def test_code_git_panel(browser, live):
     def project_git(name):
         return [*go(f"code/{aid}/{pid(name)}"),
                 ("wait", f"document.querySelector('#code-place .code-place-project')?.textContent === '{name}'"),
-                ("click", "#code-tab-git")]
+                ("click", "#code-repo-status")]
 
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_tab(aid, "git"),
@@ -11538,13 +11539,13 @@ def test_code_git_compares_the_selected_file_and_opens_it(browser, live):
     aid, sb = code_online(live, login, machine)
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_tab(aid, "files"),
-            ("click", "#code-tab-git"), ("wait", "document.querySelector('#code-git-popup:popover-open')"),
+            ("click", "#code-repo-status"), ("wait", "document.querySelector('#code-git-dialog:popover-open')"),
             ("click", "#code-git button.code-git-path"),
             ("wait", "document.querySelector('#code-git-compare .code-change-line.removed')"),
             ("eval", "diff", "['removed', 'added'].map(kind => document.querySelector("
                              "`#code-git-compare .code-change-line.${kind} .code-change-code`).textContent)"),
             ("click", "#code-git-open-file"),
-            ("wait", "!document.querySelector('#code-git-popup') && document.querySelector('#code-editor')?.value === \"print('after')\\n\"")])
+            ("wait", "!document.querySelector('#code-git-dialog') && document.querySelector('#code-editor')?.value === \"print('after')\\n\"")])
     finally:
         sb.stop()
     assert not r.get("failed"), r
@@ -11569,7 +11570,7 @@ def test_git_hides_zero_ahead_behind(browser, live):
             ("wait", "document.querySelector('#code-git .code-git-head')"), ("eval", "alpha", marks),
             *go(f"code/{aid}/{pid('beta')}"),
             ("wait", "document.querySelector('#code-place .code-place-project')?.textContent === 'beta'"),
-            ("click", "#code-tab-git"), ("wait", "document.querySelector('#code-git .code-git-head')"),
+            ("click", "#code-repo-status"), ("wait", "document.querySelector('#code-git .code-git-head')"),
             ("eval", "beta", marks)], width=320, mobile=True)
     finally:
         sb.stop()
