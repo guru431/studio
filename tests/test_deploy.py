@@ -1119,6 +1119,7 @@ def test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sourc
         pytest.skip("нет bash")
     repo = tmp_path / "studio"
     (repo / "deploy").mkdir(parents=True)
+    shutil.copyfile(ROOT / ".gitattributes", repo / ".gitattributes")
     (repo / "deploy" / "deploy.sh").write_text(DEPLOY_SH, encoding="utf-8", newline="\n")
     for name in ("build-agent-installer.ps1", "agent-installer.cs", "build-agent-launcher.ps1", "agent-launcher.cs",
                  "build-agent-linux.py", "render-profile.py", "build-agent-bundle.py"):
@@ -1157,8 +1158,13 @@ def test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sourc
                '*"cat > "*"studio-agent-setup.pkg"*) cat > "$PROBE/setup.pkg" ;; '
                '*"cat > "*"studio-agent-setup.sh"*) cat > "$PROBE/setup.sh" ;; '
                '*"tar -xf - -C "*) cat > "$PROBE/release.tar" ;; '
+               '*"STUDIO_DATA_KEY"*) printf "present\\n" ;; '
                '*) cat >/dev/null ;; esac; }; '
-               'curl() { printf "%s\\n" "$@" > "$PROBE/curl-args"; printf 200; }; source "$0"')
+               'curl() { printf "%s\\n" "$@" > "$PROBE/curl-args"; '
+               'local revision instance; revision=$(git -C "$PROBE/studio" rev-parse HEAD); '
+               'instance=$(printf "%s" "$STUDIO_URL" | sha256sum); '
+               'printf \'{"status":"ok","version":"0.1.0","revision":"%s","instance":"%s"}\\n\' '
+               '"$revision" "${instance:0:16}"; }; source "$0"')
 
     def deploy():
         # errors="replace": powershell.exe сборки EXE пишет в кодовой странице консоли, не UTF-8
@@ -1188,8 +1194,7 @@ def test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sourc
     assert (tmp_path / "ssh-calls").is_file()
     curl_args = (tmp_path / "curl-args").read_text(encoding="utf-8").splitlines()
     expected_tls_args = ["--cacert", env["STUDIO_TLS_CERT"]] if signed_pkg else []
-    assert curl_args == [*expected_tls_args, "-sS", "-o", "/dev/null", "-m", "15", "-w", "%{http_code}",
-                         "https://studio.example.net/health"]
+    assert curl_args == [*expected_tls_args, "-fsS", "-m", "15", "https://studio.example.net/health"]
     assert (tmp_path / "setup.exe").read_bytes().startswith(b"MZ")
     assert (tmp_path / "setup.pkg").read_bytes() == b"xar!fixture"
     assert (tmp_path / "setup.sh").read_bytes().startswith(b"#!/")
@@ -1377,41 +1382,30 @@ def test_docker_install_refuses_an_empty_bridge_artifact(tmp_path, empty):
 
 
 @pytest.mark.integration                   # настоящий Bash: > 1 с на Windows под нагрузкой набора
-@pytest.mark.parametrize("current,running,database,fail,backup,code", [
-    (True, True, "47", "", True, 0),                # шаг схемы впереди — копия до переключения
-    (True, True, "48", "", False, 0),               # схема та же — копии нет
-    (True, True, "47", "1", True, 1),               # копия не вышла — выкладка прервана
-    (True, True, "unknown", "", False, 1),          # версию базы не прочесть — отказ, а не выкладка вслепую
-    (True, False, "47", "", False, 0),              # прежний контейнер не работает — копировать нечем
-    (False, False, "47", "", False, 0),             # первая установка
-], ids=["schema-step", "same-schema", "backup-failed", "unreadable", "stopped", "first-install"])
-def test_docker_install_backs_up_the_database_before_a_schema_step(tmp_path, current, running, database, fail,
-                                                                   backup, code):
-    """Шаг схемы применяется первым стартом нового образа: испорченные им данные возвращала только ночная копия."""
+@pytest.mark.parametrize("prepare,backup_code", [(0, 0), (0, 1), (1, 0)],
+                         ids=["deploy", "backup-failed", "prepare-only"])
+def test_docker_install_checks_migration_backup_before_switching(tmp_path, prepare, backup_code):
     bash = _bash()
     if not bash:
         pytest.skip("нет bash")
-    root = tmp_path / "r"
-    (root / ".incoming-x" / "app").mkdir(parents=True)
-    (root / ".incoming-x" / "app" / "db.py").write_text('"""db"""\nVERSION = 48\n', newline="\n")
-    if current:
-        (root / "current" / "deploy" / "docker").mkdir(parents=True)
-        (root / "current" / "deploy" / "docker" / "compose.yaml").write_text("name: studio\n", newline="\n")
-    start = INSTALL_DOCKER.index("# A schema step")
+    start = INSTALL_DOCKER.index("incoming=(docker compose ")
     block = INSTALL_DOCKER[start:INSTALL_DOCKER.index('release="$R/releases/', start)]
-    stubs = (f"set -euo pipefail\nR={root.as_posix()}; NEW=$R/.incoming-x\n"
-             'docker() { echo "$*" >> "$R/calls"; case "$*" in'
-             ' *" ps "*) if [ "$RUNNING" = 1 ]; then echo 0123456789ab; fi ;;'
-             ' *"PRAGMA user_version"*) echo "$DATABASE" ;;'
-             ' *"manage.py backup"*) [ -z "$FAIL" ] ;; esac; }\n')
-    env = {**os.environ, "RUNNING": str(int(running)), "DATABASE": database, "FAIL": fail}
+    stubs = ('set -euo pipefail\nNEW="$PROBE/.incoming-x"\nREVISION=revision\n'
+             'docker() { printf "%s\\n" "$*" >> "$PROBE/calls"; case "$*" in'
+             ' *" config --quiet") return 0 ;;'
+             ' *"manage.py migration-backup") return "$BACKUP_CODE" ;;'
+             ' *) return 99 ;; esac; }\n')
+    env = {**os.environ, "PROBE": tmp_path.as_posix(), "PREPARE": str(prepare), "BACKUP_CODE": str(backup_code)}
     r = subprocess.run([bash, "-c", stubs + block + "echo switched\n"], env=env, capture_output=True, text=True,
                        encoding="utf-8", timeout=20)
-    assert r.returncode == code and ("switched" in r.stdout) is (code == 0), r
-    calls = (root / "calls").read_text().splitlines() if (root / "calls").exists() else []
-    assert any("manage.py backup" in c for c in calls) is backup, calls
-    assert all(c.startswith(f"compose --env-file {root.as_posix()}/current/deploy/docker/host.conf ") for c in calls)
-    if fail:
+    assert r.returncode == backup_code and ("switched" in r.stdout) == (not prepare and not backup_code), r
+    new = tmp_path.as_posix() + "/.incoming-x/deploy/docker"
+    compose = f"compose --env-file {new}/host.conf -f {new}/compose.yaml"
+    expected = [f"{compose} config --quiet"]
+    if not prepare:
+        expected.append(f"{compose} run --rm --no-deps -T --entrypoint python web /opt/studio/app/manage.py migration-backup")
+    assert (tmp_path / "calls").read_text().splitlines() == expected
+    if backup_code:
         assert "backup before the schema change failed" in r.stderr
 
 
