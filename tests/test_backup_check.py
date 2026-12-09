@@ -500,6 +500,12 @@ def test_a_copy_that_never_ran_is_pushed_to_active_admins_once(studio, sent):
     owner = make_user(studio, "owner", is_admin=True)
     assert admin.notify_stale_copy() == 0                                  # копий ещё не было
     at = clock.NOW()
+    studio.clock[0] += admin.COPY_STALE_SEC + 1
+    assert admin.notify_stale_copy() == 1
+    assert admin.notify_stale_copy() == 0
+    assert sent == [(owner, admin.STALE_NOTICE, "admin", push.STUDIO)]
+    sent.clear()
+    at = clock.NOW()
     manage._record_result(state.DB, manage.COPY_KEY, {"ok": True, "at": at, "notified": True})
     studio.clock[0] = at + admin.COPY_STALE_SEC
     assert admin.notify_stale_copy() == 0
@@ -663,3 +669,14 @@ def test_admin_storage_shows_the_last_check(studio, check, monkeypatch):
         time.sleep(0.01)
     assert found == {"ok": False, "skipped": False, "problems": 1, "at": clock.NOW(), "backup_at": 5.0, "age": 0}
     assert manage.last_check(state.DB)["notified"] is True             # из панели — не уведомлять
+
+
+def test_verify_rejects_broken_foreign_keys(base, env, monkeypatch):
+    add_rows(base, tokens=0, files=())
+    copy = backup_of(base, env, monkeypatch)
+    with closing(sqlite3.connect(copy)) as conn:
+        conn.execute("INSERT INTO access_group_members(group_id,user_id) VALUES (-1,-1)")
+        conn.commit()
+    result = manage.verify_backup(copy)
+    assert result["integrity"] == "ok" and not result["ok"]
+    assert result["foreign_key_violations"] == 2

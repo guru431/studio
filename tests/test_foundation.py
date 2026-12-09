@@ -16,7 +16,7 @@ import upstream
 from historical_schema import install_schema
 
 #: номер последнего шага схемы — точная проверка `db.VERSION`; перенумерация шага при слиянии меняет только его
-SCHEMA_VERSION = 98
+SCHEMA_VERSION = 99
 
 
 @pytest.fixture
@@ -1393,3 +1393,18 @@ def test_feed_page_after_a_record_gives_its_newer_neighbours(studio, table):
     url = f"/api/{table}?limit=5&after={T0}&after_id={b}"
     assert [x["id"] for x in studio.c.get(url).json()["items"]] == [new, d, c]
     assert studio.c.get(f"/api/{table}?after={T0}").status_code == 422          # курсор — только парой
+
+
+def test_step_99_links_only_unambiguous_older_generations(migration_db):
+    conn = migration_db
+    install_schema(conn, 98)
+    conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'user', 'User', 'hash', 0)")
+    conn.executemany("INSERT INTO chats(id, user_id, created, updated) VALUES (?, 1, ?, 20)",
+                     [("first", 1), ("second", 2), ("fork", 15)])
+    conn.executemany("INSERT INTO messages(id, chat_id, role, content, status, via, created)"
+                     " VALUES (?, ?, 'assistant', ?, 'done', 'server', 10)",
+                     [("a", "first", "one"), ("b", "fork", "one"),
+                      ("c", "first", "two"), ("d", "second", "two"), ("e", "fork", "two")])
+    db.migrate(conn)
+    assert dict(conn.execute("SELECT id, generation_origin FROM messages")) == {
+        "a": None, "b": "a", "c": None, "d": None, "e": None}

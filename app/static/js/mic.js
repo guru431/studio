@@ -87,7 +87,7 @@ export async function startRecording(maxSec, onTick, owner = null) {
   if (holder) throw new Error(holder.words);
   cancelRecording();
   let cancelled = false;
-  const mine = { cancel() { cancelled = true; } };
+  const mine = { cancel() { cancelled = true; release(); } };
   active = mine;
   const release = () => { if (active === mine) active = null; };
   let stream;

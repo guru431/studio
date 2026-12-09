@@ -561,15 +561,23 @@ def notify_failed_check() -> int:
 def notify_stale_copy() -> int:
     """Копия не запускалась (таймер выключен, юнит упал до manage.py, блокировка не взята): итог копирования
     старше COPY_STALE_SEC — push и ntfy активным администраторам один раз, отметкой `stale` в той же записи;
-    новый итог manage.py её сбрасывает. Записи нет вовсе (копий ещё не было) — молчим."""
-    row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (manage.COPY_KEY,)).fetchone()
+    новый итог manage.py её сбрасывает. До первой попытки отсчёт ведётся от первого запуска службы."""
+    key = manage.COPY_KEY
+    row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        key = "backup_first_due"
+        state.DB.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)",
+                         (key, json.dumps({"at": clock.NOW()})))
+        row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
     last = json.loads(row["value"]) if row else None
     if last is None or last.get("stale") or clock.NOW() - last["at"] <= COPY_STALE_SEC:
         return 0
-    if state.DB.execute("UPDATE settings SET value = ? WHERE key = ? AND value = ?",
-                        (json.dumps(last | {"stale": True}), manage.COPY_KEY, row["value"])).rowcount != 1:
-        return 0
     admins = [r["id"] for r in state.DB.execute("SELECT id FROM users WHERE is_admin = 1 AND disabled = 0")]
+    if not admins:
+        return 0
+    if state.DB.execute("UPDATE settings SET value = ? WHERE key = ? AND value = ?",
+                        (json.dumps(last | {"stale": True}), key, row["value"])).rowcount != 1:
+        return 0
     for uid in admins:
         push.notify_later(uid, STALE_NOTICE, "admin", "backup-stale", title=push.STUDIO)
     log.warning("backup-stale: уведомлены администраторы (%d)", len(admins))
@@ -657,6 +665,11 @@ async def put_shared_base_access(kb_id: str, body: KnowledgeAccessIn):
 @router.post("/knowledge/bases/{kb_id}/documents", status_code=201)
 async def post_shared_document(kb_id: str, request: Request):
     return await knowledge.add_document(None, kb_id, request)
+
+
+@router.post("/knowledge/bases/{kb_id}/documents/{doc_id}/retry")
+async def retry_shared_document(kb_id: str, doc_id: str):
+    return knowledge.retry_document(None, kb_id, doc_id)
 
 
 @router.delete("/knowledge/bases/{kb_id}/documents/{doc_id}", status_code=204)

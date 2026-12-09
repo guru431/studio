@@ -726,6 +726,10 @@ def user_zone(user_id: int) -> ZoneInfo:
 
 
 def _dos_time(created: float, zone: ZoneInfo) -> tuple[int, int]:
+    if created <= datetime(1980, 1, 1, tzinfo=zone).timestamp():
+        return 0, 33
+    if created >= datetime(2108, 1, 1, tzinfo=zone).timestamp():
+        return (23 << 11) | (59 << 5) | 29, (127 << 9) | (12 << 5) | 31
     t = datetime.fromtimestamp(created, zone)
     return (t.hour << 11 | t.minute << 5 | t.second // 2,
             (t.year - 1980) << 9 | t.month << 5 | t.day)
@@ -790,7 +794,7 @@ def _zip(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo):
         yield block
 
 
-def _zip_chunks(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo):
+def _zip_chunks(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *, strict=False):
     """ZIP_STORED на лету; Starlette крутит обычный генератор в пуле потоков. Файла уже нет —
     пропускается; шара оборвала чтение — исключение без пути: ответ рвётся, браузер покажет сбой."""
     out = ZipWriter(zone)
@@ -802,6 +806,8 @@ def _zip_chunks(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo):
             try:
                 f, crc, size, _ = open_summed(file)
             except FileNotFoundError:
+                if strict:
+                    raise
                 continue
             with f:
                 yield file, out.entry(name, created, crc, size)

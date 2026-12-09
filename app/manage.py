@@ -406,6 +406,9 @@ def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict, *, chec
         problems.append("шаги схемы к копии не применились")
         return
     out["schema_to"] = conn.execute("PRAGMA user_version").fetchone()[0]
+    out["foreign_key_violations"] = sum(1 for _ in conn.execute("PRAGMA foreign_key_check"))
+    if out["foreign_key_violations"]:
+        problems.append(f"Нарушены связи в базе: {out['foreign_key_violations']}")
     out["users"] = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
     if not out["users"]:
         problems.append("в копии нет ни одной учётки")

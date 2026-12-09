@@ -23,10 +23,11 @@ import { message, tr } from './i18n.js';
  * ставшем готовым за жизнь этой страницы (не о пришедшем первым опросом). Если у сессии есть подписка
  * push, уведомляет сервер — локальный опрос не дублирует его. Нажатие ведёт sw.js: адрес записи попадает
  * в URL окна до возврата фокуса; запасной postMessage({ jobs: href }) проверяет HREF. */
+import { activeSessions, claimActiveSessions } from './refresh.js';
 import { api } from './api.js';
 import { svg } from './icons.js';
 import { timeOnly } from './time.js';
-import { el, withCard, words } from './ui.js';
+import { button, el, openDialog, withCard, words } from './ui.js';
 import { allCodeActivity, codeActivityState, codeActivityLabel, refreshCodeActivity } from './code-activity.js';
 import { jobSignal } from './sound.js';
 import { ENGINE_NAMES } from './code-options.js';
@@ -202,7 +203,41 @@ function fill(list, items, fresh, empty) {
   }
 }
 
+async function chooseSessions() {
+  const list = el('div', {});
+  const status = el('p', { role: 'status' }, tr("Загрузка…"));
+  const all = button(tr("Выбрать все"), { class: 'btn', disabled: true });
+  const take = button(tr("Продолжить здесь"), { class: 'btn btn-accent', disabled: true });
+  const dialog = openDialog(document.body, { id: 'jobs-claim-dialog', title: tr("Продолжить здесь"), body: [list, status], actions: [all, take] });
+  try {
+    const items = await activeSessions();
+    if (!dialog.open) return;
+    const boxes = items.map(item => {
+      const box = el('input', { type: 'checkbox', value: item.chat, 'data-agent': item.aid });
+      list.append(el('label', { class: 'check' }, box, item.title || item.chat));
+      return box;
+    });
+    const sync = () => { take.disabled = !boxes.some(box => box.checked); };
+    list.addEventListener('change', sync);
+    all.disabled = !items.length;
+    all.onclick = () => { boxes.forEach(box => { box.checked = true; }); sync(); };
+    status.textContent = tr("Активных сессий: {0}", items.length);
+    take.onclick = async () => {
+      const chosen = items.filter((_, n) => boxes[n].checked);
+      take.disabled = all.disabled = true;
+      for (const box of boxes) box.disabled = true;
+      const failed = await claimActiveSessions(chosen);
+      status.textContent = tr("Перенесено: {0} из {1}", chosen.length - failed, chosen.length);
+      document.dispatchEvent(new Event('studio-session-claimed'));
+    };
+  } catch (err) { status.textContent = words(err); }
+}
+
 function renderPanel() {
+  const n = allCodeActivity().filter(item => item.running || item.asking).length;
+  const claim = document.getElementById('jobs-claim');
+  claim.textContent = tr("Продолжить здесь ({0})", n);
+  claim.hidden = !n;
   for (const kind of ['running', 'asking', 'unread']) {
     const group = document.getElementById(`jobs-code-${kind}`);
     const items = allCodeActivity().filter((item) => codeActivityState(item) === kind).map((item) => ({
@@ -424,6 +459,7 @@ export function setupJobs({ navigate }) {
   finishedList = document.getElementById('jobs-finished');
   finishedTitle = document.getElementById('jobs-finished-title');
   badge.addEventListener('click', openPanel);
+  document.getElementById('jobs-claim').onclick = chooseSessions;
   document.getElementById('jobs-close').addEventListener('click', () => panel.close());
   panel.addEventListener('click', (event) => { if (event.target === panel) panel.close(); });   // мимо листа
   // окно вне раздела: жест «назад» (iPhone) меняет раздел — панель не остаётся поверх нового

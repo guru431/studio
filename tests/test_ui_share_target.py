@@ -127,6 +127,14 @@ def test_shared_photo_and_text_land_in_the_chosen_section(chromium, live, mobile
             pw.expect(page.locator("#received-confirm")).to_be_visible()
             pw.expect(page.locator("#received-confirm .received-what")).to_have_text("документ.png")
             pw.expect(page.locator("#received-upload")).to_have_text("Загрузить скан")
+            if upload:
+                page.eval_on_selector("#ocr-file", "node => node.disabled = true")
+                page.locator("#received-upload").click()
+                pw.expect(page.locator("#received-busy")).to_be_visible()
+                assert page.evaluate(HAS_RECEIVED) and page.evaluate("window.ocrPosts") == 0
+                page.eval_on_selector("#ocr-file", "node => node.disabled = false")
+                page.locator("#received-busy .btn-accent").click()
+                page.locator('#received [data-section="ocr"]').click()
             page.locator("#received-upload" if upload else "#received-confirm .dialog-close").click()
             pw.expect(page.locator("#received-confirm")).to_have_count(0)
             if upload:

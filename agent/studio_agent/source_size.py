@@ -80,6 +80,7 @@ def count(stream, suffix, deadline, monotonic):
     decoder = None
     if prefix.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         decoder = codecs.getincrementaldecoder("utf-16")()
+        prefix = codecs.getincrementaldecoder("utf-16")().decode(prefix).encode("utf-8")
     elif b"\0" in prefix:
         return 0
     chunks = _source_chunks(stream, deadline, monotonic, decoder)

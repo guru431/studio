@@ -116,7 +116,7 @@ import { keep } from './feed.js';
 import { kick } from './jobs.js';
 import { renderMarkdown, renderMarkdownInto } from './markdown.js';
 import { saveMedia } from './save.js';
-import { CORS } from './settings.js';
+import { CORS, directModelItems } from './settings.js';
 import { modelLabel, orderSourceGroups, sourceKey, sourceTitle } from './models.js';
 import { modelGroup, picker } from './picker.js';
 import { readSSE } from './sse.js';
@@ -393,7 +393,7 @@ async function readServer(job, response) {
         if (event === 'error') job.message.error = data.message;
         if (event === 'done') {
           if (Number.isFinite(data.reasoning_sec)) job.doneSec = data.reasoning_sec;
-          Object.assign(job.message, { usage: data.usage, gen_ms: data.gen_ms, total_ms: data.total_ms });
+          Object.assign(job.message, { applied_parameters: data.applied_parameters, usage: data.usage, gen_ms: data.gen_ms, total_ms: data.total_ms });
         }
         cut = false;
         break;
@@ -501,6 +501,18 @@ async function readBrowser(job, turn) {
         }
         if (!data || typeof data !== 'object') continue;
         if (data.error) throw new Error(tr("Модель прервала ответ: {0}", String(data.error.message || data.error).slice(0, 300)));
+        if (data.applied_parameters && typeof data.applied_parameters === 'object') {
+          const values = {};
+          for (const [k, v] of Object.entries(data.applied_parameters)) {
+            const probability = Number.isFinite(v) && v >= 0 && v <= 1;
+            if (k === 'temperature' && Number.isFinite(v) && v >= 0 && v <= 2
+              || k === 'min_p' && probability || k === 'top_p' && probability && v > 0
+              || k === 'top_k' && Number.isSafeInteger(v) && v >= -1
+              || k === 'thinking_token_budget' && Number.isSafeInteger(v) && v >= 0
+              || k === 'reasoning_effort' && ['low', 'medium', 'high', 'none', 'minimal', 'xhigh', 'max'].includes(v)) values[k] = v;
+          }
+          job.applied = { ...job.applied, ...values };
+        }
         if (data.usage) job.usage = usageOf(data.usage) || job.usage;   // кусок `choices: []` перед [DONE]
         for (const choice of data.choices || []) {
           const text = choice && choice.delta && choice.delta.content;
@@ -544,7 +556,7 @@ async function readBrowser(job, turn) {
   // вкладку закрывали — итог тот же, что ушёл keepalive, с его числами: при закрытии дойдёт только он
   job.numbers = numbersOf(job);
   job.saving = job.parted || { content: job.message.content, status, ...(error ? { error } : {}), ...job.numbers };
-  Object.assign(job.message, { usage: job.saving.usage || null, gen_ms: job.saving.gen_ms ?? null,
+  Object.assign(job.message, { applied_parameters: job.saving.applied_parameters, usage: job.saving.usage || null, gen_ms: job.saving.gen_ms ?? null,
     total_ms: job.saving.total_ms });
   await saveAnswer(job.chatId, job.message, job.saving);
   clearInterval(beat);
@@ -566,7 +578,7 @@ const bodyBytes = (body) => new TextEncoder().encode(JSON.stringify(body)).lengt
 function numbersOf(job) {
   const ended = Date.now();
   const ms = (since) => Math.min(MS_MAX, Math.max(0, Math.round(ended - since)));
-  return { ...(job.usage ? { usage: job.usage } : {}), ...(job.firstAt ? { gen_ms: ms(job.firstAt) } : {}),
+  return { ...(job.applied ? { applied_parameters: job.applied } : {}), ...(job.usage ? { usage: job.usage } : {}), ...(job.firstAt ? { gen_ms: ms(job.firstAt) } : {}),
     total_ms: ms(job.started) };
 }
 
@@ -985,12 +997,26 @@ function build(view, ctx) {
       if (current === chat) chat.knowledge = out.kb_ids;
     },
     failed: (err) => { notice.textContent = words(err); } });
-  const sampling = samplingChooser({ current: () => chat ? chat.chat.sampling || {} : draftSampling,
+  const sampling = samplingChooser({ current: () => chat ? { ...(chat.chat.effort ? { reasoning_effort: chat.chat.effort } : {}), ...chat.chat.sampling } : draftSampling,
+    identity: () => JSON.stringify([chatId, chosen()]),
+    applied: () => chat?.messages.findLast(m => m.role === 'assistant' && m.model === chosen().model)?.applied_parameters,
+    describe: async () => {
+      const { connection_id: id, mcp_model_sid: sid, model } = chosen();
+      if (sid) return mcpModelServers.find(server => server.id === sid)?.model_parameters?.[model];
+      const link = links.find(item => item.connection.id === id);
+      if (!link || link.connection.cleaner) return {};
+      if (link.connection.proxied) return api('POST', '/api/chats/model-parameters', { connection_id: id, model });
+      const items = await directModelItems(link.connection);
+      return items.find(item => item.id === (link.model_options?.[model]?.api_id || model))?.parameters;
+    },
     offered: () => {
       const { connection_id: id, mcp_model_sid: sid } = chosen();
-      if (sid) return mcpModelServers.find((server) => server.id === sid)?.sampling || [];
+      if (sid) {
+        const server = mcpModelServers.find(s => s.id === sid);
+        return [...(server?.sampling || []), ...(server?.effort_levels?.length ? ['reasoning_effort'] : [])];
+      }
       const conn = chat?.chat || links.find(({ connection }) => connection.id === id)?.connection;
-      return id != null && conn && !conn.cleaner && !conn.dropped ? SAMPLING_FIELDS : [];
+      return id != null && conn && !conn.cleaner && !conn.dropped ? [...SAMPLING_FIELDS, ...(chat?.chat.effort_ok ? ['reasoning_effort'] : [])] : [];
     },
     choose: async (value) => {
       if (!chat) { draftSampling = value; return; }
@@ -998,8 +1024,8 @@ function build(view, ctx) {
       savingSampling = id;
       syncBusy();
       try {
-        const out = await api('PATCH', `/api/chats/${id}`, { sampling: value });
-        if (chat?.chat.id === id) chat.chat.sampling = out.sampling;
+        const out = await api('PATCH', `/api/chats/${id}`, { sampling: value, ...(chat.chat.effort ? { effort: null } : {}) });
+        if (chat?.chat.id === id) Object.assign(chat.chat, { sampling: out.sampling, effort: out.effort });
       } finally {
         savingSampling = null;
         if (alive) syncBusy();
@@ -1346,6 +1372,7 @@ function build(view, ctx) {
       if (!dialog.open || !alive) return;
       body.replaceChildren(...messages.map((message) => el('article', { class: 'block' },
         el('h3', {}, message.role === 'user' ? tr("Пользователь") : tr("Ассистент")),
+        message.skill ? el('strong', {}, message.skill) : null,
         el('div', { class: 'md' }, renderMarkdown(message.content)))));
     } catch (err) {
       if (dialog.open && alive) body.replaceChildren(el('p', { class: 'error', role: 'status' }, words(err)));

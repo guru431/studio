@@ -67,7 +67,13 @@ def test_fork_copies_history_before_the_message_and_shares_files(studio, caplog)
     first, answer, second, _ = messages(studio, cid)
     before = count_chats()
 
+    import hashlib
+    digest = hashlib.sha256("Срок оплаты — десять дней.".encode()).hexdigest()
+    step = {"kind": "knowledge", "hits": [{"doc": "notes.txt", "n": 1, "id": f"attachment:{doc['id']}:{digest}"}]}
+    state.DB.execute("UPDATE messages SET tools = ? WHERE id = ?", (json.dumps([step]), answer["id"]))
+    stats = studio.c.get("/api/chats/stats").json()
     out = fork(studio, cid, second["id"])
+    assert studio.c.get("/api/chats/stats").json() == stats
     assert out["text"] == "Второй вопрос" and count_chats() == before + 1
     new = out["chat_id"]
     copy = messages(studio, new)
@@ -76,6 +82,8 @@ def test_fork_copies_history_before_the_message_and_shares_files(studio, caplog)
     assert {m["id"] for m in copy}.isdisjoint({first["id"], answer["id"]}) and "variants" not in copy[1]
     assert [(a["name"], a["media_id"]) for a in copy[0]["attachments"]] == [
         ("notes.txt", doc["media_id"]), ("p.png", pic["media_id"])]
+    for dlg, msg in [(cid, answer["id"]), (new, copy[1]["id"])]:
+        assert studio.c.get(f"/api/chats/{dlg}/messages/{msg}/sources/0/0").json()["text"] == "Срок оплаты — десять дней."
     assert {a["id"] for a in copy[0]["attachments"]}.isdisjoint({doc["id"], pic["id"]})
     assert [view(studio, new)[k] for k in KEEP] == [view(studio, cid)[k] for k in KEEP]
     assert view(studio, new)["role"] is not None and view(studio, new)["thinking"] is True

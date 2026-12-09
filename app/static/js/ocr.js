@@ -774,8 +774,10 @@ function build(view, ctx) {
       error.textContent = words((detail && detail.message) || (xhr.status ? tr("Ошибка сервера ({0})", xhr.status) : tr("Нет связи с сервером")));
     });
     xhr.send(form);
+    return true;
   }
 
+  input.acceptSharedFiles = files => !input.disabled && send(files);
   input.addEventListener('change', () => {
     const files = [...input.files];
     input.value = '';

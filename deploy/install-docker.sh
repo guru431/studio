@@ -13,6 +13,7 @@ for arg in "$@"; do
     case "$arg" in
         --revision=*) REVISION=${arg#*=} ;;
         --secret-stdin) SECRET=1 ;;
+        --init-secret-stdin) SECRET=init ;;
         --admin-stdin) CREATE_ADMIN=1 ;;
         --prepare-only) PREPARE=1 ;;
         --refresh-base) REFRESH_BASE=1 ;;
@@ -41,8 +42,17 @@ case "$(findmnt -n -o FSTYPE -T /var/lib)" in
     cifs|nfs|nfs4) echo 'studio: SQLite requires local storage' >&2; exit 1 ;;
 esac
 install -d -m 0700 /etc/studio
-if [ "$SECRET" = 1 ]; then
+if [ "$SECRET" != 0 ]; then
     IFS= read -r line
+    if [ "$SECRET" = init ] && [ -e /etc/studio/studio.env ]; then
+        if grep -Eq '^[[:space:]]*(export[[:space:]]+)?STUDIO_DATA_KEY[[:space:]]*=' /etc/studio/studio.env; then
+            SECRET=0
+        elif [ "$?" != 1 ]; then
+            exit 1
+        fi
+    fi
+fi
+if [ "$SECRET" != 0 ]; then
     [[ $line =~ ^STUDIO_DATA_KEY=[A-Za-z0-9_-]{43}=$ ]] || {
         echo 'studio: invalid data key' >&2; exit 1;
     }

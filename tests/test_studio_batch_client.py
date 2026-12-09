@@ -250,7 +250,7 @@ def test_resume_skips_recorded_pairs_with_the_file_in_place(runner, images, tmp_
             f"2-1\tgone.png\t1\tportrait\t{IMAGE_MODEL}\tsecond",      # файла нет — заново
             f"2-1\tb.png\t1\tsquare\t{IMAGE_MODEL}\tsecond",           # другой размер — заново
             f"3-1\tc.png\t1\tportrait\t{IMAGE_MODEL}\tfirst"]          # «first» второй раз: «First» — другой промпт
-    (out / "manifest.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    (out / "manifest.tsv").write_text("\n".join(rows), encoding="utf-8")
 
     text = run_script(runner, images, "-PromptsFile", str(prompts), "-Seed", "5", "-KeepCard", "-OutDir", str(out),
                       "-Resume")
@@ -416,3 +416,24 @@ def test_fully_failed_run_exits_with_failure(runner, images, tmp_path):
     text = run_script(runner, images, "-PromptsFile", str(prompts), "-KeepCard", "-OutDir", str(out), code=3)
 
     assert "0 готово, 1 не вышло" in text and not list(out.glob("*.png"))
+
+
+@pytest.mark.integration
+def test_parallel_clients_upgrade_one_old_manifest_without_losing_rows(images, tmp_path):
+    if not (shutil.which("powershell") or shutil.which("pwsh")):
+        pytest.skip("PowerShell unavailable")
+    from concurrent.futures import ThreadPoolExecutor
+    output = tmp_path / "out"
+    output.mkdir()
+    manifest = output / "manifest.tsv"
+    manifest.write_text("n\tfile\tseed\tsize\tmodel\tprompt\n1-1\told.png\t1\tportrait\tm\toriginal", encoding="utf-8")
+    gate = threading.Barrier(2)
+    def generate(runner):
+        prompts = tmp_path / (runner + ".txt")
+        prompts.write_text(runner, encoding="utf-8")
+        gate.wait(5)
+        return run_script(runner, images, "-PromptsFile", str(prompts), "-OutDir", str(output), "-KeepCard")
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        list(workers.map(generate, ("ps", "py")))
+    with manifest.open(encoding="utf-8-sig", newline="") as stream:
+        assert sorted(row["prompt"] for row in csv.DictReader(stream, delimiter="\t")) == ["original", "ps", "py"]

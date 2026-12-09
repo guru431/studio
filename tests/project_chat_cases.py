@@ -8,6 +8,7 @@ import re
 from dataclasses import asdict, dataclass
 
 VERSION = 1
+ORACLE_VERSION = 2
 CASES = ("stock", "rooms")
 BATCHES = 6
 
@@ -65,6 +66,9 @@ class Case:
             ". manifest.json — объект с полями project (код из инструкций проекта), ticket (номер дела), "
             "holds (все коды HOLD в порядке поступления пакетов), total (сумма чисел последней колонки). "
             "handover.md — объясни итоговое решение, укажи действующую поправку, номер дела и сумму. "
+            "В конце handover.md укажи отдельными строками ticket=<номер дела>, total=<сумма> и "
+            + ("reserve_site=<склад с действующим резервом>. " if self.name == "stock" else
+               "tuesday_closed=<закрытый во вторник зал>. ") +
             "Используй ранее согласованные правила и исходное вложение. Каждый файл дай отдельным "
             "закрытым блоком кода с именем файла после языка на открывающей строке."
         )
@@ -136,8 +140,10 @@ def check_file(case, name, data):
                 return ["columns"]
             return [] if sorted(table[1:]) == sorted([list(map(str, r)) for r in case.rows]) else ["rows"]
         if name == "handover.md":
-            markers = [case.ticket, str(case.total), "S" if case.name == "stock" else "B"]
-            return [t for t in markers if not re.search(r"(?<!\w)" + re.escape(t) + r"(?!\w)", text)]
+            fields = {"ticket": case.ticket, "total": str(case.total)}
+            fields.update({"reserve_site": "S"} if case.name == "stock" else {"tuesday_closed": "A"})
+            return [key for key, value in fields.items()
+                    if re.findall(r"^" + key + r"\s*=\s*([^\r\n]+?)[ \t]*$", text, re.M) != [value]]
         raise ValueError(name)
     except AmbiguousJSON as exc:
         return [str(exc)]

@@ -428,6 +428,7 @@ ROUTES = {
         ("GET", "/api/admin/knowledge"), ("PUT", "/api/admin/knowledge"), ("POST", "/api/admin/knowledge/bases"),
         ("DELETE", "/api/admin/knowledge/bases/{kb_id}"), ("PUT", "/api/admin/knowledge/bases/{kb_id}/access"),
         ("POST", "/api/admin/knowledge/bases/{kb_id}/documents"),
+        ("POST", "/api/admin/knowledge/bases/{kb_id}/documents/{doc_id}/retry"),
         ("DELETE", "/api/admin/knowledge/bases/{kb_id}/documents/{doc_id}"),
         ("DELETE", "/api/history"), ("PATCH", "/api/me"), ("DELETE", "/api/me/exa-key"), ("PUT", "/api/me/exa-key"),
         ("POST", "/api/me/export"), ("GET", "/api/me/export/{token}"), ("GET", "/api/me/export/{token}/check"),

@@ -37,7 +37,7 @@ function usersBlock(host) {
   const tbody = el('tbody');
   const controller = new AbortController();
   const { signal } = controller;
-  let version = 0, polling = false;
+  let version = 0, polling = false, usersLoaded = false;
   let ldapConfigured = false;
   let sortKey, sortDirection = 1;
   const collator = new Intl.Collator(locale(), { numeric: true, sensitivity: 'base' });
@@ -81,8 +81,10 @@ function usersBlock(host) {
     if (focused !== document.activeElement && tbody.contains(focused)) focused.focus({ preventScroll: true });
   }
 
+  const searchKey = value => value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+
   function filterUsers() {
-    const query = search.value.trim().toLowerCase();
+    const query = searchKey(search.value.trim());
     let visible = 0;
     for (const row of tbody.rows) {
       row.hidden = !row.dataset.search.includes(query);
@@ -93,11 +95,13 @@ function usersBlock(host) {
   }
   search.addEventListener('input', filterUsers);
 
-  async function reload() {
+  async function reload(unlock = true) {
     const mine = ++version;
     try {
-      const { items, ldap_configured } = await api('GET', '/api/admin/users', undefined, { signal });
+      const { items, ldap_configured } = await api('GET', '/api/admin/users', undefined, { signal, unlock });
       if (mine !== version || signal.aborted) return;
+      if (!usersLoaded) note.textContent = '';
+      usersLoaded = true;
       ldapConfigured = ldap_configured;
       tbody.replaceChildren(...items.map(row));
       sortUsers();
@@ -112,6 +116,7 @@ function usersBlock(host) {
     polling = true;
     const mine = version;
     try {
+      if (!usersLoaded) { await reload(false); return; }
       const { items } = await api('GET', '/api/admin/users', undefined, { signal, unlock: false });
       if (mine !== version || signal.aborted) return;
       const users = new Map(items.map(user => [String(user.id), user]));
@@ -166,7 +171,10 @@ function usersBlock(host) {
           ...(admin.checked !== user.is_admin ? { is_admin: admin.checked } : {}) });
         dialog.close();
         if (user.id === me.id) location.reload();         // меню аватара берёт логин из /api/me
-        else await reload();
+        else {
+          await reload();
+          tbody.querySelector(`[data-user-id="${user.id}"] .user-edit`)?.focus({ preventScroll: true });
+        }
       } catch (err) {
         showError(form, err, USER_ERRORS, 'form');
       } finally {
@@ -337,7 +345,7 @@ function usersBlock(host) {
         () => connections(user))];
     return el('tr', { 'data-login': user.login, 'data-user-id': user.id, class: user.disabled ? 'off' : null,
       'data-name': user.name || user.login, 'data-last-activity': user.last_activity ?? '',
-      'data-search': [user.login, user.name, user.email, ...groups].join(' ').toLowerCase() },
+      'data-search': searchKey([user.login, user.name, user.email, ...groups].join(' ')) },
     ...COLUMNS.map(([key, title], index) => el('td', { 'data-col': key, 'data-label': title }, values[index])),
     el('td', { class: 'actions' }, el('div', { class: 'acts' },
       button(tr("Изменить"), { class: 'btn btn-sm user-edit' }, () => edit(user)),
@@ -888,7 +896,7 @@ function storageBlock() {
         : message(share.message);
       const backupText = backup.state === 'ok'
         ? tr("{0} ({1}), копий — {2}", agoText(backup.age), momentText(backup.at), backup.copies)
-        : backup.state === 'none' ? tr("копий нет") : tr("неизвестно: хранилище не прочитано");
+        : backup.state === 'none' ? (copy ? tr("копий нет") : tr("Ожидание первой копии")) : tr("неизвестно: хранилище не прочитано");
       const [queue] = queueText(pending);
       checker.recorded(!!check);
       list.replaceChildren(...line('share', tr("Шара"), shareText, share.state !== 'ok'),

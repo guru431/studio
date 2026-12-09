@@ -66,7 +66,7 @@ import chat_list
 import chat_parts
 import chat_pending
 import chat_projects
-from chat_sampling import SamplingParams
+from chat_sampling import ReportedParams, SamplingParams, reported as reported_parameters
 import chat_skills
 import chat_system
 import chat_tables
@@ -376,6 +376,7 @@ class AnswerIn(BaseModel):
     status: Literal["done", "stopped", "error"]
     error: str | None = Field(None, max_length=ERROR_MAX)    # слова ошибки (`status` error), как `messages.error`
     # токены и время ответа, что страница прочитала сама (решение 19 спеки 2026-11-25)
+    applied_parameters: ReportedParams | None = None
     usage: UsageIn | None = None
     gen_ms: int | None = Field(None, strict=True, ge=0, le=MS_MAX)
     total_ms: int | None = Field(None, strict=True, ge=0, le=MS_MAX)
@@ -393,6 +394,7 @@ def _gone(what: str = "такого диалога нет") -> HTTPException:
 
 def _chat_row(user_id: int, chat_id: str):
     """Свой диалог не из корзины (`deleted`), иначе 404."""
+    chat_projects.expire(clock.NOW())
     row = state.DB.execute("SELECT * FROM chats WHERE id = ? AND user_id = ? AND deleted IS NULL",
                            (chat_id, user_id)).fetchone()
     if row is None:
@@ -555,15 +557,23 @@ def _thinking_mode(conn, model):
 
 def reasoning_options(conn, model, row, tool=None):
     enabled = bool(row["thinking"])
+    override = json.loads(row["sampling"] or "{}").get("reasoning_effort")
+    level = override if override is not None else row["effort"]
     if conn is None:
-        params = {"reasoning_effort": row["effort"]}
+        params = {"reasoning_effort": level}
         if mcp_sections.chat_controls(tool)["thinking_ok"]:
             return enabled, params | {"thinking": enabled}
         return None, params
     mode = _thinking_mode(conn, model)
     if mode:
-        return enabled, profiles.thinking_params(mode, enabled, row["effort"])
-    return None, profiles.effort_params(conn, row["effort"])
+        params = profiles.thinking_params(mode, enabled, level)
+        if enabled and override and mode == "template":
+            params["reasoning_effort"] = override
+        return enabled, params
+    params = profiles.effort_params(conn, level)
+    if override and not params:
+        params["reasoning_effort"] = override
+    return None, params
 
 
 def _chat_pair(user_id: int, conn_id: "int | None", model: "str | None") -> tuple[Connection, str]:
@@ -663,6 +673,8 @@ def _message_out(row, atts: list, views: dict | None = None, pending: dict | Non
            "gen_ms": row["gen_ms"], "total_ms": row["total_ms"]}
     if row["status"] == "streaming":                 # продолжение после паузы: в строке — числа части до паузы
         out["usage"] = out["gen_ms"] = out["total_ms"] = None
+    if row["applied_parameters"]:
+        out["applied_parameters"] = json.loads(row["applied_parameters"])
     out["skill"] = chat_skills.view(row)          # навык в начале сообщения {name, chars, parts} или None
     if pending and row["id"] in pending:
         out["pending"] = pending[row["id"]]
@@ -715,13 +727,14 @@ def _sane_strings(obj: dict) -> dict:
 
 def _finish(message_id: str, chat_id: str, content: str, status: str, reasoning: "str | None" = None,
             reasoning_sec: "float | None" = None, error: "str | None" = None, *, usage: "dict | None" = None,
-            gen_ms: "int | None" = None, total_ms: "int | None" = None) -> bool:
+            gen_ms: "int | None" = None, total_ms: "int | None" = None, applied_parameters=None) -> bool:
     """Итог идущего ответа (`error` — причина отказа словами; `usage`, `gen_ms`, `total_ms` — токены и время ответа,
     `StreamTask.metrics`); False — он уже сохранён (или удалён)."""
     done = state.DB.execute("UPDATE messages SET content = ?, status = ?, reasoning = ?, reasoning_sec = ?, error = ?,"
-                            " usage = ?, gen_ms = ?, total_ms = ? WHERE id = ? AND status = 'streaming'",
+                            " usage = ?, gen_ms = ?, total_ms = ?, applied_parameters = ? WHERE id = ? AND status = 'streaming'",
                             (content, status, reasoning, reasoning_sec, error,
-                             json.dumps(usage) if usage else None, gen_ms, total_ms, message_id)).rowcount == 1
+                             json.dumps(usage) if usage else None, gen_ms, total_ms, json.dumps(applied_parameters) if applied_parameters else None,
+                             message_id)).rowcount == 1
     if done:
         state.DB.execute("UPDATE chats SET updated = ? WHERE id = ?", (clock.NOW(), chat_id))
     return done
@@ -1477,6 +1490,7 @@ class StreamTask:
     recovery: str | None = None
     compacted: bool = False
     #: токены ответа `{in, out, cached, reasoning}` — сумма по кругам с инструментами (служебные круги не входят)
+    applied_parameters: dict = field(default_factory=dict)
     usage: dict = field(default_factory=dict)
     reported_tokens: int | None = None  # накопленный расход вместе с текущим кругом (событие SSE `usage`)
     gen_sec: float | None = None     # время генерации: по кругам от первого фрагмента до конца потока; не было — None
@@ -1494,7 +1508,8 @@ class StreamTask:
 
     def metrics(self) -> dict:
         """Токены и время ответа — для `_finish` и события `done`."""
-        return {"usage": self.usage or None,
+        return {**({"applied_parameters": self.applied_parameters} if self.applied_parameters else {}),
+                "usage": self.usage or None,
                 "gen_ms": None if self.gen_sec is None else round(self.gen_sec * 1000),
                 "total_ms": self.spent_ms + round((clock.NOW() - self.began) * 1000)}
 
@@ -1796,6 +1811,8 @@ class StreamTask:
                         if isinstance(words, str) and words.lower().startswith("litellm.apiconnectionerror"):
                             return upstream.DEPLOYMENT_DOWN, None, [], text
                         return f"модель прервала ответ: {str(words)[:300]}", None, [], text
+                    if not silent and "applied_parameters" in chunk:
+                        self.applied_parameters.update(reported_parameters(chunk["applied_parameters"]))
                     if isinstance(chunk.get("usage"), dict):    # vLLM — отдельным куском, иные шлюзы — в каждом
                         usage = {**usage, **_usage_of(chunk["usage"])}
                         if not silent:
@@ -2333,6 +2350,7 @@ class StreamTask:
         text = _sane(text)
         if not silent:
             self.gen_sec = (self.gen_sec or 0.0) + max(0.0, clock.NOW() - started)
+            self.applied_parameters.update(reported_parameters(reply.get("applied_parameters")))
             spent = _usage_of(usage)
             self._report_tokens(spent)
             for key, value in spent.items():
@@ -2849,6 +2867,22 @@ async def list_chats(request: Request):
     return {"items": [(_chat_out(row) | marks[row["id"]] if row["id"] in marks else
                        {key: row[key] for key in ("id", "title", "updated", "project_id")} | {"readonly": True})
                       | {"last_message_at": row["last_message_at"]} for row in rows]}
+
+
+class ModelParametersIn(BaseModel):
+    connection_id: int
+    model: str = Field(min_length=1, max_length=MODEL_MAX)
+
+
+@router.post("/chats/model-parameters")
+async def model_parameters(body: ModelParametersIn, request: Request):
+    uid = request.state.user.id
+    conn, model = _chat_pair(uid, body.connection_id, body.model)
+    items = await connections.fetch_models(conn)
+    auth.recheck(request)
+    _chat_pair(uid, body.connection_id, body.model)
+    wire = model_options.api_id(conn, "chat", model)
+    return next((item.get("parameters", {}) for item in items if item["id"] == wire), {})
 
 
 @router.post("/chats", status_code=201)
@@ -4085,7 +4119,7 @@ async def create_mcp_turn(uid, row, body, request):
         raise
     sampling = json.loads(row["sampling"] or "{}")
     thinking, reasoning = reasoning_options(None, model, row, model_tool)
-    params = sampling | reasoning
+    params = {**sampling, **{key: value for key, value in reasoning.items() if value is not None}}
     task = StreamTask(user_id=uid, chat_id=chat_id, message_id=answer_id, conn=None, model=model, messages=messages,
                       mcp_model_sid=sid, mcp_model_target=endpoint[2:], mcp_model_tool=model_tool, user_message_id=user_mid,
                       limit=limit,
@@ -4178,7 +4212,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         system = chat_system.base(uid, profiled, _role(uid, fresh["role_id"]), fresh["project_id"])
         params = profiles.request_params(profiled, model) if profiled is not None else {}
         sampling = {} if conn.cleaner else json.loads(fresh["sampling"] or "{}")
-        params |= sampling
+        params.update({k: v for k, v in sampling.items() if k != "reasoning_effort"})
         thinking, reasoning = reasoning_options(conn, model, fresh)
         params |= reasoning
         kinds = (web.tools_for(conn)
@@ -4330,7 +4364,8 @@ async def put_answer(chat_id: str, message_id: str, body: AnswerIn, request: Req
     finished = await _finish_answer(request.state.user.id, message_id, chat_id, body.content, body.status, error=error,
                                     guard=lambda: auth.recheck(request),
                                     usage=body.usage.model_dump(by_alias=True, exclude_none=True) if body.usage else None,
-                                    gen_ms=body.gen_ms, total_ms=body.total_ms)
+                                    gen_ms=body.gen_ms, total_ms=body.total_ms,
+                                    applied_parameters=body.applied_parameters.model_dump(exclude_none=True) if body.applied_parameters else None)
     if not finished:
         # A concurrent retry may have committed the same answer while the files were being written.
         saved = state.DB.execute("SELECT role, status, via, content FROM messages WHERE id = ? AND chat_id = ?",

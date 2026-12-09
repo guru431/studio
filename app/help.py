@@ -68,12 +68,12 @@ def guide() -> str:
         raise mcp.refused(NOT_FOUND, "not_found", 404) from None
 
 
-@lru_cache(maxsize=1)
-def _topics(_stamp) -> list[dict]:
+@lru_cache(maxsize=2)
+def _topics(_stamp, path) -> list[dict]:
     """Короткие статьи приложения. Идентификатор темы в заголовке задаёт постоянный адрес статьи."""
     topics, lines = [], []
     group = ""
-    for line in TOPIC_GUIDE.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         heading = TOPIC.fullmatch(line)
         if line.startswith("# ") or heading:
             if lines and topics:
@@ -145,9 +145,12 @@ async def studio_guide():
 
 
 @router.get("/topics")
-async def topics():
+async def topics(lang: str = "ru"):
+    path = TOPIC_GUIDE.with_name("help-guide.en.md") if lang == "en" else TOPIC_GUIDE
+    if not path.is_file():
+        path = TOPIC_GUIDE
     try:
-        return {"topics": _topics(TOPIC_GUIDE.stat().st_mtime_ns)}
+        return {"lang": "en" if path.name.endswith(".en.md") else "ru", "topics": _topics(path.stat().st_mtime_ns, path)}
     except OSError:
         raise mcp.refused(NOT_FOUND, "not_found", 404) from None
 

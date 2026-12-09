@@ -32,8 +32,17 @@ def test_session_changes_compare_saved_revisions_and_keep_file_links(studio):
     assert newest["saved_to_project"] is True and newest["name"] == "notes (2).txt"
     base = f"/api/chats/{cid}/changes"
     assert studio.c.get(base).json()["items"] == [{"name": "notes.txt", "media_id": newest["media_id"], "versions": 2}]
-    change = studio.c.get(f"{base}/{newest['media_id']}").json()["change"]
+    response = studio.c.get(f"{base}/{newest['media_id']}").json()
+    assert len(response["revisions"]) == 2 and response["revisions"][-1]["message_id"] == messages(studio, cid)[-1]["id"]
+    change = response["change"]
     assert change == {"path": "notes.txt", "before": "first version\n", "after": "second version\n", "whole": True}
+    studio.gw.chat_script = [["```text notes.txt\nthird version\n```"]]
+    sse(turn(studio, cid, "Ещё одна правка"))
+    last = messages(studio, cid)[-1]["attachments"][0]["media_id"]
+    assert studio.c.get(f"{base}/{last}").json()["change"]["before"] == "second version\n"
+    pair = {"before": response["revisions"][0]["media_id"], "after": last}
+    assert studio.c.get(f"{base}/{last}", params=pair).json()["change"]["before"] == "first version\n"
+    assert studio.c.get(f"{base}/{last}", params={"before": "foreign"}).status_code == 404
 
 
 def test_stats_group_answers_by_account_day_and_model(studio):

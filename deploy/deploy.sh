@@ -88,7 +88,6 @@ PYTHON=${STUDIO_PYTHON:-$D/.venv/bin/python}
 if [ ! -x "$PYTHON" ]; then PYTHON=$D/.venv/Scripts/python.exe; fi
 [ -x "$PYTHON" ] || die "нет Python среды проекта; задайте STUDIO_PYTHON"
 # Validate the profile before building an installer or contacting the host.
-"$PYTHON" "$D/deploy/render-profile.py" --check
 md2pdf_expected=$(git -C "$D" show "$REV:deploy/md2pdf.sha256" | tr -d '\r\n')
 md2pdf_actual=$(git -C "$D" show "$REV:deploy/md2pdf.py" | sha256sum | cut -d' ' -f1) \
     || die "нет deploy/md2pdf.py в HEAD студии"
@@ -110,6 +109,8 @@ cleanup() {
     if [ "$uploaded" = 1 ]; then "${SSH[@]}" "sudo rm -rf $IN" || true; fi
 }
 trap cleanup EXIT
+git -C "$D" show "$REV:deploy/render-profile.py" > "$package/render-profile.py"
+"$PYTHON" "$package/render-profile.py" --check
 git -C "$D" show "$REV:deploy/build-agent-bundle.py" > "$package/build-agent-bundle.py"
 "$PYTHON" "$package/build-agent-bundle.py" "$D" "$REV" "$package"
 
@@ -118,7 +119,7 @@ echo "==> код ${REV:0:7} → $HOST:$R"
 "${SSH[@]}" "sudo install -d -m 0755 $R && sudo mkdir -m 0700 $IN"
 uploaded=1
 git -C "$D" -c core.autocrlf=false archive --format=tar "$REV" "${PARTS[@]}" \
-    | "$PYTHON" "$D/deploy/render-profile.py" \
+    | "$PYTHON" "$package/render-profile.py" \
     | "${SSH[@]}" "sudo tar -xf - -C $IN"
 echo "==> мост ${REV:0:7} → ZIP и установщик EXE"
 "${SSH[@]}" "sudo install -d -m 0755 $IN/agent"
@@ -139,8 +140,12 @@ for file in studio-agent.zip studio-agent-setup.exe studio-agent-setup.pkg studi
     "${SSH[@]}" "sudo sh -c 'cat > $IN/agent/$file'" < "$package/$file"
 done
 
-if [ "$NEW_SECRET" = 0 ] && ! "${SSH[@]}" "sudo grep -qs '^STUDIO_DATA_KEY=' /etc/studio/studio.env"; then
-    NEW_SECRET=1        # первая установка или studio.env прежней студии (подпись сессии)
+if [ "$NEW_SECRET" = 0 ]; then
+    # A transport, sudo or read error must never select key initialization.
+    key_state=$("${SSH[@]}" "sudo -n bash -c 'if [ ! -e /etc/studio/studio.env ]; then echo absent;
+        elif grep -Eq \"^[[:space:]]*(export[[:space:]]+)?STUDIO_DATA_KEY[[:space:]]*=\" /etc/studio/studio.env; then echo present;
+        elif [ \$? -eq 1 ]; then echo absent; else exit 1; fi'") || die "не удалось проверить ключ данных на хосте"
+    case "$key_state" in present) ;; absent) NEW_SECRET=init ;; *) die "неизвестный результат проверки ключа" ;; esac
 fi
 args=("--revision=$REV")
 installer=install.sh
@@ -151,6 +156,8 @@ if [ "$RUNTIME" = docker ]; then
 fi
 if [ "$NEW_SECRET" = 1 ]; then
     args+=(--secret-stdin)
+elif [ "$NEW_SECRET" = init ]; then
+    args+=(--init-secret-stdin)
     echo "==> ключ данных из vault (STUDIO_DATA_KEY)"
 fi
 if [ "$CREATE_ADMIN" = 1 ]; then
@@ -159,7 +166,7 @@ if [ "$CREATE_ADMIN" = 1 ]; then
 fi
 # Порядок строк — порядок флагов install.sh: первая — ключ данных, остальные — администратору.
 {
-    if [ "$NEW_SECRET" = 1 ]; then
+    if [ "$NEW_SECRET" != 0 ]; then
         grep -m1 '^STUDIO_DATA_KEY=' "$VAULT" || die "нет STUDIO_DATA_KEY в $VAULT"
     fi
     if [ "$CREATE_ADMIN" = 1 ]; then
@@ -182,7 +189,7 @@ if [ "$RUNTIME" = docker ]; then
     git -C "$D" show "$REV:deploy/install-proxy.sh" \
         | "${PROXY_SSH[@]}" "sudo sh -c 'umask 077; cat > /etc/studio/install-proxy.sh'"
     git -C "$D" -c core.autocrlf=false archive --format=tar "$REV" deploy/apache-vhost.conf \
-        | "$PYTHON" "$D/deploy/render-profile.py" \
+        | "$PYTHON" "$package/render-profile.py" \
         | tar -xOf - deploy/apache-vhost.conf \
         | "${PROXY_SSH[@]}" "sudo bash /etc/studio/install-proxy.sh $STUDIO_PROXY_VHOST"
     if [ "${STUDIO_MANAGED_HTTPS:-0}" = 1 ]; then

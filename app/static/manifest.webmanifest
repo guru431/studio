@@ -27,7 +27,7 @@
     }
   },
   "shortcuts": [
-    {"name": "Новый чат", "url": "/#/chat", "icons": [{"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"}]},
+    {"name": "Новый чат", "url": "/#/chat?new=1", "icons": [{"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"}]},
     {"name": "Поиск", "url": "/#/search", "icons": [{"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"}]},
     {"name": "Агенты", "url": "/#/code", "icons": [{"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"}]}
   ]

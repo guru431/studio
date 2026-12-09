@@ -1,4 +1,4 @@
-import { tr } from './i18n.js';
+import { language, tr } from './i18n.js';
 import { api } from './api.js';
 import { icon } from './icons.js';
 import { renderMarkdown } from './markdown.js';
@@ -102,8 +102,9 @@ export function mount(view, ctx) {
     }
   });
 
-  api('GET', '/api/help/topics', undefined, { signal }).then((found) => {
+  api('GET', language() === 'en' ? '/api/help/topics?lang=en' : '/api/help/topics', undefined, { signal }).then((found) => {
     if (signal.aborted) return;
+    article.lang = toc.lang = found.lang || 'ru';
     topics = found.topics.filter((topic) => topic.id !== 'admin' || ctx.me.is_admin);
     if (!topics.length) { status.textContent = tr("Руководство не найдено"); return; }
     renderMenu();

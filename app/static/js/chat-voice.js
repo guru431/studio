@@ -217,7 +217,7 @@ export function startConversation(chat) {
 
   /** Ход с текстом фразы; ответ — по предложениям в озвучку и воспроизведение по порядку. */
   async function answer(text) {
-    let spoken = 0;
+    let voiced = '';
     let rewritten = false;
     let fetching = Promise.resolve();
     let speaking = Promise.resolve();
@@ -233,11 +233,17 @@ export function startConversation(chat) {
       if (stopped) return;
       rewritten ||= replaced;
       if (rewritten && !final) return;      // Cleaner может переписать любую уже полученную часть
-      const rest = withoutCode(content).slice(spoken);
+      const plain = withoutCode(content);
+      if (rewritten && !plain.startsWith(voiced)) {
+        let common = 0;
+        while (common < voiced.length && voiced[common] === plain[common]) common++;
+        voiced = plain.slice(0, lastBoundary(plain.slice(0, common)));
+      }
+      const rest = plain.slice(voiced.length);
       const cut = final ? rest.length : lastBoundary(rest);
       if (!cut) return;
       for (const sentence of sentences(rest.slice(0, cut))) enqueue(sentence);
-      spoken += cut;
+      voiced += rest.slice(0, cut);
     };
     const status = await chat.send(text, update);
     if (status === false) {

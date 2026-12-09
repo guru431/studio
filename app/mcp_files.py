@@ -572,13 +572,13 @@ async def upload_media(chat_id: str, request: Request):
         auth.recheck(request)                        # сессию закрыли, пока шла загрузка
         operations.check(uid)
         chat._chat_row(uid, chat_id)                 # диалог удалили, пока шла загрузка
-    except HTTPException:
+        size = state.DB.execute("SELECT size FROM media WHERE id = ?", (media_id,)).fetchone()[0]
+        item_id, now = uuid.uuid4().hex, clock.NOW()
+        state.DB.execute("INSERT INTO chat_media(id, chat_id, user_id, name, mime, size, media_id, created)"
+                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (item_id, chat_id, uid, name, mime, size, media_id, now))
+    except Exception:
         await media.delete_async(uid, media_id)
         raise
-    size = state.DB.execute("SELECT size FROM media WHERE id = ?", (media_id,)).fetchone()[0]
-    item_id, now = uuid.uuid4().hex, clock.NOW()
-    state.DB.execute("INSERT INTO chat_media(id, chat_id, user_id, name, mime, size, media_id, created)"
-                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (item_id, chat_id, uid, name, mime, size, media_id, now))
     log.info("чат %s: медиа диалога %s, %d байт", chat_id[:8], item_id[:8], size)
     return {"id": item_id, "name": name, "mime": mime, "size": size, "created": now}
 

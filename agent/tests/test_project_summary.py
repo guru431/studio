@@ -43,9 +43,10 @@ def test_code_bytes_counts_embedded_source_and_skips_rendered_and_reference_data
 
 def test_code_bytes_handles_component_code_and_windows_script_encoding(tmp_path):
     (tmp_path / "component.astro").write_bytes(b"---\r\nlet n = 1;\r\n---\r\n<p>page</p><script>go()</script>")
+    (tmp_path / "second.astro").write_bytes("---\nlet n = 1;\n---\n<p>page</p>".encode("utf-16"))
     (tmp_path / "task.ps1").write_bytes("'data:image/png;base64,QUJD'".encode("utf-16"))
     (tmp_path / "binary.js").write_bytes(b"\x00\xff")
-    assert project_summary.code_bytes(tmp_path) == len(b"let n = 1;\r\ngo()''")
+    assert project_summary.code_bytes(tmp_path) == len(b"let n = 1;\r\ngo()''let n = 1;\n")
 
 
 def test_code_bytes_skips_linked_directories(tmp_path):

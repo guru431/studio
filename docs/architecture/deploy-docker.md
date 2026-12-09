@@ -136,7 +136,7 @@ Studio. `STUDIO_URL` должен содержать IPv4-адрес локал�
 
 `bash deploy/deploy.sh --prepare-only` доставляет HEAD, собирает образ и проверяет Compose без запуска
 приложения и переключения Apache. Обычный `bash deploy/deploy.sh` собирает образ до смены релиза,
-переключает `current`, ожидает здоровье обоих контейнеров и обновляет vhost. Неудачный запуск возвращает
+переключает `current`, проверяет здоровье трёх сервисов (`web`, `ingress`, `media-worker`) и обновляет vhost. Неудачный запуск возвращает
 предыдущий образ; база остаётся актуальной. Прежний успешный релиз — `previous`, исходники — `releases/`.
 Одноразовый контейнер нового образа проверяет схему базы, даже если прежний `web` остановлен. Перед миграцией он
 сохраняет согласованный снимок в `backup/migrations/schema-<версия>-<время>-<id>.db` и проверяет его целостность.
@@ -372,7 +372,7 @@ sudo docker run --rm --network none --read-only --tmpfs /tmp:mode=1777,size=2g \
 
 1. Проверить копию, пока служба работает: `… exec -T web python /opt/studio/app/manage.py verify-backup
    /media/backup/studio-YYYYMMDD.db` (путь внутри контейнера; без пути — новейшая). До остановки службы
-   убедиться, что в JSON `ok=true` и `skipped=false`. При `skipped=true` взять образ Studio с поддержкой
+   убедиться, что в JSON `ok=true` и `skipped=false`. После миграции проверяются внешние ключи SQLite. Число нарушений указывается в `foreign_key_violations`. При `skipped=true` взять образ Studio с поддержкой
    версии схемы копии и повторить проверку. Ночной юнит при таком пропуске завершается с кодом 0.
 2. `sudo systemctl stop studio-backup.timer studio-docker.service`.
 3. Сохранить рабочую базу вместе с журналом: `sudo mkdir -m 0700 /var/lib/studio/before-restore-$(date +%Y%m%d)`

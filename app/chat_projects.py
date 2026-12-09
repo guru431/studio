@@ -5,6 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+import chat_skills
 import clock
 import memory
 import operations
@@ -267,9 +268,16 @@ async def read_dialog(pid: str, chat_id: str, request: Request):
                            " AND protected_used = 0", (chat_id, pid)).fetchone()
     if row is None:
         raise HTTPException(404, {"code": "gone", "message": "такого диалога нет"})
-    messages = state.DB.execute("SELECT role, content FROM messages WHERE chat_id = ? AND unchosen = 0"
+    messages = state.DB.execute("SELECT role, content, skill FROM messages WHERE chat_id = ? AND unchosen = 0"
                                 " AND (role = 'user' OR status IN ('done', 'stopped')) ORDER BY created, rowid", (chat_id,))
-    return {"title": row["title"], "messages": [dict(message) for message in messages]}
+    visible = []
+    for message in messages:
+        item = {"role": message["role"], "content": message["content"]}
+        if message["skill"]:
+            item["skill"] = chat_skills.title(message["skill"])
+            item["content"] = chat_skills.human(message) if item["skill"] else ""
+        visible.append(item)
+    return {"title": row["title"], "messages": visible}
 
 
 @router.get("/{pid}/memory")

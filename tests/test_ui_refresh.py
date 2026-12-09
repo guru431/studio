@@ -196,7 +196,7 @@ def test_refresh_updates_the_codex_picker_without_replacing_the_bridge(desktop_b
 
 
 @pytest.mark.parametrize("width,section,refuse", [(320, "code", False), (1280, "settings/appearance", True)])
-def test_refresh_claims_active_sessions_across_projects_and_computers(desktop_browser, live, width, section, refuse):
+def test_explicit_claim_transfers_active_sessions_across_projects_and_computers(desktop_browser, live, width, section, refuse):
     login = f"refresh-claim-{desktop_browser.browser_type.name}-{width}"
     live.add_user(login)
     first = FakeMachine({"alpha": {"chats": {CODE_CHAT_A: code_session("Claude")}},
@@ -253,7 +253,12 @@ def test_refresh_claims_active_sessions_across_projects_and_computers(desktop_br
                 address = f"#/{section}"
             page.locator("#refresh-app").click()
             page.wait_for_function(f"() => {READY}")
-            # A bridge request records the actual ownership transfer, including sessions never opened here.
+            assert not any(code_requests(machine, "claim") for machine in (first, second))
+            page.locator("#jobs").click()
+            page.locator("#jobs-claim").click()
+            picker = page.locator("#jobs-claim-dialog")
+            picker.get_by_role("button", name="Выбрать все").click()
+            picker.get_by_role("button", name="Продолжить здесь", exact=True).click()
             wait_for(lambda: sum(len(code_requests(machine, "claim")) for machine in (first, second)) == 3, 15)
             claims = [req for machine in (first, second) for req in code_requests(machine, "claim")]
             owners = {req["window"] for req in claims}
@@ -266,14 +271,19 @@ def test_refresh_claims_active_sessions_across_projects_and_computers(desktop_br
             assert page.evaluate("location.hash") == address
             if refuse:
                 assert first.running[CODE_CHAT_B]["owner"] == "a" * 32
-                page.locator("#refresh-status").wait_for()
-                page.locator("#refresh-app").click()
-                page.wait_for_function(f"() => {READY}")
-                wait_for(lambda: sum(len(code_requests(machine, "claim")) for machine in (first, second)) == 6, 15)
-                assert page.locator("#refresh-status").count() == 0
+                picker.get_by_role("status").filter(has_text="Перенесено: 2 из 3").wait_for()
+                picker.locator(".dialog-close").click()
+                page.locator("#jobs-claim").click()
+                picker.locator(f'input[data-agent="{aids[0]}"][value="{CODE_CHAT_B}"]').check()
+                picker.get_by_role("button", name="Продолжить здесь", exact=True).click()
+                wait_for(lambda: sum(len(code_requests(machine, "claim")) for machine in (first, second)) == 4, 15)
                 owners = {machine.running[chat]["owner"] for machine, chat, _, _ in runs}
                 assert len(owners) == 1 and owners != {"a" * 32}
+            picker.get_by_role("status").filter(has_text="Перенесено: 1 из 1" if refuse else "Перенесено: 3 из 3").wait_for()
+            picker.locator(".dialog-close").click()
+            page.locator("#jobs-close").click()
             if section == "code":
+                page.reload()
                 page.wait_for_function("() => document.querySelector('#code-session-notice')?.hidden"
                                        " && !document.querySelector('#code-send').disabled")
                 page.locator("#code-text").fill("Уточнение после обновления")
@@ -282,7 +292,7 @@ def test_refresh_claims_active_sessions_across_projects_and_computers(desktop_br
                 assert code_requests(first, "steer")[-1]["window"] in owners
             page.reload()
             page.wait_for_function(f"() => {READY}")
-            assert sum(len(code_requests(machine, "claim")) for machine in (first, second)) == (6 if refuse else 3)
+            assert sum(len(code_requests(machine, "claim")) for machine in (first, second)) == (4 if refuse else 3)
             assert not code_requests(locked, "claim") and not code_requests(locked, "open")
             assert locked.running[CODE_CHAT_A]["owner"] == "a" * 32
             assert not any(req["op"] in ("turn", "stop", "chat_fork")

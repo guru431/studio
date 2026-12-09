@@ -20,6 +20,7 @@ import { tr } from './i18n.js';
  *
  * pendingRecordings({ inactiveOnly }) → [{ id, started, seconds }] — записи в IndexedDB; с inactiveOnly — без идущих.
  * restore(id) → Blob, discard(id). Запись держит Web Lock до сохранения последнего куска. */
+import { me } from './api.js';
 import { holdMic } from './mic.js';
 
 export const CHUNK_MS = 10000;
@@ -31,6 +32,11 @@ const TICK_MS = 250;
 const BITS = 32000;
 const BUSY = tr("Микрофон занят: идёт запись встречи");
 const LOCK_PREFIX = 'studio-recording:';
+
+const volatile = new Map();
+document.addEventListener('studio-before-auto-refresh', event => {
+  if ([...volatile.values()].some(item => item.owner === me?.recording_owner)) event.preventDefault();
+});
 
 let current = null;              // идущая запись встречи студии
 let starting = false;            // браузер спрашивает разрешение
@@ -88,39 +94,60 @@ export function meeting() {
   return current;
 }
 
-/** Записи в IndexedDB, старые первыми; хранилище недоступно — пусто. */
+/** Незаконченные записи учётки на диске и в памяти, старые первыми. */
 export async function pendingRecordings({ inactiveOnly = false } = {}) {
+  if (me?.recording_owner == null) return [];
+  const items = new Map();
   try {
-    const store = (await openDb()).transaction('recordings').objectStore('recordings');
-    const all = await result(store.getAll());
+    const db = await openDb();
+    const all = await result(db.transaction('recordings').objectStore('recordings').getAll());
     const locks = inactiveOnly && navigator.locks
       ? new Set((await navigator.locks.query()).held.map(lock => lock.name)) : new Set();
-    return all.filter(({ id }) => !locks.has(LOCK_PREFIX + id))
-      .map(({ id, started, seconds }) => ({ id, started, seconds })).sort((a, b) => a.started - b.started);
-  } catch {
-    return [];
+    for (const meta of all) {
+      if (meta.owner !== me.recording_owner || locks.has(LOCK_PREFIX + meta.id)) continue;
+      const keys = await result(db.transaction('chunks').objectStore('chunks').getAllKeys(piecesOf(meta.id)));
+      const partial = keys.length !== meta.count || keys.some((key, i) => key[1] !== i);
+      items.set(meta.id, { id: meta.id, started: meta.started, seconds: meta.seconds, partial });
+    }
+  } catch { /* Memory-only recordings remain available. */ }
+  for (const { id, owner, started, seconds } of volatile.values()) {
+    if (owner === me.recording_owner) items.set(id, { id, started, seconds, partial: false });
   }
+  return [...items.values()].sort((a, b) => a.started - b.started);
 }
 
-/** Запись из IndexedDB одним Blob. */
-export function restore(id) {
+export function restore(id, allowPartial = false) {
   return useRecording(id, async () => {
+    const cached = volatile.get(id);
+    if (cached && cached.owner === me?.recording_owner) return cached.blob;
     const tx = (await openDb()).transaction(['chunks', 'recordings']);
-    const [meta, chunks] = await Promise.all([result(tx.objectStore('recordings').get(id)),
-      result(tx.objectStore('chunks').getAll(piecesOf(id)))]);
-    if (!meta || !chunks.length) throw new Error(tr("Запись не найдена на этом устройстве"));
-    return new Blob(chunks.map((chunk) => chunk.data), { type: meta.type });
+    const meta = await result(tx.objectStore('recordings').get(id));
+    if (!me?.recording_owner || meta?.owner !== me.recording_owner) throw new Error(tr("Запись не найдена на этом устройстве"));
+    const chunks = await result(tx.objectStore('chunks').getAll(piecesOf(id)));
+    if (!chunks.length) throw new Error(tr("Запись не найдена на этом устройстве"));
+    if (!allowPartial && (chunks.length !== meta.count || chunks.some((chunk, i) => chunk.n !== i))) {
+      throw new Error(tr("В записи отсутствуют фрагменты"));
+    }
+    return new Blob(chunks.map(chunk => chunk.data), { type: meta.type });
   });
 }
 
 export function discard(id) {
-  return useRecording(id, () => discardSaved(id));
+  return useRecording(id, () => discardSaved(id, me?.recording_owner));
 }
 
-async function discardSaved(id) {
-  const tx = (await openDb()).transaction(['chunks', 'recordings'], 'readwrite');
+async function discardSaved(id, owner) {
+  if (owner == null) return;
+  const cached = volatile.get(id);
+  if (cached?.owner === owner) volatile.delete(id);
+  let db;
+  try { db = await openDb(); } catch (err) { if (cached?.owner === owner) return; throw err; }
+  const tx = db.transaction(['chunks', 'recordings'], 'readwrite');
+  const records = tx.objectStore('recordings');
+  const meta = await result(records.get(id));
+  if (meta?.owner !== owner) return;
   tx.objectStore('chunks').delete(piecesOf(id));
-  tx.objectStore('recordings').delete(id);
+  records.delete(id);
   await finished(tx);
 }
 
@@ -128,6 +155,8 @@ export async function startMeeting({ onTick } = {}) {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
     throw new Error(tr("Браузер не умеет записывать звук"));
   }
+  const owner = me?.recording_owner;
+  if (owner == null) throw new Error(tr("Нужен вход"));
   if (current || starting) throw new Error(BUSY);
   let handle = null;
   let interrupted = false;       // шторка или блокировка — пока спрашивали разрешение
@@ -191,7 +220,7 @@ export async function startMeeting({ onTick } = {}) {
       const buffer = await data.arrayBuffer();
       const tx = (await openDb()).transaction(['chunks', 'recordings'], 'readwrite');
       tx.objectStore('chunks').put({ id, n: number, data: buffer });
-      tx.objectStore('recordings').put({ id, started, seconds: at, type: kind });
+      tx.objectStore('recordings').put({ id, owner, started, seconds: at, type: kind, count: number + 1 });
       await finished(tx);
       kept.delete(number);
     }).catch(() => { safe = false; });
@@ -253,7 +282,18 @@ export async function startMeeting({ onTick } = {}) {
       for (const track of stream.getTracks()) track.stop();
       release();
       await writing;
-      if (dropping) await discardSaved(id).catch(() => {});
+      if (dropping) await discardSaved(id, owner).catch(() => {});
+      else if (!safe) {
+        try {
+          const blob = await whole();
+          volatile.set(id, { id, owner, started, seconds: elapsed(), blob });
+        } catch { /* The surviving chunks are still on disk. */ }
+        try {
+          const tx = (await openDb()).transaction('recordings', 'readwrite');
+          tx.objectStore('recordings').put({ id, owner, started, seconds: elapsed(), type: kind, count: n });
+          await finished(tx);
+        } catch { /* Device storage may be unavailable. */ }
+      }
       if (!joining) await releaseRecording();
       if (current === handle) current = null;
       document.dispatchEvent(new CustomEvent('studio-meeting', { detail: null }));
@@ -289,7 +329,7 @@ export async function startMeeting({ onTick } = {}) {
       try {
         if (recorder.state !== 'inactive') recorder.stop();
         await stopped;
-        return await whole();
+        return volatile.get(id)?.blob ?? await whole();
       } finally {
         await releaseRecording();
       }

@@ -86,7 +86,7 @@ def test_manifest_shares_into_the_service_worker_and_offers_shortcuts():
     assert "const RECEIVED = 'studio-received';" in (STATIC / "js" / "share-target.js").read_text(encoding="utf-8")
     assert not [p.name for p in APP.glob("*.py") if '"/receive' in p.read_text(encoding="utf-8")]
     shortcuts = {s["url"]: s["name"] for s in m["shortcuts"]}
-    assert shortcuts == {"/#/chat": "Новый чат", "/#/search": "Поиск", "/#/code": names["code"]}
+    assert shortcuts == {"/#/chat?new=1": "Новый чат", "/#/search": "Поиск", "/#/code": names["code"]}
     for s in m["shortcuts"]:
         assert all((STATIC / i["src"].removeprefix("/static/")).is_file() for i in s["icons"])
 
@@ -147,8 +147,9 @@ def test_avatar_menu_is_a_disclosure_with_one_theme_choice():
     menu = menu[:menu.index("</div>\n<main")]
     assert 'role="menu' not in menu and 'aria-haspopup="menu"' not in index
     assert re.search(r'<button id="avatar"[^>]*aria-expanded="false"[^>]*aria-controls="menu"', index)
-    order = ['class="menu-who"', 'id="menu-theme-auto"', 'id="menu-theme-light"', 'id="menu-theme-dark"',
-             'id="theme-save-status"', 'href="#/settings"', 'id="menu-admin"', 'class="menu-sep"', 'id="menu-logout"']
+    order = ['class="menu-who"', 'href="#/settings"', 'id="menu-admin"', 'class="menu-sep"', 'id="menu-logout"',
+             'id="menu-theme-auto"', 'id="menu-theme-light"', 'id="menu-theme-dark"', 'id="theme-save-status"',
+             '<details id="menu-device">']
     assert [menu.index(mark) for mark in order] == sorted(menu.index(mark) for mark in order)
     assert "appearance-controls" not in menu and "theme-toggle" not in index and "theme-mode" not in index
     assert "menu.insertBefore" not in (STATIC / "js" / "mobile-navigation.js").read_text(encoding="utf-8")

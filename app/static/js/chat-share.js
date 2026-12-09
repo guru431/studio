@@ -170,7 +170,11 @@ export function shareDialog(host, endpoint, title = tr("Чат"), request = api,
   const broken = el('p', { class: 'error', id: 'chat-share-broken', hidden: true },
     tr("Ссылку больше не открыть: ключ данных студии сменили. Создайте новую или отключите эту."));
   const linkBox = el('div', {}, field(tr("Ссылка для чтения"), link, 'share-link'), el('div', { class: 'row' }, copy, native));
-  const output = el('div', { hidden: true }, linkBox, broken, info);
+  const published = el('p', { class: 'small' });
+  const summary = part => [tr("Сообщений: {0}", part.messages),
+    part.reasoning ? tr("С рассуждением") : tr("Без рассуждения"),
+    part.source ? tr("С исходным файлом") : '', ...part.files.map(f => f.name)].filter(Boolean).join(' · ');
+  const output = el('div', { hidden: true }, linkBox, broken, info, published);
   const save = button(tr("Создать ссылку"), { id: 'chat-share-create', type: 'submit', class: 'btn btn-accent', disabled: true });
   const refresh = button(tr("Обновить снимок"), { id: 'chat-share-refresh', class: 'btn', hidden: true });
   const revoke = button(tr("Отключить ссылку"), { id: 'chat-share-revoke', class: 'btn btn-danger', hidden: true });
@@ -199,6 +203,7 @@ export function shareDialog(host, endpoint, title = tr("Чат"), request = api,
     linkBox.hidden = out.enabled && !out.url;
     broken.hidden = !(out.enabled && !out.url);
     info.textContent = out.enabled ? facts(out) : '';
+    published.textContent = out.published ? tr("Опубликовано: {0}", summary(out.published)) : '';
     save.textContent = out.enabled ? tr("Создать новую ссылку") : tr("Создать ссылку");
   };
   const pending = (value) => {
@@ -252,7 +257,22 @@ export function shareDialog(host, endpoint, title = tr("Чат"), request = api,
     pending(true);
     error.textContent = '';
     try {
-      const out = await request('PUT', endpoint, options());
+      const selected = options();
+      const preview = await request('PUT', endpoint, { ...selected, preview: true });
+      if (!dialog.isConnected) return;
+      const names = (from, to) => from.files.filter(f => !to.files.some(g => g.file === f.file && g.name === f.name)).map(f => f.name);
+      const add = names(preview.proposed, preview.published), drop = names(preview.published, preview.proposed);
+      const yes = button(tr("Обновить снимок"), { class: 'btn btn-accent' });
+      const confirm = openDialog(host, { id: 'share-preview', title: tr("Обновить снимок"), actions: [yes],
+        body: [el('p', {}, tr("Опубликовано: {0}", summary(preview.published))),
+          el('p', {}, tr("После обновления: {0}", summary(preview.proposed))),
+          add.length ? el('p', {}, tr("Будут добавлены: {0}", add.join(', '))) : null,
+          drop.length ? el('p', {}, tr("Будут удалены: {0}", drop.join(', '))) : null] });
+      let accepted = false;
+      yes.onclick = () => { accepted = true; confirm.close(); };
+      await new Promise(resolve => confirm.addEventListener('close', resolve, { once: true }));
+      if (!accepted || !dialog.isConnected) return;
+      const out = await request('PUT', endpoint, { ...selected, expected_snapshot: preview.version });
       if (!dialog.isConnected) return;
       state(out);
       info.textContent = `${tr("Снимок обновлён")} · ${info.textContent}`;

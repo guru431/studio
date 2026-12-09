@@ -52,6 +52,7 @@ import stat
 import struct
 import sys
 import time
+from contextlib import contextmanager
 import urllib.error
 import urllib.request
 import uuid
@@ -272,6 +273,20 @@ def slug(text):
     return s or "prompt"
 
 
+@contextmanager
+def manifest_lock(path):
+    # Both clients lock the same byte, including across header replacement.
+    with path.with_suffix(".lock").open("a+b") as lock:
+        lock.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.lockf(lock, fcntl.LOCK_EX, 1)
+        yield
+
+
 def prepare_manifest(path):
     old = b"n\tfile\tseed\tsize\tmodel\tprompt"
     column = b"\trequest_sha256"
@@ -292,6 +307,9 @@ def prepare_manifest(path):
         with path.open("ab") as stream:
             if stream.tell() == bom:
                 stream.write(old + column + b"\n")
+    if len(raw) > bom and raw[-1:] not in (b"\r", b"\n") and raw[bom:] != old:
+        with path.open("ab") as stream:
+            stream.write(b"\n")
 
 
 def write_exclusively(path, content):
@@ -377,7 +395,8 @@ def run(args):
     out_dir = Path(args.out_dir or "studio-" + datetime.now().strftime("%Y%m%d-%H%M%S")).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest = out_dir / "manifest.tsv"
-    prepare_manifest(manifest)
+    with manifest_lock(manifest):
+        prepare_manifest(manifest)
 
     def fingerprint(prompt, variant):
         seed_key = "" if args.seed is None else str(args.seed + variant - 1)
@@ -387,7 +406,8 @@ def run(args):
     recorded = Counter()
     legacy = 0
     if args.resume or args.resume_exact:
-        rows = re.split(r"\r\n|\r|\n", manifest.read_text(encoding="utf-8-sig", errors="replace"))
+        with manifest_lock(manifest):
+            rows = re.split(r"\r\n|\r|\n", manifest.read_text(encoding="utf-8-sig", errors="replace"))
         for row in rows:
             c = row.split("\t")
             if len(c) < 6 or not re.fullmatch(r"[0-9]+-[0-9]+", c[0]):
@@ -470,7 +490,7 @@ def run(args):
                     seed_out = int(item["seed"]) if item.get("seed") is not None else seed
                     stem = f"{p:03d}-{k:02d}_{slug(prompt)}_s{seed_out}"
                     file = write_picture(out_dir, stem, picture)
-                    with open(manifest, "a", encoding="utf-8", newline="\n") as f:
+                    with manifest_lock(manifest), open(manifest, "a", encoding="utf-8", newline="\n") as f:
                         f.write(f"{p}-{k}\t{file}\t{seed_out}\t{args.size}\t{args.model}\t"
                                 f"{SEPARATORS.sub(' ', prompt)}\t{fingerprint(prompt, k)}\n")
                     done += 1

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 98
+VERSION = 99
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
 
@@ -1358,6 +1358,23 @@ CREATE TRIGGER chat_project_mcp_source_added AFTER INSERT ON chat_project_files 
 END;
 """
 SCHEMA += CHAT_PROJECT_ACCESS_98
+GENERATION_ORIGIN_99 = """ALTER TABLE messages ADD COLUMN generation_origin TEXT;
+ALTER TABLE messages ADD COLUMN applied_parameters TEXT;
+CREATE INDEX migration_fork_time ON messages(created, role);
+UPDATE messages AS copy SET generation_origin = (
+    SELECT CASE WHEN count(*) = 1 THEN min(original.id) END
+    FROM messages original JOIN chats source ON source.id = original.chat_id
+    JOIN chats branch ON branch.id = copy.chat_id AND branch.user_id = source.user_id
+    WHERE original.created = copy.created AND original.role = 'assistant' AND original.chat_id <> copy.chat_id
+      AND source.created <= original.created AND original.content = copy.content AND original.model IS copy.model
+      AND original.status = copy.status AND original.usage IS copy.usage AND original.gen_ms IS copy.gen_ms
+      AND original.total_ms IS copy.total_ms AND original.reasoning IS copy.reasoning AND original.tools IS copy.tools
+) WHERE copy.role = 'assistant' AND copy.created < (SELECT created FROM chats WHERE id = copy.chat_id);
+DROP INDEX migration_fork_time;
+UPDATE kb_documents SET state = 'error' WHERE chars > 0 AND
+    (SELECT count(*) FROM kb_chunks c WHERE c.doc_id = kb_documents.id)
+      <> 1 + (max(0, chars - 1500) + 1299) / 1300;"""
+SCHEMA += GENERATION_ORIGIN_99
 
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
@@ -1536,6 +1553,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     96: THINKING_DEFAULT_96 + ARTIFACT_NAMES_96,
     97: ROUTE_AND_FILE_VERSION_97,
     98: CHAT_PROJECT_ACCESS_98,
+    99: GENERATION_ORIGIN_99,
 }
 
 

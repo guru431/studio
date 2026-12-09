@@ -55,13 +55,13 @@ export function projectMembers(host, trigger, aid, project, onChange) {
     if (!data.items.length) list.append(el('li', { class: 'muted' }, tr("Доступ есть только у владельца")));
     onChange(data.items.length);
   }
-  async function change(action, message) {
+  async function change(action, message, clearLogin = false) {
     if (busy || !alive) return;
     pending(true);
     status.textContent = tr("Сохраняю…");
     try {
       await action();
-      login.value = '';
+      if (clearLogin) login.value = '';
       await load();
       if (alive) {
         status.textContent = message;
@@ -74,7 +74,7 @@ export function projectMembers(host, trigger, aid, project, onChange) {
     event.preventDefault();
     const value = login.value.trim();
     if (value) change(() => api('POST', url, { login: value, role: role.value, term: term.value || null }),
-      tr("Доступ предоставлен"));
+      tr("Доступ предоставлен"), true);
   });
   const detach = projectPopupTrigger(trigger, id, async () => {
     popup = openProjectPopup(host, trigger, { className: 'project-members', title: tr("Доступ · {0}", project.name),

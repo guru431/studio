@@ -38,7 +38,7 @@ function webResultPages(rows, output) {
     try {
       const data = JSON.parse(output);
       content = array(data?.content ?? data);
-    } catch { return; }
+    } catch { /* A plain text title can begin with a bracket. */ }
   }
   for (const item of content) {
     const text = string(item?.text);
