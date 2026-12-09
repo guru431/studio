@@ -40,7 +40,7 @@ def empty_cache():
     mcp_contracts.STATUS.clear()
 
 
-def contract_server(studio, *, experimental=CONTRACTS, resources=RESOURCES):
+def contract_server(studio, *, experimental=CONTRACTS, resources=RESOURCES, tools=("lookup",)):
     """Мок MCP с контрактами Studio: JSON-RPC на `/mcp` (инструмент `lookup`, ресурсы руководства) и HTTP контрактов
     `/status`, `/user-files[/{key}]`. Итог — записанные запросы (метод, путь, X-Studio-User, тело)."""
     seen, files = [], {}
@@ -60,7 +60,9 @@ def contract_server(studio, *, experimental=CONTRACTS, resources=RESOURCES):
                 capabilities["resources"] = {}
             result = {"protocolVersion": "2025-06-18", "capabilities": capabilities}
         elif method == "tools/list":
-            result = {"tools": [{"name": "lookup", "inputSchema": {"type": "object"}}]}
+            result = {"tools": [{"name": name, "inputSchema": {"type": "object"}} for name in tools]}
+        elif method == "tools/call" and params.get("name") == "job_result":
+            result = {"structuredContent": {"result": {"text": "Result"}}}
         elif method == "resources/list":
             result = {"resources": resources}
         elif method == "resources/read":
@@ -234,6 +236,22 @@ def test_spark_job_list_forwards_only_the_current_studio_user(studio):
     make_user(studio, "second")
     signin(studio, "second")
     assert studio.c.get(url).json() == {"jobs": []}
+
+
+def test_spark_job_result_respects_the_tool_access_rule(studio):
+    member, sid, seen = member_with_server(studio, experimental={"studio/jobs": {"version": 1}},
+                                          tools=("job_list", "job_result"))
+    job = "job_" + "a" * 32
+    url = f"/api/mcp/servers/{sid}/jobs/{job}/result"
+    response = studio.c.get(url)
+    assert response.status_code == 200 and response.json() == {"text": "Result", "files": []}
+    assert ("tools/call", "/mcp", access.studio_user(member, sid),
+            {"name": "job_result", "arguments": {"job_id": job}}) in seen
+
+    access.set_tool_rules(sid, {"job_result": []})
+    seen.clear()
+    assert studio.c.get(url).status_code == 404
+    assert not any(method == "tools/call" for method, *_ in seen)
 
 
 def test_catalog_names_declared_contracts(studio):

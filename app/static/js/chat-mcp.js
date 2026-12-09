@@ -28,6 +28,7 @@ const JOB_STATES = {
 
 function recentJobs(server) {
   const base = `/api/mcp/servers/${server.id}/jobs`;
+  const canReadResult = server.tools.some((tool) => tool.name === 'job_result');
   const list = el('div', {class: 'mcp-history-list', 'aria-live': 'polite'});
   const group = el('details', {class: 'mcp-history'}, el('summary', {}, tr("Недавние задания")),
     button(tr("Обновить"), {class: 'btn btn-sm'}, refresh), list);
@@ -45,7 +46,7 @@ function recentJobs(server) {
         const source = job.source === 'models' ? tr("Модели Spark") : 'AITools';
         const row = el('div', {class: 'mcp-history-entry'},
           el('p', {}, [source, job.tool, job.created && dateTime(job.created), JOB_STATES[job.status]].filter(Boolean).join(' · ')));
-        if (job.status === 'completed') {
+        if (job.status === 'completed' && canReadResult) {
           const output = el('div', {class: 'mcp-result', role: 'status'});
           const open = button(tr("Показать результат"), {class: 'btn btn-sm'}, async () => {
             open.disabled = true;
