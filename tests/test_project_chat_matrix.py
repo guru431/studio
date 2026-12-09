@@ -621,3 +621,12 @@ def test_event_decoder_handles_multiline_data_notifications_and_keepalive():
     ]
     first, done = sse_data(raw)
     assert json.loads(first) == {"id": 2, "result": {}} and done == "[DONE]"
+
+
+def test_stock_handover_requires_the_actual_decision_and_total():
+    from project_chat_cases import build, check_file
+    case = build("stock")
+    wrong = f"{case.ticket}. Резерв оставлен в W, отменён для S. Итог 101; 44 отклонено."
+    assert {"reserve_site", "total"} <= set(check_file(case, "handover.md", wrong.encode()))
+    correct = f"ticket={case.ticket}\ntotal={case.total}\nreserve_site=S\n"
+    assert check_file(case, "handover.md", correct.encode()) == []

@@ -50,6 +50,7 @@ import connections
 import documents
 import operations
 import search as history_search
+import sections
 import state
 import upstream
 
@@ -263,7 +264,7 @@ async def rerank(query: str, docs: list[str]) -> list[float]:
 
 # ---- индекс ---------------------------------------------------------------------
 
-def index(doc_id: str, text: str, vectors: bool = True) -> None:
+def index(doc_id: str, text: str, vectors: bool = True) -> bool:
     """Куски документа — сразу (BM25 находит их тотчас); векторы — фоновый обработчик (`kick`): `queued` →
     `ready` / `error`. Без источника (или `vectors` False — вложение диалога через Cleaner при внешнем источнике) —
     сразу `ready`."""
@@ -273,8 +274,7 @@ def index(doc_id: str, text: str, vectors: bool = True) -> None:
     queued = vectors and _source_conn() is not None
     state.DB.execute("UPDATE kb_documents SET state = ? WHERE id = ?", ("queued" if queued else "ready", doc_id))
     log.info("знания: документ %s — кусков %d", doc_id[:8], len(parts))
-    if queued:
-        kick()
+    return queued
 
 
 def kick() -> None:
@@ -293,8 +293,21 @@ async def _drain() -> None:
         await _vectors(row["id"])
 
 
+def complete_text(doc_id: str) -> bool:
+    row = state.DB.execute("SELECT d.chars, count(c.id), min(c.n), max(c.n) FROM kb_documents d"
+                           " LEFT JOIN kb_chunks c ON c.doc_id = d.id WHERE d.id = ? GROUP BY d.id", (doc_id,)).fetchone()
+    if row is None:
+        return False
+    chars, count, first, last = row
+    expected = 1 + max(0, math.ceil((chars - CHUNK_CHARS) / (CHUNK_CHARS - OVERLAP)))
+    return first == 1 and last == count == expected
+
+
 async def _vectors(doc_id: str) -> None:
     """Векторы кусков документа пачками; документ удалили — пачки пишутся мимо, обработчик идёт дальше."""
+    if not complete_text(doc_id):
+        state.DB.execute("UPDATE kb_documents SET state = 'error' WHERE id = ?", (doc_id,))
+        return
     try:
         while True:
             found = _source_conn()
@@ -651,9 +664,12 @@ def adopt(uid: int, att_id: str, name: str, text: str, vectors: bool = True) -> 
     if row is not None:
         return row["id"]
     doc_id = uuid.uuid4().hex
-    state.DB.execute("INSERT INTO kb_documents(id, attachment_id, user_id, name, chars, state, created)"
-                     " VALUES (?, ?, ?, ?, ?, 'queued', ?)", (doc_id, att_id, uid, name, len(text), clock.NOW()))
-    index(doc_id, text, vectors)
+    with sections.transaction():
+        state.DB.execute("INSERT INTO kb_documents(id, attachment_id, user_id, name, chars, state, created)"
+                         " VALUES (?, ?, ?, ?, ?, 'queued', ?)", (doc_id, att_id, uid, name, len(text), clock.NOW()))
+        queued = index(doc_id, text, vectors)
+    if queued:
+        kick()
     log.info("знания: вложение %s — документ %s", att_id[:8], doc_id[:8])
     return doc_id
 
@@ -741,9 +757,12 @@ async def add_document(owner: "int | None", kb_id: str, request: Request) -> dic
         if count >= PERSONAL_DOCS_MAX or chars + len(text) > PERSONAL_CHARS_MAX:
             raise HTTPException(409, QUOTA)
     doc_id = uuid.uuid4().hex
-    state.DB.execute("INSERT INTO kb_documents(id, kb_id, user_id, name, chars, state, created)"
-                     " VALUES (?, ?, ?, ?, ?, 'queued', ?)", (doc_id, kb_id, owner, name, len(text), clock.NOW()))
-    index(doc_id, text)
+    with sections.transaction():
+        state.DB.execute("INSERT INTO kb_documents(id, kb_id, user_id, name, chars, state, created)"
+                         " VALUES (?, ?, ?, ?, ?, 'queued', ?)", (doc_id, kb_id, owner, name, len(text), clock.NOW()))
+        queued = index(doc_id, text)
+    if queued:
+        kick()
     return _documents("id = ?", (doc_id,))[0]
 
 
@@ -754,6 +773,23 @@ def _doc(owner: "int | None", kb_id: str, doc_id: str):
     if row is None:
         raise HTTPException(404, DOC_GONE)
     return row
+
+
+def retry_document(owner, kb_id, doc_id):
+    _doc(owner, kb_id, doc_id)
+    if not complete_text(doc_id):
+        raise HTTPException(409, {"code": "document", "message": "Текст документа неполный. Загрузите файл заново."})
+    if _source_conn() is None:
+        raise HTTPException(409, {"code": "source", "message": "Источник эмбеддингов недоступен"})
+    if state.DB.execute("UPDATE kb_documents SET state = 'queued' WHERE id = ? AND state = 'error'", (doc_id,)).rowcount:
+        kick()
+    return _documents("id = ?", (doc_id,))[0]
+
+
+@router.post("/knowledge/{kb_id}/documents/{doc_id}/retry")
+async def retry_personal(kb_id: str, doc_id: str, request: Request):
+    operations.check(request.state.user.id)
+    return retry_document(request.state.user.id, kb_id, doc_id)
 
 
 def delete_shared(kb_id: str) -> None:
@@ -772,18 +808,19 @@ def delete_shared_document(kb_id: str, doc_id: str) -> None:
 def set_access(kb_id: str, groups: "list[int] | None") -> list[int]:
     """None — всем; список групп (не пустой) — их участникам; администратору — всегда."""
     _base(None, kb_id)
+    clean = sorted(set(groups or []))
     if groups is not None:
-        if not groups:
+        if not clean:
             raise HTTPException(422, {"code": "group", "message": "выберите хотя бы одну группу"})
-        clean = sorted(set(groups))
         known = {r[0] for r in state.DB.execute("SELECT id FROM access_groups WHERE id IN (SELECT value FROM json_each(?))",
                                                 (json.dumps(clean),))}
         if known != set(clean):
             raise HTTPException(422, {"code": "group", "message": "такой группы нет"})
-    state.DB.execute("DELETE FROM kb_rules WHERE kb_id = ?", (kb_id,))
-    state.DB.executemany("INSERT INTO kb_rules(kb_id, group_id) VALUES (?, ?)", [(kb_id, g) for g in groups or []])
+    with sections.transaction():
+        state.DB.execute("DELETE FROM kb_rules WHERE kb_id = ?", (kb_id,))
+        state.DB.executemany("INSERT INTO kb_rules(kb_id, group_id) VALUES (?, ?)", [(kb_id, g) for g in clean])
     log.info("знания: доступ к базе %s — %s", kb_id[:8], "все" if groups is None else f"групп {len(groups)}")
-    return sorted(set(groups or []))
+    return clean
 
 
 async def purge_base(user_id: "int | None", kb_id: str) -> None:

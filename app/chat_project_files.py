@@ -1,4 +1,5 @@
 """Project folders and files, stored in Studio media. Files from chat history follow their chat."""
+import asyncio
 import re
 import sqlite3
 import unicodedata
@@ -366,7 +367,13 @@ def _folder_totals(uid, pid, parent, children):
         " ON f.parent_id = tree.id AND f.project_id = :pid WHERE tree.media_id IS NULL)"
         " SELECT tree.folder, tree.user_id, tree.media_id, m.size FROM tree"
         " LEFT JOIN media m ON m.id = tree.media_id AND m.user_id = tree.user_id WHERE tree.id != tree.folder",
-        {"pid": pid, "parent": parent})
+        {"pid": pid, "parent": parent}).fetchall()
+    hidden = lock_policy.restricted_media({(r["user_id"], r["media_id"]) for r in rows if r["media_id"]})
+    if any(r["media_id"] and r["user_id"] != uid for r in rows):
+        hidden.update((r["user_id"], r["media_id"]) for r in state.DB.execute(
+            "SELECT DISTINCT user_id, media_id FROM (" + PROTECTED_MEDIA + ")"
+            " WHERE (user_id, media_id) IN (SELECT user_id, media_id FROM chat_project_files WHERE project_id = ? AND user_id <> ?)",
+            (pid, uid)))
     for row in rows:
         total = totals.get(row["folder"])
         if total is None:
@@ -374,7 +381,7 @@ def _folder_totals(uid, pid, parent, children):
         mid = row["media_id"]
         if mid is None:
             total["folders"] += 1
-        elif row["size"] is not None and _readable(uid, row["user_id"], mid):
+        elif row["size"] is not None and (row["user_id"], mid) not in hidden:
             total["files"] += 1
             total["size"] += row["size"]
     return totals
@@ -693,22 +700,27 @@ def _archive_asset(assets, row, mid):
     author = row["user_id"]
     if protected_media(author, mid):
         raise _error(409, "protected", "в архиве есть файлы с защищённым источником")
+    if row["rel_path"] is None:
+        raise _error(409, "missing", "выбранный файл недоступен в хранилище")
     file = state.CFG.media_dir / row["rel_path"]
     assets[file] = (author, mid)
     return file
 
 
-def _append_archive_rows(uid, pid, entries, assets, rows, prefix=""):
+def _append_archive_rows(uid, pid, entries, assets, rows, prefix="", *, selected=False):
     for row in rows:
         name = prefix + row["name"]
+        timestamp = row["created"] if row["mtime"] is None else row["mtime"]
         mid = row["media_id"]
         if mid is None:
-            entries.append((name + "/", None, row["created"]))
+            entries.append((name + "/", None, timestamp))
             _append_archive_rows(uid, pid, entries, assets, _children(pid, row["id"]), name + "/")
         else:
             lock_policy.require_media(row["user_id"], mid)
             if _readable(uid, row["user_id"], mid):
-                entries.append((name, _archive_asset(assets, row, mid), row["created"]))
+                entries.append((name, _archive_asset(assets, row, mid), timestamp))
+            elif selected:
+                raise _error(404, "gone", "файл или папка не найдены")
 
 
 def _archive_entries(uid, pid, parent, assets):
@@ -753,17 +765,28 @@ async def download_zip(pid: str, request: Request, parent: str | None = None,
                 lock_policy.require_media(row["user_id"], row["id"])
                 entries.append((name, _archive_asset(assets, row, row["id"]), row["created"]))
         else:
-            _append_archive_rows(uid, pid, entries, assets, _selection(pid, item))
+            _append_archive_rows(uid, pid, entries, assets, _selection(pid, item), selected=True)
         title = project["name"]
     else:
         entries = _archive_entries(uid, pid, parent, assets)
         title = _entry(pid, parent)["name"] if parent and parent != CHAT_FILES else project["name"]
+    if item:
+        def check_files():
+            for file in assets:
+                if not file.is_file():
+                    raise FileNotFoundError
+                with file.open("rb") as stream:
+                    stream.read(1)
+        try:
+            await asyncio.to_thread(check_files)
+        except OSError:
+            raise _error(409, "missing", "выбранный файл недоступен в хранилище") from None
     if check:
         query = urlencode([(key, value) for key, value in request.query_params.multi_items() if key != "check"])
         return {"url": request.url.path + ("?" + query if query else "")}
 
     async def stream():
-        chunks = media._zip_chunks(entries, media.user_zone(uid))
+        chunks = media._zip_chunks(entries, media.user_zone(uid), strict=bool(item))
         try:
             async for file, block in iterate_in_threadpool(chunks):
                 if auth.session_user(request.cookies.get(auth.COOKIE), renew=False) is None:

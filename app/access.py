@@ -174,6 +174,11 @@ def delete_group(gid: int) -> None:
     """Правила с этой группой остаются — без неё; правило без групп — только администраторам."""
     with sections.transaction():
         _group(gid)
+        if state.DB.execute(
+                "SELECT 1 FROM kb_rules r WHERE r.group_id = ? AND NOT EXISTS"
+                " (SELECT 1 FROM kb_rules other WHERE other.kb_id = r.kb_id AND other.group_id <> ?) LIMIT 1",
+                (gid, gid)).fetchone():
+            raise _bad("group", "Сначала измените доступ к базе знаний, ограниченной только этой группой", 409)
         state.DB.execute("DELETE FROM access_groups WHERE id = ?", (gid,))
     log.info("группа доступа %d удалена", gid)
 

@@ -263,7 +263,7 @@ def run_script(runner, fake, folder, *extra, code=0):
 
 
 HEADER = ["image", "video", "seed", "seconds", "quality", "smooth", "variant", "prompt_source", "prompt", "model",
-          "fingerprint"]
+          "fingerprint", "job_id"]
 
 
 def manifest_rows(folder):
@@ -282,9 +282,18 @@ def test_accepted_video_resumes_after_polling_loses_authorization(runner, servic
     receipts = list((tmp_path / ".studio-video-pending").glob("*.json"))
     assert len(receipts) == 1 and "test-key" not in receipts[0].read_text(encoding="utf-8-sig")
     assert len(fake.jobs) == 1 and fake.post_attempts == 1
+    receipt = receipts[0].read_bytes()
+    original_obj = fake.obj
+    fake.obj = lambda job, status: {k: v for k, v in original_obj(job, status).items() if k != "seed"}
+    seed = int(fake.posts[0]["seed"])
+    assert json.loads(receipt.decode("utf-8-sig"))["seed"] == seed
     fake.list_status = 200
     run_script(runner, fake, tmp_path)
-    assert fake.post_attempts == 1 and len(manifest_rows(tmp_path)) == 1
+    assert fake.post_attempts == 1 and manifest_rows(tmp_path)[0]["seed"] == str(seed)
+    receipts[0].write_bytes(receipt)
+    before = len(fake.log)
+    run_script(runner, fake, tmp_path, "-KeepCard")
+    assert len(fake.log) == before and len(manifest_rows(tmp_path)) == 1
     assert not list((tmp_path / ".studio-video-pending").glob("*.json"))
 
 
@@ -600,8 +609,8 @@ def test_auto_prompt_is_saved_for_the_full_filename_and_legacy_is_used_when_unam
     (tmp_path / "single.webp").write_bytes(b"img-webp")
     (tmp_path / "single.auto.txt").write_text("legacy motion", encoding="utf-8")
 
-    run_script(runner, fake, tmp_path, "-KeepCard")
-    run_script(runner, fake, tmp_path, "-KeepCard", "-Redo")
+    run_script(runner, fake, tmp_path, "-KeepCard", "-ReuseAutoPrompt")
+    run_script(runner, fake, tmp_path, "-KeepCard", "-ReuseAutoPrompt", "-Redo")
 
     assert [post.get("prompt") for post in fake.posts] == [
         None, None, b"legacy motion", b"auto motion 1", b"auto motion 2", b"legacy motion"]
@@ -644,3 +653,15 @@ def test_old_manifest_rows_are_matched_by_name_with_a_warning(runner, service, t
     assert "без отпечатка" in out and "-redo" in out.lower()
     rows = manifest_rows(tmp_path)     # шапка дополнена новыми столбцами, строка — как была
     assert [(r["video"], r["prompt"], r.get("fingerprint")) for r in rows] == [("x_5s_s1.mp4", "old move", None)]
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_auto_description_follows_image_content(runner, service, tmp_path):
+    fake = service()
+    image = tmp_path / "photo.png"
+    image.write_bytes(b"first")
+    run_script(runner, fake, tmp_path, "-KeepCard")
+    image.write_bytes(b"second")
+    run_script(runner, fake, tmp_path, "-KeepCard")
+    run_script(runner, fake, tmp_path, "-KeepCard", "-Redo")
+    assert [job.get("prompt") for job in fake.posts] == [None, None, b"auto motion 2"]

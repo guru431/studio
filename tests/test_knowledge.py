@@ -263,7 +263,8 @@ def test_shared_kb_visible_by_group_only_and_admin_always(studio):
     group = studio.c.post("/api/admin/groups", json={"name": "Кадры"}).json()["id"]
     assert studio.c.put(f"/api/admin/groups/{group}/members", json={"user_ids": [member]}).status_code == 200
     assert studio.c.put(f"/api/admin/knowledge/bases/{kb}/access", json={"groups": []}).status_code == 422
-    assert studio.c.put(f"/api/admin/knowledge/bases/{kb}/access", json={"groups": [group]}).status_code == 200
+    assert studio.c.put(f"/api/admin/knowledge/bases/{kb}/access", json={"groups": [group, group]}).json() == {"groups": [group]}
+    assert studio.c.delete(f"/api/admin/groups/{group}").status_code == 409
     listed = studio.c.get("/api/admin/knowledge").json()["bases"]
     assert [(b["id"], b["groups"], [d["name"] for d in b["documents"]]) for b in listed] == [(kb, [group], ["отпуск.txt"])]
     assert set(bases_of(studio)) == {kb}                          # администратор — общие всегда, чужие личные — нет
@@ -497,3 +498,25 @@ def test_texts_never_logged(studio, caplog):
     for secret in ("Тайная база", "имя-файла-тайное", "Тайный текст", "тайный запрос", "щенка", "большой-тайный",
                    "секретная-фраза", "bge-m3"):
         assert secret not in logged, secret
+
+
+def test_retry_document_preserves_existing_vectors_and_rejects_missing_text(studio):
+    gateway(studio)
+    shared_source(studio)
+    kb = base(studio)
+    doc = upload(studio, kb, "notes.txt", "Example sentence. " * 400)["id"]
+    settle(studio)
+    url = f"/api/knowledge/{kb}/documents/{doc}/retry"
+    state.DB.execute("UPDATE kb_documents SET state = 'error' WHERE id = ?", (doc,))
+    state.DB.execute("UPDATE kb_chunks SET vector = NULL WHERE doc_id = ? AND n = 1", (doc,))
+    studio.embeds.clear()
+    assert studio.c.post(url).status_code == 200
+    settle(studio)
+    assert bases_of(studio)[kb]["documents"][0]["state"] == "ready"
+    assert sum(len(call["input"]) for call in studio.embeds) == 1
+    state.DB.execute("DELETE FROM kb_chunks WHERE doc_id = ? AND n = 2", (doc,))
+    state.DB.execute("UPDATE kb_documents SET state = 'queued' WHERE id = ?", (doc,))
+    studio.c.portal.call(knowledge.resume)
+    settle(studio)
+    assert bases_of(studio)[kb]["documents"][0]["state"] == "error"
+    assert studio.c.post(url).status_code == 409

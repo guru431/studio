@@ -98,6 +98,7 @@ param(
     [Parameter(ParameterSetName = 'Run')][ValidateRange(1, 20)][int]$Count = 1,
     [Parameter(ParameterSetName = 'Run')][Nullable[long]]$Seed = $null,
     [Parameter(ParameterSetName = 'Run')][switch]$Redo,
+    [Parameter(ParameterSetName = 'Run')][switch]$ReuseAutoPrompt,
     [Parameter(ParameterSetName = 'Run')][switch]$KeepCard,
     [Parameter(ParameterSetName = 'Run')][string]$Model = $env:STUDIO_VIDEO_MODEL,
     [Parameter(ParameterSetName = 'Run')][string]$ReleaseModel = '',
@@ -373,6 +374,9 @@ function Update-Video($Job, $Listing) {
         $autoFile = "$($Job.Image.Name).txt"
         try {
             [void][IO.Directory]::CreateDirectory($autoDir)
+            $bound = Join-Path $autoDir $Job.Digest
+            [void][IO.Directory]::CreateDirectory($bound)
+            [IO.File]::WriteAllText((Join-Path $bound $autoFile), "$($obj.prompt)".Trim(), $Utf8NoBom)
             [IO.File]::WriteAllText((Join-Path $autoDir $autoFile), "$($obj.prompt)".Trim(), $Utf8NoBom)
             Write-Host "$(Get-Label $Job): промпт службы сохранён в .studio-video-prompts/$autoFile"
         } catch {
@@ -423,7 +427,7 @@ function Update-Video($Job, $Listing) {
         $promptOut = if ($Job.Prompt) { $Job.Prompt } else { "$($obj.prompt)" }
         $sourceOut = if ($Job.Source) { $Job.Source } elseif ($obj.prompt_source) { "$($obj.prompt_source)" } else { 'auto' }
         Add-ManifestLine @($Job.Image.Name, $file, "$seedOut", "$Seconds", $Quality, $smoothText, "$($Job.Variant)",
-                           $sourceOut, $promptOut, $Model, $Job.Key)
+                           $sourceOut, $promptOut, $Model, $Job.Key, $Job.Id)
     } catch {
         $e = $_.Exception
         if ($e.InnerException) { $e = $e.InnerException }
@@ -450,13 +454,14 @@ function Get-Receipt($Job, [switch]$Legacy) {
 $manifest = Join-Path $Folder 'video-manifest.tsv'
 $autoDir = Join-Path $Folder '.studio-video-prompts'
 $header = @('image', 'video', 'seed', 'seconds', 'quality', 'smooth', 'variant', 'prompt_source', 'prompt', 'model',
-            'fingerprint')
+            'fingerprint', 'job_id')
 $recorded = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$completedJobs = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $legacy = @{}
 $rows = @()
 if (Test-Path -LiteralPath $manifest) {
     $rows = [IO.File]::ReadAllLines($manifest, [Text.Encoding]::UTF8)
-    if ($rows.Count -gt 0 -and $rows[0] -ceq ($header[0..8] -join "`t")) {
+    if ($rows.Count -gt 0 -and ($rows[0] -ceq ($header[0..8] -join "`t") -or $rows[0] -ceq ($header[0..10] -join "`t"))) {
         # Журнал прежней версии (без модели и отпечатка): шапку — с новыми столбцами, строки как есть
         $rows[0] = $header -join "`t"
         [IO.File]::WriteAllLines("$manifest.part", $rows, $Utf8Bom)
@@ -467,6 +472,7 @@ if (Test-Path -LiteralPath $manifest) {
         if ($c.Count -lt 9 -or $c[0] -eq 'image') { continue }
         $savedVideo = Get-Item -LiteralPath (Join-Path $Folder $c[1]) -ErrorAction SilentlyContinue
         if (-not $savedVideo -or $savedVideo.PSIsContainer -or -not $savedVideo.Length) { continue }
+        if ($c.Count -ge 12) { [void]$completedJobs.Add("$($c[0])`t$($c[10])`t$($c[11])") }
         if ($c.Count -ge 11 -and $c[10]) { [void]$recorded.Add("$($c[0])`t$($c[10])") }
         else { $legacy[(@($c[0], $c[3], $c[4], $c[5], $c[6]) -join "`t")] = $true }
     }
@@ -508,10 +514,23 @@ foreach ($img in $images) {
         $failed += $Count
         continue
     }
+    try { $imageBytes = Read-SourceImage $img.FullName }
+    catch {
+        Write-Warning "$($img.Name): не удалось прочитать исходник — $($_.Exception.Message)"
+        $failed += $Count
+        continue
+    }
+    if ($imageBytes.Length -gt $MaxImage) {
+        Write-Warning "$($img.Name): больше 20 МБ — пропущена"
+        $failed += $Count
+        continue
+    }
+    $digest = Get-Sha256 $imageBytes
     $base = [IO.Path]::GetFileNameWithoutExtension($img.Name)
     $own = Join-Path $Folder "$base.txt"
     $saved = Join-Path $autoDir "$($img.Name).txt"
-    if (-not (Test-Path -LiteralPath $saved -PathType Leaf) -and $byStem[$base] -eq 1) {
+    if (-not $ReuseAutoPrompt) { $saved = Join-Path (Join-Path $autoDir $digest) "$($img.Name).txt" }
+    if ($ReuseAutoPrompt -and -not (Test-Path -LiteralPath $saved -PathType Leaf) -and $byStem[$base] -eq 1) {
         $saved = Join-Path $Folder "$base.auto.txt"
     }
     $text = ''
@@ -530,18 +549,6 @@ foreach ($img in $images) {
     }
     # Отпечаток запроса (тот же у Python-версии): промпт — только свой; придуманный
     # службой и сохранённый автопромпт не входят, иначе повтор переделывал бы готовое
-    try { $imageBytes = Read-SourceImage $img.FullName }
-    catch {
-        Write-Warning "$($img.Name): не удалось прочитать исходник — $($_.Exception.Message)"
-        $failed += $Count
-        continue
-    }
-    if ($imageBytes.Length -gt $MaxImage) {
-        Write-Warning "$($img.Name): больше 20 МБ — пропущена"
-        $failed += $Count
-        continue
-    }
-    $digest = Get-Sha256 $imageBytes
     $ownPrompt = if ($source -eq 'file' -or $source -eq 'common') { $text -replace "\r\n?", "`n" } else { '' }
     $added = 0
     for ($k = 1; $k -le $Count; $k++) {
@@ -579,7 +586,7 @@ function Save-Receipt($Job) {
     $target = Get-Receipt $Job
     $temp = Join-Path $receipts ([Guid]::NewGuid().ToString('N') + '.part')
     try {
-        $entry = @{ id = $Job.Id; fingerprint = $Job.Key; gateway = $Url
+        $entry = @{ id = $Job.Id; fingerprint = $Job.Key; gateway = $Url; seed = $Job.Seed
                     created = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
         [IO.File]::WriteAllText($temp, ($entry | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
         [IO.File]::Move($temp, $target)
@@ -614,8 +621,17 @@ foreach ($job in $todo) {
         $entry.id -isnot [string] -or $entry.id -cnotmatch '^[A-Za-z0-9_-]{1,128}$' -or
         ($entry.created -isnot [int] -and $entry.created -isnot [long] -and $entry.created -isnot [double])) {
         Write-Warning "$(Get-Label $job): состояние принятого задания неизвестно, квитанция не читается"
+    } elseif ($completedJobs.Contains("$($job.Image.Name)`t$($job.Key)`t$($entry.id)")) {
+        Remove-Receipt $job
+        if ($Redo) {
+            $job.RestoredReceipt = ''
+            [void]$pending.Add($job)
+        } else { $skipped++ }
+        continue
     } elseif ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $entry.created -lt 86400) {
         $job.Id = $entry.id
+        if ($null -ne $entry.seed) { $job.Seed = $entry.seed }
+        elseif ($null -eq $Seed) { $job.Seed = 'unknown' }
         $job.Sent = Get-Date
         [void]$active.Add($job)
         Write-Host "$(Get-Label $job): продолжаю опрос задания $($job.Id)"

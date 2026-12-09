@@ -285,7 +285,7 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
     assert result["values"]["upload"] == 2 and result["values"]["fits"], result
     assert result["values"]["project_toolbar"] == {
         "names": ["Память", "Настройки", "Доступ", "Файлы", "Чат"], "adjacent": True, "titleInline": True,
-    }
+    }, result["values"]["project_toolbar"]
     assert result["values"]["layout"] == {
         "footer": True, "left": True, "toolbar": ["Память", "Настройки", "Файлы", "Чат"], "plus": True,
         "create_label": not mobile, "create_icon": mobile, "create_name": "Новый проект",

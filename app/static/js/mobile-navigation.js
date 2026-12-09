@@ -56,7 +56,9 @@ export function setupMobileNavigation(me) {
     choices.append(el('label', {}, input, names.get(section)));
     return input;
   });
-  editor.append(modes, choices, count, el('div', { class: 'actions' }, save, cancel), reset);
+  let order = [];
+  const preview = el('div', { class: 'nav-order-preview' });
+  editor.append(modes, choices, preview, count, el('div', { class: 'actions' }, save, cancel), reset);
   const heading = el('h2', { id: 'mobile-sections-title' }, tr("Ещё"));
   const dialog = el('dialog', { id: 'mobile-sections', class: 'dialog mobile-sections',
     'aria-labelledby': 'mobile-sections-title' },
@@ -83,6 +85,10 @@ export function setupMobileNavigation(me) {
   }
 
   function paint() {
+    const ordered = mobile.matches && mode !== 'all'
+      ? [...primary.map(id => tabs.find(tab => tab.dataset.section === id)), ...tabs.filter(tab => !primary.includes(tab.dataset.section))]
+      : tabs;
+    for (const tab of ordered) rail.insertBefore(tab, more);
     rail.classList.toggle('mobile-all', mode === 'all');
     more.hidden = mode === 'all';
     for (const tab of tabs) tab.classList.toggle('mobile-secondary', mode !== 'all' && !primary.includes(tab.dataset.section));
@@ -101,6 +107,7 @@ export function setupMobileNavigation(me) {
     editor.hidden = !show;
     links.hidden = edit.hidden = show;
     if (show) {
+      order = [...primary];
       compact.checked = mode === 'compact';
       all.checked = mode === 'all';
       for (const input of inputs) input.checked = primary.includes(input.value);
@@ -113,7 +120,24 @@ export function setupMobileNavigation(me) {
 
   function updateCount() {
     const selected = inputs.filter(input => input.checked).length;
-    choices.hidden = all.checked;
+    order = order.filter(id => inputs.some(input => input.value === id && input.checked));
+    for (const input of inputs) if (input.checked && !order.includes(input.value)) order.push(input.value);
+    choices.hidden = preview.hidden = all.checked;
+    preview.replaceChildren(...order.map((id, i) => {
+      const row = el('div', { class: 'row' }, el('span', {}, names.get(id)));
+      for (const delta of [-1, 1]) {
+        const label = delta < 0 ? tr("Левее") : tr("Правее");
+        const move = el('button', { type: 'button', class: 'btn btn-sm', 'data-move': id,
+          'aria-label': label + ' · ' + names.get(id), disabled: !order[i + delta] }, label);
+        move.onclick = () => {
+          [order[i], order[i + delta]] = [order[i + delta], order[i]];
+          updateCount();
+          preview.querySelector(`[data-move="${id}"]:not(:disabled)`)?.focus();
+        };
+        row.append(move);
+      }
+      return row;
+    }));
     count.textContent = (all.checked ? tr("Все разделы видны в нижней панели.") : tr("Выбрано {0} из 3–4.", selected))
       + tr(" Настройка только этого браузера и учётки.");
     save.disabled = !all.checked && (selected < 3 || selected > 4);
@@ -173,7 +197,7 @@ export function setupMobileNavigation(me) {
     event.preventDefault();
     const selected = inputs.filter(input => input.checked).map(input => input.value);
     if (all.checked) store(primary, 'all');
-    else if (selected.length >= 3 && selected.length <= 4) store(selected);
+    else if (selected.length >= 3 && selected.length <= 4) store([...order]);
   });
 
   // Высота следует реальному переносу подписей, включая увеличенный текст.
@@ -181,7 +205,7 @@ export function setupMobileNavigation(me) {
     document.documentElement.style.setProperty('--tabs-h', mobile.matches ? `${rail.offsetHeight}px` : '0px');
   }
   new ResizeObserver(measure).observe(rail);
-  mobile.addEventListener('change', () => { if (!mobile.matches && dialog.open) dialog.close(); measure(); });
+  mobile.addEventListener('change', () => { if (!mobile.matches && dialog.open) dialog.close(); paint(); measure(); });
   paint();
   measure();
   return { setActive };

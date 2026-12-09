@@ -41,3 +41,17 @@ def test_server_chat_sampling_reaches_the_provider_and_continues_after_pause(stu
     studio.gw.chat_error = (400, {"error": {"message": "Unsupported parameter: temperature"}})
     sse(turn(studio, cid, "Ещё"))
     assert messages(studio, cid)[-1]["error"] == profiles.SAMPLING_REFUSED.format("temperature")
+
+
+def test_extended_sampling_reaches_api_and_reported_values_are_independent(studio):
+    conn = add_connection(studio)
+    cid = new_chat(studio, connection_id=conn, model="local-gemma-abl")
+    sampling = {"top_k": 32, "min_p": 0.03, "thinking_token_budget": 4096, "reasoning_effort": "high"}
+    url = f"/api/chats/{cid}"
+    assert studio.c.patch(url, json={"sampling": sampling}).json()["sampling"] == sampling
+    direct = turn(studio, cid).json()
+    assert {key: direct["params"][key] for key in sampling} == sampling
+    response = studio.c.put(f"{url}/messages/{direct['assistant_message_id']}",
+                            json={"status": "done", "content": "ok", "applied_parameters": {"top_k": 24}})
+    assert response.status_code == 200
+    assert messages(studio, cid)[-1]["applied_parameters"] == {"top_k": 24}

@@ -27,7 +27,7 @@
     }
   },
   "shortcuts": [
-    {"name": "New chat", "url": "/#/chat", "icons": [{"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"}]},
+    {"name": "New chat", "url": "/#/chat?new=1", "icons": [{"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"}]},
     {"name": "Search", "url": "/#/search", "icons": [{"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"}]},
     {"name": "Agents", "url": "/#/code", "icons": [{"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"}]}
   ]

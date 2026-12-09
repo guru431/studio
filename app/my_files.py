@@ -338,7 +338,7 @@ WITH section_files(id, section, protected, title, record_id) AS (
     SELECT a.media_id, c.project_id, c.protected_used FROM attachments a JOIN messages m ON m.id = a.message_id
       JOIN chats c ON c.id = m.chat_id WHERE a.user_id = :uid AND c.user_id = :uid AND c.deleted IS NULL
     UNION ALL SELECT f.media_id, c.project_id, c.protected_used FROM chat_media f JOIN chats c ON c.id = f.chat_id
-      WHERE f.user_id = :uid AND c.user_id = :uid AND c.deleted IS NULL
+      WHERE f.user_id = :uid AND c.user_id = :uid AND c.deleted IS NULL AND f.deleted IS NULL
 ), files(id, section, project_id, protected, title, record_id) AS (
     SELECT id, section, NULL, protected, title, record_id FROM section_files
     UNION ALL SELECT id, 'chat', project_id, protected, NULL, NULL FROM chat_files

@@ -18,6 +18,7 @@ export const GIT_ACTIONS = [
 export function projectGit(aid, pid) {
   let state = { data: null, error: null, loading: false };
   let pending = null;
+  let queued = null;
   let readAt = 0;
   let alive = true;
   let gen = 0;
@@ -36,7 +37,16 @@ export function projectGit(aid, pid) {
     /** passive — опрос по таймеру или после конца задания: мост проверяет срок PIN, не продлевая его. */
     refresh(force = false, passive = false) {
       if (!alive) return Promise.resolve();
-      if (pending) return pending;
+      if (pending) {
+        if (!force) return pending;
+        const mine = gen;
+        queued ??= pending.then(() => {
+          if (gen !== mine) return;
+          queued = null;
+          return this.refresh(true, passive);
+        });
+        return queued;
+      }
       // Переключение вида сразу после открытия проекта использует тот же снимок.
       if (!force && readAt && Date.now() - readAt < 5000) return Promise.resolve();
       publish({ ...state, loading: true });
@@ -55,6 +65,7 @@ export function projectGit(aid, pid) {
     },
     clear() {
       gen += 1;
+      queued = null;
       pending = null;
       publish({ data: null, error: null, loading: false });
       readAt = 0;

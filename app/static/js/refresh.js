@@ -1,8 +1,6 @@
 /* Полная перезагрузка сохраняет адрес чата и метку истории. Одноразовый флаг в записи
  * переживает reload без local/sessionStorage и просит раздел заново прочитать кэши моста.
- * Флаг `true` — кнопка «Обновить»: после загрузки окно забирает управление всеми идущими сессиями
- * (claimRequested). Автоматическая перезагрузка после сбоя ставит `'auto'`: кэши читаются заново, а сессии других
- * окон не трогаются; своё окно остаётся владельцем, потому что id окна переживает перезагрузку (code-window.js).
+ * После перезагрузки окно сохраняет свой идентификатор. Перенос сессий доступен в панели «В работе».
  * Компьютер не на связи (409 `offline`) — не сбой страницы: перезагрузка его не вернёт, поток live ждёт `online` сам.
  * Несохранённое молча не теряется: идущая загрузка файла (holdRefresh) или вето события `studio-before-auto-refresh`
  * (черновики полей, запись голоса, ответ, который читает вкладка, правка файла или расшифровки) — вместо перезагрузки
@@ -18,7 +16,6 @@ const RETRIES = 'studioRefreshRetries';
 const OWNER = 'studioWindow';
 const asked = history.state?.[KEY];
 export const refreshRequested = asked === true || asked === 'auto';
-export const claimRequested = asked === true;
 if (asked !== undefined) {
   const state = { ...history.state };
   delete state[KEY];
@@ -30,7 +27,6 @@ let timer;
 let probing = false;
 let reloadProbe = null;
 let cancels = 0;             // cancelRefresh: проба /health в пути не перезагружает, даже если сбой снова взвёл тот же адрес
-let claimAgain = false;      // повтор кнопки «Обновить», перенёсшей не все сессии, — тоже с переносом
 let offered = false;         // перезагрузку запретило несохранённое — плашка вместо неё, до перехода в другой адрес
 let uploads = 0;             // идущие загрузки файлов (holdRefresh)
 const delays = [5000, 10000, 20000, 40000, 60000];
@@ -46,7 +42,7 @@ if (attempts) {
 function reload(automatic) {
   clearTimeout(timer);
   pending = null;
-  const state = { ...history.state, [KEY]: automatic && !claimAgain ? 'auto' : true, [OWNER]: WINDOW };
+  const state = { ...history.state, [KEY]: 'auto', [OWNER]: WINDOW };
   if (automatic) state[RETRIES] = { hash: location.hash, attempts };
   else delete state[RETRIES];
   history.replaceState(state, '');
@@ -69,7 +65,10 @@ async function requestReload(automatic) {
   try {
     const reachable = await studioReachable();
     if (reloadProbe !== probe || location.hash !== hash || document.visibilityState === 'hidden') return;
-    if (reachable) reload(automatic);
+    if (reachable) {
+      if (!allowed() && !await confirmLoss()) return;
+      if (reloadProbe === probe && location.hash === hash && document.visibilityState !== 'hidden') reload(automatic);
+    }
     else offer(tr("Нет связи со Студией. Текущая страница остаётся открытой."), automatic);
   } finally {
     if (reloadProbe === probe) reloadProbe = null;
@@ -79,7 +78,6 @@ async function requestReload(automatic) {
 /** Кнопка «Обновить». Несохранённое (то же, что бережёт автоматическая перезагрузка) — сначала вопрос: промах
  * пальцем по соседнему значку не стоит набранного текста. */
 export async function reloadStudio() {
-  if (!allowed() && !await confirmLoss()) return;
   return requestReload(false);
 }
 
@@ -94,10 +92,8 @@ function confirmLoss() {
   });
 }
 
-/** Сбой связи, срока, сервера или модуля — перезагрузка с паузами. `claim` — повтор кнопки «Обновить» (app.js: не все
- * сессии перенеслись): он и перенесёт оставшиеся. */
-export function refreshAfterFailure(error, { claim = false } = {}) {
-  if (claim) claimAgain = true;
+/** При сбое связи, срока, сервера или модуля повторяем проверку с паузами. */
+export function refreshAfterFailure(error) {
   if (error && !['network', 'timeout', 'busy', 'module', 'updated'].includes(error.code)
     && error.name !== 'TimeoutError' && !(error.status >= 500)) return;
   if (pending !== location.hash) {
@@ -182,7 +178,6 @@ window.addEventListener('hashchange', () => {
   pending = null;
   cancels += 1;              // проба прежнего ожидания не перезагрузит, если новый сбой снова взведёт тот же адрес
   attempts = 0;
-  claimAgain = false;
   offered = false;
   document.getElementById('studio-refresh-offer')?.remove();
   clearTimeout(timer);
@@ -193,18 +188,22 @@ document.addEventListener('visibilitychange', scheduleRetry);
 /** То же «Продолжить здесь» для всех работающих сессий доступных компьютеров.
  * Каталог активности не открывает PIN. Независимые отказы не мешают остальным переносам;
  * внешний Codex writer не копируем (fork: false), завершённые сессии не трогаем. */
-export async function claimActiveSessions() {
+export async function activeSessions() {
   const [{ items: activity }, { items: agents }] = await Promise.all([
     api('GET', '/api/code/activity', undefined, { signal: AbortSignal.timeout(10000) }),
     api('GET', '/api/agents', undefined, { signal: AbortSignal.timeout(10000) }),
   ]);
   const capable = new Set(agents.filter((agent) => agent.chat_control).map((agent) => agent.id));
-  const requests = activity.filter(({ aid }) => capable.has(aid)).flatMap(({ aid, items }) =>
-    items.filter((item) => item.running || item.asking).map((item) => {
-      const suffix = item.engine && item.engine !== 'claude' ? `?engine=${encodeURIComponent(item.engine)}` : '';
-      return api('POST', `/api/code/agents/${aid}/projects/${item.project}/chats/${item.chat}/claim${suffix}`,
-        { fork: false }, { headers: { 'x-studio-window': WINDOW }, signal: AbortSignal.timeout(10000) });
-    }));
+  return activity.filter(({ aid }) => capable.has(aid)).flatMap(({ aid, items }) =>
+    items.filter(item => item.running || item.asking).map(item => ({ ...item, aid })));
+}
+
+export async function claimActiveSessions(items) {
+  const requests = items.map(({ aid, project, chat, engine }) => {
+    const suffix = engine && engine !== 'claude' ? `?engine=${encodeURIComponent(engine)}` : '';
+    return api('POST', `/api/code/agents/${aid}/projects/${project}/chats/${chat}/claim${suffix}`,
+      { fork: false }, { headers: { 'x-studio-window': WINDOW }, signal: AbortSignal.timeout(10000) });
+  });
   const results = await Promise.allSettled(requests);
   return results.filter((result) => result.status === 'rejected' || result.value?.available === false).length;
 }

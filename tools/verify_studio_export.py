@@ -61,7 +61,11 @@ def verify(path):
         try:
             if names["manifest.json"] != 1:
                 raise ValueError("missing or duplicate manifest")
-            expected, declared = inventory(json.loads(archive.read("manifest.json")))
+            manifest = json.loads(archive.read("manifest.json"))
+            expected, declared = inventory(manifest)
+            counts = manifest.get("counts")
+            if not isinstance(counts, dict) or any(type(n) is not int or n < 0 for n in counts.values()):
+                raise ValueError("invalid counts")
         except READ_ERRORS:
             return 2, {"ok": False, "error": "invalid_manifest"}
 
@@ -69,6 +73,8 @@ def verify(path):
                   "duplicate_paths": sorted(name for name, count in names.items() if count > 1),
                   "unlisted_paths": sorted(names.keys() - expected.keys() - {"manifest.json"}),
                   "declared_missing": declared}
+        report["missing_paths"].extend(sorted({"settings.json", "README.txt"} - expected.keys()))
+        actual_counts = Counter(files=len(manifest["files"]))
         declared_ids = set(declared)
         for name, digest in expected.items():
             if not names[name]:
@@ -82,12 +88,22 @@ def verify(path):
                 if actual.hexdigest() != digest:
                     report["sha256_mismatch"].append(name)
                 if name.endswith(".json") and "/" in name and not name.startswith("files/"):
-                    for ref in sorted(set(file_refs(json.loads(archive.read(name))))):
+                    card = json.loads(archive.read(name))
+                    section, filename = name.split("/", 1)
+                    if section == "chats":
+                        actual_counts[section] += 1
+                    elif re.fullmatch(r"[0-9]+\.json", filename) and section != "projects":
+                        if not isinstance(card, list):
+                            raise ValueError("invalid page")
+                        actual_counts[section] += len(card)
+                    for ref in sorted(set(file_refs(card))):
                         media_id = ref.removeprefix("files/").partition(".")[0]
                         if media_id not in declared_ids and (not names[ref] or ref not in expected):
                             report["broken_references"].append({"card": name, "file": ref})
             except READ_ERRORS:
                 report["unreadable_entries"].append(name)
+        report["count_mismatch"] = sorted(key for key in counts.keys() | actual_counts.keys()
+                                          if counts.get(key) != actual_counts[key])
         ok = not any(report.values())
         return int(not ok), {"ok": ok, **report}
 

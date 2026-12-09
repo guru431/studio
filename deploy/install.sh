@@ -26,6 +26,7 @@ REVISION=
 for arg in "$@"; do
     case "$arg" in
         --secret-stdin) SECRET=1 ;;
+        --init-secret-stdin) SECRET=init ;;
         --admin-stdin) ADMIN=1 ;;
         --revision=*) REVISION=${arg#*=} ;;
         *) echo "ОШИБКА: неизвестный аргумент $arg (есть --secret-stdin и --admin-stdin)" >&2; exit 1 ;;
@@ -44,8 +45,17 @@ fi
 getent passwd studio >/dev/null \
     || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin studio
 install -d -o root -g root -m 0700 /etc/studio
-if [ "$SECRET" = 1 ]; then
+if [ "$SECRET" != 0 ]; then
     IFS= read -r line || true
+    if [ "$SECRET" = init ] && [ -e "$ENV_FILE" ]; then
+        if grep -Eq '^[[:space:]]*(export[[:space:]]+)?STUDIO_DATA_KEY[[:space:]]*=' "$ENV_FILE"; then
+            SECRET=0
+        elif [ "$?" != 1 ]; then
+            exit 1
+        fi
+    fi
+fi
+if [ "$SECRET" != 0 ]; then
     if ! [[ $line =~ ^STUDIO_DATA_KEY=[A-Za-z0-9_-]{43}=$ ]]; then
         echo "ОШИБКА: первая строка stdin — не STUDIO_DATA_KEY=<ключ Fernet, 44 знака base64url> — $ENV_FILE не тронут" >&2
         exit 1

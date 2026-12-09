@@ -111,7 +111,7 @@ MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp
 MANIFEST = "video-manifest.tsv"
 AUTO_PROMPTS = ".studio-video-prompts"
 HEADER = ["image", "video", "seed", "seconds", "quality", "smooth", "variant", "prompt_source", "prompt", "model",
-          "fingerprint"]
+          "fingerprint", "job_id"]
 OLD_HEADER = HEADER[:9]                # журнал прежней версии: без модели и отпечатка
 LINES = re.compile(r"\r\n|\r|\n")
 # Ячейка журнала — без табуляции и любых разделителей строк Unicode (тот же класс у PowerShell-версии)
@@ -169,6 +169,7 @@ def parse_args(argv):
     p.add_argument("--seed", type=int, default=None,
                    help="начальный seed; без него — случайный у каждого ролика, с ним — seed, seed+1, … "
                         "для --count вариантов одной картинки")
+    p.add_argument("--reuse-auto-prompt", action="store_true", help="использовать прежнее описание файла с тем же именем")
     p.add_argument("--redo", action="store_true", help="делать заново и то, что уже есть в журнале")
     p.add_argument("--keep-card", action="store_true", help="не освобождать карту в конце")
     p.add_argument("--model", default=os.environ.get("STUDIO_VIDEO_MODEL", ""),
@@ -305,6 +306,7 @@ class Videos:
         self.done = self.failed = self.skipped = 0
         self.total = 0
         self.auto_saved = set()
+        self.completed_jobs = set()
         self.list_error = ""
         self.list_permanent = False
         self.receipts = folder / ".studio-video-pending"
@@ -320,7 +322,7 @@ class Videos:
         temp = self.receipts / (uuid.uuid4().hex + ".part")
         try:
             with temp.open("x", encoding="utf-8") as file:
-                json.dump({"id": job.id, "fingerprint": job.key, "gateway": self.url, "created": time.time()}, file)
+                json.dump({"id": job.id, "fingerprint": job.key, "gateway": self.url, "seed": job.seed, "created": time.time()}, file)
                 file.flush()
                 os.fsync(file.fileno())
             publish_new(temp, path)
@@ -344,9 +346,18 @@ class Videos:
         if (not isinstance(entry, dict) or entry.get("fingerprint") != job.key or entry.get("gateway") != self.url
                 or not valid_id(entry.get("id")) or type(entry.get("created")) not in (int, float)):
             warn(f"{self.label(job)}: состояние принятого задания неизвестно, квитанция не читается")
+        elif (job.image.name, job.key, entry["id"]) in self.completed_jobs:
+            job.restored_receipt = path
+            self.forget(job)
+            if self.args.redo:
+                job.restored_receipt = None
+                return True
+            self.skipped += 1
+            return False
         elif time.time() - entry["created"] < RECEIPT_SEC:
             job.restored_receipt = path
             job.id = entry["id"]
+            job.seed = entry.get("seed", job.seed if self.args.seed is not None else "unknown")
             job.sent = time.monotonic()
             say(f"{self.label(job)}: продолжаю опрос задания {job.id}")
             return True
@@ -472,7 +483,11 @@ class Videos:
             self.auto_saved.add(job.image.name)
             try:
                 saved.parent.mkdir(exist_ok=True)
-                saved.write_bytes(str(obj["prompt"]).strip().encode())
+                content = str(obj["prompt"]).strip().encode()
+                bound = saved.parent / job.digest / saved.name
+                bound.parent.mkdir(exist_ok=True)
+                bound.write_bytes(content)
+                saved.write_bytes(content)
                 say(f"{self.label(job)}: промпт службы сохранён в {AUTO_PROMPTS}/{saved.name}")
             except OSError as e:
                 warn(f"{self.label(job)}: промпт службы не записался — {e}")
@@ -527,7 +542,7 @@ class Videos:
             prompt = job.prompt or str(obj.get("prompt") or "")
             source = job.source or str(obj.get("prompt_source") or "") or "auto"
             self.add_row([job.image.name, file, str(seed), str(self.args.seconds), self.args.quality, self.smooth,
-                          str(job.variant), source, prompt, self.args.model, job.key])
+                          str(job.variant), source, prompt, self.args.model, job.key, job.id])
         except OSError as e:
             return self.keep_completed(job, f"не записался — {e}")
         finally:
@@ -555,7 +570,7 @@ class Videos:
             rows = LINES.split(raw[len(bom):].decode("utf-8", "replace"))
             if rows and not rows[-1]:
                 rows.pop()
-            if rows and rows[0].split("\t") == OLD_HEADER:
+            if rows and rows[0].split("\t") in (OLD_HEADER, HEADER[:-1]):
                 # Журнал прежней версии: шапку — с новыми столбцами, строки как есть
                 part = self.folder / (MANIFEST + ".part")
                 part.write_bytes(bom + raw[len(bom):].replace(rows[0].encode(), "\t".join(HEADER).encode(), 1))
@@ -572,6 +587,8 @@ class Videos:
                     continue
                 if len(c) >= 11 and c[10]:
                     recorded.add((c[0], c[10]))
+                    if len(c) >= 12:
+                        self.completed_jobs.add((c[0], c[10], c[11]))
                 else:
                     legacy.add((c[0], c[3], c[4], c[5], c[6]))
         if not any(row.strip() for row in rows):
@@ -604,10 +621,13 @@ class Videos:
                 warn(f"{img.name}: больше 20 МБ — пропущена")
                 self.failed += a.count
                 continue
+            digest = hashlib.sha256(image_bytes).hexdigest()
             base = img.stem
             own = self.folder / f"{base}.txt"
             saved = self.folder / AUTO_PROMPTS / f"{img.name}.txt"
-            if not saved.is_file() and by_stem[base.casefold()] == 1:
+            if not getattr(a, "reuse_auto_prompt", False):
+                saved = saved.parent / digest / saved.name
+            if getattr(a, "reuse_auto_prompt", False) and not saved.is_file() and by_stem[base.casefold()] == 1:
                 saved = self.folder / f"{base}.auto.txt"
             text = source = ""
             if own.is_file():
@@ -629,7 +649,6 @@ class Videos:
                 continue
             # Отпечаток запроса (тот же у PowerShell-версии): промпт — только свой; придуманный
             # службой и сохранённый автопромпт не входят, иначе повтор переделывал бы готовое
-            digest = hashlib.sha256(image_bytes).hexdigest()
             own_prompt = re.sub(r"\r\n?", "\n", text) if source in ("file", "common") else ""
             added = 0
             for k in range(1, a.count + 1):

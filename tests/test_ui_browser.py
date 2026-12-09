@@ -146,7 +146,7 @@ def test_theme_segment_in_the_profile_menu(browser, live, width):
 
 @pytest.mark.parametrize("width", [320, 1280])
 def test_avatar_menu_works_from_the_keyboard(browser, live, width):
-    """Панель аватара без role="menu": aria-expanded у аватара; Tab с аватара ведёт в сегмент темы, стрелка меняет тему,
+    """Панель аватара без role="menu": aria-expanded у аватара; Tab с аватара ведёт в настройки, стрелка меняет тему,
     Escape закрывает и возвращает фокус аватару; Tab за последний пункт закрывает панель."""
     login = f"keys{width}"
     live.add_user(login, theme="light")
@@ -155,14 +155,15 @@ def test_avatar_menu_works_from_the_keyboard(browser, live, width):
         ("click", "#avatar"), ("wait", MENU_OPEN),
         ("eval", "expanded", "document.querySelector('#avatar').getAttribute('aria-expanded')"),
         ("eval", "roles", "[...document.querySelectorAll('#menu [role]')].map(e => e.getAttribute('role'))"),
-        ("press", "Tab"), ("eval", "first", active),
+        ("press", "Tab"), ("eval", "first", "document.activeElement.getAttribute('href')"),
+        ("eval", "theme", "document.querySelector('#menu-theme-light').focus()"),
         ("press", "ArrowRight"), ("wait", "document.documentElement.dataset.theme === 'dark'"),
         ("eval", "moved", active), ("idle",),
         ("press", "Escape"), ("wait", "document.querySelector('#menu').hidden"),
         ("eval", "back", active),
         ("eval", "collapsed", "document.querySelector('#avatar').getAttribute('aria-expanded')"),
         ("click", "#avatar"), ("wait", MENU_OPEN),
-        ("eval", "last", "document.querySelector('#menu-logout').focus()"), ("press", "Tab"),
+        ("eval", "last", "document.querySelector('#menu-device summary').focus()"), ("press", "Tab"),
         ("wait", "document.querySelector('#menu').hidden"),
         ("eval", "tabbedOut", "document.querySelector('#avatar').getAttribute('aria-expanded')")],
         width=width, mobile=width < 760)
@@ -171,7 +172,7 @@ def test_avatar_menu_works_from_the_keyboard(browser, live, width):
     assert v["expanded"] == "true" and v["collapsed"] == v["tabbedOut"] == "false"
     # group — шрифт и масштаб устройства (appearance.deviceSizeControls), но не menu/menuitem
     assert v["roles"] == ["status", "group"], v["roles"]
-    assert v["first"] == "menu-theme-light" and v["moved"] == "menu-theme-dark" and v["back"] == "avatar"
+    assert v["first"] == "#/settings" and v["moved"] == "menu-theme-dark" and v["back"] == "avatar"
     assert not problems(r), problems(r)
 
 
@@ -11911,17 +11912,17 @@ def test_code_tab_opens_when_the_workspace_write_fails(browser, live):
     assert not [p for p in problems(r) if "status of 500" not in p], problems(r)
 
 
-@pytest.mark.parametrize("target", ["chat", "new"])
+@pytest.mark.parametrize("target", ["chat", "root"])
 def test_code_unsaved_edit_asks_before_a_tab_switch(browser, live, target):
-    """Вкладка или «+» защищают несохранённую правку: «Остаться» — правка цела;
-    «Уйти без сохранения» — выбранный чат или экран новой вкладки."""
+    """Вкладка «Чат» и переход к корню папки защищают несохранённую правку: «Остаться» — правка цела;
+    «Уйти без сохранения» — выбранный чат или корневая папка."""
     login = "code-tab-unsaved-" + target
     live.add_user(login)
     machine = code_files_machine({CODE_CHAT_A: code_session("Чат A")})
     aid, sb = code_online(live, login, machine)
     editor = "document.querySelector('#code-editor')?.value"
-    tab = "#code-tab-add" if target == "new" else f"#code-tabbar .code-tab[data-chat='{CODE_CHAT_A}'] .code-tab-title"
-    ready = ("wait", "!!document.querySelector('#code-tab-menu #code-new-chat')") if target == "new" else code_tab_ready(CODE_CHAT_A)
+    tab = "#code-tab-chat" if target == "chat" else "#code-path .code-path-link"
+    ready = code_root_names(5) if target == "root" else code_tab_ready(CODE_CHAT_A)
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("code"), *code_project(aid, "alpha"),
             *code_from_list(CODE_CHAT_A), ("click", "#code-tab-files"), code_root_names(5),
@@ -11932,13 +11933,13 @@ def test_code_unsaved_edit_asks_before_a_tab_switch(browser, live, target):
             ("click", tab), ("wait", CODE_UNSAVED), ("click", "#code-unsaved .dialog-close"), ("wait", f"!{CODE_UNSAVED}"),
             ("eval", "stayed", f"[{editor}, location.hash.endsWith('?tab=files')]"),
             ("click", tab), ("wait", CODE_UNSAVED), ("click", "#code-unsaved-leave"), ready,
-            ("eval", "left", "location.hash.endsWith('?tab=new')" if target == "new" else "location.hash.split('/').pop()")], width=1280)
+            ("eval", "left", "document.querySelector('#code-file').hidden" if target == "root" else "location.hash.split('/').pop()")], width=1280)
     finally:
         sb.stop()
     assert not r.get("failed"), r
     v = r["values"]
     assert v["selected"] == ["false"] and v["stayed"] == ["print('правка')\n", True]
-    assert v["left"] == (True if target == "new" else CODE_CHAT_A)
+    assert v["left"] == (True if target == "root" else CODE_CHAT_A)
     assert code_requests(machine, "save") == []
     assert not problems(r), problems(r)
 

@@ -64,6 +64,7 @@ def test_temporary_chat_project_access_expires_and_moves_members_own_dialogs(stu
     cid = new_chat(studio, project_id=pid)
     now[0] += 86400
     signin(studio, "term-member")
+    assert studio.c.get(f"/api/chats/{cid}").status_code == 200
     assert studio.c.get(f"{BASE}/{pid}/chats/{own_chat}").status_code == 404
     assert state.DB.execute("SELECT project_id FROM chats WHERE id = ?", (cid,)).fetchone()[0] == f"inbox-{member}"
     assert state.DB.execute("SELECT project_id FROM chats WHERE user_id = ?", (owner,)).fetchone()[0] == pid
@@ -355,6 +356,11 @@ def test_project_grant_roles_protect_private_data_and_revoke_access(studio):
     assert studio.c.get(f"{base}/chats/{private}").status_code == 404
     assert studio.c.get(f"{base}/chats/{chat_id}").json() == {"title": "Release chat", "messages": [
         {"role": "user", "content": "Visible question"}, {"role": "assistant", "content": "Visible answer"}]}
+    for extra in ("", "Visible question"):
+        state.DB.execute("UPDATE messages SET skill=?, content=? WHERE chat_id=? AND role='user'",
+                         (json.dumps({"name": "Private skill", "chars": 6}), "SECRET" + ("\n\n" + extra if extra else ""), chat_id))
+        shared_message = studio.c.get(f"{base}/chats/{chat_id}").json()["messages"][0]
+        assert shared_message == {"role": "user", "content": extra, "skill": "Private skill"}
     entry = studio.c.get(f"{base}/files").json()["entries"][0]
     downloaded = studio.c.get(entry["download"])
     assert downloaded.content == b"notes" and downloaded.headers["cache-control"] == "no-store"
@@ -502,6 +508,15 @@ def test_project_folder_import_reuses_only_folders_and_bulk_actions_keep_the_tre
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         assert archive.namelist() == ["Import/", "Import/Sub/", "Import/Sub/same.txt", "same.txt"]
         assert archive.read("Import/Sub/same.txt") == b"Nested" and archive.read("same.txt") == b"Root"
+    selected = {"item": [root, sibling]}
+    assert studio.c.get(f"{files}/zip", params={**selected, "check": True}).status_code == 200
+    rel = state.DB.execute("SELECT rel_path FROM media WHERE id = (SELECT media_id FROM chat_project_files WHERE id = ?)",
+                           (sibling,)).fetchone()[0]
+    source = state.CFG.media_dir / rel
+    source.unlink()
+    assert studio.c.get(f"{files}/zip", params=selected).status_code == 409
+    assert studio.c.get(f"{files}/zip", params={**selected, "check": True}).status_code == 409
+    source.write_bytes(b"Root")
     assert studio.c.get(f"{files}/zip", params={"item": [root, foreign]}).status_code == 404
     assert studio.c.post(f"{files}/delete-selection", json={"ids": [root, foreign]}).status_code == 404
     assert len(studio.c.get(files).json()["entries"]) == 2
@@ -529,6 +544,11 @@ def test_project_dates_preserve_source_mtime_and_track_folder_changes(studio):
     uploaded = studio.c.post(f"{files}/upload", headers=headers, content=b"New")
     assert uploaded.status_code == 201, uploaded.text
     assert dates(folder) == {"new.txt": (T0 + 60, original)}
+    with zipfile.ZipFile(io.BytesIO(studio.c.get(f"{files}/zip", params={"parent": folder}).content)) as archive:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        expected = datetime.fromtimestamp(original, ZoneInfo("Europe/Moscow"))
+        assert archive.getinfo("new.txt").date_time == (*expected.timetuple()[:5], expected.second // 2 * 2)
     assert dates() == {"Docs": (T0, T0 + 60)}
 
     studio.clock[0] += 60

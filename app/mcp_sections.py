@@ -40,7 +40,7 @@ import speeches
 import state
 import upstream
 import voices
-from chat_sampling import SamplingParams
+from chat_sampling import SamplingParams, catalogue as parameter_catalogue, reported as reported_parameters
 
 router = APIRouter(prefix="/api/mcp-tools")
 VIDEO_TOOLS = {"video_create", "generate_video"}
@@ -349,6 +349,11 @@ async def chat_models(session, uid, *, managing=False, load_services=None):
     if not managing:
         if chosen is not None:
             choices = [name for name in choices if name in chosen]
+        props = tool["schema"].get("properties", {})
+        defaults = parameter_catalogue({key: {"supported": True, "default": props[key].get("default")}
+                                        for key in [*chat_sampling(tool), "reasoning_effort"] if key in props})
+        tool = dict(tool, model_parameters={
+            name: defaults | parameter_catalogue(entries[name].get("parameters")) for name in choices})
         found.chat_windows.clear()
         found.chat_windows.update((name, context_size(entries[name])) for name in choices)
     return choices, tool
@@ -376,7 +381,8 @@ async def chat_model_window(uid, sid, model):
 def chat_sampling(tool):
     """Per-chat overrides are sent only for numeric fields declared by this llm_ask tool."""
     properties = tool["schema"].get("properties", {})
-    return [key for key in SamplingParams.model_fields if properties.get(key, {}).get("type") == "number"]
+    return [key for key in SamplingParams.model_fields if key != "reasoning_effort"
+            and properties.get(key, {}).get("type") in ("number", "integer")]
 
 
 def chat_message_limit(tool):
@@ -528,6 +534,8 @@ def chat_reply(data: dict) -> tuple[str, str | None, dict, dict]:
     choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
     message = choice.get("message")
     message = message if isinstance(message, dict) else {}
+    if applied := reported_parameters(data.get("applied_parameters")):
+        message = dict(message, applied_parameters=applied)
     text = message.get("content")
     ending = choice.get("finish_reason")
     usage = data.get("usage")
@@ -550,14 +558,16 @@ async def ask_chat(uid, sid, model, messages, *, target, tool, options, continui
               for part in message["content"] if part["type"] == "image_url"]
     if max(images, default=0) > CHAT_IMAGE_URL_MAX or sum(images) > CHAT_IMAGE_TOTAL_MAX:
         raise mcp.refused("Фото превышают предел модели MCP", "too_large", 413)
-    overrides = {key: options[key] for key in chat_sampling(tool) if key in options}
+    advertised = tool.get("model_parameters", {}).get(model, {})
+    overrides = {key: options[key] for key in chat_sampling(tool) if key in options
+                 and advertised.get(key, {}).get("supported") is not False}
     properties = tool["schema"].get("properties", {})
     controls = chat_controls(tool)
     if controls["mcp_ok"] and options.get("tools"):
         overrides["tools"] = options["tools"]
         if "tool_choice" in properties:
             overrides["tool_choice"] = "auto"
-    if options.get("reasoning_effort") in controls["effort_levels"]:
+    if options.get("reasoning_effort") in controls["effort_levels"] and advertised.get("reasoning_effort", {}).get("supported") is not False:
         overrides["reasoning_effort"] = options["reasoning_effort"]
     if isinstance(options.get("thinking"), bool) and controls["thinking_ok"]:
         toggle = _thinking_field(properties)
@@ -649,7 +659,8 @@ async def catalog(section: str, request: Request, internal_only: bool = False):
                 return {**source, "tools": tools if choices else [], "models": choices,
                         "protected": bool(item["protected"]), **chat_controls(tool if choices else None),
                         "attachments": bool(choices) and chat_attachments(tool),
-                        "sampling": chat_sampling(tool) if choices else []}
+                        "sampling": chat_sampling(tool) if choices else [],
+                        "model_parameters": tool.get("model_parameters", {}) if choices else {}}
             await section_models(section, session, tools, found.tools, uid)
             return {**source, "tools": restrict_tools(tools, model_selection(session.sid, section))}
         except (HTTPException, TimeoutError, ValueError, RecursionError):

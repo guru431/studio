@@ -191,11 +191,12 @@ def test_mobile_navigation_switches_between_all_icons_and_more(browser, live, wi
         'Проекты', 'Генерация', 'Распознавание', 'Медиа', 'Перевод', 'Очистка', 'Open WebUI', 'Агенты',
     ]
     assert all(shown for _, shown in values['names']), values['names']
-    assert len({round(button['top']) for button in values['buttonRow']}) == 1
-    assert len({round(button['iconTop']) for button in values['buttonRow']}) == 1
-    assert all(button['width'] >= width / len(values['allTabs']) - 1 and button['height'] >= 44
+    tops = {round(button['top']) for button in values['buttonRow']}
+    assert len(tops) == (2 if width < 8 * 44 else 1)
+    assert len({round(button['iconTop']) for button in values['buttonRow']}) == len(tops)
+    assert all(button['width'] >= 44 and button['height'] >= 44
                for button in values['buttonRow'])
-    assert values['compact'] == ['recognition', 'media', 'cleaner', 'code'] and values['savedCompact'] == 'compact'
+    assert values['compact'] == ['code', 'recognition', 'media', 'cleaner'] and values['savedCompact'] == 'compact'
     assert values['focusBack'] == 'appearance-mobile-nav-open'
     assert values['moreActive'] == 'Ещё: Перевод'
     assert all(label['hit'] for label in values['compactGeometry']['labels'])
@@ -262,3 +263,46 @@ def test_profile_read_started_during_theme_save_cannot_roll_back_success(browser
         ('eval', 'serverTheme', "window.originalFetch('/api/me').then(r => r.json()).then(m => m.theme)")])
     assert not r.get('failed'), r
     assert r['values']['theme'] == r['values']['serverTheme'] == 'dark', r['values']
+
+
+def test_preview_restores_device_values_and_toolbar_targets_do_not_overlap(browser, live):
+    settings = """(font, scale) => {
+        const f = document.querySelector('#appearance-font'), s = document.querySelector('#appearance-scale');
+        f.value = font; f.dispatchEvent(new Event('input'));
+        s.value = scale; s.dispatchEvent(new Event('change'));
+    }"""
+    values = """[document.querySelector('#appearance-font').value, document.querySelector('#appearance-scale').value,
+                 document.documentElement.dataset.density || 'normal']"""
+    targets = """(() => [...document.querySelectorAll('#refresh-app,#search-open,#myfiles-open,#jobs,#avatar')].map(node => {
+        const rect = node.getBoundingClientRect(), x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+        const points = [-21, 21].map(delta => document.elementFromPoint(x + delta, y)?.closest('button,a')?.id);
+        return {id: node.id, center: x, width: rect.width, hit: points, coarse: matchMedia('(pointer:coarse)').matches};
+    }))()"""
+    r = browser.drive(live.url + '/', [*signin(), ('wait', READY), *go('settings/appearance'),
+        ('wait', "document.querySelector('#appearance-font')"), ('eval', 'initial', f"({settings})(110,85)"),
+        ('click', '#appearance-try'),
+        ('eval', 'trial', f"({settings})(145,75)"), ('click', 'label:has(#appearance-density-compact)'),
+        ('eval', 'targets', targets),
+        ('click', '#appearance-revert'), ('eval', 'values', values)],
+        width=320, mobile=True)
+    assert not r.get('failed'), r
+    assert r['values']['values'] == ['110', '85', 'normal']
+    assert all(t['hit'] == [t['id']] * 2 for t in r['values']['targets']), r['values']['targets']
+
+
+def test_settings_search_opens_the_action_in_the_correct_group(browser, live):
+    login = "settings-action-search"
+    live.add_user(login)
+    search = '.settings-nav input[type=search]'
+    links = ".settings-results a"
+    r = browser.drive(live.url + '/', [*signin(login), ('wait', READY), *go('settings'),
+        ('wait', f"document.querySelector('{search}')"),
+        ('type', search, 'расшифровать'), ('eval', 'asr', f"document.querySelector('{links}').hash"),
+        ('eval', 'voice', f"const q=document.querySelector('{search}'); q.value='speak'; q.dispatchEvent(new Event('input'));"
+                          f"document.querySelector('{links}').hash"),
+        ('eval', 'colour', "q.value='цвет'; q.dispatchEvent(new Event('input'))"),
+        ('click', links), ('wait', "document.activeElement?.name==='appearance-accent'"),
+        ('eval', 'url', 'location.hash')], width=320, mobile=True)
+    assert not r.get('failed'), r
+    assert (r['values']['asr'], r['values']['voice'], r['values']['url']) == (
+        '#/settings/transcribe', '#/settings/speech', '#/settings/appearance')

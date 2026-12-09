@@ -74,6 +74,8 @@ def test_record_share_refresh_and_reader_view(focus_browser, live, mobile, width
             assert page.evaluate('window.sharedData.url') == url
             # «Обновить снимок» — тот же адрес и PIN
             page.locator('#chat-share-refresh').click()
+            pw.expect(page.locator('#share-preview')).to_contain_text('После обновления')
+            page.locator('#share-preview .btn-accent').click()
             pw.expect(page.locator('#chat-share-facts')).to_contain_text('Снимок обновлён')
             pw.expect(link).to_have_value(url)
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')

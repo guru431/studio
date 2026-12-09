@@ -12,7 +12,7 @@ import pytest
 
 from browser import CHROMIUM_ARGS, find_browser, run_playwright
 from live_app import localhost_tls, start_live_app
-from project_chat_cases import BATCHES, CASES, VERSION, build, check_file, corpus_digest
+from project_chat_cases import BATCHES, CASES, ORACLE_VERSION as BASE_ORACLE_VERSION, VERSION, build, check_file, corpus_digest
 from project_chat_challenges import NAMES, ORACLE_VERSION, build_challenge
 from project_chat_reference import install
 
@@ -160,7 +160,7 @@ def test_project_chat_workload(tmp_path, monkeypatch, name, mode):
         initial_width=width,
         version=VERSION if name in CASES else challenge_version,
         seed=seed,
-        oracle_version=ORACLE_VERSION if name in NAMES else 1,
+        oracle_version=ORACLE_VERSION if name in NAMES else BASE_ORACLE_VERSION,
         scoring_version=2,
         window=window,
         batches=batches,

@@ -8,6 +8,7 @@
 Ветка — диалог-наследник `new_dialog`: подключение, модель, роль, MCP, базы знаний и отметка защищённого источника
 (`chats.protected_used`) — как у исходного. Пересказ переносится, если его граница лежит в скопированной истории.
 Диалог через Cleaner (предпросмотр или шлюз `cleaner_route`) не ветвится: контексты замен привязаны к диалогу."""
+import json
 import logging
 import uuid
 
@@ -27,9 +28,9 @@ CLEANER = "диалог через Cleaner не ветвится: замены C
 #: столбцы сообщения, которые ветка переносит; запрос и ответ Cleaner (`cleaner_raw`, `cleaner_request`) и живость
 #: хода (`alive_at`) принадлежат исходному диалогу
 MESSAGE_COLUMNS = ("role", "content", "status", "via", "model", "created", "tools", "reasoning", "reasoning_sec",
-                   "error", "todo", "skill", "usage", "gen_ms", "total_ms", "transcript_consent")
+                   "error", "todo", "skill", "usage", "gen_ms", "total_ms", "transcript_consent", "applied_parameters")
 #: столбцы вложения, которые ветка переносит (тот же файл `media_id`)
-ATTACHMENT_COLUMNS = ("kind", "name", "media_id", "text", "chars", "created", "source_transcript_id", "cleaner_used")
+ATTACHMENT_COLUMNS = ("kind", "name", "media_id", "text", "chars", "created", "source_transcript_id", "cleaner_used", "artifact_name")
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api")
@@ -93,28 +94,46 @@ async def fork(chat_id: str, body: ForkIn, request: Request):
     try:
         new = new_dialog(uid, row)
         rows = state.DB.execute(
-            f"SELECT id, {', '.join(MESSAGE_COLUMNS)} FROM messages WHERE chat_id = ? AND unchosen = 0"
+            f"SELECT id, generation_origin, {', '.join(MESSAGE_COLUMNS)} FROM messages WHERE chat_id = ? AND unchosen = 0"
             " AND (created, rowid) < (?, ?) ORDER BY created, rowid", (chat_id, *point)).fetchall()
         ids = {}
         for m in rows:
             ids[m["id"]] = uuid.uuid4().hex
             state.DB.execute(
-                f"INSERT INTO messages(id, chat_id, {', '.join(MESSAGE_COLUMNS)})"
-                f" VALUES (?, ?, {', '.join('?' * len(MESSAGE_COLUMNS))})",
-                (ids[m["id"]], new, *(m[c] for c in MESSAGE_COLUMNS)))
+                f"INSERT INTO messages(id, chat_id, generation_origin, {', '.join(MESSAGE_COLUMNS)})"
+                f" VALUES (?, ?, ?, {', '.join('?' * len(MESSAGE_COLUMNS))})",
+                (ids[m["id"]], new, m["generation_origin"] or m["id"], *(m[c] for c in MESSAGE_COLUMNS)))
         summary_upto = ids.get(row["summary_upto"])
         if row["summary"] is not None and summary_upto is not None:
             state.DB.execute("UPDATE chats SET summary = ?, summary_upto = ?, summary_at = ? WHERE id = ?",
                              (row["summary"], summary_upto, row["summary_at"], new))
         if ids:
             marks = ", ".join("?" * len(ids))
+            attachments = {}
             for a in state.DB.execute(
-                    f"SELECT message_id, {', '.join(ATTACHMENT_COLUMNS)} FROM attachments WHERE message_id IN ({marks})"
+                    f"SELECT id, message_id, {', '.join(ATTACHMENT_COLUMNS)} FROM attachments WHERE message_id IN ({marks})"
                     " ORDER BY created, rowid", tuple(ids)).fetchall():
+                attachments[a["id"]] = uuid.uuid4().hex
                 state.DB.execute(
                     f"INSERT INTO attachments(id, user_id, message_id, {', '.join(ATTACHMENT_COLUMNS)})"
                     f" VALUES (?, ?, ?, {', '.join('?' * len(ATTACHMENT_COLUMNS))})",
-                    (uuid.uuid4().hex, uid, ids[a["message_id"]], *(a[c] for c in ATTACHMENT_COLUMNS)))
+                    (attachments[a["id"]], uid, ids[a["message_id"]], *(a[c] for c in ATTACHMENT_COLUMNS)))
+            for message in rows:
+                if not attachments or not message["tools"]:
+                    continue
+                steps = json.loads(message["tools"])
+                changed = False
+                for step in steps:
+                    if not isinstance(step, dict) or step.get("kind") != "knowledge":
+                        continue
+                    for hit in step.get("hits") or []:
+                        ref = hit.get("id", "").split(":") if isinstance(hit, dict) else []
+                        if len(ref) == 3 and ref[0] == "attachment" and ref[1] in attachments:
+                            hit["id"] = f"attachment:{attachments[ref[1]]}:{ref[2]}"
+                            changed = True
+                if changed:
+                    state.DB.execute("UPDATE messages SET tools = ? WHERE id = ?",
+                                     (json.dumps(steps, ensure_ascii=False), ids[message["id"]]))
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")

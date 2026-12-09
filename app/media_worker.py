@@ -227,6 +227,8 @@ def seed_output(path, job):
         if other == path or spool.status(other).get("state") != "done":
             continue
         prior = spool.read(other / "job.json", {})
+        if (prior.get("edit") or {}).get("dry_run"):
+            continue
         if all(prior.get(key) == job.get(key) for key in ("owner", "kind", "destination")):
             candidates.append((prior["created"], other))
     if not candidates:

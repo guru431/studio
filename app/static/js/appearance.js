@@ -38,8 +38,9 @@ function store(key, value) {
   try {
     if (value === null) localStorage.removeItem(key);
     else localStorage.setItem(key, value);
+    return true;
   } catch {
-    // хранилище закрыто — выбор всё равно применён
+    return false;
   }
 }
 
@@ -237,7 +238,7 @@ function segment(name, legend, options, value, onChange) {
 }
 
 /** Один набор размера текста и масштаба для меню аватара и «Оформления». Выборы сразу согласованы. */
-export function deviceSizeControls(prefix = 'appearance') {
+export function deviceSizeControls(prefix = 'appearance', save = store) {
   const root = document.documentElement;
   const font = el('input', { id: `${prefix}-font`, type: 'range', min: '85', max: '150', step: '5', value: '100' });
   // сенсорный экран — не мельче 75%: цели касания и подписи иначе меньше пальца; мышь — до 50% (theme.js — тот же предел)
@@ -264,8 +265,8 @@ export function deviceSizeControls(prefix = 'appearance') {
     root.style.setProperty('--ui-scale', Number(scale.value) / 100);
     root.style.zoom = String(Number(scale.value) / 100);
     fontValue.textContent = `${font.value}%`;
-    store('studio-font-size', font.value);
-    store('studio-ui-scale', scale.value);
+    save('studio-font-size', font.value);
+    save('studio-ui-scale', scale.value);
     changed();
   }
   font.addEventListener('input', apply);
@@ -277,23 +278,63 @@ export function deviceSizeControls(prefix = 'appearance') {
 /** Размер текста, масштаб и плотность — только этого устройства; применяются без перезагрузки. */
 export function deviceLookBlock() {
   const root = document.documentElement;
+  const deviceNote = el('p', { class: 'status', role: 'status' });
+  let before = null;
+  const remember = (key, value) => {
+    if (before && key !== FEED_KEY) return;
+    deviceNote.textContent = store(key, value) ? '' : tr("Выбор действует до закрытия страницы.");
+  };
   const density = segment('appearance-density', tr("Плотность"), [['normal', tr("Обычно")], ['compact', tr("Компактно")]],
-    read(DENSITY_KEY) === 'compact' ? 'compact' : 'normal', (value) => {
+    root.dataset.density === 'compact' ? 'compact' : 'normal', (value) => {
       if (value === 'compact') root.dataset.density = 'compact';
       else delete root.dataset.density;
-      store(DENSITY_KEY, value === 'compact' ? 'compact' : null);
+      remember(DENSITY_KEY, value === 'compact' ? 'compact' : null);
     });
-  const saved = read(FEED_KEY);
+  const saved = root.dataset.feed;
   const feed = segment('appearance-feed', tr("Ширина ленты"), [['normal', tr("Обычная")], ['wide', tr("Широкая")],
     ['full', tr("Во всю ширину")]], FEED_WIDTHS.includes(saved) ? saved : 'normal', (value) => {
       if (FEED_WIDTHS.includes(value)) root.dataset.feed = value;
       else delete root.dataset.feed;
-      store(FEED_KEY, FEED_WIDTHS.includes(value) ? value : null);
+      remember(FEED_KEY, FEED_WIDTHS.includes(value) ? value : null);
     });
+  const sizes = deviceSizeControls('appearance', remember);
+  const font = sizes.querySelector('input'), scale = sizes.querySelector('select');
+  const snapshot = () => [font.value, scale.value, root.dataset.density || 'normal'];
+  const trial = el('button', { id: 'appearance-try', type: 'button', class: 'btn' }, tr("Примерить"));
+  const sample = el('div', { class: 'block', hidden: true },
+    el('div', { class: 'row' }, el('strong', {}, tr("Проекты")), el('span', { class: 'chip' }, tr("Новый чат"))),
+    el('textarea', { class: 'input', placeholder: tr("Сообщение"), 'aria-label': tr("Сообщение") }));
+  const keep = el('button', { type: 'button', class: 'btn' }, tr("Оставить"));
+  const undo = el('button', { id: 'appearance-revert', type: 'button', class: 'btn' }, tr("Вернуть прежний вид"));
+  const actions = el('div', { class: 'row', hidden: true }, keep, undo);
+  const leaving = new MutationObserver(() => { if (!trial.isConnected) finish(false); });
+  trial.onclick = () => {
+    before = snapshot();
+    sample.hidden = actions.hidden = false;
+    trial.hidden = true;
+    leaving.observe(document.body, { subtree: true, childList: true });
+    font.focus();
+  };
+  function finish(accept) {
+    if (!before) return;
+    const values = accept ? snapshot() : before;
+    leaving.disconnect();
+    before = null;
+    [font.value, scale.value] = values;
+    scale.dispatchEvent(new Event('change'));
+    const choice = density.querySelector(`input[value="${values[2]}"]`);
+    choice.checked = true;
+    choice.dispatchEvent(new Event('change'));
+    sample.hidden = actions.hidden = true;
+    trial.hidden = false;
+    if (trial.isConnected) trial.focus();
+  }
+  keep.onclick = () => finish(true);
+  undo.onclick = () => finish(false);
   return el('section', { class: 'block appearance-device' }, el('h2', {}, tr("Вид на этом устройстве")),
     el('p', { class: 'muted small scope-note' }, tr("Это устройство — в других браузерах и на других устройствах свой выбор.")),
     languagePicker(),
-    el('div', { id: 'appearance-controls' }, deviceSizeControls()),
-    density, feed,
+    el('div', { id: 'appearance-controls' }, sizes),
+    density, feed, deviceNote, trial, sample, actions,
     el('p', { class: 'muted small' }, tr("«Компактно» — ниже кнопки и меньше просветы: больше строк в «Агентах» и лентах. Цели касания на сенсорном экране не меньше 44 px.")));
 }

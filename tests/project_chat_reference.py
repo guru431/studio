@@ -75,10 +75,12 @@ def answer(case, messages, transport):
                 f"```html brief.html\n{html}</table></body></html>\n```"
             )
         assert case.decision in history
+        correction = "reserve_site=S" if case.name == "stock" else "tuesday_closed=A"
         table = "\n".join(",".join(map(str, row)) for row in [case.fields, *case.rows])
         return (
             f"```csv result.csv\n{table}\n```\n```json manifest.json\n{json.dumps(case.metadata)}\n```\n"
-            f"```markdown handover.md\n{case.ticket}. {case.decision} Итого {case.total}.\n```"
+            f"```markdown handover.md\n{case.ticket}. {case.decision} Итого {case.total}.\n"
+            f"ticket={case.ticket}\ntotal={case.total}\n{correction}\n```"
         )
     if extended:
         if case.branch_code in current:

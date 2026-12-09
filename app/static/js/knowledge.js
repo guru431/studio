@@ -41,8 +41,15 @@ function basesList({ note, prefix, editable, remove, extra = () => [], reload })
         del.disabled = false;
       }
     }) : null;
+    const retry = editable(kb) && doc.state === 'error' ? button(tr("Повторить индексацию"), { class: 'btn btn-sm' }, async () => {
+      retry.disabled = true;
+      try {
+        await api('POST', `${prefix(kb)}/documents/${encodeURIComponent(doc.id)}/retry`);
+        await reload();
+      } catch (err) { say(note, words(err), 'error'); retry.disabled = false; }
+    }) : null;
     return el('li', { class: 'kb-doc', 'data-doc-id': doc.id }, el('span', { class: 'kb-doc-name' }, doc.name),
-      el('span', { class: 'muted small' }, ` · ${STATES[doc.state] || doc.state}`), del);
+      el('span', { class: 'muted small' }, ` · ${STATES[doc.state] || doc.state}`), retry, del);
   }
 
   function baseNode(kb) {
@@ -237,7 +244,7 @@ export function knowledgeAdminBlock(host) {
 /** Чип «Знания» поля ввода: `current()` — выбранные id, `choose(ids)` — сохранить (PUT или черновик нового
  * диалога). Баз нет — чип скрыт; `refresh()` перечитывает базы, `paint()` — подпись. */
 export function knowledgeChip({ current, choose, failed }) {
-  let bases = [];
+  let bases = [], lookupError = null;
   const label = el('span', { class: 'chip-name' }, tr("Знания"));
   const chip = el('button', { type: 'button', id: 'kb-chip', class: 'ctl-chip kb-chip', hidden: true,
     title: tr("Базы знаний диалога") }, label);
@@ -247,6 +254,10 @@ export function knowledgeChip({ current, choose, failed }) {
   panel.addEventListener('beforetoggle', (event) => { if (event.newState === 'open') fill(); });
 
   function fill() {
+    if (lookupError) {
+      panel.replaceChildren(el('p', { class: 'error' }, words(lookupError)), button(tr("Повторить"), {}, refresh));
+      return;
+    }
     const chosen = new Set(current());
     panel.replaceChildren(...bases.map((kb) => {
       const box = el('input', { type: 'checkbox', value: kb.id, checked: chosen.has(kb.id) });
@@ -269,16 +280,18 @@ export function knowledgeChip({ current, choose, failed }) {
     const known = new Set(bases.map((kb) => kb.id));
     const n = current().filter((id) => known.has(id)).length;
     label.textContent = n ? tr("Знания ({0})", n) : tr("Знания");
-    chip.hidden = !bases.length;
+    chip.hidden = !lookupError && !bases.length;
   }
 
   async function refresh() {
     try {
       bases = (await api('GET', '/api/knowledge')).items;
-    } catch {
-      bases = [];
+      lookupError = null;
+    } catch (err) {
+      lookupError = err;
     }
     paint();
+    if (panel.matches(':popover-open')) fill();
   }
   return { chip, panel, paint, refresh, close: () => popup.close() };
 }

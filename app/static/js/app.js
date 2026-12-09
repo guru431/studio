@@ -43,7 +43,7 @@ import { GROUPS, NAVIGATION, SECTIONS as SECTION_LIST, navigationId, sectionName
 import { groupHeader, sectionTabs } from './section-tabs.js';
 import { icon as svgIcon } from './icons.js';
 import { lazy, pageVersion, watchDeploys } from './stale.js';
-import { cancelRefresh, claimActiveSessions, claimRequested, refreshAfterFailure, reloadStudio } from './refresh.js';
+import { cancelRefresh, refreshAfterFailure, reloadStudio } from './refresh.js';
 import './dialog-drafts.js';
 import './sound.js';               // сигналы «Агентов» слушают снимки и вне раздела
 import './chat-tabs.js';           // выход стирает вкладки диалогов и без открытого «Чата»
@@ -408,13 +408,20 @@ function setupMenu() {
   }, true);
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && !menu.hidden) {
+      const device = document.getElementById('menu-device');
+      if (device.open && device.contains(document.activeElement)) {
+        device.open = false;
+        device.querySelector('summary').focus();
+        return;
+      }
       openMenu(false);
       avatar.focus();
     }
   });
   // фокус ушёл из панели (Tab за «Выйти», Shift+Tab за аватар) — панель закрыта; щелчок по пустому месту
   // (relatedTarget null) оставляет её — его закрывает обработчик нажатия выше
-  menu.addEventListener('focusout', (event) => {
+  document.addEventListener('focusout', (event) => {
+    if (menu.hidden || (event.target !== avatar && !menu.contains(event.target))) return;
     const next = event.relatedTarget;
     if (next && !menu.contains(next) && next !== avatar) openMenu(false);
   });
@@ -502,16 +509,6 @@ async function enter(worker) {
   });
   await render();
   offerReceived();           // принятое листом «Поделиться» (sw.js) — окно выбора раздела
-  if (claimRequested) {
-    let failed;
-    try { failed = await claimActiveSessions(); }
-    catch { failed = true; }
-    if (failed) {
-      view.prepend(el('p', { id: 'refresh-status', class: 'status error', role: 'status' },
-        tr("Не все активные сессии удалось перенести сюда. Студия повторит обновление.")));
-      refreshAfterFailure(undefined, { claim: true });
-    }
-  }
   const offer = timezoneOffer();   // пояс устройства не совпал с учёткой — предложить свой
   if (offer) view.prepend(offer);
   setupCodeActivity();

@@ -55,7 +55,7 @@ async def stats(request: Request, days: int = Query(STATS_DAYS, ge=1, le=STATS_D
     for row in state.DB.execute(
             "SELECT m.created, m.model, m.usage, m.gen_ms FROM messages m JOIN chats c ON c.id = m.chat_id"
             " WHERE c.user_id = ? AND c.deleted IS NULL AND m.role = 'assistant' AND m.status <> 'streaming'"
-            " AND m.created >= ?", (uid, start)):
+            " AND m.created >= ? GROUP BY coalesce(m.generation_origin, m.id)", (uid, start)):
         day = datetime.fromtimestamp(row["created"], zone).date().isoformat()
         model = row["model"] or ""
         group = groups.setdefault((day, model), {"date": day, "model": model, "answers": 0, "in": None, "out": None,
@@ -109,18 +109,18 @@ async def files(chat_id: str, request: Request):
 def _session_versions(uid, row):
     chat_id = row["id"]
     recent = state.DB.execute(
-        "SELECT a.name, a.artifact_name, md.id AS mid, md.mime, m.created, m.rowid AS order_id FROM attachments a"
+        "SELECT a.name, a.artifact_name, md.id AS mid, md.mime, m.id AS message_id, m.created, m.rowid AS order_id FROM attachments a"
         " JOIN messages m ON m.id = a.message_id JOIN media md ON md.id = a.media_id AND md.user_id = a.user_id"
         " WHERE m.chat_id = ? AND m.role = 'assistant' AND m.unchosen = 0 AND a.user_id = ?"
         " ORDER BY m.created DESC, m.rowid DESC, a.rowid DESC LIMIT ?", (chat_id, uid, CHANGES_LIMIT + 1)).fetchall()
     events = [dict(item) for item in reversed(recent[:CHANGES_LIMIT])]
-    for msg in state.DB.execute("SELECT tools, created, rowid FROM messages WHERE chat_id = ? AND role = 'assistant' AND unchosen = 0"
+    for msg in state.DB.execute("SELECT id, tools, created, rowid FROM messages WHERE chat_id = ? AND role = 'assistant' AND unchosen = 0"
                                 " AND tools IS NOT NULL ORDER BY created DESC, rowid DESC LIMIT ?", (chat_id, CHANGES_LIMIT)):
         for step in json.loads(msg["tools"] or "[]"):
             for item in (step.get("files") or ()) if isinstance(step, dict) else ():
                 if isinstance(item, dict) and item.get("local_media") and item.get("name"):
                     events.append({"name": item["name"], "artifact_name": item["name"], "mid": item["local_media"],
-                                   "mime": item.get("mime", ""), "created": msg["created"], "order_id": msg["rowid"]})
+                                   "mime": item.get("mime", ""), "created": msg["created"], "order_id": msg["rowid"], "message_id": msg["id"]})
     grouped = {}
     for item in sorted(events, key=lambda event: (event["created"], event["order_id"]))[-CHANGES_LIMIT:]:
         name = item["artifact_name"] or item["name"]
@@ -142,16 +142,22 @@ async def file_changes(chat_id: str, request: Request):
 
 
 @router.get("/chats/{chat_id}/changes/{mid}")
-async def file_change(chat_id: str, mid: str, request: Request):
+async def file_change(chat_id: str, mid: str, request: Request, before: str | None = None, after: str | None = None):
     uid = request.state.user.id
     groups, _ = _session_versions(uid, chat.unprotected(chat._chat_row(uid, chat_id)))
     group = next((group for group in groups if group["versions"][-1]["mid"] == mid), None)
     if group is None:
         raise HTTPException(404, media.GONE)
-    latest = group["versions"][-1]
-    pair = [group["versions"][0], latest] if len(group["versions"]) > 1 else [latest]
+    versions = group["versions"]
+    lookup = {item["mid"]: item for item in versions}
+    if (before and before not in lookup) or (after and after not in lookup):
+        raise HTTPException(404, media.GONE)
+    pair = ([lookup[before] if before else versions[-2]] if len(versions) > 1 else [])
+    pair.append(lookup[after] if after else versions[-1])
+    revisions = [{"media_id": item["mid"], "message_id": item["message_id"], "created": item["created"]}
+                 for item in versions]
     if not all(item["mime"].startswith("text/") or item["mime"] in ("application/json", "image/svg+xml") for item in pair):
-        return {"change": None}
+        return {"change": None, "revisions": revisions}
     paths = []
     for item in pair:
         lock_policy.require_media(uid, item["mid"])
@@ -167,8 +173,8 @@ async def file_change(chat_id: str, mid: str, request: Request):
     try:
         texts = await asyncio.to_thread(lambda: [source(path) for path in paths])
     except (OSError, UnicodeDecodeError):
-        return {"change": None}
+        return {"change": None, "revisions": revisions}
     if None in texts:
-        return {"change": None}
-    return {"change": {"path": group["name"], "before": texts[0] if len(texts) == 2 else "",
+        return {"change": None, "revisions": revisions}
+    return {"revisions": revisions, "change": {"path": group["name"], "before": texts[0] if len(texts) == 2 else "",
                        "after": texts[-1], "whole": True}}

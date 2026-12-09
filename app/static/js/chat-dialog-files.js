@@ -2,6 +2,7 @@ import { tr } from './i18n.js';
 /* Session changes and original chat files, two views in the same dialog. */
 import { api } from './api.js';
 import { button, el, openDialog, words } from './ui.js';
+import { dateTime } from './time.js';
 import { byteSize } from './chat-files.js';
 import { changeView } from './code-diff.js';
 
@@ -54,13 +55,43 @@ export async function filesDialog(host, chatId, counted, openMedia) {
       const detail = el('div', {}, el('p', { class: 'muted small' }, tr("Загружаю…")));
       changes.replaceChildren(el('div', { class: 'code-changed-actions' }, back, open),
         el('h3', { class: 'code-changed-path' }, item.name), detail);
-      try {
-        const { change } = await api('GET', `${url}/changes/${encodeURIComponent(item.media_id)}`);
-        if (dialog.open && mine === generation) detail.replaceChildren(changeView(change ? [change] : [])
-          || el('p', { class: 'muted' }, tr("Для этого файла нет текстового сравнения")));
-      } catch (err) {
-        if (dialog.open && mine === generation) detail.replaceChildren(el('p', { class: 'error' }, words(err)));
+      let reading = 0;
+      const endpoint = `${url}/changes/${encodeURIComponent(item.media_id)}`;
+      const picks = el('div', { class: 'row' });
+      detail.before(picks);
+      async function compare(query = '') {
+        const turn = ++reading;
+        try {
+          const { change, revisions } = await api('GET', endpoint + query);
+          if (!dialog.open || mine !== generation || turn !== reading) return;
+          detail.replaceChildren(changeView(change ? [change] : [])
+            || el('p', { class: 'muted' }, tr("Для этого файла нет текстового сравнения")));
+          if (query || !revisions?.length) return;
+          const selectors = [];
+          for (const [label, idx] of [[tr("До"), Math.max(0, revisions.length - 2)], [tr("После"), revisions.length - 1]]) {
+            const select = el('select', { class: 'input', 'aria-label': label },
+              ...revisions.map((rev, i) => el('option', { value: rev.media_id, selected: i === idx },
+                `${i + 1} · ${dateTime(rev.created)}`)));
+            selectors.push(select);
+            const download = el('a', { class: 'btn btn-sm', download: item.name }, tr("Скачать"));
+            const jump = button(tr("К сообщению"), { class: 'btn btn-sm' }, () => {
+              const rev = revisions[select.selectedIndex];
+              dialog.close();
+              host.querySelector(`.msg[data-id="${CSS.escape(rev.message_id)}"]`)?.scrollIntoView({ block: 'center' });
+            });
+            const update = () => { download.href = '/api/media/' + encodeURIComponent(select.value) + '?download=1'; };
+            update();
+            select.onchange = () => {
+              update();
+              compare('?' + new URLSearchParams({ before: selectors[0].value, after: selectors[1].value }));
+            };
+            picks.append(el('div', {}, el('label', {}, label, select), jump, download));
+          }
+        } catch (err) {
+          if (dialog.open && mine === generation && turn === reading) detail.replaceChildren(el('p', { class: 'error' }, words(err)));
+        }
       }
+      await compare();
     }
     render();
   }).catch((err) => changes.replaceChildren(el('p', { class: 'muted' }, words(err))));

@@ -812,3 +812,14 @@ def test_export_with_the_share_gone_midway_breaks_the_answer(studio, env, monkey
         drain(uid, token, unmount)
     assert "export: хранилище" in caplog.text and str(env.media_dir) not in caplog.text
     assert not takeout.RUNNING                           # оборванная выгрузка очередь не держит
+
+
+def test_verify_rejects_manifest_only_archive(tmp_path):
+    target = tmp_path / "empty.zip"
+    with zipfile.ZipFile(target, "w") as archive:
+        archive.writestr("manifest.json", json.dumps({"format": "studio-export", "version": 1,
+                         "counts": {"files": 2, "chats": 1}, "files": [], "entries": [], "missing": []}))
+    code, report = verify(target)
+    assert code == 1 and not report["ok"]
+    assert report["missing_paths"] == ["README.txt", "settings.json"]
+    assert report["count_mismatch"] == ["chats", "files"]

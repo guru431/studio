@@ -304,31 +304,51 @@ $manifest = Join-Path $OutDir 'manifest.tsv'
 $manifestEncoding = New-Object System.Text.UTF8Encoding($false)
 $oldHeader = "n`tfile`tseed`tsize`tmodel`tprompt"
 $column = "`trequest_sha256"
-$raw = if ([IO.File]::Exists($manifest)) { [IO.File]::ReadAllBytes($manifest) } else { @() }
-$bom = if ($raw.Length -ge 3 -and $raw[0] -eq 239 -and $raw[1] -eq 187 -and $raw[2] -eq 191) { 3 } else { 0 }
-$end = $bom + $oldHeader.Length
-if ($raw.Length -ge $end -and ($raw.Length -eq $end -or $raw[$end] -in 10, 13) -and
-        [Text.Encoding]::ASCII.GetString([byte[]]$raw, $bom, $oldHeader.Length) -ceq $oldHeader) {
-    $part = Join-Path $OutDir ('.studio-batch-{0:N}.part' -f [Guid]::NewGuid())
-    $stream = [IO.File]::Open($part, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+function Invoke-ManifestLock([scriptblock]$Action) {
+    $file = [IO.Path]::ChangeExtension($manifest, '.lock')
+    $lock = [IO.File]::Open($file, 'OpenOrCreate', 'ReadWrite', 'ReadWrite')
     try {
-        try {
-            $stream.Write([byte[]]$raw, 0, $end)
-            $suffix = $manifestEncoding.GetBytes($column)
-            $stream.Write($suffix, 0, $suffix.Length)
-            if ($raw.Length -eq $end) { $stream.WriteByte(10) }
-            else { $stream.Write([byte[]]$raw, $end, $raw.Length - $end) }
-        } finally { $stream.Dispose() }
-        [IO.File]::Replace($part, $manifest, [NullString]::Value)
-    } finally { [IO.File]::Delete($part) }
-} elseif ($raw.Length -eq $bom) {
-    $stream = [IO.File]::Open($manifest, [IO.FileMode]::Append, [IO.FileAccess]::Write)
-    try {
-        if ($stream.Length -eq $bom) {
-            $header = $manifestEncoding.GetBytes("$oldHeader$column`n")
-            $stream.Write($header, 0, $header.Length)
+        for ($attempt = 0; ; $attempt++) {
+            try { $lock.Lock(0, 1); break }
+            catch [IO.IOException] {
+                if ($attempt -ge 100) { throw }
+                Start-Sleep -Milliseconds 100
+            }
         }
-    } finally { $stream.Dispose() }
+        & $Action
+    } finally { $lock.Dispose() }
+}
+Invoke-ManifestLock {
+    $raw = if ([IO.File]::Exists($manifest)) { [IO.File]::ReadAllBytes($manifest) } else { @() }
+    $bom = if ($raw.Length -ge 3 -and $raw[0] -eq 239 -and $raw[1] -eq 187 -and $raw[2] -eq 191) { 3 } else { 0 }
+    $end = $bom + $oldHeader.Length
+    $oldFormat = $raw.Length -ge $end -and ($raw.Length -eq $end -or $raw[$end] -in 10, 13) -and
+        [Text.Encoding]::ASCII.GetString([byte[]]$raw, $bom, $oldHeader.Length) -ceq $oldHeader
+    if ($oldFormat) {
+        $part = Join-Path $OutDir ('.studio-batch-{0:N}.part' -f [Guid]::NewGuid())
+        $stream = [IO.File]::Open($part, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        try {
+            try {
+                $stream.Write([byte[]]$raw, 0, $end)
+                $suffix = $manifestEncoding.GetBytes($column)
+                $stream.Write($suffix, 0, $suffix.Length)
+                if ($raw.Length -eq $end) { $stream.WriteByte(10) }
+                else { $stream.Write([byte[]]$raw, $end, $raw.Length - $end) }
+            } finally { $stream.Dispose() }
+            [IO.File]::Replace($part, $manifest, [NullString]::Value)
+        } finally { [IO.File]::Delete($part) }
+    } elseif ($raw.Length -eq $bom) {
+        $stream = [IO.File]::Open($manifest, [IO.FileMode]::Append, [IO.FileAccess]::Write)
+        try {
+            if ($stream.Length -eq $bom) {
+                $header = $manifestEncoding.GetBytes("$oldHeader$column`n")
+                $stream.Write($header, 0, $header.Length)
+            }
+        } finally { $stream.Dispose() }
+    }
+    if ($raw.Length -gt $bom -and $raw[-1] -notin 10, 13 -and -not ($oldFormat -and $raw.Length -eq $end)) {
+        [IO.File]::AppendAllText($manifest, "`n", $manifestEncoding)
+    }
 }
 
 $hash = [Security.Cryptography.SHA256]::Create()
@@ -349,7 +369,8 @@ function Get-RequestFingerprint([string]$Prompt, [int]$Variant) {
 $recorded = New-Object 'Collections.Generic.Dictionary[string,int]'
 $legacy = 0
 if ($Resume -or $ResumeExact) {
-    foreach ($row in [IO.File]::ReadAllLines($manifest, $manifestEncoding)) {
+    $savedRows = Invoke-ManifestLock { [IO.File]::ReadAllLines($manifest, $manifestEncoding) }
+    foreach ($row in $savedRows) {
         $c = $row.Split("`t")
         if ($c.Count -lt 6 -or $c[0] -cnotmatch '^[0-9]+-[0-9]+$') { continue }
         try { $saved = New-Object IO.FileInfo ([IO.Path]::Combine($OutDir, $c[1])) } catch { continue }
@@ -438,7 +459,7 @@ try {
                 $file = Write-Picture $stem $picture
                 $manifestLine = "{0}-{1}`t{2}`t{3}`t{4}`t{5}`t{6}`t{7}`n" -f ($p + 1), ($k + 1), $file, $seedOut, $Size, $Model,
                     ($prompt -replace '[\t\n\v\f\r\x1c-\x1e\x85\u2028\u2029]+', ' '), (Get-RequestFingerprint $prompt ($k + 1))
-                [IO.File]::AppendAllText($manifest, $manifestLine, $manifestEncoding)
+                Invoke-ManifestLock { [IO.File]::AppendAllText($manifest, $manifestLine, $manifestEncoding) }
                 $done++
                 Write-Host ("  готово за {0:N0} с → {1}" -f ((Get-Date) - $t0).TotalSeconds, $file)
             } catch {

@@ -946,7 +946,7 @@ function build(view, ctx) {
   }
 
   /** Проверка и загрузка подходящих (файлы и запись встречи); true — приняты все. */
-  async function deliver(files, seconds = null) {
+  async function deliver(files, seconds = null, accepted = null) {
     if (transfer.checking || transfer.busy || mcp.busy) return false;
     error.textContent = checked.textContent = '';
     const tool = mcp.tool, server = mcp.serverId;
@@ -969,10 +969,11 @@ function build(view, ctx) {
     }
     const ok = await fit(files, seconds, source, selected);
     if (!ok.length || tool !== mcp.tool || server !== mcp.serverId) return false;
-    const sent = await sendAll(ok, !source && chosen === 'auto' ? '' : chosen, source, selected);
+    const sent = await sendAll(ok, !source && chosen === 'auto' ? '' : chosen, source, selected, accepted);
     return sent && ok.length === files.length;
   }
 
+  input.acceptSharedFiles = (files, accepted) => !input.disabled && deliver(files, null, accepted);
   input.addEventListener('change', () => {
     const files = [...input.files];
     input.value = '';
@@ -1000,7 +1001,7 @@ function build(view, ctx) {
   async function saveRecording(item) {
     let blob;
     try {
-      blob = await restore(item.id);
+      blob = await restore(item.id, item.partial);
     } catch (err) {
       error.textContent = words(err);
       return;
@@ -1028,7 +1029,7 @@ function build(view, ctx) {
         await paintRestore();
       }));
       return el('div', { class: 'tr-rec-item' }, el('span', { class: 'muted small' }, tr("Незаконченная запись · {0}", when(item.started))),
-        back, save, drop);
+        item.partial ? el('strong', {}, tr("В записи отсутствуют фрагменты")) : back, save, drop);
     }));
   }
 
@@ -1253,13 +1254,16 @@ function send(file, label, language, source, selected) {
 
 /** Несколько записей — по одной, пока сервер принимает (очередь transcripts.QUEUE_MAX); первая неудача или
  * «Отменить загрузку» останавливает пачку, не отправленные называются словами. true — приняты все. */
-async function sendAll(files, language, source, selected) {
+async function sendAll(files, language, source, selected, accepted) {
   transfer.busy = true;
   transfer.note = '';
   let all = true;
   for (const [i, file] of files.entries()) {
     const fail = await send(file, files.length > 1 ? tr("{0} из {1}", i + 1, files.length) : '', language, source, selected);
-    if (fail === null) continue;
+    if (fail === null) {
+      if (accepted) await accepted(file).catch(() => {});
+      continue;
+    }
     all = false;
     const left = files.slice(i).map((f) => f.name);
     say(files.length > 1 ? `${fail} ${tr("Не отправлены: {0}", left.join(', '))}` : fail);

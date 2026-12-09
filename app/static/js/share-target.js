@@ -7,8 +7,7 @@ import { tr } from './i18n.js';
  * дальше — обычный путь раздела. Принятое недоверенное: POST /receive работнику может прислать и чужой сайт (форма с
  * `form.submit()`), а надёжного признака отправителя у работника нет (`Sec-Fetch-Site` ему не виден, referrer пуст и у
  * системного листа). Поэтому окно говорит, откуда это, а «Расшифровка» и «Сканы», где выбор файла сразу начинает
- * загрузку, спрашивают ещё раз своей кнопкой (UPLOAD). Принятое уходит из кэша, как только окно закрыто (выбором или «Не
- * отправлять»), и не живёт дольше RECEIVED_MS. Показанное хоть раз помечается `offered`: выход, аварийный выход, конец
+ * загрузку, спрашивают ещё раз своей кнопкой (UPLOAD). Принятое уходит из кэша после приёма разделом или явной отмены и не живёт дольше RECEIVED_MS. Показанное хоть раз помечается `offered`: выход, аварийный выход, конец
  * сессии и страница входа (login.js) его стирают — следующей учётке устройства оно не достаётся; принятое без сессии
  * (ещё не показанное) ждёт входа. На сервер — только запросом выбранного раздела. */
 import { button, el, openDialog } from './ui.js';
@@ -75,16 +74,24 @@ async function take(transfer) {
       }
       if (transfer && name !== `${RECEIVED}-${transfer}`) continue;
       const cache = await caches.open(name);
-      const files = [];
+      const files = [], positions = new Map();
+      const accepted = new Set(meta.accepted || []);
       for (const [i, info] of (meta.files || []).entries()) {
+        if (accepted.has(i)) continue;
         const body = await cache.match(`/received/${i}`);
         if (!body) return null;
-        files.push(new File([await body.blob()], info.name || 'file', { type: info.type || '' }));
+        const file = new File([await body.blob()], info.name || 'file', { type: info.type || '' });
+        files.push(file);
+        positions.set(file, i);
       }
       const text = sharedText(meta);
       if (files.length || text) {
         if (!meta.offered) await cache.put('/received/meta', new Response(JSON.stringify({ ...meta, offered: true })));
-        return { files, text, name, at: meta.at, total: meta.total ?? files.length };
+        const markAccepted = async file => {
+          accepted.add(positions.get(file));
+          await cache.put('/received/meta', new Response(JSON.stringify({ ...meta, offered: true, accepted: [...accepted] })));
+        };
+        return { files, text, name, at: meta.at, total: (meta.total ?? meta.files?.length ?? 0) - accepted.size, markAccepted };
       }
       await caches.delete(name);
     }
@@ -154,7 +161,15 @@ document.addEventListener('submit', (event) => {
 document.addEventListener('studio-signed-out', () => forgetReceived(true));
 
 /** В поле раздела: файлы — как выбор файла (change), текст — как набор (input), к уже набранному. */
-async function deliver(section, { files, text, at }) {
+function retryTransfer(section, message, retry) {
+  const again = button(tr("Повторить"), { class: 'btn btn-accent' });
+  const busy = openDialog(document.body, { id: 'received-busy', title: sectionName(section), actions: [again],
+    body: [el('p', {}, message)] });
+  again.onclick = () => { busy.close(); retry(); };
+  return false;
+}
+
+async function deliver(section, { files, text, at, markAccepted }, retry) {
   if (!isFresh(at)) return showReceiveError(EXPIRED());
   const draft = section === 'chat' ? new URLSearchParams(location.hash.split('?')[1]).has('new') : true;
   if (sectionOf() !== section || location.hash.includes('/', 2) || !draft) {
@@ -164,8 +179,18 @@ async function deliver(section, { files, text, at }) {
   }
   if (files.length) {
     const input = await fieldOf(section, FILES[section]);
-    if (!input || (UPLOAD[section] && !(await confirmUpload(section, files) && input.isConnected))) return;
+    if (!input) return false;
+    if (UPLOAD[section] && !await confirmUpload(section, files)) return true;
+    if (!input.isConnected || input.disabled) {
+      return retryTransfer(section, tr("Раздел занят. Файл сохранён для повторной передачи."), retry);
+    }
     if (!isFresh(at)) return showReceiveError(EXPIRED());
+    if (UPLOAD[section]) {
+      try {
+        if (await input.acceptSharedFiles(files, markAccepted)) return true;
+      } catch { /* The transfer stays in the device cache for the next attempt. */ }
+      return retryTransfer(section, tr("Раздел не принял передачу. Можно повторить."), retry);
+    }
     const list = new DataTransfer();
     for (const file of files) list.items.add(file);
     input.files = list.files;
@@ -179,10 +204,11 @@ async function deliver(section, { files, text, at }) {
     area.dispatchEvent(new Event('input', { bubbles: true }));
     area.focus();
   }
+  return true;
 }
 
 /** Оболочка зовёт после первого раздела: есть принятое — окно выбора раздела. */
-export async function offerReceived() {
+export async function offerReceived(again = null) {
   const [route, search] = location.hash.split('?');
   const params = new URLSearchParams(search);
   const transfer = params.get('received');
@@ -191,7 +217,7 @@ export async function offerReceived() {
     const remaining = params.toString();
     history.replaceState(history.state, '', route + (remaining ? '?' + remaining : ''));
   }
-  const got = await take(transfer);
+  const got = await take(again ?? transfer);
   if (got?.expired) return showReceiveError(EXPIRED());
   if (!got) {
     if (transfer !== null) showReceiveError(FAILED());
@@ -203,6 +229,9 @@ export async function offerReceived() {
     ...checks.map((check, i) => el('label', { class: 'row' }, check, el('span', {}, got.files[i].name))))
     : el('p', { class: 'received-what' }, got.files[0]?.name || got.text);
   const body = [what, el('p', { class: 'muted small' }, UNTRUSTED())];
+  const caption = el('input', { type: 'checkbox', checked: true });
+  if (got.files.length && got.text) body.push(el('p', { class: 'received-caption' }, got.text),
+    el('label', { class: 'check' }, caption, tr("Добавить подпись в чат")));
   if (got.total > got.files.length) body.push(el('p', { class: 'muted small' },
     tr("Принято {0} из {1} файлов. Остальные можно отправить отдельно.", got.files.length, got.total)));
   const hint = el('p', { class: 'muted', role: 'status' });
@@ -224,8 +253,11 @@ export async function offerReceived() {
   }
   for (const check of checks) check.addEventListener('change', update);
   update();
-  dialog.addEventListener('close', () => {
-    caches.delete(got.name).catch(() => {});
-    if (chosen) deliver(chosen.id, { ...got, files: chosen.files });
+  dialog.addEventListener('close', async () => {
+    const retry = () => offerReceived(got.name.slice(RECEIVED.length + 1));
+    if (!chosen || await deliver(chosen.id, { ...got, files: chosen.files,
+      text: chosen.files.length && !caption.checked ? '' : got.text }, retry)) {
+      await caches.delete(got.name).catch(() => {});
+    }
   });
 }

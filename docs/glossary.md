@@ -20,7 +20,7 @@ Translation, Redaction, Open WebUI и Agents;
 | Вкладка входа | «Студия — вход», заголовок «Студия», подзаголовок перечисляет разделы, как manifest | `app/static/login.html` |
 | Вкладка браузера | «<Раздел> — Студия» (`app.js` `announce`) | `app/static/js/app.js` |
 | Нет связи | «Студия — нет связи» | `app/static/offline.html` |
-| Ссылка «Поделиться» | «Студия — просмотр чата», «Просмотр чата» | `app/static/share.html` |
+| Ссылка «Поделиться» | «Просмотр по ссылке» | `app/static/share.html` |
 | Экран блокировки | «Студия заперта» | `app/static/index.html` |
 | Push заданий разделов | заголовок «Студия», текст — повод («ролик готов») | `push.job_finished`, `push.JOB_NOTICES` |
 | Push и ntfy «Агентов» | заголовок `push.TITLE` = «Агенты», текст «<компьютер> · <проект>: <повод>» | `push.py`, `bridge._push` |

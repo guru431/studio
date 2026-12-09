@@ -4,6 +4,7 @@ sections.py), тема и вид ленты разделов (общие для 
 всей своей истории (спека, раздел 7.9; ответ — число файлов в очереди удаления, media.py), объём
 своих файлов и очередь удаления (`GET /api/me/storage`)."""
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -112,11 +113,13 @@ def _me(request: Request) -> dict:
                            " screen_lock_sections, screen_lock_timeout, computer_pin_timeout,"
                            " password_reset, email, email_codes, memory_on, login_notice, ldap_guid FROM users WHERE id = ?",
                            (uid,)).fetchone()
+    subject = state.DB.execute("SELECT subject FROM cleaner_oidc_subjects WHERE user_id = ?", (uid,)).fetchone()[0]
+    recording_owner = hashlib.sha256(f"recorder:{subject}".encode()).hexdigest()
     chat = sections.default(uid, "chat")
     views = json.loads(row["views"])
     accent = views.pop("accent", None)
     model_source_order = views.pop("model_source_order", [])
-    return {"id": row["id"], "login": row["login"], "name": row["name"], "is_admin": bool(row["is_admin"]),
+    return {"id": row["id"], "recording_owner": recording_owner, "login": row["login"], "name": row["name"], "is_admin": bool(row["is_admin"]),
             "managed_https": bool(row["is_admin"] and state.CFG.managed_https),
             "email": row["email"], "email_codes": bool(row["email_codes"]),
             # приложение-аутентификатор: on | off | reenter (ключ сервера сменился), резервных кодов осталось

@@ -184,6 +184,8 @@ def snapshot(uid: int, digest: str, csrf: str, section: str | None = None) -> di
     сколько попыток PIN осталось — профиля нет."""
     row = state.DB.execute("SELECT pin_hash IS NOT NULL AS pin, pin_fails FROM users WHERE id = ?", (uid,)).fetchone()
     policy = lock_policy.session(digest)
+    if policy is None or row is None:
+        raise HTTPException(401, {"code": "login", "message": "нужен вход"})
     return {"locked": lock_policy.expired(policy) and lock_policy.protected(policy, section), "keys": _has_keys(uid), "csrf": csrf,
             "pin": bool(row["pin"]), "pin_left": max(0, PIN_FAILS - row["pin_fails"]),
             "sections": json.loads(policy["screen_lock_sections"]), "timeout": policy["screen_lock_timeout"],

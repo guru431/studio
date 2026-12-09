@@ -1,0 +1,68 @@
+# start
+## start Getting started
+
+Open **Projects** to ask a question or work with text and files. Open **Agents** to work on a project on a connected computer.
+
+1. Choose a section and a model.
+2. Describe the task and attach any source material.
+3. Select **Send**. You can return to the result in that section’s history. Open **In progress** to check a running job.
+
+If no model is available, choose one in Settings or ask your administrator for access to a connection.
+
+# work
+## chat Projects
+
+Choose a project and select **New chat** to start a conversation. Use the paperclip to attach a file or the microphone to dictate. Select the sliders beside the model to change its response settings. Clear an override to use the model default. Models can also advertise top_k, min_p, reasoning effort and a reasoning token budget. The panel shows the server default and the value reported for the last response when available.
+
+The project remembers open conversations. Use the star to pin one, the list search to find a title, or the magnifier to search inside a conversation. On a narrow screen, open the additional actions above the composer. **Share** creates a read-only snapshot with a PIN and an expiry. You can refresh or revoke it later.
+
+## internet Internet, MCP and knowledge
+
+Enable **Internet** in a chat to allow web searches. Turn it off to stop further searches. Earlier results stay in the conversation. Connect an MCP server in Settings and select the tools you want this chat to use.
+
+Choose **Knowledge** in the composer to search documents from an available knowledge base. Review the intended recipient before sending personal data or attaching a transcript.
+
+## owui Open WebUI
+
+Open **Open WebUI** and connect your account. Choose a conversation to continue it, or create a new chat. Conversations and attachments are stored by the connected Open WebUI service. Use its account settings to reconnect after a password change.
+
+## agents Agents
+
+Install the Studio bridge on the computer that holds your files. Sign in, select the computer under **Agents**, unlock it if prompted and open a project.
+
+Choose a session to give the agent a task. Respond to approval requests in the conversation. Use **Files** to browse the project and **Git** to inspect changes. Closing the Studio page leaves the job running on the computer.
+
+# media
+## visual Photos and videos
+
+Open **Generation** and select **Photo** or **Video**. Choose a model, enter a prompt and attach a source image if required. Start the job and follow it under **In progress**. Open the finished item in its section to download it.
+
+## audio Transcription and speech
+
+To transcribe a meeting, open **Recognition**, select the audio section and upload a recording or record it with the microphone. Pause as needed, then stop and transcribe. Review the speakers and text before exporting.
+
+To have text read aloud, open the speech section under **Generation**. Choose a model and voice, enter the text and generate the audio.
+
+## documents Scans and translation
+
+Open **Scans** under **Recognition** to extract text from an image or PDF. Choose pages when prompted and review the result. In **Translation**, select the languages and provide text or a supported document. Download the result from its history.
+
+# history
+## files Search, files and trash
+
+Use the magnifier to find previous work. Open **My files** to browse project and conversation files. Select individual files or folders to download them together.
+
+Open **Trash** inside **My files** to restore an item before its retention period ends. Permanent deletion cannot be undone.
+
+# account
+## account Account and sign-in
+
+Open Settings to change your name or sign-in preferences. If you forget your password, use the recovery link on the sign-in page and follow the instructions sent to your registered email address.
+
+## security PIN and security
+
+Open **Settings → Security** to configure your PIN and the sections it protects. Use **Lock now** in the profile menu when leaving a shared device. Review your sessions, access grants and shared links, and revoke any you no longer need.
+
+## admin Administration
+
+Open **Administration** from the profile menu to manage accounts, groups and shared connections. Check group membership before changing access. Under storage, review the latest backup and its verification result. Configure email delivery before sending invitations or recovery links.

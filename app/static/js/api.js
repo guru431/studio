@@ -63,7 +63,7 @@ export function watchSession() {
  * скрывается и перезагружается, профиль не подменяется. */
 export async function loadMe() {
   const fresh = await api('GET', '/api/me');
-  if (me && fresh.id !== me.id) {
+  if (me && (fresh.id !== me.id || fresh.recording_owner !== me.recording_owner)) {
     document.documentElement.classList.add('shrouded');
     location.reload();
     return new Promise(() => {});
@@ -108,7 +108,7 @@ export async function api(method, path, body, { signal, headers: extraHeaders, k
     if (code === 'email_required') location.href = '/account/email';
     if (code === 'screen_locked' && hooks.locked && unlock) {
       await hooks.locked();
-      return api(method, path, body, { signal, headers: extraHeaders });
+      return api(method, path, body, { signal, headers: extraHeaders, keepalive, unlock });
     }
     throw new ApiError(response.status, code, message, fields);
   }

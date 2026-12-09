@@ -177,8 +177,7 @@ async def list_jobs(request: Request):
     if path is not None:
         for folder in spool.jobs(path):
             job = spool.read(folder / "job.json", {})
-            if (job.get("owner") == request.state.user.id and not (folder / "purge").exists()
-                    and spool.status(folder).get("state") != "uploading"):
+            if job.get("owner") == request.state.user.id and not (folder / "purge").exists():
                 items.append(describe(folder, job))
     return {"items": sorted(items, key=lambda item: item["created"], reverse=True)}
 
@@ -225,6 +224,13 @@ async def new_job(body: NewJob, request: Request):
             fail(409, "media_asr", "Распознавание речи не настроено на сервере")
         if body.edit.remote and not body.edit.asr and not (settings["remote"] and settings["remote_key"]):
             fail(409, "media_transcode", "Сервер конвертации не настроен")
+    # Staging and start run on this event loop. An in-flight upload owns its reservation.
+    for folder in spool.jobs(path):
+        status_file = folder / "status.json"
+        if (folder not in STAGED and spool.status(folder).get("state") == "uploading"
+                and time.time() - status_file.stat().st_mtime > spool.UPLOAD_IDLE):
+            (folder / "cancel").touch()
+            spool.write(status_file, {"state": "cancelled"})
     active = [(folder, phase) for folder in spool.jobs(path)
               if (phase := spool.status(folder).get("state")) in spool.ACTIVE]
     if len(active) >= 8 or sum(spool.read(folder / "job.json", {}).get("owner") == uid for folder, _ in active) >= 3:
@@ -287,6 +293,7 @@ async def upload(ident: str, request: Request):
                     fail(507, "media_space", "Недостаточно места для обработки медиа")
                 if chunk:
                     await asyncio.to_thread(stream.write, chunk)
+                    os.utime(path / "status.json", None)
         if size == 0:
             fail(422, "media_input", "Пустой файл")
         auth.recheck(request)
@@ -299,6 +306,8 @@ async def upload(ident: str, request: Request):
     finally:
         temp.unlink(missing_ok=True)
         STAGED.discard(path)
+        if (path / "cancel").exists():
+            spool.write(path / "status.json", {"state": "cancelled"})
     return Response(status_code=204)
 
 

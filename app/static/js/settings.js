@@ -77,7 +77,7 @@ const cleanerLocked = () => tr("Администратор требует Cleane
 
 /* ---- модели прямого подключения ------------------------------------------------ */
 
-async function directModels(conn) {
+export async function directModelItems(conn) {
   let token;
   let url;
   try {
@@ -102,13 +102,13 @@ async function directModels(conn) {
   } catch {
     throw new Error(tr("Сервис ответил не списком моделей"));
   }
-  return (Array.isArray(data) ? data : []).map((m) => m && m.id).filter((id) => typeof id === 'string');
+  return (Array.isArray(data) ? data : []).filter(m => typeof m?.id === 'string');
 }
 
 /** Имена моделей своего подключения: через сервер — GET /api/connections/<id>/models, прямое — браузер. */
 export async function modelsOf(conn) {
   if (conn.proxied) return (await api('GET', `/api/connections/${conn.id}/models`)).items.map((m) => m.id);
-  return directModels(conn);
+  return (await directModelItems(conn)).map(m => m.id);
 }
 
 /* ---- «Учётка»: оформление, защита, уведомления, данные ------------------------------ */
@@ -1572,6 +1572,40 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     }
   }
 
+  let searchFocus = null;
+  if (other) {
+    const search = el('input', { type: 'search', class: 'input', placeholder: tr("Найти настройку"),
+      'aria-label': tr("Найти настройку") });
+    const results = el('div', { class: 'settings-results' });
+    const aliases = { speech: 'озвучить озвучка голос speak speech synthesis voice text to speech',
+      transcribe: 'расшифровать расшифровка запись transcribe recording transcription',
+      appearance: 'цвет акцент color colour accent', chat: 'чаты chats', input: 'диктовка dictation',
+      security: 'прочее other' };
+    nav.prepend(search, results);
+    search.oninput = () => {
+      const query = search.value.trim().toLowerCase();
+      results.replaceChildren();
+      if (!query) return;
+      for (const id of ids) {
+        const group = sectionGroups.find(g => g.members.includes(id));
+        const title = [group?.name, names[id]].filter((s, i, a) => s && a.indexOf(s) === i).join(' → ');
+        if (!(title + ' ' + (aliases[id] || '')).toLowerCase().includes(query)) continue;
+        const link = el('a', { href: '#/settings/' + id }, title);
+        link.onclick = event => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          const control = id === 'appearance' ? 'input[name="appearance-accent"]:checked'
+            : id === 'speech' && /голос|voice/i.test(query) ? '#voice-add'
+            : 'button:not(:disabled), select:not(:disabled), input:not(:disabled)';
+          searchFocus = { id, control };
+          if (!hash || location.hash === link.hash) {
+            event.preventDefault();
+            show(id);
+          }
+        };
+        results.append(link);
+      }
+    };
+  }
   if (other && pageVersion) nav.append(el('p', { class: 'muted small', id: 'studio-version' }, `Studio ${pageVersion}`));
 
   async function changed() {
@@ -1678,11 +1712,13 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     // выбрать модель (`connections.delete` обнуляет `connection_id`)
     let count = 0;
     if (direct) {
+      yes.disabled = true;
       api('GET', '/api/chats').then(({ items }) => {
         count = items.filter((c) => c.connection_id === conn.id).length;
         if (count) chats.textContent = tr("Диалогов на этом подключении: {0}. Они останутся, но продолжить их можно будет только с другой моделью.", count);
         moveRow.hidden = !count || move.options.length < 2;
-      }).catch(() => {});
+        yes.disabled = false;
+      }).catch(err => { fail.textContent = words(err); });
     }
     yes.addEventListener('click', async () => {
       yes.disabled = true;
@@ -1980,6 +2016,13 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     if (next !== current) say(note, '');
     current = next;
     render();
+    if (searchFocus?.id === next) {
+      const { control } = searchFocus;
+      searchFocus = null;
+      requestAnimationFrame(() => {
+        if (root.isConnected && current === next) (panel.querySelector(control) || back).focus();
+      });
+    }
   }
 
   async function reload() {

@@ -19,6 +19,7 @@ PIN check grants a separate, expiring read token, never a Studio account session
 """
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import uuid
@@ -111,6 +112,8 @@ class RefreshIn(BaseModel):
     reasoning: StrictBool = False
     #: запись раздела: приложить исходный файл (запись разговора, исходный документ) — только по выбору
     source: StrictBool = False
+    preview: StrictBool = False
+    expected_snapshot: str | None = Field(None, max_length=64)
 
 
 class ShareIn(RefreshIn):
@@ -213,6 +216,31 @@ def _detail(agent_id, item_kind) -> str:
     return SECTIONS[item_kind] if item_kind in SECTIONS else "chat"
 
 
+def _inventory(snapshot):
+    attachments = []
+    item = snapshot.get("item") or {}
+    messages = snapshot.get("messages") or []
+    for group in [item, *messages]:
+        for name in group.get("files") or []:
+            if isinstance(name, str):
+                attachments.append({"name": name, "file": ""})
+        for image in group.get("images") or []:
+            if isinstance(image, dict):
+                digest = hashlib.sha256(image["data"].encode()).hexdigest() if image.get("data") else ""
+                attachments.append({"name": image.get("name") or "image", "file": digest})
+        for entry in group.get("attachments") or []:
+            attachments.append({"name": entry.get("name", ""), "file": entry.get("file", "")})
+    for file in [item.get("file"), *(record.get("file") for record in item.get("records", []))]:
+        if isinstance(file, dict):
+            attachments.append({"name": file.get("name", ""), "file": file.get("file", "")})
+    return {"files": attachments, "reasoning": any(m.get("reasoning") for m in messages),
+            "source": bool(item.get("attachments")), "messages": len(messages) if not item else 0}
+
+
+def _published(row):
+    return json.loads(row["snapshot"] if row["sealed"] is None else security.decrypt(row["sealed"]))
+
+
 def _out(row) -> dict:
     if row is None:
         return {"enabled": False}
@@ -220,7 +248,7 @@ def _out(row) -> dict:
         url = state.CFG.origin.rstrip("/") + "/share#" + security.decrypt(row["token_enc"])
     except InvalidToken:          # сменили STUDIO_DATA_KEY: ссылку не показать и не открыть — создать новую
         url = None
-    return {"enabled": True, "url": url, "created": row["created"], "expires": row["expires"],
+    return {"enabled": True, "url": url, "published": _inventory(_published(row)) if url else None, "created": row["created"], "expires": row["expires"],
             "views": row["views"], "viewed": row["viewed"], "fails": row["fails"]}
 
 
@@ -238,7 +266,8 @@ def _encode(snapshot: dict) -> str:
 async def _store(request: Request, body: RefreshIn, snapshot: dict, expected, files=(), *, refresh=False, **source):
     """Создать ссылку (новый адрес, PIN и срок; прежняя отзывается) или, `refresh`, заменить снимок и файлы
     `expected` под тем же адресом, сроком и PIN — счётчики открытий и неверных PIN остаются."""
-    sealed = await asyncio.to_thread(security.encrypt, _encode(snapshot))
+    raw = _encode(snapshot)
+    sealed = None if refresh and body.preview else await asyncio.to_thread(security.encrypt, raw)
     pin_hash = None if refresh else await asyncio.to_thread(security.hash_password, body.pin)
     if source.get("agent_id"):
         await claude_code.ask(request, source["agent_id"], "history", project=source["project"],
@@ -257,6 +286,13 @@ async def _store(request: Request, body: RefreshIn, snapshot: dict, expected, fi
         raise _refuse(409, "share_changed", "настройки ссылки изменились — откройте окно заново")
     if refresh and current is None:
         _gone()
+    if refresh and (body.preview or body.expected_snapshot):
+        previous = _published(current)
+        version = hashlib.sha256((current["id"] + _encode(previous) + raw).encode()).hexdigest()
+        if body.preview:
+            return {"published": _inventory(previous), "proposed": _inventory(snapshot), "version": version}
+        if version != body.expected_snapshot:
+            raise _refuse(409, "share_changed", "настройки ссылки изменились — откройте окно заново")
     # название чата без своей строки в базе Студии — шифром у ссылки («Доступы и ссылки»)
     label = security.encrypt(snapshot["title"]) if source.get("agent_id") or kind == OWUI else None
     token, share_id, now = security.new_token(), uuid.uuid4().hex, clock.NOW()

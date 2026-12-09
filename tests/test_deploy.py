@@ -1597,3 +1597,22 @@ def test_apache_lets_my_files_chunks_through_only_on_the_upload_route():
     assert not re.search(r"^/api/my-files/[^/]+/upload$", "/api/my-files/12/list")
     general = int(re.search(r"^\s*LimitRequestBody (\d+)", v, re.M).group(1))
     assert general < my_files.CHUNK
+
+
+@pytest.mark.parametrize("reply,code,expected", [("present", 0, "0"), ("absent", 0, "init"),
+                                                 ("absent", 255, None), ("", 1, None)])
+def test_initial_key_requires_an_affirmative_remote_probe(reply, code, expected):
+    bash = _bash()
+    if not bash:
+        pytest.skip("нет bash")
+    start = DEPLOY_SH.index('if [ "$NEW_SECRET" = 0 ]; then')
+    check = DEPLOY_SH[start:DEPLOY_SH.index('args=("--revision=', start)]
+    script = ('set -eu\nNEW_SECRET=0\nSSH=(probe)\n'
+              'probe() { echo "$MOCK_REPLY"; return "$MOCK_CODE"; }\ndie() { exit 13; }\n'
+              + check + 'echo "$NEW_SECRET"\n')
+    result = subprocess.run([bash, "-c", script], capture_output=True, timeout=5,
+                            env={**os.environ, "MOCK_REPLY": reply, "MOCK_CODE": str(code)})
+    if expected is None:
+        assert result.returncode == 13
+    else:
+        assert result.returncode == 0 and result.stdout.decode().strip() == expected

@@ -42,6 +42,7 @@ from pydantic import BaseModel, Field, field_validator
 import access
 import cleaner_route
 import clock
+import chat_sampling
 import model_options
 import sections
 import security
@@ -606,6 +607,8 @@ def model_items(data) -> list[dict]:
     for m in data if isinstance(data, list) else []:
         if isinstance(m, dict) and isinstance(m.get("id"), str):
             item = {"id": m["id"]}
+            if parameters := chat_sampling.catalogue(m.get("parameters")):
+                item["parameters"] = parameters
             if (length := context_size(m)) is not None:
                 item["context_length"] = length
             items.append(item)

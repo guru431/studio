@@ -37,6 +37,12 @@
 </nav>
 <div id="menu" class="menu" hidden>
   <div class="menu-who"><b id="menu-name"></b><span id="menu-login"></span><span id="menu-version" hidden></span></div>
+  <a class="menu-item" href="#/settings" data-i18n>Настройки</a>
+  <button class="menu-item" id="menu-lock" type="button" hidden data-i18n>Запереть сейчас</button>
+  <a class="menu-item" href="#/help" data-i18n>Справка</a>
+  <a class="menu-item" href="#/admin" id="menu-admin" hidden data-i18n>Администрирование</a>
+  <hr class="menu-sep">
+  <form method="post" action="/logout"><button class="menu-item" id="menu-logout" type="submit" data-i18n>Выйти</button></form>
   <fieldset id="menu-theme" class="segment menu-theme">
     <legend data-i18n>Тема · вся учётка</legend>
     <label class="segment-option"><input class="sr" type="radio" name="menu-theme" value="auto" id="menu-theme-auto"><span data-i18n>Авто</span></label>
@@ -45,18 +51,13 @@
   </fieldset>
   <p id="theme-save-status" class="menu-status" role="status" aria-live="polite"></p>
   <button id="theme-save-retry" class="btn-link" type="button" hidden data-i18n>Повторить сохранение</button>
-  <div id="menu-device-controls"></div>
-  <a class="menu-item" href="#/settings" data-i18n>Настройки</a>
-  <button class="menu-item" id="menu-lock" type="button" hidden data-i18n>Запереть сейчас</button>
-  <a class="menu-item" href="#/help" data-i18n>Справка</a>
-  <a class="menu-item" href="#/admin" id="menu-admin" hidden data-i18n>Администрирование</a>
-  <hr class="menu-sep">
-  <form method="post" action="/logout"><button class="menu-item" id="menu-logout" type="submit" data-i18n>Выйти</button></form>
+  <details id="menu-device"><summary data-i18n>Вид на этом устройстве</summary><div id="menu-device-controls"></div></details>
 </div>
 <main id="view"><p class="view-loading" role="status" data-i18n>Загрузка…</p></main>
 <dialog id="jobs-panel" class="jobs-panel" aria-labelledby="jobs-title">
   <div class="jobs-sheet">
     <div class="jobs-head"><h2 id="jobs-title" data-i18n>В работе</h2><button id="jobs-close" class="btn-link" type="button" data-i18n>Закрыть</button></div>
+    <button id="jobs-claim" class="btn" type="button" hidden></button>
     <section id="jobs-code-asking" hidden><h3 data-i18n>Агенты · требуют вашего действия</h3><ul class="jobs-list"></ul></section>
     <section id="jobs-code-running" hidden><h3 data-i18n>Агенты · работают</h3><ul class="jobs-list"></ul></section>
     <section id="jobs-code-unread" hidden><h3 data-i18n>Агенты · завершены, не прочитаны</h3><ul class="jobs-list"></ul></section>

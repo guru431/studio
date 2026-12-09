@@ -481,6 +481,7 @@ function tabPanel(kind, signal) {
   };
   async function start(body, inputs) {
     if (busy || !ready || ACTIVE.has(currentState)) return;
+    let staged = null;
     busy = true;
     controls();
     try {
@@ -488,6 +489,7 @@ function tabPanel(kind, signal) {
       if (body.kind === 'edit' && inputs.reduce((size, file) => size + file.size, 0) > config.upload_max)
         throw new Error(tr("Превышен предел размера исходных файлов"));
       const job = await request('POST', '/jobs', body);
+      staged = job.id;
       reset(job.id);
       currentState = 'uploading';
       showMessage(title(currentState), currentState);
@@ -501,12 +503,14 @@ function tabPanel(kind, signal) {
           headers: { 'x-studio-filename': encodeURIComponent(file.webkitRelativePath || file.name) } });
         progress.value = (index + 1) * 100 / inputs.length;
       }
+      staged = null; // A lost response to start can belong to a running job.
       const active = await request('POST', `/jobs/${job.id}/start`, undefined, { signal: uploading });
       paint(active);
       void history().catch(failure);
       void refresh();
     } catch (error) {
       failure(error);
+      if (staged) await request('DELETE', `/jobs/${staged}`).catch(() => {});
       if (currentState === 'uploading') {
         currentState = '';
         clearTimeout(poll);

@@ -127,7 +127,11 @@ def test_without_device_storage_the_recording_still_uploads_whole(browser, live)
     r = browser.drive(live.url + "/", [*record(login),
         ("wait", f"{LAST}.at > 2000"),
         ("eval", "note", "document.querySelector('#rec-note').textContent"),
+        ("eval", "network", "const real = XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.send = function(body) {"
+                            " XMLHttpRequest.prototype.send = real; this.dispatchEvent(new Event('loadend')); }"),
         ("click", "#rec-stop"),
+        ("wait", "document.querySelector('.rec-restore') && document.querySelector('.rec-save')"),
+        ("click", ".rec-restore"),
         ("wait", "document.querySelector('.tr-item')"),
         ("eval", "whole", "[window.sentSize, window.wavSize]")],
         init=FAKE_RECORDER.replace("window.MediaRecorder = FakeRecorder;", f"window.MediaRecorder = FakeRecorder; {no_db}"))
@@ -190,6 +194,7 @@ def test_another_tab_cannot_recover_or_delete_an_active_recording(focus_browser,
         context.add_init_script(FAKE_RECORDER)
         first = context.new_page()
         first.goto(live.url + "/f")
+        first.evaluate("async () => (await import('/static/js/api.js')).loadMe()")
         assert first.evaluate("() => !!navigator.locks")
         rid = first.evaluate(f"async () => (await {RECORDER}.startMeeting()).id")
         first.wait_for_function(f"async () => (await {PENDING}).length === 1")
@@ -290,3 +295,34 @@ def test_left_recording_can_be_downloaded(browser, live):
     assert kind == "audio/webm" and v["left"] == 1, v
     assert "POST /api/transcripts" not in r["sent"], r["sent"]
     assert not problems(r), problems(r)
+
+
+def test_foreign_unowned_and_incomplete_recordings(browser, live):
+    login = "recording-ownership"
+    live.add_user(login)
+    setup = """(async () => {
+      const me = await fetch('/api/me').then(r => r.json());
+      const db = await new Promise(resolve => {
+        const r = indexedDB.open('studio-rec', 1); r.onsuccess = () => resolve(r.result);
+      });
+      const tx = db.transaction(['recordings','chunks'], 'readwrite');
+      for (const [id, owner] of [['mine', me.recording_owner], ['foreign', 'other'], ['old', null]]) {
+        tx.objectStore('recordings').put({id, owner, started: 100, seconds: 1, type:'audio/webm', count:3});
+        for (const n of [0,2]) tx.objectStore('chunks').put({id,n,data:new Uint8Array([n]).buffer});
+      }
+      await new Promise(resolve => tx.oncomplete = resolve);
+      const rec = await import('/static/js/recorder.js');
+      await (await import('/static/js/api.js')).loadMe();
+      const items = await rec.pendingRecordings();
+      const blocked = async (id) => { try { await rec.restore(id); return false; } catch { return true; } };
+      await rec.discard('foreign');
+      const foreign = db.transaction('recordings').objectStore('recordings').get('foreign');
+      const kept = await new Promise(resolve => foreign.onsuccess = () => resolve(!!foreign.result));
+      return [items.map(i => [i.id, i.partial]), await blocked('foreign'), await blocked('old'),
+              await blocked('mine'), (await rec.restore('mine', true)).size, kept];
+    })()"""
+    r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("transcribe"),
+        ("wait", "document.querySelector('#rec-restore-bar')"),
+        ("eval", "check", setup)])
+    assert not r.get("failed"), r
+    assert r["values"]["check"] == [[["mine", True]], True, True, True, 2, True]

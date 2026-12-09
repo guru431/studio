@@ -152,6 +152,7 @@ export function mount(view, ctx) {
     const items = selected();
     if (state.project) {
       const query = new URLSearchParams(items.map((item) => ['item', item.id]));
+      if (folder() === 'chats') query.set('parent', 'chats');
       fetchFile(`${projectBase()}/zip?${query}`, '');
     } else {
       batch(async () => {
@@ -637,7 +638,7 @@ export function mount(view, ctx) {
     const entries = fileOrder && !paginated && !trash ? sortFileEntries(result.entries, fileOrder) : result.entries;
     const rows = entries.map((entry) => {
       const row = project ? projectRow(entry) : local ? studioRow(entry) : trash ? trashRow(entry) : entryRow(entry);
-      return trash || entry.from_chat ? row : selectable(row, remote ? { ...entry, path: join(state.path, entry.name) } : entry);
+      return trash || (entry.from_chat && entry.dir) ? row : selectable(row, remote ? { ...entry, path: join(state.path, entry.name) } : entry);
     });
     if (after) list.append(...rows);
     else list.replaceChildren(...(rows.length ? rows
