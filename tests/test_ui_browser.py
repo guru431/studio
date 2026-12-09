@@ -10966,9 +10966,9 @@ def test_code_compact_header_and_git_file_tree(browser, live, width):
             ("eval", "header", "document.querySelector('#code-repo-status').textContent"),
             ("eval", "duplicates", "document.querySelectorAll('#code-chats .code-new-chat').length"),
             ("eval", "oneLine", "!document.querySelector('.code-starts')"),
-            ("eval", "gitBelowChat", "(() => { const g = document.querySelector('#code-repo-status').getBoundingClientRect();"
+            ("eval", "gitBesideChat", "(() => { const g = document.querySelector('#code-repo-status').getBoundingClientRect();"
                                          " const c = document.querySelector('#code-tab-chat').getBoundingClientRect();"
-                                         " return g.top >= c.bottom; })()"),
+                                         " return g.left >= c.right && Math.abs(g.top + g.height/2 - c.top - c.height/2) < 2; })()"),
             ("click", code_item("src")), ("wait", "document.querySelector(\"#code-files li[data-name='app.py']\")"),
             ("eval", "rootStays", "!!document.querySelector(\"#code-files > li[data-name='README.md']\")"),
             ("eval", "expanded", "document.querySelector(\"#code-files li[data-name='src']\").getAttribute('aria-expanded')"),
@@ -10988,7 +10988,7 @@ def test_code_compact_header_and_git_file_tree(browser, live, width):
     v = r["values"]
     assert "stage-5g*" in v["header"] and "↑2" in v["header"] and "↓1" in v["header"]
     assert v["duplicates"] == 0 and (width == 320 or v["oneLine"])
-    assert v["gitBelowChat"]
+    assert v["gitBesideChat"]
     assert v["rootStays"] and v["expanded"] == "true" and v["modified"] == "M"
     assert v["parentMark"] == "•" and v["untracked"] == "U" and v["fits"]
     assert v["collapsed"] and v["nestedKept"] == "true"

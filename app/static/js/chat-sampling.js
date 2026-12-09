@@ -6,6 +6,11 @@ import { button, el, words } from './ui.js';
 export const SAMPLING_FIELDS = ['temperature', 'top_p'];
 const EFFORT_LEVELS = ['low', 'medium', 'high'];
 const unknown = () => tr("Сервер не сообщает");
+const defaultLabels = {
+  automatic: () => tr("Вычисляется сервером"),
+  template: () => tr("По шаблону модели"),
+  unlimited: () => tr("Без отдельного лимита"),
+};
 
 export function samplingChooser({ current, offered, choose, describe, applied, identity }) {
   const title = tr("Параметры ответа");
@@ -79,17 +84,18 @@ export function samplingChooser({ current, offered, choose, describe, applied, i
     const last = applied();
     for (const { key, input, inherited, container, info, resetField, mode } of fields) {
       container.hidden = !visible(key, supported);
-      const standard = metadata[key]?.default;
+      const { default: standard, default_mode: defaultMode } = metadata[key] ?? {};
+      const standardLabel = standard ?? (Object.hasOwn(defaultLabels, defaultMode) ? defaultLabels[defaultMode]() : unknown());
       if (inherited) {
         inherited.hidden = EFFORT_LEVELS.includes(standard);
         inherited.value = inherited.hidden ? '' : standard ?? '';
-        inherited.textContent = standard ?? unknown();
-      }
+        inherited.textContent = standardLabel;
+      } else input.placeholder = standardLabel;
       if (mode !== 'edit') {
         const value = (mode === 'reset' ? standard : overrides[key] ?? standard) ?? '';
         if (input.value !== String(value)) input.value = value;
       }
-      info.textContent = tr("Умолчание: {0} · В ответе: {1}", standard ?? unknown(), last?.[key] ?? unknown());
+      info.textContent = tr("Умолчание: {0} · В ответе: {1}", standardLabel, last?.[key] ?? unknown());
       input.disabled = container.hidden || saving;
       resetField.disabled = input.disabled || mode === 'reset' || (mode !== 'edit' && !Object.hasOwn(overrides, key));
     }

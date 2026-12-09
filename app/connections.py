@@ -655,6 +655,11 @@ async def catalogue_items(conn: Connection, data) -> list[dict]:
     if not isinstance(alias, str) or not isinstance(active, list) or alias not in active:
         return items
     aliases = [alias, engine.get("gateway_fast_alias")]
+    raw_parameters = engine.get("model_parameters")
+    if isinstance(raw_parameters, dict):
+        for item in items:
+            if parameters := chat_sampling.catalogue(raw_parameters.get(item["id"])):
+                item["parameters"] = {**item.get("parameters", {}), **parameters}
     limits = engine.get("limits")
     window = limits.get("context_window") if isinstance(limits, dict) else None
     if type(window) is not int or window <= 0:
