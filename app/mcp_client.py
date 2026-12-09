@@ -289,6 +289,8 @@ async def catalog_for(uid, refresh=False):
             features = mcp_contracts.features(found)
             contracts = {"files": features.files is not None, "user_files": bool(features.user_files),
                          "status": features.status}
+            if features.jobs and any(tool["name"] == "job_list" for tool in tools):
+                contracts["jobs"] = True
             chat_files = mcp_files.limit_of(found)          # с потолком mcp_files.MEDIA_MAX, как у загрузки
             upload_policy = None
             if chat_files is not None:

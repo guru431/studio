@@ -217,6 +217,25 @@ def test_status_skips_servers_without_the_contract(studio):
     assert item["contracts"] == {"files": False, "user_files": False, "status": False}
 
 
+def test_spark_job_list_forwards_only_the_current_studio_user(studio):
+    member, sid, _ = member_with_server(studio, experimental={"studio/jobs": {"version": 1}})
+    first = "job_" + "a" * 32
+
+    async def jobs(request):
+        assert request.headers["authorization"] == f"Bearer {MCP_KEY}"
+        if request.headers["x-studio-user"] != access.studio_user(member, sid):
+            return httpx.Response(200, json={"jobs": []})
+        return httpx.Response(200, json={"jobs": [{"id": first, "source": "models", "status": "completed",
+                                                    "tool": "text_translate", "created_at": 1_755_000_000}]})
+
+    studio.gw.on["/jobs"] = jobs
+    url = f"/api/mcp/servers/{sid}/jobs"
+    assert studio.c.get(url).json()["jobs"][0]["id"] == first
+    make_user(studio, "second")
+    signin(studio, "second")
+    assert studio.c.get(url).json() == {"jobs": []}
+
+
 def test_catalog_names_declared_contracts(studio):
     """Страница спрашивает файлы пользователя и состояние только у серверов, которые их объявили."""
     member_with_server(studio)

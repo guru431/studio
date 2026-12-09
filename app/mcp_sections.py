@@ -1962,7 +1962,8 @@ class ArtifactStream(StreamingResponse):
 
 @router.get("/{section}/files/{encoded}")
 async def download(section: str, encoded: str, request: Request):
-    section_tools(section)
+    if section != "jobs":  # A separate, owner-bound ticket from the MCP jobs contract.
+        section_tools(section)
     session, (aid, mime, *name) = redeem(request, section, encoded, "file")    # билеты до 0.41.0 — без имени
     return await relay(session, aid, mime, request, name=name[0] if name and isinstance(name[0], str) else "")
 

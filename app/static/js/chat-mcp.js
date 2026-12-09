@@ -16,9 +16,59 @@ import { tr } from './i18n.js';
  * (`draftCount` — число серверов для чипа `MCP (n)`; черновика нет — набор по умолчанию). */
 import { api } from './api.js';
 import { button, el, openDialog, words } from './ui.js';
+import { dateTime } from './time.js';
 
 const HINT = tr("Выбранная модель задаёт канал ответа. Отмеченные серверы MCP предоставляют ей дополнительные инструменты.");
 const MAX_SERVERS = 16;   // как mcp_client.MAX_SERVERS
+const JOB_STATES = {
+  queued: tr("В очереди"), running: tr("Выполняется"), waiting_gpu: tr("Ожидает GPU"),
+  completed: tr("Готово"), failed: tr("Ошибка"), interrupted: tr("Прервано"),
+  cancelled: tr("Отменено"), expired: tr("Истёк срок хранения"), unknown: tr("Исполнитель недоступен"),
+};
+
+function recentJobs(server) {
+  const base = `/api/mcp/servers/${server.id}/jobs`;
+  const list = el('div', {class: 'mcp-history-list', 'aria-live': 'polite'});
+  const group = el('details', {class: 'mcp-history'}, el('summary', {}, tr("Недавние задания")),
+    button(tr("Обновить"), {class: 'btn btn-sm'}, refresh), list);
+  group.addEventListener('toggle', () => { if (group.open) refresh(); });
+
+  async function refresh() {
+    list.textContent = tr("Загружаю…");
+    try {
+      const {jobs} = await api('GET', base);
+      if (!jobs.length) {
+        list.textContent = tr("Заданий пока нет");
+        return;
+      }
+      list.replaceChildren(...jobs.map((job) => {
+        const source = job.source === 'models' ? tr("Модели Spark") : 'AITools';
+        const row = el('div', {class: 'mcp-history-entry'},
+          el('p', {}, [source, job.tool, job.created && dateTime(job.created), JOB_STATES[job.status]].filter(Boolean).join(' · ')));
+        if (job.status === 'completed') {
+          const output = el('div', {class: 'mcp-result', role: 'status'});
+          const open = button(tr("Показать результат"), {class: 'btn btn-sm'}, async () => {
+            open.disabled = true;
+            try {
+              const {text, files} = await api('GET', `${base}/${job.id}/result`);
+              output.replaceChildren(...(text ? [el('pre', {}, text)] : []),
+                ...files.filter((file) => file.url).map((file) => el('a', {href: file.url}, file.name || tr("Скачать"))));
+            } catch (error) {
+              output.textContent = words(error);
+            } finally {
+              open.disabled = false;
+            }
+          });
+          row.append(open, output);
+        }
+        return row;
+      }));
+    } catch (error) {
+      list.textContent = words(error);
+    }
+  }
+  return group;
+}
 
 /** Пустое состояние: новый диалог без черновика — общие серверы по умолчанию. */
 const UPLOAD = 'artifact_upload';               // как mcp_files.UPLOAD
@@ -139,7 +189,8 @@ export function chooseDialogMcp(host, state, save) {
       s.trimmed ? el('p', { class: 'muted small chat-mcp-trimmed' }, tr("Сервер предлагает больше 128 инструментов — показаны первые 128")) : null,
       s.instructions ? el('details', { class: 'chat-mcp-rules' }, el('summary', {}, tr("Правила сервера")),
         el('p', { class: 'small chat-mcp-instructions' }, s.instructions)) : null,
-      tools.length ? el('details', { class: 'chat-mcp-tools' }, el('summary', {}, count), el('ul', {}, ...tools)) : null);
+      tools.length ? el('details', { class: 'chat-mcp-tools' }, el('summary', {}, count), el('ul', {}, ...tools)) : null,
+      s.contracts?.jobs ? recentJobs(s) : null);
   }
 
   async function load(again = false) {
