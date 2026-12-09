@@ -525,8 +525,8 @@ def test_git_popup_fits_and_respects_busy_chat(iphone, tmp_path, monkeypatch):
     page.goto(base + '?tab=git')
     page.locator('#code-git .code-git-branch').wait_for()
     pw.expect(page.locator('.code-git-actions')).to_have_count(0)
-    assert page.locator('.code-views button').evaluate_all('buttons=>buttons.map(b=>b.id)') == [
-        'code-project-mirror', 'code-project-access', 'code-tab-files', 'code-tab-chat']
+    assert page.locator('.code-project-tools button').evaluate_all('buttons=>buttons.map(b=>b.id)') == [
+        'code-repo-status', 'code-project-mirror', 'code-project-access', 'code-tab-files', 'code-tab-chat']
     if page.viewport_size['width'] <= 760:
         for control in page.locator('.code-views button, #code-repo-status').all():
             pw.expect(control).to_be_visible()
@@ -539,7 +539,7 @@ def test_git_popup_fits_and_respects_busy_chat(iphone, tmp_path, monkeypatch):
           const status = box('#code-repo-status');
           return { nameFits: Math.abs(center(name) - center(toggle)) < 2 && name.width > 20
               && (name.top >= icons.bottom || name.right <= icons.left),
-            buttonsFit: status.left >= buttons.at(-1).right && status.right <= innerWidth && status.width > 0
+            buttonsFit: status.left >= 0 && status.right <= buttons[0].left && status.width > 0
               && buttons.every((b, i) => b.left >= 0 && b.right <= innerWidth
               && Math.abs(center(b) - center(status)) < 2
               && (!i || b.left >= buttons[i-1].right)) };

@@ -257,7 +257,7 @@ function layout() {
   const repoStatus = el('button', { type: 'button', id: 'code-repo-status', class: 'code-repo-status', hidden: true });
   projectPopupTrigger(repoStatus, 'code-git-dialog', () => openGitPopup(repoStatus));
   const views = el('div', { class: 'code-views' }, modeSwitch);
-  const tools = el('div', { class: 'code-project-tools', hidden: true }, views, repoStatus);
+  const tools = el('div', { class: 'code-project-tools', hidden: true }, repoStatus, views);
   const top = el('div', { class: 'code-top' },
     el('div', { class: 'code-head' }, el('div', { class: 'code-location' }, toggle, place), placeShared, tools),
     pin.error, tabsHost);
