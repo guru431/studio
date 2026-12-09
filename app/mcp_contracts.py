@@ -303,7 +303,9 @@ async def job_result(sid: int, jid: str, request: Request):
         raise HTTPException(404, "Задание недоступно")
     session = _session(request, sid)
     try:
-        if not access.tool_allowed(session.uid, sid, "job_list") or not (await server_features(session)).jobs:
+        if not all(access.tool_allowed(session.uid, sid, tool) for tool in ("job_list", "job_result")):
+            raise HTTPException(404, "Задание недоступно")
+        if not (await server_features(session)).jobs:
             raise HTTPException(404, "Сервер не объявляет список заданий")
         await session.initialize()
         reply = await mcp_sections.call(session, "job_result", {"job_id": jid})
