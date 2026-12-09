@@ -1291,6 +1291,9 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 #sampling-chip[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 .sampling-panel { width: 240px; padding: var(--space-4); }
 .sampling-panel .field { margin-bottom: var(--space-3); }
+.sampling-control { display: flex; align-items: center; gap: var(--space-2); }
+.sampling-control .input { min-width: 0; }
+.sampling-control .icon-btn { flex: none; }
 .sampling-actions { display: flex; justify-content: flex-end; gap: var(--space-2); }
 
 .messages { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; }
@@ -2339,7 +2342,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 @media (max-width: 480px) {
   .agent-install-origin-row, .agent-install-result { grid-template-columns: minmax(0, 1fr); }
 }
-/* верх правой части: плашка пути — одна строка (сжимается сначала имя компьютера), справа статус Git и «Git · Файлы · Доступ · Чат» */
+/* верх правой части: плашка пути слева, кнопки проекта и статус Git справа */
 .code-top { position: sticky; top: 0; z-index: var(--z-sticky); background: var(--surface-0); border-bottom: 1px solid var(--line); }
 .code-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-6); min-width: 0; min-height: var(--head-h); padding: var(--space-4) var(--space-7); }
 .code-location { display: contents; }
@@ -2357,6 +2360,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-place-sep { flex: none; color: var(--text-2); white-space: pre; }
 .code-place-project { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .code-project-tools { display: flex; align-items: center; gap: var(--space-6); min-width: 0; margin-left: auto; }
+.code-ws .code-project-tools { flex-direction: column; align-items: flex-end; gap: var(--space-1); }
 .code-views { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; min-width: 0; gap: var(--space-3); }
 .chat-share-trigger { flex: none; }
 .chat-share-trigger[aria-busy="true"] { opacity: .55; }

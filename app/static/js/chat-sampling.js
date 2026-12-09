@@ -4,6 +4,7 @@ import { popupPanel } from './menu.js';
 import { button, el, words } from './ui.js';
 
 export const SAMPLING_FIELDS = ['temperature', 'top_p'];
+const EFFORT_LEVELS = ['low', 'medium', 'high'];
 const unknown = () => tr("Сервер не сообщает");
 
 export function samplingChooser({ current, offered, choose, describe, applied, identity }) {
@@ -20,21 +21,41 @@ export function samplingChooser({ current, offered, choose, describe, applied, i
     ['thinking_token_budget', tr("Бюджет токенов рассуждения"), 0, null, 1],
     ['reasoning_effort', tr("Уровень рассуждения")],
   ].map(([key, name, min, max, step]) => {
-    const input = key === 'reasoning_effort'
-      ? el('select', { id: 'sampling-' + key, class: 'input' },
-        ...['', 'low', 'medium', 'high'].map(level => el('option', { value: level }, level || tr("Как у модели"))))
-      : el('input', { id: 'sampling-' + key, class: 'input', type: 'number',
-        inputmode: step ? 'numeric' : 'decimal', min, max, step: step || 'any', placeholder: tr("Как у модели") });
-    const info = el('small', { class: 'muted' });
-    const label = el('label', { class: 'field' }, el('span', {}, name), input, info);
-    return { key, input, label, info };
+    const id = 'sampling-' + key;
+    const inputAttrs = { id, class: 'input', 'aria-describedby': `${id}-info` };
+    const inherited = key === 'reasoning_effort' ? el('option', { disabled: true, value: '' }, unknown()) : null;
+    const input = inherited
+      ? el('select', inputAttrs, inherited, ...EFFORT_LEVELS.map(level => el('option', { value: level }, level)))
+      : el('input', { ...inputAttrs, type: 'number', inputmode: step ? 'numeric' : 'decimal', min, max,
+        step: step || 'any', placeholder: unknown() });
+    const info = el('small', { id: `${id}-info`, class: 'muted' });
+    const resetField = button(icon('refresh'), { id: `sampling-reset-${key}`, class: 'icon-btn', title: tr("Сбросить"),
+      'aria-label': tr("Сбросить параметр «{0}»", name) }, () => {
+      field.mode = 'reset';
+      input.setCustomValidity('');
+      controls();
+      input.focus({ preventScroll: true });
+    });
+    const container = el('div', { class: 'field' }, el('label', { for: id }, name),
+      el('div', { class: 'sampling-control' }, input, resetField), info);
+    const field = { key, input, inherited, container, info, resetField, mode: null };
+    input.addEventListener('input', () => {
+      field.mode = 'edit';
+      input.setCustomValidity('');
+      controls();
+    });
+    return field;
   });
   let saving = false;
   const status = el('p', { class: 'error small', 'aria-live': 'polite', hidden: true });
   const save = button(tr("Сохранить"), { id: 'sampling-save', class: 'btn btn-sm btn-accent' }, () => {
     const next = { ...current() };
-    for (const { key, input } of fields) {
-      if (input.disabled) continue;
+    for (const { key, input, mode } of fields) {
+      if (input.disabled || !mode) continue;
+      if (mode === 'reset') {
+        delete next[key];
+        continue;
+      }
       const value = key === 'reasoning_effort' ? input.value : input.valueAsNumber;
       input.setCustomValidity(key === 'top_p' && value === 0 ? tr("Введите число больше нуля") : '');
       if (!input.reportValidity()) return;
@@ -45,7 +66,7 @@ export function samplingChooser({ current, offered, choose, describe, applied, i
   });
   const reset = button(tr("Сбросить"), { id: 'sampling-reset', class: 'btn btn-sm' }, () => persist({}));
   const panel = el('div', { id: 'sampling-panel', class: 'sampling-panel' },
-    ...fields.map(({ label }) => label), status, el('div', { class: 'sampling-actions' }, reset, save));
+    ...fields.map(({ container }) => container), status, el('div', { class: 'sampling-actions' }, reset, save));
   const popup = popupPanel(chip, panel, { label: title, side: 'above', autoFocus: false, followViewport: true });
 
   function visible(key, fallback) {
@@ -54,12 +75,25 @@ export function samplingChooser({ current, offered, choose, describe, applied, i
   }
   function controls() {
     const supported = offered();
-    for (const { key, input, label, info } of fields) {
-      label.hidden = !visible(key, supported);
-      info.textContent = tr("Умолчание: {0} · В ответе: {1}", metadata[key]?.default ?? unknown(), applied()?.[key] ?? unknown());
-      input.disabled = label.hidden || saving;
+    const overrides = current();
+    const last = applied();
+    for (const { key, input, inherited, container, info, resetField, mode } of fields) {
+      container.hidden = !visible(key, supported);
+      const standard = metadata[key]?.default;
+      if (inherited) {
+        inherited.hidden = EFFORT_LEVELS.includes(standard);
+        inherited.value = inherited.hidden ? '' : standard ?? '';
+        inherited.textContent = standard ?? unknown();
+      }
+      if (mode !== 'edit') {
+        const value = (mode === 'reset' ? standard : overrides[key] ?? standard) ?? '';
+        if (input.value !== String(value)) input.value = value;
+      }
+      info.textContent = tr("Умолчание: {0} · В ответе: {1}", standard ?? unknown(), last?.[key] ?? unknown());
+      input.disabled = container.hidden || saving;
+      resetField.disabled = input.disabled || mode === 'reset' || (mode !== 'edit' && !Object.hasOwn(overrides, key));
     }
-    reset.disabled = saving || !Object.keys(current()).length;
+    reset.disabled = saving || !Object.keys(overrides).length;
     save.disabled = saving || !fields.some(({ key }) => visible(key, supported));
   }
 
@@ -96,10 +130,9 @@ export function samplingChooser({ current, offered, choose, describe, applied, i
 
   panel.addEventListener('beforetoggle', async (event) => {
     if (event.newState !== 'open') return;
-    const value = current();
-    for (const { key, input } of fields) {
-      input.value = value[key] ?? '';
-      input.setCustomValidity('');
+    for (const field of fields) {
+      field.mode = null;
+      field.input.setCustomValidity('');
     }
     status.hidden = true;
     controls();

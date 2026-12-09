@@ -525,21 +525,25 @@ def test_git_popup_fits_and_respects_busy_chat(iphone, tmp_path, monkeypatch):
     page.goto(base + '?tab=git')
     page.locator('#code-git .code-git-branch').wait_for()
     pw.expect(page.locator('.code-git-actions')).to_have_count(0)
-    assert page.locator('.code-project-tools button').evaluate_all('buttons=>buttons.map(b=>b.id)') == [
-        'code-repo-status', 'code-tab-git', 'code-project-mirror', 'code-project-access', 'code-tab-files',
-        'code-tab-chat']
+    assert page.locator('.code-views button').evaluate_all('buttons=>buttons.map(b=>b.id)') == [
+        'code-project-mirror', 'code-project-access', 'code-tab-files', 'code-tab-chat']
     if page.viewport_size['width'] <= 760:
+        for control in page.locator('.code-views button, #code-repo-status').all():
+            pw.expect(control).to_be_visible()
         layout = page.locator('.code-head').evaluate("""head => {
           const box = selector => head.querySelector(selector).getBoundingClientRect();
           const center = r => r.top + r.height / 2;
           const name = box('.code-place-project'), toggle = box('#code-panel-toggle');
           const icons = document.querySelector('.refresh-toggle').getBoundingClientRect();
-          const buttons = [...head.querySelectorAll('.code-project-tools button')].map(b => b.getBoundingClientRect());
-          return { nameFits: Math.abs(center(name) - center(toggle)) < 2 && name.width > 20 && name.right <= icons.left,
+          const buttons = [...head.querySelectorAll('.code-views button')].map(b => b.getBoundingClientRect());
+          const status = box('#code-repo-status');
+          return { nameFits: Math.abs(center(name) - center(toggle)) < 2 && name.width > 20
+              && (name.top >= icons.bottom || name.right <= icons.left),
             buttonsFit: buttons.every((b, i) => b.left >= 0 && b.right <= innerWidth
-              && Math.abs(center(b) - center(buttons[0])) < 2 && (!i || b.left >= buttons[i-1].right)) };
+              && b.bottom <= status.top && Math.abs(center(b) - center(buttons[0])) < 2
+              && (!i || b.left >= buttons[i-1].right)) };
         }""")
-        assert layout == {'nameFits': True, 'buttonsFit': True}
+        assert layout == {'nameFits': True, 'buttonsFit': True}, layout
     page.locator('#code-repo-status').tap()
     pw.expect(page.locator('#code-git-dialog')).to_be_visible()
     buttons = page.locator('.code-git-actions button')
@@ -1240,7 +1244,7 @@ def test_code_chat_tabs_files_and_git_show_their_content(iphone, tmp_path):
     pw.expect(page.locator("#code-md")).to_be_visible()
     page.screenshot(path=str(tmp_path / "files.png"))
     fits(page)
-    page.locator("#code-tab-git").tap()
+    page.locator("#code-repo-status").tap()
     pw.expect(page.locator("#code-git")).to_contain_text("main")
     pw.expect(page.locator("#code-git")).to_contain_text("Изменений нет")
     pw.expect(page.locator("#code-git")).to_be_in_viewport()

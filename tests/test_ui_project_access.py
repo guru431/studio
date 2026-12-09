@@ -54,8 +54,7 @@ def test_project_membership_workflow(desktop_browser, live, width, tmp_path):
             button = page.locator('#code-project-access')
             access_count = button.locator('.code-access-count')
             button.wait_for()
-            assert page.locator('.code-views button:not(#code-repo-status)').all_text_contents() == [
-                'Git', 'Зеркало', 'Доступ', 'Файлы', 'Чат']
+            assert page.locator('.code-views button').all_text_contents() == ['Зеркало', 'Доступ', 'Файлы', 'Чат']
             files_tab = page.locator('#code-tab-files').bounding_box()
             chat_tab = page.locator('#code-tab-chat').bounding_box()
             assert chat_tab['x'] >= files_tab['x'] + files_tab['width'] and abs(chat_tab['y'] - files_tab['y']) < 2

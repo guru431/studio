@@ -24,6 +24,10 @@ def open_settings():
 def test_composer_sampling_saves_the_first_api_request_and_resets_after_reload(browser, live):
     login = "sampling-api"
     live.add_user(login)
+    defaults = {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0, "thinking_token_budget": 4096,
+                "reasoning_effort": "high"}
+    live.gw.models[0]["parameters"] = {key: {"supported": True, "default": value} for key, value in defaults.items()}
+    values = "[...document.querySelectorAll('#sampling-panel .input')].map(input => input.value)"
     result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), *go("settings"),
         ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(True),
         *open_settings(),
@@ -31,21 +35,32 @@ def test_composer_sampling_saves_the_first_api_request_and_resets_after_reload(b
          "const box = document.querySelector('#sampling-panel').getBoundingClientRect();"
          "return chip.getBoundingClientRect().width <= 44 && box.left >= 0 && box.right <= innerWidth; })()"),
         ("eval", "resize", "window.dispatchEvent(new Event('resize'))"), ("wait", OPEN),
+        ("wait", "document.querySelector('#sampling-top_k').closest('.field').hidden === false"),
+        ("eval", "defaults", values),
         set_value(TEMPERATURE, "0"), set_value("#sampling-top_p", "0.75"),
         ("click", "#sampling-save"), ("wait", f"!({OPEN})"),
         ("type", "#chat-input", "First answer"), ("click", "#send"), ("wait", ANSWERED),
         *reload_page(), ("wait", ANSWERED), *open_settings(),
         ("eval", "stored", "[document.querySelector('#sampling-temperature').value,"
          " document.querySelector('#sampling-top_p').value]"),
+        ("click", "#sampling-reset-top_p"),
+        ("eval", "resetOne", values),
+        ("click", "#sampling-save"), ("wait", f"!({OPEN})"),
+        ("type", "#chat-input", "Reset top p"), ("click", "#send"),
+        ("wait", f"{ANSWERED} && document.querySelectorAll('#messages .msg.assistant').length === 2"),
+        *open_settings(),
         ("click", "#sampling-reset"), ("wait", f"!({OPEN})"),
         ("type", "#chat-input", "Default answer"), ("click", "#send"),
-        ("wait", f"{ANSWERED} && document.querySelectorAll('#messages .msg.assistant').length === 2"),
+        ("wait", f"{ANSWERED} && document.querySelectorAll('#messages .msg.assistant').length === 3"),
     ], width=320, mobile=True)
     assert not result.get("failed"), result
     assert result["values"]["fits"] and result["values"]["stored"] == ["0", "0.75"]
-    first, second = live.gw.chat_requests[-2:]
-    assert first["temperature"] == 0 and first["top_p"] == 0.75
-    assert not {"temperature", "top_p"} & second.keys()
+    assert result["values"]["defaults"] == [str(value) for value in defaults.values()]
+    assert result["values"]["resetOne"] == ["0", *[str(value) for value in list(defaults.values())[1:]]]
+    first, second, third = live.gw.chat_requests[-3:]
+    assert {key: first[key] for key in defaults.keys() & first.keys()} == {"temperature": 0, "top_p": 0.75}
+    assert {key: second[key] for key in defaults.keys() & second.keys()} == {"temperature": 0}
+    assert not defaults.keys() & third.keys()
     assert not problems(result), problems(result)
 
 
@@ -53,25 +68,33 @@ def test_composer_sampling_shows_the_mcp_models_declared_fields(browser, live, m
     login = "sampling-mcp"
     live.add_user(login)
     calls = service(live.gw, catalogs=True, monkeypatch=monkeypatch, chat_sampling={"temperature": {"type": "number"}},
-                    catalog_results={"models_list": {"data": [{"id": "chat-b", "mode": "chat", "max_input_tokens": 98304}]},
+                    catalog_results={"models_list": {"data": [{"id": "chat-b", "mode": "chat", "max_input_tokens": 98304,
+                                                                 "parameters": {"temperature": {"supported": True,
+                                                                                                "default": 0.6}}}]},
                                      "llm_ask": {"id": JOB}, "job_status": {"status": "completed"},
                                      "job_result": {"result": {"choices": [{"message": {"content": "Reply from MCP"},
                                                                              "finish_reason": "stop"}],
-                                                               "usage": {"prompt_tokens": 42, "completion_tokens": 13}}}})
+                                                               "usage": {"prompt_tokens": 42, "completion_tokens": 13},
+                                                               "applied_parameters": {"temperature": 0.3}}}})
     begin = start(login)
     result = browser.drive(live.url + "/", [*begin[:-1], *go("translate"), ("wait", "document.querySelector('#tl-input')"),
         ("eval", "chat", "(async () => { const sid = await " + begin[-1][2] + ";"
          f" const chat = await {API}.api('POST', '/api/chats', {{mcp_model_sid: sid, model: 'chat-b'}});"
          " location.hash = '#/chat/' + chat.id; return chat.id; })()"),
-        *open_settings(), ("eval", "topPHidden", "document.querySelector('#sampling-top_p').closest('label').hidden"),
+        *open_settings(), ("eval", "topPHidden", "document.querySelector('#sampling-top_p').closest('.field').hidden"),
+        ("wait", "document.querySelector('#sampling-temperature').value === '0.6'"),
         set_value(TEMPERATURE, "0.4"), ("click", "#sampling-save"), ("wait", f"!({OPEN})"),
         ("type", "#chat-input", "MCP answer"), ("click", "#send"),
         ("wait", "document.querySelector('.chat-history').textContent.includes('Reply from MCP')"),
         ("wait", "document.querySelector('#ctx-meter').dataset.limit === '98304'"),
         ("wait", "document.querySelector('#chat-turn-metrics').textContent.includes('т/с · Токены: 55 (55)')"),
+        *open_settings(),
+        ("wait", "document.querySelector('#sampling-temperature-info').textContent.includes('В ответе: 0.3')"),
+        ("eval", "override", "document.querySelector('#sampling-temperature').value"),
     ], width=1280)
     assert not result.get("failed"), result
     assert result["values"]["topPHidden"]
+    assert result["values"]["override"] == "0.4"
     (args,) = [args for tool, args in calls if tool == "llm_ask"]
     assert args["temperature"] == 0.4 and "top_p" not in args
     assert not problems(result), problems(result)

@@ -5123,6 +5123,7 @@ globalThis.StudioEnglish = Object.freeze({
   "Уровень рассуждения": "Reasoning level",
   "Уровень рассуждения: {0}": "Reasoning level: {0}",
   "Как у модели": "Model default",
+  "Сбросить параметр «{0}»": "Reset {0}",
   "Низкий": "Low",
   "Средний": "Medium",
   "Высокий": "High",
