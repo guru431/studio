@@ -615,6 +615,27 @@ def model_items(data) -> list[dict]:
     return items
 
 
+async def gateway_model_parameters(conn: Connection, model: str) -> dict:
+    if conn.kind != "srvllm" and not conn.s06:
+        return {}
+    try:
+        response = await upstream.request(conn, "GET", conn.base_url.rstrip("/") + "/model_group/info", timeout=3)
+    except (httpx.HTTPError, upstream.UpstreamRefused):
+        return {}
+    rows = upstream.json_body(response).get("data") if response.is_success else None
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, dict) or row.get("model_group") != model:
+            continue
+        metadata = row.get("custom_metadata")
+        value = metadata.get("generation_parameters") if isinstance(metadata, dict) else None
+        if isinstance(value, str) and len(value) <= 4096:
+            try:
+                return chat_sampling.catalogue(json.loads(value))
+            except (ValueError, RecursionError):
+                return {}
+    return {}
+
+
 async def catalogue_items(conn: Connection, data) -> list[dict]:
     """Resolve the s06 rotation aliases without adding models outside the caller's catalogue."""
     items = model_items(data)
