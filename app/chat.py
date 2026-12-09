@@ -2879,10 +2879,17 @@ async def model_parameters(body: ModelParametersIn, request: Request):
     uid = request.state.user.id
     conn, model = _chat_pair(uid, body.connection_id, body.model)
     items = await connections.fetch_models(conn)
+    wire = model_options.api_id(conn, "chat", model)
+    item = next((item for item in items if item["id"] == wire), {})
     auth.recheck(request)
     _chat_pair(uid, body.connection_id, body.model)
-    wire = model_options.api_id(conn, "chat", model)
-    return next((item.get("parameters", {}) for item in items if item["id"] == wire), {})
+    parameters = item.get("parameters", {})
+    if not item or parameters:
+        return parameters
+    parameters = await connections.gateway_model_parameters(conn, wire)
+    auth.recheck(request)
+    _chat_pair(uid, body.connection_id, body.model)
+    return parameters
 
 
 @router.post("/chats", status_code=201)

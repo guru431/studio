@@ -1,9 +1,36 @@
 """Per-chat sampling overrides are stored and applied to completion requests."""
+import json
+
+import httpx
+
 import profiles
 from conftest import add_connection, add_gateway
 from test_chat import messages, new_chat, sse, turn
 from test_chat_pending import answer, pending_of
 from test_chat_web import call
+
+
+def test_managed_api_catalogue_reads_generation_metadata_for_the_selected_model(studio):
+    conn = add_gateway(studio)
+    model = "local-gemma-abl"
+    reported = {"top_k": {"supported": True, "default": 20}, "min_p": {"supported": False, "default": None}}
+
+    async def groups(_request):
+        return httpx.Response(200, json={"data": [
+            {"model_group": "another-model", "custom_metadata": {"generation_parameters": "{}"}},
+            {"model_group": model, "custom_metadata": {"generation_parameters": json.dumps(reported)}},
+        ]})
+
+    studio.gw.on["/model_group/info"] = groups
+    body = {"connection_id": conn, "model": model}
+    response = studio.c.post("/api/chats/model-parameters", json=body)
+    assert response.status_code == 200 and response.json() == reported
+
+    studio.gw.models[0]["parameters"] = {"top_k": {"supported": True, "default": 12}}
+    studio.gw.requests.clear()
+    response = studio.c.post("/api/chats/model-parameters", json=body)
+    assert response.json()["top_k"]["default"] == 12
+    assert "/model_group/info" not in {request.url.path for request in studio.gw.requests}
 
 
 def test_direct_chat_sampling_overrides_model_profile_and_can_be_reset(studio):
