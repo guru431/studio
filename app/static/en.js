@@ -5155,7 +5155,18 @@ globalThis.StudioEnglish = Object.freeze({
   "Части: {0} из {1}": "Parts: {0} of {1}",
   "часть: {0}": "part: {0}",
   "память": "memory",
-  "знания": "knowledge"
+  "знания": "knowledge",
+  "Недавние задания": "Recent jobs",
+  "Заданий пока нет": "No jobs yet",
+  "Модели Spark": "Spark models",
+  "Исполнитель недоступен": "Worker unavailable",
+  "Истёк срок хранения": "Expired",
+  "Прервано": "Interrupted",
+  "Показать результат": "Show result",
+  "Задание недоступно": "Job unavailable",
+  "Задания сервера недоступны": "Server jobs are unavailable",
+  "Результат задания недоступен": "Job result unavailable",
+  "Сервер не объявляет список заданий": "The server does not advertise a job list"
 });
 globalThis.StudioEnglishMessages = Object.freeze([
   "Нарушены связи в базе: {0}",

@@ -53,6 +53,7 @@ class Features:
     files: dict | None                       # `studio/files`: {max_upload, chunk} или None
     user_files: list = field(default_factory=list)   # `studio/user-files`: [{key, title, accept, max_bytes}]
     status: bool = False                     # `studio/status`
+    jobs: bool = False                       # `studio/jobs`
 
 
 def _contract(experimental, name):
@@ -92,7 +93,8 @@ def features(catalog: mcp_sources.Catalog) -> Features:
                            "max_bytes": min(item["max_bytes"], USER_FILE_MAX)})
         if len(user_files) >= USER_FILES_MAX:
             break
-    return Features(files, user_files, _contract(experimental, "studio/status") is not None)
+    return Features(files, user_files, _contract(experimental, "studio/status") is not None,
+                    _contract(experimental, "studio/jobs") is not None)
 
 
 async def server_features(session) -> Features:
@@ -265,3 +267,49 @@ async def status(request: Request):
     items = mcp.servers(uid, enabled_only=True)
     found = await asyncio.gather(*(_status_of(item, uid) for item in items))
     return {str(item["id"]): value for item, value in zip(items, found) if value is not None}
+
+
+JOB_ID = re.compile(r"job_[a-f0-9]{32}")
+JOB_STATES = {"queued", "running", "completed", "failed", "cancelled", "interrupted", "expired", "waiting_gpu", "unknown"}
+
+
+@router.get("/servers/{sid}/jobs")
+async def jobs(sid: int, request: Request):
+    session = _session(request, sid)
+    try:
+        if not access.tool_allowed(session.uid, sid, "job_list") or not (await server_features(session)).jobs:
+            raise HTTPException(404, "Сервер не объявляет список заданий")
+        code, body = await call(session, "GET", "/jobs", timeout=10)
+        if code != 200 or not isinstance(body, dict) or not isinstance(body.get("jobs"), list):
+            raise HTTPException(503, "Задания сервера недоступны")
+        found = []
+        for item in body["jobs"][:12]:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not JOB_ID.fullmatch(item["id"]):
+                continue
+            created = item.get("created_at")
+            state = _text(item.get("status"), 32)
+            found.append({"id": item["id"], "source": _text(item.get("source"), 24),
+                          "status": state if state in JOB_STATES else "unknown",
+                          "tool": _text(item.get("tool"), 64),
+                          "created": created if type(created) in (int, float) and 0 <= created < 4102444800 else None})
+        return {"jobs": found}
+    finally:
+        await session.close()
+
+
+@router.get("/servers/{sid}/jobs/{jid}/result")
+async def job_result(sid: int, jid: str, request: Request):
+    if not JOB_ID.fullmatch(jid):
+        raise HTTPException(404, "Задание недоступно")
+    session = _session(request, sid)
+    try:
+        if not access.tool_allowed(session.uid, sid, "job_list") or not (await server_features(session)).jobs:
+            raise HTTPException(404, "Сервер не объявляет список заданий")
+        await session.initialize()
+        reply = await mcp_sections.call(session, "job_result", {"job_id": jid})
+        data = reply.get("structuredContent")
+        if not isinstance(data, dict) or not isinstance(data.get("result"), dict):
+            raise HTTPException(409, "Результат задания недоступен")
+        return mcp_sections.present(session, "jobs", {"structuredContent": data["result"]})
+    finally:
+        await session.close()
