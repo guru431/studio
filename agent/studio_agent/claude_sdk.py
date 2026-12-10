@@ -4,6 +4,7 @@ import os
 import subprocess
 
 import anyio
+from claude_agent_sdk import CLINotFoundError
 from claude_agent_sdk import ClaudeSDKClient as _SDKClient
 from claude_agent_sdk._internal import sessions as sdk_sessions
 from claude_agent_sdk._internal.transport import subprocess_cli
@@ -38,6 +39,11 @@ class _WindowsSubprocess:
 class ClaudeSDKClient(_SDKClient):
     """`query(..., uuid=)` — ввод со своим uuid: CLI с `--replay-user-messages` повторяет его в потоке, когда ввод
     принят в работу, в том числе поглощённый идущим ответом без отдельного `ResultMessage`."""
+
+    async def connect(self, prompt=None) -> None:
+        if self.options.cli_path is None and self._custom_transport is None:
+            raise CLINotFoundError("Установите Claude Code на компьютере")
+        await super().connect(prompt)
 
     async def query(self, prompt, session_id: str = "default", *, uuid: str | None = None) -> None:
         if uuid is None:

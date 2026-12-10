@@ -30,7 +30,9 @@ const UNTITLED = tr("Новый чат");
 const SHORT = { claude: 'Claude', deepseek: 'DeepSeek' };
 const MONTH_SEC = 30 * 86400;    // «старше месяца» — без изменений 30 суток
 
-export function sessionList(host, { aid, pid, items, refresh = null, reload = null, exclude = new Set(), picked, created, failed, codex = false, opencode = false, deepseek = false, starts = true, readonly = false, contentSearch = false, worktrees = false, worktreeOpened, chatManage = false }) {
+export function sessionList(host, { aid, pid, items, refresh = null, reload = null, exclude = new Set(), picked, created,
+  failed, claude = true, codex = false, opencode = false, deepseek = false, install, starts = true, readonly = false,
+  contentSearch = false, worktrees = false, worktreeOpened, chatManage = false }) {
   const base = `/api/code/agents/${aid}/projects/${pid}/chats`;
   let alive = true;
   let found = Array.isArray(items) ? items : null;
@@ -183,7 +185,7 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
   const normalize = (value) => String(value).toLocaleLowerCase('ru-RU').replace(/ё/g, 'е');
   const startersRow = starts ? el('div', { class: 'code-chat-starters', role: 'group', 'aria-label': tr("Новый чат") }) : null;
   if (starts) {
-    const offered = { claude: true, codex, opencode, deepseek };
+    const offered = { claude, codex, opencode, deepseek };
     const starters = engineOrder(me?.code_defaults).filter((engine) => offered[engine]).map((engine) => {
       const id = engine === 'claude' ? 'code-new-chat' : `code-new-${engine}`;
       const label = tr("Новый чат {0}", ENGINE_NAMES[engine]);
@@ -196,6 +198,11 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
       return add;
     });
     startersRow.append(...starters);
+    if (!starters.length && install) {
+      const button = el('button', { type: 'button', class: 'btn', 'aria-haspopup': 'dialog' }, tr('Установить помощника'));
+      button.addEventListener('click', install);
+      startersRow.append(button);
+    }
   }
   function paint() {
     const terms = normalize(search.value).trim().split(/\s+/).filter(Boolean);

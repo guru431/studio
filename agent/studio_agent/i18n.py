@@ -59,7 +59,7 @@ def tr(text: str, *args) -> str:
 EN = {
     "Программы": "Programs",
     "Программа": "Program",
-    "Установка": "Installation",
+    "Источник": "Source",
     "Версия": "Version",
     "Состояние": "Status",
     "Не установлено": "Not installed",
@@ -71,7 +71,8 @@ EN = {
     "Приложение Desktop": "Desktop app",
     "Desktop из Microsoft Store": "Microsoft Store desktop app",
     "Отдельный CLI": "Standalone CLI",
-    "Встроено в SDK": "Bundled with the SDK",
+    "Как установить": "How to install",
+    "Установить помощника": "Install an assistant",
     "Используется мостом": "Used by the bridge",
     "Обновите программу на компьютере": "Update this program on the computer",
     "Проверить версии": "Check versions",

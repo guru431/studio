@@ -209,6 +209,7 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
 | 0.52.0 | `turn_tokens` в `context`, `snapshot` и `done` — расход текущего хода по отчётам помощника | §27 |
 | 0.52.1 | `turn_output_tokens` и `token_elapsed_ms` для расчёта средней скорости по выходным токенам текущего хода | §27 |
 | 0.53.0 | `hello.steer_receipts` — `steer.receipt` повторяет результат принятого уточнения после потери подтверждения. `hello.unsent_recovery` — `watch.unsent` отдаёт отправителю тексты незавершённых уточнений. Мост держит их в памяти до `unsent_ack`. | §4 |
+| 0.53.4 | `hello.claude_installed` — найден отдельный CLI Claude Code. Значение `false` скрывает создание нового чата Claude Code и позволяет предложить установку. | §2.1, §21 |
 
 ### `hello` по платформам
 
@@ -652,7 +653,7 @@ Git поиска сессий/worktree. Адаптеры меняют тольк
 
 С моста 0.51.0 в окне моста и сведениях о компьютере Studio показаны найденные установки и используемый CLI.
 Для Codex приоритет такой: Desktop → расширение VS Code → npm → прочая нативная установка. Для Claude Code:
-расширение VS Code → npm → нативная установка → SDK. Для OpenCode: Desktop → npm → нативная установка.
+расширение VS Code → npm → нативная установка. Для OpenCode: Desktop → npm → нативная установка.
 DeepSeek Harness сначала учитывает профиль Web/Desktop, затем порядок Desktop → npm → Python SDK.
 Версии VS Code и VS Code Insiders показаны отдельно от расширений. У расширений и приложений Desktop
 версия запускаемого CLI может отличаться от версии пакета.
@@ -662,7 +663,7 @@ pip именно его виртуальной среды. Для известн
 Codex используется менеджер установки. VS Code и Insiders из штатных каталогов Windows обновляются через
 WinGet. Для нативных Codex, Claude Code и OpenCode используются их собственные команды обновления.
 DeepSeek Harness Desktop и OpenCode Desktop без распознанного менеджера используют обновление самого приложения.
-Встроенный Claude обновляется вместе с мостом. «Обновить все агенты» обрабатывает установленные варианты,
+В мостах до 0.53.4 встроенный Claude обновлялся вместе с мостом. «Обновить все агенты» обрабатывает установленные варианты,
 для которых есть поддерживаемое обновление. Кэш выпусков живёт десять минут в памяти.
 
 В Studio обновление доступно только владельцу после PIN и CSRF. `software_update` принимает имя из фиксированного
@@ -872,11 +873,11 @@ UUID нового чата задаёт студия, настоящий thread 
   репозиторий», при отказе `safe.directory` — `gitinfo.UNSAFE` (признак в stderr, сам stderr наружу не идёт); нет
   git на компьютере — `git_unavailable` `gitinfo.NO_GIT`; срок вышел — `TimeoutExpired` наружу). Страница
   показывает `not_git` как «Без Git», `git_unavailable` — «Git недоступен» и слова моста.
-- `cli` — `find_cli` (`claude.exe` новейшего расширения VS Code, версии числами; нет — CLI, встроенный в SDK),
+- `cli` — `find_cli` (`claude.exe` новейшего расширения VS Code, npm или нативной установки),
   `current(path, find)` (прежний путь, пока файл есть, иначе `find()` заново — как `worker.py::_claude_bin`),
   `drop_session_env` (из окружения моста прочь `SESSION_ENV`, `SESSION_PREFIXES`, `TERM_PROGRAM=vscode` и
   `GIT_ASKPASS`/`GIT_EDITOR`, ведущие в папку VS Code),
-  `cli_version` (первое слово `--version`, 30 с; сбой — «встроенный в SDK»), `models_from` (`get_server_info()["models"]`
+  `cli_version` (первое слово `--version`, 30 с; сбой — пустая строка), `models_from` (`get_server_info()["models"]`
   без `default` → `{"id", "label"}` и усилия в порядке `EFFORTS`), `probe` (короткий клиент в папке проектов,
   `setting_sources` user/project/local, ≤ 60 с, `disconnect` и при сбое; stderr Claude Code отбрасывается).
 - `claude_sdk` — штатный `ClaudeSDKClient`; с 0.16.2 ссылка `anyio` только внутри модуля
@@ -1088,7 +1089,7 @@ fetch/push; сервер мог измениться. Нет сети, GCM, fetc
   `CODEX_COMPANION_*`, `TERM_PROGRAM=vscode`, `GIT_ASKPASS`/`GIT_EDITOR` из папки VS Code; `install.ps1` запускают и из
   Claude Code), прочее (`ANTHROPIC_*`, настройки `CLAUDE_CODE_*`) —
   как есть; добавляется только `CLAUDE_AGENT_SDK_CLIENT_APP=studio-agent/<версия>` — и в ходе, и в `cli.probe` (Ruling 10).
-- CLI — новейший `claude.exe` расширения VS Code, нет — встроенный в SDK; путь сверяется перед каждым ходом и пробой
+- CLI — отдельный `claude.exe` из VS Code, npm или нативной установки; путь сверяется перед каждым ходом и пробой
   (VS Code ставит обновление в новую папку и удаляет прежнюю — без этого мост после первого обновления отвечал бы
   «Claude Code не найден на компьютере» до перезапуска). Модели — `get_server_info()["models"]`
   короткого клиента до первого канала и раз в час; новые студия видит только в следующем `hello` (обновить знакомство

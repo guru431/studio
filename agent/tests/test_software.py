@@ -193,24 +193,14 @@ def test_native_claude_uses_its_installer_and_bundled_opencode_is_read_only(monk
     assert result['reason'] == 'manual' and result['installed'] and result['version'] == '2.3.0'
 
 
-def test_macos_sdk_claude_offers_the_official_native_installer(monkeypatch, tmp_path):
-    binary = tmp_path / "sdk" / "claude"
-    monkeypatch.setattr(software.host, "MACOS", True)
+def test_claude_inventory_only_counts_separate_executables(monkeypatch):
     monkeypatch.setattr(software.cli, "find_clis", lambda: [])
-    monkeypatch.setattr(software, "_bundled_claude", lambda: binary)
-    monkeypatch.setattr(software.subprocess, "run", lambda *a, **k:
-                        SimpleNamespace(returncode=0, stdout=b"2.1.310 (Claude Code)"))
-    installed = software.inspect("claude")
-    assert installed["source"] == "sdk" and installed["reason"] is None
-    assert software.command(installed, "2.1.327")[0] == [str(binary), "install", "2.1.327"]
-    with pytest.raises(ValueError):
-        software.command({**installed, "_path": tmp_path / "different-cli"}, "2.1.327")
-    monkeypatch.setattr(software.host, "MACOS", False)
-    assert software.inspect("claude")["reason"] == "bridge"
+    row = software.inspect("claude")
+    assert row["reason"] == "not_installed" and not row["installed"] and row["_installations"] == {}
 
 
-@pytest.mark.parametrize("source, channel", [("sdk", "latest"), ("native", "stable")])
-def test_macos_claude_checks_the_configured_native_release_channel(monkeypatch, tmp_path, source, channel):
+@pytest.mark.parametrize("channel", ["latest", "stable"])
+def test_macos_claude_checks_the_configured_native_release_channel(monkeypatch, tmp_path, channel):
     monkeypatch.setattr(software.host, "MACOS", True)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     (tmp_path / "settings.json").write_text(json.dumps({"autoUpdatesChannel": channel}), encoding="utf-8")
@@ -220,28 +210,7 @@ def test_macos_claude_checks_the_configured_native_release_channel(monkeypatch, 
         return b"2.1.311\n"
 
     monkeypatch.setattr(software, "_payload", read)
-    assert software.latest("claude", source) == "2.1.311"
-
-
-@pytest.mark.parametrize("after", ["native", "sdk"])
-async def test_macos_sdk_install_verifies_separate_cli_and_is_excluded_from_batch(monkeypatch, tmp_path, after):
-    m = manager()
-    bundled = item("claude", source="sdk", _path=tmp_path / "sdk/claude", latest="2.1.327", can_update=True)
-    native = tmp_path / ".local/bin/claude"
-    m.items = {"claude": bundled}
-    monkeypatch.setattr(software, "inspect", lambda tool: bundled.copy())
-    monkeypatch.setattr(software.cli, "find_cli", lambda: native)
-    install = AsyncMock()
-    monkeypatch.setattr(software, "install", install)
-    monkeypatch.setattr(m, "_read", AsyncMock(return_value=item("claude", source=after, version="2.1.327")))
-    with pytest.raises(Refused) as refused:
-        m.start("all")
-    assert refused.value.code == "unsupported"
-    m.start("claude")
-    await m.task
-    install.assert_awaited_once_with(bundled, "2.1.327")
-    assert m.state == ("done" if after == "native" else "error")
-    assert getattr(m.agent.runner, "cli_path", None) == (native if after == "native" else None)
+    assert software.latest("claude", "native") == "2.1.311"
 
 
 def test_json_lookup_refuses_redirects_and_limits_response(monkeypatch):

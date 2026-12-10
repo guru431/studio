@@ -5,9 +5,12 @@ import { el, words } from './ui.js';
 
 const names = { codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode', deepseek: 'DeepSeek Harness',
   vscode: 'Visual Studio Code', 'vscode-insiders': 'VS Code Insiders' };
+const guides = { claude: 'https://code.claude.com/docs/en/overview#get-started',
+  codex: 'https://github.com/openai/codex#installing-and-running-codex-cli',
+  opencode: 'https://opencode.ai/docs/', deepseek: 'https://www.deepseek.com/harness/en/' };
 const sources = { vscode: 'Расширение VS Code', vscode_insiders: 'Расширение VS Code Insiders',
   desktop: 'Приложение Desktop', store: 'Desktop из Microsoft Store', npm: 'npm', python: 'Python',
-  winget: 'WinGet', homebrew: 'Homebrew', sdk: 'Встроено в SDK', native: 'Отдельный CLI' };
+  winget: 'WinGet', homebrew: 'Homebrew', sdk: 'В составе Studio Agent', native: 'Отдельный CLI' };
 const reasons = {
   not_installed: 'Не установлено', bridge: 'Обновляется вместе с мостом',
   manager: 'Установщик не найден на компьютере', manual: 'Обновите программу на компьютере',
@@ -48,22 +51,25 @@ export function softwareView({ locked }) {
       ? item.installations.map((variant) => ({ ...variant, id: item.id })) : [item]);
     const rows = items.map((item) => {
       const label = names[item.id];
-      const install = item.id === 'claude' && item.source === 'sdk' && item.can_update;
+      const bundled = item.installed && item.source === 'sdk';
+      const install = bundled && item.id === 'claude' && item.can_update;
+      const guide = !item.installed && item.reason === 'not_installed' && guides[item.id];
       const current = item.reason === 'check' ? tr('Нет данных')
         : item.installed ? item.version || tr('Нет данных') : tr('Не установлено');
-      const versionState = item.installed && item.version && item.latest && item.reason !== 'check'
+      const versionLabel = bundled ? tr('В составе Studio Agent · {0}', current)
+        : item.installed || item.reason === 'check' ? tr('Установлено: {0}', current) : current;
+      const versionState = !bundled && item.installed && item.version && item.latest && item.reason !== 'check'
         ? item.update_available ? 'outdated' : 'current' : 'unknown';
       const details = el('div', { class: 'code-software-versions' },
         el('div', { class: 'code-software-numbers' },
-          el('span', { class: 'code-software-version', 'data-state': versionState },
-            item.installed || item.reason === 'check' ? tr('Установлено: {0}', current) : current),
+          el('span', { class: 'code-software-version', 'data-state': versionState }, versionLabel),
           versionState === 'current' ? el('span', { class: 'muted' }, tr('Установлена актуальная версия'))
             : ['store', 'winget'].includes(item.source) ? (item.can_update
               ? el('span', { class: 'muted' }, tr('Проверка обновлений через WinGet')) : null)
               : item.latest || item.installed && !['bridge', 'manual', 'unusable'].includes(item.reason) ? el('span', { class: 'muted' },
                 tr('Актуальная версия: {0}', item.latest || tr('Не удалось проверить'))) : null));
       const meta = el('div', { class: 'code-software-meta muted small' });
-      if (item.installed && sources[item.source]) meta.append(el('span', {}, tr(sources[item.source])));
+      if (item.installed && !bundled && sources[item.source]) meta.append(el('span', {}, tr(sources[item.source])));
       if (item.used) meta.append(el('strong', {}, tr('Используется мостом')));
       if (item.cli_version && item.cli_version !== item.version) {
         meta.append(el('span', {}, tr('Версия CLI: {0}', item.cli_version)));
@@ -82,7 +88,9 @@ export function softwareView({ locked }) {
       update.addEventListener('click', () => load('POST', `/${item.id}/update${item.installation
         ? `?installation=${encodeURIComponent(item.installation)}` : ''}`));
       return el('div', { class: 'code-software-row' },
-        el('div', { class: 'code-software-heading' }, el('strong', {}, label), update), details);
+        el('div', { class: 'code-software-heading' }, el('strong', {}, label),
+          guide ? el('a', { class: 'btn small', href: guide, target: '_blank', rel: 'noopener noreferrer',
+            'aria-label': tr('Как установить {0}', label) }, tr('Как установить')) : update), details);
     });
     const all = el('button', { type: 'button', class: 'btn small', id: 'code-software-update-all',
       disabled: busy || !items.some((item) => item.can_update && item.source !== 'sdk' && !item.id.startsWith('vscode')) },

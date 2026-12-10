@@ -12,9 +12,10 @@ import logging
 import os
 import socket
 import threading
+import webbrowser
 from urllib.parse import urlsplit
 
-from . import VERSION, computer_info, enroll, host, setup, theme
+from . import VERSION, computer_info, enroll, host, setup, software, theme
 from .i18n import language, tr
 
 log = logging.getLogger(__name__)
@@ -472,8 +473,8 @@ class MainWindow:
             controls.grid(row=0, column=2, sticky="e", padx=(self.px(12), 0))
             self.theme_controls(controls, row=0, card=False, span=1)
         else:
-            ttk.Button(top, text=tr("Программы"), command=self.show_programs).grid(
-                row=0, column=2, sticky="e", padx=(self.px(12), 0))
+            self.programs_button = ttk.Button(top, text=tr("Программы"), command=self.show_programs)
+            self.programs_button.grid(row=0, column=2, sticky="e", padx=(self.px(12), 0))
 
     def theme_controls(self, host, *, row: int, card: bool, span: int = 2) -> None:
         """Два явных варианта темы; старый config до выбора следует Windows."""
@@ -820,6 +821,10 @@ class MainWindow:
             words, token = backend_row(status.get(key))
             dot.itemconfigure(oval, fill=self.c[token], outline=self.c[token])
             label.configure(text=words, foreground=self.c[token])
+        programs = getattr(self, "programs_button", None)
+        if programs is not None and programs.winfo_exists():
+            no_backends = all(status.get(key, {}).get("status") == "unavailable" for key, _ in BACKENDS)
+            programs.configure(text=tr("Установить помощника" if no_backends else "Программы"))
 
     def show_programs(self) -> None:
         programs = getattr(self, "programs_window", None)
@@ -833,7 +838,7 @@ class MainWindow:
         programs.rowconfigure(0, weight=1)
         ttk = self.ttk
         tree = ttk.Treeview(programs, columns=("source", "version", "used"), show="tree headings", selectmode="browse")
-        for column, title, size in (("#0", "Программа", 150), ("source", "Установка", 170),
+        for column, title, size in (("#0", "Программа", 150), ("source", "Источник", 170),
                                     ("version", "Версия", 115), ("used", "Состояние", 180)):
             tree.heading(column, text=tr(title))
             tree.column(column, width=self.px(size), minwidth=self.px(75))
@@ -850,21 +855,28 @@ class MainWindow:
         names = {**dict(BACKENDS), 'vscode': 'Visual Studio Code', 'vscode-insiders': 'VS Code Insiders'}
         sources = {'vscode': 'Расширение VS Code', 'vscode_insiders': 'Расширение VS Code Insiders',
                    'desktop': 'Приложение Desktop', 'store': 'Desktop из Microsoft Store', 'npm': 'npm',
-                   'python': 'Python', 'winget': 'WinGet', 'homebrew': 'Homebrew', 'native': 'Отдельный CLI',
-                   'sdk': 'Встроено в SDK'}
+                   'python': 'Python', 'winget': 'WinGet', 'homebrew': 'Homebrew', 'native': 'Отдельный CLI'}
         states = {'waiting': 'Ожидает завершения заданий', 'updating': 'Устанавливаю обновление…',
                   'done': 'Версия проверена', 'error': 'Обновление не удалось', 'cancelled': 'Обновление отменено'}
         failures = {'license': 'WinGet не запускается: недоступна лицензия App Installer',
                     'files_in_use': 'Файлы программы заняты другим процессом',
                     'access_denied': 'Установщику отказано в доступе',
                     'verification': 'Установленную версию не удалось подтвердить'}
-        available, locations = {}, {}
+        available, locations, guides = {}, {}, {}
         busy = False
 
         def selection(*_):
             selected = next(iter(tree.selection()), None)
-            update.state(['!disabled'] if not busy and selected in available else ['disabled'])
+            update.configure(text=tr('Как установить' if selected in guides else 'Обновить'))
+            update.state(['!disabled'] if not busy and (selected in available or selected in guides) else ['disabled'])
             location.configure(text=locations.get(selected, ''))
+
+        def action():
+            selected = next(iter(tree.selection()), None)
+            if selected in guides:
+                webbrowser.open_new_tab(guides[selected])
+            elif selected in available:
+                load(selected=available[selected])
 
         def show(data, failed):
             nonlocal busy
@@ -892,6 +904,7 @@ class MainWindow:
             tree.delete(*tree.get_children())
             available.clear()
             locations.clear()
+            guides.clear()
             for item in data['items']:
                 for variant in item.get('installations') or [item]:
                     key = variant.get('installation') or item['id']
@@ -904,6 +917,8 @@ class MainWindow:
                         detail = tr(detail)
                     if variant.get('can_update'):
                         available[key] = (item['id'], variant.get('installation'))
+                    if reason == 'not_installed' and item['id'] in software.INSTALL_GUIDES:
+                        guides[key] = software.INSTALL_GUIDES[item['id']]
                     tree.insert('', 'end', iid=key, text=names[item['id']], values=(tr(sources.get(variant['source'], '')),
                         variant['version'] or (tr('Неизвестна') if variant['installed'] else tr('Не установлено')), detail))
             if chosen and tree.exists(chosen[0]):
@@ -923,8 +938,7 @@ class MainWindow:
 
         refresh = ttk.Button(buttons, text=tr('Проверить версии'), command=lambda: load(True))
         refresh.pack(side='left')
-        update = ttk.Button(buttons, text=tr('Обновить'),
-                            command=lambda: load(selected=available.get(next(iter(tree.selection()), None))))
+        update = ttk.Button(buttons, text=tr('Обновить'), command=action)
         update.pack(side='left', padx=self.px(6))
         ttk.Button(buttons, text=tr('Закрыть'), command=programs.destroy).pack(side='left')
         tree.bind('<<TreeviewSelect>>', selection)

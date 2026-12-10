@@ -56,15 +56,15 @@ def test_cli_version_is_the_first_word(monkeypatch, tmp_path):
     assert seen["timeout"] == 30 and seen["creationflags"] == host.NO_WINDOW
 
 
-def test_cli_version_falls_back_to_the_sdk(monkeypatch, tmp_path):
-    assert cli.cli_version(None) == "встроенный в SDK"
-    assert cli.cli_version(tmp_path / "нет.exe") == "встроенный в SDK"
+def test_cli_version_is_empty_when_the_cli_cannot_be_read(monkeypatch, tmp_path):
+    assert cli.cli_version(None) == ""
+    assert cli.cli_version(tmp_path / "нет.exe") == ""
 
     def slow(args, **kw):
         raise subprocess.TimeoutExpired(args, 30)
 
     monkeypatch.setattr(cli.subprocess, "run", slow)
-    assert cli.cli_version(tmp_path / "claude.exe") == "встроенный в SDK"
+    assert cli.cli_version(tmp_path / "claude.exe") == ""
     monkeypatch.setattr(cli.subprocess, "run", lambda a, **k: subprocess.CompletedProcess(a, 0, b"v" * 100, b""))
     assert cli.cli_version(tmp_path / "claude.exe") == "v" * 64
 
@@ -130,6 +130,8 @@ async def test_probe_failure_is_empty_and_still_disconnects(tmp_path, caplog):
         return made[-1]
 
     assert await cli.probe(str(tmp_path), None, factory) == ([], [])
+    assert not made
+    assert await cli.probe(str(tmp_path), tmp_path / "claude.exe", factory) == ([], [])
     assert made[0].disconnected
     assert "RuntimeError" in caplog.text and "claude.exe" not in caplog.text
 
@@ -137,11 +139,11 @@ async def test_probe_failure_is_empty_and_still_disconnects(tmp_path, caplog):
 async def test_probe_keeps_only_eight_recent_project_defaults(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "DEFAULTS", {})
     for index in range(9):
-        await cli.probe(str(tmp_path / str(index)), None, Client)
+        await cli.probe(str(tmp_path / str(index)), tmp_path / "claude.exe", Client)
     assert len(cli.DEFAULTS) == 8
     assert str(tmp_path / "0") not in cli.DEFAULTS
-    await cli.probe(str(tmp_path / "1"), None, Client)
-    await cli.probe(str(tmp_path / "9"), None, Client)
+    await cli.probe(str(tmp_path / "1"), tmp_path / "claude.exe", Client)
+    await cli.probe(str(tmp_path / "9"), tmp_path / "claude.exe", Client)
     assert str(tmp_path / "1") in cli.DEFAULTS and str(tmp_path / "2") not in cli.DEFAULTS
 
 
@@ -155,9 +157,9 @@ def test_current_keeps_the_path_while_the_file_exists_then_finds_the_newest(tmp_
     assert cli.current(old, find) == old                       # прежний ещё на месте — не меняется
     old.unlink()                                               # VS Code удалил прежнюю папку
     assert cli.current(old, find) == new
-    assert cli.current(None, find) == new                      # встроенный в SDK — ищется снова
+    assert cli.current(None, find) == new                      # после установки CLI находится снова
     new.unlink()
-    assert cli.current(new, find) is None                      # ничего нет — CLI SDK
+    assert cli.current(new, find) is None
 
 
 def test_drop_session_env_removes_only_the_launching_session():

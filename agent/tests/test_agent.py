@@ -363,7 +363,8 @@ def test_hello(agent):
                              "completions": True, "visualization_scope": True, "visualization_images": True,
                              "agent_update_cancel": False, "codex_models": True, "opencode_models": False,
                              "deepseek_models": False, "deepseek_usage": True, "open_asks": True,
-                             "answer_takeover": True, "chat_manage": True, "claude_models": False, "skills": True,
+                             "answer_takeover": True, "chat_manage": True, "claude_models": False,
+                             "claude_installed": False, "skills": True,
                              "limits": {"images": 12, "attachments": 12}}
     agent.set_models([{"id": "haiku", "label": "Haiku"}], ["max"])
     assert agent.hello()["models"] == [{"id": "haiku", "label": "Haiku"}] and agent.hello()["efforts"] == ["max"]

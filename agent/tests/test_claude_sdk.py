@@ -5,7 +5,7 @@ import subprocess
 
 import anyio
 import pytest
-from claude_agent_sdk import ClaudeAgentOptions, CLIConnectionError
+from claude_agent_sdk import ClaudeAgentOptions, CLIConnectionError, CLINotFoundError
 from claude_agent_sdk._internal.transport import subprocess_cli
 from claude_agent_sdk._internal import sessions as sdk_sessions
 
@@ -118,6 +118,17 @@ async def test_sdk_hides_version_and_turn_without_changing_global_anyio(monkeypa
     with pytest.raises(OSError):
         await anyio.open_process(["unrelated.exe"])
     assert "creationflags" not in calls[-1][1]
+
+
+async def test_connect_requires_a_separately_discovered_cli(monkeypatch):
+    from studio_agent.claude_sdk import ClaudeSDKClient
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("SDK attempted to discover its own executable")
+
+    monkeypatch.setattr(subprocess_cli.SubprocessCLITransport, "_find_cli", forbidden)
+    with pytest.raises(CLINotFoundError):
+        await ClaudeSDKClient(options=ClaudeAgentOptions()).connect()
 
 
 async def test_query_stamps_its_own_uuid_over_one_already_in_the_message():

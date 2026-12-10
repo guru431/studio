@@ -85,6 +85,8 @@ def build_app(source, scripts, work, lock, template, version, identity, profile,
                         '--abi', 'cp' + minor.replace('.', ''), '--target', str(site), '--upgrade',
                         '--find-links', str(scripts / 'wheels' / arch), '-r', str(work / (arch + '-requirements.txt')),
                         '-c', str(work / (arch + '-constraints.txt'))], env=env, check=True, timeout=600)
+        if (site / 'claude_agent_sdk/_bundled/claude').exists():
+            raise ValueError('В колесо Python попал исполняемый файл Claude Code')
         def traversal_error(error):
             raise error
 
@@ -96,10 +98,6 @@ def build_app(source, scripts, work, lock, template, version, identity, profile,
                         raise ValueError('Ссылка runtime выходит за пределы подписываемого каталога')
                     continue
                 if path.is_dir():
-                    continue
-                if path == site / 'claude_agent_sdk/_bundled/claude':
-                    # Отдельный процесс SDK использует собственные параметры подписи и JIT.
-                    subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(path)], check=True, timeout=60)
                     continue
                 with path.open('rb') as handle:
                     magic = handle.read(4)

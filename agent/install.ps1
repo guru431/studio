@@ -87,6 +87,12 @@ if (-not $NoVenv) {
         Invoke-Checked $exe ($base + @('-m', 'venv', $venv))
     }
     Invoke-Checked $py @('-m', 'pip', 'install', '--disable-pip-version-check', '-q', '-r', (Join-Path $repo 'requirements.txt'), '-c', (Join-Path $repo 'constraints.txt'))
+    $bundledClaude = Join-Path $venv 'Lib\site-packages\claude_agent_sdk\_bundled\claude.exe'
+    if (Test-Path -LiteralPath $bundledClaude -PathType Leaf) {
+        # При переустановке pip считает прежний SDK той же версии уже установленным.
+        Invoke-Checked $py @('-m', 'pip', 'install', '--disable-pip-version-check', '-q', '--force-reinstall',
+            '--no-deps', '--no-binary=claude-agent-sdk', '-c', (Join-Path $repo 'constraints.txt'), 'claude-agent-sdk')
+    }
 }
 
 # Запускатель «Studio Agent.exe» есть только в пакете студии. Автозапуск, ярлык и первый запуск переходят на него лишь

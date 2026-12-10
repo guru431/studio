@@ -123,7 +123,12 @@ def install(base: Path, home: Path, applications: Path, *, start=True, autostart
             env.pop("PYTHONDONTWRITEBYTECODE", None)
             subprocess.run([str(interpreter), "-m", "venv", str(stage / ".venv")], env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=60)
-            offline = ["--no-index", "--find-links", str(wheelhouse)] if wheelhouse is not None else []
+            offline = []
+            if wheelhouse is not None:
+                sdk_wheels = list(wheelhouse.glob("claude_agent_sdk-*-py3-none-any.whl"))
+                if len(sdk_wheels) != 1:
+                    raise ValueError("не найдено колесо Python Claude Agent SDK")
+                offline = ["--no-index", "--find-links", str(wheelhouse), str(sdk_wheels[0])]
             subprocess.run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "--only-binary=:all:",
                             *offline, "-r", str(stage / "requirements.txt"), "-c", str(stage / "constraints.txt")], env=env,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=300)
