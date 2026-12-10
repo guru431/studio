@@ -14,7 +14,7 @@ from test_ui_speech_read import answer_chat
 from test_mcp import TOKEN as MCP_KEY
 from test_mcp_dialog import HOST, server, tool
 from test_mcp_sections import service
-from test_ui_browser import (ANSWERED, API, NO_OVERFLOW, READY, add_gateway, browser, go, is_open, live, open_new_chat,  # noqa: F401
+from test_ui_browser import (ANSWERED, API, NO_OVERFLOW, READY, add_cloud, add_gateway, browser, go, is_open, live, open_new_chat,  # noqa: F401
                              problems, set_value, signin)
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
@@ -44,6 +44,50 @@ TOOLS = [tool("lookup", title="Поиск по базе"),
          tool("video_translate", _meta={"studio/confirm": True})]
 TOGGLE = "document.querySelector('#mcp-toggle')"
 DIALOG = "#chat-mcp-dialog"
+
+
+def test_chat_model_menu_follows_the_account_connection_order(browser, live):
+    login = "model-source-order"
+    live.add_user(login)
+    service(live.gw, catalogs=True)
+    setup = f"""(async () => {{ const m = {API};
+      const {{ items }} = await m.api('GET', '/api/connections');
+      const cloud = items.find(c => c.name === 'Облако');
+      const gateway = items.find(c => c.name === 'Шлюз');
+      await m.api('DELETE', '/api/sections/chat/links/' + cloud.id);
+      await m.api('POST', '/api/sections/chat/links', {{ connection_id: cloud.id }});
+      await m.api('PUT', '/api/sections/chat/links/' + cloud.id, {{ models: ['cloud-chat'] }});
+      await m.api('POST', '/api/mcp', {{ name: 'Каталог', url: '{HOST}/mcp', token: '{MCP_KEY}' }});
+      const chat = await m.api('POST', '/api/chats', {{ connection_id: gateway.id, model: 'local-gemma-abl' }});
+      window.sourceOrderChat = '#/chat/' + chat.id;
+    }})()"""
+    rows = "[...document.querySelectorAll('#model-source-order li > span')].map(e => e.textContent)"
+    groups = "[...document.querySelectorAll('#model-menu .model-group-name')].map(e => e.textContent)"
+    catalog_loaded = "performance.getEntriesByName(location.origin + '/api/mcp-tools/chat').length"
+    open_menu = [("wait", f"{catalog_loaded} && document.querySelector('#model-chip .chip-name')?.textContent === 'local-gemma-abl'"),
+                 ("click", "#model-chip"), ("wait", f"{groups}.length === 3")]
+    open_chat = ("eval", "chat", "performance.clearResourceTimings(); location.hash = window.sourceOrderChat")
+    order_settings = [*go("settings"), ("click", '.settings-nav a[href="#/settings/model-sources"]'),
+                      ("wait", f"{rows}.length === 3")]
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
+        add_cloud(live.cloud), add_gateway(), ("eval", "setup", setup),
+        *order_settings, ("eval", "defaultSettings", rows),
+        open_chat, *open_menu, ("eval", "defaultMenu", groups), ("press", "Escape"),
+        *order_settings,
+        ("click", "#model-source-order li:last-child .source-up"),
+        ("click", "#model-source-order-save"),
+        ("wait", "document.querySelector('#model-source-order-status')?.textContent === 'Сохранено'"),
+        open_chat, *open_menu, ("eval", "savedMenu", groups),
+        ("eval", "selectedModel", "document.querySelector('#model-menu [aria-checked=true]')?.dataset.model"),
+        ("eval", "reload", "location.reload()"), ("wait", READY),
+        *open_menu, ("eval", "reloadedMenu", groups)], width=1280)
+    assert not result.get("failed"), result
+    values = result["values"]
+    cloud, gateway, mcp = "API (личное): Облако", "API (личное): Шлюз", "MCP (личное): Каталог"
+    assert values["defaultSettings"] == values["defaultMenu"] == [cloud, gateway, mcp]
+    assert values["savedMenu"] == values["reloadedMenu"] == [cloud, mcp, gateway]
+    assert values["selectedModel"] == "local-gemma-abl"
+    assert not problems(result), problems(result)
 
 
 @pytest.mark.parametrize("width", [320, 1280])

@@ -4689,6 +4689,8 @@ globalThis.StudioEnglish = Object.freeze({
   "{0} (общее): {1}": "{0} (shared): {1}",
   "{0} (личное): {1}": "{0} (personal): {1}",
   "Порядок подключений": "Connection order",
+  "Этот порядок групп API и MCP используется в меню выбора модели на всех ваших устройствах.": "API and MCP groups appear in this order in the model picker on all your devices.",
+  "Нет доступных подключений API и MCP.": "No API or MCP connections available.",
   "Модель не объявлена": "Model not declared",
   "Операция": "Operation",
   "Модели в меню чата появляются у MCP, которые умеют отдавать каталог и отвечать выбранной моделью.": "The chat model menu lists MCP sources that provide a model catalog and can answer with the selected model.",

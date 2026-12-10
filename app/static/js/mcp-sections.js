@@ -5,7 +5,7 @@ import { icon } from './icons.js';
 import { menuItem } from './menu.js';
 import { modelGroup, picker } from './picker.js';
 import { dateTime } from './time.js';
-import { canonicalModel, modelLabel, orderSourceGroups, sourceKey, sourceOptions, sourceTitle } from './models.js';
+import { canonicalModel, modelLabel, orderSourceGroups, sourceGroup, sourceOptions, sourceTitle } from './models.js';
 
 const records = new Map();
 document.addEventListener('studio-locked', () => {
@@ -406,7 +406,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     const candidates = [...options].filter(([, { tool }]) => actionFor(tool) === action);
     const wanted = displayModel();
     const groups = orderSourceGroups(candidates.map(([key, { server, tool }]) => ({
-      key: sourceKey('MCP', server.id), toolKey: key, server, tool, model: preferredRow(tool, wanted),
+      ...sourceGroup('MCP', server), toolKey: key, server, tool, model: preferredRow(tool, wanted),
     })));
     const row = groups.find(item => item.server.id === selected?.server.id && item.model?.[1] === wanted)
       || groups.find(item => item.server.id === selected?.server.id && item.model)
@@ -429,7 +429,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
 
   function fillModelMenu(close) {
     const action = currentOperation();
-    const groups = (apiCan(action) ? apiGroups : []).map(group => ({ key: group.key, title: group.title, items: group.choices.map(choice =>
+    const groups = (apiCan(action) ? apiGroups : []).map(group => ({ ...group, items: group.choices.map(choice =>
       menuItem(choice.label, { radio: true, checked: !picked() && choice.value === apiValue(),
         attrs: { 'data-api-model': choice.value }, onSelect: () => { close(true); choice.select(); } })) }));
     const servers = new Map();
@@ -438,8 +438,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     for (const [key, { server, tool }] of options) {
       if (actions && actionFor(tool) !== action) continue;
       for (const [model, label] of modelRows(tool)) {
-        if (!servers.has(server.id)) servers.set(server.id, { key: sourceKey('MCP', server.id),
-          title: sourceTitle('MCP', server), entries: new Map() });
+        if (!servers.has(server.id)) servers.set(server.id, { ...sourceGroup('MCP', server), entries: new Map() });
         const entries = servers.get(server.id).entries;
         const checked = select.value === key && model === activeModel;
         if (entries.has(canonicalModel(model)) && !checked) continue;
@@ -449,8 +448,8 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
         }));
       }
     }
-    const ordered = orderSourceGroups([...groups, ...[...servers.values()].map(({ key, title, entries }) =>
-      ({ key, title, items: [...entries.values()] }))]);
+    const ordered = orderSourceGroups([...groups, ...[...servers.values()].map(({ entries, ...group }) =>
+      ({ ...group, items: [...entries.values()] }))]);
     return [ordered.map(({ title, items }) => modelGroup(title, items)), ordered.flatMap(group => group.items)];
   }
 
@@ -733,7 +732,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
       if (!native) return;
       apiValue = read;
       apiGroups = [...groupOptions].filter(group => group.children.length).map(group => ({
-        key: group.dataset.modelSource, title: group.label,
+        key: group.dataset.modelSource, title: group.label, shared: group.dataset.modelShared === 'true',
         choices: [...group.children].map(option => ({ value: option.value, label: option.textContent,
           select() { useNative(currentOperation()); selectModel(option.value); paintState(); } })),
       }));
