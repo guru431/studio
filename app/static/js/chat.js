@@ -999,7 +999,6 @@ function build(view, ctx) {
     failed: (err) => { notice.textContent = words(err); } });
   const sampling = samplingChooser({ current: () => chat ? { ...(chat.chat.effort ? { reasoning_effort: chat.chat.effort } : {}), ...chat.chat.sampling } : draftSampling,
     identity: () => JSON.stringify([chatId, chosen()]),
-    applied: () => chat?.messages.findLast(m => m.role === 'assistant' && m.model === chosen().model)?.applied_parameters,
     describe: async () => {
       const { connection_id: id, mcp_model_sid: sid, model } = chosen();
       if (sid) return mcpModelServers.find(server => server.id === sid)?.model_parameters?.[model];
@@ -1050,7 +1049,7 @@ function build(view, ctx) {
   const form = el('form', { class: 'composer', id: 'composer' }, mediaBox, chipsBox, passportNote, attachmentNote, moveNote, editNote, skillHost, inputBox.box, inputBox.error,
     el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, modelWrap, routedTag, webToggle, thinkToggle,
       roles.chip, roles.menu, mcpToggle, sampling.chip, kbs.chip, kbs.panel), el('div', { class: 'composer-actions' }, stop, send, queueAdd)),
-    webNote, talkNote);
+    webNote, talkNote, sampling.panel);
   const skills = chatSkills({ input, host: skillHost, changed: () => {
     ring.schedule();
     if (!editing && !queuing) dialogDrafts.typed(chatId);
@@ -1067,7 +1066,7 @@ function build(view, ctx) {
   });
   fieldTools.prepend(projectAttach);
   let suggestKey = null;       // подсказки пустого экрана: { query, items } последнего запроса (items — когда пришли)
-  const conversation = el('div', { class: 'project-conversation' }, modelNote, scroller, answering, form, sampling.panel);
+  const conversation = el('div', { class: 'project-conversation' }, modelNote, scroller, answering, form);
   const filesPane = el('section', { id: 'chat-project-files', class: 'code-pane code-body chat-project-files-workspace',
     'aria-label': tr("Файлы проекта"), hidden: true });
   const main = el('section', { class: 'code-main chat-main' }, top, notice, projectHistory, conversation, filesPane);

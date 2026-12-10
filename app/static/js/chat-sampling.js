@@ -5,15 +5,15 @@ import { button, el, words } from './ui.js';
 
 export const SAMPLING_FIELDS = ['temperature', 'top_p'];
 const EFFORT_LEVELS = ['low', 'medium', 'high'];
-const unknown = () => tr("Сервер не сообщает");
 const defaultLabels = {
   automatic: () => tr("Вычисляется сервером"),
   template: () => tr("По шаблону модели"),
   unlimited: () => tr("Без отдельного лимита"),
 };
 
-export function samplingChooser({ current, offered, choose, describe, applied, identity }) {
+export function samplingChooser({ current, offered, choose, describe, identity }) {
   const title = tr("Параметры ответа");
+  const defaultLabel = tr("По умолчанию");
   const chip = button(icon('sliders'), { id: 'sampling-chip', class: 'chip ctl-chip', title, 'aria-label': title, hidden: true });
   let metadata = {};
   let generation = 0;
@@ -27,13 +27,13 @@ export function samplingChooser({ current, offered, choose, describe, applied, i
     ['reasoning_effort', tr("Уровень рассуждения")],
   ].map(([key, name, min, max, step]) => {
     const id = 'sampling-' + key;
-    const inputAttrs = { id, class: 'input', 'aria-describedby': `${id}-info` };
-    const inherited = key === 'reasoning_effort' ? el('option', { disabled: true, value: '' }, unknown()) : null;
+    // The panel shares the composer's sizing, but its fields are saved separately.
+    const inputAttrs = { id, class: 'input', form: '' };
+    const inherited = key === 'reasoning_effort' ? el('option', { disabled: true, value: '' }, defaultLabel) : null;
     const input = inherited
       ? el('select', inputAttrs, inherited, ...EFFORT_LEVELS.map(level => el('option', { value: level }, level)))
       : el('input', { ...inputAttrs, type: 'number', inputmode: step ? 'numeric' : 'decimal', min, max,
-        step: step || 'any', placeholder: unknown() });
-    const info = el('small', { id: `${id}-info`, class: 'muted' });
+        step: step || 'any', placeholder: defaultLabel });
     const resetField = button(icon('refresh'), { id: `sampling-reset-${key}`, class: 'icon-btn', title: tr("Сбросить"),
       'aria-label': tr("Сбросить параметр «{0}»", name) }, () => {
       field.mode = 'reset';
@@ -42,8 +42,8 @@ export function samplingChooser({ current, offered, choose, describe, applied, i
       input.focus({ preventScroll: true });
     });
     const container = el('div', { class: 'field' }, el('label', { for: id }, name),
-      el('div', { class: 'sampling-control' }, input, resetField), info);
-    const field = { key, input, inherited, container, info, resetField, mode: null };
+      el('div', { class: 'sampling-control' }, input, resetField));
+    const field = { key, input, inherited, container, resetField, mode: null };
     input.addEventListener('input', () => {
       field.mode = 'edit';
       input.setCustomValidity('');
@@ -81,11 +81,10 @@ export function samplingChooser({ current, offered, choose, describe, applied, i
   function controls() {
     const supported = offered();
     const overrides = current();
-    const last = applied();
-    for (const { key, input, inherited, container, info, resetField, mode } of fields) {
+    for (const { key, input, inherited, container, resetField, mode } of fields) {
       container.hidden = !visible(key, supported);
       const { default: standard, default_mode: defaultMode } = metadata[key] ?? {};
-      const standardLabel = standard ?? (Object.hasOwn(defaultLabels, defaultMode) ? defaultLabels[defaultMode]() : unknown());
+      const standardLabel = standard ?? (Object.hasOwn(defaultLabels, defaultMode) ? defaultLabels[defaultMode]() : defaultLabel);
       if (inherited) {
         inherited.hidden = EFFORT_LEVELS.includes(standard);
         inherited.value = inherited.hidden ? '' : standard ?? '';
@@ -95,7 +94,6 @@ export function samplingChooser({ current, offered, choose, describe, applied, i
         const value = (mode === 'reset' ? standard : overrides[key] ?? standard) ?? '';
         if (input.value !== String(value)) input.value = value;
       }
-      info.textContent = tr("Умолчание: {0} · В ответе: {1}", standardLabel, last?.[key] ?? unknown());
       input.disabled = container.hidden || saving;
       resetField.disabled = input.disabled || mode === 'reset' || (mode !== 'edit' && !Object.hasOwn(overrides, key));
     }
