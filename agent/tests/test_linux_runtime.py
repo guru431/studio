@@ -47,7 +47,9 @@ def test_four_cli_status_rows(monkeypatch, capsys):
                            pin_status=lambda: "none", autostart_enabled=lambda: False,
                            activity_status=lambda: {"tasks": 0, "waiting": 0, "quit_when_idle": False, "desktop_active": False},
                            backend_status=lambda: {name: dict(ready) for name in ("claude", "codex", "opencode", "deepseek")})
-    monkeypatch.setattr(linux_menu.host, "find_tool", lambda name: Path("/usr/bin") / name if name != "opencode" else None)
+    monkeypatch.setattr(cli, "find_cli", lambda: Path("/usr/bin/claude"))
+    monkeypatch.setattr(codex_rpc, "find_clis", lambda: [Path("/usr/bin/codex")])
+    monkeypatch.setattr(opencode_rpc, "find_clis", lambda: [])
     monkeypatch.setattr(deepseek_rpc, "find_installs", lambda: [object()])
     status = linux_menu.dispatch(ctrl, "status", None)
     assert status["cli"] == {"claude": True, "codex": True, "opencode": False, "deepseek": True}
@@ -58,6 +60,11 @@ def test_four_cli_status_rows(monkeypatch, capsys):
     assert lines[3].endswith("моделей 3") and "CLI да" in lines[3]
     monkeypatch.setattr(deepseek_rpc, "find_installs", lambda: [])  # чужой `dsh` не в счёт
     assert linux_menu.dispatch(ctrl, "status", None)["cli"]["deepseek"] is False
+    status["cli"] = dict.fromkeys(status["cli"], False)
+    linux_menu.status(None)
+    text = capsys.readouterr().out
+    assert "Установить помощника" in text
+    assert all(url in text for url in software.INSTALL_GUIDES.values())
 
 
 def test_linux_update_uses_existing_global_prefix(tmp_path, monkeypatch):

@@ -17,7 +17,6 @@ from .claude_sdk import ClaudeSDKClient
 log = logging.getLogger(__name__)
 
 VSCODE_EXTENSIONS = Path.home() / ".vscode" / "extensions"
-BUILTIN = "встроенный в SDK"
 VERSION_SEC = 30
 VERSION_MAX = 64
 PROBE_SEC = 60
@@ -72,7 +71,7 @@ def find_cli(extensions: Path | None = None) -> Path | None:
 
 def current(path: Path | None, find=find_cli) -> Path | None:
     """Прежний `claude.exe`, пока файл есть; иначе новейший заново (VS Code обновил расширение и удалил прежнюю
-    папку — как `worker.py::_claude_bin`); нет — `None`, CLI встроенный в SDK. Блокирует — звать в потоке."""
+    папку — как `worker.py::_claude_bin`); нет — `None`. Блокирует — звать в потоке."""
     if path is not None and path.is_file():
         return path
     return find()
@@ -91,17 +90,17 @@ def drop_session_env(environ=os.environ) -> int:
 
 
 def cli_version(path: Path | None) -> str:
-    """Первое слово `<cli> --version`; нет CLI или сбой — CLI встроенный в SDK."""
+    """Первое слово `<cli> --version`, пустая строка без CLI или при сбое."""
     if path is None:
-        return BUILTIN
+        return ""
     try:
         r = subprocess.run([str(path), "--version"], capture_output=True, stdin=subprocess.DEVNULL,
                            timeout=VERSION_SEC, creationflags=host.NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
-        return BUILTIN
+        return ""
     words = r.stdout.decode("utf-8", "replace").split()
     if r.returncode != 0 or not words:
-        return BUILTIN
+        return ""
     return words[0][:VERSION_MAX]
 
 
@@ -180,6 +179,8 @@ def settings_from(info, root, context=None, *, model=None, effort=None, access=N
 
 async def probe(root: str, cli_path: Path | None, factory=ClaudeSDKClient) -> tuple[list[dict], list[str]]:
     """Модели и усилия: короткий клиент в папке проектов (≤ 60 с); сбой — `([], [])`, в журнал — имя типа."""
+    if cli_path is None:
+        return [], []
     client = None
 
     async def ask():

@@ -695,8 +695,9 @@ function sessions(mine, p, status) {
     starts: !p.readonly, readonly: !!p.readonly,
     worktrees: !!p.worktrees, chatManage: !!p.chatManage,
     worktreeOpened: async () => { lists.delete(String(p.aid)); await panel.select(p.aid); },
-    created: (chat, engine) => created(p, chat, engine), codex: !!p.codex, opencode: !!p.opencode,
+    created: (chat, engine) => created(p, chat, engine), claude: p.claude, codex: !!p.codex, opencode: !!p.opencode,
     deepseek: !!p.deepseek,
+    install: p.softwareVersions ? () => panel.programs(Number(p.aid)) : null,
     failed: (err) => {
       if (mine === gen) failed(err, p.aid, status);
     } });
@@ -908,7 +909,12 @@ async function runGitAction(p, prompt) {
       if (shownKey === 'chat' && shownChat === active) render();
       else toChat(p, active);
     } else {
-      const engine = engineOrder(me.code_defaults).find((name) => name === 'claude' || p[name]);
+      const engine = engineOrder(me.code_defaults).find((name) => p[name]);
+      if (!engine) {
+        popup.unmount();
+        await panel.programs(Number(p.aid));
+        return;
+      }
       const suffix = engine === 'claude' ? '' : `?engine=${engine}`;
       const { chat } = await api('POST', `${base(p.aid, p.pid)}/chats${suffix}`);
       p.listing = null;
@@ -961,6 +967,8 @@ async function project(mine, aid, pid, id, key, path, status) {
   if (key === 'chat') p.chatBox.replaceChildren(...(section ? [section] : []));
   const agent = await agentOf(aid);
   if (mine !== gen) return;
+  p.claude = agent?.claude_installed !== false;
+  p.softwareVersions = !!agent?.software_versions;
   p.codex = agent?.codex || null;
   p.chatSearch = !!agent?.chat_search;
   p.worktrees = !!agent?.worktrees;

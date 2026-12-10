@@ -10,7 +10,8 @@ import struct
 import subprocess
 from pathlib import Path
 
-from . import VERSION, app, deepseek_rpc, enroll, host, linux_autostart, setup, single
+from . import VERSION, app, cli, codex_rpc, deepseek_rpc, enroll, host, linux_autostart, opencode_rpc, setup, single, software
+from .agent import NAMES
 from .errors import Refused
 from .i18n import EN, tr
 
@@ -128,8 +129,9 @@ def dispatch(ctrl, op, value):
                 "enrolled": ctrl.enrolled, "roots": cfg.projects_roots, "pin": ctrl.pin_status(),
                 "autostart": ctrl.autostart_enabled(), "max_turns": cfg.max_turns,
                 "desktop": cfg.desktop_enabled, "display": tr(diagnostic()), "activity": ctrl.activity_status(),
-                "backends": ctrl.backend_status(), "cli": {**{name: bool(host.find_tool(name))
-                    for name in ("claude", "codex", "opencode")}, "deepseek": bool(deepseek_rpc.find_installs())}}
+                "backends": ctrl.backend_status(), "cli": {"claude": bool(cli.find_cli()),
+                    "codex": bool(codex_rpc.find_clis()), "opencode": bool(opencode_rpc.find_clis()),
+                    "deepseek": bool(deepseek_rpc.find_installs())}}
     if op == "enroll":
         return ctrl.apply_setup(value)
     if op == "folders":
@@ -197,6 +199,10 @@ def status(h):
         result = tr({"ready": "доступен", "checking": "проверка"}.get(
             backend["status"], "недоступен: нужен Node.js новее" if backend.get("reason") == "node" else "недоступен"))
         print(tr("{0}: CLI {1}, {2}, моделей {3}", name, _yes(found), result, backend['models']))
+    if not any(s["cli"].values()):
+        print(tr("Установить помощника"))
+        for name, url in software.INSTALL_GUIDES.items():
+            print(f"{NAMES.get(name, 'Claude Code')} — {url}")
     return 0
 
 

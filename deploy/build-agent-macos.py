@@ -25,6 +25,7 @@ CACHE_NAME = "studio-agent-macos"
 RUNTIME_MAX_BYTES = 256 * 1024 * 1024
 CACHE_LOCK_TIMEOUT = 900
 WHEEL_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*\.whl")
+CLAUDE_SDK = "claude-agent-sdk"
 WHEEL_PLATFORM_PREFIX = "macosx_13_0_"
 
 
@@ -150,7 +151,7 @@ def filter_requirements(source, destination, arch):
                        platform_machine=arch)
     lines = []
     for line in source.read_text(encoding="utf-8").splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
+        if not line.strip() or line.lstrip().startswith(("#", "--no-binary=")):
             continue
         requirement = Requirement(line)
         if requirement.marker is None or requirement.marker.evaluate(environment):
@@ -206,6 +207,11 @@ def restore_wheelhouse(path, wheels):
 
 def download_wheels(native, lock, arch, source, wheels, work, env, cache_dir):
     wheels.parent.mkdir(parents=True, exist_ok=True)
+    files = []
+    for name in ("requirements.txt", "constraints.txt"):
+        filtered = work / (arch + "-" + name)
+        run([native, __file__, "--filter-requirements", source / name, filtered, arch], env=env)
+        files.append(filtered)
     # Оба pip используют один HTTP-кэш, доступ к нему на время загрузки сериализован.
     with cache_lock(cache_dir, "pip.lock"):
         cached = wheelhouse_path(cache_dir, lock, arch, source) if cache_dir is not None else None
@@ -215,16 +221,22 @@ def download_wheels(native, lock, arch, source, wheels, work, env, cache_dir):
         if cache_dir is not None and (cache_dir / "pip").is_symlink():
             raise ValueError("ссылка в кэше pip")
         wheels.mkdir()
-        files = []
-        for name in ("requirements.txt", "constraints.txt"):
-            filtered = work / (arch + "-" + name)
-            run([native, __file__, "--filter-requirements", source / name, filtered, arch], env=env)
-            files.append(filtered)
         print("==> зависимости " + arch, flush=True)
+        # Нативное колесо PyPI содержит claude; из исходного пакета получается переносимое колесо Python.
+        sdk_requirements = [line for line in files[0].read_text(encoding="utf-8").splitlines()
+                            if line.startswith(CLAUDE_SDK + "==")]
+        sdk_wheel = []
+        if sdk_requirements:
+            sdk_dir = work / (arch + "-sdk")
+            run([native, "-m", "pip", "wheel", "--no-deps", "--no-binary=" + CLAUDE_SDK,
+                 "--wheel-dir", sdk_dir, *sdk_requirements], env=env)
+            sdk_wheel = list(sdk_dir.glob("claude_agent_sdk-*-py3-none-any.whl"))
+            if len(sdk_wheel) != 1:
+                raise ValueError("не найдено колесо Python Claude Agent SDK")
         py_version = ".".join(lock["version"].split(".")[:2])
         run([native, "-m", "pip", "download", "--only-binary=:all:", "--platform", WHEEL_PLATFORM_PREFIX + arch,
              "--python-version", py_version, "--implementation", "cp", "--abi", "cp" + py_version.replace(".", ""),
-             "-r", files[0], "-c", files[1], "--dest", wheels], env=env)
+             *sdk_wheel, "-r", files[0], "-c", files[1], "--dest", wheels], env=env)
         if cached is not None:
             cache_wheelhouse(wheels, cached)
 
@@ -303,8 +315,9 @@ exec "$PAYLOAD/runtime/$ARCH/bin/python3" "$PAYLOAD/source/studio-agent/install_
          "--wheelhouse", scripts / "wheels" / platform.machine()], env=probe_env,
         stdout=subprocess.DEVNULL)
     installed = acceptance / "settings/app/current/.venv/bin/python"
-    run([installed, "-c", "import sys, tkinter, studio_agent.app; "
-         "assert '/runtimes/' in sys._base_executable"], cwd=source, env=probe_env)
+    run([installed, "-c", "import sys, tkinter, studio_agent.app, claude_agent_sdk; "
+         "from pathlib import Path; assert '/runtimes/' in sys._base_executable; "
+         "assert not (Path(claude_agent_sdk.__file__).parent / '_bundled/claude').exists()"], cwd=source, env=probe_env)
     if signing_identity:
         signed = signing['build_app'](source, scripts, work, lock, acceptance / 'Applications/Studio Agent.app',
                                       match[1], signing_identity, capture_profile, team, grants, env)

@@ -226,7 +226,7 @@ class Agent:
                  "open_asks": True,  # 0.47.0: все открытые карточки — при каждом новом канале (§18)
                  "answer_takeover": True,  # 0.47.0: ответ на карточку из чужого окна, если владельца не смотрят (§25)
                  "chat_manage": True,  # 0.47.0: переименовать и удалить сессию (§25)
-                 "claude_models": self.claude_probe is not None,
+                 "claude_models": self.claude_probe is not None, "claude_installed": self.runner.cli_path is not None,
                  "skills": True,  # 0.48.0: навыки проекта, просьбы `skills` и `skill` (§26)
                  "limits": {"images": limits.IMAGE_COUNT, "attachments": limits.ATTACHMENT_COUNT}}  # 0.48.0 (§26)
         if host.platform_id() == "linux":

@@ -61,6 +61,68 @@ FITS = """(() => {
 })()"""
 
 
+def test_software_identifies_claude_bundled_with_the_windows_bridge(browser, live):
+    login = "windows-bundled-claude"
+    live.add_user(login)
+    machine = computer()
+    machine.software_versions = machine.software_installations = True
+    machine.software_data = {
+        "items": [{"id": "claude", "installations": [
+            {"installation": "a" * 24, "installed": True, "source": "sdk", "version": "2.1.310",
+             "reason": "bridge", "used": True},
+        ]}],
+        "update": {"tool": None, "state": "idle"},
+    }
+    aid, server = code_online(live, login, machine)
+    try:
+        result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), *go('code'),
+            ('wait', '!!document.querySelector("#code-projects li")'),
+            ('click', f'#code-agents li[data-id="{aid}"] .code-agent-info'),
+            ('wait', '!!document.querySelector("[data-software-update=claude]")'),
+            ('eval', 'version', 'document.querySelector(".code-software-version").textContent'),
+            ('eval', 'updateDisabled', 'document.querySelector("[data-software-update=claude]").disabled')],
+            width=320, mobile=True)
+    finally:
+        server.stop()
+    assert not result.get("failed"), result
+    assert result["values"]["version"] == "В составе Studio Agent · 2.1.310"
+    assert result["values"]["updateDisabled"]
+
+
+def test_new_computer_offers_four_install_guides(browser, live):
+    login = "fresh-bridge"
+    live.add_user(login)
+    machine = computer()
+    machine.claude_installed = False
+    machine.models = []
+    machine.software_versions = True
+    machine.software_data = {
+        "items": [{"id": name, "installed": False, "reason": "not_installed"}
+                  for name in ("claude", "codex", "opencode", "deepseek")],
+        "update": {"state": "idle"},
+    }
+    aid, server = code_online(live, login, machine)
+    selector = '.code-software-row a'
+    try:
+        result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), *go('code'),
+            ('wait', '!!document.querySelector("#code-projects li")'),
+            ('click', '#code-projects .code-project'),
+            ('wait', '!!document.querySelector(".code-chat-starters button")'),
+            ('eval', 'starts', '[...document.querySelectorAll(".code-chat-starters button")].map(b => b.textContent)'),
+            ('click', '.code-chat-starters button'),
+            ('wait', f'document.querySelectorAll("{selector}").length === 4'),
+            ('eval', 'links', f'[...document.querySelectorAll("{selector}")].map(a => new URL(a.href).hostname)'),
+            ('eval', 'offer', f'document.querySelector(\'#code-agents li[data-id="{aid}"] .code-agent-install\').textContent')],
+            width=320, mobile=True)
+    finally:
+        server.stop()
+    assert not result.get("failed"), result
+    assert result["values"]["starts"] == ["Установить помощника"]
+    assert result["values"]["offer"] == "Установить помощника"
+    assert result["values"]["links"] == ["code.claude.com", "github.com", "opencode.ai", "www.deepseek.com"]
+    assert not any(row["op"] == "software_update" for row in machine.requests)
+
+
 def test_macos_bundled_claude_offers_an_explicit_native_install(browser, live):
     login = "macos-bundled-claude"
     live.add_user(login)
@@ -123,10 +185,10 @@ def test_software_versions_update_progress_and_verified_result(browser, live, wi
             ('wait', '!!document.querySelector("#code-projects li")'),
             ('eval', 'theme', f"document.documentElement.dataset.theme = '{'light' if width == 568 else 'dark'}'; true"),
             ('click', f'#code-agents li[data-id="{aid}"] .code-agent-info'),
-            ('wait', 'document.querySelectorAll("[data-software-update]").length === 3'),
+            ('wait', 'document.querySelectorAll(".code-software-row").length === 3'),
             ('eval', 'versions', 'document.querySelector(".code-software").textContent'),
             ('eval', 'initialColors', '[...document.querySelectorAll(".code-software-version")].map(e => [e.dataset.state,getComputedStyle(e).color])'),
-            ('eval', 'missing', 'document.querySelector("[data-software-update=opencode]").disabled'),
+            ('eval', 'missing', 'document.querySelector(\'.code-software-row a[aria-label="Как установить OpenCode"]\') !== null'),
             ('eval', 'fits', FITS),
             ('eval', 'layout', '''(() => {
               const dialog = document.querySelector('#code-computer-dialog');

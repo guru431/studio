@@ -9,7 +9,13 @@ STATIC = APP / "static"
 
 
 #: ссылки, по которым человек уходит сам (новая вкладка, без Referer), — не загрузка чужого ресурса
-LINKS = ("https://dashboard.exa.ai/api-keys",)
+LINKS = (
+    "https://dashboard.exa.ai/api-keys",
+    "https://code.claude.com/docs/en/overview#get-started",
+    "https://github.com/openai/codex#installing-and-running-codex-cli",
+    "https://opencode.ai/docs/",
+    "https://www.deepseek.com/harness/en/",
+)
 
 
 def test_static_has_no_external_urls():

@@ -104,6 +104,7 @@ class FakeMachine:
         self.software_versions = False
         self.software_update_all = False
         self.software_installations = False
+        self.claude_installed = None
         self.self_check = False                  # самопроверка и хвост журнала (мост 0.47.0)
         self.agent_log = False
         self.answer_takeover = False             # ответ из чужого окна, если владельца не смотрят (мост 0.47.0)
@@ -164,6 +165,7 @@ class FakeMachine:
                 "models": self.models,
                 "efforts": ["low", "high"], "images": self.images, "chat_state": self.chat_state,
                 "chat_control": self.chat_control,
+                **({"claude_installed": self.claude_installed} if self.claude_installed is not None else {}),
                 **({'platform': self.platform} if self.platform else {}),
                 **({'agent_version': self.agent_version} if self.agent_version else {}),
                 **({'agent_update': True} if self.agent_update else {}),

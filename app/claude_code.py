@@ -1151,6 +1151,8 @@ async def new_chat(aid: int, pid: str, request: Request):
     engine = chat_engine(request, aid)
     if engine != "claude":
         require_engine(aid, engine)
+    elif (link := bridge.LINKS.get(aid)) is not None and link.hello.get("claude_installed") is False:
+        raise _refuse(409, "unsupported", "Установите Claude Code на компьютере")
     chat, now = str(uuid.uuid4()), clock.NOW()
     recent = NEW_CHATS.setdefault(aid, deque())
     while recent and now - recent[0] >= 60:

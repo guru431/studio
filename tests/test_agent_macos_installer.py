@@ -127,22 +127,30 @@ def test_wheel_cache_skips_resolving_and_download_until_inputs_change_or_cache_b
     source = tmp_path / 'source'
     source.mkdir()
     requirements = source / 'requirements.txt'
-    requirements.write_text('example==1.0\n', encoding='utf-8')
+    requirements.write_text('--no-binary=claude-agent-sdk\nclaude-agent-sdk==0.2.174\nexample==1.0\n', encoding='utf-8')
     constraints = source / 'constraints.txt'
     constraints.write_text('example==1.0\n', encoding='utf-8')
     cache = tmp_path / 'cache'
     lock = {'version': '3.13.18', 'arm64': 'a' * 64, 'x86_64': 'b' * 64}
     name = 'example-1.0-py3-none-any.whl'
+    sdk_name = 'claude_agent_sdk-0.2.174-py3-none-any.whl'
     downloads = []
     monkeypatch.setattr(builder, 'cache_lock', lambda *_: nullcontext())
 
     def run(argv, *, env):
         if '--filter-requirements' in argv:
             builder.filter_requirements(*argv[-3:])
+        elif 'wheel' in argv:
+            assert '--no-binary=claude-agent-sdk' in argv
+            directory = argv[argv.index('--wheel-dir') + 1]
+            directory.mkdir()
+            (directory / sdk_name).write_bytes(b'pure SDK')
         else:
             downloads.append(argv)
             assert 'macosx_13_0_arm64' in argv
             assert env['PIP_CACHE_DIR'] == str(cache / 'pip')
+            sdk = next(path for path in argv if isinstance(path, Path) and path.name == sdk_name)
+            (argv[-1] / sdk_name).write_bytes(sdk.read_bytes())
             (argv[-1] / name).write_bytes(b'wheels')
 
     monkeypatch.setattr(builder, 'run', run)
@@ -159,6 +167,7 @@ def test_wheel_cache_skips_resolving_and_download_until_inputs_change_or_cache_b
         builder.download_wheels(Path('python'), lock, 'arm64', source, wheels, work,
                                 {'PIP_CACHE_DIR': str(cache / 'pip')}, cache)
         assert (wheels / name).read_bytes() == b'wheels'
+        assert (wheels / sdk_name).read_bytes() == b'pure SDK'
         assert len(downloads) == expected
 
 

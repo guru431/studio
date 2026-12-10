@@ -21,6 +21,12 @@ log = logging.getLogger(__name__)
 
 TOOLS = {'codex': '@openai/codex', 'claude': '@anthropic-ai/claude-code', 'opencode': '@opencode/cli',
          'deepseek': deepseek_rpc.PACKAGE}
+INSTALL_GUIDES = {
+    'claude': 'https://code.claude.com/docs/en/overview#get-started',
+    'codex': 'https://github.com/openai/codex#installing-and-running-codex-cli',
+    'opencode': 'https://opencode.ai/docs/',
+    'deepseek': 'https://www.deepseek.com/harness/en/',
+}
 EDITORS = ('vscode', 'vscode-insiders')
 PROGRAMS = (*TOOLS, *EDITORS)
 STORE_CODEX = '9PLM9XGG6VKS'
@@ -114,7 +120,7 @@ def latest(tool, source, package=None):
         data = _json(f"https://{limits.HOSTS['homebrew']}/api/cask/" + package + '.json')
         value = data.get('version')
         return value if isinstance(value, str) and VERSION.fullmatch(value) else None
-    if tool == 'claude' and (source == 'native' or source == 'sdk' and host.MACOS):
+    if tool == 'claude' and source == 'native':
         config = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
         channel = 'stable' if _manifest(config / 'settings.json').get('autoUpdatesChannel') == 'stable' else 'latest'
         value = _payload(f'{CLAUDE_RELEASES}/{channel}', 64).decode('ascii').strip()
@@ -286,14 +292,6 @@ def _npm_prefix(modules):
     return parent.parent if (host.MACOS or host.LINUX) and parent.name == 'lib' else parent
 
 
-def _bundled_claude():
-    import claude_agent_sdk
-
-    cli_name = 'claude' if host.MACOS or host.LINUX else 'claude.exe'
-    path = Path(claude_agent_sdk.__file__).parent / '_bundled' / cli_name
-    return path.resolve() if path.is_file() else None
-
-
 def _python_install(install, path):
     launcher = install.launcher
     if not launcher:
@@ -336,10 +334,10 @@ _PLATFORM_PACKAGES = {'codex': ('@openai/codex-',), 'claude': ('@anthropic-ai/cl
                       'opencode': ('opencode-windows-', 'opencode-darwin-', 'opencode-linux-', '@opencode/cli-')}
 
 
-def _inspect_cli(tool, path, *, bundled=False):
+def _inspect_cli(tool, path):
     original = path
     path = path.resolve()
-    source, installed, prefix, package = 'sdk' if bundled else 'native', None, None, TOOLS[tool]
+    source, installed, prefix, package = 'native', None, None, TOOLS[tool]
     anchor, manager = original, None
     desktop = (tool == 'codex' and codex_rpc.is_desktop(original)
                or tool == 'opencode' and opencode_rpc.is_desktop(original))
@@ -353,7 +351,7 @@ def _inspect_cli(tool, path, *, bundled=False):
                 installed = folder[1] if len(folder) > 1 and APP_VERSION.fullmatch(folder[1]) else None
                 manager = _winget()
                 source = 'store'
-    for parent in (() if desktop or bundled else path.parents):
+    for parent in (() if desktop else path.parents):
         manifest = _manifest(parent / 'package.json')
         if str(manifest.get('publisher', '')).lower() + '.' + str(manifest.get('name', '')).lower() == EXTENSIONS.get(tool):
             anchor = parent.parent
@@ -405,8 +403,7 @@ def _inspect_cli(tool, path, *, bundled=False):
     if native_codex:
         anchor = codex_root
     editor = _vscode(True) if source == 'vscode_insiders' else _vscode() if source == 'vscode' else None
-    reason = ('bridge' if source == 'sdk' and not host.MACOS else
-              _unavailable_winget() if source == 'store' and manager is None else
+    reason = (_unavailable_winget() if source == 'store' and manager is None else
               'manager' if source in ('vscode', 'vscode_insiders') and not editor or source == 'npm' and not _npm() else
               'manual' if source == 'desktop' or source == 'native' and not (
                   native_claude or native_codex or tool == 'opencode') else None)
@@ -472,13 +469,6 @@ def inspect(tool):
                 rows[key] = item if usable else {**item, 'reason': item['reason'] or 'unusable'}
             if selected is None and usable:
                 selected = key
-        if tool == 'claude' and (bundled := _bundled_claude()):
-            item = _inspect_cli(tool, bundled, bundled=True)
-            if selected is not None:
-                item['reason'] = 'bridge'
-            key = _installation_id(item)
-            rows[key] = item
-            selected = selected or key
         if tool == 'opencode':
             for item in _opencode_extensions():
                 rows[_installation_id(item)] = item
@@ -507,11 +497,6 @@ def command(item, target):
             raise ValueError('manager')
         env['HOMEBREW_NO_INSTALL_CLEANUP'] = '1'
         return [str(brew), 'upgrade', '--cask', package], env
-    if item['source'] == 'sdk' and tool == 'claude' and host.MACOS:
-        binary = _bundled_claude()
-        if binary is None or item.get('_path') != binary:
-            raise ValueError('manager')
-        return [str(binary), 'install', target], env
     if item['source'] == 'native' and tool in ('claude', 'codex') and item.get('reason') is None:
         if not item.get('_self_update'):
             raise ValueError('manager')
@@ -604,7 +589,7 @@ class Software:
             item.update(latest=None, update_available=False,
                         can_update=bool(item.get('_manager') and item['version'] and item['reason'] in (None, 'unusable')))
             return item
-        if item['reason'] in ('bridge', 'manual', 'unusable'):
+        if item['reason'] in ('not_installed', 'manual', 'unusable'):
             item.update(latest=None, update_available=False, can_update=False)
             return item
         key = (tool, source, item.get('_package', TOOLS.get(tool)))
@@ -666,7 +651,7 @@ class Software:
                 key = _installation_id(item) if variants else None
                 selected = [(key, item)]
             for key, candidate in selected:
-                if candidate.get('can_update') and not (tool == 'all' and candidate['source'] == 'sdk'):
+                if candidate.get('can_update'):
                     candidates.append((name, candidate['latest'], candidate['source'],
                                        candidate.get('_package', TOOLS.get(name)), key))
         if not candidates:
@@ -740,13 +725,12 @@ class Software:
             codex_rpc._store_cli.cache_clear()
         item = await self._read(tool, True)
         self.items[tool] = item
-        updated = item.get('_installations', {}).get(installation, _missing(tool)) if installation and source != 'sdk' else item
-        if (updated['version'] is None or newer(target or previous, updated['version'])
-                or source == 'sdk' and (updated['source'] != 'native' or updated['reason'] is not None)):
+        updated = item.get('_installations', {}).get(installation, _missing(tool)) if installation else item
+        if updated['version'] is None or newer(target or previous, updated['version']):
             raise UpdateError('verification')
         if tool == 'claude':
             self.agent.runner.cli_path = await asyncio.to_thread(cli.find_cli)
-        if newer(updated['version'], previous) or source == 'sdk':
+        if newer(updated['version'], previous):
             return 'updated'
         return 'pending' if started else 'current'
 

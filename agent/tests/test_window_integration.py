@@ -86,7 +86,7 @@ def test_short_screen_keeps_all_controls_reachable(monkeypatch, request, scale, 
 
 
 @pytest.mark.integration
-def test_programs_window_identifies_used_cli_and_updates_a_separate_installation(home, monkeypatch, tk_root):
+def test_programs_window_offers_install_guides_and_updates_a_separate_installation(home, monkeypatch, tk_root):
     from studio_agent.app import Controller
 
     store.save_config(home, store.Config(projects_root='C:/work/projects'))
@@ -96,7 +96,8 @@ def test_programs_window_identifies_used_cli_and_updates_a_separate_installation
     requests = []
     data = {'items': [{'id': 'codex', 'installations': [
         {'installation': 'a' * 24, 'source': 'store', 'version': '26.1123.13983.0', 'used': True, 'installed': True},
-        {'installation': key, 'source': 'npm', 'version': '0.163.0', 'installed': True, 'can_update': True}]}],
+        {'installation': key, 'source': 'npm', 'version': '0.163.0', 'installed': True, 'can_update': True}]},
+        {'id': 'claude', 'source': 'native', 'version': None, 'installed': False, 'reason': 'not_installed'}],
         'update': {'state': 'idle'}}
 
     def programs(**kwargs):
@@ -112,9 +113,18 @@ def test_programs_window_identifies_used_cli_and_updates_a_separate_installation
     panel = main.programs_window
     tree = next(child for child in panel.winfo_children() if child.winfo_class() == 'Treeview')
     assert tree.item('a' * 24, 'values')[-1] == 'Используется мостом'
-    tree.selection_set(key)
+    assert tree.item('claude', 'values')[1] == 'Не установлено'
+    opened = []
+    monkeypatch.setattr(window.webbrowser, 'open_new_tab', opened.append)
+    tree.selection_set('claude')
     tk_root.update()
     bar = next(child for child in panel.winfo_children() if child.winfo_class() == 'TFrame')
+    action = next(child for child in bar.winfo_children() if child.cget('text') == 'Как установить')
+    action.invoke()
+    assert opened == ['https://code.claude.com/docs/en/overview#get-started']
+    assert len(requests) == 1
+    tree.selection_set(key)
+    tk_root.update()
     update = next(child for child in bar.winfo_children() if child.cget('text') == 'Обновить')
     update.invoke()
     assert requests[-1]['update'] == ('codex', key)

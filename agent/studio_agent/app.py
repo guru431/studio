@@ -626,7 +626,7 @@ class Controller:
             log.warning("обновление: прошлый переход не удался — %s", failure)
             if agent.updater is not None:
                 agent.updater.report(failure)
-        log.info("Claude Code: %s", "расширение VS Code" if path is not None else cli.BUILTIN)
+        log.info("Claude Code: %s", "найден" if path is not None else "отсутствует")
         self._built.set()
         prober = asyncio.create_task(self._probe_loop())
         activity = asyncio.create_task(self._activity_loop())
@@ -786,25 +786,28 @@ class Controller:
             with contextlib.suppress(Exception, asyncio.CancelledError):
                 await task
 
-    async def _refresh_cli(self) -> None:
-        """Путь `claude.exe` — прежний, пока файл есть, иначе новейший (`cli.current`); сменился — версия заново
-        (студия увидит её в следующем `hello`)."""
+    async def _refresh_cli(self) -> bool:
+        """Перечитать путь `claude.exe`; сменился — перечитать версию для следующего `hello`."""
         if self.agent.software.busy:
-            return
+            return False
         self.agent._software_requests += 1
         try:
-            await self._read_cli()
+            return await self._read_cli()
         finally:
             self.agent._software_requests -= 1
 
-    async def _read_cli(self) -> None:
+    async def _read_cli(self) -> bool:
         path = self.runner.cli_path = await asyncio.to_thread(self._find_cli)
         if path != self._versioned:
             first = self._versioned is _UNKNOWN
             self.agent.cc_version = await asyncio.to_thread(self._cli_version, path)
             self._versioned = path
+            if path is None:
+                self.agent.set_models([], [])
             if not first:
-                log.info("Claude Code: сменился, версия %s", self.agent.cc_version)
+                log.info("Claude Code: изменился путь установки")
+            return not first
+        return False
 
     async def _refresh_models(self) -> bool:
         """Модели и усилия Claude Code → следующий `hello`; пустой итог (сбой) прежние не стирает. Итог — сменился ли
@@ -871,8 +874,9 @@ class Controller:
         while True:
             await self._sleep(PROBE_EVERY_SEC)
             if self.agent.cfg.projects_root:
-                await self._refresh_cli()
-                if await self._refresh_models() and self.state in ("connecting", "online", "offline", "disabled"):
+                cli_changed = await self._refresh_cli()
+                models_changed = await self._refresh_models()
+                if (cli_changed or models_changed) and self.state in ("connecting", "online", "offline", "disabled"):
                     log.info("модели Claude Code сменились: %d — канал заново", len(self.agent.models))
                     await self._relink_task()
 

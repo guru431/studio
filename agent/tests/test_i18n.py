@@ -98,7 +98,10 @@ def test_linux_menu_status_translates_the_desktop_reason(language, monkeypatch):
     ctrl = SimpleNamespace(config=lambda: cfg, studio_version="0.1.0", agent=None, state="offline", enrolled=True,
                            pin_status=lambda: "none", autostart_enabled=lambda: False, activity_status=lambda: {},
                            backend_status=lambda: {})
-    monkeypatch.setattr(linux_menu.host, "find_tool", lambda name: None)
+    monkeypatch.setattr(linux_menu.cli, "find_cli", lambda: None)
+    monkeypatch.setattr(linux_menu.codex_rpc, "find_clis", lambda: [])
+    monkeypatch.setattr(linux_menu.opencode_rpc, "find_clis", lambda: [])
+    monkeypatch.setattr(linux_menu.deepseek_rpc, "find_installs", lambda: [])
     monkeypatch.setattr(desktop_linux, "_probe", lambda: 2)
     language("en")
     assert linux_menu.dispatch(ctrl, "status", None)["display"] == \

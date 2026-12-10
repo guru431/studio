@@ -217,6 +217,7 @@ async def list_agents(request: Request, refresh: bool = False):
                       "agent_update_cancel": hello.get("agent_update_cancel", False),
                       "latest_version": release["version"] if release else None,
                       "cc_version": r["cc_version"], "projects_root": r["projects_root"], "created": r["created"],
+                      **({"claude_installed": hello["claude_installed"]} if "claude_installed" in hello else {}),
                       "last_seen": r["last_seen"], "models": hello.get("models", []),
                       "efforts": hello.get("efforts", []), "images": hello.get("images", False),
                       "chat_state": hello.get("chat_state", False), "defaults": hello.get("defaults", {}),
@@ -281,6 +282,8 @@ async def _refresh_catalog(request: Request, link: bridge.Link, engine: str) -> 
             parsed = bridge.parse_hello({**link.hello, "t": "hello", "v": 1, "models": found.get("models"),
                                          "efforts": found.get("efforts")} if isinstance(found, dict) else None)
             catalog = {"models": parsed["models"], "efforts": parsed["efforts"]}
+            if catalog["models"] and "claude_installed" in parsed:
+                catalog["claude_installed"] = True
         else:
             catalog = bridge.parse_hello({**link.hello, "t": "hello", "v": 1, engine: data.get(engine)})[engine]
     except (HTTPException, bridge.ProtocolError):

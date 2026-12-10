@@ -30,7 +30,7 @@ def test_constraints_pin_every_dependency_of_the_bridge():
     """Зависимости — из метаданных пакетов этой среды (requirements-dev ставит requirements.txt)."""
     pins = _pins()
     roots = [Requirement(line) for line in (AGENT / "requirements.txt").read_text(encoding="utf-8").splitlines()
-             if line and not line.startswith("#")]
+             if line and not line.startswith(("#", "--no-binary="))]
     roots = [req for req in roots if req.marker is None or req.marker.evaluate()]
     for req in roots:
         assert pins.get(canonicalize_name(req.name)) == str(req.specifier)[2:], req
