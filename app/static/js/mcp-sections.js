@@ -5,7 +5,7 @@ import { icon } from './icons.js';
 import { menuItem } from './menu.js';
 import { modelGroup, picker } from './picker.js';
 import { dateTime } from './time.js';
-import { canonicalModel, modelLabel, orderSourceGroups, sourceGroup, sourceOptions, sourceTitle } from './models.js';
+import { canonicalModel, modelLabel, orderModels, orderSourceGroups, sourceGroup, sourceOptions, sourceTitle } from './models.js';
 
 const records = new Map();
 document.addEventListener('studio-locked', () => {
@@ -429,7 +429,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
 
   function fillModelMenu(close) {
     const action = currentOperation();
-    const groups = (apiCan(action) ? apiGroups : []).map(group => ({ ...group, items: group.choices.map(choice =>
+    const groups = (apiCan(action) ? apiGroups : []).map(group => ({ ...group, items: orderModels(group.choices, choice => choice.label).map(choice =>
       menuItem(choice.label, { radio: true, checked: !picked() && choice.value === apiValue(),
         attrs: { 'data-api-model': choice.value }, onSelect: () => { close(true); choice.select(); } })) }));
     const servers = new Map();
@@ -442,14 +442,15 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
         const entries = servers.get(server.id).entries;
         const checked = select.value === key && model === activeModel;
         if (entries.has(canonicalModel(model)) && !checked) continue;
-        entries.set(canonicalModel(model), menuItem(el('span', { class: 'pick-option-text' }, label), {
+        const item = menuItem(el('span', { class: 'pick-option-text' }, label), {
           radio: true, checked, attrs: { 'data-mcp-tool': key, 'data-model': model },
           onSelect: () => { close(true); selectToolModel(key, tool, model); },
-        }));
+        });
+        entries.set(canonicalModel(model), { label, item });
       }
     }
     const ordered = orderSourceGroups([...groups, ...[...servers.values()].map(({ entries, ...group }) =>
-      ({ ...group, items: [...entries.values()] }))]);
+      ({ ...group, items: orderModels(entries.values(), entry => entry.label).map(entry => entry.item) }))]);
     return [ordered.map(({ title, items }) => modelGroup(title, items)), ordered.flatMap(group => group.items)];
   }
 

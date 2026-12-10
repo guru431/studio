@@ -117,7 +117,7 @@ import { kick } from './jobs.js';
 import { renderMarkdown, renderMarkdownInto } from './markdown.js';
 import { saveMedia } from './save.js';
 import { CORS, directModelItems } from './settings.js';
-import { modelLabel, orderSourceGroups, sourceGroup } from './models.js';
+import { modelLabel, orderModels, orderSourceGroups, sourceGroup } from './models.js';
 import { modelGroup, picker } from './picker.js';
 import { readSSE } from './sse.js';
 import { lazy } from './stale.js';
@@ -2198,15 +2198,16 @@ function build(view, ctx) {
       return [[el('p', { class: 'muted small menu-note' }, tr("Нет отмеченных моделей — выберите в настройках раздела «Чат»"))], []];
     }
     const groups = shown.map(({ connection: conn, models: ids, model_labels: labels }) => {
-      const options = ids.map(id =>
-        menuItem(labels?.[id] || modelLabel(id), { radio: true, checked: conn.id === now.connection_id && id === now.model,
+      const label = id => labels?.[id] || modelLabel(id);
+      const options = orderModels(ids, label).map(id =>
+        menuItem(label(id), { radio: true, checked: conn.id === now.connection_id && id === now.model,
           attrs: { class: 'model-option', 'data-conn': String(conn.id), 'data-model': id },
           onSelect: () => { close(true); choose(conn.id, id); } }));
       return { ...sourceGroup('API', conn), options, attrs: { 'data-conn': String(conn.id) } };
     });
     if (!chat?.chat.routed && !chat?.chat.cleaner) {
       for (const server of mcpModelServers) {
-        const options = server.models.map(id =>
+        const options = orderModels(server.models).map(id =>
           menuItem(modelLabel(id), { radio: true, checked: server.id === now.mcp_model_sid && id === now.model,
             attrs: { class: 'model-option', 'data-mcp': String(server.id), 'data-model': id },
             onSelect: () => { close(true); choose(null, id, server.id); } }));

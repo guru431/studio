@@ -49,7 +49,8 @@ DIALOG = "#chat-mcp-dialog"
 def test_chat_model_menu_follows_the_account_connection_order(browser, live):
     login = "model-source-order"
     live.add_user(login)
-    service(live.gw, catalogs=True)
+    service(live.gw, catalogs=True, catalog_results={"models_list": {"data": [
+        {"id": "chat-b", "mode": "chat"}, {"id": "chat-a", "mode": "chat"}]}})
     setup = f"""(async () => {{ const m = {API};
       const {{ items }} = await m.api('GET', '/api/connections');
       const cloud = items.find(c => c.name === 'Облако');
@@ -61,7 +62,8 @@ def test_chat_model_menu_follows_the_account_connection_order(browser, live):
       const chat = await m.api('POST', '/api/chats', {{ connection_id: gateway.id, model: 'local-gemma-abl' }});
       window.sourceOrderChat = '#/chat/' + chat.id;
     }})()"""
-    rows = "[...document.querySelectorAll('#model-source-order li > span')].map(e => e.textContent)"
+    cards = "#model-source-order .links > .link"
+    rows = f"[...document.querySelectorAll('{cards} .link-name')].map(e => e.textContent)"
     groups = "[...document.querySelectorAll('#model-menu .model-group-name')].map(e => e.textContent)"
     catalog_loaded = "performance.getEntriesByName(location.origin + '/api/mcp-tools/chat').length"
     open_menu = [("wait", f"{catalog_loaded} && document.querySelector('#model-chip .chip-name')?.textContent === 'local-gemma-abl'"),
@@ -69,23 +71,35 @@ def test_chat_model_menu_follows_the_account_connection_order(browser, live):
     open_chat = ("eval", "chat", "performance.clearResourceTimings(); location.hash = window.sourceOrderChat")
     order_settings = [*go("settings"), ("click", '.settings-nav a[href="#/settings/model-sources"]'),
                       ("wait", f"{rows}.length === 3")]
+    drag = f"""(() => {{ const cards = document.querySelectorAll('{cards}');
+      const handle = cards[2].querySelector('[draggable=true]');
+      const dataTransfer = new DataTransfer();
+      handle.dispatchEvent(new DragEvent('dragstart', {{ dataTransfer, bubbles: true }}));
+      for (const type of ['dragover', 'drop']) cards[1].dispatchEvent(new DragEvent(type, {{ dataTransfer, bubbles: true, cancelable: true }}));
+      handle.dispatchEvent(new DragEvent('dragend', {{ dataTransfer, bubbles: true }}));
+      return true;
+    }})()"""
     result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
         add_cloud(live.cloud), add_gateway(), ("eval", "setup", setup),
         *order_settings, ("eval", "defaultSettings", rows),
+        ("click", f"{cards}:first-child .link-edit"), ("wait", is_open("#conn-dialog")), ("press", "Escape"),
+        ("click", f"{cards}:last-child .mcp-models"), ("wait", is_open("#mcp-models-dialog")), ("press", "Escape"),
         open_chat, *open_menu, ("eval", "defaultMenu", groups), ("press", "Escape"),
         *order_settings,
-        ("click", "#model-source-order li:last-child .source-up"),
+        ("eval", "drag", drag), ("eval", "reorderedCards", rows),
         ("click", "#model-source-order-save"),
         ("wait", "document.querySelector('#model-source-order-status')?.textContent === 'Сохранено'"),
         open_chat, *open_menu, ("eval", "savedMenu", groups),
+        ("eval", "mcpModels", "[...document.querySelectorAll('#model-menu [data-mcp][data-model]')].map(e => e.dataset.model)"),
         ("eval", "selectedModel", "document.querySelector('#model-menu [aria-checked=true]')?.dataset.model"),
         ("eval", "reload", "location.reload()"), ("wait", READY),
-        *open_menu, ("eval", "reloadedMenu", groups)], width=1280)
+        *open_menu, ("eval", "reloadedMenu", groups)], width=1280, timeout=10000)
     assert not result.get("failed"), result
     values = result["values"]
     cloud, gateway, mcp = "API (личное): Облако", "API (личное): Шлюз", "MCP (личное): Каталог"
     assert values["defaultSettings"] == values["defaultMenu"] == [cloud, gateway, mcp]
-    assert values["savedMenu"] == values["reloadedMenu"] == [cloud, mcp, gateway]
+    assert values["reorderedCards"] == values["savedMenu"] == values["reloadedMenu"] == [cloud, mcp, gateway]
+    assert values["mcpModels"] == ["chat-a", "chat-b"]
     assert values["selectedModel"] == "local-gemma-abl"
     assert not problems(result), problems(result)
 

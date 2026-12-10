@@ -16,8 +16,9 @@ def test_speech_common_model_voice_language_and_long_text_on_mobile(browser, liv
     menu = "#section-mcp-tool-menu"
     result = browser.drive(live.url + "/", [*start(login), add_gateway(), *go("settings"),
         ("click", '.settings-nav a[href="#/settings/model-sources"]'),
-        ("wait", "document.querySelectorAll('#model-source-order li').length === 2"),
-        ("click", "#model-source-order li:last-child .source-up"), ("click", "#model-source-order-save"),
+        ("wait", "document.querySelectorAll('#model-source-order .links > .link').length === 2"),
+        ("eval", "settingsFit", NO_OVERFLOW),
+        ("click", "#model-source-order .link[data-mcp-id] .source-up"), ("click", "#model-source-order-save"),
         ("wait", "document.querySelector('#model-source-order-status')?.textContent === 'Сохранено'"), *go("speech"),
         ("wait", ready(tool)), ("click", "#section-mcp-tool-pick"),
         ("eval", "groups", f"[...document.querySelectorAll('{menu} .model-group-name')].map(e => e.textContent)"),
@@ -33,12 +34,12 @@ def test_speech_common_model_voice_language_and_long_text_on_mobile(browser, liv
         ("wait", "document.querySelector('.sp-record .sp-edit')"),
         ("click", ".sp-record .sp-edit"),
         ("eval", "edit", "[document.querySelector('#speech-text').value, document.querySelector('#chip-voice').value]")],
-        width=320, mobile=True, timeout=40000)
+        width=320, mobile=True, touch=True, timeout=40000)
     assert not result.get("failed"), result
     mcp_group, api_group = result["values"]["groups"]
     assert mcp_group.startswith("MCP (личное): ") and api_group.startswith("API (личное): ")
     assert "200 000" in result["values"]["count"] and "3 части" in result["values"]["count"]
-    assert result["values"]["fits"] and not result["values"]["transport"]
+    assert result["values"]["settingsFit"] and result["values"]["fits"] and not result["values"]["transport"]
     assert result["values"]["edit"] == [PARTS[0], "nova"]
     assert calls == [{"text": part, "voice": "nova", "model": "second", "language": "en"} for part in PARTS]
     assert not problems(result), problems(result)
