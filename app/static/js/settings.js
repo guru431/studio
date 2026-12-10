@@ -6,7 +6,8 @@ import { language, locale, message, tr } from './i18n.js';
  * учётки, шрифт, масштаб, плотность и нижняя панель этого устройства, часовой пояс — appearance.js),
  * «Навыки» (библиотека навыков учётки и кнопки пустого чата «Агентов» — skills.js), «Защита» (пароль, блокировка и PIN, ключи устройства; сессии, доступы и ссылки, аварийный выход и журнал безопасности —
  * account-security.js), «Уведомления» (push, ntfy), «Данные» (хранилище, выгрузка, удаление истории),
- * «Ввод и интернет» (голосовой ввод, ключ Exa). Прежние адреса (`other` — «Прочее», `dictation`) ведут
+ * «Порядок подключений» (группы API и MCP в меню моделей), «Ввод и интернет» (голосовой ввод, ключ Exa).
+ * Прежние адреса (`other` — «Прочее», `dictation`) ведут
  * на новые (OLD_IDS). Справа — выбранный раздел: его
  * подключения карточками (имя, адрес, хвост ключа, «Модели», меню «⋯»: изменить, профиль (в «Чате»,
  * connection-profile.js), убрать из раздела, удалить подключение целиком), галочки моделей и одна модель по умолчанию (радио);
@@ -51,7 +52,7 @@ import { check, passportBlock, probe, PROBE_WARNING } from './passport.js';
 import { agentDownload, button, el, field, openDialog, plural, showError, words } from './ui.js';
 import { icon } from './icons.js';
 import { pageVersion } from './stale.js';
-import { apiModelOptions, modelLabel, orderSourceGroups, sourceKey, sourceTitle } from './models.js';
+import { apiModelOptions, modelLabel, orderSourceGroups, sourceGroup } from './models.js';
 import { editModelOptions } from './model-options.js';
 import { deviceZone, offsetOf } from './timezone-offer.js';
 import { chatMcpBlock, agentMcpBlock } from './mcp-settings.js';
@@ -162,22 +163,20 @@ function enginePriorityBlock(defaults) {
     el('p', { class: 'muted small' }, tr("Порядок кнопок нового чата. Для автоматического создания чата выбирается первый доступный агент. Сохраняется для всех ваших устройств.")), rows, save, note);
 }
 
-function modelSourceOrderBlock() {
-  const list = el('ol', { class: 'list' });
+function modelSourceOrderBlock(title) {
+  const list = el('ol', { class: 'model-source-list' });
   const note = status('model-source-order-status');
-  const block = el('section', { class: 'block', id: 'model-source-order' },
-    el('h2', {}, tr("Порядок подключений")), list, note);
   let groups = [], saving = false;
   const save = button(tr("Сохранить"), { class: 'btn btn-accent', id: 'model-source-order-save', hidden: true }, async () => {
     saving = true;
     paint();
     try {
-      await api('PATCH', '/api/me', { model_source_order: groups.map(group => group.key) });
-      await loadMe();
+      const { model_source_order } = await api('PATCH', '/api/me', { model_source_order: groups.map(group => group.key) });
+      me.model_source_order = model_source_order;
       save.hidden = true;
-      note.textContent = tr("Сохранено");
+      say(note, tr("Сохранено"), 'ok');
     } catch (err) {
-      note.textContent = words(err);
+      say(note, words(err), 'error');
     } finally {
       saving = false;
       paint();
@@ -186,27 +185,32 @@ function modelSourceOrderBlock() {
   function move(index, target) {
     [groups[index], groups[target]] = [groups[target], groups[index]];
     save.hidden = false;
-    note.textContent = '';
+    say(note, '');
     paint();
-    list.children[target]?.querySelector(target < index ? '.source-up:not([disabled])' : '.source-down:not([disabled])')?.focus();
+    const row = list.children[target];
+    const direction = target < index ? '.source-up' : '.source-down';
+    (row.querySelector(`${direction}:enabled`) || row.querySelector('button:enabled'))?.focus();
   }
   function paint() {
     save.disabled = saving;
     list.replaceChildren(...groups.map(({ title }, index) => el('li', { class: 'row' },
       el('span', {}, title),
-      button(tr("Выше"), { class: 'btn btn-sm source-up', disabled: saving || index === 0,
-        'aria-label': `${tr("Выше")} · ${title}` }, () => move(index, index - 1)),
-      button(tr("Ниже"), { class: 'btn btn-sm source-down', disabled: saving || index === groups.length - 1,
-        'aria-label': `${tr("Ниже")} · ${title}` }, () => move(index, index + 1)))));
+      el('div', { class: 'row' },
+        button(tr("Выше"), { class: 'btn btn-sm source-up', disabled: saving || index === 0,
+          'aria-label': `${tr("Выше")} · ${title}` }, () => move(index, index - 1)),
+        button(tr("Ниже"), { class: 'btn btn-sm source-down', disabled: saving || index === groups.length - 1,
+          'aria-label': `${tr("Ниже")} · ${title}` }, () => move(index, index + 1))))));
   }
+  say(note, tr("Загружаю…"));
   Promise.all([api('GET', '/api/connections'), api('GET', '/api/mcp')]).then(([direct, mcp]) => {
     groups = orderSourceGroups([['API', direct.items], ['MCP', mcp.items]].flatMap(([type, items]) =>
-      items.filter(item => item.enabled !== false).map(item => ({ key: sourceKey(type, item.id), title: sourceTitle(type, item) }))));
-    block.hidden = groups.length < 2;
+      items.filter(item => item.enabled !== false).map(item => sourceGroup(type, item))));
+    say(note, groups.length ? '' : tr("Нет доступных подключений API и MCP."));
     paint();
-  }).catch(err => { note.textContent = words(err); });
-  block.append(save);
-  return block;
+  }).catch(err => say(note, words(err), 'error'));
+  return el('section', { class: 'block', id: 'model-source-order' }, el('h2', {}, title),
+    el('p', { class: 'muted small' }, tr("Этот порядок групп API и MCP используется в меню выбора модели на всех ваших устройствах.")),
+    list, save, note);
 }
 
 function codeDefaultsBlock(agents = () => api('GET', '/api/agents')) {
@@ -1514,13 +1518,14 @@ function voicesBlock(host) {
 /* ---- разделы ---------------------------------------------------------------------- */
 
 /** Разделы и их вкладки — в порядке рельса; «Учётка» — личные группы. */
-const ACCOUNT_IDS = ['appearance', 'skills', 'security', 'notifications', 'data', 'input'];
+const ACCOUNT_IDS = ['model-sources', 'appearance', 'skills', 'security', 'notifications', 'data', 'input'];
 const OLD_IDS = { other: 'security', dictation: 'input' };
-const PERSONAL = new Set(['code', 'appearance', 'skills', 'security', 'notifications', 'data', 'smtp', 'https']);   // ответ разделов их не перерисовывает
+const PERSONAL = new Set(['code', 'model-sources', 'appearance', 'skills', 'security', 'notifications', 'data', 'smtp', 'https']);   // ответ разделов их не перерисовывает
 
 export function settingsView(host, { sections: base, connections: connBase, section = null, hash = false,
   other = false, direct = false, voices = false, onChange = null, shared = false, access = null, profiles = false }) {
   const names = { ...SECTION_NAMES, cleaner: tr("Очистка данных · Cleaner"), code: NAMES.code, appearance: tr("Оформление"),
+    'model-sources': tr("Порядок подключений"),
     skills: tr("Навыки"), security: tr("Защита"), notifications: tr("Уведомления"), data: tr("Данные"), smtp: 'SMTP',
     https: tr("Домен и HTTPS"), input: other ? tr("Ввод и интернет") : tr("Голосовой ввод") };
   // панель администратора (other = false): разделы без «Агентов» и Cleaner, из «Учётки» — только голосовой ввод
@@ -1579,6 +1584,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     const results = el('div', { class: 'settings-results' });
     const aliases = { speech: 'озвучить озвучка голос speak speech synthesis voice text to speech',
       transcribe: 'расшифровать расшифровка запись transcribe recording transcription',
+      'model-sources': 'api mcp модели models источники sources',
       appearance: 'цвет акцент color colour accent', chat: 'чаты chats', input: 'диктовка dictation',
       security: 'прочее other' };
     nav.prepend(search, results);
@@ -1982,6 +1988,10 @@ export function settingsView(host, { sections: base, connections: connBase, sect
       group('appearance', accountNameBlock(), accountLookBlock(), deviceLookBlock(), mobileNavBlock(), timezoneBlock(() => {}));
       return;
     }
+    if (shown === 'model-sources') {
+      group(shown, modelSourceOrderBlock(names[shown]));
+      return;
+    }
     if (shown === 'skills') {
       group('skills', skillsBlock({ changed: () => loadMe().catch(() => null) }));
       return;
@@ -2005,7 +2015,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
       panel.replaceChildren(note);
       return;
     }
-    panel.replaceChildren(sectionBlock(s), ...(other && s.id === 'chat' ? [rolesBlock(), chatMcpBlock(), modelSourceOrderBlock(),
+    panel.replaceChildren(sectionBlock(s), ...(other && s.id === 'chat' ? [rolesBlock(), chatMcpBlock(),
       memoryBlock(host), statsBlock(host), knowledgeBlock()] : []),
       ...(voices && s.id === 'speech' ? [voicesBlock(host)] : []), ...(other && s.id === 'translate' ? [glossaryBlock()] : []));
   }

@@ -117,7 +117,7 @@ import { kick } from './jobs.js';
 import { renderMarkdown, renderMarkdownInto } from './markdown.js';
 import { saveMedia } from './save.js';
 import { CORS, directModelItems } from './settings.js';
-import { modelLabel, orderSourceGroups, sourceKey, sourceTitle } from './models.js';
+import { modelLabel, orderSourceGroups, sourceGroup } from './models.js';
 import { modelGroup, picker } from './picker.js';
 import { readSSE } from './sse.js';
 import { lazy } from './stale.js';
@@ -2202,7 +2202,7 @@ function build(view, ctx) {
         menuItem(labels?.[id] || modelLabel(id), { radio: true, checked: conn.id === now.connection_id && id === now.model,
           attrs: { class: 'model-option', 'data-conn': String(conn.id), 'data-model': id },
           onSelect: () => { close(true); choose(conn.id, id); } }));
-      return { key: sourceKey('API', conn.id), options, title: sourceTitle('API', conn), attrs: { 'data-conn': String(conn.id) } };
+      return { ...sourceGroup('API', conn), options, attrs: { 'data-conn': String(conn.id) } };
     });
     if (!chat?.chat.routed && !chat?.chat.cleaner) {
       for (const server of mcpModelServers) {
@@ -2210,7 +2210,7 @@ function build(view, ctx) {
           menuItem(modelLabel(id), { radio: true, checked: server.id === now.mcp_model_sid && id === now.model,
             attrs: { class: 'model-option', 'data-mcp': String(server.id), 'data-model': id },
             onSelect: () => { close(true); choose(null, id, server.id); } }));
-        groups.push({ key: sourceKey('MCP', server.id), options, title: sourceTitle('MCP', server) });
+        groups.push({ ...sourceGroup('MCP', server), options });
       }
     }
     const ordered = orderSourceGroups(groups);

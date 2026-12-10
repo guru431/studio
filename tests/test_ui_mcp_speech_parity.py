@@ -14,10 +14,11 @@ def test_speech_common_model_voice_language_and_long_text_on_mobile(browser, liv
     calls = serve_speech(live.gw)
     tool = "speech_synthesize"
     menu = "#section-mcp-tool-menu"
-    result = browser.drive(live.url + "/", [*start(login), add_gateway(), *go("settings/chat"),
+    result = browser.drive(live.url + "/", [*start(login), add_gateway(), *go("settings"),
+        ("click", '.settings-nav a[href="#/settings/model-sources"]'),
         ("wait", "document.querySelectorAll('#model-source-order li').length === 2"),
         ("click", "#model-source-order li:last-child .source-up"), ("click", "#model-source-order-save"),
-        ("wait", "document.querySelector('#model-source-order-save')?.hidden"), *go("speech"),
+        ("wait", "document.querySelector('#model-source-order-status')?.textContent === 'Сохранено'"), *go("speech"),
         ("wait", ready(tool)), ("click", "#section-mcp-tool-pick"),
         ("eval", "groups", f"[...document.querySelectorAll('{menu} .model-group-name')].map(e => e.textContent)"),
         ("click", f"{menu} [data-model=second]"),

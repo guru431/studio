@@ -34,17 +34,25 @@ export function sourceTitle(type, source) {
   return source.shared ? tr("{0} (общее): {1}", type, source.name) : tr("{0} (личное): {1}", type, source.name);
 }
 
-export function sourceKey(type, id) {
-  return `${type.toLowerCase()}:${id}`;
+export function sourceGroup(type, source) {
+  return { key: `${type.toLowerCase()}:${source.id}`, title: sourceTitle(type, source), shared: !!source.shared };
 }
 
 export function orderSourceGroups(groups) {
   const rank = new Map((me?.model_source_order || []).map((key, index) => [key, index]));
-  return [...groups].sort((a, b) => (rank.get(a.key) ?? rank.size) - (rank.get(b.key) ?? rank.size));
+  return [...groups].sort((a, b) => {
+    const savedOrder = (rank.get(a.key) ?? rank.size) - (rank.get(b.key) ?? rank.size);
+    if (savedOrder) return savedOrder;
+    // У новых подключений порядок одинаков в настройках и в меню любого раздела.
+    const [aType, aId] = a.key.split(':');
+    const [bType, bId] = b.key.split(':');
+    return aType.localeCompare(bType) || Number(a.shared) - Number(b.shared) || Number(aId) - Number(bId);
+  });
 }
 
 export function sourceOptions(type, source, options) {
-  return el('optgroup', { label: sourceTitle(type, source), 'data-model-source': sourceKey(type, source.id) }, ...options);
+  const { key, title, shared } = sourceGroup(type, source);
+  return el('optgroup', { label: title, 'data-model-source': key, 'data-model-shared': String(shared) }, ...options);
 }
 
 export function apiModelOptions(links, option) {
