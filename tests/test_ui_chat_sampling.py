@@ -15,6 +15,14 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
 OPEN = "document.querySelector('#sampling-panel')?.matches(':popover-open')"
 OFFERED = "document.querySelector('#sampling-chip')?.hidden === false"
 TEMPERATURE = "#sampling-temperature"
+COMPACT = """(() => {
+    const panel = document.querySelector('#sampling-panel');
+    const chip = getComputedStyle(document.querySelector('#sampling-chip'));
+    return !panel.textContent.includes('В ответе:') &&
+        !panel.textContent.includes('Сервер не сообщает') &&
+        [...panel.querySelectorAll('label, .input, .sampling-actions button')].every(control =>
+            getComputedStyle(control).fontSize === chip.fontSize);
+})()"""
 
 
 def open_settings():
@@ -26,6 +34,8 @@ def test_composer_sampling_saves_the_first_api_request_and_resets_after_reload(b
     live.add_user(login)
     defaults = {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0, "thinking_token_budget": 4096,
                 "reasoning_effort": "high"}
+    overrides = {"temperature": 0, "top_p": 0.75, "top_k": 29, "min_p": 0.03, "thinking_token_budget": 96,
+                 "reasoning_effort": "low"}
     live.gw.models[0]["parameters"] = {key: {"supported": True, "default": value} for key, value in defaults.items()}
     values = "[...document.querySelectorAll('#sampling-panel .input')].map(input => input.value)"
     result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), *go("settings"),
@@ -37,12 +47,12 @@ def test_composer_sampling_saves_the_first_api_request_and_resets_after_reload(b
         ("eval", "resize", "window.dispatchEvent(new Event('resize'))"), ("wait", OPEN),
         ("wait", "document.querySelector('#sampling-top_k').closest('.field').hidden === false"),
         ("eval", "defaults", values),
-        set_value(TEMPERATURE, "0"), set_value("#sampling-top_p", "0.75"),
+        ("eval", "compact", COMPACT),
+        *(set_value(f"#sampling-{key}", str(value)) for key, value in overrides.items()),
         ("click", "#sampling-save"), ("wait", f"!({OPEN})"),
         ("type", "#chat-input", "First answer"), ("click", "#send"), ("wait", ANSWERED),
         *reload_page(), ("wait", ANSWERED), *open_settings(),
-        ("eval", "stored", "[document.querySelector('#sampling-temperature').value,"
-         " document.querySelector('#sampling-top_p').value]"),
+        ("eval", "stored", values),
         ("click", "#sampling-reset-top_p"),
         ("eval", "resetOne", values),
         ("click", "#sampling-save"), ("wait", f"!({OPEN})"),
@@ -50,16 +60,22 @@ def test_composer_sampling_saves_the_first_api_request_and_resets_after_reload(b
         ("wait", f"{ANSWERED} && document.querySelectorAll('#messages .msg.assistant').length === 2"),
         *open_settings(),
         ("click", "#sampling-reset"), ("wait", f"!({OPEN})"),
+        *open_settings(), set_value("#sampling-min_p", "2"),
+        ("press", "Escape"), ("wait", f"!({OPEN})"),
         ("type", "#chat-input", "Default answer"), ("click", "#send"),
         ("wait", f"{ANSWERED} && document.querySelectorAll('#messages .msg.assistant').length === 3"),
     ], width=320, mobile=True)
     assert not result.get("failed"), result
-    assert result["values"]["fits"] and result["values"]["stored"] == ["0", "0.75"]
+    assert result["values"]["fits"] and result["values"]["compact"]
+    assert result["values"]["stored"] == [str(value) for value in overrides.values()]
     assert result["values"]["defaults"] == [str(value) for value in defaults.values()]
-    assert result["values"]["resetOne"] == ["0", *[str(value) for value in list(defaults.values())[1:]]]
+    restored = {**overrides, "top_p": defaults["top_p"]}
+    assert result["values"]["resetOne"] == [str(value) for value in restored.values()]
     first, second, third = live.gw.chat_requests[-3:]
-    assert {key: first[key] for key in defaults.keys() & first.keys()} == {"temperature": 0, "top_p": 0.75}
-    assert {key: second[key] for key in defaults.keys() & second.keys()} == {"temperature": 0}
+    assert {key: first[key] for key in defaults.keys() & first.keys()} == overrides
+    assert {key: second[key] for key in defaults.keys() & second.keys()} == {
+        key: value for key, value in overrides.items() if key != "top_p"
+    }
     assert not defaults.keys() & third.keys()
     assert not problems(result), problems(result)
 
@@ -89,11 +105,11 @@ def test_composer_sampling_shows_the_mcp_models_declared_fields(browser, live, m
         ("wait", "document.querySelector('#ctx-meter').dataset.limit === '98304'"),
         ("wait", "document.querySelector('#chat-turn-metrics').textContent.includes('т/с · Токены: 55 (55)')"),
         *open_settings(),
-        ("wait", "document.querySelector('#sampling-temperature-info').textContent.includes('В ответе: 0.3')"),
+        ("eval", "compact", COMPACT),
         ("eval", "override", "document.querySelector('#sampling-temperature').value"),
     ], width=1280)
     assert not result.get("failed"), result
-    assert result["values"]["topPHidden"]
+    assert result["values"]["topPHidden"] and result["values"]["compact"]
     assert result["values"]["override"] == "0.4"
     (args,) = [args for tool, args in calls if tool == "llm_ask"]
     assert args["temperature"] == 0.4 and "top_p" not in args

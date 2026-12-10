@@ -761,7 +761,7 @@ def test_settings_menu_and_old_profile_route(browser, live, width):
     assert v["studioVersion"] == f"Studio {release.VERSION}"
     assert v["nav"] == [["chat", "Проекты"], ["generation", "Генерация"], ["recognition", "Распознавание"],
                         ["translate", "Перевод"], ["cleaner", "Очистка данных · Cleaner"], ["code", "Агенты"],
-                        ["model-sources", "Подключения API и MCP"], ["appearance", "Оформление"], ["skills", "Навыки"],
+                        ["appearance", "Оформление"], ["skills", "Навыки"],
                         ["security", "Защита"],
                         ["notifications", "Уведомления"], ["data", "Данные"], ["input", "Ввод и интернет"]]
     assert v["records"] == "Звук" and v["scans"] == "Сканы"

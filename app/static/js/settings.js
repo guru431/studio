@@ -6,14 +6,14 @@ import { language, locale, message, tr } from './i18n.js';
  * учётки, шрифт, масштаб, плотность и нижняя панель этого устройства, часовой пояс — appearance.js),
  * «Навыки» (библиотека навыков учётки и кнопки пустого чата «Агентов» — skills.js), «Защита» (пароль, блокировка и PIN, ключи устройства; сессии, доступы и ссылки, аварийный выход и журнал безопасности —
  * account-security.js), «Уведомления» (push, ntfy), «Данные» (хранилище, выгрузка, удаление истории),
- * «Подключения API и MCP» (карточки и порядок групп в меню моделей), «Ввод и интернет» (голосовой ввод, ключ Exa).
- * Прежние адреса (`other` — «Прочее», `dictation`) ведут
+ * «Ввод и интернет» (голосовой ввод, ключ Exa). Прежние адреса (`other` — «Прочее», `dictation`, `model-sources`) ведут
  * на новые (OLD_IDS). Справа — выбранный раздел: его
  * подключения карточками (имя, адрес, хвост ключа, «Модели», меню «⋯»: изменить, профиль (в «Чате»,
  * connection-profile.js), убрать из раздела, удалить подключение целиком), галочки моделей и одна модель по умолчанию (радио);
  * «+ Адрес для раздела» — уже заведённое подключение или новый адрес (у шлюзов srvllm и s06 — галочка «Добавить
  * во все разделы этого шлюза», отмечена, пока у учётки нет подключений). Галочка и радио сохраняются
  * сразу; отказ — словами в строке статуса раздела.
+ * В «Проектах» порядок карточек API и MCP задаёт порядок подключений в меню моделей.
  *
  * Модели: у шлюза srvllm вне чата — его встроенный перечень (`catalog`), прочее — после «Обновить
  * модели» (`GET …/found`, через сервер). Список прямого подключения берёт браузер (modelsOf: токен и
@@ -45,6 +45,7 @@ import { soundBlock } from './sound.js';
 import { pushFlag } from './push-sync.js';
 import { connectionForm, editConnection, SECTION_NAMES, sectionsText } from './connection-form.js';
 import { profileDialog } from './connection-profile.js';
+import { reorderConnections } from './connection-order.js';
 import { notifyEnabled, notifySupported, setNotify } from './jobs.js';
 import { addPasskey, FRESH_SEC, isTouch, passkeyOptions } from './lock.js';
 import { editVoice, holdVoiceEditor } from './voice-editor.js';
@@ -55,7 +56,7 @@ import { pageVersion } from './stale.js';
 import { apiModelOptions, modelLabel, orderModels, orderSourceGroups, sourceGroup } from './models.js';
 import { editModelOptions } from './model-options.js';
 import { deviceZone, offsetOf } from './timezone-offer.js';
-import { chatMcpBlock, agentMcpBlock, mcpConnectionSettings } from './mcp-settings.js';
+import { chatMcpBlock, agentMcpBlock } from './mcp-settings.js';
 import { rolesBlock } from './roles.js';
 import { skillsBlock } from './skills.js';
 import { knowledgeBlock } from './knowledge.js';
@@ -161,126 +162,6 @@ function enginePriorityBlock(defaults) {
   paint();
   return el('section', { class: 'block code-engine-priority' }, el('h3', {}, tr("Приоритет агентов")),
     el('p', { class: 'muted small' }, tr("Порядок кнопок нового чата. Для автоматического создания чата выбирается первый доступный агент. Сохраняется для всех ваших устройств.")), rows, save, note);
-}
-
-function modelSourceOrderBlock(title, updateSettings) {
-  const list = el('ol', { class: 'links' });
-  const note = status('model-source-order-status');
-  const block = el('section', { class: 'block', id: 'model-source-order' }, el('h2', {}, title),
-    el('p', { class: 'muted small' }, tr("Переместите карточки и сохраните порядок для меню выбора модели.")), list);
-  const mcp = mcpConnectionSettings(block, note, reload);
-  let groups = [], saving = false, dragged = null, loadId = 0;
-  const save = button(tr("Сохранить"), { class: 'btn btn-accent', id: 'model-source-order-save', hidden: true }, async () => {
-    saving = true;
-    syncControls();
-    try {
-      const { model_source_order } = await api('PATCH', '/api/me', { model_source_order: groups.map(group => group.key) });
-      me.model_source_order = model_source_order;
-      save.hidden = true;
-      say(note, tr("Сохранено"), 'ok');
-    } catch (err) {
-      say(note, words(err), 'error');
-    } finally {
-      saving = false;
-      syncControls();
-    }
-  });
-  function move(group, target) {
-    const index = groups.indexOf(group);
-    if (saving || index < 0 || target < 0 || target >= groups.length || target === index) return;
-    const anchor = groups[target].node;
-    list.insertBefore(group.node, index < target ? anchor.nextSibling : anchor);
-    groups.splice(index, 1);
-    groups.splice(target, 0, group);
-    save.hidden = false;
-    say(note, '');
-    syncControls();
-  }
-  function syncControls() {
-    save.disabled = saving;
-    groups.forEach(({ up, down, handle }, index) => {
-      up.disabled = saving || index === 0;
-      down.disabled = saving || index === groups.length - 1;
-      handle.hidden = groups.length < 2;
-      handle.draggable = !saving && !handle.hidden;
-    });
-  }
-  function clearDrag() {
-    dragged?.node.classList.remove('source-dragging');
-    dragged = null;
-    list.querySelector('.source-drop')?.classList.remove('source-drop');
-  }
-  function makeCard(group) {
-    const moveBy = step => {
-      move(group, groups.indexOf(group) + step);
-      const { up, down } = group;
-      const primary = step < 0 ? up : down;
-      (primary.disabled ? (step < 0 ? down : up) : primary).focus();
-    };
-    const moveButton = (label, cls, step) => button(label, { class: `btn btn-sm ${cls}`,
-      'aria-label': `${label} · ${group.title}` }, () => moveBy(step));
-    group.up = moveButton(tr("Выше"), 'source-up', -1);
-    group.down = moveButton(tr("Ниже"), 'source-down', 1);
-    group.handle = el('span', { class: 'source-grip', title: tr("Перетащить подключение"), 'aria-hidden': 'true' }, icon('sort'));
-    const reorder = el('div', { class: 'link-buttons' }, group.handle, group.up, group.down);
-    const card = group.type === 'API' ? apiCard(group, reorder) : mcp.card(group.item, { heading: group.title, reorder });
-    group.handle.addEventListener('dragstart', event => {
-      if (!group.handle.draggable) { event.preventDefault(); return; }
-      dragged = group;
-      event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData('application/x-studio-connection', group.key);
-      event.dataTransfer.setDragImage(card, 18, 18);
-      card.classList.add('source-dragging');
-    });
-    group.handle.addEventListener('dragend', clearDrag);
-    card.addEventListener('dragover', event => {
-      if (!dragged || dragged === group || saving) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = 'move';
-      card.classList.add('source-drop');
-    });
-    card.addEventListener('dragleave', event => {
-      if (!card.contains(event.relatedTarget)) card.classList.remove('source-drop');
-    });
-    card.addEventListener('drop', event => {
-      if (!dragged) return;
-      event.preventDefault();
-      const source = dragged;
-      clearDrag();
-      move(source, groups.indexOf(group));
-    });
-    return card;
-  }
-  function apiCard({ item, title }, reorder) {
-    const sections = item.sections.map(id => el('a', { class: 'btn btn-sm', href: `#/settings/${id === 'dictation' ? 'input' : id}` },
-      sectionName(id)));
-    const edit = item.shared ? null : button(tr("Изменить"), { class: 'btn btn-sm link-edit' }, () =>
-      editConnection(block, '/api/connections', item, () => mcp.run(async () => {
-        await updateSettings();
-        await reload();
-      })));
-    return el('li', { class: 'link', 'data-conn': String(item.id) },
-      el('div', { class: 'link-head' }, el('div', { class: 'link-main' }, el('b', { class: 'link-name' }, title),
-        item.base_url ? el('span', { class: 'link-url' }, item.base_url) : null), reorder),
-      edit || sections.length ? el('div', { class: 'link-buttons' }, edit, ...sections) : null);
-  }
-  async function reload() {
-    const id = ++loadId;
-    const [direct, servers] = await Promise.all([api('GET', '/api/connections'), mcp.load()]);
-    if (id !== loadId || !block.isConnected) return;
-    const draft = save.hidden ? undefined : groups.map(group => group.key);
-    clearDrag();
-    groups = orderSourceGroups([['API', direct.items], ['MCP', servers.items]].flatMap(([type, items]) =>
-      items.map(item => ({ ...sourceGroup(type, item), type, item }))), draft);
-    list.replaceChildren(...groups.map(group => { group.node = makeCard(group); return group.node; }));
-    say(note, groups.length ? '' : tr("Нет доступных подключений API и MCP."));
-    syncControls();
-    mcp.loadFiles(list, servers.items);
-  }
-  block.append(save, note);
-  say(note, tr("Загружаю…"));
-  mcp.run(reload);
-  return block;
 }
 
 function codeDefaultsBlock(agents = () => api('GET', '/api/agents')) {
@@ -1588,14 +1469,13 @@ function voicesBlock(host) {
 /* ---- разделы ---------------------------------------------------------------------- */
 
 /** Разделы и их вкладки — в порядке рельса; «Учётка» — личные группы. */
-const ACCOUNT_IDS = ['model-sources', 'appearance', 'skills', 'security', 'notifications', 'data', 'input'];
-const OLD_IDS = { other: 'security', dictation: 'input' };
-const PERSONAL = new Set(['code', 'model-sources', 'appearance', 'skills', 'security', 'notifications', 'data', 'smtp', 'https']);   // ответ разделов их не перерисовывает
+const ACCOUNT_IDS = ['appearance', 'skills', 'security', 'notifications', 'data', 'input'];
+const OLD_IDS = { other: 'security', dictation: 'input', 'model-sources': 'chat' };
+const PERSONAL = new Set(['code', 'appearance', 'skills', 'security', 'notifications', 'data', 'smtp', 'https']);   // ответ разделов их не перерисовывает
 
 export function settingsView(host, { sections: base, connections: connBase, section = null, hash = false,
   other = false, direct = false, voices = false, onChange = null, shared = false, access = null, profiles = false }) {
   const names = { ...SECTION_NAMES, cleaner: tr("Очистка данных · Cleaner"), code: NAMES.code, appearance: tr("Оформление"),
-    'model-sources': tr("Подключения API и MCP"),
     skills: tr("Навыки"), security: tr("Защита"), notifications: tr("Уведомления"), data: tr("Данные"), smtp: 'SMTP',
     https: tr("Домен и HTTPS"), input: other ? tr("Ввод и интернет") : tr("Голосовой ввод") };
   // панель администратора (other = false): разделы без «Агентов» и Cleaner, из «Учётки» — только голосовой ввод
@@ -1654,8 +1534,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     const results = el('div', { class: 'settings-results' });
     const aliases = { speech: 'озвучить озвучка голос speak speech synthesis voice text to speech',
       transcribe: 'расшифровать расшифровка запись transcribe recording transcription',
-      'model-sources': 'порядок order модели models источники sources',
-      appearance: 'цвет акцент color colour accent', chat: 'чаты chats', input: 'диктовка dictation',
+      appearance: 'цвет акцент color colour accent', chat: 'чаты chats api mcp подключения порядок connections order', input: 'диктовка dictation',
       security: 'прочее other' };
     nav.prepend(search, results);
     search.oninput = () => {
@@ -1990,8 +1869,12 @@ export function settingsView(host, { sections: base, connections: connBase, sect
 
   function sectionBlock(s, cleaner = false) {
     if (cleaner) s = { ...s, links: s.links.filter((l) => l.connection.cleaner) };
-    const list = el('ul', { class: 'links' }, ...(s.links.length ? s.links.map((l) => linkCard(s, l))
+    const reorder = other && !cleaner && s.id === 'chat';
+    const groups = s.links.map(link => ({ ...sourceGroup('API', link.connection), link }));
+    const cards = (reorder ? orderSourceGroups(groups) : groups).map(group => ({ ...group, node: linkCard(s, group.link) }));
+    const list = el('ul', { class: 'links' }, ...(cards.length ? cards.map(({ node }) => node)
       : [el('li', { class: 'muted' }, tr("В разделе пока нет подключений"))]));
+    if (reorder) reorderConnections(list, cards, note);
     const add = button(cleaner ? tr("+ Подключить Cleaner") : tr("+ Адрес для раздела"),
       { class: 'btn', id: cleaner ? `cleaner-add-${s.id}` : 'link-add' }, () => addLink(s, cleaner));
     const title = el('h2', {}, names[s.id]);
@@ -2056,10 +1939,6 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     }
     if (shown === 'appearance') {
       group('appearance', accountNameBlock(), accountLookBlock(), deviceLookBlock(), mobileNavBlock(), timezoneBlock(() => {}));
-      return;
-    }
-    if (shown === 'model-sources') {
-      group(shown, modelSourceOrderBlock(names[shown], changed));
       return;
     }
     if (shown === 'skills') {

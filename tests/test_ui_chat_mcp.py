@@ -58,37 +58,42 @@ def test_chat_model_menu_follows_the_account_connection_order(browser, live):
       await m.api('DELETE', '/api/sections/chat/links/' + cloud.id);
       await m.api('POST', '/api/sections/chat/links', {{ connection_id: cloud.id }});
       await m.api('PUT', '/api/sections/chat/links/' + cloud.id, {{ models: ['cloud-chat'] }});
-      await m.api('POST', '/api/mcp', {{ name: 'Каталог', url: '{HOST}/mcp', token: '{MCP_KEY}' }});
+      const mcp = await m.api('POST', '/api/mcp', {{ name: 'Каталог', url: '{HOST}/mcp', token: '{MCP_KEY}' }});
+      const preference = await m.api('PATCH', '/api/me', {{ model_source_order: [
+        'api:' + cloud.id, 'mcp:' + mcp.id, 'api:' + gateway.id] }});
+      m.me.model_source_order = preference.model_source_order;
       const chat = await m.api('POST', '/api/chats', {{ connection_id: gateway.id, model: 'local-gemma-abl' }});
       window.sourceOrderChat = '#/chat/' + chat.id;
     }})()"""
-    cards = "#model-source-order .links > .link"
+    cards = '.section-panel[data-section="chat"] .links > .link'
     rows = f"[...document.querySelectorAll('{cards} .link-name')].map(e => e.textContent)"
     groups = "[...document.querySelectorAll('#model-menu .model-group-name')].map(e => e.textContent)"
     catalog_loaded = "performance.getEntriesByName(location.origin + '/api/mcp-tools/chat').length"
     open_menu = [("wait", f"{catalog_loaded} && document.querySelector('#model-chip .chip-name')?.textContent === 'local-gemma-abl'"),
                  ("click", "#model-chip"), ("wait", f"{groups}.length === 3")]
     open_chat = ("eval", "chat", "performance.clearResourceTimings(); location.hash = window.sourceOrderChat")
-    order_settings = [*go("settings"), ("click", '.settings-nav a[href="#/settings/model-sources"]'),
-                      ("wait", f"{rows}.length === 3")]
+    order_settings = [*go("settings/chat"), ("wait", f"{rows}.length === 2")]
     drag = f"""(() => {{ const cards = document.querySelectorAll('{cards}');
-      const handle = cards[2].querySelector('[draggable=true]');
+      const handle = cards[1].querySelector('[draggable=true]');
       const dataTransfer = new DataTransfer();
       handle.dispatchEvent(new DragEvent('dragstart', {{ dataTransfer, bubbles: true }}));
-      for (const type of ['dragover', 'drop']) cards[1].dispatchEvent(new DragEvent(type, {{ dataTransfer, bubbles: true, cancelable: true }}));
+      for (const type of ['dragover', 'drop']) cards[0].dispatchEvent(new DragEvent(type, {{ dataTransfer, bubbles: true, cancelable: true }}));
       handle.dispatchEvent(new DragEvent('dragend', {{ dataTransfer, bubbles: true }}));
       return true;
     }})()"""
     result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
         add_cloud(live.cloud), add_gateway(), ("eval", "setup", setup),
+        *go("settings/model-sources"), ("wait", "location.hash === '#/settings/chat'"),
         *order_settings, ("eval", "defaultSettings", rows),
-        ("click", f"{cards}:first-child .link-edit"), ("wait", is_open("#conn-dialog")), ("press", "Escape"),
-        ("click", f"{cards}:last-child .mcp-models"), ("wait", is_open("#mcp-models-dialog")), ("press", "Escape"),
+        ("eval", "separateSettings", "!!document.querySelector('.settings-nav [data-section=model-sources]')"),
+        ("click", f"{cards}:first-child .link-menu"), ("click", f"{cards}:first-child .link-edit"),
+        ("wait", is_open("#conn-dialog")), ("press", "Escape"),
+        ("click", "#mcp-servers .mcp-models"), ("wait", is_open("#mcp-models-dialog")), ("press", "Escape"),
         open_chat, *open_menu, ("eval", "defaultMenu", groups), ("press", "Escape"),
         *order_settings,
-        ("eval", "drag", drag), ("eval", "reorderedCards", rows),
-        ("click", "#model-source-order-save"),
-        ("wait", "document.querySelector('#model-source-order-status')?.textContent === 'Сохранено'"),
+        ("eval", "drag", drag),
+        ("wait", "document.querySelector('.section-status')?.textContent === 'Сохранено'"),
+        ("eval", "reorderedCards", rows),
         open_chat, *open_menu, ("eval", "savedMenu", groups),
         ("eval", "mcpModels", "[...document.querySelectorAll('#model-menu [data-mcp][data-model]')].map(e => e.dataset.model)"),
         ("eval", "selectedModel", "document.querySelector('#model-menu [aria-checked=true]')?.dataset.model"),
@@ -97,8 +102,11 @@ def test_chat_model_menu_follows_the_account_connection_order(browser, live):
     assert not result.get("failed"), result
     values = result["values"]
     cloud, gateway, mcp = "API (личное): Облако", "API (личное): Шлюз", "MCP (личное): Каталог"
-    assert values["defaultSettings"] == values["defaultMenu"] == [cloud, gateway, mcp]
-    assert values["reorderedCards"] == values["savedMenu"] == values["reloadedMenu"] == [cloud, mcp, gateway]
+    assert values["defaultSettings"] == ["Облако", "Шлюз"]
+    assert values["reorderedCards"] == ["Шлюз", "Облако"]
+    assert not values["separateSettings"]
+    assert values["defaultMenu"] == [cloud, mcp, gateway]
+    assert values["savedMenu"] == values["reloadedMenu"] == [gateway, mcp, cloud]
     assert values["mcpModels"] == ["chat-a", "chat-b"]
     assert values["selectedModel"] == "local-gemma-abl"
     assert not problems(result), problems(result)

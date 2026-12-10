@@ -2,7 +2,8 @@
 import pytest
 
 from test_mcp_speech_batch import PARTS, TEXT, serve_speech
-from test_ui_browser import NO_OVERFLOW, add_gateway, browser, go, live, problems, set_value  # noqa: F401
+from test_mcp import TOKEN, URL
+from test_ui_browser import API, NO_OVERFLOW, add_gateway, browser, go, live, problems, set_value  # noqa: F401
 from test_ui_section_limits import SERVICE, choose, ready, serve, start
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
@@ -14,12 +15,12 @@ def test_speech_common_model_voice_language_and_long_text_on_mobile(browser, liv
     calls = serve_speech(live.gw)
     tool = "speech_synthesize"
     menu = "#section-mcp-tool-menu"
-    result = browser.drive(live.url + "/", [*start(login), add_gateway(), *go("settings"),
-        ("click", '.settings-nav a[href="#/settings/model-sources"]'),
-        ("wait", "document.querySelectorAll('#model-source-order .links > .link').length === 2"),
+    second = f"(async () => (await {API}.api('POST', '/api/mcp', {{ name: 'Speech', url: '{URL}', token: '{TOKEN}' }})).id)()"
+    result = browser.drive(live.url + "/", [*start(login), add_gateway(), ("eval", "second", second), *go("settings/chat"),
+        ("wait", "document.querySelectorAll('#mcp-servers [data-mcp-id]').length === 2"),
         ("eval", "settingsFit", NO_OVERFLOW),
-        ("click", "#model-source-order .link[data-mcp-id] .source-up"), ("click", "#model-source-order-save"),
-        ("wait", "document.querySelector('#model-source-order-status')?.textContent === 'Сохранено'"), *go("speech"),
+        ("click", "#mcp-servers [data-mcp-id]:last-child .source-up"),
+        ("wait", "document.querySelector('#chat-mcp-settings .status')?.textContent === 'Сохранено'"), *go("speech"),
         ("wait", ready(tool)), ("click", "#section-mcp-tool-pick"),
         ("eval", "groups", f"[...document.querySelectorAll('{menu} .model-group-name')].map(e => e.textContent)"),
         ("click", f"{menu} [data-model=second]"),
@@ -36,8 +37,7 @@ def test_speech_common_model_voice_language_and_long_text_on_mobile(browser, liv
         ("eval", "edit", "[document.querySelector('#speech-text').value, document.querySelector('#chip-voice').value]")],
         width=320, mobile=True, touch=True, timeout=40000)
     assert not result.get("failed"), result
-    mcp_group, api_group = result["values"]["groups"]
-    assert mcp_group.startswith("MCP (личное): ") and api_group.startswith("API (личное): ")
+    assert result["values"]["groups"] == ["API (личное): Шлюз", "MCP (личное): Speech", "MCP (личное): Spark"]
     assert "200 000" in result["values"]["count"] and "3 части" in result["values"]["count"]
     assert result["values"]["settingsFit"] and result["values"]["fits"] and not result["values"]["transport"]
     assert result["values"]["edit"] == [PARTS[0], "nova"]

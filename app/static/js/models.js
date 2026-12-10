@@ -43,8 +43,8 @@ export function sourceGroup(type, source) {
   return { key: `${type.toLowerCase()}:${source.id}`, title: sourceTitle(type, source), shared: !!source.shared };
 }
 
-export function orderSourceGroups(groups, order = me?.model_source_order || []) {
-  const rank = new Map(order.map((key, index) => [key, index]));
+export function orderSourceGroups(groups) {
+  const rank = new Map((me?.model_source_order || []).map((key, index) => [key, index]));
   return [...groups].sort((a, b) => {
     const savedOrder = (rank.get(a.key) ?? rank.size) - (rank.get(b.key) ?? rank.size);
     if (savedOrder) return savedOrder;
