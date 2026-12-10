@@ -3126,6 +3126,10 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 @media (max-width: 420px) {
   #view { margin-top: calc(8px + var(--fixed-icon-step) + env(safe-area-inset-top, 0px)); }
   #view .code-location { padding-right: 0; }
+  #view:has(> .code-ws #code-place:not([hidden])) { margin-top: 0; }
+  .code-ws .code-head:has(#code-place:not([hidden])) { padding-left: var(--space-3); }
+  #view .code-ws .code-location:has(#code-place:not([hidden])) {
+    gap: var(--space-1); padding-right: calc(var(--fixed-icons-w) - var(--space-7) + var(--space-1)); }
   #view .head:not(.group-head) { padding-right: var(--space-5); }
   #view .head.group-head { grid-template-columns: minmax(0, 1fr) auto; }
 }

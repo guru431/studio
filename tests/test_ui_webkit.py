@@ -538,7 +538,7 @@ def test_git_popup_fits_and_respects_busy_chat(iphone, tmp_path, monkeypatch):
           const buttons = [...head.querySelectorAll('.code-views button')].map(b => b.getBoundingClientRect());
           const status = box('#code-repo-status');
           return { nameFits: Math.abs(center(name) - center(toggle)) < 2 && name.width > 20
-              && (name.top >= icons.bottom || name.right <= icons.left),
+              && Math.abs(center(name) - center(icons)) < 8 && name.right <= icons.left,
             buttonsFit: status.left >= 0 && status.right <= buttons[0].left && status.width > 0
               && buttons.every((b, i) => b.left >= 0 && b.right <= innerWidth
               && Math.abs(center(b) - center(status)) < 2
