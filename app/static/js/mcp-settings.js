@@ -3,7 +3,7 @@ import { api } from './api.js';
 import { tr } from './i18n.js';
 import { button, computerPin, el, field, openDialog, words } from './ui.js';
 import { byteSize } from './chat-files.js';
-import { modelLabel } from './models.js';
+import { modelLabel, orderModels } from './models.js';
 import { sectionName } from './sections-meta.js';
 
 const input = (id, type = 'text', value = '') => el('input', { id, type, value, class: 'input', autocomplete: 'off' });
@@ -264,7 +264,7 @@ function mcpModelsDialog(host, item, shared) {
     const search = el('input', { class: 'input model-search', type: 'search',
       placeholder: tr("Поиск модели"), 'aria-label': tr("Поиск модели") });
     const list = el('ul', { class: 'models mcp-model-list' });
-    for (const name of names) {
+    for (const name of orderModels(names)) {
       const label = modelLabel(name);
       const check = el('input', { type: 'checkbox', value: name, checked: (chosen || available).includes(name) });
       list.append(el('li', { class: 'model', 'data-model': name }, el('label', { class: 'check' }, check,
@@ -274,9 +274,9 @@ function mcpModelsDialog(host, item, shared) {
     const count = el('p', { class: 'muted small mcp-model-count', 'aria-live': 'polite' });
     const checks = [...list.querySelectorAll('input')];
     function update() {
-      const checked = checks.filter(control => control.checked).map(control => control.value);
-      const next = all.checked ? null : checked;
-      count.textContent = all.checked ? tr("Моделей в каталоге: {0}", available.length) : tr("Выбрано: {0}", checked.length);
+      const checked = new Set(checks.filter(control => control.checked).map(control => control.value));
+      const next = all.checked ? null : names.filter(name => checked.has(name));
+      count.textContent = all.checked ? tr("Моделей в каталоге: {0}", available.length) : tr("Выбрано: {0}", checked.size);
       checks.forEach(control => { control.disabled = all.checked; });
       if (next === selected || (next && selected && next.length === selected.length && next.every(name => selected.includes(name)))) drafts.delete(id);
       else drafts.set(id, next);
@@ -328,8 +328,58 @@ function mcpModelsDialog(host, item, shared) {
   }).catch(err => { status.textContent = ''; error.textContent = words(err); });
 }
 
-export function chatMcpBlock({ admin = false } = {}) {
+export function mcpConnectionSettings(host, note, reload, { admin = false } = {}) {
   const base = admin ? '/api/admin/shared/mcp' : '/api/mcp';
+  async function run(action) { try { await action(); } catch (err) { note.textContent = words(err); } }
+  function card(item, { heading = item.name, reorder = null } = {}) {
+    const name = el('b', { class: 'link-name' }, heading);
+    const address = reorder ? el('span', { class: 'link-url' }, item.url)
+      : el('p', { class: 'muted' }, item.url || tr("Общее подключение"));
+    const state = item.enabled ? tr("Включено") : tr("Выключено");
+    const manual = admin && item.dialog_default === false ? el('p', { class: 'muted small mcp-manual' }, tr("В диалог — вручную")) : null;
+    const actions = item.shared && !admin ? null : el('div', { class: 'row' },
+        button(tr("Модели"), { class: 'btn mcp-models' }, () => mcpModelsDialog(host, item, admin)),
+        button(tr("Изменить"), { class: 'btn mcp-edit' }, () => run(async () => edit(await api('GET', `${base}/${item.id}`)))),
+        button(tr("Проверить"), { class: 'btn' }, event => run(async () => {
+          const control = event.currentTarget; control.disabled = true;
+          try { const { tools } = await api('POST', `${base}/${item.id}/check`); note.textContent = tr("Подключено, инструментов: {0}", tools.length); }
+          finally { control.disabled = false; }
+        })), admin ? button(tr("Доступ"), { class: 'btn mcp-access' }, () => mcpAccessDialog(host, item, note)) : null,
+        button(tr("Удалить"), { class: 'btn' }, () => {
+          const remove = button(tr("Удалить"), { class: 'btn btn-danger' });
+          const dialog = openDialog(host, { id: 'mcp-remove', title: tr("Удалить подключение MCP?"), body: [el('p', {}, item.name)], actions: [remove] });
+          remove.addEventListener('click', () => run(async () => {
+            remove.disabled = true;
+            try { await api('DELETE', `${base}/${item.id}`); dialog.close(); await reload(); }
+            finally { remove.disabled = false; }
+          }));
+        }));
+    return reorder ? el('li', { class: 'link', 'data-mcp-id': item.id }, el('div', { class: 'link-head' },
+      el('div', { class: 'link-main' }, name, item.url ? address : null, el('span', { class: 'link-hint' }, state)), reorder), actions)
+      : el('div', { class: 'block', 'data-mcp-id': item.id }, name, address, el('p', {}, state), manual, actions);
+  }
+  function loadFiles(list, items) {
+    // файлы пользователя — только у серверов, объявивших `studio/user-files` (каталог не падает от сбоя сервера)
+    if (!admin && items.some(item => item.enabled)) {
+      const cards = new Map([...list.querySelectorAll('[data-mcp-id]')].map(card => [card.dataset.mcpId, card]));
+      api('GET', '/api/mcp/catalog').then(({ items: found }) => {
+        for (const server of found) if (server.contracts?.user_files) {
+          const block = cards.get(String(server.id));
+          if (block?.parentElement === list) block.append(userFilesBlock(server));
+        }
+      }, () => {});
+    }
+  }
+  function edit(item) {
+    editor(host, item, { shared: admin, save: async (name, value, enabled) => {
+      const { type, ...fields } = value;
+      await api(item ? 'PUT' : 'POST', item ? `${base}/${item.id}` : base, { ...fields, name, enabled }); await reload();
+    } });
+  }
+  return { card, loadFiles, run, load: () => api('GET', base), add: () => edit(null) };
+}
+
+export function chatMcpBlock({ admin = false } = {}) {
   const list = el('div', { id: 'mcp-servers' }), note = el('p', { class: 'status', 'aria-live': 'polite' });
   const root = el('section', { class: 'block', id: admin ? 'admin-shared-mcp' : 'chat-mcp-settings' },
     el('h2', {}, admin ? tr("Общие подключения MCP") : 'MCP'), el('p', { class: 'muted' }, admin
@@ -337,48 +387,15 @@ export function chatMcpBlock({ admin = false } = {}) {
       : tr("Подключения для чата и других разделов Studio. Поддерживаемые инструменты появятся в своих разделах. Адрес должен разрешить администратор Studio.")),
     el('p', { class: 'muted small' }, tr("Модели в меню чата появляются у MCP, которые умеют отдавать каталог и отвечать выбранной моделью.")),
     list, note);
-  async function run(action) { try { await action(); } catch (err) { note.textContent = words(err); } }
+  const { card, loadFiles, run, load, add } = mcpConnectionSettings(root, note, reload, { admin });
   async function reload() {
-    const { items } = await api('GET', base);
+    const { items } = await load();
     if (!root.isConnected) return;
-    list.replaceChildren(...items.map(item => el('div', { class: 'block', 'data-mcp-id': item.id },
-      el('b', {}, item.name), item.url ? el('p', { class: 'muted' }, item.url) : el('p', { class: 'muted' }, tr("Общее подключение")),
-      el('p', {}, item.enabled ? tr("Включено") : tr("Выключено")),
-      admin && item.dialog_default === false ? el('p', { class: 'muted small mcp-manual' }, tr("В диалог — вручную")) : null, item.shared && !admin ? null : el('div', { class: 'row' },
-        button(tr("Модели"), { class: 'btn mcp-models' }, () => mcpModelsDialog(root, item, admin)),
-        button(tr("Изменить"), { class: 'btn' }, () => run(async () => edit(await api('GET', `${base}/${item.id}`)))),
-        button(tr("Проверить"), { class: 'btn' }, event => run(async () => {
-          const control = event.currentTarget; control.disabled = true;
-          try { const { tools } = await api('POST', `${base}/${item.id}/check`); note.textContent = tr("Подключено, инструментов: {0}", tools.length); }
-          finally { control.disabled = false; }
-        })), admin ? button(tr("Доступ"), { class: 'btn mcp-access' }, () => mcpAccessDialog(root, item, note)) : null,
-        button(tr("Удалить"), { class: 'btn' }, () => {
-          const remove = button(tr("Удалить"), { class: 'btn btn-danger' });
-          const dialog = openDialog(root, { id: 'mcp-remove', title: tr("Удалить подключение MCP?"), body: [el('p', {}, item.name)], actions: [remove] });
-          remove.addEventListener('click', () => run(async () => {
-            remove.disabled = true;
-            try { await api('DELETE', `${base}/${item.id}`); dialog.close(); await reload(); }
-            finally { remove.disabled = false; }
-          }));
-        })))));
+    list.replaceChildren(...items.map(item => card(item)));
     if (!items.length) list.append(el('p', { class: 'muted' }, tr("Подключений MCP пока нет")));
-    // файлы пользователя — только у серверов, объявивших `studio/user-files` (каталог не падает от сбоя сервера)
-    if (!admin && items.some(item => item.enabled)) {
-      api('GET', '/api/mcp/catalog').then(({ items: found }) => {
-        for (const server of found) if (server.contracts?.user_files) {
-          const block = list.querySelector(`[data-mcp-id="${server.id}"]`);
-          if (block && !block.querySelector('.mcp-user-files')) block.append(userFilesBlock(server));
-        }
-      }, () => {});
-    }
+    loadFiles(list, items);
   }
-  function edit(item) {
-    editor(root, item, { shared: admin, save: async (name, value, enabled) => {
-      const { type, ...fields } = value;
-      await api(item ? 'PUT' : 'POST', item ? `${base}/${item.id}` : base, { ...fields, name, enabled }); await reload();
-    } });
-  }
-  root.append(button(tr("Добавить MCP"), { class: 'btn', id: 'mcp-add' }, () => edit(null)));
+  root.append(button(tr("Добавить MCP"), { class: 'btn', id: 'mcp-add' }, add));
   queueMicrotask(() => run(reload));
   return root;
 }

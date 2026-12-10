@@ -6,7 +6,7 @@ import { language, locale, message, tr } from './i18n.js';
  * учётки, шрифт, масштаб, плотность и нижняя панель этого устройства, часовой пояс — appearance.js),
  * «Навыки» (библиотека навыков учётки и кнопки пустого чата «Агентов» — skills.js), «Защита» (пароль, блокировка и PIN, ключи устройства; сессии, доступы и ссылки, аварийный выход и журнал безопасности —
  * account-security.js), «Уведомления» (push, ntfy), «Данные» (хранилище, выгрузка, удаление истории),
- * «Порядок подключений» (группы API и MCP в меню моделей), «Ввод и интернет» (голосовой ввод, ключ Exa).
+ * «Подключения API и MCP» (карточки и порядок групп в меню моделей), «Ввод и интернет» (голосовой ввод, ключ Exa).
  * Прежние адреса (`other` — «Прочее», `dictation`) ведут
  * на новые (OLD_IDS). Справа — выбранный раздел: его
  * подключения карточками (имя, адрес, хвост ключа, «Модели», меню «⋯»: изменить, профиль (в «Чате»,
@@ -52,10 +52,10 @@ import { check, passportBlock, probe, PROBE_WARNING } from './passport.js';
 import { agentDownload, button, el, field, openDialog, plural, showError, words } from './ui.js';
 import { icon } from './icons.js';
 import { pageVersion } from './stale.js';
-import { apiModelOptions, modelLabel, orderSourceGroups, sourceGroup } from './models.js';
+import { apiModelOptions, modelLabel, orderModels, orderSourceGroups, sourceGroup } from './models.js';
 import { editModelOptions } from './model-options.js';
 import { deviceZone, offsetOf } from './timezone-offer.js';
-import { chatMcpBlock, agentMcpBlock } from './mcp-settings.js';
+import { chatMcpBlock, agentMcpBlock, mcpConnectionSettings } from './mcp-settings.js';
 import { rolesBlock } from './roles.js';
 import { skillsBlock } from './skills.js';
 import { knowledgeBlock } from './knowledge.js';
@@ -163,13 +163,16 @@ function enginePriorityBlock(defaults) {
     el('p', { class: 'muted small' }, tr("Порядок кнопок нового чата. Для автоматического создания чата выбирается первый доступный агент. Сохраняется для всех ваших устройств.")), rows, save, note);
 }
 
-function modelSourceOrderBlock(title) {
-  const list = el('ol', { class: 'model-source-list' });
+function modelSourceOrderBlock(title, updateSettings) {
+  const list = el('ol', { class: 'links' });
   const note = status('model-source-order-status');
-  let groups = [], saving = false;
+  const block = el('section', { class: 'block', id: 'model-source-order' }, el('h2', {}, title),
+    el('p', { class: 'muted small' }, tr("Переместите карточки и сохраните порядок для меню выбора модели.")), list);
+  const mcp = mcpConnectionSettings(block, note, reload);
+  let groups = [], saving = false, dragged = null, loadId = 0;
   const save = button(tr("Сохранить"), { class: 'btn btn-accent', id: 'model-source-order-save', hidden: true }, async () => {
     saving = true;
-    paint();
+    syncControls();
     try {
       const { model_source_order } = await api('PATCH', '/api/me', { model_source_order: groups.map(group => group.key) });
       me.model_source_order = model_source_order;
@@ -179,38 +182,105 @@ function modelSourceOrderBlock(title) {
       say(note, words(err), 'error');
     } finally {
       saving = false;
-      paint();
+      syncControls();
     }
   });
-  function move(index, target) {
-    [groups[index], groups[target]] = [groups[target], groups[index]];
+  function move(group, target) {
+    const index = groups.indexOf(group);
+    if (saving || index < 0 || target < 0 || target >= groups.length || target === index) return;
+    const anchor = groups[target].node;
+    list.insertBefore(group.node, index < target ? anchor.nextSibling : anchor);
+    groups.splice(index, 1);
+    groups.splice(target, 0, group);
     save.hidden = false;
     say(note, '');
-    paint();
-    const row = list.children[target];
-    const direction = target < index ? '.source-up' : '.source-down';
-    (row.querySelector(`${direction}:enabled`) || row.querySelector('button:enabled'))?.focus();
+    syncControls();
   }
-  function paint() {
+  function syncControls() {
     save.disabled = saving;
-    list.replaceChildren(...groups.map(({ title }, index) => el('li', { class: 'row' },
-      el('span', {}, title),
-      el('div', { class: 'row' },
-        button(tr("Выше"), { class: 'btn btn-sm source-up', disabled: saving || index === 0,
-          'aria-label': `${tr("Выше")} · ${title}` }, () => move(index, index - 1)),
-        button(tr("Ниже"), { class: 'btn btn-sm source-down', disabled: saving || index === groups.length - 1,
-          'aria-label': `${tr("Ниже")} · ${title}` }, () => move(index, index + 1))))));
+    groups.forEach(({ up, down, handle }, index) => {
+      up.disabled = saving || index === 0;
+      down.disabled = saving || index === groups.length - 1;
+      handle.hidden = groups.length < 2;
+      handle.draggable = !saving && !handle.hidden;
+    });
   }
-  say(note, tr("Загружаю…"));
-  Promise.all([api('GET', '/api/connections'), api('GET', '/api/mcp')]).then(([direct, mcp]) => {
-    groups = orderSourceGroups([['API', direct.items], ['MCP', mcp.items]].flatMap(([type, items]) =>
-      items.filter(item => item.enabled !== false).map(item => sourceGroup(type, item))));
+  function clearDrag() {
+    dragged?.node.classList.remove('source-dragging');
+    dragged = null;
+    list.querySelector('.source-drop')?.classList.remove('source-drop');
+  }
+  function makeCard(group) {
+    const moveBy = step => {
+      move(group, groups.indexOf(group) + step);
+      const { up, down } = group;
+      const primary = step < 0 ? up : down;
+      (primary.disabled ? (step < 0 ? down : up) : primary).focus();
+    };
+    const moveButton = (label, cls, step) => button(label, { class: `btn btn-sm ${cls}`,
+      'aria-label': `${label} · ${group.title}` }, () => moveBy(step));
+    group.up = moveButton(tr("Выше"), 'source-up', -1);
+    group.down = moveButton(tr("Ниже"), 'source-down', 1);
+    group.handle = el('span', { class: 'source-grip', title: tr("Перетащить подключение"), 'aria-hidden': 'true' }, icon('sort'));
+    const reorder = el('div', { class: 'link-buttons' }, group.handle, group.up, group.down);
+    const card = group.type === 'API' ? apiCard(group, reorder) : mcp.card(group.item, { heading: group.title, reorder });
+    group.handle.addEventListener('dragstart', event => {
+      if (!group.handle.draggable) { event.preventDefault(); return; }
+      dragged = group;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('application/x-studio-connection', group.key);
+      event.dataTransfer.setDragImage(card, 18, 18);
+      card.classList.add('source-dragging');
+    });
+    group.handle.addEventListener('dragend', clearDrag);
+    card.addEventListener('dragover', event => {
+      if (!dragged || dragged === group || saving) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      card.classList.add('source-drop');
+    });
+    card.addEventListener('dragleave', event => {
+      if (!card.contains(event.relatedTarget)) card.classList.remove('source-drop');
+    });
+    card.addEventListener('drop', event => {
+      if (!dragged) return;
+      event.preventDefault();
+      const source = dragged;
+      clearDrag();
+      move(source, groups.indexOf(group));
+    });
+    return card;
+  }
+  function apiCard({ item, title }, reorder) {
+    const sections = item.sections.map(id => el('a', { class: 'btn btn-sm', href: `#/settings/${id === 'dictation' ? 'input' : id}` },
+      sectionName(id)));
+    const edit = item.shared ? null : button(tr("Изменить"), { class: 'btn btn-sm link-edit' }, () =>
+      editConnection(block, '/api/connections', item, () => mcp.run(async () => {
+        await updateSettings();
+        await reload();
+      })));
+    return el('li', { class: 'link', 'data-conn': String(item.id) },
+      el('div', { class: 'link-head' }, el('div', { class: 'link-main' }, el('b', { class: 'link-name' }, title),
+        item.base_url ? el('span', { class: 'link-url' }, item.base_url) : null), reorder),
+      edit || sections.length ? el('div', { class: 'link-buttons' }, edit, ...sections) : null);
+  }
+  async function reload() {
+    const id = ++loadId;
+    const [direct, servers] = await Promise.all([api('GET', '/api/connections'), mcp.load()]);
+    if (id !== loadId || !block.isConnected) return;
+    const draft = save.hidden ? undefined : groups.map(group => group.key);
+    clearDrag();
+    groups = orderSourceGroups([['API', direct.items], ['MCP', servers.items]].flatMap(([type, items]) =>
+      items.map(item => ({ ...sourceGroup(type, item), type, item }))), draft);
+    list.replaceChildren(...groups.map(group => { group.node = makeCard(group); return group.node; }));
     say(note, groups.length ? '' : tr("Нет доступных подключений API и MCP."));
-    paint();
-  }).catch(err => say(note, words(err), 'error'));
-  return el('section', { class: 'block', id: 'model-source-order' }, el('h2', {}, title),
-    el('p', { class: 'muted small' }, tr("Этот порядок групп API и MCP используется в меню выбора модели на всех ваших устройствах.")),
-    list, save, note);
+    syncControls();
+    mcp.loadFiles(list, servers.items);
+  }
+  block.append(save, note);
+  say(note, tr("Загружаю…"));
+  mcp.run(reload);
+  return block;
 }
 
 function codeDefaultsBlock(agents = () => api('GET', '/api/agents')) {
@@ -1525,7 +1595,7 @@ const PERSONAL = new Set(['code', 'model-sources', 'appearance', 'skills', 'secu
 export function settingsView(host, { sections: base, connections: connBase, section = null, hash = false,
   other = false, direct = false, voices = false, onChange = null, shared = false, access = null, profiles = false }) {
   const names = { ...SECTION_NAMES, cleaner: tr("Очистка данных · Cleaner"), code: NAMES.code, appearance: tr("Оформление"),
-    'model-sources': tr("Порядок подключений"),
+    'model-sources': tr("Подключения API и MCP"),
     skills: tr("Навыки"), security: tr("Защита"), notifications: tr("Уведомления"), data: tr("Данные"), smtp: 'SMTP',
     https: tr("Домен и HTTPS"), input: other ? tr("Ввод и интернет") : tr("Голосовой ввод") };
   // панель администратора (other = false): разделы без «Агентов» и Cleaner, из «Учётки» — только голосовой ввод
@@ -1584,7 +1654,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     const results = el('div', { class: 'settings-results' });
     const aliases = { speech: 'озвучить озвучка голос speak speech synthesis voice text to speech',
       transcribe: 'расшифровать расшифровка запись transcribe recording transcription',
-      'model-sources': 'api mcp модели models источники sources',
+      'model-sources': 'порядок order модели models источники sources',
       appearance: 'цвет акцент color colour accent', chat: 'чаты chats', input: 'диктовка dictation',
       security: 'прочее other' };
     nav.prepend(search, results);
@@ -1775,7 +1845,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     const names = [...link.models, ...offer.filter((m) => !link.models.includes(m))];
     const label = (m) => link.model_options?.[m]?.label || link.model_labels?.[m] || modelLabel(m);
     const box = el('ul', { class: 'models' });
-    for (const m of names) {
+    for (const m of orderModels(names, label)) {
       const checked = link.models.includes(m);
       const check = el('input', { type: 'checkbox', class: 'model-check', value: m, checked });
       const radio = el('input', { type: 'radio', class: 'model-default', name: `default-${s.id}`, value: m,
@@ -1989,7 +2059,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
       return;
     }
     if (shown === 'model-sources') {
-      group(shown, modelSourceOrderBlock(names[shown]));
+      group(shown, modelSourceOrderBlock(names[shown], changed));
       return;
     }
     if (shown === 'skills') {

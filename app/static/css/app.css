@@ -959,8 +959,13 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 @media (hover: hover) { .settings-nav a:hover { background: var(--surface-2); } }
 .settings-nav a[aria-current="page"] { background: var(--surface-1); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
 .settings-pane, .settings-panel { min-width: 0; display: flex; flex-direction: column; gap: var(--space-7); }
-.model-source-list { padding: 0; list-style: none; }
-.model-source-list li > span { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+#model-source-order .link-name { overflow-wrap: anywhere; }
+.source-grip { display: grid; place-items: center; padding: 0 var(--space-3); color: var(--text-2); }
+.source-grip[draggable="true"] { cursor: grab; }
+.source-grip svg { width: 18px; height: 18px; }
+.source-dragging { opacity: .6; }
+.source-drop { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (pointer: coarse) { .source-grip { display: none; } }
 .settings-back { display: none; }
 .links { list-style: none; margin: 0 0 var(--space-6); padding: 0; display: flex; flex-direction: column; gap: var(--space-5); }
 .link { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-5) var(--space-6); background: var(--surface-0);

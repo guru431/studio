@@ -761,7 +761,7 @@ def test_settings_menu_and_old_profile_route(browser, live, width):
     assert v["studioVersion"] == f"Studio {release.VERSION}"
     assert v["nav"] == [["chat", "Проекты"], ["generation", "Генерация"], ["recognition", "Распознавание"],
                         ["translate", "Перевод"], ["cleaner", "Очистка данных · Cleaner"], ["code", "Агенты"],
-                        ["model-sources", "Порядок подключений"], ["appearance", "Оформление"], ["skills", "Навыки"],
+                        ["model-sources", "Подключения API и MCP"], ["appearance", "Оформление"], ["skills", "Навыки"],
                         ["security", "Защита"],
                         ["notifications", "Уведомления"], ["data", "Данные"], ["input", "Ввод и интернет"]]
     assert v["records"] == "Звук" and v["scans"] == "Сканы"
@@ -4520,7 +4520,7 @@ def test_chat_chip_lists_only_checked_models_grouped_by_connection(browser, live
         ("eval", "models", "[...document.querySelectorAll('.model-option')].map(o => o.dataset.model)"),
         ("eval", "groups", "[...document.querySelectorAll('.model-group-name')].map(e => e.textContent)")])
     assert not r.get("failed"), r
-    assert r["values"]["models"] == ["local-gemma-abl", "gemma4-abl"]
+    assert r["values"]["models"] == ["gemma4-abl", "local-gemma-abl"]
     assert r["values"]["groups"] == ["API (личное): Шлюз"]
     assert not problems(r), problems(r)
 

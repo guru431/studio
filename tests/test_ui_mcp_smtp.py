@@ -324,7 +324,7 @@ def test_mcp_and_smtp_settings_forms_save_without_showing_password(browser, live
         ('type', '#mcp-token', 'private-token'), ('type', '#mcp-headers', 'X-Api-Key=private-key'), ('click', '#mcp-save'),
         ('wait', "!document.querySelector('#mcp-editor') && document.querySelector('#mcp-servers [data-mcp-id]')"),
         # Значение заголовка, как и токен, обратно не показывается; маска при сохранении оставляет прежнее.
-        ('click', '#mcp-servers [data-mcp-id] .row button'), ('wait', "document.querySelector('#mcp-headers')"),
+        ('click', '#mcp-servers [data-mcp-id] .mcp-edit'), ('wait', "document.querySelector('#mcp-headers')"),
         ('eval', 'headers', "document.querySelector('#mcp-headers').value"),
         ('click', '#mcp-save'), ('wait', "!document.querySelector('#mcp-editor')"),
         ('eval', 'mcpFits', NO_OVERFLOW),
