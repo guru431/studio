@@ -256,10 +256,10 @@
   },
   "page_errors": [],
   "bridge": {
-    "root": "C:/work/projects",
+    "root": "<projects>",
     "samples": [
       {
-        "project": "studio",
+        "project": "project-001",
         "round": 1,
         "ms": 1016.39,
         "git_commands": 6,
@@ -268,7 +268,7 @@
         "remote_count": 1
       },
       {
-        "project": "appshelf",
+        "project": "project-002",
         "round": 1,
         "ms": 1637.25,
         "git_commands": 7,
@@ -277,7 +277,7 @@
         "remote_count": 2
       },
       {
-        "project": "cleaner",
+        "project": "project-003",
         "round": 1,
         "ms": 968.29,
         "git_commands": 6,
@@ -286,7 +286,7 @@
         "remote_count": 1
       },
       {
-        "project": "llm_routers",
+        "project": "project-004",
         "round": 1,
         "ms": 1040.95,
         "git_commands": 6,
@@ -295,7 +295,7 @@
         "remote_count": 1
       },
       {
-        "project": "claude-bundle",
+        "project": "project-005",
         "round": 1,
         "ms": 1930.07,
         "git_commands": 7,
@@ -304,7 +304,7 @@
         "remote_count": 2
       },
       {
-        "project": "local-config",
+        "project": "project-006",
         "round": 1,
         "ms": 1118.81,
         "git_commands": 6,
@@ -313,7 +313,7 @@
         "remote_count": 1
       },
       {
-        "project": "studio",
+        "project": "project-001",
         "round": 2,
         "ms": 1226.33,
         "git_commands": 6,
@@ -322,7 +322,7 @@
         "remote_count": 1
       },
       {
-        "project": "appshelf",
+        "project": "project-002",
         "round": 2,
         "ms": 2131.54,
         "git_commands": 7,
@@ -331,7 +331,7 @@
         "remote_count": 2
       },
       {
-        "project": "cleaner",
+        "project": "project-003",
         "round": 2,
         "ms": 1035.31,
         "git_commands": 6,
@@ -340,7 +340,7 @@
         "remote_count": 1
       },
       {
-        "project": "llm_routers",
+        "project": "project-004",
         "round": 2,
         "ms": 1453.17,
         "git_commands": 6,
@@ -349,7 +349,7 @@
         "remote_count": 1
       },
       {
-        "project": "claude-bundle",
+        "project": "project-005",
         "round": 2,
         "ms": 2234.98,
         "git_commands": 7,
@@ -358,7 +358,7 @@
         "remote_count": 2
       },
       {
-        "project": "local-config",
+        "project": "project-006",
         "round": 2,
         "ms": 1181.59,
         "git_commands": 6,
@@ -463,37 +463,37 @@
     ],
     "claude_session_lists": [
       {
-        "project": "studio",
+        "project": "project-001",
         "round": 1,
         "count": 31,
         "ms": 76.93
       },
       {
-        "project": "studio",
+        "project": "project-001",
         "round": 2,
         "count": 31,
         "ms": 67.66
       },
       {
-        "project": "appshelf",
+        "project": "project-002",
         "round": 1,
         "count": 25,
         "ms": 61.16
       },
       {
-        "project": "appshelf",
+        "project": "project-002",
         "round": 2,
         "count": 25,
         "ms": 59.77
       },
       {
-        "project": "llm_routers",
+        "project": "project-004",
         "round": 1,
         "count": 62,
         "ms": 146.08
       },
       {
-        "project": "llm_routers",
+        "project": "project-004",
         "round": 2,
         "count": 62,
         "ms": 115.98
@@ -505,241 +505,241 @@
     "workers": 4,
     "items": [
       {
-        "name": "_other_ai",
+        "name": "project-007",
         "ms": 99.27,
         "git": "not_git",
         "github_state": null
       },
       {
-        "name": "_head",
+        "name": "project-008",
         "ms": 506.38,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "local-config",
+        "name": "project-006",
         "ms": 511.25,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "brands",
+        "name": "project-009",
         "ms": 418.43,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "cleaner",
+        "name": "project-003",
         "ms": 432.06,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "appshelf",
+        "name": "project-002",
         "ms": 1112.11,
         "git": "ok",
         "github_state": "current"
       },
       {
-        "name": "crm",
+        "name": "project-010",
         "ms": 342.12,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "digital_me",
+        "name": "project-011",
         "ms": 340.76,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "claude-code-telegram",
+        "name": "project-012",
         "ms": 947.93,
         "git": "ok",
         "github_state": "current"
       },
       {
-        "name": "claude-bundle",
+        "name": "project-005",
         "ms": 984.13,
         "git": "ok",
         "github_state": "current"
       },
       {
-        "name": "dogovor",
+        "name": "project-013",
         "ms": 396.51,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "egor",
+        "name": "project-014",
         "ms": 456.65,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "finance",
+        "name": "project-015",
         "ms": 453.19,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "ip_logger",
+        "name": "project-016",
         "ms": 444.16,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "linux",
+        "name": "project-017",
         "ms": 415.31,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "llm_routers",
+        "name": "project-004",
         "ms": 407.26,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "medical",
+        "name": "project-018",
         "ms": 412.72,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "monitoring",
+        "name": "project-019",
         "ms": 408.61,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "music",
+        "name": "project-020",
         "ms": 346.31,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "personal",
+        "name": "project-021",
         "ms": 357.79,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "network",
+        "name": "project-022",
         "ms": 374.9,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "photos",
+        "name": "project-023",
         "ms": 379.0,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "recruiter",
+        "name": "project-024",
         "ms": 384.03,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "sms_to_email",
+        "name": "project-025",
         "ms": 367.63,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "site",
+        "name": "project-026",
         "ms": 473.72,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "radio",
+        "name": "project-027",
         "ms": 910.19,
         "git": "ok",
         "github_state": "current"
       },
       {
-        "name": "studio",
+        "name": "project-001",
         "ms": 330.13,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "sub",
+        "name": "project-028",
         "ms": 342.35,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "teacher",
+        "name": "project-029",
         "ms": 318.11,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "translate",
+        "name": "project-030",
         "ms": 378.53,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "translator",
+        "name": "project-031",
         "ms": 380.88,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "travel",
+        "name": "project-032",
         "ms": 389.88,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "update_fix",
+        "name": "project-033",
         "ms": 308.59,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "vLLM",
+        "name": "project-034",
         "ms": 336.58,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "voice_to_clipboard",
+        "name": "project-035",
         "ms": 310.8,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "traymon",
+        "name": "project-036",
         "ms": 889.89,
         "git": "ok",
         "github_state": "current"
       },
       {
-        "name": "work_helper",
+        "name": "project-037",
         "ms": 310.08,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "work_phones",
+        "name": "project-038",
         "ms": 296.68,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "workflows",
+        "name": "project-039",
         "ms": 296.41,
         "git": "ok",
         "github_state": null
       },
       {
-        "name": "video",
+        "name": "project-040",
         "ms": 919.27,
         "git": "ok",
         "github_state": "current"

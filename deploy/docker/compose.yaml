@@ -94,9 +94,6 @@ services:
       STUDIO_MEDIA_WORKBENCH: /var/lib/studio-media
     volumes:
       - media-workbench:/var/lib/studio-media
-    security_opt:
-      - no-new-privileges:true
-      - seccomp:./chromium-seccomp.json
     mem_limit: 2g
     cpus: 4
     pids_limit: 128

@@ -51,6 +51,16 @@ def test_say_of_a_new_account_uses_the_first_service_voice(studio, monkeypatch):
     assert r.status_code == 409 and r.json()["detail"]["code"] == "voice" and len(seen) == 1
 
 
+def test_external_say_rejects_a_protected_dialog(studio, monkeypatch):
+    cid, seen = external_tts(studio, monkeypatch)
+    uid = state.DB.execute("SELECT user_id FROM connections WHERE id = ?", (cid,)).fetchone()[0]
+    state.DB.execute("INSERT INTO chats(id, user_id, title, created, updated, protected_used)"
+                     " VALUES ('protected-chat', ?, 'Protected', 0, 0, 1)", (uid,))
+    r = studio.c.post("/api/speech/say", json={"chat_id": "protected-chat", "text": "Phrase"})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "protected"
+    assert seen == []
+
+
 def test_page_service_voices_match_the_server():
     """Подсказка голоса сервиса на странице (speech.js `SERVICE_VOICES`) — тот же список, что умолчание сервера."""
     import re

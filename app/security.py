@@ -8,6 +8,8 @@ from cryptography.fernet import Fernet
 
 import state
 
+DERIVATION_SEED_KEY = "data_derivation_seed"
+
 PASSWORD_MIN = 8
 PASSWORD_MAX = 1024
 _N, _R, _P, _DKLEN = 16384, 8, 1, 32
@@ -44,6 +46,12 @@ def encrypt(text: str) -> bytes:
 
 def decrypt(blob: bytes) -> str:
     return Fernet(state.CFG.data_key).decrypt(blob).decode("utf-8")
+
+
+def derivation_seed() -> str:
+    """Keep durable identifiers and HMACs independent of later encryption-key rotations."""
+    row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (DERIVATION_SEED_KEY,)).fetchone()
+    return decrypt(row[0]) if row is not None else state.CFG.data_key
 
 
 def new_token() -> str:

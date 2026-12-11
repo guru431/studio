@@ -82,6 +82,7 @@ class FileDiff(BaseModel):
 
 class Auto(BaseModel):
     auto: StrictBool
+    review: StrictBool | None = None
 
 
 def _json(value):
@@ -162,6 +163,8 @@ def _listing(aid, pid):
         return {"copy": None, "items": [], "exclude": [], "pending": bool(mirror_groups.unlocated(aid))}
     result = {"copy": mine["id"], "pending": mine["root"] is None, "auto": bool(mine["auto"]),
               "items": [_item(mine, row) for row in mirror_groups.members(mine["grp"]) if row["id"] != mine["id"]]}
+    if mine["review_after_turn"]:
+        result["review"] = True
     try:
         result["exclude"] = mirror_groups.exclusions(mine["grp"])
     except InvalidToken:
@@ -607,7 +610,7 @@ class _Comparison(NamedTuple):
     source_platform: str | None
 
 
-async def _compare(request, mine, other, background=False):
+async def _compare(request, mine, other, background=False, *, automatic=False):
     """Сверка пары «текущая копия `mine` → другая копия `other`»."""
     aid, pid = mine["agent"], mine["project"]
     other, location = await _address(request, other, background)
@@ -617,7 +620,9 @@ async def _compare(request, mine, other, background=False):
     to = {"root": other["root"], "name": location["name"]}
     exclude = _exclude(mine["grp"], (aid, destination))
     pair = mirror_groups.pair(mine["id"], other["id"])
-    held = mirror_groups.held_blobs(mine["id"])  # разбор — в потоке сравнения
+    # Прошлый хеш не отличает отставшую копию от намеренного отката. Это допустимая подсказка только в ручном
+    # плане, который владелец видит до записи. После хода сравниваем с последним состоянием именно этой пары.
+    held = None if automatic else mirror_groups.held_blobs(mine["id"])
     source, target = await asyncio.gather(
         _listed(request, aid, "mirror_scan", project=pid, background=background, **exclude, **_reasons(aid)),
         _listed(request, destination, "mirror_destination", background=background, **to, **exclude,
@@ -637,7 +642,7 @@ async def _compare(request, mine, other, background=False):
         current = _entries(target, missing=True, reasons=reasons)
         updates, remove, changes, conflicts, skipped = _plan(entries, current, pair.state_y,
                                                              windows=platform == "win32",
-                                                             held=mirror_groups.held_from(held))
+                                                             held=mirror_groups.held_from(held) if held is not None else None)
         marker = pair.mark if pair.state_y is not None and (updates or remove) else None
         token = _digest([mine["id"], other["id"], pair.synced, marker, entries, current])
         result = {"plan": token, "exists": current is not None, "project": project,
@@ -982,10 +987,11 @@ def after_turn(request: Request, aid: int, pid: str, place: str, *, expired=Fals
     `auto` сравнивается с каждой другой копией группы той же сессией, что начала ход, фоном и без открытой страницы
     (как ручная передача: блокировка экрана не мешает; выход, отключение учётки и отзыв компьютера — обрывают).
     Просьбы мостам — фоновые (`X-Studio-Passive`): срок PIN не продлевают. Применяется только план без локальных
-    изменений копии, без удалений и не в отсутствующую копию; иначе — ход `differs` и push вида `service`. Копия,
+    изменений копии относительно последней синхронизации пары, без удалений и не в отсутствующую копию;
+    иначе — ход `differs` и push вида `service`. Копия,
     в которую уже идёт передача, пропускается."""
     mine = mirror_groups.find(aid, pid)
-    if mine is None or not mine["auto"]:
+    if mine is None or not (mine["auto"] or mine["review_after_turn"]):
         return
     try:
         project_access.owner(request, aid)
@@ -1020,7 +1026,7 @@ async def _auto(request, mine, other, progress, place):
             raise _gone()
         # закрылся за долгий ход (простой) компьютер без PIN — открыть именно его, и при запертой студии
         comparison = await code.open_without_pin(request, source, lambda: code.open_without_pin(
-            request, agent, lambda: _compare(request, mine, other, background=True), while_locked=True),
+            request, agent, lambda: _compare(request, mine, other, background=True, automatic=True), while_locked=True),
             while_locked=True)
     except HTTPException as error:
         progress.update(state="failed", error=error.detail)
@@ -1032,7 +1038,18 @@ async def _auto(request, mine, other, progress, place):
         _release(destination)
         return
     plan = comparison.result
-    if plan["conflicts"] or plan["deletions"] or not plan["exists"]:
+    source_copy = mirror_groups.get(mine["id"])
+    if source_copy is None or not (source_copy["auto"] or source_copy["review_after_turn"]):
+        progress.update(state="done")
+        _release(destination)
+        return
+    review = bool(mine["review_after_turn"] or source_copy["review_after_turn"])
+    differs = comparison.updates or comparison.remove or not plan["exists"]
+    if review and not differs:
+        progress.update(state="reviewed")
+        _release(destination)
+        return
+    if review or plan["conflicts"] or plan["deletions"] or not plan["exists"]:
         progress.update(state="differs")
         _release(destination)
         log.info("зеркало %d→%d: после хода есть различия", mine["id"], other["id"])
@@ -1105,7 +1122,7 @@ async def all_mirrors(request: Request):
                   "job": RESULTS.get((row["id"], peer["id"]))} for peer in groups[row["grp"]] if peer["id"] != row["id"]]
         items.append({"id": row["id"], "agent": row["agent"], "computer": row["computer"],
                       "online": row["agent"] in bridge.LINKS, "project": row["project"], **_place_of(row),
-                      "auto": bool(row["auto"]),
+                      "auto": bool(row["auto"]), "review": bool(row["review_after_turn"]),
                       "missing": known is not None and row["project"] is not None and row["project"] not in known,
                       "peers": peers})
     return {"items": items}
@@ -1116,8 +1133,14 @@ async def set_auto(cid: int, request: Request):
     """«Синхронизировать после хода» копии: после успешного хода в её проекте — в остальные копии группы."""
     body = await _body(request, Auto)
     row = _own_copy(request, cid)
-    state.DB.execute("UPDATE mirror_copies SET auto=? WHERE id=?", (int(body.auto), row["id"]))
-    return {"id": row["id"], "auto": body.auto}
+    if any(key[0] == cid and job["state"] == "running" for key, job in RESULTS.items()):
+        raise code._refuse(409, "busy", BUSY)
+    if body.auto and body.review:
+        raise code._refuse(422, "mirror", "выберите отправку или сверку после хода")
+    state.DB.execute("UPDATE mirror_copies SET auto=?, review_after_turn=? WHERE id=?",
+                     (int(body.auto), int(bool(body.review)), row["id"]))
+    result = {"id": row["id"], "auto": body.auto}
+    return result if body.review is None else result | {"review": body.review}
 
 
 @all_router.delete("/{cid}", status_code=204)

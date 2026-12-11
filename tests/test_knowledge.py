@@ -324,6 +324,30 @@ def test_chat_kb_block_and_tool(studio):
     assert uid != other
 
 
+def test_protected_dialog_search_uses_bm25_instead_of_external_vectors(studio, monkeypatch):
+    gateway(studio)
+    vector_cid = shared_source(studio)
+    make_user(studio, "protected-chat-owner")
+    signin(studio, "protected-chat-owner")
+    add_gateway(studio)
+    kb = base(studio)
+    upload(studio, kb, "один.txt", "Бирюза — цвет воды.")
+    upload(studio, kb, "два.txt", "Бирюза — минерал.")
+    settle(studio)
+    cid = new_chat(studio)
+    assert studio.c.put(f"/api/chats/{cid}/knowledge", json={"kb_ids": [kb]}).status_code == 200
+    is_external = knowledge.cleaner_route.is_external
+    monkeypatch.setattr(knowledge.cleaner_route, "is_external", lambda conn: conn.id == vector_cid or is_external(conn))
+    state.DB.execute("UPDATE chats SET protected_used = 1 WHERE id = ?", (cid,))
+    studio.embeds.clear()
+    studio.reranks.clear()
+    studio.gw.chat_script = [{"tool_calls": [call("knowledge_search", query="бирюза")]}, ["Готово."]]
+    assert sse(turn(studio, cid, "Бирюза"))[-1] == ("done", {"status": "done"})
+    automatic, tool = messages(studio, cid)[-1]["tools"]
+    assert automatic["found"] == tool["found"] == 2
+    assert studio.embeds == studio.reranks == []
+
+
 def small_model(studio, cid, gw, context_length):
     """Модель диалога `tiny` с пределом контекста из списка моделей подключения."""
     studio.c.put(f"/api/sections/chat/links/{gw}", json={"models": ["local-gemma-abl", "tiny"]})

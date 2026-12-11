@@ -16,7 +16,7 @@ import upstream
 from historical_schema import install_schema
 
 #: номер последнего шага схемы — точная проверка `db.VERSION`; перенумерация шага при слиянии меняет только его
-SCHEMA_VERSION = 99
+SCHEMA_VERSION = 102
 
 
 @pytest.fixture
@@ -1408,3 +1408,15 @@ def test_step_99_links_only_unambiguous_older_generations(migration_db):
     db.migrate(conn)
     assert dict(conn.execute("SELECT id, generation_origin FROM messages")) == {
         "a": None, "b": "a", "c": None, "d": None, "e": None}
+
+
+def test_step_100_preserves_existing_mcp_access_and_removes_review_with_server(migration_db):
+    conn = migration_db
+    install_schema(conn, 99)
+    sid = conn.execute("INSERT INTO mcp_servers(name, url, secret_enc)"
+                       " VALUES ('Shared', 'https://mcp.test', x'00')").lastrowid
+    db.migrate(conn)
+    assert conn.execute("SELECT default_new_tool_policy FROM mcp_servers WHERE id = ?", (sid,)).fetchone()[0] == "inherit"
+    conn.execute("INSERT INTO mcp_catalog_reviews(server_id) VALUES (?)", (sid,))
+    conn.execute("DELETE FROM mcp_servers WHERE id = ?", (sid,))
+    assert conn.execute("SELECT count(*) FROM mcp_catalog_reviews").fetchone()[0] == 0

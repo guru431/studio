@@ -15,7 +15,7 @@ import { MS_MAX, REJECTED, sessionTotal, usageBody, usageOf, usageRefused, withS
 import { placeSummary } from './chat-summary.js';
 import { chatSkills, humanText, skillMessage } from './chat-skills.js';
 import { noteParts, partNode, partsButton } from './chat-parts.js';
-import { mcpStateWords } from './mcp-sections.js';
+import { mcpStateWords, protectedSourceTag } from './mcp-sections.js';
 /* Раздел «Проекты» (#/chat?p=<проект> — последнее открытое, &history=1 — список, &new=1 — новый диалог,
  * #/chat/<id> — диалог): чип модели,
  * лента сообщений с markdown, поле ввода с вложениями.
@@ -926,9 +926,11 @@ function build(view, ctx) {
   const projectTools = el('div', { class: 'code-views project-actions' }, memoryButton,
     settingsButton, projectRole, accessButton, leaveButton,
     el('div', { class: 'project-mode-switch', role: 'group', 'aria-label': tr("Вид проекта") }, filesButton, chatButton));
+  const protectedTag = protectedSourceTag(tr("Облачные модели, Интернет, ссылки и экспорт недоступны"));
+  protectedTag.hidden = true;
   const head = el('header', { class: 'code-head' },
     el('div', { class: 'code-location' }, toggle,
-      el('div', { class: 'code-place' }, pin.node, projectLabel, projectSep, title.label)), title.note,
+      el('div', { class: 'code-place' }, pin.node, projectLabel, projectSep, title.label, protectedTag)), title.note,
     el('div', { class: 'code-project-tools', hidden: true }, projectTools));
   const tabsHost = el('div', { class: 'code-tabs-host' });
   const top = el('div', { class: 'code-top' }, head, pin.error, tabsHost);
@@ -1146,6 +1148,7 @@ function build(view, ctx) {
 
   function shareContext() {
     const current = chat?.chat.id === chatId ? chat.chat : null;
+    protectedTag.hidden = !current?.protected && !current?.model_protected;
     if (current?.protected) dropPreviews(root);     // сработал защищённый источник — окна HTML и SVG нет
     share.hidden = !current;
     find.button.hidden = !current;
@@ -2192,8 +2195,12 @@ function build(view, ctx) {
   /** Пункты меню моделей при открытии: отмеченные модели раздела «Чат» по подключениям. */
   function fillModels(close) {
     const now = chosen();
-    const shown = links.filter((l) => l.models.length);
-    if (!shown.length && !mcpModelServers.length) {
+    const restricted = !!chat?.chat.protected;
+    const shown = links.filter(({ models: ids, connection }) => ids.length && (!restricted ||
+      (connection.external === false && !connection.cleaner && !connection.routed)));
+    const sources = mcpModelServers.filter(server => !restricted || server.trusted);
+    if (!shown.length && !sources.length) {
+      if (restricted) return [[el('p', { class: 'muted small menu-note' }, tr("Нет внутренних моделей для этого диалога"))], []];
       return [[el('p', { class: 'muted small menu-note' }, tr("Нет отмеченных моделей — выберите в настройках раздела «Чат»"))], []];
     }
     const groups = shown.map(({ connection: conn, models: ids, model_labels: labels }) => {
@@ -2205,7 +2212,7 @@ function build(view, ctx) {
       return { ...sourceGroup('API', conn), options, attrs: { 'data-conn': String(conn.id) } };
     });
     if (!chat?.chat.routed && !chat?.chat.cleaner) {
-      for (const server of mcpModelServers) {
+      for (const server of sources) {
         const options = orderModels(server.models).map(id =>
           menuItem(modelLabel(id), { radio: true, checked: server.id === now.mcp_model_sid && id === now.model,
             attrs: { class: 'model-option', 'data-mcp': String(server.id), 'data-model': id },

@@ -1,5 +1,4 @@
-"""Пресеты раздела «Фото» (спека 2026-10-21-studio-photo-presets-compare-series, раздел 5): модель,
-формат, сила, seed и промпт под именем — в учётке (таблица `presets`), одни на всех её устройствах.
+"""Именованные пресеты «Фото» и «Медиа» хранятся в таблице `presets` отдельно для каждой учётки и раздела.
 
 Пресеты — настройки, а не история: «Удалить всю историю» их не трогает, удаление учётки уносит
 каскадом. То же имя — замена прежнего пресета (тот же id). Только свои: чужой id — 404. Роутер
@@ -49,44 +48,55 @@ def _out(row) -> dict:
     return {"id": row["id"], "name": row["name"], "params": json.loads(row["params"]), "created": row["created"]}
 
 
-@router.get("")
-async def list_presets(request: Request):
+def items(uid, section):
     rows = state.DB.execute("SELECT * FROM presets WHERE user_id = ? AND section = ? ORDER BY created DESC, id DESC",
-                            (request.state.user.id, SECTION))
-    return {"items": [_out(r) for r in rows]}
+                            (uid, section))
+    return [_out(r) for r in rows]
 
 
-@router.post("", status_code=201)
-async def save_preset(request: Request):
-    uid = request.state.user.id
-    try:
-        body = PresetIn.model_validate_json(await forms.read_body(request, BODY_MAX))
-    except ValidationError:
-        raise HTTPException(422, INPUT) from None
-    params, now = json.dumps(body.params.model_dump(), ensure_ascii=False), clock.NOW()
+def save(uid, section, name, values):
+    params, now = json.dumps(values, ensure_ascii=False), clock.NOW()
     # без await от проверки до записи: предел и замена по имени не гоняются с другой вкладкой
     row = state.DB.execute("SELECT id FROM presets WHERE user_id = ? AND section = ? AND name = ?",
-                           (uid, SECTION, body.name)).fetchone()
+                           (uid, section, name)).fetchone()
     if row is not None:
         preset_id = row["id"]
         state.DB.execute("UPDATE presets SET params = ?, created = ? WHERE id = ?", (params, now, preset_id))
     else:
         count = state.DB.execute("SELECT COUNT(*) FROM presets WHERE user_id = ? AND section = ?",
-                                 (uid, SECTION)).fetchone()[0]
+                                 (uid, section)).fetchone()[0]
         if count >= PRESETS_MAX:
             raise HTTPException(409, {"code": "presets",
                                       "message": f"не больше {PRESETS_MAX} пресетов — удалите ненужные"})
         preset_id = uuid.uuid4().hex
         state.DB.execute("INSERT INTO presets(id, user_id, section, name, params, created) VALUES (?, ?, ?, ?, ?, ?)",
-                         (preset_id, uid, SECTION, body.name, params, now))
+                         (preset_id, uid, section, name, params, now))
     log.info("пресет %s сохранён", preset_id[:8])
     return _out(state.DB.execute("SELECT * FROM presets WHERE id = ?", (preset_id,)).fetchone())
 
 
-@router.delete("/{preset_id}", status_code=204)
-async def delete_preset(preset_id: str, request: Request):
-    count = state.DB.execute("DELETE FROM presets WHERE id = ? AND user_id = ?",
-                             (preset_id, request.state.user.id)).rowcount
+def remove(uid, section, preset_id):
+    count = state.DB.execute("DELETE FROM presets WHERE id = ? AND user_id = ? AND section = ?",
+                             (preset_id, uid, section)).rowcount
     if not count:
         raise HTTPException(404, {"code": "gone", "message": "такого пресета нет"})
     return Response(status_code=204)
+
+
+@router.get("")
+async def list_presets(request: Request):
+    return {"items": items(request.state.user.id, SECTION)}
+
+
+@router.post("", status_code=201)
+async def save_preset(request: Request):
+    try:
+        body = PresetIn.model_validate_json(await forms.read_body(request, BODY_MAX))
+    except ValidationError:
+        raise HTTPException(422, INPUT) from None
+    return save(request.state.user.id, SECTION, body.name, body.params.model_dump())
+
+
+@router.delete("/{preset_id}", status_code=204)
+async def delete_preset(preset_id: str, request: Request):
+    return remove(request.state.user.id, SECTION, preset_id)

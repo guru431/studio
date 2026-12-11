@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import signal
 import struct
+import sys
 import tempfile
 
 import media_spool
@@ -80,10 +81,13 @@ async def render(data, suffix, binary):
     with tempfile.TemporaryDirectory(prefix="office-") as temp:
         directory = Path(temp)
         input_path, profile = await asyncio.to_thread(_stage, directory, data, suffix)
+        sandbox = str(Path(__file__).with_name("media_sandbox.py"))
         process = await asyncio.create_subprocess_exec(
-            "prlimit", f"--fsize={LIMIT}", "--", binary, "-env:UserInstallation=" + profile.as_uri(),
+            sys.executable, sandbox, temp, "--document", "/usr/bin/prlimit", f"--fsize={LIMIT}", "--",
+            binary, "-env:UserInstallation=" + profile.as_uri(),
             "--headless", "--norestore", "--convert-to", "pdf", "--outdir", str(directory), str(input_path),
             env={"PATH": os.defpath, "HOME": temp, "TMPDIR": temp, "LANG": "C.UTF-8"},
+            cwd=temp,
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
             start_new_session=True)
         try:

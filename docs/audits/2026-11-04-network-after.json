@@ -17,19 +17,19 @@
       ],
       "switches": [
         {
-          "project": "alpha",
+          "project": "project-001",
           "cached": false,
           "first_text_ms": 2559.6,
           "send_ready_ms": 2735.5
         },
         {
-          "project": "beta",
+          "project": "project-002",
           "cached": false,
           "first_text_ms": 458.3,
           "send_ready_ms": 631.0
         },
         {
-          "project": "alpha",
+          "project": "project-001",
           "cached": true,
           "first_text_ms": 209.5,
           "send_ready_ms": 417.1
@@ -112,19 +112,19 @@
       ],
       "switches": [
         {
-          "project": "alpha",
+          "project": "project-001",
           "cached": false,
           "first_text_ms": 4325.0,
           "send_ready_ms": 4852.7
         },
         {
-          "project": "beta",
+          "project": "project-002",
           "cached": false,
           "first_text_ms": 1039.2,
           "send_ready_ms": 1546.7
         },
         {
-          "project": "alpha",
+          "project": "project-001",
           "cached": true,
           "first_text_ms": 525.4,
           "send_ready_ms": 1112.9
@@ -207,19 +207,19 @@
       ],
       "switches": [
         {
-          "project": "alpha",
+          "project": "project-001",
           "cached": false,
           "first_text_ms": 9506.2,
           "send_ready_ms": 11183.2
         },
         {
-          "project": "beta",
+          "project": "project-002",
           "cached": false,
           "first_text_ms": 3657.1,
           "send_ready_ms": 5442.8
         },
         {
-          "project": "alpha",
+          "project": "project-001",
           "cached": true,
           "first_text_ms": 1780.4,
           "send_ready_ms": 3832.3

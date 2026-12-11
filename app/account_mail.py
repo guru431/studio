@@ -40,6 +40,7 @@ class Settings(BaseModel):
     password: str | None = Field(default=None, max_length=8192)
     sender: str = Field(max_length=320)
     connect_ip: str = Field(default="", max_length=64)
+    admin_password: str = Field(default="", max_length=1024)
 
 
 def _environment():
@@ -90,8 +91,8 @@ def _record_delivery(config, code: str) -> None:
         log.warning("account email: could not record delivery status")
 
 
-def save_settings(body):
-    config = body.model_dump()
+def prepare_settings(body: Settings) -> dict:
+    config = body.model_dump(exclude={"admin_password"})
     for key in ("host", "sender", "connect_ip"):
         config[key] = config[key].strip()
     if any(any(ord(c) < 32 or ord(c) == 127 for c in value) for value in config.values() if isinstance(value, str)):
@@ -107,8 +108,18 @@ def save_settings(body):
             raise ValueError()
     except ValueError:
         raise HTTPException(422, {"code": "smtp", "message": "Проверьте сервер SMTP, IP и адрес отправителя"}) from None
-    previous = settings()
-    if body.password is None:
+    return config
+
+
+def destination(config: dict) -> tuple:
+    return (config["host"].strip().lower(), config["port"], config.get("connect_ip", ""), config["tls"])
+
+
+def save_settings(config: dict, previous: dict):
+    if config["password"] is None:
+        if previous.get("password") and destination(config) != destination(previous):
+            raise HTTPException(422, {"code": "smtp_password", "message":
+                                      "Для другого адреса или режима TLS введите пароль SMTP заново или удалите его"})
         config["password"] = previous.get("password", "")
     state.DB.execute("INSERT INTO settings(key,value) VALUES('smtp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                      (security.encrypt(json.dumps(config)),))

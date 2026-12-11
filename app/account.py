@@ -102,7 +102,7 @@ async def delete_user_data(uid: int, *, allow_disabled: bool = False) -> int:
     keep_active_admin(uid)
     with operations.barrier(uid):
         state.DB.execute("UPDATE users SET disabled = 1 WHERE id = ?", (uid,))
-        auth.end_sessions(uid)
+        auth.forget_sessions(uid, auth.end_sessions(uid))
         email_accounts.revoke_invited_by(uid)
         await bridge.drop_user(uid)
         await owui.drop_user(uid)
@@ -137,14 +137,6 @@ def _session_digest(uid: int, sid: str) -> str:
     raise HTTPException(404, {"code": "not_found", "message": "такой сессии нет — она уже завершена"})
 
 
-def _forget(user_id: int, digests: list[str]) -> None:
-    """Завершённые сессии: потоки «Агентов» закрыть, мостам — снять открытый PIN, вызовы passkey — забыть."""
-    for digest in digests:
-        bridge.forget(user_id, digest, close_computers=True)
-        for key in [k for k in screenlock.CHALLENGES if k[0] == digest]:
-            del screenlock.CHALLENGES[key]
-
-
 @router.get("/sessions")
 async def list_sessions(request: Request):
     uid, current = request.state.user.id, request.state.digest
@@ -176,8 +168,7 @@ async def end_session(sid: str, request: Request):
     if sid == security_log.handle(current):
         raise HTTPException(409, {"code": "current", "message": "эту сессию закрывает «Выйти»"})
     digest = _session_digest(uid, sid)
-    state.DB.execute("DELETE FROM sessions WHERE digest = ? AND user_id = ?", (digest, uid))
-    _forget(uid, [digest])
+    auth.end_session(digest)
     security_log.record(uid, "session_end", detail=sid, digest=current, ip=auth.client_ip(request))
     log.info("пользователь %d: сессия завершена", uid)
     return Response(status_code=204)
@@ -186,9 +177,8 @@ async def end_session(sid: str, request: Request):
 @router.delete("/sessions")
 async def end_other_sessions(request: Request):
     uid, current = request.state.user.id, request.state.digest
-    digests = [row["digest"] for row in state.DB.execute(
-        "DELETE FROM sessions WHERE user_id = ? AND digest != ? RETURNING digest", (uid, current)).fetchall()]
-    _forget(uid, digests)
+    digests = auth.end_sessions(uid, keep_digest=current)
+    auth.forget_sessions(uid, digests)
     if digests:
         security_log.record(uid, "sessions_end", digest=current, ip=auth.client_ip(request))
         log.info("пользователь %d: завершено других сессий %d", uid, len(digests))
@@ -203,7 +193,6 @@ async def emergency(body: Emergency, request: Request):
     await auth.confirm_password(uid, body.password, "аварийный выход", digest=request.state.digest)
     security_log.record(uid, "emergency", detail="agents" if body.agents else None, digest=request.state.digest,
                         ip=auth.client_ip(request))
-    digests = [r["digest"] for r in state.DB.execute("SELECT digest FROM sessions WHERE user_id = ?", (uid,))]
     state.DB.execute("BEGIN")
     try:
         # выдачи проектов её компьютеров — всегда: украденная сессия могла выдать доступ своей учётке
@@ -212,9 +201,9 @@ async def emergency(body: Emergency, request: Request):
         chat_projects.revoke_all(uid)
         # и почтовые ссылки и коды (смена почты, восстановление, код входа): чужой, знающий пароль, мог их запросить;
         # и ссылки на файлы «Моих файлов» — уже открытый по ним файл закрывает проверка строки на каждом запросе
-        for table in ("chat_shares", "file_links", "push_subs", "ntfy_devices", "ntfy_settings", "email_tokens",
-                      "sessions"):
+        for table in ("chat_shares", "file_links", "push_subs", "ntfy_devices", "ntfy_settings", "email_tokens"):
             state.DB.execute(f"DELETE FROM {table} WHERE user_id = ?", (uid,))   # имена — из кода
+        digests = auth.end_sessions(uid)
         state.DB.execute("DELETE FROM chat_shares WHERE agent_id IN (SELECT id FROM agents WHERE user_id = ?)", (uid,))
         state.DB.execute("UPDATE users SET password_reset = NULL WHERE id = ?", (uid,))  # совет сброса исполнен
         revoked = state.DB.execute("DELETE FROM agents WHERE user_id = ? RETURNING id, name",
@@ -227,7 +216,7 @@ async def emergency(body: Emergency, request: Request):
     for agent in revoked:
         bridge.record(uid, agent["id"], agent["name"], "revoke", device="аварийный выход", ip=ip)
     project_access.wake(grants)
-    _forget(uid, digests)
+    auth.forget_sessions(uid, digests)
     for agent in revoked:
         await bridge.drop(agent["id"])
     log.info("пользователь %d: аварийный выход, сессий %d, компьютеров %d, выдач проектов %d",
@@ -378,7 +367,9 @@ async def share_link(share_id: str, request: Request):
         token = security.decrypt(row["token_enc"])
     except InvalidToken:
         raise HTTPException(409, {"code": "share_key", "message": "адрес этой ссылки не восстановить — создайте новую"}) from None
-    return JSONResponse({"url": state.CFG.origin.rstrip("/") + "/share#" + token}, headers={"Cache-Control": "no-store"})
+    from chat_shares import share_url
+
+    return JSONResponse({"url": share_url(request, token)}, headers={"Cache-Control": "no-store"})
 
 
 @router.delete("/access/shares/{share_id}", status_code=204)

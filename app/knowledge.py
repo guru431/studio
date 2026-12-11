@@ -49,6 +49,7 @@ import clock
 import connections
 import documents
 import operations
+import protected_policy
 import search as history_search
 import sections
 import state
@@ -165,14 +166,15 @@ def _source_blocked(conn) -> bool:
     return conn.routed or (cleaner_route.forced() and cleaner_route.is_external(conn))
 
 
-def _source_conn() -> "tuple[dict, object] | None":
+def _source_conn(*, internal=False) -> "tuple[dict, object] | None":
     """Источник, которым можно пользоваться. Внешний адрес при принудительном Cleaner (или общее подключение с
     переключателем «Через Cleaner») даёт только BM25: Cleaner не проводит эмбеддинги и переранжирование."""
     src = source()
     if src is None:
         return None
     conn = _shared(src["connection_id"])
-    if conn is None or not conn.proxied or _source_blocked(conn):
+    if (conn is None or not conn.proxied or _source_blocked(conn)
+            or internal and not protected_policy.api_model_trusted(conn)):
         return None
     return src, conn
 
@@ -184,19 +186,20 @@ def source_off() -> bool:
     return conn is not None and _source_blocked(conn)
 
 
-def vectors_for(conn) -> bool:
-    """Векторы и переранжирование в ходе диалога: диалог через Cleaner (`conn.routed`) внешнему источнику текста не
-    отдаёт — ни запроса, ни кусков на переранжирование, ни своих больших вложений; внутренний источник — можно."""
-    if conn is None or not conn.routed:
+def vectors_for(conn, *, protected=False) -> bool:
+    """Запросы, куски и вложения защищённого диалога обрабатывает только внутренний источник векторов."""
+    if not (protected or (conn is not None and conn.routed)):
         return True
     found = _source_conn()
-    return found is None or not cleaner_route.is_external(found[1])
+    return found is None or protected_policy.api_model_trusted(found[1])
 
 
-def _routed_attachment(doc_id: str) -> bool:
-    """Учитываем сохранённый маршрут вложения и действующее подключение его диалога."""
-    row = state.DB.execute("SELECT attachment_id FROM kb_documents WHERE id = ?", (doc_id,)).fetchone()
-    return row is not None and row["attachment_id"] is not None and cleaner_route.attachment_routed(row["attachment_id"])
+def _private_attachment(doc_id: str) -> bool:
+    row = state.DB.execute("SELECT d.attachment_id, c.protected_used FROM kb_documents d"
+                           " LEFT JOIN attachments a ON a.id = d.attachment_id"
+                           " LEFT JOIN messages m ON m.id = a.message_id LEFT JOIN chats c ON c.id = m.chat_id"
+                           " WHERE d.id = ?", (doc_id,)).fetchone()
+    return bool(row and (row["protected_used"] or row["attachment_id"] and cleaner_route.attachment_routed(row["attachment_id"])))
 
 
 def _pack(values) -> bytes:
@@ -222,9 +225,9 @@ async def _post(conn, path: str, body: dict, timeout: float) -> dict:
     return out
 
 
-async def embed(texts: list[str], timeout: float = TIMEOUT_SEC) -> list[bytes]:
+async def embed(texts: list[str], timeout: float = TIMEOUT_SEC, *, internal=False) -> list[bytes]:
     """Векторы текстов (`POST <api>/embeddings` пачками по EMBED_BATCH); нет источника или отказ — SourceError."""
-    found = _source_conn()
+    found = _source_conn(internal=internal)
     if found is None:
         raise SourceError("none")
     src, conn = found
@@ -242,10 +245,10 @@ async def embed(texts: list[str], timeout: float = TIMEOUT_SEC) -> list[bytes]:
     return out
 
 
-async def rerank(query: str, docs: list[str]) -> list[float]:
+async def rerank(query: str, docs: list[str], *, internal=False) -> list[float]:
     """Оценки кусков по порядку `docs` (`POST <api>/rerank`, ждёт TURN_TIMEOUT_SEC); нет модели переранжирования —
     SourceError."""
-    found = _source_conn()
+    found = _source_conn(internal=internal)
     if found is None or not found[0].get("rerank_model"):
         raise SourceError("none")
     src, conn = found
@@ -311,13 +314,13 @@ async def _vectors(doc_id: str) -> None:
     try:
         while True:
             found = _source_conn()
-            if found is None or (cleaner_route.is_external(found[1]) and _routed_attachment(doc_id)):
+            if found is None:
                 raise SourceError("none")
             rows = state.DB.execute("SELECT id, text FROM kb_chunks WHERE doc_id = ? AND vector IS NULL ORDER BY n"
                                     " LIMIT ?", (doc_id, EMBED_BATCH)).fetchall()
             if not rows:
                 break
-            vectors = await embed([r["text"] for r in rows])
+            vectors = await embed([r["text"] for r in rows], internal=_private_attachment(doc_id))
             latest = _source_conn()
             if latest is None:
                 raise SourceError("none")
@@ -477,19 +480,19 @@ def _nearest(query: bytes, rows: list) -> list[int]:
     return [chunk_id for _, chunk_id in scored[:CANDIDATES]]
 
 
-async def _vector(query: str, docs: dict, cache: dict) -> list[int]:
+async def _vector(query: str, docs: dict, cache: dict, *, internal=False) -> list[int]:
     """Куски по близости векторов; нет источника или векторов — []. Вектор запроса — один на ход (`cache`: по
     тексту запроса); источник в этом ходе уже отказал (`cache["down"]`) — не спрашивается."""
-    if _source_conn() is None or cache.get("down"):
+    if _source_conn(internal=internal) is None or cache.get("down"):
         return []
     rows = state.DB.execute("SELECT id, vector FROM kb_chunks WHERE vector IS NOT NULL"
                             " AND doc_id IN (SELECT value FROM json_each(?))", (json.dumps(list(docs)),)).fetchall()
     if not rows:
         return []
-    key = ("vector", query)
+    key = ("vector", query, internal)
     if key not in cache:
         try:
-            cache[key] = (await embed([query], TURN_TIMEOUT_SEC))[0]
+            cache[key] = (await embed([query], TURN_TIMEOUT_SEC, internal=internal))[0]
         except SourceError as e:
             cache["down"] = True
             log.warning("знания: вектор запроса не получен (%s)", e.code)
@@ -497,12 +500,12 @@ async def _vector(query: str, docs: dict, cache: dict) -> list[int]:
     return await asyncio.to_thread(_nearest, cache[key], [(r[0], r[1]) for r in rows])
 
 
-async def _search(uid: int, query: str, docs: dict, k: int, cache: dict, vectors: bool = True) -> list[Hit]:
+async def _search(uid: int, query: str, docs: dict, k: int, cache: dict, vectors: bool = True, *, internal=False) -> list[Hit]:
     """`vectors` False — только BM25: ни вектора запроса, ни переранжирования (`vectors_for`)."""
     if not docs or not query.strip():
         return []
     fused: dict[int, float] = {}
-    for ranked in (_bm25(query, docs), await _vector(query, docs, cache) if vectors else []):
+    for ranked in (_bm25(query, docs), await _vector(query, docs, cache, internal=internal) if vectors else []):
         for rank, chunk_id in enumerate(ranked):
             fused[chunk_id] = fused.get(chunk_id, 0.0) + 1 / (RRF_K + rank + 1)
     best = sorted(fused, key=fused.get, reverse=True)[:CANDIDATES]
@@ -511,10 +514,10 @@ async def _search(uid: int, query: str, docs: dict, k: int, cache: dict, vectors
     rows = {r["id"]: r for r in state.DB.execute(
         "SELECT id, doc_id, n, text FROM kb_chunks WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(best),))}
     found = [(rows[i], fused[i]) for i in best if i in rows]
-    src = _source_conn() if vectors else None
+    src = _source_conn(internal=internal) if vectors else None
     if src and src[0].get("rerank_model") and len(found) > 1 and not cache.get("down"):
         try:
-            scores = await rerank(query, [row["text"] for row, _ in found])
+            scores = await rerank(query, [row["text"] for row, _ in found], internal=internal)
             found = sorted(((row, s) for (row, _), s in zip(found, scores)), key=lambda x: x[1], reverse=True)
         except SourceError as e:
             cache["down"] = True
@@ -523,11 +526,12 @@ async def _search(uid: int, query: str, docs: dict, k: int, cache: dict, vectors
 
 
 async def search(uid: int, query: str, *, kb_ids=(), attachment_ids=(), k: int = TOP_K,
-                 cache: "dict | None" = None, vectors: bool = True) -> list[Hit]:
+                 cache: "dict | None" = None, vectors: bool = True, internal=False) -> list[Hit]:
     """Куски документов видимых баз `kb_ids` и больших вложений учётки `attachment_ids` по запросу: BM25 топ-30 ∪
     векторы топ-30 → RRF → переранжирование; не больше `k`. `cache` — общий на ход (отказ источника, векторы);
     `vectors` False — только BM25 (`vectors_for`)."""
-    return await _search(uid, query, _scope(uid, kb_ids, attachment_ids), k, {} if cache is None else cache, vectors)
+    return await _search(uid, query, _scope(uid, kb_ids, attachment_ids), k, {} if cache is None else cache, vectors,
+                         internal=internal)
 
 
 def hits_view(hits: list[Hit]) -> list[dict]:
@@ -625,7 +629,7 @@ def heads(att_ids) -> dict[str, str]:
 
 async def for_turn(uid: int, chat_id: str, query: str, attachment_ids=(),
                    cache: "dict | None" = None, vectors: bool = True, own=(),
-                   found: "list | None" = None) -> tuple[dict[str, str], str]:
+                   found: "list | None" = None, *, internal=False) -> tuple[dict[str, str], str]:
     """Знания хода по его сообщению `query`: выдержки вложений `attachment_ids`, которые модель получает выдержками
     (`adopt`; id вложения → текст выдержек), и блок найденного (пусто — ничего не нашлось). Вложения сообщения хода
     (`own`) — выдержками по вопросу (ничего — начало документа); прочие — началом (`heads`), а найденное по вопросу в
@@ -643,13 +647,13 @@ async def for_turn(uid: int, chat_id: str, query: str, attachment_ids=(),
             history[row["id"]] = row["name"]
             out[att_id] = excerpts(_head(row["id"], row["name"], TOP_K))
             continue
-        hits = await _search(uid, query, {row["id"]: row["name"]}, TOP_K, cache, vectors)
+        hits = await _search(uid, query, {row["id"]: row["name"]}, TOP_K, cache, vectors, internal=internal)
         if found is not None:
             found.extend(hits)
         out[att_id] = excerpts(hits or _head(row["id"], row["name"], TOP_K))
-    blocked = await _search(uid, query, history, TOP_K, cache, vectors) if history else []
+    blocked = await _search(uid, query, history, TOP_K, cache, vectors, internal=internal) if history else []
     kbs = chat_kbs(uid, chat_id)
-    blocked += await _search(uid, query, _scope(uid, kbs, ()), TOP_K, cache, vectors) if kbs else []
+    blocked += await _search(uid, query, _scope(uid, kbs, ()), TOP_K, cache, vectors, internal=internal) if kbs else []
     if found is not None:
         found.extend(blocked)
     if out or blocked:

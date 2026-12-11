@@ -67,3 +67,22 @@ export function sectionPairs(only = null) {
 export function historyPairs() {
   return SECTIONS.filter((s) => s.history !== false).map((s) => [s.id, s.name]);
 }
+
+export function parseRoute(hash) {
+  const match = /^#\/([a-z]+)(?:\/([^?]+))?(?:\?(.*))?$/.exec(hash);
+  const query = new URLSearchParams(match?.[3] || '');
+  try {
+    if (match) return { section: match[1], id: match[2] ? decodeURIComponent(match[2]) : null, query };
+  } catch { /* Битый %-код в адресе ведёт на раздел по умолчанию. */ }
+  return { section: '', id: null, query };
+}
+
+export function lockSection({ section, id, query }) {
+  if (section === 'trash' || (section === 'myfiles' && query.has('trash'))) return 'trash';
+  if (section === 'profile') return 'settings';
+  if (section === 'settings') {
+    if (id === 'cleaner') return 'security';
+    if (SECTIONS.some((item) => item.id === id) || ['search', 'help', 'myfiles', 'admin'].includes(id)) return id;
+  }
+  return section || 'chat';
+}

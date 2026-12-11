@@ -22,6 +22,7 @@ import chat_projects
 import chat_tables
 import knowledge
 import memory
+import protected_policy
 import state
 import web
 
@@ -278,8 +279,8 @@ async def _knowledge(task, call) -> dict:
         chosen = knowledge.chat_kbs(task.user_id, task.chat_id)
         scope = {"kb_ids": chosen or [b["id"] for b in knowledge.bases(task.user_id)],
                  "attachment_ids": list(knowledge.big_attachments(task.chat_id))}
-    hits = await knowledge.search(task.user_id, query.strip(), **scope, cache=task.knowledge_cache,
-                                  vectors=knowledge.vectors_for(task.conn))
+    internal = protected_policy.dialog(task.user_id, task.chat_id) or bool(task.conn and task.conn.routed)
+    hits = await knowledge.search(task.user_id, query.strip(), **scope, cache=task.knowledge_cache, internal=internal)
     return {"kind": "knowledge", "query": query.strip(), "found": len(hits),
             "sources": list(dict.fromkeys(h.doc_name for h in hits)), "hits": knowledge.hits_view(hits),
             "text": knowledge.render(hits) if hits else knowledge.NOTHING}

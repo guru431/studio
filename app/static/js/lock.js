@@ -42,7 +42,9 @@ import { tr } from './i18n.js';
 import { api, hooks, loadMe, me, useCsrf } from './api.js';
 import { icon } from './icons.js';
 import { cancelRecording } from './mic.js';
+import { lockSection, parseRoute } from './sections-meta.js';
 import { plural, words } from './ui.js';
+import { creationOptions, credentialJSON, requestOptions } from './webauthn.js';
 
 const ALIVE_SEC = 15;
 const MARK_SEC = 8;
@@ -77,57 +79,15 @@ export function deviceName() {
   return 'Устройство';
 }
 
-export function b64u(bytes) {
-  const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  let text = '';
-  for (const b of view) text += String.fromCharCode(b);
-  return btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-export function unb64u(text) {
-  const base = text.replace(/-/g, '+').replace(/_/g, '/');
-  const raw = atob(base + '='.repeat((4 - (base.length % 4)) % 4));
-  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
-}
-
-const ids = (list) => (list || []).map((c) => ({ ...c, id: unb64u(c.id) }));
-
-/** JSON вариантов создания с сервера → объект для navigator.credentials.create({ publicKey }). */
-export function creationOptions(json) {
-  return { ...json, challenge: unb64u(json.challenge), user: { ...json.user, id: unb64u(json.user.id) },
-    excludeCredentials: ids(json.excludeCredentials) };
-}
-
-/** JSON вариантов входа с сервера → объект для navigator.credentials.get({ publicKey }). */
-export function requestOptions(json) {
-  return { ...json, challenge: unb64u(json.challenge), allowCredentials: ids(json.allowCredentials) };
-}
-
-/** Ответ устройства → JSON для сервера (байты — base64url без `=`). */
-export function credentialJSON(credential) {
-  const r = credential.response;
-  const response = { clientDataJSON: b64u(r.clientDataJSON) };
-  if (r.attestationObject) {
-    response.attestationObject = b64u(r.attestationObject);
-    response.transports = typeof r.getTransports === 'function' ? r.getTransports() : [];
-  } else {
-    response.authenticatorData = b64u(r.authenticatorData);
-    response.signature = b64u(r.signature);
-    response.userHandle = r.userHandle ? b64u(r.userHandle) : null;
-  }
-  return { id: credential.id, rawId: b64u(credential.rawId), type: credential.type, response,
-    clientExtensionResults: credential.getClientExtensionResults ? credential.getClientExtensionResults() : {} };
-}
-
 /** Варианты создания ключа (пароль учётки проверяет сервер) — заранее, до нажатия «Добавить». */
 export async function passkeyOptions(password) {
   return creationOptions(await api('POST', '/api/passkeys/options', { password }));
 }
 
 /** Создать ключ устройства и отдать серверу. Звать прямо из обработчика нажатия: create — до первого await. */
-export async function addPasskey(options) {
+export async function addPasskey(options, signIn = false) {
   const credential = await navigator.credentials.create({ publicKey: options });
-  return api('POST', '/api/passkeys', { credential: credentialJSON(credential), name: deviceName() });
+  return api('POST', '/api/passkeys', { credential: credentialJSON(credential), name: deviceName(), sign_in: signIn });
 }
 
 /* ---- шторка и экран блокировки ---------------------------------------------------- */
@@ -173,11 +133,7 @@ let adopting = false;    // идёт проверка «открыто в дру
 let elsewhere;
 
 function visibleSection() {
-  const parts = /^#\/([a-z]+)(?:\/([^/?]+))?/.exec(location.hash);
-  if (!parts) return 'chat';
-  // Настройки отдельного раздела содержат его подключения и модели; общие настройки доступны отдельно.
-  return parts[1] === 'settings' && ['chat', 'photo', 'video', 'transcribe', 'speech', 'ocr', 'translate', 'owui', 'code'].includes(parts[2])
-    ? parts[2] : parts[1];
+  return lockSection(parseRoute(location.hash));
 }
 
 function currentPolicy() {

@@ -9,10 +9,12 @@
 """
 
 import asyncio
+import ipaddress
 import json
 import logging
 import re
 from types import SimpleNamespace
+from typing import Literal
 
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request
@@ -23,6 +25,8 @@ import access
 import cleaner_route
 import image_upload
 import mcp_sources
+import mcp_catalog_policy
+import protected_policy
 import security
 import state
 import connections  # Загрузить Connection до upstream: его аннотации участвуют в цикле импорта.
@@ -79,6 +83,7 @@ class ServerIn(BaseModel):
     #: «В диалоге по умолчанию» (смысл — только у общих): выключенный входит в диалог, только когда его включат там
     #: (`chats.mcp_ids`, `mcp_sources.dialog_servers`)
     dialog_default: bool = False
+    default_new_tool_policy: Literal["inherit", "confirm", "deny"] | None = None
 
 
 def _gate(uid):
@@ -114,6 +119,8 @@ def public(item, uid=None):
         out["dialog_default"] = bool(item["dialog_default"])
         if uid is None:                          # флажок — редактору администратора
             out["protected"] = bool(item["protected"])
+            mode, approved, observed = mcp_catalog_policy.rule(item["id"])
+            out.update(default_new_tool_policy=mode, catalog_changed=approved != observed)
     return out
 
 
@@ -192,17 +199,20 @@ def _save_values(uid, body, old=None):
         raise refused("Адрес общего MCP — без строки запроса. Передайте ключ в токене или HTTP-заголовке", "invalid", 422)
     if uid is not None and body.protected:
         raise refused("«Защищённый источник» — только у общих подключений MCP", "invalid", 422)
+    if uid is not None and body.default_new_tool_policy not in (None, "inherit"):
+        raise refused("Политика новых инструментов доступна только для общих MCP", "invalid", 422)
     dialog_default = old["dialog_default"] if old is not None and "dialog_default" not in body.model_fields_set else body.dialog_default
     # У личного флажок не действует: он входит в диалог только явно.
-    return (*_values(body, old), int(body.protected), int(dialog_default or uid is not None))
+    mode = body.default_new_tool_policy or (old["default_new_tool_policy"] if old is not None else "inherit")
+    return (*_values(body, old), int(body.protected), int(dialog_default or uid is not None), mode)
 
 
 def create_for(uid, body):
     if state.DB.execute("SELECT count(*) FROM mcp_servers WHERE user_id IS ?", (uid,)).fetchone()[0] >= MAX_SERVERS:
         raise refused("Не больше 16 подключений MCP")
     values = _save_values(uid, body)
-    cursor = state.DB.execute("INSERT INTO mcp_servers(name,url,secret_enc,enabled,protected,dialog_default,user_id)"
-                              " VALUES(?,?,?,?,?,?,?)", (*values, uid))
+    cursor = state.DB.execute("INSERT INTO mcp_servers(name,url,secret_enc,enabled,protected,dialog_default,"
+                              "default_new_tool_policy,user_id) VALUES(?,?,?,?,?,?,?,?)", (*values, uid))
     return public(row(uid, cursor.lastrowid, own=True), uid)
 
 
@@ -214,9 +224,21 @@ def detail_for(uid, sid):
 
 
 def update_for(uid, sid, body):
-    values = _save_values(uid, body, row(uid, sid, own=True))
-    state.DB.execute("UPDATE mcp_servers SET name=?,url=?,secret_enc=?,enabled=?,protected=?,dialog_default=?"
-                     " WHERE id=? AND user_id IS ?", (*values, sid, uid))
+    previous = row(uid, sid, own=True)
+    values = _save_values(uid, body, previous)
+    state.DB.execute("SAVEPOINT protect_mcp_source")
+    try:
+        state.DB.execute("UPDATE mcp_servers SET name=?,url=?,secret_enc=?,enabled=?,protected=?,dialog_default=?,"
+                         "default_new_tool_policy=? WHERE id=? AND user_id IS ?", (*values, sid, uid))
+        if values[1] != previous["url"]:
+            state.DB.execute("DELETE FROM mcp_catalog_reviews WHERE server_id = ?", (sid,))
+        if body.protected and not previous["protected"]:
+            protected_policy.protect_dialogs(sid, previous["name"], body.name.strip())
+    except BaseException:
+        state.DB.execute("ROLLBACK TO protect_mcp_source")
+        raise
+    finally:
+        state.DB.execute("RELEASE protect_mcp_source")
     mcp_sources.forget(sid)
     return public(row(uid, sid, own=True), uid)
 
@@ -239,6 +261,30 @@ async def check_for(uid, sid, *, actor=None):
         await session.close()
 
 
+async def review_catalog(sid, actor, expected=None, *, recheck):
+    session = Session(row(None, sid, own=True), uid=actor, disabled_ok=True)
+    try:
+        async with asyncio.timeout(mcp_sources.LIST_SEC):
+            catalog = mcp_catalog_policy.inventory(await session.tools())
+    except (ValueError, RecursionError, TimeoutError):
+        raise refused("Не удалось прочитать каталог инструментов MCP", "catalog_changed") from None
+    finally:
+        await session.close()
+    recheck()
+    session.headers()     # каталог должен относиться к действующему адресу и ключу
+    mode, approved, _ = mcp_catalog_policy.rule(sid)
+    if mode == "inherit":
+        raise refused("Сначала выберите политику новых инструментов", "catalog_policy")
+    version = mcp_catalog_policy.version(catalog, mcp_sources.stamp(session.stamp), approved)
+    if expected is not None:
+        if expected != version:
+            raise refused("Каталог инструментов MCP изменился — проверьте его заново", "catalog_changed")
+        mcp_catalog_policy.approve(sid, catalog)
+        approved = catalog
+        mcp_sources.forget(sid)
+    return {"version": version, "approved": approved, "observed": catalog}
+
+
 @router.get("")
 async def list_servers(request: Request):
     return list_for(request.state.user.id)
@@ -254,11 +300,11 @@ class PromptIn(BaseModel):
     arguments: dict[str, str] = Field(default_factory=dict, max_length=PROMPT_ARGUMENTS_MAX)
 
 
-def _catalog_tool(item, tool, rules):
+def _catalog_tool(item, tool, rules, review):
     hint = mcp_sources.effective(tool, rules.get(tool["name"]) if item["user_id"] is None else None)
     return {"name": tool["name"], "title": _text(tool.get("title"), 160),
             "description": _text(tool.get("description"), 2000), "open_world": hint["open_world"],
-            "confirm": hint["confirm"] is not None}
+            "confirm": hint["confirm"] is not None or review == "confirm"}
 
 
 async def catalog_for(uid, refresh=False):
@@ -280,9 +326,15 @@ async def catalog_for(uid, refresh=False):
         try:
             found = await mcp_sources.catalog(session, mcp_sources.LIST_SEC, refresh=refresh)
             rules = mcp_sources.policy(item["id"]) if item["user_id"] is None else {}
-            tools = [_catalog_tool(item, tool, rules) for tool in found.tools
-                     if isinstance(tool, dict) and isinstance(tool.get("name"), str) and NAME.fullmatch(tool["name"])
-                     and access.tool_allowed(uid, item["id"], tool["name"])]
+            mode, approved, _ = mcp_catalog_policy.rule(item["id"])
+            tools = []
+            for tool in found.tools:
+                if (not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not NAME.fullmatch(tool["name"])
+                        or not access.tool_allowed(uid, item["id"], tool["name"])):
+                    continue
+                review = mcp_catalog_policy.state_for(tool, mode, approved)
+                if review != "deny":
+                    tools.append(_catalog_tool(item, tool, rules, review))
             instructions = (found.instructions or "").strip()[:mcp_sources.INSTRUCTIONS_MAX] or None
             import mcp_contracts              # здесь, не при загрузке: модуль сам импортирует mcp_client
             import mcp_files                  # здесь, не при загрузке: mcp_files тянет разделы и chat
@@ -383,7 +435,10 @@ class Session:
             headers["MCP-Protocol-Version"] = self.version
         return dict(headers)
 
-    async def rpc(self, method, params=None, *, notification=False, max_bytes=MAX_BYTES, timeout=TIMEOUT):
+    async def rpc(self, method, params=None, *, notification=False, max_bytes=MAX_BYTES, timeout=TIMEOUT,
+                  offered_tool=None, confirmed_contract=None, on_call=None):
+        if method == "tools/call" and self.owner_id is None and mcp_catalog_policy.rule(self.sid)[0] != "inherit":
+            await self._require_tool_contract(params["name"], offered_tool, confirmed_contract)
         self.seq += 1
         payload = {"jsonrpc": "2.0", "method": method}
         if params is not None:
@@ -391,9 +446,12 @@ class Session:
         if not notification:
             payload["id"] = self.seq
         try:
+            headers = self.headers()
+            if on_call is not None:
+                on_call()
             async with asyncio.timeout(timeout):
                 async with upstream.stream(SimpleNamespace(id=self.sid), "POST", self.url, keyless=True,
-                                           headers=self.headers(), json=payload, timeout=timeout) as response:
+                                           headers=headers, json=payload, timeout=timeout) as response:
                     if response.status_code == 413:
                         raise refused("Запрос больше предела сервера MCP", "too_big", 413)
                     if response.status_code not in (200, 202, 204):
@@ -488,12 +546,43 @@ class Session:
             cursor = result.get("nextCursor")
             if len(tools) >= MAX_TOOLS:
                 self.trimmed = len(tools) > MAX_TOOLS or bool(cursor)
-                return tools[:MAX_TOOLS]
+                return self._observe_tools(tools[:MAX_TOOLS])
             if not cursor:
-                return tools
+                return self._observe_tools(tools)
             if not isinstance(cursor, str) or len(cursor) > 8192 or cursor in seen or not batch:
                 raise refused("MCP вернул неверную страницу инструментов")
             seen.add(cursor)
+
+    def _observe_tools(self, tools):
+        if self.owner_id is None and mcp_catalog_policy.rule(self.sid)[0] != "inherit":
+            self.headers()
+            try:
+                catalog = mcp_catalog_policy.inventory(tools)
+            except (ValueError, RecursionError):
+                raise refused("MCP вернул неверный контракт инструментов", "catalog_changed") from None
+            if mcp_catalog_policy.observe(self.sid, catalog):
+                mcp_sources.forget(self.sid)
+        return tools
+
+    async def _require_tool_contract(self, name, offered, confirmed):
+        try:
+            async with asyncio.timeout(mcp_sources.LIST_SEC):
+                tools = await self.tools()
+        except TimeoutError:
+            raise refused("MCP не подтвердил текущий контракт инструмента", "catalog_changed") from None
+        mode, approved, _ = mcp_catalog_policy.rule(self.sid)
+        if mode == "inherit":
+            return
+        observed = next((tool for tool in tools if isinstance(tool, dict) and tool.get("name") == name
+                         and isinstance(tool.get("inputSchema"), dict)), None)
+        if observed is not None:
+            current = mcp_catalog_policy.signature(observed)
+            if offered is not None and mcp_catalog_policy.signature(offered) != current:
+                raise refused("Контракт инструмента MCP изменился — повторите вызов", "catalog_changed")
+            decision = mcp_catalog_policy.state_for(observed, mode, approved)
+            if decision == "inherit" or (decision == "confirm" and confirmed == current):
+                return
+        raise refused("Контракт инструмента MCP требует проверки администратора", "catalog_changed")
 
     async def prompts(self):
         """Подсказки сервера (`prompts/list` с листанием): не больше PROMPTS_MAX, неверные пропускаются, длинные
@@ -614,6 +703,8 @@ URL_RE = re.compile(
     r"|(?<![\w:/])//[a-z0-9-]+(?:\.[a-z0-9-]+)+"
     r"|(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)"
     r"|(?<![\w-])xn--[a-z0-9-]+", re.IGNORECASE)
+IPV6_RE = re.compile(r"(?<![\w:.])([a-f0-9:.]*:[a-f0-9:.]+)(?![\w:])", re.IGNORECASE)
+IDN_RE = re.compile(r"(?<![\w./\\-])(?:[^\W_][\w-]*\.)+([^\W\d_]{2,63})(?![\w-]|\.[\w-])")
 #: Имя хоста без схемы (`evil.com/x`, `evil.com:8080`, `sub.evil.co.uk`, `evil.ru`) — HOST_RE и `_host_like`.
 #: Кандидат — целое слово из меток ASCII через точку, последняя (зона) — только буквы, от двух: не часть пути
 #: (перед ним нет `/` и `\`: `out/file.md` — путь), не часть версии (`v1.2`, `3.14` — зона не из букв). Почта
@@ -736,6 +827,16 @@ def _host_like(text: str) -> bool:
         if (zone in HOST_ZONES or (tail and zone not in FILE_EXTS)
                 or (len(labels) > 2 and labels[-2] in SECOND_LEVEL)):
             return True
+    return any(not found.group(1).isascii() for found in IDN_RE.finditer(text))
+
+
+def _has_ipv6(text: str) -> bool:
+    for found in IPV6_RE.finditer(text):
+        try:
+            ipaddress.IPv6Address(found.group(1).rstrip("."))
+        except ValueError:
+            continue
+        return True
     return False
 
 
@@ -744,7 +845,7 @@ def has_url(value) -> bool:
     pending = [value]
     while pending:
         current = pending.pop()
-        if isinstance(current, str) and (URL_RE.search(current) is not None or _host_like(current)):
+        if isinstance(current, str) and (URL_RE.search(current) or _has_ipv6(current) or _host_like(current)):
             return True
         if isinstance(current, dict):
             pending.extend(current)
@@ -813,6 +914,16 @@ class Tools:
         return state.DB.execute("SELECT * FROM chats WHERE id=? AND user_id=? AND deleted IS NULL",
                                 (self.chat_id, self.uid)).fetchone()
 
+    def _allowed_source(self, item, chat):
+        if chat["protected_used"] and not protected_policy.mcp_model_trusted(item):
+            return False
+        if not item["protected"]:
+            return True
+        if self.conn is not None:
+            return protected_policy.api_model_trusted(self.conn)
+        sid = chat["mcp_model_sid"]
+        return sid is not None and protected_policy.mcp_model_trusted(row(self.uid, sid))
+
     @staticmethod
     async def _list(session, timeout):
         """Каталог сервера (кэш `mcp_sources`) или слова отказа: недоступный сервер не рвёт ход."""
@@ -839,7 +950,9 @@ class Tools:
     def reached_protected(self):
         """Ход послал вызов защищённому серверу — с любым итогом: ответ-ошибка тоже несёт его данные; отказ студии
         до запроса (доступ, «Интернет», выключение, неверные аргументы) — нет."""
-        return bool(self.reached & self.protected)
+        return bool(self.reached & self.protected) or any(
+            state.DB.execute("SELECT 1 FROM mcp_servers WHERE id = ? AND protected = 1", (sid,)).fetchone()
+            for sid in self.reached)
 
     def lock(self):
         """Защищённый источник сработал: веб-инструменты MCP больше не предлагаются модели в этом ходе (вызов и так
@@ -853,7 +966,17 @@ class Tools:
             return None
         session, tool, _, spec = self.calls[name]
         rules = mcp_sources.policy(session.sid) if session.owner_id is None else {}
-        return mcp_sources.effective(spec, rules.get(tool))
+        hint = mcp_sources.effective(spec, rules.get(tool))
+        if self.catalog_confirmation(name):
+            hint["confirm"] = {"message": "Каталог инструментов MCP изменился. Запустить этот вызов?", "when": []}
+        return hint
+
+    def catalog_confirmation(self, name):
+        session, _, _, spec = self.calls[name]
+        mode, approved, _ = mcp_catalog_policy.rule(session.sid)
+        if mcp_catalog_policy.state_for(spec, mode, approved) == "confirm":
+            return mcp_catalog_policy.signature(spec)
+        return None
 
     async def discover(self, *, web=None, chat=None):
         """Каталоги серверов набора — из кэша (`mcp_sources.catalog`), без знакомства с сервером: его делает первый
@@ -879,7 +1002,7 @@ class Tools:
             web = bool(chat["web"]) and not chat["protected_used"]   # после защищённого источника — без веб-инструментов
         web = web and cleaner_route.web_allowed(self.conn)          # флажок «Веб только через Cleaner»
         enabled = {item["id"]: item for item in servers(self.uid, enabled_only=True)}
-        items = [enabled[sid] for sid in self.ids if sid in enabled]
+        items = [enabled[sid] for sid in self.ids if sid in enabled and self._allowed_source(enabled[sid], chat)]
         self.sessions = [Session(item, uid=self.uid) for item in items]
         found = await asyncio.gather(*(self._list(session, DISCOVER_SEC if item["id"] in self.explicit
                                                   else mcp_sources.DEFAULT_WAIT_SEC)
@@ -892,9 +1015,13 @@ class Tools:
             if item["user_id"] is None and item["protected"]:
                 self.protected.add(item["id"])
             rules =mcp_sources.policy(item["id"]) if item["user_id"] is None else {}
+            mode, approved, _ = mcp_catalog_policy.rule(item["id"])
             given = trimmed = 0
             for tool in catalog.tools:
                 if not access.tool_allowed(self.uid, item["id"], tool["name"]):   # закрыт группами доступа
+                    continue
+                review = mcp_catalog_policy.state_for(tool, mode, approved)
+                if review == "deny":
                     continue
                 hint, refusal = self._offered(item, tool, rules, web)
                 # загрузка файлов «с подтверждением» — только явно включённая, как в окне MCP (mcp_files.CONFIRM)
@@ -912,7 +1039,7 @@ class Tools:
                 if (self.web_search_name is None and tool["name"] == "web_search_ddgs"
                         and isinstance(meta, dict) and meta.get("studio/web-search") == "ddgs"
                         and item["user_id"] is None and not item["protected"]
-                        and hint["open_world"] and hint["confirm"] is None):
+                        and hint["open_world"] and hint["confirm"] is None and review == "inherit"):
                     self.web_search_name = name
                 self.specs.append({"type": "function", "function": {"name": name,
                     "description": (f"{item['name']}: {tool['name']}. " + str(tool.get("description", "")))[:described],
@@ -923,7 +1050,7 @@ class Tools:
             if given:
                 self.instructions.append((item["name"], catalog.instructions))
 
-    async def call(self, name, arguments, *, unified_search=False):
+    async def call(self, name, arguments, *, unified_search=False, confirmed_contract=None):
         """Вызов инструмента. Перед ним — заново: сервер в действующем наборе диалога, инструмент не выключен,
         открыт группами, веб-инструмент — при включённом «Интернете»; иначе шаг-ошибка без запроса к MCP.
         Подтверждение вызова спрашивает ход до него (`chat.StreamTask._calls`). Знакомство с сервером — здесь, при
@@ -939,22 +1066,33 @@ class Tools:
                 raise refused(TOOL_OFF)
             if not access.tool_allowed(self.uid, session.sid, tool):   # правило могли сменить посреди хода
                 raise refused("Нет доступа к инструменту MCP")
-            item = {"id": session.sid, "user_id": session.owner_id}
+            item = row(self.uid, session.sid)
+            if not self._allowed_source(item, chat):
+                raise refused("Инструмент несовместим с защищённым источником", "protected")
             rules = mcp_sources.policy(session.sid) if session.owner_id is None else {}
             hint, refusal = self._offered(item, spec, rules, bool(chat["web"]) and not chat["protected_used"]
                                           and cleaner_route.web_allowed(self.conn))
             if refusal is not None:
                 raise refused(refusal)
-            if unified_search and (not hint["open_world"] or hint["confirm"] is not None
-                                   or row(self.uid, session.sid)["protected"]):
+            if unified_search and (not hint["open_world"] or hint["confirm"] is not None or item["protected"]):
                 raise refused("MCP недоступен для автоматического поиска")
             args = json.loads(arguments) if arguments.strip() else {}   # инструмент без параметров: модели шлют ""
             if not isinstance(args, dict):
                 raise refused("Неверные аргументы инструмента MCP")
             await session.ensure()
-            self.reached.add(session.sid)     # дальше — ответ сервера, и ошибка тоже (`reached_protected`)
+            chat, item = self._chat(), row(self.uid, session.sid)
+            if chat is None or not self._allowed_source(item, chat) or (unified_search and item["protected"]):
+                raise refused("Инструмент несовместим с защищённым источником", "protected")
+            if item["protected"]:
+                self.protected.add(session.sid)
+
+            def reached():
+                self.reached.add(session.sid)   # дальше — ответ сервера, и ошибка тоже (`reached_protected`)
+                step["sid"] = session.sid
+
             try:
-                result = await session.rpc("tools/call", {"name": tool, "arguments": args}, max_bytes=CALL_MAX_BYTES)
+                result = await session.rpc("tools/call", {"name": tool, "arguments": args}, max_bytes=CALL_MAX_BYTES,
+                                           offered_tool=spec, confirmed_contract=confirmed_contract, on_call=reached)
             except HTTPException:
                 if _unknown_tool(session.error):
                     mcp_sources.forget(session.sid)       # каталог устарел: следующий ход спросит список заново
@@ -985,7 +1123,7 @@ class Tools:
                 if entry is not None and catalog is not None and features(catalog).files:
                     files = [entry]
             if files:                         # файлы под ответом: маршрут скачивания сверит сервер и отпечаток
-                step |= {"sid": session.sid, "stamp": mcp_sources.stamp(session.stamp), "files": files}
+                step |= {"stamp": mcp_sources.stamp(session.stamp), "files": files}
             if images:                        # base64 — не в шаг: ход снимет ключ до записи (_result_images)
                 step["images"] = images
         except HTTPException as exc:

@@ -30,7 +30,7 @@ def translation(adapter, link, cell, directory, record):
     text = text.lower()
     return {
         "russian-translation": "карандаш" in text and ("син" in text or "голуб" in text),
-        "exact-number": "23" in text,
+        "exact-number": re.search(r"(?<![\w-])23(?![\w-]|[.,]\d)", text) is not None,
         "exact-reference": "eval-74291" in text,
     }
 
@@ -146,15 +146,27 @@ def document_roundtrip(adapter, link, cell, directory, record):
         return checks
     path = paths.pop()
     result = adapter.resolve(adapter.call("read_document", {"path": path}))
-    text = json.dumps(result, ensure_ascii=False)
+    text = result.get("text", "") if isinstance(result, dict) else ""
+    if not isinstance(text, str):
+        text = ""
+    _, separator, body = text.partition("\n\n")
+    if separator and text.startswith("Файл:"):
+        text = body
+    lines = [line.strip().strip("#|- ") for line in text.splitlines()]
+    rows = [[cell.strip() for cell in line.split("|")] for line in lines if "|" in line]
+    labelled_row = [marker, "Atlas", "23"] in rows
+    revision = marker in lines or labelled_row
+    row = "Atlas 23" in lines or ["Atlas", "23"] in rows or labelled_row
+    if ext in ("pdf", "pptx"):
+        text_lines = [line for line in lines if line]
+        row |= any(pair == ("Atlas", "23") for pair in zip(text_lines, text_lines[1:]))
     record(
         "document-readback",
         filename=name,
-        case_marker=marker in text,
-        item="Atlas" in text,
-        quantity="23" in text,
+        case_marker=revision,
+        row=row,
     )
-    checks.update({"revision": marker in text, "row": "Atlas" in text and "23" in text})
+    checks.update({"revision": revision, "row": row})
     if ext == "xlsx":
         overview = adapter.resolve(adapter.call("excel_overview", {"path": path}))
         checks["sheet"] = "Revision" in json.dumps(overview, ensure_ascii=False)

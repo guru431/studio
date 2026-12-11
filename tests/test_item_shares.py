@@ -9,8 +9,10 @@ import lock_policy
 import media
 import state
 from conftest import erase_history, make_user, signin
+from test_chat_projects import project
 from test_chat_shares import create, regular, unlock
 from test_owui_read import BASE, setup, talk  # noqa: F401 — `setup` — фикстура
+from test_takeout import download, unzip
 
 
 def owner(s):
@@ -81,6 +83,63 @@ def speech_chat(uid):
         [("s1", uid, "Первый текст", a, "done", 1), ("s2", uid, "Второй текст", b, "done", 2),
          ("s3", uid, "Третий текст", None, "cancelled", 3)])
     return "/api/speeches/chats/sc1/share", (a, b)
+
+
+@pytest.mark.parametrize("kind", ["transcripts", "scans", "translations", "speeches", "speech_chats"])
+def test_source_reclassification_closes_existing_record_links(studio, kind):
+    uid = owner(studio)
+    if kind in ("speeches", "speech_chats"):
+        room, _ = speech_chat(uid)
+        endpoint = room if kind == "speech_chats" else "/api/speeches/s1/share"
+        table, record_id = "speeches", "s1"
+    else:
+        make, record_id = ITEMS[kind]
+        endpoint, _ = make(uid)
+        table = kind
+    sid = state.DB.execute("INSERT INTO mcp_servers(name, url, secret_enc)"
+                           " VALUES ('Shared source', 'https://mcp.test', '')").lastrowid
+    state.DB.execute(f"UPDATE {table} SET mcp_source = ? WHERE id = ?",
+                     (json.dumps({"server_id": sid, "protected": False}), record_id))
+    _, token = create(studio, endpoint)
+    access = unlock(studio, token).json()["access"]
+    state.DB.execute("UPDATE mcp_servers SET protected = 1 WHERE id = ?", (sid,))
+    assert unlock(studio, token).status_code == 404
+    assert studio.c.post("/share/check", json={"access": access}).status_code == 404
+    assert studio.c.get(endpoint).json()["detail"]["code"] == "protected"
+    assert studio.c.post(endpoint, json={"pin": "0123"}).status_code == 409
+
+
+def test_project_and_takeout_exclude_a_reclassified_scan_and_its_translation(studio):
+    uid = owner(studio)
+    _, mid = scan(uid)
+    translation(uid)
+    state.DB.execute("UPDATE translations SET scan_id = 'sc' WHERE id = 'tl'")
+    sid = state.DB.execute("INSERT INTO mcp_servers(name, url, secret_enc)"
+                           " VALUES ('Shared source', 'https://mcp.test', '')").lastrowid
+    state.DB.execute("UPDATE scans SET mcp_source = ? WHERE id = 'sc'",
+                     (json.dumps({"server_id": sid, "protected": False}),))
+    pid = project(studio, "Copies")
+    path = f"/api/chat-projects/{pid}/files/from-section"
+    payload = {"media_id": mid, "section": "ocr"}
+    state.DB.execute("UPDATE mcp_servers SET protected = 1 WHERE id = ?", (sid,))
+    assert studio.c.post(path, json=payload).json()["detail"]["code"] == "protected"
+    assert studio.c.post("/api/translate/tl/share", json={"pin": "0123"}).status_code == 409
+    _, response = download(studio, ["ocr", "translate"])
+    with unzip(response) as archive:
+        assert json.loads(archive.read("scans/0001.json")) == []
+        assert json.loads(archive.read("translations/0001.json")) == []
+        assert json.loads(archive.read("manifest.json"))["files"] == []
+
+
+def test_record_without_identifiable_mcp_provenance_is_not_shared_or_exported(studio):
+    uid = owner(studio)
+    endpoint, _ = scan(uid)
+    state.DB.execute("UPDATE scans SET mcp_source = ? WHERE id = 'sc'", (json.dumps({"protected": False}),))
+    assert studio.c.post(endpoint, json={"pin": "0123"}).json()["detail"]["code"] == "protected"
+    _, response = download(studio, ["ocr"])
+    with unzip(response) as archive:
+        assert json.loads(archive.read("scans/0001.json")) == []
+        assert json.loads(archive.read("manifest.json"))["files"] == []
 
 
 def test_recipient_sees_each_record_and_previous_code_reads_only_a_placeholder(studio):

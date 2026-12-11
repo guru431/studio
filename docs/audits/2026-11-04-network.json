@@ -15,19 +15,19 @@
       ],
       "switches": [
         {
-          "project": "alpha",
+          "project": "project-001",
           "cached": false,
           "first_text_ms": 112.1,
           "send_ready_ms": 119.2
         },
         {
-          "project": "beta",
+          "project": "project-002",
           "cached": false,
           "first_text_ms": 60.3,
           "send_ready_ms": 64.1
         },
         {
-          "project": "alpha",
+          "project": "project-001",
           "cached": true,
           "first_text_ms": 45.9,
           "send_ready_ms": 49.4
@@ -109,19 +109,19 @@
       ],
       "switches": [
         {
-          "project": "alpha",
+          "project": "project-001",
           "cached": false,
           "first_text_ms": 239.3,
           "send_ready_ms": 409.9
         },
         {
-          "project": "beta",
+          "project": "project-002",
           "cached": false,
           "first_text_ms": 429.7,
           "send_ready_ms": 598.9
         },
         {
-          "project": "alpha",
+          "project": "project-001",
           "cached": true,
           "first_text_ms": 215.7,
           "send_ready_ms": 416.8
@@ -203,19 +203,19 @@
       ],
       "switches": [
         {
-          "project": "alpha",
+          "project": "project-001",
           "cached": false,
           "first_text_ms": 3417.9,
           "send_ready_ms": 3870.0
         },
         {
-          "project": "beta",
+          "project": "project-002",
           "cached": false,
           "first_text_ms": 1065.1,
           "send_ready_ms": 1534.0
         },
         {
-          "project": "alpha",
+          "project": "project-001",
           "cached": true,
           "first_text_ms": 530.7,
           "send_ready_ms": 1081.9
@@ -297,19 +297,19 @@
       ],
       "switches": [
         {
-          "project": "alpha",
+          "project": "project-001",
           "cached": false,
           "first_text_ms": 13023.2,
           "send_ready_ms": 14799.5
         },
         {
-          "project": "beta",
+          "project": "project-002",
           "cached": false,
           "first_text_ms": 3657.3,
           "send_ready_ms": 5428.5
         },
         {
-          "project": "alpha",
+          "project": "project-001",
           "cached": true,
           "first_text_ms": 1794.8,
           "send_ready_ms": 3835.8

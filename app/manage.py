@@ -26,6 +26,7 @@ CHECK_KEY: его показывает панель, а провал служб�
 set-email — недостающая почта учётки; recover-email — замена почты, выключение кодов входа и/или сброс приложения-аутентификатора учётки, у
 которой нет доступа к ящику или сломан SMTP (recover_email). Обе читают значения из stdin, выводят только id.
 """
+import base64
 import json
 import os
 import re
@@ -38,6 +39,7 @@ import sys
 import tempfile
 import time
 from contextlib import closing
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -52,7 +54,8 @@ import security
 import state
 
 USAGE = ("использование: manage.py create-admin < файл со строками KEY=VALUE | manage.py backup"
-         " | manage.py verify-backup [ПУТЬ] | manage.py migration-backup | manage.py rehearse-restore ПУТЬ"
+         " | manage.py verify-backup [ПУТЬ] | manage.py migration-backup | manage.py rehearse-restore ПУТЬ [--record]"
+         " | manage.py rotate-data-key НОВАЯ_КОПИЯ < KEY=VALUE"
          " | manage.py reconcile-media ПУТЬ [--list]"
          " | manage.py set-email < KEY=VALUE | manage.py recover-email < KEY=VALUE")
 BACKUP_KEEP = 7
@@ -62,33 +65,41 @@ VERIFY_FILES_SEC = 600                      # verify_backup: дольше фай
 #: verify_backup: свободного места в tmp_dir (диск рабочей базы) — копия плюс столько (или 10 % копии)
 VERIFY_RESERVE = 256 << 20
 CHECK_KEY = "backup_check"                  # settings: итог последней проверки новейшей копии (check_summary)
-ENCRYPTED_BACKUP_FIELDS = (
-    ("tokens", "токены подключений", "SELECT token_enc FROM connections"),
-    ("exa_keys", "ключи Exa", "SELECT exa_key FROM users WHERE exa_key IS NOT NULL"),
-    ("shares", "ссылки «Поделиться»", "SELECT token_enc FROM chat_shares UNION ALL"
-     " SELECT sealed FROM chat_shares WHERE sealed IS NOT NULL"),
-    ("smtp", "настройки SMTP", "SELECT value FROM settings WHERE key = 'smtp'"),
-    ("ldap", "настройки LDAP", "SELECT value FROM settings WHERE key = 'ldap'"),
-    ("mcp", "настройки MCP", "SELECT secret_enc FROM mcp_servers"),
-    ("memory", "личная память чата", "SELECT text_enc FROM user_memory"),
-    ("totp", "секреты TOTP", "SELECT totp_secret FROM users WHERE length(totp_secret) > 0"),
-    ("project_memory", "память проектов", "SELECT text_enc FROM chat_project_memory WHERE length(text_enc) > 0"),
-    ("mirrors", "сведения о зеркалах", "SELECT location FROM project_mirrors UNION ALL"
-     " SELECT baseline FROM project_mirrors WHERE baseline IS NOT NULL UNION ALL"
-     " SELECT location FROM mirror_copies WHERE location IS NOT NULL UNION ALL"
-     " SELECT held FROM mirror_copies WHERE held IS NOT NULL UNION ALL"
-     " SELECT exclude FROM mirror_groups WHERE exclude IS NOT NULL UNION ALL"
-     " SELECT state_a FROM mirror_pairs WHERE state_a IS NOT NULL UNION ALL"
-     " SELECT state_b FROM mirror_pairs WHERE state_b IS NOT NULL"),
-    ("cleaner", "токены Cleaner", "SELECT token_enc FROM cleaner_contexts UNION ALL"
-     " SELECT token_enc FROM cleaner_deletions UNION ALL SELECT token_enc FROM cleaner_manual_access"),
-    ("cleaner_gateway", "настройки шлюза Cleaner", "SELECT value FROM settings WHERE key = 'cleaner_gateway'"),
-    ("file_links", "данные файловых ссылок", "SELECT path_enc FROM file_links UNION ALL"
-     " SELECT name_enc FROM file_links UNION ALL"
-     " SELECT content_digest FROM file_links WHERE content_digest IS NOT NULL"),
-    ("notifications", "ключи уведомлений", "SELECT value FROM settings WHERE key = 'vapid' UNION ALL"
-     " SELECT token_enc FROM ntfy_devices WHERE token_enc IS NOT NULL UNION ALL"
-     " SELECT token_enc FROM ntfy_settings WHERE token_enc IS NOT NULL"),
+_ENCRYPTED_COLUMNS = (
+    ("tokens", "токены подключений", (("connections", "token_enc"),)),
+    ("exa_keys", "ключи Exa", (("users", "exa_key"),)),
+    ("shares", "ссылки «Поделиться»", (("chat_shares", "token_enc"), ("chat_shares", "sealed"),
+                                     ("chat_shares", "label"))),
+    ("owui", "учётки Open WebUI", (("owui_accounts", "who_enc"), ("owui_accounts", "secret_enc"))),
+    ("smtp", "настройки SMTP", (("settings", "value", "key = 'smtp'"),)),
+    ("ldap", "настройки LDAP", (("settings", "value", "key = 'ldap'"),)),
+    ("mcp", "настройки MCP", (("mcp_servers", "secret_enc"),)),
+    ("memory", "личная память чата", (("user_memory", "text_enc"),)),
+    ("totp", "секреты TOTP", (("users", "totp_secret", "length(totp_secret) > 0"),)),
+    ("project_memory", "память проектов", (("chat_project_memory", "text_enc", "length(text_enc) > 0"),)),
+    ("mirrors", "сведения о зеркалах", (("project_mirrors", "location"), ("project_mirrors", "baseline"),
+                                      ("mirror_copies", "location"), ("mirror_copies", "held"),
+                                      ("mirror_groups", "exclude"), ("mirror_pairs", "state_a"), ("mirror_pairs", "state_b"))),
+    ("cleaner", "токены Cleaner", (("cleaner_contexts", "token_enc"), ("cleaner_deletions", "token_enc"),
+                                  ("cleaner_manual_access", "token_enc"))),
+    ("cleaner_gateway", "настройки шлюза Cleaner", (("settings", "value", "key = 'cleaner_gateway'"),)),
+    ("file_links", "данные файловых ссылок", (("file_links", "path_enc"), ("file_links", "name_enc"),
+                                           ("file_links", "content_digest"))),
+    ("notifications", "ключи уведомлений", (("settings", "value", "key = 'vapid'"), ("ntfy_devices", "token_enc"),
+                                          ("ntfy_settings", "token_enc"))),
+    ("pending", "приостановленные ходы", (("chat_pending", "payload"), ("chat_pending", "view", "length(view) > 0"))),
+    ("derivation", "ключ производных идентификаторов", (("settings", "value", f"key = '{security.DERIVATION_SEED_KEY}'"),)),
+)
+
+
+def _encrypted_where(column, condition=None):
+    return condition or f"{column} IS NOT NULL"
+
+
+ENCRYPTED_BACKUP_FIELDS = tuple(
+    (name, label, " UNION ALL ".join(f"SELECT {column} FROM {table} WHERE {_encrypted_where(column, *condition)}"
+                                      for table, column, *condition in columns))
+    for name, label, columns in _ENCRYPTED_COLUMNS
 )
 
 
@@ -456,6 +467,109 @@ def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict, *, chec
     files["state"] = "ok"
 
 
+def _rotation_snapshot(source: Path, target: Path) -> None:
+    with (closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as old,
+          closing(sqlite3.connect(target)) as new):
+        old.backup(new)
+        new.execute("PRAGMA journal_mode=DELETE")
+
+
+def _rotated_copy(conn: sqlite3.Connection, cfg: config.Config, new_key: str) -> None:
+    import cleaner_route
+    import mcp_sources
+
+    before, after = Fernet(cfg.data_key), Fernet(new_key)
+
+    def rotate(blob):
+        raw = before.decrypt(blob.encode("ascii") if isinstance(blob, str) else blob)
+        raw.decode("utf-8")
+        changed = after.encrypt(raw)
+        return changed.decode("ascii") if isinstance(blob, str) else changed
+
+    conn.create_function("rotate_fernet", 1, rotate)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if conn.execute("PRAGMA user_version").fetchone()[0] != db.VERSION:
+            raise ValueError("rotation requires the current schema")
+        stored = conn.execute("SELECT id, secret_enc FROM mcp_servers").fetchall()
+        pattern = mcp_sources.STAMP_ALIAS_PREFIX + "*"
+        aliases = dict(conn.execute("SELECT key, value FROM settings WHERE key GLOB ?", (pattern,)).fetchall())
+        conn.execute("DELETE FROM settings WHERE key GLOB ?", (pattern,))
+        for _, _, columns in _ENCRYPTED_COLUMNS:
+            for table, column, *condition in columns:
+                where = _encrypted_where(column, *condition)
+                conn.execute(f"UPDATE {table} SET {column} = rotate_fernet({column}) WHERE {where}")
+        after_mcp = dict(conn.execute("SELECT id, secret_enc FROM mcp_servers").fetchall())
+        for sid, old_secret in stored:
+            old_stamp = mcp_sources.cipher_stamp(old_secret)
+            new_stamp = mcp_sources.cipher_stamp(after_mcp[sid])
+            original = aliases.get(mcp_sources.STAMP_ALIAS_PREFIX + old_stamp, old_stamp)
+            conn.execute("INSERT INTO settings(key, value) VALUES(?, ?)", (mcp_sources.STAMP_ALIAS_PREFIX + new_stamp, original))
+        conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)",
+                     (security.DERIVATION_SEED_KEY, after.encrypt(cfg.data_key.encode("ascii"))))
+        cleaner = conn.execute("SELECT value FROM settings WHERE key = ?", (cleaner_route.SETTINGS_KEY,)).fetchone()
+        if cleaner is not None:
+            blob = cleaner[0].encode("ascii") if isinstance(cleaner[0], str) else cleaner[0]
+            settings = json.loads(after.decrypt(blob))
+            if not isinstance(settings, dict):
+                raise ValueError("invalid Cleaner settings")
+            policy = cleaner_route._policy_value(blob, {"forced": settings.get("forced", False), "web": settings.get("web", False)})
+            conn.execute("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                         (cleaner_route.POLICY_KEY, policy))
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def rotate_data_key(target: Path, values: dict[str, str]) -> int:
+    """Export an original backup and a verified rotated candidate without modifying the installed pair."""
+    import media_spool
+
+    target = target.absolute()
+    backup = target.with_name(target.name + ".before")
+    new_key = values.get("STUDIO_NEW_DATA_KEY", "")
+    try:
+        cfg = config.load()
+        Fernet(new_key)
+        same_key = base64.urlsafe_b64decode(new_key) == base64.urlsafe_b64decode(cfg.data_key)
+        if same_key or not cfg.db_path.is_file() or target.exists() or backup.exists():
+            raise ValueError("source or target unavailable")
+        spool = media_spool.root()
+        if spool is not None and any(media_spool.status(path).get("state") in media_spool.ACTIVE
+                                     and media_spool.read(path / "job.json", {}).get("proxy_sealed")
+                                     for path in media_spool.jobs(spool)):
+            print("Дождитесь завершения заданий «Медиа» с пользовательским прокси", file=sys.stderr)
+            return 2
+    except (ValueError, RuntimeError, OSError):
+        print("Проверьте исходную базу, новый ключ STUDIO_NEW_DATA_KEY и свободный путь для копий", file=sys.stderr)
+        return 2
+
+    try:
+        with tempfile.TemporaryDirectory(prefix=".studio-rotate-", dir=target.parent) as directory:
+            original, candidate = Path(directory) / "original.db", Path(directory) / "candidate.db"
+            _rotation_snapshot(cfg.db_path, original)
+            _rotation_snapshot(original, candidate)
+            with closing(db.connect(candidate)) as conn:
+                _rotated_copy(conn, cfg, new_key)
+                report = {"problems": [], **{name: {"ok": 0, "failed": 0} for name, _, _ in ENCRYPTED_BACKUP_FIELDS}}
+                _check_copy(conn, replace(cfg, data_key=new_key), report, check_media=False)
+                if report["problems"]:
+                    raise ValueError("verification failed")
+                conn.execute("PRAGMA journal_mode=DELETE")
+            for database in (original, candidate):
+                database.chmod(0o600)
+                with database.open("rb+") as stream:
+                    os.fsync(stream.fileno())
+            os.link(original, backup)
+            os.link(candidate, target)
+    except (OSError, sqlite3.Error, ValueError, TypeError, InvalidToken):
+        print("Ротация не выполнена. Проверьте схему, ключ, целостность базы и свободное место", file=sys.stderr)
+        return 1
+    print("Проверенная копия и резервная копия исходной базы готовы")
+    return 0
+
+
 def verify_backup(path: "str | Path | None" = None) -> dict:
     """Поднимется ли студия из копии базы: без пути — новейшая `backup/<BACKUP_GLOB>` на шаре. Копия
     копируется файлом `verify-<случайное>.db` в tmp_dir (локальный диск; файл, а не каталог: каталог
@@ -601,7 +715,12 @@ class _RehearsalTransport(httpx.HTTPTransport):
             request.url = url
 
 
-def rehearsal(source: Path) -> int:
+def last_rehearsal(conn: sqlite3.Connection) -> dict | None:
+    row = conn.execute("SELECT value FROM settings WHERE key = 'restore_rehearsal'").fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def rehearsal(source: Path, record: Path | None = None) -> int:
     """Run the image over an isolated copy with a temporary account and file."""
     meta = {"ok": False, "stage": "key"}
     try:
@@ -675,6 +794,9 @@ def rehearsal(source: Path) -> int:
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, httpx.HTTPError):
         return 1
     finally:
+        if record is not None:
+            with closing(db.connect(record)) as conn:
+                _record_result(conn, "restore_rehearsal", {"ok": meta["ok"], "at": clock.NOW()})
         print(json.dumps(meta))
 
 
@@ -697,6 +819,14 @@ def main(argv: list[str]) -> int:
         return verify_command(argv[1:])
     if argv[:1] == ["rehearse-restore"] and len(argv) == 2:
         return rehearsal(Path(argv[1]))
+    if argv[:1] == ["rehearse-restore"] and len(argv) == 3 and argv[2] == "--record":
+        source, destination = Path(argv[1]), config.load().db_path
+        if not source.is_file() or not destination.is_file() or source.samefile(destination):
+            print("rehearsal requires a backup separate from STUDIO_DB", file=sys.stderr)
+            return 1
+        return rehearsal(source, record=destination)
+    if argv[:1] == ["rotate-data-key"] and len(argv) == 2:
+        return rotate_data_key(Path(argv[1]), read_pairs(sys.stdin.read()))
     if argv[:1] == ["reconcile-media"] and (len(argv) == 2 or (len(argv) == 3 and argv[2] == "--list")):
         folder = os.environ.get("STUDIO_MEDIA_DIR")
         if not folder:

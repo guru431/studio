@@ -32,6 +32,7 @@ import forms
 import images
 import mcp_client as mcp
 import mcp_sources
+import protected_policy
 import media
 import operations
 import security
@@ -657,7 +658,8 @@ async def catalog(section: str, request: Request, internal_only: bool = False):
             if section == "chat":
                 choices, tool = await chat_models(session, uid) if tools else ([], None)
                 return {**source, "tools": tools if choices else [], "models": choices,
-                        "protected": bool(item["protected"]), **chat_controls(tool if choices else None),
+                        "protected": bool(item["protected"]), "trusted": protected_policy.mcp_model_trusted(item),
+                        **chat_controls(tool if choices else None),
                         "attachments": bool(choices) and chat_attachments(tool),
                         "sampling": chat_sampling(tool) if choices else [],
                         "model_parameters": tool.get("model_parameters", {}) if choices else {}}
@@ -805,12 +807,12 @@ def public_media_source(raw):
     if not raw:
         return None
     source = json.loads(raw)
-    return {key: source[key] for key in ("server_id", "tool", "arguments", "protected", "voice_id") if key in source}
+    return {key: source[key] for key in ("server_id", "tool", "arguments", "voice_id") if key in source} | {
+        "protected": protected_policy.source(raw)}
 
 
 def require_media_share(row):
-    source = public_media_source(row["mcp_source"])
-    if source and source["protected"]:
+    if protected_policy.source(row["mcp_source"]):
         raise mcp.refused("Защищённый источник MCP", "protected")
 
 

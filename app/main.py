@@ -193,6 +193,7 @@ async def lifespan(_app):
         if state.CLEANER_HTTP is not state.HTTP:
             await state.CLEANER_HTTP.aclose()
         await state.close_pinned()
+        my_files.close_link_snapshots()
         await state.HTTP.aclose()
         state.DB.close()
 

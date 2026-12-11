@@ -53,7 +53,7 @@ def name_key(name: str) -> str:
     return security.digest(name.casefold())
 
 
-COPY_COLUMNS = "c.id, c.grp, c.agent, c.project, c.root, c.name_key, c.location, c.auto"
+COPY_COLUMNS = "c.id, c.grp, c.agent, c.project, c.root, c.name_key, c.location, c.auto, c.review_after_turn"
 
 
 def find(aid: int, pid: str) -> sqlite3.Row | None:
@@ -350,7 +350,9 @@ def _merge_copies(keep, drop):
     if keep["root"] is None and drop["root"] is not None:
         state.DB.execute("UPDATE mirror_copies SET root=?, name_key=?, location=? WHERE id=?",
                          (drop["root"], drop["name_key"], drop["location"], k))
-    if drop["auto"]:
+    if keep["review_after_turn"] or drop["review_after_turn"]:
+        state.DB.execute("UPDATE mirror_copies SET auto=0, review_after_turn=1 WHERE id=?", (k,))
+    elif drop["auto"]:
         state.DB.execute("UPDATE mirror_copies SET auto=1 WHERE id=?", (k,))
 
 

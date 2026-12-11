@@ -12,6 +12,51 @@
   let csrf = null;
   let submit;
 
+  async function installSignInKey() {
+    if (!globalThis.PublicKeyCredential || !navigator.credentials?.get) return;
+    const path = '/account/totp/passkey';
+    let options, codec, issued;
+    async function prepare() {
+      const { options: offered } = await request(`${path}/options`, {});
+      if (!offered) return false;
+      codec ??= await import('./js/webauthn.js');
+      options = codec.requestOptions(offered);
+      issued = Date.now();
+      return true;
+    }
+    try { if (!await prepare()) return; }
+    catch { return; }  // Вход по коду доступен и без вариантов ключа.
+    const key = document.createElement('button');
+    Object.assign(key, { type: 'button', id: 'account-passkey', className: 'btn', textContent: tr("Подтвердить вход ключом") });
+    key.addEventListener('click', async () => {
+      key.disabled = true;
+      submit.disabled = true;
+      note.textContent = '';
+      try {
+        if (Date.now() - issued >= 100000) {
+          if (await prepare()) note.textContent = tr("Нажмите кнопку подтверждения ключом ещё раз");
+          else key.hidden = true;
+          return;
+        }
+        const credential = await navigator.credentials.get({ publicKey: options });
+        if (!credential) return;
+        issued = 0;
+        location.assign((await request(path, { credential: JSON.stringify(codec.credentialJSON(credential)) })).next);
+      } catch (error) {
+        note.className = 'error';
+        note.textContent = error.name === 'NotAllowedError' ? tr("Устройство не подтвердило — нажмите ещё раз") : error.message;
+        if (!issued) {
+          try { key.hidden = !await prepare(); }
+          catch { key.hidden = true; }
+        }
+      } finally {
+        key.disabled = false;
+        submit.disabled = false;
+      }
+    });
+    form.append(key);
+  }
+
   async function unlock() {
     const state = await request('/api/lock');
     csrf = state.csrf;
@@ -212,6 +257,7 @@
       code: tr("Войти"), totp: tr("Войти"), email: tr("Подтвердить почту") })[screen];
     form.append(submit);
     if (extra) form.append(extra);
+    if (screen === 'totp') installSignInKey();
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       if (submit.disabled) return;

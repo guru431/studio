@@ -71,6 +71,24 @@ def test_new_link_is_unique_per_creation_and_chat_and_pin_is_required_every_open
                          headers={'Authorization': 'Bearer ' + access}).status_code == 401
 
 
+def test_links_use_the_current_allowed_domain(studio, monkeypatch):
+    import site_https
+
+    endpoint, _ = regular(studio)
+    monkeypatch.setattr(state, "CFG", dataclasses.replace(state.CFG, alternate_origin="https://alt.example.test"))
+    monkeypatch.setattr(site_https, "origin", lambda: "https://managed.example.test")
+    managed = {"Host": "managed.example.test", "Origin": "https://managed.example.test"}
+    response = studio.c.post(endpoint, json={"pin": "0123"}, headers=managed)
+    assert response.status_code == 201
+    url = response.json()["url"]
+    assert url.startswith("https://managed.example.test/share#")
+    alternate = {"Host": "alt.example.test"}
+    expected = "https://alt.example.test/share#" + urlsplit(url).fragment
+    assert studio.c.get(endpoint, headers=alternate).json()["url"] == expected
+    share_id = state.DB.execute("SELECT id FROM chat_shares WHERE chat_id='chat'").fetchone()[0]
+    assert studio.c.get(f"/api/me/access/shares/{share_id}/link", headers=alternate).json()["url"] == expected
+
+
 @pytest.mark.parametrize('pin', [None, '', '123', '12345', 1234, 'abcd', '１２３４', '1234\n'])
 def test_pin_must_be_exactly_four_ascii_digits(studio, pin):
     endpoint, _ = regular(studio)

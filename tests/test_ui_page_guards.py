@@ -127,7 +127,20 @@ def test_expired_partial_lock_forgets_jobs_of_protected_sections_in_an_open_sect
              (uid, time.time() - 60, time.time() - 30))
     configure = f"""(async () => {{ const m = {API};
       await m.api('POST', '/api/me/screen-lock', {{enabled:true, sections:['speech'], timeout:0}});
-      await m.loadMe(); document.dispatchEvent(new Event('studio-me')); return true; }})()"""
+      await m.loadMe(); document.dispatchEvent(new Event('studio-me'));
+      const {{sectionDraft}} = await import('/static/js/drafts.js');
+      for (const section of ['speech', 'photo']) {{
+        const input = document.createElement('input');
+        input.value = section + ' draft';
+        sectionDraft(section, input).save();
+      }}
+      window.testDrafts = () => ['speech', 'photo'].map(section => {{
+        const draft = sectionDraft(section, document.createElement('input'));
+        const text = draft.take();
+        draft.save(false);
+        return text;
+      }});
+      return true; }})()"""
     speech_row = "document.querySelector('#jobs-finished .jobs-row[data-section=speech]')"
     delay_stale = ("eval", "delayStale", """(async () => {
       const original = window.fetch.bind(window);
@@ -146,11 +159,13 @@ def test_expired_partial_lock_forgets_jobs_of_protected_sections_in_an_open_sect
         delay_stale, hide(), ("wait", "typeof window.finishStaleJobs === 'function'"), show(), ("wait", f"!{speech_row}"),
         ("eval", "staleReturned", "window.finishStaleJobs(); true"),
         ("eval", "later", f"new Promise(r => setTimeout(() => r(!!{speech_row}), 1500))"),
+        ("eval", "drafts", "window.testDrafts()"),
         ("eval", "hash", "location.hash")])
     assert not r.get("failed"), r
     v = r["values"]
     assert v["delayStale"] and v["title"].startswith("Озвучка · Тайный")
     assert v["later"] is False and v["hash"] == "#/chat"
+    assert v["drafts"] == ["", "photo draft"]
 
 
 def test_unsaved_transcript_edit_asks_before_another_record_or_section(browser, live):

@@ -685,7 +685,11 @@ def test_mail_delivery_status_records_only_time_and_code_and_resets_after_edit(s
     studio.clock[0] += 60
     assert studio.c.post("/api/admin/smtp/test").status_code == 503
     assert studio.c.get(path).json() == {"configured": True, "last": {"at": studio.clock[0], "code": "mail"}}
-    assert studio.c.put("/api/admin/smtp", json={**config, "port": 465}).status_code == 200
+    changed = {**config, "port": 465}
+    refusal = studio.c.put("/api/admin/smtp", json=changed)
+    assert refusal.status_code == 422 and refusal.json()["detail"]["code"] == "password"
+    assert studio.c.get(path).json()["last"] == {"at": studio.clock[0], "code": "mail"}
+    assert studio.c.put("/api/admin/smtp", json={**changed, "admin_password": PASSWORD}).status_code == 200
     assert studio.c.get(path).json() == {"configured": True, "last": None}
 
 

@@ -205,11 +205,39 @@ def session_user(value: str | None, renew: bool = True) -> tuple[User, str] | No
     return live[:2] if live else None
 
 
-def end_sessions(user_id: int, keep_digest: str | None = None) -> None:
+def end_sessions(user_id: int, keep_digest: str | None = None) -> list[str]:
+    """Удалённые сессии. Вызвать forget_sessions после успешного коммита."""
     if keep_digest is None:
-        state.DB.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        rows = state.DB.execute("DELETE FROM sessions WHERE user_id = ? RETURNING digest", (user_id,))
     else:
-        state.DB.execute("DELETE FROM sessions WHERE user_id = ? AND digest != ?", (user_id, keep_digest))
+        rows = state.DB.execute("DELETE FROM sessions WHERE user_id = ? AND digest != ? RETURNING digest",
+                                (user_id, keep_digest))
+    return [row["digest"] for row in rows]
+
+
+def forget_sessions(user_id: int, digests: list[str]) -> None:
+    """Закрыть потоки и открытый PIN моста, забыть кэши и вызовы passkey."""
+    if not digests:
+        return
+    import bridge
+    import owui
+    import screenlock
+
+    for digest in digests:
+        bridge.forget(user_id, digest, close_computers=True)
+        owui.forget_session(user_id, digest)
+    removed = set(digests)
+    for key in [key for key in screenlock.CHALLENGES if key[0] in removed]:
+        del screenlock.CHALLENGES[key]
+
+
+def end_session(digest: str) -> int | None:
+    rows = state.DB.execute("DELETE FROM sessions WHERE digest = ? RETURNING user_id", (digest,)).fetchall()
+    if not rows:
+        return None
+    user_id = rows[0]["user_id"]
+    forget_sessions(user_id, [digest])
+    return user_id
 
 
 def require_admin(request: Request) -> User:
@@ -477,20 +505,23 @@ async def login(request: Request):
     if locked(name, ip):
         log.warning("вход с %s: пауза", ip)
         return _login_page("Слишком много попыток — подождите 15 минут", 429, typed, sso=sso)
-    uid = await check_password(name, password, ip)
+    try:
+        uid = await check_password(name, password, ip)
+    except HTTPException as err:
+        return _login_page(err.detail["message"], err.status_code, typed, sso=sso)
     if uid is not None:               # сессия — без await после сверки
         import email_accounts
         import totp
         row = state.DB.execute("SELECT email_codes FROM users WHERE id=?", (uid,)).fetchone()
-        if totp.enabled(uid):            # приложение — вместо письма: вход не зависит от SMTP
-            try:
+        try:
+            if totp.enabled(uid):        # приложение — вместо письма: вход не зависит от SMTP
                 token = totp.challenge(uid, request, next_)
-            except HTTPException as err:
-                return _login_page(err.detail["message"], err.status_code, typed, sso=sso)
-            response = RedirectResponse("/account/totp", status_code=303)
-            email_accounts.challenge_cookie(response, token)
-            response.headers["Cache-Control"] = "no-store"
-            return response
+                response = RedirectResponse("/account/totp", status_code=303)
+                email_accounts.challenge_cookie(response, token)
+                response.headers["Cache-Control"] = "no-store"
+                return response
+        except HTTPException as err:
+            return _login_page(err.detail["message"], err.status_code, typed, sso=sso)
         if row["email_codes"]:
             try:
                 token = await email_accounts.login_code(uid, request, next_)
@@ -518,7 +549,7 @@ def finish_login(uid: int, request: Request, next_: str = "", *, as_json: bool =
     ip = client_ip(request)
     replaced = request.cookies.get(COOKIE)
     if replaced:
-        state.DB.execute("DELETE FROM sessions WHERE digest=?", (security.digest(replaced),))
+        end_session(security.digest(replaced))
     agent = request.headers.get("user-agent")
     device = device_class(agent)
     value, _ = create_session(uid, device)
@@ -558,7 +589,7 @@ async def check_password(name: str, password: str, ip: str, source: str = "login
     except ldap_auth.Unavailable:
         for key in _keys(name, ip):
             _forget(key, attempt)
-        return None
+        raise HTTPException(503, {"code": "ldap_unavailable", "message": "Каталог LDAP временно недоступен"}) from None
     if ok and row and still_valid(row["id"], row["pw_hash"]):
         FAILS.pop(("pair", name, ip), None)
         _forget(("ip", ip), attempt)  # только эту попытку: свой вход не обнуляет счёт адреса
@@ -578,10 +609,9 @@ async def logout(request: Request):
     value = request.cookies.get(COOKIE)
     if value:
         digest = security.digest(value)
-        row = state.DB.execute("SELECT user_id FROM sessions WHERE digest = ?", (digest,)).fetchone()
-        if row is not None:
-            security_log.record(row["user_id"], "logout", digest=digest, ip=client_ip(request))
-        state.DB.execute("DELETE FROM sessions WHERE digest = ?", (digest,))
+        user_id = end_session(digest)
+        if user_id is not None:
+            security_log.record(user_id, "logout", digest=digest, ip=client_ip(request))
     response = RedirectResponse("/login", status_code=303)
     response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
     response.headers["Clear-Site-Data"] = CLEAR_CACHE

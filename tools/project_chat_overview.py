@@ -109,19 +109,22 @@ def render(runs, directory):
         "<title>Испытания моделей</title><style>body{font:15px system-ui;margin:1.5em}th,td{padding:.35em .6em;"
         "border:1px solid #bbb;text-align:left}table{border-collapse:collapse}input{font:inherit;margin:0 0 1em}</style>"
         f"<h1>Испытания моделей</h1><p>Ячейки серий, включая повторы: {len(cells)}. {stats}</p>"
-        "<table><thead><tr><th>Сервер<th>Транспорт<th>Уровень<th>Завершено сценариев"
-        "<th>Прошли все проверки<th>Прерваны с ошибкой<th>Ожидают или выполняются<th>Без доступа</tr></thead><tbody>"
+        "<table><thead><tr><th>Сервер<th>Транспорт<th>Уровень<th>Запланировано<th>Завершено сценариев"
+        "<th>Прошли все проверки<th>Ошибки<th>Прервано<th>Ожидают или выполняются<th>Без доступа<th>Неприменимо</tr></thead><tbody>"
     ]
     for (server, transport, layer), states in sorted(coverage.items()):
         values = [
             server,
             transport,
             layer,
+            states.total() - states["not-applicable"],
             states["pass"] + states["fail"] + states["limited"],
             states["pass"],
             states["error"],
+            states["interrupted"],
             states["queued"] + states["running"],
             states["blocked"],
+            states["not-applicable"],
         ]
         parts.append("<tr>" + "".join("<td>" + html.escape(str(v)) + "</td>" for v in values) + "</tr>")
     parts.append("</tbody></table>")

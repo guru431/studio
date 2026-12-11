@@ -41,6 +41,7 @@ import manage
 import mcp_client
 import mcp_sources
 import media
+import media_workbench
 import operations
 import profiles
 import push
@@ -91,8 +92,17 @@ async def smtp_status():
 
 
 @router.put("/smtp")
-async def save_smtp_settings(body: account_mail.Settings):
-    return account_mail.save_settings(body)
+async def save_smtp_settings(body: account_mail.Settings, request: Request):
+    previous = account_mail.settings()
+    config = account_mail.prepare_settings(body)
+    if previous["host"] and account_mail.destination(config) != account_mail.destination(previous):
+        await auth.confirm_password(request.state.user.id, body.admin_password, "настройка SMTP",
+                                    digest=request.state.digest)
+        auth.recheck(request)
+        auth.require_admin(request)
+        if previous != account_mail.settings():
+            raise HTTPException(409, {"code": "smtp_changed", "message": "Настройки SMTP изменились. Обновите страницу"})
+    return account_mail.save_settings(config, previous)
 
 
 @router.post("/smtp/check")
@@ -297,7 +307,7 @@ async def link_ldap(uid: int, body: LdapLink, request: Request, admin: auth.User
                                    " WHERE id=? AND ldap_guid IS NULL", (guid, "ldap:" + security.new_token(), uid)).rowcount
         if not changed:
             raise HTTPException(409, {"code": "ldap_linked", "message": "Учётная запись уже связана с LDAP или удалена"})
-        auth.end_sessions(uid)
+        digests = auth.end_sessions(uid)
         state.DB.execute("DELETE FROM email_tokens WHERE user_id=?", (uid,))
         security_log.record(uid, "ldap_link")
         state.DB.execute("COMMIT")
@@ -307,6 +317,7 @@ async def link_ldap(uid: int, body: LdapLink, request: Request, admin: auth.User
     except BaseException:
         state.DB.execute("ROLLBACK")
         raise
+    auth.forget_sessions(uid, digests)
     return Response(status_code=204)
 
 
@@ -368,8 +379,7 @@ async def _apply_user_patch(uid: int, body: UserPatch, admin: auth.User, changes
             state.DB.execute(f"UPDATE users SET {cols} WHERE id = ?", (*changes.values(), uid))
         if was is not None and body.is_admin is not None and bool(was["is_admin"]) != body.is_admin:
             security_log.record(uid, "admin_grant" if body.is_admin else "admin_revoke")   # без адреса администратора
-        if body.disabled or body.password is not None:
-            auth.end_sessions(uid)               # себя отключить и сменить себе пароль отсюда нельзя
+        digests = auth.end_sessions(uid) if body.disabled or body.password is not None else []
         if body.disabled or body.is_admin is False:
             email_accounts.revoke_invited_by(uid)
         state.DB.execute("COMMIT")
@@ -379,6 +389,7 @@ async def _apply_user_patch(uid: int, body: UserPatch, admin: auth.User, changes
     except BaseException:
         state.DB.execute("ROLLBACK")
         raise
+    auth.forget_sessions(uid, digests)
     if body.password is not None:      # в журнал владельца: без адреса и устройства администратора
         security_log.record(uid, "password_reset")
     log.info("администратор %d: пользователь %d изменён (%s)", admin.id, uid,
@@ -502,6 +513,29 @@ async def start_backup_check(admin: auth.User = Depends(auth.require_admin)):
     CHECK.add_done_callback(lambda done: loop.call_soon_threadsafe(_record_panel_check, done))
     log.info("администратор %d: проверка копии базы", admin.id)
     return {"state": "running"}
+
+
+@router.get("/status")
+async def service_status():
+    now = clock.NOW()
+    storage = await get_storage()
+    worker = await media_workbench.capabilities()
+    cleaner = state.DB.execute("SELECT count(*) AS total, MIN(queued) AS oldest FROM cleaner_deletions").fetchone()
+    expiring = state.DB.execute(
+        "SELECT (SELECT count(*) FROM project_members WHERE expires > ? AND expires <= ?) +"
+        " (SELECT count(*) FROM chat_project_members WHERE expires > ? AND expires <= ?)",
+        (now, now + 86400, now, now + 86400)).fetchone()[0]
+    failures = state.DB.execute(
+        "SELECT COALESCE(SUM(CASE WHEN kind = 'login_fail' THEN count ELSE 0 END), 0) AS login,"
+        " COALESCE(SUM(CASE WHEN kind = 'unlock_fail' AND detail = 'pin' THEN count ELSE 0 END), 0) AS pin,"
+        " COALESCE(SUM(CASE WHEN kind = 'login_fail' AND u.ldap_guid IS NOT NULL THEN count ELSE 0 END), 0) AS ldap"
+        " FROM security_events e JOIN users u ON u.id = e.user_id"
+        " WHERE e.created >= ? AND kind IN ('login_fail', 'unlock_fail')", (now - 3600,)).fetchone()
+    check = storage["check"]
+    return {"share": storage["share"]["state"], "media_worker": worker["ready"], "media_pending": storage["pending"],
+            "cleaner_pending": dict(cleaner), "access_expiring": expiring, "failures_hour": dict(failures),
+            "backup_check": {k: check[k] for k in ("ok", "at", "skipped")} if check else None,
+            "rehearsal": manage.last_rehearsal(state.DB)}
 
 
 def _record_panel_check(done: concurrent.futures.Future) -> None:
@@ -885,6 +919,26 @@ async def delete_shared_mcp(sid: int):
 @router.post("/shared/mcp/{sid}/check")
 async def check_shared_mcp(sid: int, admin: auth.User = Depends(auth.require_admin)):
     return await mcp_client.check_for(None, sid, actor=admin.id)
+
+
+class McpCatalogApproval(BaseModel):
+    version: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def _recheck_catalog_admin(request: Request) -> None:
+    auth.recheck(request)
+    auth.require_admin(request)
+
+
+@router.get("/shared/mcp/{sid}/catalog-review")
+async def get_mcp_catalog_review(sid: int, request: Request, admin: auth.User = Depends(auth.require_admin)):
+    return await mcp_client.review_catalog(sid, admin.id, recheck=lambda: _recheck_catalog_admin(request))
+
+
+@router.put("/shared/mcp/{sid}/catalog-review")
+async def approve_mcp_catalog(sid: int, body: McpCatalogApproval, request: Request,
+                              admin: auth.User = Depends(auth.require_admin)):
+    return await mcp_client.review_catalog(sid, admin.id, body.version, recheck=lambda: _recheck_catalog_admin(request))
 
 
 # ---- группы доступа к общему (access.py): журнал — только id и числа --------------------

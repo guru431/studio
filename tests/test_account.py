@@ -115,6 +115,38 @@ def test_a_session_of_another_account_cannot_be_ended(studio):
     assert auth.session_user(theirs) is not None
 
 
+@pytest.mark.parametrize("operation", ["logout", "change_password"])
+def test_ending_a_session_closes_its_streams_and_clears_challenges(studio, operation):
+    from asyncio import Queue
+    import owui
+    import screenlock
+
+    uid = owner(studio)
+    active = current(studio)
+    session, _ = auth.create_session(uid)
+    other = security.digest(session)
+    ended = active if operation == "logout" else other
+    remaining = other if operation == "logout" else active
+    watch = bridge.Watch(bridge.tag(ended))
+    bridge.WATCHERS[(1, "chat")] = {watch}
+    origin = state.CFG.origin
+    closed_challenge = (ended, "open", origin)
+    live_challenge = (remaining, "open", origin)
+    screenlock.CHALLENGES[closed_challenge] = screenlock.CHALLENGES[live_challenge] = (b"challenge", studio.clock[0])
+    owui_events = Queue()
+    owui_events.put_nowait({"type": "chat", "data": "stale"})
+    owui._Watch(1, owui_events, ended, uid)
+    if operation == "logout":
+        response = studio.c.post("/logout", follow_redirects=False)
+        assert response.status_code == 303
+    else:
+        response = studio.c.post("/api/me/password", json={"current": "password-123", "new": "new-password-123"})
+        assert response.status_code == 204
+    assert watch.get_nowait() == ("closed", None)
+    assert owui_events.get_nowait() is owui._CLOSED_WATCH and (uid, ended) not in owui._WATCHES
+    assert closed_challenge not in screenlock.CHALLENGES and live_challenge in screenlock.CHALLENGES
+
+
 # ---- аварийный выход ------------------------------------------------------------------------
 
 

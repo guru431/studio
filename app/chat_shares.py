@@ -42,6 +42,7 @@ import mcp_sections
 import ocr
 import operations
 import owui
+import protected_policy
 import push
 import security
 import security_log
@@ -241,11 +242,18 @@ def _published(row):
     return json.loads(row["snapshot"] if row["sealed"] is None else security.decrypt(row["sealed"]))
 
 
-def _out(row) -> dict:
+def share_url(request: Request, token: str) -> str:
+    import site_https
+
+    origin = auth.request_origin(request) or site_https.origin() or state.CFG.origin.rstrip("/")
+    return origin + "/share#" + token
+
+
+def _out(row, request: Request) -> dict:
     if row is None:
         return {"enabled": False}
     try:
-        url = state.CFG.origin.rstrip("/") + "/share#" + security.decrypt(row["token_enc"])
+        url = share_url(request, security.decrypt(row["token_enc"]))
     except InvalidToken:          # сменили STUDIO_DATA_KEY: ссылку не показать и не открыть — создать новую
         url = None
     return {"enabled": True, "url": url, "published": _inventory(_published(row)) if url else None, "created": row["created"], "expires": row["expires"],
@@ -321,7 +329,7 @@ async def _store(request: Request, body: RefreshIn, snapshot: dict, expected, fi
         state.DB.execute("ROLLBACK")
         raise
     _journal(request, "share_refresh" if refresh else "share_create", source)
-    return _out(_owned(request, **source))
+    return _out(_owned(request, **source), request)
 
 
 def _journal(request: Request, kind: str, source: dict) -> None:
@@ -332,7 +340,7 @@ def _journal(request: Request, kind: str, source: dict) -> None:
 @router.get("/api/chats/{chat_id}/share")
 async def chat_share(chat_id: str, request: Request):
     chat._chat_row(request.state.user.id, chat_id)
-    return _out(_owned(request, chat_id=chat_id))
+    return _out(_owned(request, chat_id=chat_id), request)
 
 
 def regular_snapshot(user_id: int, chat_id: str, reasoning: bool = True) -> tuple[dict, list[str]]:
@@ -403,7 +411,7 @@ def _agent_source(request, aid, pid, session_id):
 async def agent_share(aid: int, pid: str, session_id: str, request: Request):
     source = _agent_source(request, aid, pid, session_id)
     await claude_code.ask(request, aid, "history", project=pid, chat=session_id, before=None, limit=1)
-    return _out(_owned(request, **source))
+    return _out(_owned(request, **source), request)
 
 
 def _changes(value) -> list:
@@ -577,8 +585,11 @@ def _shareable_row(kind, uid, item_id):
     row = _ROWS[kind](uid, item_id)
     if kind == "translations" and row["mcp_share_blocked"]:
         raise _refuse(409, "protected", "Перевод защищённого источника нельзя открыть по ссылке")
-    if kind == "speeches":
+    if kind in ("transcripts", "scans", "speeches"):
         mcp_sections.require_media_share(row)
+    if kind == "speech_chats":
+        for entry in row:
+            mcp_sections.require_media_share(entry)
     if kind in GALLERY_FEEDS and "mcp_server_id" in row.keys() and state.DB.execute(
         "SELECT 1 FROM mcp_servers WHERE id = ? AND protected = 1", (row["mcp_server_id"],)
     ).fetchone():
@@ -596,7 +607,6 @@ async def item_snapshot(uid: int, kind: str, item_id: str, source: bool = False)
     item, title, attach = {"kind": kind}, "", None
     if kind == "transcripts":
         row = transcripts._done(uid, item_id)
-        mcp_sections.require_media_share(row)
         segments = transcripts.view(row, await transcripts.result_of(uid, row))
         item |= {"duration": row["duration"], "segments": [
             {key: s[key] for key in ("start", "end", "speaker", "text")} | ({"system": True} if s.get("system") else {})
@@ -616,14 +626,10 @@ async def item_snapshot(uid: int, kind: str, item_id: str, source: bool = False)
         title, attach = row["name"], row["source_media_id"]
     elif kind == "scans":
         row = ocr._readable(uid, item_id)
-        mcp_sections.require_media_share(row)
         item["pages"] = [{"n": p["n"], "state": p["state"], "text": p["text"]} for p in ocr._page_list(item_id)]
         title, attach = row["name"], row["source_media_id"]
     elif kind in ("speeches", "speech_chats"):
         speech_rows = [row] if kind == "speeches" else row
-        if kind == "speech_chats":
-            for speech_row in speech_rows:
-                mcp_sections.require_media_share(speech_row)
         if any(r["state"] not in speeches.TERMINAL for r in speech_rows):
             raise _not_ready("дождитесь озвучки или отмените её")
         records = [{"text": r["text"], "voice": r["voice_name"] or r["voice"], "duration": r["duration"], "file": shown}
@@ -656,7 +662,7 @@ def _item_routes(kind: str) -> None:
 
     async def get_share(item_id: str, request: Request):
         _shareable_row(kind, request.state.user.id, item_id)
-        return _out(_owned(request, item_kind=kind, item_id=item_id))
+        return _out(_owned(request, item_kind=kind, item_id=item_id), request)
 
     async def create_share(item_id: str, body: ShareIn, request: Request):
         expected = _owned(request, item_kind=kind, item_id=item_id)
@@ -700,16 +706,16 @@ def _same_origin(request):
 #: ссылка записи раздела (`ITEMS`) — так же, пока запись в корзине; чата «Озвучки» — пока у него нет живых записей;
 #: переписки Open WebUI — пока учётка Open WebUI подключена. Вид, которого здесь нет, недоступен — так прежний код
 #: (откат) не открывает ссылки новых видов
-_ALIVE = {**{t: f"s.item_id IN (SELECT id FROM {t} WHERE deleted IS NULL)"
-             for t in ("transcripts", "scans")},
-          "translations": ("s.item_id IN (SELECT id FROM translations WHERE deleted IS NULL AND user_id = s.user_id"
-                           f" AND NOT ({translate.MCP_SHARE_BLOCKED}))"),
+_ALIVE = {**{t: (f"s.item_id IN (SELECT id FROM {t} WHERE deleted IS NULL AND user_id = s.user_id"
+                 f" AND NOT {protected_policy.record_sql(t)})")
+             for t in ("transcripts", "scans", "translations", "speeches")},
           **{t: (f"(s.item_id IN (SELECT id FROM {t} WHERE deleted IS NULL AND user_id = s.user_id)"
                  f" OR EXISTS (SELECT 1 FROM ({feed}) v WHERE v.user_id = s.user_id AND v.media_id = s.item_id"
                  " AND NOT EXISTS (SELECT 1 FROM mcp_servers p WHERE p.id = v.server_id AND p.protected = 1)))")
              for t, feed in GALLERY_FEEDS.items()},
-          "speeches": "s.item_id IN (SELECT id FROM speeches WHERE deleted IS NULL AND user_id = s.user_id)",
-          "speech_chats": "s.item_id IN (SELECT chat_id FROM speeches WHERE deleted IS NULL AND user_id = s.user_id)",
+          "speech_chats": ("s.item_id IN (SELECT chat_id FROM speeches WHERE deleted IS NULL AND user_id = s.user_id)"
+                           " AND NOT EXISTS (SELECT 1 FROM speeches WHERE chat_id = s.item_id AND user_id = s.user_id"
+                           f" AND {protected_policy.record_sql('speeches')})"),
           OWUI: "CAST(substr(s.item_id, 1, instr(s.item_id, ':') - 1) AS INTEGER) IN"
                 " (SELECT id FROM owui_accounts WHERE user_id = s.user_id)"}
 LIVE = (" AND (s.chat_id IS NULL OR s.chat_id IN (SELECT id FROM chats WHERE deleted IS NULL"

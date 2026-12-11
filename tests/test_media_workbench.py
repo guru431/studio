@@ -4,9 +4,12 @@ import zipfile
 
 import pytest
 
+import media_broker
 import media_spool
 import media_workbench
-from conftest import erase_history, make_user, signin
+import security
+from conftest import add_gateway, erase_history, make_user, signin
+from http_checks import wait_http_state
 
 BASE = "/api/media-workbench"
 
@@ -128,3 +131,75 @@ def test_broker_scopes_local_endpoints_to_the_configured_editor_job(studio, work
     allowed, proxy, service = media_workbench._policy(folder.name)
     assert allowed == {("asr.example.com", 8040)} and not proxy
     assert service["asr_key"] == "example-token"
+
+
+def test_only_the_administrator_configured_proxy_can_use_a_lan_address(studio, worker, monkeypatch):
+    uid = make_user(studio, "owner")
+    proxy_url = "http://proxy.example.com:3128"
+    monkeypatch.setenv("STUDIO_MEDIA_DOWNLOAD_PROXY", proxy_url)
+    folder = worker / ("a" * 32)
+    folder.mkdir()
+    media_spool.write(folder / "status.json", {"state": "running"})
+    job = {"owner": uid, "kind": "download", "download": {"proxy": "configured"}}
+    media_spool.write(folder / "job.json", job)
+    assert media_workbench._policy(folder.name) == (None, media_broker.Proxy(proxy_url, configured=True), {})
+    job["download"]["proxy"] = "custom"
+    job["proxy_sealed"] = security.encrypt(proxy_url).decode("ascii")
+    media_spool.write(folder / "job.json", job)
+    assert media_workbench._policy(folder.name) == (None, media_broker.Proxy(proxy_url), {})
+
+
+def test_editor_presets_are_typed_owner_scoped_and_separate_from_photo(studio):
+    make_user(studio, "owner")
+    make_user(studio, "other")
+    signin(studio, "owner")
+    path = BASE + "/presets"
+    data = {"name": " MP3 ", "destination": "Audio", "edit": {"audio_only": True, "audio_codec": "libmp3lame"}}
+    saved = studio.c.post(path, json=data)
+    assert saved.status_code == 201, saved.text
+    preset = saved.json()
+    assert preset["name"] == "MP3" and preset["params"]["destination"] == "Audio"
+    assert preset["params"]["edit"]["audio_codec"] == "libmp3lame"
+    edited = studio.c.post(path, json={**data, "edit": {**data["edit"], "audio_bitrate": 64}}).json()
+    assert edited["id"] == preset["id"] and edited["params"]["edit"]["audio_bitrate"] == 64
+    assert studio.c.delete(f"/api/images/presets/{preset['id']}").status_code == 404
+    assert studio.c.post(path, json={**data, "edit": {"copy_codecs": True, "audio_only": True}}).status_code == 422
+    signin(studio, "other")
+    assert studio.c.get(path).json() == {"items": []}
+    assert studio.c.delete(f"{path}/{preset['id']}").status_code == 404
+    signin(studio, "owner")
+    assert studio.c.get(path).json() == {"items": [edited]}
+    assert studio.c.delete(f"{path}/{preset['id']}").status_code == 204
+
+
+def test_finished_audio_can_be_sent_to_transcription_without_a_browser_upload(studio, worker, fake_audio):
+    uid = make_user(studio, "owner")
+    make_user(studio, "other")
+    signin(studio, "owner")
+    add_gateway(studio)
+    ident = "a" * 32
+    job = worker / ident
+    output = job / "output"
+    output.mkdir(parents=True)
+    (output / "Written%20name.mp3").write_bytes(b"saved audio")
+    (output / "note.txt").write_text("note", encoding="utf-8")
+    media_spool.write(job / "job.json", {"owner": uid, "kind": "edit", "created": 123})
+    media_spool.write(job / "status.json", {"state": "done", "files": ["Written%20name.mp3", "note.txt"]})
+    media_spool.write(job / "files.json", ["Written%20name.mp3", "note.txt"])
+    assert studio.c.get(f"{BASE}/jobs/{ident}").json()["transcribable"] == [0]
+    path = f"{BASE}/jobs/{ident}/result/0/transcribe"
+    assert studio.c.post(path.replace("/0/", "/1/")).status_code == 415
+
+    signin(studio, "other")
+    assert studio.c.post(path).status_code == 404
+    signin(studio, "owner")
+    response = studio.c.post(path)
+    assert response.status_code == 202, response.text
+    item = wait_http_state(studio, f"/api/transcripts/{response.json()['id']}", {"done"})
+    assert item["name"] == "Written%20name.mp3"
+    assert studio.c.get(f"/api/media/{item['source_media_id']}").content == b"saved audio"
+    assert studio.c.post("/api/me/screen-lock", json={"enabled": True, "sections": ["transcribe"],
+                                                    "timeout": 300}).status_code == 200
+    assert studio.c.post("/api/lock/now").status_code == 204
+    assert studio.c.get(f"{BASE}/jobs/{ident}").status_code == 200
+    assert studio.c.post(path).status_code == 423

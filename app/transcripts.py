@@ -676,17 +676,30 @@ async def upload(request: Request):
     if mime is None:
         raise HTTPException(415, {"code": "format", "message": forms.NOT_AUDIO})
     length = _int_header(request, "content-length")
+    return await enqueue_stream(request, request.stream(), name, mime, conn, model, language, length=length,
+                                mcp_source=mcp_source)
+
+
+async def enqueue_stream(request, stream, name, mime, conn, model, language, *, length=None, mcp_source=None):
+    """Queue a recording from a browser upload or an owned server-side media result."""
+    uid = request.state.user.id
+    if "transcribe" in lock_policy.RESTRICTED.get():
+        raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"})
+    if _full_queue(uid):
+        raise _busy()
     too_big = {"code": "too_big", "message": "запись больше 1 ГиБ"}
     if length is not None and length > UPLOAD_MAX:
         raise HTTPException(413, too_big)
     try:
-        source = await media.save_stream(uid, request.stream(), mime, name, UPLOAD_MAX)
+        source = await media.save_stream(uid, stream, mime, name, UPLOAD_MAX)
     except media.TooBig:
         raise HTTPException(413, too_big) from None
     except media.StorageError as e:
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
     try:
         auth.recheck(request)                                 # сессию закрыли, пока шла загрузка
+        if "transcribe" in lock_policy.RESTRICTED.get():
+            raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"})
     except HTTPException:
         await media.delete_async(uid, source)
         raise

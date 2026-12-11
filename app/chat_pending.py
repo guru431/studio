@@ -109,7 +109,7 @@ def _target(task, name: str) -> "list | None":
     if task.mcp is None or name not in task.mcp.calls:
         return None
     session, tool, server, _ = task.mcp.calls[name]
-    return [session.sid, tool, server]
+    return [session.sid, tool, server, task.mcp.catalog_confirmation(name)]
 
 
 async def pause(task, kind: str, call, view: dict) -> str:

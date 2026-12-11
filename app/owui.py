@@ -52,6 +52,7 @@ import clock
 import cleaner_route
 import documents
 import lock_policy
+import operations
 import owui_link
 import owui_tokens
 import owui_view
@@ -502,6 +503,15 @@ async def _revoke(acc) -> None:
     except Exception as e:                     # любой отказ: строку всё равно удаляют
         code = e.detail.get("code") if isinstance(e, HTTPException) and isinstance(e.detail, dict) else None
         log.info("owui %d: сессия не отозвана (%s)", acc.id, code or type(e).__name__)
+
+
+async def _revoke_issued(acc, session_id: str, token: str) -> None:
+    try:
+        response = await upstream.request(acc, "DELETE", f"{acc.base_url}/api/v1/auths/sessions/{session_id}",
+                                          auth=f"Bearer {token}", timeout=REVOKE_SEC)
+        log.info("owui %d: отзыв сессии — код %d", acc.id, response.status_code)
+    except (httpx.HTTPError, upstream.UpstreamRefused) as e:
+        log.info("owui %d: сессия не отозвана (%s)", acc.id, type(e).__name__)
 
 
 async def drop_user(uid: int, *, revoke: bool = True) -> None:
@@ -1150,6 +1160,9 @@ async def _events(q: asyncio.Queue, digest: str, uid: int, aid: int):
         except TimeoutError:
             event = None
         now = clock.NOW()
+        if event is _CLOSED_WATCH:
+            yield _sse("closed", {})
+            return
         if event is None or now - checked >= CHECK_SEC:
             checked = now
             if not _watching(digest, uid, aid):
@@ -1166,6 +1179,18 @@ async def _events(q: asyncio.Queue, digest: str, uid: int, aid: int):
             return
 
 
+_CLOSED_WATCH = object()
+_WATCHES: dict[tuple[int, str], set["_Watch"]] = {}
+
+
+def forget_session(uid: int, digest: str) -> None:
+    for watch in _WATCHES.pop((uid, digest), ()):
+        owui_link.unwatch(watch.aid, watch.q)
+        while not watch.q.empty():
+            watch.q.get_nowait()
+        watch.q.put_nowait(_CLOSED_WATCH)
+
+
 class _Watch(StreamingResponse):
     """Поток SSE учётки для одного наблюдателя. Наблюдателя снимает сам ответ, а не finally генератора: отмена может
     застать ответ до первого куска — как `claude_code._Watch`."""
@@ -1174,12 +1199,19 @@ class _Watch(StreamingResponse):
         super().__init__(_events(q, digest, uid, aid), media_type="text/event-stream",
                          headers=claude_code.SSE_HEADERS)
         self.aid, self.q = aid, q
+        self.session = (uid, digest)
+        _WATCHES.setdefault(self.session, set()).add(self)
 
     async def __call__(self, scope, receive, send) -> None:
         try:
             await super().__call__(scope, receive, send)
         finally:
             owui_link.unwatch(self.aid, self.q)
+            watches = _WATCHES.get(self.session)
+            if watches is not None:
+                watches.discard(self)
+                if not watches:
+                    del _WATCHES[self.session]
             await self.body_iterator.aclose()
 
 
@@ -1212,6 +1244,14 @@ async def connect(body: ConnectIn, request: Request):
             if _duplicate(uid, base, found["id"]):
                 raise HTTPException(409, EXISTS)
             issue = await _session(target, found["token"])
+    try:
+        auth.recheck(request)
+        operations.check(uid)
+        if _duplicate(uid, base, found["id"]):
+            raise HTTPException(409, EXISTS)
+    except HTTPException:
+        await _revoke_issued(target, issue["session_id"], found["token"])
+        raise
     who = {"owui_user_id": found["id"], "name": found.get("name"), "email": found.get("email")}
     secret = owui_tokens.Secret(issue["session_id"], issue["refresh_token"], None)
     now = clock.NOW()
@@ -1252,27 +1292,33 @@ async def relogin(aid: int, body: LoginIn, request: Request):
                 raise HTTPException(409, EXISTS)
             issue = await _session(acc, found["token"])
     try:
-        old = owui_tokens.load(aid).session_id
-    except (KeyError, owui_tokens.Relogin):    # долгий токен не читается — прежнюю сессию не отозвать
-        old = None
-    async with owui_tokens.LOCKS.setdefault(aid, asyncio.Lock()):      # идущее обновление прежней пары — до записи
-        now = clock.NOW()
-        owui_tokens.save(aid, owui_tokens.Secret(issue["session_id"], issue["refresh_token"], None))
-        if not known:
-            fresh = {"owui_user_id": found["id"], "name": found.get("name"), "email": found.get("email")}
-            state.DB.execute("UPDATE owui_accounts SET who_enc = ? WHERE id = ?",
-                             (security.encrypt(json.dumps(fresh)), aid))
-        owui_tokens.TOKENS[aid] = (issue["token"], now + owui_tokens.TOKEN_SEC)
-        state.DB.execute("UPDATE owui_accounts SET state = 'ok', version = ?, used = ? WHERE id = ?",
-                         (acc.version, now, aid))
+        async with owui_tokens.LOCKS.setdefault(aid, asyncio.Lock()):
+            auth.recheck(request)
+            operations.check(uid)
+            current = _who(_row(uid, aid)).get("owui_user_id")
+            if current and current != found["id"]:
+                raise HTTPException(409, OTHER_USER)
+            if not current and _duplicate(uid, acc.base_url, found["id"], skip=aid):
+                raise HTTPException(409, EXISTS)
+            try:
+                old = owui_tokens.load(aid).session_id
+            except owui_tokens.Relogin:
+                old = None
+            now = clock.NOW()
+            owui_tokens.save(aid, owui_tokens.Secret(issue["session_id"], issue["refresh_token"], None))
+            if not current:
+                fresh = {"owui_user_id": found["id"], "name": found.get("name"), "email": found.get("email")}
+                state.DB.execute("UPDATE owui_accounts SET who_enc = ? WHERE id = ?",
+                                 (security.encrypt(json.dumps(fresh)), aid))
+            state.DB.execute("UPDATE owui_accounts SET state = 'ok', version = ?, used = ? WHERE id = ?",
+                             (acc.version, now, aid))
+            owui_tokens.TOKENS[aid] = (issue["token"], now + owui_tokens.TOKEN_SEC)
+    except HTTPException:
+        await _revoke_issued(acc, issue["session_id"], found["token"])
+        raise
     log.info("owui %d: вход заново", aid)
     if old and old != issue["session_id"]:
-        try:                                   # прежняя сессия, если жива, — отозвать JWT входа; неудача не мешает
-            response = await upstream.request(acc, "DELETE", f"{acc.base_url}/api/v1/auths/sessions/{old}",
-                                              auth=f"Bearer {found['token']}", timeout=REVOKE_SEC)
-            log.info("owui %d: отзыв прежней сессии — код %d", aid, response.status_code)
-        except (httpx.HTTPError, upstream.UpstreamRefused) as e:
-            log.info("owui %d: прежняя сессия не отозвана (%s)", aid, type(e).__name__)
+        await _revoke_issued(acc, old, found["token"])
     return _out(_row(uid, aid))
 
 
@@ -1283,8 +1329,12 @@ async def accept_certificate(aid: int, body: CertificateIn, request: Request):
     if not acc.base_url.startswith("https://"):
         raise HTTPException(422, NO_CERT)
     pem = await _confirm(acc, body.sha256)
+    auth.recheck(request)
+    operations.check(uid)
+    _row(uid, aid)
     state.DB.execute("UPDATE owui_accounts SET cert_pem = ? WHERE id = ? AND user_id = ?", (pem, aid, uid))
     log.info("owui %d: принят новый сертификат", aid)
+    await owui_link.restart_account(load(uid, aid))
     return _out(_row(uid, aid))
 
 

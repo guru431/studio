@@ -370,14 +370,38 @@ def _claude_section(title: str) -> str:
 def test_rollback_table_covers_every_schema_step_from_16():
     """Каждый шаг `db.STEPS` от 16 — строка «Откат по шагам схемы» (первый столбец — номера через запятую)."""
     steps = {key.value for key in _module(APP, "db")[2]["STEPS"].keys if key.value >= 16}
-    rows = re.findall(r"^\|\s*(\d+(?:\s*,\s*\d+)*)\s*\|", _claude_section("Откат по шагам схемы"), re.M)
-    listed = {int(n) for row in rows for n in row.split(",")}
+    block = _claude_section("Откат по шагам схемы")
+    matches = list(re.finditer(r"^\|\s*(\d+(?:\s*,\s*\d+)*)\s*\|", block, re.M))
+    rows = block[matches[0].start():].splitlines()[:len(matches)]
+    assert all(re.fullmatch(r"\|(?:[^|]|\\\|)+\|(?:[^|]|\\\|)+\|(?:[^|]|\\\|)+\|(?:[^|]|\\\|)+\|", row)
+               for row in rows)
+    listed = {int(n) for row in matches for n in row[1].split(",")}
     assert sorted(steps - listed) == [] and sorted(listed - steps) == []
 
 
 def test_module_map_lists_every_app_module():
     listed = set(re.findall(r"`(\w+)`", _claude_section("Карта модулей")))
     assert sorted(_modules(APP) - listed) == []
+
+
+def test_bridge_module_map_lists_every_agent_module():
+    content = _text(ROOT / "agent" / "CLAUDE.md")
+    section = content.split("\n## Карта пакета", 1)[1].split("\n## ", 1)[0]
+    assert _modules(AGENT) <= set(re.findall(r"`(\w+)`", section))
+
+
+def test_architecture_index_covers_all_topics():
+    index = _text(ARCH / "README.md")
+    assert {path.name for path in ARCH.glob("*.md") if path.name != "README.md"} == set(
+        re.findall(r"^\| \[.+?\]\(([\w-]+\.md)\)", index, re.M))
+
+
+def test_public_api_routes_are_documented():
+    import auth
+    import cleaner_oidc
+
+    routes = auth.OPEN_API | {route.path for route in cleaner_oidc.router.routes}
+    assert routes <= set(re.findall(r"`(/[^` ]+)`", _claude_section("Инварианты")))
 
 
 GUIDE = ROOT / "docs" / "guide.ru.md"

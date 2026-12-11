@@ -885,6 +885,13 @@ def test_sync_after_turn_applies_only_clean_plans_and_tells_about_differences(st
     assert job["state"] == "done" and job["auto"] is True and client.get(f"{url}/{mid}").json()["synced"]
 
     (source / "notes.txt").write_bytes(b"second turn\n")
+    (clone / "notes.txt").write_bytes(b"original\n")                   # известный хеш, намеренно возвращённый локально
+    turn(client, a, project, first)
+    assert (clone / "notes.txt").read_bytes() == b"original\n"
+    assert client.get(f"{url}/{mid}").json()["job"]["state"] == "differs"
+    assert len(sent) == 1
+    sent.clear()
+    (clone / "notes.txt").write_bytes(b"after the first turn\n")
     (clone / "local.env").write_bytes(b"PRIVATE=copy edit\n")
     turn(client, a, project, first)
     assert (clone / "notes.txt").read_bytes() == b"after the first turn\n"
@@ -901,6 +908,18 @@ def test_sync_after_turn_applies_only_clean_plans_and_tells_about_differences(st
     assert (clone / "empty").is_dir() and client.get(f"{url}/{mid}").json()["job"]["state"] == "differs"
     assert len(sent) == 2
     assert client.put(f"/api/code/mirrors/{own['copy']}/auto", json={"auto": "yes"}).status_code == 422
+
+    (source / "empty").mkdir()
+    assert client.put(f"/api/code/mirrors/{own['copy']}/auto", json={"auto": False, "review": True}).status_code == 200
+    assert client.get(url).json()["review"] is True
+    turn(client, a, project, first)
+    assert (clone / "notes.txt").read_bytes() == b"after the first turn\n"
+    assert client.get(f"{url}/{mid}").json()["job"]["state"] == "differs"
+    assert len(sent) == 3
+    (source / "notes.txt").write_bytes(b"after the first turn\n")
+    turn(client, a, project, first)
+    assert client.get(f"{url}/{mid}").json()["job"]["state"] == "reviewed"
+    assert len(sent) == 3
 
 
 def test_recovered_completion_matches_the_original_turn_once(studio, computers, monkeypatch):

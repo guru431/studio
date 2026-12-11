@@ -20,7 +20,7 @@ import { busyBlock, createPicker, keep } from './feed.js';
 import { fieldBox } from './field.js';
 import { sectionDraft } from './drafts.js';
 import { kick } from './jobs.js';
-import { mcpHeaders, schemaLimits, sectionMcp } from './mcp-sections.js';
+import { mcpHeaders, protectedSourceTag, schemaLimits, sectionMcp } from './mcp-sections.js';
 import { apiModelOptions, modelLabel, sourceOptions } from './models.js';
 import { picker } from './picker.js';
 import { saveMedia } from './save.js';
@@ -506,6 +506,7 @@ function build(view, ctx) {
     const nodes = [el('p', { class: 'sp-text' }, item.text),
       el('p', { class: 'muted small sp-voice-name' }, tr("Голос: {0}", item.voice_name || item.voice)),
       item.model ? el('p', { class: 'muted small' }, tr("Модель: {0}", modelLabel(item.model))) : null].filter(Boolean);
+    if (item.mcp?.protected) nodes.unshift(protectedSourceTag(tr("Ссылки, добавление в проект и выгрузка истории недоступны")));
     const acts = el('div', { class: 'tr-acts' });
     card.busy = RUNNING.has(item.state) ? busyBlock(card.busy, item, { id: 'sp-cancel',
       url: '/api/speeches', fail: (err) => { fail.textContent = words(err); }, after: refresh }) : null;

@@ -6056,6 +6056,39 @@ PHONE = {"width": 390, "mobile": True, "touch": True, "authenticator": True}
 KEY_NAMES = ("iPhone", "iPad", "Android", "Устройство")
 
 
+def test_opted_in_passkey_confirms_browser_login_after_password(browser, live, monkeypatch):
+    from contextlib import closing
+    import clock
+    import db
+    import security
+    import totp
+
+    uid = live.add_user("passkey-login")
+    now = 1_800_000_000
+    monkeypatch.setattr(clock, "NOW", lambda: now)
+    secret = b"synthetic-totp-secret"
+    with closing(db.connect(live.db_path)) as conn:
+        conn.execute("UPDATE users SET totp_secret = ? WHERE id = ?", (security.encrypt(base64.b32encode(secret).decode()), uid))
+    otp = totp.code_at(secret, now // totp.STEP)
+    result = browser.drive(live.url + "/", [*signin("passkey-login"), ("wait", "location.pathname === '/account/totp'"),
+        ("type", "#code", otp), ("click", "#account-form button[type=submit]"), ("wait", READY),
+        *go("settings/security"), ("wait", "document.querySelector('#passkey-password')"),
+        ("type", "#passkey-password", "password-123"), ("click", "#passkey-next"),
+        ("wait", "!document.querySelector('#passkey-sign-in').closest('label').hidden"),
+        ("click", "#passkey-sign-in"), ("click", "#passkey-add"),
+        ("wait", "document.querySelector('#passkeys .passkey')?.textContent.includes('Подтверждает вход')"),
+        ("click", "#avatar"), ("click", "#menu-logout"), ("wait", "location.pathname === '/login'"),
+        *signin("passkey-login"), ("wait", "document.querySelector('#account-passkey')"),
+        ("eval", "spy", """(() => { const get = navigator.credentials.get.bind(navigator.credentials);
+          navigator.credentials.get = (options) => { sessionStorage.passkeyGesture = navigator.userActivation.isActive; return get(options); };
+        })()"""),
+        ("click", "#account-passkey"), ("wait", READY),
+        ("eval", "gesture", "sessionStorage.passkeyGesture")], **PHONE)
+    assert not result.get("failed"), result
+    assert result["values"]["gesture"] == "true"
+    assert not problems(result), problems(result)
+
+
 def server_lock_is(value):
     """Ждать, пока сервер не скажет, что блокировка учётки включена (True) или выключена (False)."""
     return ("wait", f"fetch('/api/me').then(r => r.json()).then(m => m.screen_lock === {str(value).lower()})")

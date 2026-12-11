@@ -8,26 +8,34 @@ import time
 import uuid
 from pathlib import PurePosixPath
 from typing import Literal
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import httpx
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
+from pydantic import ValidationError
 
+import audio
 import auth
+import forms
 import media
 import media_broker
 import media_spool as spool
 import operations
+import presets
 import security
 import state
-from media_options import NewJob
+import transcripts
+from media_options import EditPreset, NewJob
 
 router = APIRouter(prefix="/api/media-workbench")
 FILE_MAX = 256
 STAGED = set()
 RELEASES = {}
+PRESET_SECTION = "media"
+TRANSCRIBE_EXTRA = {".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".ts": "video/mp2t",
+                    ".mpeg": "video/mpeg", ".mpg": "video/mpeg", ".wma": "audio/x-ms-wma"}
 
 
 def fail(status, code, message):
@@ -68,7 +76,7 @@ def _policy(token):
                 proxy = security.decrypt(job["proxy_sealed"].encode("ascii"))
             except (InvalidToken, KeyError):
                 raise ValueError("proxy settings") from None
-        return None, proxy, {}
+        return None, media_broker.Proxy(proxy, configured=mode == "configured") if proxy else "", {}
     edit = job.get("edit") or {}
     if edit.get("asr"):
         endpoints = settings["asr"].split()
@@ -147,6 +155,7 @@ def describe(path, job, *, details=False):
               **{key: info[key] for key in ("state", "progress", "file_progress", "command", "reason") if key in info}}
     if details:
         result["files"] = info.get("files", [])
+        result["transcribable"] = [i for i, name in enumerate(result["files"]) if transcribe_type(name)]
         result["file_count"] = info.get("file_count", 0)
         result["archive"] = bool(info.get("archive"))
         try:
@@ -156,6 +165,26 @@ def describe(path, job, *, details=False):
         except FileNotFoundError:
             result["log"] = ""
     return result
+
+
+@router.get("/presets")
+async def list_presets(request: Request):
+    return {"items": presets.items(request.state.user.id, PRESET_SECTION)}
+
+
+@router.post("/presets", status_code=201)
+async def save_preset(request: Request):
+    try:
+        body = EditPreset.model_validate_json(await forms.read_body(request, 8192))
+    except ValidationError:
+        fail(422, "input", "Проверьте имя и параметры пресета")
+    return presets.save(request.state.user.id, PRESET_SECTION,
+                        body.name, body.model_dump(exclude={"name"}, mode="json"))
+
+
+@router.delete("/presets/{preset_id}", status_code=204)
+async def delete_preset(preset_id: str, request: Request):
+    return presets.remove(request.state.user.id, PRESET_SECTION, preset_id)
 
 
 @router.get("")
@@ -364,11 +393,46 @@ async def result(ident: str, request: Request, file: int | None = None):
         return StreamingResponse(media._zip(entries, media.user_zone(request.state.user.id)),
                                  media_type="application/zip",
                                  headers={**headers, "Content-Disposition": media.disposition("media.zip")})
+    target, filename = result_asset(path, names, file)
+    return FileResponse(target, media_type="application/octet-stream",
+                        headers={**headers, "Content-Disposition": media.disposition(filename)})
+
+
+def result_asset(path, names, file):
     if file is None or not 0 <= file < len(names):
         fail(404, "not_found", "Файл не найден")
     filename = PurePosixPath(names[file]).name
     target = path / "output" / names[file]
     if not target.is_file() or target.is_symlink() or not target.resolve().is_relative_to(path / "output"):
         fail(404, "not_found", "Файл не найден")
-    return FileResponse(target, media_type="application/octet-stream",
-                        headers={**headers, "Content-Disposition": media.disposition(filename)})
+    return target, filename
+
+
+def transcribe_type(filename):
+    ext = PurePosixPath(filename).suffix.lower()
+    return forms.AUDIO_EXT.get(ext) or TRANSCRIBE_EXTRA.get(ext)
+
+
+async def result_bytes(path):
+    with path.open("rb") as stream:
+        while chunk := await audio.file_io(stream.read, 1 << 20):
+            yield chunk
+
+
+@router.post("/jobs/{ident}/result/{file}/transcribe", status_code=202)
+async def transcribe(ident: str, file: int, request: Request):
+    path, _ = owned(request, ident)
+    if spool.status(path).get("state") != "done":
+        fail(409, "media_state", "Результат ещё не готов")
+    target, filename = result_asset(path, spool.read(path / "files.json", []), file)
+    mime = transcribe_type(filename)
+    if mime is None:
+        fail(415, "format", forms.NOT_AUDIO)
+    try:
+        length = target.stat().st_size
+    except FileNotFoundError:
+        fail(404, "not_found", "Файл не найден")
+    name = transcripts._name(quote(filename))
+    conn, model, _ = transcripts._source(request.state.user.id, None)
+    return await transcripts.enqueue_stream(request, result_bytes(target), name, mime, conn, model, None,
+                                            length=length)
