@@ -131,10 +131,25 @@ export function mount(host, ctx) {
     }
   });
   let busy = false;
-  let draft = '';
-  let answer = '';
+  const submissions = [];
   let conversation = null;
   let chatItems = [];
+  const chatTitle = el('strong', { class: 'manual-cleaner-title' });
+  const open = el('a', { class: 'btn btn-sm', target: '_blank', rel: 'noopener noreferrer' }, tr("Открыть в Cleaner"));
+  const headings = el('div', { class: 'manual-cleaner-columns manual-cleaner-headings' },
+    el('h2', {}, originalLabel), el('h2', {}, cleanedLabel));
+  const feed = el('div', { class: 'manual-cleaner-history', role: 'region', tabindex: 0,
+    'aria-label': tr("История диалога") });
+  const transferBox = el('div', { class: 'manual-cleaner-transfer' });
+  const promptOptions = el('div', { class: 'manual-cleaner-editor-options' });
+  const replyOptions = el('div', { class: 'manual-cleaner-editor-options' });
+  const editors = el('footer', { class: 'manual-cleaner-columns manual-cleaner-editors' },
+    el('div', {}, submit(tr("Текст запроса"), 'cleaner-manual-prompt', tr("Очистить запрос"), (text) => {
+      const { items, transfer } = conversation;
+      return request('POST', `${path}/texts`, { text, previous: items.at(-1)?.id ?? null, transfer });
+    }), promptOptions),
+    el('div', {}, submit(tr("Вставьте ответ с метками"), 'cleaner-manual-reply', tr("Восстановить"),
+      (text) => request('POST', `${path}/restore`, { text, transfer: conversation.transfer })), replyOptions));
   search.addEventListener('input', drawList);
 
   function showColumns(next, both) {
@@ -212,6 +227,7 @@ export function mount(host, ctx) {
     } finally {
       busy = false;
       wrap.removeAttribute('aria-busy');
+      sendNext();
     }
   }
 
@@ -271,20 +287,33 @@ export function mount(host, ctx) {
     else run(refresh, false);
   }
 
-  function submit(label, id, value, saveDraft, action, caption, disabled) {
-    const area = editor(id, label, value);
-    area.disabled = disabled;
-    const send = el('button', { class: 'btn btn-accent', type: 'submit', disabled: disabled || !value.trim() }, caption);
-    area.addEventListener('input', () => { saveDraft(area.value); send.disabled = disabled || !area.value.trim(); });
+  function sendNext() {
+    if (!busy && submissions.length && !signal.signal.aborted) run(submissions.shift());
+  }
+
+  function submit(label, id, caption, action) {
+    const area = editor(id, label, '');
+    const send = el('button', { class: 'btn btn-accent', type: 'submit', disabled: true }, caption);
+    let submitting = false;
+    const update = () => { send.disabled = submitting || !area.value.trim(); };
+    area.addEventListener('input', update);
     const form = el('form', { class: 'manual-cleaner-form', id: `${id}-form` }, field(label, area), send);
     form.addEventListener('submit', (event) => {
       event.preventDefault();
-      if (disabled || !area.value.trim()) return;
-      run(async () => {
-        const sent = area.value;
-        await action(sent);
-        if (area.value === sent) saveDraft('');
+      const sent = area.value;
+      if (submitting || !sent.trim()) return;
+      submitting = true;
+      update();
+      submissions.push(async () => {
+        try {
+          await action(sent);
+          if (area.value === sent) area.value = '';
+        } finally {
+          submitting = false;
+          update();
+        }
       });
+      sendNext();
     });
     return form;
   }
@@ -384,27 +413,26 @@ export function mount(host, ctx) {
     });
   }
 
-  function output(preview, transfer) {
-    const box = el('div', { class: 'manual-cleaner-transfer' });
+  function showTransfer(preview, transfer) {
+    transferBox.replaceChildren();
     if (preview.digest) {
       const full = editor('cleaner-manual-full', tr("Полный текст для копирования"), preview.text, 9);
       full.readOnly = true;
-      box.append(button(tr("Скопировать очищенный запрос"), { class: 'btn btn-accent', id: 'cleaner-manual-copy' },
+      transferBox.append(button(tr("Скопировать очищенный запрос"), { class: 'btn btn-accent', id: 'cleaner-manual-copy' },
         () => copyVerified('/copy', { digest: preview.digest }, tr("Очищенный запрос скопирован"),
           () => selectText(content.querySelector('#cleaner-manual-full')))), el('details', {},
         el('summary', {}, tr("Полный текст для копирования")), full));
     } else if (preview.stale) {
-      box.append(el('p', {}, tr("Правила изменились. Очистите тексты заново.")),
+      transferBox.append(el('p', {}, tr("Правила изменились. Очистите тексты заново.")),
         button(tr("Очистить заново"), { class: 'btn' }, () => run(() => request('POST', `${path}/refresh`))));
     } else if (preview.blocked || preview.leaks) {
-      box.append(el('p', { class: 'error' }, tr("Копирование заблокировано. Найдено оригиналов: {0}. Запрещённых фрагментов: {1}.",
+      transferBox.append(el('p', { class: 'error' }, tr("Копирование заблокировано. Найдено оригиналов: {0}. Запрещённых фрагментов: {1}.",
         preview.leaks, preview.blocked)));
     } else if (preview.error) {
-      box.append(el('p', { class: 'error' }, message(preview.error)));
+      transferBox.append(el('p', { class: 'error' }, message(preview.error)));
     } else if (transfer) {
-      box.append(el('p', { class: 'muted' }, tr("Скопированный запрос больше недоступен для повторного копирования.")));
+      transferBox.append(el('p', { class: 'muted' }, tr("Скопированный запрос больше недоступен для повторного копирования.")));
     }
-    return box;
   }
 
   function cell(title, ...children) {
@@ -481,32 +509,20 @@ export function mount(host, ctx) {
   function draw() {
     const { items, preview, transfer } = conversation;
     const last = items.at(-1);
-    const active = items.some((item) => WORKING.has(item.status));
     const failed = last?.role === 'user' && last.status === 'failed';
     const readyInputs = items.filter((item) => item.role === 'user' && item.status === 'done');
     const rules = readyInputs.length ? editReplacements(readyInputs) : null;
-    const previousFeed = content.querySelector('.manual-cleaner-history');
-    const scroll = previousFeed?.scrollTop ?? 0;
-    const atEnd = !previousFeed || previousFeed.scrollHeight - previousFeed.clientHeight - scroll < 24;
-    const newRow = last?.id !== previousFeed?.lastElementChild?.dataset.item;
-    const feed = el('div', { class: 'manual-cleaner-history', role: 'region', tabindex: 0,
-      'aria-label': tr("История диалога") }, ...items.map((item) => pair(item, rules)));
-    const headings = el('div', { class: 'manual-cleaner-columns manual-cleaner-headings' },
-      el('h2', {}, originalLabel), el('h2', {}, cleanedLabel));
-    const editors = el('footer', { class: 'manual-cleaner-columns manual-cleaner-editors' },
-      el('div', { 'data-column': 'original' },
-        submit(tr("Текст запроса"), 'cleaner-manual-prompt', draft, (value) => { draft = value; },
-          (text) => request('POST', `${path}/texts`, { text, previous: last?.id ?? null, ...(transfer ? { transfer } : {}) }),
-          tr("Очистить запрос"), active || failed),
-        rules?.details,
-        failed ? button(tr("Повторить очистку"), { class: 'btn btn-sm' },
-          () => run(() => request('POST', `${path}/refresh`))) : null),
-      el('div', { 'data-column': 'cleaned' },
-        submit(tr("Вставьте ответ с метками"), 'cleaner-manual-reply', answer, (value) => { answer = value; },
-          (text) => request('POST', `${path}/restore`, { text, transfer }), tr("Восстановить"), !transfer),
-        transfer ? button(tr("Отменить перенос"), { class: 'btn btn-sm' },
-          () => run(() => request('DELETE', `${path}/transfer/${transfer}`)))
-          : el('p', { class: 'muted small' }, tr("Скопируйте очищенный запрос для восстановления ответа."))));
+    const scroll = feed.scrollTop;
+    const atEnd = feed.scrollHeight - feed.clientHeight - scroll < 24;
+    const newRow = last?.id !== feed.lastElementChild?.dataset.item;
+    feed.replaceChildren(...items.map((item) => pair(item, rules)));
+    promptOptions.replaceChildren();
+    if (rules) promptOptions.append(rules.details);
+    if (failed) promptOptions.append(button(tr("Повторить очистку"), { class: 'btn btn-sm' },
+      () => run(() => request('POST', `${path}/refresh`))));
+    replyOptions.replaceChildren();
+    if (transfer) replyOptions.append(button(tr("Отменить перенос"), { class: 'btn btn-sm' },
+      () => run(() => request('DELETE', `${path}/transfer/${transfer}`))));
 
     const remove = button(tr("Удалить диалог"), { class: 'btn btn-sm' }, () => {
       const confirm = button(tr("Удалить"), { class: 'btn btn-danger' }, () => run(async () => {
@@ -518,11 +534,12 @@ export function mount(host, ctx) {
       const dialog = openDialog(host, { id: 'cleaner-delete-dialog', title: tr("Удалить диалог очистки?"), actions: [confirm] });
     });
     actions.replaceChildren(mobileCreate, reload, full, remove);
-    const open = el('a', { class: 'btn btn-sm', href: conversation.url, target: '_blank', rel: 'noopener noreferrer' },
-      tr("Открыть в Cleaner"));
+    chatTitle.textContent = conversation.title;
+    open.href = conversation.url;
     columnBar.hidden = false;
-    content.replaceChildren(el('div', { class: 'manual-cleaner-transfer' },
-      el('strong', { class: 'manual-cleaner-title' }, conversation.title), open), headings, feed, output(preview, transfer), editors);
+    showTransfer(preview, transfer);
+    if (!editors.isConnected) content.append(el('div', { class: 'manual-cleaner-transfer' }, chatTitle, open),
+      headings, feed, transferBox, editors);
     feed.scrollTop = atEnd || newRow ? feed.scrollHeight : scroll;
   }
 
