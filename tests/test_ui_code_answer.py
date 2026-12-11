@@ -10,12 +10,12 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 MODELS = "[...document.querySelectorAll('#code-feed .code-msg.assistant .msg-model')].map((n) => n.textContent)"
 
 
-def copy_answer(index):
-    """«Копировать» ответа номер index (с конца, если отрицательный): что легло в буфер и надпись кнопки."""
-    return ("(async () => { window.copied = null; const all = [...document.querySelectorAll('#code-feed .code-msg.assistant')];"
+def copy_message(index, role="assistant"):
+    """Что легло в буфер и надпись кнопки под сообщением."""
+    return ("(async () => { window.copied = null; const all = [...document.querySelectorAll('#code-feed .code-msg.%s')];"
             " const button = all.at(%d).querySelector('.msg-copy'); button.click();"
             " for (let i = 0; i < 50 && button.textContent === 'Копировать'; i += 1) await new Promise(r => setTimeout(r, 20));"
-            " return [window.copied, button.textContent]; })()" % index)
+            " return [window.copied, button.textContent]; })()" % (role, index))
 
 
 @pytest.mark.parametrize("width", [320, 1280])
@@ -34,10 +34,11 @@ def test_copy_and_model_under_the_answer(browser, live, width):
     aid, sb = code_online(live, login, machine)
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
-            ("eval", "models", MODELS), ("eval", "spy", COPY_SPY), ("eval", "first", copy_answer(0)),
+            ("eval", "models", MODELS), ("eval", "spy", COPY_SPY), ("eval", "first", copy_message(0)),
+            ("eval", "myFirst", copy_message(0, "user")),
             *code_send("Дальше"),
             ("wait", CODE_IDLE_AFTER.format(n=3) + " && document.querySelector('#code-feed .code-msg.assistant:last-child .msg-copy')"),
-            ("eval", "live", MODELS), ("eval", "last", copy_answer(-1)),
+            ("eval", "live", MODELS), ("eval", "last", copy_message(-1)), ("eval", "mine", copy_message(-1, "user")),
             ("eval", "read", "document.querySelectorAll('#code-feed .msg-read').length"),
             ("eval", "fits", NO_OVERFLOW),
             *go("settings"), ("wait", "!document.querySelector('#code-chat')"),
@@ -48,6 +49,8 @@ def test_copy_and_model_under_the_answer(browser, live, width):
     values = r["values"]
     assert values["models"] == ["claude-opus-5-5"], values               # у m-3 модели нет — и строки нет
     assert values["first"] == ["**Готово**", "Скопировано"], values
+    assert values["myFirst"] == ["Сделай", "Скопировано"], values
+    assert values["mine"] == ["Дальше", "Скопировано"], values
     assert values["live"] == values["reopened"] == ["claude-opus-5-5", actual], values
     assert values["last"] == ["Сделано", "Скопировано"], values
     assert values["read"] == 0 and values["fits"], values

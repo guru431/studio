@@ -15,8 +15,8 @@ from test_chat_web import call
 from test_knowledge import big_text
 from test_mcp_dialog import HOST, server
 from test_mcp import TOKEN as MCP_KEY
-from test_ui_browser import (ANSWERED, API, LAST_ANSWER, NO_OVERFLOW, READY, add_cloud, add_gateway, browser,  # noqa: F401
-                             go, is_open, live, live_sql, open_new_chat, problems, set_value, signin)
+from test_ui_browser import (ANSWERED, API, COPY_SPY, LAST_ANSWER, NO_OVERFLOW, READY, add_cloud, add_gateway,
+                             browser, go, is_open, live, live_sql, open_new_chat, problems, set_value, signin)  # noqa: F401
 from test_ui_chat_mcp import admin_client
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
@@ -61,10 +61,16 @@ def test_html_and_svg_blocks_open_in_a_sandbox_without_network(browser, live, wi
                             "\n\n```js\n1\n```\n\n```csv data.csv\nname,count\nfish,2\n```\n"]]
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), *go("settings"),
-            ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(mobile),
+            ("wait", "document.querySelector('.settings-nav')"),
+            ("eval", "project", f"""(async () => {{ const m = {API};
+                const p = await m.api('POST', '/api/chat-projects', {{name:'Preview project'}});
+                location.hash = '#/chat?p=' + p.id + '&new=1'; return p.id; }})()"""),
             ("wait", "document.querySelector('#model-chip').textContent.includes('local-gemma-abl')"),
             ("type", "#chat-input", "Нарисуй"), ("press", "Enter"),
             ("wait", f"{ANSWERED} && {LAST_ANSWER}.querySelector('.msg-artifact-step-title')?.textContent.includes('3')"),
+            ("eval", "clipboard", COPY_SPY), ("click", ".msg.user .msg-copy"),
+            ("wait", "window.copied === 'Нарисуй'"), ("click", ".msg.assistant .msg-copy"),
+            ("wait", "window.copied.startsWith('Вот:\\n\\n```html')"),
             ("eval", "buttons", f"[...{LAST_ANSWER}.querySelectorAll('.preview-open')].map(b => b.dataset.kind)"),
             ("eval", "label", f"{LAST_ANSWER}.querySelector('.preview-open').textContent"),
             ("eval", "listen", LISTEN), ("eval", "cid", CHAT),

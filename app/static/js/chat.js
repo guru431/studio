@@ -128,7 +128,7 @@ import { closeProjectPopup, projectPopupTrigger } from './project-popover.js';
 import { projectPin } from './project-pin.js';
 import { chatTabs } from './chat-tabs.js';
 import { findView } from './code-find.js';
-import { button, el, field, focusDesktop, openDialog, plural, words } from './ui.js';
+import { button, copyMessageButton, el, field, focusDesktop, openDialog, plural, words } from './ui.js';
 import { shareMenu } from './chat-share.js';
 import { roleChooser } from './roles.js';
 import { readAloud } from './speech-read.js';
@@ -157,7 +157,6 @@ const RECOVERY_DELAYS = [1000, 2000, 4000, 8000, 15000];
 const BEAT_MS = 15000;           // признак жизни ответа из браузера; сервер ждёт его 90 с (ALIVE_SEC)
 const STICK_PX = 48;             // ближе к низу — автопрокрутка не отпускает ленту
 const REVEAL_PX = 12;            // сообщение из поиска — на столько ниже верха ленты
-const COPIED_MS = 1500;
 const CUT_LENGTH = '\n\n[ответ обрезан пределом длины модели]';   // как chat.CUT_LENGTH сервера
 const CUT_SIZE = '\n\n[ответ обрезан: слишком длинный для студии]';   // как chat.CUT_SIZE сервера
 const ANSWER_MAX = 2000000;      // как chat.ANSWER_MAX: длиннее PUT ответа не примет
@@ -2563,8 +2562,10 @@ function build(view, ctx) {
       const { head, text } = skillMessage(m);      // навык — свёрнутым «Навык: имя», в пузыре — уточнение
       if (head) box.append(head);
       if (text) box.append(el('div', { class: 'bubble' }, text));
+      const copy = m.content || m.attachments?.map((item) => item.name).filter(Boolean).join('\n');
+      const actions = el('div', { class: 'msg-actions' }, copy ? copyMessageButton(copy) : null);
       if (m.id) {
-        const actions = el('div', { class: 'msg-actions' },
+        actions.append(
           button(tr("Изменить"), { class: 'btn btn-sm msg-edit' }, () => editTurn(m)),
           button(tr("Продолжить иначе"), { class: 'btn btn-sm msg-fork',
             title: tr("Новый диалог с историей до этого сообщения, его текст — в поле") }, () => forkAt(m)),
@@ -2572,8 +2573,8 @@ function build(view, ctx) {
         if (chat?.chat.cleaner && (m.content || (m.attachments || []).some((a) => a.kind === 'document'))) {
           actions.append(cleanerCopy(m));
         }
-        box.append(actions);
       }
+      if (actions.childElementCount) box.append(actions);
       return box;
     }
     const md = el('div', { class: 'md' });
@@ -2777,16 +2778,9 @@ function build(view, ctx) {
     p.actions.replaceChildren();
     if (m.status === 'streaming' && (job || m.via !== 'browser' || m.live)) return;   // «прервано» можно переспросить
     if (variants) p.actions.append(...variantSwitch(m, variants));
+    const copy = displayed || m.attachments?.map((item) => item.name).filter(Boolean).join('\n');
+    if (copy) p.actions.append(copyMessageButton(copy));
     if (m.content) {
-      const copy = button(tr("Копировать"), { class: 'btn btn-sm msg-copy' }, async () => {
-        try {
-          await navigator.clipboard.writeText(displayed);
-          copy.textContent = tr("Скопировано");
-        } catch {
-          copy.textContent = tr("Не вышло");
-        }
-        setTimeout(() => { copy.textContent = tr("Копировать"); }, COPIED_MS);
-      });
       // «Прочитать» — источником «Озвучки» по умолчанию; проигрыватель — под кнопками, перерисовка его не трогает
       const read = button(tr("Прочитать"), { class: 'btn btn-sm msg-read' }, () => {
         if (!p.read?.isConnected) {
@@ -2795,7 +2789,7 @@ function build(view, ctx) {
         }
         readAloud(displayed, { kind: 'chat', id: String(m.id || chatId) }, p.read);
       });
-      p.actions.append(copy, read);
+      p.actions.append(read);
       // защищённый источник: ответ не озвучить (409 `protected`, speeches.PROTECTED_READ) — кнопки нет
       read.hidden = !!chat?.chat.protected;
     }

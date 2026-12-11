@@ -15,7 +15,7 @@ import state
 from browser import CHROMIUM_ARGS, find_browser, run_playwright
 from test_cleaner_contract import MANUAL_KEY, cleaner_server
 from test_cleaner_oidc import CLIENT_SECRET, signing_key
-from test_ui_browser import READY, browser, live, problems, set_value, signin
+from test_ui_browser import COPY_SPY, READY, browser, live, problems, set_value, signin
 from test_ui_design_tokens import engine, shell  # noqa: F401
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
@@ -75,6 +75,11 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
       return { alongside: right.left >= left.right, originalOnly: left.width > 0 && right.width === 0 };
     })()"""
     layout = '.manual-cleaner-column-bar > button'
+    original_text = '.manual-cleaner-pair:first-child [data-column=original]'
+    last_cleaned = '.manual-cleaner-pair:last-child [data-column=cleaned]'
+    restored_text = '.manual-cleaner-answer .manual-cleaner-text'
+    edit = '#cleaner-edit-dialog'
+    reply = "Ответ для <EMAIL_1> и <EMAIL_2>\n" + "Строка ответа\n" * 12
     result = browser.drive(live.url + "/#/cleaner", [*signin(login), ("wait", READY), *setup,
         ("wait", f"document.querySelector('{create}')?.disabled === false"),
         ("click", create),
@@ -92,16 +97,34 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
         ("screenshot", str(tmp_path / f"manual-cleaner-{width}.png")),
         ("click", "#cleaner-manual-copy"),
         ("wait", "document.querySelector('#cleaner-manual-reply')?.disabled === false"),
+        set_value("#cleaner-manual-prompt", "Резерв backup@example.org"),
+        ("click", "#cleaner-manual-prompt-form button[type=submit]"),
+        ("wait", f"document.querySelector('{last_cleaned} .manual-cleaner-sanitized')?.textContent === 'Резерв <EMAIL_2>'"),
+        ("eval", "spy", COPY_SPY), ("eval", "writeText", "window.ClipboardItem = undefined"),
+        ("click", last_cleaned + " .row .btn:nth-child(2)"),
+        ("wait", "window.copied === 'Резерв <EMAIL_2>' && document.querySelector('#cleaner-manual-reply')?.disabled === false"),
         ("eval", "reload", "location.reload()"),
         ("wait", "document.querySelector('#cleaner-manual-reply')?.disabled === false"),
         ("eval", "reloadedGeometry", pair_geometry),
-        set_value("#cleaner-manual-reply", "Ответ для <EMAIL_1>"),
+        set_value("#cleaner-manual-reply", reply),
         ("click", "#cleaner-manual-reply-form button[type=submit]"),
-        ("wait", "document.querySelector('.manual-cleaner-answer textarea')"),
-        ("eval", "restored", "document.querySelector('.manual-cleaner-answer textarea').value"),
-        ("eval", "raw", "document.querySelector('.manual-cleaner-pair:last-child .manual-cleaner-text').textContent"),
+        ("wait", f"document.querySelector('{restored_text}')"),
+        ("eval", "restored", f"document.querySelector('{restored_text}').textContent"),
+        ("eval", "fullyVisible", f"(() => {{const pre = document.querySelector('{restored_text}');"
+                                "return pre.clientHeight >= pre.scrollHeight && pre.clientHeight > 180;})()"),
+        ("eval", "raw", f"document.querySelector('{last_cleaned} .manual-cleaner-text').textContent"),
         ("eval", "divider", "getComputedStyle(document.querySelector('.manual-cleaner-pair:last-child')).borderTopWidth"),
         ("eval", "continue", "document.querySelector('#cleaner-manual-prompt')?.disabled === false"),
+        ("click", ".manual-cleaner-answer .row .btn:first-child"),
+        set_value("#cleaner-edit-text", "Ответ уточнён"), ("click", edit + " .btn-accent"),
+        ("wait", f"document.querySelector('{restored_text}')?.textContent === 'Ответ уточнён'"),
+        ("click", original_text + " .row .btn:first-child"),
+        set_value("#cleaner-edit-text", "Адрес test@example.org"), ("click", edit + " .btn-accent"),
+        ("wait", "document.querySelector('.manual-cleaner-sanitized')?.textContent === 'Адрес <EMAIL_1>'"),
+        ("eval", "reloadEdited", "location.reload()"),
+        ("wait", f"document.querySelector('{restored_text}')?.textContent === 'Ответ уточнён'"),
+        ("eval", "spyRestored", COPY_SPY), ("click", ".manual-cleaner-answer .row .btn:last-child"),
+        ("wait", "window.copied === 'Ответ уточнён'"),
         *drawer, ("wait", "document.querySelector('.manual-cleaner-list [aria-current=page]')"),
         ("click", "#cleaner-manual-settings"),
         ("wait", "document.querySelector('#cleaner-settings-dialog[open]')"),
@@ -115,8 +138,10 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
     assert values["initialGeometry"]["originalOnly" if width == 320 else "alongside"]
     assert values["geometry"]["alongside"] and values["reloadedGeometry"]["alongside"]
     assert values["divider"] == "1px"
+    assert values["fullyVisible"]
     assert "<EMAIL_1>" in values["preview"] and "test@example.org" not in values["preview"]
-    assert values["restored"] == "Ответ для test@example.org" and values["raw"] == "Ответ для <EMAIL_1>"
+    assert values["restored"] == reply.replace("<EMAIL_1>", "test@example.org").replace("<EMAIL_2>", "backup@example.org")
+    assert values["raw"] == reply
     assert values["native"] == "Почта <EMAIL_1>" and values["nativeWritable"]
     assert values["openCleaner"] == f"{url}/chats/{native_id}"
     assert not problems(result), problems(result)
