@@ -22,6 +22,7 @@ def item(tool='codex', **values):
 def manager(**kwargs):
     backend = SimpleNamespace(live=lambda: {}, close=AsyncMock())
     agent = SimpleNamespace(runner=backend, codex=backend, opencode=backend, deepseek=backend, updater=None,
+                            backends=dict.fromkeys(('claude', *software.TOOLS), backend),
                             local_exit_pending=False, _software_requests=0)
     return software.Software(agent, **kwargs)
 
@@ -44,6 +45,50 @@ def fake_dsh(monkeypatch, installs, version='0.2.2-rc.5'):
     monkeypatch.setattr(software.subprocess, 'run', lambda *a, **kw: SimpleNamespace(returncode=0, stdout=version.encode()))
     monkeypatch.setattr(software, '_npm', lambda: ['node', 'npm-cli.js'])
     monkeypatch.setattr(software.deepseek_settings, 'source', lambda home: None)  # профиль-источник не найден
+
+
+def test_antigravity_inventory_uses_cli_and_keeps_ide_as_an_installation(monkeypatch, tmp_path):
+    cli = tmp_path / 'agy.exe'
+    ide = tmp_path / 'Antigravity.exe'
+    monkeypatch.setattr(software.antigravity, 'find_clis', lambda: [cli])
+    monkeypatch.setattr(software, '_antigravity_desktops', lambda: [(ide, '2.39.0')])
+    monkeypatch.setattr(software, '_capture_version', lambda args: '1.5.29')
+    monkeypatch.setattr(software.platform, 'machine', lambda: 'AMD64')
+    monkeypatch.setattr(software.host, 'MACOS', False)
+    monkeypatch.setattr(software.host, 'LINUX', False)
+    seen = []
+    monkeypatch.setattr(software, '_json', lambda url: seen.append(url) or {'version': '1.5.30'})
+    data = software.inspect('antigravity')
+    native, desktop = data['_installations'].values()
+    assert (native['source'], native['used'], native['version']) == ('native', True, '1.5.29')
+    assert (desktop['source'], desktop['used'], desktop['version'], desktop['reason']) == ('desktop', False, '2.39.0', 'manual')
+    assert software.latest('antigravity', 'native') == '1.5.30'
+    assert seen == [f"https://{software.limits.HOSTS['antigravity_releases']}/manifests/windows_amd64.json"]
+    assert software.command(native, '1.5.30')[0] == [str(cli), 'update']
+    with pytest.raises(ValueError, match='manager'):
+        software.command(desktop, '2.40.0')
+
+
+def test_pi_inventory_routes_managed_and_npm_installations_to_their_own_updater(monkeypatch, tmp_path):
+    node = tmp_path / 'node.exe'
+    managed = tmp_path / 'agent/bin/pi-launcher.js'
+    marker = managed.parent.parent / 'install/managed-install.json'
+    marker.parent.mkdir(parents=True)
+    marker.write_text('{"kind":"pi-managed-install"}', encoding='utf-8')
+    npm = tmp_path / 'npm/node_modules/@earendil-works/pi-coding-agent/dist/cli.js'
+    npm.parent.mkdir(parents=True)
+    (npm.parents[1] / 'package.json').write_text(json.dumps({
+        'name': '@earendil-works/pi-coding-agent', 'version': '1.8.0'}), encoding='utf-8')
+    monkeypatch.setattr(software.pi_agent, 'find_clis', lambda: [[node, managed], [node, npm]])
+    monkeypatch.setattr(software, '_capture_version', lambda args: '1.9.1' if str(managed) in args else '1.8.0')
+    monkeypatch.setattr(software, '_npm', lambda: [str(node), 'npm-cli.js'])
+    native, package = software.inspect('pi')['_installations'].values()
+    assert (native['source'], native['used']) == ('native', True)
+    assert (package['source'], package['used'], package['version']) == ('npm', False, '1.8.0')
+    assert software.command(native, '1.9.2')[0] == [str(node), str(managed), 'update', '--self', '--no-approve']
+    args, _ = software.command(package, '1.9.2')
+    assert '@earendil-works/pi-coding-agent@1.9.2' in args and '--ignore-scripts' in args
+    assert args[args.index('--prefix') + 1] == str(tmp_path / 'npm')
 
 
 def test_deepseek_npm_prerelease_is_offered_as_update(monkeypatch, tmp_path):
@@ -460,13 +505,14 @@ async def test_partial_lookup_failure_cache_and_unknown_installation(monkeypatch
         return '1.2.10'
     monkeypatch.setattr(software, 'latest', latest)
     data = await m.read()
-    assert [r['latest'] for r in data['items'] if r['id'] in software.TOOLS] == ['1.2.10', None, '1.2.10', '1.2.10']
+    assert {row['id']: row['latest'] for row in data['items'] if row['id'] in software.TOOLS} == {
+        tool: None if tool == 'claude' else '1.2.10' for tool in software.TOOLS}
     assert not data['items'][1]['can_update']
     assert '_path' not in str(data) and 'private' not in str(data)
     await m.read()
-    assert len(calls) == 4
+    assert len(calls) == len(software.TOOLS)
     await m.read(True)
-    assert len(calls) == 8
+    assert len(calls) == 2 * len(software.TOOLS)
 
 
 @pytest.mark.parametrize('change', ['newer_version', 'source'])
@@ -550,7 +596,7 @@ async def test_update_all_runs_available_installers_sequentially_after_active_wo
         waiting.set()
         await release.wait()
     m = manager(sleep=sleep)
-    m.agent._software_requests = 1
+    m.agent.backends['pi'] = SimpleNamespace(live=lambda: {'chat': False})
     m.items = {'codex': item('codex', latest='1.2.10', can_update=True),
                'claude': item('claude', latest='1.2.10', can_update=False),
                'opencode': item('opencode', latest='1.2.10', can_update=True)}
@@ -565,7 +611,7 @@ async def test_update_all_runs_available_installers_sequentially_after_active_wo
     try:
         await waiting.wait()
         assert calls == []
-        m.agent._software_requests = 0
+        m.agent.backends['pi'] = None
         release.set()
         await m.task
         assert calls == ['codex', 'opencode']

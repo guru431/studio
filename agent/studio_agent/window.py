@@ -907,7 +907,8 @@ class MainWindow:
             locations.clear()
             guides.clear()
             for item in data['items']:
-                for variant in item.get('installations') or [item]:
+                variants = item.get('installations') or [item]
+                for variant in variants:
                     key = variant.get('installation') or item['id']
                     locations[key] = variant.get('path', '')
                     reason = variant.get('reason')
@@ -918,7 +919,9 @@ class MainWindow:
                         detail = tr(detail)
                     if variant.get('can_update'):
                         available[key] = (item['id'], variant.get('installation'))
-                    if reason == 'not_installed' and item['id'] in software.INSTALL_GUIDES:
+                    needs_agy = item['id'] == 'antigravity' and variant.get('source') == 'desktop' and not any(
+                        row['source'] == 'native' and row['installed'] for row in variants)
+                    if (reason == 'not_installed' or needs_agy) and item['id'] in software.INSTALL_GUIDES:
                         guides[key] = software.INSTALL_GUIDES[item['id']]
                     tree.insert('', 'end', iid=key, text=names[item['id']], values=(tr(sources.get(variant['source'], '')),
                         variant['version'] or (tr('Неизвестна') if variant['installed'] else tr('Не установлено')), detail))

@@ -3449,6 +3449,7 @@ globalThis.StudioEnglish = Object.freeze({
   "Проекты этого компьютера пропадут из «Агентов», ваши вкладки в них закроются. Вернуть доступ может только владелец компьютера.": "This computer's projects will disappear from Agents and your tabs in them will close. Only the computer owner can give access back.",
   "Компьютеры": "Computers",
   "По настройкам помощника": "Agent settings",
+  "Для чатов в Studio установите Antigravity CLI": "Install Antigravity CLI to start chats in Studio",
   "укажите разные приоритеты агентов по порядку": "Give each ranked agent a distinct, consecutive priority",
   "История подключений": "Connection history",
   "Важное": "Important",

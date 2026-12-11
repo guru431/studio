@@ -5,7 +5,9 @@ import math
 import re
 
 
-SOFTWARE = ('codex', 'claude', 'opencode', 'deepseek', 'vscode', 'vscode-insiders')
+LEGACY_AGENTS = ('codex', 'claude', 'opencode', 'deepseek')
+AGENT_SOFTWARE = (*LEGACY_AGENTS, 'antigravity', 'pi')
+SOFTWARE = (*AGENT_SOFTWARE, 'vscode', 'vscode-insiders')
 SOURCES = ('npm', 'vscode', 'vscode_insiders', 'native', 'sdk', 'homebrew', 'desktop', 'store', 'python', 'winget')
 INSTALLATION = re.compile(r'[0-9a-f]{24}')
 UPDATE_FAILURES = ('license', 'manager', 'files_in_use', 'access_denied', 'timeout', 'installer',
@@ -28,7 +30,7 @@ def software(data, *, inventory=True):
 
     items, seen = [], set()
     for item in data.get('items', [])[:len(SOFTWARE)] if isinstance(data.get('items'), list) else []:
-        if not isinstance(item, dict) or item.get('id') not in (SOFTWARE if inventory else SOFTWARE[:4]) or item['id'] in seen:
+        if not isinstance(item, dict) or item.get('id') not in (SOFTWARE if inventory else LEGACY_AGENTS) or item['id'] in seen:
             continue
         seen.add(item['id'])
         variants = {}
@@ -41,7 +43,7 @@ def software(data, *, inventory=True):
     update = data.get('update') if isinstance(data.get('update'), dict) else {}
     results = update.get('results') if isinstance(update.get('results'), dict) else {}
     details = []
-    for row in update['details'][:48] if isinstance(update.get('details'), list) else []:
+    for row in update['details'][:12 * len(AGENT_SOFTWARE)] if isinstance(update.get('details'), list) else []:
         if not isinstance(row, dict) or row.get('tool') not in SOFTWARE or row.get('source') not in SOURCES:
             continue
         if row.get('state') not in ('updated', 'current', 'pending', 'error'):
@@ -61,7 +63,7 @@ def software(data, *, inventory=True):
             'idle', 'waiting', 'updating', 'done', 'error', 'cancelled') else 'error',
         **({'installation': key} if isinstance(key := update.get('installation'), str) and INSTALLATION.fullmatch(key) else {}),
         **({'details': details} if details else {}),
-        **({'results': {tool: results[tool] for tool in ('claude', 'codex', 'opencode', 'deepseek')
+        **({'results': {tool: results[tool] for tool in AGENT_SOFTWARE
                         if results.get(tool) in ('done', 'error')}} if update.get('tool') == 'all' else {})}}
 
 

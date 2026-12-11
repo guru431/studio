@@ -16,23 +16,26 @@ SESSION_FILE = re.compile(r"[A-Za-z0-9_.-]{1,128}\.jsonl")
 PACKAGES = ("@earendil-works/pi-coding-agent", "@mariozechner/pi-coding-agent")
 
 
-def find_cli():
+def find_clis():
     default_home = Path.home() / ".pi" / "agent"
     agent_home = Path(os.environ.get("PI_CODING_AGENT_DIR") or default_home)
     bins = (agent_home / "bin", default_home / "bin")
     if host.LINUX or host.MACOS:
-        return next(([path] for path in cli_paths.files([*cli_paths.on_path("pi"), *(folder / "pi" for folder in bins)])
-                     if os.access(path, os.X_OK)), None)
-    if native := cli_paths.on_path("pi.exe"):
-        return [native[0]]
+        return [[path] for path in cli_paths.files([*cli_paths.on_path("pi"), *(folder / "pi" for folder in bins)])
+                if os.access(path, os.X_OK)]
+    native = [[path] for path in cli_paths.on_path("pi.exe")]
     node = cli_paths.on_path("node.exe")
     if not node:
-        return None
+        return native
     launchers = cli_paths.on_path("pi.cmd")
     managed = [path.with_name("pi-launcher.js") for path in launchers]
     npm = [root / package / "dist" / "cli.js" for root in cli_paths.npm_roots("pi") for package in PACKAGES]
     scripts = cli_paths.files([*managed, *(folder / "pi-launcher.js" for folder in bins), *npm])
-    return [node[0], scripts[0]] if scripts else None
+    return [*native, *([node[0], script] for script in scripts)]
+
+
+def find_cli():
+    return next(iter(find_clis()), None)
 
 
 def model_id(model):
