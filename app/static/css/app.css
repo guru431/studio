@@ -3378,7 +3378,8 @@ button.manual-cleaner-mark { cursor: pointer; }
 .manual-cleaner-column-bar { display: none; }
 .manual-cleaner-editors { flex: none; border-top: 1px solid var(--line); padding-top: var(--space-4); }
 .manual-cleaner-editors > div { min-width: 0; display: grid; gap: var(--space-3); align-content: start; }
-.manual-cleaner-editors > div > .btn { justify-self: start; }
+.manual-cleaner-editor-options { display: contents; }
+.manual-cleaner-editor-options > .btn { justify-self: start; }
 .manual-cleaner-editors textarea { min-height: 4.5rem; }
 .manual-cleaner-editors p, .manual-cleaner-transfer p { margin: 0; }
 .manual-cleaner-transfer { display: flex; flex: none; align-items: center; flex-wrap: wrap; gap: var(--space-3); }

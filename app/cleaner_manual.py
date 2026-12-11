@@ -74,7 +74,7 @@ class CopyItemIn(CopyIn):
 
 
 class RestoreIn(TextIn):
-    transfer: _ID
+    transfer: _ID | None = None
 
 
 class EditIn(TextIn, CopyIn):
@@ -357,7 +357,7 @@ async def copy(chat_id: _PathID, body: CopyIn, request: Request):
 
 @router.post("/chats/{chat_id}/restore")
 async def restore(chat_id: _PathID, body: RestoreIn, request: Request):
-    return await _chat(request, chat_id, "POST", "/restore", json=body.model_dump())
+    return await _chat(request, chat_id, "POST", "/restore", json=body.model_dump(exclude_unset=True))
 
 
 @router.delete("/chats/{chat_id}/transfer/{transfer}", status_code=204)

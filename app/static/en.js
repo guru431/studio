@@ -4712,7 +4712,6 @@ globalThis.StudioEnglish = Object.freeze({
   "Два столбца": "Two columns",
   "После очистки": "After redaction",
   "Выдача очищенного текста заблокирована.": "The redacted text is blocked.",
-  "Скопируйте очищенный запрос для восстановления ответа.": "Copy the redacted prompt to restore its response.",
   "Личный ключ Cleaner": "Personal Cleaner key",
   "Проверить и сохранить": "Check and save",
   "Создайте ключ в Cleaner в разделе «Ключи» и выберите «Нет (только API)». Затем введите адрес Cleaner и ключ.": "In Cleaner, create a key under Keys and select None (API only). Then enter the Cleaner address and key.",

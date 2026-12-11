@@ -84,7 +84,8 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
         ("wait", f"document.querySelector('{create}')?.disabled === false"),
         ("click", create),
         ("wait", "document.querySelector('#cleaner-manual-prompt')"),
-        ("eval", "replyBeforeCopy", "document.querySelector('#cleaner-manual-reply').disabled"),
+        ("eval", "editorsReady", "[...document.querySelectorAll('.manual-cleaner-editors textarea')]"
+                                 ".every(area => !area.disabled && area.getClientRects().length > 0)"),
         set_value("#cleaner-manual-prompt", "Почта test@example.org"),
         ("click", "#cleaner-manual-prompt-form button[type=submit]"),
         ("wait", "document.querySelector('#cleaner-manual-copy')"),
@@ -96,13 +97,13 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
         ("eval", "titleFits", "document.querySelector('.manual-cleaner h1').scrollWidth <= document.querySelector('.manual-cleaner h1').clientWidth"),
         ("screenshot", str(tmp_path / f"manual-cleaner-{width}.png")),
         ("click", "#cleaner-manual-copy"),
-        ("wait", "document.querySelector('#cleaner-manual-reply')?.disabled === false"),
+        ("wait", "document.querySelector('.manual-cleaner-editor-options .btn')"),
         set_value("#cleaner-manual-prompt", "Резерв backup@example.org"),
         ("click", "#cleaner-manual-prompt-form button[type=submit]"),
         ("wait", f"document.querySelector('{last_cleaned} .manual-cleaner-sanitized')?.textContent === 'Резерв <EMAIL_2>'"),
         ("eval", "spy", COPY_SPY), ("eval", "writeText", "window.ClipboardItem = undefined"),
         ("click", last_cleaned + " .row .btn:nth-child(2)"),
-        ("wait", "window.copied === 'Резерв <EMAIL_2>' && document.querySelector('#cleaner-manual-reply')?.disabled === false"),
+        ("wait", "window.copied === 'Резерв <EMAIL_2>'"),
         ("eval", "reload", "location.reload()"),
         ("wait", "document.querySelector('#cleaner-manual-reply')?.disabled === false"),
         ("eval", "reloadedGeometry", pair_geometry),
@@ -125,6 +126,17 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
         ("wait", f"document.querySelector('{restored_text}')?.textContent === 'Ответ уточнён'"),
         ("eval", "spyRestored", COPY_SPY), ("click", ".manual-cleaner-answer .row .btn:last-child"),
         ("wait", "window.copied === 'Ответ уточнён'"),
+        set_value("#cleaner-manual-reply", "Ещё ответ для <EMAIL_1>"),
+        ("eval", "refreshWhileEditing", "(() => {const reply = document.querySelector('#cleaner-manual-reply');"
+                                        "window.replyEditor = reply; reply.focus(); reply.setSelectionRange(5, 5);"
+                                        "document.querySelector('.manual-cleaner-actions button.btn-sm').click();})()"),
+        ("wait", "!document.querySelector('.manual-cleaner').hasAttribute('aria-busy')"),
+        ("eval", "editorRetained", "window.replyEditor === document.activeElement && window.replyEditor.selectionStart === 5"),
+        ("click", "#cleaner-manual-reply-form button[type=submit]"),
+        ("wait", f"[...document.querySelectorAll('{restored_text}')].at(-1)?.textContent === 'Ещё ответ для test@example.org'"),
+        set_value("#cleaner-manual-reply", "Следующий ответ для <EMAIL_2>"),
+        ("click", "#cleaner-manual-reply-form button[type=submit]"),
+        ("wait", f"[...document.querySelectorAll('{restored_text}')].at(-1)?.textContent === 'Следующий ответ для backup@example.org'"),
         *drawer, ("wait", "document.querySelector('.manual-cleaner-list [aria-current=page]')"),
         ("click", "#cleaner-manual-settings"),
         ("wait", "document.querySelector('#cleaner-settings-dialog[open]')"),
@@ -134,7 +146,8 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
     ], width=width, mobile=width == 320)
     assert not result.get("failed"), result
     values = result["values"]
-    assert values["fits"] and values["titleFits"] and values["continue"] and values["settings"] and values["replyBeforeCopy"]
+    assert values["fits"] and values["titleFits"] and values["continue"] and values["settings"]
+    assert values["editorsReady"] and values["editorRetained"]
     assert values["initialGeometry"]["originalOnly" if width == 320 else "alongside"]
     assert values["geometry"]["alongside"] and values["reloadedGeometry"]["alongside"]
     assert values["divider"] == "1px"
@@ -263,22 +276,25 @@ def test_cleaner_api_shares_the_native_dialog_and_restores_selection(live, clean
                 pw.expect(term).to_have_text("<TERM_1>")
                 if width == 320:
                     reply = page.locator("#cleaner-manual-reply")
+                    source = page.locator(".manual-cleaner-source")
                     pw.expect(prompt).to_be_visible()
-                    pw.expect(reply).to_be_hidden()
+                    pw.expect(reply).to_be_visible()
+                    pw.expect(email).to_be_hidden()
                     mode = page.get_by_role("button", name="Два столбца", exact=True)
                     mode.tap()
                     pw.expect(mode).to_have_attribute("aria-pressed", "true")
                     pw.expect(prompt).to_be_visible()
                     pw.expect(reply).to_be_visible()
                     mode.click()
-                    pw.expect(reply).to_be_hidden()
+                    pw.expect(email).to_be_hidden()
                     prompt.fill("Черновик")
                     prompt.blur()
                     session = context.new_cdp_session(page)
-                    _swipe(session, page.locator(".manual-cleaner-source"), -120)
+                    _swipe(session, source, -120)
                     pw.expect(email).to_be_visible()
                     pw.expect(reply).to_be_visible()
-                    pw.expect(prompt).to_be_hidden()
+                    pw.expect(prompt).to_be_visible()
+                    pw.expect(source).to_be_hidden()
                     _swipe(session, page.locator(".manual-cleaner-sanitized"), 120)
                     pw.expect(prompt).to_be_visible()
                     pw.expect(prompt).to_have_value("Черновик")
@@ -321,7 +337,7 @@ def test_cleaner_api_shares_the_native_dialog_and_restores_selection(live, clean
 
 
 def _swipe(session, target, dx, dy=0):
-    target.scroll_into_view_if_needed()
+    target.evaluate("node => node.scrollIntoView({block: 'center', behavior: 'instant'})")
     box = target.bounding_box()
     x = box["x"] + box["width"] / 2 - dx / 2
     y = box["y"] + box["height"] / 2
