@@ -46,6 +46,7 @@ def test_model_creates_word_and_pdf_attachments_without_mcp(studio, monkeypatch)
     project_url = f"/api/chat-projects/{project}/files"
     folders = studio.c.get(project_url).json()["entries"]
     folder = next(item for item in folders if item.get("name") == "Результаты чата")
+    assert folder["chat_results"] is True
     project_files = studio.c.get(project_url, params={"parent": folder["id"]}).json()["entries"]
     assert {item["name"] for item in project_files} == {"Отчёт.docx", "Отчёт.pdf"}
     assert all(not item["from_chat"] for item in project_files)

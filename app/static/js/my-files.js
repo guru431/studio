@@ -60,6 +60,8 @@ export function mount(view, ctx) {
   const { signal } = controller;
   const host = view;
   const trash = ctx.query.has('trash');
+  let quickZip = !trash && ctx.query.get('action') === 'zip';
+  let quickResults = !trash && ctx.query.get('action') === 'results';
   const studio = { sid: 0, name: tr("Записи Studio"), local: true };
   const projectsSection = { key: 'projects', name: tr("Проекты"), glyph: 'project' };
   const mediaSection = (section) => ({ sid: 0, key: section, local: true, section, name: sectionName(section), glyph: section });
@@ -636,6 +638,14 @@ export function mount(view, ctx) {
     }
     if (signal.aborted || version !== loadVersion) return;
     const entries = fileOrder && !paginated && !trash ? sortFileEntries(result.entries, fileOrder) : result.entries;
+    if (quickResults && project) {
+      quickResults = false;
+      const results = entries.find(entry => entry.chat_results);
+      if (results) {
+        state.folders.push({ id: results.id, name: results.name });
+        return load();
+      }
+    }
     const rows = entries.map((entry) => {
       const row = project ? projectRow(entry) : local ? studioRow(entry) : trash ? trashRow(entry) : entryRow(entry);
       return trash || (entry.from_chat && entry.dir) ? row : selectable(row, remote ? { ...entry, path: join(state.path, entry.name) } : entry);
@@ -645,6 +655,10 @@ export function mount(view, ctx) {
       : [el('li', { class: 'muted', id: 'myfiles-none' }, trash ? tr("Корзина сервера пуста") : tr("Папка пуста"))]));
     next = result.next;
     more.hidden = !next;
+    if (quickZip && choices.size && (project || local)) {
+      quickZip = false;
+      selecting = true;
+    }
     paintSelection();
   }
 

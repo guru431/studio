@@ -121,7 +121,6 @@ def test_passport_warning_and_context_ring(browser, live, width):
 PROMPTS = [{"name": "brief", "title": "Обзор темы", "description": "Короткий обзор",
             "arguments": [{"name": "topic", "description": "Тема", "required": True}]}]
 SUGGEST = "document.querySelectorAll('#chat-suggest .suggest-chip')"
-DOWNLOAD = "#chat-suggest .suggest-chip[data-source=studio]"
 
 
 @pytest.mark.parametrize("width", [320, 1280])
@@ -138,17 +137,15 @@ def test_suggestion_inserts_text_without_sending(browser, live, width):
         # чат мог открыться первым экраном до профиля: заново
         ("eval", "reload", "location.reload()"),
         ("wait", f"performance.getEntriesByType('navigation')[0].type === 'reload' && {READY}"),
-        *open_new_chat(width == 320), ("wait", f"{SUGGEST}.length === 2"),
-        ("eval", "action", f"document.querySelector('{DOWNLOAD}').textContent"),
-        ("click", DOWNLOAD), ("eval", "download", "document.querySelector('#chat-input').value"),
-        set_value("#chat-input", ""), ("click", "#chat-suggest .suggest-chip[data-source=profile]"),
+        *open_new_chat(width == 320), ("wait", f"{SUGGEST}.length === 1"),
+        ("click", "#chat-suggest .suggest-chip[data-source=profile]"),
         ("eval", "inserted", "document.querySelector('#chat-input').value"),
         ("eval", "mcp", f"""(async () => {{ const m = {API};
           const sid = (await m.api('GET', '/api/mcp')).items.find(s => s.name === 'Prompts').id;
           const c = await m.api('POST', '/api/chats', {{}});
           await m.api('PATCH', '/api/chats/' + c.id, {{ mcp_ids: [sid] }});
           location.hash = '#/chat/' + c.id; return sid; }})()"""),
-        ("wait", f"{SUGGEST}.length === 3"),
+        ("wait", f"{SUGGEST}.length === 2"),
         ("click", "#chat-suggest .suggest-chip[data-source=mcp]"),
         ("wait", "document.querySelector('.suggest-form')?.matches(':popover-open')"),
         ("type", ".suggest-form input[name=topic]", "кино"), ("click", ".suggest-form .suggest-go"),
@@ -159,10 +156,64 @@ def test_suggestion_inserts_text_without_sending(browser, live, width):
         width=width, mobile=width == 320)
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["action"] == "Скачать ролик" and v["download"].startswith("Скачай ролик в MP4 со звуком.")
     assert v["inserted"] == "Сделай сводку"
     # у другого диалога — свой черновик (спека 2026-11-25, п. 21): вставленное в новом диалоге там и осталось
     assert v["after"] == ["Обзор: кино", 0, False]
     assert not [s for s in r["sent"] if s.endswith("/turns")], r["sent"]
     assert v["fits"] is True
+    assert not problems(r), problems(r)
+
+
+def quick_action(name):
+    return [("click", "#chat-quick-open"), ("click", f"[data-quick-action='{name}']")]
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_quick_media_actions_open_forms_with_presets_and_keep_draft(browser, live, width):
+    draft = "Набранный черновик"
+    chat = f"document.querySelector('#chat-input')?.value === {draft!r} && !document.getElementById('view').inert"
+    download = "document.querySelector('#media-tab-download[aria-selected=true]')"
+    editor = "document.querySelector('#media-tab-edit[aria-selected=true]')"
+    back = [("eval", "back", "history.back()"), ("wait", chat)]
+    actions = [*signin(), ("wait", READY), *open_new_chat(width == 320), set_value("#chat-input", draft),
+               ("click", "#chat-quick-download"), ("wait", download),
+               ("eval", "download", "[location.hash, document.querySelector('#media-url').value]"), *back,
+               ("click", "#chat-quick-open"),
+               ("eval", "catalog", "[...document.querySelectorAll('[data-quick-action]')].map(e => e.dataset.quickAction)"),
+               ("eval", "fits", NO_OVERFLOW), ("click", "[data-quick-action=download-range]"),
+               ("wait", f"{download} && document.querySelector('#media-download form details').open"), *back]
+    presets = {"trim": "form.querySelector('details:has([name=length])').open",
+               "merge": "form.elements.merge_files.checked", "frame": "form.elements.create_frame.checked",
+               "burn": "form.elements.subtitles.value === 'burn' && !form.elements.subtitles.disabled",
+               "audio": "form.elements.audio_only.checked && form.elements.audio_codec.value === 'libmp3lame'",
+               "compress": "form.elements.resolution.value === '1280x720' && !form.elements.resolution.disabled"}
+    for action, expected in presets.items():
+        actions.extend([*quick_action(action), ("wait", editor), ("eval", action,
+            f"(() => {{ const form = document.querySelector('#media-edit form'); return {expected}; }})()"), *back])
+    r = browser.drive(live.url + "/", actions, width=width, mobile=width == 320)
+    assert not r.get("failed"), r
+    v = r["values"]
+    assert v["download"] == ["#/media/download?action=download", ""]
+    assert len(set(v["catalog"])) == len(v["catalog"]) == 34
+    assert v["fits"] and all(v[action] for action in presets)
+    assert not [request for request in r["sent"] if request in {"POST /api/chats", "POST /api/media-workbench/jobs"}], r["sent"]
+    assert not problems(r), problems(r)
+
+
+def test_quick_chat_and_section_actions_prepare_work_without_sending(browser, live):
+    draft = "document.querySelector('#chat-quick-open') && !document.getElementById('view').inert"
+    back = [("eval", "back", "history.back()"), ("wait", draft)]
+    r = browser.drive(live.url + "/", [*signin(), ("wait", READY), *open_new_chat(),
+        *quick_action("web-page"), ("wait", "document.querySelector('#web-toggle').getAttribute('aria-pressed') === 'true'"),
+        ("eval", "query", "document.querySelector('#chat-input').value"),
+        *quick_action("document"), ("eval", "document", "document.querySelector('#chat-input').value"),
+        *quick_action("pdf-tables"), ("wait", "document.querySelector('#ocr-quick-result')?.textContent.includes('.xlsx')"),
+        *back, *quick_action("image-edit"), ("wait", "document.querySelector('#photo-quick-pick')?.hidden === false"),
+        *back, *quick_action("own-voice"), ("wait", "document.querySelector('#voice-dialog')?.open"),
+        ("click", "#voice-dialog .dialog-close"), *back,
+        *quick_action("jobs"), ("wait", "document.querySelector('#jobs-panel')?.open")], width=1280)
+    assert not r.get("failed"), r
+    assert r["values"]["query"].startswith("Прочитай страницу")
+    assert r["values"]["document"].startswith(r["values"]["query"].rstrip() + "\n\nСоставь документ")
+    assert not [request for request in r["sent"] if request == "POST /api/chats" or request.endswith("/turns")], r["sent"]
     assert not problems(r), problems(r)

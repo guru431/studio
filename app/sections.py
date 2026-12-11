@@ -499,6 +499,9 @@ def _link_out(user_id: int | None, section: str, link: Link, passport: bool) -> 
                                    for m in link.models if m in options}
     if section in ("transcribe", "dictation"):
         result["russian_only"] = [m for m in link.models if "dictation_ru" in options.get(m, {}).get("capabilities", ())]
+    if section == "transcribe":
+        import speech
+        result["diarize_models"] = [m for m in link.models if speech.separates_speakers(conn, m)]
     if section == "speech":
         import speech
         result["preset_voices"] = {m: voices for m in link.models if (voices := speech.preset_voices(conn, m))}

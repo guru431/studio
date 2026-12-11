@@ -174,9 +174,9 @@ function toolLanguages(prop, required) {
 }
 
 function nativeModels(section) {
-  return section.links.filter(link => link.connection.proxied).flatMap(({ connection, models, model_labels, russian_only }) =>
+  return section.links.filter(link => link.connection.proxied).flatMap(({ connection, models, model_labels, russian_only, diarize_models }) =>
     models.map(model => ({ connection, connection_id: connection.id, model, label: model_labels?.[model] || modelLabel(model),
-      language: russian_only?.includes(model) ? 'ru' : null })));
+      language: russian_only?.includes(model) ? 'ru' : null, diarization: diarize_models?.includes(model) })));
 }
 
 function modelOptions(prop, model) {
@@ -289,6 +289,7 @@ function build(view, ctx) {
   const modelSelect = el('select', { id: 'tr-model', hidden: true });
   mcp.bindMcpModel(modelSelect);
   let native = [], nativeOptions = [], nativeDefault = null, nativeSelected = null;
+  let quickAction = ctx.query.get('action');
   const nativeSection = ctx.hint ? Promise.resolve(null) : api('GET', '/api/sections').then(({ sections }) =>
     sections.find(section => section.id === 'transcribe'), () => null);
   nativeSection.then(section => {
@@ -301,7 +302,8 @@ function build(view, ctx) {
       nativeSelected = value;
       paintMcp();
     });
-    if (!mcp.tool) paintMcp();
+    if (quickAction === 'speakers') selectDiarization();
+    else if (!mcp.tool) paintMcp();
   });
   mcp.control.after(mcp.operations, modelSelect, languagePick.wrap, customLanguage, optionsToggle);
   modelSelect.addEventListener('change', () => {
@@ -789,6 +791,12 @@ function build(view, ctx) {
       }
       if (!editing && !item.mcp?.protected) {
         acts.append(chatMenu(item));
+        if (quickAction === 'minutes') {
+          const minutes = el('button', { type: 'button', class: 'btn btn-sm btn-accent', id: 'tr-quick-minutes' },
+            tr("Подготовить протокол в проекте"));
+          minutes.addEventListener('click', () => minutesProject(item));
+          acts.prepend(minutes);
+        }
         // ссылка «Поделиться» на расшифровку (chat_shares.ITEMS): собеседники и время, запись разговора — по выбору
         const share = el('button', { type: 'button', class: 'btn btn-sm', id: 'tr-share' }, tr("Поделиться"));
         share.addEventListener('click', () => shareDialog(root, `/api/transcripts/${encodeURIComponent(item.id)}/share`,
@@ -1173,6 +1181,23 @@ function build(view, ctx) {
     // пока шёл список, запись могли выбрать сами (загрузка, список другого чтения) — её не перебивать
     records.load().then(() => { if (wanted && !picked) select(wanted, true); });
   }
+  function selectDiarization() {
+    const current = Number(nativeSelected ?? nativeDefault);
+    const index = native[current]?.diarization ? current : native.findIndex(item => item.diarization);
+    if (index >= 0) {
+      nativeSelected = String(index);
+      mcp.useNative();
+    } else {
+      if (!mcp.tool) paintMcp();
+      error.textContent = tr("Нет модели с разделением по говорящим.");
+    }
+  }
+  function shortcut(action) {
+    if (action === quickAction) return;
+    quickAction = action;
+    if (action === 'speakers' && native.length) selectDiarization();
+    paintView();
+  }
   paintView();
   paintUpload();
   paintMeeting();
@@ -1189,6 +1214,7 @@ function build(view, ctx) {
 
   return {
     follow,
+    shortcut,
     dirty,
     leave,
     paintUpload,
@@ -1333,6 +1359,7 @@ export function hold() {
 /** Переход внутри открытого раздела (#/transcribe?id=…): только ?id — правка и прочее состояние целы. */
 export function update(ctx) {
   const wanted = ctx.query && ctx.query.get('id');
+  screen?.shortcut(ctx.query.get('action'));
   if (screen && wanted) screen.follow(wanted);
 }
 

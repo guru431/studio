@@ -621,9 +621,7 @@ function build(view, ctx) {
   modelPick.addEventListener('change', paintVoice);
   mcpModelPick.addEventListener('change', paintVoice);
   cancelEdit.addEventListener('click', () => endEdit());
-  addVoice.addEventListener('click', async () => {
-    await choicesReady;
-    if (!alive || addVoice.hidden) return;
+  function openNewVoice() {
     editVoice(root, null, (voice) => {
       if (!alive) return;
       voices = [...voices, voice];
@@ -631,6 +629,10 @@ function build(view, ctx) {
       paintMcp();
       go.focus({ preventScroll: true });
     }).catch(err => { error.textContent = words(err); });
+  }
+  addVoice.addEventListener('click', async () => {
+    await choicesReady;
+    if (alive && !addVoice.hidden) openNewVoice();
   });
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -687,6 +689,29 @@ function build(view, ctx) {
     }
   });
   const choicesReady = loadChoices();
+  let quickAction;
+  function shortcut(action) {
+    if (action === quickAction) return;
+    quickAction = action;
+    if (action !== 'voices' && action !== 'own-voice') return;
+    choicesReady.then(() => requestAnimationFrame(() => {
+      if (!alive || quickAction !== action || root.closest('[inert]')) return;
+      if (action === 'voices') {
+        if (voiceView) voiceView.trigger.click();
+        else (voiceBox.querySelector('#chip-voice') || addVoice).focus();
+        return;
+      }
+      const link = links.find(item => item.connection.kind === 'srvllm'
+        && item.models.some(model => !item.preset_voices?.[model]));
+      const model = link?.models.find(model => !link.preset_voices?.[model]);
+      if (link && model && (chosen().kind !== 'srvllm' || chosen().presets || mcp.tool)) {
+        modelPick.value = `${link.connection.id}:${model}`;
+        mcp.useNative();
+      }
+      openNewVoice();
+    }));
+  }
+  shortcut(ctx.query.get('action'));
   /** Список и ?id «В работе»: выбрать озвучку, ?id из адреса убрать — при сборке и при переходе внутри
    * раздела (update; список заново — запись могла начаться на другом устройстве). */
   async function follow(wanted, chat = null) {
@@ -709,6 +734,7 @@ function build(view, ctx) {
 
   return {
     follow,
+    shortcut,
     destroy() {
       alive = false;
       selection.destroy();
@@ -730,6 +756,7 @@ export function mount(view, ctx) {
 export function update(ctx) {
   const wanted = ctx.query.get('id');
   const chat = ctx.query.get('chat');
+  screen?.shortcut(ctx.query.get('action'));
   if (screen && (wanted || chat)) screen.follow(wanted, chat);
 }
 

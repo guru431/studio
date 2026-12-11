@@ -381,7 +381,7 @@ function openHref(href) {
   else go(href);
 }
 
-function openPanel() {
+export function openPanel() {
   shownMark = readSeen();
   if (since !== null) writeSeen(since);
   runningList.replaceChildren();              // «новые» — по отметке этого открытия

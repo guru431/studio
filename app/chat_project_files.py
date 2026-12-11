@@ -184,6 +184,10 @@ def preserve_member_files(uid):
         _touch_folder(pid, target, now)
 
 
+def _results_folder_id(pid: str) -> str:
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"studio:chat-results:{pid}").hex
+
+
 def save_chat_results(uid, chat_id, files):
     """Keep local chat results in a project folder and return their stored names in input order."""
     row = state.DB.execute("SELECT project_id, protected_used FROM chats"
@@ -194,7 +198,7 @@ def save_chat_results(uid, chat_id, files):
         raise _error(409, "protected", my_files.PROTECTED)
     pid = row["project_id"]
     chat_projects.access(uid, pid, write=True)
-    folder_id = uuid.uuid5(uuid.NAMESPACE_URL, f"studio:chat-results:{pid}").hex
+    folder_id = _results_folder_id(pid)
     now = clock.NOW()
     if not state.DB.execute("SELECT 1 FROM chat_project_files WHERE id=? AND project_id=? AND media_id IS NULL",
                             (folder_id, pid)).fetchone():
@@ -582,12 +586,15 @@ async def list_files(pid: str, request: Request, parent: str | None = None, afte
     _folder(pid, parent)
     children = _children(pid, parent)
     totals = _folder_totals(uid, pid, parent, children)
+    results_folder = _results_folder_id(pid)
     entries = []
     for row in children:
         mid = row["media_id"]
         if mid is None:
             entries.append({"id": row["id"], "name": row["name"], "dir": True,
                             "created": row["created"], "mtime": row["mtime"], **totals[row["id"]]})
+            if row["id"] == results_folder:
+                entries[-1]["chat_results"] = True
         elif _readable(uid, row["user_id"], mid):
             entries.append(_file(pid, row["id"], row["name"], row["size"], row["mime"], created=row["created"], mtime=row["mtime"]))
     if parent is None:

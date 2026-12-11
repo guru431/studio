@@ -1,13 +1,21 @@
 import { api, me } from './api.js';
 import { tr } from './i18n.js';
 import { icon } from './icons.js';
-import { el, openDialog, words } from './ui.js';
+import { el, focusDesktop, openDialog, words } from './ui.js';
 import { groupHeader } from './section-tabs.js';
 import { diskPanel } from './yandex-disk.js';
 
 const BASE = '/api/media-workbench';
 const ACTIVE = new Set(['uploading', 'queued', 'running']);
 const FORMATS = '3gp,avi,flv,mp4,mpg,mpeg,wmv,mov,asf,mkv,m4v,webm,mts,m2ts,vob,m4b,mp3,wma,ogg,m4a,aac,wav,flac,opus';
+const EDIT_ACTIONS = new Map([
+  ['trim', {}],
+  ['merge', { merge_files: true }],
+  ['burn', { subtitles: 'burn' }],
+  ['frame', { create_frame: true }],
+  ['compress', { resolution: '1280x720' }],
+  ['audio', { audio_only: true, audio_codec: 'libmp3lame' }],
+]);
 const button = (text, action, kind = '') => {
   const control = el('button', { type: 'button', class: `btn ${kind}`.trim() }, text);
   control.onclick = action;
@@ -190,6 +198,10 @@ function downloadForm(form) {
   updateQueue();
   enable();
   return {
+    shortcut(action) {
+      if (action === 'range') advanced.open = true;
+      if (action === 'range' || action === 'download') focusDesktop(url);
+    },
     read() {
       if (url.value.trim()) add();
       const urls = Array.from(queue.options, (item) => item.value);
@@ -328,6 +340,16 @@ function editForm(form) {
   }
   return {
     options,
+    shortcut(action) {
+      const edit = EDIT_ACTIONS.get(action);
+      if (!edit) return;
+      f.apply({ copy_codecs: false, extract_audio_copy: false, create_frame: false, audio_only: false,
+        merge_files: false, ...edit });
+      syncModes();
+      if (action === 'trim') trim.open = true;
+      if (action === 'burn' || action === 'audio') encoding.open = true;
+      focusDesktop(files);
+    },
     apply({ destination, edit }) {
       f.apply({ destination, ...edit });
       syncModes();
@@ -689,6 +711,7 @@ function tabPanel(kind, signal) {
   signal.addEventListener('abort', () => clearTimeout(poll), { once: true });
   return {
     panel,
+    shortcut: fields.shortcut,
     async load() {
       try {
         const config = await request('GET', '');
@@ -746,6 +769,7 @@ export function update(ctx) {
     entry.panel.hidden = !active;
     entry.tab.tabIndex = active ? 0 : -1;
     entry.tab.setAttribute('aria-selected', String(active));
+    if (active) entry.shortcut?.(ctx.query.get('action'));
     if (active && !entry.loaded) {
       entry.loaded = true;
       void entry.load();
