@@ -7,7 +7,8 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 103
+VERSION = 104
+YANDEX_DISK_GROUP = "Яндекс диск"
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
 
@@ -1402,6 +1403,14 @@ END;
 """
 SCHEMA += PROJECT_FILE_SEARCH_103
 
+YANDEX_DISK_104 = f"""
+CREATE TABLE yandex_disk_accounts(user_id INTEGER PRIMARY KEY REFERENCES users ON DELETE CASCADE,
+                                  secret_enc BLOB NOT NULL);
+INSERT INTO access_groups(name, name_key, created) VALUES ('{YANDEX_DISK_GROUP}', '{YANDEX_DISK_GROUP.casefold()}', unixepoch())
+  ON CONFLICT(name_key) DO NOTHING;
+"""
+SCHEMA += YANDEX_DISK_104
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1584,6 +1593,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     101: PASSKEY_LOGIN_101,
     102: MIRROR_REVIEW_102,
     103: PROJECT_FILE_SEARCH_103,
+    104: YANDEX_DISK_104,
 }
 
 

@@ -151,6 +151,11 @@ def user_groups(uid: int) -> list[int]:
         "SELECT group_id FROM access_group_members WHERE user_id = ? ORDER BY group_id", (uid,))]
 
 
+def in_group(uid: int, name: str) -> bool:
+    return state.DB.execute("SELECT 1 FROM access_group_members m JOIN access_groups g ON g.id = m.group_id"
+                            " WHERE m.user_id = ? AND g.name_key = ?", (uid, name.casefold())).fetchone() is not None
+
+
 def create_group(name: str) -> dict:
     clean = _group_name(name)
     with sections.transaction():

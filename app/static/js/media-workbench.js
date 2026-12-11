@@ -1,8 +1,9 @@
-import { api } from './api.js';
+import { api, me } from './api.js';
 import { tr } from './i18n.js';
 import { icon } from './icons.js';
 import { el, openDialog, words } from './ui.js';
 import { groupHeader } from './section-tabs.js';
+import { diskPanel } from './yandex-disk.js';
 
 const BASE = '/api/media-workbench';
 const ACTIVE = new Set(['uploading', 'queued', 'running']);
@@ -709,6 +710,7 @@ let mounted;
 export function mount(host, ctx) {
   const controller = new AbortController();
   const choices = [['download', 'save', tr("Скачать")], ['edit', 'pencil', tr("Редактор")]];
+  if (me?.yandex_disk) choices.push(['yandex-disk', 'folder', tr("Яндекс Диск")]);
   const tabs = el('div', { class: 'section-tabs', role: 'tablist', 'aria-label': tr("Медиа") });
   const head = groupHeader(tr("Медиа"), 'media-tabs');
   head.append(tabs);
@@ -716,14 +718,17 @@ export function mount(host, ctx) {
   const entries = choices.map(([kind, glyph, label]) => {
     const tab = el('a', { role: 'tab', id: `media-tab-${kind}`, href: `#/media/${kind}`,
       'aria-controls': `media-${kind}` }, icon(glyph), el('span', {}, label));
-    const ui = tabPanel(kind, controller.signal);
+    const ui = kind === 'yandex-disk' ? diskPanel(controller.signal) : tabPanel(kind, controller.signal);
     tabs.append(tab);
     root.append(ui.panel);
     return { kind, tab, ...ui, loaded: false };
   });
   tabs.onkeydown = (event) => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    const index = event.key === 'Home' ? 0 : event.key === 'End' ? 1 : Number(document.activeElement === entries[0].tab);
+    const current = entries.findIndex(({ tab }) => tab === document.activeElement);
+    const step = event.key === 'ArrowLeft' ? -1 : 1;
+    const index = event.key === 'Home' ? 0 : event.key === 'End' ? entries.length - 1
+      : (current + step + entries.length) % entries.length;
     event.preventDefault();
     entries[index].tab.focus();
     entries[index].tab.click();
@@ -735,7 +740,7 @@ export function mount(host, ctx) {
 
 export function update(ctx) {
   if (!mounted) return;
-  const selected = ctx.id === 'edit' ? 'edit' : 'download';
+  const selected = mounted.entries.find(({ kind }) => kind === ctx.id)?.kind ?? 'download';
   for (const entry of mounted.entries) {
     const active = entry.kind === selected;
     entry.panel.hidden = !active;

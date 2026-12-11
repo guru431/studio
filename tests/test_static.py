@@ -15,6 +15,7 @@ LINKS = (
     "https://github.com/openai/codex#installing-and-running-codex-cli",
     "https://opencode.ai/docs/",
     "https://www.deepseek.com/harness/en/",
+    "https://yandex.ru/support/yandex-360/customers/disk/web/ru/upload-and-download/webdav",
 )
 
 
