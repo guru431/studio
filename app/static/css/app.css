@@ -1370,14 +1370,16 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .msg-compare-chosen { margin: 0; }
 .msg-compare-item .msg-compare-choose { align-self: flex-start; }
 .chat-model-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--space-3); }
+.project-conversation .feed:has(> .chat-empty) { max-width: none; padding-inline: var(--space-6); }
 .chat-empty { width: 100%; max-width: none; margin: auto; padding: var(--space-4) 0; font-size: var(--empty-font); }
 .chat-quick-title { margin: 0; font-size: var(--title-font); }
 .chat-quick { container-type: inline-size; display: grid; width: 100%; gap: var(--space-6); text-align: start; }
 .chat-quick-group { min-width: 0; }
 .chat-quick-group h3 { margin: 0 0 var(--space-3); font-size: var(--fs-sm); }
 .chat-quick-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--space-2); }
-.chat-quick-action { height: max(44px, calc(3lh + 12px)); line-height: 1.35; min-width: 0;
+.chat-quick-action { height: max(var(--h-touch), calc(2lh + 12px)); line-height: 1.35; min-width: 0;
   justify-content: start; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.chat-quick-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-width: 0; overflow: hidden; }
 @container (width < 44em) { .chat-quick-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @container (width < 28em) { .chat-quick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @container (width < 15em) { .chat-quick-grid { grid-template-columns: minmax(0, 1fr); } }

@@ -56,7 +56,8 @@ const GROUPS = [
 export function quickActions({ navigate, run }) {
   const groups = GROUPS.map(([label, actions]) => {
     const controls = actions.map(([id, title, route, prompt]) =>
-      button(title, { class: 'chip chat-quick-action', 'data-quick-action': id },
+      button(el('span', { class: 'chat-quick-label' }, title),
+        { class: 'chip chat-quick-action', 'data-quick-action': id, title },
         () => route ? navigate(route) : run(id, prompt)));
     return el('section', { class: 'chat-quick-group' },
       el('h3', {}, label), el('div', { class: 'chat-quick-grid' }, ...controls));
