@@ -7,6 +7,8 @@ import http.client
 import json
 import logging
 import os
+import platform
+import plistlib
 import re
 import shutil
 import subprocess
@@ -14,18 +16,20 @@ import time
 import urllib.request
 from pathlib import Path
 
-from . import cli, codex_rpc, deepseek_rpc, deepseek_settings, host, jobs, limits, opencode_rpc
+from . import antigravity, cli, cli_paths, codex_rpc, deepseek_rpc, deepseek_settings, host, jobs, limits, opencode_rpc, pi_agent
 from .errors import Refused
 
 log = logging.getLogger(__name__)
 
 TOOLS = {'codex': '@openai/codex', 'claude': '@anthropic-ai/claude-code', 'opencode': '@opencode/cli',
-         'deepseek': deepseek_rpc.PACKAGE}
+         'deepseek': deepseek_rpc.PACKAGE, 'antigravity': None, 'pi': pi_agent.PACKAGES[0]}
 INSTALL_GUIDES = {
     'claude': 'https://code.claude.com/docs/en/overview#get-started',
     'codex': 'https://github.com/openai/codex#installing-and-running-codex-cli',
     'opencode': 'https://opencode.ai/docs/',
     'deepseek': 'https://www.deepseek.com/harness/en/',
+    'antigravity': 'https://antigravity.google/docs/cli/getting-started/',
+    'pi': 'https://pi.dev/',
 }
 EDITORS = ('vscode', 'vscode-insiders')
 PROGRAMS = (*TOOLS, *EDITORS)
@@ -33,8 +37,9 @@ STORE_CODEX = '9PLM9XGG6VKS'
 WINGET = {'codex': (STORE_CODEX, 'msstore'), 'vscode': ('Microsoft.VisualStudioCode', 'winget'),
           'vscode-insiders': ('Microsoft.VisualStudioCode.Insiders', 'winget')}
 PYTHON_PACKAGES = ('deepseek-harness-sdk', 'deepseek-harness-runtime-bin')
-PACKAGES = {tool: (package,) for tool, package in TOOLS.items()}
+PACKAGES = {tool: (package,) for tool, package in TOOLS.items() if package}
 PACKAGES['opencode'] = ('opencode-ai', '@opencode/cli', '@opencode-ai/cli')
+PACKAGES['pi'] = pi_agent.PACKAGES
 EXTENSIONS = {'codex': 'openai.chatgpt', 'claude': 'anthropic.claude-code'}
 OPENCODE_EXTENSIONS = ('sst-dev.opencode', 'sst-dev.opencode-v2')
 HOMEBREW = {'codex': ('codex',), 'claude': ('claude-code', 'claude-code@latest'),
@@ -109,6 +114,13 @@ def _json(request):
 
 
 def latest(tool, source, package=None):
+    if tool == 'antigravity' and source == 'native':
+        arch = {'amd64': 'amd64', 'x86_64': 'amd64', 'arm64': 'arm64', 'aarch64': 'arm64'}.get(platform.machine().lower())
+        if not arch:
+            return None
+        system = 'darwin' if host.MACOS else 'linux' if host.LINUX else 'windows'
+        value = _json(f"https://{limits.HOSTS['antigravity_releases']}/manifests/{system}_{arch}.json").get('version')
+        return value if isinstance(value, str) and VERSION.fullmatch(value) else None
     if source == 'python':
         if tool != 'deepseek' or package not in PYTHON_PACKAGES:
             raise ValueError('package')
@@ -334,7 +346,7 @@ _PLATFORM_PACKAGES = {'codex': ('@openai/codex-',), 'claude': ('@anthropic-ai/cl
                       'opencode': ('opencode-windows-', 'opencode-darwin-', 'opencode-linux-', '@opencode/cli-')}
 
 
-def _inspect_cli(tool, path):
+def _inspect_cli(tool, path, launch=None):
     original = path
     path = path.resolve()
     source, installed, prefix, package = 'native', None, None, TOOLS[tool]
@@ -368,7 +380,7 @@ def _inspect_cli(tool, path):
             continue
         if candidate == directory_package and candidate in PACKAGES[tool]:
             package, installed, prefix = candidate, version(manifest.get('version')), _npm_prefix(modules)
-        elif directory_package.startswith(_PLATFORM_PACKAGES[tool]):
+        elif directory_package.startswith(_PLATFORM_PACKAGES.get(tool, ())):
             owners = PACKAGES[tool]
             if tool == 'opencode':
                 owners = (TOOLS[tool],) if directory_package.startswith('@opencode/cli-') else ('opencode-ai',)
@@ -382,7 +394,7 @@ def _inspect_cli(tool, path):
             continue
         source, anchor = 'npm', prefix / package
         break
-    cli_version = _capture_version([str(path), '--version'])
+    cli_version = _capture_version([*(launch or [str(path)]), '--version'])
     brew = None
     if host.MACOS and source == 'native' and path is not None and tool in HOMEBREW:
         for root in (Path('/opt/homebrew'), Path('/usr/local')):
@@ -411,6 +423,68 @@ def _inspect_cli(tool, path):
             'cli_version': cli_version, 'source': source, 'reason': reason,
             '_path': path, '_prefix': prefix, '_package': package, '_brew': brew, '_anchor': anchor,
             '_manager': manager, '_self_update': native_claude or native_codex, 'desktop': desktop}
+
+
+def _antigravity_desktops():
+    if host.LINUX:
+        return
+    if host.MACOS:
+        for app in (Path('/Applications/Antigravity.app'), Path.home() / 'Applications/Antigravity.app'):
+            path = app / 'Contents/MacOS/Antigravity'
+            if not path.is_file():
+                continue
+            try:
+                with (app / 'Contents/Info.plist').open('rb') as stream:
+                    installed = version(plistlib.load(stream).get('CFBundleShortVersionString'))
+            except (OSError, ValueError, plistlib.InvalidFileException):
+                installed = None
+            yield path, installed
+        return
+
+    import winreg
+
+    uninstall = r'Software\Microsoft\Windows\CurrentVersion\Uninstall'
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(root, uninstall) as registry:
+                for index in range(winreg.QueryInfoKey(registry)[0]):
+                    try:
+                        with winreg.OpenKey(registry, winreg.EnumKey(registry, index)) as item:
+                            name = winreg.QueryValueEx(item, 'DisplayName')[0]
+                            if not re.fullmatch(r'Antigravity(?: IDE)?(?: [0-9][0-9.]*)?', str(name)):
+                                continue
+                            icon = winreg.QueryValueEx(item, 'DisplayIcon')[0]
+                            path = Path(os.path.expandvars(str(icon).rsplit(',', 1)[0].strip('"')))
+                            installed = version(winreg.QueryValueEx(item, 'DisplayVersion')[0])
+                    except OSError:
+                        continue
+                    if path.name.lower() == 'antigravity.exe' and path.is_absolute() and path.is_file():
+                        yield path, installed
+        except OSError:
+            continue
+
+
+def _inspect_antigravity():
+    paths = antigravity.find_clis()
+    for path in paths:
+        installed = _capture_version([str(path), '--version'])
+        yield {**_missing('antigravity'), 'installed': True, 'version': installed, 'cli_version': installed,
+               'reason': None if installed else 'check', '_path': path, '_self_update': True}, path == paths[0]
+    for path, installed in _antigravity_desktops():
+        yield {**_missing('antigravity'), 'installed': True, 'version': installed, 'source': 'desktop',
+               'reason': 'manual', '_path': path, 'desktop': True}, False
+
+
+def _inspect_pi():
+    commands = pi_agent.find_clis()
+    for index, command in enumerate(commands):
+        path = command[-1].resolve()
+        item = _inspect_cli('pi', path, list(map(str, command)))
+        if item['source'] == 'native':
+            marker = _manifest(path.parent.parent / 'install/managed-install.json')
+            if path.parent.name == 'bin' and marker.get('kind') == 'pi-managed-install':
+                item.update(reason=None, _self_update=True, _launch=command)
+        yield item, index == 0
 
 
 def _installation_id(item):
@@ -457,6 +531,13 @@ def inspect(tool):
             rows.setdefault(key, item)
             if install == chosen:
                 selected = key
+    elif tool in ('antigravity', 'pi'):
+        selected = None
+        for item, used in (_inspect_antigravity() if tool == 'antigravity' else _inspect_pi()):
+            key = _installation_id(item)
+            rows.setdefault(key, item)
+            if used:
+                selected = key
     else:
         module = {'claude': cli, 'codex': codex_rpc, 'opencode': opencode_rpc}[tool]
         paths = module.find_clis()
@@ -497,9 +578,11 @@ def command(item, target):
             raise ValueError('manager')
         env['HOMEBREW_NO_INSTALL_CLEANUP'] = '1'
         return [str(brew), 'upgrade', '--cask', package], env
-    if item['source'] == 'native' and tool in ('claude', 'codex') and item.get('reason') is None:
+    if item['source'] == 'native' and tool in ('claude', 'codex', 'antigravity', 'pi') and item.get('reason') is None:
         if not item.get('_self_update'):
             raise ValueError('manager')
+        if tool == 'pi':
+            return [*map(str, item['_launch']), 'update', '--self', '--no-approve'], env
         return [str(item['_path']), 'update'], env
     if item['source'] == 'native' and tool == 'opencode':
         return [str(item['_path']), 'upgrade', target], env
@@ -513,8 +596,9 @@ def command(item, target):
         package = item.get('_package', TOOLS[tool])
         if package not in PACKAGES[tool]:
             raise ValueError('package')
+        flags = ['--ignore-scripts'] if tool == 'pi' else []
         return [*launcher, 'install', '--global', '--prefix', str(item['_prefix']),
-                package + '@' + target, '--registry=' + NPM, '--no-audit', '--no-fund'], env
+                package + '@' + target, '--registry=' + NPM, '--no-audit', '--no-fund', *flags], env
     if tool == 'deepseek' and item['source'] == 'python' and item.get('_package') in PYTHON_PACKAGES:
         python = item.get('_manager')
         if python and python.is_file() and (python.parent.parent / 'pyvenv.cfg').is_file():
@@ -672,9 +756,7 @@ class Software:
     async def _run(self, candidates):
         try:
             while (self.agent._software_requests or getattr(self.agent, "mirror_active", False) or
-                    any(backend is not None and backend.live()
-                    for backend in (self.agent.runner, self.agent.codex, self.agent.opencode,
-                                    self.agent.deepseek))):
+                    any(backend is not None and backend.live() for backend in self.agent.backends.values())):
                 await self.sleep(1)
             self.state = 'updating'
             failed = False
@@ -704,8 +786,7 @@ class Software:
             raise
 
     async def _update(self, tool, target, source, package, installation=None):
-        backend = {'claude': self.agent.runner, 'codex': self.agent.codex, 'opencode': self.agent.opencode,
-                   'deepseek': self.agent.deepseek}.get(tool)
+        backend = self.agent.backends.get(tool)
         if backend is not None:
             await backend.close()
         item = await asyncio.to_thread(inspect, tool)

@@ -266,6 +266,39 @@ def test_software_shows_desktop_and_updates_the_separate_npm_installation(browse
     assert [r['installation'] for r in machine.requests if r['op'] == 'software_update'] == [key]
 
 
+def test_antigravity_and_pi_show_in_software_and_pi_update_routes_to_installation(browser, live):
+    login = 'software-antigravity-pi'
+    live.add_user(login)
+    machine = computer()
+    machine.software_versions = machine.software_installations = True
+    ide = 'a' * 24
+    pi = 'b' * 24
+    machine.software_data = {'items': [
+        {'id': 'antigravity', 'installations': [{'installation': ide, 'source': 'desktop', 'version': '2.39.0',
+                                               'installed': True, 'reason': 'manual'}]},
+        {'id': 'pi', 'installations': [{'installation': pi, 'source': 'native', 'version': '1.9.1', 'latest': '1.9.2',
+                                       'installed': True, 'used': True, 'can_update': True, 'update_available': True}]}],
+        'update': {'tool': None, 'state': 'idle'}}
+    aid, server = code_online(live, login, machine)
+    try:
+        result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), *go('code'),
+            ('wait', '!!document.querySelector("#code-projects li")'),
+            ('click', f'#code-agents li[data-id="{aid}"] .code-agent-info'),
+            ('wait', 'document.querySelectorAll("[data-installation]").length === 2'),
+            ('eval', 'ide', f'document.querySelector(\'[data-installation="{ide}"]\').closest(".code-software-row").textContent'),
+            ('eval', 'pi', f'document.querySelector(\'[data-installation="{pi}"]\').closest(".code-software-row").textContent'),
+            ('click', f'[data-installation="{pi}"]'),
+            ('wait', 'document.querySelector(".code-software").textContent.includes("Обновление начнётся после завершения активных заданий")')],
+            width=320, mobile=True)
+    finally:
+        server.stop()
+    assert not result.get('failed'), result
+    assert 'Antigravity IDE' in result['values']['ide'] and 'установите Antigravity CLI' in result['values']['ide']
+    assert 'Pi Coding Agent' in result['values']['pi'] and 'Используется мостом' in result['values']['pi']
+    [req] = [request for request in machine.requests if request['op'] == 'software_update']
+    assert (req['software'], req['installation']) == ('pi', pi)
+
+
 @pytest.mark.parametrize('width', [320, 1280])
 def test_deepseek_harness_row_in_software_versions(browser, live, width):
     """Четвёртый помощник в «Программах»: имя, предварительный выпуск, ручное обновление Desktop/Python."""

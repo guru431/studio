@@ -2,12 +2,13 @@
 import { api } from './api.js';
 import { tr } from './i18n.js';
 import { el, words } from './ui.js';
+import { ENGINE_NAMES } from './code-options.js';
 
-const names = { codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode', deepseek: 'DeepSeek Harness',
-  vscode: 'Visual Studio Code', 'vscode-insiders': 'VS Code Insiders' };
+const names = { ...ENGINE_NAMES, vscode: 'Visual Studio Code', 'vscode-insiders': 'VS Code Insiders' };
 const guides = { claude: 'https://code.claude.com/docs/en/overview#get-started',
   codex: 'https://github.com/openai/codex#installing-and-running-codex-cli',
-  opencode: 'https://opencode.ai/docs/', deepseek: 'https://www.deepseek.com/harness/en/' };
+  opencode: 'https://opencode.ai/docs/', deepseek: 'https://www.deepseek.com/harness/en/',
+  antigravity: 'https://antigravity.google/docs/cli/getting-started/', pi: 'https://pi.dev/' };
 const sources = { vscode: 'Расширение VS Code', vscode_insiders: 'Расширение VS Code Insiders',
   desktop: 'Приложение Desktop', store: 'Desktop из Microsoft Store', npm: 'npm', python: 'Python',
   winget: 'WinGet', homebrew: 'Homebrew', sdk: 'В составе Studio Agent', native: 'Отдельный CLI' };
@@ -50,10 +51,13 @@ export function softwareView({ locked }) {
     const items = data.items.flatMap((item) => item.installations?.length
       ? item.installations.map((variant) => ({ ...variant, id: item.id })) : [item]);
     const rows = items.map((item) => {
-      const label = names[item.id];
+      const label = item.id === 'antigravity'
+        ? item.source === 'desktop' ? 'Antigravity IDE' : 'Antigravity CLI' : names[item.id];
       const bundled = item.installed && item.source === 'sdk';
       const install = bundled && item.id === 'claude' && item.can_update;
       const guide = !item.installed && item.reason === 'not_installed' && guides[item.id];
+      const needsAgy = item.id === 'antigravity' && item.source === 'desktop'
+        && !items.some((row) => row.id === 'antigravity' && row.source === 'native' && row.installed);
       const current = item.reason === 'check' ? tr('Нет данных')
         : item.installed ? item.version || tr('Нет данных') : tr('Не установлено');
       const versionLabel = bundled ? tr('В составе Studio Agent · {0}', current)
@@ -79,6 +83,8 @@ export function softwareView({ locked }) {
         details.append(el('span', { class: 'muted small' }, tr(reasons[item.reason])));
       }
       if (install) details.append(el('span', { class: 'muted small' }, tr('Будет установлен отдельный CLI Claude Code.')));
+      if (needsAgy) details.append(el('a', { class: 'small', href: guides.antigravity, target: '_blank',
+        rel: 'noopener noreferrer' }, tr('Для чатов в Studio установите Antigravity CLI')));
       const update = el('button', { type: 'button', class: 'btn small',
         'data-software-update': item.id, ...(item.installation ? { 'data-installation': item.installation } : {}),
         'aria-label': install ? tr('Установить {0}', label) : tr('Обновить {0}',

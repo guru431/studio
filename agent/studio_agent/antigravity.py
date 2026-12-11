@@ -11,7 +11,7 @@ from . import acp, cli_paths, host
 from .errors import Refused
 
 
-def find_cli():
+def find_clis():
     windows = not (host.LINUX or host.MACOS)
     name = "agy.exe" if windows else "agy"
     home = Path.home()
@@ -19,7 +19,11 @@ def find_cli():
     candidates = [*cli_paths.on_path(name), home / ".gemini" / "bin" / name, home / ".local" / "bin" / name]
     if local:
         candidates.append(Path(local) / "agy" / "bin" / name)
-    return next(iter(cli_paths.files(candidates)), None)
+    return cli_paths.files(candidates)
+
+
+def find_cli():
+    return next(iter(find_clis()), None)
 
 
 class AntigravityRunner(acp.AcpRunner):

@@ -309,7 +309,8 @@ def test_the_checker_catches_a_wrong_constant_and_a_missing_symbol(tmp_path, mon
 
 
 #: Адреса в коде моста, к которым он сам не ходит: студия по умолчанию и ссылки для браузера (`subscription.LINKS`)
-LINK_ONLY = {"studio.example.com", "claude.ai", "chatgpt.com", "code.claude.com", "www.deepseek.com"}
+LINK_ONLY = {"studio.example.com", "claude.ai", "chatgpt.com", "code.claude.com", "www.deepseek.com",
+             "antigravity.google", "pi.dev"}
 
 
 def _bridge_hosts() -> set:
