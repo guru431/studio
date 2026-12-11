@@ -491,6 +491,10 @@ Harness незнакомой версии формата или повреждё
 как остальные просьбы. HTTP: `GET /api/code/agents/<aid>/usage?engine=codex&refresh=false`;
 владелец компьютера и экранная блокировка проверяются обычными защитами сервера.
 
+Мост 0.57.0 с `hello.antigravity_usage: true` принимает `engine: antigravity`. Источник — `agy usage --json`
+из установленного CLI, кэш общий для аккаунта на мосту. В `windows` у каждой строки есть группа моделей
+и период. Строки появляются по данным CLI. Без данных от CLI список пуст.
+
 Мост ≥0.31.0: `hello.usage_reset: true` объявляет изменяющую просьбу
 `usage_reset {engine: "codex", idempotency_key: UUID}` без проекта/чата, только владельцу с открытым PIN.
 HTTP: `POST /api/code/agents/<aid>/usage/reset {idempotency_key}` с CSRF, после подтверждения в интерфейсе.
@@ -504,7 +508,7 @@ HTTP: `POST /api/code/agents/<aid>/usage/reset {idempotency_key}` с CSRF, по�
 Ответ: `{engine, available, source, checked_at, cache_ttl: 60, plan, windows, statistics, links, message?}`.
 `checked_at` и `windows[].resets_at` — Unix seconds; `windows[]` содержит
 `{id, label, available, used_percent, remaining_percent, window_minutes, resets_at, reason?}`.
-Периоды `five_hour`, `seven_day`, `monthly` присутствуют всегда. Непереданный провайдером лимит имеет
+Для Claude Code, Codex, OpenCode и DeepSeek Harness периоды `five_hour`, `seven_day`, `monthly` присутствуют всегда. Непереданный провайдером лимит имеет
 `available: false` и `null` вместо процентов; неизвестный месячный лимит не вычисляется из недельного.
 Дополнительные корзины провайдера идут отдельными строками. Claude `extra_monthly` — дополнительное
 использование, оно не заменяет месячный лимит подписки.

@@ -51,8 +51,9 @@ export function usageView(host, { aid, engine, supported, shared = false, canRes
   const remainingText = el('b', { id: 'code-usage-remaining' }, '—');
   // У DeepSeek Harness окон лимита нет: вместо недели — баланс DeepSeek по валютам (usage.balance).
   const balanceMode = engine === 'deepseek';
+  const groupedQuotas = engine === 'antigravity';
   const byModel = USAGE_BY_MODEL.has(engine);
-  button.append(el('span', {}, balanceMode ? tr("Баланс") : tr("Неделя")), remainingText);
+  button.append(el('span', {}, balanceMode ? tr("Баланс") : groupedQuotas ? tr("Мин. за неделю") : tr("Неделя")), remainingText);
   const content = el('div', { class: 'code-usage-content', 'aria-live': 'polite' });
   const close = el('button', { type: 'button', class: 'btn' }, tr("Закрыть"));
   const refresh = el('button', { type: 'button', class: 'btn', id: 'code-usage-refresh' }, tr("Обновить"));
@@ -90,12 +91,16 @@ export function usageView(host, { aid, engine, supported, shared = false, canRes
       ])) : count === null ? el('p', { class: 'muted small' }, tr("Не сообщается")) : null);
   }
   function paint(data) {
-    const week = (Array.isArray(data.windows) ? data.windows : []).find((w) => w.id === 'seven_day' || !isClaude && w.window_minutes === 10080);
+    const weeks = (Array.isArray(data.windows) ? data.windows : []).filter((w) =>
+      w.id === 'seven_day' || !isClaude && w.window_minutes === 10080);
+    const week = groupedQuotas ? weeks.filter((w) => w.available && Number.isFinite(w.remaining_percent))
+      .reduce((least, w) => !least || w.remaining_percent < least.remaining_percent ? w : least, null) : weeks[0];
     const remaining = week?.available && Number.isFinite(week.remaining_percent) ? week.remaining_percent : null;
     remainingText.textContent = remaining === null ? '—' : `${number(remaining)}%`;
     button.dataset.level = remaining === null ? 'unknown' : remaining <= 10 ? 'red' : remaining <= 30 ? 'yellow' : 'green';
     button.title = remaining === null ? tr("Недельный лимит не сообщается · Подробности подписки")
-      : tr("Недельный лимит: осталось {0}% · сброс: {1}", number(remaining), date(week.resets_at));
+      : groupedQuotas ? tr("{0} · осталось {1}% · сброс {2}", message(week.label), number(remaining), date(week.resets_at))
+        : tr("Недельный лимит: осталось {0}% · сброс: {1}", number(remaining), date(week.resets_at));
     button.setAttribute('aria-label', button.title);
     const windows = balanceMode ? [paintBalance(data.balance)] : (Array.isArray(data.windows) ? data.windows : []).map((w) => {
       const remaining = w.available && Number.isFinite(w.remaining_percent) ? w.remaining_percent : null;

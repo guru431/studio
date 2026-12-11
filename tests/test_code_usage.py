@@ -79,6 +79,23 @@ def test_usage_requires_own_agent_and_pin_session(studio):
     assert len(machine.requests) == before
 
 
+def test_antigravity_quota_requires_a_capable_bridge_and_owner_pin(studio):
+    aid, machine, link = prepare(studio, opened=False)
+    link.hello["antigravity"] = CATALOG
+    machine._op_usage = lambda req, events: {**copy.deepcopy(USAGE), "engine": "antigravity"}
+    endpoint = url(aid, "usage") + "?engine=antigravity"
+    assert studio.c.get(endpoint).json()["detail"]["code"] == "unsupported"
+    link.hello["antigravity_usage"] = True
+    assert studio.c.get(endpoint).json()["detail"]["code"] == "closed"
+    assert studio.c.post(url(aid, "open"), json={"pin": None}).status_code == 204
+    response = studio.c.get(endpoint)
+    assert response.status_code == 200 and response.json()["engine"] == "antigravity"
+    assert machine.requests[-1]["engine"] == "antigravity"
+    make_user(studio, "friend")
+    signin(studio, "friend")
+    assert studio.c.get(endpoint).status_code == 404
+
+
 def test_usage_forwards_engine_refresh_and_preserves_unknown_monthly(studio):
     aid, machine, _ = prepare(studio)
     r = studio.c.get(url(aid, "usage") + "?engine=codex&refresh=true")

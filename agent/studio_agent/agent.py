@@ -244,6 +244,8 @@ class Agent:
                     hello[name + "_models"] = True
                 if backend.catalog is not None:
                     hello[name] = backend.catalog
+        if self.antigravity is not None:
+            hello["antigravity_usage"] = True
         return hello
 
     async def refresh_pin(self) -> None:
@@ -470,7 +472,8 @@ class Agent:
         engine = frame.get("engine", "claude")
         if not isinstance(engine, str) or engine not in self.backends:
             raise Refused("invalid")
-        if engine in ("antigravity", "pi") and op in ("mcp_get", "mcp_save", "usage", "subagents", "subagent_history"):
+        if (engine in ("antigravity", "pi") and op in ("mcp_get", "mcp_save", "subagents", "subagent_history")
+                or engine == "pi" and op == "usage"):
             raise Refused("unsupported")
         if op == "usage_reset" and frame.get("engine") not in ("claude", "codex"):
             raise Refused("invalid")

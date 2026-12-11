@@ -43,6 +43,11 @@ class AntigravityRunner(acp.AcpRunner):
     def unavailable_message(self):
         return self.unavailable
 
+    async def subscription_usage(self, root, now):
+        from . import antigravity_usage
+
+        return await asyncio.to_thread(lambda: antigravity_usage.read(self.find_acp(), root, now))
+
     def _session_project(self, row, project):
         cwd = row.get("cwd")
         # ACP Antigravity encodes the Windows drive as /C:/… in session/list.
