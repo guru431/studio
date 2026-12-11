@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 import media_spool as spool
+import audio_worker
 import office_preview
 from media_broker import exchange
 from media_sandbox import restrict, supported
@@ -443,6 +444,7 @@ async def main():
     except OSError as error:
         print("Office preview unavailable:", type(error).__name__, flush=True)
         office = None
+    sound = await audio_worker.start(root)
     try:
         while not stop.is_set():
             if task and task.done():
@@ -466,6 +468,9 @@ async def main():
         if office is not None:
             office.close()
             await office.wait_closed()
+        if sound is not None:
+            sound.close()
+            await sound.wait_closed()
         if task:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

@@ -337,7 +337,7 @@ def test_api_answers_are_not_cached(studio):
 
 ANONYMOUS = {"/health", "/login", "/logout", "/", "/sw.js", "/manifest.webmanifest", "/manifest.en.webmanifest",
              "/offline.html", "/robots.txt",
-             "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/favicon.ico", "/api/agent/enroll",
+             "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/favicon.ico", "/api/agent/enroll", "/api/agent/rotate",
              "/share", "/share/unlock", "/share/check", "/share/file"}
 ANONYMOUS |= {"/account/{screen}", "/account/invite/check", "/account/invite/accept", "/account/forgot", "/account/reset", "/account/code",
               "/account/reset/check", "/account/code/resend", "/account/totp/passkey/options", "/account/totp/passkey"}

@@ -10,6 +10,8 @@ import media_workbench
 import security
 from conftest import add_gateway, erase_history, make_user, signin
 from http_checks import wait_http_state
+from test_chat import new_chat
+from test_chat_projects import project
 
 BASE = "/api/media-workbench"
 
@@ -203,3 +205,33 @@ def test_finished_audio_can_be_sent_to_transcription_without_a_browser_upload(st
     assert studio.c.post("/api/lock/now").status_code == 204
     assert studio.c.get(f"{BASE}/jobs/{ident}").status_code == 200
     assert studio.c.post(path).status_code == 423
+
+
+def test_send_result_to_a_chat_or_project_uses_their_file_access(studio, worker):
+    owner = make_user(studio, "owner")
+    make_user(studio, "other")
+    signin(studio, "owner")
+    add_gateway(studio)
+    pid, cid = project(studio, "Clips"), new_chat(studio)
+    job = worker / ("b" * 32)
+    output = job / "output"
+    output.mkdir(parents=True)
+    (output / "clip.mp4").write_bytes(b"saved clip")
+    media_spool.write(job / "job.json", {"owner": owner, "kind": "edit", "created": 123})
+    media_spool.write(job / "status.json", {"state": "done"})
+    media_spool.write(job / "files.json", ["clip.mp4"])
+    path = f"{BASE}/jobs/{job.name}/result/0/send"
+    c = studio.c
+    signin(studio, "other")
+    assert c.post(path, json={"kind": "project", "id": pid}).status_code == 404
+    signin(studio, "owner")
+    sent = c.post(path, json={"kind": "project", "id": pid})
+    assert sent.status_code == 201, sent.text
+    assert c.get(f"/api/chat-projects/{pid}/files/content/{sent.json()['id']}").content == b"saved clip"
+    sent = c.post(path, json={"kind": "chat", "id": cid})
+    assert sent.status_code == 201, sent.text
+    [result] = c.get(f"/api/chats/{cid}/files").json()["items"]
+    assert result["name"] == "clip.mp4" and c.get(result["url"]).content == b"saved clip"
+    assert c.post("/api/me/screen-lock", json={"enabled": True, "sections": ["chat"], "timeout": 300}).status_code == 200
+    assert c.post("/api/lock/now").status_code == 204
+    assert c.post(path, json={"kind": "chat", "id": cid}).status_code == 423

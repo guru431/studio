@@ -105,6 +105,8 @@ def test_linux_card_handles_missing_memory_and_lists_local_disks(monkeypatch):
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux secret file permissions")
 def test_linux_user_key_is_private_and_published_once(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         blobs = list(pool.map(linux_secrets.protect, [b"private-test" for _ in range(8)]))
     key = tmp_path / "studio-agent/secrets.key"
@@ -126,6 +128,34 @@ def test_linux_user_key_is_private_and_published_once(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         linux_secrets.protect(b"test")
     assert dest.read_bytes() == b"untouched"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux Secret Service")
+def test_secret_service_preserves_the_registered_key_when_lookup_is_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/unused")
+    monkeypatch.setattr(linux_secrets.shutil, "which", lambda name: "/usr/bin/secret-tool")
+    stored = []
+    available = True
+
+    def tool(argv, *, data=None):
+        if argv[1] == "store":
+            stored.append(data)
+            return SimpleNamespace(returncode=0, stdout=b"")
+        if available and stored:
+            return SimpleNamespace(returncode=0, stdout=stored[-1] + b"\n")
+        return SimpleNamespace(returncode=1, stdout=b"")
+
+    monkeypatch.setattr(linux_secrets, "_secret_tool", tool)
+    system = linux_secrets.protect(b"system")
+    available = False
+    fallback = linux_secrets.protect(b"fallback")
+    assert len(stored) == 1
+    with pytest.raises(OSError):
+        linux_secrets.unprotect(system)
+    available = True
+    assert linux_secrets.unprotect(system) == b"system"
+    assert linux_secrets.unprotect(fallback) == b"fallback"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux renameat2")

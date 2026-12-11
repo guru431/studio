@@ -56,13 +56,13 @@ OPS = {
     "project_create": ("root", "name"),
     "mirror_identity": ("project",),
     "mirror_candidates": ("name", "repositories"),
-    "mirror_scan": ("project", "exclude", "reasons"),
-    "mirror_destination": ("root", "name", "metadata_only", "exclude", "reasons"),
+    "mirror_scan": ("project", "exclude", "reasons", "patterns"),
+    "mirror_destination": ("root", "name", "metadata_only", "exclude", "reasons", "patterns", "revisions"),
     "mirror_read": ("project",),
     "mirror_text": ("root", "name", "path"),
     "mirror_begin": ("root", "name", "ticket"),
     "mirror_chunk": ("ticket",),
-    "mirror_apply": ("root", "name", "ticket", "expected", "exclude"),
+    "mirror_apply": ("root", "name", "ticket", "expected", "exclude", "patterns", "revisions"),
     "mirror_abort": ("ticket",),
     "project_summary": ("project", "refresh", "remote", "code_size"),
     "activity": (),
@@ -215,6 +215,7 @@ class Agent:
                  "git_compare": True, "file_upload": True, "file_search": True,
                  "account_disabled": True,  # 4403 — учётка отключена: ходы прочь, переподключение с паузами (`link`)
                  "project_mirror_discovery": True, "mirror_exclude": True, "mirror_groups": True,
+                 "mirror_file_revisions": True, "mirror_exclude_patterns": True,
                  "computer_info": True, "software_versions": True, "software_update_all": True,
                  "software_installations": True,
                  "self_check": True, "agent_log": True,
@@ -606,6 +607,8 @@ class Agent:
             return mirror.valid_repositories(value)
         if name == "exclude":
             return value is None or mirror.valid_exclude(value)
+        if name == "patterns":
+            return value is None or mirror.valid_patterns(value)
         if name == "ticket":
             return isinstance(value, str) and SESSION.fullmatch(value) is not None
         if name == "expected":
@@ -626,7 +629,7 @@ class Agent:
             return isinstance(value, str) and len(value) <= (limits.RAW_MAX + 2) // 3 * 4
         if name == "replace":
             return type(value) is bool
-        if name in ("refresh", "remote", "code_size", "metadata_only", "reasons"):
+        if name in ("refresh", "remote", "code_size", "metadata_only", "reasons", "revisions"):
             return value is None or type(value) is bool
         if name == "query":
             return isinstance(value, str) and len(value) <= 200 and not any(ord(c) < 32 for c in value)
@@ -732,12 +735,13 @@ class Agent:
 
     async def _op_mirror_scan(self, frame, after):
         return await asyncio.to_thread(mirror.scan, await self._project(frame), frame.get("exclude") or (),
-                                       frame.get("reasons") is True)
+                                       frame.get("reasons") is True, patterns=frame.get("patterns") or ())
 
     async def _op_mirror_destination(self, frame, after):
         return await asyncio.to_thread(mirror.destination, self.cfg, frame["root"], frame["name"],
                                        metadata_only=frame.get("metadata_only"), exclude=frame.get("exclude") or (),
-                                       reasons=frame.get("reasons") is True)
+                                       reasons=frame.get("reasons") is True, patterns=frame.get("patterns") or (),
+                                       revisions=frame.get("revisions") is True)
 
     async def _op_mirror_read(self, frame, after):
         return await asyncio.to_thread(mirror.read, await self._project(frame), frame.get("reads"))

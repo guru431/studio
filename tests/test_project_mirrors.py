@@ -24,11 +24,14 @@ class MirrorMachine(FakeMachine):
         self.discovery = True
         self.exclusions = True
         self.groups = True
+        self.revisions = False
+        self.patterns = False
 
     @property
     def hello(self):
         return {**super().hello, "project_mirror": True, "project_mirror_discovery": self.discovery,
-                "mirror_exclude": self.exclusions, "mirror_groups": self.groups}
+                "mirror_exclude": self.exclusions, "mirror_groups": self.groups,
+                "mirror_file_revisions": self.revisions, "mirror_exclude_patterns": self.patterns}
 
     def handle(self, req):
         try:
@@ -50,11 +53,13 @@ class MirrorMachine(FakeMachine):
         return mirror.candidates(self.roots, req["name"], req["repositories"])
 
     def _op_mirror_scan(self, req, events):
-        return mirror.scan(self._project_path(req["project"]), req.get("exclude") or (), req.get("reasons") is True)
+        return mirror.scan(self._project_path(req["project"]), req.get("exclude") or (), req.get("reasons") is True,
+                           patterns=req.get("patterns") or ())
 
     def _op_mirror_destination(self, req, events):
         return mirror.destination(self.roots, req["root"], req["name"], metadata_only=req.get("metadata_only"),
-                                  exclude=req.get("exclude") or (), reasons=req.get("reasons") is True)
+                                  exclude=req.get("exclude") or (), reasons=req.get("reasons") is True,
+                                  patterns=req.get("patterns") or (), revisions=req.get("revisions") is True)
 
     def _op_mirror_read(self, req, events):
         return mirror.read(self._project_path(req["project"]), req["reads"])
@@ -316,8 +321,12 @@ def test_preserving_nested_file_keeps_its_parent_but_applies_other_changes():
     assert _selection({"changes": changes}, selected, updates, remove) == ({"other": new}, [])
 
 
-def test_first_equal_comparison_establishes_baseline_for_both_directions(studio, computers):
+@pytest.mark.parametrize("revisions", [False, True])
+def test_first_equal_comparison_establishes_baseline_for_both_directions(studio, computers, revisions):
+    import os
+
     source, first, second = computers
+    second.revisions = revisions
     root = mirror.projects.list_roots(second.roots)[1]
     clone = Path(root["path"]) / source.name
     shutil.copytree(source, clone)
@@ -338,6 +347,11 @@ def test_first_equal_comparison_establishes_baseline_for_both_directions(studio,
     assert client.get(endpoint).json()["synced"] is None
     (source / "notes.txt").write_bytes(b"source only")
     assert client.post(endpoint + "/compare").json()["conflicts"] == 0
+    previous = (clone / "notes.txt").stat()
+    (clone / "notes.txt").write_bytes(b"other local content")
+    (clone / "notes.txt").write_bytes(b"original\n")
+    os.utime(clone / "notes.txt", ns=(previous.st_atime_ns, previous.st_mtime_ns))
+    assert client.post(endpoint + "/compare").json()["conflicts"] == int(revisions)
     (source / "notes.txt").write_bytes(b"original\n")
     (clone / "notes.txt").write_bytes(b"copy only")
     assert client.post(endpoint + "/compare").json()["conflicts"] == 1
@@ -391,6 +405,56 @@ def test_permanent_exclusions_are_neither_copied_nor_removed_in_the_copy(studio,
     assert (clone / ".venv" / "bin" / "site.py").read_bytes() == b"linux" and not (clone / ".venv" / "Scripts").exists()
     assert (clone / "notes.txt").read_bytes() == b"original\n"
     assert client.put(url + "/exclude", json={"exclude": []}).json()["exclude"] == []
+
+
+def test_group_patterns_require_capable_bridges_and_preserve_both_copies(studio, computers):
+    import project_mirrors
+    from cryptography.fernet import InvalidToken
+    import security
+
+    source, first, second = computers
+    first.patterns = True
+    root = mirror.projects.list_roots(second.roots)[1]
+    clone = Path(root["path"]) / source.name
+    shutil.copytree(source, clone)
+    (source / "scratch.tmp").write_bytes(b"source cache")
+    (clone / "scratch.tmp").write_bytes(b"local cache")
+    (source / ".git" / "data.tmp").write_bytes(b"copy this")
+    make_user(studio, "owner")
+    left, _ = enroll(studio, name="Source")
+    right, _ = enroll(studio, name="Destination")
+    connect(studio, left, first)
+    connect(studio, right, second)
+    signin(studio, "owner")
+    client = studio.c
+    assert client.post(f"/api/code/agents/{left}/open", json={"pin": None}).status_code == 204
+    assert client.post(f"/api/code/agents/{right}/open", json={"pin": "2468"}).status_code == 204
+    url = f"/api/code/agents/{left}/projects/{pid(source.name)}/mirrors"
+    created = client.post(url, json={"destination": right, "root": root["id"], "name": source.name, "existing": True})
+    assert created.status_code == 201, created.text
+    endpoint = f"{url}/{created.json()['id']}"
+    body = {"exclude": [], "patterns": ["**/*.tmp"]}
+    assert client.put(url + "/exclude", json=body).json()["detail"]["code"] == "unsupported"
+    second.patterns = second.revisions = True
+    connect(studio, right, second)
+    assert client.post(f"/api/code/agents/{right}/open", json={"pin": "2468"}).status_code == 204
+    assert client.put(url + "/exclude", json=body).json()["patterns"] == body["patterns"]
+    with pytest.raises(InvalidToken):
+        security.decrypt(state.DB.execute("SELECT exclude FROM mirror_groups").fetchone()[0])
+    plan = client.post(endpoint + "/compare").json()
+    assert {tuple(change[:2]) for change in plan["changes"]} >= {("scratch.tmp", "skipped"), (".git/data.tmp", "added")}
+    assert client.post(endpoint + "/sync", json={"plan": plan["plan"], "overwrite": True}).status_code == 202
+
+    async def finish():
+        if (running := project_mirrors.TRANSFERS.get(right)) is not None:
+            await running
+
+    client.portal.call(finish)
+    assert client.get(endpoint).json()["job"]["state"] == "done"
+    assert (clone / "scratch.tmp").read_bytes() == b"local cache"
+    assert (clone / ".git" / "data.tmp").read_bytes() == b"copy this"
+    fresh = client.post(endpoint + "/compare").json()
+    assert fresh["conflicts"] == 0
 
 
 def test_discovery_respects_pin_and_links_only_a_present_unreserved_copy(studio, computers, monkeypatch):

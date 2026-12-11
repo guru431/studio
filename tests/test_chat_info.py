@@ -10,6 +10,7 @@ import media
 import state
 from conftest import add_gateway, make_user, signin
 from test_chat import attach, messages, new_chat, png, sse, turn
+from test_chat_projects import project
 
 
 def answer(chat_id, created, model, *, usage=None, gen_ms=None, unchosen=0, status="done", tools=None) -> str:
@@ -78,6 +79,21 @@ def test_stats_group_answers_by_account_day_and_model(studio):
     assert studio.c.get("/api/chats/stats?days=1").json()["days"][0]["date"] == far.isoformat()
     signin(studio, "other")
     assert studio.c.get("/api/chats/stats").json()["days"] == [row(far, "m1", 1, None, None, None)]   # только свой
+
+
+def test_project_stats_credit_the_original_generation_and_warn_at_the_daily_budget(studio):
+    add_gateway(studio)
+    now = studio.clock[0]
+    first, second = project(studio, "Original"), project(studio, "Copy")
+    origin = answer(new_chat(studio, project_id=first), now, "m1", usage={"in": 9, "out": 3}, gen_ms=400)
+    fork = answer(new_chat(studio, project_id=second), now, "m1", usage={"in": 9, "out": 3}, gen_ms=400)
+    state.DB.execute("UPDATE messages SET generation_origin = ? WHERE id IN (?, ?)", (origin, origin, fork))
+    assert studio.c.put("/api/chats/stats/budget", json={"tokens": "12"}).status_code == 422
+    assert studio.c.put("/api/chats/stats/budget", json={"tokens": 12}).json() == {"tokens": 12}
+    stats = studio.c.get("/api/chats/stats?by=project&budget=true").json()
+    [row] = stats["days"]
+    assert (row["project"], row["answers"], row["in"], row["out"], row["gen_ms"]) == ("Original", 1, 9, 3, 400)
+    assert stats["budget"] == {"tokens": 12, "used": 12, "reached": True}
 
 
 def test_files_list_attachments_media_and_mcp_results(studio):

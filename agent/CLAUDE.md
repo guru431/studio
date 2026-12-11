@@ -38,7 +38,7 @@ remote у компонента нет. Версия — `studio_agent/__init__.p
 | Компьютер | `computer_info`, `selfcheck` (самопроверка моста), `desktop`, `desktop_native` (Windows), `desktop_macos` (macOS) |
 | Обновление | `updater`, `update_helper` (stdlib-хелпер), `winacl` (ACL каталогов Windows), `shortcut` (ярлык меню «Пуск»), `install.ps1`, `install.cmd` |
 | Оболочка | `app` (`Controller` без Tk), `window`, `tray`, `theme`, `i18n` (язык окна, трея и консоли), `__main__` (консольные команды), `transfer` (перенос на новый компьютер: `export-chats`/`import-chats`), `studio_agent.pyw` |
-| Linux | `desktop_linux`, `desktop_portal`, `linux_autostart`, `linux_dispatch`, `linux_info`, `linux_menu`, `linux_register`, `linux_service`, `linux_terminal`, `linux_secrets` (ключ Fernet с правами 0600 и секреты моста) |
+| Linux | `desktop_linux`, `desktop_portal`, `linux_autostart`, `linux_dispatch`, `linux_info`, `linux_menu`, `linux_register`, `linux_service`, `linux_terminal`, `linux_secrets` (Secret Service, резервный ключ Fernet с правами 0600) |
 | macOS | `macos_autostart`, `macos_info`, `macos_keychain`, `macos_launcher`, `macos_notifications`, `macos_signed` |
 | Интеграции и платформенные утилиты | `__init__`, `atomic`, `cli_paths`, `dpapi_windows`, `history_images`, `host`, `mcp`, `mirror`, `single_windows`, `software`, `source_size`, `task_metrics` |
 

@@ -2326,8 +2326,11 @@ class StreamTask:
         new = not any(s is step for s in self.steps)
         if new:
             self.steps.append(step)
+        # A null SID records a present-day refusal before a call reached the MCP server.
+        # A missing SID on a saved MCP tool step means the historical origin is unknown.
+        saved = [s | {"sid": s.get("sid")} if s["kind"] == "mcp" and "tool" in s else s for s in self.steps]
         state.DB.execute("UPDATE messages SET tools = ? WHERE id = ? AND status = 'streaming'",
-                         (json.dumps(self.steps, ensure_ascii=False), self.message_id))
+                         (json.dumps(saved, ensure_ascii=False), self.message_id))
         if new and step["kind"] in ("search", "page", "youtube", "mcp", "knowledge") and not any(
                 key in step for key in ("error", "refused", "waiting")):
             self.put("source", {key: step[key] for key in ("kind", "query", "url", "title", "server", "tool", "sources")

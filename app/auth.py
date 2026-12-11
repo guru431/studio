@@ -77,7 +77,7 @@ STALE_SEC = lock_policy.DEFAULT_TIMEOUT + lock_policy.HEARTBEAT_GRACE
 SCREEN_LOCK_PATHS = frozenset({"/api/lock", "/api/lock/alive", "/api/lock/now", "/api/lock/challenge",
                                "/api/lock/open", "/api/lock/password", "/api/lock/pin"})
 #: Свой вход: логин/пароль для привязки, ключ устройства для обновления, пропуск сессии для установки Linux.
-OPEN_API = frozenset({"/api/agent/enroll", "/api/agent/package", "/api/agent/linux-installer"})
+OPEN_API = frozenset({"/api/agent/enroll", "/api/agent/package", "/api/agent/linux-installer", "/api/agent/rotate"})
 #: Экраны app.js и прежний адрес корзины — куда вернуться после входа.
 PAGE_SECTIONS = ("chat", "photo", "video", "media", "speech", "transcribe", "ocr", "translate", "cleaner", "owui", "code", "search", "settings",
                  "help", "trash", "myfiles", "admin")

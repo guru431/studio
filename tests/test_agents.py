@@ -45,6 +45,27 @@ def test_enroll_returns_a_key_once_and_keeps_its_hash(studio):
         uid, agent_id, "Рабочий ПК", "enroll", None, IP)
 
 
+def test_linux_key_rotation_keeps_the_computer_and_is_recoverable_by_the_candidate(studio):
+    make_user(studio, "owner")
+    aid, old = enroll(studio)
+    state.DB.execute("UPDATE agents SET platform = 'linux' WHERE id = ?", (aid,))
+    new = security.new_token()
+    path = "/api/agent/rotate"
+    before = {"Authorization": f"Bearer {old}"}
+    after = {"Authorization": f"Bearer {new}"}
+    body = {"login": "owner", "password": "password-123", "name": "Unused name", "rotate_to": security.digest(new)}
+    c = studio.c
+    assert c.get(path, headers=after).status_code == 401
+    assert c.post(path, headers=before | {"Origin": "https://elsewhere.test"}, json=body).status_code == 403
+    assert c.post(path, headers=before, json=body | {"password": "wrong"}).status_code == 401
+    assert c.get(path, headers=before).json() == {"agent_id": aid}
+    assert c.post(path, headers=before, json=body).json() == {"agent_id": aid}
+    assert c.get(path, headers=before).status_code == 401
+    assert c.get(path, headers=after).json() == {"agent_id": aid}
+    row = state.DB.execute("SELECT id, name, key_hash FROM agents").fetchone()
+    assert tuple(row) == (aid, "Рабочий ПК", security.digest(new))
+
+
 def test_enroll_counts_failures_together_with_login(studio):
     """Привязка — тот же вход: неудачи считаются вместе с /login, пауза у них общая."""
     make_user(studio, "owner")

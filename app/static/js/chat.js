@@ -9,6 +9,7 @@ import { contextRing } from './chat-context.js';
 import { answerSteps, chatStatus } from './chat-status.js';
 import { contextWindow } from './chat-context-window.js';
 import { statsDialog } from './chat-stats.js';
+import { compareModels } from './chat-compare.js';
 import { filesDialog } from './chat-dialog-files.js';
 import { chatTime, chatTitle } from './chat-title.js';
 import { MS_MAX, REJECTED, sessionTotal, usageBody, usageOf, usageRefused, withSpeed } from './chat-usage.js';
@@ -165,6 +166,7 @@ const ASKS = {                   // вопрос в поле диалога из
   discuss: '',
   summary: tr("Составь краткие итоги этой записи: о чём говорили и к чему пришли."),
   tasks: tr("Выдели из записи принятые решения и задачи: что сделать, кто отвечает, сроки, если названы."),
+  minutes: tr("Подготовь протокол встречи. Укажи тему, участников, обсуждённые вопросы, решения, ответственных и сроки. Если сведений нет в записи, так и отметь."),
 };
 const SCAN_ASKS = {              // вопрос в поле диалога из «Распознавания»; перевод — на язык интерфейса
   discuss: '',
@@ -2142,7 +2144,7 @@ function build(view, ctx) {
   }
 
   async function fromTranscript(tid, ask) {
-    history.replaceState(history.state, '', `#/${newDialogRoute()}`);  // перезагрузка не сделает второе вложение
+    history.replaceState(history.state, '', `#/${newDialogRoute(draftProject)}`);  // перезагрузка не сделает второе вложение
     if (ctx.hint) return;                           // без модели чата новый диалог не начать
     notice.textContent = '';
     putAsk(ASKS[ask] || '');
@@ -2221,7 +2223,28 @@ function build(view, ctx) {
       }
     }
     const ordered = orderSourceGroups(groups);
-    return [ordered.map(({ title, options, attrs }) => modelGroup(title, options, attrs)), ordered.flatMap(group => group.options)];
+    const entries = ordered.map(({ title, options, attrs }) => modelGroup(title, options, attrs));
+    const items = ordered.flatMap(group => group.options);
+    const text = input.value.trim();
+    if (!chat && text && !atts.length && !skills.chosen()) {
+      const choices = shown.filter(({ connection }) => connection.proxied && !connection.cleaner)
+        .flatMap(({ connection, models, model_labels }) => models.map(model => ({
+          label: `${model_labels?.[model] || modelLabel(model)} · ${sourceGroup('API', connection).title}`,
+          pair: { connection_id: connection.id, model },
+        })));
+      choices.push(...sources.flatMap(server => server.models.map(model => ({
+        label: `${modelLabel(model)} · ${sourceGroup('MCP', server).title}`, pair: { mcp_model_sid: server.id, model },
+      }))));
+      if (choices.length >= 2) {
+        const compare = menuItem(tr("Сравнить модели"), { attrs: { id: 'chat-compare-models' }, onSelect: () => {
+          close(true);
+          compareModels(root, choices, text, draftProject, id => ctx.navigate(`chat/${id}`));
+        } });
+        entries.push(compare);
+        items.push(compare);
+      }
+    }
+    return [entries, items];
   }
 
   async function choose(connId, model, sid) {

@@ -65,7 +65,31 @@ def _refuse(ip: str, status: int, code: str, message: str, what: str = "прив
     return HTTPException(status, {"code": code, "message": message})
 
 
+def _device_key(request):
+    header = request.headers.get("authorization", "")
+    if not header.startswith("Bearer ") or not 0 < len(header[7:]) <= 256:
+        return None
+    return security.digest(header[7:])
+
+
+def _device(request):
+    return state.DB.execute("SELECT a.id, a.user_id, a.platform, a.key_hash FROM agents a JOIN users u ON u.id = a.user_id"
+                            " WHERE a.key_hash = ? AND NOT u.disabled", (_device_key(request),)).fetchone()
+
+
+@router.get("/api/agent/rotate")
+async def enrolled_device(request: Request):
+    ip = auth.client_ip(request)
+    if auth.foreign_origin(request):
+        raise _refuse(ip, 403, "origin", FOREIGN)
+    row = _device(request)
+    if row is None:
+        raise _refuse(ip, 401, "key", "ключ компьютера не принят", "проверка ключа")
+    return JSONResponse({"agent_id": row["id"]}, headers={"Cache-Control": "no-store"})
+
+
 @router.post("/api/agent/enroll")
+@router.post("/api/agent/rotate")
 async def enroll(request: Request):
     ip = auth.client_ip(request)
     if auth.foreign_origin(request):
@@ -86,11 +110,21 @@ async def enroll(request: Request):
         raise _refuse(ip, 422, "invalid", "неверный код входа")
     if not 1 <= len(agent_name) <= NAME_MAX or any(unicodedata.category(c).startswith("C") for c in agent_name):
         raise _refuse(ip, 422, "name", "имя компьютера — от 1 до 64 знаков без управляющих")
+    next_hash = data.get("rotate_to")
+    device = None
+    if request.url.path == "/api/agent/rotate":
+        if not isinstance(next_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", next_hash):
+            raise _refuse(ip, 422, "invalid", "неверный отпечаток ключа")
+        device = _device(request)
+        if device is None or device["platform"] not in (None, "linux") or device["key_hash"] == next_hash:
+            raise _refuse(ip, 401, "key", "ключ компьютера не принят", "замена ключа")
     if auth.locked(name, ip):
         raise _refuse(ip, 429, "locked", "слишком много попыток — подождите 15 минут")
     uid = await auth.check_password(name, password, ip, source="bridge")
     if uid is None:
         raise _refuse(ip, 401, "login", "неверный логин или пароль")
+    if device is not None and device["user_id"] != uid:
+        raise _refuse(ip, 401, "key", "ключ компьютера не принят", "замена ключа")
     if not email_accounts.has_email(uid):
         raise _refuse(ip, 428, "email_required", "Сначала подтвердите почту в браузере Студии")
     if totp.enabled(uid):                # приложение-аутентификатор — вместо письма, как у входа
@@ -104,6 +138,18 @@ async def enroll(request: Request):
             await email_accounts.login_code(uid, request, "", "bridge")
             raise HTTPException(428, {"code": "email_code", "message": "Введите код из письма и повторите пароль"})
         email_accounts.bridge_code(uid, code, ip=ip)
+    if device is not None:
+        aid = device["id"]
+        if aid in bridge.LINKS:
+            raise _refuse(ip, 409, "device_online", "Остановите мост перед заменой ключа", "замена ключа")
+        row = state.DB.execute("UPDATE agents SET key_hash = ? WHERE id = ? AND key_hash = ? AND user_id = ?"
+                               " AND EXISTS (SELECT 1 FROM users WHERE id = ? AND NOT disabled)"
+                               " AND NOT EXISTS (SELECT 1 FROM agents WHERE key_hash = ?) RETURNING id",
+                               (next_hash, aid, device["key_hash"], uid, uid, next_hash)).fetchone()
+        if row is None:
+            raise _refuse(ip, 409, "changed", "ключ изменился. Проверьте привязку и повторите", "замена ключа")
+        log.info("компьютер %d: ключ заменён", aid)
+        return JSONResponse({"agent_id": aid}, headers={"Cache-Control": "no-store"})
     # без await после сверки учётки: ключ получает проверенная живая учётка
     key = security.new_token()
     agent_id = state.DB.execute("INSERT INTO agents(user_id, name, key_hash, created) VALUES (?, ?, ?, ?)",
@@ -298,10 +344,7 @@ async def _refresh_catalog(request: Request, link: bridge.Link, engine: str) -> 
 @router.get("/api/agent/package")
 async def update_package(request: Request):
     """Загрузка самим мостом: только действующий ключ устройства активной учётки."""
-    header = request.headers.get("authorization", "")
-    row = state.DB.execute("SELECT a.id FROM agents a JOIN users u ON u.id = a.user_id"
-                           " WHERE a.key_hash = ? AND u.disabled = 0",
-                           (security.digest(header[7:]),)).fetchone() if header.startswith("Bearer ") else None
+    row = _device(request)
     if row is None:
         raise HTTPException(401, {"code": "key", "message": "ключ компьютера не принят"})
     if auth.foreign_origin(request):
@@ -405,7 +448,7 @@ async def replace(request: Request, aid: int, body: Replace):
         copies = "SELECT id FROM mirror_copies WHERE agent = ?"
         state.DB.execute(f"UPDATE mirror_pairs SET state_a = NULL, state_b = NULL, synced = NULL"
                          f" WHERE a IN ({copies}) OR b IN ({copies})", (aid, aid))
-        state.DB.execute("UPDATE mirror_copies SET auto = 0, held = NULL WHERE agent = ?", (aid,))
+        state.DB.execute("UPDATE mirror_copies SET auto = 0, held = NULL, file_revisions = NULL WHERE agent = ?", (aid,))
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")

@@ -5,7 +5,9 @@ export-chats <архив> | import-chats <архив>`.
 
 import argparse
 import getpass
+import json
 import os
+import secrets
 import socket
 import sys
 import threading
@@ -104,6 +106,48 @@ def _enroll(h) -> int:
     return 0
 
 
+def _rotate_key(h) -> int:
+    """Keep both keys on disk until the candidate is confirmed or a retry can confirm it."""
+    if not yes(input(tr("Заменить ключ этого компьютера, сохранив его привязку? [да/нет] "))):
+        return 1
+    cfg = store.load_config(h)
+    current = store.load_key(h)
+    if not current or cfg.agent_id is None:
+        print(tr("Компьютер не привязан"))
+        return 1
+    pending = h / "key-rotation.bin"
+    try:
+        try:
+            url, identity, candidate = json.loads(store.dpapi.unprotect(pending.read_bytes()))
+        except FileNotFoundError:
+            identity, url, candidate = cfg.agent_id, cfg.url, secrets.token_urlsafe(32)
+            store.write_atomic(pending, store.dpapi.protect(json.dumps([url, identity, candidate]).encode("utf-8")))
+        if (url, identity) != (cfg.url, cfg.agent_id) or not isinstance(candidate, str):
+            raise OSError("rotation belongs to another enrollment")
+        accepted = enroll.key_device(cfg.url, candidate)
+        if accepted is None:
+            if enroll.key_device(cfg.url, current) != identity:
+                raise enroll.EnrollError("key", tr("Ключ компьютера не принят"))
+            login = _ask(tr("Логин"), cfg.login)
+            password = getpass.getpass(tr("Пароль: "))
+            try:
+                accepted = enroll.rotate(cfg.url, current, candidate, login, password, cfg.name)
+            except enroll.EnrollError as error:
+                if error.code != "email_code":
+                    raise
+                code = input(tr("Код из письма или приложения: ")).strip()
+                accepted = enroll.rotate(cfg.url, current, candidate, login, password, cfg.name, code)
+        if accepted != identity:
+            raise enroll.EnrollError("key", tr("Ключ компьютера не принят"))
+        store.save_key(h, candidate)
+        pending.unlink(missing_ok=True)
+    except (OSError, ValueError, enroll.EnrollError) as error:
+        print(error.words if isinstance(error, enroll.EnrollError) else tr("Не удалось прочитать или сохранить ключ"))
+        return 1
+    print(tr("Ключ заменён. Можно запустить мост."))
+    return 0
+
+
 def _ask_folders(current: list[str]) -> list[str]:
     """Пустой первый ввод сохраняет список; затем можно добавить сколько угодно папок."""
     if current:
@@ -189,6 +233,7 @@ def main(argv: list[str]) -> int:
                        ("import-chats", "соответствия чатов и выбор моделей — из архива прежнего компьютера")):
         sub.add_parser(cmd, help=tr(words)).add_argument("archive", help=tr("файл архива ZIP"))
     if host.LINUX:
+        sub.add_parser("rotate-key", help=tr("заменить ключ существующей привязки"))
         sub.add_parser("menu", help=tr("интерактивные настройки и диагностика"))
         sub.add_parser("_service", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -197,6 +242,15 @@ def main(argv: list[str]) -> int:
         return _transfer(h, args.cmd, args.archive)
     if host.LINUX:
         from . import linux_menu
+        if args.cmd == "rotate-key":
+            mutex = single.acquire()
+            if mutex is None:
+                print(tr("Остановите мост и повторите замену ключа"))
+                return 1
+            try:
+                return _rotate_key(h)
+            finally:
+                mutex.close()
         if args.cmd in (None, "menu"):
             return linux_menu.menu(h)
         if args.cmd in ("run", "_service"):

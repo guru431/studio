@@ -15,14 +15,18 @@ import asyncio
 import json
 import re
 from datetime import datetime, time, timedelta
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, Field
 
 import chat
+import chat_projects
 import clock
 import lock_policy
 import mcp_files
 import media
+import operations
 import state
 
 CHANGES_LIMIT = 250
@@ -32,6 +36,18 @@ SUFFIXED_VERSION = re.compile(r" \((?:[2-9]|[1-9][0-9]+)\)(?=\.[^.]+$|$)")
 router = APIRouter(prefix="/api")
 
 STATS_DAYS = 31        # дней «Статистики» (спека, «Числа»)
+
+
+class TokenBudget(BaseModel):
+    tokens: int = Field(ge=0, le=1_000_000_000, strict=True)
+
+
+@router.put("/chats/stats/budget")
+async def set_budget(body: TokenBudget, request: Request):
+    uid = request.state.user.id
+    operations.check(uid)
+    state.DB.execute("UPDATE users SET chat_token_budget = ? WHERE id = ?", (body.tokens, uid))
+    return {"tokens": body.tokens}
 
 
 def _url(media_id: str, mime: str) -> str:
@@ -44,30 +60,48 @@ def _add(total: "int | None", value) -> "int | None":
 
 
 @router.get("/chats/stats")
-async def stats(request: Request, days: int = Query(STATS_DAYS, ge=1, le=STATS_DAYS)):
+async def stats(request: Request, days: int = Query(STATS_DAYS, ge=1, le=STATS_DAYS),
+                by: Literal["model", "project"] = "model", budget: bool = False):
     """`{days: [{date, model, answers, in, out, gen_ms}]}` — новые дни сверху, внутри дня — по модели; `null` — ни у
     одного ответа группы числа нет. Окно — с полуночи дня «сегодня − (days − 1)» в поясе учётки."""
     uid = request.state.user.id
     zone = media.user_zone(uid)
-    today = datetime.fromtimestamp(clock.NOW(), zone).date()
+    now = clock.NOW()
+    today = datetime.fromtimestamp(now, zone).date()
     start = datetime.combine(today - timedelta(days=days - 1), time.min, tzinfo=zone).timestamp()
+    projects = (dict(state.DB.execute("SELECT p.id, p.name" + chat_projects.PROJECTS + " WHERE " + chat_projects.VISIBLE
+                                     + " AND p.inbox=0", {"uid": uid, "now": now}).fetchall())
+                if by == "project" else {})
     groups: dict[tuple[str, str], dict] = {}
+    today_used = None
     for row in state.DB.execute(
-            "SELECT m.created, m.model, m.usage, m.gen_ms FROM messages m JOIN chats c ON c.id = m.chat_id"
+            "WITH runs AS (SELECT m.created, m.model, m.usage, m.gen_ms, c.project_id,"
+            " ROW_NUMBER() OVER (PARTITION BY coalesce(m.generation_origin, m.id)"
+            " ORDER BY m.id IS NOT coalesce(m.generation_origin, m.id), m.created, m.rowid) AS copy"
+            " FROM messages m JOIN chats c ON c.id = m.chat_id"
             " WHERE c.user_id = ? AND c.deleted IS NULL AND m.role = 'assistant' AND m.status <> 'streaming'"
-            " AND m.created >= ? GROUP BY coalesce(m.generation_origin, m.id)", (uid, start)):
-        day = datetime.fromtimestamp(row["created"], zone).date().isoformat()
+            " AND m.created >= ?) SELECT * FROM runs WHERE copy=1", (uid, start)):
+        date = datetime.fromtimestamp(row["created"], zone).date()
+        day = date.isoformat()
         model = row["model"] or ""
-        group = groups.setdefault((day, model), {"date": day, "model": model, "answers": 0, "in": None, "out": None,
-                                                 "gen_ms": None})
+        project_id = row["project_id"] if row["project_id"] in projects else ""
+        label = {"project": projects.get(project_id, "")} if by == "project" else {"model": model}
+        group = groups.setdefault((day, project_id if by == "project" else model), {
+            "date": day, **label, "answers": 0, "in": None, "out": None, "gen_ms": None})
         usage = json.loads(row["usage"]) if row["usage"] else {}
         group["answers"] += 1
         group["in"] = _add(group["in"], usage.get("in"))
         group["out"] = _add(group["out"], usage.get("out"))
         group["gen_ms"] = _add(group["gen_ms"], row["gen_ms"])
-    ordered = sorted(groups.values(), key=lambda g: g["model"])
+        if budget and date == today:
+            today_used = _add(_add(today_used, usage.get("in")), usage.get("out"))
+    ordered = sorted(groups.values(), key=lambda g: g[by])
     ordered.sort(key=lambda g: g["date"], reverse=True)
-    return {"days": ordered}
+    out = {"days": ordered}
+    if budget:
+        tokens = state.DB.execute("SELECT chat_token_budget FROM users WHERE id = ?", (uid,)).fetchone()[0]
+        out["budget"] = {"tokens": tokens, "used": today_used, "reached": tokens > 0 and (today_used or 0) >= tokens}
+    return out
 
 
 def file_items(uid, row, *, servers=None) -> list[dict]:

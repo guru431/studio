@@ -48,6 +48,7 @@ import mcp_client
 import mcp_contracts
 import mcp_files
 import mcp_sections
+import protected_policy
 import memory
 import mirror_groups
 import my_files
@@ -125,6 +126,7 @@ def prepare_database() -> None:
     access.forward()                             # ключи и включённость общего после отката на шаг 55 — обратно
     cleaner_route.forward()                      # ключи подключений через Cleaner после отката на шаг 65 — обратно
     trash.forward()                              # защищённые MCP после отката на шаг 57 — обратно
+    protected_policy.protect_dialogs()           # старые вызовы MCP с неизвестным происхождением
     mirror_groups.adopt()                        # строки `project_mirrors` (прежний код, откат) — в группы
     chat_shares.seal()                          # снимки ссылок открытым текстом (до шага 37, откат) — шифром
     chat_shares.disown()                         # ссылки участников на чужие компьютеры (прежний код, откат) — прочь
@@ -161,6 +163,7 @@ async def lifespan(_app):
     ocr.resume_queued()
     translate.resume_queued()
     knowledge.resume()                           # векторы документов, прерванные перезапуском
+    chat_project_files.index_project_files()     # поиск по содержимому включённых проектов
     loops =([videos.start_watcher(), chat.start_sweeper(), media.start_purger(), transcripts.start_backfill(),
               asyncio.create_task(cleaner.sweep()), asyncio.create_task(mcp_sections.watch_history()),
               admin.start_check_watch(), trash.start_purger(), bridge.start_reminders()]
@@ -184,6 +187,7 @@ async def lifespan(_app):
         await ocr.stop()
         await speeches.stop()
         await chat.stop_all()
+        await chat_project_files.stop_indexer()
         await project_mirrors.stop()
         await bridge.stop()
         await owui_link.stop()

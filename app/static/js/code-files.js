@@ -195,7 +195,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   const tabStrip = el('div', { class: 'file-tabs', hidden: true }, tabs, closeAll);
   file.setAttribute('role', 'tabpanel');
   const view = el('div', { class: 'code-files-view' }, el('div', { class: 'code-files-toolbar' }, crumbs, create, calculate),
-    searchForm, found, selectionBar, tabStrip, statsStatus, uploadStatus, importReport, listError,
+    searchForm, studio?.index, found, selectionBar, tabStrip, statsStatus, uploadStatus, importReport, listError,
     el('div', { class: 'code-files-workspace' }, table, file));
   host.replaceChildren(view);
   paintSort();

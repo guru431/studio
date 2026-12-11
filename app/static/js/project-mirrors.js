@@ -319,23 +319,28 @@ export function projectMirrors(host, trigger, aid, project) {
 
     function paintExclusions() {
       const saved = listing.exclude || [];
+      const patterns = listing.patterns || [];
       const box = el('textarea', { id: 'code-mirror-exclude', class: 'input', rows: '3', spellcheck: 'false',
         autocomplete: 'off', 'aria-label': tr("Исключения зеркала") }, saved.join('\n'));
+      const patternsBox = el('textarea', { id: 'code-mirror-patterns', class: 'input', rows: '3', spellcheck: 'false',
+        autocomplete: 'off', 'aria-label': tr("Шаблоны исключений группы") }, patterns.join('\n'));
       const store = button(tr("Сохранить исключения"));
       store.addEventListener('click', () => work(async () => {
-        const exclude = box.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-        listing = await request('PUT', `${url}/exclude`, { exclude });
+        const lines = (input) => input.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+        listing = await request('PUT', `${url}/exclude`, { exclude: lines(box), patterns: lines(patternsBox) });
         paintCopies();
         paintExclusions();
         const item = listing.items.find((row) => row.id === chosen);
         if (item) await inspect(item);
         else tell('');
       }));
-      exclusionsBox.replaceChildren(el('details', { class: 'project-mirror-exclude', open: saved.length > 0 },
-        el('summary', {}, tr("Постоянные исключения ({0})", saved.length)),
-        el('p', { class: 'muted' }, tr("Относительные пути папок и файлов проекта, по одному на строку, без шаблонов. Они не копируются, а в копии не удаляются. Каталог .git переносится целиком.")),
+      exclusionsBox.replaceChildren(el('details', { class: 'project-mirror-exclude', open: saved.length + patterns.length > 0 },
+        el('summary', {}, tr("Постоянные исключения ({0})", saved.length + patterns.length)),
+        el('p', { class: 'muted' }, tr("Укажите точные относительные пути или шаблоны, по одному на строку. Исключённые файлы и папки сохраняются в каждой копии. Каталог .git переносится целиком.")),
         ...(listing.exclude_reenter ? [el('p', { class: 'error' }, tr("Исключения недоступны после смены ключа Студии — сохраните их заново."))] : []),
-        box, store));
+        box, el('label', {}, tr("Шаблоны исключений группы"), patternsBox),
+        el('p', { class: 'muted small' }, tr("* и ? работают в пределах имени. Начните с **/ для совпадений на любой глубине.")),
+        store));
       exclusionsBox.hidden = listing.copy === null;
     }
 

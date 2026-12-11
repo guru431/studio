@@ -63,6 +63,7 @@ import mcp_sections
 import media
 import model_options
 import operations
+import protected_policy
 import push
 import sections
 import speech
@@ -823,6 +824,22 @@ async def _full(user_id: int, row) -> dict:
     if not row["legacy"] and not _ready(row):
         return _out(row)
     return _out(row, view(row, await result_of(user_id, row)))
+
+
+@router.get("/speaker-names")
+async def speaker_names(request: Request):
+    uid = request.state.user.id
+    names = {}
+    for row in state.DB.execute("SELECT edits FROM transcripts WHERE user_id = ? AND deleted IS NULL AND edits IS NOT NULL"
+                                f" AND NOT {protected_policy.record_sql('transcripts')} ORDER BY created DESC LIMIT 100",
+                                (uid,)):
+        for name in edits_of(row)["names"].values():
+            names.setdefault(name.casefold(), name)
+            if len(names) == 100:
+                break
+        if len(names) == 100:
+            break
+    return {"items": list(names.values())}
 
 
 @router.get("/{tid}")

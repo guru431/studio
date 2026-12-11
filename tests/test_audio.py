@@ -3,6 +3,7 @@
 import array
 import asyncio
 import math
+import sys
 import re
 import subprocess
 import wave
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 import audio
+import audio_worker
 import state
 
 pytestmark = pytest.mark.integration
@@ -37,6 +39,30 @@ def stream(path: Path) -> str:
     info = subprocess.run(["ffmpeg", "-hide_banner", "-i", str(path)], capture_output=True, text=True).stderr
     codec, rate, layout = re.search(r"Audio: (\w+)[^,]*, (\d+) Hz, (\w+)", info).groups()
     return f"{codec},{rate},{1 if layout == 'mono' else layout}"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux media-worker sandbox")
+def test_media_worker_audio_operations(monkeypatch, tmp_path):
+    monkeypatch.setenv("STUDIO_MEDIA_WORKBENCH", str(tmp_path))
+    source = silence(tmp_path / "source.wav", 2)
+    mp3, excerpt, wav, combined = (tmp_path / name for name in ("full.mp3", "cut.mp3", "voice.wav", "all.mp3"))
+
+    async def use_worker():
+        audio_worker.clear(tmp_path)
+        async with await audio_worker.start(tmp_path):
+            assert await audio.probe(source) == pytest.approx(2, abs=0.05)
+            await audio.compress(source, mp3)
+            await audio.cut(mp3, 0, 1, excerpt)
+            assert await audio.to_wav(source, wav, max_sec=1) == pytest.approx(1, abs=0.05)
+            await audio.mp3_of([wav, excerpt], combined)
+            assert await audio.probe(combined) == pytest.approx(2, abs=0.2)
+            await audio.join_mp3([excerpt, mp3], combined)
+            assert await audio.probe(combined) == pytest.approx(3, abs=0.2)
+            with pytest.raises(audio.AudioError):
+                await audio.probe(tmp_path / "missing")
+        assert not list((tmp_path / audio_worker.DIRECTORY).iterdir())
+
+    asyncio.run(use_worker())
 
 
 def test_probe_and_compress_to_small_mono_mp3(tmp):

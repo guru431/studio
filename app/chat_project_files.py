@@ -1,5 +1,7 @@
 """Project folders and files, stored in Studio media. Files from chat history follow their chat."""
 import asyncio
+import logging
+from pathlib import PurePosixPath
 import re
 import sqlite3
 import unicodedata
@@ -8,13 +10,15 @@ from urllib.parse import unquote, urlencode
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from starlette.concurrency import iterate_in_threadpool
 
 import auth
 import chat_projects
 import clock
+import documents
 import forms
+import knowledge
 import lock_policy
 import media
 import my_files
@@ -31,6 +35,8 @@ NAME_MAX = 180
 PAGE = 100
 SELECTION_MAX = 100
 RESULTS_FOLDER = "Результаты чата"
+INDEXER: asyncio.Task | None = None
+log = logging.getLogger("studio")
 _ID = re.compile(r"[0-9a-f]{32}")
 _MILLISECONDS = re.compile(r"-?[0-9]{1,16}")
 _UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f-\x9f]')
@@ -59,6 +65,10 @@ class SelectionIn(BaseModel):
 
 class SearchIn(BaseModel):
     query: str = Field(min_length=1, max_length=200)
+
+
+class FileSearchIn(BaseModel):
+    enabled: StrictBool
 
 
 class SourceIn(BaseModel):
@@ -131,6 +141,8 @@ def _add(item_id, uid, pid, parent, name, now, mid=None, section=None, mtime=Non
                      " media_id, source_section, mtime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                      (item_id, pid, uid, parent, name, name.casefold(), now, mid, section, now if mid is None else mtime))
     _touch_folder(pid, parent, now)
+    if mid is not None:
+        index_project_files(pid)
 
 
 def _available_name(pid, parent, raw):
@@ -422,17 +434,126 @@ async def locate(pid: str, mid: str, request: Request):
     raise _error(404, "gone", "файл или папка не найдены")
 
 
+PENDING_INDEX = (
+    "SELECT f.rowid, f.id, f.name, f.media_id, f.user_id FROM chat_project_files f"
+    " JOIN chat_projects p ON p.id = f.project_id"
+    " JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id"
+    " LEFT JOIN project_file_fts idx ON idx.rowid = f.rowid"
+    " WHERE p.file_search = 1 AND idx.rowid IS NULL AND m.size BETWEEN 1 AND ?"
+)
+
+
+def _pending_index(pid=None, *, after=0):
+    if pid is None:
+        return state.DB.execute(PENDING_INDEX + " AND f.rowid > ? ORDER BY f.rowid LIMIT 1",
+                                (documents.DOC_MAX, after)).fetchone()
+    return state.DB.execute(PENDING_INDEX + " AND p.id = ? LIMIT 1", (documents.DOC_MAX, pid)).fetchone()
+
+
+def _read_index_input(path):
+    with path.open("rb") as stream:
+        return stream.read(documents.DOC_MAX + 1)
+
+
+async def _index_file(row):
+    name = row["name"]
+    suffix = PurePosixPath(name.lower()).suffix
+    if suffix not in (*documents.SUFFIXES, *office_preview.EXTENSIONS) or protected_media(row["user_id"], row["media_id"]):
+        return ""
+    try:
+        data = await asyncio.to_thread(_read_index_input, media.path(row["user_id"], row["media_id"]))
+        if not data or len(data) > documents.DOC_MAX:
+            return ""
+        if suffix not in documents.SUFFIXES:
+            data, name = await office_preview.convert(data, suffix), "preview.pdf"
+        return await asyncio.to_thread(documents.extract, name, data)
+    except documents.DocumentError:
+        log.info("поиск проекта: файл не проиндексирован")
+        return ""
+    except (OSError, HTTPException, office_preview.PreviewError):
+        return None
+
+
+async def _run_indexer():
+    after = 0
+    while row := _pending_index(after=after):
+        after = row["rowid"]
+        text = await _index_file(row)
+        if text is None:
+            continue
+        current = state.DB.execute(PENDING_INDEX + " AND f.id = ? AND f.media_id = ? LIMIT 1",
+                                   (documents.DOC_MAX, row["id"], row["media_id"])).fetchone()
+        if current is not None:
+            if text and protected_media(current["user_id"], current["media_id"]):
+                text = ""
+            state.DB.execute("INSERT INTO project_file_fts(rowid, text) VALUES (?, ?)", (current["rowid"], text))
+        await asyncio.sleep(0)
+
+
+def index_project_files(pid=None):
+    global INDEXER
+    if INDEXER is not None and not INDEXER.done():
+        return
+    project = (" AND id = ?", (pid,)) if pid is not None else ("", ())
+    if state.DB.execute("SELECT 1 FROM chat_projects WHERE file_search" + project[0] + " LIMIT 1", project[1]).fetchone():
+        INDEXER = asyncio.create_task(_run_indexer())
+
+
+async def stop_indexer():
+    global INDEXER
+    if INDEXER is not None:
+        INDEXER.cancel()
+        await asyncio.gather(INDEXER, return_exceptions=True)
+        INDEXER = None
+
+
+@router.get("/index")
+async def file_index(pid: str, request: Request):
+    row = chat_projects.access(request.state.user.id, pid)
+    return {"enabled": bool(row["file_search"])}
+
+
+@router.put("/index")
+async def set_file_index(pid: str, body: FileSearchIn, request: Request):
+    uid = request.state.user.id
+    operations.check(uid)
+    chat_projects.require(uid, pid)
+    state.DB.execute("BEGIN")
+    try:
+        state.DB.execute("UPDATE chat_projects SET file_search = ? WHERE id = ?", (body.enabled, pid))
+        if not body.enabled:
+            state.DB.execute("DELETE FROM project_file_fts WHERE rowid IN ("
+                             "SELECT rowid FROM chat_project_files WHERE project_id = ?)", (pid,))
+        state.DB.execute("COMMIT")
+    except BaseException:
+        state.DB.execute("ROLLBACK")
+        raise
+    if body.enabled:
+        index_project_files(pid)
+    return {"enabled": body.enabled}
+
+
 @router.post("/search")
 async def search(pid: str, body: SearchIn, request: Request):
     uid = request.state.user.id
-    chat_projects.access(uid, pid)
+    project = chat_projects.access(uid, pid)
     query = unicodedata.normalize("NFC", body.query.strip()).casefold()
     if not query:
         return {"items": [], "more": False, "complete": True}
-    items = []
+    items, matches = [], {}
+    if project["file_search"] and (match := knowledge._match(query)):
+        for row in state.DB.execute(
+                "SELECT f.*, snippet(project_file_fts, 0, '', '', ' … ', 28) AS excerpt"
+                " FROM project_file_fts JOIN chat_project_files f ON f.rowid = project_file_fts.rowid"
+                " WHERE f.project_id = ? AND project_file_fts MATCH ? ORDER BY rank, f.id", (pid, match)):
+            if _visible(row["user_id"], row["media_id"]) and not protected_media(row["user_id"], row["media_id"]):
+                matches[row["id"]] = row
+            if len(matches) > PAGE:
+                break
+    items.extend(_tree_path(pid, row) | {"text": row["excerpt"]} for row in matches.values())
     for row in state.DB.execute("SELECT * FROM chat_project_files WHERE project_id = ? AND media_id IS NOT NULL"
                                 " AND instr(name_key, ?) > 0 ORDER BY name_key, id", (pid, query)):
-        if _readable(uid, row["user_id"], row["media_id"]):
+        if row["id"] not in matches and _readable(uid, row["user_id"], row["media_id"]):
             items.append(_tree_path(pid, row))
         if len(items) > PAGE:
             break
@@ -442,7 +563,10 @@ async def search(pid: str, body: SearchIn, request: Request):
                 items.append({"path": f"{CHAT_FILES}/chat-{row['id']}", "label": row["download_name"]})
             if len(items) > PAGE:
                 break
-    return {"items": items[:PAGE], "more": len(items) > PAGE, "complete": True}
+    complete = not project["file_search"] or _pending_index(pid) is None
+    if not complete:
+        index_project_files(pid)
+    return {"items": items[:PAGE], "more": len(items) > PAGE, "complete": complete}
 
 
 @router.get("")

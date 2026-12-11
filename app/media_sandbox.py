@@ -38,7 +38,7 @@ def supported():
         return False
 
 
-def restrict(work, *, media_tools=True):
+def restrict(work, *, media_tools=True, office=True):
     library = libc()
     mask = ctypes.c_uint64(IO)
     rules = checked(library.syscall(444, ctypes.byref(mask), ctypes.sizeof(mask), 0))
@@ -48,7 +48,7 @@ def restrict(work, *, media_tools=True):
         if media_tools:
             permissions.update({Path("/opt/studio/video-tools"): READ, Path("/etc/ssl"): READ,
                                 Path("/dev/dri"): READ | WRITE})
-        else:
+        elif office:
             # Debian links share/registry/main.xcd from /usr to this system registry file.
             permissions[Path("/etc/libreoffice/registry/main.xcd")] = READ_FILE
         for path, rights in permissions.items():
@@ -69,11 +69,12 @@ if __name__ == "__main__":
     import resource
 
     work, *command = sys.argv[1:]
-    media_tools = command[0] != "--document"
+    media_tools = command[0] not in {"--document", "--audio"}
+    office = command[0] == "--document"
     if not media_tools:
         command = command[1:]
     try:
-        restrict(Path(work), media_tools=media_tools)
+        restrict(Path(work), media_tools=media_tools, office=office)
         resource.setrlimit(resource.RLIMIT_FSIZE, (OUTPUT_MAX, OUTPUT_MAX))
         os.execv(command[0], command)
     except OSError:

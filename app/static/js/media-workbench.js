@@ -1,7 +1,7 @@
 import { api } from './api.js';
 import { tr } from './i18n.js';
 import { icon } from './icons.js';
-import { el, words } from './ui.js';
+import { el, openDialog, words } from './ui.js';
 import { groupHeader } from './section-tabs.js';
 
 const BASE = '/api/media-workbench';
@@ -524,6 +524,7 @@ function tabPanel(kind, signal) {
     }
     if (!ACTIVE.has(job.state)) {
       results.replaceChildren(...(job.files || []).map((name, index) => {
+        const send = job.state === 'done' ? button(tr("Добавить в чат или проект"), () => sendResult(job, index), 'btn-sm') : null;
         const handoff = job.state === 'done' && job.transcribable?.includes(index) ? button(tr("В «Звук»"), async () => {
           handoff.disabled = true;
           try {
@@ -534,12 +535,49 @@ function tabPanel(kind, signal) {
           } finally { handoff.disabled = false; }
         }, 'btn-sm') : null;
         return el('li', {}, el('a', { href: `${BASE}/jobs/${job.id}/result?file=${index}`, download: '' },
-          icon('save'), name), handoff);
+          icon('save'), name), handoff, send);
       }));
       archive.hidden = !job.archive;
       archive.href = `${BASE}/jobs/${job.id}/result`;
     }
     controls();
+  }
+  async function sendResult(job, index) {
+    if (document.getElementById('media-send-result')) return;
+    const note = el('p', { class: 'muted small', role: 'status' }, tr("Загружаю…"));
+    const target = el('select', { disabled: true });
+    const save = button(tr("Добавить"), async () => {
+      const option = target.selectedOptions[0];
+      if (!option) return;
+      save.disabled = target.disabled = true;
+      try {
+        await request('POST', `/jobs/${job.id}/result/${index}/send`, { id: option.value, kind: option.dataset.kind });
+        dialog.close();
+        if (!signal.aborted && selected === job.id) showMessage(tr("Файл добавлен"), 'done');
+      } catch (error) {
+        note.textContent = words(error);
+      } finally {
+        target.disabled = save.disabled = false;
+      }
+    });
+    save.disabled = true;
+    const dialog = openDialog(form.parentElement, { id: 'media-send-result', title: tr("Добавить в чат или проект"),
+      body: [pair(tr("Куда добавить файл"), target), note], actions: [save] });
+    try {
+      const [projects, chats] = await Promise.all([api('GET', '/api/chat-projects'), api('GET', '/api/chats')]);
+      if (!dialog.open || signal.aborted) return;
+      const groups = [
+        [tr("Проекты"), 'project', projects.items.filter((item) => !item.inbox && item.role !== 'viewer')],
+        [tr("Чаты"), 'chat', chats.items.filter((item) => !item.readonly)],
+      ];
+      target.replaceChildren(...groups.filter(([, , items]) => items.length).map(([label, kind, items]) =>
+        el('optgroup', { label }, ...items.map((item) => el('option', { value: item.id, 'data-kind': kind },
+          item.name || item.title || tr("Без названия"))))));
+      note.textContent = target.options.length ? '' : tr("Создайте чат или проект, чтобы добавить файл");
+      target.disabled = save.disabled = !target.options.length;
+    } catch (error) {
+      note.textContent = words(error);
+    }
   }
   async function refresh() {
     if (!selected || signal.aborted) return;

@@ -15,11 +15,36 @@ export function mountProjectFiles(host, project) {
   const { signal } = controller;
   const url = `${PROJECTS_API}/${encodeURIComponent(project.id)}/files`;
   const allFiles = el('a', { id: 'chat-all-files', class: 'btn btn-sm', href: '#/myfiles' }, tr("Все мои файлы"));
+  const checkIndex = el('input', { type: 'checkbox', disabled: true });
+  const indexError = el('span', { class: 'error small', role: 'status' });
+  const index = el('label', { class: 'small' }, checkIndex, tr("Индексировать содержимое файлов"), indexError);
+  if (!project.role) {
+    api('GET', `${url}/index`, undefined, { signal }).then(({ enabled }) => {
+      checkIndex.checked = enabled;
+      checkIndex.disabled = false;
+    }).catch((error) => { if (!signal.aborted) indexError.textContent = words(error); });
+    checkIndex.addEventListener('change', async () => {
+      const enabled = checkIndex.checked;
+      indexError.textContent = '';
+      checkIndex.disabled = true;
+      try {
+        await api('PUT', `${url}/index`, { enabled }, { signal });
+      } catch (error) {
+        if (!signal.aborted) {
+          checkIndex.checked = !enabled;
+          indexError.textContent = words(error);
+        }
+      } finally {
+        checkIndex.disabled = false;
+      }
+    });
+  }
   const view = filesView(host, { name: projectName(project), upload: project.role !== 'viewer', readonly: true, search: true,
     workspaceKey: `project/${project.id}`,
     failed: (err, box) => { if (!signal.aborted) box.textContent = words(err); },
     studio: {
       allFiles,
+      index: project.role ? null : index,
       report: () => reports.get(project.id),
       async previewImport(files, parent) {
         const pathOf = (file) => file.webkitRelativePath || file.name;

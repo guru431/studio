@@ -25,6 +25,7 @@ import state
 log = logging.getLogger("studio")
 EXCLUDE_MAX = 64
 HELD_MAX = 8  # накопленное «держал» копии: последних различных записей на путь
+PATTERN_POLICY = b"studio-mirror-patterns"
 
 
 class Pair(NamedTuple):
@@ -103,18 +104,32 @@ def add(grp: int, agent: int, project: str | None, root: str | None, name: str |
          security.encrypt(_json({"name": name, "folder": folder})) if located else None)).lastrowid
 
 
-def exclusions(grp: int) -> list[str]:
+def exclusion_policy(grp: int) -> tuple[list[str], list[str]]:
     """Исключения группы; группы нет (удалили, пока шла передача) — `LookupError`: пустой список вместо прежнего
     дал бы мосту удалить исключённое в копии."""
-    row = state.DB.execute("SELECT exclude FROM mirror_groups WHERE id=?", (grp,)).fetchone()
+    row = state.DB.execute("SELECT exclude, exclude_patterns FROM mirror_groups WHERE id=?", (grp,)).fetchone()
     if row is None:
         raise LookupError(grp)
-    return json.loads(security.decrypt(row[0])) if row[0] is not None else []
+    if row[1] is not None:
+        paths, patterns = json.loads(security.decrypt(row[1]))
+        return paths, patterns
+    return (json.loads(security.decrypt(row[0])) if row[0] is not None else []), []
 
 
-def set_exclusions(grp: int, paths: list[str]) -> None:
-    state.DB.execute("UPDATE mirror_groups SET exclude=? WHERE id=?",
-                     (security.encrypt(_json(paths)) if paths else None, grp))
+def exclusions(grp: int) -> list[str]:
+    return exclusion_policy(grp)[0]
+
+
+def set_exclusions(grp: int, paths: list[str], patterns: list[str] | None = None) -> None:
+    if patterns is None:
+        try:
+            patterns = exclusion_policy(grp)[1]
+        except InvalidToken:
+            patterns = []
+    # An older server cannot apply a glob policy safely. Its normal unreadable-exclusions guard blocks the transfer.
+    old = PATTERN_POLICY if patterns else (security.encrypt(_json(paths)) if paths else None)
+    new = security.encrypt(_json([paths, patterns])) if patterns else None
+    state.DB.execute("UPDATE mirror_groups SET exclude=?, exclude_patterns=? WHERE id=?", (old, new, grp))
 
 
 def clashes(g1: int, g2: int) -> list[str]:
@@ -130,13 +145,14 @@ def merge(into: int, other: int) -> None:
     lists = []
     for grp in (into, other):
         try:
-            lists.append(exclusions(grp))
+            lists.append(exclusion_policy(grp))
         except InvalidToken:
             lists.append(None)
     if lists[0] is not None and lists[1] is not None:
-        set_exclusions(into, list(dict.fromkeys(lists[0] + lists[1]))[:EXCLUDE_MAX])
+        paths, patterns = [list(dict.fromkeys(a + b)) for a, b in zip(*lists)]
+        set_exclusions(into, paths[:EXCLUDE_MAX], patterns)
     elif lists[0] is None and lists[1] is not None:
-        set_exclusions(into, lists[1])
+        set_exclusions(into, *lists[1])
     state.DB.execute("UPDATE mirror_copies SET grp=? WHERE grp=?", (into, other))
     state.DB.execute("DELETE FROM mirror_groups WHERE id=?", (other,))
 
@@ -168,6 +184,15 @@ def _state(blob):
         return json.loads(security.decrypt(blob))
     except InvalidToken:
         return None
+
+
+def file_revisions(cid: int) -> dict:
+    row = state.DB.execute("SELECT file_revisions FROM mirror_copies WHERE id=?", (cid,)).fetchone()
+    return (_state(row[0]) or {}) if row is not None else {}
+
+
+def save_file_revisions(cid: int, confirmed: dict | None) -> None:
+    state.DB.execute("UPDATE mirror_copies SET file_revisions=? WHERE id=?", (_seal(confirmed or None), cid))
 
 
 def pair(x: int, y: int) -> Pair:

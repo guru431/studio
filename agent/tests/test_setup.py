@@ -130,6 +130,30 @@ def test_console_rebinding_asks_and_revokes_previous_key(home, form, monkeypatch
         assert enroll.KEPT in capsys.readouterr().out  # студия недоступна — владелец знает, что отозвать вручную
 
 
+def test_rotation_resumes_after_the_server_commits_but_the_response_is_lost(home, monkeypatch):
+    cfg = store.Config(agent_id=12, name="Test computer", login="test-owner")
+    store.save_config(home, cfg)
+    store.save_key(home, "old-key")
+    remote = {"key": "old-key"}
+
+    def interrupted(url, current, candidate, login, password, name):
+        assert (url, current, login, password, name) == (cfg.url, "old-key", "test-owner", PASSWORD, cfg.name)
+        remote["key"] = candidate
+        raise enroll.EnrollError("unavailable", "response lost")
+
+    answers = iter(("да", "", "да"))
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    monkeypatch.setattr(cli_main.getpass, "getpass", lambda prompt: PASSWORD)
+    monkeypatch.setattr(enroll, "key_device", lambda url, key: 12 if key == remote["key"] else None)
+    monkeypatch.setattr(enroll, "rotate", interrupted)
+
+    assert cli_main._rotate_key(home) == 1 and store.load_key(home) == "old-key"
+    assert (home / "key-rotation.bin").is_file()
+    assert cli_main._rotate_key(home) == 0 and store.load_key(home) == remote["key"]
+    assert not (home / "key-rotation.bin").exists()
+    assert store.load_config(home).agent_id == 12
+
+
 def test_second_acquire_of_the_same_mutex_fails():
     name = f"Local\\StudioAgentTest-{uuid.uuid4().hex}"
     first = single.acquire(name)
