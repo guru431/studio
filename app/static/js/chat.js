@@ -2844,7 +2844,7 @@ function build(view, ctx) {
     paintSuggest(suggest);
     return el('div', { class: 'empty chat-empty' }, el('span', { class: 'badge', 'aria-hidden': 'true' }, icon('chat')),
       el('p', {}, tr("Напишите сообщение или прикрепите документ — PDF, DOCX, TXT, MD или фото")),
-      quickActions(root, { navigate: ctx.navigate, run: runQuickAction }), suggest);
+      quickActions({ navigate: ctx.navigate, run: runQuickAction }), suggest);
   }
 
   async function runQuickAction(action, prompt) {
