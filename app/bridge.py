@@ -80,6 +80,7 @@ MODEL_ID = re.compile(r"[A-Za-z0-9._:\[\]-]{1,100}")
 OPENCODE_MODEL_ID = re.compile(r"[A-Za-z0-9._:\[\]/@+-]{1,300}")
 OPENCODE_EFFORT = re.compile(r"[A-Za-z0-9._-]{1,64}")
 OPENCODE_MODELS_MAX = 500
+ACP_CATALOGS = ("opencode", "antigravity", "pi")
 #: модель DeepSeek Harness — строка JSON `["<провайдер>","<модель>"]`, как `deepseek.MODEL_ID` моста
 DEEPSEEK_MODEL_ID = re.compile(r'\["[^"\\\x00-\x1f]{1,150}","[^"\\\x00-\x1f]{1,150}"\]')
 #: почему мост не перенёс строку настроек DSH человека в наложение (`deepseek_settings` моста)
@@ -262,7 +263,8 @@ def parse_hello(frame: dict) -> dict:
     for capability in ("chat_state", "chat_control", "attachments", "large_attachments", "project_activity", "subscription_usage", "usage_reset", "claude_usage_reset", "opencode_usage", "project_summary", "metadata_cache", "file_stats", "file_operations", "mcp",
                        "file_suggestions", "chat_search", "queue_edit", "steer_receipts", "unsent_recovery", "chat_fork", "subagents", "worktrees", "project_create", "project_mirror", "project_mirror_discovery", "mirror_exclude", "mirror_groups", "mirror_file_revisions", "mirror_exclude_patterns", "pin_timeout", "agent_update", "agent_update_cancel", "computer_info", "software_versions", "software_update_all", "desktop", "terminal", "visualizations",
                        "passive_requests", "history_images", "project_sharing", "completions", "visualization_scope", "visualization_images", "opencode_features", "codex_models", "opencode_models", "account_disabled", "git_compare", "file_upload", "file_search", "software_installations",
-                       "deepseek_models", "deepseek_usage", "self_check", "agent_log", "open_asks", "answer_takeover", "chat_manage",
+                       "deepseek_models", "antigravity_models", "pi_models", "deepseek_usage", "self_check", "agent_log",
+                       "open_asks", "answer_takeover", "chat_manage",
                        "claude_models", "claude_installed", "chat_search_all", "skills"):
         if capability in frame:
             if type(frame[capability]) is not bool:
@@ -292,8 +294,10 @@ def parse_hello(frame: dict) -> dict:
         if isinstance(codex.get("defaults"), dict):
             result["codex"]["defaults"] = {k: v for k, v in codex["defaults"].items()
                 if k in ("model", "effort", "access") and (v is None or isinstance(v, str) and len(v) <= 100)}
-    if "opencode" in frame:
-        catalog = frame["opencode"]
+    for engine in ACP_CATALOGS:
+        if engine not in frame:
+            continue
+        catalog = frame[engine]
         if not isinstance(catalog, dict):
             raise ProtocolError("hello")
         models, efforts = catalog.get("models"), catalog.get("efforts")
@@ -306,10 +310,10 @@ def parse_hello(frame: dict) -> dict:
                     or not OPENCODE_MODEL_ID.fullmatch(model["id"])):
                 raise ProtocolError("hello")
             out_models.append({"id": model["id"], "label": _string(model.get("label"), 100)})
-        result["opencode"] = {"version": _string(catalog.get("version"), 64), "models": out_models,
-                              "efforts": list(dict.fromkeys(efforts))}
+        result[engine] = {"version": _string(catalog.get("version"), 64), "models": out_models,
+                          "efforts": list(dict.fromkeys(efforts))}
         if isinstance(catalog.get("defaults"), dict):
-            result["opencode"]["defaults"] = {k: v for k, v in catalog["defaults"].items()
+            result[engine]["defaults"] = {k: v for k, v in catalog["defaults"].items()
                 if k in ("model", "effort", "access") and (v is None or isinstance(v, str) and len(v) <= 300)}
     if "deepseek" in frame:
         result["deepseek"] = _deepseek(frame["deepseek"])

@@ -168,14 +168,14 @@ function enginePriorityBlock(defaults) {
 function codeDefaultsBlock(agents = () => api('GET', '/api/agents')) {
   const note = status('code-defaults-status');
   const rows = el('div', { id: 'code-defaults-rows' });
-  const block = el('section', { class: 'block code-defaults-block' }, el('h2', {}, tr("Claude Code, Codex, OpenCode и DeepSeek Harness")),
+  const block = el('section', { class: 'block code-defaults-block' }, el('h2', {}, tr("Помощники")),
     el('p', { class: 'muted small' }, tr("Модель, усилие и права для новых чатов на всех ваших устройствах. Начатые чаты сохраняют свой выбор. Показаны текущие настройки подключённого компьютера; в проекте они уточняются при открытии чата.")),
     rows, note);
 
   async function load() {
     try {
       const [{ items }, profile] = await Promise.all([agents(), loadMe()]);
-      const forms = ['codex', 'claude', 'opencode', 'deepseek'].map((engine) => {
+      const forms = ['codex', 'claude', 'opencode', 'deepseek', 'antigravity', 'pi'].map((engine) => {
         const catalogs = items.filter((a) => a.online).map((a) => engine === 'claude' ? a : a[engine]).filter(Boolean);
         const models = new Map();
         const efforts = new Set();
@@ -1242,7 +1242,7 @@ function agentsBlock(host, agents = () => api('GET', '/api/agents')) {
   }
 
   reload();
-  return el('section', { class: 'block agents-block' }, el('h2', {}, tr("Компьютеры (Claude Code, Codex, OpenCode и DeepSeek Harness)")),
+  return el('section', { class: 'block agents-block' }, el('h2', {}, tr("Компьютеры")),
     list, note,
     el('h3', {}, tr("История подключений")), filter, events, el('div', { class: 'row' }, more));
 }

@@ -109,7 +109,8 @@ def pin_row(status: str | None) -> tuple[str, tuple[str, ...]]:
 
 
 # Строки состояния помощников окна: ключ — как в `Controller.backend_status`.
-BACKENDS = (("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode"), ("deepseek", "DeepSeek Harness"))
+BACKENDS = (("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode"), ("deepseek", "DeepSeek Harness"),
+            ("antigravity", "Antigravity"), ("pi", "Pi Coding Agent"))
 
 
 def backend_row(status: dict | None) -> tuple[str, str]:

@@ -7,7 +7,7 @@ import bridge
 import code_attention
 import state
 import project_access
-from claude_code import ask, open_without_pin
+from claude_code import ACCESS, ask, open_without_pin
 
 router = APIRouter(prefix="/api/code")
 SUMMARY_TIMEOUT = 5
@@ -44,7 +44,7 @@ async def session_activity(request: Request, aid: int, data: dict, *, passive: b
                     continue
                 title = session.get("title")
                 item["title"] = title[:500] if isinstance(title, str) else None
-                if not item["running"] and session.get("engine") in ("claude", "codex", "opencode", "deepseek"):
+                if not item["running"] and session.get("engine") in ACCESS:
                     item["engine"] = session["engine"]
         except HTTPException as error:
             if error.detail.get("code") in ("closed", "offline"):

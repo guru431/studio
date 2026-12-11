@@ -119,7 +119,8 @@ NO_EFFORT = "такого усилия нет на компьютере"
 ACCESS = {"codex": ("read-only", "workspace-write", "danger-full-access"),
           "claude": ("default", "auto", "acceptEdits", "plan", "bypassPermissions", "dontAsk"),
           "opencode": ("default", "auto"),
-          "deepseek": ("default", "read-only", "workspace-write", "danger-full-access")}
+          "deepseek": ("default", "read-only", "workspace-write", "danger-full-access"),
+          "antigravity": ("default",), "pi": ("default",)}
 
 
 class Open(BaseModel):
@@ -514,7 +515,8 @@ def chat_engine(request: Request, aid: int, chat: str | None = None) -> str:
 def require_engine(aid: int, engine: str) -> None:
     link = bridge.LINKS.get(aid)
     if link is not None and engine not in link.hello:
-        name = {"codex": "Codex", "opencode": "OpenCode", "deepseek": "DeepSeek Harness"}[engine]
+        name = {"codex": "Codex", "opencode": "OpenCode", "deepseek": "DeepSeek Harness",
+                "antigravity": "Antigravity", "pi": "Pi Coding Agent"}[engine]
         raise _refuse(409, "unsupported", f"обновите мост и установите {name} на компьютере")
 
 
@@ -1030,7 +1032,7 @@ async def worktree_create(aid: int, pid: str, body: WorktreeName, request: Reque
 def _forkable(aid: int, engine: str) -> None:
     """Ветка чата и подагенты: у OpenCode — с `opencode_features`; у DeepSeek Harness их нет (мост ответил бы
     `unsupported`) — 409 до моста."""
-    if engine == "deepseek":
+    if engine in ("deepseek", "antigravity", "pi"):
         raise _refuse(409, "unsupported", "DeepSeek Harness не поддерживает ветки чата и подагентов")
     if engine == 'opencode':
         require_capability(aid, 'opencode_features')

@@ -211,6 +211,7 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
 | 0.53.0 | `hello.steer_receipts` — `steer.receipt` повторяет результат принятого уточнения после потери подтверждения. `hello.unsent_recovery` — `watch.unsent` отдаёт отправителю тексты незавершённых уточнений. Мост держит их в памяти до `unsent_ack`. | §4 |
 | 0.53.4 | `hello.claude_installed` — найден отдельный CLI Claude Code. Значение `false` скрывает создание нового чата Claude Code и позволяет предложить установку. | §2.1, §21 |
 | 0.54.0 | `hello.mirror_file_revisions` — ревизии файлов в манифесте назначения и квитанции записи. `hello.mirror_exclude_patterns` — шаблоны исключений в запросах сверки и применения. | [Зеркала](agents-workspace.md) |
+| 0.55.0 | `hello.antigravity`, `hello.pi` — каталоги моделей и усилий. `antigravity_models`, `pi_models` — обновление каталогов через просьбу `models`. Antigravity использует `agy acp`, Pi — `pi --mode rpc`. | [Установка помощников](../../agent/README.md) |
 
 ### `hello` по платформам
 

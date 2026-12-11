@@ -700,7 +700,7 @@ function sessions(mine, p, status) {
     worktrees: !!p.worktrees, chatManage: !!p.chatManage,
     worktreeOpened: async () => { lists.delete(String(p.aid)); await panel.select(p.aid); },
     created: (chat, engine) => created(p, chat, engine), claude: p.claude, codex: !!p.codex, opencode: !!p.opencode,
-    deepseek: !!p.deepseek,
+    deepseek: !!p.deepseek, antigravity: !!p.antigravity, pi: !!p.pi,
     install: p.softwareVersions ? () => panel.programs(Number(p.aid)) : null,
     failed: (err) => {
       if (mine === gen) failed(err, p.aid, status);
@@ -979,6 +979,8 @@ async function project(mine, aid, pid, id, key, path, status) {
   p.chatManage = !!agent?.chat_manage;       // участнику сервер отдаёт false: переименовать и удалить — владелец
   p.opencode = agent?.opencode || null;
   p.deepseek = agent?.deepseek || null;
+  p.antigravity = agent?.antigravity || null;
+  p.pi = agent?.pi || null;
   p.offline = !!agent && !agent.online;
   p.canStart = false;
   if (agent && id) {

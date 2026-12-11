@@ -752,7 +752,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       const seen = !agent.online && Number.isFinite(agent.last_seen)
         ? el('span', { class: 'code-agent-seen muted' }, lastSeenText(agent.last_seen)) : null;
       const install = agent.online && agent.software_versions && agent.claude_installed === false
-        && !agent.codex && !agent.opencode && !agent.deepseek
+        && !agent.codex && !agent.opencode && !agent.deepseek && !agent.antigravity && !agent.pi
         ? el('button', { type: 'button', class: 'btn btn-link code-agent-update-status code-agent-install',
           'aria-haspopup': 'dialog' }, tr('Установить помощника')) : null;
       install?.addEventListener('click', () => computerClicked(agent.id));

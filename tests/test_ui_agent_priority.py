@@ -6,7 +6,7 @@ from test_codex import CATALOG as CODEX
 from test_ui_opencode import CATALOG as OPENCODE
 from test_deepseek import CATALOG as DEEPSEEK
 from test_ui_browser import (CODE_CHAT_A, CODE_CHAT_B, DONE_TEXT, READY, TURN_DONE, browser, code_free_machine, code_online,
-                             code_requests, code_session, go, live, live_sql, problems, set_value, signin)
+                             code_requests, code_send, code_session, go, live, live_sql, problems, set_value, signin)
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
 
@@ -49,13 +49,42 @@ def test_priority_saved_in_settings_orders_starters_and_selects_git_agent(browse
         server.stop()
     assert not result.get('failed'), result
     assert result['values']['order'] == ['code-new-codex', 'code-new-chat', 'code-new-opencode', 'code-new-deepseek']
-    assert result['values']['forms'] == [f'code-defaults-{e}-model' for e in ('codex', 'claude', 'opencode', 'deepseek')]
+    assert result['values']['forms'] == [f'code-defaults-{e}-model' for e in
+                                         ('codex', 'claude', 'opencode', 'deepseek', 'antigravity', 'pi')]
     assert result['values']['native'] == 'DeepSeek Chat'
-    assert result['values']['priorities'] == ['claude', 'codex', 'opencode', 'deepseek']
+    assert result['values']['priorities'] == ['claude', 'codex', 'opencode', 'deepseek', 'antigravity', 'pi']
     assert result['values']['geometry'] and result['values']['engine'] == 'codex'
     [turn] = code_requests(machine, 'turn')
     assert turn['engine'] == 'codex' and turn['project'] == pid('alpha')
     assert not problems(result), problems(result)
+
+
+@pytest.mark.parametrize("engine,model", [("antigravity", "gemini-test"), ("pi", "provider/test")])
+def test_new_agent_chat_sends_selected_model(browser, live, engine, model):
+    login = f"agent-new-{engine}"
+    live.add_user(login)
+    machine = code_free_machine()
+    machine.codex, machine.opencode, machine.deepseek = CODEX, OPENCODE, DEEPSEEK
+    catalog = {"version": "1.0.0", "models": [{"id": model, "label": "Test model"}], "efforts": ["high"]}
+    machine.antigravity = machine.pi = catalog
+    machine.script = [{"k": "text", "text": DONE_TEXT}, {"k": "done", "status": "done"}]
+    aid, server = code_online(live, login, machine)
+    try:
+        result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("code"),
+            ("wait", "document.querySelector('#code-projects li[data-pid]')"), *go(f"code/{aid}/{pid('alpha')}"),
+            ("wait", "document.querySelectorAll('.code-chat-starters button').length === 6"),
+            ("eval", "fits", "document.documentElement.scrollWidth <= innerWidth"),
+            ("click", f"#code-new-{engine}"),
+            ("wait", f"document.querySelector('#code-chat')?.dataset.engine === '{engine}'"),
+            ("wait", "document.querySelector('#code-chat')?.dataset.loaded === '1'"),
+            set_value("#code-model", model),
+            *code_send("Проверь проект"), ("wait", TURN_DONE)], width=320, mobile=True)
+    finally:
+        server.stop()
+    assert not result.get("failed"), result
+    assert result["values"]["fits"] and not problems(result), result
+    [turn] = code_requests(machine, "turn")
+    assert (turn["engine"], turn["model"]) == (engine, model)
 
 
 @pytest.mark.parametrize('available, expected', [('opencode', 'opencode'), (None, 'claude')])

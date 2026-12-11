@@ -120,7 +120,7 @@ def payload(content, index, engine, project, *, root=None):
         if not isinstance(source, dict) or source.get("type") != "base64":
             raise Refused("unsupported", "В истории нет сохранённых байтов изображения")
         result = {"mime": source.get("media_type"), "data": source.get("data")}
-    elif engine == "opencode":
+    elif engine in ("opencode", "antigravity", "pi"):
         result = {"mime": block.get("mimeType"), "data": block.get("data")}
     elif block.get("type") == "localImage":
         path = block.get("path")
