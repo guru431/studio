@@ -1,6 +1,6 @@
 """Список диалогов «Чата» и вкладки диалогов (chat-list.js, chat-tabs.js; спека 2026-11-25-studio-skills-status-local-models,
-п. 23 и 26): метки «идёт ответ», «не прочитано» и черновика без текста в строке, звезда «Закрепить» и группа
-«Закреплённые», поиск по названиям на странице; ряд вкладок над лентой — до 12, на устройстве, стирается при выходе."""
+п. 23 и 26): метки ответов и черновика, закреплённые диалоги, поиск и действия строки истории;
+ряд вкладок над лентой хранится на устройстве и стирается при выходе."""
 import pytest
 import state
 
@@ -11,8 +11,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 ROW = "document.querySelector('.chat-item[data-id=\"' + window.{0} + '\"]')"
 MARKS = "[...({0}?.querySelectorAll('.chat-mark') || [])].map((m) => m.dataset.mark)"
 FIRST = ("[document.querySelector('.chat-list .chat-group')?.textContent,"
-         " document.querySelector('.chat-list .chat-item .chat-link-title')?.textContent,"
-         " document.querySelector('.chat-list .chat-item .chat-pin')?.getAttribute('aria-pressed')]")
+         " document.querySelector('.chat-list .chat-item .chat-link-title')?.textContent]")
 SHOWN = "[...document.querySelectorAll('.chat-list .chat-item .chat-link-title')].map((a) => a.textContent)"
 TABS = "document.querySelectorAll('#chat-tabbar .code-tab')"
 ACTIVE = "document.querySelector('#chat-tabbar .code-tab[aria-selected=\"true\"]')"
@@ -51,15 +50,16 @@ def test_list_marks_pin_and_title_search(browser, live, width):
             ("eval", "busy", f"(m => [m.dataset.mark, m.getAttribute('aria-label')])({b}.querySelector('.chat-mark'))"),
             ("eval", "badges", """(() => {const p = document.querySelector('.project-list li[data-inbox]');
               return [p.querySelector('.code-project-count')?.textContent, p.querySelector('.running')?.textContent]; })()"""),
-            ("eval", "pin", f"{a}.querySelector('.chat-pin').click()"),
-            ("wait", f"{FIRST}[0] === 'Закреплённые' && {FIRST}[2] === 'true'"),
+            ("eval", "pin", f"(async () => {{ await {API}.api('PATCH', '/api/chats/' + window.A, {{pinned: true}}); "
+             "document.dispatchEvent(new Event('visibilitychange')); return true; })()"),
+            ("wait", f"{FIRST}[0] === 'Закреплённые'"),
             ("eval", "pinned", FIRST),
             ("wait", f"{b}?.querySelector('.chat-mark[data-mark=unread]')"),      # опрос раз в LIST_POLL_MS
             ("eval", "unread", f"(m => [m.dataset.mark, m.getAttribute('aria-label')])({b}.querySelector('.chat-mark'))"),
             ("eval", "text", f"{b}.querySelector('.chat-link-title').textContent"),
-            ("eval", "visible_pin", f"getComputedStyle({b}.querySelector('.chat-pin')).opacity"),
+            ("eval", "pins", "document.querySelectorAll('.chat-list .chat-pin').length"),
             ("eval", "updated", f"{b}.querySelector('time').dateTime"),
-            ("eval", "row_buttons", f"{b}.querySelectorAll('button').length"),
+            ("eval", "row_buttons", f"{b}.querySelectorAll(':scope > button').length"),
             ("eval", "openB", "location.hash = '#/chat/' + window.B"),
             ("wait", f"{b}?.querySelector('[aria-current=page]') && !{b}.querySelector('.chat-mark')"),
             ("eval", "opened", MARKS.format(b)),
@@ -67,7 +67,7 @@ def test_list_marks_pin_and_title_search(browser, live, width):
             ("wait", f"{READY} && {FIRST}[0] === 'Закреплённые'"),
             ("eval", "again", "[window.A, window.B] = JSON.parse(sessionStorage.getItem('test-chats'))"),
             ("click", "#chat-tab-add"), ("wait", "document.querySelector('.project-history:not([hidden])')"),
-            ("eval", "kept", f"JSON.stringify({FIRST}) === JSON.stringify(['Закреплённые', 'Отчёт за квартал', 'true'])"),
+            ("eval", "kept", f"JSON.stringify({FIRST}) === JSON.stringify(['Закреплённые', 'Отчёт за квартал'])"),
             ("eval", "spy", """(() => { window.asked = 0; const real = window.fetch;
               window.fetch = (...args) => { window.asked += 1; return real(...args); }; return true; })()"""),
             ("type", "#chat-search", "ОТПУС"),
@@ -84,10 +84,19 @@ def test_list_marks_pin_and_title_search(browser, live, width):
             ("wait", f"{a}?.querySelector('.chat-mark[data-mark=draft]')"),
             ("eval", "draft", f"(m => [m.dataset.mark, m.getAttribute('aria-label')])({a}.querySelector('.chat-mark[data-mark=draft]'))"),
             ("eval", "fits", f"""(() => {{ const side = document.querySelector('.project-history').getBoundingClientRect();
-              return {NO_OVERFLOW} && [...document.querySelectorAll('.chat-list .chat-pin')].every((pin) => {{
-                const r = pin.getBoundingClientRect();
+              return {NO_OVERFLOW} && [...document.querySelectorAll('.chat-list .code-chat-more')].every((button) => {{
+                const r = button.getBoundingClientRect();
                 return r.width > 0 && r.left >= side.left && r.right <= side.right;
-              }}); }})()""")],
+              }}); }})()"""),
+            ("eval", "heading", "document.querySelector('.project-history .chat-history-title').textContent"),
+            ("click", "#chat-search-content"), set_value("#chat-search", "Привет"),
+            ("wait", f"{b}?.querySelector('.chat-link[href*=\"?m=\"]') && {SHOWN}.length === 1"),
+            ("eval", "content", SHOWN),
+            ("click", ".chat-list .code-chat-more"), ("click", ".chat-list .chat-row-rename"),
+            set_value("#rename-dialog input", "План поездки"), ("click", "#rename-save"),
+            ("wait", f"{b}?.querySelector('.chat-link-title').textContent === 'План поездки'"),
+            ("click", ".chat-list .code-chat-more"), ("click", ".chat-list .chat-row-delete"),
+            ("click", "#chat-delete-confirm"), ("wait", f"!{b} && !document.querySelector('#chat-delete-dialog')")],
             width=width, mobile=mobile)
     finally:
         live.gw.chat_hold = False
@@ -96,16 +105,16 @@ def test_list_marks_pin_and_title_search(browser, live, width):
     chat_a, chat_b = v["made"]
     assert v["busy"] == ["busy", "идёт ответ"]              # .chat-mark[data-mark] строки Б и его aria-label
     assert v["badges"] == ["1", "1"]                        # открыта A, B работает отдельно
-    assert v["pinned"] == ["Закреплённые", "Отчёт за квартал", "true"] and v["kept"] is True
+    assert v["pinned"] == ["Закреплённые", "Отчёт за квартал"] and v["kept"] is True
     assert v["unread"] == ["unread", "не прочитано"]       # шлюз отпущен, Б не открывали
     assert v["text"] == "План отпуска"
-    assert v["visible_pin"] == "1" and v["updated"].endswith("Z")
-    assert v["row_buttons"] == 1
+    assert v["pins"] == 0 and v["updated"].endswith("Z") and v["row_buttons"] == 1
     assert [v["opened"], f"POST /api/chats/{chat_b}/seen" in r["sent"]] == [[], True]
     assert f"POST /api/chats/{chat_a}/seen" in r["sent"]
     assert v["found"] == ["План отпуска"] and v["none"] == "Ничего не найдено" and v["asked"] == 0
     assert v["draft"] == ["draft", "есть черновик"]
-    assert v["fits"] is True                                 # звезда и «⋯» внутри панели списка, NO_OVERFLOW
+    assert v["fits"] is True and v["heading"] == "Прошлые чаты"
+    assert v["content"] == ["План отпуска"] and f"DELETE /api/chats/{chat_b}" in r["sent"]
     assert not problems(r), problems(r)
 
 

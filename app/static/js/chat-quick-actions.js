@@ -59,7 +59,7 @@ export function quickActions({ navigate, run }) {
       button(title, { class: 'chip chat-quick-action', 'data-quick-action': id },
         () => route ? navigate(route) : run(id, prompt)));
     return el('section', { class: 'chat-quick-group' },
-      el('h2', {}, label), el('div', { class: 'chat-quick-grid' }, ...controls));
+      el('h3', {}, label), el('div', { class: 'chat-quick-grid' }, ...controls));
   });
   return el('div', { class: 'chat-quick', role: 'group', 'aria-label': tr("Быстрые действия") }, ...groups);
 }

@@ -179,7 +179,18 @@ def test_quick_media_actions_open_forms_with_presets_and_keep_draft(browser, liv
                ("eval", "catalog", "[...document.querySelectorAll('#messages [data-quick-action]')]"
                 ".filter(e => !e.closest('dialog,[hidden]') && e.getClientRects().length).map(e => e.dataset.quickAction)"),
                ("eval", "fits", f"({NO_OVERFLOW}) && [...document.querySelectorAll('.chat-quick, .chat-quick-grid')]"
-                ".every(e => e.scrollWidth <= e.clientWidth)"), set_value("#chat-input", draft),
+                ".every(e => e.scrollWidth <= e.clientWidth)"),
+               ("eval", "layout", """(() => {
+                 const grid = document.querySelector('.chat-quick-grid');
+                 const dimensions = [...document.querySelectorAll('.chat-quick-action')].map(button => {
+                   const rect = button.getBoundingClientRect(); return `${Math.round(rect.width)}:${rect.height}`;
+                 });
+                 const scroll = document.getElementById('messages'), composer = document.getElementById('composer');
+                 return [getComputedStyle(grid).gridTemplateColumns.split(' ').length, new Set(dimensions).size,
+                   document.querySelector('.chat-quick-title').textContent, document.getElementById('chat-input').placeholder,
+                   Math.abs(scroll.getBoundingClientRect().right - composer.getBoundingClientRect().right) < 1,
+                   getComputedStyle(scroll).scrollbarWidth, grid.children.length];
+               })()"""), set_value("#chat-input", draft),
                quick_action("download"), ("wait", download),
                ("eval", "download", "[location.hash, document.querySelector('#media-url').value]"), *back,
                quick_action("download-range"),
@@ -197,6 +208,8 @@ def test_quick_media_actions_open_forms_with_presets_and_keep_draft(browser, liv
     v = r["values"]
     assert v["download"] == ["#/media/download?action=download", ""]
     assert v["catalog"][0] == "download" and len(set(v["catalog"])) == len(v["catalog"]) == 34
+    assert v["layout"] == [2 if width == 320 else 5, 1, "Быстрые действия",
+                           "Напишите сообщение или прикрепите документ — PDF, DOCX, TXT, MD или фото", True, "auto", 9]
     assert v["fits"] and all(v[action] for action in presets)
     assert not [request for request in r["sent"] if request in {"POST /api/chats", "POST /api/media-workbench/jobs"}], r["sent"]
     assert not problems(r), problems(r)

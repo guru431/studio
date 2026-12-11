@@ -1,5 +1,5 @@
 import { tr } from './i18n.js';
-/* «Переименовать» и «Удалить сессию» «Агентов» (мост 0.47.0, `hello.chat_manage`; только владельцу компьютера).
+/* «Переименовать» и «Удалить чат» «Агентов» (мост 0.47.0, `hello.chat_manage`; только владельцу компьютера).
  * Название хранит помощник: Claude Code и Codex; OpenCode и DeepSeek Harness своё название и удаление не дают.
  * Удалить можно только сессию, начатую в Студии (`origin: studio`), и «Новый чат» без хода (`empty`) любого помощника.
  *
@@ -53,7 +53,7 @@ export function renameChat(host, { url, engine = 'claude', title = '', request =
 export function deleteChat(host, { url, engine = 'claude', title = '', request = api, done }) {
   const yes = button(tr("Удалить"), { class: 'btn btn-danger solid', id: 'code-delete-confirm' });
   const fail = el('p', { class: 'error', 'aria-live': 'polite' });
-  const dialog = openDialog(host, { id: 'code-delete-dialog', title: tr("Удалить сессию?"),
+  const dialog = openDialog(host, { id: 'code-delete-dialog', title: tr("Удалить чат?"),
     body: [el('p', {}, engine === 'codex'
       ? tr("«{0}» исчезнет из списка, а Codex перенесёт её в свой архив.", title || tr("Новый чат"))
       : tr("«{0}» будет удалена с компьютера. Восстановить её нельзя.", title || tr("Новый чат"))), fail],
