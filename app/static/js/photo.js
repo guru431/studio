@@ -163,6 +163,10 @@ function build(view, ctx) {
   const prompt = el('textarea', { id: 'photo-prompt', rows: '1', maxlength: String(PROMPT_MAX), 'aria-label': tr("Промпт"),
     placeholder: tr("Опишите картинку: кто, где, свет, ракурс, стиль") });
   const file = el('input', { type: 'file', id: 'photo-file', class: 'sr', accept: ACCEPT });
+  let quickAction = ctx.query.get('action');
+  const quickPick = button('', { id: 'photo-quick-pick', class: 'ctl-primary', hidden: true }, () => {
+    (quickAction === 'upscale' ? upscaleFile : file).click();
+  });
   const chipPhoto = el('label', { class: 'icon-btn attach', id: 'chip-photo', title: tr("Исходное фото") }, icon('clip'),
     el('span', { class: 'sr' }, tr("Исходное фото")), file);
   // в чипе — только имя формата («Портрет»), размеры — в меню
@@ -193,7 +197,7 @@ function build(view, ctx) {
   const upscaleAttach = el('span', { hidden: true });
   const seriesWrap = el('div', { class: 'chip-wrap' }, chipSeries, seriesMenu);
   const form = el('form', { class: 'composer', id: 'photo-composer', hidden: !!ctx.hint }, sourceBox, promptBox.box, promptBox.error,
-    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, mcp.control, mcp.operations, upscaleAttach, chipSize.wrap, chipTranslate,
+    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, quickPick, mcp.control, mcp.operations, upscaleAttach, chipSize.wrap, chipTranslate,
       chipUndo, seriesWrap, mcp.fields, presets.wrap), go));
   const nativeHint = ctx.hint?.('hint-bar');
   const root = el('div', { class: 'photo' }, head, status, feedBox, error, orphanLine, mcp.output, nativeHint || form,
@@ -341,6 +345,8 @@ function build(view, ctx) {
     const active = !!mcp.tool;
     describePick.hidden = !canDescribe;
     upscalePick.hidden = !upscaleModes.size && !mcp.fileSource(['upscale_image']);
+    quickPick.textContent = quickAction === 'upscale' ? tr("Улучшить фото с устройства…") : tr("Выбрать исходное фото");
+    quickPick.hidden = quickAction === 'upscale' ? upscalePick.hidden : quickAction !== 'edit' || !!source;
     const describe = ['image_describe', 'describe_image'].includes(mcp.tool);
     const upscale = mcp.tool === 'upscale_image';
     form.hidden = !!ctx.hint && !active;
@@ -471,7 +477,7 @@ function build(view, ctx) {
       b.title = busy ? tr("Дождитесь конца текущего задания") : '';
     }
     describeFile.disabled = busy;                    // «Описать фото с устройства…» меню раздела
-    upscaleFile.disabled = upscalePick.disabled = busy;
+    upscaleFile.disabled = upscalePick.disabled = quickPick.disabled = busy;
     chipTranslate.disabled = busy && !translating;   // во время перевода «EN» его отменяет
     chipTranslate.title = translating ? tr("Отменить перевод")
       : busy ? tr("Дождитесь конца текущего задания") : tr("Перевести промпт на английский");
@@ -1537,6 +1543,11 @@ function build(view, ctx) {
   return {
     follow,
     reopenText,
+    shortcut(action) {
+      if (action === quickAction) return;
+      quickAction = action;
+      paintSource();
+    },
     destroy() {
       draft.save();
       alive = false;
@@ -1561,6 +1572,7 @@ export function mount(view, ctx) {
 export function update(ctx) {
   if (!screen) return;
   const id = ctx.query.get('id');
+  screen.shortcut(ctx.query.get('action'));
   if (id) screen.follow(id);
   else screen.reopenText();
 }

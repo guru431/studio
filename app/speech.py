@@ -227,17 +227,27 @@ async def read_recording(audio: Path) -> bytes:
                 pass
 
 
+def separates_speakers(conn, model: str) -> bool:
+    option = model_options.get(conn, "transcribe", model)
+    if conn.s06:
+        return True
+    if conn.kind == "srvllm":
+        return option.get("format") != "asr_lite"
+    return "-diarize" in (option.get("api_id") or model)
+
+
 async def transcribe(conn, model: str, audio: Path, mime: str, language: "str | None" = None) -> list[Segment]:
     """Расшифровка сжатой записи (audio.compress) — сегменты по порядку; `language` — из LANGUAGES, None — «Авто»."""
     data = await read_recording(audio)
     option = model_options.get(conn, "transcribe", model)
+    diarization = separates_speakers(conn, model)
     model = option.get("api_id") or model
     if conn.s06:
         r = await _post(conn, f"{conn.base_url}/speech/transcriptions", ASR_TIMEOUT_SEC,
                         data={"model": model, **_lang(language), "diarize": "true"},
                         files={"file": ("audio.mp3", data, mime)})
     elif conn.kind == "srvllm":
-        if option.get("format") == "asr_lite":
+        if not diarization:
             text = await _lite(conn, model, data, mime, "audio.mp3", language,
                                ru_only="dictation_ru" in option.get("capabilities", ()))
             return _segments({"text": text})
@@ -248,7 +258,7 @@ async def transcribe(conn, model: str, audio: Path, mime: str, language: "str | 
         url = f"{conn.base_url}/audio/transcriptions"
         # модели *-diarize* (gpt-4o-transcribe-diarize) отдают реплики по `speaker` в diarized_json; запись длиннее 30 с
         # они принимают только с chunking_strategy
-        shape = ({"response_format": "diarized_json", "chunking_strategy": "auto"} if "-diarize" in model
+        shape = ({"response_format": "diarized_json", "chunking_strategy": "auto"} if diarization
                  else {"response_format": "verbose_json"})
         try:
             r = await _post(conn, url, EXTERNAL_TIMEOUT_SEC, data={"model": model, **shape, **_lang(language)},

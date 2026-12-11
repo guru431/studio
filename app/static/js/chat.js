@@ -4,7 +4,8 @@ import { knowledgeChip } from './knowledge.js';
 import { MEDIA_ACCEPT, byteSize, consentAsks, consentNode, draftIds, isMedia, mediaChip, mediaTargets, resultFiles,
   uploadMedia, resultFileButtons, resultPathLinks } from './chat-files.js';
 import { paintPending } from './chat-pending.js';
-import { paintSuggestions } from './chat-suggest.js';
+import { insertSuggestion, paintSuggestions } from './chat-suggest.js';
+import { quickActions } from './chat-quick-actions.js';
 import { contextRing } from './chat-context.js';
 import { answerSteps, chatStatus } from './chat-status.js';
 import { contextWindow } from './chat-context-window.js';
@@ -114,7 +115,7 @@ import { messageNav } from './message-nav.js';
 import { QUEUE_MAX, chatQueue } from './chat-queue.js';
 import { fileDrop } from './chat-drop.js';
 import { keep } from './feed.js';
-import { kick } from './jobs.js';
+import { kick, openPanel as openJobs } from './jobs.js';
 import { renderMarkdown, renderMarkdownInto } from './markdown.js';
 import { saveMedia } from './save.js';
 import { CORS, directModelItems } from './settings.js';
@@ -2842,7 +2843,41 @@ function build(view, ctx) {
       hidden: true });
     paintSuggest(suggest);
     return el('div', { class: 'empty chat-empty' }, el('span', { class: 'badge', 'aria-hidden': 'true' }, icon('chat')),
-      el('p', {}, tr("Напишите сообщение или прикрепите документ — PDF, DOCX, TXT, MD или фото")), suggest);
+      el('p', {}, tr("Напишите сообщение или прикрепите документ — PDF, DOCX, TXT, MD или фото")),
+      quickActions(root, { navigate: ctx.navigate, run: runQuickAction }), suggest);
+  }
+
+  async function runQuickAction(action, prompt) {
+    if (prompt) {
+      if (webState() !== 'ready') {
+        notice.textContent = webNote.textContent || tr("Выберите модель с поддержкой веб-инструментов.");
+        return;
+      }
+      const mine = opened;
+      if (!webOn()) await switchWeb();
+      if (alive && mine === opened && webOn()) insertSuggestion(input, prompt);
+      return;
+    }
+    switch (action) {
+      case 'attach': file.click(); break;
+      case 'project-file': projectAttach.click(); break;
+      case 'jobs': openJobs(); break;
+      case 'knowledge':
+        if (kbs.chip.hidden) ctx.navigate('settings/chat');
+        else kbs.chip.click();
+        break;
+      case 'document':
+        insertSuggestion(input, tr("Составь документ и верни готовый PDF. Назначение и исходные данные: "));
+        break;
+      case 'results':
+      case 'zip': {
+        const query = new URLSearchParams({ action });
+        const project = currentProject();
+        if (project) query.set('p', project.id);
+        ctx.navigate(`myfiles?${query}`);
+        break;
+      }
+    }
   }
 
   function scrollDown(force) {

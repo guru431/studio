@@ -55,6 +55,7 @@ const RUNNING = new Set(['queued', 'working', 'cancelling']);
 const FORMATS = [['txt', tr("Текст .txt")], ['md', 'Markdown .md'], ['docx', 'Word .docx'], ['pdf', tr("PDF со слоем")]];
 // таблицы документа (`tables` ответа) — книгой и CSV: одна таблица — файл, несколько — ZIP
 const TABLE_FORMATS = [['xlsx', tr("Таблицы .xlsx")], ['csv', tr("Таблицы .csv")]];
+const QUICK_FORMATS = new Map([...FORMATS, ...TABLE_FORMATS].filter(([format]) => ['txt', 'pdf', 'xlsx'].includes(format)));
 const ASKS = [['discuss', tr("Обсудить в чате")], ['summary', tr("Кратко пересказать")], ['translate', tr("Перевести")]];
 
 let screen = null;
@@ -126,6 +127,8 @@ function build(view, ctx) {
   const toggle = el('button', { type: 'button', class: 'btn btn-sm split-toggle', 'aria-label': tr("История сканов"),
     'aria-controls': 'ocr-aside', 'aria-expanded': 'false' }, icon('list'), tr("История"));
   const upload = el('button', { type: 'button', class: 'ctl-primary', id: 'ocr-upload' }, icon('plus'), tr("Загрузить скан"));
+  let quickFormat = null;
+  const quickResult = el('p', { class: 'muted small', id: 'ocr-quick-result', hidden: true });
   upload.addEventListener('click', () => input.click());
   const mcp = sectionMcp('ocr', { native: !ctx.hint, fields: [], fileRequired: 'artifact_id',
     sourceLabel: tr("Движок распознавания"), onChange: paintMcp, onBusy: paintBusy });
@@ -139,7 +142,7 @@ function build(view, ctx) {
   const nativeHint = ctx.hint?.('hint-bar');
   const pane = el('div', { class: 'ocr-documents' }, nativeHint, mcp.output, title, body);
   const controls = el('div', { class: 'split-toolbar' }, mcp.control, upload, add);
-  const composer = el('footer', { id: 'ocr-composer', class: 'composer ocr-composer', hidden: !!ctx.hint }, progress, controls);
+  const composer = el('footer', { id: 'ocr-composer', class: 'composer ocr-composer', hidden: !!ctx.hint }, progress, controls, quickResult);
   const main = el('section', { class: 'split-main' }, pane, error, composer);
   const root = el('div', { class: 'split ocr' }, aside, backdrop, main);
   view.append(head, root);
@@ -556,7 +559,7 @@ function build(view, ctx) {
     const running = RUNNING.has(item.state);
     const choose = engines.length + mcp.sources().length > 1;
     const again = !running && (choose || item.pages.some((p) => p.state === 'waiting' || p.state === 'failed'));
-    const key = JSON.stringify([item.id, readable(item), item.state === 'done', again, choose, running, !!item.tables]);
+    const key = JSON.stringify([item.id, readable(item), item.state === 'done', again, choose, running, !!item.tables, quickFormat]);
     if (acts && acts.key === key) return acts.box;
     const box = el('div', { class: 'tr-acts' });
     if (readable(item)) {
@@ -579,6 +582,12 @@ function build(view, ctx) {
       box.append(copy,
         menu('ocr-download', 'ocr-formats', tr("Скачать ▾"), [...FORMATS, ...(item.tables ? TABLE_FORMATS : [])]
           .map(([f, label]) => [f, label, 'data-format', download])));
+      if (quickFormat && (quickFormat !== 'xlsx' || item.tables)) {
+        const format = quickFormat;
+        const save = el('button', { type: 'button', class: 'btn btn-sm btn-accent', id: 'ocr-quick-download' }, QUICK_FORMATS.get(format));
+        save.addEventListener('click', () => download(format));
+        box.prepend(save);
+      }
       if (!item.mcp?.protected) box.append(read,
         menu('ocr-chat', 'ocr-chat-menu', tr("В чат ▾"), ASKS.map(([ask, label]) => [ask, label, 'data-ask',
           () => ctx.navigate(`chat?ocr=${encodeURIComponent(item.id)}&ask=${ask}`)])));
@@ -797,6 +806,15 @@ function build(view, ctx) {
     // пока шёл список, документ могли выбрать сами (загрузка) — его не перебивать
     docs.load().then(() => { if (wanted && !picked) select(wanted, true); });
   }
+  function shortcut(action) {
+    const format = QUICK_FORMATS.has(action) ? action : null;
+    if (format === quickFormat) return;
+    quickFormat = format;
+    quickResult.hidden = !format;
+    quickResult.textContent = format ? tr("Результат: {0}", QUICK_FORMATS.get(format)) : '';
+    paintView();
+  }
+  shortcut(ctx.query.get('action'));
   paintView();
   loadEngines();
   const linked = ctx.query && ctx.query.get('id');
@@ -804,6 +822,7 @@ function build(view, ctx) {
 
   return {
     follow,
+    shortcut,
     destroy() {
       mcp.destroy();
       clearRead(readBox);
@@ -819,6 +838,7 @@ export function mount(view, ctx) {
 /** Переход внутри открытого раздела (#/ocr?id=…): только ?id. */
 export function update(ctx) {
   const wanted = ctx.query && ctx.query.get('id');
+  screen?.shortcut(ctx.query.get('action'));
   if (screen && wanted) screen.follow(wanted);
 }
 
