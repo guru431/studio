@@ -2784,7 +2784,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 #code-subagents { position: relative; }
 .code-reload { flex: none; display: inline-flex; align-items: center; gap: var(--space-2); }
 .code-reload[hidden] { display: none; }
-.code-msg.user .code-fork { display: block; margin-top: var(--space-3); font-size: var(--fs-2xs); }
+.code-msg.user .code-msg-actions { margin-top: var(--space-3); }
 .code-subagents-dialog { width: min(900px, calc(100 * var(--vw) - 24px)); }
 .code-subagent-row, .code-worktree-row { display: block; width: 100%; margin: 5px 0; text-align: left; overflow-wrap: anywhere; }
 .code-subagent-row { white-space: normal; }
@@ -3352,7 +3352,7 @@ details.owui-tool[open] { flex-basis: 100%; }
   align-content: start; border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface-1); }
 .manual-cleaner-cell p { margin: 0; }
 .manual-cleaner-form, .cleaner-manual-form, .manual-cleaner-settings { display: grid; gap: var(--space-3); align-content: start; }
-.manual-cleaner-form .btn, .manual-cleaner-answer .btn { justify-self: start; }
+.manual-cleaner-form .btn { justify-self: start; }
 .manual-cleaner textarea { display: block; width: 100%; min-width: 0; resize: vertical; }
 .manual-cleaner-source, .manual-cleaner-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
   font: inherit; line-height: 1.5; }
@@ -3371,6 +3371,8 @@ button.manual-cleaner-mark { cursor: pointer; }
 .manual-cleaner-mark:is([data-type="SID"], [data-type="DN"]) { --mark-bg: var(--cleaner-mark-sid); }
 .manual-cleaner-mark[data-type="TERM"] { --mark-bg: var(--cleaner-mark-term); }
 .manual-cleaner-answer { display: grid; gap: var(--space-2); }
+#cleaner-edit-dialog { width: min(760px, calc(100% - 2rem)); }
+#cleaner-edit-text { width: 100%; max-height: 55vh; resize: vertical; }
 .manual-cleaner-actions { justify-content: end; padding-inline: var(--space-6); }
 .manual-cleaner-actions:has(> .split-toggle:only-child) { padding: 0; }
 .manual-cleaner-column-bar { display: none; }

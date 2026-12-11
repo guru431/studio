@@ -87,6 +87,21 @@ export function button(text, attrs = {}, onClick) {
   return node;
 }
 
+export function copyMessageButton(text) {
+  let timer;
+  const copy = button(tr("Копировать"), { class: 'btn btn-sm msg-copy' }, async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      copy.textContent = tr("Скопировано");
+    } catch {
+      copy.textContent = tr("Не вышло");
+    }
+    clearTimeout(timer);
+    timer = setTimeout(() => { copy.textContent = tr("Копировать"); }, 1500);
+  });
+  return copy;
+}
+
 export const agentInstallers = {
   win32: { name: 'Windows', icon: 'windows', href: '/api/agent/download', file: 'studio-agent-setup.exe' },
   darwin: { name: 'macOS', icon: 'apple', href: '/api/agent/download?platform=macos', file: 'studio-agent-setup.pkg' },

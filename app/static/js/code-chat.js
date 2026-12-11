@@ -43,7 +43,7 @@ import { picker as choice } from './picker.js';
 import { enterSends, fieldBox } from './field.js';
 import { renderMarkdown, renderMarkdownInto, renderNodesInto } from './markdown.js';
 import { readSSE } from './sse.js';
-import { el, focusDesktop, words } from './ui.js';
+import { copyMessageButton, el, focusDesktop, words } from './ui.js';
 import { usageView } from './code-usage.js';
 import { turnMetrics } from './turn-metrics.js';
 import { contextView } from './code-context.js';
@@ -969,13 +969,16 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
           title: tr("Создать ветку до этого сообщения. Текст задания будет скопирован; вложения прикрепите заново.") }, tr("Продолжить иначе")) : null;
       branch?.addEventListener('click', () => forkAt(m.id));
       const skill = skills.label(m.text);     // начато текстом навыка, отправленного отсюда: «Навык: имя» и уточнение
+      const text = typeof m.text === 'string' ? m.text : '';
+      const copy = text.trim() ? text : m.images?.map((image) => image.name).filter(Boolean).join('\n');
       return el('div', { class: 'code-msg user' },
       ...(skill ? [el('span', { class: 'code-user-skill' }, tr("Навык: {0}", skill.name))] : []),
       ...(Array.isArray(m.images) ? m.images : []).map((i) => IMAGE_TYPES.has(i.mime)
         ? el('img', { class: 'code-sent-image', src: `data:${i.mime};base64,${i.data}`, alt: i.name })
         : agent?.history_images && typeof m.id === 'string' && Number.isInteger(i.index) && i.index >= 0
           ? pictures.node(m.id, i) : el('span', { class: 'code-sent-file' }, i.name)),
-      el('span', { class: 'code-user-text' }, skill ? skill.rest : typeof m.text === 'string' ? m.text : ''), branch);
+      el('span', { class: 'code-user-text' }, skill ? skill.rest : text),
+      el('div', { class: 'msg-actions code-msg-actions' }, copy ? copyMessageButton(copy) : null, branch));
     }
     const body = el('div', { class: 'code-steps code-timeline' });
     const progress = progressView({ onChanges: paintChangedFiles,

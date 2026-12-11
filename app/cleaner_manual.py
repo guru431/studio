@@ -55,6 +55,7 @@ class TextIn(Body):
 
 class PromptIn(TextIn):
     previous: _ID | None
+    transfer: _ID | None = None
 
 
 class RuleIn(Body):
@@ -68,8 +69,16 @@ class CopyIn(Body):
     digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class CopyItemIn(CopyIn):
+    transfer: _ID | None = None
+
+
 class RestoreIn(TextIn):
     transfer: _ID
+
+
+class EditIn(TextIn, CopyIn):
+    pass
 
 
 def _active(uid: int):
@@ -310,7 +319,18 @@ async def delete(chat_id: _PathID, request: Request, unified: bool = False):
 
 @router.post("/chats/{chat_id}/texts", status_code=202)
 async def add_text(chat_id: _PathID, body: PromptIn, request: Request):
-    return await _chat(request, chat_id, "POST", "/texts", json=body.model_dump())
+    return await _chat(request, chat_id, "POST", "/texts", json=body.model_dump(exclude_unset=True))
+
+
+@router.patch("/chats/{chat_id}/items/{item_id}", status_code=204)
+async def edit_text(chat_id: _PathID, item_id: _PathID, body: EditIn, request: Request):
+    await _chat(request, chat_id, "PATCH", f"/items/{item_id}", json=body.model_dump())
+    return Response(status_code=204)
+
+
+@router.post("/chats/{chat_id}/items/{item_id}/copy")
+async def copy_item(chat_id: _PathID, item_id: _PathID, body: CopyItemIn, request: Request):
+    return await _chat(request, chat_id, "POST", f"/items/{item_id}/copy", json=body.model_dump(exclude_unset=True))
 
 
 @router.post("/chats/{chat_id}/rules")
