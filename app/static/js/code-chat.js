@@ -38,7 +38,7 @@ import { deepseekView } from './code-deepseek.js';
 import { api as request, me, unknownOutcome } from './api.js';
 import { icon, iconButton } from './icons.js';
 import { canDelete, canRename, deleteChat, renameChat } from './code-chat-manage.js';
-import { ACCESS, ENGINE_NAMES, QUEUE_ONLY, USAGE_BY_MODEL, accessLabel, effortLabel } from './code-options.js';
+import { ACCESS, ENGINE_NAMES, NATIVE_ACCESS_ONLY, QUEUE_ONLY, USAGE_BY_MODEL, accessLabel, effortLabel } from './code-options.js';
 import { picker as choice } from './picker.js';
 import { enterSends, fieldBox } from './field.js';
 import { renderMarkdown, renderMarkdownInto, renderNodesInto } from './markdown.js';
@@ -185,8 +185,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const url = `/api/code/agents/${aid}/projects/${pid}/chats/${chat}`;
   const endpoint = (tail = '') => `${url}${tail}${engine !== 'claude' ? `?engine=${engine}` : ''}`;
   const assistant = ENGINE_NAMES[engine];
-  // Ветки чата: у DeepSeek Harness их нет, OpenCode — с мостом opencode_features.
-  const branching = !!agent?.chat_fork && engine !== 'deepseek' && (engine !== 'opencode' || !!agent?.opencode_features);
+  const childSessions = engine !== 'deepseek' && !NATIVE_ACCESS_ONLY.has(engine)
+    && (engine !== 'opencode' || !!agent?.opencode_features);
+  const branching = !!agent?.chat_fork && childSessions;
   const draftKey = `${aid}/${chat}`;
   const saved = agentDrafts.saved()[draftKey];
   if (saved && !drafts.has(draftKey)) {
@@ -269,7 +270,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     placeholder: tr("Задание…"), maxlength: '100000' });
   const catalog = engine === 'claude' ? agent : agent?.[engine];
   const models = Array.isArray(catalog?.models) ? catalog.models : [];
-  const displayModel = (id) => (engine === 'deepseek' && models.find((item) => String(item.id) === id)?.label) || id;
+  const displayModel = (id) => ((engine === 'deepseek' || NATIVE_ACCESS_ONLY.has(engine))
+    && models.find((item) => String(item.id) === id)?.label) || id;
   const efforts = Array.isArray(catalog?.efforts) ? catalog.efforts : [];
   const model = el('select', { id: 'code-model', class: 'chip' }, el('option', { value: '' }, DEFAULT),
     ...models.map((m) => el('option', { value: String(m.id) }, String(m.label || m.id))));
@@ -287,9 +289,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     messages: () => feed.querySelectorAll('.code-msg').length, onCache: metrics.cache });
   const contextBox = context.button;
   let effectiveModel = '';
-  const usage = usageView(host, { aid, engine, supported: agent?.subscription_usage, shared: !!agent?.shared,
+  const usage = usageView(host, { aid, engine, supported: agent?.subscription_usage && !NATIVE_ACCESS_ONLY.has(engine), shared: !!agent?.shared,
     canReset: engine === 'claude' ? agent?.claude_usage_reset : agent?.usage_reset,
     model: () => model.value || effectiveModel || catalog?.defaults?.model || '' });
+  if (NATIVE_ACCESS_ONLY.has(engine)) usage.button.hidden = true;
   const changedFiles = changesView(host, { openFile: (path) => {
     const relative = projectFilePath(path, agent, project);
     if (relative) openFile(relative);
@@ -549,10 +552,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     shared: agent?.shared, changed: () => loadState() });
   // Сводка наложения — настройки компьютера владельца: участнику совместного проекта её не показываем
   const deepseek = engine === 'deepseek' && !agent?.shared ? deepseekView(form, agent?.deepseek?.settings) : null;
-  const subtaskControl = subagentView(host, { endpoint, supported: !!agent?.subagents && engine !== 'deepseek'
-    && (engine !== 'opencode' || agent?.opencode_features),
+  const subtaskControl = subagentView(host, { endpoint, supported: !!agent?.subagents && childSessions,
     polling: () => running && Date.now() - acted < IDLE_POLL_FOR_SEC * 1000 });
-  if (engine === 'deepseek') subtaskControl.button.hidden = true;     // у DeepSeek Harness подагентов нет
+  if (engine === 'deepseek' || NATIVE_ACCESS_ONLY.has(engine)) subtaskControl.button.hidden = true;
   const children = subtaskControl.button.disabled ? null : subtaskControl;
   const commands = commandsView(host, { stepNode, repaint: node => stepPaint.get(node)?.() });
   const sources = sourcesView(host, { id: 'code-sources', closed,

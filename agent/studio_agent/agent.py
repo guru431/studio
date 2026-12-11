@@ -27,7 +27,8 @@ STEER_RECEIPTS_MAX = 1000
 UNSENT_MAX = 200
 PIN_FIELD_MAX = 64
 ASK_KINDS = ("permission", "question")  # виды карточек, досылаемых после обрыва (протокол §18)
-NAMES = {"codex": "Codex", "opencode": "OpenCode", "deepseek": "DeepSeek Harness"}  # слова отказов о помощниках
+NAMES = {"codex": "Codex", "opencode": "OpenCode", "deepseek": "DeepSeek Harness",
+         "antigravity": "Antigravity", "pi": "Pi Coding Agent"}
 
 
 def _unavailable(backend) -> str | None:
@@ -144,13 +145,15 @@ class Agent:
 
     def __init__(self, cfg: store.Config, pins: PinStore, runner: Runner, *, now: Callable[[], float] = host.awake_clock(),
                  cc_version: str, models: list[dict], efforts: list[str], has_pin: bool | None = None, codex=None,
-                 opencode=None, deepseek=None, wall: Callable[[], float] = time.time):
+                 opencode=None, deepseek=None, antigravity=None, pi=None, wall: Callable[[], float] = time.time):
         self.cfg = cfg
         self.pins = pins
         self.runner = runner
         self.codex = codex
         self.opencode = opencode
         self.deepseek = deepseek
+        self.antigravity = antigravity
+        self.pi = pi
         self.updater = None
         self._software_requests = 0
         self.restart_blocking_requests = 0
@@ -196,7 +199,7 @@ class Agent:
     def set_max_turns(self, value: int) -> None:
         """Общий предел и пределы помощников меняются вместе, уже идущие задания продолжаются."""
         self.cfg.max_turns = value
-        for backend in (self.runner, self.codex, self.opencode, self.deepseek):
+        for backend in self.backends.values():
             if backend is not None:
                 backend.max_turns = value
 
@@ -234,10 +237,13 @@ class Agent:
             hello["terminal"] = True
         if defaults := cli.DEFAULTS.get(str(self.cfg.projects_root)):
             hello["defaults"] = defaults
-        for name in ("codex", "opencode", "deepseek"):
-            backend = getattr(self, name)
-            if backend is not None and backend.catalog is not None:
-                hello[name] = backend.catalog
+        for name in NAMES:
+            backend = self.backends[name]
+            if backend is not None:
+                if name in ("antigravity", "pi"):
+                    hello[name + "_models"] = True
+                if backend.catalog is not None:
+                    hello[name] = backend.catalog
         return hello
 
     async def refresh_pin(self) -> None:
@@ -350,7 +356,7 @@ class Agent:
         return {"t": "completions", "items": items}
 
     def _open_asks(self) -> list[dict]:
-        return [item for backend in (self.runner, self.codex, self.opencode, self.deepseek) if backend is not None
+        return [item for backend in self.backends.values() if backend is not None
                 for item in backend.open_asks()]
 
     # --- просьба ---
@@ -462,8 +468,10 @@ class Agent:
         if (actor := frame.get("actor")) is not None and (type(actor) is not int or actor <= 0):
             raise Refused("invalid")
         engine = frame.get("engine", "claude")
-        if engine not in ("claude", "codex", "opencode", "deepseek"):
+        if not isinstance(engine, str) or engine not in self.backends:
             raise Refused("invalid")
+        if engine in ("antigravity", "pi") and op in ("mcp_get", "mcp_save", "usage", "subagents", "subagent_history"):
+            raise Refused("unsupported")
         if op == "usage_reset" and frame.get("engine") not in ("claude", "codex"):
             raise Refused("invalid")
         if op == "models" and engine == "claude" and self.claude_probe is None:
@@ -823,7 +831,7 @@ class Agent:
         return await asyncio.to_thread(worktrees.create, await self._project(frame), self.cfg, frame["query"])
 
     async def _op_chat_fork(self, frame, after):
-        if frame.get("engine") == "deepseek":
+        if frame.get("engine") in ("deepseek", "antigravity", "pi"):
             raise Refused("unsupported")
         project = await self._project(frame)
         runner = self._runner(frame)
@@ -877,7 +885,7 @@ class Agent:
         OpenCode и DeepSeek Harness такого по ACP не дают — честный отказ; удалить «Новый чат» без хода (сессии у
         помощника нет) — `not_found`: студии остаётся убрать свою строку."""
         engine = frame.get("engine", "claude")
-        if engine in ("opencode", "deepseek"):
+        if engine in ("opencode", "deepseek", "antigravity", "pi"):
             backend = self._runner(frame)
             if method == "delete_chat" and backend is not None:
                 project = await self._project(frame)
@@ -956,8 +964,8 @@ class Agent:
                                                            min(4, max(.1, listing - time.monotonic())))
                         except Exception:
                             complete = False
-                        for engine in ("codex", "opencode", "deepseek"):
-                            backend = getattr(self, engine)
+                        for engine in NAMES:
+                            backend = self.backends[engine]
                             if backend is not None and backend.catalog is not None:
                                 try:
                                     rows += await asyncio.wait_for(backend.chats(project), min(4, max(.1, listing - time.monotonic())))
@@ -984,8 +992,7 @@ class Agent:
 
     async def _op_activity(self, frame, after):
         items = []
-        for engine, runner in (("claude", self.runner), ("codex", self.codex), ("opencode", self.opencode),
-                              ("deepseek", self.deepseek)):
+        for engine, runner in self.backends.items():
             if runner is not None:
                 items.extend({**item, "engine": engine} for item in runner.activity())
         return {"items": items}
@@ -1016,8 +1023,7 @@ class Agent:
             except Exception as e:
                 log.warning("%s: сессии: %s", name, type(e).__name__)
                 return [], False
-        backends = [("claude", self.runner), ("codex", self.codex), ("opencode", self.opencode), ("deepseek", self.deepseek)]
-        parts = await asyncio.gather(*(read(name, backend) for name, backend in backends
+        parts = await asyncio.gather(*(read(name, backend) for name, backend in self.backends.items()
                                       if backend is not None and (name == 'claude' or backend.catalog is not None)))
         return {"items": [item for rows, _ in parts for item in rows], "complete": all(ok for _, ok in parts)}
 
@@ -1041,7 +1047,11 @@ class Agent:
                                        index=self._histories)
 
     def _runner(self, frame):
-        return {"codex": self.codex, "opencode": self.opencode, "deepseek": self.deepseek}.get(frame.get("engine"), self.runner)
+        return self.backends.get(frame.get("engine", "claude"))
+
+    @property
+    def backends(self):
+        return {"claude": self.runner, **{name: getattr(self, name) for name in NAMES}}
 
     async def _op_usage(self, frame, after):
         return await self._usage.read(frame.get("engine", "claude"), self.cfg.projects_root,
@@ -1112,7 +1122,7 @@ class Agent:
         # Между проверками и start нет await: ветвление резервирует исходный чат на всё копирование.
         if (frame.get("engine", "claude"), frame["chat"]) in self._forking:
             raise Refused("running", "Дождитесь завершения ветвления чата")
-        total = sum(len(backend.live()) for backend in (self.runner, self.codex, self.opencode, self.deepseek)
+        total = sum(len(backend.live()) for backend in self.backends.values()
                     if backend is not None)
         if frame["chat"] not in runner.live() and total >= self.cfg.max_turns:
             raise Refused("busy")

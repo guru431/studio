@@ -16,7 +16,7 @@ import upstream
 from historical_schema import install_schema
 
 #: номер последнего шага схемы — точная проверка `db.VERSION`; перенумерация шага при слиянии меняет только его
-SCHEMA_VERSION = 104
+SCHEMA_VERSION = 105
 
 
 @pytest.fixture
@@ -1188,6 +1188,21 @@ def test_step_18_adds_translations_with_search_and_keeps_rows(migration_db):
     conn.execute("DELETE FROM users WHERE id = 1")                       # запись и куски — каскадом
     assert conn.execute("SELECT COUNT(*) FROM translation_parts").fetchone()[0] == 0
     assert found("goodbye") == [] and conn.execute("SELECT COUNT(*) FROM search_docs").fetchone()[0] == 0
+
+
+def test_step_105_preserves_existing_agent_chat_and_accepts_new_engines(migration_db):
+    conn = migration_db
+    install_schema(conn, 104)
+    conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
+    conn.execute("INSERT INTO agents(id, user_id, name, key_hash, created) VALUES (5, 1, 'PC', 'h5', 1)")
+    conn.execute("INSERT INTO code_chats VALUES (7, 1, 5, 'project', 'old', 'open', 2, 3, 'deepseek', 'studio', 1)")
+    db.migrate(conn)
+    assert conn.execute("SELECT * FROM code_chats WHERE id = 7").fetchone()[:] == (
+        7, 1, 5, "project", "old", "open", 2, 3, "deepseek", "studio", 1)
+    for engine in ("antigravity", "pi"):
+        conn.execute("INSERT INTO code_chats(user_id, agent_id, project, session_id, state, created, updated, engine)"
+                     " VALUES (1, 5, 'project', ?, 'open', 2, 3, ?)", (engine, engine))
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
 def test_step_19_adds_code_tables_and_cascades(migration_db):

@@ -21,11 +21,12 @@ import { canDelete, canRename, deleteChat, renameChat } from './code-chat-manage
 import { worktreeView } from './code-worktrees.js';
 
 const UNTITLED = tr("Новый чат");
-/** Короткие подписи кнопок нового чата: четыре кнопки в ряд помещаются и на 320 px. */
-const SHORT = { claude: 'Claude', deepseek: 'DeepSeek' };
+/** Короткие подписи кнопок нового чата. */
+const SHORT = { claude: 'Claude', deepseek: 'DeepSeek', pi: 'Pi' };
 
 export function sessionList(host, { aid, pid, items, refresh = null, reload = null, exclude = new Set(), picked, created,
-  failed, claude = true, codex = false, opencode = false, deepseek = false, install, starts = true, readonly = false,
+  failed, claude = true, codex = false, opencode = false, deepseek = false, antigravity = false, pi = false,
+  install, starts = true, readonly = false,
   contentSearch = false, worktrees = false, worktreeOpened, chatManage = false }) {
   const base = `/api/code/agents/${aid}/projects/${pid}/chats`;
   let alive = true;
@@ -91,7 +92,7 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
   const normalize = (value) => String(value).toLocaleLowerCase('ru-RU').replace(/ё/g, 'е');
   const startersRow = starts ? el('div', { class: 'code-chat-starters', role: 'group', 'aria-label': tr("Новый чат") }) : null;
   if (starts) {
-    const offered = { claude, codex, opencode, deepseek };
+    const offered = { claude, codex, opencode, deepseek, antigravity, pi };
     const starters = engineOrder(me?.code_defaults).filter((engine) => offered[engine]).map((engine) => {
       const id = engine === 'claude' ? 'code-new-chat' : `code-new-${engine}`;
       const label = tr("Новый чат {0}", ENGINE_NAMES[engine]);

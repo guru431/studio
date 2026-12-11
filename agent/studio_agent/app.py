@@ -15,6 +15,8 @@ from . import attachments, autostart, cli, deepseek_settings, enroll, host, limi
 from .claude_sdk import ClaudeSDKClient
 from .codex import CodexRunner
 from .deepseek import DeepSeekRunner
+from .antigravity import AntigravityRunner
+from .pi_agent import PiRunner
 from .opencode import OpenCodeRunner
 from .agent import Agent, read_has_pin
 from .link import Link
@@ -91,7 +93,7 @@ class Controller:
     def __init__(self, h: Path, *, link_factory=Link, sdk_factory=ClaudeSDKClient, find_cli=cli.find_cli,
                  cli_version=cli.cli_version, probe=cli.probe, enroll_fn=enroll.enroll, unenroll_fn=enroll.unenroll,
                  autostart=autostart, sleep=asyncio.sleep, codex_factory=CodexRunner, opencode_factory=OpenCodeRunner,
-                 deepseek_factory=DeepSeekRunner, now=None):
+                 deepseek_factory=DeepSeekRunner, antigravity_factory=AntigravityRunner, pi_factory=PiRunner, now=None):
         self.h = h
         self._link_factory = link_factory
         self._sdk_factory = sdk_factory
@@ -105,9 +107,12 @@ class Controller:
         self._codex_factory = codex_factory
         self._opencode_factory = opencode_factory
         self._deepseek_factory = deepseek_factory
+        self._antigravity_factory = antigravity_factory
+        self._pi_factory = pi_factory
         self.codex = None
         self.opencode = None
         self.deepseek = None
+        self.antigravity = self.pi = None
         self.state = "connecting" if _configured(store.migrate_config(h), store.load_key(h)) else "setup"
         self._subscribers = []
         self._login_subscribers = []
@@ -117,7 +122,8 @@ class Controller:
         self._quit_when_idle = False
         self._idle_quit_posted = False
         self._wait_notice = WaitNotice(now or host.awake_clock())
-        self._backends = {name: {"status": "checking", "models": 0} for name in ("claude", "codex", "opencode", "deepseek")}
+        self._backends = {name: {"status": "checking", "models": 0}
+                          for name in ("claude", "codex", "opencode", "deepseek", "antigravity", "pi")}
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self.agent: Agent | None = None
@@ -607,11 +613,14 @@ class Controller:
             await asyncio.to_thread(choices_home.mkdir, parents=True, exist_ok=True)
             self.deepseek = self._deepseek_factory(lambda f: agent.emit(f), home=self.h,
                                                    choices=store.Choices(choices_home))
+        for name in ("antigravity", "pi"):
+            if factory := getattr(self, f"_{name}_factory"):
+                setattr(self, name, await asyncio.to_thread(factory, lambda f: agent.emit(f), home=self.h))
         pins = PinStore(self.h)
         has_pin = await asyncio.to_thread(read_has_pin, pins)  # DPAPI — не на цикле
         agent = self.agent = Agent(store.load_config(self.h), pins, self.runner, cc_version=version,
                                    models=[], efforts=[], has_pin=has_pin, codex=self.codex, opencode=self.opencode,
-                                   deepseek=self.deepseek)
+                                   deepseek=self.deepseek, antigravity=self.antigravity, pi=self.pi)
         if host.LINUX and not host.MACOS:
             from . import desktop_linux
             agent.desktop.capable = await asyncio.to_thread(desktop_linux.available)
@@ -654,11 +663,11 @@ class Controller:
     def _update_active(self) -> bool:
         return (self.agent is not None and (self.agent.desktop.status()["active"] or self.agent.software.busy
                                             or self.agent.mirror_active or self.agent.restart_blocking_requests > 0)
-                or any(backend is not None and backend.live() for backend in (self.runner, self.codex, self.opencode, self.deepseek)))
+                or any(backend is not None and backend.live() for backend in self._runners()))
 
     def _update_holds(self) -> dict:
         """Что держит ожидание обновления (`_update_active`) — только числа и признак, для Студии."""
-        live = [waiting for backend in (self.runner, self.codex, self.opencode, self.deepseek) if backend is not None
+        live = [waiting for backend in self._runners() if backend is not None
                 for waiting in backend.live().values()]
         return {"tasks": len(live), "asking": sum(bool(waiting) for waiting in live),
                 "desktop": bool(self.agent is not None and self.agent.desktop.status()["active"]),
@@ -675,7 +684,7 @@ class Controller:
             self._loop.call_soon_threadsafe(cancel)
 
     def _refresh_activity(self):
-        live = [waiting for backend in (self.runner, self.codex, self.opencode, self.deepseek) if backend is not None
+        live = [waiting for backend in self._runners() if backend is not None
                 for waiting in backend.live().values()]
         active = self.agent is not None and self.agent.desktop.status()["active"]
         update = getattr(self.agent, "updater", None)
@@ -736,7 +745,7 @@ class Controller:
             if not self._probed:
                 await self._refresh_models()
             self.runner.reopen()  # после отвязки, отзыва, замены — новый канал снова принимает ходы
-            for backend in (self.codex, self.opencode, self.deepseek):
+            for backend in self._runners()[1:]:
                 if backend is not None:
                     backend.reopen()
             gen = self._gen
@@ -773,7 +782,7 @@ class Controller:
             await asyncio.gather(self.agent.software.close(), self._close_runners())
 
     async def _close_runners(self, **kwargs):
-        await asyncio.gather(*(backend.close(**kwargs) for backend in (self.runner, self.codex, self.opencode, self.deepseek)
+        await asyncio.gather(*(backend.close(**kwargs) for backend in self._runners()
                                if backend is not None))
 
     async def _drop_link(self) -> None:
@@ -853,7 +862,7 @@ class Controller:
         if models:
             self.agent.set_models(models, efforts)
             self._probed = True
-        for name in ("codex", "opencode", "deepseek"):
+        for name in ("codex", "opencode", "deepseek", "antigravity", "pi"):
             backend = getattr(self, name)
             if backend is None:
                 self._set_backend(name, "unavailable")
@@ -866,6 +875,9 @@ class Controller:
             changed = changed or previous != backend.catalog
         log.info("модели Claude Code: %d", len(models))
         return changed
+
+    def _runners(self):
+        return self.runner, self.codex, self.opencode, self.deepseek, self.antigravity, self.pi
 
     async def _probe_loop(self) -> None:
         """Раз в час — путь `claude.exe` и модели; набор моделей или усилий сменился — канал заново: обновить

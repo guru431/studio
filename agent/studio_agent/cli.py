@@ -89,12 +89,12 @@ def drop_session_env(environ=os.environ) -> int:
     return len(names)
 
 
-def cli_version(path: Path | None) -> str:
+def cli_version(path: Path | None, *args: str | Path) -> str:
     """Первое слово `<cli> --version`, пустая строка без CLI или при сбое."""
     if path is None:
         return ""
     try:
-        r = subprocess.run([str(path), "--version"], capture_output=True, stdin=subprocess.DEVNULL,
+        r = subprocess.run([str(path), *map(str, args), "--version"], capture_output=True, stdin=subprocess.DEVNULL,
                            timeout=VERSION_SEC, creationflags=host.NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return ""

@@ -48,7 +48,7 @@ router = APIRouter(prefix="/api")
 
 
 class CodeChoice(BaseModel):
-    priority: StrictInt | None = Field(None, ge=1, le=4)
+    priority: StrictInt | None = Field(None, ge=1, le=6)
     model: str | None = Field(None, max_length=310)  # вид — по помощнику (`MePatch._code_defaults`)
     effort: str | None = Field(None, pattern=r"^[A-Za-z0-9._-]{1,64}$")
     access: Literal["default", "auto", "acceptEdits", "plan", "bypassPermissions", "dontAsk",
@@ -62,7 +62,7 @@ class MePatch(BaseModel):
     timezone: str | None = Field(None, min_length=1, max_length=100)
     views: dict[str, str] | None = None     # {раздел: вид} — только присланные разделы
     model_source_order: list[SourceKey] | None = Field(None, max_length=128)
-    code_defaults: dict[Literal["claude", "codex", "opencode", "deepseek"], CodeChoice] | None = None
+    code_defaults: dict[Literal["claude", "codex", "opencode", "deepseek", "antigravity", "pi"], CodeChoice] | None = None
     computer_pin_timeout: StrictInt | None = Field(None, ge=60, le=604800)
     #: язык интерфейса устройства — его push и ntfy (только этой сессии; push-sync.js после смены языка)
     notify_lang: ntfy.Lang | None = None
@@ -87,7 +87,7 @@ class MePatch(BaseModel):
         import bridge
         import claude_code
 
-        models = {"opencode": bridge.OPENCODE_MODEL_ID, "deepseek": bridge.DEEPSEEK_MODEL_ID}
+        models = {**dict.fromkeys(bridge.ACP_CATALOGS, bridge.OPENCODE_MODEL_ID), "deepseek": bridge.DEEPSEEK_MODEL_ID}
         for engine, choice in value.items():
             if choice.model is not None and not (models.get(engine) or bridge.MODEL_ID).fullmatch(choice.model):
                 raise ValueError("model")
@@ -192,11 +192,12 @@ async def patch_me(body: MePatch, request: Request):
         stored = json.loads(state.DB.execute("SELECT code_defaults FROM users WHERE id = ?", (uid,)).fetchone()[0])
         for engine, choice in body.code_defaults.items():
             stored[engine] = {**stored.get(engine, {}), **choice.model_dump(exclude_unset=True)}
-        priorities = [stored.get(engine, {}).get("priority") for engine in ("claude", "codex", "opencode", "deepseek")]
-        # прежний порядок трёх без DeepSeek Harness остаётся верным: он — последним
-        if (any(value is not None for value in priorities) and set(priorities) != {1, 2, 3, 4}
-                and not (priorities[3] is None and set(priorities[:3]) == {1, 2, 3})):
-            raise HTTPException(422, {"code": "priority", "message": "укажите разный приоритет от 1 до 4 для каждого агента"})
+        engines = ("claude", "codex", "opencode", "deepseek", "antigravity", "pi")
+        priorities = [stored.get(engine, {}).get("priority") for engine in engines]
+        ranked = [value for value in priorities if value is not None]
+        # Порядок, сохранённый до появления новых агентов, остаётся действительным.
+        if ranked and (None in priorities[:3] or set(ranked) != set(range(1, len(ranked) + 1))):
+            raise HTTPException(422, {"code": "priority", "message": "укажите разные приоритеты агентов по порядку"})
         changes["code_defaults"] = json.dumps(stored)
     if body.memory_on is not None:
         changes["memory_on"] = int(body.memory_on)

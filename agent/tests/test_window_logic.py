@@ -93,8 +93,8 @@ def test_backend_rows_show_their_own_probe_result():
         "Недоступен · нужен Node.js новее", "warn")
 
 
-def test_four_cli_status_rows():
-    assert [key for key, _ in window.BACKENDS] == ["claude", "codex", "opencode", "deepseek"]
+def test_cli_status_rows():
+    assert [key for key, _ in window.BACKENDS] == ["claude", "codex", "opencode", "deepseek", "antigravity", "pi"]
     assert dict(window.BACKENDS)["deepseek"] == "DeepSeek Harness"
     assert window.backend_row({"status": "unavailable", "models": 0}) == ("Недоступен", "warn")
 

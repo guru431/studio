@@ -35,10 +35,11 @@ class RpcError(Exception):
     (DeepSeek Harness: `data.details` «already owned by an active write handle»); `image` — отказ параметров из-за
     картинки в prompt. Из тела ошибки остаются только эти признаки."""
 
-    def __init__(self, *, method=None, code=None, not_found=False, transport=False, owned=False, image=False):
+    def __init__(self, *, method=None, code=None, not_found=False, transport=False, owned=False, image=False, auth=False):
         super().__init__()
         self.method, self.code, self.not_found = method, code if type(code) is int else None, not_found
         self.transport, self.owned, self.image = transport, owned, image
+        self.auth = auth
 
     @classmethod
     def of(cls, method, error):
@@ -50,7 +51,8 @@ class RpcError(Exception):
         return cls(method=method, code=error.get("code"),
                    not_found=any(word in text for word in ("not found", "does not exist") for text in (message, details)),
                    owned="already owned by an active write handle" in details,
-                   image=error.get("code") == -32602 and "image" in message)
+                   image=error.get("code") == -32602 and "image" in message,
+                   auth="authentication required" in message)
 
 
 class Client:
@@ -65,7 +67,7 @@ class Client:
         self.seq = 0
         self.info = {}
 
-    async def connect(self):
+    async def _start(self):
         self.process = await self.spawn(*self.command, cwd=str(self.cwd),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             limit=limits.FRAME_MAX, creationflags=host.NO_WINDOW,
@@ -73,6 +75,9 @@ class Client:
         # MCP-серверы и шеллы CLI — в его job: disconnect не оставит их сиротами.
         self.job = jobs.attach(getattr(self.process, "pid", None))
         self.reader = asyncio.create_task(self._read())
+
+    async def connect(self):
+        await self._start()
         try:
             self.info = await self.request("initialize", {"protocolVersion": 1,
                 "clientInfo": {"name": "studio-agent", "version": VERSION},
@@ -82,8 +87,10 @@ class Client:
             raise
 
     async def send(self, frame):
-        self.process.stdin.write((json.dumps({"jsonrpc": "2.0", **frame}, ensure_ascii=True,
-                                             allow_nan=False) + "\n").encode())
+        await self._write({"jsonrpc": "2.0", **frame})
+
+    async def _write(self, frame):
+        self.process.stdin.write((json.dumps(frame, ensure_ascii=True, allow_nan=False) + "\n").encode())
         await self.process.stdin.drain()
 
     async def request(self, method, params, *, timeout=RPC_SEC):
@@ -449,6 +456,9 @@ class AcpRunner(Runner):
     async def chats(self, project):
         return (await self.chat_listing(project))[0]
 
+    def _session_project(self, row, project):
+        return same_project(row.get("cwd"), project)
+
     async def chat_listing(self, project):
         if self.catalog is None:
             return [], False
@@ -478,7 +488,7 @@ class AcpRunner(Runner):
         live, items, added = self.live(), [], {}
         for row in rows[:limits.CHATS_MAX]:
             target = row.get("sessionId")
-            if not (isinstance(target, str) and self.SESSION_ID.fullmatch(target) and same_project(row.get("cwd"), project)):
+            if not (isinstance(target, str) and self.SESSION_ID.fullmatch(target) and self._session_project(row, project)):
                 continue
             chat = reverse.get(target) or str(uuid.uuid5(self.NAMESPACE, target))
             if target not in reverse:
@@ -516,7 +526,7 @@ class AcpRunner(Runner):
                     page = await self._catalog_rpc.request(
                         'session/list', {'cwd': str(project), **({'cursor': cursor} if cursor else {})})
                     row = next((row for row in page.get('sessions', []) if row.get('sessionId') == target
-                                and same_project(row.get('cwd'), project)), None)
+                                and self._session_project(row, project)), None)
                     if row is not None:
                         return row
                     cursor = page.get('nextCursor')

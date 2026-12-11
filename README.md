@@ -130,7 +130,7 @@ The server runs on infrastructure you control. Connect local models through the 
 - Answers stream live; a model question or a tool approval appears as a card under the answer, with a push notification when Studio is not on screen.
 - Only the Studio server talks to Open WebUI: the password is never stored, session tokens stay on the server and conversations are not copied into Studio. The administrator adds the server address to the allowlist; a self-signed certificate is trusted by its fingerprint. See the [user guide](docs/guide.ru.md#open-webui).
 
-### Agents: Claude Code, Codex, OpenCode and DeepSeek Harness
+### Agents: Claude Code, Codex, OpenCode, DeepSeek Harness, Antigravity and Pi Coding Agent
 
 Use installed coding agents on your own Windows, macOS or Linux computers from a desktop browser or phone.
 
@@ -148,6 +148,7 @@ Use installed coding agents on your own Windows, macOS or Linux computers from a
 - Mirror projects across your connected computers. Review file differences, set shared exclusions and optionally sync changes after a successful agent run. [Project mirrors](docs/guide.ru.md)
 - Rename Claude/Codex sessions, delete sessions started in Studio, and close empty or month-old sessions in bulk.
 - DeepSeek Harness (npm CLI, Python package or Desktop) runs with the models, providers, MCP servers and memory from its own Web or Desktop profile; Studio lists any profile settings it could not apply and shows the DeepSeek balance for the official provider. A chat open in DeepSeek Harness on the computer cannot be continued from Studio until that app is closed; there is no forking, subagent tree or chat deletion, and access is chosen when the chat is created.
+- Antigravity uses the Google CLI's ACP mode (`agy acp`) with its local sign-in, available models, thinking levels and tool permission prompts. Pi Coding Agent uses its installed CLI's RPC mode and local provider configuration. Both appear in the project's new-chat buttons when the bridge can query their model catalogs.
 - Open several project files in tabs, edit text, preview Markdown, images, PDFs and supported Office files, and manage files and folders. Conflict checks protect against overwriting a file changed on the computer.
 - Inspect Git changes and diffs, branch/upstream status, unpushed commits, configured remotes and public GitHub synchronization.
 - Ask the current agent to validate, commit, push or deploy through project-aware Git actions; these run as agent tasks under its permissions.
@@ -218,7 +219,7 @@ Studio is the application layer. Models and inference services are configured se
 | Server | Linux, Docker Compose and systemd; the supplied production profile also uses an Apache HTTPS reverse proxy |
 | Data | Local disk for SQLite; the supplied Docker profile expects a mounted CIFS share for media |
 | Models | srvllm gateway for the complete local media/OCR workflow; OpenAI-compatible endpoints for supported individual tasks |
-| Coding agents | Windows, macOS or Linux computer, Studio bridge and at least one installed, authenticated Claude Code, Codex or OpenCode CLI, or DeepSeek Harness |
+| Coding agents | Windows, macOS or Linux computer, Studio bridge and at least one installed, authenticated agent CLI or DeepSeek Harness |
 | Optional services | Exa for chat web tools, Web Push or an HTTPS ntfy server for notifications, Cleaner for data cleaning, Active Directory for domain sign-in |
 | Deployment workstation | Windows with Git Bash, the project `.venv` and `powershell.exe` (builds the bridge EXE), plus a Mac reachable over SSH to build the macOS PKG |
 
@@ -270,7 +271,7 @@ flowchart LR
     APP --> MODELS["srvllm / allowed model services"]
     APP <-->|REST + socket.io| OWUI["Open WebUI servers"]
     APP <-->|WebSocket| BRIDGE["Windows / macOS / Linux bridge"]
-    BRIDGE --> CLI["Claude Code / Codex / OpenCode / DeepSeek Harness"]
+    BRIDGE --> CLI["Claude Code / Codex / OpenCode / DeepSeek Harness / Antigravity / Pi Coding Agent"]
     BRIDGE --> PROJECTS["Local projects, files and Git"]
 ```
 

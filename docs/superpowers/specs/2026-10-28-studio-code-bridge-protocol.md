@@ -156,6 +156,12 @@ effort — `[A-Za-z0-9._-]{1,64}`, включая `default`. Каталог пр
 writer_active` с `not_started` и `unsent` у `turn`; копии нет. `chat_fork`, `subagents`, `subagent_history` —
 `unsupported`. Без `hello.deepseek` сервер такие просьбы не шлёт: HTTP 409 `unsupported`.
 
+Мост 0.55.0 передаёт `hello.antigravity` и `hello.pi` в форме каталога `hello.opencode`.
+`antigravity_models` и `pi_models` разрешают обновление соответствующего каталога просьбой `models`.
+`engine: antigravity|pi` используется для списка сессий, истории, состояния, хода, остановки и очереди.
+В `state.access` и `turn.access` допустим `default`. Antigravity передаёт карточки разрешений ACP.
+Pi отдаёт историю сессий, начатых в Студии. Активные сессии учитываются в общем лимите хоста.
+
 Добавка той же версии: событие `activity {state, tool?}` и необязательное `snapshot.activity`
 хранят стадию `thinking|tool|responding|waiting`. `tool` — только имя текущего инструмента,
 без текста рассуждений. Открытые карточки имеют приоритет `waiting`; итог хода — прежний `done`.

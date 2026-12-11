@@ -104,7 +104,8 @@ def make(home):
 
     def build(result=None, probe=None, enroll_calls=None, sleep=forever, find_cli=lambda: None,
               cli_version=lambda p: "2.3.1", sdk=None, unenroll=lambda url, key: (204, True), welcomes=None,
-              order=None, codex_factory=None, opencode_factory=None, deepseek_factory=None):
+              order=None, codex_factory=None, opencode_factory=None, deepseek_factory=None,
+              antigravity_factory=None, pi_factory=None):
         links, probes, probe_paths, unenrolls = [], [], [], []
 
         def link_factory(url, key, agent, on_state, on_welcome=None, on_disabled=None):
@@ -132,7 +133,8 @@ def make(home):
         ctrl = app.Controller(home, link_factory=link_factory, find_cli=find_cli, cli_version=cli_version,
                               probe=fake_probe, enroll_fn=fake_enroll, unenroll_fn=fake_unenroll,
                               autostart=FakeAutostart(), sleep=sleep, codex_factory=codex_factory,
-                              opencode_factory=opencode_factory, deepseek_factory=deepseek_factory, **extra)
+                              opencode_factory=opencode_factory, deepseek_factory=deepseek_factory,
+                              antigravity_factory=antigravity_factory, pi_factory=pi_factory, **extra)
         ctrl.links, ctrl.probes, ctrl.probe_paths, ctrl.unenrolls = links, probes, probe_paths, unenrolls
         made.append(ctrl)
         return ctrl
@@ -467,7 +469,7 @@ def test_catalogs_are_in_hello_and_revocation_stops_all_runners(make, configured
     assert ctrl.codex.closes[-1] == ctrl.opencode.closes[-1] == ctrl.deepseek.closes[-1] == {"final": True}
 
 
-@pytest.mark.parametrize("engine", ("codex", "opencode", "deepseek"))
+@pytest.mark.parametrize("engine", ("codex", "opencode", "deepseek", "antigravity", "pi"))
 def test_backend_statuses_are_independent_and_do_not_reuse_a_stale_success(make, configured, engine):
     class Backend:
         def __init__(self, *args, **kwargs):
@@ -490,7 +492,8 @@ def test_backend_statuses_are_independent_and_do_not_reuse_a_stale_success(make,
     ctrl.on_backends(changes.append)
     ctrl.start()
     until(lambda: ctrl.state == "online")
-    others = {name: {"status": "unavailable", "models": 0} for name in ("codex", "opencode", "deepseek") if name != engine}
+    others = {name: {"status": "unavailable", "models": 0}
+              for name in ("codex", "opencode", "deepseek", "antigravity", "pi") if name != engine}
     assert ctrl.backend_status() == {"claude": {"status": "unavailable", "models": 0},
                                      engine: {"status": "ready", "models": 1}, **others}
     backend = getattr(ctrl, engine)

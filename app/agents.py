@@ -251,7 +251,7 @@ async def list_agents(request: Request, refresh: bool = False):
 
         await asyncio.gather(*(_refresh_catalog(request, link, engine) for row in rows
             if row["user_id"] == request.state.user.id and (link := bridge.LINKS.get(row["id"])) is not None
-            for engine in ("claude", "codex", "opencode", "deepseek") if link.hello.get(engine + "_models")))
+            for engine in ("claude", "codex", "deepseek", *bridge.ACP_CATALOGS) if link.hello.get(engine + "_models")))
         if not _session_open(request.state.digest):
             raise HTTPException(409, {"code": "closed", "message": "Сеанс Студии закрыт"})
     items = []
@@ -307,7 +307,7 @@ async def list_agents(request: Request, refresh: bool = False):
                       "answer_takeover": hello.get("answer_takeover", False),
                       "chat_manage": hello.get("chat_manage", False),
                       "limits": bridge.turn_limits(hello),
-                      **{engine: hello[engine] for engine in ("codex", "opencode", "deepseek") if engine in hello}})
+                      **{engine: hello[engine] for engine in ("codex", "deepseek", *bridge.ACP_CATALOGS) if engine in hello}})
         items[-1]["project_sharing"] = hello.get("project_sharing", False)
         if r["user_id"] != request.state.user.id:
             items[-1].update(shared=True, projects_root="", has_pin=False, agent_update=False, agent_update_cancel=False,

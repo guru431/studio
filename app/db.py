@@ -7,7 +7,7 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 104
+VERSION = 105
 YANDEX_DISK_GROUP = "Яндекс диск"
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
@@ -1411,6 +1411,21 @@ INSERT INTO access_groups(name, name_key, created) VALUES ('{YANDEX_DISK_GROUP}'
 """
 SCHEMA += YANDEX_DISK_104
 
+CODE_105 = """CREATE TABLE code_chats_105(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+       agent_id INTEGER NOT NULL REFERENCES agents ON DELETE CASCADE, project TEXT NOT NULL, session_id TEXT NOT NULL,
+       state TEXT NOT NULL CHECK (state IN ('open','closed')), created REAL NOT NULL, updated REAL NOT NULL,
+       engine TEXT NOT NULL DEFAULT 'claude' CHECK (engine IN ('claude', 'codex', 'opencode', 'deepseek', 'antigravity', 'pi')),
+       origin TEXT NOT NULL DEFAULT 'other' CHECK (origin IN ('studio', 'other')),
+       new_draft INTEGER NOT NULL DEFAULT 0,
+       UNIQUE (agent_id, session_id));
+INSERT INTO code_chats_105(id, user_id, agent_id, project, session_id, state, created, updated, engine, origin, new_draft)
+SELECT id, user_id, agent_id, project, session_id, state, created, updated, engine, origin, new_draft FROM code_chats;
+DROP TABLE code_chats;
+ALTER TABLE code_chats_105 RENAME TO code_chats;
+CREATE INDEX code_chats_user ON code_chats(user_id, created);
+"""
+SCHEMA += CODE_105
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1594,6 +1609,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     102: MIRROR_REVIEW_102,
     103: PROJECT_FILE_SEARCH_103,
     104: YANDEX_DISK_104,
+    105: CODE_105,
 }
 
 

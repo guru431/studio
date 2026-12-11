@@ -7,7 +7,8 @@ DEEPSEEK = ("default", "read-only", "workspace-write", "danger-full-access")
 
 
 def valid(engine, value):
-    allowed = {"claude": CLAUDE, "codex": CODEX, "opencode": OPENCODE, "deepseek": DEEPSEEK}.get(engine, ())
+    allowed = {"claude": CLAUDE, "codex": CODEX, "opencode": OPENCODE, "deepseek": DEEPSEEK,
+               "antigravity": ("default",), "pi": ("default",)}.get(engine, ())
     return value is None or isinstance(value, str) and value in allowed
 
 

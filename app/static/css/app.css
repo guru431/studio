@@ -2486,6 +2486,8 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-chat-starters { display: flex; gap: var(--space-3); margin-bottom: var(--space-6); }
 .code-chat-starters .code-new-chat { flex: 1; justify-content: center; width: 0; padding: var(--space-5) var(--space-2);
   font-size: var(--fs-sm); white-space: nowrap; }
+.code-chat-starters:has(> :nth-child(5)) { flex-wrap: wrap; }
+.code-chat-starters:has(> :nth-child(5)) .code-new-chat { flex-basis: 28%; }
 .code-engine-order { display: grid; gap: var(--space-4); padding: 0; list-style: none; }
 .code-engine-order li { display: flex; align-items: center; gap: var(--space-4); }
 .code-engine-name { flex: 1; min-width: 0; }
