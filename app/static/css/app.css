@@ -1371,12 +1371,16 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .msg-compare-item .msg-compare-choose { align-self: flex-start; }
 .chat-model-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--space-3); }
 .chat-empty { width: 100%; max-width: none; margin: auto; padding: var(--space-4) 0; font-size: var(--empty-font); }
-.chat-quick { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
-  width: 100%; gap: var(--space-6); text-align: start; }
+.chat-quick-title { margin: 0; font-size: var(--title-font); }
+.chat-quick { container-type: inline-size; display: grid; width: 100%; gap: var(--space-6); text-align: start; }
 .chat-quick-group { min-width: 0; }
-.chat-quick-group h2 { margin: 0 0 var(--space-3); font-size: var(--fs-sm); }
-.chat-quick-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
-.chat-quick-action { min-height: 44px; justify-content: start; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.chat-quick-group h3 { margin: 0 0 var(--space-3); font-size: var(--fs-sm); }
+.chat-quick-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--space-2); }
+.chat-quick-action { height: max(44px, calc(3lh + 12px)); line-height: 1.35; min-width: 0;
+  justify-content: start; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+@container (width < 44em) { .chat-quick-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container (width < 28em) { .chat-quick-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (width < 15em) { .chat-quick-grid { grid-template-columns: minmax(0, 1fr); } }
 /* подсказки пустого экрана (chat-suggest.js): чипы под заметкой, форма аргументов подсказки MCP — панель у чипа */
 .chat-suggest { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-3); max-width: 100%; }
 .chat-suggest[hidden] { display: none; }
@@ -2467,6 +2471,8 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 
 /* сессии проекта (code-sessions.js): «Новый чат» первой строкой, затем сессии с пометками */
 .code-chats { gap: var(--space-3); }
+.chat-history-title { margin: 0 0 var(--space-4); font-size: var(--fs-lg); }
+.chat-history-note:empty { display: none; }
 .code-session-search { display: flex; align-items: center; gap: var(--space-4); margin-bottom: var(--space-6); min-width: 0; }
 .code-chat-search { flex: 1; width: 0; min-width: 0; }
 .code-search-scope { display: inline-flex; align-items: center; gap: var(--space-3); flex: none; white-space: nowrap;
@@ -2495,10 +2501,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-chats li.closed .code-chat-title { color: var(--text-2); }
 .code-chats li[data-chat] { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
 .code-chats li[data-chat] .code-chat-link { flex: 1; width: auto; flex-flow: column nowrap; align-items: stretch; }
-.code-chat-state { flex: none; }
 .code-chat-more { flex: none; width: 30px; height: 30px; }
-.code-chats-tidy { display: flex; gap: var(--space-3); margin-bottom: var(--space-4); }
-.code-chats-tidy > .btn { min-width: 0; padding-inline: var(--space-3); white-space: normal; overflow-wrap: anywhere; }
 .code-marks { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 .code-marks .code-chat-time { white-space: nowrap; }
 
@@ -2556,6 +2559,9 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .project-history { max-width: none; gap: 0; min-height: 0; overflow-y: auto; }
 .project-description { margin: 0 0 var(--space-6); white-space: pre-wrap; overflow-wrap: anywhere; }
 .project-conversation { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.project-conversation .messages { width: calc(100% - 2 * var(--composer-inset)); max-width: var(--composer-max);
+  align-self: center; scrollbar-width: auto; scrollbar-color: var(--text-2) var(--surface-1); scrollbar-gutter: stable; }
+.project-conversation .chat-history > .code-message-nav { padding-inline-end: var(--space-7); }
 @media (width > 760px) {
   .project-workspace > .code-panel { height: auto; align-self: stretch; }
 }

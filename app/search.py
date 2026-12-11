@@ -4,7 +4,8 @@
   только чтение (сканы и переводы — триггеры db.OCR_16 и db.TRANSLATE_18). Ответ чата попадает в индекс после
   «готово»; расшифровка и скан — по имени и тексту, перевод — по имени, исходнику и переводу.
 - `POST /api/search` — телом, а не строкой запроса (её пишет журнал Apache): `{q?, section?, model?,
-  since?, until?, before?, limit?}`. Слова — буквы и цифры Unicode (прочее — разделитель), вне кавычек
+  since?, until?, before?, limit?, project_id?}`. `project_id` ограничивает поиск содержимым своих чатов проекта.
+  Слова — буквы и цифры Unicode (прочее — разделитель), вне кавычек
   ищется начало слова, в кавычках — точная последовательность токенов. До WORDS_MAX условий,
   все вместе; «ё» = «е». Ни слов, ни фильтров —
   400. Дни — по часовому поясу учётки, «по» включительно, годы YEARS (иначе 422 словами). Документ чата и текст
@@ -32,6 +33,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+import chat_projects
 import db
 import lock_policy
 import state
@@ -104,6 +106,7 @@ class SearchIn(BaseModel):
     until: "str | None" = Field(None, pattern=DAY)
     before: "Cursor | None" = None
     limit: int = Field(30, ge=1, le=LIMIT_MAX)
+    project_id: "str | None" = Field(None, min_length=1, max_length=64)
 
 
 def _match(q: str) -> str:
@@ -243,9 +246,17 @@ def _chat_place(item: str, part: str, user_id: int) -> tuple["str | None", "str 
 async def find(body: SearchIn, request: Request):
     uid = request.state.user.id
     match = _match(body.q)
-    if not match and not (body.section or body.model or body.since or body.until):
-        raise HTTPException(400, EMPTY)
     where, args = ["d.user_id = ?", KNOWN, TRASHED, UNCHOSEN], [uid] * (1 + TRASHED.count("?"))
+    if body.project_id is not None:
+        project = chat_projects.access(uid, body.project_id)
+        if not match:
+            return {"items": [], "more": False}
+        where.extend(("d.section = 'chat'", "d.part <> 'title'",
+                      "d.item IN (SELECT id FROM chats WHERE project_id = ? AND user_id = ? AND deleted IS NULL"
+                      " AND (protected_used = 0 OR ?))"))
+        args.extend((body.project_id, uid, project["role"] != "viewer"))
+    elif not match and not (body.section or body.model or body.since or body.until):
+        raise HTTPException(400, EMPTY)
     hidden = sorted(lock_policy.hidden(request.state.digest))
     if hidden:
         where.append("d.section NOT IN (" + ",".join("?" for _ in hidden) + ")")

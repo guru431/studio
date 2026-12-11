@@ -440,6 +440,23 @@ def test_another_users_history_is_never_found(studio):
         "video": ["wan"]}}
 
 
+def test_project_search_only_finds_own_chat_content_in_the_selected_project(studio):
+    uid = make_user(studio, "owner")
+    make_user(studio, "other")
+    signin(studio, "owner")
+    project = studio.c.post("/api/chat-projects", json={"name": "Отчёты"})
+    assert project.status_code == 201
+    pid = project.json()["id"]
+    seed(uid)
+    seed(uid, "-outside")
+    state.DB.execute("UPDATE chats SET project_id = ? WHERE id = 'c'", (pid,))
+
+    assert hits(search(studio, q="кошки", project_id=pid)) == [("chat", "c")]
+    assert hits(search(studio, q="зверей", project_id=pid)) == []
+    signin(studio, "other")
+    assert search(studio, q="кошки", project_id=pid).status_code == 404
+
+
 def test_search_thumbnails_require_own_media_and_all_associated_sections_open(studio):
     uid, other = make_user(studio, "owner"), make_user(studio, "other")
     signin(studio, "owner")

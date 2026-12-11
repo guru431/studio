@@ -9533,7 +9533,7 @@ def test_codex_new_chat_uses_its_catalog_and_permission_cards(browser, live):
 
 def test_code_project_lists_sessions_and_reopens_a_closed_one(browser, live):
     """Проект: «Новый чат» первой строкой, затем сессии в порядке сервера (открытые, затем закрытые) — название (без
-    него «Новый чат»), под ним время и пометки; у строки — крестик закрытия или кнопка «Открыть».
+    него «Новый чат»), под ним время и пометки.
     Нажатие на закрытую — PATCH open, затем её чат."""
     from fake_bridge import T0, pid
     login = "code-chats"
@@ -9557,8 +9557,8 @@ def test_code_project_lists_sessions_and_reopens_a_closed_one(browser, live):
             ("eval", "first", "!!document.querySelector('.code-session-picker .code-new-chat')"),
             ("eval", "views", "[...document.querySelectorAll('.project-mode-switch button')].map(b => b.textContent)"),
             ("eval", "rows", CODE_CHATS), ("eval", "fits", NO_OVERFLOW),
-            ("eval", "buttons", "[...document.querySelectorAll('#code-chats .code-chat-state')]"
-             ".map((b) => [b.getAttribute('aria-label'), !b.textContent && !!b.querySelector('svg')])"),
+            ("eval", "retired", "document.querySelectorAll('.code-chat-state, #code-chats-tidy').length"),
+            ("eval", "heading", "document.querySelector('.code-session-picker .chat-history-title').textContent"),
             ("click", f'#code-chats li[data-chat="{mine}"] .code-chat-link'),
             ("wait", f"location.hash === '#/code/{aid}/{pid('alpha')}/{mine}'"
                      f" && document.querySelector('#code-chat')?.dataset.chat === '{mine}'"),
@@ -9571,8 +9571,7 @@ def test_code_project_lists_sessions_and_reopens_a_closed_one(browser, live):
     v = r["values"]
     assert v["hash"] == f"#/code/{aid}/{pid('alpha')}" and v["fits"] is True
     assert v["first"] is True and v["views"] == ["Файлы", "Чат"]
-    assert v["buttons"] == [["Закрыть чат · Новый чат", True], ["Закрыть чат · Сборка", True],
-                            ["Закрыть чат · Тесты", True], ["Открыть чат снова · Починить вход", False]]
+    assert v["retired"] == 0 and v["heading"] == "Прошлые чаты"
     assert v["rows"] == [[other, "Новый чат", True, ["Claude Code", "VS Code или терминал"]],
                          [busy, "Сборка", True, ["Claude Code", "студия", "идёт ход"]],
                          [asking, "Тесты", True, ["Claude Code", "VS Code или терминал", "ждёт ответа"]],
@@ -9581,51 +9580,9 @@ def test_code_project_lists_sessions_and_reopens_a_closed_one(browser, live):
     assert not known_refusals(problems(r), 409), problems(r)
 
 
-def test_code_session_rows_close_and_reopen(browser, live):
-    """Экран «+»: крестик у пустого «Нового чата» (записи студии без хода) убирает его из списка; у сессии машины —
-    переносит её вниз с «закрыт» и «Открыть»; «Открыть» возвращает её наверх, чат не открывая."""
-    from fake_bridge import T0, pid
-    login = "code-chat-close"
-    live.add_user(login)
-    old, recent = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
-    machine = code_free_machine({
-        # раньше настоящих часов студии: пустая запись (её время — сейчас) — первой
-        recent: {"title": "Свежая", "created": T0 - 10**8, "modified": T0 - 10**8 + 40, "tag": "studio", "messages": []},
-        old: {"title": "Старая", "created": T0 - 10**8, "modified": T0 - 10**8 + 10, "tag": "studio", "messages": []}})
-    aid, sb = code_online(live, login, machine)
-    empty = f"(async () => (await {API}.api('POST', '/api/code/agents/{aid}/projects/{pid('alpha')}/chats')).chat)()"
-    rows = "[...document.querySelectorAll('#code-chats li[data-chat]')].map((li) => [li.querySelector('.code-chat-title')" \
-           ".textContent, li.classList.contains('closed'), li.querySelector('.code-chat-state').textContent])"
-    try:
-        r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("code"),
-            ("wait", "document.querySelector('#code-projects li[data-pid]')"), ("eval", "empty", empty),
-            *code_project(aid, "alpha"),
-            ("wait", "document.querySelectorAll('#code-chats li[data-chat]').length === 3"),
-            ("eval", "before", rows),
-            ("click", "#code-chats li[data-chat]:first-child .code-chat-state"),
-            ("wait", "document.querySelectorAll('#code-chats li[data-chat]').length === 2"),
-            ("click", f'#code-chats li[data-chat="{recent}"] .code-chat-state'),
-            ("wait", f"document.querySelector('#code-chats li[data-chat=\"{recent}\"]')?.classList.contains('closed')"),
-            ("eval", "closed", rows), ("eval", "fits", NO_OVERFLOW),
-            ("click", f'#code-chats li[data-chat="{recent}"] .code-chat-state'),
-            ("wait", f"!document.querySelector('#code-chats li[data-chat=\"{recent}\"]').classList.contains('closed')"),
-            ("eval", "reopened", rows), ("eval", "hash", "location.hash")], width=320, mobile=True)
-    finally:
-        sb.stop()
-    assert not r.get("failed"), r
-    v = r["values"]
-    assert v["before"] == [["Новый чат", False, ""], ["Свежая", False, ""], ["Старая", False, ""]]
-    assert v["closed"] == [["Старая", False, ""], ["Свежая", True, "Открыть"]] and v["fits"] is True
-    assert v["reopened"] == [["Свежая", False, ""], ["Старая", False, ""]]
-    assert v["hash"] == f"#/code/{aid}/{pid('alpha')}"
-    assert not known_refusals(problems(r), 409), problems(r)
-
-
 @pytest.mark.parametrize("width", [320, 1280])
-def test_code_session_menu_renames_deletes_and_closes_in_bulk(browser, live, width):
-    """07:I8, 08:I5: «⋯» строки (мост 0.47.0) — «Переименовать» (название хранит помощник) и «Удалить сессию» с
-    подтверждением; над списком — «Закрыть все без сообщений (N)» и «Закрыть старше месяца (N)»: закрывают, а не
-    удаляют. Сессия терминала удалить не предлагает."""
+def test_code_session_menu_renames_and_deletes(browser, live, width):
+    """Меню строки переименовывает и удаляет чаты с учётом их происхождения."""
     from fake_bridge import T0, pid
     login = f"code-chat-manage-{width}"
     live.add_user(login)
@@ -9641,28 +9598,12 @@ def test_code_session_menu_renames_deletes_and_closes_in_bulk(browser, live, wid
     row = lambda chat: f'#code-chats li[data-chat="{chat}"]'
     menu = lambda chat: (f"[...document.querySelectorAll('{row(chat)} .code-chat-menu .menu-option')]"
                          ".filter((b) => !b.hidden).map((b) => b.textContent)")
-    tidy_layout = """(() => {
-      const row = document.querySelector('#code-chats-tidy');
-      const buttons = [...row.querySelectorAll('button:not([hidden])')];
-      const root = document.documentElement.style;
-      const originalScale = root.getPropertyValue('--font-scale');
-      const fits = [1, 1.5].map(scale => {
-        root.setProperty('--font-scale', scale);
-        const [first, second] = buttons.map(button => button.getBoundingClientRect());
-        return first.top === second.top && first.right <= second.left
-          && second.right <= row.getBoundingClientRect().right + 1
-          && buttons.every(button => button.scrollWidth <= button.clientWidth);
-      });
-      root.setProperty('--font-scale', originalScale);
-      return fits;
-    })()"""
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("code"),
             ("wait", "document.querySelector('#code-projects li[data-pid]')"), ("eval", "empty", empty),
             *code_project(aid, "alpha"),
             ("wait", "document.querySelectorAll('#code-chats li[data-chat]').length === 4"),
-            ("eval", "tidy", "[...document.querySelectorAll('#code-chats-tidy button:not([hidden])')].map((b) => b.textContent)"),
-            ("eval", "tidyLayout", tidy_layout),
+            ("eval", "retired", "document.querySelectorAll('.code-chat-state, #code-chats-tidy').length"),
             ("eval", "menus", f"[{menu(recent)}, {menu(other)}, !!document.querySelector('{row(other)} .code-chat-more')]"),
             ("eval", "fits", NO_OVERFLOW),
             ("click", f"{row(recent)} .code-chat-more"), ("wait", f"document.querySelector('{row(recent)} .code-chat-menu:popover-open')"),
@@ -9675,22 +9616,16 @@ def test_code_session_menu_renames_deletes_and_closes_in_bulk(browser, live, wid
             ("eval", "warning", "document.querySelector('#code-delete-dialog p').textContent"),
             ("click", "#code-delete-confirm"),
             ("wait", f"!document.querySelector('{row(old)}') && !document.querySelector('#code-delete-dialog')"),
-            ("click", "#code-close-empty"), ("wait", "document.querySelector('#code-close-many-dialog')?.open"),
-            ("eval", "note", "document.querySelector('#code-close-many-dialog p').textContent"),
-            ("click", "#code-close-many-confirm"),
-            ("wait", "document.querySelectorAll('#code-chats li[data-chat]').length === 2"
-                     " && document.querySelector('#code-chats-tidy').hidden"),
+            ("wait", "document.querySelectorAll('#code-chats li[data-chat]').length === 3"),
             ("eval", "fits2", NO_OVERFLOW)], width=width, mobile=width == 320)
     finally:
         sb.stop()
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["tidy"] == ["Закрыть все без сообщений (1)", "Закрыть старше месяца (1)"]
-    assert v["tidyLayout"] == [True, True]
-    assert v["menus"] == [["Переименовать", "Удалить сессию"], ["Переименовать"], True]
+    assert v["retired"] == 0
+    assert v["menus"] == [["Переименовать", "Удалить чат"], ["Переименовать"], True]
     assert v["fits"] is True and v["fits2"] is True
     assert "Восстановить её нельзя" in v["warning"]
-    assert v["note"] == "Пустые чаты исчезнут из списка: на компьютере их сессий нет."   # закрытые пустые не видны
     assert [q["title"] for q in code_requests(machine, "chat_rename")] == ["Своё"]
     assert [q["chat"] for q in code_requests(machine, "chat_delete")] == [old]
     assert old not in machine.projects["alpha"]["chats"] and machine.projects["alpha"]["chats"][recent]["title"] == "Своё"
@@ -9698,7 +9633,7 @@ def test_code_session_menu_renames_deletes_and_closes_in_bulk(browser, live, wid
 
 @pytest.mark.parametrize("width", [320, 1280])
 def test_code_chat_toolbar_renames_and_deletes_the_session(browser, live, width):
-    """07:I8 в чате: «Переименовать сессию» меняет название вкладки, «Удалить сессию» после подтверждения убирает
+    """07:I8 в чате: «Переименовать сессию» меняет название вкладки, «Удалить чат» после подтверждения убирает
     вкладку и сессию (Claude — «восстановить нельзя»)."""
     from fake_bridge import pid
     login = f"code-chat-toolbar-manage-{width}"
@@ -9726,7 +9661,7 @@ def test_code_chat_toolbar_renames_and_deletes_the_session(browser, live, width)
     finally:
         sb.stop()
     assert not r.get("failed"), r
-    assert r["values"]["items"] == ["Переименовать сессию", "Удалить сессию"]
+    assert r["values"]["items"] == ["Переименовать сессию", "Удалить чат"]
     assert r["values"]["before"] == "Чат студии" and r["values"]["fits"] is True
     assert [q["title"] for q in code_requests(machine, "chat_rename")] == ["Новое имя"]
     assert CODE_CHAT_A not in machine.projects["alpha"]["chats"]

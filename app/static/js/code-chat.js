@@ -360,7 +360,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         renamed?.(value);
       } });
     } }));
-    if (deletable) menu.append(menuItem(tr("Удалить сессию"), { attrs: { id: 'code-chat-delete', class: 'danger' },
+    if (deletable) menu.append(menuItem(tr("Удалить чат"), { attrs: { id: 'code-chat-delete', class: 'danger' },
       onSelect: () => {
         popup.close(true);
         deleteChat(host, { ...manage, title: shownTitle, done: () => { if (alive) gone(); } });

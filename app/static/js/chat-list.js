@@ -1,15 +1,14 @@
 /* Список диалогов «Чата» (спека 2026-11-25-studio-skills-status-local-models, п. 23).
  *
- * chatList(list, { row, failed, loaded }) → { search, reload(), seen(chat | null), unmount() }:
+ * chatList(list, { row, project, loaded }) → заголовок, поиск, reload(), seen(chat | null), unmount():
  * - reload() — GET /api/chats; сначала группа «Закреплённые» (`pinned`), затем остальные по `updated`.
- *   Строку строит row(item) (chat.js, listItem); модуль дописывает звезду button.chat-pin[aria-pressed]
- *   («Закрепить» / «Открепить» → PATCH {pinned}) и метки span.chat-mark[data-mark=busy|unread|draft] без текста —
+ *   Строку строит row(item) (chat.js, listItem); модуль дописывает метки span.chat-mark[data-mark=busy|unread|draft] —
  *   слова в aria-label и title; «идёт ответ» важнее «не прочитано».
  *   Перерисовка — только когда ответ сервера изменился. Опрос — раз в
  *   LIST_POLL_MS при активных диалогах и реже без них, пока страница видна. Удачный ответ — loaded(items); итог — items или null.
  *   Отказ при нарисованном списке (нет связи, выкладка) список не стирает — повтор через LIST_POLL_MS; без списка —
  *   слова отказа на его месте.
- * - search — input#chat-search: отбор по названиям на странице без учёта регистра, без запросов.
+ * - Поиск по названиям — локальный. По содержимому своих диалогов проекта — POST /api/search.
  * - seen(chat, waiting) — страница видна и `updated` открытого диалога ещё не отмечен: POST …/seen (отказ молча), метка
  *   «не прочитано» строки снимается сразу и не возвращается, пока `updated` прежний. waiting — в диалоге ждущая
  *   карточка: пока её видно, POST …/seen повторяется раз в SEEN_REPEAT_MS — напоминание (chat_pending.remind)
@@ -17,8 +16,7 @@
  * - черновик — draftStore(CHAT_DRAFTS).has(id); событие `studio-dialog-draft` перерисовывает только метки строки. */
 import { tr } from './i18n.js';
 import { api } from './api.js';
-import { iconButton } from './icons.js';
-import { paintPin } from './chat-title.js';
+import { historySearch } from './chat-history.js';
 import { CHAT_DRAFTS, draftStore } from './dialog-drafts.js';
 import { el, words } from './ui.js';
 
@@ -27,14 +25,15 @@ const IDLE_POLL_MS = 30000;
 const SEEN_REPEAT_MS = 60000;     // как chat_pending.REMIND_TICK_SEC: проход напоминаний — раз в минуту
 const MARKS = { busy: tr("идёт ответ"), asking: tr("ждёт ответа"), unread: tr("не прочитано"), draft: tr("есть черновик") };
 
-export function chatList(list, { row, pinItem, project = () => null, failed = () => {}, loaded = () => {} }) {
+export function chatList(list, { row, project, loaded = () => {} }) {
   const drafts = draftStore(CHAT_DRAFTS);
-  const search = el('input', { type: 'search', id: 'chat-search', class: 'input code-chat-search', autocomplete: 'off',
-    placeholder: tr("Поиск по названиям"), 'aria-label': tr("Поиск по названиям") });
+  const { heading, row: searchRow, input: search, byContent } = historySearch({ inputId: 'chat-search', scopeId: 'chat-search-content' });
+  const searchNote = el('p', { class: 'chat-history-note small muted', role: 'status' });
   let items = [];
   let answer = null;          // JSON последнего ответа сервера: тот же — без перерисовки
   let reading = 0;            // номер последнего запроса: поздний ответ прежнего не перебьёт новый
   let timer = null;
+  let searchTimer = null, searchRequest = null, matches = null;
   let alive = true;
   const looked = new Map();   // id → `updated`, отмеченный POST …/seen
   const rows = new Map();     // id → { item, box } нарисованной строки
@@ -70,24 +69,11 @@ export function chatList(list, { row, pinItem, project = () => null, failed = ()
       'aria-label': MARKS[kind], title: MARKS[kind] })));
   }
 
-  function decorate(item) {
-    const li = row(item);
+  function decorate(item, match) {
+    const li = row(item, match);
     if (item.readonly) return li;
     const box = el('span', { class: 'chat-marks' });
-    const pin = iconButton('star', tr("Закрепить"), { class: 'icon-btn chat-pin' });
-    paintPin(pin, item.pinned);
-    pin.addEventListener('click', async () => {
-      pin.disabled = true;
-      try {
-        await pinItem(item);
-      } catch (err) {
-        failed(err);
-      } finally {
-        pin.disabled = false;
-      }
-    });
     li.firstElementChild.append(box);
-    li.append(pin);
     rows.set(item.id, { item, box });
     paintMarks(item.id);
     return li;
@@ -98,18 +84,52 @@ export function chatList(list, { row, pinItem, project = () => null, failed = ()
     const pid = project();
     const scoped = pid ? items.filter((item) => item.project_id === pid) : [];
     if (!scoped.length) {
-      list.replaceChildren(el('li', { class: 'muted chat-list-note' }, tr("Диалогов пока нет")));
+      list.replaceChildren(el('li', { class: 'muted chat-list-note' }, tr("Прошлых чатов пока нет")));
       return;
     }
     const query = search.value.trim().toLocaleLowerCase();
-    const found = query ? scoped.filter((item) => (item.title || tr("Новый диалог")).toLocaleLowerCase().includes(query)) : scoped;
+    const contentLookup = query && byContent();
+    if (contentLookup && matches === null) {
+      list.replaceChildren();
+      return;
+    }
+    const terms = query.replaceAll('ё', 'е').split(/\s+/);
+    const found = contentLookup ? scoped.filter(item => matches.has(item.id)) : scoped.filter(item => {
+      const title = (item.title || tr("Новый диалог")).toLocaleLowerCase().replaceAll('ё', 'е');
+      return terms.every(term => title.includes(term));
+    });
     if (!found.length) {
       list.replaceChildren(el('li', { class: 'muted chat-list-note' }, tr("Ничего не найдено")));
       return;
     }
     const pinned = found.filter((i) => i.pinned);
+    const render = item => decorate(item, contentLookup ? matches.get(item.id) : null);
     list.replaceChildren(...(pinned.length ? [el('li', { class: 'chat-group' }, tr("Закреплённые"))] : []),
-      ...pinned.map(decorate), ...found.filter((i) => !i.pinned).map(decorate));
+      ...pinned.map(render), ...found.filter((i) => !i.pinned).map(render));
+  }
+
+  function query() {
+    clearTimeout(searchTimer);
+    searchRequest?.abort();
+    matches = null;
+    searchNote.textContent = '';
+    paint();
+    const q = search.value.trim(), projectId = project();
+    if (!q || !projectId || !byContent()) return;
+    searchNote.textContent = tr("Ищу…");
+    searchTimer = setTimeout(async () => {
+      const controller = new AbortController();
+      searchRequest = controller;
+      try {
+        const data = await api('POST', '/api/search', { q, project_id: projectId, limit: 50 }, { signal: controller.signal });
+        if (!alive || controller.signal.aborted || project() !== projectId) return;
+        matches = new Map(data.items.map(item => [item.id, item]));
+        searchNote.textContent = data.more ? tr("Показаны первые 50 результатов. Уточните запрос.") : '';
+        paint();
+      } catch (err) {
+        if (alive && !controller.signal.aborted && project() === projectId) searchNote.textContent = words(err);
+      }
+    }, 350);
   }
 
   function schedule(retry = false) {
@@ -159,10 +179,14 @@ export function chatList(list, { row, pinItem, project = () => null, failed = ()
   };
   document.addEventListener('studio-dialog-draft', onDraft);
   document.addEventListener('visibilitychange', onVisible);
-  search.addEventListener('input', paint);
+  search.addEventListener('input', query);
 
   return {
-    search,
+    heading, searchRow, searchNote,
+    resetSearch() {
+      search.value = '';
+      query();
+    },
     reload,
     paint,
     activity,
@@ -176,6 +200,8 @@ export function chatList(list, { row, pinItem, project = () => null, failed = ()
     unmount() {
       alive = false;
       clearTimeout(timer);
+      clearTimeout(searchTimer);
+      searchRequest?.abort();
       watch(null);
       document.removeEventListener('studio-dialog-draft', onDraft);
       document.removeEventListener('visibilitychange', onVisible);

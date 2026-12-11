@@ -6,6 +6,7 @@ import { MEDIA_ACCEPT, byteSize, consentAsks, consentNode, draftIds, isMedia, me
 import { paintPending } from './chat-pending.js';
 import { insertSuggestion, paintSuggestions } from './chat-suggest.js';
 import { quickActions } from './chat-quick-actions.js';
+import { historyMenu } from './chat-history.js';
 import { contextRing } from './chat-context.js';
 import { answerSteps, chatStatus } from './chat-status.js';
 import { contextWindow } from './chat-context-window.js';
@@ -950,7 +951,8 @@ function build(view, ctx) {
   const answering = el('p', { class: 'sr', id: 'chat-status', role: 'status' });
   const chipsBox = el('div', { class: 'att-chips code-images composer-attachments' });
   const mediaBox = el('div', { class: 'att-chips chat-media', id: 'chat-media', 'aria-label': tr("Звук и видео диалога для MCP") });
-  const input = el('textarea', { id: 'chat-input', rows: '1', placeholder: tr("Напишите сообщение…"), 'aria-label': tr("Сообщение"),
+  const input = el('textarea', { id: 'chat-input', rows: '1',
+    placeholder: tr("Напишите сообщение или прикрепите документ — PDF, DOCX, TXT, MD или фото"), 'aria-label': tr("Сообщение"),
     maxlength: '200000' });
   const file = el('input', { type: 'file', id: 'attach', class: 'sr', accept: ACCEPT, multiple: true });
   const clip = el('label', { class: 'icon-btn attach', title: tr("Прикрепить файл") }, icon('clip'),
@@ -1182,7 +1184,7 @@ function build(view, ctx) {
     if (!open) projectsUI.close();
   }
 
-  // список (chat-list.js): метки, звезда, поиск по названиям; вкладки диалогов над лентой (chat-tabs.js)
+  // список (chat-list.js): метки, поиск; вкладки диалогов над лентой (chat-tabs.js)
   const tabs = chatTabs({ open: (id) => {
     showProjectChat();
     ctx.navigate(id ? `chat/${id}` : projectRoute());
@@ -1190,14 +1192,13 @@ function build(view, ctx) {
     showProjectChat();
     ctx.navigate(projectRoute());
   }, info: tabInfo, changed: paintSidebar });
-  const listing = chatList(list, { row: listItem, pinItem, project: () => currentProject()?.id,
-    failed: (err) => { notice.textContent = words(err); },
+  const listing = chatList(list, { row: listItem, project: () => currentProject()?.id,
     loaded: (items) => {
       listed = items;
       tabs.sync(items.filter((item) => !item.readonly));
       paintSidebar();
     } });
-  list.before(el('div', { class: 'code-session-search' }, listing.search));
+  list.before(listing.heading, listing.searchRow, listing.searchNote);
   tabsHost.append(tabs.node);
 
   function currentProject() {
@@ -1347,7 +1348,7 @@ function build(view, ctx) {
     await loadList();
   }
 
-  function listItem(item) {
+  function listItem(item, match) {
     const text = item.title || tr("Новый диалог");
     const time = chatTime(item.updated);
     time.classList.add('code-chat-time');
@@ -1357,15 +1358,19 @@ function build(view, ctx) {
       link.append(time);
       return el('li', { class: 'chat-item', 'data-id': item.id, 'data-chat': item.id }, link);
     }
-    const link = el('a', { href: `#/chat/${item.id}`, class: 'code-chat-link chat-link',
+    const link = el('a', { href: `#/${match?.href || `chat/${item.id}`}`, class: 'code-chat-link chat-link',
       'aria-current': item.id === chatId ? 'page' : null },
-    el('span', { class: 'code-chat-title chat-link-title', title: text }, text), time);
+    el('span', { class: 'code-chat-title chat-link-title', title: text }, text), time,
+    match?.snippet ? el('span', { class: 'code-search-snippet' }, match.snippet.replace(/[\u0002\u0003]/g, '')) : null);
     link.addEventListener('click', () => {
       panel(false);
       // уже открытый диалог адрес не меняет — нажатие перечитывает его (ход могли сделать с другого устройства)
-      if (item.id === chatId && !sending && !jobs.has(chatId)) reload();
+      if (!match && item.id === chatId && !sending && !jobs.has(chatId)) reload();
     });
-    return el('li', { class: 'chat-item', 'data-id': item.id, 'data-chat': item.id }, link);
+    return el('li', { class: 'chat-item', 'data-id': item.id, 'data-chat': item.id }, link, ...historyMenu(text, [
+      [tr("Переименовать"), 'chat-row-rename', () => renameDialog(item)],
+      [tr("Удалить чат"), 'chat-row-delete btn-danger', () => deleteDialog(item)],
+    ]));
   }
 
   async function readProjectDialog(item, title) {
@@ -1390,6 +1395,7 @@ function build(view, ctx) {
     const dialog = openDialog(root, { id: 'rename-dialog', title: tr("Переименовать диалог"),
       body: [field(tr("Название"), title, 'title'), fail], actions: [save] });
     const submit = async () => {
+      if (save.disabled) return;
       save.disabled = true;
       try {
         const out = await api('PATCH', `/api/chats/${item.id}`, { title: title.value });
@@ -1416,7 +1422,7 @@ function build(view, ctx) {
   function deleteDialog(item) {
     const fail = el('p', { class: 'error' });
     const confirm = button(tr("Удалить"), { class: 'btn btn-danger solid', id: 'chat-delete-confirm' });
-    const dialog = openDialog(root, { id: 'chat-delete-dialog', title: tr("Удалить диалог?"),
+    const dialog = openDialog(root, { id: 'chat-delete-dialog', title: tr("Удалить чат?"),
       body: [el('p', {}, tr("«{0}» уйдёт в корзину на 14 дней вместе с вложениями — оттуда его можно вернуть.", item.title || tr("Новый диалог"))), fail], actions: [confirm] });
     confirm.addEventListener('click', async () => {
       confirm.disabled = true;
@@ -2842,8 +2848,7 @@ function build(view, ctx) {
     const suggest = el('div', { class: 'chat-suggest', id: 'chat-suggest', role: 'group', 'aria-label': tr("Подсказки"),
       hidden: true });
     paintSuggest(suggest);
-    return el('div', { class: 'empty chat-empty' }, el('span', { class: 'badge', 'aria-hidden': 'true' }, icon('chat')),
-      el('p', {}, tr("Напишите сообщение или прикрепите документ — PDF, DOCX, TXT, MD или фото")),
+    return el('div', { class: 'empty chat-empty' }, el('h2', { class: 'chat-quick-title' }, tr("Быстрые действия")),
       quickActions({ navigate: ctx.navigate, run: runQuickAction }), suggest);
   }
 
@@ -3075,7 +3080,7 @@ function build(view, ctx) {
     inHistory = historyView;
     draftProject = !historyView && id === null && requested && !requested.startsWith('inbox-') ? requested : null;
     projectId = id ? listed.find((item) => item.id === id)?.project_id || null : requested;
-    if (previous !== currentProject()?.id) listing.search.value = '';
+    if (previous !== currentProject()?.id) listing.resetSearch();
     paintProjects();
     lastChat = id;
     dialogDrafts.enter(id);
