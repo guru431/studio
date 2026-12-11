@@ -538,6 +538,7 @@ def test_edit_texts_and_names_over_the_untouched_recognition(studio, fake_audio,
     assert body["segments"][1]["original"] == "Добрый день." and "original" not in body["segments"][0]
     assert [x["label"] for x in body["segments"]] == ["Собеседник 1", "Собеседник 2"]
     assert body["names"] == {"Собеседник 1": "Иван"} and body["edited"] is True and body["speakers"] == 2
+    assert studio.c.get("/api/transcripts/speaker-names").json() == {"items": ["Иван"]}
     # второй PATCH сливается с первым; GET — то же
     edit(studio, tid, texts={"0": "Привет."})
     assert shown(studio.c.get(f"/api/transcripts/{tid}").json()) == [

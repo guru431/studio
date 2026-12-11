@@ -11,6 +11,7 @@ import memory
 import state
 from conftest import T0, add_gateway, erase_history, make_user, signin
 from historical_schema import install_schema
+from http_checks import on_http
 from test_chat import attach, messages, new_chat, png, sse, turn
 from test_chat_pending import answer, pending_of
 from test_chat_web import call
@@ -525,6 +526,40 @@ def test_project_folder_import_reuses_only_folders_and_bulk_actions_keep_the_tre
     assert studio.c.post(f"{files}/delete-selection", json={"ids": [root, sibling]}).status_code == 204
     assert studio.c.get(files).json()["entries"] == []
     assert studio.c.get(content).status_code == 404
+
+
+def test_project_content_index_follows_grants_and_deletes_excerpts(studio):
+    import chat_project_files
+
+    make_user(studio, "index-owner")
+    make_user(studio, "index-reader")
+    signin(studio, "index-owner")
+    pid = project(studio, "Indexed files")
+    base = f"{BASE}/{pid}"
+    files = base + "/files"
+    c = studio.c
+    upload = c.post(files + "/upload", headers={"x-studio-name": "memo.txt"}, content=b"Review the heliotrope section.")
+    assert upload.status_code == 201, upload.text
+    file_id = upload.json()["id"]
+    query = {"query": "heliotrope"}
+    assert c.post(files + "/search", json=query).json()["items"] == []
+    assert c.put(files + "/index", json={"enabled": True}).json() == {"enabled": True}
+
+    async def finish(_client):
+        await chat_project_files.INDEXER
+
+    on_http(studio, finish)
+    assert c.post(base + "/members", json={"login": "index-reader", "role": "viewer"}).status_code == 201
+    signin(studio, "index-reader")
+    assert c.put(files + "/index", json={"enabled": False}).status_code == 404
+    assert c.post(files + "/search", json=query).json() == {
+        "items": [{"path": file_id, "label": "memo.txt", "text": "Review the heliotrope section."}],
+        "more": False, "complete": True,
+    }
+    signin(studio, "index-owner")
+    assert c.post(files + "/delete-selection", json={"ids": [file_id]}).status_code == 204
+    assert state.DB.execute("SELECT count(*) FROM project_file_fts").fetchone()[0] == 0
+    assert c.post(files + "/search", json=query).json()["items"] == []
 
 
 def test_project_dates_preserve_source_mtime_and_track_folder_changes(studio):

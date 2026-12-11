@@ -471,6 +471,7 @@ ROUTES = {
         ("GET", "/api/admin/shared/connections/{cid}/profile"), ("PUT", "/api/admin/shared/connections/{cid}/profile")]},
     **{(m, p): "open" for m, p in [
         ("GET", "/api/agent/download"), ("DELETE", "/api/agent/enroll"), ("POST", "/api/agent/enroll"),
+        ("GET", "/api/agent/rotate"), ("POST", "/api/agent/rotate"),
         ("WS", "/api/agent/link"), ("GET", "/api/agent/package"), ("GET", "/api/agent/linux-installer"),
         ("GET", "/api/connections"), ("GET", "/api/connections/{conn_id}/models"),
         ("GET", "/api/connections/{conn_id}/profile"),
@@ -483,6 +484,7 @@ ROUTES = {
         ("GET", "/api/lock"), ("POST", "/api/lock/alive"), ("POST", "/api/lock/challenge"), ("POST", "/api/lock/now"),
         ("POST", "/api/lock/open"), ("POST", "/api/lock/password"), ("POST", "/api/lock/pin")]},
     ("GET", "/api/media/{media_id}"): "media-file",
+    ("POST", "/api/media-workbench/jobs/{ident}/result/{file}/send"): "media-to-chat",
     ("GET", "/api/connections/{conn_id}/token"): "chat",            # ключ прямого подключения — данные чата
     **{(m, p): "path" for m, p in [                                 # раздел — из адреса
         ("GET", "/api/mcp-tools/{section}"), ("POST", "/api/mcp-tools/{section}/servers/{sid}/run"),
@@ -536,7 +538,8 @@ def test_every_api_route_is_classified_for_partial_protection(studio):
                 continue                                   # guard их не стережёт: свой вход
             concrete = path.replace("{section}", selected).replace("{", "x").replace("}", "")
             request = SimpleNamespace(url=SimpleNamespace(path=concrete), method=method)
-            expected = {"closed": True, "open": False, "media-file": False, "path": True}.get(kind, kind == selected)
+            expected = {"closed": True, "open": False, "media-file": False, "path": True,
+                        "media-to-chat": selected in {"media", "chat"}}.get(kind, kind == selected)
             assert lock_policy.blocks(request, uid, digest) is expected, (selected, method, path)
 
 

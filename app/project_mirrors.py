@@ -33,12 +33,15 @@ CHUNK = 4 * 1024 * 1024
 MAX_ENTRIES = 150_000
 DISCOVERY_CAP = "project_mirror_discovery"
 EXCLUDE_CAP = "mirror_exclude"
+PATTERNS_CAP = "mirror_exclude_patterns"
+REVISIONS_CAP = "mirror_file_revisions"
 GROUPS_CAP = "mirror_groups"
 EXCLUDE_MAX = mirror_groups.EXCLUDE_MAX
 SKIP = ["skip", "", 0, 0]
 SKIP_REASONS = ("sqlite", "sqlite-journal")  # причина пропуска из моста (`hello.mirror_groups`)
 DIR = ["dir", "", 0, 0]
 SHA256 = re.compile(r"[0-9a-f]{64}")
+REVISION = re.compile(r"[0-9a-f]{32}")
 # Как `files.DEVICE` и `files.BAD_CHARS` моста (без `\`: его протокол не пропускает ни на одной ОС).
 WINDOWS_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³]) *(?:\..*)?", re.IGNORECASE)
 WINDOWS_BAD = set(':*?"<>|')
@@ -74,6 +77,7 @@ class Sync(BaseModel):
 
 class Exclusions(BaseModel):
     exclude: list[str] = Field(max_length=EXCLUDE_MAX)
+    patterns: list[str] | None = Field(None, max_length=EXCLUDE_MAX)
 
 
 class FileDiff(BaseModel):
@@ -166,7 +170,9 @@ def _listing(aid, pid):
     if mine["review_after_turn"]:
         result["review"] = True
     try:
-        result["exclude"] = mirror_groups.exclusions(mine["grp"])
+        result["exclude"], patterns = mirror_groups.exclusion_policy(mine["grp"])
+        if patterns:
+            result["patterns"] = patterns
     except InvalidToken:
         result.update(exclude=[], exclude_reenter=True)
     return result
@@ -201,16 +207,20 @@ def _exclude(grp, agents):
     исключённое как лишнее и удалил бы его в копии. Группы уже нет (последнюю другую копию отвязали, компьютер
     отозван, пока передача ждала очереди) — 404 `gone`."""
     try:
-        exclude = mirror_groups.exclusions(grp)
+        exclude, patterns = mirror_groups.exclusion_policy(grp)
     except InvalidToken:
         raise code._refuse(409, "reenter", REENTER) from None
     except LookupError:
         raise _gone() from None
+    if len(patterns) > EXCLUDE_MAX:
+        raise code._refuse(409, "patterns", "после объединения слишком много шаблонов исключений")
     if exclude:
         for aid in agents:
             code.require_capability(aid, EXCLUDE_CAP)
-        return {"exclude": exclude}
-    return {}
+    if patterns:
+        for aid in agents:
+            code.require_capability(aid, PATTERNS_CAP)
+    return ({"exclude": exclude} if exclude else {}) | ({"patterns": patterns} if patterns else {})
 
 
 def _groups(aid):
@@ -275,7 +285,7 @@ async def _listed(request, aid, op, **args):
                            f"Обновите мост на компьютере «{name}», чтобы он пропускал открытые базы SQLite") from None
 
 
-def _entries(data, *, missing=False, reasons=None):
+def _entries(data, *, missing=False, reasons=None, revisions=None):
     """Список файлов моста. Любой пропуск (`kind == "skip"`, причина — короткая строка) становится обычным `SKIP`:
     будущий мост с новой причиной не ломает сравнение; известная причина из `SKIP_REASONS` — в `reasons[путь]`."""
     entries = data.get("entries")
@@ -283,7 +293,15 @@ def _entries(data, *, missing=False, reasons=None):
         return None
     if not isinstance(entries, dict) or len(entries) > MAX_ENTRIES:
         raise code._refuse(502, "bridge", "мост вернул неверный список файлов")
+    entries = dict(entries)
     for path, info in list(entries.items()):
+        if revisions is not None and isinstance(info, list) and len(info) == 5 and info[0] == "file":
+            stamp = info[4]
+            if stamp is not None:
+                if not isinstance(stamp, str) or not REVISION.fullmatch(stamp):
+                    raise code._refuse(502, "bridge", "мост вернул неверный список файлов")
+                revisions[path] = stamp
+            entries[path] = info = info[:4]
         if not path or path.startswith("/") or len(path) > code.PATH_MAX or not isinstance(info, list) or len(info) != 4:
             raise code._refuse(502, "bridge", "мост вернул неверный список файлов")
         kind, value, size, mode = info
@@ -322,7 +340,7 @@ def _held(old, new, versions):
             and any(entry[:3] == tuple(old[:3]) for entry in versions))
 
 
-def _plan(source, destination, baseline, *, windows=False, held=None):
+def _plan(source, destination, baseline, *, windows=False, held=None, revised=()):
     """`held` — `{путь: {(вид, значение, размер, режим)}}`: что источник уже держал на момент своих синхронизаций
     (`mirror_groups.held`). Запись копии из этого набора — не локальное изменение (правило 3, `_held`)."""
     held = held or {}
@@ -358,7 +376,7 @@ def _plan(source, destination, baseline, *, windows=False, held=None):
         deletion = old is not None and (new is None or old[0] != new[0])
         if deletion:
             remove.append(path)
-        conflict = old != previous.get(path) and not _held(old, new, held.get(path, ()))
+        conflict = path in revised or old != previous.get(path) and not _held(old, new, held.get(path, ()))
         conflicts += int(conflict)
         text = all(entry is None or entry[0] == "file" and entry[2] <= 128 * 1024 for entry in (old, new))
         keepable = old is not None and old[0] == "file"
@@ -608,6 +626,7 @@ class _Comparison(NamedTuple):
     copy: int  # id другой копии (после дописывания адреса строка могла смениться)
     platform: str | None
     source_platform: str | None
+    revisions: dict | None
 
 
 async def _compare(request, mine, other, background=False, *, automatic=False):
@@ -620,13 +639,16 @@ async def _compare(request, mine, other, background=False, *, automatic=False):
     to = {"root": other["root"], "name": location["name"]}
     exclude = _exclude(mine["grp"], (aid, destination))
     pair = mirror_groups.pair(mine["id"], other["id"])
+    peer = bridge.LINKS.get(destination)
+    revisions_option = {"revisions": True} if peer and peer.hello.get(REVISIONS_CAP) is True else {}
+    known = mirror_groups.file_revisions(other["id"]) if revisions_option else {}
     # Прошлый хеш не отличает отставшую копию от намеренного отката. Это допустимая подсказка только в ручном
     # плане, который владелец видит до записи. После хода сравниваем с последним состоянием именно этой пары.
     held = None if automatic else mirror_groups.held_blobs(mine["id"])
     source, target = await asyncio.gather(
         _listed(request, aid, "mirror_scan", project=pid, background=background, **exclude, **_reasons(aid)),
         _listed(request, destination, "mirror_destination", background=background, **to, **exclude,
-                **_reasons(destination)))
+                **_reasons(destination), **revisions_option))
     project = _pid(target)
     _private_destination(destination, project)
     link, from_link = bridge.LINKS.get(destination), bridge.LINKS.get(aid)
@@ -639,17 +661,22 @@ async def _compare(request, mine, other, background=False, *, automatic=False):
         reasons = {}
         raw = _entries(source, reasons=reasons)
         entries = _portable(dict(raw), platform, source_platform)
-        current = _entries(target, missing=True, reasons=reasons)
+        revisions = {} if revisions_option else None
+        current = _entries(target, missing=True, reasons=reasons, revisions=revisions)
+        revised = {path for path, entry in (current or {}).items()
+                   if revisions is not None and entry[0] == "file"
+                   and (path not in revisions or revisions[path] != known.get(path))}
         updates, remove, changes, conflicts, skipped = _plan(entries, current, pair.state_y,
                                                              windows=platform == "win32",
-                                                             held=mirror_groups.held_from(held) if held is not None else None)
+                                                             held=mirror_groups.held_from(held) if held is not None else None,
+                                                             revised=revised)
         marker = pair.mark if pair.state_y is not None and (updates or remove) else None
-        token = _digest([mine["id"], other["id"], pair.synced, marker, entries, current])
+        token = _digest([mine["id"], other["id"], pair.synced, marker, entries, current, revisions])
         result = {"plan": token, "exists": current is not None, "project": project,
                   "changes": changes, "conflicts": conflicts, "skipped": skipped, "deletions": len(remove),
                   "bytes": sum(info[2] for info in updates.values()), "reasons": reasons}
         return _Comparison(result, to, raw, entries, current, updates, remove, pair, exclude, other["id"],
-                           platform, source_platform)
+                           platform, source_platform, revisions)
 
     comparison = await asyncio.to_thread(compare_trees)
     _owner(request, aid, pid, background)
@@ -691,7 +718,7 @@ def _states(comparison, updates, remove):
             _next_baseline(comparison.entries, comparison.current, comparison.pair.state_y, updates, remove))
 
 
-async def _record(x, y, state_x, state_y, synced, *, first=False):
+async def _record(x, y, state_x, state_y, synced, *, first=False, revisions=None):
     """Записать синхронизацию X → Y (`first` — первая сверка совпадающих копий, `mirror_groups.seal`). Блобы чтутся и
     пишутся на цикле событий, разбор и шифрование — в потоке; если за это время другая передача той же копии успела
     записать своё — посчитать заново (последняя попытка — целиком на цикле)."""
@@ -699,10 +726,15 @@ async def _record(x, y, state_x, state_y, synced, *, first=False):
         snap = mirror_groups.snapshot(x, y)
         blobs = await asyncio.to_thread(mirror_groups.compute, snap, state_x, state_y)
         with mirror_groups.transaction():
-            if mirror_groups.commit(x, y, snap, blobs, synced, only_new=first) is not None:
+            saved = mirror_groups.commit(x, y, snap, blobs, synced, only_new=first)
+            if saved:
+                mirror_groups.save_file_revisions(y, revisions)
+            if saved is not None:
                 return
     with mirror_groups.transaction():
-        (mirror_groups.seal(x, y, state_x, state_y) if first else mirror_groups.save(x, y, state_x, state_y, synced))
+        snap = mirror_groups.snapshot(x, y)
+        if mirror_groups.commit(x, y, snap, mirror_groups.compute(snap, state_x, state_y), synced, only_new=first):
+            mirror_groups.save_file_revisions(y, revisions)
 
 
 async def _sync(request, mine, other, selected, progress, comparison=None):
@@ -710,6 +742,7 @@ async def _sync(request, mine, other, selected, progress, comparison=None):
     aid, pid, destination = mine["agent"], mine["project"], other["agent"]
     ticket = secrets.token_hex(16)
     started = False
+    applied_revisions = {}
     try:
         if comparison is None:
             comparison = await _compare(request, mine, other, background=True)
@@ -739,11 +772,19 @@ async def _sync(request, mine, other, selected, progress, comparison=None):
                 raise code._refuse(409, "conflict", "исходный проект изменился во время передачи — обновите сравнение")
             expected = await asyncio.to_thread(_digest, comparison.current)
             _private_destination(destination, plan["project"])
-            await _ask(request, destination, "mirror_apply", ticket=ticket, expected=expected,
-                       updates=updates, remove=remove, background=True, **to, **exclude)
+            options = {"revisions": True} if comparison.revisions is not None else {}
+            response = await _ask(request, destination, "mirror_apply", ticket=ticket, expected=expected,
+                                  updates=updates, remove=remove, background=True, **to, **exclude, **options)
+            reported = response.get("revisions")
+            if options and isinstance(reported, dict):
+                applied_revisions = {path: stamp for path, stamp in reported.items() if path in updates
+                                     and updates[path][0] == "file" and isinstance(stamp, str) and REVISION.fullmatch(stamp)}
             started = False
         state_x, state_y = await asyncio.to_thread(_states, comparison, updates, remove)
-        await _record(mine["id"], comparison.copy, state_x, state_y, clock.NOW())
+        changed = {row[0] for row in comparison.result["changes"]}
+        observed = {path: value for path, value in (comparison.revisions or {}).items()
+                    if path in state_y and path not in changed}
+        await _record(mine["id"], comparison.copy, state_x, state_y, clock.NOW(), revisions=observed | applied_revisions)
         progress["state"] = "done"
     except HTTPException as error:
         progress.update(state="failed", error=error.detail)
@@ -869,25 +910,31 @@ async def create(aid: int, pid: str, request: Request):
 
 @router.put("/exclude")
 async def set_exclude(aid: int, pid: str, request: Request):
-    """Точные относительные пути без шаблонов, общие для группы; мост не переносит их и не удаляет в копии. `.git`
-    — всегда целиком. Нечитаемые прежние исключения (сменился ключ) перезаписываются."""
+    """Общие пути и шаблоны исключений группы. Мост сохраняет исключённое в обеих копиях и переносит `.git` целиком."""
     _owner(request, aid, pid)
     mine = mirror_groups.find(aid, pid)
     if mine is None:
         raise _gone()
-    body = await _body(request, Exclusions, 4096 + EXCLUDE_MAX * (code.PATH_MAX + 8))
+    body = await _body(request, Exclusions, 4096 + 2 * EXCLUDE_MAX * (code.PATH_MAX + 8))
     exclude = list(dict.fromkeys(code.check_path(path.strip("/")) for path in body.exclude if path.strip("/")))
-    if any(path.split("/")[0] == ".git" for path in exclude):
+    if any(path.split("/")[0].casefold() == ".git" for path in exclude):
         raise code._refuse(422, "invalid", "каталог .git переносится целиком")
+    patterns = None if body.patterns is None else list(dict.fromkeys(code.check_path(pattern) for pattern in body.patterns))
+    if patterns and any(not pattern or any(char in pattern for char in "[]:")
+                        or "**" in pattern.removeprefix("**/") or not pattern.removeprefix("**/") for pattern in patterns):
+        raise code._refuse(422, "invalid", "недопустимый шаблон исключения")
     agents = list(dict.fromkeys(row["agent"] for row in mirror_groups.members(mine["grp"])))
     if any(agent in TRANSFERS for agent in agents):
         raise code._refuse(409, "busy", BUSY)
     if exclude:
         for agent in agents:
             code.require_capability(agent, EXCLUDE_CAP)
+    if patterns:
+        for agent in agents:
+            code.require_capability(agent, PATTERNS_CAP)
     with mirror_groups.transaction():
         if (mine := mirror_groups.find(aid, pid)) is not None:
-            mirror_groups.set_exclusions(mine["grp"], exclude)
+            mirror_groups.set_exclusions(mine["grp"], exclude, patterns)
     return _listing(aid, pid)
 
 
@@ -906,7 +953,12 @@ async def compare(aid: int, pid: str, cid: int, request: Request):
         # Первая сверка совпадающих копий фиксирует оба состояния пары.
         state_y = await asyncio.to_thread(_next_baseline, comparison.entries, comparison.current, None, {}, [])
         _owner(request, aid, pid)
-        await _record(mine["id"], comparison.copy, comparison.raw, state_y, None, first=True)
+        await _record(mine["id"], comparison.copy, comparison.raw, state_y, None, first=True,
+                      revisions=comparison.revisions)
+    elif (comparison.revisions is not None and not comparison.updates and not comparison.remove
+          and comparison.current == comparison.pair.state_y
+          and mirror_groups.pair(mine["id"], comparison.copy).mark == comparison.pair.mark):
+        mirror_groups.save_file_revisions(comparison.copy, comparison.revisions)
     return comparison.result
 
 

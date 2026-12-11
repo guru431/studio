@@ -84,6 +84,25 @@ def test_reclassifying_a_previously_used_tool_protects_its_dialog(studio):
     assert studio.c.post("/share/unlock", json={"token": token, "pin": "0123"}).status_code == 404
 
 
+def test_reclassifying_mcp_closes_legacy_dialog_with_an_unknown_server_name(studio):
+    sid, _, _ = setup(studio)
+    cid = web_dialog(studio)
+    studio.gw.chat_script = [["Готово"]]
+    sse(turn(studio, cid, "Question"))
+    state.DB.execute("UPDATE messages SET tools = ? WHERE chat_id = ? AND role = 'assistant'", (
+        json.dumps([{"kind": "mcp", "server": "Previous server name", "tool": "lookup", "text": "old result"}]),
+        cid,
+    ))
+    made = studio.c.post(f"/api/chats/{cid}/share", json={"pin": "0123"})
+    assert made.status_code == 201
+    token = urlsplit(made.json()["url"]).fragment
+
+    protect(studio, sid)
+
+    assert flags(cid) == (1, 0)
+    assert studio.c.post("/share/unlock", json={"token": token, "pin": "0123"}).status_code == 404
+
+
 def test_protected_tool_is_not_offered_to_an_external_model(studio, monkeypatch):
     sid, calls, _ = setup(studio)
     protect(studio, sid)
@@ -213,6 +232,8 @@ def test_url_in_arguments_refused_after_protected(studio):
     steps = messages(studio, cid)[-1]["tools"]
     assert [s.get("error") for s in steps] == [None] + [mcp_client.URL_REFUSED] * 3
     assert steps[1] == {"kind": "mcp", "server": "Shared tools", "tool": "lookup", "error": mcp_client.URL_REFUSED}
+    stored = steps_of(messages(studio, cid)[-1]["id"])
+    assert stored[0]["sid"] == sid and stored[1]["sid"] is None
     sent = [m["content"] for m in studio.gw.chat_requests[-1]["messages"] if m["role"] == "tool"]
     assert all(mcp_client.URL_REFUSED in text for text in sent[1:])
     # и в следующих ходах — по отметке диалога, регистр не спасает; без ссылки — вызов идёт

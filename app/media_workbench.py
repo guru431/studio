@@ -14,14 +14,19 @@ import httpx
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 import audio
 import auth
+import chat
+import chat_project_files
+import chat_projects
+import clock
 import forms
 import media
 import media_broker
 import media_spool as spool
+import my_files
 import operations
 import presets
 import security
@@ -36,6 +41,11 @@ RELEASES = {}
 PRESET_SECTION = "media"
 TRANSCRIBE_EXTRA = {".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".ts": "video/mp2t",
                     ".mpeg": "video/mpeg", ".mpg": "video/mpeg", ".wma": "audio/x-ms-wma"}
+
+
+class ResultDestination(BaseModel):
+    kind: Literal["chat", "project"]
+    id: str = Field(min_length=1, max_length=64)
 
 
 def fail(status, code, message):
@@ -419,12 +429,54 @@ async def result_bytes(path):
             yield chunk
 
 
-@router.post("/jobs/{ident}/result/{file}/transcribe", status_code=202)
-async def transcribe(ident: str, file: int, request: Request):
+def finished_file(request, ident, file):
     path, _ = owned(request, ident)
     if spool.status(path).get("state") != "done":
         fail(409, "media_state", "Результат ещё не готов")
-    target, filename = result_asset(path, spool.read(path / "files.json", []), file)
+    return result_asset(path, spool.read(path / "files.json", []), file)
+
+
+@router.post("/jobs/{ident}/result/{file}/send", status_code=201)
+async def send_result(ident: str, file: int, body: ResultDestination, request: Request):
+    target, raw_name = finished_file(request, ident, file)
+    uid = request.state.user.id
+    operations.check(uid)
+    if body.kind == "chat":
+        chat._chat_row(uid, body.id)
+    else:
+        chat_projects.access(uid, body.id, write=True)
+    name = chat_project_files._source_name(raw_name)
+    kind = my_files.preview_kind(name)
+    mime = transcribe_type(name) or (kind if kind in my_files.PREVIEW_MEDIA.values() else "application/octet-stream")
+    try:
+        mid = await media.save_stream(uid, result_bytes(target), mime, name, chat_project_files.UPLOAD_MAX)
+    except FileNotFoundError:
+        fail(404, "not_found", "Файл не найден")
+    except media.TooBig:
+        fail(413, "too_large", "файл больше 1 ГиБ")
+    except media.StorageError:
+        raise HTTPException(503, forms.STORAGE) from None
+    try:
+        auth.recheck(request)
+        operations.check(uid)
+        if body.kind == "project":
+            chat_projects.access(uid, body.id, write=True)
+            name = chat_project_files._available_name(body.id, None, name)
+            return chat_project_files._insert(uid, body.id, None, name, mid)
+        chat._chat_row(uid, body.id)
+        size = state.DB.execute("SELECT size FROM media WHERE id = ? AND user_id = ?", (mid, uid)).fetchone()[0]
+        item_id = uuid.uuid4().hex
+        state.DB.execute("INSERT INTO chat_media(id, chat_id, user_id, name, mime, size, media_id, created)"
+                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (item_id, body.id, uid, name, mime, size, mid, clock.NOW()))
+        return {"id": item_id}
+    except BaseException:
+        await media.delete_async(uid, mid)
+        raise
+
+
+@router.post("/jobs/{ident}/result/{file}/transcribe", status_code=202)
+async def transcribe(ident: str, file: int, request: Request):
+    target, filename = finished_file(request, ident, file)
     mime = transcribe_type(filename)
     if mime is None:
         fail(415, "format", forms.NOT_AUDIO)

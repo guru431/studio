@@ -1369,6 +1369,7 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .msg-compare-head { margin: 0; color: var(--text-2); overflow-wrap: anywhere; }
 .msg-compare-chosen { margin: 0; }
 .msg-compare-item .msg-compare-choose { align-self: flex-start; }
+.chat-model-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--space-3); }
 .chat-empty { margin: auto; font-size: var(--empty-font); }
 /* подсказки пустого экрана (chat-suggest.js): чипы под заметкой, форма аргументов подсказки MCP — панель у чипа */
 .chat-suggest { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-3); max-width: 100%; }

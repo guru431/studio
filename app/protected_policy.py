@@ -18,15 +18,17 @@ def dialog(uid: int, identifier: str, *, message_id=False) -> bool:
                             (uid, *parameters)).fetchone() is not None
 
 
-def protect_dialogs(sid: int, previous_name: str, current_name: str) -> None:
-    """Keep protection sticky after a shared server is reclassified, including old steps without an ID."""
+def protect_dialogs(sid: int | None = None) -> None:
+    """Protect dialogs for a reclassified server and legacy calls whose server cannot be established."""
+    if sid is None and state.DB.execute("SELECT 1 FROM mcp_servers WHERE protected LIMIT 1").fetchone() is None:
+        return
     state.DB.execute(
         "UPDATE chats SET protected_used = 1, web = 0 WHERE protected_used = 0 AND (mcp_model_sid = ? OR id IN ("
         "SELECT messages.chat_id FROM messages, json_each(CASE WHEN json_valid(messages.tools) THEN messages.tools END) step"
         " WHERE step.type = 'object' AND json_extract(step.value, '$.kind') = 'mcp'"
-        " AND (json_extract(step.value, '$.sid') = ? OR (json_extract(step.value, '$.sid') IS NULL"
-        " AND json_extract(step.value, '$.tool') IS NOT NULL AND json_extract(step.value, '$.server') IN (?, ?)))))",
-        (sid, sid, previous_name, current_name))
+        " AND (json_extract(step.value, '$.sid') = ? OR (json_type(step.value, '$.sid') IS NULL"
+        " AND json_type(step.value, '$.tool') = 'text'))))",
+        (sid, sid))
 
 
 def source_sql(column: str) -> str:

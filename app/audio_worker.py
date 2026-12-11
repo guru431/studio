@@ -1,0 +1,143 @@
+"""Run the web service's audio operations in the network-isolated media worker."""
+
+import asyncio
+import json
+import math
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+
+import audio
+import media_spool
+
+
+SOCKET = "audio.sock"
+DIRECTORY = "audio-tmp"
+SLOTS = 2
+RESULT_MAX = 1 << 20
+PARTS_MAX = 1024
+TYPES = {"probe": None, "compress": "mp3", "cut": "mp3", "wav": "wav", "join": "mp3", "concat": "mp3"}
+_slots = asyncio.Semaphore(SLOTS)
+
+
+def clear(root):
+    directory = root / DIRECTORY
+    if directory.exists():
+        shutil.rmtree(directory)
+    directory.mkdir(mode=0o700, parents=True)
+
+
+def _stage(path, sources):
+    if not 0 < len(sources) <= PARTS_MAX or sum(p.stat().st_size for p in sources) > media_spool.OUTPUT_MAX:
+        raise audio.AudioError()
+    remaining = media_spool.OUTPUT_MAX
+    for index, source in enumerate(sources):
+        with source.open("rb") as original, (path / str(index)).open("wb") as copy:
+            while chunk := original.read(min(1 << 20, remaining + 1)):
+                if len(chunk) > remaining:
+                    raise audio.AudioError()
+                copy.write(chunk)
+                remaining -= len(chunk)
+
+
+async def request(root, operation, sources, destination, options):
+    try:
+        async with asyncio.timeout(audio.TIMEOUT_SEC + 5), _slots:
+            with tempfile.TemporaryDirectory(dir=root / DIRECTORY, prefix="job-") as temporary:
+                path = Path(temporary)
+                await audio.file_io(_stage, path, sources)
+                reader, writer = await asyncio.open_unix_connection(str(root / SOCKET), limit=RESULT_MAX + 1)
+                try:
+                    writer.write(json.dumps([path.name, operation, len(sources), options]).encode("ascii") + b"\n")
+                    await writer.drain()
+                    if await reader.readexactly(1) != b"+":
+                        raise audio.AudioError()
+                    result = bytearray()
+                    while part := await reader.read(65536):
+                        result.extend(part)
+                        if len(result) > RESULT_MAX:
+                            raise audio.AudioError()
+                    if destination is not None:
+                        await audio.file_io(shutil.copyfile, path / ("result." + TYPES[operation]), destination)
+                    return bytes(result)
+                finally:
+                    writer.close()
+    except TimeoutError:
+        raise audio.AudioError("запись обрабатывается слишком долго") from None
+    except (OSError, EOFError, NotImplementedError):
+        raise audio.AudioError("обработка звука недоступна") from None
+
+
+def _job(root, message):
+    name, operation, count, options = json.loads(message)
+    if not (isinstance(name, str) and name.startswith("job-") and name[4:].isascii()
+            and name[4:].replace("_", "").isalnum()):
+        raise ValueError("audio job")
+    if operation not in TYPES or type(count) is not int or not 0 < count <= PARTS_MAX:
+        raise ValueError("audio operation")
+    if operation not in {"join", "concat"} and count != 1:
+        raise ValueError("audio inputs")
+    if not isinstance(options, dict) or set(options) != ({"start", "length"} if operation in {"cut", "wav"} else set()):
+        raise ValueError("audio options")
+    if options:
+        start, length = options["start"], options["length"]
+        if start is None and operation == "wav":
+            start = 0
+        if (type(start) not in (int, float) or type(length) not in (int, float)
+                or not math.isfinite(start) or not math.isfinite(length) or not 0 <= start or not 0 < length):
+            raise ValueError("audio timing")
+    folder = root / DIRECTORY / name
+    if folder != folder.resolve() or not folder.is_dir():
+        raise ValueError("audio directory")
+    sources = [folder / str(i) for i in range(count)]
+    if any(source.is_symlink() or not source.is_file() for source in sources):
+        raise ValueError("audio input")
+    ext = TYPES[operation]
+    return folder, operation, sources, folder / ("result." + ext) if ext else None, options
+
+
+async def _serve_job(root, binary, reader, writer):
+    folder, operation, sources, destination, options = _job(root, await reader.readline())
+    sandbox = Path(__file__).with_name("media_sandbox.py")
+
+    async def run(argv):
+        return await audio._run([sys.executable, str(sandbox), str(folder), "--audio", binary, *argv[1:]])
+
+    work = asyncio.create_task(audio.transcode(operation, sources, destination, runner=run, **options))
+    disconnected = asyncio.create_task(reader.read(1))
+    try:
+        await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
+        if disconnected.done():
+            return
+        data = work.result()
+        if len(data) > RESULT_MAX:
+            raise audio.AudioError()
+        writer.write(b"+" + data)
+        await writer.drain()
+    finally:
+        work.cancel()
+        disconnected.cancel()
+        await asyncio.gather(work, disconnected, return_exceptions=True)
+
+
+async def start(root):
+    binary = shutil.which(audio.FFMPEG)
+    if not binary:
+        return None
+    path = root / SOCKET
+    path.unlink(missing_ok=True)
+    slots = asyncio.Semaphore(SLOTS)
+
+    async def serve(reader, writer):
+        try:
+            async with asyncio.timeout(audio.TIMEOUT_SEC), slots:
+                await _serve_job(root, binary, reader, writer)
+        except (audio.AudioError, EOFError, OSError, ValueError, TypeError, OverflowError):
+            writer.write(b"-")
+        finally:
+            writer.close()
+
+    server = await asyncio.start_unix_server(serve, str(path), limit=4096)
+    path.chmod(0o600)
+    return server

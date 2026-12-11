@@ -495,12 +495,18 @@ function build(view, ctx) {
 
   function namesDialog(item) {
     const labels = speakerLabels(item.segments);
+    const suggestions = el('datalist', { id: 'tr-speaker-name-options' });
     const inputs = labels.map((label) => el('input', { class: 'input', 'data-label': label, maxlength: '60',
-      placeholder: serverMessage(label), 'aria-label': tr("Имя: {0}", serverMessage(label)), value: item.names[label] || '' }));
+      list: suggestions.id, placeholder: serverMessage(label), 'aria-label': tr("Имя: {0}", serverMessage(label)),
+      value: item.names[label] || '' }));
     const fail = el('p', { class: 'error' });
     const save = el('button', { type: 'button', class: 'btn btn-accent', id: 'tr-names-save' }, tr("Сохранить"));
     const dialog = openDialog(root, { id: 'tr-names-dialog', title: tr("Имена собеседников"), actions: [save],
-      body: [...labels.map((label, i) => el('label', { class: 'tr-name-row' }, el('span', {}, `${serverMessage(label)} →`), inputs[i])), fail] });
+      body: [...labels.map((label, i) => el('label', { class: 'tr-name-row' }, el('span', {}, `${serverMessage(label)} →`), inputs[i])),
+        suggestions, fail] });
+    api('GET', '/api/transcripts/speaker-names').then(({ items }) => {
+      if (dialog.open) suggestions.replaceChildren(...items.map((value) => el('option', { value })));
+    }).catch(() => {});
     save.addEventListener('click', async () => {
       save.disabled = true;
       const names = Object.fromEntries(inputs.map((input) => [input.dataset.label, input.value.trim() || null]));
@@ -693,8 +699,33 @@ function build(view, ctx) {
   }
 
   function chatMenu(item) {
-    return actionMenu(tr("В чат ▾"), { id: 'tr-chat', cls: 'tr-chat-menu', entries: ASKS.map(([ask, label]) => [label,
-      { 'data-ask': ask }, () => ctx.navigate(`chat?transcript=${encodeURIComponent(item.id)}&ask=${ask}`)]) });
+    const entries = ASKS.map(([ask, label]) => [label,
+      { 'data-ask': ask }, () => ctx.navigate(`chat?transcript=${encodeURIComponent(item.id)}&ask=${ask}`)]);
+    entries.push([tr("Подготовить протокол в проекте"), { 'data-ask': 'minutes' }, () => minutesProject(item)]);
+    return actionMenu(tr("В чат ▾"), { id: 'tr-chat', cls: 'tr-chat-menu', entries });
+  }
+
+  async function minutesProject(item) {
+    const select = el('select', { class: 'input', disabled: true });
+    const note = el('p', { class: 'muted small', role: 'status' }, tr("Загружаю…"));
+    const go = el('button', { type: 'button', class: 'btn btn-accent', disabled: true }, tr("Открыть чат"));
+    const dialog = openDialog(root, { id: 'tr-minutes-project', title: tr("Подготовить протокол в проекте"),
+      body: [el('label', {}, tr("Проект"), select), note], actions: [go] });
+    go.onclick = () => {
+      if (!select.value) return;
+      dialog.close();
+      ctx.navigate(`chat?p=${encodeURIComponent(select.value)}&new=1&transcript=${encodeURIComponent(item.id)}&ask=minutes`);
+    };
+    try {
+      const { items } = await api('GET', '/api/chat-projects');
+      if (!dialog.open) return;
+      select.replaceChildren(...items.filter((p) => !p.inbox && p.role !== 'viewer')
+        .map((p) => el('option', { value: p.id }, p.name)));
+      select.disabled = go.disabled = !select.options.length;
+      note.textContent = select.options.length ? '' : tr("Сначала создайте проект или получите право записи");
+    } catch (error) {
+      note.textContent = words(error);
+    }
   }
 
   function paintView() {

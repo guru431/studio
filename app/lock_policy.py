@@ -189,6 +189,8 @@ def blocks(request, uid: int, digest: str) -> bool:
         return True
     if section == "ocr" and not protected(row, section) and len(pieces) > 3:
         return bool(scan_sections(uid, pieces[3]) & hidden(digest))     # документ закрытого чата или перевода
+    if head == "media-workbench" and path.endswith("/send"):
+        return protected(row, "media") or protected(row, "chat")
     if section is not None:
         return protected(row, section)
     if path.startswith("/api/mcp-tools/servers/"):

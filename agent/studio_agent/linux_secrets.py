@@ -1,11 +1,15 @@
 """Headless Linux: Fernet с отдельным ключом, доступным только пользователю моста."""
+import hashlib
 import os
 import secrets
+import shutil
 import stat
+import subprocess
 
 from . import host
 
 _NAME = "secrets.key"
+_SYSTEM = b"studio-secret-service-v1\0"
 
 
 def _private(fd, kind):
@@ -64,13 +68,72 @@ def _cipher(*, create):
 
 
 def protect(data: bytes) -> bytes:
-    return _cipher(create=True).encrypt(data)
+    try:
+        cipher = _service(create=True)
+    except OSError:
+        return _cipher(create=True).encrypt(data)
+    return _SYSTEM + cipher.encrypt(data)
 
 
 def unprotect(blob: bytes) -> bytes:
     from cryptography.fernet import InvalidToken
 
     try:
+        if blob.startswith(_SYSTEM):
+            return _service(create=False).decrypt(blob.removeprefix(_SYSTEM))
         return _cipher(create=False).decrypt(blob)
     except InvalidToken as error:
         raise OSError("invalid protected data") from error
+
+
+def _service(*, create):
+    import fcntl
+    from cryptography.fernet import Fernet
+
+    tool = shutil.which("secret-tool")
+    if not tool or not (os.environ.get("DBUS_SESSION_BUS_ADDRESS") or os.environ.get("XDG_RUNTIME_DIR")):
+        raise OSError("Secret Service is unavailable")
+    folder = host.xdg_home("XDG_CONFIG_HOME", ".config") / "studio-agent"
+    if create:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    directory = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        _private(directory, stat.S_ISDIR)
+        lock = os.open(".secret-service.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600,
+                       dir_fd=directory)
+        try:
+            _private(lock, stat.S_ISREG)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            slot = hashlib.sha256(os.fsencode(folder)).hexdigest()
+            attrs = ["application", "studio-agent", "installation", slot]
+            found = _secret_tool([tool, "lookup", *attrs])
+            registered = os.fstat(lock).st_size > 0
+            if found.returncode == 1 and not found.stdout and create and not registered:
+                key = Fernet.generate_key()
+                result = _secret_tool([tool, "store", "--label", "Studio Agent", *attrs], data=key)
+                if result.returncode != 0:
+                    raise OSError("Secret Service could not store the key")
+                found = _secret_tool([tool, "lookup", *attrs])
+            if found.returncode != 0 or len(value := found.stdout.rstrip(b"\n")) != 44:
+                raise OSError("Secret Service key is unavailable")
+            try:
+                cipher = Fernet(value)
+            except ValueError:
+                raise OSError("Secret Service key is invalid") from None
+            if not registered:
+                os.write(lock, b"1")
+                os.fsync(lock)
+            return cipher
+        finally:
+            os.close(lock)
+    finally:
+        os.close(directory)
+
+
+def _secret_tool(argv, *, data=None):
+    env = {name: os.environ[name] for name in ("PATH", "HOME", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR")
+           if name in os.environ}
+    try:
+        return subprocess.run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, timeout=5)
+    except subprocess.TimeoutExpired:
+        raise OSError("Secret Service timed out") from None

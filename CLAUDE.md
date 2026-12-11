@@ -65,7 +65,8 @@ minor для возможностей, major для несовместимых �
   - `auth.OPEN_API`: `/api/agent/enroll` (`POST` — вход логином/email и паролем, при включении ещё кодом, со счётом и паузами `/login`; `DELETE` —
     отвязка ключом устройства в `Authorization`; чужой `Origin` — 403) и `/api/agent/package` (ZIP обновления — только
     `Authorization: Bearer` действующего устройства активной учётки) и `/api/agent/linux-installer`
-    (только Linux-установщик по временному Bearer-пропуску действующей сессии).
+    (только Linux-установщик по временному Bearer-пропуску действующей сессии). `/api/agent/rotate` проверяет
+    Bearer-ключ устройства. Для его замены нужны пароль и настроенный второй фактор, как при привязке.
   `/` без сессии уводит на вход; остальное `/api/*` — через `auth.guard` (сессия + CSRF у изменяющих). `auth.guard` —
   HTTP-middleware: WebSocket `/api/agent/link` проверяет ключ сам, и новый WebSocket-маршрут без своей проверки был бы
   анонимным. Страницы отвечают и на HEAD.
@@ -141,7 +142,7 @@ minor для возможностей, major для несовместимых �
 | Ссылки и экспорт | `chat_shares`, `chat_exports`, `chat_export_selection`, `my_files` («Мои файлы» на серверах MCP, личная ссылка на файл на сутки и анонимный `/f`) | [sharing-export](docs/architecture/sharing-export.md), [mcp-contracts](docs/architecture/mcp-contracts.md) |
 | Фото, видео, файлы | `images`, `image_upload`, `videos`, `forms`, `chains`, `presets`, `media`, `takeout`, `history`, `trash` (корзина истории) | [media](docs/architecture/media.md) |
 | Медиа | `media_workbench` (HTTP), `media_options` (параметры форм), `media_spool` (очередь и результаты), `media_worker` (запуск утилит), `media_sandbox` (доступ к файлам), `media_broker` (исходящая сеть), `public_address` (проверка IP для посредника и подключений); страница — `media-workbench.js` | [deploy-docker](docs/architecture/deploy-docker.md#обработка-медиа) |
-| Речь (раздел «Озвучка», «Расшифровка», голосовой ввод) | `speech`, `audio`, `dictation`, `transcripts`, `voices`, `speeches`, `exports` | [speech](docs/architecture/speech.md) |
+| Речь (раздел «Озвучка», «Расшифровка», голосовой ввод) | `speech`, `audio`, `audio_worker`, `dictation`, `transcripts`, `voices`, `speeches`, `exports` | [speech](docs/architecture/speech.md) |
 | Сканы и перевод | `ocr`, `ocr_render`, `ocr_quality` (проверки текста и сверка страниц), `ocr_pdf` («PDF со слоем»), `translate`, `translate_text`, `translate_spot` | [ocr-translate](docs/architecture/ocr-translate.md) |
 | Поиск, задания, уведомления | `search`, `jobs`, `card` (очередь карты шлюза), `push`, `ntfy` | [search](docs/architecture/search.md), [notifications](docs/architecture/notifications.md) |
 | «Агенты» | `agents`, `agent_release`, `bridge`, `claude_code`, `workspace`, `code_activity`, `code_attention`, `code_usage`, `code_visualizations`, `code_actions`, `computer_info`, `desktop`, `terminal_links`, `project_access` (участники), `project_mirrors` (зеркала), `mirror_groups` (группы копий зеркал) | [agents](docs/architecture/agents.md), [agents-workspace](docs/architecture/agents-workspace.md), [project-collaboration](docs/architecture/project-collaboration.md) |
@@ -290,6 +291,7 @@ ffmpeg и yt-dlp внутри образа. `web` работает от uid/gid 
 | 100 | `default_new_tool_policy` и подтверждённые контракты общего MCP (`mcp_catalog_reviews`). | Перед откатом выключить общие MCP с политикой `confirm` или `deny`: прежний код выполняет инструменты без проверки каталога. | Схема и одобрения сохраняются. После возврата вперёд сверить каталог и включить нужные серверы. |
 | 101 | `passkeys.login_rp_id` — ключ подтверждения входа и домен регистрации. | Прежний код принимает второй фактор приложением или резервным кодом TOTP. | Ключи и настройки сохраняются. |
 | 102 | `mirror_copies.review_after_turn` — сверка зеркала после хода с ручным подтверждением. | Прежний код пропускает такие копии, у них `auto=0`. | Режим сохранится до возврата вперёд. |
+| 103 | Полнотекстовый индекс файлов проектов, `users.chat_token_budget`, шаблоны и ревизии файлов зеркал. | Прежний код ищет по именам, токены показывает без бюджета. | Индекс и настройки сохраняются. Зеркала с шаблонами защищены от передачи старым сервером. |
 
 Новый код строки незнакомых разделов не видит (`connections._from_row`, `search.KNOWN`) — откат со следующего нового
 раздела не даст 422 правки подключения и 500 поиска.

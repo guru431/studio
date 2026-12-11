@@ -5,6 +5,7 @@
 только тому адресу, что ввёл владелец)."""
 
 import http.client
+import hashlib
 import json
 import urllib.error
 import urllib.request
@@ -13,6 +14,7 @@ from . import VERSION, link
 from .i18n import tr
 
 PATH = "/api/agent/enroll"
+ROTATE_PATH = "/api/agent/rotate"
 LOGIN = "Неверный логин или пароль"
 LOCKED = "Вход на паузе после неудач — попробуйте позже"
 NAME = "Имя компьютера — от 1 до 64 знаков"
@@ -103,6 +105,39 @@ def unenroll(url: str, key: str, *, timeout: float = 15) -> tuple[int, bool]:
         with e:
             return e.code, e.code == 401 and _code(e) == "key"
     return status, status == 204
+
+
+def key_device(url: str, key: str) -> int | None:
+    """Return the computer for the bearer, or None only for an explicit key rejection."""
+    return _rotation(url, key)
+
+
+def rotate(url: str, current: str, replacement: str, login: str, password: str, name: str, code: str = "") -> int | None:
+    return _rotation(url, current, {"login": login, "password": password, "name": name, "code": code,
+                                   "rotate_to": hashlib.sha256(replacement.encode()).hexdigest()})
+
+
+def _rotation(url, key, data=None):
+    body = None if data is None else json.dumps(data).encode("utf-8")
+    request = urllib.request.Request(base_url(url) + ROTATE_PATH, data=body, headers={
+        "Authorization": f"Bearer {key}", "Content-Type": "application/json", "Accept": "application/json",
+        "User-Agent": f"studio-agent/{VERSION}"})
+    try:
+        status, raw = _send(request, 30)
+    except urllib.error.HTTPError as error:
+        with error:
+            if error.code == 409:
+                raise EnrollError("device_online", tr("Остановите мост и повторите замену ключа")) from None
+            if data is None and error.code == 401 and _code(error) == "key":
+                return None
+            raise _refusal(error) from None
+    try:
+        identity = json.loads(raw)["agent_id"]
+    except (ValueError, TypeError, KeyError):
+        identity = None
+    if status != 200 or type(identity) is not int or identity < 1:
+        raise EnrollError("unavailable", tr(UNAVAILABLE, tr("неверный ответ")))
+    return identity
 
 
 def _code(e: urllib.error.HTTPError) -> str | None:

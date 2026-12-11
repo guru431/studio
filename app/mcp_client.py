@@ -233,7 +233,7 @@ def update_for(uid, sid, body):
         if values[1] != previous["url"]:
             state.DB.execute("DELETE FROM mcp_catalog_reviews WHERE server_id = ?", (sid,))
         if body.protected and not previous["protected"]:
-            protected_policy.protect_dialogs(sid, previous["name"], body.name.strip())
+            protected_policy.protect_dialogs(sid)
     except BaseException:
         state.DB.execute("ROLLBACK TO protect_mcp_source")
         raise

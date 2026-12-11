@@ -22,7 +22,8 @@
   чужой `Origin` — 403, PIN с паузами и общим пределом, read-токен без прав учётки), почтовые действия `/account/*`
   (одноразовые токены, Origin, предел тела и паузы — [email-accounts](docs/architecture/email-accounts.md)) и `auth.OPEN_API`:
   `/api/agent/enroll` (логин и пароль с паузами `/login`) и `/api/agent/package` (Bearer-ключ действующего
-  устройства активной учётки), `/api/agent/linux-installer` (временный Bearer-пропуск сессии на Linux-установщик).
+  устройства активной учётки), `/api/agent/linux-installer` (временный Bearer-пропуск сессии на Linux-установщик)
+  и `/api/agent/rotate` (Bearer-ключ устройства, для замены также вход как при привязке).
   OIDC для Cleaner (`cleaner_oidc`): постоянная регистрация клиента, сессия Studio, одноразовый код с PKCE.
   Остальное `/api/*` — через сессию и CSRF (`auth.guard`); WebSocket
   `/api/agent/link` проверяет ключ сам. Пользователь видит своё и явно выданные проекты «Агентов»

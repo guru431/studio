@@ -11,6 +11,7 @@ import threading
 import time
 import unicodedata
 from pathlib import Path
+from fnmatch import fnmatchcase
 from urllib.parse import unquote, urlsplit
 
 from . import files, gitinfo, host, projects
@@ -168,11 +169,12 @@ def _stat(path):
         return None
 
 
-def destination(config, root_id, name, *, metadata_only=False, exclude=(), reasons=False):
+def destination(config, root_id, name, *, metadata_only=False, exclude=(), reasons=False, patterns=(), revisions=False):
     path = target(config, root_id, name)
     if metadata_only:
         _standalone_git(path)
-    data = {"exists": _stat(path) is not None} if metadata_only else scan(path, exclude, reasons)
+    data = {"exists": _stat(path) is not None} if metadata_only else scan(path, exclude, reasons, patterns=patterns,
+                                                                       revisions=revisions)
     return {**data, "pid": projects.project_id(config, path.parent, path.name), "folder": str(path.parent)}
 
 
@@ -199,7 +201,25 @@ def _safe_link(root, path, link):
         return False
 
 
-def _entry(root, path, info):
+def _revision(stream, info):
+    changed = info.st_ctime_ns
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+
+        class FileTimes(ctypes.Structure):
+            _fields_ = [("created", ctypes.c_int64), ("accessed", ctypes.c_int64), ("written", ctypes.c_int64),
+                        ("changed", ctypes.c_int64), ("attributes", ctypes.c_uint32)]
+
+        times = FileTimes()
+        if not ctypes.windll.kernel32.GetFileInformationByHandleEx(
+                ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno())), 0, ctypes.byref(times), ctypes.sizeof(times)):
+            return None
+        changed = times.changed
+    return hashlib.sha256(serial([info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, changed])).hexdigest()[:32]
+
+
+def _entry(root, path, info, *, revisions=False):
     if stat.S_ISLNK(info.st_mode):
         value = os.readlink(path)
         if not _safe_link(root, path, value):
@@ -216,10 +236,14 @@ def _entry(root, path, info):
         # Windows fstat и lstat могут возвращать разные st_ctime для одного файла.
         if _stamp(info)[:4] != _stamp(opened)[:4]:
             raise Refused("conflict", "файлы проекта изменились во время проверки")
+        revision = _revision(stream, opened) if revisions else None
         sha = hashlib.file_digest(stream, "sha256").hexdigest()
+        if revision is not None and revision != _revision(stream, os.fstat(stream.fileno())):
+            raise Refused("conflict", "файлы проекта изменились во время проверки")
     if _stamp(info) != _stamp(path.lstat()):
         raise Refused("conflict", "файлы проекта изменились во время проверки")
-    return ["file", sha, info.st_size, int(bool(info.st_mode & 0o111)) if os.name != "nt" else 0]
+    entry = ["file", sha, info.st_size, int(bool(info.st_mode & 0o111)) if os.name != "nt" else 0]
+    return [*entry, revision] if revisions else entry
 
 
 def valid_exclude(value) -> bool:
@@ -234,6 +258,35 @@ def valid_exclude(value) -> bool:
         if not parts or parts[0] == ".git":
             return False
     return True
+
+
+def valid_patterns(value) -> bool:
+    if not isinstance(value, list) or len(value) > EXCLUDE_MAX:
+        return False
+    for pattern in value:
+        if not isinstance(pattern, str) or not pattern or any(char in pattern for char in "[]:"):
+            return False
+        plain = pattern.removeprefix("**/")
+        try:
+            if not files._parts(plain.replace("*", "x").replace("?", "x")):
+                return False
+        except Refused:
+            return False
+        if "**" in plain or len(pattern) > files.limits.PATH_MAX:
+            return False
+    return True
+
+
+def _match_pattern(relative, pattern):
+    if relative.split("/", 1)[0].casefold() == ".git":
+        return False
+    if os.name == "nt":
+        relative, pattern = relative.casefold(), pattern.casefold()
+    parts = relative.split("/")
+    anywhere = pattern.startswith("**/")
+    expected = pattern.removeprefix("**/").split("/")
+    return ((len(parts) >= len(expected) if anywhere else len(parts) == len(expected))
+            and all(fnmatchcase(part, wanted) for part, wanted in zip(parts[-len(expected):], expected)))
 
 
 def _plain(path):
@@ -274,7 +327,7 @@ def _sqlite_skips(folder, names):
     return skips
 
 
-def scan(root: Path, exclude=(), reasons: bool = False) -> dict:
+def scan(root: Path, exclude=(), reasons: bool = False, *, patterns=(), revisions=False) -> dict:
     """Все доступные обычные файлы и пустые папки, в том числе .git и gitignored. Исключённый путь — запись
     «пропущен» без чтения и обхода: план его не переносит и в копии не удаляет. Открытая база SQLite и её
     служебные файлы — тоже пропуск; с `reasons` причина названа (`SQLITE`, `SQLITE_JOURNAL`)."""
@@ -300,7 +353,7 @@ def scan(root: Path, exclude=(), reasons: bool = False) -> dict:
                 relative = path.relative_to(root).as_posix()
                 try:
                     files._parts(relative)
-                    skip = relative in exclude
+                    skip = relative in exclude or any(_match_pattern(relative, pattern) for pattern in patterns)
                 except Refused:
                     if len(relative) > files.limits.PATH_MAX:
                         raise
@@ -312,7 +365,7 @@ def scan(root: Path, exclude=(), reasons: bool = False) -> dict:
                     entry = ["skip", sqlite[child.name], 0, 0] if reasons else SKIPPED
                 else:
                     # DirEntry.stat на Windows может не заполнять inode и номер тома.
-                    entry = _entry(root, path, path.lstat())
+                    entry = _entry(root, path, path.lstat(), revisions=revisions)
                 entries[relative] = entry
                 if entry == DIRECTORY:
                     folders.append(path)
@@ -390,9 +443,9 @@ class Transfer:
                     raise Refused("conflict")
                 output.write(raw)
 
-    def apply(self, expected, updates, remove, exclude=()):
+    def apply(self, expected, updates, remove, exclude=(), *, patterns=()):
         dest = self.destination
-        before = scan(dest, exclude)["entries"]
+        before = scan(dest, exclude, patterns=patterns)["entries"]
         if fingerprint(before) != expected:
             raise Refused("conflict", "зеркало изменилось — обновите сравнение")
         new_project = before is None
@@ -583,10 +636,24 @@ class Transfers:
                             raise Refused("outside")
                         try:
                             active.apply(frame["expected"], frame.get("updates"), frame.get("remove"),
-                                         frame.get("exclude") or ())
-                            return {"pid": projects.project_id(config, destination.parent, destination.name)}
+                                         frame.get("exclude") or (), patterns=frame.get("patterns") or ())
                         finally:
                             self._close()
+                        result = {"pid": projects.project_id(config, destination.parent, destination.name)}
+                        if frame.get("revisions"):
+                            revisions = {}
+                            for name, expected in frame["updates"].items():
+                                if expected[0] != "file":
+                                    continue
+                                try:
+                                    path = files._mutation_path(destination, name)
+                                    entry = _entry(destination, path, path.lstat(), revisions=True)
+                                    if entry[:4] == expected and len(entry) == 5 and entry[4] is not None:
+                                        revisions[name] = entry[4]
+                                except (OSError, Refused):
+                                    continue
+                            result["revisions"] = revisions
+                        return result
                     elif op == "mirror_abort":
                         self._close()
             except (ValueError, TypeError, AttributeError, IndexError):

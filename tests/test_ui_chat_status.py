@@ -38,6 +38,31 @@ def files(names) -> str:
     return "[" + ", ".join(made) + "]"
 
 
+def test_model_comparison_sends_the_same_prompt_in_parallel_and_opens_the_selected_chat(browser, live):
+    live.add_user("comparison")
+    live.gw.chat_script = [["Первый вариант"], ["Второй вариант"]]
+    live.gw.chat_hold = lambda: len(live.gw.chat_requests) < 2
+    two_models = f"""(async () => {{ const m = {API};
+      const chat = (await m.api('GET', '/api/sections')).sections.find(x => x.id === 'chat');
+      const link = chat.links.find(l => l.connection.kind === 'srvllm');
+      await m.api('PUT', '/api/sections/chat/links/' + link.connection.id, {{ models: ['local-gemma-abl', 'gemma4-abl'] }});
+      return true; }})()"""
+    try:
+        result = browser.drive(live.url + "/", [*signin("comparison"), ("wait", READY), add_gateway(),
+            ("eval", "models", two_models), *go("settings"), ("wait", "document.querySelector('.settings-nav')"),
+            *open_new_chat(), ("type", "#chat-input", "Same prompt for both models"), ("click", "#model-chip"),
+            ("click", "#chat-compare-models"), ("click", "#chat-model-comparison .btn-accent"),
+            ("wait", "[...document.querySelectorAll('#chat-model-comparison .chat-model-results button')]"
+             ".filter(node => node.textContent === 'Продолжить с этим ответом').length === 2"),
+            ("click", "#chat-model-comparison .chat-model-results section:first-child button"),
+            ("wait", f"{ANSWERED} && /^#\\/chat\\/[a-f0-9]+$/.test(location.hash)")], width=1280)
+    finally:
+        live.gw.chat_hold = False
+    assert not result.get("failed"), result
+    assert {request["model"] for request in live.gw.chat_requests} == {"local-gemma-abl", "gemma4-abl"}
+    assert all(request["messages"][-1]["content"] == "Same prompt for both models" for request in live.gw.chat_requests)
+
+
 @pytest.mark.parametrize("width,lang", [(320, "en"), (1280, "ru")])
 def test_status_bar_shows_stages_and_fits(browser, live, width, lang):
     login = f"status-{width}"

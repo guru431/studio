@@ -19,6 +19,7 @@ from asyncio.subprocess import DEVNULL, PIPE
 from pathlib import Path
 
 import state
+import media_spool
 
 FFMPEG = "ffmpeg"
 TIMEOUT_SEC = 900
@@ -57,7 +58,11 @@ async def _run(argv: list[str]) -> bytes:
     try:
         out, _err = await asyncio.wait_for(proc.communicate(), TIMEOUT_SEC)
     except BaseException as e:                   # таймаут, отмена задания, остановка службы
-        proc.kill()
+        if proc.returncode is None:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
         await proc.wait()
         if isinstance(e, TimeoutError):
             log.warning("звук: %s дольше %d с", argv[0], TIMEOUT_SEC)
@@ -80,11 +85,51 @@ def clean_tmp() -> None:
     folder.mkdir(parents=True, exist_ok=True)
     for f in folder.iterdir():
         f.unlink(missing_ok=True)
+    if (root := media_spool.root()) is not None:
+        import audio_worker
+        audio_worker.clear(root)
+
+
+async def _operate(operation, sources, destination=None, **options):
+    if (root := media_spool.root()) is not None:
+        import audio_worker
+        return await audio_worker.request(root, operation, sources, destination, options)
+    return await transcode(operation, sources, destination, **options)
+
+
+async def transcode(operation, sources, destination, *, start=None, length=None, runner=_run):
+    """Build the same fixed FFmpeg commands in the isolated worker and on the systemd profile."""
+    if operation == "probe":
+        return await runner([*BASE, *INPUT, str(sources[0]), "-vn", "-f", "null", "-progress", "pipe:1", "-nostats", "-"])
+    if operation == "concat":
+        listing = destination.with_suffix(".txt")
+        text = "".join("file '{}'\n".format(str(p).replace("'", "'\\''")) for p in sources)
+        try:
+            await file_io(listing.write_text, text, "utf-8")
+            return await runner([*BASE, "-protocol_whitelist", "file", "-format_whitelist", "concat,mp3",
+                                 "-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy", str(destination)])
+        finally:
+            await remove_temp(listing)
+    argv = [*BASE]
+    if start is not None:
+        argv += ["-ss", f"{start:.3f}"]
+    if operation == "cut":
+        argv += ["-t", f"{length:.3f}"]
+    for source in sources:
+        argv += [*INPUT, str(source)]
+    if operation == "join":
+        joined = "".join(f"[{i}:a]" for i in range(len(sources))) + f"concat=n={len(sources)}:v=0:a=1[a]"
+        argv += ["-filter_complex", joined, "-map", "[a]", "-ac", "1", "-c:a", "libmp3lame", "-q:a", "4"]
+    elif operation == "wav":
+        argv += [*WAV, "-t", f"{length:.3f}"]
+    else:
+        argv += COMPRESS
+    return await runner([*argv, str(destination)])
 
 
 async def probe(path: Path) -> float:
     """Длительность, с: запись декодируется в никуда, время — из отчёта `-progress`."""
-    out = await _run([*BASE, *INPUT, str(path), "-vn", "-f", "null", "-progress", "pipe:1", "-nostats", "-"])
+    out = await _operate("probe", [path])
     times = [line.split("=", 1)[1] for line in out.decode("ascii", "replace").splitlines()
              if line.startswith("out_time_us=")]
     try:
@@ -97,29 +142,24 @@ async def probe(path: Path) -> float:
 
 
 async def compress(src: Path, dst: Path) -> None:
-    await _run([*BASE, *INPUT, str(src), *COMPRESS, str(dst)])
+    await _operate("compress", [src], dst)
 
 
 async def cut(src: Path, start: float, length: float, dst: Path) -> None:
     """Часть записи с `start` длиной `length`, с — сжатая, как `compress` (длинная «Расшифровка» частями).
     `src` — уже итог `compress` (CBR mp3): поиск в нём точный, в webm без индекса и VBR mp3 — приблизительный."""
-    await _run([*BASE, "-ss", f"{start:.3f}", "-t", f"{length:.3f}", *INPUT, str(src), *COMPRESS, str(dst)])
+    await _operate("cut", [src], dst, start=start, length=length)
 
 
 async def to_wav(src: Path, dst: Path, *, max_sec: float, start: float = 0) -> float:
     """Образец голоса: WAV PCM 16 бит моно 24 кГц, от start и не длиннее max_sec."""
-    seek = ["-ss", f"{start:.3f}"] if start else []
-    await _run([*BASE, *seek, *INPUT, str(src), *WAV, "-t", f"{max_sec:.3f}", str(dst)])
+    await _operate("wav", [src], dst, start=start or None, length=max_sec)
     return await probe(dst)
 
 
 async def mp3_of(parts: list[Path], dst: Path) -> None:
     """Части (WAV или mp3) по порядку — один mp3."""
-    argv = [*BASE]
-    for part in parts:
-        argv += [*INPUT, str(part)]
-    joined = "".join(f"[{i}:a]" for i in range(len(parts))) + f"concat=n={len(parts)}:v=0:a=1[a]"
-    await _run([*argv, "-filter_complex", joined, "-map", "[a]", "-ac", "1", "-c:a", "libmp3lame", "-q:a", "4", str(dst)])
+    await _operate("join", parts, dst)
 
 
 def mp3_format(path: Path) -> "tuple | None":
@@ -149,15 +189,7 @@ async def join_mp3(parts: list[Path], dst: Path) -> None:
     if len(formats) != 1 or None in formats:
         await mp3_of(parts, dst)
         return
-    listing = dst.with_suffix(".txt")
-    text = "".join("file '{}'\n".format(str(p).replace("'", "'\\''")) for p in parts)
-    try:
-        await file_io(listing.write_text, text, "utf-8")
-        # Only this list is generated by Studio. Its child inputs still have to be MP3 files.
-        await _run([*BASE, "-protocol_whitelist", "file", "-format_whitelist", "concat,mp3",
-                    "-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy", str(dst)])
-    finally:
-        await remove_temp(listing)
+    await _operate("concat", parts, dst)
 
 
 async def file_io(fn, *args):

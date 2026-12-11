@@ -7,7 +7,7 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 102
+VERSION = 103
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
 
@@ -1390,6 +1390,17 @@ PASSKEY_LOGIN_101 = "ALTER TABLE passkeys ADD COLUMN login_rp_id TEXT;"
 SCHEMA += PASSKEY_LOGIN_101
 MIRROR_REVIEW_102 = "ALTER TABLE mirror_copies ADD COLUMN review_after_turn INTEGER NOT NULL DEFAULT 0 CHECK(review_after_turn IN (0,1));"
 SCHEMA += MIRROR_REVIEW_102
+PROJECT_FILE_SEARCH_103 = """
+ALTER TABLE chat_projects ADD COLUMN file_search INTEGER NOT NULL DEFAULT 0 CHECK(file_search IN (0,1));
+ALTER TABLE users ADD COLUMN chat_token_budget INTEGER NOT NULL DEFAULT 0 CHECK(chat_token_budget >= 0);
+ALTER TABLE mirror_copies ADD COLUMN file_revisions BLOB;
+ALTER TABLE mirror_groups ADD COLUMN exclude_patterns BLOB;
+CREATE VIRTUAL TABLE project_file_fts USING fts5(text, tokenize='unicode61 remove_diacritics 2');
+CREATE TRIGGER project_file_fts_delete AFTER DELETE ON chat_project_files BEGIN
+    DELETE FROM project_file_fts WHERE rowid = old.rowid;
+END;
+"""
+SCHEMA += PROJECT_FILE_SEARCH_103
 
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
@@ -1572,6 +1583,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     100: MCP_CATALOG_REVIEW_100,
     101: PASSKEY_LOGIN_101,
     102: MIRROR_REVIEW_102,
+    103: PROJECT_FILE_SEARCH_103,
 }
 
 

@@ -44,8 +44,13 @@ def test_mirror_dialog_selects_destination_and_shows_diff(browser, live, compute
     try:
         result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go(name),
             ("wait", "document.querySelector('#code-project-mirror')?.hidden === false"),
-            ("eval", "order", "document.querySelector('#code-project-mirror').previousElementSibling.textContent"
-                              " + '/' + document.querySelector('#code-project-mirror').nextElementSibling.textContent"),
+            ("eval", "order", """(() => {
+                const git = document.querySelector('#code-repo-status');
+                const mirror = document.querySelector('#code-project-mirror');
+                const access = document.querySelector('#code-project-access');
+                return [git, mirror].every((item, i) =>
+                  !!(item.compareDocumentPosition([mirror, access][i]) & Node.DOCUMENT_POSITION_FOLLOWING));
+            })()"""),
             ("eval", "before", f"[document.querySelector('{COUNT}').hidden,"
                                " document.querySelector('#code-project-mirror').hasAttribute('aria-label')]"),
             ("click", "#code-project-mirror"),
@@ -100,7 +105,7 @@ def test_mirror_dialog_selects_destination_and_shows_diff(browser, live, compute
         right.stop()
     assert not result.get("failed"), result
     values = result["values"]
-    assert values["order"] == "Git/Доступ"
+    assert values["order"] is True
     assert values["before"] == [True, False]
     assert values["adding"] == [False, True, True]
     assert values["pin"] == ["text", False, "disc", "off"]
