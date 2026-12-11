@@ -1,3 +1,3 @@
 """Мост studio-agent: локальные Claude Code, Codex, OpenCode и DeepSeek Harness владельца для студии."""
 
-VERSION = "0.53.4"
+VERSION = "0.54.0"
