@@ -78,6 +78,7 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
     original_text = '.manual-cleaner-pair:first-child [data-column=original]'
     last_cleaned = '.manual-cleaner-pair:last-child [data-column=cleaned]'
     restored_text = '.manual-cleaner-answer .manual-cleaner-text'
+    email_marks = 'mark[data-type="EMAIL"]'
     edit = '#cleaner-edit-dialog'
     reply = "Ответ для <EMAIL_1> и <EMAIL_2>\n" + "Строка ответа\n" * 12
     result = browser.drive(live.url + "/#/cleaner", [*signin(login), ("wait", READY), *setup,
@@ -114,11 +115,15 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
         ("eval", "fullyVisible", f"(() => {{const pre = document.querySelector('{restored_text}');"
                                 "return pre.clientHeight >= pre.scrollHeight && pre.clientHeight > 180;})()"),
         ("eval", "raw", f"document.querySelector('{last_cleaned} .manual-cleaner-text').textContent"),
+        ("eval", "restoredMarks", f"Array.from(document.querySelectorAll('{restored_text} {email_marks}'), node => node.textContent)"),
+        ("eval", "rawMarks", f"Array.from(document.querySelectorAll('{last_cleaned} {email_marks}'), node => node.textContent)"),
         ("eval", "divider", "getComputedStyle(document.querySelector('.manual-cleaner-pair:last-child')).borderTopWidth"),
         ("eval", "continue", "document.querySelector('#cleaner-manual-prompt')?.disabled === false"),
         ("click", ".manual-cleaner-answer .row .btn:first-child"),
         set_value("#cleaner-edit-text", "Ответ уточнён"), ("click", edit + " .btn-accent"),
         ("wait", f"document.querySelector('{restored_text}')?.textContent === 'Ответ уточнён'"),
+        ("eval", "editedMarks", f"[document.querySelectorAll('{restored_text} mark').length,"
+                                f" document.querySelectorAll('{last_cleaned} {email_marks}').length]"),
         ("click", original_text + " .row .btn:first-child"),
         set_value("#cleaner-edit-text", "Адрес test@example.org"), ("click", edit + " .btn-accent"),
         ("wait", "document.querySelector('.manual-cleaner-sanitized')?.textContent === 'Адрес <EMAIL_1>'"),
@@ -137,6 +142,7 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
         set_value("#cleaner-manual-reply", "Следующий ответ для <EMAIL_2>"),
         ("click", "#cleaner-manual-reply-form button[type=submit]"),
         ("wait", f"[...document.querySelectorAll('{restored_text}')].at(-1)?.textContent === 'Следующий ответ для backup@example.org'"),
+        ("eval", "laterMarks", f"Array.from(document.querySelectorAll('{restored_text} {email_marks}'), node => node.textContent)"),
         *drawer, ("wait", "document.querySelector('.manual-cleaner-list [aria-current=page]')"),
         ("click", "#cleaner-manual-settings"),
         ("wait", "document.querySelector('#cleaner-settings-dialog[open]')"),
@@ -155,6 +161,9 @@ def test_manual_cleaner_copy_and_restore_across_reload(browser, live, cleaner_se
     assert "<EMAIL_1>" in values["preview"] and "test@example.org" not in values["preview"]
     assert values["restored"] == reply.replace("<EMAIL_1>", "test@example.org").replace("<EMAIL_2>", "backup@example.org")
     assert values["raw"] == reply
+    assert values["restoredMarks"] == ["test@example.org", "backup@example.org"]
+    assert values["rawMarks"] == ["<EMAIL_1>", "<EMAIL_2>"]
+    assert values["editedMarks"] == [0, 2] and values["laterMarks"] == values["restoredMarks"]
     assert values["native"] == "Почта <EMAIL_1>" and values["nativeWritable"]
     assert values["openCleaner"] == f"{url}/chats/{native_id}"
     assert not problems(result), problems(result)

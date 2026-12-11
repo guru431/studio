@@ -15,19 +15,29 @@ export function unmount() {
   stop = null;
 }
 
-function source(item, selectFragment) {
-  const text = el('pre', { class: 'manual-cleaner-source' });
-  const letters = Array.from(item.text);
+function markedText(value, marks, className = 'manual-cleaner-text', makeMark = (mark, fragment) =>
+  el('mark', { class: 'manual-cleaner-mark', 'data-type': mark.type, 'data-kind': mark.kind,
+    title: mark.kind ? message(mark.title) : mark.title }, fragment)) {
+  const attrs = { class: className };
+  if (!marks?.length) return el('pre', attrs, value);
+  const text = el('pre', attrs);
+  const letters = Array.from(value);
   let start = 0;
-  for (const mark of item.replacements) {
+  for (const mark of marks) {
+    if (mark.start < start || mark.end <= mark.start || mark.end > letters.length) continue;
     text.append(letters.slice(start, mark.start).join(''));
     const fragment = letters.slice(mark.start, mark.end).join('');
-    text.append(button(fragment, { class: 'manual-cleaner-mark', 'data-type': mark.type, title: mark.replacement },
-      () => selectFragment(item.id, fragment)));
+    text.append(makeMark(mark, fragment));
     start = mark.end;
   }
   text.append(letters.slice(start).join(''));
   return text;
+}
+
+function source(item, selectFragment) {
+  return markedText(item.text, item.replacements, 'manual-cleaner-source', (mark, fragment) =>
+    button(fragment, { class: 'manual-cleaner-mark', 'data-type': mark.type, title: mark.replacement },
+      () => selectFragment(item.id, fragment)));
 }
 
 function editor(id, label, value, rows = 5) {
@@ -444,8 +454,6 @@ export function mount(host, ctx) {
     if (item.status === 'failed') return el('p', { class: 'error' }, message(item.error) || tr("Очистка не выполнена"));
     if (item.blocked) return el('p', { class: 'error' }, tr("Выдача очищенного текста заблокирована."));
     if (typeof item.sanitized !== 'string') return null;
-    const text = el('pre', { class: 'manual-cleaner-text manual-cleaner-sanitized' });
-    const letters = Array.from(item.sanitized);
     // Cleaner sends types at original offsets and marks at redacted offsets (both in code points).
     const types = new Map();
     let shift = 0;
@@ -453,15 +461,8 @@ export function mount(host, ctx) {
       types.set(mark.start + shift, mark.type);
       shift += Array.from(mark.replacement).length - (mark.end - mark.start);
     }
-    let start = 0;
-    for (const mark of item.marks || []) {
-      text.append(letters.slice(start, mark.start).join(''),
-        el('mark', { class: 'manual-cleaner-mark', 'data-type': types.get(mark.start), title: mark.title },
-          letters.slice(mark.start, mark.end).join('')));
-      start = mark.end;
-    }
-    text.append(letters.slice(start).join(''));
-    return text;
+    const marks = (item.marks || []).map((mark) => ({ ...mark, type: types.get(mark.start) }));
+    return markedText(item.sanitized, marks, 'manual-cleaner-text manual-cleaner-sanitized');
   }
 
   function pair(item, rules) {
@@ -469,14 +470,14 @@ export function mount(host, ctx) {
     let right;
     if (item.role === 'assistant') {
       const label = tr("Восстановленный ответ");
-      const restored = el('pre', { class: 'manual-cleaner-text' }, item.text);
+      const restored = markedText(item.text, item.marks);
       const answer = el('div', { class: 'manual-cleaner-answer' }, restored,
         item.unknown ? el('p', { class: 'muted small' }, tr("Неизвестных меток: {0}", item.unknown)) : null,
         el('div', { class: 'row' }, editText(item, label), copyText(item.text, restored)));
       const status = WORKING.has(item.status) || item.status === 'failed';
       left = cell(label, status ? cleanedText(item) : answer);
       if (!status && typeof item.raw === 'string') {
-        const raw = el('pre', { class: 'manual-cleaner-text' }, item.raw);
+        const raw = markedText(item.raw, item.raw_marks);
         right = cell(tr("Ответ внешней модели"), raw, el('div', { class: 'row' },
           editText(item, label), copyText(item.raw, raw)));
       }
