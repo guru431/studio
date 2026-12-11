@@ -94,6 +94,7 @@ class FakeMachine:
         self.deepseek_usage = False
         self.antigravity = self.pi = None
         self.antigravity_models = self.pi_models = False
+        self.antigravity_usage = False
         self.images = True
         self.history_images = False
         self.chat_state = True
@@ -176,7 +177,7 @@ class FakeMachine:
                                            "completions", "visualization_scope", "visualization_images", "agent_update_cancel", "large_attachments", "project_create", "codex_models",
                                            "software_update_all", "software_installations", "git_compare", "deepseek_models", "deepseek_usage", "file_upload", "file_search",
                                            "self_check", "agent_log", "answer_takeover", "chat_manage", "open_asks",
-                                           "claude_models", "antigravity_models", "pi_models", "chat_search_all", "skills")
+                                           "claude_models", "antigravity_models", "pi_models", "antigravity_usage", "chat_search_all", "skills")
                    if getattr(self, name)},
                 **({"limits": self.limits} if self.limits is not None else {}),
                 "defaults": {"model": "opus", "effort": "high", "access": "auto"},

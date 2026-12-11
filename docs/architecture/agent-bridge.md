@@ -213,6 +213,7 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
 | 0.54.0 | `hello.mirror_file_revisions` — ревизии файлов в манифесте назначения и квитанции записи. `hello.mirror_exclude_patterns` — шаблоны исключений в запросах сверки и применения. | [Зеркала](agents-workspace.md) |
 | 0.55.0 | `hello.antigravity`, `hello.pi` — каталоги моделей и усилий. `antigravity_models`, `pi_models` — обновление каталогов через просьбу `models`. Antigravity использует `agy acp`, Pi — `pi --mode rpc`. | [Установка помощников](../../agent/README.md) |
 | 0.56.0 | `software_versions` и `software_update` поддерживают Antigravity и Pi. IDE отмечена как отдельная установка Antigravity. Штатное обновление CLI и Pi использует выбранную установку. | §21 |
+| 0.57.0 | `hello.antigravity_usage` и просьба `usage` с `engine: antigravity` передают остатки и сроки сброса по группам моделей из `agy usage --json`. Лимиты доступны владельцу с открытой PIN-сессией. | §9 |
 
 ### `hello` по платформам
 

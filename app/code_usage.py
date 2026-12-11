@@ -73,7 +73,7 @@ class UsageBalance(BaseModel):
 
 
 class Usage(BaseModel):
-    engine: Literal["claude", "codex", "opencode", "deepseek"]
+    engine: Literal["claude", "codex", "opencode", "deepseek", "antigravity"]
     available: bool
     source: str = Field(max_length=200)
     checked_at: float = Field(ge=0, allow_inf_nan=False)
@@ -92,6 +92,7 @@ LINKS = {
     "opencode": [{"label": "Провайдеры OpenCode", "url": "https://opencode.ai/docs/providers/"}],
     "deepseek": [{"label": "Баланс DeepSeek", "url": "https://platform.deepseek.com/usage"},
                  {"label": "Пополнить DeepSeek", "url": "https://platform.deepseek.com/top_up"}],
+    "antigravity": [],
 }
 #: помощник → id модели, для которой мост считает лимиты, и признак такого моста в `hello`
 MODELS = {"opencode": (bridge.OPENCODE_MODEL_ID, "opencode_usage"), "deepseek": (bridge.DEEPSEEK_MODEL_ID, "deepseek_usage")}
@@ -132,6 +133,8 @@ async def usage(aid: int, request: Request, engine: str = "claude", refresh: boo
     link = bridge.LINKS.get(aid)
     if link is not None and not link.hello.get("subscription_usage"):
         raise claude_code._refuse(409, "unsupported", "обновите мост для просмотра лимитов")
+    if engine == "antigravity" and link is not None and not link.hello.get("antigravity_usage"):
+        raise claude_code._refuse(409, "unsupported", "обновите мост для просмотра лимитов Antigravity")
     if engine != "claude":
         claude_code.require_engine(aid, engine)
     extra = {"model": model} if model and link is not None and link.hello.get(MODELS[engine][1]) else {}

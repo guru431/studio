@@ -289,10 +289,11 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     messages: () => feed.querySelectorAll('.code-msg').length, onCache: metrics.cache });
   const contextBox = context.button;
   let effectiveModel = '';
-  const usage = usageView(host, { aid, engine, supported: agent?.subscription_usage && !NATIVE_ACCESS_ONLY.has(engine), shared: !!agent?.shared,
+  const canReadUsage = engine !== 'pi' && (engine !== 'antigravity' || agent?.antigravity_usage);
+  const usage = usageView(host, { aid, engine, supported: agent?.subscription_usage && canReadUsage, shared: !!agent?.shared,
     canReset: engine === 'claude' ? agent?.claude_usage_reset : agent?.usage_reset,
     model: () => model.value || effectiveModel || catalog?.defaults?.model || '' });
-  if (NATIVE_ACCESS_ONLY.has(engine)) usage.button.hidden = true;
+  if (!canReadUsage) usage.button.hidden = true;
   const changedFiles = changesView(host, { openFile: (path) => {
     const relative = projectFilePath(path, agent, project);
     if (relative) openFile(relative);

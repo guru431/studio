@@ -33,6 +33,7 @@ LINKS = {
     "codex": [{"label": "Использование Codex", "url": "https://chatgpt.com/codex/settings/usage"}],
     "opencode": [{"label": "Провайдеры OpenCode", "url": "https://opencode.ai/docs/providers/"}],
     "deepseek": [],  # ссылки для страницы ставит студия (`code_usage.LINKS`)
+    "antigravity": [],
 }
 
 
@@ -439,6 +440,8 @@ class UsageCache:
         if engine == "codex":
             raw = await backend.subscription_usage(root)
             return codex_usage(raw, now)
+        if engine == "antigravity":
+            return await backend.subscription_usage(root, now)
         if engine == "deepseek":
             from . import deepseek_usage
             catalog, bases = getattr(backend, "catalog", None), getattr(backend, "base_urls", None)

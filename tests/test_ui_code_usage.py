@@ -12,6 +12,39 @@ from test_ui_project_access import context, signed
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
 
 
+def test_antigravity_quota_shows_both_groups_and_lowest_weekly_remaining(focus_browser, live):
+    login = f"antigravity-quota-{focus_browser.browser_type.name}"
+    live.add_user(login)
+    machine = code_free_machine({CODE_CHAT_A: {**code_session("Лимиты Antigravity"), "engine": "antigravity"}})
+    machine.antigravity = CATALOG
+    machine.subscription_usage = machine.antigravity_usage = True
+    machine.usage_data = {"engine": "antigravity", "available": True, "source": "Antigravity CLI",
+        "checked_at": 1800000000, "cache_ttl": 60, "windows": [
+            {"id": "gemini-weekly", "label": "Gemini Models · Неделя", "available": True,
+             "used_percent": 20, "remaining_percent": 80, "window_minutes": 10080},
+            {"id": "3p-weekly", "label": "Claude and GPT models · Неделя", "available": True,
+             "used_percent": 60, "remaining_percent": 40, "window_minutes": 10080},
+            {"id": "gemini-5h", "label": "Gemini Models · 5 часов", "available": True,
+             "used_percent": 15, "remaining_percent": 85, "window_minutes": 300}],
+        "statistics": {"available": False, "source": "Antigravity CLI", "summary": {}, "daily": []}}
+    aid, channel = code_online(live, login, machine)
+    try:
+        with context(focus_browser, live, signed(live, login), 320) as ctx:
+            page = ctx.new_page()
+            page.set_default_timeout(10000)
+            page.goto(live.url + f"/#/code/{aid}/{pid('alpha')}/{CODE_CHAT_A}")
+            pw.expect(page.locator("#code-chat")).to_have_attribute("data-loaded", "1", timeout=20000)
+            page.locator("#code-usage").click()
+            dialog = page.locator("#code-usage-dialog")
+            pw.expect(page.locator("#code-usage-remaining")).to_have_text("40%")
+            pw.expect(dialog.locator('[data-window="gemini-weekly"]')).to_contain_text("Осталось 80%")
+            pw.expect(dialog.locator('[data-window="3p-weekly"]')).to_contain_text("Осталось 40%")
+            pw.expect(dialog.locator('[data-window="gemini-5h"]')).to_contain_text("Осталось 85%")
+            pw.expect(dialog.locator("#code-usage-reset")).to_be_hidden()
+    finally:
+        channel.stop()
+
+
 @pytest.mark.parametrize("width", [320, 1280])
 def test_claude_fable_usage_and_reset_confirmation(focus_browser, live, width):
     login = f"claude-resets-{focus_browser.browser_type.name}-{width}"
