@@ -79,6 +79,7 @@ minor для возможностей, major для несовместимых �
   Поиск обращается к Exa или DDGS, получение страниц — к публичным HTTP(S)-адресам после проверки IP, YouTube —
   через yt-dlp. Web Push использует `push.HOSTS`. Отдельные адреса настраивает администратор для SMTP и LDAP,
   а также для брокера «Медиа» и фоновых медиа-сервисов — [выкладка Docker](docs/architecture/deploy-docker.md).
+  Выгрузка «Медиа» на Яндекс Диск обращается к фиксированному `https://webdav.yandex.ru` — [Медиа](docs/architecture/media.md).
   Подключение через Cleaner (`cleaner_route.routes`: переключатель «Через Cleaner» или принудительный режим) — не
   исключение: сервер ходит только к Cleaner (его адрес — в списке), а данные доходят до провайдера, которого в списке
   нет, через Cleaner и его проверки (только публичные https-адреса, соединение с проверенным адресом). Частные
@@ -141,7 +142,7 @@ minor для возможностей, major для несовместимых �
 | История и файлы чата | `chat_handoff` (исходные фрагменты при сжатии), `chat_tables` (суммы по видимым таблицам), `chat_file_labels` (имена файлов из ответа модели) | [chat](docs/architecture/chat.md) |
 | Ссылки и экспорт | `chat_shares`, `chat_exports`, `chat_export_selection`, `my_files` («Мои файлы» на серверах MCP, личная ссылка на файл на сутки и анонимный `/f`) | [sharing-export](docs/architecture/sharing-export.md), [mcp-contracts](docs/architecture/mcp-contracts.md) |
 | Фото, видео, файлы | `images`, `image_upload`, `videos`, `forms`, `chains`, `presets`, `media`, `takeout`, `history`, `trash` (корзина истории) | [media](docs/architecture/media.md) |
-| Медиа | `media_workbench` (HTTP), `media_options` (параметры форм), `media_spool` (очередь и результаты), `media_worker` (запуск утилит), `media_sandbox` (доступ к файлам), `media_broker` (исходящая сеть), `public_address` (проверка IP для посредника и подключений); страница — `media-workbench.js` | [deploy-docker](docs/architecture/deploy-docker.md#обработка-медиа) |
+| Медиа | `media_workbench` (HTTP), `media_options` (параметры форм), `media_spool` (очередь и результаты), `media_worker` (запуск утилит), `media_sandbox` (доступ к файлам), `media_broker` (исходящая сеть), `public_address` (проверка IP для посредника и подключений), `yandex_disk` (личные настройки и выгрузка); страница — `media-workbench.js` | [media](docs/architecture/media.md), [deploy-docker](docs/architecture/deploy-docker.md#обработка-медиа) |
 | Речь (раздел «Озвучка», «Расшифровка», голосовой ввод) | `speech`, `audio`, `audio_worker`, `dictation`, `transcripts`, `voices`, `speeches`, `exports` | [speech](docs/architecture/speech.md) |
 | Сканы и перевод | `ocr`, `ocr_render`, `ocr_quality` (проверки текста и сверка страниц), `ocr_pdf` («PDF со слоем»), `translate`, `translate_text`, `translate_spot` | [ocr-translate](docs/architecture/ocr-translate.md) |
 | Поиск, задания, уведомления | `search`, `jobs`, `card` (очередь карты шлюза), `push`, `ntfy` | [search](docs/architecture/search.md), [notifications](docs/architecture/notifications.md) |
@@ -292,6 +293,7 @@ ffmpeg и yt-dlp внутри образа. `web` работает от uid/gid 
 | 101 | `passkeys.login_rp_id` — ключ подтверждения входа и домен регистрации. | Прежний код принимает второй фактор приложением или резервным кодом TOTP. | Ключи и настройки сохраняются. |
 | 102 | `mirror_copies.review_after_turn` — сверка зеркала после хода с ручным подтверждением. | Прежний код пропускает такие копии, у них `auto=0`. | Режим сохранится до возврата вперёд. |
 | 103 | Полнотекстовый индекс файлов проектов, `users.chat_token_budget`, шаблоны и ревизии файлов зеркал. | Прежний код ищет по именам, токены показывает без бюджета. | Индекс и настройки сохраняются. Зеркала с шаблонами защищены от передачи старым сервером. |
+| 104 | Личные зашифрованные учётки Яндекс Диска и группа доступа «Яндекс диск». | В старом интерфейсе группа остаётся доступна администратору. Выгрузка появится при возврате на новый код. | Учётки и членство сохраняются. |
 
 Новый код строки незнакомых разделов не видит (`connections._from_row`, `search.KNOWN`) — откат со следующего нового
 раздела не даст 422 правки подключения и 500 поиска.

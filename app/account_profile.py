@@ -16,9 +16,11 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, StrictInt, StringConstraints, field_validator
 
+import access
 import auth
 import cleaner_client
 import cleaner_route
+import db
 import history
 import lock_policy
 import media
@@ -121,6 +123,7 @@ def _me(request: Request) -> dict:
     model_source_order = views.pop("model_source_order", [])
     return {"id": row["id"], "recording_owner": recording_owner, "login": row["login"], "name": row["name"], "is_admin": bool(row["is_admin"]),
             "managed_https": bool(row["is_admin"] and state.CFG.managed_https),
+            "yandex_disk": access.in_group(uid, db.YANDEX_DISK_GROUP),
             "email": row["email"], "email_codes": bool(row["email_codes"]),
             # приложение-аутентификатор: on | off | reenter (ключ сервера сменился), резервных кодов осталось
             "totp": totp.status(uid), "totp_backup_left": totp.backup_left(uid),

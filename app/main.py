@@ -104,6 +104,7 @@ import trash
 import videos
 import voices
 import workspace
+import yandex_disk
 
 log = logging.getLogger("studio")
 
@@ -242,6 +243,7 @@ app.include_router(sections.router)
 app.include_router(admin.router)
 app.include_router(media.router)
 app.include_router(media_workbench.router)
+app.include_router(yandex_disk.router)
 app.include_router(presets.router)          # раньше images: /api/images/presets — не id картинки
 app.include_router(images.router)
 app.include_router(videos.router)

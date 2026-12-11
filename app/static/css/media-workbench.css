@@ -55,6 +55,9 @@
   border-radius: var(--r-control);
 }
 .media-layout .btn { white-space: normal; }
+.disk-folders { display: grid; gap: var(--space-2); }
+.disk-folders > .btn { justify-content: flex-start; text-align: start; }
+.disk-folders > .btn, .disk-path, #media-yandex-disk [role="status"] { overflow-wrap: anywhere; }
 .media-layout :is(input:not([type="checkbox"], .sr), select) {
   min-width: 0;
   width: 100%;

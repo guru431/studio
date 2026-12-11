@@ -68,6 +68,7 @@ import { cleanerAccessBlock } from './cleaner-access.js';
 import { SPEECH_LANGUAGES, dictationLanguage, setDictationLanguage } from './mic.js';
 import { NAVIGATION, NAMES, SECTIONS as RAIL_SECTIONS, navigationId, sectionName, sectionPairs } from './sections-meta.js';
 import { sectionTabs } from './section-tabs.js';
+import { diskSettingsBlock } from './yandex-disk.js';
 
 export { modelLabel };     // подписи моделей — models.js; разделы берут их отсюда
 
@@ -1963,7 +1964,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     }
     if (shown === 'data') {
       const storage = storageBlock(host);
-      group('data', storage.el, wipeBlock(host, storage.reload), deleteAccountBlock(host));
+      group('data', ...(me?.yandex_disk ? [diskSettingsBlock()] : []), storage.el, wipeBlock(host, storage.reload), deleteAccountBlock(host));
       return;
     }
     const s = sectionOf(shown);

@@ -1563,6 +1563,15 @@ def test_apache_allows_large_project_uploads_on_the_upload_route():
     assert limit >= chat_project_files.UPLOAD_MAX > (500 << 20)
 
 
+def test_yandex_disk_upload_fits_through_the_proxy():
+    import yandex_disk
+    path = yandex_disk.MEDIA + "/upload"
+    route = re.escape(f"^{path}$")
+    block = re.search(rf'<LocationMatch "{route}">\s+LimitRequestBody (\d+)', uncommented(VHOST))
+    assert block and int(block[1]) == yandex_disk.UPLOAD_MAX
+    assert _route_timeout(path) > yandex_disk.UPLOAD_SEC + 45
+
+
 def test_apache_lets_dialog_media_through_only_on_its_route():
     """Звук и видео диалога для MCP (`POST /api/chats/<id>/media`) — до mcp_files.MEDIA_MAX телом запроса: свой
     LocationMatch, общий предел меньше; nginx контейнера пропускает не меньше."""

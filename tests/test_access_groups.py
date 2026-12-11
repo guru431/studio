@@ -551,6 +551,7 @@ def test_groups_api_roundtrip(studio):
     admin = make_user(studio, "admin", is_admin=True)
     member, other = make_user(studio, "member"), make_user(studio, "other")
     signin(studio, "admin")
+    initial = studio.c.get(f"{ADMIN}/groups").json()["items"]
     created = studio.c.post(f"{ADMIN}/groups", json={"name": " Медиа "})
     assert created.status_code == 201 and created.json()["name"] == "Медиа"
     gid = created.json()["id"]
@@ -559,11 +560,11 @@ def test_groups_api_roundtrip(studio):
     assert studio.c.patch(f"{ADMIN}/groups/{gid}", json={"name": "Media"}).json()["name"] == "Media"
     put = studio.c.put(f"{ADMIN}/groups/{gid}/members", json={"user_ids": [other, member, member]})
     assert put.status_code == 200 and put.json()["members"] == sorted([member, other])
-    assert studio.c.get(f"{ADMIN}/groups").json() == {"items": [{"id": gid, "name": "Media", "members": sorted([member, other])}]}
+    assert studio.c.get(f"{ADMIN}/groups").json() == {"items": [{"id": gid, "name": "Media", "members": sorted([member, other])}, *initial]}
     users = {u["id"]: u["groups"] for u in studio.c.get(f"{ADMIN}/users").json()["items"]}
     assert users[member] == [gid] and users[other] == [gid] and users[admin] == []
     assert studio.c.delete(f"{ADMIN}/groups/{gid}").status_code == 204
-    assert studio.c.get(f"{ADMIN}/groups").json() == {"items": []}
+    assert studio.c.get(f"{ADMIN}/groups").json() == {"items": initial}
     for method, path, body in (("PATCH", f"{ADMIN}/groups/{gid}", {"name": "x"}), ("DELETE", f"{ADMIN}/groups/{gid}", None),
                                ("PUT", f"{ADMIN}/groups/{gid}/members", {"user_ids": []})):
         assert studio.c.request(method, path, json=body).status_code == 404
@@ -618,6 +619,7 @@ def test_access_api_admin_only(studio):
     make_user(studio, "member")
     sid = shared_tools(studio)
     cid = state.DB.execute("SELECT id FROM connections WHERE user_id IS NULL").fetchone()[0]
+    initial = access.groups()
     gid = access.create_group("Media")["id"]
     signin(studio, "member")
     for method, path, body in (
@@ -629,7 +631,7 @@ def test_access_api_admin_only(studio):
             ("GET", f"{ADMIN}/shared/mcp/{sid}/access", None),
             ("PUT", f"{ADMIN}/shared/mcp/{sid}/access", {"groups": None, "tools": {}})):
         assert studio.c.request(method, path, json=body).status_code == 403, (method, path)
-    assert access.groups() == [{"id": gid, "name": "Media", "members": []}]
+    assert access.groups() == [{"id": gid, "name": "Media", "members": []}, *initial]
 
 
 def test_admin_access_log_has_no_names(studio, caplog):

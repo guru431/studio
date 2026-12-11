@@ -74,6 +74,7 @@ _ENCRYPTED_COLUMNS = (
     ("smtp", "настройки SMTP", (("settings", "value", "key = 'smtp'"),)),
     ("ldap", "настройки LDAP", (("settings", "value", "key = 'ldap'"),)),
     ("mcp", "настройки MCP", (("mcp_servers", "secret_enc"),)),
+    ("yandex_disk", "учётки Яндекс Диска", (("yandex_disk_accounts", "secret_enc"),)),
     ("memory", "личная память чата", (("user_memory", "text_enc"),)),
     ("totp", "секреты TOTP", (("users", "totp_secret", "length(totp_secret) > 0"),)),
     ("project_memory", "память проектов", (("chat_project_memory", "text_enc", "length(text_enc) > 0"),)),
