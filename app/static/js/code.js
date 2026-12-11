@@ -697,7 +697,7 @@ function sessions(mine, p, status) {
     picked: (chat, row) => { if (row) p.info.set(chat, row); toChat(p, chat); },
     contentSearch: !!p.chatSearch,
     starts: !p.readonly, readonly: !!p.readonly,
-    worktrees: !!p.worktrees, chatManage: !!p.chatManage,
+    worktrees: !!p.worktrees, chatManage: !!p.chatManage, agent: p,
     worktreeOpened: async () => { lists.delete(String(p.aid)); await panel.select(p.aid); },
     created: (chat, engine) => created(p, chat, engine), claude: p.claude, codex: !!p.codex, opencode: !!p.opencode,
     deepseek: !!p.deepseek, antigravity: !!p.antigravity, pi: !!p.pi,

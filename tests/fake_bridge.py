@@ -133,6 +133,7 @@ class FakeMachine:
         self.chat_search_all = False             # поиск по чатам всех проектов одной просьбой (мост 0.47.0)
         self.queue_edit = False
         self.chat_fork = False
+        self.mcp = False
         self.subagents = False
         self.worktrees = False
         self.project_create = False
@@ -177,7 +178,7 @@ class FakeMachine:
                                            "completions", "visualization_scope", "visualization_images", "agent_update_cancel", "large_attachments", "project_create", "codex_models",
                                            "software_update_all", "software_installations", "git_compare", "deepseek_models", "deepseek_usage", "file_upload", "file_search",
                                            "self_check", "agent_log", "answer_takeover", "chat_manage", "open_asks",
-                                           "claude_models", "antigravity_models", "pi_models", "antigravity_usage", "chat_search_all", "skills")
+                                           "claude_models", "antigravity_models", "pi_models", "antigravity_usage", "chat_search_all", "skills", "mcp")
                    if getattr(self, name)},
                 **({"limits": self.limits} if self.limits is not None else {}),
                 "defaults": {"model": "opus", "effort": "high", "access": "auto"},

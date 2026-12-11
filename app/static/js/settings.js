@@ -37,7 +37,7 @@ import { accessBlock, emergencyBlock, securityEventsBlock, sessionsBlock } from 
 import { accountLookBlock, deviceLookBlock } from './appearance.js';
 import { openMobileNavigationEditor } from './mobile-navigation.js';
 import { DEFAULT_TIMEZONE, dateOnly, dateTime } from './time.js';
-import { ACCESS, ENGINE_NAMES, accessLabel, effortLabel, engineOrder } from './code-options.js';
+import { ENGINE_NAMES, accessChoices, accessLabel, effortLabel, engineOrder } from './code-options.js';
 import { mirrorsBlock } from './mirror-list.js';
 import { ntfyBlock } from './ntfy-settings.js';
 import { notifyPrefsBlock } from './notify-prefs.js';
@@ -198,7 +198,8 @@ function codeDefaultsBlock(agents = () => api('GET', '/api/agents')) {
         effort.value = saved.effort || '';
         const access = el('select', { class: 'input', id: `${prefix}-access` },
           el('option', { value: '' }, accessLabel(engine, native.access)),
-          ...Object.entries(ACCESS[engine]).map(([value, label]) => el('option', { value }, label)));
+          ...accessChoices(engine, catalogs.some(c => c.features?.includes('rights')) || !!saved.access)
+            .map(([value, label]) => el('option', { value }, label)));
         access.value = saved.access || '';
         return { engine, model, effort, access, node: el('div', { class: 'block' },
           el('h3', {}, ENGINE_NAMES[engine]), el('div', { class: 'grid3' },

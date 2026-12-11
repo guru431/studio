@@ -51,18 +51,21 @@ def test_round_trip_carries_mappings_and_choices_but_no_key_or_pin(machines, tmp
     assert transfer.import_(new, archive) == 0                                         # повтор ничего не добавит
 
 
-def test_windows_paths_move_to_the_new_root_case_insensitively(machines, tmp_path):
+@pytest.mark.parametrize("engine", ["opencode", "antigravity", "pi"])
+def test_windows_paths_move_to_the_new_root_case_insensitively(machines, tmp_path, engine):
     _, new, _, new_root = machines
     archive = tmp_path / "from-windows.zip"
     with zipfile.ZipFile(archive, "w") as z:
         z.writestr("manifest.json", json.dumps({"format": 1, "platform": "win32", "roots": ["C:\\Users\\Old\\Projects"]}))
-        z.writestr("opencode-chats.json", json.dumps({"c1": {"project": "c:\\users\\old\\projects\\demo",
+        z.writestr(f"{engine}-chats.json", json.dumps({"c1": {"project": "c:\\users\\old\\projects\\demo",
                                                              "session": "s1", "studio": True}}))
+        z.writestr(f"{engine}/choices.json", '{"c1": {"model": "check"}}')
         z.writestr("key.bin", b"x")
         z.writestr("../evil.json", b"{}")
-    assert transfer.import_(new, archive) == 1
-    data = json.loads((new / "opencode-chats.json").read_text("utf-8"))
+    assert transfer.import_(new, archive) == 2
+    data = json.loads((new / f"{engine}-chats.json").read_text("utf-8"))
     assert data == {"c1": {"project": str(new_root / "demo"), "session": "s1", "studio": True}}
+    assert json.loads((new / engine / "choices.json").read_text("utf-8")) == {"c1": {"model": "check"}}
     assert not (new / "key.bin").exists() and not (new.parent / "evil.json").exists()
 
 

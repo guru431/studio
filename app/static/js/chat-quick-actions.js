@@ -1,4 +1,5 @@
 import { tr } from './i18n.js';
+import { PDF_ACTIONS } from './pdf-tools.js';
 import { button, el } from './ui.js';
 
 const DOWNLOAD = 'media/download?action=download';
@@ -37,6 +38,7 @@ const GROUPS = [
     ['pdf-layer', tr("PDF с поиском"), 'ocr?action=pdf'],
     ['pdf-tables', tr("Таблицы из PDF"), 'ocr?action=xlsx'],
     ['pdf-text', tr("Текст из PDF"), 'ocr?action=txt'],
+    ...[...PDF_ACTIONS].map(([operation, title]) => [`pdf-tool-${operation}`, title, `ocr?pdf=${operation}`]),
   ]],
   [tr("Фото и видео"), [
     ['draw', tr("Нарисовать картинку"), 'photo'],

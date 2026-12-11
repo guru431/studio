@@ -472,7 +472,7 @@ class Agent:
         engine = frame.get("engine", "claude")
         if not isinstance(engine, str) or engine not in self.backends:
             raise Refused("invalid")
-        if (engine in ("antigravity", "pi") and op in ("mcp_get", "mcp_save", "subagents", "subagent_history")
+        if (engine in ("antigravity", "pi") and op in ("subagents", "subagent_history")
                 or engine == "pi" and op == "usage"):
             raise Refused("unsupported")
         if op == "usage_reset" and frame.get("engine") not in ("claude", "codex"):
@@ -482,6 +482,14 @@ class Agent:
         backend = self._runner(frame)
         if engine != "claude" and (backend is None or (backend.catalog is None and op != "models")):
             raise Refused("unsupported", _unavailable(backend) or f"{NAMES[engine]} не найден на компьютере")
+        if engine in ("antigravity", "pi"):
+            features = (backend.catalog or {}).get("features", ())
+            if op in ("mcp_get", "mcp_save") and "mcp" not in features:
+                raise Refused("unsupported")
+            if frame.get("access") not in (None, "default") and "rights" not in features:
+                raise Refused("unsupported")
+            if scope is not None and frame.get("access") == "danger-full-access":
+                raise Refused("closed")
         for name in OPS[op]:
             if name == "access" and not permissions.valid(engine, frame.get(name)):
                 raise Refused("invalid")
@@ -494,7 +502,9 @@ class Agent:
                 raise Refused("invalid")
         if op in ('state', 'turn'):
             mode, directories = frame.get('agent_mode'), frame.get('additional_directories')
-            if (engine != 'opencode' and (mode is not None or directories is not None)
+            if (engine not in ('opencode', 'antigravity') and (mode is not None or directories is not None)
+                    or engine == 'antigravity' and (mode is not None and "modes" not in features
+                                                   or directories is not None and "directories" not in features)
                     or mode is not None and not (isinstance(mode, str) and 0 < len(mode) <= 100 and not any(ord(c) < 32 for c in mode))
                     or directories is not None and (scope is not None or not isinstance(directories, list) or len(directories) > 8
                         or any(not isinstance(p, str) or not 1 <= len(p) <= 1024 or any(ord(c) < 32 or c in '*?' for c in p)
@@ -834,16 +844,18 @@ class Agent:
         return await asyncio.to_thread(worktrees.create, await self._project(frame), self.cfg, frame["query"])
 
     async def _op_chat_fork(self, frame, after):
-        if frame.get("engine") in ("deepseek", "antigravity", "pi"):
+        engine = frame.get("engine", "claude")
+        runner = self._runner(frame)
+        if engine == "deepseek" or (engine in ("antigravity", "pi") and
+                ("fork_point" if frame.get("message_id") else "fork") not in (runner.catalog or {}).get("features", ())):
             raise Refused("unsupported")
         project = await self._project(frame)
-        runner = self._runner(frame)
         key = (frame.get("engine", "claude"), frame["chat"])
         if key in self._forking or runner._turn(frame["project"], frame["chat"]) is not None:
             raise Refused("running", "Дождитесь завершения задания перед ветвлением")
         async def fork():
             engine = frame.get("engine", "claude")
-            if engine in ("codex", 'opencode'):
+            if engine != "claude":
                 result = await runner.fork_chat(project, frame["chat"], frame.get("message_id"))
             else:
                 result = await asyncio.to_thread(branches.claude, project, frame["chat"], frame.get("message_id"))
@@ -888,7 +900,10 @@ class Agent:
         OpenCode и DeepSeek Harness такого по ACP не дают — честный отказ; удалить «Новый чат» без хода (сессии у
         помощника нет) — `not_found`: студии остаётся убрать свою строку."""
         engine = frame.get("engine", "claude")
-        if engine in ("opencode", "deepseek", "antigravity", "pi"):
+        runner = self._runner(frame)
+        feature = method.removesuffix("_chat")
+        if engine in ("opencode", "deepseek", "antigravity", "pi") and (
+                runner is None or feature not in (runner.catalog or {}).get("features", ())):
             backend = self._runner(frame)
             if method == "delete_chat" and backend is not None:
                 project = await self._project(frame)
@@ -897,10 +912,9 @@ class Agent:
                     raise Refused("not_found", "нет такого чата")
             raise Refused("unsupported", f"{NAMES[engine]} не даёт переименовать или удалить сессию из Студии")
         project = await self._project(frame)
-        runner = self._runner(frame)
         if (engine, frame["chat"]) in self._forking or runner._turn(frame["project"], frame["chat"]) is not None:
             raise Refused("running", "Дождитесь завершения задания")
-        if engine == "codex":
+        if engine != "claude":
             await getattr(runner, method)(project, frame["chat"], *args)
         else:
             await asyncio.to_thread(claude, project, frame["chat"], *args)
@@ -1078,7 +1092,7 @@ class Agent:
     async def _op_state(self, frame, after):
         project = await self._project(frame)
         result = await self._runner(frame).state(project, frame["chat"], frame.get("model"), frame.get("effort"),
-                                                frame.get("access"), **await self._opencode_options(frame))
+                                                frame.get("access"), **await self._agent_options(frame))
         if frame.get('shared_projects') is not None:
             result.get('settings', {}).pop('additional_directories', None)
         saved = await asyncio.to_thread(self._runner(frame).choices.details, frame["chat"])
@@ -1087,8 +1101,8 @@ class Agent:
                 result[key] = saved[key]
         return result
 
-    async def _opencode_options(self, frame):
-        if frame.get('engine') != 'opencode':
+    async def _agent_options(self, frame):
+        if frame.get('engine') not in ('opencode', 'antigravity'):
             if frame.get('agent_mode') is not None or frame.get('additional_directories') is not None:
                 raise Refused('invalid')
             return {}
@@ -1119,7 +1133,11 @@ class Agent:
             raise Refused("invalid", "задание пустое")
         project = await self._project(frame)
         runner = self._runner(frame)
-        options = await self._opencode_options(frame)
+        options = await self._agent_options(frame)
+        if frame.get("shared_projects") is not None and frame.get("engine") in ("antigravity", "pi"):
+            previous = await asyncio.to_thread(runner.choices.details, frame["chat"])
+            if previous.get("additional_directories") or (frame.get("access") is None and previous.get("access") == "danger-full-access"):
+                raise Refused("closed", "Этот режим доступа может использовать владелец компьютера")
         if self._link != link:
             raise Refused("closed")
         # Между проверками и start нет await: ветвление резервирует исходный чат на всё копирование.

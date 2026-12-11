@@ -1,4 +1,4 @@
-"""MCP проекта: настройки владельца под DPAPI, адаптеры четырёх движков.
+"""MCP проекта: настройки владельца под DPAPI и адаптеры движков.
 
 Конфиг не попадает в репозиторий проекта и не меняет настройки установленных CLI.
 Чтение и запись вызываются из рабочего потока; имена/секреты в журнал не идут.
@@ -18,7 +18,7 @@ from .errors import Refused
 
 MAX_BYTES = 64 * 1024
 MAX_SERVERS = 32
-ENGINES = ("claude", "codex", "opencode", "deepseek")
+ENGINES = ("claude", "codex", "opencode", "deepseek", "antigravity", "pi")
 NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
@@ -69,6 +69,8 @@ def validate(config, engine):
                 raise Refused("invalid", "Codex поддерживает stdio и HTTP; для SSE выберите другой движок")
             if engine == "deepseek" and kind == "sse":
                 raise Refused("invalid", "DeepSeek Harness поддерживает stdio и HTTP; для SSE выберите другой движок")
+            if engine in ("antigravity", "pi") and kind == "sse":
+                raise Refused("invalid", "Для этого помощника выберите stdio или HTTP")
     raw = json.dumps(config, ensure_ascii=True, allow_nan=False).encode("utf-8")
     if len(raw) > MAX_BYTES:
         raise Refused("too_large", "Настройки MCP больше 64 КиБ")
@@ -108,19 +110,30 @@ def claude(config):
 
 
 class ClaudeConfig:
-    """SDK получает путь вместо JSON в argv; временный открытый конфиг живёт до disconnect."""
+    """Временный конфиг MCP живёт до завершения процесса помощника."""
 
-    def __init__(self, home, project):
+    def __init__(self, home, project, engine="claude"):
         self.directory = None
         self.path = {}
-        servers = claude(load(home, project, "claude"))
+        config = load(home, project, engine)
+        servers = claude(config) if engine == "claude" else {
+            name: {**{k: v for k, v in item.items() if k != "disabled"}, "enabled": not item.get("disabled", False)}
+            for name, item in config["mcpServers"].items()}
         if servers:
             root = Path(home) / "mcp"
             root.mkdir(parents=True, exist_ok=True)
             self.directory = host.temporary_dir(root, "runtime-")  # Windows — ACL профиля, не DACL 0o700
             try:
-                path = Path(self.directory.name) / "config.json"
-                path.write_text(json.dumps({"mcpServers": servers}, ensure_ascii=True), encoding="utf-8")
+                if engine == "pi":
+                    path = Path(self.directory.name) / "studio-mcp.mjs"
+                    entries = json.dumps(list(servers.items()), ensure_ascii=True)
+                    path.write_text("export default function (pi) {\n"
+                                    f"  const servers = {entries};\n"
+                                    "  for (const [name, config] of servers) pi.registerMcpServer(name, config);\n"
+                                    "}\n", encoding="utf-8")
+                else:
+                    path = Path(self.directory.name) / "config.json"
+                    path.write_text(json.dumps({"mcpServers": servers}, ensure_ascii=True), encoding="utf-8")
                 self.path = str(path)
             except BaseException:
                 self.cleanup()
@@ -146,9 +159,9 @@ def sweep(home) -> int:
     return gone
 
 
-async def claude_config(project):
+async def claude_config(project, *, engine="claude"):
     """Отмена не теряет файл, который ещё создаётся в рабочем потоке."""
-    work = asyncio.create_task(asyncio.to_thread(lambda: ClaudeConfig(store.home(), project)))
+    work = asyncio.create_task(asyncio.to_thread(lambda: ClaudeConfig(store.home(), project, engine)))
     try:
         return await asyncio.shield(work)
     except asyncio.CancelledError:
@@ -172,7 +185,7 @@ def codex(config):
     return {"mcp_servers": result} if result else {}
 
 
-def opencode(config, info):
+def opencode(config, info, *, unsupported="Эта версия OpenCode не поддерживает выбранный транспорт MCP"):
     capabilities = info.get("agentCapabilities", {}).get("mcpCapabilities", {})
     result = []
     for name, item in config["mcpServers"].items():
@@ -184,7 +197,7 @@ def opencode(config, info):
                            "env": [{"name": k, "value": v} for k, v in item.get("env", {}).items()]})
         else:
             if capabilities.get(kind) is not True:
-                raise Refused("unsupported", "Эта версия OpenCode не поддерживает выбранный транспорт MCP")
+                raise Refused("unsupported", unsupported)
             result.append({"name": name, "type": kind, "url": item["url"],
                            "headers": [{"name": k, "value": v} for k, v in item.get("headers", {}).items()]})
     return result

@@ -77,6 +77,7 @@ import ldap_auth
 import media
 import media_workbench
 import ocr
+import pdf_tools
 import ntfy
 import owui
 import owui_link
@@ -271,6 +272,7 @@ app.include_router(chat_exports.router)
 app.include_router(chat_shares.router)
 app.include_router(dictation.router)
 app.include_router(transcripts.router)
+app.include_router(pdf_tools.router)
 app.include_router(ocr.router)
 app.include_router(translate.router)
 app.include_router(voices.router)

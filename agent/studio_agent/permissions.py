@@ -4,11 +4,13 @@ CLAUDE = ("default", "auto", "acceptEdits", "plan", "bypassPermissions", "dontAs
 CODEX = ("read-only", "workspace-write", "danger-full-access")
 OPENCODE = ("default", "auto")
 DEEPSEEK = ("default", "read-only", "workspace-write", "danger-full-access")
+ANTIGRAVITY = ("default", "danger-full-access")
+PI = ("default", "read-only", "danger-full-access")
 
 
 def valid(engine, value):
     allowed = {"claude": CLAUDE, "codex": CODEX, "opencode": OPENCODE, "deepseek": DEEPSEEK,
-               "antigravity": ("default",), "pi": ("default",)}.get(engine, ())
+               "antigravity": ANTIGRAVITY, "pi": PI}.get(engine, ())
     return value is None or isinstance(value, str) and value in allowed
 
 
@@ -45,8 +47,8 @@ def token_usage(raw):
     if not isinstance(raw, dict):
         return None
     names = {"total": ("total_tokens", "totalTokens"), "input": ("input_tokens", "inputTokens"),
-             "output": ("output_tokens", "outputTokens"), "cached": ("cache_read_input_tokens", "cached_input_tokens", "cachedInputTokens"),
-             "cache_write": ("cache_creation_input_tokens",), "reasoning": ("reasoning_output_tokens", "reasoningOutputTokens")}
+             "output": ("output_tokens", "outputTokens"), "cached": ("cache_read_input_tokens", "cached_input_tokens", "cachedInputTokens", "cachedReadTokens"),
+             "cache_write": ("cache_creation_input_tokens", "cachedWriteTokens"), "reasoning": ("reasoning_output_tokens", "reasoningOutputTokens")}
     values = {}
     for name, keys in names.items():
         for key in keys:
@@ -56,7 +58,7 @@ def token_usage(raw):
                 break
     if "total" not in values and "input" in values and "output" in values:
         values["total"] = values["input"] + values["output"]
-        if "cache_read_input_tokens" in raw or "cache_creation_input_tokens" in raw:
+        if any(key in raw for key in ("cache_read_input_tokens", "cache_creation_input_tokens", "cachedReadTokens", "cachedWriteTokens")):
             values["total"] += values.get("cached", 0) + values.get("cache_write", 0)
     return values or None
 

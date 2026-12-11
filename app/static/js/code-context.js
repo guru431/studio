@@ -69,7 +69,8 @@ export function contextView(host, { chat, engine, project, messages, onCache }) 
       [tr("Занято токенов"), number(context?.used)],
       [tr("Свободно токенов"), number(context ? Math.max(0, context.limit - context.used) : null)],
       [tr("Заполнено"), Number.isFinite(context?.percent) ? `${number(context.percent)}%` : tr("Не сообщается")],
-      [engine === 'opencode' || engine === 'deepseek' ? tr('Токены завершённых ходов Студии') : tr("Потрачено токенов за сессию"), number(usage.total)],
+      [['opencode', 'deepseek', 'antigravity', 'pi'].includes(engine) ? tr('Токены завершённых ходов Студии')
+        : tr("Потрачено токенов за сессию"), number(usage.total)],
       [tr("Входные токены"), number(usage.input)], [tr("Выходные токены"), number(usage.output)],
       [tr("Рассуждения, токенов"), number(usage.reasoning)],
       ...(hasCache || Number.isFinite(usage.cached) || Number.isFinite(usage.cache_write) ? [
@@ -79,9 +80,11 @@ export function contextView(host, { chat, engine, project, messages, onCache }) 
       [tr("Время последнего хода"), duration(times.turn), 'code-turn-time'],
       [tr("Время ходов сессии"), duration(times.session), 'code-session-time'],
       [tr("Скорость последнего хода"), speed === null ? NO_DATA() : tr("{0} ток/с", speed.toLocaleString(locale())), 'code-turn-speed'],
-      ...(engine === 'opencode' ? [[tr('Стоимость сессии, USD'), Number.isFinite(context?.cost?.amount)
-        ? context.cost.amount.toLocaleString(locale(), { maximumFractionDigits: 6 }) : tr('Не сообщается')],
-        [tr('Основной агент'), settings.agent_mode || tr('Не сообщается')]] : []),
+      ...(engine === 'opencode' || Number.isFinite(context?.cost?.amount) ? [[tr('Стоимость сессии, USD'),
+        Number.isFinite(context?.cost?.amount) ? context.cost.amount.toLocaleString(locale(), { maximumFractionDigits: 6 })
+          : tr('Не сообщается')]] : []),
+      ...(engine === 'opencode' ? [[tr('Основной агент'), settings.agent_mode || tr('Не сообщается')]] : []),
+      ...(engine === 'antigravity' && settings.agent_mode ? [[tr('Режим работы'), settings.agent_mode]] : []),
     ];
     content.replaceChildren(...entries.flatMap(([label, value, id]) => [el('dt', {}, label), el('dd', id ? { id } : {}, value)]));
   }

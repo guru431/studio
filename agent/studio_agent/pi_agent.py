@@ -1,19 +1,36 @@
 """Pi Coding Agent: штатный JSONL RPC поверх потока и очереди AcpRunner."""
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
 import re
+import subprocess
 import uuid
 from pathlib import Path
 
-from . import acp, cli, cli_paths, host, limits
+from . import acp, cli, cli_paths, host, limits, mcp, permissions
 from .codex import same_project
 from .errors import Refused
 
 SESSION_FILE = re.compile(r"[A-Za-z0-9_.-]{1,128}\.jsonl")
+SESSION_TARGET = re.compile(r"(?:native:)?[A-Za-z0-9_.-]{1,128}\.jsonl")
 PACKAGES = ("@earendil-works/pi-coding-agent", "@mariozechner/pi-coding-agent")
+
+
+def native_directory(project):
+    if directory := os.environ.get("PI_CODING_AGENT_SESSION_DIR"):
+        return Path(directory).expanduser().resolve()
+    default = Path.home() / ".pi" / "agent"
+    profile = Path(os.environ.get("PI_CODING_AGENT_DIR") or default).expanduser()
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        with (profile / "settings.json").open(encoding="utf-8") as file:
+            configured = json.loads(file.read(1024 * 1024)).get("sessionDir")
+        if isinstance(configured, str) and configured.strip():
+            return (Path(project) / Path(configured).expanduser()).resolve()
+    workspace = re.sub(r"[/\\:]", "-", str(Path(project).resolve()).lstrip("/\\"))
+    return (profile / "sessions" / f"--{workspace}--").resolve()
 
 
 def find_clis():
@@ -71,6 +88,18 @@ def read_overview(path, project):
                 if row.get("type") == "message" and message.get("role") == "user":
                     title = "".join(acp.text_of(block) for block in content_blocks(message.get("content")))[:200]
                     break
+            end = stream.seek(0, os.SEEK_END)
+            if end > 64 * 1024:
+                stream.seek(end - 64 * 1024)
+                stream.readline()
+            else:
+                stream.seek(0)
+            for line in stream:
+                if b'"session_info"' not in line or not line.endswith(b"\n"):
+                    continue
+                entry = json.loads(line)
+                if entry.get("type") == "session_info" and isinstance(entry.get("name"), str):
+                    title = entry["name"][:200]
         return {"sessionId": path.name, "cwd": header["cwd"], "title": title,
                 "createdAt": header.get("timestamp"), "updatedAt": path.stat().st_mtime_ns}
     except (OSError, ValueError, AttributeError, TypeError):
@@ -110,6 +139,8 @@ class Client(acp.Client):
         super().__init__([*command, "--mode", "rpc", "--session-dir", directory], cwd, spawn=spawn)
         self.directory = directory
         self.target, self.finished, self.stop_reason = None, None, None
+        self.dialogs = {}
+        self.spent = {}
 
     async def connect(self):
         await self._start()
@@ -146,13 +177,16 @@ class Client(acp.Client):
         if path != await asyncio.to_thread(session_path, self.directory, path.name):
             raise Refused("outside")
         self.target = path.name
+        await self._session_updates()
         return {"sessionId": path.name, **await self.settings(state)}
 
     async def load(self, target):
         def checked_path():
-            path = session_path(self.directory, target)
+            native = target.startswith("native:")
+            directory = native_directory(self.cwd) if native else self.directory
+            path = session_path(directory, target.removeprefix("native:"))
             # A draft can be reopened before Pi has written its first message.
-            if path.exists() and not read_overview(path, self.cwd):
+            if (native or path.exists()) and not read_overview(path, self.cwd):
                 raise Refused("not_found")
             return path
 
@@ -160,6 +194,41 @@ class Client(acp.Client):
         if (await self.call("switch_session", sessionPath=str(path))).get("cancelled"):
             raise Refused("unsupported")
         self.target = target
+        await self._session_updates()
+
+    def _notify(self, update):
+        self.inbox.put_nowait({"method": "session/update", "params": {"sessionId": self.target, "update": update}})
+
+    async def _session_updates(self):
+        result = await self.call("get_commands")
+        self._notify({"sessionUpdate": "available_commands_update", "availableCommands": result.get("commands", [])})
+        await self._context()
+
+    async def _context(self):
+        stats = await self.call("get_session_stats")
+        current = stats.get("contextUsage") or {}
+        cost = stats.get("cost")
+        self._notify({"sessionUpdate": "usage_update", "used": current.get("tokens"),
+                      "size": current.get("contextWindow"), "cost": {"amount": cost, "currency": "USD"}})
+
+    async def fork(self, message_id):
+        if message_id is None:
+            result = await self.call("clone")
+        else:
+            if not message_id.startswith("msg_"):
+                raise Refused("not_found")
+            entry = message_id.removeprefix("msg_")
+            available = (await self.call("get_fork_messages")).get("messages", [])
+            if not any(row.get("entryId") == entry for row in available):
+                raise Refused("not_found")
+            result = await self.call("fork", entryId=entry)
+        if result.get("cancelled"):
+            raise Refused("unsupported")
+        state = await self.call("get_state")
+        path = Path(state["sessionFile"])
+        if path != await asyncio.to_thread(session_path, self.directory, path.name) or path.name == self.target:
+            raise Refused("outside")
+        return path.name, result.get("text") or ""
 
     async def request(self, method, params, *, timeout=None):
         if method == "session/set_config_option":
@@ -172,6 +241,7 @@ class Client(acp.Client):
         if method != "session/prompt":
             raise acp.RpcError(method=method)
         self.stop_reason = None
+        self.spent = {}
         self.finished = asyncio.get_running_loop().create_future()
         try:
             prompt = params["prompt"]
@@ -179,14 +249,53 @@ class Client(acp.Client):
                                        images=[b for b in prompt if b["type"] == "image"])
             if response.get("disposition") == "handled":
                 return {"stopReason": "end_turn"}
-            return await self.finished
+            result = await self.finished
+            if result["stopReason"] != "cancelled":
+                with contextlib.suppress(acp.RpcError):
+                    await self._context()
+            return {**result, **({"usage": self.spent} if self.spent else {})}
         finally:
             self.finished.cancel()
             self.finished = None
 
     async def send(self, frame):
         if frame.get("method") == "session/cancel":
+            with contextlib.suppress(acp.RpcError):
+                await self.call("clear_queue")
             await self.call("abort")
+        elif method := self.dialogs.pop(frame.get("id"), None):
+            result = frame.get("result", {})
+            response = {"type": "extension_ui_response", "id": frame["id"]}
+            if method == "confirm" and result.get("outcome", {}).get("outcome") == "selected":
+                response["confirmed"] = result["outcome"].get("optionId") == "yes"
+            elif result.get("action") == "accept":
+                response["value"] = result.get("content", {}).get("value", "")
+            else:
+                response["cancelled"] = True
+            await self._write(response)
+
+    async def _dialog(self, frame):
+        key, method = frame.get("id"), frame["method"]
+        if (self.finished is None or self.finished.done() or self.target is None
+                or not isinstance(key, str) or len(self.dialogs) >= 20):
+            await self._write({"type": "extension_ui_response", "id": key, "cancelled": True})
+            return
+        title = str(frame.get("title") or "Pi Coding Agent")[:200]
+        if method == "confirm":
+            rpc_method = "session/request_permission"
+            params = {"toolCall": {"title": title, "rawInput": {"message": frame.get("message", "")}},
+                      "options": [{"kind": "allow_once", "optionId": "yes"}, {"kind": "reject_once", "optionId": "no"}]}
+        else:
+            rpc_method = "elicitation/create"
+            schema = {"type": "string", "title": title}
+            if method == "select":
+                schema["enum"] = [option for option in (frame.get("options") or [])[:40] if isinstance(option, str)]
+            elif method == "editor":
+                schema.update({"x-studio-editor": True, "default": str(frame.get("prefill") or "")[:2000]})
+            params = {"mode": "form", "requestedSchema": {"properties": {"value": schema}}}
+        self.dialogs[key] = method
+        self.inbox.put_nowait({"id": key, "method": rpc_method,
+                               "params": {"sessionId": self.target, **params}})
 
     def _event(self, frame):
         kind = frame.get("type")
@@ -206,6 +315,13 @@ class Client(acp.Client):
                                 for block in content_blocks((frame.get("result") or {}).get("content"))]}
         if kind == "message_end" and frame.get("message", {}).get("role") == "assistant":
             self.stop_reason = frame["message"].get("stopReason")
+            raw = frame["message"].get("usage") or {}
+            for key, source in (("inputTokens", "input"), ("outputTokens", "output"),
+                                ("cachedInputTokens", "cacheRead"), ("cache_creation_input_tokens", "cacheWrite"),
+                                ("totalTokens", "totalTokens")):
+                value = raw.get(source)
+                if type(value) is int and value >= 0:
+                    self.spent[key] = self.spent.get(key, 0) + value
         if (kind == "agent_settled" or kind == "agent_end" and "willRetry" not in frame) and self.finished and not self.finished.done():
             if frame.get("aborted") or self.stop_reason == "aborted":
                 self.finished.set_result({"stopReason": "cancelled"})
@@ -228,9 +344,9 @@ class Client(acp.Client):
                         else:
                             future.set_exception(acp.RpcError.of(self.methods[key], {"message": frame.get("error")}))
                 elif kind == "extension_ui_request" and frame.get("method") in ("select", "confirm", "input", "editor"):
-                    await self._write({"type": "extension_ui_response", "id": key, "cancelled": True})
+                    await self._dialog(frame)
                 elif update := self._event(frame):
-                    self.inbox.put_nowait({"method": "session/update", "params": {"sessionId": self.target, "update": update}})
+                    self._notify(update)
         except (OSError, ValueError, AttributeError, TypeError):
             pass
         finally:
@@ -244,7 +360,7 @@ class Client(acp.Client):
 
 class PiRunner(acp.AcpRunner):
     ENGINE, LABEL = "pi", "Pi Coding Agent"
-    SESSION_ID = SESSION_FILE
+    SESSION_ID = SESSION_TARGET
     ALIASES_FILE, CHOICES_DIR = "pi-chats.json", "pi"
     NAMESPACE = uuid.UUID("ff2bd0ff-2cd5-4424-a46b-cc6ba79101f5")
     FAILED = "Не удалось выполнить ход Pi Coding Agent"
@@ -254,6 +370,9 @@ class PiRunner(acp.AcpRunner):
         super().__init__(emit, home=home, find_cli=find_cli, factory=factory)
         self.session_root = (home / "pi" / "sessions").resolve()
         self.unavailable = None
+
+    def _features(self, rpc, state):
+        return ["rights", "mcp", "fork", "fork_point", "rename", "delete", "steer"]
 
     @property
     def unavailable_message(self):
@@ -273,9 +392,35 @@ class PiRunner(acp.AcpRunner):
             raise Refused("unsupported", self.unavailable)
         self.unavailable = None
         directory = await asyncio.to_thread(self._directory, project)
-        rpc = self.rpc_factory(command, project, directory)
-        await rpc.connect()
+        if access == "read-only":
+            rpc = self.rpc_factory([*command, "--no-approve", "--no-extensions", "--no-mcp",
+                                    "--tools", "read,grep,find,ls"], project, directory)
+            await rpc.connect()
+            return rpc
+        if access == "danger-full-access":
+            command = [*command, "--tools", "+read,+bash,+edit,+write"]
+        config = await mcp.claude_config(project, engine=self.ENGINE)
+        try:
+            if config.path:
+                command = [*command, "--extension", config.path]
+            rpc = self.rpc_factory(command, project, directory)
+            await rpc.connect()
+        except BaseException:
+            await asyncio.to_thread(config.cleanup)
+            raise
+        if config.path:
+            return _PiConnection(rpc, config)
         return rpc
+
+    async def _steer_input(self, t, text, images, message_id):
+        try:
+            result = await t.client.rpc.call("steer", message=text, images=[
+                {"type": "image", "mimeType": item["mime"], "data": item["data"]} for item in images])
+        except acp.RpcError as error:
+            raise Refused("idle") from error
+        if result.get("disposition") not in ("queued", "handled"):
+            raise Refused("unsupported")
+        return "steer"
 
     async def _probe(self, root):
         ready = await super()._probe(root)
@@ -296,23 +441,35 @@ class PiRunner(acp.AcpRunner):
         pass
 
     def _overviews(self, project):
-        paths = cli_paths.matches(self._directory(project), "*.jsonl")
-        rows = [row for path in paths if path.resolve() == path and SESSION_FILE.fullmatch(path.name)
-                and (row := read_overview(path, project))]
-        for row in rows:
-            row["createdAt"] = acp.timestamp(row["createdAt"])
-        return rows
+        rows = []
+        for folder, prefix in ((self._directory(project), ""), (native_directory(project), "native:")):
+            for path in cli_paths.matches(folder, "*.jsonl")[:limits.CHATS_MAX + 1]:
+                if path.resolve() == path and SESSION_FILE.fullmatch(path.name) and (row := read_overview(path, project)):
+                    rows.append({**row, "sessionId": prefix + row["sessionId"],
+                                 "createdAt": acp.timestamp(row["createdAt"])})
+        return sorted(rows, key=lambda row: row["updatedAt"], reverse=True)
 
     async def chat_listing(self, project):
         rows, saved = await asyncio.gather(asyncio.to_thread(self._overviews, project), asyncio.to_thread(self.aliases.load))
         lookup = {row["session"]: chat for chat, row in saved.items() if same_project(row.get("project"), project)}
-        return [{"chat": lookup[row["sessionId"]], "engine": self.ENGINE, "title": row["title"],
-                 "created": row["createdAt"], "modified": row["updatedAt"] / 1e9, "tag": "studio"}
-                for row in rows[:limits.CHATS_MAX] if row["sessionId"] in lookup], len(rows) <= limits.CHATS_MAX
+        items, added = [], {}
+        for row in rows[:limits.CHATS_MAX]:
+            target = row["sessionId"]
+            chat = lookup.get(target)
+            if chat is None:
+                chat = str(uuid.uuid5(self.NAMESPACE, f"{project}:{target}"))
+                added[chat] = {"project": str(project.resolve()), "session": target, "studio": False}
+            items.append({"chat": chat, "engine": self.ENGINE, "title": row["title"],
+                          "created": row["createdAt"], "modified": row["updatedAt"] / 1e9,
+                          "tag": "studio" if saved.get(chat, {}).get("studio") else None})
+        if added:
+            await asyncio.to_thread(self.aliases.merge, added)
+        return items, len(rows) <= limits.CHATS_MAX
 
     async def _row(self, project, target):
         def read():
-            return read_overview(session_path(self._directory(project), target), project)
+            folder = native_directory(project) if target.startswith("native:") else self._directory(project)
+            return read_overview(session_path(folder, target.removeprefix("native:")), project)
         return await asyncio.to_thread(read)
 
     async def _history_items(self, project, target, row, *, image_blocks=None):
@@ -325,3 +482,55 @@ class PiRunner(acp.AcpRunner):
                                            image_blocks=image_blocks)
         finally:
             await rpc.disconnect()
+
+    async def fork_chat(self, project, chat, message_id=None):
+        target = await asyncio.to_thread(self.aliases.target, project, chat)
+        if target is None or await self._row(project, target) is None:
+            raise Refused("not_found")
+        rpc = await self._connect(project)
+        try:
+            await rpc.load(target)
+            child, draft = await rpc.fork(message_id)
+            alias = str(uuid.uuid4())
+            await asyncio.to_thread(self.aliases.put, project, alias, child)
+            return {"chat": alias, "draft": draft}
+        finally:
+            await rpc.disconnect()
+
+    async def rename_chat(self, project, chat, title):
+        target = await asyncio.to_thread(self.aliases.target, project, chat)
+        if target is None or await self._row(project, target) is None:
+            raise Refused("not_found")
+        rpc = await self._connect(project)
+        try:
+            await rpc.load(target)
+            await rpc.call("set_session_name", name=title)
+        finally:
+            await rpc.disconnect()
+
+    async def delete_chat(self, project, chat):
+        def remove():
+            target = self.aliases.target(project, chat)
+            if target is None:
+                raise Refused("not_found")
+            if target.startswith("native:") or not self.aliases.load().get(chat, {}).get("studio"):
+                raise Refused("unsupported")
+            path = session_path(self._directory(project), target)
+            if not read_overview(path, project):
+                raise Refused("not_found")
+            path.unlink(missing_ok=True)
+        await asyncio.to_thread(remove)
+
+
+class _PiConnection:
+    def __init__(self, rpc, config):
+        self.rpc, self.config = rpc, config
+
+    def __getattr__(self, name):
+        return getattr(self.rpc, name)
+
+    async def disconnect(self):
+        try:
+            await self.rpc.disconnect()
+        finally:
+            await asyncio.to_thread(self.config.cleanup)

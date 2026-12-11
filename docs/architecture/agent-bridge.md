@@ -214,6 +214,7 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
 | 0.55.0 | `hello.antigravity`, `hello.pi` — каталоги моделей и усилий. `antigravity_models`, `pi_models` — обновление каталогов через просьбу `models`. Antigravity использует `agy acp`, Pi — `pi --mode rpc`. | [Установка помощников](../../agent/README.md) |
 | 0.56.0 | `software_versions` и `software_update` поддерживают Antigravity и Pi. IDE отмечена как отдельная установка Antigravity. Штатное обновление CLI и Pi использует выбранную установку. | §21 |
 | 0.57.0 | `hello.antigravity_usage` и просьба `usage` с `engine: antigravity` передают остатки и сроки сброса по группам моделей из `agy usage --json`. Лимиты доступны владельцу с открытой PIN-сессией. | §9 |
+| 0.58.0 | `hello.antigravity.features` и `hello.pi.features` объявляют права, MCP, ветвление и управление сессией, которыми располагает данный мост. Дополнительные поля чата Antigravity передаются штатному ACP. Pi передаёт команды, контекст, токены и интерактивные запросы расширений. | §2.2, §4, §25 |
 
 ### `hello` по платформам
 

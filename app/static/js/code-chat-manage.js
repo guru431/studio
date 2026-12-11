@@ -7,14 +7,15 @@ import { tr } from './i18n.js';
  * deleteChat(host, { url, engine, title, request, done() }) — подтверждение: DELETE <url>, отказ — словами в окне.
  * url — адрес чата без `?engine=`, engine — помощник (его добавляет сюда). */
 import { api } from './api.js';
-import { ENGINE_NAMES } from './code-options.js';
+import { ENGINE_NAMES, engineHas } from './code-options.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
 const NAMED = new Set(['claude', 'codex']);
 const TITLE_MAX = 200;           // claude_code.TITLE_MAX
 
-export const canRename = (chat) => NAMED.has(chat.engine || 'claude') && !chat.empty;
-export const canDelete = (chat) => chat.origin === 'studio' && (NAMED.has(chat.engine || 'claude') || !!chat.empty);
+export const canRename = (chat, agent) => !chat.empty && (NAMED.has(chat.engine || 'claude') || engineHas(agent, chat.engine, 'rename'));
+export const canDelete = (chat, agent) => chat.origin === 'studio'
+  && (NAMED.has(chat.engine || 'claude') || engineHas(agent, chat.engine, 'delete') || !!chat.empty);
 
 const query = (engine) => (engine && engine !== 'claude' ? `?engine=${engine}` : '');
 
@@ -25,8 +26,9 @@ export function renameChat(host, { url, engine = 'claude', title = '', request =
   const save = button(tr("Сохранить"), { class: 'btn btn-accent', id: 'code-rename-save' });
   const dialog = openDialog(host, { id: 'code-rename-dialog', title: tr("Переименовать сессию"),
     body: [field(tr("Название"), input, 'title'),
-      el('p', { class: 'small muted' }, tr("Название сохранится в {0} и будет видно и в VS Code или терминале.",
-        ENGINE_NAMES[engine])), fail], actions: [save] });
+      el('p', { class: 'small muted' }, engine === 'antigravity' ? tr("Название сохранится в Studio на этом компьютере.")
+        : tr("Название сохранится в {0} и будет видно и в VS Code или терминале.", ENGINE_NAMES[engine])),
+      fail], actions: [save] });
   const submit = async () => {
     const value = input.value.trim();
     if (save.disabled || !value) return;

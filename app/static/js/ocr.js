@@ -41,6 +41,7 @@ import { protectedSourceTag, sectionMcp } from './mcp-sections.js';
 import { markdownHtml, renderMarkdown } from './markdown.js';
 import { clearRead, readAloud } from './speech-read.js';
 import { modelChoiceOptions, modelLabel } from './models.js';
+import { pdfWorkbench } from './pdf-tools.js';
 import { DOCUMENT_PHOTO_SIDE, resizePhoto } from './resize-photo.js';
 import { el, field, openDialog, plural, renameDialog, withCard, words } from './ui.js';
 import { groupHeader } from './section-tabs.js';
@@ -136,7 +137,9 @@ function build(view, ctx) {
   // движок загрузки — когда отмеченных пар раздела больше одной; иначе — умолчание раздела на сервере.
   // Выбор «как у Агентов» (picker.js) — рядом с загрузкой, после выбора инструмента MCP.
   const engine = el('select', { id: 'ocr-model', hidden: true });
-  const head = groupHeader(NAMES.ocr, 'recognition-head', toggle);
+  const pdfLink = el('a', { href: '#/ocr?pdf=info', class: 'btn btn-sm', id: 'pdf-tools-link' }, tr("Инструменты PDF"));
+  const pdfTools = pdfWorkbench();
+  const head = groupHeader(NAMES.ocr, 'recognition-head', toggle, pdfLink);
   const error = el('p', { class: 'error tr-error', 'aria-live': 'polite' });
   const body = el('div', { class: 'ocr-view' });
   const nativeHint = ctx.hint?.('hint-bar');
@@ -145,7 +148,7 @@ function build(view, ctx) {
   const composer = el('footer', { id: 'ocr-composer', class: 'composer ocr-composer', hidden: !!ctx.hint }, progress, controls, quickResult);
   const main = el('section', { class: 'split-main' }, pane, error, composer);
   const root = el('div', { class: 'split ocr' }, aside, backdrop, main);
-  view.append(head, root);
+  view.append(head, root, pdfTools.node);
   mcp.control.after(mcp.operations, engine, mcp.fields);
 
   function panel(open) {
@@ -806,7 +809,11 @@ function build(view, ctx) {
     // пока шёл список, документ могли выбрать сами (загрузка) — его не перебивать
     docs.load().then(() => { if (wanted && !picked) select(wanted, true); });
   }
-  function shortcut(action) {
+  function shortcut(action, pdf) {
+    const toolsOpen = pdfTools.show(pdf);
+    root.hidden = toggle.hidden = toolsOpen;
+    pdfLink.href = toolsOpen ? '#/ocr' : '#/ocr?pdf=info';
+    pdfLink.textContent = toolsOpen ? tr("К распознаванию") : tr("Инструменты PDF");
     const format = QUICK_FORMATS.has(action) ? action : null;
     if (format === quickFormat) return;
     quickFormat = format;
@@ -814,7 +821,7 @@ function build(view, ctx) {
     quickResult.textContent = format ? tr("Результат: {0}", QUICK_FORMATS.get(format)) : '';
     paintView();
   }
-  shortcut(ctx.query.get('action'));
+  shortcut(ctx.query.get('action'), ctx.query.get('pdf'));
   paintView();
   loadEngines();
   const linked = ctx.query && ctx.query.get('id');
@@ -824,6 +831,7 @@ function build(view, ctx) {
     follow,
     shortcut,
     destroy() {
+      pdfTools.destroy();
       mcp.destroy();
       clearRead(readBox);
       docs.stop();
@@ -835,10 +843,10 @@ export function mount(view, ctx) {
   screen = build(view, ctx);
 }
 
-/** Переход внутри открытого раздела (#/ocr?id=…): только ?id. */
+/** Переход к скану или к операции с PDF внутри «Сканов». */
 export function update(ctx) {
   const wanted = ctx.query && ctx.query.get('id');
-  screen?.shortcut(ctx.query.get('action'));
+  screen?.shortcut(ctx.query.get('action'), ctx.query.get('pdf'));
   if (screen && wanted) screen.follow(wanted);
 }
 
