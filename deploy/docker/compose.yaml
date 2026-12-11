@@ -92,6 +92,7 @@ services:
     init: true
     environment:
       STUDIO_MEDIA_WORKBENCH: /var/lib/studio-media
+      TMPDIR: /run/studio-tmp
     volumes:
       - media-workbench:/var/lib/studio-media
     mem_limit: 2g
@@ -99,7 +100,8 @@ services:
     pids_limit: 128
     stop_grace_period: 15s
     tmpfs:
-      - /tmp:mode=1777,size=256m
+      # Read-only /tmp and /var/tmp make LibreOffice use the job's OSL_SOCKET_PATH.
+      - /run/studio-tmp:mode=1777,size=256m
     healthcheck:
       test: [CMD, python, -c, "import pathlib,time; assert time.time()-pathlib.Path('/var/lib/studio-media/worker.json').stat().st_mtime < 15"]
       interval: 10s

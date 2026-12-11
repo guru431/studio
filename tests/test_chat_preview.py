@@ -1,7 +1,9 @@
 """Окно HTML и SVG ответа «Чата» (п. 25 спеки 2026-11-25): документ — в памяти процесса, отдаётся своей учётке по
 короткоживущему адресу с политикой содержимого без сети; защищённый диалог окна не получает (решение 17)."""
+import asyncio
 import io
 import logging
+from pathlib import Path
 import zipfile
 
 import chat_exports
@@ -17,6 +19,34 @@ from test_mcp_dialog import name_of, setup
 from test_protected_source import code_of, flags, protect
 
 HTML = "<h1>Привет</h1><script>document.title = 'x'</script>"
+
+
+def test_office_render_restarts_once_with_the_same_confined_profile(monkeypatch):
+    starts = []
+
+    class Process:
+        returncode = None
+
+        async def wait(self):
+            if len(starts) == 1:
+                self.returncode = office_preview.RESTART
+            else:
+                self.returncode = 0
+                (Path(starts[-1][1]["cwd"]) / "source.pdf").write_bytes(b"%PDF-1.7")
+            return self.returncode
+
+    async def spawn(*command, **options):
+        starts.append((command, options))
+        return Process()
+
+    monkeypatch.setattr(office_preview.asyncio, "create_subprocess_exec", spawn)
+    assert asyncio.run(office_preview.render(b"fixture", ".rtf", "/bin/soffice.bin")) == b"%PDF-1.7"
+    first, second = starts
+    assert first == second
+    command, options = first
+    assert "--document" in command and "/bin/soffice.bin" in command
+    assert options["env"]["OSL_SOCKET_PATH"] == options["cwd"]
+    assert not Path(options["cwd"]).exists()
 
 
 def post(s, cid, kind="html", text=HTML):
