@@ -205,9 +205,9 @@ WAV образца, склейка), `dictation` (голосовой ввод), 
   приблизительный, в CBR mp3 — точный и дешёвый;
   `detail` «распознаю · часть 2 из 4 · м:сс»; реплики каждой части — `speech.turns` своей частью (собеседники
   нумеруются заново), время — со сдвигом начала части, перед частью после первой — реплика без собеседника
-  `transcripts.MARKER` «— Часть N (с ЧЧ:ММ:СС): собеседники пронумерованы заново —». У MCP Studio не режет: пометку
-  `studio/limits` инструмента (`speech.tool_limits`) каталог раздела отдаёт полем `limits`, страница сверяет запись с
-  ней. `GET /api/transcripts/limits?connection_id=&model=` → `{max_seconds, total_max, total_slack}`: страница до
+  `transcripts.MARKER` «— Часть N (с ЧЧ:ММ:СС): собеседники пронумерованы заново —». Для MCP предел части берётся
+  из `studio/limits` инструмента (`speech.tool_limits`). `GET /api/transcripts/limits?connection_id=&model=` →
+  `{max_seconds, total_max, total_slack}`: страница до
   загрузки читает длительность (`loadedmetadata` по blob URL) и с тем же допуском `transcripts.TOTAL_SLACK` (30) с
   сверх 4 ч, что и сервер, пишет «не подходит: длиннее 4 ч» (не отправляет) или «будет
   расшифрована N частями» (`#transcribe-check`); длительность не прочиталась — решает сервер.

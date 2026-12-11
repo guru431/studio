@@ -359,7 +359,9 @@ def test_revoke_and_disable_drop_the_link(studio):
     with link_ws(studio, key) as ws:
         assert closed_with(ws) == bridge.CLOSE_AUTH
     with online(studio, key2) as ws:
+        session = bridge.tag(security.digest(studio.c.cookies[auth.COOKIE]))
         signin(studio, "admin")
+        assert ws.receive_json() == {"t": "close", "session": session}
         assert studio.c.patch(f"/api/admin/users/{uid}", json={"name": "Владелец"}).status_code == 200
         assert aid2 in bridge.LINKS
         assert studio.c.patch(f"/api/admin/users/{uid}", json={"disabled": True}).status_code == 200

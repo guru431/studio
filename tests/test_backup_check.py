@@ -1,5 +1,6 @@
 """Проверка копии базы (manage.verify_backup, `manage.py verify-backup`, панель `/api/admin/backup-check`;
 спека 2026-10-21-studio-export-restore-check, раздел 6)."""
+import base64
 import dataclasses
 import hashlib
 import json
@@ -44,6 +45,39 @@ def add_rows(conn, users=1, tokens=3, files=(("a.png", True), ("b.png", True), (
             full = state.CFG.media_dir / rel
             full.parent.mkdir(parents=True, exist_ok=True)
             full.write_bytes(b"x")
+
+
+def test_admin_status_only_exposes_aggregate_operational_data(studio, monkeypatch):
+    import media_workbench
+    import security_log
+
+    make_user(studio, "owner", is_admin=True)
+    user = make_user(studio, "another")
+    security_log.record(user, "login_fail", detail="login", ip="192.0.2.3")
+    security_log.record(user, "unlock_fail", detail="pin")
+    state.DB.execute("INSERT INTO cleaner_deletions(id,user_id,remote_id,base_url,token_enc,queued)"
+                     " VALUES ('one', ?, 'remote-private', 'https://example.org', X'01', ?)", (user, T0))
+    manage._record_result(state.DB, "restore_rehearsal", {"ok": True, "at": T0})
+
+    async def storage():
+        return {"share": {"state": "ok", "path": "private-path"}, "pending": {"files": 0, "since": None},
+                "check": {"ok": True, "skipped": False, "at": T0, "path": "private-path"}}
+
+    async def worker():
+        return {"ready": True, "versions": {"private": "private"}}
+
+    monkeypatch.setattr(admin, "get_storage", storage)
+    monkeypatch.setattr(media_workbench, "capabilities", worker)
+    signin(studio, "another")
+    assert studio.c.get("/api/admin/status").status_code == 403
+    signin(studio, "owner")
+    result = studio.c.get("/api/admin/status")
+    assert result.status_code == 200 and result.json() == {
+        "share": "ok", "media_worker": True, "media_pending": {"files": 0, "since": None},
+        "cleaner_pending": {"total": 1, "oldest": T0}, "access_expiring": 0,
+        "failures_hour": {"login": 1, "pin": 1, "ldap": 0},
+        "backup_check": {"ok": True, "at": T0, "skipped": False}, "rehearsal": {"ok": True, "at": T0},
+    }
 
 
 @pytest.fixture(autouse=True)
@@ -213,10 +247,24 @@ def test_verify_backup_checks_the_share_links_too(base, env, monkeypatch):
                                          (security.encrypt("t2"), None))):
         base.execute("INSERT INTO chat_shares(id, user_id, token_hash, token_enc, pin_hash, snapshot, created, sealed)"
                      " VALUES (?, ?, ?, ?, 'p', '{}', ?, ?)", (f"s{n}", uid, f"h{n}", token, T0, sealed))
+    base.execute("UPDATE chat_shares SET label = ? WHERE id = 's2'", (alien.encrypt(b"label"),))
     backup_of(base, env, monkeypatch)
     out = manage.verify_backup()
-    assert out["ok"] is False and out["shares"] == {"ok": 3, "failed": 2} and out["tokens"] == {"ok": 3, "failed": 0}
-    assert "ссылки «Поделиться» не расшифрованы: 2 из 5 — проверьте данные копии и STUDIO_DATA_KEY" in out["problems"]
+    assert out["ok"] is False and out["shares"] == {"ok": 3, "failed": 3} and out["tokens"] == {"ok": 3, "failed": 0}
+    assert "ссылки «Поделиться» не расшифрованы: 3 из 6 — проверьте данные копии и STUDIO_DATA_KEY" in out["problems"]
+
+
+@pytest.mark.parametrize("broken", ["who_enc", "secret_enc"])
+def test_verify_backup_checks_open_webui_account_fields(base, env, monkeypatch, broken):
+    add_rows(base, files=())
+    uid = base.execute("SELECT MIN(id) FROM users").fetchone()[0]
+    who, secret = security.encrypt("{}"), security.encrypt("{}")
+    base.execute("INSERT INTO owui_accounts(user_id, label, base_url, who_enc, secret_enc, state, created, used)"
+                 " VALUES (?, 'test', 'https://example.com', ?, ?, 'ok', ?, ?)", (uid, who, secret, T0, T0))
+    base.execute(f"UPDATE owui_accounts SET {broken} = X'00'")
+    backup_of(base, env, monkeypatch)
+    out = manage.verify_backup()
+    assert out["ok"] is False and out["owui"] == {"ok": 1, "failed": 1}
 
 
 def test_verify_backup_with_the_share_down(base, env, monkeypatch, tmp_path):
@@ -593,6 +641,56 @@ def test_backup_checks_each_encrypted_file_link_field(base, env, monkeypatch, co
     report = manage.verify_backup()
     assert not report["ok"] and report["file_links"] == {"ok": 2, "failed": 1}
     assert all(value not in str(report["problems"]) for value in fields.values())
+
+
+def test_data_key_rotation_preserves_totp_and_mcp_identity_and_keeps_the_source(base, env, monkeypatch, tmp_path):
+    import access
+    import cleaner_route
+    import mcp_sources
+    import totp
+
+    add_rows(base, files=())
+    monkeypatch.setattr(state, "DB", base)
+    original_key = state.CFG.data_key
+    shared = security.encrypt("{}")
+    sid = base.execute("INSERT INTO mcp_servers(user_id, name, url, secret_enc) VALUES(1, 'mcp', 'https://mcp.test', ?)",
+                       (shared,)).lastrowid
+    setup = base64.b32encode(b"a-synthetic-totp-key").decode("ascii")
+    base.execute("UPDATE users SET totp_secret = ? WHERE id = 1", (security.encrypt(setup),))
+    base.execute("INSERT INTO totp_backup VALUES(1, ?)", (totp._backup_digest(1, "bbccddeeff"),))
+    base.execute("INSERT INTO settings(key, value) VALUES(?, ?)",
+                 (cleaner_route.SETTINGS_KEY, security.encrypt(json.dumps({"forced": True, "web": True}))))
+    identity = access.studio_user(1, sid)
+    stamp = mcp_sources.stamp(shared)
+    original = digest(env.db_path)
+    target = tmp_path / "rotated.db"
+    new_key = Fernet.generate_key().decode("ascii")
+    assert manage.rotate_data_key(target, {"STUDIO_NEW_DATA_KEY": new_key}) == 0
+    assert digest(env.db_path) == original and (tmp_path / "rotated.db.before").is_file()
+    assert manage.rotate_data_key(target, {"STUDIO_NEW_DATA_KEY": new_key}) == 2
+
+    monkeypatch.setenv("STUDIO_DATA_KEY", new_key)
+    monkeypatch.setattr(state, "CFG", dataclasses.replace(state.CFG, data_key=new_key))
+    assert manage.verify_backup(target)["ok"] is True
+    with closing(db.connect(target)) as conn:
+        monkeypatch.setattr(state, "DB", conn)
+        ciphertext = conn.execute("SELECT secret_enc FROM mcp_servers WHERE id = ?", (sid,)).fetchone()[0]
+        assert ciphertext != shared and security.decrypt(ciphertext) == "{}"
+        assert mcp_sources.stamp(ciphertext) == stamp and access.studio_user(1, sid) == identity
+        assert totp.enabled(1) and totp._accept(1, "bbccd-deeff", None)
+        assert cleaner_route.settings()["web"] and cleaner_route.settings()["forced"]
+        monkeypatch.setattr(state, "CFG", dataclasses.replace(state.CFG, data_key=original_key))
+        assert cleaner_route.settings()["reenter"] and cleaner_route.settings()["web"]
+
+
+def test_rotation_with_unreadable_data_leaves_neither_output(base, env, tmp_path):
+    add_rows(base, files=())
+    base.execute("UPDATE users SET exa_key = 'unreadable'")
+    original = digest(env.db_path)
+    target = tmp_path / "rotated.db"
+    assert manage.rotate_data_key(target, {"STUDIO_NEW_DATA_KEY": Fernet.generate_key().decode("ascii")}) == 1
+    assert digest(env.db_path) == original
+    assert not list(tmp_path.glob("rotated.db*")) and not list(tmp_path.glob(".studio-rotate-*"))
 
 
 def test_rehearsal_uses_plain_http_on_the_wire_and_keeps_https_cookies(monkeypatch):

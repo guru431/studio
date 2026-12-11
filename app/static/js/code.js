@@ -101,7 +101,11 @@ let refreshModels = refreshRequested;
 document.addEventListener('studio-code-clear', () => { lists.clear(); chatLists.clear(); });
 /** Чаты с неотправленным черновиком: ✎ вкладки. */
 const draftKeys = new Set();
-document.addEventListener('studio-locked', () => { draftKeys.clear(); paintTabs(); });
+function clearDraftTabs() { draftKeys.clear(); paintTabs(); }
+document.addEventListener('studio-locked', clearDraftTabs);
+document.addEventListener('studio-sections-locked', ({ detail }) => {
+  if (detail.sections.includes('code')) clearDraftTabs();
+});
 document.addEventListener('studio-before-auto-refresh', (event) => {
   if (proj?.files?.dirty() || view?.refreshBlocked?.()) event.preventDefault();
 });

@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import time
+from dataclasses import replace
 
 import httpx
 
@@ -339,6 +340,26 @@ def test_adding_a_key_needs_the_password(studio):
     assert options["user"]["name"] == options["user"]["displayName"] == "owner"
     assert unb64u(options["user"]["id"]) == f"studio-{uid}".encode()
     assert len(unb64u(options["challenge"])) == 32
+
+
+def test_passkey_challenges_are_bound_to_the_active_allowed_origin(studio, monkeypatch):
+    import site_https
+
+    owner(studio)
+    monkeypatch.setattr(state, "CFG", replace(state.CFG, alternate_origin="https://alternate.example.test"))
+    monkeypatch.setattr(site_https, "origin", lambda: "https://managed.example.test:8443")
+    managed = {"Host": "managed.example.test:8443", "Origin": "https://managed.example.test:8443"}
+    alternate = {"Host": "alternate.example.test", "Origin": "https://alternate.example.test"}
+    key = SoftKey(rp_id="managed.example.test", origin=managed["Origin"])
+    options = studio.c.post("/api/passkeys/options", json={"password": "password-123"}, headers=managed).json()
+    assert options["rp"]["id"] == "managed.example.test"
+    body = {"credential": key.register(options), "name": "iPhone"}
+    assert studio.c.post("/api/passkeys", json=body, headers=alternate).status_code == 400
+    assert studio.c.post("/api/passkeys", json=body, headers=managed).status_code == 201
+    challenge = studio.c.post("/api/lock/challenge", headers=managed).json()
+    assert challenge["rpId"] == "managed.example.test"
+    assert studio.c.post("/api/lock/open", json={"credential": key.assertion(challenge)}, headers=managed).status_code == 204
+    assert studio.c.post("/api/lock/challenge", headers=alternate).json()["rpId"] == "alternate.example.test"
 
 
 def test_key_is_added_listed_and_excluded_next_time(studio):

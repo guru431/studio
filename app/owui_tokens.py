@@ -15,6 +15,7 @@ import json
 import logging
 import uuid
 from dataclasses import asdict, dataclass
+from weakref import WeakValueDictionary
 
 import httpx
 from cryptography.fernet import InvalidToken
@@ -36,7 +37,7 @@ REQUEST_SEC = 10
 #: id учётки Open WebUI → (рабочий токен, конец его срока по `clock.NOW`)
 TOKENS: dict[int, tuple[str, float]] = {}
 #: id учётки → блокировка обновления
-LOCKS: dict[int, asyncio.Lock] = {}
+LOCKS: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
 
 
 class Relogin(Exception):
@@ -58,9 +59,9 @@ class Secret:
     pending_request_id: str | None = None
 
 
-def save(aid: int, secret: Secret) -> None:
-    state.DB.execute("UPDATE owui_accounts SET secret_enc = ? WHERE id = ?",
-                     (security.encrypt(json.dumps(asdict(secret))), aid))
+def save(aid: int, secret: Secret) -> bool:
+    return state.DB.execute("UPDATE owui_accounts SET secret_enc = ? WHERE id = ?",
+                            (security.encrypt(json.dumps(asdict(secret))), aid)).rowcount > 0
 
 
 def load(aid: int) -> Secret:
@@ -110,7 +111,10 @@ async def renew(acc, *, force: bool = False, stale: str | None = None) -> str:
             return token
         if stale is not None and (current := TOKENS.get(acc.id)) and current[0] != stale:
             return current[0]
-        secret = load(acc.id)
+        try:
+            secret = load(acc.id)
+        except KeyError:
+            raise Relogin from None
         if secret.pending_request_id is None:
             secret.pending_request_id = uuid.uuid4().hex
             save(acc.id, secret)                       # до запроса: обрыв после ответа восстановим тем же request_id
@@ -128,7 +132,8 @@ async def renew(acc, *, force: bool = False, stale: str | None = None) -> str:
             log.warning("owui %s: обновление отвечено кодом %s", acc.id, response.status_code)
             raise Unavailable(response.status_code)
         now = clock.NOW()
-        save(acc.id, Secret(secret.session_id, refresh, None))
+        if not save(acc.id, Secret(secret.session_id, refresh, None)):
+            raise Relogin
         state.DB.execute("UPDATE owui_accounts SET used = ? WHERE id = ?", (now, acc.id))
         TOKENS[acc.id] = (token, now + TOKEN_SEC)
         return token

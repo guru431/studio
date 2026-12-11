@@ -8,6 +8,7 @@ from lxml import html
 from lxml.etree import ParserError
 
 from media_broker import addresses, target
+from upstream import named
 
 TIMEOUT = 12
 MAX_BYTES = 2 * 1024 * 1024
@@ -25,10 +26,11 @@ async def _fetch(url: str) -> tuple[bytes, str, str | None]:
             original = httpx.URL(url)
             # Connect to the checked address, but use the original host for TLS verification and HTTP.
             headers = {"Host": original.netloc.decode("ascii"), "Accept-Encoding": "identity"}
+            extensions = {"sni_hostname": original.raw_host.decode("ascii")} if named(original) else {}
             for ip in ips:
                 try:
                     async with client.stream("GET", original.copy_with(host=ip), headers=headers,
-                                             extensions={"sni_hostname": host}) as reply:
+                                             extensions=extensions) as reply:
                         if reply.status_code in REDIRECTS and (location := reply.headers.get("location")):
                             url = urljoin(url, location).split("#", 1)[0]
                             break

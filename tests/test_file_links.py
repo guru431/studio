@@ -1,5 +1,6 @@
 """Личная ссылка на файл «Моих файлов» на сутки и анонимный вход `/f` (my_files.py): токен только во фрагменте
 адреса, в базе — sha256, путь и имя — шифром; все отказы — одинаковый 404; паузы по адресу."""
+import asyncio
 import json
 import secrets
 
@@ -75,6 +76,7 @@ def test_link_flow_check_open_file_range(studio):
     for part in ("studio_file=", "HttpOnly", "Path=/f/file", "SameSite=strict", "Secure", "Max-Age=600"):
         assert part.lower() in cookie.lower(), cookie
     assert token not in cookie
+    assert sum(path == "/files/content" for _, path, _, _ in server.seen) == 1  # only creation hashes the body
 
     whole = studio.c.get("/f/file")
     assert whole.status_code == 200 and whole.content == PHOTO
@@ -83,6 +85,7 @@ def test_link_flow_check_open_file_range(studio):
     public_headers(whole)
     part = studio.c.get("/f/file", headers={"Range": "bytes=5-9"})
     assert part.status_code == 206 and part.content == PHOTO[5:10]
+    assert sum(path == "/files/content" for _, path, _, _ in server.seen) == 2  # Range uses the verified snapshot
 
     # Запросы к серверу — от имени владельца ссылки.
     assert all(user == access.studio_user(member, sid) for _, _, user, _ in server.seen)
@@ -226,6 +229,56 @@ def test_link_follows_the_file_replaced_or_changed_file_is_gone(studio):
         assert response.status_code == 404 and response.json() == gone, response.text
     server.mtimes.clear()
     assert check(studio, token).status_code == 200
+
+
+def test_link_rejects_different_content_even_if_listing_matches(studio):
+    member, sid, server = member_with_files(studio)
+    token = make_link(studio, sid)["url"].split("#")[1]
+    assert opened(studio, token).status_code == 204
+    assert studio.c.get("/f/file").content == PHOTO  # first cookie has a verified snapshot
+    server.folder(access.studio_user(member, sid))["Фото/кот.jpg"] = b"z" * len(PHOTO)
+    assert opened(studio, token).status_code == 204
+    response = studio.c.get("/f/file", headers={"Range": "bytes=0-5"})
+    assert response.status_code == 404
+    public_headers(response)
+    assert len(my_files.LINK_SNAPSHOTS) == 1  # no snapshot was admitted under the second cookie
+
+
+def test_filling_one_link_does_not_take_all_download_slots(studio):
+    member, sid, server = member_with_files(studio)
+    first = make_link(studio, sid)["url"].split("#")[1]
+    second = make_link(studio, sid, "Фото/кот2.jpg")["url"].split("#")[1]
+    opened(studio, first)
+    first_cookie = studio.c.cookies.get(my_files.COOKIE)
+    opened(studio, second)
+    second_cookie = studio.c.cookies.get(my_files.COOKIE)
+
+    async def verify(client):
+        filling, release = asyncio.Event(), asyncio.Event()
+        async def content(request):
+            if request.headers["X-Studio-Path"] == my_files._b64("Фото/кот.jpg"):
+                filling.set()
+                await release.wait()
+            return await server.files(request)
+
+        studio.gw.on["/files/content"] = content
+        first_headers = {"Cookie": f"{my_files.COOKIE}={first_cookie}", "X-Forwarded-For": "203.0.113.9"}
+        second_headers = {"Cookie": f"{my_files.COOKIE}={second_cookie}", "X-Forwarded-For": "203.0.113.10"}
+        pending = asyncio.create_task(client.get("/f/file", headers=first_headers))
+        try:
+            await asyncio.wait_for(filling.wait(), 2)
+            duplicate = await client.get("/f/file", headers={**first_headers, "X-Forwarded-For": "203.0.113.10"})
+            assert duplicate.status_code == 429
+            same_ip = await client.get("/f/file", headers={**second_headers, "X-Forwarded-For": "203.0.113.9"})
+            assert same_ip.status_code == 429
+            independent = await client.get("/f/file", headers=second_headers)
+            assert independent.status_code == 200 and independent.content == PHOTO
+        finally:
+            release.set()
+            completed = await pending
+        assert completed.status_code == 200 and completed.content == PHOTO
+
+    on_http(studio, verify)
 
 
 def file_events(uid):

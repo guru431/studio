@@ -20,6 +20,7 @@ import media
 import my_files
 import office_preview
 import operations
+import protected_policy
 import state
 
 router = APIRouter(prefix="/api/chat-projects/{pid}/files")
@@ -277,14 +278,7 @@ PROTECTED_MEDIA = """
       JOIN mcp_servers s ON s.id = source.server_id
       WHERE s.protected = 1
     UNION ALL
-    SELECT f.media_id, f.user_id FROM transcript_files f
-      JOIN transcripts t ON t.id = f.transcript_id AND t.user_id = f.user_id
-      WHERE json_extract(t.mcp_source, '$.protected') = 1
-    UNION ALL
-    SELECT result_media_id, user_id FROM transcripts WHERE json_extract(mcp_source, '$.protected') = 1
-    UNION ALL
-    SELECT media_id, user_id FROM speeches WHERE json_extract(mcp_source, '$.protected') = 1
-"""
+""" + protected_policy.SECTION_MEDIA
 
 
 def _chat_files(uid, pid, *, after="", mid="", limit=PAGE, sort: my_files.FileSort = "created",
@@ -586,7 +580,7 @@ async def add_from_section(pid: str, body: SourceIn, request: Request):
     rows = my_files.studio_files(uid, section=body.section, mid=body.media_id, limit=1)
     if not rows:
         raise _error(404, "gone", "файл не найден")
-    if rows[0]["protected"]:
+    if rows[0]["protected"] or protected_media(uid, body.media_id):
         raise _error(409, "protected", my_files.PROTECTED)
     return _insert(uid, pid, body.parent, _source_name(rows[0]["download_name"]), body.media_id, body.section,
                    mtime=rows[0]["created"])

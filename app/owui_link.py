@@ -221,7 +221,7 @@ class Link:
 
     async def _open(self) -> None:
         """Проверить сервер и токен, открыть сокет и войти в пространство `/`."""
-        acc = self.acc
+        self.acc = acc = owui.load(self.acc.user_id, self.acc.id)
         async with owui._errors(acc):
             version = await owui._config(acc)
             if version != acc.version:
@@ -413,6 +413,19 @@ async def drop_account(aid: int) -> None:
     link = LINKS.pop(aid, None)
     if link is not None:
         await link.close()
+
+
+async def restart_account(acc) -> None:
+    """Переподключить сокет после принятия сертификата с теми же подписчиками и ходами."""
+    previous = LINKS.get(acc.id)
+    if previous is None:
+        return
+    replacement = LINKS[acc.id] = Link(acc)
+    replacement.watchers, replacement.turns = previous.watchers, previous.turns
+    replacement.since, replacement.shown = previous.since, previous.shown
+    previous.watchers, previous.turns = [], {}
+    replacement._set("down")
+    await previous.close()
 
 
 async def stop() -> None:

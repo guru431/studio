@@ -70,9 +70,18 @@ def _key(session) -> tuple:
     return session.sid, stamp(session.stamp), user
 
 
-def stamp(secret_enc) -> str:
-    """Отпечаток шифра ключа сервера (Fernet — ASCII): правка ключа или адреса меняет ключ кэша."""
+STAMP_ALIAS_PREFIX = "mcp_stamp_rotation:"
+
+
+def cipher_stamp(secret_enc) -> str:
     return security.digest(secret_enc.decode("ascii") if isinstance(secret_enc, bytes) else secret_enc)
+
+
+def stamp(secret_enc) -> str:
+    """Отпечаток настроек MCP. Перешифровка базы сохраняет ссылки и согласия, изменения сервера их сбрасывают."""
+    digest = cipher_stamp(secret_enc)
+    row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (STAMP_ALIAS_PREFIX + digest,)).fetchone()
+    return row[0] if row is not None else digest
 
 
 async def catalog(session, timeout, *, refresh=False) -> Catalog:

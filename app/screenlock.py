@@ -43,7 +43,7 @@ PIN_RE = re.compile(r"[0-9]{4,8}")   # только ASCII: \d и isdigit() бе�
 PIN_MAX = 64                     # предел строки PIN в теле
 CHALLENGE_SEC = 120
 #: (digest сессии, "register" | "open") → (вызов, когда выдан); в памяти службы — перезапуск его забудет
-CHALLENGES: dict[tuple[str, str], tuple[bytes, float]] = {}
+CHALLENGES: dict[tuple[str, str, str], tuple[bytes, float]] = {}
 NAMES = ("iPhone", "iPad", "Android", "Windows", "Mac", "Устройство")      # lock.js deviceName()
 TRANSPORTS = frozenset(t.value for t in AuthenticatorTransport)
 REFUSED_KEY = {"code": "passkey", "message": "устройство не подтвердило ключ"}
@@ -102,6 +102,7 @@ class NewPin(BaseModel):
 class NewKey(BaseModel):
     credential: dict             # ответ navigator.credentials.create() в JSON-форме
     name: str
+    sign_in: bool = False
 
 
 class Answer(BaseModel):
@@ -140,26 +141,28 @@ def _forget_code(request: Request) -> None:
         bridge.forget(request.state.user.id, request.state.digest, close_computers=False)
 
 
-def _rp() -> tuple[str, str]:
-    """(RP ID, origin): хост и адрес STUDIO_ORIGIN — ключ работает только на нём."""
-    origin = state.CFG.origin.rstrip("/")
+def _rp(request: Request) -> tuple[str, str]:
+    """(RP ID, origin): хост и адрес одного из разрешённых доменов Studio."""
+    origin = auth.request_origin(request)
+    if origin is None:
+        raise HTTPException(400, {"code": "origin", "message": "Адрес Студии не разрешён для ключа входа"})
     return urlparse(origin).hostname, origin
 
 
-def _issue(digest: str, kind: str) -> bytes:
+def _issue(digest: str, kind: str, origin: str) -> bytes:
     """Новый вызов сессии (прежний того же вида заменяется). Заодно забыть просроченные: иначе вызовы
     закрытых сессий лежали бы до перезапуска."""
     now = clock.NOW()
     for k in [k for k, (_, issued) in CHALLENGES.items() if now - issued > CHALLENGE_SEC]:
         del CHALLENGES[k]
     challenge = secrets.token_bytes(32)
-    CHALLENGES[(digest, kind)] = (challenge, now)
+    CHALLENGES[(digest, kind, origin)] = (challenge, now)
     return challenge
 
 
-def _take(digest: str, kind: str) -> bytes | None:
+def _take(digest: str, kind: str, origin: str) -> bytes | None:
     """Вызов одноразовый: взятие удаляет; старше CHALLENGE_SEC — вызова нет."""
-    issued = CHALLENGES.pop((digest, kind), None)
+    issued = CHALLENGES.pop((digest, kind, origin), None)
     if issued is None or clock.NOW() - issued[1] > CHALLENGE_SEC:
         return None
     return issued[0]
@@ -170,8 +173,9 @@ def _handle(key_id: str) -> str:
     return hashlib.sha256(key_id.encode()).hexdigest()[:16]
 
 
-def _descriptors(uid: int) -> list[PublicKeyCredentialDescriptor]:
-    rows = state.DB.execute("SELECT id, transports FROM passkeys WHERE user_id = ? ORDER BY created", (uid,))
+def _descriptors(uid: int, sign_in_rp: str | None = None) -> list[PublicKeyCredentialDescriptor]:
+    rows = state.DB.execute("SELECT id, transports FROM passkeys WHERE user_id = ?"
+                            " AND (? IS NULL OR login_rp_id = ?) ORDER BY created", (uid, sign_in_rp, sign_in_rp))
     return [PublicKeyCredentialDescriptor(id=webauthn.base64url_to_bytes(r["id"]),
                                           transports=[AuthenticatorTransport(t) for t in json.loads(r["transports"])])
             for r in rows]
@@ -340,9 +344,10 @@ async def passkey_options(body: KeyPassword, request: Request):
     добавил бы свой. user.name — логин (его покажут «Пароли» iPhone), дескриптор — не логин и не имя."""
     user = request.state.user
     await auth.confirm_password(user.id, body.password or "", "ключ", digest=request.state.digest)
+    rp_id, origin = _rp(request)
     options = webauthn.generate_registration_options(
-        rp_id=_rp()[0], rp_name="Студия", user_name=user.login, user_display_name=user.login,
-        user_id=f"studio-{user.id}".encode(), challenge=_issue(request.state.digest, "register"),
+        rp_id=rp_id, rp_name="Студия", user_name=user.login, user_display_name=user.login,
+        user_id=f"studio-{user.id}".encode(), challenge=_issue(request.state.digest, "register", origin),
         attestation=AttestationConveyancePreference.NONE,
         authenticator_selection=AuthenticatorSelectionCriteria(
             authenticator_attachment=AuthenticatorAttachment.PLATFORM, resident_key=ResidentKeyRequirement.PREFERRED,
@@ -356,8 +361,8 @@ async def add_passkey(body: NewKey, request: Request):
     uid = request.state.user.id
     if body.name not in NAMES:
         raise HTTPException(422, {"code": "name", "message": "название ключа — по устройству"})
-    challenge = _take(request.state.digest, "register")
-    rp_id, origin = _rp()
+    rp_id, origin = _rp(request)
+    challenge = _take(request.state.digest, "register", origin)
     try:
         if challenge is None:
             raise ValueError("нет вызова")
@@ -365,7 +370,7 @@ async def add_passkey(body: NewKey, request: Request):
             credential=body.credential, expected_challenge=challenge, expected_rp_id=rp_id, expected_origin=origin,
             require_user_verification=True)
     except Exception as e:       # ответ устройства — данные клиента: любой сбой разбора — отказ, а не 500
-        # тип, а не сообщение библиотеки (в нём бывает origin): настройку STUDIO_ORIGIN видно по нему
+        # Сообщение библиотеки может содержать origin.
         log.warning("пользователь %d: ключ не добавлен (%s)", uid, type(e).__name__)
         raise HTTPException(400, REFUSED_KEY) from None
     key_id = bytes_to_base64url(verified.credential_id)
@@ -373,9 +378,10 @@ async def add_passkey(body: NewKey, request: Request):
     transports = [t for t in sent if isinstance(t, str) and t in TRANSPORTS] if isinstance(sent, list) else []
     now = clock.NOW()
     try:
-        state.DB.execute("INSERT INTO passkeys(id, user_id, public_key, sign_count, transports, name, created)"
-                         " VALUES (?, ?, ?, ?, ?, ?, ?)", (key_id, uid, verified.credential_public_key,
-                                                          verified.sign_count, json.dumps(transports), body.name, now))
+        state.DB.execute("INSERT INTO passkeys(id, user_id, public_key, sign_count, transports, name, created, login_rp_id)"
+                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (key_id, uid, verified.credential_public_key,
+                                                            verified.sign_count, json.dumps(transports), body.name, now,
+                                                            rp_id if body.sign_in else None))
     except sqlite3.IntegrityError:
         raise HTTPException(409, {"code": "exists", "message": "этот ключ уже добавлен"}) from None
     _journal(request, "passkey_add")
@@ -385,9 +391,10 @@ async def add_passkey(body: NewKey, request: Request):
 
 @router.get("/passkeys")
 async def list_passkeys(request: Request):
-    rows = state.DB.execute("SELECT id, name, created, used FROM passkeys WHERE user_id = ? ORDER BY created DESC",
+    rows = state.DB.execute("SELECT id, name, created, used, login_rp_id FROM passkeys WHERE user_id = ? ORDER BY created DESC",
                             (request.state.user.id,))
-    return {"items": [{"id": _handle(r["id"]), "name": r["name"], "created": r["created"], "used": r["used"]}
+    return {"items": [{"id": _handle(r["id"]), "name": r["name"], "created": r["created"], "used": r["used"],
+                       "sign_in_host": r["login_rp_id"]}
                       for r in rows]}
 
 
@@ -414,38 +421,65 @@ async def lock_challenge(request: Request):
     allowed = _descriptors(uid)
     if not allowed:
         raise HTTPException(409, {"code": "no_keys", "message": "у учётки нет ключей — откройте паролем"})
+    rp_id, origin = _rp(request)
+    return _assertion_options(rp_id, _issue(request.state.digest, "open", origin), allowed)
+
+
+def _assertion_options(rp_id: str, challenge: bytes, allowed: list[PublicKeyCredentialDescriptor]) -> dict:
     options = webauthn.generate_authentication_options(
-        rp_id=_rp()[0], challenge=_issue(request.state.digest, "open"), allow_credentials=allowed,
+        rp_id=rp_id, challenge=challenge, allow_credentials=allowed,
         user_verification=UserVerificationRequirement.REQUIRED)
     return json.loads(webauthn.options_to_json(options))
+
+
+def _verify_assertion(uid: int, credential: dict, challenge: bytes | None, rp_id: str, origin: str,
+                      *, sign_in: bool = False) -> None:
+    sent_id = credential.get("id")
+    row = None
+    if isinstance(sent_id, str):
+        row = state.DB.execute("SELECT id, public_key, sign_count FROM passkeys WHERE id = ? AND user_id = ?"
+                               " AND (? = 0 OR login_rp_id = ?)", (sent_id, uid, sign_in, rp_id)).fetchone()
+    if challenge is None or row is None:
+        raise ValueError("нет вызова или ключа")
+    verified = webauthn.verify_authentication_response(
+        credential=credential, expected_challenge=challenge, expected_rp_id=rp_id, expected_origin=origin,
+        credential_public_key=row["public_key"], credential_current_sign_count=row["sign_count"],
+        require_user_verification=True)
+    state.DB.execute("UPDATE passkeys SET sign_count = ?, used = ? WHERE id = ?",
+                     (verified.new_sign_count, clock.NOW(), row["id"]))
+
+
+def sign_in_options(request: Request, user_id: int, digest: str) -> dict | None:
+    rp_id, origin = _rp(request)
+    allowed = _descriptors(user_id, sign_in_rp=rp_id)
+    if not allowed:
+        return None
+    return _assertion_options(rp_id, _issue(digest, "sign_in", origin), allowed)
+
+
+def verify_sign_in(request: Request, user_id: int, digest: str, credential: dict) -> None:
+    rp_id, origin = _rp(request)
+    challenge = _take(digest, "sign_in", origin)
+    try:
+        _verify_assertion(user_id, credential, challenge, rp_id, origin, sign_in=True)
+    except Exception as e:
+        log.warning("пользователь %d: ключ входа не подошёл (%s)", user_id, type(e).__name__)
+        raise HTTPException(403, {"code": "passkey", "message": "Ключ не подтвердил вход"}) from None
 
 
 @router.post("/lock/open", status_code=204)
 async def open_with_passkey(body: Answer, request: Request):
     """Пауза пароля passkey не касается. Любой отказ — один ответ, seen не меняется."""
     uid = request.state.user.id
-    challenge = _take(request.state.digest, "open")
-    sent_id = body.credential.get("id")
-    row = None
-    if isinstance(sent_id, str):
-        row = state.DB.execute("SELECT id, public_key, sign_count FROM passkeys WHERE id = ? AND user_id = ?",
-                               (sent_id, uid)).fetchone()
-    rp_id, origin = _rp()
+    rp_id, origin = _rp(request)
+    challenge = _take(request.state.digest, "open", origin)
     try:
-        if challenge is None or row is None:
-            raise ValueError("нет вызова или ключа")
-        verified = webauthn.verify_authentication_response(
-            credential=body.credential, expected_challenge=challenge, expected_rp_id=rp_id, expected_origin=origin,
-            credential_public_key=row["public_key"], credential_current_sign_count=row["sign_count"],
-            require_user_verification=True)
+        _verify_assertion(uid, body.credential, challenge, rp_id, origin)
     except Exception as e:       # ответ устройства — данные клиента: любой сбой разбора — отказ, а не 500
         log.warning("пользователь %d: ключ не подошёл (%s)", uid, type(e).__name__)
         _journal(request, "unlock_fail", "passkey")
         raise HTTPException(403, REFUSED_OPEN) from None
-    now = clock.NOW()
-    state.DB.execute("UPDATE passkeys SET sign_count = ?, used = ? WHERE id = ?",
-                     (verified.new_sign_count, now, row["id"]))
-    _unlocked(request, now)
+    _unlocked(request, clock.NOW())
     _forget_code(request)
     _journal(request, "unlock", "passkey")
     log.info("пользователь %d: открыто (passkey)", uid)

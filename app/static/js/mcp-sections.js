@@ -8,9 +8,14 @@ import { dateTime } from './time.js';
 import { canonicalModel, modelLabel, orderModels, orderSourceGroups, sourceGroup, sourceOptions, sourceTitle } from './models.js';
 
 const records = new Map();
-document.addEventListener('studio-locked', () => {
-  for (const [section, record] of records) if (!record.job && !record.starting) records.delete(section);
-});
+function forgetRecords(sections) {
+  for (const section of sections) {
+    const record = records.get(section);
+    if (record && !record.job && !record.starting) records.delete(section);
+  }
+}
+document.addEventListener('studio-locked', () => forgetRecords(records.keys()));
+document.addEventListener('studio-sections-locked', ({ detail }) => forgetRecords(detail.sections));
 const mediaOperations = {
   photo: {
     create: [tr("Создать фото"), ['image_generate', 'generate_image']],
@@ -38,6 +43,10 @@ const JOB_WORDS = {
 const STATE_WORDS = { ok: tr("работает"), busy: tr("занят"), down: tr("недоступен") };
 
 /** Состояние источника MCP (`studio/status`, GET /api/mcp/status) словами: «занят, в очереди 2, сообщение сервера». */
+export function protectedSourceTag(detail) {
+  return el('span', { class: 'tag server', title: detail }, tr("Защищённый источник"));
+}
+
 export function mcpStateWords(item) {
   const parts = [STATE_WORDS[item.state] || item.state];
   if (item.queue) parts.push(tr("в очереди {0}", item.queue));

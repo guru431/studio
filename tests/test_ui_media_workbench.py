@@ -23,6 +23,8 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
           window.mediaRequests.push([path, options.method, body]);
           if (!path) return payload({ ready: true, versions: {'yt-dlp': 'test', ffmpeg: 'test'},
             gpu: [], upload_max: 1024 });
+          if (path === '/presets') return payload({items: [{id: 'edit-preset', name: 'Fast preview',
+            params: {destination: 'Examples', edit: {threads: 2}}}]});
           if (path === '/jobs' && options.method === 'GET') return payload({
             items: window.mediaRequests.filter(([route, method]) => route === '/jobs' && method === 'POST')
               .map(([, , body]) => ({id: body.kind === 'edit' ? 'edit-test' : 'test', kind: body.kind,
@@ -36,7 +38,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
           const edit = path.startsWith('/jobs/edit-test');
           if (edit && !window.completeEdit)
             return payload({id: 'edit-test', state: 'running', progress: 24, file_progress: 46});
-          return payload({id: edit ? 'edit-test' : 'test', state: 'done', progress: 100, files: ['result.mp4'],
+          return payload({id: edit ? 'edit-test' : 'test', state: 'done', progress: 100, files: ['result.mp4'], transcribable: [0],
             log: edit ? '[ffmpeg] 100%' : '[download] 100%',
             command: edit ? 'ffmpeg -i sample.mp4 result.mp4' : 'yt-dlp --no-playlist https://example.com/video'});
         };
@@ -94,6 +96,15 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
         ('click', '#media-download .media-activity summary'), ('eval', 'logFits', layout),
         ('click', '#media-tab-edit'), ('wait', "document.querySelector('#media-tab-edit[aria-selected=true]')"),
         ('wait', f"document.querySelector('{edit_start}')?.disabled === false"),
+        ('wait', "document.querySelector('#media-edit option[value=edit-preset]')"),
+        ('eval', 'preset', """(() => {
+          const option = document.querySelector('#media-edit option[value=edit-preset]');
+          option.parentElement.value = option.value;
+          option.parentElement.dispatchEvent(new Event('change'));
+          const form = document.querySelector('#media-edit form');
+          return form.elements.namedItem('destination').value === 'Examples'
+            && form.elements.namedItem('threads').value === '2';
+        })()"""),
         ('eval', 'editColumns', """(() => {
           const form = document.querySelector('#media-edit form').getBoundingClientRect();
           const jobs = document.querySelector('#media-edit .media-activity').getBoundingClientRect();
@@ -121,6 +132,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
         ('eval', 'finishEdit', 'window.completeEdit = true'),
         ('wait', "document.querySelector('#media-edit a[download]')"),
         ('eval', 'editDone', "document.querySelector('#media-edit .media-job-status label').hidden"),
+        ('eval', 'handoff', "document.querySelector('#media-edit .media-results button').textContent === 'В «Звук»'"),
         ('eval', 'top', "document.querySelector('.media-workbench').scrollTop = 0; true"),
         ('screenshot', str(tmp_path / f'editor-done-{width}.png')),
         ('eval', 'sent', "mediaRequests.find(([, , body]) => body?.kind === 'edit')[2]"),
@@ -135,6 +147,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
     assert r['values']['download']['download']['urls'] == ['https://example.com/video']
     assert r['values']['download']['download']['proxy_url'] == 'http://proxy.example'
     assert r['values']['sent']['edit']['copy_codecs'] is True
+    assert r['values']['preset'] and r['values']['handoff']
     assert r['values']['editColumns'] == (width == 1280)
     assert r['values']['choose'] == 'Выбрано файлов: 1'
     assert all(r['values'][key] for key in ('editMissing', 'editInvalid', 'editEncodingFits', 'editProgress', 'editDone')), r['values']

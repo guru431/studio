@@ -1092,6 +1092,39 @@ function sharedModelsBlock(host) {
     el('p', { class: 'muted' }, tr("Добавьте адрес API в нужный раздел и выберите модели. По умолчанию они доступны всем пользователям; ограничить группами — кнопка «Доступ».")), manage);
 }
 
+function serviceStatusBlock() {
+  const list = el('dl', { class: 'storage' });
+  const note = el('p', { class: 'status error', role: 'status' });
+  const refresh = button(tr("Обновить"), { class: 'btn btn-sm' }, load);
+  const row = (title, value) => [el('dt', {}, title), el('dd', {}, value)];
+  const availability = available => available ? tr("доступно") : tr("недоступно");
+  const check = info => !info ? tr("проверки ещё не было") :
+    `${info.skipped ? tr("Пропущена") : info.ok ? tr("Успешно") : tr("Ошибка")} — ${momentText(info.at)}`;
+
+  async function load() {
+    refresh.disabled = true;
+    note.textContent = '';
+    try {
+      const status = await api('GET', '/api/admin/status');
+      list.replaceChildren(...row(tr("Шара"), availability(status.share === 'ok')),
+        ...row(tr("Обработчик медиа"), availability(status.media_worker)),
+        ...row(tr("Проверка копии"), check(status.backup_check)),
+        ...row(tr("Репетиция восстановления"), check(status.rehearsal)),
+        ...row(tr("Удаление файлов"), queueText(status.media_pending)[0]),
+        ...row(tr("Очередь удаления Cleaner"), status.cleaner_pending.oldest === null ? '0' :
+          tr("{0} · старейшее {1}", status.cleaner_pending.total, momentText(status.cleaner_pending.oldest))),
+        ...row(tr("Доступы к проектам истекают в ближайшие сутки"), String(status.access_expiring)),
+        ...row(tr("Отказы за последний час"), tr("Вход: {0} · из них LDAP: {1} · PIN: {2}",
+          status.failures_hour.login, status.failures_hour.ldap, status.failures_hour.pin)));
+    } catch (err) {
+      note.textContent = words(err);
+    } finally {
+      refresh.disabled = false;
+    }
+  }
+  return { el: el('div', { class: 'panel' }, list, note, refresh), load };
+}
+
 export function mount(view, ctx) {
   if (!me.is_admin) {
     ctx.navigate('chat');
@@ -1104,6 +1137,7 @@ export function mount(view, ctx) {
   const allow = allowlistBlock();
   const cleaner = cleanerBlock();
   const storage = storageBlock();
+  const status = serviceStatusBlock();
   const chatSettings = chatSettingsBlock();
   const groups = groupsBlock(root, users.reload);
   const areas = [
@@ -1111,6 +1145,7 @@ export function mount(view, ctx) {
     ['connections', tr("Модели и подключения"), sharedModelsBlock(root), chatMcpBlock({ admin: true }), allow.el, cleaner.el],
     ['chat', tr("Настройки чата"), chatSettings.el, roleDefaultsBlock(), skillDefaultsBlock(), knowledgeAdminBlock(root)],
     ['storage', tr("Хранилище и копии"), storage.el],
+    ['status', tr("Состояние и безопасность"), status.el],
   ];
   const nav = el('nav', { class: 'admin-nav', 'aria-label': tr("Разделы администрирования") });
   root.append(nav);
@@ -1120,6 +1155,7 @@ export function mount(view, ctx) {
     nav.append(button(title, { class: 'btn btn-sm', 'aria-controls': heading.id }, () => {
       heading.focus({ preventScroll: true });
       heading.scrollIntoView({ block: 'start' });
+      if (id === 'status') status.load();
     }));
   }
   view.append(el('header', { class: 'head admin-head' }, el('h1', {}, NAMES.admin)), root);

@@ -37,7 +37,7 @@ import { dateTime } from './time.js';
 import { busyBlock, createPicker, keep, pickerList, recordSelection } from './feed.js';
 import { kick } from './jobs.js';
 import { shareDialog } from './chat-share.js';
-import { sectionMcp } from './mcp-sections.js';
+import { protectedSourceTag, sectionMcp } from './mcp-sections.js';
 import { markdownHtml, renderMarkdown } from './markdown.js';
 import { clearRead, readAloud } from './speech-read.js';
 import { modelChoiceOptions, modelLabel } from './models.js';
@@ -646,6 +646,7 @@ function build(view, ctx) {
     const span = n && item.pages[0].n !== 1 ? ` · ${tr("стр. {0}–{1}", item.pages[0].n, item.pages[n - 1].n)}` : '';
     put(meta, `${n} ${plural(n, [tr("страница"), tr("страницы"), tr("страниц")])}${span} · ${when(item.created)} · ${engineName(item)}`);
     nodes.push(meta);
+    if (item.mcp?.protected) nodes.push(protectedSourceTag(tr("Ссылки, добавление в проект и выгрузка истории недоступны")));
     const missed = item.pages.filter((p) => p.state === 'failed').length;
     if (missed) {
       put(failedNo, tr("не распознано страниц: {0} из {1}", missed, n));

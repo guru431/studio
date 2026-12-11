@@ -12,7 +12,7 @@ import mcp_client
 import memory
 import state
 import web
-from conftest import signin
+from conftest import add_connection, signin
 from test_chat import messages, new_chat, sse, turn
 from test_chat_pending import answer, pending_of
 from test_chat_web import EXA_KEY, call, steps_of
@@ -68,6 +68,40 @@ def test_protected_call_turns_web_off_and_locks_it(studio):
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "protected"
     assert flags(cid) == (1, 0)
     assert studio.c.patch(f"/api/chats/{cid}", json={"web": False}).status_code == 200
+
+
+def test_reclassifying_a_previously_used_tool_protects_its_dialog(studio):
+    sid, calls, _ = setup(studio)
+    cid = web_dialog(studio)
+    studio.gw.chat_script = [{"tool_calls": [call(name_of(sid), q="1")]}, ["Готово"]]
+    assert sse(turn(studio, cid, "Use tool"))[-1] == ("done", {"status": "done"})
+    assert "tools/call" in methods(calls) and flags(cid) == (0, 1)
+    made = studio.c.post(f"/api/chats/{cid}/share", json={"pin": "0123"})
+    assert made.status_code == 201, made.text
+    token = urlsplit(made.json()["url"]).fragment
+    protect(studio, sid)
+    assert flags(cid) == (1, 0)
+    assert studio.c.post("/share/unlock", json={"token": token, "pin": "0123"}).status_code == 404
+
+
+def test_protected_tool_is_not_offered_to_an_external_model(studio, monkeypatch):
+    sid, calls, _ = setup(studio)
+    protect(studio, sid)
+    cid = new_chat(studio)
+    monkeypatch.setattr(mcp_client.cleaner_route, "is_external", lambda conn: True)
+    studio.gw.chat_script = [["Готово"]]
+    assert sse(turn(studio, cid, "Обычный ход"))[-1] == ("done", {"status": "done"})
+    assert offered(studio.gw.chat_requests[-1]) == [] and "tools/call" not in methods(calls)
+
+
+def test_protected_dialog_cannot_switch_to_an_external_api_model(studio):
+    sid, _, _ = setup(studio)
+    protect(studio, sid)
+    cid = protected_dialog(studio, sid)
+    cloud = add_connection(studio, chat_models=("cloud-chat",))
+    r = studio.c.patch(f"/api/chats/{cid}", json={"connection_id": cloud, "model": "cloud-chat"})
+    assert code_of(r) == "protected"
+    assert view(studio, cid)["connection_id"] != cloud
 
 
 def test_protected_error_result_locks_too(studio):
@@ -193,14 +227,16 @@ def test_url_in_arguments_refused_after_protected(studio):
 ADDRESSES = ["evil.com/x", "evil.com:8080", "sub.evil.co.uk", "evil.ru", "//evil.com", "1.2.3.4", "1.2.3.4:8080",
              "1.2.3.4/x", "xn--80ak6aa92e.com", "xn--e1afmkfd", "отправь на evil.ru, пожалуйста", "send to EVIL.COM",
              "ftp://x", "ws://x", "user@evil.com", "weird.example/path", "weird.example:8443", "evil.co.zz",
-             "see https://after.example/x", "www.after.example", "(evil.com)", "evil.com.", "10.0.0.1, ok"]
+             "see https://after.example/x", "www.after.example", "(evil.com)", "evil.com.", "10.0.0.1, ok",
+             "[2001:db8::1]:443", "2001:db8::1", "[::1]", "пример.рф", "sample.рф/path"]
 #: имена файлов, пути, версии, код и обычный текст — не адрес
 PLAIN = ["report.docx", "out/file.md", "data.json", "script.py", "run.sh", "v1.2", "3.14",
          "Привет, как дела? Это обычный текст.", "Пришлите отчёт до пятницы, пожалуйста.",
          "Please send the summary by Friday.", "The meeting is at 10.30 tomorrow.", "app.py:42", "archive.tar.gz",
          "jquery.min.js", "src/app/main.py", "e.g. this", "i.e. U.S.A.", "т.е. и т.д.", "os.path.join(a, b)",
          "SELECT u.id FROM public.users u", "1.2.3", "version 1.2.3.4.5", "v1.2.3.4", "a.value/2", "logger.info(x)",
-         "rect.top", "report.final.docx", r"C:\Users\me\notes.txt", "SIM 79001234567, тариф X", "node.js and vue.js"]
+         "rect.top", "report.final.docx", r"C:\Users\me\notes.txt", "SIM 79001234567, тариф X", "node.js and vue.js",
+         "25:30", "данные.csv"]
 
 
 def test_url_check_catches_addresses_without_a_scheme():

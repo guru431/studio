@@ -43,6 +43,7 @@ import images
 import lock_policy
 import media
 import memory
+import protected_policy
 import state
 import trash
 import videos
@@ -68,17 +69,19 @@ LIVE = " AND deleted IS NULL"
 #: файлы диалогов — только тех, где не срабатывал защищённый источник MCP (`chats.protected_used`): такой диалог
 #: выгружается без сообщений, вложений и медиа (`_chat`), данные источника из Студии не уходят
 _LIVE_CHATS = "SELECT id FROM chats WHERE deleted IS NULL AND protected_used = 0"
+_LIVE_MCP_RECORDS = {table: f" AND NOT {protected_policy.record_sql(table)}"
+                     for table in ("transcripts", "scans", "speeches", "translations")}
 REFS = {
     "chat": ("attachments", ("media_id",),
              f" AND message_id IN (SELECT id FROM messages WHERE chat_id IN ({_LIVE_CHATS}))"),
     "photo": ("images", ("media_id", "source_media_id", "mask_media_id"), LIVE),
     "video": ("videos", ("media_id", "source_media_id"), LIVE),
     "transcribe": ("transcripts", ("source_media_id", "result_media_id", "listen_media_id"),
-                   LIVE + " AND COALESCE(json_extract(mcp_source, '$.protected'), 0) = 0"),
-    "ocr": ("scans", ("source_media_id",), LIVE),
-    "speech": ("speeches", ("media_id",), LIVE),
+                   LIVE + _LIVE_MCP_RECORDS["transcripts"]),
+    "ocr": ("scans", ("source_media_id",), LIVE + _LIVE_MCP_RECORDS["scans"]),
+    "speech": ("speeches", ("media_id",), LIVE + _LIVE_MCP_RECORDS["speeches"]),
     "voices": ("voices", ("media_id",), LIVE),
-    "translate": ("translations", ("source_media_id",), LIVE),
+    "translate": ("translations", ("source_media_id",), LIVE + _LIVE_MCP_RECORDS["translations"]),
 }
 #: вторые таблицы раздела с файлами — так же, со своим user_id (медиа диалога, фото страниц распознавания, образцы)
 MCP_PHOTOS = (f"SELECT p.*, json_extract(p.photo, '$.source_media_id') AS source_media_id,"
@@ -96,8 +99,9 @@ MORE_REFS = {"chat": (("chat_media", ("media_id",), f"{LIVE} AND chat_id IN ({_L
                 for section, (_, query, _, columns) in MCP_GALLERIES.items()},
              "transcribe": (("transcript_files", ("media_id",),
                              " AND transcript_id IN (SELECT id FROM transcripts WHERE deleted IS NULL"
-                             " AND COALESCE(json_extract(mcp_source, '$.protected'), 0) = 0)"),),
-             "ocr": (("scan_pages", ("media_id",), " AND scan_id IN (SELECT id FROM scans WHERE deleted IS NULL)"),),
+                             + _LIVE_MCP_RECORDS["transcripts"] + ")"),),
+             "ocr": (("scan_pages", ("media_id",), " AND scan_id IN (SELECT id FROM scans WHERE deleted IS NULL"
+                      + _LIVE_MCP_RECORDS["scans"] + ")"),),
              "voices": (("voice_samples", ("media_id",),
                          " AND voice_id IN (SELECT id FROM voices WHERE deleted IS NULL)"
                          " AND id NOT IN (SELECT id FROM voice_sample_trash)"),)}
@@ -269,7 +273,7 @@ def _pages(table: str, user_id: int):
     """Строки раздела страницами по PAGE — курсором (created, id) последней строки, без OFFSET: у записей
     бывает одно время. Пустой раздел — одна пустая страница. Корзина (`trash.TABLES`) — мимо."""
     where, args = "", ()
-    live = LIVE if table in trash.TABLES else ""
+    live = (LIVE if table in trash.TABLES else "") + _LIVE_MCP_RECORDS.get(table, "")
     while True:
         rows = state.DB.execute(f"SELECT * FROM {table} WHERE user_id = ?{live}{where} ORDER BY created, id LIMIT ?",
                                 (user_id, *args, PAGE)).fetchall()
@@ -311,7 +315,6 @@ def _videos(user_id: int, rows: list, files: dict) -> list:
 
 
 def _transcripts(user_id: int, rows: list, files: dict) -> list:
-    rows = [row for row in rows if not (_maybe_json(row["mcp_source"]) or {}).get("protected")]
     extra = {}
     if rows:
         placeholders = ",".join("?" for _ in rows)
@@ -456,7 +459,7 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
             raise _Revoked()
 
     async def record(name: str, value, listed: bool = True, chat_id: str | None = None,
-                     source_ids: set[int] | None = None):
+                     source_ids: set[int] | None = None, section_table: str | None = None):
         """Заголовок записи и её данные — разными кусками: склейка — ещё одна копия страницы."""
         def check():
             check_session()
@@ -469,6 +472,12 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
             if chat_id and not value.get("protected") and state.DB.execute(
                     "SELECT 1 FROM chats WHERE id = ? AND protected_used = 1", (chat_id,)).fetchone():
                 raise _Revoked()
+            if section_table and value:
+                placeholders = ",".join("?" for _ in value)
+                if state.DB.execute(f"SELECT 1 FROM {section_table} WHERE user_id = ? AND id IN ({placeholders})"
+                                    f" AND {protected_policy.record_sql(section_table)}",
+                                    (user_id, *(item["id"] for item in value))).fetchone():
+                    raise _Revoked()
 
         data, crc, digest = await asyncio.to_thread(_pack, value)
         check()
@@ -509,7 +518,8 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
                 for n, page in enumerate(_pages(name, user_id), 1):
                     items = collect(user_id, page, files)
                     counts[name] += len(items)
-                    async for piece in record(f"{name}/{n:04d}.json", items):
+                    section_table = name if name in _LIVE_MCP_RECORDS else None
+                    async for piece in record(f"{name}/{n:04d}.json", items, section_table=section_table):
                         yield piece
         for section, (name, query, collect, columns) in MCP_GALLERIES.items():
             if section not in sections:

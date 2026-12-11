@@ -39,7 +39,7 @@ import { passwordResetNotice } from './account-security.js';
 import { setupPushSync } from './push-sync.js';
 import { offerReceived } from './share-target.js';
 import { timezoneOffer } from './timezone-offer.js';
-import { GROUPS, NAVIGATION, SECTIONS as SECTION_LIST, navigationId, sectionName } from './sections-meta.js';
+import { GROUPS, NAVIGATION, SECTIONS as SECTION_LIST, lockSection, navigationId, parseRoute as parse, sectionName } from './sections-meta.js';
 import { groupHeader, sectionTabs } from './section-tabs.js';
 import { icon as svgIcon } from './icons.js';
 import { lazy, pageVersion, watchDeploys } from './stale.js';
@@ -128,17 +128,6 @@ function navigate(path) {
   location.hash = '#/' + String(path).replace(/^#?\/?/, '');
 }
 
-function parse(hash) {
-  const match = /^#\/([a-z]+)(?:\/([^?]+))?(?:\?(.*))?$/.exec(hash);
-  const query = new URLSearchParams(match ? match[3] || '' : '');
-  if (!match) return { section: '', id: null, query };
-  try {
-    return { section: match[1], id: match[2] ? decodeURIComponent(match[2]) : null, query };
-  } catch {
-    return { section: '', id: null, query };   // битый %-код в адресе — на раздел по умолчанию
-  }
-}
-
 function allowed({ section, id }) {
   const def = SECTIONS[section];
   return def && !(def.admin && !me.is_admin)
@@ -191,9 +180,7 @@ async function render() {
   // Проверка идёт до update/mount: старые узлы и кэш защищённого раздела не мелькают при переходе.
   view.style.visibility = 'hidden';
   view.inert = true;
-  const guardedSection = route.section === 'myfiles' && route.query.has('trash') ? 'trash'
-    : route.section === 'settings' && route.id === 'cleaner' ? 'security'
-    : route.section === 'settings' && route.id in SECTIONS && route.id !== 'other' ? route.id : route.section;
+  const guardedSection = lockSection(route);
   try {
     await ensureSectionOpen(guardedSection);
   } catch (err) {
@@ -209,6 +196,10 @@ async function render() {
     return;
   }
   if (mine !== renders) return;
+  if (route.section === 'cleaner' && route.query.get('continue') === 'cleaner') {
+    location.replace('/oidc/resume');
+    return;
+  }
   // метка записи: hold() раздела отличает «Назад»/«Вперёд» (запись с меткой) от новой записи; разделы, меняя адрес
   // своей записи, держат history.state
   if (!(history.state && history.state.entry)) history.replaceState({ ...history.state, entry: ++entries }, '');

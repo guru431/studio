@@ -245,23 +245,37 @@ def test_login_continuation_preserves_second_factor_and_browser_binding(oidc):
     assert c.get("/oidc/resume").status_code == 400
 
 
-@pytest.mark.parametrize("lock_before_authorize", [True, False])
-def test_cleaner_sign_in_accepts_a_screen_locked_studio_session(oidc, lock_before_authorize):
+def test_cleaner_sign_in_resumes_only_after_unlocking_its_section(oidc):
     uid = make_user(oidc, "owner")
     signin(oidc, "owner")
     c = oidc.c
-    code = None if lock_before_authorize else callback(authorize(c))["code"]
-    state.DB.execute("UPDATE users SET screen_lock=1 WHERE id=?", (uid,))
+    state.DB.execute("UPDATE users SET screen_lock=1, screen_lock_sections='[\"cleaner\"]' WHERE id=?", (uid,))
     state.DB.execute("UPDATE sessions SET seen=NULL WHERE user_id=?", (uid,))
-    assert lock_policy.locked(security.digest(c.cookies[auth.COOKIE]), "security")
-    if code is None:
-        result = callback(authorize(c))
-        assert "code" in result, result
-        code = result["code"]
-    response = exchange(c, code)
-    assert response.status_code == 200, response.json()
-    token = response.json()["access_token"]
-    assert c.get("/oidc/userinfo", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+    assert not lock_policy.locked(security.digest(c.cookies[auth.COOKIE]), "chat")
+    assert callback(authorize(c, prompt="none")) == {"error": "interaction_required"}
+    unlock = "/#/cleaner?continue=cleaner"
+    assert authorize(c).headers["location"] == unlock
+    assert c.get("/oidc/resume", follow_redirects=False).headers["location"] == unlock
+    assert state.DB.execute("SELECT COUNT(*) FROM cleaner_oidc_codes").fetchone()[0] == 0
+    assert c.post("/api/lock/password", json={"password": "password-123"}).status_code == 204
+    code = callback(c.get("/oidc/resume", follow_redirects=False))["code"]
+    assert exchange(c, code).status_code == 200
+
+
+def test_cleaner_rechecks_the_screen_lock_at_exchange_and_userinfo(oidc):
+    uid = make_user(oidc, "owner")
+    signin(oidc, "owner")
+    c = oidc.c
+    code = callback(authorize(c))["code"]
+    state.DB.execute("UPDATE users SET screen_lock=1 WHERE id=?", (uid,))
+    assert c.post("/api/lock/now").status_code == 204
+    assert exchange(c, code).json() == {"error": "invalid_grant"}
+    assert c.post("/api/lock/password", json={"password": "password-123"}).status_code == 204
+    token = exchange(c, code).json()["access_token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    assert c.get("/oidc/userinfo", headers=headers).status_code == 200
+    assert c.post("/api/lock/now").status_code == 204
+    assert c.get("/oidc/userinfo", headers=headers).status_code == 401
 
 
 @pytest.mark.parametrize("invalid", ["unconfirmed", "disabled"])

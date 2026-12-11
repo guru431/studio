@@ -107,6 +107,61 @@ def view(studio, cid):
     return studio.c.get(f"/api/chats/{cid}").json()["chat"]
 
 
+def catalog_mode(studio, sid, mode):
+    signin(studio, "admin")
+    path = f"/api/admin/shared/mcp/{sid}"
+    response = studio.c.put(path, json={"name": "Shared tools", "url": HOST + "/mcp", "default_new_tool_policy": mode})
+    assert response.status_code == 200, response.text
+    assert response.json()["default_new_tool_policy"] == mode
+    return path + "/catalog-review"
+
+
+def test_deny_policy_rechecks_contract_even_if_the_tool_menu_was_cached(studio):
+    specs = [tool("lookup")]
+    sid, calls, _ = setup(studio, tools=specs)
+    review_path = catalog_mode(studio, sid, "deny")
+    baseline = studio.c.get(review_path).json()
+    assert baseline["approved"] == {} and baseline["observed"]["lookup"]["open_world"] is False
+    approved = studio.c.put(review_path, json={"version": baseline["version"]})
+    assert approved.status_code == 200, approved.text
+    signin(studio, "member")
+    cid = new_chat(studio)
+    studio.gw.chat_script = [["Получил список"]]
+    assert sse(turn(studio, cid, "Доступные инструменты"))[-1] == ("done", {"status": "done"})
+    assert offered(studio.gw.chat_requests[-1]) == ["Shared tools: lookup"]
+    specs[0] = tool("lookup", annotations={"openWorldHint": True})
+    studio.gw.chat_script = [{"tool_calls": [call(name_of(sid), q="1")]}, ["Готово"]]
+    assert sse(turn(studio, cid, "Поиск"))[-1] == ("done", {"status": "done"})
+    assert "tools/call" not in methods(calls)
+    assert studio.c.get(review_path).status_code == 403
+    signin(studio, "admin")
+    assert studio.c.get(f"/api/admin/shared/mcp/{sid}").json()["catalog_changed"] is True
+    diff = studio.c.get(review_path).json()
+    assert diff["approved"]["lookup"]["open_world"] is False
+    assert diff["observed"]["lookup"]["open_world"] is True
+    assert studio.c.put(review_path, json={"version": baseline["version"]}).status_code == 409
+
+
+def test_confirm_policy_waits_for_user_and_checks_the_confirmed_signature(studio):
+    from test_chat_pending import answer, pending_of
+
+    specs = [tool("lookup")]
+    sid, calls, _ = setup(studio, tools=specs)
+    catalog_mode(studio, sid, "confirm")
+    signin(studio, "member")
+    cid = new_chat(studio)
+    studio.gw.chat_script = [{"tool_calls": [call(name_of(sid), q="1")]}, ["Готово"]]
+    waiting = pending_of(sse(turn(studio, cid, "Подготовьте вызов")))
+    assert "Каталог инструментов" in waiting["question"] and "tools/call" not in methods(calls)
+    specs[0] = tool("lookup", annotations={"destructiveHint": True})
+    assert sse(answer(studio, cid, waiting["id"], "run"))[-1] == ("done", {"status": "done"})
+    assert "tools/call" not in methods(calls)
+    studio.gw.chat_script = [{"tool_calls": [call(name_of(sid), q="2")]}, ["Готово"]]
+    waiting = pending_of(sse(turn(studio, cid, "Подготовьте ещё один вызов")))
+    assert sse(answer(studio, cid, waiting["id"], "run"))[-1] == ("done", {"status": "done"})
+    assert methods(calls).count("tools/call") == 1
+
+
 def name_of(sid, tool="lookup"):
     """Имя функции инструмента `tool` сервера `sid` для модели (`mcp_client.tool_name` по имени сервера в базе)."""
     row = state.DB.execute("SELECT name FROM mcp_servers WHERE id = ?", (sid,)).fetchone()

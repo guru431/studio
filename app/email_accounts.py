@@ -132,7 +132,7 @@ def new_token(uid: int, kind: str, email: str, seconds: int, *, code: str | None
     if row is None:
         raise invalid_token()
     token = security.new_token()
-    secret_hash = (hmac.digest(state.CFG.data_key.encode(), (security.digest(token) + ":" + code).encode(), "sha256").hex()
+    secret_hash = (hmac.digest(security.derivation_seed().encode(), (security.digest(token) + ":" + code).encode(), "sha256").hex()
                    if kind == "bridge" and code else security.digest(token + ":" + code) if code else None)
     state.DB.execute("INSERT INTO email_tokens(digest,kind,user_id,email,password_stamp,secret_hash,next,created,expires)"
                      " VALUES (?,?,?,?,?,?,?,?,?)", (security.digest(token), kind, uid, email,
@@ -233,7 +233,7 @@ def bridge_code(uid: int, code: str, *, ip: str | None = None) -> None:
             or row["password_stamp"] != security.digest(row["pw_hash"]) or row["email"] != row["current_email"]):
         raise invalid_token()
     state.DB.execute("UPDATE email_tokens SET attempts=attempts+1 WHERE digest=?", (row["digest"],))
-    supplied = hmac.digest(state.CFG.data_key.encode(), (row["digest"] + ":" + code).encode(), "sha256").hex()
+    supplied = hmac.digest(security.derivation_seed().encode(), (row["digest"] + ":" + code).encode(), "sha256").hex()
     if not hmac.compare_digest(supplied, row["secret_hash"]):
         security_log.record(uid, "login_code_fail", detail="bridge", ip=ip)
         raise invalid_token()
@@ -486,13 +486,14 @@ async def reset(request: Request):
     try:
         row = token_row(token, "reset")
         state.DB.execute("UPDATE users SET pw_hash=? WHERE id=?", (hashed, row["user_id"]))
-        auth.end_sessions(row["user_id"])
+        digests = auth.end_sessions(row["user_id"])
         state.DB.execute("DELETE FROM email_tokens WHERE user_id=?", (row["user_id"],))
         security_log.record(row["user_id"], "password_recovery", ip=auth.client_ip(request))
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")
         raise
+    auth.forget_sessions(row["user_id"], digests)
     return {"ok": True}
 
 
@@ -506,6 +507,10 @@ async def complete_login(request: Request):
         row = totp.check_challenge(token, data.get("code", ""), auth.client_ip(request))
     else:
         row = check_code(token, data.get("code", ""), ip=auth.client_ip(request))
+    return finish_challenge(request, row)
+
+
+def finish_challenge(request: Request, row) -> Response:
     response = auth.finish_login(row["user_id"], request, row["next"][1:], as_json=True)
     response.delete_cookie(CHALLENGE_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
     return response
@@ -582,7 +587,7 @@ async def confirm_email(request: Request, tasks: BackgroundTasks):
             raise invalid_token()
         state.DB.execute("UPDATE users SET email=? WHERE id=?", (row["email"], row["user_id"]))
         state.DB.execute("DELETE FROM email_tokens WHERE user_id=?", (row["user_id"],))
-        auth.end_sessions(row["user_id"], request.state.digest)
+        digests = auth.end_sessions(row["user_id"], request.state.digest)
         security_log.record(row["user_id"], "email_change", digest=request.state.digest, ip=auth.client_ip(request))
         state.DB.execute("COMMIT")
     except sqlite3.IntegrityError:
@@ -591,6 +596,7 @@ async def confirm_email(request: Request, tasks: BackgroundTasks):
     except BaseException:
         state.DB.execute("ROLLBACK")
         raise
+    auth.forget_sessions(row["user_id"], digests)
     if row["current_email"] and row["current_email"] != row["email"]:
         tasks.add_task(change_notice, row["user_id"], row["current_email"])
     return {"ok": True}

@@ -33,6 +33,7 @@ export function mark(item) {
   if (item.reenter) return tr("настройка недоступна");
   if (item.job?.state === 'running') return progress(item.job);
   if (item.job?.state === 'differs') return tr("после хода не отправлено: есть различия — откройте сравнение");
+  if (item.job?.state === 'reviewed') return tr("после хода проверено: различий нет");
   if (item.job?.auto && item.job.state === 'failed') return tr("после хода не отправлено: {0}", words(item.job.error));
   if (item.unknown) return item.online ? tr("адрес копии уточнится при сравнении")
     : tr("адрес копии уточнится, когда компьютер будет на связи");
@@ -88,8 +89,10 @@ export function projectMirrors(host, trigger, aid, project) {
       'aria-controls': 'code-mirror-add-panel' });
     const groupActions = el('div', { class: 'actions project-mirror-group', hidden: true }, sendAll, add);
     const auto = el('input', { type: 'checkbox', id: 'code-mirror-auto' });
+    const review = el('input', { type: 'checkbox', id: 'code-mirror-review' });
     const autoBox = el('div', { class: 'project-mirror-auto', hidden: true },
       el('label', { class: 'check' }, auto, tr("Отправлять изменения в копии после каждого хода")),
+      el('label', { class: 'check' }, review, tr("После хода сверять копии и запрашивать подтверждение")),
       el('small', { class: 'muted' }, tr("Только без локальных изменений копии и удалений — иначе пометка у копии и уведомление.")));
     const targets = el('select', { class: 'input', 'aria-label': tr("Компьютер назначения"), required: true });
     const roots = el('select', { class: 'input', 'aria-label': tr("Папка проектов на компьютере"), required: true });
@@ -604,6 +607,7 @@ export function projectMirrors(host, trigger, aid, project) {
       groupActions.hidden = !grouped;
       autoBox.hidden = !grouped || listing.copy === null;
       auto.checked = !!listing.auto;
+      review.checked = !!listing.review;
       paintCopies();
       paintExclusions();
       selectField(targets, tr("Выберите компьютер"), devices.map((agent) =>
@@ -615,17 +619,20 @@ export function projectMirrors(host, trigger, aid, project) {
     }
 
     sendAll.addEventListener('click', () => work(sendToAll));
-    auto.addEventListener('change', () => work(async () => {
-      const wanted = auto.checked;
+    const setMode = (field) => work(async () => {
+      const after = { auto: field === auto && auto.checked, review: field === review && review.checked };
       try {
-        await request('PUT', `/api/code/mirrors/${listing.copy}/auto`, { auto: wanted });
-        listing.auto = wanted;
-        tell(wanted ? tr("Изменения будут уходить в копии после каждого хода.") : tr("Отправка после хода выключена."));
-      } catch (err) {
-        auto.checked = !wanted;
-        throw err;
+        await request('PUT', `/api/code/mirrors/${listing.copy}/auto`, after);
+        Object.assign(listing, after);
+        tell(after.review ? tr("Студия сообщит о различиях после хода.") : after.auto
+          ? tr("Изменения будут уходить в копии после каждого хода.") : tr("Отправка после хода выключена."));
+      } finally {
+        auto.checked = !!listing.auto;
+        review.checked = !!listing.review;
       }
-    }));
+    });
+    auto.addEventListener('change', () => setMode(auto));
+    review.addEventListener('change', () => setMode(review));
     add.addEventListener('click', () => setAdd(addPanel.hidden));
     targets.addEventListener('change', () => work(async () => {
       selectField(roots, tr("Выберите папку проектов"), []);

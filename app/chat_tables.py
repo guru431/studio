@@ -21,7 +21,7 @@ SPEC = {
             "Compute exact subtotals from an uploaded CSV or TSV visible in this chat. Pass group_by as an "
             "array of column names. For a net total, use where for rows to add and subtract for rows to "
             "deduct. Both filters use exact matches. With subtract, other statuses are excluded. An "
-            "unfiltered total adds all rows, including drafts and returns."
+            "an unfiltered total includes every data row."
         ),
         "parameters": {
             "type": "object",

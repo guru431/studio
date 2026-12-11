@@ -37,15 +37,16 @@ def supported():
         return False
 
 
-def restrict(work):
+def restrict(work, *, media_tools=True):
     library = libc()
     mask = ctypes.c_uint64(IO)
     rules = checked(library.syscall(444, ctypes.byref(mask), ctypes.sizeof(mask), 0))
     try:
-        permissions = {work: IO, Path("/usr"): READ, Path("/opt/studio/video-tools"): READ,
-                       Path("/etc/ssl"): READ, Path("/etc/fonts"): READ, Path("/etc/ld.so.cache"): 1 << 2,
-                       Path("/dev/null"): (1 << 2) | WRITE, Path("/dev/urandom"): 1 << 2,
-                       Path("/dev/dri"): READ | WRITE}
+        permissions = {work: IO, Path("/usr"): READ, Path("/etc/fonts"): READ, Path("/etc/ld.so.cache"): 1 << 2,
+                       Path("/dev/null"): (1 << 2) | WRITE, Path("/dev/urandom"): 1 << 2}
+        if media_tools:
+            permissions.update({Path("/opt/studio/video-tools"): READ, Path("/etc/ssl"): READ,
+                                Path("/dev/dri"): READ | WRITE})
         for path, rights in permissions.items():
             if not path.exists():
                 continue
@@ -64,8 +65,11 @@ if __name__ == "__main__":
     import resource
 
     work, *command = sys.argv[1:]
+    media_tools = command[0] != "--document"
+    if not media_tools:
+        command = command[1:]
     try:
-        restrict(Path(work))
+        restrict(Path(work), media_tools=media_tools)
         resource.setrlimit(resource.RLIMIT_FSIZE, (OUTPUT_MAX, OUTPUT_MAX))
         os.execv(command[0], command)
     except OSError:

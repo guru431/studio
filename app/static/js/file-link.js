@@ -14,7 +14,7 @@ let token = '';
 
 async function request(path) {
   const response = await fetch(path, { method: 'POST', credentials: 'same-origin', cache: 'no-store',
-    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }), signal: AbortSignal.timeout(30000) });
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }), signal: AbortSignal.timeout(10000) });
   if (!response.ok) {
     let detail;
     try { detail = (await response.json()).detail; } catch { /* общая ошибка ниже */ }

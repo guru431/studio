@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import contextlib
+from dataclasses import dataclass
 import ipaddress
 import json
 import socket
@@ -11,6 +12,13 @@ from urllib.parse import unquote, urlsplit
 from public_address import public_ip
 
 HEADERS = 16384
+DOWNLOAD_PORTS = {80, 443}
+
+
+@dataclass(frozen=True)
+class Proxy:
+    url: str
+    configured: bool = False
 
 
 async def relay(left, right):
@@ -43,7 +51,11 @@ def target(raw, scheme):
     host = parts.hostname.encode("idna").decode("ascii")
     if any(c.isspace() or c in "/\\%?#" for c in host):
         raise ValueError("host")
-    port = parts.port or (443 if parts.scheme == "https" else 80)
+    port = parts.port
+    if port == 0:
+        raise ValueError("port")
+    if port is None:
+        port = 443 if parts.scheme == "https" else 80
     return parts, host, port
 
 
@@ -67,11 +79,15 @@ async def connect(host, port, *, public, tls=False):
 
 
 async def via_proxy(proxy, host, port):
-    parts = urlsplit(proxy)
+    parts = urlsplit(proxy.url)
     if parts.scheme not in ("http", "https", "socks4", "socks4a", "socks5", "socks5h") or not parts.hostname:
         raise ValueError("proxy")
     default_port = {"http": 80, "https": 443}.get(parts.scheme, 1080)
-    reader, writer = await connect(parts.hostname, parts.port or default_port, public=True, tls=parts.scheme == "https")
+    port_of_proxy = parts.port if parts.port is not None else default_port
+    if not port_of_proxy:
+        raise ValueError("proxy port")
+    reader, writer = await connect(parts.hostname, port_of_proxy, public=not proxy.configured,
+                                   tls=parts.scheme == "https")
     try:
         if parts.scheme in ("http", "https"):
             address = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
@@ -181,10 +197,13 @@ class Broker:
                     raise ValueError("tunnel")
                 if not tunnel and parts.scheme != "http":
                     raise ValueError("proxy scheme")
+                if allowed is None and port not in DOWNLOAD_PORTS:
+                    raise ValueError("download port")
                 if allowed is not None and (host, port) not in allowed:
                     raise ValueError("service")
                 self.policy(token)
                 if proxy:
+                    # A hostname here would allow the proxy to resolve a different destination.
                     ip = (await addresses(host, port, public=True))[0]
                     upstream_reader, upstream_writer = await via_proxy(proxy, ip, port)
                 else:

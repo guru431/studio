@@ -85,7 +85,7 @@ The server runs on infrastructure you control. Connect local models through the 
 
 ### Transcription
 
-- Upload common audio formats or video with audio, up to **200 MiB / 4 hours** (long ones in parts), or record a meeting right from the microphone with loss protection.
+- Upload common audio formats or video with audio, up to **1 GiB / 4 hours** (long ones in parts), or record a meeting right from the microphone with loss protection.
 - Speaker separation with gateway WhisperX (Russian recordings); compatible external transcription endpoints are also supported, including for other languages.
 - Timestamped utterances linked to the original player; click a line to play that moment.
 - Correct text, rename speakers and reset edits without rerunning recognition.
@@ -152,7 +152,7 @@ Use installed coding agents on your own Windows, macOS or Linux computers from a
 - Ask the current agent to validate, commit, push or deploy through project-aware Git actions; these run as agent tasks under its permissions.
 - View context use, cache information and subscription usage/reset times when the installed agent reports them.
 - Open generated HTML/SVG visualizations in an isolated viewer.
-- Optionally view and control the Windows desktop: monitors, pointer, keyboard, scrolling and clipboard. Remote desktop access must be enabled at the bridge.
+- Optionally view and control the desktop on Windows, macOS, or a supported Linux desktop session. Access is enabled locally at the bridge, and clipboard support depends on the platform.
 - Protect computer access with a separate PIN, revoke devices and update the bridge after active work finishes.
 - Tasks continue on the computer when the browser closes; activity and attention indicators show running, waiting and unread sessions.
 

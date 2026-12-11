@@ -32,7 +32,7 @@ const sentTexts = [];                                    // { text, name } от�
 /** Выбранный навык чата (`${aid}/${chat}` → строка меню) — на модуль, как черновики поля: смена вкладки, «Файлы» и
  * «Git» снимают вид, а чип возвращается вместе с текстом поля. Блокировка экрана стирает его, как черновики. */
 const chips = new Map();
-document.addEventListener('studio-locked', () => chips.clear());
+document.addEventListener('studio-code-clear', () => chips.clear());
 
 const lang = () => (locale().toLowerCase().startsWith('en') ? 'en' : 'ru');
 const library = async () => (await api('GET', `/api/skills?scope=agents&lang=${lang()}`)).items || [];

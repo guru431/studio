@@ -11,9 +11,9 @@
 путь и имя — шифром, срок LINK_SEC. Анонимный вход `/f` со своей защитой: тело POST ≤ `chat_shares.PUBLIC_BODY_MAX`
 (`chat_shares.public_guard`), чужой `Origin` — 403, все отказы — одинаковый 404 без имени файла, неудачи —
 `email_accounts.throttle` по адресу (FAILS за FAIL_SEC, потом 429 `file_locked`). `POST /f/open` выдаёт cookie
-`studio_file` (OPEN_SEC, только `/f/file`) с зашифрованными id ссылки и временем выдачи; каждый запрос файла проверяет ссылку
-заново. Размер, mtime и SHA-256 содержимого сверяются на каждом входе (`_same_file`). Выдача берёт байты из
-проверенного временного файла.
+`studio_file` (OPEN_SEC, только `/f/file`) с зашифрованными id ссылки и временем выдачи. Каждый вход сверяет
+метаданные и доступ. Выдача берёт байты из временного файла, проверенного по SHA-256, и повторно использует
+его для Range в течение действия cookie.
 Файлы защищённого источника (`mcp_servers.protected`) ссылкой не выдаются: создание — 409 `protected`, прежняя ссылка
 сервера, ставшего защищённым, — тот же 404 на каждом входе (`_resolve`). В журнал — только id и числа: путей, имён и
 токенов там нет.
@@ -42,6 +42,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 import auth
+import audio
 import chat_shares
 import clock
 import documents
@@ -55,6 +56,7 @@ import mcp_sources
 import media
 import office_preview
 import ocr_render
+import protected_policy
 import security
 import security_log
 import state
@@ -75,8 +77,15 @@ LIST_MAX = 4 * 1024 * 1024                    # JSON списка папки
 ENTRIES_MAX = 10_000
 LINKS_MAX = 100                               # действующих ссылок учётки
 LINK_DISK_RESERVE = 256 << 20
-LINK_TRANSFERS = asyncio.Semaphore(2)
-LINK_SNAPSHOTS = asyncio.Semaphore(2)
+LINK_METADATA_SEC = 8
+LINK_DOWNLOAD_SEC = 300
+LINK_HASH_CHUNK = 1 << 20
+LINK_OPENS_MAX = 8
+LINK_CACHE_MAX = 4
+LINK_CACHE_BYTES = 2 << 30
+LINK_OPEN_IDS: set[str] = set()
+LINK_OPEN_IPS: set[str] = set()
+LINK_SNAPSHOTS = {}
 STORAGE_SEC = 5                               # опрос объёма для «Хранилища»
 ZIP_SEC = mcp.TIMEOUT * 10                    # «ZIP папки» ждёт сборки архива сервером (Apache: свой ProxyPass)
 FAILS = 30                                    # неудач `/f` с адреса за FAIL_SEC
@@ -196,10 +205,10 @@ def _listing(reply, path):
     return {"path": path, "total_bytes": _size(reply.get("total_bytes")), "entries": entries}
 
 
-async def _entry(session, path):
+async def _entry(session, path, *, timeout=mcp.TIMEOUT):
     """Запись файла `path` из списка его папки (имя, размер); нет или папка — 404."""
     parent, _, name = path.rpartition("/")
-    reply = await _post(session, "list", {"path": parent}, LIST_MAX)
+    reply = await _post(session, "list", {"path": parent}, LIST_MAX, timeout=timeout)
     entries = reply.get("entries") if isinstance(reply, dict) else None
     for entry in entries if isinstance(entries, list) else []:
         if isinstance(entry, dict) and _name(entry.get("name")) == name and entry.get("dir") is not True:
@@ -325,15 +334,17 @@ WITH section_files(id, section, protected, title, record_id) AS (
       AND NOT EXISTS (SELECT 1 FROM mcp_gallery_trash g WHERE g.id = f.media_id AND g.user_id = f.user_id)
     UNION ALL SELECT media_id, 'photo', 0, NULL, id FROM images WHERE user_id = :uid AND deleted IS NULL
     UNION ALL SELECT media_id, 'video', 0, NULL, id FROM videos WHERE user_id = :uid AND deleted IS NULL
-    UNION ALL SELECT media_id, 'speech', COALESCE(json_extract(mcp_source, '$.protected'), 0),
+    UNION ALL SELECT media_id, 'speech', {protected_policy.record_sql('speeches')},
       substr(text, 1, {SPEECH_TITLE_CHARS + 1}), id FROM speeches WHERE user_id = :uid AND deleted IS NULL
-    UNION ALL SELECT result_media_id, 'transcribe', COALESCE(json_extract(mcp_source, '$.protected'), 0), name, id
+    UNION ALL SELECT result_media_id, 'transcribe', {protected_policy.record_sql('transcripts')}, name, id
       FROM transcripts WHERE user_id = :uid AND deleted IS NULL
-    UNION ALL SELECT f.media_id, 'transcribe', COALESCE(json_extract(t.mcp_source, '$.protected'), 0), NULL, t.id
-      FROM transcript_files f JOIN transcripts t ON t.id = f.transcript_id
-      WHERE f.user_id = :uid AND t.deleted IS NULL
-    UNION ALL SELECT source_media_id, 'ocr', 0, NULL, id FROM scans WHERE user_id = :uid AND deleted IS NULL AND origin = 'section'
-    UNION ALL SELECT source_media_id, 'translate', 0, NULL, id FROM translations WHERE user_id = :uid AND deleted IS NULL
+    UNION ALL SELECT f.media_id, 'transcribe', {protected_policy.record_sql('transcripts')}, NULL, transcripts.id
+      FROM transcript_files f JOIN transcripts ON transcripts.id = f.transcript_id AND transcripts.user_id = f.user_id
+      WHERE f.user_id = :uid AND transcripts.deleted IS NULL
+    UNION ALL SELECT source_media_id, 'ocr', {protected_policy.record_sql('scans')}, NULL, id
+      FROM scans WHERE user_id = :uid AND deleted IS NULL AND origin = 'section'
+    UNION ALL SELECT source_media_id, 'translate', {protected_policy.record_sql('translations')}, NULL, id
+      FROM translations WHERE user_id = :uid AND deleted IS NULL
 ), chat_files(id, project_id, protected) AS (
     SELECT a.media_id, c.project_id, c.protected_used FROM attachments a JOIN messages m ON m.id = a.message_id
       JOIN chats c ON c.id = m.chat_id WHERE a.user_id = :uid AND c.user_id = :uid AND c.deleted IS NULL
@@ -740,10 +751,11 @@ async def create_link(sid: int, body: PathIn, request: Request):
         raise mcp.refused(PROTECTED, "protected", 409)
     async with _server(request, sid) as (session, _):
         entry = await _entry(session, path)
-        try:
-            digest, size = await _link_content(session, path)
-        except HTTPException:
-            raise mcp.refused("Файл MCP недоступен") from None
+        async with _link_slot(f"owner:{uid}", _ip(request)):
+            try:
+                digest, size = await _link_content(session, path, expected_size=entry["size"])
+            except HTTPException:
+                raise mcp.refused("Файл MCP недоступен") from None
         stamp = mcp_sources.stamp(session.stamp)
     auth.recheck(request)
     item = mcp.row(uid, sid)
@@ -830,41 +842,103 @@ def _resolve(row):
     return mcp.Session(item, uid=row["user_id"]), path, name
 
 
-async def _link_content(session, path, snapshot=None):
-    """Hash the exact full response. When serving it, keep that same response for Range reads."""
+@asynccontextmanager
+async def _link_slot(lid, ip):
+    if lid in LINK_OPEN_IDS or ip in LINK_OPEN_IPS or len(LINK_OPEN_IDS) >= LINK_OPENS_MAX:
+        raise HTTPException(429, {"code": "file_busy", "message": "Подождите, пока завершится скачивание"},
+                            headers=chat_shares.PUBLIC_HEADERS | {"Retry-After": "2"})
+    LINK_OPEN_IDS.add(lid)
+    LINK_OPEN_IPS.add(ip)
+    try:
+        yield
+    finally:
+        LINK_OPEN_IDS.remove(lid)
+        LINK_OPEN_IPS.remove(ip)
+
+
+async def _link_content(session, path, snapshot=None, *, expected_size=None):
+    """Hash the exact full response. Save those same bytes when serving a download."""
     digest, size = hashlib.sha256(), 0
     headers = {**session.headers(rpc=False), "X-Studio-Path": _b64(path), "Accept-Encoding": "identity"}
-    async with LINK_TRANSFERS:
-        try:
-            async with asyncio.timeout(2 * mcp.TIMEOUT), upstream.stream(
-                    SimpleNamespace(id=session.sid), "GET", mcp_sections.endpoint(session, "/files/content"),
-                    keyless=True, headers=headers, timeout=mcp.TIMEOUT) as response:
-                if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
+    try:
+        async with asyncio.timeout(LINK_DOWNLOAD_SEC), upstream.stream(
+                SimpleNamespace(id=session.sid), "GET", mcp_sections.endpoint(session, "/files/content"),
+                keyless=True, headers=headers, timeout=mcp.TIMEOUT) as response:
+            if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
+                raise _gone()
+            async for chunk in response.aiter_bytes(LINK_HASH_CHUNK):
+                size += len(chunk)
+                if expected_size is not None and size > expected_size:
                     raise _gone()
-                async for chunk in response.aiter_bytes(media.CHUNK):
-                    size += len(chunk)
-                    digest.update(chunk)
-                    if snapshot is not None:
-                        if shutil.disk_usage(state.CFG.tmp_dir).free < LINK_DISK_RESERVE + len(chunk):
-                            raise _gone()
-                        await run_in_threadpool(snapshot.write, chunk)
-        except (OSError, TimeoutError, ValueError, httpx.HTTPError, upstream.UpstreamRefused):
-            raise _gone() from None
+                digest.update(chunk)
+                if snapshot is not None:
+                    if shutil.disk_usage(state.CFG.tmp_dir).free < LINK_DISK_RESERVE + len(chunk):
+                        raise _gone()
+                    await audio.file_io(snapshot.write, chunk)
+            if expected_size is not None and size != expected_size:
+                raise _gone()
+    except (OSError, TimeoutError, ValueError, httpx.HTTPError, upstream.UpstreamRefused):
+        raise _gone() from None
     return digest.hexdigest(), size
 
 
-async def _same_file(session, row, path, snapshot=None):
+async def _link_metadata(session, row, path):
     try:
-        entry = await _entry(session, path)
+        async with asyncio.timeout(LINK_METADATA_SEC):
+            entry = await _entry(session, path, timeout=LINK_METADATA_SEC)
         if entry["size"] not in (None, row["size"]) or entry["mtime"] != row["mtime"]:
             raise _gone()
-        digest, size = await _link_content(session, path, snapshot)
-    except HTTPException:
+    except (HTTPException, TimeoutError):
         raise _gone() from None
     _require_live_link(row["id"])
-    if digest != _plain(row["content_digest"]) or size != row["size"]:
-        raise _gone()
-    return size
+
+
+def _drop_snapshot(key):
+    if saved := LINK_SNAPSHOTS.pop(key, None):
+        snapshot, _, timer = saved
+        timer.cancel()
+        snapshot.close()
+
+
+def close_link_snapshots():
+    for key in tuple(LINK_SNAPSHOTS):
+        _drop_snapshot(key)
+
+
+@asynccontextmanager
+async def _link_snapshot(session, row, path, key, expires):
+    lid, size = row["id"], row["size"]
+    cached = LINK_SNAPSHOTS.pop(key, None)
+    if cached:
+        snapshot, _, timer = cached
+        timer.cancel()
+    else:
+        try:
+            snapshot = tempfile.TemporaryFile(dir=state.CFG.tmp_dir)
+        except OSError:
+            raise _gone() from None
+    verified = False
+    try:
+        if not cached:
+            try:
+                digest, _ = await _link_content(session, path, snapshot, expected_size=size)
+            except HTTPException:
+                raise _gone() from None
+            if digest != _plain(row["content_digest"]):
+                raise _gone()
+        _require_live_link(lid)
+        verified = True
+        yield snapshot
+    finally:
+        ttl = expires - clock.NOW()
+        if verified and ttl > 0 and size <= LINK_CACHE_BYTES:
+            while (len(LINK_SNAPSHOTS) >= LINK_CACHE_MAX or
+                   size + sum(saved[1] for saved in LINK_SNAPSHOTS.values()) > LINK_CACHE_BYTES):
+                _drop_snapshot(next(iter(LINK_SNAPSHOTS)))
+            timer = asyncio.get_running_loop().call_later(ttl, _drop_snapshot, key)
+            LINK_SNAPSHOTS[key] = (snapshot, size, timer)
+        else:
+            snapshot.close()
 
 
 def _require_live_link(lid):
@@ -880,11 +954,11 @@ async def _verified(body, request):
     row = _live("l.token_hash", security.digest(body.token))
     session, path, name = _resolve(row)
     try:
-        size = await _same_file(session, row, path)
+        await _link_metadata(session, row, path)
     finally:
         await session.close()
     email_accounts.refund("file_link", _ip(request))
-    return row, name, size
+    return row, name, row["size"]
 
 
 @public.api_route("/f", methods=["GET", "HEAD"])
@@ -925,12 +999,8 @@ async def link_file(request: Request):
     session, path, name = _resolve(row)
     async with AsyncExitStack() as stack:
         stack.push_async_callback(session.close)
-        await stack.enter_async_context(LINK_SNAPSHOTS)
-        try:
-            snapshot = stack.enter_context(tempfile.TemporaryFile(dir=state.CFG.tmp_dir))
-        except OSError:
-            raise _gone() from None
-        size = await _same_file(session, row, path, snapshot)
+        await _link_metadata(session, row, path)
+        size = row["size"]
         value = request.headers.get("range", "")
         span = media.byte_range(value, size) if value else None
         headers = {**chat_shares.PUBLIC_HEADERS, "Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff",
@@ -942,12 +1012,15 @@ async def link_file(request: Request):
         headers["Content-Length"] = str(length)
         if span:
             headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        await stack.enter_async_context(_link_slot(lid, _ip(request)))
+        expires = min(row["expires"], issued + OPEN_SEC)
+        snapshot = await stack.enter_async_context(_link_snapshot(session, row, path, security.digest(opened), expires))
 
         async def chunks():
-            await run_in_threadpool(snapshot.seek, start)
+            await audio.file_io(snapshot.seek, start)
             remaining = length
             while remaining:
-                chunk = await run_in_threadpool(snapshot.read, min(media.CHUNK, remaining))
+                chunk = await audio.file_io(snapshot.read, min(media.CHUNK, remaining))
                 _require_live_link(lid)
                 if not chunk:
                     raise OSError("file snapshot ended early")

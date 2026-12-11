@@ -74,6 +74,7 @@ import exports
 import images
 import lock_policy
 import mcp_sections
+import protected_policy
 import media
 import operations
 import ocr
@@ -877,12 +878,7 @@ router = APIRouter(prefix="/api/translate")
 #: десятки МБ на цикле событий; кусок — до CHUNK_CHARS)
 _HEAD = ("(SELECT substr({0}, 1, %d) FROM translation_parts WHERE translation_id = translations.id AND n = 1)"
          % HEAD_CHARS)
-MCP_SHARE_BLOCKED = (
-    "(COALESCE(json_extract(translations.mcp_source, '$.protected'), 0) OR"
-    " EXISTS (SELECT 1 FROM mcp_section_jobs j LEFT JOIN mcp_servers s ON s.id = j.server_id"
-    " WHERE j.section = 'translate' AND j.user_id = translations.user_id AND j.id = translations.id"
-    " AND json_extract(j.result, '$.translation_id') = translations.id AND (s.id IS NULL OR s.protected)))"
-)
+MCP_SHARE_BLOCKED = protected_policy.record_sql("translations")
 COLUMNS = ("id, user_id, kind, connection_id, model, source_lang, target_lang, detected_lang, result_lang, name,"
            " source_media_id, scan_id, parts, done_parts, state, detail, created, finished, cleaner_used, mcp_source,"
            f" {MCP_SHARE_BLOCKED} AS mcp_share_blocked,"

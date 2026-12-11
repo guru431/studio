@@ -21,6 +21,9 @@
 - Сессия: `auth.create_session(user_id, device=None)` пишет `sessions.created`, `sessions.device` (`'phone'` |
   `'computer'` по `auth.device_class(ua)`; строка UA не хранится) и `sessions.active` (шаг схемы 34). `screenlock._seen`
   обновляет `active`. `auth.STALE_SEC` = `lock_policy.DEFAULT_TIMEOUT` + `lock_policy.HEARTBEAT_GRACE`.
+- При выходе и отзыве сессий `auth.forget_sessions` закрывает наблюдателей «Агентов» и Open WebUI,
+  забывает кэши и вызовы Passkey, отправляет мостам закрытие PIN и рабочего стола. При изменениях учётки
+  обработчик вызывается после коммита.
 - Шаг схемы 37 (`db.DEVICES_37`): `session_devices.remember` при входе и `POST /api/lock/alive` сохраняет
   краткие сведения браузера, ОС, доступную модель и последний IP из `auth.client_ip`; исходный User-Agent
   не хранится. Неизвестные сведения — NULL, старые сессии дополняются при следующей отметке своего устройства.
@@ -32,8 +35,8 @@
   `api.js::toLogin` (сессия кончилась в открытой студии) переходит на `/login` с текущим фрагментом. Сервер берёт
   `next` только по `auth.NEXT_RE` — экраны `auth.PAGE_SECTIONS` (= `LOADERS` роутера, сверяет `test_sections_meta.py`),
   ASCII-буквы, цифры и `_ - = & .`, до `auth.NEXT_MAX` (512) знаков — и отвечает 303 на `/#/…`; иное — `/`
-  (`auth.login_target`). Открытого перенаправления нет: путь всегда этого сайта. Passkey и PIN — только отпирание
-  открытой страницы, адрес она не меняет. Проверки — `test_auth.py`, `tests/test_ui_shell.py` (Chromium, WebKit).
+  (`auth.login_target`). Открытого перенаправления нет: путь всегда этого сайта. Отпирание открытой страницы
+  сохраняет адрес. Проверки — `test_auth.py`, `tests/test_ui_shell.py` (Chromium, WebKit).
 - `Clear-Site-Data: "cache"` (`auth.CLEAR_CACHE`) — у `/logout`, `DELETE /api/history` и аварийного выхода: HTTP-кэш
   (медиа — `private, max-age=86400`) стирается, кэш оболочки offline и localStorage остаются (проверено Chromium;
   Safari — нет).
@@ -41,9 +44,11 @@
 ## Блокировка (`screenlock`, `lock_policy`)
 
 - Блокировка на всех устройствах (не только на телефоне): схема 24 — `users.screen_lock_sections` (`["*"]` или
-  любые из девяти видимых разделов, без dictation), `screen_lock_timeout` (0–86400 с; 0 — при возвращении),
+  выбранные разделы из реестра `sections`, включая «Медиа» и «Очистку»), `screen_lock_timeout` (0–86400 с; 0 — при возвращении),
   `computer_pin_timeout`. Таймер активности с допуском `lock_policy.HEARTBEAT_GRACE` (30) с — больше интервала
   отметок 15 с плюс срок ответа 8 с; `alive.active=false` не продлевает доступ, истёкший доступ отметка не открывает.
+- WebAuthn берёт RP ID и origin из разрешённого адреса, на котором открыта Студия. Вызов действует на этом origin.
+  При смене имени хоста добавьте Passkey для нового имени, используя пароль учётки.
 - Частичная защита закрывает API выбранных разделов, связанные media и повторное использование файлов, общие выгрузки
   и изменение защиты. Раздел файла — `lock_policy.media_sections`: таблицы `lock_policy.MEDIA_SOURCES` (у «Озвучки» —
   и все образцы голоса `voice_samples`), сканы и файлы снимков «Поделиться» (раздел снимка: «Чат» или «Агенты»);

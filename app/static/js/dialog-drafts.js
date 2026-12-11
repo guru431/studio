@@ -7,7 +7,7 @@ export const AGENT_DRAFTS = 'studio-agent-drafts';
 export const CHAT_DRAFTS = 'studio-chat-drafts';
 export const OWUI_DRAFTS = 'studio-owui-drafts';
 export const owuiDraftKey = (aid, chat) => `${aid}/${chat ?? ''}`;
-const KEYS = [AGENT_DRAFTS, CHAT_DRAFTS, OWUI_DRAFTS];
+const KEYS = { code: AGENT_DRAFTS, chat: CHAT_DRAFTS, owui: OWUI_DRAFTS };
 const stores = new Map();         // ключ → хранилище
 const clears = new Map();         // ключ → стереть хранилище
 export let draftsLocked = false;
@@ -69,8 +69,10 @@ export function draftStore(key) {
   return store;
 }
 
-function clear() {
-  for (const key of KEYS) {
+function clear(sections = Object.keys(KEYS)) {
+  for (const section of sections) {
+    if (!Object.hasOwn(KEYS, section)) continue;
+    const key = KEYS[section];
     clears.get(key)?.();
     try { sessionStorage.removeItem(key); } catch { /* Хранилище закрыто. */ }
   }
@@ -80,7 +82,8 @@ document.addEventListener('studio-locked', () => {
   draftsLocked = true;
   clear();
 });
-document.addEventListener('studio-signed-out', clear);     // api.js toLogin, аварийный выход; login.js — тоже
+document.addEventListener('studio-sections-locked', ({ detail }) => clear(detail.sections));
+document.addEventListener('studio-signed-out', () => clear());     // api.js toLogin, аварийный выход; login.js — тоже
 document.addEventListener('submit', (event) => {
   if (event.target.matches('form[action="/logout"]')) clear();
 });

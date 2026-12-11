@@ -122,10 +122,12 @@ def test_ticket_expires_is_bound_to_session_and_rechecks_computer(studio):
     token = studio.c.post(endpoint, json={'source': 'view.html'}).json()['token']
     signin(studio, 'owner')
     assert studio.c.get(endpoint + '/' + token).status_code == 404
+    assert not code_visualizations.VIEWS
+    assert studio.c.post(url(aid, 'open'), json={'pin': None}).status_code == 204
+    token = studio.c.post(endpoint, json={'source': 'view.html'}).json()['token']
+    assert code_visualizations.VIEWS
     studio.c.post('/logout')
     assert studio.c.get(endpoint + '/' + token).status_code == 401
-    kept = code_visualizations.VIEWS[1]
-    code_visualizations.forget(1, kept[1])
     assert not code_visualizations.VIEWS
 
 

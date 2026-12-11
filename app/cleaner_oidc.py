@@ -183,10 +183,10 @@ def pending(request: Request) -> Flow | None:
     return Flow(valid_state, nonce, challenge)
 
 
-def _start_login(cfg: CleanerOidc, flow: Flow) -> RedirectResponse:
+def _continue_at(cfg: CleanerOidc, flow: Flow, target: str) -> RedirectResponse:
     payload = json.dumps(("cleaner-oidc", cfg.issuer, cfg.redirect_uri, flow.state, flow.nonce, flow.challenge))
     value = Fernet(state.CFG.data_key).encrypt_at_time(payload.encode(), int(clock.NOW())).decode("ascii")
-    response = RedirectResponse("/login?continue=cleaner", status_code=303, headers=HEADERS)
+    response = RedirectResponse(target, status_code=303, headers=HEADERS)
     response.set_cookie(
         CONTINUATION, value, max_age=CONTINUATION_AGE, path="/", secure=True, httponly=True, samesite="lax",
     )
@@ -210,16 +210,25 @@ def _return(cfg: CleanerOidc, valid_state: str, *, resumed: bool = False, **para
     return response
 
 
-def _authorize(cfg: CleanerOidc, request: Request, flow: Flow, *, resumed: bool = False):
+def _authorize(cfg: CleanerOidc, request: Request, flow: Flow, *, resumed: bool = False,
+               silent: bool = False):
     cookie = request.cookies.get(auth.COOKIE)
     session = auth.session_user(cookie, renew=False)
     if session is None:
-        return _return(cfg, flow.state, resumed=True, error="login_required") if resumed else _start_login(cfg, flow)
+        if resumed or silent:
+            return _return(cfg, flow.state, resumed=resumed, error="login_required")
+        return _continue_at(cfg, flow, "/login?continue=cleaner")
     user, _ = session
-    # Для входа в Cleaner достаточно действующей сессии Studio с подтверждённой почтой.
     if not email_accounts.has_email(user.id):
         return _return(cfg, flow.state, resumed=resumed, error="interaction_required")
     session_digest = security.digest(cookie)
+    if lock_policy.locked(session_digest, "cleaner"):
+        if silent:
+            return _return(cfg, flow.state, error="interaction_required")
+        target = "/#/cleaner?continue=cleaner"
+        if resumed:
+            return RedirectResponse(target, status_code=303, headers=HEADERS)
+        return _continue_at(cfg, flow, target)
     now = clock.NOW()
     code = security.new_token()
     state.DB.execute("DELETE FROM cleaner_oidc_codes WHERE expires <= ?", (now,))
@@ -253,9 +262,7 @@ async def authorize(request: Request):
         return _return(cfg, valid_state, error="invalid_request")
     if params.getlist("prompt") not in ([], ["none"]):
         return _return(cfg, valid_state, error="invalid_request")
-    if params.get("prompt") == "none" and auth.session_user(request.cookies.get(auth.COOKIE), renew=False) is None:
-        return _return(cfg, valid_state, error="login_required")
-    return _authorize(cfg, request, Flow(valid_state, nonce, challenge))
+    return _authorize(cfg, request, Flow(valid_state, nonce, challenge), silent=params.get("prompt") == "none")
 
 
 @router.get(RESUME_PATH)
@@ -297,7 +304,7 @@ def _exchange(cfg: CleanerOidc, code: str, verifier: str) -> dict | None:
             return None
         session_digest = row["session_digest"]
         source = database.execute(_SOURCE, (session_digest, now + 1)).fetchone()
-        if source is None:
+        if source is None or lock_policy.locked(session_digest, "cleaner"):
             database.execute("ROLLBACK")
             return None
         database.execute("DELETE FROM cleaner_oidc_codes WHERE digest = ?", (digest,))
@@ -364,8 +371,7 @@ async def userinfo(request: Request):
             ).fetchone()
             if entry is not None:
                 source = state.DB.execute(_SOURCE, (entry["session_digest"], now)).fetchone()
-                workspace = entry["client_binding"].startswith("workspace:")
-                if source is not None and (not workspace or not lock_policy.locked(entry["session_digest"], "cleaner")):
+                if source is not None and not lock_policy.locked(entry["session_digest"], "cleaner"):
                     return JSONResponse({"sub": source["subject"]}, headers=HEADERS)
     return _error("invalid_token", 401, **{"WWW-Authenticate": 'Bearer error="invalid_token"'})
 

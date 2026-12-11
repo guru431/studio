@@ -114,7 +114,13 @@ async def _rounds(task) -> "tuple[str | None, str]":
             continue
         if ending is chat.TOO_LONG:                    # отказ по длине — словами хода, без сжатия
             return (chat.PARAM_TOO_BIG if task._answer_limit_too_big() else chat.TOO_LONG_WORDS), text
-        # структурный вызов — при любом признаке конца, кроме обрыва; вызов текстом в части не разбирается.
+        if specs and not calls:
+            cleaned, parsed = task._fallback_calls(text, ending)
+            offered = {spec["function"]["name"] for spec in specs}
+            calls = [call for call in parsed if call.name in offered]
+            if calls:
+                text = cleaned
+        # Структурный вызов — при любом признаке конца, кроме обрыва.
         # Паузы внутри части нет: вопрос и подтверждение отказаны словами (chat_tools.call, NEEDS_CONFIRM)
         if specs and calls and ending not in (None, "length"):
             rounds += 1

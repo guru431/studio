@@ -36,9 +36,10 @@ export function deepseekView(host, settings) {
       return;
     }
     shown = true;
-    profile.textContent = source(summary.profile);
     const rows = (Array.isArray(summary.skipped) ? summary.skipped : [])
       .filter((row) => row && typeof row.name === 'string');
+    profile.textContent = rows.some(row => row.reason === 'unreadable' && row.name === summary.profile)
+      ? tr("Профиль DeepSeek Harness не читается — наложение настроек недоступно") : source(summary.profile);
     skipped.replaceChildren(...rows.map((row) =>
       el('li', {}, `${row.name} — ${REASONS[row.reason] || String(row.reason ?? '')}`)));
     skippedBox.hidden = !rows.length;

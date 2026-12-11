@@ -538,7 +538,8 @@ function lockBlock() {
           reload();
         });
         return el('li', { class: 'passkey', 'data-id': k.id }, el('b', {}, tr(k.name)), el('span', { class: 'muted small' },
-          tr(" добавлен {0} · {1}", day(k.created), k.used ? tr("открывал {0}", day(k.used)) : tr("ещё не открывал"))), del);
+          tr(" добавлен {0} · {1}", day(k.created), k.used ? tr("открывал {0}", day(k.used)) : tr("ещё не открывал"))),
+        k.sign_in_host ? el('span', { class: 'muted small' }, tr("Подтверждает вход на {0}", k.sign_in_host)) : null, del);
       }) : [el('li', { class: 'muted small' }, tr("Ключей нет: запертую студию откроет пароль учётки"))]));
     } catch (err) {
       say(note, words(err), 'error');
@@ -550,6 +551,9 @@ function lockBlock() {
     const password = el('input', { class: 'input', id: 'passkey-password', type: 'password',
       autocomplete: 'current-password', maxlength: '1024' });
     const next = button(tr("Далее"), { class: 'btn', id: 'passkey-next' });
+    const signIn = el('input', { type: 'checkbox', id: 'passkey-sign-in' });
+    const signInField = el('label', { class: 'check', hidden: true }, signIn,
+      tr("Разрешить этому ключу подтверждать вход после пароля"));
     const ask = el('div', {}, field(tr("Пароль учётки — чтобы добавить ключ этого устройства"), password, 'passkey'),
       el('div', { class: 'row' }, next));
     const create = button(touch ? tr("Добавить Face ID / отпечаток этого устройства") : tr("Добавить ключ этого устройства"),
@@ -561,6 +565,8 @@ function lockBlock() {
       clearTimeout(stale);
       options = null;
       create.hidden = true;
+      signIn.checked = false;
+      signInField.hidden = true;
       ask.hidden = false;
     };
     // вызов на сервере живёт 120 с: позже устройство создало бы ключ, который сервер не примет (сирота в «Паролях»)
@@ -574,6 +580,7 @@ function lockBlock() {
       say(note, '');
       try {
         options = await passkeyOptions(password.value);
+        signInField.hidden = me.totp !== 'on';
         optionsAt = Date.now();
         clearTimeout(stale);
         stale = setTimeout(expire, FRESH_SEC * 1000);
@@ -591,7 +598,7 @@ function lockBlock() {
         expire();
         return;
       }
-      const pending = addPasskey(options);           // create — до первого await (Safari)
+      const pending = addPasskey(options, signIn.checked); // create — до первого await (Safari)
       create.disabled = true;
       try {
         await pending;
@@ -609,7 +616,7 @@ function lockBlock() {
       }
       reload();
     });
-    const controls = el('div', { id: 'passkey-controls', hidden: !touch }, ask, el('div', { class: 'row' }, create));
+    const controls = el('div', { id: 'passkey-controls', hidden: !touch }, ask, signInField, el('div', { class: 'row' }, create));
     if (!touch) globalThis.PublicKeyCredential?.isUserVerifyingPlatformAuthenticatorAvailable?.()
       .then(available => { controls.hidden = !available; }).catch(() => {});
     return controls;

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 99
+VERSION = 102
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
 
@@ -1376,6 +1376,21 @@ UPDATE kb_documents SET state = 'error' WHERE chars > 0 AND
       <> 1 + (max(0, chars - 1500) + 1299) / 1300;"""
 SCHEMA += GENERATION_ORIGIN_99
 
+MCP_CATALOG_REVIEW_100 = """
+ALTER TABLE mcp_servers ADD COLUMN default_new_tool_policy TEXT NOT NULL DEFAULT 'inherit'
+    CHECK (default_new_tool_policy IN ('inherit', 'confirm', 'deny'));
+CREATE TABLE mcp_catalog_reviews (
+    server_id INTEGER PRIMARY KEY REFERENCES mcp_servers(id) ON DELETE CASCADE,
+    approved TEXT NOT NULL DEFAULT '{}', observed TEXT NOT NULL DEFAULT '{}'
+);
+"""
+SCHEMA += MCP_CATALOG_REVIEW_100
+
+PASSKEY_LOGIN_101 = "ALTER TABLE passkeys ADD COLUMN login_rp_id TEXT;"
+SCHEMA += PASSKEY_LOGIN_101
+MIRROR_REVIEW_102 = "ALTER TABLE mirror_copies ADD COLUMN review_after_turn INTEGER NOT NULL DEFAULT 0 CHECK(review_after_turn IN (0,1));"
+SCHEMA += MIRROR_REVIEW_102
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1554,6 +1569,9 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     97: ROUTE_AND_FILE_VERSION_97,
     98: CHAT_PROJECT_ACCESS_98,
     99: GENERATION_ORIGIN_99,
+    100: MCP_CATALOG_REVIEW_100,
+    101: PASSKEY_LOGIN_101,
+    102: MIRROR_REVIEW_102,
 }
 
 

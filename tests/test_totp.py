@@ -1,5 +1,6 @@
 """Приложение-аутентификатор (totp.py) и письмо о входе с нового устройства (email_accounts.notice_due)."""
 import base64
+import json
 import logging
 from dataclasses import replace
 
@@ -273,15 +274,73 @@ def test_operator_resets_authenticator_of_the_only_admin(studio, mail, capsys):
     assert login(studio, "owner", PASSWORD).headers["location"] == "/"
 
 
-def test_changed_data_key_turns_authenticator_off_without_locking_the_account(studio, mail, monkeypatch):
+def test_changed_data_key_refuses_new_logins_and_bridge_enrollments(studio, mail, monkeypatch):
     from cryptography.fernet import Fernet
     make_user(studio, "owner")
     signin(studio, "owner")
     enable(studio)
     monkeypatch.setattr(state, "CFG", replace(state.CFG, data_key=Fernet.generate_key().decode()))
-    studio.c.cookies.clear()
-    assert login(studio, "owner", PASSWORD).headers["location"] == "/"           # без второго шага
     assert studio.c.get("/api/me").json()["totp"] == "reenter"
+    studio.c.cookies.clear()
+    assert login(studio, "owner", PASSWORD).status_code == 503
+    assert "__Host-studio_sid" not in studio.c.cookies
+    r = studio.c.post("/api/agent/enroll", json={"login": "owner", "password": PASSWORD, "name": "Desktop"})
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "totp_unavailable"
+
+
+def test_passkey_sign_in_requires_password_opt_in_account_origin_and_a_fresh_challenge(studio, mail, monkeypatch):
+    from softkey import SoftKey
+
+    def register(key, sign_in):
+        options = studio.c.post("/api/passkeys/options", json={"password": PASSWORD}).json()
+        result = studio.c.post("/api/passkeys", json={"credential": key.register(options),
+                               "name": "iPhone", "sign_in": sign_in})
+        assert result.status_code == 201, result.text
+
+    endpoint = "/account/totp/passkey"
+    other, ordinary, opted_in = SoftKey(), SoftKey(), SoftKey()
+    make_user(studio, "another")
+    signin(studio, "another")
+    enable(studio)
+    register(other, True)
+    uid = make_user(studio, "owner")
+    signin(studio, "owner")
+    enable(studio)
+    register(ordinary, False)
+    register(opted_in, True)
+    studio.c.cookies.clear()
+    assert studio.c.post(endpoint + "/options", json={}).status_code == 400
+    assert login(studio, "owner", PASSWORD).headers["location"] == "/account/totp"
+    assert studio.c.get("/api/me").status_code == 401
+    monkeypatch.setattr(state, "CFG", replace(state.CFG, alternate_origin="https://alternate.example.test"))
+    alternate = {"Host": "alternate.example.test", "Origin": "https://alternate.example.test"}
+    assert studio.c.post(endpoint + "/options", json={}, headers=alternate).json() == {"options": None}
+
+    def options():
+        offered = studio.c.post(endpoint + "/options", json={}).json()["options"]
+        assert [row["id"] for row in offered["allowCredentials"]] == [opted_in.id]
+        return offered
+
+    def submit(key, offered, **kwargs):
+        return studio.c.post(endpoint, json={"credential": json.dumps(key.assertion(offered))}, **kwargs)
+
+    assert submit(other, options()).status_code == 403
+    prior = options()
+    assert submit(ordinary, prior).status_code == 403
+    assert submit(opted_in, prior).status_code == 403
+    assert submit(opted_in, options(), headers=alternate).status_code == 403
+    accepted = options()
+    assert submit(opted_in, accepted).json() == {"next": "/"}
+    assert studio.c.get("/api/me").json()["id"] == uid
+    assert submit(opted_in, accepted).status_code == 400
+
+
+def test_email_login_challenge_cannot_request_passkeys(studio, mail):
+    uid = make_user(studio, "owner")
+    state.DB.execute("UPDATE users SET email_codes = 1 WHERE id = ?", (uid,))
+    assert login(studio, "owner", PASSWORD).headers["location"] == "/account/code"
+    assert studio.c.post("/account/totp/passkey/options", json={}).status_code == 400
+    assert studio.c.post("/account/totp/passkey", json={"credential": "{}"}).status_code == 400
 
 
 def test_setup_ticket_is_bound_to_its_session_and_expires(studio, mail):

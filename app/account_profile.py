@@ -223,11 +223,12 @@ async def change_password(body: PasswordChange, request: Request):
         if not state.DB.execute("UPDATE users SET pw_hash = ? WHERE id = ? AND pw_hash = ? AND disabled = 0",
                                 (pw_hash, uid, confirmed)).rowcount:
             raise HTTPException(403, {"code": "password", "message": "текущий пароль неверен"})
-        auth.end_sessions(uid, keep_digest=security.digest(request.cookies[auth.COOKIE]))
+        digests = auth.end_sessions(uid, keep_digest=request.state.digest)
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")
         raise
+    auth.forget_sessions(uid, digests)
     security_log.record(uid, "password", digest=request.state.digest, ip=auth.client_ip(request))
     log.info("пользователь %d: пароль сменён, прочие сессии закрыты", uid)
     return Response(status_code=204)

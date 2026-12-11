@@ -85,6 +85,7 @@ import mcp_client
 import mcp_files
 import mcp_sections
 import mcp_sources
+import protected_policy
 import ocr
 import ocr_render
 import operations
@@ -1478,6 +1479,7 @@ class StreamTask:
     #: вызов, которому «Запустить» дано этой паузой, — сам объект первого вызова продолжения (`is`, не id: id даёт
     #: шлюз или модель, и вызов следующего круга с тем же id подтверждения не получает)
     confirmed: "ToolCall | None" = field(default=None, repr=False)
+    confirmed_contract: str | None = field(default=None, repr=False)
     #: вызовы продолжения, чьих инструментов больше нет: [(объект вызова, (сервер, инструмент))] — тоже по `is`
     gone: list = field(default_factory=list, repr=False)
     #: картинки запроса: data: URL → id media (fill_photos) — payload паузы хранит их ссылкой (photo_refs)
@@ -1715,6 +1717,8 @@ class StreamTask:
         chat_parts.THINK_LONG), ход идёт дальше."""
         if self.mcp_model_sid is not None:
             return await self._mcp_round(payload, silent=silent, part=part)
+        if protected_policy.dialog(self.user_id, self.chat_id) and not protected_policy.api_model_trusted(self.conn):
+            return PROTECTED_OUT, None, [], ""
         ending, calls, text = None, {}, ""
         usage, started = {}, None
         thought_chars = 0                            # знаки рассуждения круга части (`part`)
@@ -2134,7 +2138,8 @@ class StreamTask:
                     if n >= CALLS_PER_ROUND:
                         step = {"kind": "mcp", "server": server, "tool": tool, "error": TOO_MANY}
                     else:
-                        step = _sane_strings(await self.mcp.call(c.name, c.arguments))
+                        contract = self.confirmed_contract if c is self.confirmed else None
+                        step = _sane_strings(await self.mcp.call(c.name, c.arguments, confirmed_contract=contract))
                         if "error" not in step:
                             self.seen.add(key)          # вызов уже состоялся, даже если его результат не помещается
                         step = self._fit(step)
@@ -2303,6 +2308,8 @@ class StreamTask:
             calls.append(c)
         if r["action"] == "run":
             self.confirmed = calls[0]
+            target = r["targets"].get(r["call"]["name"], [])
+            self.confirmed_contract = target[3] if len(target) > 3 else None
             return await self._calls(calls, r["index"])
         step = chat_pending.resume_step(r["kind"], r["action"], r["answer"], r["view"])
         self.seen.add(self._seen_key(calls[0]))      # отказ и ответ — тоже результат: повтор не спросит снова
@@ -2333,6 +2340,9 @@ class StreamTask:
         try:
             async with asyncio.timeout(max(0, deadline - clock.NOW())):
                 messages = await fill_photos(self.chat_id, self.user_id, payload["messages"], self.photos)
+                if (protected_policy.dialog(self.user_id, self.chat_id)
+                        and not protected_policy.mcp_model_trusted(mcp_client.row(self.user_id, self.mcp_model_sid))):
+                    return PROTECTED_OUT, None, [], ""
                 started = clock.NOW()
                 text, ending, usage, reply = await mcp_sections.ask_chat(
                     self.user_id, self.mcp_model_sid, self.model, messages,
@@ -2393,8 +2403,11 @@ class StreamTask:
         идёт с остальными инструментами."""
         self.mcp = mcp_client.Tools(self.user_id, self.chat_id, self.mcp_ids, explicit=self.mcp_explicit,
                                     conn=self.conn, model=self.model)
-        row = state.DB.execute("SELECT protected_used FROM chats WHERE id = ?", (self.chat_id,)).fetchone()
-        self.protected = row is not None and bool(row[0])
+        self.protected = protected_policy.dialog(self.user_id, self.chat_id)
+        if self.protected and self.conn is not None and not protected_policy.api_model_trusted(self.conn):
+            return PROTECTED_OUT
+        if self.protected:
+            self.tools = []
         try:
             if self.conn is None or not self.conn.cleaner:
                 await self.mcp.discover()
@@ -2546,10 +2559,8 @@ class StreamTask:
             continuing = self.recovery == "continue"
             self._recovery(None)
             # вызов текстом — только у локальной модели и никогда через Cleaner: замены получают только структурные
-            if (offer and not calls and ending not in (None, "length") and "<tool_call>" in text
-                    and self.conn is not None and sections.is_local(self.conn, self.model)
-                    and not (self.conn.cleaner or self.conn.routed)):
-                cleaned, calls = _text_calls(text)
+            if offer and not calls:
+                cleaned, calls = self._fallback_calls(text, ending)
                 if calls:
                     self.content = self.content[:len(self.content) - len(text)] + cleaned
                     text, self.fresh = cleaned, True
@@ -2583,6 +2594,12 @@ class StreamTask:
             self.content += CUT_LENGTH
             return CUT_LENGTH_REASON
         return None
+
+    def _fallback_calls(self, text: str, ending) -> "tuple[str, list[ToolCall]]":
+        if (ending in (None, "length") or "<tool_call>" not in text or self.conn is None
+                or not sections.is_local(self.conn, self.model) or self.conn.cleaner or self.conn.routed):
+            return text, []
+        return _text_calls(text)
 
     async def _await_scans(self) -> str | None:
         """Ход со сканом: ждать документы раз в SCAN_POLL_SEC (событие `ocr` — при смене страниц без слоя),
@@ -2624,7 +2641,8 @@ class StreamTask:
         self.cut, _ = _excerpt_plan(self.user_id, self.chat_id, self.user_message_id, self.model,
                                     _max_images(self.conn, self.model), self.system, self.limit,
                                     bool(knowledge.chat_kbs(self.user_id, self.chat_id)),
-                                    vectors=knowledge.vectors_for(self.conn), ratio=self.ratio, extra=self.spec_size)
+                                    vectors=knowledge.vectors_for(self.conn, protected=protected_policy.dialog(
+                                        self.user_id, self.chat_id)), ratio=self.ratio, extra=self.spec_size)
         if self.tools:
             self.known = _known_links(self.chat_id)
         return await self._context()
@@ -3092,20 +3110,22 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request):
         conn = _chat_connection(uid, row["connection_id"])
         if conn is not None and (conn.cleaner or conn.routed):
             raise mcp_client.refused("Диалог с Cleaner нельзя переключить на MCP", "cleaner_forced")
-        if row["protected_used"] and row["mcp_model_sid"] != body.mcp_model_sid:
-            raise mcp_client.refused(PROTECTED_OUT, "protected")
         await mcp_sections.check_chat_model(uid, body.mcp_model_sid, body.model)
         operations.check(uid)
         current = _chat_row(uid, chat_id)
         if (current["connection_id"], current["model"], current["mcp_model_sid"], current["protected_used"]) != (
                 row["connection_id"], row["model"], row["mcp_model_sid"], row["protected_used"]):
             raise mcp_client.refused("Диалог изменился — выберите модель заново", "changed")
+        if current["protected_used"] and not protected_policy.mcp_model_trusted(mcp_client.row(uid, body.mcp_model_sid)):
+            raise mcp_client.refused(PROTECTED_OUT, "protected")
         _busy(chat_id)
         changes.update(connection_id=None, model=body.model, mcp_model_sid=body.mcp_model_sid)
     elif ("connection_id" in sent and body.connection_id is not None) or ("model" in sent and (body.model or "").strip()):
         row = _chat_row(uid, chat_id)
         conn_id = body.connection_id if body.connection_id is not None else row["connection_id"]
         conn, model = _chat_pair(uid, conn_id, body.model if (body.model or "").strip() else row["model"])
+        if row["protected_used"] and not protected_policy.api_model_trusted(conn):
+            raise mcp_client.refused(PROTECTED_OUT, "protected")
         changes["connection_id"], changes["model"], changes["mcp_model_sid"] = conn.id, model, None
     row = _chat_row(uid, chat_id)
     destination = dict(row) | changes
@@ -3177,10 +3197,12 @@ async def move_chats(body: ChatsMoveIn, request: Request):
     модель без MCP (прямую или Cleaner) не переводится — как PATCH диалога: `kept` — их число."""
     uid = request.state.user.id
     conn, model = _chat_pair(uid, body.connection_id, body.model)
-    rows = state.DB.execute("SELECT id, mcp_ids FROM chats WHERE user_id = ? AND deleted IS NULL AND mcp_model_sid IS NULL AND connection_id IS ?",
-                            (uid, body.from_connection_id)).fetchall()
+    rows = state.DB.execute("SELECT id, mcp_ids, protected_used FROM chats WHERE user_id = ? AND deleted IS NULL"
+                            " AND mcp_model_sid IS NULL AND connection_id IS ?", (uid, body.from_connection_id)).fetchall()
     mcp_ok = conn.proxied and not conn.cleaner
-    ids = [r["id"] for r in rows if mcp_ok or not mcp_client.present(uid, r["mcp_ids"])]
+    trusted = protected_policy.api_model_trusted(conn)
+    ids = [r["id"] for r in rows if (trusted or not r["protected_used"])
+           and (mcp_ok or not mcp_client.present(uid, r["mcp_ids"]))]
     if ids:
         state.DB.execute(f"UPDATE chats SET connection_id = ?, model = ? WHERE user_id = ? AND id IN ({','.join('?' * len(ids))})",
                          (conn.id, model, uid, *ids))
@@ -3600,8 +3622,9 @@ async def _turn_context(uid: int, chat_id: str, upto: str, model: str, conn: "Co
     прочитался — OSError. `found` (список) получает найденные куски — источники шага «Знания» (`_knowledge_step`)."""
     asked = state.DB.execute("SELECT content FROM messages WHERE id = ?", (upto,)).fetchone()
     own = {a["id"] for a in _attachments(chat_id).get(upto, [])}
+    internal = protected_policy.dialog(uid, chat_id) or bool(conn and conn.routed)
     excerpts, block = await knowledge.for_turn(uid, chat_id, asked["content"] if asked else "", cut, cache,
-                                               knowledge.vectors_for(conn), own=own, found=found)
+                                               own=own, found=found, internal=internal)
     composed = _with_block(compose(chat_id, upto, model, _max_images(conn, model), excerpts), block)
     tokens = estimate_tokens(chat_system.wrap(system, composed), ratio) + extra
     if (limit is not None and tokens > limit - RESERVE_TOKENS
@@ -4047,6 +4070,8 @@ async def create_mcp_turn(uid, row, body, request):
     row = _chat_row(uid, chat_id)
     if (row["mcp_model_sid"], row["model"]) != (sid, model):
         raise mcp_client.refused("Модель диалога изменилась — отправьте запрос заново", "changed")
+    if row["protected_used"] and not protected_policy.mcp_model_trusted(mcp_client.row(uid, sid)):
+        raise mcp_client.refused(PROTECTED_OUT, "protected")
     if receipt := _turn_receipt(chat_id, body.request_id, body):
         return {"replayed": True, **receipt}
     _busy(chat_id)
@@ -4152,6 +4177,8 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
     conn = _chat_connection(uid, row["connection_id"])
     if conn is None:                                 # не выбрано, удалено или закрыто группами доступа
         raise HTTPException(409, {"code": "no_connection", "message": "выберите подключение диалога"})
+    if row["protected_used"] and not protected_policy.api_model_trusted(conn):
+        raise mcp_client.refused(PROTECTED_OUT, "protected")
     model = row["model"]
     if not model:
         raise HTTPException(409, {"code": "no_model", "message": "выберите модель диалога"})
@@ -4208,6 +4235,8 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         # инструменты «Интернета» этого хода — по кнопке, какой она стала к ходу (`row` прочитан до await
         # model_window); прямому подключению — никаких. Ключ Exa не расшифровался — шаги поиска скажут это (web.NO_KEY)
         fresh = _chat_row(uid, chat_id)
+        if fresh["protected_used"] and not protected_policy.api_model_trusted(conn):
+            raise mcp_client.refused(PROTECTED_OUT, "protected")
         edit = _edit_target(chat_id, body)
         if edit is not None and (fresh["connection_id"] != row["connection_id"] or fresh["model"] != row["model"]):
             raise HTTPException(409, {"code": "edit_stale", "message": "диалог изменился — откройте сообщение заново"})
@@ -4272,7 +4301,8 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
                 knowledge.release(knowledge.big_attachments(chat_id))
             else:
                 cut, messages = _excerpt_plan(uid, chat_id, user_mid, model, _max_images(conn, model), system,
-                                              limit, kbs, vectors=knowledge.vectors_for(conn), ratio=rate, extra=spec)
+                                              limit, kbs, vectors=knowledge.vectors_for(
+                                                  conn, protected=bool(fresh["protected_used"])), ratio=rate, extra=spec)
             search = bool(cut) or kbs
             known = _known_links(chat_id) if kinds else {}
             tokens = estimate_tokens(chat_system.wrap(system, messages), rate) + spec

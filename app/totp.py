@@ -27,7 +27,7 @@ from urllib.parse import quote, urlencode, urlsplit
 
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 import account_mail
@@ -104,9 +104,9 @@ def _secret(uid: int) -> bytes | None:
     if row is None or row[0] is None:
         return None
     try:
-        return base64.b32decode(security.decrypt(row[0]))
+        return base64.b32decode(security.decrypt(row[0])) or None
     except (InvalidToken, ValueError):
-        return None             # другой STUDIO_DATA_KEY: как выключенное, настроить заново
+        return None
 
 
 def status(uid: int) -> str:
@@ -118,7 +118,12 @@ def status(uid: int) -> str:
 
 
 def enabled(uid: int) -> bool:
-    return _secret(uid) is not None
+    current = status(uid)
+    if current == "reenter":
+        log.warning("totp: cannot read secret for user %d", uid)
+        raise HTTPException(503, {"code": "totp_unavailable", "message":
+                                  "Настройки аутентификатора недоступны. Обратитесь к администратору."})
+    return current == "on"
 
 
 def backup_left(uid: int) -> int:
@@ -127,7 +132,7 @@ def backup_left(uid: int) -> int:
 
 def _backup_digest(uid: int, code: str) -> str:
     """HMAC ключом данных, как код привязки моста: из копии базы без ключа код не подобрать."""
-    return hmac.digest(state.CFG.data_key.encode(), f"totp-backup:{uid}:{code}".encode(), "sha256").hex()
+    return hmac.digest(security.derivation_seed().encode(), f"totp-backup:{uid}:{code}".encode(), "sha256").hex()
 
 
 def _accept(uid: int, code: str, ip: str | None) -> bool:
@@ -210,6 +215,43 @@ def check_challenge(token: str, code: str, ip: str):
     return row
 
 
+def _passkey_login(request: Request):
+    token = request.cookies.get(email_accounts.CHALLENGE_COOKIE, "")
+    row = email_accounts.token_row(token, "totp")
+    if not enabled(row["user_id"]):
+        raise email_accounts.invalid_token()
+    return token, row
+
+
+@router.post("/account/totp/passkey/options")
+async def passkey_options(request: Request):
+    import screenlock
+
+    await email_accounts.public_data(request)
+    _, row = _passkey_login(request)
+    options = screenlock.sign_in_options(request, row["user_id"], row["digest"])
+    return JSONResponse({"options": options}, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/account/totp/passkey")
+async def use_passkey(request: Request):
+    import screenlock
+
+    data = await email_accounts.public_data(request)
+    email_accounts.throttle("verify-code-ip", auth.client_ip(request), 30, 900)
+    token, row = _passkey_login(request)
+    try:
+        credential = json.loads(data.get("credential", ""))
+    except (ValueError, RecursionError):
+        credential = None
+    if not isinstance(credential, dict):
+        raise HTTPException(422, {"code": "passkey", "message": "Неверный ответ ключа"})
+    state.DB.execute("UPDATE email_tokens SET attempts = attempts + 1 WHERE digest = ?", (row["digest"],))
+    screenlock.verify_sign_in(request, row["user_id"], row["digest"], credential)
+    email_accounts.delete_token(token)
+    return email_accounts.finish_challenge(request, row)
+
+
 def _uri(secret_b32: str, login: str) -> str:
     host = urlsplit(state.CFG.origin).hostname or ""
     label = quote(f"{ISSUER}:{login}@{host}" if host else f"{ISSUER}:{login}", safe="@:")
@@ -220,13 +262,14 @@ def _uri(secret_b32: str, login: str) -> str:
 def _clear(uid: int) -> None:
     state.DB.execute("UPDATE users SET totp_secret = NULL, totp_step = 0 WHERE id = ?", (uid,))
     state.DB.execute("DELETE FROM totp_backup WHERE user_id = ?", (uid,))
+    state.DB.execute("DELETE FROM email_tokens WHERE user_id = ? AND kind = 'totp'", (uid,))
 
 
 @router.post("/api/me/totp/setup")
 async def setup(body: SetupIn, request: Request):
     uid = request.state.user.id
     await auth.confirm_password(uid, body.password, "приложение-аутентификатор", digest=request.state.digest)
-    if enabled(uid):
+    if status(uid) == "on":
         raise HTTPException(409, {"code": "totp_on", "message": "Приложение уже подключено. Сначала отключите его."})
     secret_b32 = base64.b32encode(secrets.token_bytes(SECRET_BYTES)).decode("ascii")
     ticket = security.encrypt(json.dumps(["totp-setup", request.state.digest, secret_b32, clock.NOW()])).decode("ascii")
@@ -249,7 +292,7 @@ async def enable(body: EnableIn, request: Request):
     step = matching_step(secret, code, clock.NOW()) if CODE_RE.fullmatch(code) else None
     if step is None:
         raise HTTPException(400, {"code": "wrong_code", "message": "Неверный код"})
-    if enabled(uid):
+    if status(uid) == "on":
         raise HTTPException(409, {"code": "totp_on", "message": "Приложение уже подключено. Сначала отключите его."})
     codes = ["".join(secrets.choice(BACKUP_ALPHABET) for _ in range(10)) for _ in range(BACKUP_COUNT)]
     state.DB.execute("BEGIN")

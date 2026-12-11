@@ -240,6 +240,7 @@ def linked_active():
 
 async def _apply_revocation(rows, saved: bytes | None = None) -> None:
     from account import stop_disabled_user
+    from auth import end_sessions, forget_sessions
     from email_accounts import revoke_invited_by
 
     with ExitStack() as barriers:
@@ -254,16 +255,17 @@ async def _apply_revocation(rows, saved: bytes | None = None) -> None:
                                            (uid, guid)).rowcount
                 if changed:
                     barriers.enter_context(operations.barrier(uid))
-                    state.DB.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+                    digests = end_sessions(uid)
                     state.DB.execute("DELETE FROM email_tokens WHERE user_id=?", (uid,))
                     revoke_invited_by(uid)
                     security_log.record(uid, "ldap_revoke")
-                    revoked.append(uid)
+                    revoked.append((uid, digests))
             state.DB.execute("COMMIT")
         except BaseException:
             state.DB.execute("ROLLBACK")
             raise
-        for uid in revoked:
+        for uid, digests in revoked:
+            forget_sessions(uid, digests)
             log.info("пользователь %d: вход через LDAP отозван", uid)
             try:
                 await stop_disabled_user(uid)

@@ -143,9 +143,13 @@ const pendingInputs = new Map(); // до подтверждения, что CLI 
 const sendIds = new Map();
 // блокировка экрана стирает черновики, как у полей разделов (drafts.js); поле на экране остаётся как есть.
 // Квитанции `sendIds` остаются: без них повтор после обрыва связи начал бы ход второй раз.
-document.addEventListener('studio-locked', () => {
+function clearDrafts() {
   for (const key of [...drafts.keys()]) drafts.delete(key);
   for (const key of [...imageDrafts.keys()]) imageDrafts.delete(key);
+}
+document.addEventListener('studio-locked', clearDrafts);
+document.addEventListener('studio-sections-locked', ({ detail }) => {
+  if (detail.sections.includes('code')) clearDrafts();
 });
 const queuedInputs = new Map(); // принятые OpenCode уточнения до передачи в CLI
 

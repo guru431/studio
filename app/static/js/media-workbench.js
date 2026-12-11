@@ -28,15 +28,18 @@ const limit = (input, min, max, step = '1') => {
 
 function collect() {
   const values = new Map();
+  const setters = new Map();
   function field(key, label, control, read) {
     control.name = key;
     values.set(key, read);
+    setters.set(key, (value) => { control.value = value ?? ''; });
     return pair(label, control);
   }
   function check(key, label, initial = false) {
     const control = el('input', { type: 'checkbox', name: key });
     control.checked = initial;
     values.set(key, () => control.checked && !control.disabled);
+    setters.set(key, (value) => { control.checked = value === true; });
     return el('label', { class: 'media-check' }, control, label);
   }
   function select(items, initial) {
@@ -72,9 +75,16 @@ function collect() {
     toggle.onchange = () => { control.disabled = !toggle.checked; };
     values.set(key, () => !toggle.checked || toggle.disabled ? null : number ? control.valueAsNumber
       : time ? control.value.trim().replaceAll(':', '-') : control.value.trim());
+    setters.set(key, (value) => {
+      toggle.checked = value != null;
+      if (toggle.checked) control.value = value;
+      toggle.onchange();
+    });
     return el('div', { class: 'media-flag' }, toggle, pair(label, control));
   }
-  return { check, choice, value, flag, read: () => Object.fromEntries(
+  return { check, choice, value, flag, apply: (input) => {
+    for (const [key, set] of setters) if (Object.hasOwn(input, key)) set(input[key]);
+  }, read: () => Object.fromEntries(
     [...values].map(([key, read]) => [key, read()])) };
 }
 
@@ -310,12 +320,20 @@ function editForm(form) {
     syncModes();
   });
   syncModes();
+  function options() {
+    const { destination, ...edit } = f.read();
+    edit.rotation = edit.rotation === null ? null : Number(edit.rotation);
+    return { destination, edit };
+  }
   return {
+    options,
+    apply({ destination, edit }) {
+      f.apply({ destination, ...edit });
+      syncModes();
+    },
     read() {
       if (!inputs.length) throw new Error(tr("Загрузите исходные файлы"));
-      const { destination, ...edit } = f.read();
-      edit.rotation = edit.rotation === null ? null : Number(edit.rotation);
-      return { body: { kind: 'edit', destination, edit }, inputs };
+      return { body: { kind: 'edit', ...options() }, inputs };
     },
     enable(config) {
       for (const name of ['remote', 'asr']) {
@@ -326,6 +344,69 @@ function editForm(form) {
         option.disabled = option.value !== 'off' && !config.gpu.includes(option.value);
     },
   };
+}
+
+function editPresets(fields, form, request, signal) {
+  const chosen = el('select', { 'aria-label': tr("Пресет") });
+  const name = el('input', { type: 'text', maxlength: 60, placeholder: tr("Имя пресета"), 'aria-label': tr("Имя пресета") });
+  const status = el('span', { role: 'status', class: 'muted' });
+  let items = [];
+  let busy = false;
+  function paint(id = '') {
+    chosen.replaceChildren(el('option', { value: '' }, tr("Выбрать пресет")),
+      ...items.map(({ id, name }) => el('option', { value: id }, name)));
+    chosen.value = id;
+    remove.disabled = !id;
+  }
+  async function change(action) {
+    if (busy) return;
+    busy = true;
+    chosen.disabled = save.disabled = remove.disabled = true;
+    status.textContent = '';
+    try { await action(); } catch (error) {
+      if (!signal.aborted) status.textContent = words(error);
+    } finally {
+      busy = false;
+      chosen.disabled = save.disabled = false;
+      remove.disabled = !chosen.value;
+    }
+  }
+  const save = button(tr("Сохранить пресет"), () => change(async () => {
+    if (!name.value.trim()) {
+      name.focus();
+      return;
+    }
+    if (!form.reportValidity()) return;
+    const saved = await request('POST', '/presets', { name: name.value.trim(), ...fields.options() });
+    items = [saved, ...items.filter((item) => item.id !== saved.id)];
+    paint(saved.id);
+  }), 'btn-sm');
+  const remove = button(tr("Удалить пресет"), () => change(async () => {
+    const id = chosen.value;
+    await request('DELETE', `/presets/${id}`);
+    items = items.filter((item) => item.id !== id);
+    name.value = '';
+    paint();
+  }), 'btn-sm');
+  name.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      save.click();
+    }
+  });
+  chosen.onchange = () => {
+    const preset = items.find((item) => item.id === chosen.value);
+    remove.disabled = !preset;
+    if (!preset) return;
+    name.value = preset.name;
+    fields.apply(preset.params);
+  };
+  paint();
+  return { node: box(tr("Пресеты"), line(chosen, remove), line(name, save), status),
+    load: () => change(async () => {
+      ({ items } = await request('GET', '/presets'));
+      paint();
+    }) };
 }
 
 function tabPanel(kind, signal) {
@@ -360,6 +441,8 @@ function tabPanel(kind, signal) {
   let cleared = '';
 
   const request = (method, part, body, options = {}) => api(method, BASE + part, body, { unlock: false, signal, ...options });
+  const presets = download ? null : editPresets(fields, form, request, signal);
+  if (presets) form.append(presets.node);
   const title = (state) => ({
     uploading: tr("Передача файлов…"), queued: tr("В очереди"), running: tr("Выполняется"),
     done: tr("Готово"), failed: tr("Ошибка"), cancelled: tr("Остановлено"),
@@ -440,8 +523,19 @@ function tabPanel(kind, signal) {
       if (atEnd) log.scrollTop = log.scrollHeight;
     }
     if (!ACTIVE.has(job.state)) {
-      results.replaceChildren(...(job.files || []).map((name, index) => el('li', {},
-        el('a', { href: `${BASE}/jobs/${job.id}/result?file=${index}`, download: '' }, icon('save'), name))));
+      results.replaceChildren(...(job.files || []).map((name, index) => {
+        const handoff = job.state === 'done' && job.transcribable?.includes(index) ? button(tr("В «Звук»"), async () => {
+          handoff.disabled = true;
+          try {
+            const item = await request('POST', `/jobs/${job.id}/result/${index}/transcribe`);
+            if (!signal.aborted && selected === job.id) location.hash = `#/transcribe?id=${item.id}`;
+          } catch (error) {
+            if (!signal.aborted && selected === job.id) showMessage(words(error), 'failed');
+          } finally { handoff.disabled = false; }
+        }, 'btn-sm') : null;
+        return el('li', {}, el('a', { href: `${BASE}/jobs/${job.id}/result?file=${index}`, download: '' },
+          icon('save'), name), handoff);
+      }));
       archive.hidden = !job.archive;
       archive.href = `${BASE}/jobs/${job.id}/result`;
     }
@@ -566,7 +660,7 @@ function tabPanel(kind, signal) {
         fields.enable(config);
         if (!ready) showMessage(tr("Обработчик медиа на сервере недоступен"), 'failed');
         controls();
-        await history();
+        await Promise.all([history(), presets?.load()]);
       } catch (error) { failure(error); }
     },
   };

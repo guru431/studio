@@ -41,6 +41,31 @@ def test_smtp_uses_verified_tls_before_login_and_sends_only_to_recipient(monkeyp
                       ("recipient@example.com", "studio@example.com", "Secret link\n")]
 
 
+@pytest.mark.parametrize("change", [{"host": "smtp2.example.com"}, {"port": 2525},
+                                   {"tls": "plain"}, {"connect_ip": "192.0.2.20"}])
+def test_smtp_destination_change_requires_confirmation_and_an_explicit_password(studio, monkeypatch, change):
+    from conftest import make_user, signin
+
+    make_user(studio, "owner", is_admin=True)
+    signin(studio, "owner")
+    monkeypatch.setenv("STUDIO_SMTP_HOST", "smtp.example.com")
+    monkeypatch.setenv("STUDIO_SMTP_PORT", "587")
+    monkeypatch.setenv("STUDIO_SMTP_TLS", "starttls")
+    monkeypatch.setenv("STUDIO_SMTP_CONNECT_IP", "")
+    monkeypatch.setenv("STUDIO_SMTP_PASSWORD", "previous-password")
+    url = "/api/admin/smtp"
+    config = {"host": "smtp.example.com", "port": 587, "tls": "starttls", "sender": "studio@example.com"}
+    attempted = config | change
+    response = studio.c.put(url, json=attempted | {"password": "replacement"})
+    assert response.status_code == 422 and response.json()["detail"]["code"] == "password"
+    response = studio.c.put(url, json=attempted | {"admin_password": "password-123"})
+    assert response.status_code == 422 and response.json()["detail"]["code"] == "smtp_password"
+    assert account_mail.settings()["password"] == "previous-password"
+    response = studio.c.put(url, json=attempted | {"admin_password": "password-123", "password": ""})
+    assert response.status_code == 200 and response.json()["password_set"] is False
+    assert "admin_password" not in account_mail.settings()
+
+
 @pytest.mark.parametrize("source", ["environment", "admin"])
 def test_plain_smtp_checks_and_sends_on_port_25(studio, monkeypatch, source):
     from conftest import make_user, signin
@@ -144,8 +169,10 @@ def test_smtp_settings_are_admin_only_encrypted_and_used_without_restart(studio,
     raw = state.DB.execute("SELECT value FROM settings WHERE key='smtp'").fetchone()[0]
     assert b'private-smtp-password' not in raw
     assert 'private-smtp-password' in security.decrypt(raw)
-    del body['password']; body['port'] = 587; body['tls'] = 'starttls'
+    body.update(port=587, tls='starttls', admin_password='password-123')
     assert studio.c.put('/api/admin/smtp', json=body).status_code == 200
+    del body['password']; del body['admin_password']
+    assert studio.c.put('/api/admin/smtp', json=body | {'sender': 'studio@example.com'}).status_code == 200
     calls = []
     monkeypatch.setattr(account_mail, '_send', lambda *args: calls.append(args))
     studio.c.portal.call(account_mail.send, 'recipient@example.com', 'Subject', 'Body')

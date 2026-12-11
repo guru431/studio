@@ -56,7 +56,7 @@ import { dateTime } from './time.js';
 import { busyBlock, createPicker, keep, pickerList } from './feed.js';
 import { kick } from './jobs.js';
 import { shareDialog } from './chat-share.js';
-import { schemaLimits, sectionMcp } from './mcp-sections.js';
+import { protectedSourceTag, schemaLimits, sectionMcp } from './mcp-sections.js';
 import { modelChoiceOptions, modelLabel, sourceOptions } from './models.js';
 import { picker } from './picker.js';
 import { SPEECH_LANGUAGES, recordingName } from './mic.js';
@@ -721,6 +721,7 @@ function build(view, ctx) {
       [item.model ? modelLabel(item.model) : '', item.duration ? tr("длительность {0}", clock(item.duration)) : '',
         item.state === 'done' ? speakers : '', when(item.created)]
         .filter(Boolean).join(' · ')));
+    if (item.mcp?.protected) nodes.push(protectedSourceTag(tr("Ссылки, добавление в проект и выгрузка истории недоступны")));
     const acts = el('div', { class: 'tr-acts' });
     if (item.state === 'done') {
       const copy = el('button', { type: 'button', class: 'btn btn-sm', id: 'tr-copy' }, tr("Копировать"));

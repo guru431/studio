@@ -340,7 +340,7 @@ ANONYMOUS = {"/health", "/login", "/logout", "/", "/sw.js", "/manifest.webmanife
              "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/favicon.ico", "/api/agent/enroll",
              "/share", "/share/unlock", "/share/check", "/share/file"}
 ANONYMOUS |= {"/account/{screen}", "/account/invite/check", "/account/invite/accept", "/account/forgot", "/account/reset", "/account/code",
-              "/account/reset/check", "/account/code/resend"}
+              "/account/reset/check", "/account/code/resend", "/account/totp/passkey/options", "/account/totp/passkey"}
 ANONYMOUS |= {"/f", "/f/check", "/f/open", "/f/file"}            # личная ссылка на файл (test_file_links.py)
 ANONYMOUS |= {"/.well-known/openid-configuration", "/oidc/authorize", "/oidc/resume", "/oidc/token",
               "/oidc/jwks", "/oidc/userinfo", "/oidc/manual-userinfo", "/oidc/workspace-token"}  # test_cleaner_oidc.py

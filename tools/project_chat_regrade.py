@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
-from project_chat_cases import CASES, build, check_file, corpus_digest
+from project_chat_cases import CASES, ORACLE_VERSION as BASE_ORACLE_VERSION, build, check_file, corpus_digest
 from project_chat_challenges import NAMES, ORACLE_VERSION, build_challenge, check_download
 
 
@@ -19,14 +19,14 @@ def regrade(record, result):
         source=str(record),
         original_outcome=result.get("outcome"),
         original_oracle=result.get("oracle_version", 1),
-        oracle_version=1 if legacy else ORACLE_VERSION,
+        oracle_version=BASE_ORACLE_VERSION if legacy else ORACLE_VERSION,
     )
     if not result.get("completed") or not result.get("finished"):
         return {**row, "unverified": "run did not finish"}
-    builder = build if legacy else build_challenge
     if not all(type(result.get(k)) is int for k in ("seed", "batches", "records")):
         return {**row, "unverified": "missing corpus parameters"}
-    case = builder(name, result["seed"], result["batches"], result["records"])
+    load = (name, result["seed"], result["batches"], result["records"])
+    case = build(*load, version=result.get("version", 1)) if legacy else build_challenge(*load)
     if corpus_digest(case) != result.get("corpus_digest"):
         return {**row, "unverified": "original corpus hash missing or different"}
     files = (

@@ -109,6 +109,17 @@ def test_part_request_has_clean_context_and_its_result_returns_to_the_turn(studi
     assert answer["usage"] == {"in": 300, "out": 30}                       # запрос части — в расходе ответа
 
 
+def test_local_part_executes_text_tool_call(studio):
+    cid, sid = parts_chat(studio)
+    entry_id = state.DB.execute("SELECT id FROM user_memory").fetchone()[0]
+    raw = '<tool_call>' + json.dumps({"name": "memory_forget", "arguments": {"id": entry_id[:8]}}) + '</tool_call>'
+    studio.gw.chat_script = [{"tool_calls": [part()]}, [raw], ["Итог части"], ["Итог хода"]]
+    sse(turn(studio, cid, "Задача", skill_id=sid))
+    assert not state.DB.execute("SELECT 1 FROM user_memory").fetchone()
+    assert studio.gw.chat_requests[2]["messages"][-1]["role"] == "tool"
+    assert parts_of(messages(studio, cid)[-1])[0]["text"] == "Итог части"
+
+
 def test_part_context_refusal_names_an_oversized_profile_answer_limit(studio):
     cid, sid = parts_chat(studio)
     gw = chat_of(studio, cid)["connection_id"]

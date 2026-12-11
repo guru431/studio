@@ -155,6 +155,23 @@ def test_ldap_login_and_new_bridge_keep_the_totp_step(directory):
     assert studio.c.post("/api/agent/enroll", json={**body, "code": code}).status_code == 201
 
 
+def test_directory_outage_does_not_count_as_a_failed_login(directory, monkeypatch):
+    studio = directory
+    make_user(studio, "owner", is_admin=True)
+    uid = make_user(studio, "employee")
+    signin(studio, "owner")
+    assert link(studio, uid).status_code == 204
+    studio.c.cookies.clear()
+
+    def unavailable(*_):
+        raise ldap_auth.Unavailable()
+
+    monkeypatch.setattr(ldap_auth, "verify", unavailable)
+    attempts = dict(auth.FAILS)
+    assert login(studio, "employee", PASSWORD).status_code == 503
+    assert auth.COOKIE not in studio.c.cookies and auth.FAILS == attempts
+
+
 def test_confirmed_directory_revocation_ends_live_access(directory, monkeypatch):
     studio = directory
     make_user(studio, "owner", is_admin=True)

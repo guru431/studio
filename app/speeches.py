@@ -56,6 +56,7 @@ import mcp_client
 import media
 import model_options
 import operations
+import protected_policy
 import push
 import sections
 import speech
@@ -739,9 +740,7 @@ PROTECTED_READ = "в этом диалоге сработал защищённы
 
 
 def _unprotected_dialog(uid: int, origin_id: str) -> None:
-    row = state.DB.execute("SELECT 1 FROM chats WHERE user_id = ? AND protected_used AND (id = ? OR id ="
-                           " (SELECT chat_id FROM messages WHERE id = ?))", (uid, origin_id, origin_id)).fetchone()
-    if row is not None:
+    if protected_policy.dialog(uid, origin_id, message_id=True):
         raise HTTPException(409, {"code": "protected", "message": PROTECTED_READ})
 
 
@@ -774,11 +773,9 @@ def read_restriction(uid: int, origin: Origin) -> dict | None:
         if routed or cleaner_route.dialog_routed(uid, dialog):
             return {"code": "cleaner_dialog", "message": cleaner_route.DIALOG_SPEECH}
     if origin.kind in ("translate", "ocr"):
-        import mcp_sections
         table = "translations" if origin.kind == "translate" else "scans"
-        row = state.DB.execute(f"SELECT mcp_source FROM {table} WHERE id = ? AND user_id = ?", (origin.id, uid)).fetchone()
-        if row is not None:
-            mcp_sections.require_media_share(row)
+        if protected_policy.record(table, uid, origin.id):
+            raise HTTPException(409, {"code": "protected", "message": "Защищённый источник MCP"})
     if origin.kind == "translate" and _translation_used_cleaner(uid, origin.id):
         return {"code": "cleaner_translate", "message":
                 "перевод сделан через Cleaner, а модель речи внешняя — выберите внутреннюю модель речи"}
@@ -810,6 +807,8 @@ async def say(body: SayIn, request: Request):
     uid = request.state.user.id
     text = _text_of(exports.md_plain(body.text), SAY_MAX)
     conn, model = _default_source(uid, "say_mcp", "для «Разговора» нужен источник озвучки через API")
+    if body.chat_id is not None and not protected_policy.api_model_trusted(conn):
+        _unprotected_dialog(uid, body.chat_id)
     cleaner_route.refuse_dialog_speech(uid, body.connection_id, conn, chat_id=body.chat_id)
     voice, _ = _read_voice(uid, conn, model)
     if uid in SAYING:

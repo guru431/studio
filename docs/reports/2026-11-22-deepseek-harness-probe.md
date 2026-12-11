@@ -228,7 +228,9 @@ DSH: npm `@deepseek-ai/dsh@latest` = `0.2.2-rc.5` (`engines.node >=24.9.0`, по
 
 - **PyYAML не нужен.** Патч человека переводится в JSON YAML-парсером самого DSH: `js-yaml` из его
   установки (`createRequire(<bin.js>)`, тип `!!js` → маркер), наложение пишется JSON-файлом (DSH его
-  принимает). Проверено на npm-DSH; для Desktop — `app.asar/dsh/node_modules` не проверен.
+  принимает). Проверено на npm-DSH; для Desktop — `app.asar/dsh/node_modules` не проверен. У Python-установки
+  нет собственного Node. Мост показывает «профиль не читается», пропускает наложение и блокирует запрос баланса,
+  если адрес провайдера нельзя подтвердить. Это ограничение относится к Python-установке с YAML-патчем.
 - **zstd:** Python 3.14 — `compression.zstd`; мост поддерживает 3.11–3.13 — там нужна зависимость
   `zstandard` (маркер `python_version < "3.14"`, колёса для Windows x64, macOS, Linux) либо распаковка
   через Node DSH (`zlib.zstdDecompressSync`, без зависимости, но процесс на каждое чтение).

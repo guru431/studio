@@ -6,6 +6,9 @@
 const texts = new Map();
 const live = new Set();          // поля на экране: { field, sent(), own() } — текст в них ещё не черновик
 document.addEventListener('studio-locked', () => texts.clear());
+document.addEventListener('studio-sections-locked', ({ detail }) => {
+  for (const section of detail.sections) texts.delete(section);
+});
 document.addEventListener('studio-before-auto-refresh', (event) => {
   if (texts.size || [...live].some(({ field, sent, own }) => field.isConnected && field.value.trim() && field.value !== sent()
     && own())) {

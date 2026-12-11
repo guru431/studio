@@ -66,11 +66,12 @@ URL_MAX = 2048
 
 #: Перед откатом на код схемы 65 (столбца `via_cleaner` он не знает и отправил бы ход такого подключения провайдеру
 #: напрямую), служба остановлена: ключ подключения через Cleaner сохраняется в `cleaner_rollback` и портится — прежний
-#: код отвечает «токен не расшифрован», прямой отправки нет. Повторный запуск сохранённое не затирает. Принудительный
-#: режим прежний код не соблюдает: администратор решает, отключать ли внешние подключения.
+#: код отвечает «токен не расшифрован». SQL не может проверить зашифрованный флажок принудительного режима, поэтому
+#: при наличии настроек шлюза сохранению и блокировке подлежат все API-подключения. Повтор не затирает сохранённое.
 ROLLBACK_66 = """BEGIN;
 INSERT OR IGNORE INTO cleaner_rollback(connection_id, token_enc)
-  SELECT id, token_enc FROM connections WHERE via_cleaner = 1 AND token_enc != X'00';
+  SELECT id, token_enc FROM connections WHERE token_enc != X'00' AND
+    (via_cleaner = 1 OR EXISTS (SELECT 1 FROM settings WHERE key = 'cleaner_gateway'));
 UPDATE connections SET token_enc = X'00' WHERE id IN (SELECT connection_id FROM cleaner_rollback);
 COMMIT;
 """
@@ -329,7 +330,14 @@ def _key(text: str) -> str:
 def save_settings(body: SettingsIn) -> dict:
     previous = settings()
     base_url = _address(body.base_url)
-    key = previous["key"] if body.key is None or not body.key.strip() else _key(body.key)
+    if body.key and body.key.strip():
+        key = _key(body.key)
+    elif base_url == previous["base_url"]:
+        key = previous["key"]
+    elif base_url and previous["key"]:
+        raise _bad("cleaner", "Для другого адреса введите служебный ключ Cleaner заново")
+    else:
+        key = None
     if body.forced and not (base_url and key):
         raise _bad("cleaner", "принудительный режим требует адрес и служебный ключ Cleaner")
     if body.web and not (base_url and key):

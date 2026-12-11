@@ -55,7 +55,7 @@ import { fieldBox } from './field.js';
 import { sectionDraft } from './drafts.js';
 import { kick } from './jobs.js';
 import { shareDialog } from './chat-share.js';
-import { mcpHeaders, sectionMcp } from './mcp-sections.js';
+import { mcpHeaders, protectedSourceTag, sectionMcp } from './mcp-sections.js';
 import { photoView, RTL } from './translate-photo.js';
 import { picker } from './picker.js';
 import { apiModelOptions, modelLabel } from './models.js';
@@ -248,7 +248,9 @@ function build(view, ctx) {
   });
   const acts = el('div', { class: 'tr-acts tl-acts', hidden: true }, copy, readBtn, pairsBtn, formats, shareBtn);
   const exportBtn = formats.querySelector('#tl-export');
-  const right = el('div', { class: 'tl-pane tl-right' }, el('div', { class: 'tl-state' }, status, scanLink, stop, cont), mcp.output, output,
+  const protectedTag = protectedSourceTag(tr("Ссылки, добавление в проект и выгрузка истории недоступны"));
+  protectedTag.hidden = true;
+  const right = el('div', { class: 'tl-pane tl-right' }, el('div', { class: 'tl-state' }, status, protectedTag, scanLink, stop, cont), mcp.output, output,
     pairsView, acts, readBox);
 
   const error = el('p', { class: 'error tl-error', 'aria-live': 'polite' });
@@ -475,6 +477,7 @@ function build(view, ctx) {
     acts.hidden = running || !text;
     exportBtn.hidden = !rec;
     shareBtn.hidden = !rec || !!rec.mcp_share_blocked;
+    protectedTag.hidden = !rec?.mcp_share_blocked;
   }
 
   /** Пары «исходник — перевод» готовых кусков подряд (как двуязычный .docx); перевод скана — разметкой. */

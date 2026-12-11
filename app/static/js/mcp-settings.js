@@ -45,6 +45,11 @@ function editor(host, previous, { local = false, shared = false, save }) {
   const byDefault = input('mcp-dialog-default', 'checkbox'); byDefault.checked = old.dialog_default === true;
   const dialogDefault = shared ? el('div', {}, el('label', { class: 'check' }, byDefault, tr("В диалоге по умолчанию")),
     el('p', { class: 'muted small' }, tr("Без отметки сервер не предлагается в новых диалогах: пользователь включает его в окне MCP диалога."))) : null;
+  const policy = el('select', { id: 'mcp-new-tool-policy', class: 'input' },
+    el('option', { value: 'inherit' }, tr("Следовать настройкам сервера")),
+    el('option', { value: 'confirm' }, tr("Подтвердить в чате или одобрить")),
+    el('option', { value: 'deny' }, tr("Требовать одобрения администратора")));
+  policy.value = old.default_new_tool_policy || 'inherit';
   const remote = el('div', {}, field(tr("Адрес MCP"), url), field(tr("Токен Bearer"), token),
     el('label', { class: 'check' }, clear, tr("Удалить сохранённый токен")),
     field(tr("HTTP-заголовки (ИМЯ=значение, по одному на строку)"), headers),
@@ -58,7 +63,8 @@ function editor(host, previous, { local = false, shared = false, save }) {
   const note = el('p', { class: 'error', id: 'mcp-editor-status', 'aria-live': 'polite' });
   const submit = button(tr("Сохранить"), { type: 'submit', class: 'btn btn-accent', id: 'mcp-save' });
   const form = el('form', { id: 'mcp-form' }, field(tr("Имя сервера"), name), field(tr("Тип подключения"), type), remote,
-    ...(local ? [stdio] : []), el('label', { class: 'check' }, enabled, tr("Включено")), dialogDefault, guard, note, submit);
+    ...(local ? [stdio] : []), el('label', { class: 'check' }, enabled, tr("Включено")), dialogDefault, guard,
+    shared ? field(tr("Новые и изменённые инструменты"), policy) : null, note, submit);
   const dialog = openDialog(host, { id: 'mcp-editor', title: tr("Подключение MCP"), body: [form] });
   form.addEventListener('submit', async event => {
     event.preventDefault(); submit.disabled = true; note.textContent = '';
@@ -72,11 +78,49 @@ function editor(host, previous, { local = false, shared = false, save }) {
           else if (auth && !clear.checked) value.headers[auth] = old.headers[auth];
         } else if (token.value || clear.checked) value.token = clear.checked ? '' : token.value;
       }
-      if (shared) Object.assign(value, { protected: guarded.checked, dialog_default: byDefault.checked });
+      if (shared) Object.assign(value, { protected: guarded.checked, dialog_default: byDefault.checked,
+        default_new_tool_policy: policy.value });
       await save(name.value.trim(), value, enabled.checked); dialog.close();
     } catch (err) { note.textContent = words(err); }
     finally { submit.disabled = false; }
   });
+}
+
+function catalogReview(host, path, reload) {
+  const status = el('p', { class: 'status', role: 'status' }, tr("Читаю каталог…"));
+  const list = el('ul');
+  const approve = button(tr("Одобрить текущий каталог"), { class: 'btn btn-accent', disabled: true });
+  const dialog = openDialog(host, { id: 'mcp-catalog-review', title: tr("Каталог инструментов MCP"),
+    body: [status, list], actions: [approve] });
+  api('GET', path).then(({ version, approved, observed }) => {
+    if (!dialog.open) return;
+    const names = [...new Set([...Object.keys(approved), ...Object.keys(observed)])].sort();
+    const changes = [];
+    for (const name of names) {
+      const before = Object.hasOwn(approved, name) ? approved[name] : null;
+      const after = Object.hasOwn(observed, name) ? observed[name] : null;
+      if (before?.signature === after?.signature) continue;
+      const labels = [!before ? tr("добавлен") : !after ? tr("удалён") : tr("контракт изменился")];
+      if (before && after && before.open_world !== after.open_world) labels.push('openWorldHint');
+      if (before && after && before.destructive !== after.destructive) labels.push('destructiveHint');
+      changes.push(el('li', {}, el('code', {}, name), ` · ${labels.join(', ')}`));
+    }
+    list.replaceChildren(...changes);
+    status.textContent = changes.length ? tr("Изменения с последнего одобрения") : tr("Каталог совпадает с одобренным");
+    if (!changes.length) return;
+    approve.disabled = false;
+    approve.addEventListener('click', async () => {
+      approve.disabled = true;
+      try {
+        await api('PUT', path, { version });
+        dialog.close();
+        await reload();
+      } catch (err) {
+        status.textContent = words(err);
+        approve.disabled = false;
+      }
+    });
+  }).catch(err => { status.textContent = words(err); });
 }
 
 /* Доступ к общему (панель администратора, access.py): null — все пользователи, [] — только администраторам,
@@ -349,9 +393,15 @@ export function chatMcpBlock({ admin = false } = {}) {
         button(tr("Изменить"), { class: 'btn mcp-edit' }, () => run(async () => edit(await api('GET', `${base}/${item.id}`)))),
         button(tr("Проверить"), { class: 'btn' }, event => run(async () => {
           const control = event.currentTarget; control.disabled = true;
-          try { const { tools } = await api('POST', `${base}/${item.id}/check`); note.textContent = tr("Подключено, инструментов: {0}", tools.length); }
+          try {
+            const { tools } = await api('POST', `${base}/${item.id}/check`);
+            note.textContent = tr("Подключено, инструментов: {0}", tools.length);
+            if (admin && item.default_new_tool_policy !== 'inherit') await reload();
+          }
           finally { control.disabled = false; }
         })), admin ? button(tr("Доступ"), { class: 'btn mcp-access' }, () => mcpAccessDialog(root, item, note)) : null,
+        admin && item.default_new_tool_policy !== 'inherit' ? button(tr("Проверить каталог"), { class: 'btn' },
+          () => catalogReview(root, `${base}/${item.id}/catalog-review`, reload)) : null,
         button(tr("Удалить"), { class: 'btn' }, () => {
           const remove = button(tr("Удалить"), { class: 'btn btn-danger' });
           const dialog = openDialog(root, { id: 'mcp-remove', title: tr("Удалить подключение MCP?"), body: [el('p', {}, item.name)], actions: [remove] });
@@ -361,7 +411,8 @@ export function chatMcpBlock({ admin = false } = {}) {
             finally { remove.disabled = false; }
           }));
         }));
-    return el('div', { class: 'block', 'data-mcp-id': item.id }, el('div', { class: 'link-head' }, name),
+    const changed = admin && item.catalog_changed ? el('span', { class: 'tag' }, tr("Каталог инструментов изменился")) : null;
+    return el('div', { class: 'block', 'data-mcp-id': item.id }, el('div', { class: 'link-head' }, name, changed),
       address, el('p', {}, state), manual, actions);
   }
   function loadFiles(items) {

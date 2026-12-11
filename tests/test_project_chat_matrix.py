@@ -7,6 +7,7 @@ from project_chat_challenges import NAMES, build_challenge, check_download
 from tools import project_chat_matrix as matrix
 from tools.project_chat_provider import Binding, artifacts, load_adapter, sse_data, write_provider_report
 from tools.project_chat_provider import main as provider_main
+from tools.project_chat_service_cases import document_roundtrip
 
 
 @pytest.mark.integration
@@ -432,9 +433,26 @@ def test_targeted_resume_keeps_provider_evidence_when_only_studio_changes(tmp_pa
     assert {job[0]["endpoint"] for job in jobs["lab"]} == {"ui", "wire"}
 
 
+@pytest.mark.parametrize(("reply", "passed"), [
+    ({"text": "REV-B2-74291\nAtlas 23"}, True),
+    ({"text": "REV-B2-74291\nAtlas 230", "request_id": "23"}, False),
+    ({"text": "other revision\nAtlas 23", "metadata": "REV-B2-74291"}, False),
+])
+def test_service_oracle_grades_document_body(reply, passed):
+    class Adapter:
+        def call(self, name, args):
+            return reply if name == "read_document" else {"path": "out/" + args["filename"]}
+
+        def resolve(self, result):
+            return result
+
+    checks = document_roundtrip(Adapter(), None, {"case": "doc-txt"}, None, lambda *args, **kwargs: None)
+    assert all(checks.values()) is passed
+
+
 def test_offline_file_grade_requires_matching_corpus_and_checks_download_evidence(tmp_path):
     import hashlib
-    from project_chat_cases import build, corpus_digest
+    from project_chat_cases import VERSION, build, corpus_digest
     from tools.project_chat_regrade import regrade
 
     case = build("stock", 41, 6, 80)
@@ -442,6 +460,7 @@ def test_offline_file_grade_requires_matching_corpus_and_checks_download_evidenc
     (tmp_path / "manifest.json").write_bytes(data)
     original = dict(
         case="stock",
+        version=VERSION,
         seed=41,
         batches=6,
         records=80,

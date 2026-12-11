@@ -9,7 +9,7 @@ OPENING = "\n\nOpening user request excerpt:\n"
 # compose() puts complete user documents before the user's message. Excerpts of large
 # documents and image parts are deliberately not copied into a handoff.
 DOCUMENT = re.compile(
-    r'<document name="[^"\n]{1,200}\.(?:csv|tsv|txt|jsonl?)">\n.{1,1100}?\n</document>(?=\n\n|$)', re.I | re.S
+    r'<document name="[^"\n]{1,200}">\n.{1,4096}?\n</document>(?=\n\n|$)', re.S
 )
 REFERENCE = re.compile(r"(?=[\w./-]*\d)(?=[\w./-]*[^\W\d_])[\w]+(?:[./-][\w]+)+", re.UNICODE)
 
@@ -74,8 +74,7 @@ def retain(summary, seed, turns, limit, documents, opening=""):
     first_sentence = re.split(r"(?<=[.!?])\s+", first_line, maxsplit=1)[0]
     opening_excerpt = ""
     for candidate in (first_line, first_sentence):
-        references = REFERENCE.findall(candidate)
-        if len(candidate) <= opening_limit and len(references) == 1 and references[0].isupper():
+        if (tables or replies) and candidate and len(candidate) <= opening_limit:
             opening_excerpt = OPENING + candidate
             space -= len(opening_excerpt)
             break

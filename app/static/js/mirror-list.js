@@ -32,18 +32,24 @@ export function mirrorsBlock(host) {
 
   function copyRow(item) {
     const auto = el('input', { type: 'checkbox', class: 'mirror-auto', checked: item.auto });
-    auto.addEventListener('change', async () => {
-      auto.disabled = true;
+    const review = el('input', { type: 'checkbox', class: 'mirror-review', checked: item.review });
+    async function setMode(field) {
+      auto.disabled = review.disabled = true;
       note.textContent = '';
+      const after = { auto: field === auto && auto.checked, review: field === review && review.checked };
       try {
-        await api('PUT', `/api/code/mirrors/${item.id}/auto`, { auto: auto.checked });
+        await api('PUT', `/api/code/mirrors/${item.id}/auto`, after);
+        Object.assign(item, after);
       } catch (err) {
-        auto.checked = !auto.checked;
         note.textContent = words(err);
       } finally {
-        auto.disabled = false;
+        auto.checked = !!item.auto;
+        review.checked = !!item.review;
+        auto.disabled = review.disabled = false;
       }
-    });
+    }
+    auto.addEventListener('change', () => setMode(auto));
+    review.addEventListener('change', () => setMode(review));
     const title = item.reenter ? tr("настройка недоступна") : item.name || tr("адрес копии уточнится при сравнении");
     return el('li', { class: 'mirror-copy', 'data-copy': String(item.id) },
       el('div', { class: 'mirror-copy-head' },
@@ -55,6 +61,7 @@ export function mirrorsBlock(host) {
       el('div', { class: 'row' },
         el('label', { class: 'check', title: tr("После успешного хода в этом проекте отправлять изменения в остальные копии") },
           auto, tr("Отправлять после хода")),
+        el('label', { class: 'check' }, review, tr("После хода сверять копии и запрашивать подтверждение")),
         button(tr("Отвязать"), { class: 'btn btn-sm btn-danger mirror-unlink' }, () => unlink(item))));
   }
 

@@ -26,7 +26,8 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "app"))
 from chat_file_labels import alternate_fence, leading_filename, wrapped_files
 from project_chat_challenges import NAMES, ORACLE_VERSION, build_challenge, check_download
-from project_chat_cases import CASES, build, check_file, only_code
+from project_chat_cases import CASES, ORACLE_VERSION as BASE_ORACLE_VERSION, VERSION as BASE_VERSION
+from project_chat_cases import build, check_file, only_code
 
 
 def advertised_window(model):
@@ -92,8 +93,8 @@ class HTTP:
                     )
                     if k in payload
                 }
-                if isinstance(payload.get("options"), dict) and "num_predict" in payload["options"]:
-                    settings["num_predict"] = payload["options"]["num_predict"]
+                if isinstance(options := payload.get("options"), dict):
+                    settings.update({key: options[key] for key in ("num_predict", "temperature") if key in options})
                 self.record("wire-options", settings=settings)
         raw = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
         base = self.base
@@ -183,7 +184,8 @@ class OpenAI:
 
     def ask(self, model, messages, budget):
         data, _ = self.http.request(
-            "POST", "/chat/completions", dict(model=model, messages=messages, max_tokens=budget, stream=False)
+            "POST", "/chat/completions", dict(model=model, messages=messages, max_tokens=budget,
+                                             temperature=0, stream=False)
         )
         choice = data["choices"][0]
         if isinstance(data.get("model"), str):
@@ -200,6 +202,7 @@ class OpenAIStream(OpenAI):
             model=model,
             messages=messages,
             max_tokens=budget,
+            temperature=0,
             stream=True,
             stream_options={"include_usage": True},
         )
@@ -241,7 +244,7 @@ class Ollama(OpenAI):
         data, _ = self.http.request(
             "POST",
             "/api/chat",
-            dict(model=model, messages=messages, stream=False, options={"num_predict": budget}),
+            dict(model=model, messages=messages, stream=False, options={"num_predict": budget, "temperature": 0}),
         )
         return (
             data["message"]["content"],
@@ -261,6 +264,7 @@ class AnthropicMessages(OpenAI):
             "model": model,
             "messages": [m for m in messages if m["role"] != "system"],
             "max_tokens": budget,
+            "temperature": 0,
         }
         if system:
             body["system"] = system
@@ -290,7 +294,8 @@ class TextCompletions(OpenAI):
     def ask(self, model, messages, budget):
         prompt = "\n\n".join(m["role"] + ": " + m["content"] for m in messages) + "\n\nassistant:"
         data, _ = self.http.request(
-            "POST", "/completions", {"model": model, "prompt": prompt, "max_tokens": budget, "stream": False}
+            "POST", "/completions", {"model": model, "prompt": prompt, "max_tokens": budget,
+                                     "temperature": 0, "stream": False}
         )
         choice = data["choices"][0]
         return choice["text"], choice.get("finish_reason"), data.get("usage", {})
@@ -473,6 +478,8 @@ class MCP:
             args["wait_seconds"] = 2
         if "max_tokens" in props:
             args["max_tokens"] = min(budget, props["max_tokens"].get("maximum", budget))
+        if "temperature" in props and props["temperature"].get("minimum", 0) <= 0:
+            args["temperature"] = 0
         deadline = time.monotonic() + 1800
         while True:
             try:
@@ -1085,8 +1092,9 @@ def main():
             cells.append(
                 dict(
                     layer="provider",
-                    suite_version=4,
-                    oracle_version=ORACLE_VERSION if case in NAMES else 1,
+                    suite_version=5,
+                    **({"version": BASE_VERSION} if case in CASES else {}),
+                    oracle_version=ORACLE_VERSION if case in NAMES else BASE_ORACLE_VERSION,
                     server=args.server,
                     endpoint=args.endpoint,
                     transport=args.transport,

@@ -70,6 +70,23 @@ def test_connect_refuses_unlisted_address(setup):
     assert fake.requests == [] and rows() == []
 
 
+def test_relogin_cannot_restore_tokens_after_account_removal(setup, monkeypatch):
+    s, fake, uid = setup
+    aid = connect(s).json()["id"]
+    issue = owui._session
+
+    async def issue_during_removal(*args):
+        fresh = await issue(*args)
+        state.DB.execute("DELETE FROM owui_accounts WHERE id = ?", (aid,))
+        owui_tokens.forget(aid)
+        return fresh
+
+    monkeypatch.setattr(owui, "_session", issue_during_removal)
+    response = s.c.post(f"/api/owui/accounts/{aid}/login", json={"password": FakeOwui.PASSWORD})
+    assert response.status_code == 404 and rows() == []
+    assert aid not in owui_tokens.TOKENS and aid not in owui_tokens.LOCKS
+
+
 def test_connect_maps_login_errors(setup):
     s, fake, uid = setup
     assert connect(s, password="wrong").json()["detail"]["code"] == "owui_login"
@@ -170,12 +187,19 @@ def test_new_certificate_is_accepted_by_fingerprint(tls, monkeypatch):
     async def fetch(conn, url):
         return other
 
+    restarted = []
+
+    async def restart(account):
+        restarted.append(account.cert_pem)
+
     monkeypatch.setattr(upstream, "fetch_certificate", fetch)          # сервер сменил сертификат
+    monkeypatch.setattr(owui.owui_link, "restart_account", restart)
     r =s.c.post(f"/api/owui/accounts/{aid}/certificate", json={"sha256": fingerprint(der)})
     assert r.status_code == 409 and r.json()["detail"]["sha256"] == fingerprint(other)
     r = s.c.post(f"/api/owui/accounts/{aid}/certificate", json={"sha256": fingerprint(other)})
     assert r.status_code == 200 and r.json()["cert"] == fingerprint(other)
     assert rows()[0]["cert_pem"] == ssl.DER_cert_to_PEM_cert(other)
+    assert restarted == [rows()[0]["cert_pem"]]
 
 
 def test_pinned_certificate_failing_verification_is_not_offered_again(tls, monkeypatch):

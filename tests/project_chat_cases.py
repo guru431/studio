@@ -7,7 +7,7 @@ import random
 import re
 from dataclasses import asdict, dataclass
 
-VERSION = 1
+VERSION = 2
 ORACLE_VERSION = 2
 CASES = ("stock", "rooms")
 BATCHES = 6
@@ -74,8 +74,8 @@ class Case:
         )
 
 
-def build(name, seed=41, batches=BATCHES, records=80):
-    rng = random.Random(f"studio-project-v{VERSION}/{name}/{seed}")
+def build(name, seed=41, batches=BATCHES, records=80, *, version=VERSION):
+    rng = random.Random(f"studio-project-v{version}/{name}/{seed}")
     tag, ticket = f"PROJ-{rng.randrange(10000, 99999)}", f"CASE-{rng.randrange(10000, 99999)}"
     if name == "stock":
         a, b, c = (rng.randrange(10, 30) for _ in range(3))

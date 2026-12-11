@@ -50,7 +50,7 @@ def _source(request: Request, aid: int, chat: str):
 @router.get("/accounts/{aid}/chats/{chat}/share")
 async def chat_share(aid: int, chat: str, request: Request):
     _, source = _source(request, aid, chat)
-    return chat_shares._out(chat_shares._owned(request, **source))
+    return chat_shares._out(chat_shares._owned(request, **source), request)
 
 
 @router.post("/accounts/{aid}/chats/{chat}/share", status_code=201)
