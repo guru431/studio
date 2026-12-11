@@ -7,7 +7,8 @@ from pathlib import Path
 
 from media_spool import OUTPUT_MAX
 
-READ = (1 << 0) | (1 << 2) | (1 << 3)  # execute, read file, read directory
+READ_FILE = 1 << 2
+READ = (1 << 0) | READ_FILE | (1 << 3)  # execute, read file, read directory
 WRITE = 1 << 1
 IO = (1 << 15) - 1  # Landlock ABI 3, including truncate and reparent
 
@@ -42,11 +43,14 @@ def restrict(work, *, media_tools=True):
     mask = ctypes.c_uint64(IO)
     rules = checked(library.syscall(444, ctypes.byref(mask), ctypes.sizeof(mask), 0))
     try:
-        permissions = {work: IO, Path("/usr"): READ, Path("/etc/fonts"): READ, Path("/etc/ld.so.cache"): 1 << 2,
-                       Path("/dev/null"): (1 << 2) | WRITE, Path("/dev/urandom"): 1 << 2}
+        permissions = {work: IO, Path("/usr"): READ, Path("/etc/fonts"): READ, Path("/etc/ld.so.cache"): READ_FILE,
+                       Path("/dev/null"): READ_FILE | WRITE, Path("/dev/urandom"): READ_FILE}
         if media_tools:
             permissions.update({Path("/opt/studio/video-tools"): READ, Path("/etc/ssl"): READ,
                                 Path("/dev/dri"): READ | WRITE})
+        else:
+            # Debian links share/registry/main.xcd from /usr to this system registry file.
+            permissions[Path("/etc/libreoffice/registry/main.xcd")] = READ_FILE
         for path, rights in permissions.items():
             if not path.exists():
                 continue

@@ -14,6 +14,7 @@ import media_spool
 EXTENSIONS = (".docx", ".doc", ".odt", ".rtf", ".xlsx", ".xls", ".ods", ".pptx", ".ppt", ".odp")
 LIMIT = 16 << 20
 TIMEOUT = 35
+RESTART = 81  # LibreOffice's normal restart after initializing a fresh profile.
 SIZE = struct.Struct("!I")
 REQUEST = struct.Struct("!II")
 SOCKET = "office-preview.sock"
@@ -82,30 +83,37 @@ async def render(data, suffix, binary):
         directory = Path(temp)
         input_path, profile = await asyncio.to_thread(_stage, directory, data, suffix)
         sandbox = str(Path(__file__).with_name("media_sandbox.py"))
-        process = await asyncio.create_subprocess_exec(
-            sys.executable, sandbox, temp, "--document", "/usr/bin/prlimit", f"--fsize={LIMIT}", "--",
-            binary, "-env:UserInstallation=" + profile.as_uri(),
-            "--headless", "--norestore", "--convert-to", "pdf", "--outdir", str(directory), str(input_path),
-            env={"PATH": os.defpath, "HOME": temp, "TMPDIR": temp, "LANG": "C.UTF-8"},
-            cwd=temp,
-            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-            start_new_session=True)
-        try:
-            if await process.wait() != 0:
-                raise PreviewError()
-        finally:
-            if process.returncode is None:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                await process.wait()
+        command = (sys.executable, sandbox, temp, "--document", "/usr/bin/prlimit", f"--fsize={LIMIT}", "--",
+                   binary, "-env:UserInstallation=" + profile.as_uri(),
+                   "--headless", "--norestore", "--convert-to", "pdf", "--outdir", temp, str(input_path))
+        env = {"PATH": os.defpath, "HOME": temp, "TMPDIR": temp, "OSL_SOCKET_PATH": temp, "LANG": "C.UTF-8"}
+        for _ in range(2):
+            process = await asyncio.create_subprocess_exec(
+                *command, env=env, cwd=temp, stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
+            try:
+                returncode = await process.wait()
+            finally:
+                if process.returncode is None:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    await process.wait()
+            if returncode != RESTART:
+                break
+        if returncode != 0:
+            raise PreviewError()
         return await asyncio.to_thread(_read_pdf, directory)
 
 
 async def start(root):
-    binary = shutil.which("soffice")
-    if not binary:
+    launcher = shutil.which("soffice")
+    if not launcher:
+        return None
+    # oosplash expects a writable /tmp or /var/tmp. The server binary can put its socket in the job directory.
+    binary = Path(launcher).resolve().with_name("soffice.bin")
+    if not os.access(binary, os.X_OK):
         return None
     path = root / SOCKET
     path.unlink(missing_ok=True)
