@@ -18,9 +18,9 @@ from .atomic import write_atomic
 FORMAT = 1
 MANIFEST = "manifest.json"
 #: соответствия UUID студии → сессия (`codex.Aliases`, `acp.Aliases`): в записи — настоящий путь проекта
-ALIASES = ("codex-chats.json", "opencode-chats.json", "deepseek-chats.json")
-#: выбор модели, усилия и доступа по чатам (`store.Choices` Claude Code и Codex, OpenCode, DeepSeek Harness)
-CHOICES = (store.CHOICES, "opencode/" + store.CHOICES, "deepseek/" + store.CHOICES)
+ALIASES = ("codex-chats.json", "opencode-chats.json", "deepseek-chats.json", "antigravity-chats.json", "pi-chats.json")
+#: выбор модели, усилия и доступа по чатам (`store.Choices`)
+CHOICES = (store.CHOICES, *(f"{engine}/{store.CHOICES}" for engine in ("opencode", "deepseek", "antigravity", "pi")))
 FILES = ALIASES + CHOICES
 FILE_MAX = 8 * 1024 * 1024
 MANIFEST_MAX = 1024 * 1024  # формат, платформа и корни — заявленный размер больше значит чужой архив (zip-бомба)

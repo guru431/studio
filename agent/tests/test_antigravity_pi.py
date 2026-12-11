@@ -2,11 +2,13 @@
 
 import asyncio
 import os
+from types import SimpleNamespace
 
 import pytest
 
-from studio_agent import acp, antigravity, pi_agent
+from studio_agent import acp, antigravity, pi_agent, projects
 from studio_agent.errors import Refused
+from studio_agent.turns import _Turn
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Antigravity returns /C:/ paths on Windows")
@@ -28,12 +30,75 @@ async def test_antigravity_session_new_reports_missing_login(tmp_path):
     assert failure.value.code == "unsupported" and "agy acp --login" in failure.value.message
 
 
+async def test_antigravity_active_state_and_history_do_not_reload_the_trajectory(tmp_path):
+    project = tmp_path / "workspace"
+    project.mkdir()
+    chat, target = "11111111-2222-4333-8444-555555555555", "work-session"
+    runner = antigravity.AntigravityRunner(lambda _: None, home=tmp_path)
+    runner.aliases.put(project, chat, target)
+    turn = _Turn(project, projects.pid(project.name), chat, "t", settings={"model": "active"},
+                 context={"used": 10, "limit": 100})
+    turn.client = SimpleNamespace()
+    runner._remember_history(turn, [{"sessionUpdate": "user_message_chunk",
+                                   "content": {"type": "text", "text": "Предыдущий запрос"}}])
+    runner._turns[chat] = turn
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("An active Antigravity trajectory must not be loaded by a reader")
+
+    runner._connect = forbidden
+    state, history = await asyncio.gather(runner.state(project, chat, model="preview"),
+                                         runner._history_items(project, target, None))
+    assert state["settings"]["model"] == "active" and state["context"] == turn.context
+    assert [row["text"] for row in history] == ["Предыдущий запрос"]
+
+
+@pytest.mark.parametrize("warning, expected", [
+    ("\n⚠ agent executor error: expected pending tool step at index 121, got status CORTEX_STEP_STATUS_CANCELED\n", "error"),
+    ("⚠ Agent execution terminated due to error.", "error"),
+    ("⚠ A single file was unavailable. All other checks passed.", "done"),
+])
+async def test_antigravity_executor_warning_overrides_end_turn(tmp_path, warning, expected):
+    project = tmp_path / "workspace"
+    project.mkdir()
+    emitted = []
+    runner = antigravity.AntigravityRunner(emitted.append, home=tmp_path)
+    chat, target = "11111111-2222-4333-8444-555555555555", "work-session"
+
+    class Rpc:
+        inbox = asyncio.Queue()
+
+        async def request(self, method, params, **kwargs):
+            if method == "session/new":
+                return {"sessionId": target}
+            assert method == "session/prompt"
+            for text in (warning[:8], warning[8:]):
+                self.inbox.put_nowait({"method": "session/update", "params": {"sessionId": target, "update": {
+                    "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+            return {"stopReason": "end_turn"}
+
+        async def disconnect(self):
+            pass
+
+    async def connect(*args, **kwargs):
+        return Rpc()
+
+    runner._connect = connect
+    turn = _Turn(project, projects.pid(project.name), chat, "t")
+    runner._turns[chat] = turn
+    await runner._run(turn, "Проверь", None, None, [])
+    assert turn.feed.text == warning
+    assert emitted[-1]["e"]["status"] == expected
+
+
 async def test_pi_prompt_waits_for_settled_after_retry_and_keeps_images(tmp_path):
     rpc = pi_agent.Client(["pi"], tmp_path, tmp_path)
     sent = asyncio.Event()
     image = {"type": "image", "mimeType": "image/png", "data": "AAAA"}
 
     async def call(method, **params):
+        if method == "get_session_stats":
+            return {"contextUsage": {"tokens": 10, "contextWindow": 100}}
         assert method == "prompt" and params == {"message": "проверка", "images": [image]}
         sent.set()
         return {"disposition": "started"}

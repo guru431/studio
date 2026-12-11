@@ -2,9 +2,10 @@
 import { api } from './api.js';
 import { tr } from './i18n.js';
 import { el, words } from './ui.js';
+import { ENGINE_NAMES } from './code-options.js';
 
 const checks = {
-  git: 'Git', claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', deepseek: 'DeepSeek Harness',
+  git: 'Git', ...ENGINE_NAMES,
   projects: 'Папки проектов', home: 'Запись в каталог моста', link: 'Канал со студией',
   desktop: 'Удалённый рабочий стол', disk: 'Свободное место',
 };

@@ -1,0 +1,164 @@
+import { api } from './api.js';
+import { tr } from './i18n.js';
+import { saveFile } from './save.js';
+import { button, el, field, words } from './ui.js';
+
+export const PDF_ACTIONS = new Map([
+  ['info', tr("Сведения о PDF")],
+  ['merge', tr("Склеить PDF")],
+  ['split', tr("Разделить PDF")],
+  ['rotate', tr("Повернуть страницы PDF")],
+  ['delete', tr("Удалить страницы PDF")],
+  ['compress', tr("Сжать PDF")],
+  ['png', tr("PDF в картинки")],
+  ['spread', tr("Разрезать развороты")],
+]);
+
+const PAGE_HELP = {
+  split: tr("Введите диапазоны через запятую. Точка с запятой разделяет файлы. Пустое поле — отдельный PDF на каждую страницу."),
+  rotate: tr("Введите номера и диапазоны через запятую. Пустое поле — все страницы."),
+  delete: tr("Введите номера и диапазоны страниц, которые нужно удалить."),
+};
+
+function resultName(response) {
+  const header = response.headers.get('Content-Disposition') || '';
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(header)?.[1];
+  return utf8 ? decodeURIComponent(utf8) : /filename="([^"]+)"/i.exec(header)?.[1] || 'result.pdf';
+}
+
+/** Локальный выбор файлов, результат запроса хранится до выхода из инструментов. */
+export function pdfWorkbench() {
+  const operation = el('select', { id: 'pdf-operation', class: 'input' }, ...[...PDF_ACTIONS].map(([value, title]) =>
+    el('option', { value }, title)));
+  const input = el('input', { id: 'pdf-input', class: 'input', type: 'file', accept: '.pdf,application/pdf' });
+  const filesList = el('ol', { id: 'pdf-input-list', class: 'pdf-input-list' });
+  const pages = el('input', { id: 'pdf-pages', class: 'input', maxlength: '400', placeholder: '1-3, 5' });
+  const pageField = field(tr("Страницы"), pages);
+  const help = el('p', { class: 'muted small', id: 'pdf-pages-help' });
+  pages.setAttribute('aria-describedby', help.id);
+  const angle = el('select', { id: 'pdf-angle', class: 'input' },
+    ...[90, 180, 270].map(value => el('option', { value }, `${value}°`)));
+  const angleField = field(tr("Поворот по часовой стрелке"), angle);
+  const rightFirst = el('input', { id: 'pdf-right-first', type: 'checkbox' });
+  const order = el('label', { class: 'check' }, rightFirst, tr("Правая половина первой"));
+  const notice = el('p', { class: 'muted small', id: 'pdf-tools-status', role: 'status' });
+  const output = el('div', { class: 'pdf-tools-result', id: 'pdf-tools-result' });
+  const submit = button(tr("Обработать PDF"), { type: 'submit', class: 'btn btn-accent', id: 'pdf-run' });
+  const controls = el('fieldset', { class: 'pdf-tool-fields' }, field(tr("Действие"), operation), field('PDF', input),
+    filesList, pageField, help, angleField, order);
+  const form = el('form', { class: 'pdf-tool-form' }, controls, el('div', { class: 'row' }, submit));
+  const node = el('section', { id: 'pdf-tools', class: 'pdf-tools', hidden: true },
+    el('div', { class: 'pdf-tools-body' }, el('h2', {}, tr("Инструменты PDF")), form, notice, output));
+  let files = [];
+  let request = null;
+
+  function move(from, to) {
+    [files[from], files[to]] = [files[to], files[from]];
+    clearResult();
+    paintFiles();
+  }
+
+  function paintFiles() {
+    const merge = operation.value === 'merge';
+    filesList.replaceChildren(...files.map((file, index) => el('li', {}, el('span', {}, file.name), merge
+      ? el('div', { class: 'row' },
+        button('↑', { class: 'btn btn-sm', title: tr("Выше"), 'aria-label': tr("Выше"), disabled: index === 0 },
+          () => move(index, index - 1)),
+        button('↓', { class: 'btn btn-sm', title: tr("Ниже"), 'aria-label': tr("Ниже"), disabled: index === files.length - 1 },
+          () => move(index, index + 1))) : null)));
+    submit.disabled = request !== null || (merge ? files.length < 2 : files.length !== 1);
+  }
+
+  function paintOperation() {
+    input.multiple = operation.value === 'merge';
+    pageField.hidden = help.hidden = !Object.hasOwn(PAGE_HELP, operation.value);
+    help.textContent = PAGE_HELP[operation.value] || '';
+    pages.required = operation.value === 'delete';
+    angleField.hidden = operation.value !== 'rotate';
+    order.hidden = operation.value !== 'spread';
+    paintFiles();
+  }
+
+  function clearResult() {
+    notice.textContent = '';
+    output.replaceChildren();
+  }
+
+  input.addEventListener('change', () => {
+    files = [...input.files];
+    clearResult();
+    paintFiles();
+  });
+  operation.addEventListener('change', () => {
+    pages.value = '';
+    clearResult();
+    paintOperation();
+  });
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled || request) return;
+    clearResult();
+    const action = operation.value;
+    const body = new FormData();
+    for (const file of files) body.append('file', file);
+    const params = new URLSearchParams();
+    if (Object.hasOwn(PAGE_HELP, action)) params.set('pages', pages.value.trim());
+    if (action === 'rotate') params.set('angle', angle.value);
+    if (action === 'spread' && rightFirst.checked) params.set('right_first', 'true');
+    const controller = request = new AbortController();
+    controls.disabled = submit.disabled = true;
+    notice.textContent = tr("Обрабатываю PDF…");
+    try {
+      const result = await api('POST', `/api/ocr/pdf-tools/${action}?${params}`, body,
+        { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (action === 'info') {
+        const count = new Intl.NumberFormat(document.documentElement.lang);
+        const info = [[tr("Страниц"), result.pages], [tr("Размер, байт"), result.size],
+          [tr("С текстом"), result.text_pages], [tr("Сканы"), result.scan_pages],
+          [tr("Без текста и изображений"), result.other_pages]];
+        output.append(el('dl', { class: 'pdf-info' }, ...info.flatMap(([label, value]) =>
+          [el('dt', {}, label), el('dd', {}, count.format(value))])));
+        notice.textContent = '';
+      } else {
+        const data = await result.blob();
+        if (controller.signal.aborted) return;
+        const file = new File([data], resultName(result), { type: data.type });
+        output.append(button(tr("Скачать"), { class: 'btn btn-accent', id: 'pdf-download' }, () => saveFile(file, node)));
+        notice.textContent = action === 'compress' && file.size === files[0].size
+          ? tr("Сжатие без потерь не уменьшило размер файла.") : tr("Файл готов");
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) notice.textContent = words(error);
+    } finally {
+      if (request === controller) {
+        request = null;
+        controls.disabled = false;
+        paintFiles();
+      }
+    }
+  });
+
+  function reset() {
+    request?.abort();
+    request = null;
+    controls.disabled = false;
+    input.value = pages.value = '';
+    files = [];
+    clearResult();
+  }
+
+  return {
+    node,
+    show(action) {
+      const found = PDF_ACTIONS.has(action);
+      if (!found || (!node.hidden && action !== operation.value)) reset();
+      node.hidden = !found;
+      if (found) operation.value = action;
+      paintOperation();
+      return found;
+    },
+    destroy: reset,
+  };
+}

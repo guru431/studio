@@ -5,6 +5,7 @@ export const ENGINE_NAMES = { claude: 'Claude Code', codex: 'Codex', opencode: '
 /** Уточнение во время хода ждёт конца ответа: «Уточнить сейчас» нет. */
 export const QUEUE_ONLY = new Set(['opencode', 'deepseek', 'antigravity', 'pi']);
 export const NATIVE_ACCESS_ONLY = new Set(['antigravity', 'pi']);
+export const engineHas = (agent, engine, feature) => !!agent?.[engine]?.features?.includes(feature);
 /** Лимиты (у DeepSeek Harness — баланс) зависят от провайдера выбранной модели: панель спрашивает с ?model=. */
 export const USAGE_BY_MODEL = new Set(['opencode', 'deepseek']);
 
@@ -20,9 +21,15 @@ export const ACCESS = {
   opencode: { default: tr("Правила OpenCode"), auto: tr("Автоматически") },
   deepseek: { default: tr("По настройкам DeepSeek Harness"), 'read-only': tr("Только чтение"),
     'workspace-write': tr("Правка в папке проекта"), 'danger-full-access': tr("Полный доступ") },
-  antigravity: { default: tr("По настройкам помощника") },
-  pi: { default: tr("По настройкам помощника") },
+  antigravity: { default: tr("По настройкам помощника"), 'danger-full-access': tr("Полный доступ без подтверждений") },
+  pi: { default: tr("По настройкам помощника"), 'read-only': tr("Только инструменты чтения"),
+    'danger-full-access': tr("Полный доступ") },
 };
+
+export function accessChoices(engine, extended, shared = false) {
+  return Object.entries(ACCESS[engine]).filter(([value]) => !NATIVE_ACCESS_ONLY.has(engine)
+    || value === 'default' || extended && (value !== 'danger-full-access' || !shared));
+}
 
 export function accessLabel(engine, value) {
   return ACCESS[engine]?.[value] || (value ? String(value) : tr("Не получено"));

@@ -162,6 +162,13 @@ writer_active` с `not_started` и `unsent` у `turn`; копии нет. `chat_
 В `state.access` и `turn.access` допустим `default`. Antigravity передаёт карточки разрешений ACP.
 Pi отдаёт историю сессий, начатых в Студии. Активные сессии учитываются в общем лимите хоста.
 
+С моста 0.58.0 каталоги `antigravity` и `pi` объявляют `features`. `rights` добавляет
+`danger-full-access` для владельца компьютера, у Pi также `read-only`. `modes` и `directories` у Antigravity
+разрешают `agent_mode` и `additional_directories` в `state` и `turn`. `mcp` разрешает `mcp_get`/`mcp_save`
+с транспортами `http` и `stdio`. `rename`, `delete`, `fork`, `fork_point` объявляют операции над чатами.
+`steer` у Pi обозначает настоящее уточнение в текущем ходе. Pi читает и чаты, открытые в терминале того же проекта.
+Во время хода Antigravity история и настройки доступны из текущего подключения, без второго `session/load`.
+
 Добавка той же версии: событие `activity {state, tool?}` и необязательное `snapshot.activity`
 хранят стадию `thinking|tool|responding|waiting`. `tool` — только имя текущего инструмента,
 без текста рассуждений. Открытые карточки имеют приоритет `waiting`; итог хода — прежний `done`.

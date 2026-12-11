@@ -76,7 +76,9 @@ def login(engine: str, environ=None, home=None) -> str:
             return "yes" if data.stat().st_size > 2 else "unknown"
         except OSError:
             return "unknown"
-    return "yes" if deepseek_usage.key(deepseek_settings.dsh_home(env), env) else "unknown"
+    if engine == "deepseek":
+        return "yes" if deepseek_usage.key(deepseek_settings.dsh_home(env), env) else "unknown"
+    return "unknown"
 
 
 def helper(engine: str, agent) -> dict:
@@ -89,7 +91,7 @@ def helper(engine: str, agent) -> dict:
         ready = catalog is not None
         version = _version(catalog.get("version")) if ready else None
         code = "node" if getattr(backend, "unavailable", None) == "node" else "missing"
-    signed = login(engine)
+    signed = "yes" if engine == "antigravity" and ready else login(engine)
     item = {"version": version, "login": signed}
     if not ready:
         return {"state": "fail", "code": code, **item}
@@ -159,7 +161,8 @@ async def _limited(check, limit: float):
 async def run(agent, h: Path, link_state: str, *, wall=time.time, limited=_limited) -> dict:
     """Все проверки параллельно, у каждой свой предел `limits.SELF_CHECK_SEC` (`limited` — подмена в тестах вместо
     настоящих часов); не уложилась — `timeout`, исключение — `error` (в журнал — имя типа)."""
-    checks = [("git", git), *((engine, partial(helper, engine, agent)) for engine in ENGINES),
+    engines = (*ENGINES, *(name for name in ("antigravity", "pi") if getattr(agent, name, None) is not None))
+    checks = [("git", git), *((engine, partial(helper, engine, agent)) for engine in engines),
               ("projects", partial(projects, list(agent.cfg.projects_roots))), ("home", partial(home, h)),
               ("link", partial(link, link_state)), ("desktop", partial(desktop, agent.desktop)), ("disk", partial(disk, h))]
 

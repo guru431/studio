@@ -38,7 +38,7 @@ import { deepseekView } from './code-deepseek.js';
 import { api as request, me, unknownOutcome } from './api.js';
 import { icon, iconButton } from './icons.js';
 import { canDelete, canRename, deleteChat, renameChat } from './code-chat-manage.js';
-import { ACCESS, ENGINE_NAMES, NATIVE_ACCESS_ONLY, QUEUE_ONLY, USAGE_BY_MODEL, accessLabel, effortLabel } from './code-options.js';
+import { ACCESS, ENGINE_NAMES, NATIVE_ACCESS_ONLY, QUEUE_ONLY, USAGE_BY_MODEL, accessChoices, accessLabel, effortLabel, engineHas } from './code-options.js';
 import { picker as choice } from './picker.js';
 import { enterSends, fieldBox } from './field.js';
 import { renderMarkdown, renderMarkdownInto, renderNodesInto } from './markdown.js';
@@ -187,7 +187,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const assistant = ENGINE_NAMES[engine];
   const childSessions = engine !== 'deepseek' && !NATIVE_ACCESS_ONLY.has(engine)
     && (engine !== 'opencode' || !!agent?.opencode_features);
-  const branching = !!agent?.chat_fork && childSessions;
+  const branching = !!agent?.chat_fork && (childSessions || engineHas(agent, engine, 'fork'));
+  const forkBeforeMessage = branching && (childSessions || engineHas(agent, engine, 'fork_point'));
+  const queueOnly = QUEUE_ONLY.has(engine) && !engineHas(agent, engine, 'steer');
   const draftKey = `${aid}/${chat}`;
   const saved = agentDrafts.saved()[draftKey];
   if (saved && !drafts.has(draftKey)) {
@@ -278,7 +280,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const effort = el('select', { id: 'code-effort', class: 'chip' }, el('option', { value: '' }, DEFAULT),
     ...efforts.map((e) => el('option', { value: String(e) }, String(e))));
   const access = el('select', { id: 'code-access', class: 'chip', 'aria-label': tr("Права доступа") },
-    el('option', { value: '' }, DEFAULT), ...Object.entries(ACCESS[engine]).map(([value, label]) =>
+    el('option', { value: '' }, DEFAULT), ...accessChoices(engine, engineHas(agent, engine, 'rights'), !!agent?.shared).map(([value, label]) =>
       el('option', { value }, label)));
   const delivery = el('select', { id: 'code-delivery', class: 'chip code-delivery',
     'aria-label': tr("Когда передать сообщение") },
@@ -315,7 +317,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     usingDefaults = true;
     if (models.some((m) => String(m.id) === savedDefaults.model)) model.value = savedDefaults.model;
     if (efforts.some((e) => String(e) === savedDefaults.effort)) effort.value = savedDefaults.effort;
-    if (ACCESS[engine][savedDefaults.access]) access.value = savedDefaults.access;
+    if ([...access.options].some(({ value }) => value === savedDefaults.access)) access.value = savedDefaults.access;
     paintPicks();
   }
 
@@ -345,8 +347,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   actions.append(sharing.button);
   // Мост 0.47.0, владелец компьютера: своё название и удаление сессии (code-chat-manage.js).
   const canManage = agent?.chat_manage && !agent?.shared && !readonly;
-  const renamable = canManage && canRename({ engine });
-  const deletable = canManage && canDelete({ engine, origin });
+  const renamable = canManage && canRename({ engine }, agent);
+  const deletable = canManage && canDelete({ engine, origin }, agent);
   let sessionPopup = null;
   if (renamable || deletable) {
     let shownTitle = typeof title === 'string' ? title : '';
@@ -549,7 +551,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     if (err.code === 'closed') closed();
     else showStatus(words(err));
   } });
-  const openCode = opencodeView(form, { enabled: engine === 'opencode' && agent?.opencode_features,
+  const openCode = opencodeView(form, { enabled: engine === 'opencode' && agent?.opencode_features || engineHas(agent, engine, 'modes'),
+    antigravity: engine === 'antigravity', hasDirectories: engine === 'opencode' || engineHas(agent, engine, 'directories'),
     shared: agent?.shared, changed: () => loadState() });
   // Сводка наложения — настройки компьютера владельца: участнику совместного проекта её не показываем
   const deepseek = engine === 'deepseek' && !agent?.shared ? deepseekView(form, agent?.deepseek?.settings) : null;
@@ -967,7 +970,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         const notice = taskNotice(m.text);
         if (notice) return notice;
       }
-      const branch = branching && m.forkable !== false && typeof m.id === 'string'
+      const branch = forkBeforeMessage && m.forkable !== false && typeof m.id === 'string'
         ? el('button', { type: 'button', class: 'btn btn-sm code-fork', disabled: running,
           title: tr("Создать ветку до этого сообщения. Текст задания будет скопирован; вложения прикрепите заново.") }, tr("Продолжить иначе")) : null;
       branch?.addEventListener('click', () => forkAt(m.id));
@@ -1043,7 +1046,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     sources.button.disabled = historyLoading;
     send.disabled = copying || sending || composing || adding || resolving || historyLoading || !settingsReady || foreign || external || queue.paused() || (running && !agent?.chat_control);
     stop.disabled = foreign || external;
-    deliveryPick.hidden = !running || !agent?.queue_edit || QUEUE_ONLY.has(engine);
+    deliveryPick.hidden = !running || !agent?.queue_edit || queueOnly;
     delivery.disabled = foreign || sending;
     queue.ownership(foreign || external);
     for (const button of host.querySelectorAll('.code-fork')) button.disabled = running || sending || resolving || historyLoading || !settingsReady;
@@ -1052,7 +1055,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     access.disabled ||= accessFixed;
     openCode.busy(resolving || historyLoading || running);
     paintPicks();
-    const label = running ? (QUEUE_ONLY.has(engine) ? tr("Отправить после ответа") : tr("Отправить уточнение")) : tr("Отправить");
+    const label = running ? (queueOnly ? tr("Отправить после ответа") : tr("Отправить уточнение")) : tr("Отправить");
     send.title = !running && othersRunning() ? tr("В проекте уже выполняются другие задания") : label;
     send.setAttribute('aria-label', label);
     send.querySelector('.go-label').textContent = label;
@@ -1323,8 +1326,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
           el('input', { type, name, value: String(identities ? o.id : o.label ?? '') }), el('span', {}, String(o.label ?? '')),
           o.description ? el('span', { class: 'muted small' }, String(o.description)) : null));
         // «Свой ответ» (в Claude Code — «Other»): написан — уходит вместо отмеченного
-        const own = el('input', { type: 'text', class: 'input code-ask-own', maxlength: String(OWN_MAX),
-          placeholder: OWN, 'aria-label': OWN, autocomplete: 'off' });
+        const own = q.editor ? el('textarea', { class: 'input code-ask-own', rows: '4', maxlength: String(OWN_MAX),
+          'aria-label': OWN }, String(q.prefill || ''))
+          : el('input', { type: 'text', class: 'input code-ask-own', maxlength: String(OWN_MAX),
+            placeholder: OWN, 'aria-label': OWN, autocomplete: 'off' });
         return { q, own, identities, box: el('fieldset', { class: 'code-ask-question' },
           q.header ? el('legend', {}, String(q.header)) : null, el('p', {}, String(q.question ?? '')), ...options,
           own) };
@@ -1333,19 +1338,20 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       go.addEventListener('click', () => {
         const answers = Object.create(null);
         for (const { q, own, identities, box } of groups) {
-          const typed = own.value.trim();
+          const typed = q.editor ? own.value : own.value.trim();
           const inputs = [...box.querySelectorAll('input:not(.code-ask-own)')];
           const picked = inputs.filter((i) => i.checked).map((i) => i.value);
-          if (!typed && !picked.length) {
+          if (!q.editor && !typed && !picked.length) {
             (inputs[0] || own).focus();
             return;
           }
-          answers[String(q.id || q.question || '')] = typed || (identities ? picked : picked.join(', '));
+          answers[String(q.id || q.question || '')] = q.editor ? typed : typed || (identities ? picked : picked.join(', '));
         }
         reply({ decision: 'allow', answers });
       });
       buttons.push(go);
-      card.append(...groups.map((g) => g.box), el('div', { class: 'code-ask-actions' }, go), error);
+      card.append(...groups.map((g) => g.box), el('div', { class: 'code-ask-actions' }, go,
+        engine === 'pi' ? action('code-ask-cancel', tr("Отмена"), () => ({ decision: 'deny' })) : null), error);
       return card;
     }
 

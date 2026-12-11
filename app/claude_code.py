@@ -120,7 +120,14 @@ ACCESS = {"codex": ("read-only", "workspace-write", "danger-full-access"),
           "claude": ("default", "auto", "acceptEdits", "plan", "bypassPermissions", "dontAsk"),
           "opencode": ("default", "auto"),
           "deepseek": ("default", "read-only", "workspace-write", "danger-full-access"),
-          "antigravity": ("default",), "pi": ("default",)}
+          "antigravity": ("default", "danger-full-access"),
+          "pi": ("default", "read-only", "danger-full-access")}
+
+
+def require_engine_feature(aid, engine, feature):
+    link = bridge.LINKS.get(aid)
+    if link is not None and feature not in link.hello.get(engine, {}).get("features", ()):
+        raise _refuse(409, "unsupported", "Этот режим или действие недоступны у выбранного помощника")
 
 
 class Open(BaseModel):
@@ -699,19 +706,23 @@ class McpSettings(BaseModel):
 
 @router.get("/agents/{aid}/projects/{pid}/mcp")
 async def mcp_settings(aid: int, pid: str, request: Request,
-                       engine: Literal["claude", "codex", "opencode", "deepseek"] = "claude"):
+                       engine: Literal["claude", "codex", "opencode", "deepseek", "antigravity", "pi"] = "claude"):
     project_access.owner(request, aid)
     check_pid(pid)
     require_capability(aid, "mcp")
+    if engine in bridge.ENGINE_FEATURES:
+        require_engine_feature(aid, engine, "mcp")
     return _relay(await ask(request, aid, "mcp_get", project=pid, engine=engine))
 
 
 @router.put("/agents/{aid}/projects/{pid}/mcp")
 async def save_mcp_settings(aid: int, pid: str, body: McpSettings, request: Request,
-                            engine: Literal["claude", "codex", "opencode", "deepseek"] = "claude"):
+                            engine: Literal["claude", "codex", "opencode", "deepseek", "antigravity", "pi"] = "claude"):
     project_access.owner(request, aid)
     check_pid(pid)
     require_capability(aid, "mcp")
+    if engine in bridge.ENGINE_FEATURES:
+        require_engine_feature(aid, engine, "mcp")
     if len(json.dumps(body.config, ensure_ascii=True)) > 65536:
         raise _refuse(413, "too_large", "Настройки MCP больше 64 КиБ")
     return _relay(await ask(request, aid, "mcp_save", project=pid, engine=engine, config=body.config))
@@ -1033,7 +1044,7 @@ def _forkable(aid: int, engine: str) -> None:
     """Ветка чата и подагенты: у OpenCode — с `opencode_features`; у DeepSeek Harness их нет (мост ответил бы
     `unsupported`) — 409 до моста."""
     if engine in ("deepseek", "antigravity", "pi"):
-        raise _refuse(409, "unsupported", "DeepSeek Harness не поддерживает ветки чата и подагентов")
+        raise _refuse(409, "unsupported", "Список подагентов недоступен у выбранного помощника")
     if engine == 'opencode':
         require_capability(aid, 'opencode_features')
 
@@ -1066,7 +1077,10 @@ async def fork_chat(aid: int, pid: str, chat: str, body: ForkPoint, request: Req
     project_access.editable(request, aid, pid)
     require_capability(aid, "chat_fork")
     engine = chat_engine(request, aid, chat)
-    _forkable(aid, engine)
+    if engine in bridge.ENGINE_FEATURES:
+        require_engine_feature(aid, engine, "fork_point" if body.message_id else "fork")
+    else:
+        _forkable(aid, engine)
     now = clock.NOW()
     recent = NEW_CHATS.setdefault(aid, deque())
     while recent and now - recent[0] >= 60:
@@ -1302,20 +1316,29 @@ async def chat_state(aid: int, pid: str, chat: str, body: ChatSettings, request:
     engine = chat_engine(request, aid, chat)
     if body.access is not None and body.access not in ACCESS[engine]:
         raise _refuse(422, "access", "такого режима доступа нет у помощника")
+    if engine in bridge.ENGINE_FEATURES and body.access not in (None, "default"):
+        require_engine_feature(aid, engine, "rights")
+        if body.access == "danger-full-access":
+            project_access.owner(request, aid)
     link = bridge.LINKS.get(aid)
     if link is not None and not link.hello.get("chat_state"):
         raise _refuse(409, "unsupported", "обновите мост для чтения настроек и контекста")
     # Мост проверяет помощника, открытость компьютера и значения по собственному каталогу.
     return _relay(await ask(request, aid, "state", project=pid, chat=chat, model=body.model,
-                            effort=body.effort, access=body.access, **_opencode_settings(aid, engine, body)))
+                            effort=body.effort, access=body.access, **_agent_settings(aid, engine, body)))
 
 
-def _opencode_settings(aid, engine, body):
+def _agent_settings(aid, engine, body):
     extra = body.model_dump(include={'agent_mode', 'additional_directories'}, exclude_none=True)
     if extra:
-        if engine != 'opencode':
-            raise _refuse(422, 'invalid', 'Эти настройки доступны только у OpenCode')
-        require_capability(aid, 'opencode_features')
+        if engine == "antigravity":
+            for field, feature in (("agent_mode", "modes"), ("additional_directories", "directories")):
+                if field in extra:
+                    require_engine_feature(aid, engine, feature)
+        elif engine == "opencode":
+            require_capability(aid, 'opencode_features')
+        else:
+            raise _refuse(422, 'invalid', 'Эти настройки недоступны у выбранного помощника')
         directories = extra.get('additional_directories', [])
         if any(not 1 <= len(path) <= 1024 or any(ord(c) < 32 or c in '*?' for c in path) for path in directories):
             raise _refuse(422, 'invalid', 'Нужны полные пути каталогов без шаблонов')
@@ -1513,9 +1536,13 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
     engine = chat_engine(request, aid, chat)
     if engine != "claude":
         require_engine(aid, engine)
-    opencode_settings = _opencode_settings(aid, engine, body)
+    opencode_settings = _agent_settings(aid, engine, body)
     if body.access is not None and body.access not in ACCESS[engine]:
         raise _refuse(422, "access", "такого режима доступа нет у помощника")
+    if engine in bridge.ENGINE_FEATURES and body.access not in (None, "default"):
+        require_engine_feature(aid, engine, "rights")
+        if body.access == "danger-full-access":
+            project_access.owner(request, aid)
     if link is not None:
         if body.access is not None and not link.hello.get("chat_state"):
             raise _refuse(409, "unsupported", "обновите мост для выбора прав доступа")

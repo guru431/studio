@@ -27,7 +27,7 @@ const SHORT = { claude: 'Claude', deepseek: 'DeepSeek', pi: 'Pi' };
 export function sessionList(host, { aid, pid, items, refresh = null, reload = null, exclude = new Set(), picked, created,
   failed, claude = true, codex = false, opencode = false, deepseek = false, antigravity = false, pi = false,
   install, starts = true, readonly = false,
-  contentSearch = false, worktrees = false, worktreeOpened, chatManage = false }) {
+  contentSearch = false, worktrees = false, worktreeOpened, chatManage = false, agent = null }) {
   const base = `/api/code/agents/${aid}/projects/${pid}/chats`;
   let alive = true;
   let found = Array.isArray(items) ? items : null;
@@ -72,8 +72,8 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
   function manage(chat) {
     const items = [];
     const options = { url: `${base}/${chat.chat}`, engine: chat.engine || 'claude', title: chat.title, done: refreshList };
-    if (canRename(chat)) items.push([tr("Переименовать"), 'code-chat-rename', () => renameChat(host, options)]);
-    if (canDelete(chat)) items.push([tr("Удалить чат"), 'code-chat-delete btn-danger', () => deleteChat(host, options)]);
+    if (canRename(chat, agent)) items.push([tr("Переименовать"), 'code-chat-rename', () => renameChat(host, options)]);
+    if (canDelete(chat, agent)) items.push([tr("Удалить чат"), 'code-chat-delete btn-danger', () => deleteChat(host, options)]);
     return items.length ? historyMenu(chat.title || UNTITLED, items) : [];
   }
 

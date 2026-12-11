@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from fakes import PNG_REAL
+from scans import scan_pdf
 from test_mcp import TOKEN as MCP_TOKEN, URL as MCP_URL
 from test_mcp_dialog import server
 from test_ui_browser import (ANSWERED, API, NO_OVERFLOW, READY, attach, browser, live,  # noqa: F401
@@ -222,12 +223,36 @@ def test_quick_media_actions_open_forms_with_presets_and_keep_draft(browser, liv
     assert not r.get("failed"), r
     v = r["values"]
     assert v["download"] == ["#/media/download?action=download", ""]
-    assert v["catalog"][0] == "download" and len(set(v["catalog"])) == len(v["catalog"]) == 34
+    assert v["catalog"][0] == "download" and len(set(v["catalog"])) == len(v["catalog"]) == 42
     assert v["layout"] == [2 if width == 320 else 5, 1, "Быстрые действия",
                            "Напишите сообщение или прикрепите документ — PDF, DOCX, TXT, MD или фото", True, "auto", 9]
     assert v["quickSizing"] == [True, True, True]
     assert v["fits"] and all(v[action] for action in presets)
     assert not [request for request in r["sent"] if request in {"POST /api/chats", "POST /api/media-workbench/jobs"}], r["sent"]
+    assert not problems(r), problems(r)
+
+
+def test_pdf_quick_action_opens_the_selected_tool_and_processes_uploaded_pdf(browser, live):
+    payload = base64.b64encode(scan_pdf("ink")).decode()
+    r = browser.drive(live.url + "/", [*signin(), ("wait", READY), *open_new_chat(),
+        quick_action("pdf-tool-rotate"),
+        ("wait", "document.querySelector('#pdf-tools:not([hidden]) #pdf-operation')?.value === 'rotate'"),
+        ("eval", "upload", f"""(() => {{
+          const input = document.getElementById('pdf-input');
+          const files = new DataTransfer();
+          files.items.add(new File([Uint8Array.from(atob({payload!r}), c => c.charCodeAt(0))], 'Страница.pdf',
+            {{type: 'application/pdf'}}));
+          input.files = files.files;
+          input.dispatchEvent(new Event('change'));
+          return input.multiple;
+        }})()"""),
+        ("click", "#pdf-run"), ("wait", "document.querySelector('#pdf-download')"),
+        ("eval", "status", "document.getElementById('pdf-tools-status').textContent"),
+        ("eval", "fits", NO_OVERFLOW),
+        ("click", "#pdf-tools-link"), ("wait", "document.getElementById('pdf-tools')?.hidden")], width=320, mobile=True)
+    assert not r.get("failed"), r
+    assert r["values"]["upload"] is False and r["values"]["status"] == "Файл готов" and r["values"]["fits"]
+    assert "POST /api/ocr/pdf-tools/rotate" in r["sent"] and "POST /api/ocr" not in r["sent"]
     assert not problems(r), problems(r)
 
 

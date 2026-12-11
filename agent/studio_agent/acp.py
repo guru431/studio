@@ -149,7 +149,7 @@ class Client:
 
 
 class Aliases:
-    """UUID студии → непрозрачный ID сессии ACP, проект и происхождение; без текстов."""
+    """UUID студии → ID сессии и её метаданные. Переписка остаётся в хранилище CLI."""
 
     def __init__(self, home: Path, filename: str, session_id: re.Pattern):
         self.path = home / filename
@@ -182,6 +182,15 @@ class Aliases:
         with self.lock:
             data = self.load()
             data.update(values)
+            store.write_atomic(self.path, json.dumps(data, ensure_ascii=True).encode())
+
+    def rename(self, project, chat, title):
+        with self.lock:
+            data = self.load()
+            item = data.get(chat)
+            if not isinstance(item, dict) or not same_project(item.get("project"), project):
+                raise Refused("not_found")
+            item["title"] = title
             store.write_atomic(self.path, json.dumps(data, ensure_ascii=True).encode())
 
 
@@ -373,6 +382,9 @@ class AcpRunner(Runner):
     async def _mcp(self, rpc, project):
         return []
 
+    def _features(self, rpc, state):
+        return []
+
     async def _new(self, rpc, project, directories=None):
         return await rpc.request("session/new", {"cwd": str(project), "mcpServers": await self._mcp(rpc, project),
             **({'additionalDirectories': directories} if directories is not None else {})})
@@ -402,6 +414,15 @@ class AcpRunner(Runner):
     def _failure(self, t, error):
         """Слова сбоя хода: отказ — его слова, остальное — `FAILED`."""
         return error.message if isinstance(error, Refused) else self.FAILED
+
+    def _prompt_failure(self, result, text):
+        return None
+
+    async def _resume_turn(self, rpc, project, target, directories):
+        return await self._open(rpc, project, target, directories)
+
+    def _remember_history(self, t, replay):
+        pass
 
     # --- общее ---
 
@@ -434,6 +455,8 @@ class AcpRunner(Runner):
                 efforts.update(row["value"] for row in values(options(changed, self.EFFORT_KEY))
                                if EFFORT_ID.fullmatch(row["value"]))
             catalog = {"version": self.version, "models": models, "efforts": sorted(efforts)[:100], "defaults": native}
+            if features := self._features(rpc, data):
+                catalog["features"] = features
             ready = bool(models)
         except Exception as e:
             log.warning("%s: каталог: %s", self.LABEL, type(e).__name__)
@@ -493,7 +516,8 @@ class AcpRunner(Runner):
             chat = reverse.get(target) or str(uuid.uuid5(self.NAMESPACE, target))
             if target not in reverse:
                 added[chat] = {"project": str(project.resolve()), "session": target, "studio": False}
-            items.append({"chat": chat, "engine": self.ENGINE, "title": str(row.get("title") or "")[:200],
+            title = saved.get(chat, {}).get("title") or row.get("title") or ""
+            items.append({"chat": chat, "engine": self.ENGINE, "title": str(title)[:200],
                           "created": timestamp(row.get("createdAt")), "modified": timestamp(row.get("updatedAt")),
                           "tag": "studio" if saved.get(chat, {}).get("studio") else None,
                           "running": chat in live, "asking": bool(live.get(chat))})
@@ -646,11 +670,12 @@ class AcpRunner(Runner):
                     raise Refused("invalid")
                 await asyncio.to_thread(self.aliases.put, t.project, t.chat, target)
             else:
-                data = await self._open(rpc, t.project, target, directories)
+                data = await self._resume_turn(rpc, t.project, target, directories)
                 if directories is None:
                     directories = data.get('_studio_directories')
             client.session = target
             replay = self._updates(rpc, target)
+            self._remember_history(t, replay)
             command_list = next((opencode_events.commands(u) for u in reversed(replay)
                                  if u.get('sessionUpdate') == 'available_commands_update'), [])
             data = await self._configure(rpc, target, data, model, effort, agent_mode)
@@ -662,6 +687,7 @@ class AcpRunner(Runner):
             if t.stopped or t.closing:
                 return
             self._activity(t, "thinking")
+            response_start = len(t.feed.text)
             content = [{"type": "image", "mimeType": image["mime"], "data": image["data"]} for image in images]
             if text.strip():
                 content.insert(0, {"type": "text", "text": text})
@@ -684,6 +710,10 @@ class AcpRunner(Runner):
                     self._status(t, {'retry': None})
                     if result.get("stopReason") == "cancelled":
                         t.stopped = True
+                    elif not t.stopped:
+                        failure = self._prompt_failure(result, t.feed.text[response_start:])
+                        if failure:
+                            break
                     if not t.stopped:
                         await self._wait_queue(t)
                     async with t.input_lock:
@@ -693,6 +723,7 @@ class AcpRunner(Runner):
                         message_id, extra_text, extra_images = t.queued[0]
                         content = [{"type": "text", "text": extra_text}] if extra_text.strip() else []
                         content += [{"type": "image", "mimeType": i["mime"], "data": i["data"]} for i in extra_images]
+                        response_start = len(t.feed.text)
                         prompt = asyncio.create_task(rpc.request("session/prompt", {"sessionId": target, "prompt": content}, timeout=None))
                         prompt.add_done_callback(lambda _: rpc.inbox.put_nowait(marker))
                         self._queued_sent(t, message_id)
@@ -836,6 +867,8 @@ class AcpRunner(Runner):
                 questions.append({"id": key, "question": label, "header": None, "multi": multi,
                     "options": [{"id": f"option-{i}", "label": str(o.get("title") or o.get("const")),
                                  "description": o.get("description", "")} for i, o in enumerate(choices)]})
+                if schema.get("x-studio-editor") is True:
+                    questions[-1].update(editor=True, prefill=str(schema.get("default") or "")[:2000])
             if not questions:
                 await t.client.rpc.send({"id": frame["id"], "result": {"action": "cancel"}})
                 return
@@ -888,7 +921,8 @@ class AcpRunner(Runner):
                         selected = [by_id[v] for v in value]
                         content[key] = selected if field["multi"] else selected[0]
                         continue
-                    if not isinstance(value, str) or not value or len(value) > 2000:
+                    if (not isinstance(value, str) or len(value) > 2000
+                            or not value and field["schema"].get("x-studio-editor") is not True):
                         raise Refused("invalid")
                     # Старые страницы присылают подписи. Принимаем только однозначный выбор;
                     # массив ID всегда обозначает выбор, строка ID остаётся свободным текстом.

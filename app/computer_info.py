@@ -67,7 +67,7 @@ def software(data, *, inventory=True):
                         if results.get(tool) in ('done', 'error')}} if update.get('tool') == 'all' else {})}}
 
 
-CHECKS = ('git', 'claude', 'codex', 'opencode', 'deepseek', 'projects', 'home', 'link', 'desktop', 'disk')
+CHECKS = ('git', 'claude', 'codex', 'opencode', 'deepseek', 'antigravity', 'pi', 'projects', 'home', 'link', 'desktop', 'disk')
 LOG_LINES = 200
 LOG_LINE_MAX = 2000
 

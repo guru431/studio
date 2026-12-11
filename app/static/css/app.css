@@ -817,6 +817,21 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .ocr-composer :is(#ocr-mcp-hint, #ocr-progress) { margin: 0; }
 #ocr-progress:empty { display: none; }
 .ocr-view { width: 100%; max-width: 1400px; margin: 0 auto; padding: var(--space-7); display: flex; flex-direction: column; gap: var(--space-6); }
+.pdf-tools { flex: 1; min-height: 0; overflow: auto; padding: var(--space-7); }
+.pdf-tools-body { max-width: 640px; margin: 0 auto; }
+.pdf-tools-body h2 { margin: 0 0 var(--space-6); font-size: var(--title-font); }
+.pdf-tool-form, .pdf-tool-fields { display: grid; gap: var(--space-5); min-width: 0; }
+.pdf-tool-fields { margin: 0; padding: 0; border: 0; }
+.pdf-tool-fields p, .pdf-input-list { margin: 0; }
+.pdf-tool-fields .input { min-width: 0; }
+.pdf-input-list { display: grid; gap: var(--space-2); padding: 0; list-style: none; }
+.pdf-input-list:empty, #pdf-tools-status:empty { display: none; }
+.pdf-input-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.pdf-input-list li > span { min-width: 0; overflow-wrap: anywhere; }
+.pdf-input-list li > .row { flex: none; }
+.pdf-info { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-3); }
+.pdf-info dd { margin: 0; font-variant-numeric: tabular-nums; }
+.pdf-tools-result { margin-top: var(--space-5); }
 .ocr-meta { margin: 0; }
 .ocr-failed { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); margin: 0; color: var(--warn); }
 .ocr-pager { display: flex; align-items: center; gap: var(--space-5); }

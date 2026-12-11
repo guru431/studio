@@ -4,27 +4,31 @@ import { tr } from './i18n.js';
 import { timeOnly } from './time.js';
 import { el } from './ui.js';
 
-export function opencodeView(form, { enabled, shared, changed }) {
+export function opencodeView(form, { enabled, shared, changed, antigravity = false, hasDirectories = true }) {
   if (!enabled) return { options: () => ({}), settings() {}, progress() {}, busy() {} };
-  const mode = el('select', { id: 'code-agent-mode', 'aria-label': tr('Основной агент') },
-    el('option', { value: '' }, tr('По настройкам OpenCode')));
+  const modeLabel = antigravity ? tr('Режим работы') : tr('Основной агент');
+  const defaultMode = antigravity ? tr('По настройкам помощника') : tr('По настройкам OpenCode');
+  const showDirectories = !shared && hasDirectories;
+  const mode = el('select', { id: 'code-agent-mode', 'aria-label': modeLabel },
+    el('option', { value: '' }, defaultMode));
   const directories = el('textarea', { id: 'code-additional-directories', rows: '2', maxlength: '8200',
     'aria-label': tr('Дополнительные каталоги'), placeholder: tr('Полные пути, по одному на строку') });
   const status = el('p', { id: 'code-opencode-status', class: 'muted small', role: 'status', hidden: true });
-  const panel = el('details', { id: 'code-opencode-options' }, el('summary', {}, tr('Настройки OpenCode')),
-    el('label', {}, tr('Основной агент'), mode),
-    ...(!shared ? [el('label', {}, tr('Дополнительные каталоги'), directories)] : []));
+  const panel = el('details', { id: antigravity ? 'code-antigravity-options' : 'code-opencode-options' },
+    el('summary', {}, antigravity ? tr('Настройки Antigravity') : tr('Настройки OpenCode')),
+    el('label', {}, modeLabel, mode),
+    ...(showDirectories ? [el('label', {}, tr('Дополнительные каталоги'), directories)] : []));
   form.before(panel, status);
   let touchedMode = false, touchedDirectories = false;
   mode.addEventListener('change', () => { touchedMode = true; changed(); });
   directories.addEventListener('change', () => { touchedDirectories = true; changed(); });
   return {
     options: () => ({ ...(mode.value ? { agent_mode: mode.value } : {}),
-      ...(touchedDirectories && !shared ? { additional_directories: directories.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean) } : {}) }),
+      ...(touchedDirectories && showDirectories ? { additional_directories: directories.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean) } : {}) }),
     settings(data) {
       const selected = mode.value;
       if (Array.isArray(data.modes)) {
-        mode.replaceChildren(el('option', { value: '' }, tr('По настройкам OpenCode')),
+        mode.replaceChildren(el('option', { value: '' }, defaultMode),
           ...data.modes.map(row => el('option', { value: row.id }, row.label || row.id)));
       }
       mode.value = touchedMode ? selected : data.agent_mode || '';

@@ -81,6 +81,10 @@ OPENCODE_MODEL_ID = re.compile(r"[A-Za-z0-9._:\[\]/@+-]{1,300}")
 OPENCODE_EFFORT = re.compile(r"[A-Za-z0-9._-]{1,64}")
 OPENCODE_MODELS_MAX = 500
 ACP_CATALOGS = ("opencode", "antigravity", "pi")
+ENGINE_FEATURES = {
+    "antigravity": ("rights", "modes", "directories", "mcp", "fork", "rename", "delete"),
+    "pi": ("rights", "mcp", "fork", "fork_point", "rename", "delete", "steer"),
+}
 #: модель DeepSeek Harness — строка JSON `["<провайдер>","<модель>"]`, как `deepseek.MODEL_ID` моста
 DEEPSEEK_MODEL_ID = re.compile(r'\["[^"\\\x00-\x1f]{1,150}","[^"\\\x00-\x1f]{1,150}"\]')
 #: почему мост не перенёс строку настроек DSH человека в наложение (`deepseek_settings` моста)
@@ -312,6 +316,9 @@ def parse_hello(frame: dict) -> dict:
             out_models.append({"id": model["id"], "label": _string(model.get("label"), 100)})
         result[engine] = {"version": _string(catalog.get("version"), 64), "models": out_models,
                           "efforts": list(dict.fromkeys(efforts))}
+        features = catalog.get("features")
+        if engine in ENGINE_FEATURES and isinstance(features, list):
+            result[engine]["features"] = [item for item in ENGINE_FEATURES[engine] if item in features[:32]]
         if isinstance(catalog.get("defaults"), dict):
             result[engine]["defaults"] = {k: v for k, v in catalog["defaults"].items()
                 if k in ("model", "effort", "access") and (v is None or isinstance(v, str) and len(v) <= 300)}

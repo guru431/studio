@@ -23,12 +23,12 @@ function pairs(text, masked = false) {
   return Object.fromEntries(entries);
 }
 
-function editor(host, previous, { local = false, shared = false, save }) {
+function editor(host, previous, { local = false, shared = false, sse = local, save }) {
   const old = previous || {}, oldHeaders = { ...old.headers };
   const auth = local && Object.keys(oldHeaders).find(k => k.toLowerCase() === 'authorization');
   if (auth) delete oldHeaders[auth];
   const name = input('mcp-name', 'text', old.name || ''); name.required = true; name.maxLength = local ? 64 : 80;
-  const type = el('select', { id: 'mcp-type', class: 'input' }, ...['http', ...(local ? ['stdio', 'sse'] : [])]
+  const type = el('select', { id: 'mcp-type', class: 'input' }, ...['http', ...(local ? ['stdio'] : []), ...(sse ? ['sse'] : [])]
     .map(t => el('option', { value: t }, t === 'http' ? 'HTTP' : t)));
   type.value = old.type || (old.command ? 'stdio' : 'http');
   const url = input('mcp-url', 'url', old.url || '');
@@ -450,8 +450,9 @@ export function chatMcpBlock({ admin = false } = {}) {
 
 export function agentMcpBlock(agents) {
   const computers = el('select', { class: 'input', id: 'mcp-computer' }), projects = el('select', { class: 'input', id: 'mcp-project' });
-  const engine = el('select', { class: 'input', id: 'mcp-engine' },
-    ...[['claude', 'Claude Code'], ['codex', 'Codex'], ['opencode', 'OpenCode'], ['deepseek', 'DeepSeek Harness']].map(([value, name]) => el('option', { value }, name)));
+  const engine = el('select', { class: 'input', id: 'mcp-engine', disabled: true });
+  const online = new Map();
+  const engines = [['claude', 'Claude Code'], ['codex', 'Codex'], ['opencode', 'OpenCode'], ['deepseek', 'DeepSeek Harness']];
   const pin = computerPin({ id: 'mcp-pin' });
   const note = el('p', { class: 'status', 'aria-live': 'polite', id: 'agent-mcp-status' }), list = el('div', { id: 'agent-mcp-servers' });
   const add = button(tr("Добавить MCP"), { class: 'btn', id: 'agent-mcp-add', disabled: true }, () => edit());
@@ -482,7 +483,7 @@ export function agentMcpBlock(agents) {
   }
   function edit(oldName, value) {
     const url = base(), mine = generation;
-    editor(root, { ...value, name: oldName }, { local: true, save: async (name, fields, enabled) => {
+    editor(root, { ...value, name: oldName }, { local: true, sse: ['claude', 'opencode'].includes(engine.value), save: async (name, fields, enabled) => {
       if (mine !== generation) throw new Error(tr("Выбран другой проект — откройте настройки заново"));
       if (name !== oldName && Object.hasOwn(config.mcpServers, name)) throw new Error(tr("Сервер с таким именем уже есть"));
       const next = { mcpServers: { ...config.mcpServers } }; if (oldName) delete next.mcpServers[oldName];
@@ -491,20 +492,29 @@ export function agentMcpBlock(agents) {
     } });
   }
   async function loadProjects() {
-    const mine = ++generation; add.disabled = true; projects.replaceChildren(); list.replaceChildren(); unlock.hidden = true;
+    const mine = ++generation; add.disabled = true; engine.disabled = true;
+    projects.replaceChildren(); list.replaceChildren(); unlock.hidden = true;
     if (!computers.value) return;
+    const selected = engine.value, computer = online.get(computers.value);
+    const supported = [...engines, ...[['antigravity', 'Antigravity'], ['pi', 'Pi Coding Agent']]
+      .filter(([value]) => computer?.[value]?.features?.includes('mcp'))];
+    engine.replaceChildren(...supported.map(([value, name]) => el('option', { value }, name)));
+    if (supported.some(([value]) => value === selected)) engine.value = selected;
     try {
       const { items } = await api('GET', `/api/code/agents/${computers.value}/projects`);
       if (mine !== generation || !root.isConnected) return;
-      projects.replaceChildren(...items.map(p => el('option', { value: p.pid }, p.name))); await loadConfig();
+      projects.replaceChildren(...items.map(p => el('option', { value: p.pid }, p.name)));
+      engine.disabled = !items.length;
+      await loadConfig();
     } catch (err) { if (mine === generation) { note.textContent = words(err); unlock.hidden = err.code !== 'closed'; } }
   }
   computers.addEventListener('change', loadProjects); projects.addEventListener('change', loadConfig); engine.addEventListener('change', loadConfig);
   agents().then(({ items }) => {
     if (!root.isConnected) return;
-    const online = items.filter(a => !a.shared && a.online);
-    computers.replaceChildren(...online.filter(a => a.mcp).map(a => el('option', { value: a.id }, a.name)));
-    if (!computers.options.length) note.textContent = online.length
+    const connected = items.filter(a => !a.shared && a.online);
+    for (const computer of connected) online.set(String(computer.id), computer);
+    computers.replaceChildren(...connected.filter(a => a.mcp).map(a => el('option', { value: a.id }, a.name)));
+    if (!computers.options.length) note.textContent = connected.length
       ? tr("Обновите мост на компьютере для настройки MCP") : tr("Компьютер не на связи — запустите мост");
     loadProjects();
   }).catch(err => { note.textContent = words(err); });
