@@ -413,9 +413,8 @@ def place(cid: int, *, project: str | None = None, root: str | None = None, name
     return row["id"]
 
 
-def _adopt_row(row) -> int:
-    """Одна строка `project_mirrors` — в группу; число отброшенных лишних исключений."""
-    dropped = 0
+def _adopt_row(row) -> None:
+    """Одна строка `project_mirrors` — в группу."""
     source = find(row["source"], row["project"])
     if source is None:
         grp = create_group(row["user_id"])
@@ -450,7 +449,6 @@ def _adopt_row(row) -> int:
     state.DB.execute("INSERT OR IGNORE INTO mirror_pairs(a, b, state_a, state_b, synced) VALUES(?,?,?,?,?)",
                      (a, b, *((None, row["baseline"]) if a == sid else (row["baseline"], None)), row["synced"]))
     state.DB.execute("INSERT INTO mirror_legacy(id) VALUES(?)", (row["id"],))
-    return dropped
 
 
 def adopt() -> int:
@@ -458,7 +456,7 @@ def adopt() -> int:
     группы без копий (все компьютеры группы отозваны) удаляются. Строка, перенос которой упал, откатывается к своей
     точке сохранения и не отмечается — запуск службы идёт дальше, следующий запуск попробует снова; в журнал — числа
     и имена типов ошибок. Число перенесённых строк."""
-    moved = dropped = 0
+    moved = 0
     failed = []
     with transaction():
         rows = state.DB.execute(
@@ -467,7 +465,7 @@ def adopt() -> int:
         for row in rows:
             state.DB.execute("SAVEPOINT adopt_row")
             try:
-                dropped += _adopt_row(row)
+                _adopt_row(row)
                 moved += 1
             except Exception as error:  # данные прежнего кода не должны останавливать запуск всей Студии
                 state.DB.execute("ROLLBACK TO adopt_row")
@@ -475,7 +473,7 @@ def adopt() -> int:
             state.DB.execute("RELEASE adopt_row")
         state.DB.execute("DELETE FROM mirror_groups WHERE id NOT IN (SELECT grp FROM mirror_copies)")
     if moved:
-        log.info("зеркала: перенесено строк %d, лишних исключений %d", moved, dropped)
+        log.info("зеркала: перенесено строк %d", moved)
     if failed:
         log.warning("зеркала: не перенесено строк %d (%s)", len(failed), ", ".join(sorted(set(failed))))
     return moved

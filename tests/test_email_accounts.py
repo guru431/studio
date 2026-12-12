@@ -759,6 +759,21 @@ def test_wrong_code_tells_attempts_left_and_resend_replaces_the_code(studio, mai
     assert studio.c.post("/account/code/resend", json={}).status_code == 400        # без вызова — заново вход
 
 
+def test_email_code_cannot_reserve_an_attempt_after_a_stale_read(studio, monkeypatch):
+    uid = make_user(studio, "owner")
+    actual = "123456"
+    secret = accounts.new_token(uid, "login", "owner@example.com", accounts.CODE_SEC, code=actual)
+    stale = accounts.token_row(secret, "login")
+    state.DB.execute("UPDATE email_tokens SET attempts = ? WHERE digest = ?",
+                     (accounts.CODE_ATTEMPTS, stale["digest"]))
+    monkeypatch.setattr(accounts, "token_row", lambda *_: stale)
+    with pytest.raises(HTTPException) as error:
+        accounts.check_code(secret, actual)
+    assert error.value.detail["code"] == "expired"
+    assert state.DB.execute("SELECT attempts FROM email_tokens WHERE digest = ?",
+                            (stale["digest"],)).fetchone()[0] == accounts.CODE_ATTEMPTS
+
+
 def test_reset_link_is_checked_before_the_new_password_is_typed(studio, mail):
     make_user(studio, "owner")
     assert studio.c.post("/account/reset/check", json={"token": "missing"}).status_code == 400

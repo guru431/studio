@@ -58,10 +58,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--redact", action="store_true", help="replace local identities in the audit JSON")
     args = parser.parse_args()
-    failures = [path.name for path in sorted(AUDITS.glob("*.json")) if not check_audit(path, redact=args.redact)]
-    for name in failures:
-        print(f"{name}: local project identities need redaction")
-    return int(bool(failures))
+    failed = False
+    for path in sorted(AUDITS.glob("*.json")):
+        try:
+            if check_audit(path, redact=args.redact):
+                continue
+        except ValueError:
+            reason = "unreadable audit JSON"
+        except OSError as exc:
+            reason = f"audit file could not be processed ({type(exc).__name__})"
+        else:
+            reason = "local project identities need redaction"
+        print(f"{path.name}: {reason}")
+        failed = True
+    return int(failed)
 
 
 if __name__ == "__main__":

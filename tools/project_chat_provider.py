@@ -305,6 +305,15 @@ class QueueFull(RuntimeError):
     """The provider explicitly refused admission before creating a job."""
 
 
+def environment_value(name):
+    if not isinstance(name, str) or not name.isidentifier():
+        raise ValueError("invalid environment variable name")
+    try:
+        return os.environ[name]
+    except KeyError:
+        raise ValueError(f"required environment variable is missing: {name}") from None
+
+
 class StdioRPC:
     """Direct interpreter/executable from a trusted local MCP client registration."""
 
@@ -325,7 +334,7 @@ class StdioRPC:
             for k in ("PATH", "SystemRoot", "HOME", "USERPROFILE", "TEMP", "TMP", "LANG")
             if k in os.environ
         }
-        env.update({k: os.environ[k] for k in extra_env})
+        env.update({name: environment_value(name) for name in extra_env})
         self.proc = subprocess.Popen(
             [str(executable), *args],
             env=env,
@@ -549,7 +558,7 @@ class Binding:
             http.headers.pop("Authorization", None)
         http.headers.update(spec.get("headers", {}))
         http.headers.update(
-            {header: os.environ[name] for header, name in spec.get("headers_env", {}).items()}
+            {header: environment_value(name) for header, name in spec.get("headers_env", {}).items()}
         )
         self.session = MCP(http) if spec["transport"] == "mcp" else None
         if spec["transport"] not in ("api", "mcp"):

@@ -218,6 +218,24 @@ def test_missing_queued_job_reports_a_lost_task_without_blame_on_restart(studio)
     assert studio.gw.chat_requests == []
 
 
+def test_cancelled_translation_stays_terminal_if_a_stale_runner_tries_to_start_it(studio):
+    cid = add_gateway(studio)
+
+    async def cancel_before_start():
+        uid = owner_of(cid)
+        conn, model = sections.resolve(uid, "translate", None, None)
+        tid = translate.create(uid, conn, model, kind="text", name="hello", source="Hello",
+                               source_lang="en", target_lang="ru")
+        job = translate.JOBS[tid]
+        assert await translate.request_cancel(uid, tid) == "cancelled"
+        await translate.run(job)
+        return tid
+
+    row = row_of(studio, on_loop(studio, cancel_before_start))
+    assert row["state"] == "cancelled" and row["finished"] is not None
+    assert studio.gw.chat_requests == []
+
+
 def test_local_model_frees_image_models_once(studio, monkeypatch):
     monkeypatch.setattr(translate_text, "CHUNK_CHARS", 20)
     add_gateway(studio)

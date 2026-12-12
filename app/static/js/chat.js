@@ -957,7 +957,7 @@ function build(view, ctx) {
     placeholder: tr("Напишите сообщение или прикрепите документ — PDF, DOCX, TXT, MD или фото"), 'aria-label': tr("Сообщение"),
     maxlength: '200000' });
   const file = el('input', { type: 'file', id: 'attach', class: 'sr', accept: ACCEPT, multiple: true });
-  const clip = el('label', { class: 'icon-btn attach', title: tr("Прикрепить файл") }, icon('clip'),
+  const attachLabel = el('label', { class: 'icon-btn attach', title: tr("Прикрепить файл") }, icon('clip'),
     el('span', { class: 'sr' }, tr("Прикрепить файл")), file);
   const send = el('button', { type: 'submit', id: 'send', class: 'btn btn-accent composer-go',
     'aria-label': tr("Отправить"), title: tr("Отправить") },
@@ -1040,7 +1040,7 @@ function build(view, ctx) {
     } });
   // «Разговор» уступает место «очистить», пока в поле текст (идущий — виден всегда): колонка — три значка, рамка
   // пустого поля не растёт с первой буквой
-  const inputBox = fieldBox(input, { attach: clip, painted: () => { talkToggle.hidden = !talking && !!input.value; },
+  const inputBox = fieldBox(input, { attach: attachLabel, painted: () => { talkToggle.hidden = !talking && !!input.value; },
     dialog: voiceDialog, fold: true });
   const passportNote = el('p', { class: 'chat-passport', id: 'chat-passport', 'aria-live': 'polite', hidden: true });
   const attachmentNote = el('p', { class: 'chat-passport muted', id: 'chat-attachment-note', hidden: true }, MCP_TEXT_CHAT);
@@ -1073,7 +1073,7 @@ function build(view, ctx) {
     });
   });
   fieldTools.prepend(projectAttach);
-  const sources = el('div', { class: 'source-actions', hidden: true }, projectAttach, clip, talkToggle);
+  const sources = el('div', { class: 'source-actions', hidden: true }, projectAttach, attachLabel, talkToggle);
   const addSource = button('+', { class: 'icon-btn add-source', type: 'button', 'aria-expanded': 'false',
     'aria-label': tr("Добавить вложение") }, () => {
     sources.hidden = !sources.hidden;
@@ -1138,10 +1138,18 @@ function build(view, ctx) {
       apply.hidden = true;
     };
     pick.onchange = async () => {
-      if (!pick.files[0]) return;
-      if (pick.files[0].size > 131072) { output.textContent = tr("Файл слишком большой"); return; }
-      source.value = await pick.files[0].text();
-      await check();
+      const selected = pick.files[0];
+      if (!selected) return;
+      if (selected.size > 131072) { output.textContent = tr("Файл слишком большой"); return; }
+      const mine = ++revision;
+      try {
+        const content = await selected.text();
+        if (!dialog.open || mine !== revision) return;
+        source.value = content;
+        await check();
+      } catch (error) {
+        if (dialog.open && mine === revision) output.textContent = words(error);
+      }
     };
   });
   sources.append(verify);
@@ -1263,9 +1271,9 @@ function build(view, ctx) {
 
   function showFiles(focusMedia = null) {
     if (!chatId || chat?.chat.id !== chatId) return;
-    const shown = chat;
+    const snapshot = chat;
     filesDialog(root, chatId, (count) => {
-      if (chat !== shown) return;
+      if (chat !== snapshot) return;
       chat.file_count = count;
       status.dialog(chat);
     }, showProjectFiles, focusMedia);
@@ -1580,8 +1588,8 @@ function build(view, ctx) {
     const { connection_id: connId, model, mcp_model_sid: sid } = chosen();
     const filesAllowed = mcpAllowsAttachments(sid);
     file.disabled = !filesAllowed;
-    clip.setAttribute('aria-disabled', String(!filesAllowed));
-    clip.title = filesAllowed ? tr("Прикрепить файл") : MCP_TEXT_CHAT;
+    attachLabel.setAttribute('aria-disabled', String(!filesAllowed));
+    attachLabel.title = filesAllowed ? tr("Прикрепить файл") : MCP_TEXT_CHAT;
     attachmentNote.hidden = filesAllowed;
     if (filesAllowed && notice.textContent === MCP_TEXT_CHAT) notice.textContent = '';
     const modelServer = mcpModelServers.find(server => server.id === sid);

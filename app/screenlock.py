@@ -291,6 +291,8 @@ async def set_screen_lock(body: ScreenLock, request: Request):
     Запертой сессии путь не открыт (guard)."""
     uid = request.state.user.id
     current = lock_policy.session(request.state.digest)
+    if current is None:
+        raise HTTPException(401, {"code": "login", "message": "нужен вход"})
     if current["screen_lock"] and (not body.enabled or ({"sections", "timeout"} & body.model_fields_set)):
         await auth.confirm_password(uid, body.password or "", "настройка блокировки", digest=request.state.digest)
     sections = body.sections if body.sections is not None else json.loads(current["screen_lock_sections"])

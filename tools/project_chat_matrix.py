@@ -666,10 +666,13 @@ def execute_cell(directory, cell, url, token, ca, entry, progress, stop):
             try:
                 proc.wait(timeout=1)
             except subprocess.TimeoutExpired:
-                if snapshot.is_file():
+                try:
                     current = json.loads(snapshot.read_text(encoding="utf-8"))
-                    if isinstance(current, list):
-                        current = current[0]
+                except (ValueError, OSError):
+                    continue
+                if isinstance(current, list):
+                    current = next(iter(current), None)
+                if isinstance(current, dict):
                     progress(cell, stage=current.get("stage", ""), report=name + "/" + snapshot.name)
     if cell["layer"] == "provider" and (target / "matrix.json").is_file():
         result = json.loads((target / "matrix.json").read_text(encoding="utf-8"))[0]

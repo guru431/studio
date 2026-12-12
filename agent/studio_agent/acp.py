@@ -522,20 +522,25 @@ class AcpRunner(Runner):
                     self._catalog_rpc = None
                 raise
         saved = await asyncio.to_thread(self.aliases.load)
-        reverse = {row.get("session"): chat for chat, row in saved.items()
-                   if isinstance(row, dict) and same_project(row.get("project"), project)}
+        reverse = {row["session"]: chat for chat, row in saved.items()
+                   if isinstance(row, dict) and isinstance(row.get("session"), str)
+                   and same_project(row.get("project"), project)}
         live, items, added = self.live(), [], {}
         for row in rows[:limits.CHATS_MAX]:
             target = row.get("sessionId")
             if not (isinstance(target, str) and self.SESSION_ID.fullmatch(target) and self._session_project(row, project)):
                 continue
-            chat = reverse.get(target) or str(uuid.uuid5(self.NAMESPACE, target))
-            if target not in reverse:
+            chat = reverse.get(target)
+            if chat is None:
+                chat = str(uuid.uuid5(self.NAMESPACE, target))
                 added[chat] = {"project": str(project.resolve()), "session": target, "studio": False}
-            title = saved.get(chat, {}).get("title") or row.get("title") or ""
+                alias = added[chat]
+            else:
+                alias = saved[chat]
+            title = alias.get("title") or row.get("title") or ""
             items.append({"chat": chat, "engine": self.ENGINE, "title": str(title)[:200],
                           "created": timestamp(row.get("createdAt")), "modified": timestamp(row.get("updatedAt")),
-                          "tag": "studio" if saved.get(chat, {}).get("studio") else None,
+                          "tag": "studio" if alias.get("studio") else None,
                           "running": chat in live, "asking": bool(live.get(chat))})
         if added:
             await asyncio.to_thread(self.aliases.merge, added)

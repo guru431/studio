@@ -28,13 +28,14 @@ def read(path, default=None):
 
 
 def write(path, value):
-    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as stream:
-        temp = Path(stream.name)
-        try:
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as stream:
+            temp = Path(stream.name)
             json.dump(value, stream, ensure_ascii=True)
-            stream.close()
-            temp.replace(path)
-        finally:
+        temp.replace(path)
+    finally:
+        if temp is not None:
             temp.unlink(missing_ok=True)
 
 

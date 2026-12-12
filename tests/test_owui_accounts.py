@@ -47,7 +47,8 @@ def rows():
 
 def test_connect_creates_account_without_storing_password(setup):
     s, fake, uid = setup
-    r = connect(s, url=FakeOwui.URL + "/")
+    url = FakeOwui.URL.replace("://", "://url-user:url-password@", 1) + "/?token=query-token#fragment"
+    r = connect(s, url=url)
     assert r.status_code == 201, r.text
     out = r.json()
     assert out == {"id": out["id"], "label": "s06 · work", "url": FakeOwui.URL,

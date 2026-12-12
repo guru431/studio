@@ -239,7 +239,7 @@ async def change_role(pid: str, member_id: int, body: MemberRole, request: Reque
     if not state.DB.execute("UPDATE chat_project_members SET role = ? WHERE project_id = ? AND user_id = ?",
                             (body.role, pid, member_id)).rowcount:
         raise _gone()
-    _access_log(request, "add")
+    _access_log(request, "change")
 
 
 @router.delete("/{pid}/members/{member_id}", status_code=204)

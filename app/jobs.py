@@ -250,9 +250,9 @@ def _speech(uid: int, after: float) -> list:
 
     def head(row) -> str:
         first = row if row["chat_id"] is None else state.DB.execute(
-            "SELECT text FROM speeches WHERE user_id = ? AND chat_id = ? ORDER BY created, rowid LIMIT 1",
+            "SELECT text FROM speeches WHERE user_id = ? AND chat_id = ? AND deleted IS NULL ORDER BY created, rowid LIMIT 1",
             (uid, row["chat_id"])).fetchone()
-        text = first["text"]
+        text = (first if first is not None else row)["text"]
         return text if len(text) <= SPEECH_TITLE else text[:SPEECH_TITLE].rstrip() + "…"
 
     for key, rows in chats.items():
@@ -334,7 +334,11 @@ async def list_jobs(request: Request, since: "float | None" = None, visible: "bo
         for folder, job, info in _workbench_jobs(uid):
             finished_at = info.get("finished")
             if info.get("state") in TERMINAL:
-                finished_at = finished_at or (folder / "status.json").stat().st_mtime
+                if finished_at is None:
+                    try:
+                        finished_at = (folder / "status.json").stat().st_mtime
+                    except FileNotFoundError:
+                        continue
                 if finished_at < after:
                     continue
             kind = job["kind"].removeprefix("doctor-")

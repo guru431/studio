@@ -177,7 +177,10 @@ export async function readAloud(text, origin, host) {
   track(host, () => { cancelled = true; });
   try {
     const { chat_id: chatId } = await api('POST', '/api/speeches/read', { text, origin });
-    if (cancelled) return;
+    if (cancelled) {
+      api('POST', `/api/speeches/chats/${encodeURIComponent(chatId)}/cancel`).catch(() => {});
+      return;
+    }
     kick();
     const player = chatPlayer(chatId);
     Object.assign(players.get(host), { stop: player.stop, player });

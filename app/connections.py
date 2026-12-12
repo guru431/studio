@@ -515,7 +515,8 @@ def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
             for section, catalog in conn.model_options.items()
         } if same_protocol else {}
         changes["model_options"] = json.dumps(options)
-        changes["local_models"] = int(bool(body.local_models) and admin_controls(user_id))
+        local_models = conn.local_models if same_protocol and body.local_models is None else body.local_models
+        changes["local_models"] = int(bool(local_models) and admin_controls(user_id))
     if ("token_enc" in changes or kind != conn.kind or cleaner != conn.cleaner or s06 != conn.s06
             or via != conn.via_cleaner or changes["base_url"] != conn.base_url):
         changes["passport"] = None               # проверяли другой адрес, вид или ключ

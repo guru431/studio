@@ -1,10 +1,35 @@
 """Атомарная замена: временный Windows lock не теряет прежние настройки."""
 import ctypes
+import stat
 import sys
 
 import pytest
 
 from studio_agent import atomic
+
+
+def test_read_only_mode_is_applied_to_the_replacement(tmp_path):
+    path = tmp_path / 'config.json'
+    path.write_bytes(b'old')
+    try:
+        atomic.write_atomic(path, b'new', mode=stat.S_IREAD)
+        assert path.read_bytes() == b'new'
+        assert not path.stat().st_mode & stat.S_IWRITE
+    finally:
+        path.chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+def test_failed_replacement_removes_read_only_temporary_file(tmp_path, monkeypatch):
+    path = tmp_path / 'config.json'
+    path.write_bytes(b'old')
+
+    def denied(*args):
+        raise PermissionError('replace denied')
+
+    monkeypatch.setattr(atomic.os, 'replace', denied)
+    with pytest.raises(PermissionError, match='replace denied'):
+        atomic.write_atomic(path, b'new', mode=stat.S_IREAD)
+    assert path.read_bytes() == b'old' and list(tmp_path.iterdir()) == [path]
 
 
 @pytest.mark.parametrize('code', [5, 32, 33])

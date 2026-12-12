@@ -1,6 +1,8 @@
 """Статусы всех проектов: владелец и PIN, без истории чатов."""
 import logging
 
+from fastapi import HTTPException
+
 import code_activity
 import code_attention
 import state
@@ -119,6 +121,23 @@ def test_activity_summary_keeps_other_computers_when_one_times_out(studio, monke
     assert studio.c.get("/api/code/activity").json() == {"items": [
         {"aid": aid, "items": [{"project": ALPHA, "chat": A, "running": True, "asking": False, "engine": "claude", "title": None}]},
         {"aid": second, "items": []}]}
+
+
+def test_activity_keeps_the_running_session_if_its_catalog_returns_a_text_error(studio, monkeypatch):
+    aid, machine, link = setup(studio)
+    link.hello["project_activity"] = True
+    machine.running = {A: {"project": ALPHA, "asks": {}}}
+    original = code_activity.ask
+
+    async def ask(request, computer, op, **kwargs):
+        if op == "chats":
+            raise HTTPException(404, "Каталог пока недоступен")
+        return await original(request, computer, op, **kwargs)
+
+    monkeypatch.setattr(code_activity, "ask", ask)
+    result = studio.c.get("/api/code/activity").json()["items"]
+    assert result[0]["aid"] == aid
+    assert [(item["chat"], item["title"]) for item in result[0]["items"]] == [(A, None)]
 
 
 def test_completed_session_keeps_title_and_unread_until_that_result_is_viewed(studio):

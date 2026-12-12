@@ -41,6 +41,12 @@ def test_smtp_uses_verified_tls_before_login_and_sends_only_to_recipient(monkeyp
                       ("recipient@example.com", "studio@example.com", "Secret link\n")]
 
 
+def test_invalid_environment_port_falls_back_to_the_selected_tls_default(studio, monkeypatch):
+    monkeypatch.setenv("STUDIO_SMTP_TLS", "ssl")
+    monkeypatch.setenv("STUDIO_SMTP_PORT", "not-a-port")
+    assert account_mail.public_settings()["port"] == 465
+
+
 @pytest.mark.parametrize("change", [{"host": "smtp2.example.com"}, {"port": 2525},
                                    {"tls": "plain"}, {"connect_ip": "192.0.2.20"}])
 def test_smtp_destination_change_requires_confirmation_and_an_explicit_password(studio, monkeypatch, change):

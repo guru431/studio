@@ -221,15 +221,16 @@ function showResult(host, output, urls) {
   const downloads = el('ul', { class: 'mcp-files' });
   for (const result of output?.files || []) {
     let url = result.url;
+    const mime = typeof result.mime === 'string' ? result.mime : '';
     if (result.base64) {
       try {
         const bytes = Uint8Array.from(atob(result.base64), char => char.charCodeAt(0));
-        url = URL.createObjectURL(new Blob([bytes], { type: result.mime }));
+        url = URL.createObjectURL(new Blob([bytes], { type: mime }));
         urls.push(url);
       } catch { continue; }
     }
     if (!url) continue;
-    const type = result.mime.split('/')[0];
+    const type = mime.split('/')[0];
     const preview = type === 'image' ? el('img', { src: url, alt: result.name || tr("Результат MCP") }) :
       ['audio', 'video'].includes(type) ? el(type, { src: url, controls: true, preload: 'metadata', playsinline: true }) : null;
     if (preview) host.append(el('div', {}, preview, el('a', { class: 'btn btn-sm', href: url, download: result.name || '' }, tr("Скачать"))));

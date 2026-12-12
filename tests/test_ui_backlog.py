@@ -5,8 +5,8 @@ import pytest
 
 from test_ui_browser import (CODE_ACTIVE_TAB, CODE_CHAT_A, CODE_CHAT_B, CODE_IDLE_AFTER, CODE_TABS, PNG_REAL, READY,
                              browser, code_chat, code_free_machine, code_online, code_requests, code_send,
-                             code_session, done_cards, go, known_refusals, live, nth, ocr_reply, photo_screen,
-                             picked, problems, push_init, push_keys, recognized, selecting, set_value, signin)
+                             code_session, done_cards, go, known_refusals, live, nth, ocr_reply, open_new_chat, photo_screen,
+                             picked, problems, push_init, push_keys, put_files, recognized, selecting, set_value, signin)
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
 
@@ -153,6 +153,70 @@ def test_steer_rejection_keeps_text_and_attachments(browser, live):
     assert not result.get("failed"), result
     assert result["values"]["draft"] == ["Уточняю задачу", ["Заметка.txt", "Снимок.png"]]
     assert not known_refusals(problems(result), 422), problems(result)
+
+
+def test_late_agent_acknowledgement_keeps_only_unsent_attachments(browser, live):
+    login = "late-attachments-accepted"
+    live.add_user(login)
+    machine = code_free_machine({CODE_CHAT_A: code_session("Работа")})
+    aid, server = code_online(live, login, machine)
+    stream = """(() => {
+      const request = window.fetch;
+      window.liveStreams = 0;
+      window.fetch = (url, options) => {
+        const path = String(url).split('?')[0];
+        if (!path.includes('/chats/') || !/\\/(turn|live)$/.test(path)) return request(url, options);
+        const stream = new ReadableStream({start(controller) {
+          const send = (event, data = {}) => controller.enqueue(new TextEncoder().encode(
+            'event: ' + event + '\\ndata: ' + JSON.stringify(data) + '\\n\\n'));
+          if (path.endsWith('/turn')) send('turn');
+          else {
+            window.liveStreams++;
+            window.pushChatEvent = send;
+          }
+        }});
+        return Promise.resolve(new Response(stream, {headers: {'content-type': 'text/event-stream'}}));
+      };
+    })()"""
+    images = "[...document.querySelectorAll('#code-images .code-image')].map(node => node.title)"
+    try:
+        r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), ("eval", "delay", stream),
+            *code_chat(aid, CODE_CHAT_A), ("wait", "window.liveStreams === 1"),
+            put_files("#code-image-input", [("sent.png", PNG_REAL)]), ("wait", f"{images}.length === 1"),
+            *code_send("Начни работу"), ("wait", f"{images}.length === 0"),
+            ("click", "#code-tab-files"), ("click", "#code-tab-chat"),
+            ("wait", f"window.liveStreams >= 2 && {images}.length === 1"),
+            put_files("#code-image-input", [("draft.png", PNG_REAL)]), ("wait", f"{images}.length === 2"),
+            ("eval", "accept", "window.pushChatEvent('input_accepted')"),
+            ("wait", f"{images}.length === 1"),
+            ("click", "#code-tab-files"), ("click", "#code-tab-chat"),
+            ("wait", "window.liveStreams >= 3"), ("eval", "draft", images)], timeout=10000)
+    finally:
+        server.stop()
+    assert not r.get("failed"), r
+    assert r["values"]["draft"] == ["draft.png"]
+    assert not problems(r), problems(r)
+
+
+def test_calculation_checker_reports_an_unreadable_file(browser, live):
+    login = "unreadable-check-table"
+    live.add_user(login)
+    fail = """(() => {
+      const read = File.prototype.text;
+      File.prototype.text = function () {
+        return this.name === 'rows.csv' ? Promise.reject(new Error('Файл недоступен')) : read.call(this);
+      };
+      document.querySelectorAll('.source-actions button').forEach(button => {
+        if (button.textContent === 'Проверить расчёт') button.click();
+      });
+    })()"""
+    r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *open_new_chat(),
+        ("eval", "open", fail), ("wait", "document.querySelector('#check-table')?.open"),
+        put_files("#check-table input[type=file]", [("rows.csv", b"a,b\n1,2")], "text/csv"),
+        ("eval", "error", "document.querySelector('#check-table [role=status]').textContent")], timeout=10000)
+    assert not r.get("failed"), r
+    assert r["values"]["error"] == "Файл недоступен"
+    assert not problems(r), problems(r)
 
 
 def test_long_press_without_trailing_click_leaves_next_tap_available(browser, live):

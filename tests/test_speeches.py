@@ -7,6 +7,7 @@ import re
 
 import httpx
 import pytest
+from fastapi import HTTPException
 
 import speech
 import speeches
@@ -61,6 +62,23 @@ def test_two_phrases_in_a_cloned_voice_become_one_mp3(studio, fake_audio, caplog
     assert "/slot/images/release" in paths[:paths.index("/speech/tts-qwen")]
     assert "А" * 150 not in caplog.text
     assert speeches.JOBS == {}                        # кончившееся в памяти не живёт
+
+
+def test_chat_audio_can_retry_after_a_source_file_disappears(studio, fake_audio, monkeypatch):
+    add_gateway(studio)
+    vid = voice(studio, fake_audio)
+    sid = studio.c.post("/api/speeches", json={"text": "Первая запись.", "voice": vid}).json()["id"]
+    item = wait_sp(studio, sid, {"done", "error"})
+    assert item["state"] == "done"
+    url = f"/api/speeches/chats/{item['chat_id']}/audio"
+
+    def missing(*_):
+        raise HTTPException(404, speeches.media.GONE)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(speeches.media, "path", missing)
+        assert studio.c.get(url).status_code == 404
+    assert studio.c.get(url).status_code == 200 and not speeches.GLUING
 
 
 def test_f5_clones_the_selected_voice_without_releasing_other_models(studio, fake_audio):

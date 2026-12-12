@@ -1,6 +1,7 @@
 """Основа студии: конфиг, схема базы, пароли, шифрование токенов."""
 import dataclasses
 import json
+import sqlite3
 from contextlib import closing
 from threading import Barrier
 
@@ -51,6 +52,20 @@ def test_migrate_creates_schema_once_with_an_empty_allowlist(env):
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
 
 
+def test_failed_migration_rolls_back_so_the_same_connection_can_retry(migration_db, monkeypatch):
+    previous = db.VERSION - 1
+    install_schema(migration_db, previous)
+    original = db.STEPS[db.VERSION]
+    monkeypatch.setitem(db.STEPS, db.VERSION, original + "\nINSERT INTO missing_table VALUES (1);")
+    with pytest.raises(sqlite3.OperationalError, match="missing_table"):
+        db.migrate(migration_db)
+    assert not migration_db.in_transaction
+    assert migration_db.execute("PRAGMA user_version").fetchone()[0] == previous
+    monkeypatch.setitem(db.STEPS, db.VERSION, original)
+    db.migrate(migration_db)
+    assert migration_db.execute("PRAGMA user_version").fetchone()[0] == db.VERSION
+
+
 def test_step_92_preserves_existing_chats_and_the_previous_writer(env):
     from contextlib import closing
 
@@ -90,10 +105,11 @@ def test_step_79_preserves_cleaner_attachment_routes_after_a_model_change():
         conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
         for chat_id in ("cleaner", "ordinary"):
             conn.execute("INSERT INTO chats(id,user_id,created,updated) VALUES(?,1,0,0)", (chat_id,))
+            message_id = "message-" + chat_id
             conn.execute("INSERT INTO messages(id,chat_id,role,content,status,via,created)"
-                         " VALUES(?,?,'user','','done','server',0)", (chat_id, chat_id))
+                         " VALUES(?,?,'user','','done','server',0)", (message_id, chat_id))
             conn.execute("INSERT INTO attachments(id,user_id,message_id,kind,name,media_id,created)"
-                         " VALUES(?,1,?,'document','file.txt','file',0)", (chat_id, chat_id))
+                         " VALUES(?,1,?,'document','file.txt','file',0)", (chat_id, message_id))
         conn.execute("INSERT INTO messages(id,chat_id,role,content,status,via,created,cleaner_request)"
                      " VALUES('answer','cleaner','assistant','','done','server',1,'context/request')")
         db.migrate(conn)

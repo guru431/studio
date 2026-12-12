@@ -14,6 +14,7 @@ from pathlib import Path
 from . import VERSION, chrome, cli_paths, host, jobs, limits
 
 RPC_SEC = 25
+STORE_CLI_TTL = 300  # Поиск MSIX запускает PowerShell, остальные установки проверяются сразу.
 # Строка stdout app-server: ответ `thread/read` с `includeTurns` — вся история одной строкой, картинки —
 # base64 `data:` URL. Предел кадра канала (48 МиБ) к ней не относится; длиннее LINE_MAX — отказ одному запросу.
 LINE_MAX = 256 * limits.MIB
@@ -71,7 +72,7 @@ def find_clis() -> list[Path]:
         targets = [("windows-x86_64", "x86_64-pc-windows-msvc")]
         if platform.machine().lower() in ("arm64", "aarch64"):
             targets.insert(0, ("windows-arm64", "aarch64-pc-windows-msvc"))
-        desktop.extend(_store_cli(int(time.monotonic() // 60)))
+        desktop.extend(_store_cli(int(time.monotonic() // STORE_CLI_TTL)))
         msix_cache = "Packages/OpenAI.Codex_2p2nqsd0c76g0/LocalCache/Local"
         legacy_msix = local / msix_cache / f"OpenAI/Codex/bin/{name}"
         desktop.extend(cli_paths.matches(local, *(f"{root}/OpenAI/Codex/bin/{layout}{name}"

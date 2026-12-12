@@ -549,18 +549,18 @@ async def probe(voice_id: str, body: ProbeIn, request: Request):
     conn, model = _probe_model(uid, body)
     if conn.kind != "srvllm":
         raise HTTPException(409, {"code": "voice", "message": "голос по образцу — у озвучки шлюза srvllm"})
-    reference_ = await reference(uid, voice_id)
     if uid in PROBING:
         raise HTTPException(409, {"code": "busy", "message": "проба уже идёт — дождитесь её"})
-    PROBING.add(uid)
 
-    async def run():
+    async def run(reference_):
         if model_options.get(conn, "speech", model).get("release_photo"):
             await speech.free_card(conn)
         return await speech.say(conn, model, text, reference_)
 
+    PROBING.add(uid)
     try:
-        data, mime = await asyncio.wait_for(run(), PROBE_BUDGET_SEC)
+        reference_ = await reference(uid, voice_id)
+        data, mime = await asyncio.wait_for(run(reference_), PROBE_BUDGET_SEC)
     except TimeoutError:
         log.info("пользователь %d: проба голоса — дольше %d с", uid, PROBE_BUDGET_SEC)
         raise HTTPException(504, {"code": "timeout", "message": f"служба озвучки не ответила за {PROBE_BUDGET_SEC} с — "

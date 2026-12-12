@@ -29,7 +29,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
           if (path === '/jobs' && options.method === 'GET') return payload({
             items: window.mediaRequests.filter(([route, method]) => route === '/jobs' && method === 'POST')
               .map(([, , body]) => ({id: body.kind === 'edit' ? 'edit-test' : 'test', kind: body.kind,
-                state: 'done', created: 1796036400,
+                state: 'done', created: body.kind === 'edit' ? 1796036400 : null,
                 destination: body.destination})),
           });
           if (path === '/jobs') return payload({
@@ -92,6 +92,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
           && document.querySelector('#media-download progress').value === 100
           && document.querySelector('#media-download a[download]').textContent === 'result.mp4'"""),
         ('wait', "document.querySelector('#media-download select[aria-label=Задания]').value === 'test'"),
+        ('eval', 'downloadLabel', "document.querySelector('#media-download option[value=test]').textContent"),
         ('eval', 'top', "document.querySelector('.media-workbench').scrollTop = 0; true"),
         ('screenshot', str(tmp_path / f'media-done-{width}.png')),
         ('click', '#media-download .media-activity summary'), ('eval', 'logFits', layout),
@@ -148,6 +149,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
     assert all(r['values'][key] for key in ('compact', 'proxy', 'invalid', 'optionsFit', 'done', 'logFits')), r['values']
     assert r['values']['download']['download']['urls'] == ['https://example.com/video']
     assert r['values']['download']['download']['proxy_url'] == 'http://proxy.example'
+    assert r['values']['downloadLabel'] == r['values']['download']['destination'] + ' · Готово'
     assert r['values']['sent']['edit']['copy_codecs'] is True
     assert r['values']['preset'] and r['values']['handoff']
     assert r['values']['editColumns'] == (width == 1280)

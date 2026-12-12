@@ -482,6 +482,11 @@ function tabPanel(kind, signal) {
     uploading: tr("Передача файлов…"), queued: tr("В очереди"), running: tr("Выполняется"),
     done: tr("Готово"), failed: tr("Ошибка"), cancelled: tr("Остановлено"),
   })[state] || '';
+  const jobLabel = (job) => [
+    Number.isFinite(job.created) ? time.format(job.created * 1000) : '',
+    job.destination,
+    title(job.state),
+  ].filter(Boolean).join(' · ');
   function showMessage(text, state = '') {
     if (message.textContent !== text) message.textContent = text;
     message.dataset.state = state;
@@ -537,7 +542,7 @@ function tabPanel(kind, signal) {
     currentState = job.state;
     const option = Array.from(recent.options).find(o => o.value === job.id);
     if (option) option.textContent = Number.isFinite(job.created)
-      ? [time.format(job.created * 1000), job.destination, title(job.state)].filter(Boolean).join(' · ')
+      ? jobLabel(job)
       : [...option.textContent.split(' · ').slice(0, -1), title(job.state)].join(' · ');
     showMessage(({
       timeout: tr("Истекло время выполнения"), size: tr("Превышен предел размера результатов"),
@@ -686,7 +691,7 @@ function tabPanel(kind, signal) {
     if (signal.aborted) return;
     const jobs = items.filter((item) => item.kind === kind || item.kind === `doctor-${kind}`);
     recent.replaceChildren(el('option', { value: '' }, prompt), ...jobs.map((job) =>
-      el('option', { value: job.id }, [time.format(job.created * 1000), job.destination, title(job.state)].filter(Boolean).join(' · '))));
+      el('option', { value: job.id }, jobLabel(job))));
     if (selected) recent.value = selected;
     else if (jobs.length) {
       reset(jobs[0].id);

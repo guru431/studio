@@ -432,8 +432,9 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
         if (alive) {
           const removedPaths = [...removed];
           const wasRemoved = (value) => removedPaths.some((path) => contains(path, value));
-          if (wasRemoved(selected)) {
-            dir = parentOf(paths[0]);
+          const removedOpen = removedPaths.find((path) => contains(path, selected));
+          if (removedOpen) {
+            dir = parentOf(removedOpen);
             closeFile();
             workspace.active = null;
             showPath(dir, false);
@@ -691,6 +692,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
 
   /** Файл в папку `target`: имя занято — окно «Заменить?»; заменить открытый правленый файл нельзя. */
   async function sendUpload(target, chosen, replace = false) {
+    if (!alive || operating || !canWrite(target)) return;
     const path = join(target, chosen.name);
     listError.textContent = '';
     if (chosen.size > UPLOAD_MAX) {
@@ -703,13 +705,13 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     }
     operating = true;
     uploadButton.disabled = true;
+    paintWrite();
     uploadStatus.textContent = tr("Загружаю {0}…", chosen.name);
     try {
       await api('PUT', `${url}/files/upload`, chosen, { headers: { 'content-type': 'application/octet-stream',
         'x-studio-name': encodeURIComponent(path), ...(replace ? { 'x-studio-replace': '1' } : {}) } });
       if (!alive) return;
       uploadStatus.textContent = tr("Файл загружен: {0}", path);
-      operating = false;
       await refreshTree('create_file', path, null);
       if (alive && replace && selected === path) openFile(path);
     } catch (err) {
@@ -720,6 +722,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     } finally {
       operating = false;
       uploadButton.disabled = false;
+      if (alive) paintWrite();
     }
   }
 

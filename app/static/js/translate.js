@@ -696,7 +696,16 @@ function build(view, ctx) {
     const mine = ++choosing;
     preparing = photo;
     paintGo();
-    if (photo) file = await resizePhoto(file, DOCUMENT_PHOTO_SIDE, true);
+    try {
+      if (photo) file = await resizePhoto(file, DOCUMENT_PHOTO_SIDE, true);
+    } catch (err) {
+      if (alive && mine === choosing) {
+        preparing = false;
+        paintGo();
+        error.textContent = words(err);
+      }
+      return;
+    }
     if (!alive || mine !== choosing) return;
     preparing = false;
     paintGo();

@@ -252,8 +252,8 @@ def fingerprints(path, outputs):
 
 
 class Job:
-    def __init__(self, path, data):
-        self.path, self.data = path, data
+    def __init__(self, path):
+        self.path = path
         self.status = {"state": "running", "progress": 0}
         self.start = time.monotonic()
         self.last_save = 0
@@ -346,27 +346,40 @@ class Job:
         return process.returncode, reason
 
     async def process(self):
+        try:
+            data = spool.read(self.path / "job.json")
+            await self._process(data)
+        except Exception as error:  # contain a broken job without stopping the worker's other services
+            print("Media job failed:", type(error).__name__, flush=True)
+            self.status.update(state="failed", finished=time.time(), reason="worker")
+            try:
+                spool.write(self.path / "status.json", self.status)
+            except OSError as write_error:
+                print("Media job status unavailable:", type(write_error).__name__, flush=True)
+
+    async def _process(self, data):
         self.save()
-        broker = await proxy_socket(self.path)
-        proxy = "http://127.0.0.1:" + str(broker.sockets[0].getsockname()[1])
         path = self.path
-        (path / "output").mkdir(mode=0o700)
-        home = path / "home"
-        home.mkdir(mode=0o700)
-        env = {**BASE_ENV, "HOME": str(home), "TMPDIR": str(home), "http_proxy": proxy, "https_proxy": proxy,
-               "HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "ALL_PROXY": proxy,
-               "NODE_USE_ENV_PROXY": "1", "DENO_DIR": str(home / "deno")}
+        broker = None
         reason = ""
         failed = False
         before = {}
         try:
-            kind = self.data["kind"]
-            await asyncio.to_thread(seed_output, path, self.data)
+            broker = await proxy_socket(path)
+            proxy = "http://127.0.0.1:" + str(broker.sockets[0].getsockname()[1])
+            (path / "output").mkdir(mode=0o700)
+            home = path / "home"
+            home.mkdir(mode=0o700)
+            env = {**BASE_ENV, "HOME": str(home), "TMPDIR": str(home), "http_proxy": proxy, "https_proxy": proxy,
+                   "HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "ALL_PROXY": proxy,
+                   "NODE_USE_ENV_PROXY": "1", "DENO_DIR": str(home / "deno")}
+            kind = data["kind"]
+            await asyncio.to_thread(seed_output, path, data)
             before = await asyncio.to_thread(lambda: fingerprints(path, output_paths(path)))
             if kind == "download":
-                commands, extra = download_plan(path, self.data["download"], proxy)
+                commands, extra = download_plan(path, data["download"], proxy)
             elif kind.endswith("edit"):
-                opts = self.data["edit"]
+                opts = data["edit"]
                 services = await job_services(path) if opts and (opts["asr"] or opts["remote"]) else {}
                 self.secrets = [value for key, value in services.items() if key.endswith("_key") and value]
                 commands, extra = edit_plan(path, opts, services)
@@ -388,8 +401,9 @@ class Job:
         except (OSError, ValueError, subprocess.SubprocessError):
             failed, reason = True, "worker"
         finally:
-            broker.close()
-            await broker.wait_closed()
+            if broker is not None:
+                broker.close()
+                await broker.wait_closed()
             self.save()
             for name in ("cookies.txt", "config.ini", "yt-dlp", ".ffmpeg-command"):
                 (path / name).unlink(missing_ok=True)
@@ -407,7 +421,7 @@ class Job:
         spool.write(path / "files.json", files)
         terminal = "cancelled" if reason == "cancelled" else "failed" if failed or reason else "done"
         if terminal == "done":
-            previous = spool.snapshot(path.parent, self.data, path)
+            previous = spool.snapshot(path.parent, data, path)
             stamp = spool.status(previous).get("published", 0) if previous else 0
             self.status.update(progress=100, file_progress=100, published=max(time.time_ns(), stamp + 1))
         self.status.update(state=terminal, finished=time.time(), reason=reason, file_count=len(files), archive=len(files) > 1,
@@ -465,7 +479,7 @@ async def main():
                         selected = min(queued, key=lambda path: (path / "status.json").stat().st_mtime)
                         verdict = await job_allowed(selected)
                         if verdict is True and not (selected / "cancel").exists():
-                            task = asyncio.create_task(Job(selected, spool.read(selected / "job.json")).process())
+                            task = asyncio.create_task(Job(selected).process())
                         elif verdict is False and selected.exists():
                             (selected / "cancel").touch()
             spool.write(root / "worker.json", {**env, "seen": time.time()})

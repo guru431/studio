@@ -27,6 +27,13 @@ def owner(studio):
     return uid
 
 
+def test_screen_lock_settings_require_the_session_to_still_exist(studio, monkeypatch):
+    owner(studio)
+    monkeypatch.setattr(lock_policy, "session", lambda *_: None)
+    response = studio.c.post("/api/me/screen-lock", json={"enabled": True})
+    assert response.status_code == 401 and response.json()["detail"]["code"] == "login"
+
+
 def enable(studio, sections, timeout=300):
     response = studio.c.post("/api/me/screen-lock", json={"enabled": True, "sections": sections, "timeout": timeout})
     assert response.status_code == 200, response.text

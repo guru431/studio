@@ -205,9 +205,8 @@ def is_challenge(token: str) -> bool:
 def check_challenge(token: str, code: str, ip: str):
     """Строка вызова при верном коде (вызов гаснет); неверный — 400 `wrong_code` с `left`, исчерпан — `expired`."""
     row = email_accounts.token_row(token, "totp")
-    state.DB.execute("UPDATE email_tokens SET attempts = attempts + 1 WHERE digest = ?", (row["digest"],))
+    left = email_accounts.reserve_code_attempt(row["digest"])
     if not verify(row["user_id"], code, "login", ip):
-        left = email_accounts.CODE_ATTEMPTS - row["attempts"] - 1
         if left > 0:
             raise HTTPException(400, {"code": "wrong_code", "message": "Неверный код", "left": left})
         raise email_accounts.invalid_token()
@@ -246,7 +245,7 @@ async def use_passkey(request: Request):
         credential = None
     if not isinstance(credential, dict):
         raise HTTPException(422, {"code": "passkey", "message": "Неверный ответ ключа"})
-    state.DB.execute("UPDATE email_tokens SET attempts = attempts + 1 WHERE digest = ?", (row["digest"],))
+    email_accounts.reserve_code_attempt(row["digest"])
     screenlock.verify_sign_in(request, row["user_id"], row["digest"], credential)
     email_accounts.delete_token(token)
     return email_accounts.finish_challenge(request, row)
@@ -292,11 +291,11 @@ async def enable(body: EnableIn, request: Request):
     step = matching_step(secret, code, clock.NOW()) if CODE_RE.fullmatch(code) else None
     if step is None:
         raise HTTPException(400, {"code": "wrong_code", "message": "Неверный код"})
-    if status(uid) == "on":
-        raise HTTPException(409, {"code": "totp_on", "message": "Приложение уже подключено. Сначала отключите его."})
     codes = ["".join(secrets.choice(BACKUP_ALPHABET) for _ in range(10)) for _ in range(BACKUP_COUNT)]
-    state.DB.execute("BEGIN")
+    state.DB.execute("BEGIN IMMEDIATE")
     try:
+        if status(uid) == "on":
+            raise HTTPException(409, {"code": "totp_on", "message": "Приложение уже подключено. Сначала отключите его."})
         _clear(uid)
         state.DB.execute("UPDATE users SET totp_secret = ?, totp_step = ? WHERE id = ?",
                          (security.encrypt(secret_b32), step, uid))

@@ -179,7 +179,21 @@ async def patch_me(body: MePatch, request: Request):
         changes["theme"] = body.theme
     if "accent" in sent and (not isinstance(body.accent, str) or body.accent not in ACCENTS):
         raise HTTPException(422, {"code": "accent", "message": "акцент — " + ", ".join(ACCENTS)})
-    if "views" in sent or "accent" in sent or body.model_source_order is not None:
+    update_views = "views" in sent or "accent" in sent or body.model_source_order is not None
+    update_defaults = "code_defaults" in sent
+    if body.memory_on is not None:
+        changes["memory_on"] = int(body.memory_on)
+    if changes or update_views or update_defaults:
+        with sections.transaction(immediate=update_views or update_defaults):
+            _save_profile(uid, body, changes, update_views=update_views, update_defaults=update_defaults)
+    if body.notify_lang is not None:
+        ntfy.set_session_lang(request.state.digest, body.notify_lang)
+    return _me(request)
+
+
+def _save_profile(uid: int, body: MePatch, changes: dict, *, update_views: bool, update_defaults: bool) -> None:
+    if update_views:
+        sent = body.model_fields_set
         if "views" in sent and (body.views is None
                                 or any(k not in VIEW_SECTIONS or v not in VIEWS for k, v in body.views.items())):
             raise HTTPException(422, {"code": "views", "message": "вид ленты — preview, tiles или table у photo, video и speech"})
@@ -190,7 +204,7 @@ async def patch_me(body: MePatch, request: Request):
         if body.model_source_order is not None:
             views["model_source_order"] = list(dict.fromkeys(body.model_source_order))
         changes["views"] = json.dumps(views)
-    if "code_defaults" in sent:
+    if update_defaults:
         stored = json.loads(state.DB.execute("SELECT code_defaults FROM users WHERE id = ?", (uid,)).fetchone()[0])
         for engine, choice in body.code_defaults.items():
             stored[engine] = {**stored.get(engine, {}), **choice.model_dump(exclude_unset=True)}
@@ -201,14 +215,9 @@ async def patch_me(body: MePatch, request: Request):
         if ranked and (None in priorities[:3] or set(ranked) != set(range(1, len(ranked) + 1))):
             raise HTTPException(422, {"code": "priority", "message": "укажите разные приоритеты агентов по порядку"})
         changes["code_defaults"] = json.dumps(stored)
-    if body.memory_on is not None:
-        changes["memory_on"] = int(body.memory_on)
     if changes:
         cols = ", ".join(f"{k} = ?" for k in changes)        # имена — из кода выше, не из запроса
         state.DB.execute(f"UPDATE users SET {cols} WHERE id = ?", (*changes.values(), uid))
-    if body.notify_lang is not None:
-        ntfy.set_session_lang(request.state.digest, body.notify_lang)
-    return _me(request)
 
 
 @router.post("/me/password", status_code=204)

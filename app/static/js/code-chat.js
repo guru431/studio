@@ -1115,11 +1115,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     if (pending.quick) { pendingInputs.delete(draftKey); return; }
     if (sendIds.get(draftKey)?.value === pending.value) sendIds.delete(draftKey);
     if (drafts.get(draftKey) === pending.typed) drafts.delete(draftKey);
-    if (imageDrafts.get(draftKey) === pending.images) imageDrafts.delete(draftKey);
     pendingInputs.delete(draftKey);
     if (text.value === pending.typed) { text.value = ''; autosize(); }
-    images = images.filter((i) => !pending.images.includes(i));
-    paintImages();
+    images = (imageDrafts.get(draftKey) || []).filter((i) => !pending.images.includes(i));
+    keepImages();
   }
 
   function restoreInput() {
@@ -1596,9 +1595,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         updateControls();
         for (const item of data.items || []) {
           const node = followups.get(item.id);
-          if (node) node.querySelector('.code-user-text').textContent = item.text;
+          if (node && typeof item.text === 'string') node.querySelector('.code-user-text').textContent = item.text;
           const saved = queuedInputs.get(draftKey)?.get(item.id);
-          if (saved) saved.value = item.input_text ?? item.text;
+          const value = typeof item.input_text === 'string' ? item.input_text : item.text;
+          if (saved && typeof value === 'string') saved.value = value;
         }
         return false;
       case 'ownership':

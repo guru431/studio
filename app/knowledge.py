@@ -882,7 +882,8 @@ async def put_chat_kbs(chat_id: str, body: ChatKbsIn, request: Request):
     wanted = list(dict.fromkeys(body.kb_ids))
     if len(visible_ids(uid, wanted)) != len(wanted):
         raise HTTPException(404, GONE)
-    state.DB.execute("DELETE FROM chat_kbs WHERE chat_id = ?", (chat_id,))
-    state.DB.executemany("INSERT INTO chat_kbs(chat_id, kb_id) VALUES (?, ?)", [(chat_id, k) for k in wanted])
+    with sections.transaction():
+        state.DB.execute("DELETE FROM chat_kbs WHERE chat_id = ?", (chat_id,))
+        state.DB.executemany("INSERT INTO chat_kbs(chat_id, kb_id) VALUES (?, ?)", [(chat_id, k) for k in wanted])
     log.info("чат %s: баз знаний %d", chat_id[:8], len(wanted))
     return {"kb_ids": wanted}

@@ -435,22 +435,34 @@ class CodexRunner(Runner):
             rpc = self.rpc_factory(path, Path(root))
             await rpc.connect()
             data = await rpc.request("model/list", {"limit": 50})
+            entries = data.get("data")
+            if not isinstance(entries, list):
+                return False
+            rows = [row for row in entries if isinstance(row, dict)]
             models, efforts = [], set()
-            for m in data.get("data", []):
+            defaults = {}
+            for m in rows:
                 value = m.get("model")
-                if m.get("hidden") or not isinstance(value, str) or not limits.MODEL_ID.fullmatch(value):
+                if not isinstance(value, str):
+                    continue
+                defaults[value] = m.get("defaultReasoningEffort")
+                if m.get("hidden") or not limits.MODEL_ID.fullmatch(value):
                     continue
                 models.append({"id": value, "label": str(m.get("displayName") or value)[:100]})
-                efforts.update(e.get("reasoningEffort") for e in m.get("supportedReasoningEfforts", []))
+                options = m.get("supportedReasoningEfforts")
+                if isinstance(options, list):
+                    for option in options:
+                        if isinstance(option, dict) and (effort := option.get("reasoningEffort")) in EFFORTS:
+                            efforts.add(effort)
             if not models:
                 return False
             self.models = models[:50]
-            self.default_efforts = {m.get("model"): m.get("defaultReasoningEffort") for m in data.get("data", [])}
+            self.default_efforts = defaults
             self.efforts = [e for e in EFFORTS if e in efforts]
             self.catalog = {"version": self.version, "models": self.models, "efforts": self.efforts}
             try:
                 cfg = (await rpc.request("config/read", {"cwd": str(root), "includeLayers": False}))["config"]
-                default = next((m for m in data.get("data", []) if m.get("isDefault")), {})
+                default = next((m for m in rows if m.get("isDefault")), {})
                 native = await rpc.request("thread/start", {"cwd": str(root), "ephemeral": True})
                 self.catalog["defaults"] = {"model": native.get("model") or cfg.get("model") or default.get("model"),
                     "effort": cfg.get("model_reasoning_effort") or default.get("defaultReasoningEffort"),
@@ -751,7 +763,9 @@ class CodexRunner(Runner):
         model, effort, access = model or saved.get("model"), effort or saved.get("effort"), access or saved.get("access")
         target = await asyncio.to_thread(self.aliases.target, project, chat)
         try:
-            thread = (await self._metadata(project, "thread/read", {"threadId": target}))["thread"]
+            thread = (await self._metadata(project, "thread/read", {"threadId": target})).get("thread")
+            if not isinstance(thread, dict):
+                raise Refused("unsupported", "некорректный ответ Codex при чтении чата")
         except codex_rpc.RpcError as e:
             if not e.not_found:
                 raise
@@ -769,9 +783,9 @@ class CodexRunner(Runner):
                 "threadId": target, "ephemeral": True, "excludeTurns": True, **params})
         else:
             data = await self._metadata(project, "thread/start", {"ephemeral": True, **params})
-        temporary = data.get("thread", {})
-        tid = temporary.get("id")
-        if temporary.get("ephemeral") is not True or not isinstance(tid, str) or tid == target:
+        temporary = data.get("thread")
+        tid = temporary.get("id") if isinstance(temporary, dict) else None
+        if not isinstance(tid, str) or tid == target or temporary.get("ephemeral") is not True:
             raise Refused("unsupported", "обновите Codex: недоступно безопасное чтение состояния чата")
         try:
             actual_model = data.get("model") or model

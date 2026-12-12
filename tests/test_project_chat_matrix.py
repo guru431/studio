@@ -10,6 +10,17 @@ from tools.project_chat_provider import main as provider_main
 from tools.project_chat_service_cases import document_roundtrip
 
 
+def test_stdio_missing_a_registered_environment_variable_reports_its_name(tmp_path, monkeypatch):
+    from tools.project_chat_provider import StdioRPC
+
+    registration = tmp_path / "registration.json"
+    registration.write_text(json.dumps({"command": sys.executable, "env_names": ["STUDIO_TEST_PROVIDER_TOKEN"]}),
+                            encoding="utf-8")
+    monkeypatch.delenv("STUDIO_TEST_PROVIDER_TOKEN", raising=False)
+    with pytest.raises(ValueError, match="required environment variable is missing: STUDIO_TEST_PROVIDER_TOKEN"):
+        StdioRPC(registration, None)
+
+
 @pytest.mark.integration
 def test_stdio_mcp_uses_real_pipes_and_only_registered_environment(tmp_path, monkeypatch):
     server = tmp_path / "stdio_server.py"
@@ -481,6 +492,7 @@ def test_offline_file_grade_requires_matching_corpus_and_checks_download_evidenc
     assert row["original_outcome"] == "fail" and row["files"]["manifest.json"]["passed"]
     assert row["files"]["result.csv"]["unverified"] == "downloaded bytes unavailable"
     assert row["files"]["handover.md"]["unverified"] == "not downloaded"
+    assert regrade(record, dict(original, checks=[]))["unverified"] == "checks missing or invalid"
     (tmp_path / "manifest.json").write_bytes(b"{}")
     assert regrade(record, original)["files"]["manifest.json"]["unverified"] == "download hash changed"
     assert "unverified" in regrade(record, dict(original, seed=97))
@@ -668,3 +680,12 @@ def test_overview_marks_unverified_corpora_and_displays_actual_window(tmp_path):
     project_chat_overview.render(runs, tmp_path)
     html = (tmp_path / "index.html").read_text(encoding="utf-8")
     assert "Несопоставимые" in html and "corpus digest missing" in html and "12345" in html
+
+
+def test_overview_renders_a_matrix_cell_with_missing_status_and_null_checks(tmp_path):
+    from tools.project_chat_overview import render
+
+    record = {"server": "test", "transport": "mcp", "model": "demo", "checks": None}
+    (tmp_path / "matrix.json").write_text(json.dumps({"cells": [record]}), encoding="utf-8")
+    cell, = render([tmp_path], tmp_path)
+    assert cell["status"] == "unknown"

@@ -1,12 +1,15 @@
+import asyncio
 import io
 import time
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 
 import media_broker
 import media_spool
 import media_workbench
+import media_worker
 import security
 from conftest import add_gateway, erase_history, make_user, signin
 from http_checks import wait_http_state
@@ -14,6 +17,40 @@ from test_chat import new_chat
 from test_chat_projects import project
 
 BASE = "/api/media-workbench"
+
+
+def test_spool_failed_write_preserves_the_previous_snapshot(tmp_path):
+    status = tmp_path / "status.json"
+    media_spool.write(status, {"state": "queued"})
+    with pytest.raises(TypeError):
+        media_spool.write(status, {"state": object()})
+    assert media_spool.read(status) == {"state": "queued"}
+    assert list(tmp_path.iterdir()) == [status]
+
+
+def test_media_worker_publishes_failure_for_an_invalid_job(tmp_path, monkeypatch):
+    class Broker:
+        closed = False
+        sockets = [SimpleNamespace(getsockname=lambda: ("127.0.0.1", 1))]
+
+        def close(self):
+            self.closed = True
+
+        async def wait_closed(self):
+            pass
+
+    broker = Broker()
+
+    async def proxy(_):
+        return broker
+
+    monkeypatch.setattr(media_worker, "proxy_socket", proxy)
+    media_spool.write(tmp_path / "job.json", {})
+    asyncio.run(media_worker.Job(tmp_path).process())
+    assert broker.closed
+    status = media_spool.status(tmp_path)
+    assert (status["state"], status["reason"]) == ("failed", "worker")
+    assert status["finished"] > 0
 
 
 @pytest.fixture

@@ -97,9 +97,8 @@ def read(project: Path, branch: str | None, head: str | None, *, repo=None) -> d
                             timeout=GIT_SEC)
         if count.returncode != 0:
             return dict(UNKNOWN)
+        # GitHub слева: лишние коммиты в его ветке означают опережение GitHub.
         ahead, behind = map(int, count.stdout.split())
-        if min(ahead, behind) < 0:
-            return dict(UNKNOWN)
         state = "diverged" if ahead and behind else "behind" if behind else "ahead" if ahead else "current"
         return {"state": state, "behind": behind, "ahead": ahead}
     except HTTPError as exc:

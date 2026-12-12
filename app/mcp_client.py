@@ -208,11 +208,13 @@ def _save_values(uid, body, old=None):
 
 
 def create_for(uid, body):
-    if state.DB.execute("SELECT count(*) FROM mcp_servers WHERE user_id IS ?", (uid,)).fetchone()[0] >= MAX_SERVERS:
-        raise refused("Не больше 16 подключений MCP")
     values = _save_values(uid, body)
     cursor = state.DB.execute("INSERT INTO mcp_servers(name,url,secret_enc,enabled,protected,dialog_default,"
-                              "default_new_tool_policy,user_id) VALUES(?,?,?,?,?,?,?,?)", (*values, uid))
+                              "default_new_tool_policy,user_id) SELECT ?,?,?,?,?,?,?,?"
+                              " WHERE (SELECT count(*) FROM mcp_servers WHERE user_id IS ?) < ?",
+                              (*values, uid, uid, MAX_SERVERS))
+    if not cursor.rowcount:
+        raise refused("Не больше 16 подключений MCP")
     return public(row(uid, cursor.lastrowid, own=True), uid)
 
 
@@ -465,8 +467,8 @@ class Session:
                         return {}
                     data, size = bytearray(), 0
                     sse = "text/event-stream" in response.headers.get("content-type", "")
-                    # SSE разбирается по мере прихода: CRLF нормализуется только в новом куске (хвостовой `\r` ждёт
-                    # следующего), `\n\n` ищется с прежней позиции — без копий и просмотров всего буфера на кусок
+                    # CR и CRLF нормализуются по мере чтения, включая CRLF на границе кусков.
+                    # Разделитель событий ищется с прежней позиции, без повторного просмотра буфера.
                     cr, seen = False, 0
                     async for chunk in response.aiter_bytes():
                         size += len(chunk)
@@ -475,11 +477,10 @@ class Session:
                         if not sse:
                             data.extend(chunk)
                             continue
-                        # SSE допускает LF и CRLF; многострочное data склеивается переводом строки.
-                        if cr:
-                            chunk = b"\r" + chunk
+                        if cr and chunk.startswith(b"\n"):
+                            chunk = chunk[1:]
                         cr = chunk.endswith(b"\r")
-                        data.extend((chunk[:-1] if cr else chunk).replace(b"\r\n", b"\n"))
+                        data.extend(chunk.replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
                         while True:
                             end = data.find(b"\n\n", max(seen - 1, 0))
                             if end < 0:

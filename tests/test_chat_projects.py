@@ -373,6 +373,9 @@ def test_project_grant_roles_protect_private_data_and_revoke_access(studio):
 
     signin(studio, "owner")
     assert studio.c.patch(f"{base}/members/{member}", json={"role": "editor"}).status_code == 204
+    journal = state.DB.execute("SELECT kind FROM security_events WHERE user_id = ? AND kind LIKE 'project_member_%'"
+                               " ORDER BY id", (owner,)).fetchall()
+    assert [row["kind"] for row in journal] == ["project_member_add", "project_member_change"]
     signin(studio, "project-member")
     editor_chat = studio.c.post("/api/chats", json={"project_id": pid, "connection_id": member_connection})
     assert editor_chat.status_code == 201, editor_chat.text

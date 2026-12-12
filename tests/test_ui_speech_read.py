@@ -14,6 +14,41 @@ PLAYER = ".msg.assistant .msg-read .read-player"
 LONG = "\\n\\n".join(f"Абзац {n}. " + "Слово номер такое. " * 80 for n in range(3))
 
 
+def test_read_cancelled_before_the_server_response_cancels_the_chat(browser, live):
+    login = "read-start-cancel"
+    live.add_user(login)
+    r = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
+        ("eval", "cancelled", """(async () => {
+          const { readAloud, clearRead } = await import('/static/js/speech-read.js');
+          const host = document.createElement('div');
+          document.body.append(host);
+          const original = window.fetch;
+          let resolveRead, cancelled = false;
+          const json = body => new Response(JSON.stringify(body), {headers: {'content-type': 'application/json'}});
+          window.fetch = (url, options) => {
+            if (url === '/api/speeches/read') return new Promise(resolve => { resolveRead = resolve; });
+            if (url === '/api/speeches/chats/test-read/cancel') {
+              cancelled = options.method === 'POST';
+              return Promise.resolve(json({}));
+            }
+            return original(url, options);
+          };
+          try {
+            const read = readAloud('Текст', {kind: 'chat', id: 'answer'}, host);
+            clearRead(host);
+            resolveRead(json({chat_id: 'test-read'}));
+            await read;
+            return [cancelled, host.childElementCount];
+          } finally {
+            window.fetch = original;
+            host.remove();
+          }
+        })()""")])
+    assert not r.get("failed"), r
+    assert r["values"]["cancelled"] == [True, 0]
+    assert not problems(r), problems(r)
+
+
 def answer_chat(live, uid, text="**Короткий** ответ модели.") -> str:
     import db
     cid, now = uuid.uuid4().hex, time.time()

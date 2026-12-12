@@ -436,6 +436,7 @@ def test_repointing_a_proxied_connection_needs_a_new_token(studio):
     state.DB.execute("""UPDATE settings SET value = '["10.77.1.15:4000", "10.77.1.16:4000"]'"""
                      " WHERE key = 'allowlist'")
     cid = add_connection(studio, kind="openai", base_url=GW + "/v1", token="gw-secret-token", sections=["chat"])
+    assert studio.c.patch(f"/api/connections/{cid}", json={"local_models": True}).status_code == 200
     for change in [{"base_url": "http://10.77.1.16:4000/v1"}, {"base_url": GW},
                    {"kind": "srvllm", "base_url": GW}]:
         r = studio.c.patch(f"/api/connections/{cid}", json=change)
@@ -445,7 +446,9 @@ def test_repointing_a_proxied_connection_needs_a_new_token(studio):
                  {"sections": ["chat"]}]:
         assert studio.c.patch(f"/api/connections/{cid}", json=same).status_code == 200, same
     r = studio.c.patch(f"/api/connections/{cid}", json={"base_url": "http://10.77.1.16:4000/v1", "token": "k16-key"})
-    assert r.status_code == 200 and connections.token(conn_of(cid)) == "k16-key"
+    assert r.status_code == 200 and connections.token(conn_of(cid)) == "k16-key" and r.json()["local_models"]
+    r = studio.c.patch(f"/api/connections/{cid}", json={"kind": "srvllm", "base_url": GW, "token": "key-srvllm"})
+    assert r.status_code == 200 and not r.json()["local_models"]
     # так же — для подключений пользователя в панели администратора
     bob = make_user(studio, "bob")
     base = f"/api/admin/users/{bob}/connections"

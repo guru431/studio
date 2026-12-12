@@ -25,6 +25,7 @@ import mcp_sources
 import memory
 import operations
 import profiles
+import roles
 import state
 
 PROFILE_MAX = 8000
@@ -78,7 +79,7 @@ def base(user_id: int, conn, role_row: "dict | None", project_id: str | None = N
     if profile:
         pieces.append(profile)
     if role_row is not None:
-        pieces.append(f"{ROLE_HEAD.format(role_row['name'])}\n{role_row['text'][:ROLE_MAX]}")
+        pieces.append(f"{ROLE_HEAD.format(clean(role_row['name'], roles.NAME_MAX))}\n{clean(role_row['text'], ROLE_MAX)}")
     project = chat_projects.owned(user_id, project_id) if project_id else None
     if project and project["context"]:
         pieces.append("Инструкции пользователя для проекта:\n" + clean(project["context"], 8000))

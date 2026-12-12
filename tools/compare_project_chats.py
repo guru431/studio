@@ -19,6 +19,13 @@ def main():
     def row(label, values):
         print(" | ".join([label, *map(str, values)]))
 
+    def verdict(value):
+        if value is True:
+            return "pass"
+        if value is False:
+            return "FAIL"
+        return "missing" if value is None else "invalid"
+
     for key, default in (("records", 80), ("profile", "boundary"), ("oracle_version", 1), ("scoring_version", 1)):
         if any(r.get(key, default) != results[0].get(key, default) for r in results):
             parser.error(f"workload differs in {key}")
@@ -30,7 +37,7 @@ def main():
         "check",
         [
             f"{r.get('server', 'legacy')}/{r.get('transport', 'api')}/{r.get('endpoint', 'default')} "
-            f"{r['model']} ({r['mode']}, Studio {r['studio']})"
+            f"{r.get('model', '?')} ({r.get('mode', '?')}, Studio {r.get('studio', '?')})"
             for r in results
         ],
     )
@@ -52,8 +59,9 @@ def main():
         "seconds",
     ):
         row(key, [r.get(key) for r in results])
-    for key in dict.fromkeys(k for r in results for k in r["checks"]):
-        row(key, [{True: "pass", False: "FAIL", None: "missing"}[r["checks"].get(key)] for r in results])
+    checks = [r["checks"] if isinstance(r.get("checks"), dict) else {} for r in results]
+    for key in dict.fromkeys(key for outcomes in checks for key in outcomes):
+        row(key, [verdict(outcomes.get(key)) for outcomes in checks])
 
 
 if __name__ == "__main__":

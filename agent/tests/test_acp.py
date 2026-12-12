@@ -1,9 +1,12 @@
 """Общая основа ACP (`acp.AcpRunner`): движок, усилие и дети — от подкласса, без CLI и сети."""
 
 import asyncio
+import json
 import re
 import uuid
 from types import SimpleNamespace
+
+import pytest
 
 from studio_agent import acp, projects
 from studio_agent.turns import _Turn
@@ -82,6 +85,22 @@ async def test_runner_reports_its_own_engine_and_effort_option(tmp_path):
     state = await runner.state(runner.project, items[0]["chat"], effort="max")
     assert state["settings"]["effort"] == "max" and state["settings"]["commands"] == []
     await runner.close()
+
+
+@pytest.mark.parametrize("value", ["invalid", {"session": []}])
+async def test_chat_listing_repairs_a_malformed_alias(tmp_path, value):
+    runner = runner_for(tmp_path)
+    chat = str(uuid.uuid5(Probe.NAMESPACE, SESSION))
+    if isinstance(value, dict):
+        value = {**value, "project": str(runner.project)}
+    runner.aliases.path.write_text(json.dumps({chat: value}), encoding="utf-8")
+    try:
+        assert await runner.probe(runner.project)
+        items = await runner.chats(runner.project)
+        assert len(items) == 1 and items[0]["chat"] == chat and items[0]["tag"] is None
+        assert runner.aliases.target(runner.project, chat) == SESSION
+    finally:
+        await runner.close()
 
 
 def test_runner_without_children_ignores_child_metadata(tmp_path):

@@ -98,19 +98,25 @@ def has_email(uid: int) -> bool:
     return bool(row and row[0])
 
 
+LIMITS_PRUNED_AT = float("-inf")
+
+
 def throttle(scope: str, value: str, maximum: int, seconds: int) -> None:
     """Попытка резервируется до await; паузы переживают перезапуск службы."""
+    global LIMITS_PRUNED_AT
     now = clock.NOW()
-    state.DB.execute("DELETE FROM email_limits WHERE started < ?", (now - 86400,))
+    if not 0 <= now - LIMITS_PRUNED_AT < 3600:
+        state.DB.execute("DELETE FROM email_limits WHERE started < ?", (now - 86400,))
+        LIMITS_PRUNED_AT = now
     key = security.digest(scope + ":" + value)
-    row = state.DB.execute("SELECT started, count FROM email_limits WHERE key = ?", (key,)).fetchone()
-    if row and now - row["started"] < seconds and row["count"] >= maximum:
+    cutoff = now - seconds
+    if not state.DB.execute(
+        "INSERT INTO email_limits VALUES (?, ?, 1) ON CONFLICT(key) DO UPDATE SET"
+        " started = CASE WHEN started <= ? THEN excluded.started ELSE started END,"
+        " count = CASE WHEN started <= ? THEN 1 ELSE count + 1 END"
+        " WHERE started <= ? OR count < ?", (key, now, cutoff, cutoff, cutoff, maximum)
+    ).rowcount:
         raise HTTPException(429, {"code": "locked", "message": "Слишком много запросов. Попробуйте позже."})
-    if not row or now - row["started"] >= seconds:
-        state.DB.execute("INSERT INTO email_limits VALUES (?, ?, 1) ON CONFLICT(key)"
-                         " DO UPDATE SET started=excluded.started, count=1", (key, now))
-    else:
-        state.DB.execute("UPDATE email_limits SET count=count+1 WHERE key = ?", (key,))
 
 
 def refund(scope: str, value: str) -> None:
@@ -164,6 +170,16 @@ def delete_token(token: str) -> None:
     state.DB.execute("DELETE FROM email_tokens WHERE digest=?", (security.digest(token),))
 
 
+def reserve_code_attempt(digest: str) -> int:
+    """Возвращает оставшееся число попыток после атомарного списания одной."""
+    row = state.DB.execute("UPDATE email_tokens SET attempts = attempts + 1"
+                           " WHERE digest = ? AND attempts < ? AND expires > ? RETURNING attempts",
+                           (digest, CODE_ATTEMPTS, clock.NOW())).fetchone()
+    if row is None:
+        raise invalid_token()
+    return CODE_ATTEMPTS - row["attempts"]
+
+
 async def public_data(request: Request) -> dict:
     if auth.foreign_origin(request):
         raise HTTPException(403, {"code": "origin", "message": "Запрос пришёл с чужого сайта"})
@@ -214,14 +230,14 @@ async def login_code(uid: int, request: Request, next_: str, kind: str = "login"
 
 def check_code(token: str, code: str, kind: str = "login", *, ip: str | None = None):
     row = token_row(token, kind)
-    state.DB.execute("UPDATE email_tokens SET attempts=attempts+1 WHERE digest=?", (row["digest"],))
+    left = reserve_code_attempt(row["digest"])
     if not hmac.compare_digest(security.digest(token + ":" + code), row["secret_hash"]):
         security_log.record(row["user_id"], "login_code_fail", detail=kind, ip=ip)
-        left = CODE_ATTEMPTS - row["attempts"] - 1
         if left > 0:            # код ещё жив: набрать снова, а не начинать вход заново
             raise HTTPException(400, {"code": "wrong_code", "message": "Неверный код", "left": left})
         raise invalid_token()
-    delete_token(token)
+    if not state.DB.execute("DELETE FROM email_tokens WHERE digest = ?", (row["digest"],)).rowcount:
+        raise invalid_token()
     return row
 
 
@@ -232,12 +248,16 @@ def bridge_code(uid: int, code: str, *, ip: str | None = None) -> None:
     if (row is None or row["expires"] <= clock.NOW() or row["attempts"] >= CODE_ATTEMPTS
             or row["password_stamp"] != security.digest(row["pw_hash"]) or row["email"] != row["current_email"]):
         raise invalid_token()
-    state.DB.execute("UPDATE email_tokens SET attempts=attempts+1 WHERE digest=?", (row["digest"],))
+    reserve_code_attempt(row["digest"])
     supplied = hmac.digest(security.derivation_seed().encode(), (row["digest"] + ":" + code).encode(), "sha256").hex()
     if not hmac.compare_digest(supplied, row["secret_hash"]):
         security_log.record(uid, "login_code_fail", detail="bridge", ip=ip)
         raise invalid_token()
-    state.DB.execute("DELETE FROM email_tokens WHERE user_id=? AND kind='bridge'", (uid,))
+    if not state.DB.execute(
+        "DELETE FROM email_tokens WHERE user_id = ? AND kind = 'bridge'"
+        " AND EXISTS (SELECT 1 FROM email_tokens WHERE digest = ?)", (uid, row["digest"])
+    ).rowcount:
+        raise invalid_token()
 
 
 @router.api_route("/account/{screen}", methods=["GET", "HEAD"])

@@ -1,5 +1,6 @@
 """Portal consent, monitor scoping and lock checks without opening a real desktop."""
 import asyncio
+import io
 import socket
 import struct
 from types import SimpleNamespace
@@ -99,6 +100,20 @@ def test_clipboard_requires_portal_permission_and_bounds():
         worker.clipboard('😀' * (portal.MAX_TEXT // 2 + 1))
     assert not selected
     assert worker.clipboard('Привет') == worker.clipboard(None) == 'Привет'
+
+
+def test_clipboard_rejects_malformed_utf8_without_losing_the_session(monkeypatch):
+    worker = portal.Portal((None, None, None, None))
+    worker.session = SimpleNamespace(is_clipboard_enabled=lambda: True,
+        is_selection_owned_by_session=lambda: False, get_selection_mime_types=lambda: portal.MIMES,
+        selection_read=lambda mime: 7)
+    data = iter((b'\xe2\x82', b'a' * 16383 + 'я'.encode()))
+    monkeypatch.setattr(worker, 'ready', lambda: None)
+    monkeypatch.setattr(portal.os, 'fdopen', lambda *_args, **_kwargs: io.BytesIO(next(data)))
+    monkeypatch.setattr(portal.select, 'select', lambda read, *_: (read, [], []))
+    with pytest.raises(portal.Denied, match='invalid'):
+        worker.clipboard(None)
+    assert worker.clipboard(None) == 'a' * 16383 + 'я'
 
 
 def test_private_socket_bounds_rejects_oversize_before_body():

@@ -43,7 +43,7 @@ case "$(findmnt -n -o FSTYPE -T /var/lib)" in
 esac
 install -d -m 0700 /etc/studio
 if [ "$SECRET" != 0 ]; then
-    IFS= read -r line
+    IFS= read -r line || true
     if [ "$SECRET" = init ] && [ -e /etc/studio/studio.env ]; then
         if grep -Eq '^[[:space:]]*(export[[:space:]]+)?STUDIO_DATA_KEY[[:space:]]*=' /etc/studio/studio.env; then
             SECRET=0
@@ -135,8 +135,20 @@ if ! "${compose[@]}" up -d --no-build --wait --wait-timeout 90; then
     if [ -n "$previous" ]; then
         switch_current "$previous"
         "${compose[@]}" up -d --no-build --wait --wait-timeout 90
-        restored_web=$("${compose[@]}" ps --status running --quiet web)
-        [ "$(docker inspect --format '{{.Image}}' "$restored_web")" = "$previous_id" ] || {
+        for attempt in 1 2 3 4 5; do
+            restored_web=$("${compose[@]}" ps --status running --quiet web) || {
+                echo 'studio: could not query the restored web container' >&2; exit 1;
+            }
+            [ -z "$restored_web" ] || break
+            [ "$attempt" = 5 ] || sleep 1
+        done
+        [ -n "$restored_web" ] || {
+            echo 'studio: restored web container is not running' >&2; exit 1;
+        }
+        restored_id=$(docker inspect --format '{{.Image}}' "$restored_web") || {
+            echo 'studio: could not inspect the restored web container' >&2; exit 1;
+        }
+        [ "$restored_id" = "$previous_id" ] || {
             echo 'studio: rollback image verification failed' >&2; exit 1;
         }
         echo 'studio: previous image restored; database retained' >&2

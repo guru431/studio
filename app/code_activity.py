@@ -51,7 +51,7 @@ async def session_activity(request: Request, aid: int, data: dict, *, passive: b
                 if not item["running"] and session.get("engine") in ACCESS:
                     item["engine"] = session["engine"]
         except HTTPException as error:
-            if error.detail.get("code") in ("closed", "offline"):
+            if isinstance(error.detail, dict) and error.detail.get("code") in ("closed", "offline"):
                 raise
             # Сбой каталога не должен скрывать работающую сессию.
 

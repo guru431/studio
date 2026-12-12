@@ -36,6 +36,8 @@ def collect(directory):
     for row in rows:
         row = dict(row)
         row.setdefault("layer", "studio")
+        if not isinstance(row.get("status"), str) or not row["status"]:
+            row["status"] = "unknown"
         base = (directory / row.get("evidence", "")).resolve()
         if row.get("status") == "running" and row["layer"] == "studio" and not row.get("evidence"):
             if legacy_active is None:
@@ -215,10 +217,11 @@ def render(runs, directory):
     )
     parts.append("</tr></thead><tbody>")
     for row in cells:
+        checks = row.get("checks")
         reason = (
             row.get("detail")
             or row.get("error")
-            or ", ".join(k for k, v in row.get("checks", {}).items() if not v)
+            or (", ".join(k for k, v in checks.items() if not v) if isinstance(checks, dict) else "")
         )
         parts.append(
             "<tr>"
@@ -226,7 +229,7 @@ def render(runs, directory):
             + '<td><a href="'
             + html.escape(row["report"], quote=True)
             + '">Ход</a> '
-            + html.escape(reason)
+            + html.escape(str(reason))
             + "</td></tr>"
         )
     parts.append(

@@ -259,7 +259,11 @@ class Portal:
         if not hasattr(s, 'is_clipboard_enabled') or not s.is_clipboard_enabled():
             raise Denied('unsupported')
         if text is not None:
-            if len(text.encode('utf-16-le')) > MAX_TEXT * 2:
+            try:
+                units = len(text.encode('utf-16-le')) // 2
+            except UnicodeEncodeError:
+                raise Denied('invalid') from None
+            if units > MAX_TEXT:
                 raise Denied('too_large')
             self.text = text
             s.set_selection(list(MIMES))
@@ -279,7 +283,10 @@ class Portal:
             while select.select([fd], [], [], max(0, end - time.monotonic()))[0]:
                 chunk = stream.read(16384)
                 if not chunk:
-                    value = data.decode()
+                    try:
+                        value = data.decode('utf-8')
+                    except UnicodeDecodeError:
+                        raise Denied('invalid') from None
                     if '\x00' in value or len(value.encode('utf-16-le')) > MAX_TEXT * 2:
                         raise Denied('too_large')
                     self.ready()

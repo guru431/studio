@@ -830,20 +830,32 @@ def _live(clause, value):
                             (value, clock.NOW())).fetchone()
 
 
-def _resolve(row):
-    """(Session владельца, путь, имя) действующей ссылки: сервер открыт владельцу, включён, не стал защищённым
-    источником (`mcp_servers.protected`), адрес и ключ — те же (`stamp`); иначе `_gone`."""
+def _link_source(row):
+    """Источнику действующей ссылки всё ещё разрешена выдача с теми же настройками."""
     if row is None:
         raise _gone()
     try:
         item = mcp.row(row["user_id"], row["server_id"])
     except HTTPException:
         raise _gone() from None
+    if not item["enabled"] or item["protected"]:
+        raise _gone()
+    return item
+
+
+def _resolve(row):
+    """(Session владельца, путь, имя) действующей ссылки."""
+    item = _link_source(row)
     path, name = _plain(row["path_enc"]), _plain(row["name_enc"])
-    if (not item["enabled"] or item["protected"] or mcp_sources.stamp(item["secret_enc"]) != row["stamp"]
-            or not path or not name):
+    if mcp_sources.stamp(item["secret_enc"]) != row["stamp"] or not path or not name:
         raise _gone()
     return mcp.Session(item, uid=row["user_id"]), path, name
+
+
+def _require_live_link(lid, session):
+    item = _link_source(_live("l.id", lid))
+    if item["secret_enc"] != session.stamp or item["url"] != session.url:
+        raise _gone()
 
 
 @asynccontextmanager
@@ -894,7 +906,7 @@ async def _link_metadata(session, row, path):
             raise _gone()
     except (HTTPException, TimeoutError):
         raise _gone() from None
-    _require_live_link(row["id"])
+    _require_live_link(row["id"], session)
 
 
 def _drop_snapshot(key):
@@ -930,7 +942,7 @@ async def _link_snapshot(session, row, path, key, expires):
                 raise _gone() from None
             if digest != _plain(row["content_digest"]):
                 raise _gone()
-        _require_live_link(lid)
+        _require_live_link(lid, session)
         verified = True
         yield snapshot
     finally:
@@ -943,11 +955,6 @@ async def _link_snapshot(session, row, path, key, expires):
             LINK_SNAPSHOTS[key] = (snapshot, size, timer)
         else:
             snapshot.close()
-
-
-def _require_live_link(lid):
-    row = _live("l.id", lid)
-    _resolve(row)
 
 
 async def _verified(body, request):
@@ -1025,7 +1032,7 @@ async def link_file(request: Request):
             remaining = length
             while remaining:
                 chunk = await audio.file_io(snapshot.read, min(media.CHUNK, remaining))
-                _require_live_link(lid)
+                _require_live_link(lid, session)
                 if not chunk:
                     raise OSError("file snapshot ended early")
                 remaining -= len(chunk)

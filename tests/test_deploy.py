@@ -1282,10 +1282,11 @@ def test_failed_docker_start_never_links_current_to_itself(tmp_path, first):
     block = INSTALL_DOCKER[start:INSTALL_DOCKER.index("    exit 1\nfi\n", start) + len("    exit 1\nfi\n")]
     # Первый `up` (новый релиз) не проходит проверку здоровья, повторный (прежний релиз) — проходит.
     stubs = (f"set -euo pipefail\nR='{root.as_posix()}'; NEW=$R/.incoming-x; REVISION={'a' * 40}; build_id=fixture\n"
+             'sleep() { :; }\n'
              'docker() { echo "docker $*" >> "$R/calls"; '
              'if [ "$1" = image ] || [ "$1" = inspect ]; then echo sha256:old; return; fi; '
              'case "$6" in up) [ -e "$R/failed" ] && return 0; touch "$R/failed"; return 1;; '
-             'ps) echo restored-web;; esac; }\n')
+             'ps) if [ -e "$R/polled" ]; then echo restored-web; else touch "$R/polled"; fi;; esac; }\n')
     r = subprocess.run([bash, "-c", stubs + block], env=env, capture_output=True, text=True, timeout=20)
     assert r.returncode == 1 and "new release failed health checks" in r.stderr, r
     release = root / "releases" / ("a" * 40 + "-fixture")
@@ -1295,8 +1296,24 @@ def test_failed_docker_start_never_links_current_to_itself(tmp_path, first):
     assert same.returncode == 0, "current → не тот релиз"
     calls = (root / "calls").read_text().splitlines()
     assert sum("up -d --no-build" in call for call in calls) == (1 if first else 2)
+    assert sum("ps --status running" in call for call in calls) == (0 if first else 2)
     assert ("previous image restored" in r.stderr) is not first
     assert calls[-1].endswith("stop --timeout 20") is first
+
+
+@pytest.mark.integration
+def test_docker_installer_reads_data_key_without_a_trailing_newline(tmp_path):
+    bash = _bash()
+    if not bash:
+        pytest.skip("нет bash")
+    start = INSTALL_DOCKER.index('if [ "$SECRET" != 0 ]; then\n')
+    stop = INSTALL_DOCKER.index("install -d -o 10001", start)
+    block = INSTALL_DOCKER[start:stop].replace("/etc/studio", _posix(tmp_path))
+    line = "STUDIO_DATA_KEY=" + "a" * 43 + "="
+    result = subprocess.run([bash, "-c", "set -euo pipefail\nSECRET=rotate\n" + block],
+                            input=line, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "studio.env").read_text(encoding="utf-8") == line + "\n"
 
 
 @pytest.mark.integration
@@ -1419,7 +1436,8 @@ def test_docker_rollback_runs_the_previous_release_with_its_own_host_conf(tmp_pa
     for folder, ip in ((new, "192.0.2.99"), (old, "192.0.2.15")):
         (folder / "deploy" / "docker").mkdir(parents=True)
         (folder / "deploy" / "docker" / "host.conf").write_text(
-            f"STUDIO_URL=https://{ip}\nSTUDIO_MEDIA_DIR=/mnt/media/studio\nSTUDIO_BIND_IP={ip}\n", newline="\n")
+            f"STUDIO_URL=https://{ip}\nSTUDIO_MEDIA_DIR=/mnt/media/studio\nSTUDIO_BIND_IP={ip}\n"
+            "STUDIO_IMAGE=old-image\n", newline="\n")
     subprocess.run([bash, "-c", 'ln -s "$1/releases/old" "$1/current"', "x", root.as_posix()], env=env, check=True,
                    timeout=20)
     start = INSTALL_DOCKER.index("# This file contains")
@@ -1427,15 +1445,17 @@ def test_docker_rollback_runs_the_previous_release_with_its_own_host_conf(tmp_pa
     start = INSTALL_DOCKER.index('release="$R/releases/')
     block = INSTALL_DOCKER[start:INSTALL_DOCKER.index("    exit 1\nfi\n", start) + len("    exit 1\nfi\n")]
     # Compose видит только окружение процесса: заглушка пишет его, а не переменные оболочки.
-    stubs = (f"set -euo pipefail\nR={root.as_posix()}; NEW=$R/.incoming-x; REVISION={'a' * 40}\n"
-             'docker() { echo "$(printenv STUDIO_BIND_IP || echo -) $(printenv STUDIO_URL || echo -) $*" >> "$R/calls";'
-             ' if [ "$6" = up ]; then [ -e "$R/failed" ] && return 0; touch "$R/failed"; return 1; fi; }\n')
+    stubs = (f"set -euo pipefail\nR={root.as_posix()}; NEW=$R/.incoming-x; REVISION={'a' * 40}; build_id=fixture\n"
+             'docker() { if [ "$1" = image ] || [ "$1" = inspect ]; then echo sha256:old; return; fi;'
+             ' echo "$(printenv STUDIO_BIND_IP || echo -) $(printenv STUDIO_URL || echo -) $*" >> "$R/calls";'
+             ' case "$6" in up) [ -e "$R/failed" ] && return 0; touch "$R/failed"; return 1;;'
+             ' ps) echo restored-web;; esac; }\n')
     script = stubs + read + 'echo "media=$STUDIO_MEDIA_DIR"\n' + block
     r = subprocess.run([bash, "-c", script], env=env, capture_output=True, text=True, timeout=20)
     assert r.returncode == 1 and "previous image restored" in r.stderr, r
     assert "media=/mnt/media/studio" in r.stdout
     calls = (root / "calls").read_text().splitlines()
-    assert len(calls) == 2 and all(c.startswith("- - compose --env-file ") for c in calls), calls
+    assert len(calls) == 3 and all(c.startswith("- - compose --env-file ") for c in calls), calls
     assert calls[1].split()[4] == root.as_posix() + "/current/deploy/docker/host.conf"
 
 

@@ -134,9 +134,9 @@ class Desktop:
             self._generation += 1
             self._owner = self._control = None
             self._deadline = 0
-            if not self._closed and (self._native is not None
-                                     or self._pending is not None and not self._pending.done()):
-                self._pool.submit(self._release, self._native)
+            native, self._native = self._native, None
+            if not self._closed and native is not None:
+                self._pool.submit(self._release, native)
 
     def disconnect(self):
         # A chooser grant waiting for its first viewer is local. An established remote lease ends.
@@ -202,7 +202,8 @@ class Desktop:
                                 from .desktop_native import NativeDesktop
                             self._factory = NativeDesktop
                         self._native = self._factory()
-                return action(self._native, generation)
+                    native = self._native
+                return action(native, generation)
 
             future = self._pending = self._pool.submit(work)
         try:
@@ -288,8 +289,8 @@ class Desktop:
         return {}
 
     async def close(self):
-        self.revoke()
         with self._guard:
+            self.revoke()
             self._closed = True
         if self._watchdog is not None:
             self._watchdog.cancel()

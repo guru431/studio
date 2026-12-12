@@ -63,7 +63,7 @@ import { modelFilter, openFeedRow, tableHead, timeOf, viewSwitch } from './views
 import { viewerNavigation } from './viewer-navigation.js';
 
 const POLL_MS = 1500;
-const TRANSLATE_FAILS = 40;      // отказов опроса перевода подряд (~минута) — дальше перевод бросается
+const STATUS_FAILS = 40;        // отказов опроса подряд (~минута) — дальше статус уже не ждём
 const THUMB_SIDE = 384;          // длинная сторона миниатюры (media.THUMB_SIDE)
 const PAGE = 30;
 const PROMPT_MAX = 24000;
@@ -508,20 +508,25 @@ function build(view, ctx) {
         () => { stop.replaceWith(tr("Отменяется — дождитесь освобождения карты.")); },
         (e) => { stop.disabled = false; error.textContent = words(e); });
     });
-    const end = () => {
+    const end = (reason = '') => {
       if (orphan !== job) return;
       orphan = null;
       orphanLine.replaceChildren();
-      error.textContent = '';                         // «предыдущее задание ещё выполняется» — уже нет
+      error.textContent = reason;
       syncBusy();
     };
+    let fails = 0;
     const check = async () => {
       if (!alive || orphan !== job) return;
       try {
         const r = await api('GET', `/api/images/${path}/${encodeURIComponent(id)}`);
+        if (!alive || orphan !== job) return;
         if (['done', 'error', 'cancelled'].includes(r.state)) return end();
+        fails = 0;
       } catch (e) {
+        if (!alive || orphan !== job) return;
         if (e.code === 'gone') return end();
+        if (++fails >= STATUS_FAILS) return end(words(e));
       }
       job.timer = setTimeout(check, POLL_MS);
     };
@@ -1358,7 +1363,7 @@ function build(view, ctx) {
         } catch (err) {
           if (err.code === 'gone') throw err;
           if (job.cancelled) break;                       // отменили, а ответа нет — отмена уже ушла
-          if (++fails >= TRANSLATE_FAILS) {               // не связь мигнула, а отказ надолго — поле вернуть
+          if (++fails >= STATUS_FAILS) {                  // не связь мигнула, а отказ надолго — поле вернуть
             api('POST', `/api/images/${job.id}/cancel`).catch(() => {});
             throw new Error(tr("Перевод не получился: {0}", err.message));
           }
@@ -1431,7 +1436,17 @@ function build(view, ctx) {
     const mine = ++choosing;
     preparingSource = true;
     syncBusy();
-    const f = await resizePhoto(selected, PHOTO_SIDE);
+    let f;
+    try {
+      f = await resizePhoto(selected, PHOTO_SIDE);
+    } catch (err) {
+      if (alive && mine === choosing) {
+        preparingSource = false;
+        error.textContent = words(err);
+        syncBusy();
+      }
+      return;
+    }
     if (!alive || mine !== choosing) return;
     if (f.size > PHOTO_MAX) {
       preparingSource = false;
@@ -1521,12 +1536,19 @@ function build(view, ctx) {
     preparingDescription = true;
     file.disabled = true;
     syncBusy();
-    const f = await resizePhoto(selected, PHOTO_SIDE);
-    if (!alive) return;
-    preparingDescription = file.disabled = false;
-    if (f.size > PHOTO_MAX) error.textContent = tr("Фото больше 20 МиБ");   // как у «Создать»: тело Apache не пропустит
-    else describe({ file: f });
-    syncBusy();
+    try {
+      const f = await resizePhoto(selected, PHOTO_SIDE);
+      if (!alive) return;
+      if (f.size > PHOTO_MAX) error.textContent = tr("Фото больше 20 МиБ");   // как у «Создать»: тело Apache не пропустит
+      else describe({ file: f });
+    } catch (err) {
+      if (alive) error.textContent = words(err);
+    } finally {
+      if (alive) {
+        preparingDescription = file.disabled = false;
+        syncBusy();
+      }
+    }
   });
   prompt.addEventListener('input', autosize);
   enterSends(prompt, () => form.requestSubmit());

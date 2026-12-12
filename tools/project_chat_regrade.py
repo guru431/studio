@@ -34,7 +34,10 @@ def regrade(record, result):
         if legacy
         else ("plan.tsv", "audit.jsonl", "brief.html")
     )
-    checks = result["checks"]
+    checks = result.get("checks")
+    if not isinstance(checks, dict):
+        row["unverified"] = "checks missing or invalid"
+        return row
     row["files"] = {}
     for filename in files:
         path = record.parent / filename

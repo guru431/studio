@@ -1488,8 +1488,13 @@ async def _layer_pdf(user_id: int, row) -> bytes:
     plan = []
     for p in state.DB.execute("SELECT n, state, text, recognized, boxes, media_id FROM scan_pages WHERE scan_id = ?"
                               " ORDER BY n", (row["id"],)).fetchall():
-        plan.append(ocr_pdf.Page(index=p["n"] - 1, lines=_layer_lines(p)) if source is not None else
-                    ocr_pdf.Page(image=await _file(user_id, p["media_id"]), lines=_layer_lines(p)))
+        lines = _layer_lines(p)
+        if source is not None:
+            plan.append(ocr_pdf.Page(index=p["n"] - 1, lines=lines))
+        elif p["media_id"] is None and p["state"] in ("failed", "blank"):
+            plan.append(ocr_pdf.Page())
+        else:
+            plan.append(ocr_pdf.Page(image=await _file(user_id, p["media_id"]), lines=lines))
     try:
         return await asyncio.to_thread(ocr_pdf.build, source, plan)
     except Exception:                                 # noqa: BLE001 — pypdf и Pillow падают на чужом файле по-разному

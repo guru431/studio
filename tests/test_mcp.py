@@ -100,9 +100,9 @@ def test_long_sse_answer_in_many_chunks_with_crlf_on_the_boundary(studio):
         if payload.get('method') != 'tools/call':
             return await real(request)
         result = {'content': [{'type': 'text', 'text': 'result-big'}, {'type': 'image', 'data': filler, 'mimeType': 'image/gif'}]}
-        body = (': ping\r\n\r\nevent: message\r\ndata: {"jsonrpc": "2.0", "method": "notifications/progress"}\r\n\r\n'
+        body = (': ping\r\n\revent: message\r\ndata: {"jsonrpc": "2.0", "method": "notifications/progress"}\r\r\n'
                 'event: message\r\ndata: ' + json.dumps({'jsonrpc': '2.0', 'id': payload['id'], 'result': result},
-                                                       ensure_ascii=False) + '\r\n\r\n').encode()
+                                                       ensure_ascii=False) + '\r\n\r').encode()
         # разрез после каждого `\r` начала и конца (CRLF — между кусками) и каждые 4099 байт (UTF-8 — пополам)
         cuts.extend(sorted({i + 1 for i, b in enumerate(body) if b == 13 and (i < 200 or i > len(body) - 5)}
                            | set(range(4099, len(body), 4099))))

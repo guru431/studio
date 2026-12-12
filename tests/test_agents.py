@@ -253,7 +253,11 @@ def test_linux_install_command_only_serves_the_installer_for_a_live_session(stud
     assert studio.c.post(issue, headers={"x-studio-csrf": ""}).status_code == 403
     cmd = studio.c.post(issue).json()["command"]
     args = shlex.split(cmd)
-    name, value = args[args.index("-H") + 1].split(": ", 1)
+    header_in = args.index("|")
+    assert args[header_in - 3:header_in - 1] == ["printf", "%s\\n"]
+    assert args[header_in + 1:header_in + 5] == ["curl", "-fsS", "-H", "@-"]
+    name, value = args[header_in - 1].split(": ", 1)
+    assert all(value not in arg for arg in args[header_in + 1:])
     bearer = {name: value}
     assert "https://testserver" + install in args
     assert studio.c.cookies[auth.COOKIE] not in cmd

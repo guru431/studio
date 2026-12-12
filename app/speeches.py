@@ -894,15 +894,18 @@ async def chat_audio(cid: str, request: Request):
     if uid in GLUING:
         raise HTTPException(429, {"code": "busy", "message": "предыдущий mp3 чата ещё собирается"})
     GLUING.add(uid)
-    parts = [media.path(uid, r["media_id"]) for r in ready]
-    out = audio.temp(".mp3")
+    out = None
     try:
+        parts = [media.path(uid, r["media_id"]) for r in ready]
+        out = audio.temp(".mp3")
         await audio.join_mp3(parts, out)
     except audio.AudioError as e:
-        await audio.remove_temp(out)
+        if out is not None:
+            await audio.remove_temp(out)
         raise HTTPException(502, {"code": "audio", "message": str(e)}) from None
     except BaseException:
-        await audio.remove_temp(out)
+        if out is not None:
+            await audio.remove_temp(out)
         raise
     finally:
         GLUING.discard(uid)

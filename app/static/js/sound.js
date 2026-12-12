@@ -145,7 +145,7 @@ export function soundBlock() {
   const probe = () => {
     const ctx = wake();
     if (!ctx) return;
-    const go = () => { lastAt = -Infinity; signal('done'); };
+    const go = () => signal('done');
     if (ctx.state === 'running') go();
     else ctx.resume?.().then(go, () => {});
   };

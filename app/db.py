@@ -1706,4 +1706,9 @@ def migrate(conn: sqlite3.Connection) -> None:
         return
     body = SCHEMA if current == 0 else "\n".join(STEPS[v] for v in range(current + 1, VERSION + 1))
     # одной транзакцией: обрыв посреди не оставит полсхемы со старой user_version
-    conn.executescript(f"BEGIN;\n{body}\nPRAGMA user_version = {VERSION};\nCOMMIT;")
+    try:
+        conn.executescript(f"BEGIN;\n{body}\nPRAGMA user_version = {VERSION};\nCOMMIT;")
+    except BaseException:
+        if conn.in_transaction:
+            conn.rollback()
+        raise

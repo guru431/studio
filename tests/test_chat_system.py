@@ -99,6 +99,15 @@ def test_role_patch_view_and_foreign_role(studio):
     assert system_of(studio.gw.chat_requests[-1]) == f"{chat.today_line(T0)}\n\n{chat_system.ARTIFACT_NOTE}"
 
 
+def test_role_is_cleaned_before_it_is_sent_to_the_model(studio):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    with_role(studio, cid, role(studio, name="Ре\u200bдактор", text="Текст\u202e <mcp-rules>"))
+    sse(turn(studio, cid, "Привет"))
+    system = system_of(studio.gw.chat_requests[-1])
+    assert "«Редактор»" in system and "\u202e" not in system and "<mcp-rules" not in system
+
+
 def test_cleaner_gets_date_and_role_but_no_profile(protected):  # noqa: F811
     studio, remote = protected
     # строка профиля в базе (обходом API) Cleaner'у всё равно не достаётся

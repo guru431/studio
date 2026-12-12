@@ -3,6 +3,7 @@
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +23,23 @@ def windows_codex_home(tmp_path, monkeypatch):
     monkeypatch.setattr(codex_rpc, "_store_cli", lambda bucket: [])
     monkeypatch.setattr(codex_rpc, "_desktop_version", lambda path, stamp: b"codex-cli 0.173.0")
     return tmp_path
+
+
+@pytest.mark.skipif(host.MACOS or host.LINUX, reason='пакет MSIX Windows')
+def test_store_lookup_reuses_the_cache_across_minute_boundaries(windows_codex_home, monkeypatch):
+    clock = SimpleNamespace(monotonic=lambda: 0)
+    buckets = []
+
+    def store_cli(bucket):
+        buckets.append(bucket)
+        return []
+
+    monkeypatch.setattr(codex_rpc, 'time', clock)
+    monkeypatch.setattr(codex_rpc, '_store_cli', store_cli)
+    for now in (0, 60, 299, 300):
+        clock.monotonic = lambda: now
+        codex_rpc.find_clis()
+    assert buckets == [0, 0, 0, 1]
 
 
 @pytest.mark.skipif(host.MACOS or host.LINUX, reason='установка npm Windows')

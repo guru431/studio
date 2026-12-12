@@ -379,6 +379,8 @@ async def _mcp_chunk(job: Job, text: str, origin: str, lang: str, context: str) 
             default_instructions = schema.get("default")
             user_instructions = source["arguments"].get(
                 "instructions", default_instructions if isinstance(default_instructions, str) else "")
+            if schema.get("type") == "string" and not isinstance(user_instructions, str):
+                raise translate_text.TranslateError("Значение «instructions» должно быть строкой")
             output = []
             for index, (piece, sep) in enumerate(pieces):
                 values = {**source["arguments"], "text": piece, "source_lang": origin, "target_lang": lang,
@@ -389,8 +391,6 @@ async def _mcp_chunk(job: Job, text: str, origin: str, lang: str, context: str) 
                     extra = translate_text.prompt_additions(context=context, tone=job.tone,
                                                             glossary=translate_text.terms(job.glossary, piece))
                     if extra:
-                        if user_instructions is not None and not isinstance(user_instructions, str):
-                            raise translate_text.TranslateError("Значение «instructions» должно быть строкой")
                         values["instructions"] = f"{user_instructions}\n\n{extra}" if user_instructions else extra
                 args = mcp_sections.media_arguments("translate", tool, values, set())
                 result = await mcp_sections.media_result(uid, "translate", source, session, tool, listed, args)
@@ -708,15 +708,20 @@ async def _translate(job: Job, row) -> "str | None":
 
 async def run(job: Job) -> None:
     """Одна запись. Итог — в строку последним: перевод готовых кусков остаётся при любом исходе."""
-    row = state.DB.execute("SELECT * FROM translations WHERE id = ?", (job.id,)).fetchone()
+    if JOBS.get(job.id) is not job:
+        return
+    job.stage, job.stage_at = "готовлю", clock.NOW()
+    row = state.DB.execute("UPDATE translations SET state = 'working', detail = ?,"
+                           " cleaner_used = CASE WHEN ? THEN 1 ELSE cleaner_used END"
+                           " WHERE id = ? AND state = 'queued' AND finished IS NULL RETURNING *",
+                           (job.stage, job.conn is not None and (job.conn.cleaner or job.conn.routed), job.id)).fetchone()
+    if row is None:
+        JOBS.pop(job.id)
+        return
     outcome = ("error", INTERRUPTED)
     try:
         try:
-            job.stage, job.stage_at = "готовлю", clock.NOW()
             job.glossary, job.tone = preferences(job.user_id)
-            state.DB.execute("UPDATE translations SET state = 'working', detail = ?,"
-                             " cleaner_used = CASE WHEN ? THEN 1 ELSE cleaner_used END WHERE id = ?",
-                             (job.stage, job.conn is not None and (job.conn.cleaner or job.conn.routed), job.id))
             outcome = ("done", await _translate(job, row) or DONE)
             log.info("перевод %s: готово", job.id[:8])
         except _Cancelled:
@@ -733,7 +738,8 @@ async def run(job: Job) -> None:
         raise
     finally:
         _finish(job.id, *outcome)
-        JOBS.pop(job.id, None)
+        if JOBS.get(job.id) is job:
+            JOBS.pop(job.id)
 
 
 async def _runner(user_id: int, lane: str) -> None:

@@ -441,6 +441,21 @@ async def test_temporary_state_writer_is_released_after_catalog_failure(runner, 
         await runner.close(final=True)
 
 
+@pytest.mark.parametrize("data", [{}, {"thread": None}, {"thread": []}])
+async def test_state_refuses_invalid_thread_metadata_without_opening_a_writer(runner, monkeypatch, data):
+    previous = runner._metadata
+
+    async def metadata(project, method, params):
+        if method == "thread/read":
+            return data
+        return await previous(project, method, params)
+
+    monkeypatch.setattr(runner, "_metadata", metadata)
+    with pytest.raises(Refused, match="unsupported"):
+        await runner.state(runner.project, CHAT)
+    assert not runner.fake.calls
+
+
 async def test_images_are_codex_input_items_without_local_files(runner):
     from test_image_input import PNG
     pid = projects.pid(runner.project.name)
@@ -550,6 +565,24 @@ async def test_probe_reports_a_failure_even_with_a_saved_catalog(runner, monkeyp
     assert await runner.probe(str(runner.project)) is False
     assert runner.catalog["models"] == [{"id": "codex-test", "label": "Codex"}]
     await runner.close(final=True)
+
+
+async def test_probe_keeps_models_with_missing_or_malformed_effort_options(runner, monkeypatch):
+    monkeypatch.setattr(codex_rpc, "version", lambda path: "test")
+    original_request = FakeRpc.request
+
+    async def request(rpc, method, params):
+        if method == "model/list":
+            return {"data": [None, {"model": "default", "supportedReasoningEfforts": None},
+                             {"model": "fixed", "supportedReasoningEfforts": {"reasoningEffort": "low"}},
+                             {"model": "tunable", "supportedReasoningEfforts": [
+                                 None, {"reasoningEffort": []}, {"reasoningEffort": "high"}]}]}
+        return await original_request(rpc, method, params)
+
+    monkeypatch.setattr(FakeRpc, "request", request)
+    assert await runner.probe(str(runner.project))
+    assert [row["id"] for row in runner.models] == ["default", "fixed", "tunable"]
+    assert runner.efforts == ["high"]
 
 
 async def test_probe_reads_new_models_without_replacing_metadata_or_an_active_turn(runner, monkeypatch):

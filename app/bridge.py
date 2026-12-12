@@ -886,7 +886,9 @@ def _frame(message: dict, link: Link) -> "dict | None":
     if message.get("type") == "websocket.disconnect":
         raise WebSocketDisconnect(message.get("code", 1000))
     text = message.get("text")
-    if not isinstance(text, str) or len(text) > FRAME_MAX or len(text.encode()) > FRAME_MAX:
+    if not isinstance(text, str) or len(text) > FRAME_MAX:
+        raise ProtocolError("frame")
+    if len(text) > FRAME_MAX // 4 and not text.isascii() and len(text.encode()) > FRAME_MAX:
         raise ProtocolError("frame")
     if len(text) > EVENT_FRAME_MAX:
         head = RES_HEAD.match(text)

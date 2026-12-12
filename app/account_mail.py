@@ -46,8 +46,12 @@ class Settings(BaseModel):
 def _environment():
     mode = os.environ.get("STUDIO_SMTP_TLS", SMTPMode.STARTTLS)
     default_port = DEFAULT_PORTS.get(mode, DEFAULT_PORTS[SMTPMode.STARTTLS])
+    try:
+        port = int(os.environ.get("STUDIO_SMTP_PORT", default_port))
+    except ValueError:
+        port = default_port
     return {"host": os.environ.get("STUDIO_SMTP_HOST", ""), "sender": os.environ.get("STUDIO_MAIL_FROM", ""),
-            "tls": mode, "port": int(os.environ.get("STUDIO_SMTP_PORT", str(default_port))),
+            "tls": mode, "port": port if 1 <= port <= 65535 else default_port,
             "username": os.environ.get("STUDIO_SMTP_USER", ""), "password": os.environ.get("STUDIO_SMTP_PASSWORD", ""),
             "connect_ip": os.environ.get("STUDIO_SMTP_CONNECT_IP", "").strip()}
 

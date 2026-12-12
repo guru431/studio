@@ -63,13 +63,13 @@ def check_section(section: str) -> None:
 
 
 @contextmanager
-def transaction():
+def transaction(*, immediate=False):
     """Транзакция правки; внутри уже открытой (подключение создаётся вместе со связями) — та же."""
     db = state.DB
     if db.in_transaction:
         yield
         return
-    db.execute("BEGIN")
+    db.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
     try:
         yield
         db.execute("COMMIT")

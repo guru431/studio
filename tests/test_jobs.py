@@ -64,6 +64,23 @@ def by_id(items):
     return {i["id"]: i for i in items}
 
 
+def test_jobs_ignore_a_media_job_purged_before_its_completion_time_is_read(studio, monkeypatch, tmp_path):
+    uid = me(studio)
+    monkeypatch.setattr(jobs, "_workbench_jobs", lambda _: iter([
+        (tmp_path / "purged", {"owner": uid, "kind": "edit", "created": T0}, {"state": "done"}),
+    ]))
+    assert get(studio)["finished"] == []
+
+
+def test_jobs_use_the_first_live_speech_for_the_chat_title(studio):
+    uid = me(studio)
+    speech(uid, "deleted")
+    speech(uid, "live")
+    state.DB.execute("UPDATE speeches SET chat_id = 'speech-chat'")
+    state.DB.execute("UPDATE speeches SET deleted = ?, text = 'Removed' WHERE id = 'deleted'", (T0,))
+    assert get(studio)["running"][0]["title"].startswith("Озвучка · Добрый вечер")
+
+
 def test_account_activity_follows_interactions_after_logout_and_running_jobs(studio):
     make_user(studio, "administrator", is_admin=True)
     member = make_user(studio, "member")

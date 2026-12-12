@@ -162,6 +162,7 @@ async def test_local_stop_releases_input_without_changing_permanent_permission(s
     with pytest.raises(Refused, match='owned'):
         await desk.input('owner', token, [{'type': 'text', 'text': 'stale'}])
     assert (await desk.start('next'))['control'] != token
+    assert made == [True, True] and native.releases == 1
 
 
 async def test_frame_and_input_are_serialized_without_losing_normal_input(service):

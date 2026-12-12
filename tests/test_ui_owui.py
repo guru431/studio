@@ -166,7 +166,7 @@ def no_password_manager(box):
 
 
 @pytest.mark.parametrize("width", [320, 1280])
-def test_connect_account_and_see_tree(owui_browser, live, fake, width):
+def test_connect_account_and_see_tree(owui_browser, live, fake, monkeypatch, width):
     work = fake.add_folder("Work")
     fake.add_chat("In folder", folder_id=work, updated_at=500)
     fake.add_chat("Pinned talk", pinned=True, updated_at=900)
@@ -174,6 +174,13 @@ def test_connect_account_and_see_tree(owui_browser, live, fake, width):
         fake.add_chat(f"Root {n:02}", updated_at=10_000 - n)
     fake.add_chat("Busy", updated_at=20_000, active=True)
     fake.add_chat("Waiting", updated_at=19_000, pending_approval=True)
+    newest = fake._newest
+
+    def pages(chats, page, size):
+        # Пока читается вторая страница, уже показанные чаты могли попасть на неё снова.
+        return newest(chats, page - 1 if size == 60 and page > 1 else page, size)
+
+    monkeypatch.setattr(fake, "_newest", pages)
     cookie = session(live, f"owui-tree-{owui_browser.browser_type.name}-{width}")
     with opened(owui_browser, live, cookie, width, "owui") as page:
         pw.expect(page.locator("#owui-empty")).to_contain_text("Пароль Studio не сохраняет")
@@ -216,7 +223,9 @@ def test_connect_account_and_see_tree(owui_browser, live, fake, width):
         pw.expect(busy.locator(".owui-chat-active")).to_have_count(1)
         pw.expect(waiting.locator(".owui-chat-pending")).to_have_text("ждёт решения")
         page.locator("#owui-tree").evaluate("tree => { tree.scrollTop = tree.scrollHeight; }")
-        pw.expect(chats).to_have_count(67)                                   # вторая страница — прокруткой
+        pw.expect(chats).to_have_count(67)                                   # полная страница дублей не скрывает старые чаты
+        pages_read = [request.url.params["page"] for request in fake.requests if request.url.path == "/api/v1/chats/"]
+        assert pages_read[:3] == ["1", "2", "3"]
         pw.expect(page.locator("#owui-chats-more")).to_be_hidden()
 
         page.locator("#owui-folders .owui-folder").click()

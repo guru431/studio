@@ -576,7 +576,7 @@ export function panelView(host, { selected: first = null, chose, opened, pinChat
       remember(fresh);
       chatList.append(...fresh.map((chat) => chatRow(aid, chat)));
       tree.page = page;
-      tree.done = found.length < PAGE || !fresh.length;
+      tree.done = found.length < PAGE;
       more.hidden = tree.done;
     } catch (err) {
       if (!mine(n, aid)) return;

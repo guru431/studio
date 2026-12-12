@@ -3790,7 +3790,7 @@ TRANSLATION_DOWN = """(() => { const real = window.fetch; const wait = window.se
 
 
 def test_photo_translation_that_keeps_failing_lets_the_field_go(browser, live):
-    """Опрос перевода отказывает: «EN» отменяет сразу, а без отмены после TRANSLATE_FAILS отказов подряд
+    """Опрос перевода отказывает: «EN» отменяет сразу, а без отмены после STATUS_FAILS отказов подряд
     поле снова правится, под ним — ошибка, задание снято."""
     login = "trdown"
     live.add_user(login)
@@ -3808,6 +3808,27 @@ def test_photo_translation_that_keeps_failing_lets_the_field_go(browser, live):
     assert v["cancelled"][:3] == ["кошка на подоконнике", False, ""]
     assert v["gaveUp"] == ["кошка на подоконнике", False, "Перевод не получился: Ошибка сервера (500)", 40]
     assert sum(s.endswith("/cancel") for s in r["sent"]) >= 2
+    assert not problems(r), problems(r)
+
+
+def test_photo_releases_the_form_when_another_tabs_job_cannot_be_read(browser, live):
+    login = "unreadable-photo"
+    live.add_user(login)
+    busy = """(() => {
+      const request = window.fetch;
+      window.fetch = (url, options) => url === '/api/images' && options.method === 'POST'
+        ? Promise.resolve(new Response(JSON.stringify({detail: {code: 'busy', kind: 'translation', id: 'existing'}}),
+            {status: 409, headers: {'content-type': 'application/json'}}))
+        : request(url, options);
+      return window.fast();
+    })()"""
+    r = browser.drive(live.url + "/", [*photo_screen(login), ("eval", "poll", TRANSLATION_DOWN),
+        ("eval", "busy", busy), ("type", "#photo-prompt", "Собака"), ("click", "#photo-go"),
+        ("wait", "window.fails >= 40 && !document.querySelector('#photo-go').disabled"),
+        ("eval", "state", "[window.fails, document.querySelector('#photo-orphan').textContent,"
+                          " document.querySelector('#photo-error').textContent]")], timeout=10000)
+    assert not r.get("failed"), r
+    assert r["values"]["state"] == [40, "", "Ошибка сервера (500)"]
     assert not problems(r), problems(r)
 
 
@@ -7850,6 +7871,31 @@ def test_translate_swap_uses_the_detected_language(browser, live, translator):
     assert v["back"] == ["en", "ru", "Hello", "Привет"]
     assert v["again"] == ["auto", "ru"]
     assert [b["model"] for b in translator.chat_requests[-2:]] == ["gemma4-abl", "gemma4-abl"]   # язык и перевод
+    assert not problems(r), problems(r)
+
+
+@pytest.mark.parametrize("section, picker, error, control", [
+    ("photo", "#photo-file", "#photo-error", "#photo-go"),
+    ("photo", "#describe-file", "#photo-error", "#describe-file"),
+    ("translate", "#tl-photo-input", ".tl-error", "#tl-go"),
+])
+def test_image_preparation_failure_leaves_the_picker_usable(browser, live, translator, section, picker, error, control):
+    login = "resize-failure-" + picker[1:]
+    live.add_user(login)
+    start = photo_screen(login) if section == "photo" else translating(login)
+    original = """(() => {
+      const create = URL.createObjectURL;
+      URL.createObjectURL = (file) => {
+        if (file.name === 'failed.png') throw new Error('Не удалось подготовить фото');
+        return create(file);
+      };
+    })()"""
+    r = browser.drive(live.url + "/", [*start, ("eval", "setup", original),
+        put_files(picker, [("failed.png", PNG_REAL)]),
+        ("wait", f"document.querySelector('{control}') && !document.querySelector('{control}').disabled", 2000),
+        ("eval", "error", f"document.querySelector('{error}').textContent")])
+    assert not r.get("failed"), r
+    assert r["values"]["error"] == "Не удалось подготовить фото"
     assert not problems(r), problems(r)
 
 

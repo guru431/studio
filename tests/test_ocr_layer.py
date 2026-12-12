@@ -79,6 +79,19 @@ def test_photo_pages_are_jpeg_pages_with_the_layer():
     assert image.image.size == (600, 900)
 
 
+def test_layer_download_preserves_the_position_of_a_failed_photo(studio):
+    add_gateway(studio)
+    sid = post_files(studio, [("one.png", photo("PNG")), ("two.png", photo("PNG"))]).json()["id"]
+    wait_ocr(studio, sid, {"done"})
+    state.DB.execute("UPDATE scan_pages SET state = 'failed', media_id = NULL WHERE scan_id = ? AND n = 1", (sid,))
+    state.DB.execute("UPDATE scan_pages SET boxes = '[]' WHERE scan_id = ? AND n = 2", (sid,))
+    response = studio.c.get(f"/api/ocr/{sid}/export?format=pdf")
+    assert response.status_code == 200, response.text
+    first, second = PdfReader(io.BytesIO(response.content)).pages
+    assert first.extract_text() == "" and not first.images
+    assert second.extract_text() and second.images
+
+
 def test_photo_page_follows_exif_orientation_like_recognition():
     """Фото с Orientation=6 распознаётся повёрнутым (`photo_png`) — страница PDF повёрнута так же."""
     from PIL import Image

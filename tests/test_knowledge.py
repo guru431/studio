@@ -5,9 +5,11 @@ import json
 import logging
 import math
 import re
+import sqlite3
 from urllib.parse import quote
 
 import httpx
+import pytest
 
 import chat
 import knowledge
@@ -322,6 +324,19 @@ def test_chat_kb_block_and_tool(studio):
     signin(studio, "other")
     assert studio.c.put(f"/api/chats/{cid}/knowledge", json={"kb_ids": []}).status_code == 404
     assert uid != other
+
+
+def test_chat_knowledge_replacement_keeps_the_old_bases_after_a_write_error(studio):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    first, second = base(studio), base(studio, "Other")
+    endpoint = f"/api/chats/{cid}/knowledge"
+    assert studio.c.put(endpoint, json={"kb_ids": [first]}).status_code == 200
+    state.DB.execute("CREATE TRIGGER reject_knowledge BEFORE INSERT ON chat_kbs BEGIN"
+                     " SELECT RAISE(ABORT, 'test write error'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="test write error"):
+        studio.c.put(endpoint, json={"kb_ids": [second]})
+    assert studio.c.get(f"/api/chats/{cid}").json()["knowledge"] == [first]
 
 
 def test_protected_dialog_search_uses_bm25_instead_of_external_vectors(studio, monkeypatch):

@@ -208,7 +208,7 @@ async def linux_install_command(request: Request):
     ticket = security.encrypt(json.dumps(["linux-install", request.state.digest, issued])).decode("ascii")
     url = shlex.quote(state.CFG.origin.rstrip("/") + LINUX_INSTALL_PATH)
     command = ('(f=$(mktemp) && trap \'rm -f -- "$f"\' EXIT && '
-               f'curl -fsS -H \'Authorization: Bearer {ticket}\' -o "$f" {url} && sh "$f")')
+               f'printf \'%s\\n\' \'Authorization: Bearer {ticket}\' | curl -fsS -H @- -o "$f" {url} && sh "$f")')
     return {"command": command}
 
 
@@ -285,7 +285,7 @@ async def list_agents(request: Request, refresh: bool = False):
                       "desktop": hello.get("desktop", False),
                       "terminal": hello.get("platform") == "linux" and hello.get("terminal") is True,
                       "file_stats": hello.get("file_stats", False),
-                      "file_operations": hello.get("file_operations", False), "mcp": hello.get("mcp", False),
+                      "file_operations": hello.get("file_operations", False),
                       "file_suggestions": hello.get("file_suggestions", False),
                       "file_upload": hello.get("file_upload", False),
                       "file_search": hello.get("file_search", False),

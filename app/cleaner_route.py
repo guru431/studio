@@ -407,7 +407,7 @@ KEY_REFUSED = "Cleaner не принял служебный ключ — обр�
 #: таблицы записей, у которых бывает контекст: ресурс → таблица (владелец — её `user_id`)
 PARENTS = {"chat": "chats", "translate": "translations", "probe": "connections"}
 #: ожидание контекста одной записи одним подключением: два хода не создают два чата Cleaner
-LOCKS: dict[tuple, asyncio.Lock] = {}
+LOCKS: dict[tuple, tuple[asyncio.Lock, int]] = {}
 
 
 def _gateway(base_url: str) -> "connections.Connection":
@@ -585,7 +585,8 @@ async def context(conn: "connections.Connection", resource: str, item_id: str) -
     повторно — та же, пока снимок совпадает с настройками. Иначе прежняя уходит в очередь удаления (триггер, со своим
     снимком), создаётся новая. Владелец — владелец записи: у общего подключения своей учётки нет."""
     key = (resource, item_id, conn.id)
-    lock = LOCKS.setdefault(key, asyncio.Lock())
+    lock, users = LOCKS.get(key) or (asyncio.Lock(), 0)
+    LOCKS[key] = (lock, users + 1)
     try:
         async with lock:
             config = _config()
@@ -618,8 +619,11 @@ async def context(conn: "connections.Connection", resource: str, item_id: str) -
             log.info("cleaner: контекст для %s %s создан", resource, item_id[:8])
             return remote
     finally:
-        if not lock.locked() and not getattr(lock, "_waiters", None):     # ждущего не оставить без замка
-            LOCKS.pop(key, None)
+        _, users = LOCKS[key]
+        if users == 1:
+            del LOCKS[key]
+        else:
+            LOCKS[key] = (lock, users - 1)
 
 
 #: «Что получила модель»: Cleaner больше не хранит запрос (журнал удалён за давностью, контекст удалён)

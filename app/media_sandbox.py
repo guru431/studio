@@ -66,13 +66,18 @@ def restrict(work, *, media_tools=True, office=True):
 
 
 if __name__ == "__main__":
-    import resource
-
+    if len(sys.argv) < 3:
+        sys.exit(125)
     work, *command = sys.argv[1:]
     media_tools = command[0] not in {"--document", "--audio"}
     office = command[0] == "--document"
     if not media_tools:
         command = command[1:]
+    if not command:
+        sys.exit(125)
+
+    import resource
+
     try:
         restrict(Path(work), media_tools=media_tools, office=office)
         resource.setrlimit(resource.RLIMIT_FSIZE, (OUTPUT_MAX, OUTPUT_MAX))

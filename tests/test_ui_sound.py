@@ -97,6 +97,34 @@ def test_every_gesture_wakes_a_suspended_context(browser, live):
     assert not problems(r), problems(r)
 
 
+def test_sound_probe_respects_the_gap_between_signals(browser, live):
+    login = "sound-gap"
+    live.add_user(login)
+    r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("settings/notifications"),
+        ("wait", "document.querySelector('#sound-on')"),
+        ("eval", "sounds", """(async () => {
+          const sound = await import('/static/js/sound.js');
+          const enable = document.querySelector('#sound-on');
+          const test = document.querySelector('#sound-test');
+          let now = 0;
+          performance.now = () => now;
+          try {
+            enable.click();
+            test.click();
+            const immediate = sound.signal('error', 'answer');
+            now += sound.GAP_MS;
+            test.click();
+            const afterProbe = sound.signal('error', 'answer');
+            now += sound.GAP_MS;
+            const afterGap = sound.signal('error', 'answer');
+            return [immediate, afterProbe, afterGap, tones];
+          } finally { delete performance.now; }
+        })()""")], init=FAKE_AUDIO)
+    assert not r.get("failed"), r
+    assert r["values"]["sounds"] == [False, False, True, [660, 880, 660, 880, 330, 220]]
+    assert not problems(r), problems(r)
+
+
 def test_delayed_poll_does_not_play_a_voice_answers_signal(browser, live):
     login = "sound-voice"
     live.add_user(login)

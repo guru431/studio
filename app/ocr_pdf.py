@@ -32,7 +32,7 @@ CODES = 256
 
 @dataclass
 class Page:
-    """`index` — страница исходника PDF (с 0) или `image` — фото страницы (PNG/JPEG); `lines` — строки слоя."""
+    """Страница PDF-исходника (`index`), фото (`image`) или пустой лист, если исходник страницы недоступен."""
     index: "int | None" = None
     image: "bytes | None" = None
     lines: list = field(default_factory=list)
@@ -159,6 +159,9 @@ def build(source: "bytes | None", pages: list) -> bytes:
             crop = out.cropbox
             texts.append((out, _text(page.lines, (float(crop.left), float(crop.bottom), float(crop.right),
                                                   float(crop.top)), fonts), None))
+            continue
+        if page.image is None:
+            writer.add_blank_page(595, PHOTO_SIDE)
             continue
         if page.size:
             with Image.open(io.BytesIO(page.image)) as img:
