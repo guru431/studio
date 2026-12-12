@@ -691,6 +691,11 @@ class Controller:
         value = {"tasks": len(live), "waiting": sum(bool(waiting) for waiting in live),
                  "desktop_active": bool(active), "quit_when_idle": self._quit_when_idle,
                  "updating": update is not None and update.state in ("preparing", "waiting")}
+        turns = [t for runner in self._runners() for t in getattr(runner, "_turns", {}).values()]
+        counts = {"queued": sum(len(getattr(t, "queued", ())) for t in turns), "paused": sum(getattr(t, "queue_paused", False) for t in turns),
+                  "unsent": len(getattr(self.agent, "_unsent", {}))}
+        if any(counts.values()):
+            value.update(counts)
         if self._wait_notice.check(value["waiting"]) and self.on_waiting is not None:
             try:
                 self.on_waiting()

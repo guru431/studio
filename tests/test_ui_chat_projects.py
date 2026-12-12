@@ -219,7 +219,7 @@ def test_create_a_project_move_a_chat_and_upload_multiple_files(browser, live, w
         ("click", ".project-create"), ("type", "#chat-project-editor input[required]", "Каталог"),
         ("click", "#chat-project-editor .btn-accent"),
         ("wait", "document.querySelector('#chat-title')?.textContent === 'Каталог'"),
-        ("wait", "document.querySelector('.project-history:not([hidden]) .chat-list-note')?.textContent === 'Диалогов пока нет'"),
+        ("wait", "document.querySelector('.project-history:not([hidden]) .chat-list-note')?.textContent === 'Прошлых чатов пока нет'"),
         ("eval", "project_toolbar", """(() => {
           const buttons = [...document.querySelectorAll('.project-actions button:not([hidden])')];
           const boxes = buttons.map(button => button.getBoundingClientRect());

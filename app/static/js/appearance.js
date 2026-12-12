@@ -27,6 +27,7 @@ const darkMedia = matchMedia('(prefers-color-scheme: dark)');
 const mine = { theme: null, accent: null };   // выбор этого окна; null — как в профиле
 const revisions = { theme: 0, accent: 0 };
 let pending = {};                              // выбранное, ещё не подтверждённое сервером
+let trying = null;
 let saving = false;
 let state = '';                                // '', 'saving', 'saved', 'failed'
 
@@ -50,6 +51,7 @@ function read(key) {
 
 /** Тема и акцент, которые действуют в этом окне. */
 export function current() {
+  if (trying) return trying;
   return { theme: mine.theme ?? me.theme, accent: mine.accent ?? me.accent ?? ACCENTS[0][0] };
 }
 
@@ -64,7 +66,7 @@ export function applyTheme(theme) {
   const fixed = theme === 'dark' || theme === 'light';
   if (fixed) root.dataset.theme = theme;
   else delete root.dataset.theme;
-  store(THEME_KEY, fixed ? theme : 'auto');
+  if (!trying) store(THEME_KEY, fixed ? theme : 'auto');
   const [light, dark] = document.querySelectorAll('meta[name="theme-color"]');
   if (light) light.content = fixed ? THEME_COLORS[theme] : THEME_COLORS.light;
   if (dark) dark.content = fixed ? THEME_COLORS[theme] : THEME_COLORS.dark;
@@ -79,7 +81,7 @@ export function applyAccent(accent) {
   const known = ACCENTS.some(([id]) => id === accent) && accent !== ACCENTS[0][0];
   if (known) document.documentElement.dataset.accent = accent;
   else delete document.documentElement.dataset.accent;
-  store(ACCENT_KEY, known ? accent : null);
+  if (!trying) store(ACCENT_KEY, known ? accent : null);
 }
 
 /** Состояние сохранения для строки под выбором: { text, error, retry }. */
@@ -115,6 +117,13 @@ export async function retrySave() {
 
 /** Выбор темы или акцента: сразу на экране, затем в учётку. */
 export function choose(field, value) {
+  if (trying) {
+    trying[field] = value;
+    if (field === 'theme') applyTheme(value);
+    else applyAccent(value);
+    changed();
+    return;
+  }
   mine[field] = me[field] = pending[field] = value;
   revisions[field]++;
   if (field === 'theme') applyTheme(value);
@@ -146,8 +155,8 @@ export function setupAppearance() {
       if (unsaved.has(field) || field in pending || before[field] !== revisions[field]) me[field] = mine[field];
       else mine[field] = me[field];
     }
-    applyTheme(mine.theme);
-    applyAccent(mine.accent);
+    applyTheme(current().theme);
+    applyAccent(current().accent);
     changed();
     document.dispatchEvent(new Event('studio-me'));   // открытый раздел (чат: ключ Exa) перерисует своё
   });
@@ -281,7 +290,7 @@ export function deviceLookBlock() {
   const deviceNote = el('p', { class: 'status', role: 'status' });
   let before = null;
   const remember = (key, value) => {
-    if (before && key !== FEED_KEY) return;
+    if (before) return;
     deviceNote.textContent = store(key, value) ? '' : tr("Выбор действует до закрытия страницы.");
   };
   const density = segment('appearance-density', tr("Плотность"), [['normal', tr("Обычно")], ['compact', tr("Компактно")]],
@@ -299,17 +308,32 @@ export function deviceLookBlock() {
     });
   const sizes = deviceSizeControls('appearance', remember);
   const font = sizes.querySelector('input'), scale = sizes.querySelector('select');
-  const snapshot = () => [font.value, scale.value, root.dataset.density || 'normal'];
+  const contrast = segment('appearance-border', tr("Контраст границ"), [['system', tr("Системный")], ['more', tr("Усиленный")]],
+    root.dataset.border || 'system', value => {
+      if (value === 'more') root.dataset.border = value;
+      else delete root.dataset.border;
+      remember('studio-border', value === 'more' ? value : null);
+    });
+  const snapshot = () => [font.value, scale.value, root.dataset.density || 'normal', root.dataset.feed || 'normal',
+    root.dataset.border || 'system'];
   const trial = el('button', { id: 'appearance-try', type: 'button', class: 'btn' }, tr("Примерить"));
-  const sample = el('div', { class: 'block', hidden: true },
-    el('div', { class: 'row' }, el('strong', {}, tr("Проекты")), el('span', { class: 'chip' }, tr("Новый чат"))),
-    el('textarea', { class: 'input', placeholder: tr("Сообщение"), 'aria-label': tr("Сообщение") }));
+  const sizeMode = el('button', { type: 'button', class: 'btn btn-sm' }, tr("Телефон / Компьютер"));
+  const sample = el('div', { class: 'block workspace-sample', hidden: true }, sizeMode,
+    ...['light', 'dark'].map(theme => el('div', { class: 'theme-sample', style: 'color-scheme:' + theme },
+      el('strong', {}, tr("Проекты") + ' · ' + tr("Новый чат") + ' · Example Instruct 32B Long Context'),
+      el('table', {}, el('tbody', {}, el('tr', {}, el('th', {}, 'А'), el('td', {}, '4')), el('tr', {}, el('th', {}, 'B'), el('td', {}, '15')))),
+      el('code', { class: 'theme-sample-code' }, 'total = 4 + 15'),
+      el('a', { href: '#/help' }, tr("Справка")), el('div', { class: 'error' }, tr("Нет связи с сервером")),
+      el('textarea', { class: 'input', placeholder: tr("Сообщение"), 'aria-label': tr("Сообщение") }),
+      el('button', { type: 'button', class: 'btn btn-accent' }, tr("Отправить")))));
+  sizeMode.onclick = () => sample.classList.toggle('phone');
   const keep = el('button', { type: 'button', class: 'btn' }, tr("Оставить"));
   const undo = el('button', { id: 'appearance-revert', type: 'button', class: 'btn' }, tr("Вернуть прежний вид"));
   const actions = el('div', { class: 'row', hidden: true }, keep, undo);
   const leaving = new MutationObserver(() => { if (!trial.isConnected) finish(false); });
   trial.onclick = () => {
     before = snapshot();
+    trying = { ...current() };
     sample.hidden = actions.hidden = false;
     trial.hidden = true;
     leaving.observe(document.body, { subtree: true, childList: true });
@@ -319,12 +343,29 @@ export function deviceLookBlock() {
     if (!before) return;
     const values = accept ? snapshot() : before;
     leaving.disconnect();
+    const picked = trying;
+    trying = null;
+    if (accept) {
+      for (const [field, value] of Object.entries(picked)) {
+        if (value === mine[field]) continue;
+        mine[field] = me[field] = pending[field] = value;
+        revisions[field]++;
+      }
+      retrySave();
+    }
+    applyTheme(current().theme);
+    applyAccent(current().accent);
     before = null;
     [font.value, scale.value] = values;
     scale.dispatchEvent(new Event('change'));
     const choice = density.querySelector(`input[value="${values[2]}"]`);
     choice.checked = true;
     choice.dispatchEvent(new Event('change'));
+    for (const [group, value] of [[feed, values[3]], [contrast, values[4]]]) {
+      const radio = group.querySelector('input[value="' + value + '"]');
+      radio.checked = true;
+      radio.dispatchEvent(new Event('change'));
+    }
     sample.hidden = actions.hidden = true;
     trial.hidden = false;
     if (trial.isConnected) trial.focus();
@@ -335,6 +376,6 @@ export function deviceLookBlock() {
     el('p', { class: 'muted small scope-note' }, tr("Это устройство — в других браузерах и на других устройствах свой выбор.")),
     languagePicker(),
     el('div', { id: 'appearance-controls' }, sizes),
-    density, feed, deviceNote, trial, sample, actions,
+    density, feed, contrast, deviceNote, trial, sample, actions,
     el('p', { class: 'muted small' }, tr("«Компактно» — ниже кнопки и меньше просветы: больше строк в «Агентах» и лентах. Цели касания на сенсорном экране не меньше 44 px.")));
 }

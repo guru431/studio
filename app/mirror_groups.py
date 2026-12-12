@@ -28,6 +28,10 @@ HELD_MAX = 8  # накопленное «держал» копии: послед
 PATTERN_POLICY = b"studio-mirror-patterns"
 
 
+class TooManyExclusions(OverflowError):
+    """The existing rules would no longer fit after combining groups."""
+
+
 class Pair(NamedTuple):
     state_x: dict | None
     state_y: dict | None
@@ -150,7 +154,9 @@ def merge(into: int, other: int) -> None:
             lists.append(None)
     if lists[0] is not None and lists[1] is not None:
         paths, patterns = [list(dict.fromkeys(a + b)) for a, b in zip(*lists)]
-        set_exclusions(into, paths[:EXCLUDE_MAX], patterns)
+        if max(len(paths), len(patterns)) > EXCLUDE_MAX:
+            raise TooManyExclusions
+        set_exclusions(into, paths, patterns)
     elif lists[0] is None and lists[1] is not None:
         set_exclusions(into, *lists[1])
     state.DB.execute("UPDATE mirror_copies SET grp=? WHERE grp=?", (into, other))
@@ -427,9 +433,10 @@ def _adopt_row(row) -> int:
             joined = list(dict.fromkeys(exclusions(grp) + exclude))
         except InvalidToken:
             joined = []
-        dropped += max(0, len(joined) - EXCLUDE_MAX)
+        if len(joined) > EXCLUDE_MAX:
+            raise TooManyExclusions
         if joined:
-            set_exclusions(grp, joined[:EXCLUDE_MAX])
+            set_exclusions(grp, joined)
     target = state.DB.execute("SELECT * FROM mirror_copies WHERE agent=? AND root=? AND name_key=?",
                               (row["destination"], row["root"], row["name_key"])).fetchone()
     if target is None:

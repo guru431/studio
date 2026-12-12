@@ -265,7 +265,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const historyNotice = el('p', { id: 'code-history-notice', class: 'code-shared-note', role: 'status', hidden: true },
     tr("Историю этой версии DeepSeek Harness студия пока не читает"));
   const pictures = historyImages(scroller, feed, { api, endpoint, closed: () => closed() });
-  const nav = messageNav({ scroller, feed, stuck, ready: () => !historyLoading,
+  const nav = messageNav({ scroller, feed, heading: () => title || assistant, stuck, ready: () => !historyLoading,
     earlier: { has: () => start > 0, busy: () => more.disabled, load: () => loadEarlier() },
     act: () => { interacted(); acted = Date.now(); }, follow: (on) => { followTail = on; }, change: grow });
   const text = el('textarea', { id: 'code-text', rows: '1', 'aria-label': tr("Задание"),
@@ -764,6 +764,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   }
 
   function trackScroll() {
+    if (host.classList.contains('reading')) {
+      followTail = false;
+      return;
+    }
     const gap = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
     const tolerance = Math.max(160, Math.min(320, scroller.clientHeight / 2));
     if (gap <= tolerance && !nav.target()) followTail = true;
@@ -775,7 +779,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   // Их перерисовка тоже держит конец, пока владелец не ушёл читать далеко вверх.
   const tailObserver = new ResizeObserver(() => {
     trackScroll();
-    if (followFrame !== null || historyLoading || !followTail || nav.target()) return;
+    if (host.classList.contains("reading") || followFrame !== null || historyLoading || !followTail || nav.target()) return;
     followFrame = requestAnimationFrame(() => {
       followFrame = null;
       trackScroll();
@@ -1159,7 +1163,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   }
 
   function followupNode(data) {
-    if (data.sent) { sentFollowups.add(data.id); queuedInputs.get(draftKey)?.delete(data.id); }
+    if (data.sent) { sentFollowups.add(data.id); discardQueued(data.id); }
     if (agent?.queue_edit && data.mode === 'queue' && !data.sent && !sentFollowups.has(data.id)) queue.add(data);
     if (followups.has(data.id)) return followups.get(data.id);
     const node = messageNode({ role: 'user', text: data.text, images: data.images,
@@ -1376,6 +1380,25 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
 
   /* ---- события хода ------------------------------------------------------------- */
 
+  const recovery = el('div', { class: 'code-recovery' });
+  form.before(recovery);
+  function discardQueued(id) {
+    const saved = queuedInputs.get(draftKey);
+    saved?.delete(id);
+    if (!saved?.size) queuedInputs.delete(draftKey);
+  }
+
+  function reconcileQueued(items) {
+    const saved = queuedInputs.get(draftKey);
+    if (!saved) return;
+    const pending = new Map(items.map(item => [item.id, item]));
+    for (const [id, input] of saved) {
+      if (pending.has(id)) input.value = pending.get(id).input_text ?? input.value;
+      else if (!unsentFollowups.has(id)) saved.delete(id);
+    }
+    if (!saved.size) queuedInputs.delete(draftKey);
+  }
+
   function recoverUnsent(data) {
     const items = Array.isArray(data.unsent) ? data.unsent : [];
     if (!items.length || !alive) return;
@@ -1383,17 +1406,31 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       if (unsentFollowups.has(item.id)) continue;
       unsentFollowups.add(item.id);
       const queued = queuedInputs.get(draftKey)?.get(item.id);
-      const value = queued?.value ?? item.text;
-      if (value && text.value !== value) text.value = text.value ? `${text.value}\n\n${value}` : value;
-      if (queued) images = [...images, ...queued.images.filter((i) => !images.includes(i))];
-      queuedInputs.get(draftKey)?.delete(item.id);
+      const value = item.input_text ?? item.text ?? queued?.value;
+      const restore = el('button', { type: 'button', class: 'btn btn-sm' },
+        item.uncertain ? tr("Доставка не подтверждена. Проверить текст") : tr("Вернуть в поле"));
+      const row = el('div', { class: 'code-queue-item' }, el('span', { class: 'code-queue-preview' },
+        item.text.slice(0, 120)), restore);
+      const recover = () => {
+        if (sending || text.value || images.length) {
+          showStatus(tr("Сначала освободите поле сообщения"), false);
+          return;
+        }
+        text.value = value;
+        drafts.set(draftKey, value);
+        images = queued?.images || [];
+        keepImages();
+        autosize();
+        row.remove();
+        discardQueued(item.id);
+        if (agent?.unsent_recovery) api('POST', endpoint('/queue/recovered'), { items: [item.id],
+          ...(item.version ? { versions: { [item.id]: item.version } } : {}) }).catch(() => {});
+      };
+      restore.addEventListener('click', recover);
+      recovery.append(row);
+      if (items.length === 1 && !item.uncertain && !text.value && !images.length && !sending) recover();
     }
-    if (text.value) drafts.set(draftKey, text.value);
-    keepImages();
-    autosize();
-    showStatus(tr("Очередь не выполнена — уточнения возвращены в поле"), false);
-    if (agent?.unsent_recovery) api('POST', endpoint('/queue/recovered'), { items: items.map((item) => item.id) })
-      .catch(() => {});
+    showStatus(tr("Очередь не выполнена. Проверьте восстановленные сообщения"), false);
   }
 
   function finish(data) {
@@ -1402,6 +1439,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     context.turnDone(data);
     metrics.report({ ...turnUsage(data), elapsed: data.turn_ms ?? data.token_elapsed_ms });
     recoverUnsent(data);
+    reconcileQueued([]);
     if (data.not_started) restoreInput();
     else acknowledgeInput();
     if (data.code === 'writer_active' && engine === 'deepseek') {
@@ -1473,6 +1511,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         context.turnStarted();
         return false;
       case 'idle':
+        reconcileQueued([]);
         foreign = false;
         queue.clear();
         setRunning(false);
@@ -1517,7 +1556,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         sources.update();
         for (const item of Array.isArray(data.followups) ? data.followups : []) showFollowup(item);
         if (agent?.queue_edit) {
-          queue.update(data.queue || [], data.queue_paused === true);
+          reconcileQueued(data.queue || []);
+          queue.update(data.queue || [], data.queue_paused === true, data.remaining);
           publishQueue(data.queue_paused === true && !!data.queue?.length);
         }
         updateControls();
@@ -1531,17 +1571,17 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         return false;
       case 'followup_sent':
         sentFollowups.add(data.id);
-        queuedInputs.get(draftKey)?.delete(data.id);
+        discardQueued(data.id);
         queue.remove(data.id);
         return false;
       case 'followup_removed':
         followups.get(data.id)?.remove();
         followups.delete(data.id);
-        queuedInputs.get(draftKey)?.delete(data.id);
+        discardQueued(data.id);
         queue.remove(data.id);
         return false;
       case 'queue':
-        queue.update(data.items, data.paused === true);
+        queue.update(data.items, data.paused === true, data.remaining);
         publishQueue(data.paused === true && !!data.items?.length);
         updateControls();
         for (const item of data.items || []) {

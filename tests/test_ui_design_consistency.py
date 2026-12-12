@@ -170,7 +170,7 @@ def test_project_heading_at_large_font(engine, live, studio, lang, caption):
           const caption = node.getBoundingClientRect();
           const toggle = document.querySelector('#chats-toggle').getBoundingClientRect();
           const refresh = document.querySelector('.refresh-toggle').getBoundingClientRect();
-          return caption.width > 20 && caption.right <= refresh.left && caption.left >= toggle.right
+          return caption.width > 20 && (caption.top >= refresh.bottom || caption.right <= refresh.left) && caption.left >= toggle.right
             && Math.abs(caption.top + caption.height / 2 - toggle.top - toggle.height / 2) < 2
             && getComputedStyle(node).textOverflow === 'ellipsis'
             && document.documentElement.scrollWidth <= innerWidth;

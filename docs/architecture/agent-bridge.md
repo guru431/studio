@@ -127,7 +127,7 @@ OpenCode проверяет объявленные ACP-возможности т
 `mcpCapabilities.http`), SSE отклоняет `mcp.validate`.
 `mcp_get` и `mcp_save` доступны только открытой сессии владельца компьютера;
 участнику совместного проекта настройки и ключи не выдаются. Серверные маршруты —
-GET/PUT `/api/code/agents/{aid}/projects/{pid}/mcp?engine=claude|codex|opencode|deepseek`.
+GET/PUT `/api/code/agents/{aid}/projects/{pid}/mcp?engine=claude|codex|opencode|deepseek|antigravity|pi`.
 
 Файлы настроек — под DPAPI в каталоге моста, отдельно для настоящего пути проекта
 и движка. Проектные файлы и глобальные настройки CLI не меняются. Изменения вступают
@@ -215,6 +215,7 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
 | 0.56.0 | `software_versions` и `software_update` поддерживают Antigravity и Pi. IDE отмечена как отдельная установка Antigravity. Штатное обновление CLI и Pi использует выбранную установку. | §21 |
 | 0.57.0 | `hello.antigravity_usage` и просьба `usage` с `engine: antigravity` передают остатки и сроки сброса по группам моделей из `agy usage --json`. Лимиты доступны владельцу с открытой PIN-сессией. | §9 |
 | 0.58.0 | `hello.antigravity.features` и `hello.pi.features` объявляют права, MCP, ветвление и управление сессией, которыми располагает данный мост. Дополнительные поля чата Antigravity передаются штатному ACP. Pi передаёт команды, контекст, токены и интерактивные запросы расширений. | §2.2, §4, §25 |
+| 0.59.0 | Приостановленная очередь сообщает остаток ожидания, восстановление подтверждает версию текста. Команда `check-chats` проверяет перенос локально. | §4 |
 
 ### `hello` по платформам
 
@@ -245,7 +246,7 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
   Сервер принимает `hello.limits` только целыми `1 <= images <= attachments <= 100` и режет до
   `bridge.LIMITS_MAX`; моста без поля — `bridge.LEGACY_LIMITS`.
 - **Время хода** — `turns.Runner` меряет своими часами `monotonic` (параметр, в тестах — подставной): начало —
-  `Runner.start`, конец — `Runner._time` в начале `_finish`, для всех четырёх помощников. Ход, не дошедший до
+  `Runner.start`, конец — `Runner._time` в начале `_finish`, для всех шести помощников. Ход, не дошедший до
   помощника, не считается. `store.Choices.add_turn` под замком пишет в `choices.json` `turn_ms` и сумму
   `session_ms` чата (только числа); `Agent._op_state` отдаёт их, если целые и неотрицательные.
 - **Модель ответа** — `sessions.normalize` (Claude Code: последняя запись ответа с моделью вида `limits.MODEL_ID`,
@@ -255,7 +256,7 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
 
 - **Самопроверка** — `selfcheck.run`: окно моста («Подключение» → кнопка «Самопроверка» в строке состояния, пункты — под ней; через
   `Controller.self_check`) и «Сведения» компьютера в Студии (`GET /api/code/agents/{aid}/self-check`). Пункты: git
-  (`git --version`), четыре помощника (каталог моделей последней проверки и признак входа `selfcheck.login` — файл или
+  (`git --version`), установленные помощники (каталог моделей последней проверки и признак входа `selfcheck.login` — файл или
   переменная входа, без сети; Keychain macOS и ключи провайдеров OpenCode/DSH — `unknown`), чтение папок проектов,
   запись в каталог моста (пробный файл создаётся и удаляется: `os.access` на Windows не видит ACL), канал, удалённый
   рабочий стол (выключатель, на macOS — preflight разрешений), свободное место (меньше `limits.LOW_DISK` —

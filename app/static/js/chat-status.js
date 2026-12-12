@@ -213,7 +213,7 @@ export function chatStatus(host, { ring, job, last, history = () => [], local, m
         toolsButton.setAttribute('aria-label', label);
         toolsButton.title = label;
       }
-      toolsButton.hidden = !hasDialog;
+      toolsButton.hidden = !hasDialog || steps.length === 0;
       if (!hasDialog) toolsPopup.close();
       else if (toolsPopup.isOpen()) paintSteps();
       if (hasDialog) paintSources();

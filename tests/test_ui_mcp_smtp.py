@@ -166,7 +166,7 @@ def test_mcp_uses_the_existing_voice_audio_and_scan_inputs(browser, live, monkey
         ('wait', "document.querySelector('.sp-item[data-state=done]')"),
         add_voice(), ('eval', 'resetChoices', "location.hash='#/settings/chat'"),
         ('wait', "document.querySelector('#mcp-add')"), ('eval', 'clone', "location.hash='#/speech'"),
-        ('wait', "document.querySelector('#chip-mcp-model')?.offsetWidth > 0 && document.querySelector('#chip-voice option')"),
+        ('wait', "document.querySelector('#chip-mcp-model option[value=f5-tts]') && document.querySelector('#chip-voice option')"),
         set_value('#chip-mcp-model', 'f5-tts'), ('type', '#speech-text', 'Проверка голоса'), ('click', '#speech-go'),
         ('wait', "[...document.querySelectorAll('.sp-feed-card')].some(card => card.textContent.includes('Проверка голоса') && card.querySelector('[data-state=done]'))"),
         ('eval', 'transcribe', "location.hash='#/transcribe'"), ('wait', "document.querySelector('#transcribe-upload')?.offsetWidth > 0"),
@@ -281,7 +281,7 @@ def test_unreachable_mcp_server_is_named_in_the_chat_answer_and_in_sections(brow
         result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), add_gateway(), add_down,
             ('eval', 'nav', "location.hash='#/settings'"), ('wait', "document.querySelector('.settings-nav')"),
             *open_new_chat(), ('wait', "document.querySelector('#model-chip').textContent.includes('local-gemma-abl')"),
-            ('wait', f"{toggle} && !{toggle}.hidden"), ('click', '#mcp-toggle'),
+            ('wait', f"{toggle} && !{toggle}.hidden"), ("eval", "settings", "document.querySelector('.response-options[aria-expanded=false]')?.click(); true"), ('click', '#mcp-toggle'),
             # недоступный сервер окно показывает с его словами, включить его всё равно можно
             ('wait', "document.querySelector('#chat-mcp-dialog .chat-mcp-error')"
                      " && !document.querySelector('#chat-mcp-save').disabled"),
@@ -331,12 +331,12 @@ def test_mcp_and_smtp_settings_forms_save_without_showing_password(browser, live
         ('eval', 'nav', "location.hash='#/settings/smtp'"), ('wait', "document.querySelector('#smtp-save')?.disabled === false"),
         set_value('#smtp-host', 'smtp.example.com'), set_value('#smtp-port', '465'), set_value('#smtp-tls', 'ssl'),
         set_value('#smtp-username', 'studio'), set_value('#smtp-password', 'private-smtp-password'),
-        set_value('#smtp-sender', 'studio@example.com'), ('click', '#smtp-save'),
+        set_value('#smtp-sender', 'studio@example.com'), set_value('#smtp-admin-password', 'password-123'), ('click', '#smtp-save'),
         ('wait', "document.querySelector('#smtp-status')?.textContent === 'Настройки SMTP сохранены'"),
         ('eval', 'passwordCleared', "document.querySelector('#smtp-password').value === ''"),
         ('eval', 'plainLabel', "document.querySelector('#smtp-tls option[value=plain]')?.textContent"),
         set_value('#smtp-tls', 'plain'), set_value('#smtp-port', '25'), set_value('#smtp-username', ''),
-        ('click', '#smtp-clear-password'), ('click', '#smtp-save'),
+        ('click', '#smtp-clear-password'), set_value('#smtp-admin-password', 'password-123'), ('click', '#smtp-save'),
         ('wait', "document.querySelector('#smtp-status')?.textContent === 'Настройки SMTP сохранены'"
                  " && !document.querySelector('#smtp-clear-password').checked"),
         ('eval', 'plain', "[document.querySelector('#smtp-tls').value, document.querySelector('#smtp-port').value]"),
@@ -396,7 +396,7 @@ def test_agent_mcp_fields_save_to_selected_project(browser, live):
 
 def test_chat_mcp_selection_is_saved_for_the_current_dialog(browser, live):
     import auth
-    from fakes import TOKEN
+    from fakes import GATEWAY_URL, TOKEN
     login = 'mcp-chat-selection'; live.add_user(login)
     with httpx.Client(base_url=live.url, headers={'Origin':live.url}) as client:
         assert client.post('/login', data={'login':login,'password':'password-123'}).status_code == 303
@@ -405,8 +405,9 @@ def test_chat_mcp_selection_is_saved_for_the_current_dialog(browser, live):
             cookie.secure = False
         client.headers[auth.CSRF_HEADER] = client.get('/api/me').json()['csrf']
         connection = client.post('/api/connections', json={'name':'Model','kind':'srvllm',
-            'base_url':'http://10.77.1.15:4000','token':TOKEN,'sections':['chat']})
+            'base_url':GATEWAY_URL,'token':TOKEN,'sections':['chat']})
         assert connection.status_code == 201, connection.text
+        assert client.post(f"/api/test/gateway/{connection.json()['id']}").status_code == 204
         # окно диалога читает каталог: мок MCP прошлых тестов на /mcp требует свой ключ
         server = client.post('/api/mcp', json={'name':'Tools','url':URL,'token':MCP_TOKEN})
         sid = server.json()['id']
@@ -417,6 +418,7 @@ def test_chat_mcp_selection_is_saved_for_the_current_dialog(browser, live):
         shared = client.get(f'/api/chats/{cid}').json()['chat']['mcp_ids']
         result = browser.drive(live.url + '/', [*signin(login), ('wait', READY),
             ('eval','nav',f"location.hash='#/chat/{cid}'"), ('wait', "document.querySelector('#mcp-toggle')?.hidden === false"),
+            ('click', '.response-options'),
             ('click','#mcp-toggle'), ('wait', f"document.querySelector('#chat-mcp-dialog')?.open && document.querySelector('#chat-mcp-{sid}')"
                                               " && !document.querySelector('#chat-mcp-save').disabled"),
             ('click',f'#chat-mcp-{sid}'), ('click','#chat-mcp-save'),

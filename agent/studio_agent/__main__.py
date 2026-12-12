@@ -194,7 +194,10 @@ def _transfer(h, cmd: str, path: str) -> int:
         except transfer.CatalogError:
             print(tr("Локальный каталог чатов повреждён или недоступен. Архив не записан."))
             return 1
-        except OSError:
+        except transfer.TransferError as error:
+            print(tr("Архив не прошёл проверку: {0}", str(error)))
+            return 1
+        except (OSError, zipfile.BadZipFile):
             print(tr("Архив переноса не записан."))
             return 1
         print(tr("Сохранено файлов: {0}. Ключа и PIN в архиве нет. На новом компьютере: import-chats.", count))
@@ -206,7 +209,12 @@ def _transfer(h, cmd: str, path: str) -> int:
         print(tr("Мост запущен — выйдите из него и повторите импорт."))
         return 1
     try:
-        added = transfer.import_(h, Path(path))
+        report = {}
+        added = transfer.import_(h, Path(path), preview=cmd == "check-chats", report=report)
+        for engine, stats in report.items():
+            print(engine, " ".join(f"{key}={value}" for key, value in stats.items()))
+        if cmd == "check-chats":
+            return 0
     except transfer.CatalogError:
         print(tr("Локальный каталог чатов повреждён или недоступен. Импорт остановлен."))
         return 1
@@ -230,6 +238,7 @@ def main(argv: list[str]) -> int:
     sub.add_parser("reset-pin", help=tr("снять блок PIN"))
     sub.add_parser("status", help=tr("настройки (без ключа)"))
     for cmd, words in (("export-chats", "соответствия чатов и выбор моделей — в архив для нового компьютера"),
+                       ("check-chats", "проверить перенос без записи"),
                        ("import-chats", "соответствия чатов и выбор моделей — из архива прежнего компьютера")):
         sub.add_parser(cmd, help=tr(words)).add_argument("archive", help=tr("файл архива ZIP"))
     if host.LINUX:
@@ -238,7 +247,7 @@ def main(argv: list[str]) -> int:
         sub.add_parser("_service", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     h = store.home()
-    if args.cmd in ("export-chats", "import-chats"):
+    if args.cmd in ("export-chats", "import-chats", "check-chats"):
         return _transfer(h, args.cmd, args.archive)
     if host.LINUX:
         from . import linux_menu

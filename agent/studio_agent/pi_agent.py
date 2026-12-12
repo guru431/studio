@@ -72,6 +72,20 @@ def session_path(directory, target):
     return path
 
 
+def session_available(home, project, target):
+    if not isinstance(target, str):
+        return False
+    folder = native_directory(project) if target.startswith("native:") else home / "pi" / "sessions" / session_key(project)
+    try:
+        return read_overview(session_path(folder, target.removeprefix("native:")), project) is not None
+    except (OSError, Refused):
+        return False
+
+
+def session_key(project):
+    return hashlib.sha256(os.fsencode(os.path.normcase(Path(project).resolve()))).hexdigest()[:32]
+
+
 def read_overview(path, project):
     try:
         with path.open("rb") as stream:
@@ -88,12 +102,7 @@ def read_overview(path, project):
                 if row.get("type") == "message" and message.get("role") == "user":
                     title = "".join(acp.text_of(block) for block in content_blocks(message.get("content")))[:200]
                     break
-            end = stream.seek(0, os.SEEK_END)
-            if end > 64 * 1024:
-                stream.seek(end - 64 * 1024)
-                stream.readline()
-            else:
-                stream.seek(0)
+            stream.seek(0)
             for line in stream:
                 if b'"session_info"' not in line or not line.endswith(b"\n"):
                     continue
@@ -145,13 +154,20 @@ class Client(acp.Client):
     async def connect(self):
         await self._start()
 
-    async def call(self, method, **params):
+    async def call(self, method, *, delivered=None, **params):
         self.seq += 1
         key = str(self.seq)
         future = asyncio.get_running_loop().create_future()
         self.pending[key], self.methods[key] = future, method
         try:
-            await self._write({"type": method, "id": key, **params})
+            try:
+                await self._write({"type": method, "id": key, **params})
+            except BaseException as error:
+                if delivered is not None and not delivered.done():
+                    delivered.set_result("unknown" if getattr(error, "written", False) else "failed")
+                raise
+            if delivered is not None and not delivered.done():
+                delivered.set_result("sent")
             return await asyncio.wait_for(future, acp.RPC_SEC)
         finally:
             self.pending.pop(key, None)
@@ -230,7 +246,7 @@ class Client(acp.Client):
             raise Refused("outside")
         return path.name, result.get("text") or ""
 
-    async def request(self, method, params, *, timeout=None):
+    async def request(self, method, params, *, timeout=None, delivered=None):
         if method == "session/set_config_option":
             if params["configId"] == "model":
                 provider, _, model = params["value"].partition("/")
@@ -245,7 +261,8 @@ class Client(acp.Client):
         self.finished = asyncio.get_running_loop().create_future()
         try:
             prompt = params["prompt"]
-            response = await self.call("prompt", message="\n".join(acp.text_of(b) for b in prompt if b["type"] == "text"),
+            delivery = {"delivered": delivered} if delivered is not None else {}
+            response = await self.call("prompt", **delivery, message="\n".join(acp.text_of(b) for b in prompt if b["type"] == "text"),
                                        images=[b for b in prompt if b["type"] == "image"])
             if response.get("disposition") == "handled":
                 return {"stopReason": "end_turn"}
@@ -379,8 +396,7 @@ class PiRunner(acp.AcpRunner):
         return self.unavailable
 
     def _directory(self, project):
-        key = hashlib.sha256(os.fsencode(os.path.normcase(Path(project).resolve()))).hexdigest()[:32]
-        directory = self.session_root / key
+        directory = self.session_root / session_key(project)
         if directory.resolve() != directory:
             raise Refused("outside")
         return directory
@@ -443,7 +459,7 @@ class PiRunner(acp.AcpRunner):
     def _overviews(self, project):
         rows = []
         for folder, prefix in ((self._directory(project), ""), (native_directory(project), "native:")):
-            for path in cli_paths.matches(folder, "*.jsonl")[:limits.CHATS_MAX + 1]:
+            for path in cli_paths.matches(folder, "*.jsonl"):
                 if path.resolve() == path and SESSION_FILE.fullmatch(path.name) and (row := read_overview(path, project)):
                     rows.append({**row, "sessionId": prefix + row["sessionId"],
                                  "createdAt": acp.timestamp(row["createdAt"])})
@@ -474,7 +490,7 @@ class PiRunner(acp.AcpRunner):
 
     async def _history_items(self, project, target, row, *, image_blocks=None):
         if row is None and await self._row(project, target) is None:
-            return []
+            raise Refused("not_found", "Сессия Pi недоступна — проверьте файл и cwd в заголовке")
         rpc = await self._connect(project)
         try:
             await rpc.load(target)

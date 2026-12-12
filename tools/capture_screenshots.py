@@ -162,7 +162,7 @@ def demo_media_job(page, base_url: str) -> None:
     page.route(lambda url: url in responses, lambda route: route.fulfill(json=responses[route.request.url]))
 
 
-def capture(output: Path) -> None:
+def capture(output: Path, *, compare=None) -> None:
     executable = find_browser()
     if not executable:
         raise RuntimeError("Install Edge or Chromium before capturing screenshots.")
@@ -190,6 +190,8 @@ def capture(output: Path) -> None:
             <p><b>First release</b> — {first_release}</p></html>""")
         seed(live, doc.screenshot())
         doc.close()
+        if compare:
+            return compare(browser, live)
         aid, bridge = code_online(live, "owner", demo_machine(), name="Demo PC")
         stack.callback(bridge.stop)
         manifest = []

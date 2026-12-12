@@ -100,6 +100,13 @@ async def test_only_sender_can_recover_unsent_text_until_acknowledged(agent):
     assert await ask("watch", 1) == await ask("watch", 1) == expected
     await ask("unsent_ack", 1, items=[message["id"]])
     assert await ask("watch", 1) == {"running": False}
+    edited = dict(message, version=2, input_text="changed", uncertain=True)
+    agent.emit({"t": "ev", "project": pid, "chat": CHAT, "e": {"k": "done", "status": "done", "unsent": [edited]}})
+    await ask("unsent_ack", 1, items=[message["id"]], versions={message["id"]: 1})
+    [restored] = (await ask("watch", 1))["unsent"]
+    assert restored["input_text"] == "changed" and restored["version"] == 2 and restored["uncertain"]
+    await ask("unsent_ack", 1, items=[message["id"]], versions={message["id"]: 2})
+    assert await ask("watch", 1) == {"running": False}
 
 
 @pytest.mark.parametrize("engine", ["codex", "opencode"])
@@ -851,7 +858,8 @@ async def test_chats_include_deepseek_rows(agent, root, monkeypatch):
     # Поиск по чатам видит и DSH.
     monkeypatch.setattr(sessions, "chats", lambda *args: [])
     assert (await agent.handle(req("chat_search", project=pid, query="x")))[0]["ok"]
-    backend.chats.assert_awaited_once_with(root / "demo")
+    assert backend.chat_listing.await_count == 2
+    backend.chat_listing.assert_awaited_with(root / "demo")
 
 
 async def test_models_refresh_for_deepseek_without_new_channel(agent):

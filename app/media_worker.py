@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import time
+import hashlib
 from pathlib import Path
 
 import media_spool as spool
@@ -221,20 +222,9 @@ class DiskBudgetExceeded(OSError):
 
 def seed_output(path, job):
     """Reuse the most recent successful snapshot of the owner's named destination."""
-    if not job.get("destination") or (job.get("edit") or {}).get("dry_run"):
+    old = spool.snapshot(path.parent, job, path)
+    if old is None:
         return
-    candidates = []
-    for other in spool.jobs(path.parent):
-        if other == path or spool.status(other).get("state") != "done":
-            continue
-        prior = spool.read(other / "job.json", {})
-        if (prior.get("edit") or {}).get("dry_run"):
-            continue
-        if all(prior.get(key) == job.get(key) for key in ("owner", "kind", "destination")):
-            candidates.append((prior["created"], other))
-    if not candidates:
-        return
-    old = max(candidates)[1]
     pending = spool.OUTPUT_MAX
     for file in spool.files(old / "output"):
         if not file.resolve().is_relative_to(old / "output"):
@@ -251,6 +241,14 @@ def seed_output(path, job):
             target.write_bytes(file.read_bytes().replace(os.fsencode(old) + b"/", os.fsencode(path) + b"/"))
         else:
             shutil.copyfile(file, target)
+
+
+def fingerprints(path, outputs):
+    result = {}
+    for file in outputs:
+        with file.open("rb") as stream:
+            result[file.relative_to(path / "output").as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return result
 
 
 class Job:
@@ -360,9 +358,11 @@ class Job:
                "NODE_USE_ENV_PROXY": "1", "DENO_DIR": str(home / "deno")}
         reason = ""
         failed = False
+        before = {}
         try:
             kind = self.data["kind"]
             await asyncio.to_thread(seed_output, path, self.data)
+            before = await asyncio.to_thread(lambda: fingerprints(path, output_paths(path)))
             if kind == "download":
                 commands, extra = download_plan(path, self.data["download"], proxy)
             elif kind.endswith("edit"):
@@ -400,11 +400,17 @@ class Job:
             shutil.rmtree(path / "output")
             outputs, reason = [], "size"
         files = [file.relative_to(path / "output").as_posix() for file in outputs]
+        after = await asyncio.to_thread(fingerprints, path, outputs) if before else {}
+        spool.write(path / "changes.json", [
+            "new" if name not in before else "inherited" if before[name] == after[name] else "changed"
+            for name in files])
         spool.write(path / "files.json", files)
         terminal = "cancelled" if reason == "cancelled" else "failed" if failed or reason else "done"
         if terminal == "done":
-            self.status.update(progress=100, file_progress=100)
-        self.status.update(state=terminal, reason=reason, file_count=len(files), archive=len(files) > 1,
+            previous = spool.snapshot(path.parent, self.data, path)
+            stamp = spool.status(previous).get("published", 0) if previous else 0
+            self.status.update(progress=100, file_progress=100, published=max(time.time_ns(), stamp + 1))
+        self.status.update(state=terminal, finished=time.time(), reason=reason, file_count=len(files), archive=len(files) > 1,
                            files=files[:100])
         self.save()
 

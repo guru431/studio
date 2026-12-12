@@ -308,8 +308,8 @@ function buildRail() {
       : el('span', { class: 'tab-icon' }, svgIcon(id),
         el('span', { class: 'tab-count section-running-count', 'aria-hidden': 'true', hidden: '' }));
     const first = sections[0].id;
-    const digit = [...SHORTCUTS].find(([, section]) => section === first)?.[0];
-    const keys = digit === undefined ? '' : `${HOTKEY}${digit}`;
+    const keys = [...SHORTCUTS].filter(([, section]) => sections.some(s => s.id === section))
+      .map(([digit]) => HOTKEY + digit).join(' ');
     const tab = el('a', { class: 'tab', href: `#/${first}`,
       'data-section': id, 'aria-label': name, title: name,
       ...(keys ? { 'aria-keyshortcuts': keys, title: `${name} · ${keys}` } : {}) },

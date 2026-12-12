@@ -23,11 +23,6 @@ class OpenCodeRunner(AcpRunner):
     NAMESPACE = NAMESPACE
     FAILED, UNAVAILABLE = FAILED, UNAVAILABLE
 
-    def start(self, project, pid, chat, text, model, effort, *, agent_mode=None, additional_directories=None, **kwargs):
-        result = super().start(project, pid, chat, text, model, effort, **kwargs)
-        self._turns[chat].opencode_options = {'agent_mode': agent_mode, 'additional_directories': additional_directories}
-        return result
-
     def __init__(self, emit, *, home, choices=None, find_cli=None, factory=opencode_rpc.Client):
         super().__init__(emit, home=home, choices=choices, find_cli=find_cli or opencode_rpc.find_cli, factory=factory)
         self.find_opencode = self.find_acp

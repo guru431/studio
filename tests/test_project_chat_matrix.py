@@ -649,3 +649,22 @@ def test_stock_handover_requires_the_actual_decision_and_total():
     assert {"reserve_site", "total"} <= set(check_file(case, "handover.md", wrong.encode()))
     correct = f"ticket={case.ticket}\ntotal={case.total}\nreserve_site=S\n"
     assert check_file(case, "handover.md", correct.encode()) == []
+
+
+def test_overview_marks_unverified_corpora_and_displays_actual_window(tmp_path):
+    import json
+    from tools import project_chat_overview
+
+    runs = []
+    for i in range(2):
+        run = tmp_path / f"case-{i}"
+        run.mkdir()
+        record = {"completed": True, "passed": True, "case": "sample", "model": "demo", "seed": 1 + i,
+                  "observed_window": 12345, "oracle_version": 2}
+        if i:
+            record["corpus_digest"] = "a" * 64
+        (run / "result.json").write_text(json.dumps(record), encoding="utf-8")
+        runs.append(run)
+    project_chat_overview.render(runs, tmp_path)
+    html = (tmp_path / "index.html").read_text(encoding="utf-8")
+    assert "Несопоставимые" in html and "corpus digest missing" in html and "12345" in html

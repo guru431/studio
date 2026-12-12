@@ -80,7 +80,9 @@ _ENCRYPTED_COLUMNS = (
     ("project_memory", "память проектов", (("chat_project_memory", "text_enc", "length(text_enc) > 0"),)),
     ("mirrors", "сведения о зеркалах", (("project_mirrors", "location"), ("project_mirrors", "baseline"),
                                       ("mirror_copies", "location"), ("mirror_copies", "held"),
-                                      ("mirror_groups", "exclude"), ("mirror_pairs", "state_a"), ("mirror_pairs", "state_b"))),
+                                      ("mirror_copies", "file_revisions"),
+                                      ("mirror_groups", "exclude", "exclude IS NOT NULL AND exclude_patterns IS NULL"),
+                                      ("mirror_groups", "exclude_patterns"), ("mirror_pairs", "state_a"), ("mirror_pairs", "state_b"))),
     ("cleaner", "токены Cleaner", (("cleaner_contexts", "token_enc"), ("cleaner_deletions", "token_enc"),
                                   ("cleaner_manual_access", "token_enc"))),
     ("cleaner_gateway", "настройки шлюза Cleaner", (("settings", "value", "key = 'cleaner_gateway'"),)),
@@ -625,7 +627,13 @@ def check_summary(out: dict, *, notified: bool) -> dict:
     проверки и время копии (None — копии нет). notified — о провале уже знают (проверка из панели);
     пропуск (`skipped`) — не провал, уведомлять не о чем."""
     skipped = bool(out.get("skipped"))
-    return {"ok": bool(out["ok"]), "skipped": skipped, "problems": len(out["problems"]), "at": clock.NOW(),
+    details = {}
+    if "files" in out:
+        details["database_ok"] = bool(out.get("schema_to") and not out.get("foreign_key_violations")
+                                       and out.get("users") and not any(out.get(k, {}).get("failed")
+                                                                        for k, _, _ in ENCRYPTED_BACKUP_FIELDS))
+        details["files"] = {key: out["files"][key] for key in ("state", "checked", "total", "missing", "mismatched")}
+    return {**details, "ok": bool(out["ok"]), "skipped": skipped, "problems": len(out["problems"]), "at": clock.NOW(),
             "backup_at": out.get("at"), "notified": bool(out["ok"] or skipped or notified)}
 
 

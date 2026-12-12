@@ -3,7 +3,7 @@ import { tr } from './i18n.js';
  * Сохранённые отдельные разделы переносятся в их группы. */
 import { el } from './ui.js';
 import { icon } from './icons.js';
-import { NAVIGATION, navigationId } from './sections-meta.js';
+import { AUDIO_TASKS, NAVIGATION, navigationId } from './sections-meta.js';
 
 const DEFAULT = ['chat', 'generation', 'code'];
 
@@ -97,6 +97,11 @@ export function setupMobileNavigation(me) {
         el('span', { class: 'section-icon' }, icon(tab.dataset.section),
           el('span', { class: 'section-running-count', 'aria-hidden': 'true', hidden: true })),
         el('span', {}, names.get(tab.dataset.section)));
+      const task = { generation: AUDIO_TASKS.speech, recognition: AUDIO_TASKS.transcribe, media: AUDIO_TASKS.media }[tab.dataset.section];
+      if (task) {
+        link.title = task;
+        link.lastChild.append(el('small', { class: 'muted', 'aria-hidden': 'true' }, task));
+      }
       return link;
     }));
     setActive(active);

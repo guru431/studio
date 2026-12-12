@@ -85,6 +85,7 @@ param(
     [string]$OutDir = (Join-Path (Get-Location) ('studio-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))),
     [Parameter(ParameterSetName = 'Run')][ValidateSet('portrait', 'square', 'landscape')][string]$Size = 'portrait',
     [Parameter(ParameterSetName = 'Run')][switch]$Resume,
+    [Parameter(ParameterSetName = 'Run')][switch]$Plan,
     [Parameter(ParameterSetName = 'Run')][switch]$ResumeExact,
     [Parameter(ParameterSetName = 'Run')][ValidateRange(1, 100)][int]$Count = 1,
     [Parameter(ParameterSetName = 'Run')][Nullable[long]]$Seed = $null,
@@ -146,12 +147,12 @@ if ($MakeLocal) {
 if (($Resume -or $ResumeExact) -and -not $PSBoundParameters.ContainsKey('OutDir')) { throw '-Resume — только с -OutDir прежнего запуска' }
 if (-not $Token) { $Token = $env:STUDIO_GATEWAY_TOKEN }
 if (-not $Token) { $Token = $EmbeddedKey }
-if (-not $Token) {
+if (-not $Token -and -not $Plan) {
     throw 'Нет ключа шлюза. Задайте STUDIO_GATEWAY_TOKEN, -Token или соберите копию через -MakeLocal'
 }
 if (-not $Url) { $Url = $env:STUDIO_GATEWAY_URL }
-if ($Url -notmatch '^https?://[^\s''"`?#]+\z') { throw 'Укажите базу API через -Url или STUDIO_GATEWAY_URL' }
-$Url = $Url.TrimEnd('/')
+if (-not $Plan -and $Url -notmatch '^https?://[^\s''"`?#]+\z') { throw 'Укажите базу API через -Url или STUDIO_GATEWAY_URL' }
+$Url = ([string]$Url).TrimEnd('/')
 # Относительный путь — от текущей папки PowerShell: .NET-вызовы ниже разрешили бы его от каталога процесса
 $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
 Add-Type -AssemblyName System.Net.Http
@@ -299,7 +300,7 @@ function Write-Picture([string]$Stem, [byte[]]$Bytes) {
     }
 }
 
-New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+if (-not $Plan) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
 $manifest = Join-Path $OutDir 'manifest.tsv'
 $manifestEncoding = New-Object System.Text.UTF8Encoding($false)
 $oldHeader = "n`tfile`tseed`tsize`tmodel`tprompt"
@@ -318,7 +319,7 @@ function Invoke-ManifestLock([scriptblock]$Action) {
         & $Action
     } finally { $lock.Dispose() }
 }
-Invoke-ManifestLock {
+if (-not $Plan) { Invoke-ManifestLock {
     $raw = if ([IO.File]::Exists($manifest)) { [IO.File]::ReadAllBytes($manifest) } else { @() }
     $bom = if ($raw.Length -ge 3 -and $raw[0] -eq 239 -and $raw[1] -eq 187 -and $raw[2] -eq 191) { 3 } else { 0 }
     $end = $bom + $oldHeader.Length
@@ -349,7 +350,7 @@ Invoke-ManifestLock {
     if ($raw.Length -gt $bom -and $raw[-1] -notin 10, 13 -and -not ($oldFormat -and $raw.Length -eq $end)) {
         [IO.File]::AppendAllText($manifest, "`n", $manifestEncoding)
     }
-}
+} }
 
 $hash = [Security.Cryptography.SHA256]::Create()
 function Get-RequestHash([byte[]]$Bytes) {
@@ -368,8 +369,9 @@ function Get-RequestFingerprint([string]$Prompt, [int]$Variant) {
 # Словарь .NET, не @{}: ключи хеш-таблицы PowerShell не различают регистр, а промпты — различают
 $recorded = New-Object 'Collections.Generic.Dictionary[string,int]'
 $legacy = 0
-if ($Resume -or $ResumeExact) {
-    $savedRows = Invoke-ManifestLock { [IO.File]::ReadAllLines($manifest, $manifestEncoding) }
+if (($Resume -or $ResumeExact) -and [IO.File]::Exists($manifest)) {
+    $savedRows = if ($Plan) { [IO.File]::ReadAllLines($manifest, $manifestEncoding) }
+                 else { Invoke-ManifestLock { [IO.File]::ReadAllLines($manifest, $manifestEncoding) } }
     foreach ($row in $savedRows) {
         $c = $row.Split("`t")
         if ($c.Count -lt 6 -or $c[0] -cnotmatch '^[0-9]+-[0-9]+$') { continue }
@@ -400,10 +402,15 @@ for ($p = 0; $p -lt $prompts.Count; $p++) {
         $have = 0
         if ($recorded.TryGetValue($key, [ref]$have) -and $have -gt 0) { $recorded[$key] = $have - 1; $skipped++ }
         else { $variants += $k }
+        if ($Plan) {
+            $reason = if ($have -gt 0) { 'пропустить — есть результат' } else { 'создать — нет совпадения' }
+            Write-Host "$($p+1)-$($k+1): $reason"
+        }
     }
     if ($variants.Count) { $todo += [pscustomobject]@{ P = $p; Variants = $variants } }
 }
 
+if ($Plan) { return }
 $total = 0
 foreach ($item in $todo) { $total += $item.Variants.Count }
 $done = 0

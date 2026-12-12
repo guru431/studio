@@ -14,7 +14,7 @@ function viewer(host, item, name) {
 }
 
 /** Окно со списком файлов диалога `chatId`. */
-export async function filesDialog(host, chatId, counted, openMedia) {
+export async function filesDialog(host, chatId, counted, openMedia, focusMedia = null) {
   const title = el('span', {}, tr("Файлы диалога"));
   const list = el('ul', { class: 'chat-file-list' });
   const changes = el('section', { class: 'code-changed-body' });
@@ -113,12 +113,17 @@ export async function filesDialog(host, chatId, counted, openMedia) {
       ? el('button', { type: 'button', class: 'btn btn-sm chat-file-open' }, tr("Открыть"))
       : el('a', { class: 'btn btn-sm chat-file-open', href: item.url, download: name, rel: 'noopener' }, tr("Скачать"));
     if (open.tagName === 'BUTTON') open.addEventListener('click', () => viewer(host, item, name));
-    return el('li', { class: 'chat-file', 'data-kind': item.kind },
+    const selected = focusMedia && item.url.split('?')[0] === '/api/media/' + focusMedia;
+    return el('li', { class: selected ? 'chat-file selected-file' : 'chat-file', 'data-kind': item.kind },
       el('span', { class: 'chat-file-name' }, name),
       el('span', { class: 'muted small chat-file-about' },
         `${(KINDS[item.kind] || KINDS.attachment)()} · ${Number.isFinite(item.size) ? byteSize(item.size) : '—'}`),
       open);
   }));
+  if (focusMedia && dialog.open) {
+    show('files');
+    list.querySelector('.selected-file .chat-file-open')?.focus();
+  }
   await changesRequest;
   return dialog;
 }

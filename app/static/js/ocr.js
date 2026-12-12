@@ -741,18 +741,18 @@ function build(view, ctx) {
     for (const file of files) form.append('file', file, file.name);
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/ocr');
-    holdRefresh(xhr);                // автоматическая перезагрузка загрузку не оборвёт (refresh.js)
     xhr.setRequestHeader('x-studio-csrf', me.csrf);
     const { source, engine: pick } = settings;
     if (source) xhr.setRequestHeader('X-Studio-MCP', encodeURIComponent(JSON.stringify(source)));
     else if (pick) {
       xhr.setRequestHeader('x-studio-connection', String(pick.connection_id));
-      xhr.setRequestHeader('x-studio-model', pick.model);
+      xhr.setRequestHeader('x-studio-model-encoded', encodeURIComponent(pick.model));
     }
     if (range) {
       xhr.setRequestHeader('x-studio-first-page', String(range.first));
       xhr.setRequestHeader('x-studio-last-page', String(range.last));
     }
+    holdRefresh(xhr);
     xhr.upload.addEventListener('progress', (event) => {
       if (event.lengthComputable) progress.textContent = tr("Загружаю · {0}%", Math.round(event.loaded * 100 / event.total));
     });

@@ -205,7 +205,7 @@ export function agentSkills(host, { aid, pid, key, agent, engine, text, chipHost
     },
     quickActions({ available, busy, submit, paint }) {
       const section = el('section', { id: 'code-quick-actions', class: 'code-quick-actions', hidden: true,
-        'aria-label': tr("Быстрые действия") }, el('h2', {}, tr("Быстрые действия")));
+        'aria-label': tr("Запустить навык сразу") }, el('h2', {}, tr("Запустить навык сразу")));
       if (readonly) return section;
       library().then((rows) => {
         for (const row of rows.filter((item) => item.quick)) {

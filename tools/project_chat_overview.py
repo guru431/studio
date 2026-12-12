@@ -9,6 +9,10 @@ from collections import Counter
 from pathlib import Path
 
 
+WORKLOAD = ("case", "version", "seed", "window", "batches", "temperature", "thinking", "max_tokens",
+            "records", "profile", "observed_window", "observed_output_limit", "oracle_version", "scoring_version", "corpus_digest", "archive_digest")
+
+
 def collect(directory):
     source = directory / "matrix.json"
     if source.is_file():
@@ -55,6 +59,11 @@ def collect(directory):
                 row.update(stage=snapshot.get("stage"), seconds=snapshot.get("seconds"))
         if not base.is_relative_to(directory.resolve()):
             raise ValueError("evidence outside run directory")
+        if (base / "result.json").is_file() and (base / "result.json").resolve().is_relative_to(directory.resolve()):
+            result = json.loads((base / "result.json").read_text(encoding="utf-8"))
+            for key in WORKLOAD:
+                if key in result:
+                    row[key] = result[key]
         path = directory / row["report"] if row.get("report") else base / "report.html"
         if not path.resolve().is_relative_to(directory.resolve()):
             raise ValueError("report outside run directory")
@@ -84,6 +93,22 @@ def render(runs, directory):
             cells.append(row)
     if not cells:
         raise ValueError("no runs to compare")
+    workloads = {}
+    for cell in cells:
+        if cell.get("status") not in ("pass", "fail", "limited"):
+            continue
+        key = (cell.get("case"), cell.get("profile"), cell.get("layer"))
+        workloads.setdefault(key, []).append(cell)
+    warnings = []
+    for key, group in workloads.items():
+        if len(group) < 2:
+            continue
+        differences = [field for field in WORKLOAD if any(field in c for c in group)
+                       and any(field not in c or c[field] != group[0].get(field) for c in group)]
+        if not all(c.get("corpus_digest") or c.get("archive_digest") for c in group):
+            differences.append("corpus digest missing")
+        if differences:
+            warnings.append(html.escape(f"{key}: {', '.join(differences)}"))
     labels = (
         "run",
         "server",
@@ -97,6 +122,8 @@ def render(runs, directory):
         "stage",
         "seconds",
         "input_tokens",
+        "oracle_version", "scoring_version", "seed", "batches", "window", "observed_window",
+        "max_tokens", "observed_output_limit", "temperature", "thinking", "corpus_digest", "archive_digest",
     )
     counts = Counter(c["status"] for c in cells)
     stats = " · ".join(f"{html.escape(state)} {count}" for state, count in sorted(counts.items()))
@@ -108,7 +135,8 @@ def render(runs, directory):
         '<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
         "<title>Испытания моделей</title><style>body{font:15px system-ui;margin:1.5em}th,td{padding:.35em .6em;"
         "border:1px solid #bbb;text-align:left}table{border-collapse:collapse}input{font:inherit;margin:0 0 1em}</style>"
-        f"<h1>Испытания моделей</h1><p>Ячейки серий, включая повторы: {len(cells)}. {stats}</p>"
+        f"<h1>Испытания моделей</h1><p>Ячейки серий, включая повторы: {len(cells)}. {stats}</p>",
+        ("<p>Несопоставимые прогоны, не сравнивайте итоги между моделями<br>" + "<br>".join(warnings) + "</p>" if warnings else ""),
         "<table><thead><tr><th>Сервер<th>Транспорт<th>Уровень<th>Запланировано<th>Завершено сценариев"
         "<th>Прошли все проверки<th>Ошибки<th>Прервано<th>Ожидают или выполняются<th>Без доступа<th>Неприменимо</tr></thead><tbody>"
     ]
@@ -181,7 +209,8 @@ def render(runs, directory):
             "Этап",
             "Секунды",
             "Ввод в проверке окна",
-            "Подробности",
+            "Эталон", "Критерий", "Seed", "Пакеты", "Окно", "Фактическое окно", "Лимит ответа",
+            "Фактический лимит", "Температура", "Рассуждение", "Хеш корпуса", "Хеш архива", "Подробности",
         )
     )
     parts.append("</tr></thead><tbody>")

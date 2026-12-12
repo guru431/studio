@@ -52,7 +52,8 @@ class Config:
     name: str = ""
     projects_root: str = ""
     projects_roots: list[str] = dataclasses.field(default_factory=list)
-    projects_legacy_root: str = ""  # исходная папка сохраняет прежние pid, даже после удаления из списка
+    projects_legacy_root: str = ""
+    project_namespaces: dict[str, str] = dataclasses.field(default_factory=dict)
     autostart: bool = True
     login: str = ""  # логин учётки студии: из ответа привязки и `welcome`; только для окна и трея
     theme: str = "auto"  # прежние настройки следуют Windows, явный выбор окна — light или dark
@@ -135,6 +136,8 @@ _KINDS = {"url": lambda v: isinstance(v, str), "name": lambda v: isinstance(v, s
           "projects_root": lambda v: isinstance(v, str), "autostart": lambda v: isinstance(v, bool),
           "projects_roots": lambda v: isinstance(v, list) and all(isinstance(p, str) and p.strip() for p in v),
           "projects_legacy_root": lambda v: isinstance(v, str),
+          "project_namespaces": lambda v: isinstance(v, dict) and all(
+              isinstance(k, str) and isinstance(s, str) for k, s in v.items()),
           "login": lambda v: isinstance(v, str),
           "theme": lambda v: isinstance(v, str) and v in ("auto", "light", "dark"),
           "max_turns": lambda v: type(v) is int and v >= 1,
@@ -161,12 +164,18 @@ class Choices:
         self.path = h / CHOICES
         self._lock = threading.Lock()
 
-    def _load(self) -> dict:
+    def _load(self, *, writing=False) -> dict:
         try:
             raw = json.loads(self.path.read_text("utf-8"))
-        except (OSError, ValueError):
+            if not isinstance(raw, dict):
+                raise ValueError
+            return raw
+        except FileNotFoundError:
             return {}
-        return raw if isinstance(raw, dict) else {}
+        except (OSError, ValueError, RecursionError) as error:
+            if writing:
+                raise OSError("choices unavailable") from error
+            return {}
 
     def get(self, chat: str) -> tuple[str | None, str | None]:
         with self._lock:
@@ -191,7 +200,7 @@ class Choices:
 
     def update(self, chat: str, **values) -> None:
         with self._lock:
-            self._update(self._load(), chat, values)
+            self._update(self._load(writing=True), chat, values)
 
     def put(self, chat: str, model: str | None, effort: str | None) -> None:
         self.update(chat, model=model, effort=effort)
@@ -199,7 +208,7 @@ class Choices:
     def add_turn(self, chat: str, turn_ms: int) -> int:
         """Время хода: `turn_ms` — последний ход, `session_ms` — сумма ходов чата через Studio; возвращает сумму."""
         with self._lock:
-            data = self._load()
+            data = self._load(writing=True)
             item = data.get(chat)
             before = item.get("session_ms") if isinstance(item, dict) else None
             session_ms = (before if type(before) is int and before >= 0 else 0) + turn_ms

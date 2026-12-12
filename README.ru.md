@@ -19,7 +19,7 @@
   <img alt="На своём сервере" src="https://img.shields.io/badge/self--hosted-your_server-c45100">
   <img alt="FastAPI" src="https://img.shields.io/badge/backend-FastAPI-009688">
   <img alt="Устанавливаемая PWA" src="https://img.shields.io/badge/web-installable_PWA-5265a2">
-  <img alt="Claude Code, Codex, OpenCode и DeepSeek Harness" src="https://img.shields.io/badge/agents-Claude_Code_·_Codex_·_OpenCode_·_DeepSeek_Harness-555">
+  <img alt="Claude Code, Codex, OpenCode, DeepSeek Harness, Antigravity и Pi" src="https://img.shields.io/badge/agents-Claude_Code_·_Codex_·_OpenCode_·_DeepSeek_Harness_·_Antigravity_·_Pi-555">
 </p>
 
 ![Рабочее место Студии: проекты, шаги агента, код и управление чатом](docs/screenshots/agents.png)
@@ -129,7 +129,7 @@
 - Ответ идёт потоком; вопрос модели или подтверждение инструмента — карточкой под ответом, с push, если Студия не на экране.
 - В Open WebUI ходит только сервер Студии: пароль не сохраняется, токены сессии остаются на сервере, переписка в Студию не копируется. Адрес сервера администратор добавляет в список разрешённых; самоподписанный сертификат подтверждается по отпечатку. Подробнее — в [руководстве](docs/guide.ru.md#open-webui).
 
-### Агенты: Claude Code, Codex, OpenCode и DeepSeek Harness
+### Агенты: Claude Code, Codex, OpenCode, DeepSeek Harness, Antigravity и Pi
 
 Работайте из браузера или с телефона с помощниками, установленными на ваших компьютерах с Windows, macOS или Linux.
 
@@ -217,7 +217,7 @@
 | Сервер | Linux, Docker Compose и systemd; готовый профиль также использует Apache как HTTPS-прокси |
 | Данные | Локальный диск для SQLite; готовый Docker-профиль ожидает смонтированную CIFS-шару для медиа |
 | Модели | Шлюз srvllm для полного локального сценария медиа/OCR; OpenAI-совместимые API для отдельных поддерживаемых задач |
-| Агенты для кода | Компьютер с Windows, macOS или Linux, мост Студии и хотя бы один установленный Claude Code, Codex или OpenCode CLI с выполненным входом либо DeepSeek Harness |
+| Агенты для кода | Windows, macOS или Linux, мост и хотя бы один настроенный помощник из шести |
 | Дополнительно | Exa для интернета в чате, Web Push или HTTPS-сервер ntfy для уведомлений, Cleaner для очистки данных, Active Directory для доменного входа |
 | Рабочая станция выкладки | Windows с Git Bash, `.venv` проекта и `powershell.exe` для сборки EXE моста, Mac по SSH для сборки PKG |
 
@@ -267,7 +267,7 @@ flowchart LR
     APP --> MODELS["srvllm / разрешённые сервисы моделей"]
     APP <-->|REST + socket.io| OWUI["Серверы Open WebUI"]
     APP <-->|WebSocket| BRIDGE["Мост Windows / macOS / Linux"]
-    BRIDGE --> CLI["Claude Code / Codex / OpenCode / DeepSeek Harness"]
+    BRIDGE --> CLI["Claude Code / Codex / OpenCode / DeepSeek Harness / Antigravity / Pi"]
     BRIDGE --> PROJECTS["Локальные проекты, файлы и Git"]
 ```
 

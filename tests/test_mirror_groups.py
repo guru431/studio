@@ -307,3 +307,19 @@ def test_removing_the_last_other_copy_drops_the_group_and_its_exclusions(studio)
     mg.set_exclusions(g, [".venv"])
     mg.remove(cb)
     assert count("mirror_groups") == count("mirror_copies") == 0
+
+
+def test_excess_paths_fail_before_merging_and_preview_follows_platform(studio):
+    import project_mirrors
+    uid = make_user(studio, "owner")
+    a, b = mg.create_group(uid), mg.create_group(uid)
+    mg.set_exclusions(a, [str(i) for i in range(64)])
+    mg.set_exclusions(b, ["old"])
+    with pytest.raises(OverflowError):
+        mg.merge(a, b)
+    assert mg.exclusions(b) == ["old"] and len(mg.exclusions(a)) == 64
+    files = {"old": V1, "tmp/A.TXT": V1, "nested/tmp/a.txt": V1, ".git/data.txt": V1}
+    check = project_mirrors._preview_exclusions
+    for windows, expected in ((True, 2), (False, 1)):
+        preview = check(files, (["old"], []), ([], ["**/tmp/*.txt", "none"]), windows)
+        assert preview["added"] == expected and preview["returned"] == 1 and preview["unused"] == ["none"]

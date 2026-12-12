@@ -9,6 +9,10 @@ import { tr } from './i18n.js';
  * `eraseRemote: true` — удаление всей истории также ставит внешние диалоги в очередь удаления;
  * `settings: false` — у раздела нет страницы настроек. */
 
+export const AUDIO_TASKS = {
+  speech: tr("Озвучить текст"), transcribe: tr("Расшифровать запись"), media: tr("Извлечь звук из видео"),
+};
+
 export const SECTIONS = [
   { id: 'chat', name: tr("Проекты"), hint: tr("Чтобы писать в чат, выберите модель в настройках раздела «Проекты»") },
   { id: 'photo', name: tr("Фото"), group: 'generation', hint: tr("Чтобы генерировать фото, выберите модель в настройках раздела «Фото»") },

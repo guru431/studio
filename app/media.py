@@ -569,7 +569,7 @@ def _record_orphans(found: "int | None") -> None:
 REMOVING: set[asyncio.Task] = set()
 
 
-async def delete_async(user_id: int, media_id: str) -> None:
+async def delete_async(user_id: int, media_id: str, *, video_attempt: str | None = None) -> None:
     """Строка уходит сразу, её путь — в очередь удаления (одной транзакцией, до всякого await):
     новое задание исходником файл уже не возьмёт (alive), а путь не потеряется. Файлы своей строки —
     в потоке, ответ ждёт их не дольше DELETE_WAIT_SEC; не удалились или не дождались — доудалит
@@ -582,6 +582,12 @@ async def delete_async(user_id: int, media_id: str) -> None:
     rows = [(row["id"], row["rel_path"])]
     state.DB.execute("BEGIN")
     try:
+        if video_attempt is not None:
+            state.DB.execute("DELETE FROM videos WHERE id=? AND user_id=? AND gateway_id IS NULL "
+                             "AND state IN ('queued','in_progress')", (video_attempt, user_id))
+            if referenced(user_id, media_id):
+                state.DB.execute("COMMIT")
+                return
         queue(user_id, rows)
         state.DB.execute("DELETE FROM media WHERE id = ? AND user_id = ?", (media_id, user_id))
         state.DB.execute("COMMIT")
@@ -789,8 +795,8 @@ class ZipWriter:
         return table + _zip_end(len(self.central), self.offset, len(table))
 
 
-def _zip(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo):
-    for _, block in _zip_chunks(entries, zone):
+def _zip(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *, strict=False):
+    for _, block in _zip_chunks(entries, zone, strict=strict):
         yield block
 
 

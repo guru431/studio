@@ -324,9 +324,21 @@ export function projectMirrors(host, trigger, aid, project) {
         autocomplete: 'off', 'aria-label': tr("Исключения зеркала") }, saved.join('\n'));
       const patternsBox = el('textarea', { id: 'code-mirror-patterns', class: 'input', rows: '3', spellcheck: 'false',
         autocomplete: 'off', 'aria-label': tr("Шаблоны исключений группы") }, patterns.join('\n'));
+      const lines = input => input.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+      const results = el('div', { class: 'small muted', role: 'status' });
+      const trial = button(tr("Проверить без сохранения"));
+      box.oninput = patternsBox.oninput = () => results.replaceChildren();
+      trial.onclick = () => work(async () => {
+        const input = { exclude: lines(box), patterns: lines(patternsBox) };
+        const { copies } = await request('PUT', url + '/exclude?preview=true', input);
+        if (JSON.stringify(input) !== JSON.stringify({ exclude: lines(box), patterns: lines(patternsBox) })) return;
+        results.replaceChildren(...copies.map(c => el('p', {}, c.computer + ' · ' + (c.unavailable
+          ? tr("недоступно") : [tr("Новых исключений {0}, вернётся файлов {1}", c.added, c.returned),
+            ...c.examples.map(p => '+ ' + p), ...c.restored.map(p => '− ' + p),
+            c.unused.length ? tr("Без совпадений") + ' · ' + c.unused.join(', ') : ''].filter(Boolean).join(' · ')))));
+      });
       const store = button(tr("Сохранить исключения"));
       store.addEventListener('click', () => work(async () => {
-        const lines = (input) => input.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
         listing = await request('PUT', `${url}/exclude`, { exclude: lines(box), patterns: lines(patternsBox) });
         paintCopies();
         paintExclusions();
@@ -340,7 +352,7 @@ export function projectMirrors(host, trigger, aid, project) {
         ...(listing.exclude_reenter ? [el('p', { class: 'error' }, tr("Исключения недоступны после смены ключа Студии — сохраните их заново."))] : []),
         box, el('label', {}, tr("Шаблоны исключений группы"), patternsBox),
         el('p', { class: 'muted small' }, tr("* и ? работают в пределах имени. Начните с **/ для совпадений на любой глубине.")),
-        store));
+        trial, results, store));
       exclusionsBox.hidden = listing.copy === null;
     }
 

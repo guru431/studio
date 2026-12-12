@@ -609,3 +609,44 @@ def test_step_87_preserves_upload_dates_without_inventing_source_mtime(tmp_path)
                      " VALUES ('docs', 'inbox-1', 1, 'Docs', 'docs', ?)", (T0,))
         db.migrate(conn)
         assert tuple(conn.execute("SELECT created, mtime FROM chat_project_files WHERE id = 'docs'").fetchone()) == (T0, None)
+
+
+def test_owner_erase_returns_editor_file_and_export_has_ancestor(studio):
+    make_user(studio, "share-owner")
+    uid = make_user(studio, "share-editor")
+    c = studio.c
+    signin(studio, "share-owner")
+    pid = project(studio, "Team")
+    url = f"{BASE}/{pid}"
+    folder = c.post(url + "/files/folders", json={"name": "Private label"}).json()["id"]
+    assert c.post(url + "/members", json={"login": "share-editor", "role": "editor"}).status_code == 201
+    signin(studio, "share-editor")
+    headers = {"x-studio-name": "note.txt"}
+    personal = f"{BASE}/inbox-{uid}/files"
+    assert c.post(personal + "/upload", headers=headers, content=b"existing").status_code == 201
+    entry = c.post(url + "/files/upload", headers=headers | {"x-studio-folder": folder}, content=b"shared").json()["id"]
+    with unzip(download(studio)[1]) as archive:
+        tree = json.loads(archive.read(f"projects/{pid}.json"))
+        assert {file["id"] for file in tree["files"]} == {entry, folder}
+        assert "Private label" not in str(tree)
+    signin(studio, "share-owner")
+    assert c.get("/api/history").json()["moved"] == 1
+    assert erase_history(studio).status_code == 200
+    signin(studio, "share-editor")
+    assert c.get(personal + "/content/" + entry).content == b"shared"
+    assert {row["name"] for row in c.get(personal).json()["entries"]} >= {"note.txt", "note (2).txt"}
+
+
+def test_broken_document_is_not_a_complete_empty_index(studio):
+    import chat_project_files
+    add_gateway(studio)
+    url = f"{BASE}/{project(studio, 'Broken')}/files"
+    assert studio.c.post(url + "/upload", headers={"x-studio-name": "bad.pdf"}, content=b"%PDF-error").status_code == 201
+    studio.c.put(url + "/index", json={"enabled": True})
+
+    async def finish(_client):
+        await chat_project_files.INDEXER
+
+    on_http(studio, finish)
+    result = studio.c.post(url + "/search", json={"query": "hello"}).json()
+    assert not result["complete"] and result["index"]["failed"] == 1

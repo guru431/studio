@@ -91,7 +91,7 @@ def test_mirror_dialog_selects_destination_and_shows_diff(browser, live, compute
             ("eval", "row", f"document.querySelector('{COPIES} li').textContent"),
             ("click", f"{PANEL} .project-mirror-exclude summary"),
             ("type", "#code-mirror-exclude", "empty"),
-            ("click", f"{PANEL} .project-mirror-exclude button"),
+            ("click", f"{PANEL} .project-mirror-exclude button:last-of-type"),
             ("wait", f"document.querySelector('{PANEL} .project-mirror-exclude summary')?.textContent === 'Постоянные исключения (1)'"
                      f" && document.querySelector('{state_box}').textContent.includes('Пропущено исключений, ссылок,"
                      " специальных объектов, баз SQLite, недопустимых имён и связанных папок: 1')"),

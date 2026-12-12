@@ -814,7 +814,8 @@ function build(view, ctx) {
   let needsReload = false;
   let failures = 0;
   let historyRead = null;
-  let pendingTurn = null;      // request id and unsent draft: this view's memory only
+  const pendingTurns = new Map();
+  const attachmentDrafts = new Map();
   let pendingAnswer = null;    // { signature, requestId } ответа на паузу: повтор того же ответа — с тем же id
   let editing = null;         // выбранное сообщение и снимок конца диалога
   let droppedNote = '';        // адрес подключения чипа убран из списка администратора — слова для #model-note
@@ -1071,6 +1072,94 @@ function build(view, ctx) {
     });
   });
   fieldTools.prepend(projectAttach);
+  const sources = el('div', { class: 'source-actions', hidden: true }, projectAttach, clip, talkToggle);
+  const addSource = button('+', { class: 'icon-btn add-source', type: 'button', 'aria-expanded': 'false',
+    'aria-label': tr("Добавить вложение") }, () => {
+    sources.hidden = !sources.hidden;
+    addSource.setAttribute('aria-expanded', String(!sources.hidden));
+  });
+  const verify = button(tr("Проверить расчёт"), { type: 'button', class: 'btn btn-sm' }, () => {
+    const source = el('textarea', { class: 'input', rows: 4, maxlength: 32768 });
+    const patches = el('textarea', { class: 'input', rows: 3, maxlength: 32768 });
+    const model = el('input', { class: 'input', placeholder: '{"A":4,"B":15}' });
+    const filter = el('input', { class: 'input', placeholder: 'status=released' });
+    const pick = el('input', { type: 'file', accept: '.jsonl,.csv,.tsv' });
+    const columns = [0, 1, 2].map(() => el('select', { class: 'input' }));
+    const output = el('div', { role: 'status' });
+    const apply = button(tr("Подтвердить поправки"), { hidden: true, class: 'btn btn-accent' }, () => {
+      apply.hidden = true;
+      output.lastChild.hidden = false;
+    });
+    let revision = 0;
+    async function check() {
+      const mine = ++revision;
+      apply.hidden = true;
+      const [key, column, group] = columns.map(c => c.value);
+      try {
+        const where = filter.value ? { [filter.value.split('=')[0]]: filter.value.split('=').slice(1).join('=') } : {};
+        const result = await api('POST', '/api/chats/check-table', { source: source.value, corrections: patches.value,
+          key, column, group, where, model: model.value.trim() });
+        if (mine !== revision) return;
+        if (result.columns) {
+          columns.forEach((select, i) => {
+            select.replaceChildren(...result.columns.map(name => el('option', { value: name }, name)));
+            select.selectedIndex = Math.min(i, result.columns.length - 1);
+          });
+          return;
+        }
+        const report = (label, data) => el('pre', {}, label + '\n' + JSON.stringify(data, null, 2));
+        output.replaceChildren(report(tr("Поправки"), result.changes));
+        if (result.duplicates.length || result.unmatched.length) {
+          output.append(report(tr("Дубли"), result.duplicates), report(tr("Без совпадений"), result.unmatched));
+          return;
+        }
+        output.append(el('div', { hidden: true }, report(tr("До поправок"), result.before),
+          report(tr("После поправок"), result.after), result.difference ? report(tr("Разница с ответом модели"), result.difference) : null));
+        apply.hidden = false;
+      } catch (error) { if (mine === revision) output.textContent = words(error); }
+    }
+    const dialog = openDialog(root, { id: 'check-table', title: tr("Проверить расчёт"),
+      body: [pick, field(tr("Исходные строки CSV, TSV или JSONL"), source),
+        button(tr("Прочитать столбцы"), { class: 'btn' }, check),
+        ...[tr("Ключ строки"), tr("Количество"), tr("Группа")].map((label, i) => field(label, columns[i])),
+        field(tr("Фильтр"), filter), field(tr("Замените значения по ключу строки (JSONL)"), patches),
+        field(tr("Суммы модели по группам (JSON)"), model), output],
+      actions: [button(tr("Сверить строки"), { class: 'btn' }, check), apply] });
+    dialog.oninput = event => {
+      revision++;
+      if (event.target === source || event.target === pick) columns.forEach(c => c.replaceChildren());
+      output.replaceChildren();
+      apply.hidden = true;
+    };
+    pick.onchange = async () => {
+      if (!pick.files[0]) return;
+      if (pick.files[0].size > 131072) { output.textContent = tr("Файл слишком большой"); return; }
+      source.value = await pick.files[0].text();
+      await check();
+    };
+  });
+  sources.append(verify);
+  fieldTools.prepend(addSource);
+  inputBox.box.before(sources);
+  const settings = el('div', { class: 'response-settings', hidden: true }, thinkToggle, roles.chip, roles.menu,
+    mcpToggle, sampling.chip, kbs.chip, kbs.panel);
+  const configure = button(tr("Настроить ответ"), { type: 'button', class: 'ctl-chip response-options',
+    'aria-expanded': 'false' }, () => {
+    settings.hidden = !settings.hidden;
+    configure.setAttribute('aria-expanded', String(!settings.hidden));
+  });
+  const updateSettings = () => {
+    const n = [roles.chip, mcpToggle, sampling.chip, kbs.chip, thinkToggle].filter(b =>
+      !b.hidden && (b.classList.contains('on') || b.getAttribute('aria-pressed') === 'true')).length;
+    const label = tr("Настроить ответ");
+    configure.title = label;
+    configure.replaceChildren(el('span', { class: 'option-title' }, label), n ? String(n) : '');
+  };
+  const settingsObserver = new MutationObserver(updateSettings);
+  settingsObserver.observe(settings, { subtree: true, attributes: true, attributeFilter: ['class', 'aria-pressed', 'hidden'] });
+  updateSettings();
+  form.querySelector('.composer-opts').append(configure);
+  inputBox.box.before(settings);
   let suggestKey = null;       // подсказки пустого экрана: { query, items } последнего запроса (items — когда пришли)
   const conversation = el('div', { class: 'project-conversation' }, modelNote, scroller, answering, form);
   const filesPane = el('section', { id: 'chat-project-files', class: 'code-pane code-body chat-project-files-workspace',
@@ -1121,7 +1210,7 @@ function build(view, ctx) {
   // стрелки по своим сообщениям и «Развернуть все шаги» (message-nav.js) — справа у ленты
   const historyBox = el('div', { class: 'chat-history' });
   scroller.replaceWith(historyBox);
-  const nav = messageNav({ scroller, feed, prefix: 'chat', own: '.msg.user', steps: 'details.web-steps, details.think',
+  const nav = messageNav({ scroller, feed, heading: () => chat?.chat.title, prefix: 'chat', own: '.msg.user', steps: 'details.web-steps, details.think',
     expandLabels: [tr("Развернуть все шаги"), tr("Свернуть все шаги")], stuck: () => stick,
     follow: (on) => { stick = on; found = null; } });
   historyBox.append(scroller, nav.node);
@@ -1166,14 +1255,14 @@ function build(view, ctx) {
     paintSidebar();
   }
 
-  function showFiles() {
+  function showFiles(focusMedia = null) {
     if (!chatId || chat?.chat.id !== chatId) return;
     const shown = chat;
     filesDialog(root, chatId, (count) => {
       if (chat !== shown) return;
       chat.file_count = count;
       status.dialog(chat);
-    }, showProjectFiles);
+    }, showProjectFiles, focusMedia);
   }
 
   /* выдвижная панель списка (≤ 760px) */
@@ -1674,13 +1763,16 @@ function build(view, ctx) {
       } else fit.push(f);
     }
     paintMedia();
+    const view = opened;
     if (!fit.length || (state.ask.length && !(await askMediaConsent(state.ask, fit)))) return;
+    if (!alive || view !== opened) return;
     const made = {};
     let saved = 0;
     try {
-      await ensureChat(made);
-      const id = chatId;
+      const id = await ensureChat(made);
+      if (!alive || id !== chatId || opened !== made.view) return;
       for (const t of state.ask) {
+        if (opened !== made.view) return;
         const out = await api('POST', `/api/chats/${id}/mcp-consent`, { server_id: t.id, allow: true });
         if (chatId === id) chat.chat.mcp_file_consent = out.mcp_file_consent;
       }
@@ -1708,7 +1800,7 @@ function build(view, ctx) {
     } catch (err) {
       notice.textContent = words(err);
     }
-    if (made.id && !saved) dropEmpty(made.id);
+    if (made.id && !saved && opened === made.view) dropEmpty(made.id);
   }
 
   /* «Передать» / «Не передавать» файлы диалога серверу MCP: решение — во все блоки согласия ленты и в поле ввода */
@@ -1941,20 +2033,19 @@ function build(view, ctx) {
     }
     const heldSkill = skills.chosen();               // чип навыка — у набранного в поле, не у сообщения очереди
     if (heldSkill) skills.clear();
-    queuing = { item, typed: input.value, back: false };
+    const id = chatId;
+    queuing = { item, typed: input.value, held, heldSkill, back: false };
     input.value = item.text;
     input.readOnly = true;
     let refusal = null;
     try {
       refusal = await submit(false);
     } finally {
-      atts = [...held, ...atts];
       unqueueField();
       queuing = null;
-      if (heldSkill && !skills.chosen()) skills.restore(heldSkill);
       paintAtts();
     }
-    if (pendingTurn?.queued === item.id && pendingTurn.uncertain) return 'unknown';
+    if (pendingTurns.get(id)?.queued === item.id && pendingTurns.get(id).uncertain) return 'unknown';
     return refusal?.code === 'busy' ? 'busy' : 'failed';      // принятое сообщение очередь уже убрала (done)
   }
 
@@ -1964,6 +2055,8 @@ function build(view, ctx) {
     queuing.back = true;
     input.readOnly = false;
     input.value = queuing.typed;
+    atts = [...queuing.held, ...atts];
+    if (queuing.heldSkill && !skills.chosen()) skills.restore(queuing.heldSkill);
     autosize();
   }
 
@@ -2150,12 +2243,15 @@ function build(view, ctx) {
   }
 
   async function fromTranscript(tid, ask) {
+    const view = opened;
+    const key = chatId ?? draftProject ?? '';
     history.replaceState(history.state, '', `#/${newDialogRoute(draftProject)}`);  // перезагрузка не сделает второе вложение
     if (ctx.hint) return;                           // без модели чата новый диалог не начать
     notice.textContent = '';
     putAsk(ASKS[ask] || '');
     autosize();
     await sectionsReady;
+    if (!alive || opened !== view) return;
     draft = transcriptPair();
     needModel = !draft;
     draft ||= { connection_id: null, model: '' };
@@ -2164,19 +2260,26 @@ function build(view, ctx) {
     try {
       meta = await api('POST', `/api/transcripts/${encodeURIComponent(tid)}/attachments`);
     } catch (err) {
+      if (!alive || opened !== view) return;
       notice.textContent = words(err);
       draft = null;                                 // вложения нет — обычный новый диалог: чип — как его создаст сервер
       needModel = false;
       paintChip();
       return;
     }
-    atts.push({ file: null, meta, error: '', busy: false, transcript: tid });
-    paintAtts();
+    if (!alive) return;
+    const here = (chatId ?? draftProject ?? '') === key && !inHistory;
+    const target = here ? atts : attachmentDrafts.get(key) || [];
+    target.push({ file: null, meta, error: '', busy: false, transcript: tid });
+    if (here) paintAtts();
+    else attachmentDrafts.set(key, target);
   }
 
   /* из «Распознавания» (#/chat?ocr=<id>&ask=…): как из расшифровки, но модель — умолчание раздела и без окна
      внешней модели (спека OCR 6.4: документ свой) */
   async function fromScan(sid, ask) {
+    const view = opened;
+    const key = chatId ?? draftProject ?? '';
     history.replaceState(history.state, '', `#/${newDialogRoute()}`);  // перезагрузка не сделает второе вложение
     if (ctx.hint) return;
     notice.textContent = '';
@@ -2186,11 +2289,16 @@ function build(view, ctx) {
     try {
       meta = await api('POST', `/api/ocr/${encodeURIComponent(sid)}/attachments`);
     } catch (err) {
+      if (!alive || opened !== view) return;
       notice.textContent = words(err);
       return;
     }
-    atts.push({ file: null, meta, error: '', busy: false, scan: sid });
-    paintAtts();
+    if (!alive) return;
+    const here = (chatId ?? draftProject ?? '') === key && !inHistory;
+    const target = here ? atts : attachmentDrafts.get(key) || [];
+    target.push({ file: null, meta, error: '', busy: false, scan: sid });
+    if (here) paintAtts();
+    else attachmentDrafts.set(key, target);
   }
 
   function showText(a) {
@@ -2849,7 +2957,7 @@ function build(view, ctx) {
       hidden: true });
     paintSuggest(suggest);
     return el('div', { class: 'empty chat-empty' }, el('h2', { class: 'chat-quick-title' }, tr("Быстрые действия")),
-      quickActions({ navigate: ctx.navigate, run: runQuickAction }), suggest);
+      quickActions({ navigate: ctx.navigate, run: runQuickAction, file: atts[0]?.file?.name || atts[0]?.meta?.name }), suggest);
   }
 
   async function runQuickAction(action, prompt) {
@@ -2886,6 +2994,7 @@ function build(view, ctx) {
   }
 
   function scrollDown(force) {
+    if (conversation.classList.contains('reading')) return;
     if (force) {
       stick = true;
       found = null;
@@ -2970,13 +3079,18 @@ function build(view, ctx) {
   /* отправка принята: она уходит из поля, даже если открыт уже другой диалог (поле общее) — чипы по самим
      объектам, текст — только тот же, что ушёл (набранное заново остаётся) */
   function acknowledgeTurn(attempt) {
-    if (pendingTurn === attempt) pendingTurn = null;
+    if (pendingTurns.get(attempt.id) === attempt) pendingTurns.delete(attempt.id);
     if (attempt.regenerate || attempt.acknowledged) return;
     attempt.acknowledged = true;
     // сообщение очереди принято — из очереди уходит; поле и черновик — набранное человеком, их не трогаем
     if (attempt.queued) queue.done(attempt.queued);
-    inputDraft.sent(attempt.text);                     // ушли из раздела до подтверждения — черновиком не вернётся
     if (!attempt.queued && !attempt.edit) dialogDrafts.sent(attempt.id, attempt.text, attempt.skill);
+    if (chatId !== attempt.id) {
+      const saved = attachmentDrafts.get(attempt.id);
+      if (saved) attachmentDrafts.set(attempt.id, saved.filter(a => !attempt.sent.includes(a)));
+      return;
+    }
+    inputDraft.sent(attempt.text);
     if (attempt.edit) {
       if (editing?.message.id === attempt.edit.id && chatId === attempt.id) closeEdit();
     } else if (!attempt.queued && input.value === attempt.text) { input.value = ''; autosize(); }
@@ -2997,7 +3111,8 @@ function build(view, ctx) {
     const own = { mine, controller: new AbortController() };
     historyRead = own;
     const timeout = setTimeout(() => own.controller.abort(), 15000);
-    const attempt = pendingTurn?.id === id && pendingTurn.uncertain ? pendingTurn : null;
+    const pendingTurn = pendingTurns.get(id);
+    const attempt = pendingTurn?.uncertain ? pendingTurn : null;
     try {
       const options = { signal: own.controller.signal };
       const [data, receipt] = await Promise.all([
@@ -3018,8 +3133,8 @@ function build(view, ctx) {
       // сообщение очереди сервер не принимал: оно ждёт «Продолжить очередь» (тот же `request_id`), квитанцию больше
       // не спрашиваем. Запоздалая квитанция (повтор «Продолжить очередь» уже идёт — `pendingTurn` новый) — не трогаем
       const unsent = receipt && !receipt.accepted && attempt.queued && pendingTurn === attempt;
-      if (unsent) pendingTurn = null;
-      needsReload = !!(pendingTurn?.id === id && pendingTurn.uncertain);
+      if (unsent) pendingTurns.delete(id);
+      needsReload = !!pendingTurns.get(id)?.uncertain;
       failures = needsReload ? failures + 1 : 0;
       notice.textContent = '';
       if (unsent) queue.unsure(attempt.queued);
@@ -3064,6 +3179,7 @@ function build(view, ctx) {
       }
     }
     if (id === chatId && (id === null ? historyView === inHistory && requested === projectId : chat)) return;
+    nav.exitReading();
     find.reset();
     dropPreviews(root);
     root.querySelector('#chat-project-dialog-reader[open]')?.close();
@@ -3072,7 +3188,13 @@ function build(view, ctx) {
     quote.clear();
     closeEdit();
     unqueueField();                                  // в поле — набранное, а не текст уходящего сообщения очереди
-    if (chatId !== undefined) dialogDrafts.leave(chatId);   // первое открытие — черновика прежнего диалога нет
+    if (chatId !== undefined) {
+      dialogDrafts.leave(chatId);
+      const key = chatId ?? draftProject ?? '';
+      if (atts.length) attachmentDrafts.set(key, atts);
+      else attachmentDrafts.delete(key);
+    }
+    creating = null;
     if (talking) talking();                          // «Разговор» — у своего диалога, другой его останавливает
     const mine = ++opened;
     const previous = currentProject()?.id;
@@ -3084,6 +3206,8 @@ function build(view, ctx) {
     paintProjects();
     lastChat = id;
     dialogDrafts.enter(id);
+    atts = attachmentDrafts.get(id ?? draftProject ?? '') || [];
+    paintAtts();
     queue.show(id);
     found = null;                                    // ?m= нового адреса ставит query() следом
     shareContext();
@@ -3123,6 +3247,7 @@ function build(view, ctx) {
     if (!inHistory && (!ctx.hint || id !== null)) focusDesktop(input);
     if (id === null) {
       feed.replaceChildren(form.hidden ? ctx.hint() : emptyNote());
+      scroller.scrollTop = 0;
       return;
     }
     feed.replaceChildren(el('p', { class: 'muted feed-note' }, tr("Загружаю диалог…")));
@@ -3166,6 +3291,7 @@ function build(view, ctx) {
 
   /* поле ввода и вложения */
   function paintAtts() {
+    feed.querySelector('.chat-quick')?.suggestFor?.(atts[0]?.file?.name || atts[0]?.meta?.name || '');
     const stored = new Set(atts.map((a) => a.file));
     for (const [file, url] of attachmentPreviews) {
       if (!stored.has(file)) {
@@ -3316,12 +3442,13 @@ function build(view, ctx) {
     offer.hide();
     syncBusy();
     paintAtts();
-    const made = {};                               // диалог, созданный этим ходом (`id`)
+    const made = { view: opened };                 // диалог, созданный этим ходом (`id`)
     let again = false;                             // ход повторится сам (окно подтверждения, скан): диалог нужен
     let refusal = null;                            // отказ хода — очереди (chat-queue.js): `busy` ждёт, прочее — пауза
     try {
       await turn(regenerate, text, externalOk, webOk, made);
     } catch (err) {
+      if (!alive || opened !== made.view || err.name === 'AbortError') return err;
       refusal = err;
       again = ['external', 'external_web', 'not_ready'].includes(err.code);
       // сообщение очереди: подтверждение и ожидание скана повторили бы ход текстом поля — очередь встаёт на паузу
@@ -3341,7 +3468,7 @@ function build(view, ctx) {
       syncBusy();
       paintAtts();
     }
-    if (made.id && !again) dropEmpty(made.id);
+    if (made.id && !again && made.view === opened) dropEmpty(made.id);
     if (lengthRefusal(refusal) && chatId && chat?.messages.length) offer.show();   // есть что пересказать
     return refusal;
   }
@@ -3351,7 +3478,7 @@ function build(view, ctx) {
      черновик нового, поле и вложения — как были. Ход принят или исход неясен (связь) — диалог остаётся; сервер
      удаляет только пустой (`?empty=1`), чего не убрали — уберёт его уборка через сутки */
   function dropEmpty(id) {
-    if (jobs.has(id) || (pendingTurn?.id === id && pendingTurn.uncertain)) return;
+    if (jobs.has(id) || pendingTurns.get(id)?.uncertain) return;
     if (chatId === id) {
       if (!chat || chat.messages.length) return;
       const was = chat.chat;
@@ -3383,22 +3510,26 @@ function build(view, ctx) {
   /* диалог для хода или звука нового диалога: создать из черновика (модель, MCP, роль, «Рассуждение», «Интернет»);
      `made.id` — создал этот вызов. Идущее создание второй вызов ждёт, а не создаёт ещё один диалог */
   async function ensureChat(made) {
-    if (chatId) return;
+    made.view = opened;
     if (creating) {
-      await creating;
-      return;
+      const id = await creating;
+      if (chatId !== id) throw new DOMException('', 'AbortError');
+      made.view = opened;
+      return id;
     }
-    creating = createChat(made);
+    if (chatId) return chatId;
+    const task = creating = createChat(made);
     try {
-      await creating;
+      return await task;
     } finally {
-      creating = null;
+      if (creating === task) creating = null;
     }
   }
 
   async function createChat(made) {
     const sourceHash = location.hash;
     const mine = opened;
+    const initial = { mcp: draftMcp, role: draftRole, knowledge: [...draftKbs], web: draftWeb };
     const created = await api('POST', '/api/chats', { ...draft, sampling: draftSampling, thinking: thinkOk() ? draftThink : null,
       ...(draftProject ? { project_id: draftProject } : {}) });
     if (!alive || opened !== mine || location.hash !== sourceHash) {
@@ -3406,6 +3537,7 @@ function build(view, ctx) {
       throw new DOMException('', 'AbortError');
     }
     ++opened;
+    attachmentDrafts.delete(draftProject ?? '');
     chatId = created.id;
     dialogDrafts.rename(null, created.id);         // черновик нового диалога переходит к созданному
     queue.show(created.id);
@@ -3419,31 +3551,37 @@ function build(view, ctx) {
       history.replaceState(history.state, '', `#/chat/${created.id}`);
     }
     loadList();
+    const view = made.view = opened;
+    async function configure(...args) {
+      const result = await api(...args);
+      if (!alive || opened !== view || chatId !== created.id) throw new DOMException('', 'AbortError');
+      return result;
+    }
     draftThink = null;
-    if (draftMcp && created.mcp_ok) {            // MCP, выбранные до создания диалога; иначе — общие по умолчанию
-      const body = draftMcp;
-      draftMcp = null;
-      chat.chat = await api('PATCH', `/api/chats/${created.id}`, body);
+    if (initial.mcp && created.mcp_ok) {            // MCP, выбранные до создания диалога; иначе — общие по умолчанию
+      const body = initial.mcp;
+      chat.chat = await configure('PATCH', `/api/chats/${created.id}`, body);
       paintWeb();
     }
     draftMcp = null;
-    if (draftRole) {                            // роль, выбранная до создания диалога
-      const role = draftRole;
+    if (initial.role) {                         // роль, выбранная до создания диалога
+      const role = initial.role;
       draftRole = null;
-      chat.chat = await api('PATCH', `/api/chats/${created.id}`, { role_id: role.id });
+      chat.chat = await configure('PATCH', `/api/chats/${created.id}`, { role_id: role.id });
       roles.paint();
     }
-    if (draftKbs.length) {                      // базы знаний, выбранные до создания диалога
-      const ids = draftKbs;
+    if (initial.knowledge.length) {             // базы знаний, выбранные до создания диалога
+      const ids = initial.knowledge;
       draftKbs = [];
-      chat.knowledge = (await api('PUT', `/api/chats/${created.id}/knowledge`, { kb_ids: ids })).kb_ids;
+      chat.knowledge = (await configure('PUT', `/api/chats/${created.id}/knowledge`, { kb_ids: ids })).kb_ids;
       kbs.paint();
     }
-    if (draftWeb && webState() === 'ready') {   // «Интернет», включённый до создания диалога
+    if (initial.web && webState() === 'ready') {   // «Интернет», включённый до создания диалога
       draftWeb = false;
-      chat.chat = await api('PATCH', `/api/chats/${created.id}`, { web: true });
+      chat.chat = await configure('PATCH', `/api/chats/${created.id}`, { web: true });
       paintWeb();
     }
+    return created.id;
   }
 
   async function turn(regenerate, text, externalOk, webOk, made) {
@@ -3453,14 +3591,14 @@ function build(view, ctx) {
     if (!mcpAllowsAttachments() && atts.length) {
       throw new Error(MCP_TEXT_CHAT);
     }
-    await ensureChat(made);
-    const id = chatId;
     const edited = regenerate ? null : editing;
     const sent = regenerate ? [] : atts.slice();
+    const id = await ensureChat(made);
+    if (!alive || made.view !== opened || chatId !== id) return;
     for (const a of sent) {
-      if (chatId !== id || !(await upload(a, id))) return;  // отказ — словами у чипа
+      if (opened !== made.view || chatId !== id || !(await upload(a, id))) return;  // отказ — словами у чипа
     }
-    if (chatId !== id) return;
+    if (!alive || chatId !== id || opened !== made.view) return;
     const edit = edited ? { id: edited.message.id, last_id: edited.last } : null;
     const turnInput = regenerate ? { regenerate: true } : { text, attachment_ids: sent.map((a) => a.meta.id),
       ...(edit ? { edit } : {}), ...skills.body() };
@@ -3541,7 +3679,8 @@ function build(view, ctx) {
     scrollDown(true);
     let reply;
     const signature = JSON.stringify([id, turnInput]);
-    if (queuing && !regenerate) {                  // сообщение очереди: его id — квитанция хода (повтор не задвоит)
+    let pendingTurn = pendingTurns.get(id);
+    if (queuing && !regenerate) {
       pendingTurn = { signature, requestId: queuing.item.id, queued: queuing.item.id, id, regenerate, text, sent, edit,
         skill };
     } else if (pendingTurn?.signature !== signature || pendingTurn.queued) {
@@ -3549,6 +3688,7 @@ function build(view, ctx) {
       const receipt = !regenerate && !edit && !sent.length && !skill ? dialogDrafts.receipt(id, text) : null;
       pendingTurn = { signature, requestId: receipt || crypto.randomUUID(), id, regenerate, text, sent, edit, skill };
     }
+    pendingTurns.set(id, pendingTurn);
     const attempt = pendingTurn;
     try {
       reply = await api('POST', `/api/chats/${id}/turns`, {
@@ -3561,7 +3701,7 @@ function build(view, ctx) {
       answering.textContent = '';                  // отказ — словами в #chat-error
       const uncertain = [0, 502, 503, 504].includes(err.status) || err.name === 'TimeoutError';
       if (uncertain) attempt.uncertain = true;
-      else if (pendingTurn === attempt) pendingTurn = null;
+      else if (pendingTurns.get(attempt.id) === attempt) pendingTurns.delete(attempt.id);
       if (chatId === id) {
         chat.messages = before;
         renderFeed();
@@ -3774,7 +3914,16 @@ function build(view, ctx) {
       history.replaceState(importing.state, '', importing.hash);
       return true;
     },
-    query(query) {                                 // #/chat?transcript=<id>&ask=… или ?ocr=<id>&ask=…
+    query(query, opening) {                                 // #/chat?transcript=<id>&ask=… или ?ocr=<id>&ask=…
+      const file = query?.get('file');
+      if (file) {
+        const hash = location.hash;
+        Promise.all([opening, loadProjects(), firstList]).then(() => {
+          if (!alive || location.hash !== hash) return;
+          if (chatId) showFiles(file);
+          else if (currentProject()?.id === projectId) showProjectFiles(file);
+        });
+      }
       const tid = query && query.get('transcript');
       const sid = query && query.get('ocr');
       const mid = query && query.get('m');           // #/chat/<id>?m=<сообщение> — из поиска
@@ -3784,6 +3933,7 @@ function build(view, ctx) {
       else if (sid) fromScan(sid, query.get('ask') || 'discuss');
     },
     destroy() {
+      settingsObserver.disconnect();
       closeProjectPopup(root);
       clearProjectFiles();
       for (const url of attachmentPreviews.values()) URL.revokeObjectURL(url);
@@ -3834,14 +3984,14 @@ export function mount(view, ctx) {
   screen = build(view, ctx);
   const restore = !ctx.id && !ctx.query?.size && lastChat !== null;
   if (restore) history.replaceState(history.state, '', `#/chat/${encodeURIComponent(lastChat)}`);
-  screen.open(restore ? lastChat : ctx.id, restore, ctx.query);
-  screen.query(ctx.query);
+  const opening = screen.open(restore ? lastChat : ctx.id, restore, ctx.query);
+  screen.query(ctx.query, opening);
 }
 
 export function update(ctx) {
   if (!screen) return;
-  screen.open(ctx.id, false, ctx.query);
-  screen.query(ctx.query);
+  const opening = screen.open(ctx.id, false, ctx.query);
+  screen.query(ctx.query, opening);
 }
 
 export function hold() {

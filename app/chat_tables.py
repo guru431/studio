@@ -180,3 +180,76 @@ def call(task, args):
     except (ValueError, csv.Error) as exc:
         return {"kind": "table", "error": str(exc)}
     return {"kind": "table", "text": json.dumps(result, ensure_ascii=False)}
+
+
+def _records(text):
+    if not text.strip():
+        return []
+    if text.lstrip().startswith("{"):
+        rows = [json.loads(line, parse_float=str) for line in text.splitlines() if line.strip()]
+    else:
+        reader = csv.DictReader(io.StringIO(text, newline=""), delimiter="\t" if "\t" in text.splitlines()[0] else ",",
+                                strict=True)
+        if len(set(reader.fieldnames)) != len(reader.fieldnames):
+            raise ValueError
+        rows = list(reader)
+    if any(not isinstance(row, dict) or not row or None in row or
+           any(type(value) not in (str, int) for value in row.values()) for row in rows):
+        raise ValueError
+    return [{k: str(v) for k, v in row.items()} for row in rows]
+
+
+def audit(source, corrections, key, column, group, where, model):
+    """Apply an explicit patch to copies of unique rows and check decimal totals."""
+    rows, updates = _records(source), _records(corrections)
+    if not rows:
+        raise ValueError
+    columns = list(rows[0])
+    if not key:
+        return {"columns": columns}
+    if not {key, column, group, *where}.issubset(columns) or len({key, column, group}) != 3:
+        raise ValueError
+    by_key, changes, duplicates, unknown = {}, [], set(), []
+    for row in rows:
+        if set(row) != set(columns) or not row[key]:
+            raise ValueError
+        if row[key] in by_key:
+            duplicates.add(row[key])
+        by_key[row[key]] = row
+    seen = set()
+    for patch in updates:
+        if not patch.get(key) or not set(patch).issubset(columns):
+            raise ValueError
+        ident = patch[key]
+        if ident in seen:
+            duplicates.add(ident)
+        seen.add(ident)
+        if ident not in by_key:
+            unknown.append(ident)
+        elif ident not in duplicates:
+            original = by_key[ident]
+            changes.append({"id": ident, "before": original, "after": original | patch})
+            by_key[ident] = original | patch
+    result = {"changes": changes, "duplicates": sorted(duplicates), "unmatched": unknown}
+    if duplicates or unknown:
+        return result
+
+    def totals(items):
+        data = io.StringIO(newline="")
+        writer = csv.DictWriter(data, fieldnames=columns)
+        writer.writeheader()
+        writer.writerows(items)
+        report = subtotal(data.getvalue(), ",", column, [group], where)
+        return {"groups": {g["key"][0]: g["sum"] for g in report["groups"]}, "total": report["total"]}
+
+    result.update(before=totals(rows), after=totals(by_key.values()))
+    if model:
+        expected = json.loads(model, parse_float=str)
+        if not isinstance(expected, dict) or not all(NUMBER.fullmatch(str(v)) for v in expected.values()):
+            raise ValueError
+        groups = result["after"]["groups"]
+        with localcontext() as ctx:
+            ctx.prec = 48
+            result["difference"] = {name: format(Decimal(groups.get(name, "0")) - Decimal(expected.get(name, 0)), "f")
+                                    for name in sorted(groups.keys() | expected.keys())}
+    return result

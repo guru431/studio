@@ -90,6 +90,11 @@ def verify(path):
                 if name.endswith(".json") and "/" in name and not name.startswith("files/"):
                     card = json.loads(archive.read(name))
                     section, filename = name.split("/", 1)
+                    if section == "projects":
+                        rows = card.get("files", [])
+                        folders = {row["id"] for row in rows if row.get("file") is None}
+                        if any(row.get("parent_id") is not None and row["parent_id"] not in folders for row in rows):
+                            report["broken_references"].append({"card": name, "file": "parent_id"})
                     if section == "chats":
                         actual_counts[section] += 1
                     elif re.fullmatch(r"[0-9]+\.json", filename) and section != "projects":

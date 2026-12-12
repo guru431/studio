@@ -639,7 +639,7 @@ def test_arrows_expand_all_and_fork_button(browser, live, width):
         live.gw.chat_script = []
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["ids"] == ["chat-message-up", "chat-toggle-steps", "chat-message-down"]
+    assert v["ids"] == ["chat-read", "chat-message-up", "chat-toggle-steps", "chat-message-down"]
     assert v["up"] == "Вопрос 3" and v["clear"] is True and v["fits"] is True
     assert v["forked"] == [["Вопрос 1"], "Вопрос 2", ""] and v["bfcache"] == "Вопрос 2"
     assert not problems(r), problems(r)
@@ -702,3 +702,58 @@ def test_pasted_and_dropped_files_become_attachments(browser, live):
     sent = live.gw.chat_requests[-1]["messages"][-1]["content"]
     assert any(p.get("type") == "image_url" for p in sent) and any("line of notes.txt" in p.get("text", "") for p in sent)
     assert not problems(r), problems(r)
+
+
+def test_delayed_first_role_cannot_redirect_a_turn(browser, live):
+    from test_ui_chat_roles import MENU_OPEN, pick
+
+    live.add_user("late-role")
+    intercept = """(() => {
+      const send = window.fetch;
+      window.attempts = [];
+      window.fetch = async (target, options) => {
+        const path = String(target);
+        if (options?.method === 'POST' && path.endsWith('/turns')) window.attempts.push(path);
+        const result = await send(target, options);
+        if (options?.method === 'PATCH' && path.includes('/api/chats/') && options.body.includes('role_id')) {
+          window.originChat = location.hash;
+          await new Promise(done => {window.releaseRole = done;});
+        }
+        return result;
+      };
+      return true;
+    })()"""
+    r = browser.drive(live.url + "/", [*start("late-role"),
+        ("type", "#chat-input", "Existing"), ("press", "Enter"), ("wait", ANSWERED),
+        ("eval", "other", "window.other = location.hash"),
+        ("eval", "new", "location.hash = '#/chat?new=1'"),
+        ("wait", "!document.querySelector('#messages .msg')"),
+        ("click", ".response-options"), ("click", "#role-chip"),
+        ("wait", f"{MENU_OPEN} && document.querySelectorAll('#role-menu .role-option').length"),
+        pick("Юрист"), ("wait", "document.querySelector('#role-chip').textContent === 'Юрист'"),
+        ("eval", "slow", intercept),
+        ("type", "#chat-input", "First message"), ("press", "Enter"), ("wait", "!!window.releaseRole"),
+        ("eval", "switch", "location.hash = window.other"), ("wait", ANSWERED),
+        ("eval", "release", "window.releaseRole(); true"),
+        ("type", "#chat-input", "First message"), ("wait", "!document.querySelector('#send').disabled"),
+        ("eval", "kept", FIELD), ("eval", "back", "location.hash = window.originChat"),
+        ("wait", f"{FIELD} === 'First message' && !document.querySelector('#messages .msg')"),
+        ("eval", "attempts", "window.attempts")])
+    assert not r.get("failed"), r
+    assert r["values"]["kept"] == "First message" and r["values"]["attempts"] == []
+    assert not problems(r), problems(r)
+
+
+def test_quick_search_and_reading_preserve_input(browser, live):
+    live.add_user("quick-reading")
+    result = browser.drive(live.url + "/", [*start("quick-reading", True),
+        ("type", ".quick-filter input", "разворот"),
+        ("eval", "matches", "[...document.querySelectorAll('.chat-quick-group:not([hidden]) button:not([hidden])')]"
+                            ".map(n=>n.dataset.quickAction)"),
+        ("type", "#chat-input", "Example"), ("press", "Enter"), ("wait", ANSWERED),
+        ("type", "#chat-input", "Draft message"), ("click", "#chat-read"),
+        ("wait", "!!document.querySelector('.project-conversation.reading')"),
+        ("click", ".reading-bar button"), ("eval", "text", FIELD)], width=390, height=844, mobile=True)
+    assert not result.get("failed"), result
+    assert result["values"]["matches"] == ["pdf-tool-spread"] and result["values"]["text"] == "Draft message"
+    assert not problems(result), problems(result)

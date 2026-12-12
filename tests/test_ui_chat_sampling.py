@@ -26,7 +26,7 @@ COMPACT = """(() => {
 
 
 def open_settings():
-    return [("wait", OFFERED), ("click", "#sampling-chip"), ("wait", OPEN)]
+    return [("wait", OFFERED), ("eval", "settings", "document.querySelector('.response-options[aria-expanded=false]')?.click(); true"), ("click", "#sampling-chip"), ("wait", OPEN)]
 
 
 def test_composer_sampling_saves_the_first_api_request_and_resets_after_reload(browser, live):
@@ -142,7 +142,7 @@ def test_model_controls_match_when_switching_from_api_to_mcp(browser, live, monk
         ("wait", f"{controls} && document.querySelector('#model-chip').title.includes('MCP')"),
         ("eval", "mcpFits", NO_OVERFLOW),
         ("wait", "document.querySelector('#think-toggle[aria-pressed=true]:not([disabled])')"),
-        ("click", "#web-toggle"), ("click", "#think-toggle"),
+        ("click", "#web-toggle"), ("eval", "settings", "document.querySelector('.response-options[aria-expanded=false]')?.click(); true"), ("click", "#think-toggle"),
         ("type", "#chat-input", "MCP answer"), ("click", "#send"), ("wait", ANSWERED),
         *reload_page(), ("wait", f"{ANSWERED} && {controls}"),
         ("eval", "kept", "!!document.querySelector('#think-toggle[aria-pressed=false]') && !!document.querySelector('#web-toggle[aria-pressed=true]')"),

@@ -293,11 +293,11 @@ def test_thinking_toggle_reaches_the_provider_persists_and_uses_mobile_icons(bro
         ("wait", "document.querySelector('#model-chip').textContent.includes('cloud-chat')"
                  " && document.querySelector('#think-toggle:not([disabled])')"),
         ("eval", "fresh", THINKING),
-        ("eval", "order", "document.querySelector('#web-toggle').nextElementSibling.id"),
+        ("eval", "order", "document.querySelector('.response-settings').firstElementChild.id"),
         ("eval", "labels", "['web-toggle','think-toggle','send','stop'].map(id => { const b=document.getElementById(id);"
          "return [!!b.getAttribute('aria-label'), getComputedStyle(b.querySelector('.toggle-word,.go-label')).display === 'none',"
          " getComputedStyle(b.querySelector('svg')).display !== 'none']; })"),
-        ("click", "#think-toggle"), ("eval", "chosen", THINKING),
+        ("eval", "settings", "document.querySelector('.response-options[aria-expanded=false]')?.click(); true"), ("click", "#think-toggle"), ("eval", "chosen", THINKING),
         ("type", "#chat-input", "Привет"), ("press", "Enter"), ("wait", ANSWERED), ("eval", "cid", CHAT),
         ("eval", "fits", NO_OVERFLOW)], width=width, mobile=mobile, init=init)
     assert not r.get("failed"), r

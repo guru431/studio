@@ -74,3 +74,18 @@ def test_table_sums_are_decimal_and_reject_bad_source_values():
         chat_tables.subtotal("value,value\n1,2", ",", "value", [], {})
     with pytest.raises(ValueError):
         chat_tables.subtotal(data, "\t", "value", [], {"site": "A"}, {"site": "A"})
+
+
+def test_confirmed_corrections_move_one_row_and_check_each_group(studio):
+    add_gateway(studio)
+    body = dict(key="id", column="n", group="group", where={"state": "ok"},
+                source="id,group,n,state\n1,A,6,ok\n2,B,11,ok\n3,A,9,hold\n4,B,13,void",
+                corrections='{"id":1,"group":"B"}\n{"id":2,"n":9}\n{"id":3,"n":4,"state":"ok"}',
+                model='{"A":6,"B":13}')
+    result = studio.c.post("/api/chats/check-table", json=body).json()
+    assert result["before"]["total"] == "17"
+    assert result["after"] == {"groups": {"A": "4", "B": "15"}, "total": "19"}
+    assert result["difference"] == {"A": "-2", "B": "2"}
+    body["corrections"] += '\n{"id":1,"n":5}\n{"id":5,"n":0}'
+    refused = studio.c.post("/api/chats/check-table", json=body).json()
+    assert refused["unmatched"] == ["5"] and refused["duplicates"] == ["1"] and "after" not in refused

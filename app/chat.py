@@ -2890,6 +2890,24 @@ async def list_chats(request: Request):
                       | {"last_message_at": row["last_message_at"]} for row in rows]}
 
 
+class CalculationIn(BaseModel):
+    source: str = Field(max_length=chat_tables.MAX_CHARS)
+    corrections: str = Field("", max_length=chat_tables.MAX_CHARS)
+    key: str = ""
+    column: str = ""
+    group: str = ""
+    where: dict[str, str] = Field(default_factory=dict, max_length=8)
+    model: str = Field("", max_length=chat_tables.MAX_CHARS)
+
+
+@router.post("/chats/check-table")
+async def check_table(body: CalculationIn):
+    try:
+        return chat_tables.audit(**body.model_dump())
+    except (ValueError, RecursionError, chat_tables.csv.Error):
+        raise HTTPException(422, {"code": "input", "message": "Проверьте имена столбцов, группы и условия отбора."}) from None
+
+
 class ModelParametersIn(BaseModel):
     connection_id: int
     model: str = Field(min_length=1, max_length=MODEL_MAX)

@@ -32,7 +32,7 @@ function paint() {
     unread ? tr("не прочитано: {0}", unread) : ''].filter(Boolean);
   const label = parts.length ? `${NAMES.code} · ${parts.join(' · ')}` : NAMES.code;
   tab.setAttribute('aria-label', label);
-  tab.title = label;
+  tab.title = [label, tab.getAttribute('aria-keyshortcuts')].filter(Boolean).join(' · ');
 }
 
 export function setCodeActivity(aid, items) {

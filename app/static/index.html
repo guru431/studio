@@ -42,7 +42,6 @@
   <a class="menu-item" href="#/help" data-i18n>Справка</a>
   <a class="menu-item" href="#/admin" id="menu-admin" hidden data-i18n>Администрирование</a>
   <hr class="menu-sep">
-  <form method="post" action="/logout"><button class="menu-item" id="menu-logout" type="submit" data-i18n>Выйти</button></form>
   <fieldset id="menu-theme" class="segment menu-theme">
     <legend data-i18n>Тема · вся учётка</legend>
     <label class="segment-option"><input class="sr" type="radio" name="menu-theme" value="auto" id="menu-theme-auto"><span data-i18n>Авто</span></label>
@@ -52,6 +51,9 @@
   <p id="theme-save-status" class="menu-status" role="status" aria-live="polite"></p>
   <button id="theme-save-retry" class="btn-link" type="button" hidden data-i18n>Повторить сохранение</button>
   <details id="menu-device"><summary data-i18n>Вид на этом устройстве</summary><div id="menu-device-controls"></div></details>
+  <a class="menu-item" href="#/settings/appearance"><span class="menu-accent"></span><span data-i18n>Всё оформление</span></a>
+  <hr class="menu-sep">
+  <form method="post" action="/logout"><button class="menu-item" id="menu-logout" type="submit" data-i18n>Выйти</button></form>
 </div>
 <main id="view"><p class="view-loading" role="status" data-i18n>Загрузка…</p></main>
 <dialog id="jobs-panel" class="jobs-panel" aria-labelledby="jobs-title">

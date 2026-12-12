@@ -1108,12 +1108,13 @@ def test_long_pdf_asks_for_a_range_and_keeps_the_source_page_numbers(studio):
     pdf = scan_pdf(*["empty"] * 49, "blank", "ink", "blank")         # сканы только в проверяемом диапазоне 50–52
 
     def post(first=None, last=None):
-        headers = {k: str(v) for k, v in (("x-studio-first-page", first), ("x-studio-last-page", last)) if v}
+        headers = {k: str(v) for k, v in (("x-studio-first-page", first), ("x-studio-last-page", last)) if v is not None}
         return studio.c.post("/api/ocr", files=[("file", (NAME, pdf, "application/pdf"))], headers=headers)
     r = post()
     assert r.status_code == 422 and r.json()["detail"] == {
         "code": "pages", "message": "больше 50 страниц — разделите документ", "pages": 52, "max": 50}
-    for first, last in ((5, 3), (1, 51), (50, 53)):
+    assert post("bad", 2).status_code == 422
+    for first, last in ((5, 3), (1, 51), (50, 53), (0, 2), (2, 0)):
         r = post(first, last)
         assert r.status_code == 422 and r.json()["detail"]["code"] == "pages", (first, last)
         assert r.json()["detail"]["message"] == "страницы — от 1 до 52, не больше 50 за раз"
@@ -1344,3 +1345,47 @@ def test_delete_running_is_409_and_done_removes_files(studio):
     for scan in (sid, sid2):
         assert studio.c.request("DELETE", f"/api/trash/scans/{scan}", json={"password": "password-123"}).status_code == 204
     assert count(studio, "media") == 0 and count(studio, "scans") == 0 and count(studio, "scan_pages") == 0
+
+
+def test_retry_of_another_page_cannot_rewrite_sent_ocr(studio):
+    uid, conn = gateway_user(studio)
+    aid = add_attachment(studio, uid)
+    studio.gw.ocr_replies = [(200, answer(TEXT)), (200, answer(""))]
+    sid = pdf_scan(studio, uid, conn, "ink", "ink", origin="chat", attachment_id=aid)
+    wait_scan(studio, sid)
+    sent = attachment(studio, aid)
+
+    def bind():
+        state.DB.execute("PRAGMA foreign_keys=OFF")
+        state.DB.execute("UPDATE attachments SET message_id='sent' WHERE id=?", (aid,))
+        state.DB.execute("PRAGMA foreign_keys=ON")
+
+    on_loop(studio, bind)
+    assert studio.c.patch(f"/api/ocr/{sid}/pages/1", json={"text": "later"}).status_code == 200
+    assert studio.c.post(f"/api/ocr/{sid}/retry", json={"page": 2}).status_code == 202
+    wait_scan(studio, sid)
+    assert attachment(studio, aid) == sent
+
+
+def test_mcp_page_uses_text_fallback_and_rejects_empty_or_cut_responses(studio, monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    @asynccontextmanager
+    async def session(*args):
+        yield SimpleNamespace(url="http://localhost"), None, None
+
+    monkeypatch.setattr(ocr.mcp_sections, "media_tool", session)
+    monkeypatch.setattr(ocr.cleaner_route, "is_external_url", lambda url: False)
+    run = AsyncMock(side_effect=[
+        {"structuredContent": {}, "content": [{"type": "text", "text": "paragraph"}]},
+        {"structuredContent": {"text": " "}},
+        {"structuredContent": {"markdown": "a" * (ocr.PAGE_TEXT_MAX + 1)}},
+    ])
+    monkeypatch.setattr(ocr.mcp_sections, "run_media", run)
+    job = SimpleNamespace(user_id=1, mcp_source={})
+    assert studio.c.portal.call(ocr._mcp_page, job, b"") == "paragraph"
+    for _ in range(2):
+        with pytest.raises(ocr.PageFailed):
+            studio.c.portal.call(ocr._mcp_page, job, b"")

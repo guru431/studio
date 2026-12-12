@@ -156,9 +156,9 @@ def test_avatar_menu_is_a_disclosure_with_one_theme_choice():
     menu = menu[:menu.index("</div>\n<main")]
     assert 'role="menu' not in menu and 'aria-haspopup="menu"' not in index
     assert re.search(r'<button id="avatar"[^>]*aria-expanded="false"[^>]*aria-controls="menu"', index)
-    order = ['class="menu-who"', 'href="#/settings"', 'id="menu-admin"', 'class="menu-sep"', 'id="menu-logout"',
+    order = ['class="menu-who"', 'href="#/settings"', 'id="menu-admin"', 'class="menu-sep"',
              'id="menu-theme-auto"', 'id="menu-theme-light"', 'id="menu-theme-dark"', 'id="theme-save-status"',
-             '<details id="menu-device">']
+             '<details id="menu-device">', 'href="#/settings/appearance"', 'id="menu-logout"']
     assert [menu.index(mark) for mark in order] == sorted(menu.index(mark) for mark in order)
     assert "appearance-controls" not in menu and "theme-toggle" not in index and "theme-mode" not in index
     assert "menu.insertBefore" not in (STATIC / "js" / "mobile-navigation.js").read_text(encoding="utf-8")

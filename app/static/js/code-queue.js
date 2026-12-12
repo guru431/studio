@@ -66,10 +66,23 @@ export function queueView(host, { endpoint, failed, request = api, labels = {}, 
     }
   }
 
+  let until = 0, timer;
   function paint() {
+    clearInterval(timer);
     box.hidden = !items.length && !paused;
     host.hidden = box.hidden;
-    box.replaceChildren(el('div', { class: 'small muted' }, paused ? tr("Очередь на паузе") : words.waiting));
+    const label = el('div', { class: 'small muted' }, paused ? tr("Очередь на паузе") : words.waiting);
+    box.replaceChildren(label);
+    if (paused && until) {
+      const tick = () => {
+        const left = Math.max(0, Math.ceil((until - performance.now()) / 1000));
+        label.textContent = tr("Очередь на паузе") + ' · ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0')
+          + (left <= 60 ? ' · ' + tr("Сообщения скоро вернутся в чат") : '');
+        if (!left) clearInterval(timer);
+      };
+      timer = setInterval(tick, 1000);
+      tick();
+    }
     if (paused && !editing) {
       const next = el('button', { type: 'button', class: 'btn btn-sm', disabled: pending || foreign }, tr("Продолжить очередь"));
       next.addEventListener('click', async () => {
@@ -105,7 +118,8 @@ export function queueView(host, { endpoint, failed, request = api, labels = {}, 
     }
   }
   return {
-    update(next, hold = false) {
+    update(next, hold = false, remaining) {
+      until = Number.isFinite(remaining) ? performance.now() + remaining * 1000 : 0;
       items = Array.isArray(next) ? next : []; paused = hold;
       if (editing && !items.some(item => item.id === editing.id)) editing = null;
       paint();
@@ -115,6 +129,6 @@ export function queueView(host, { endpoint, failed, request = api, labels = {}, 
     add(item) { if (!items.some((row) => row.id === item.id)) items.push(item); paint(); },
     remove(id) { items = items.filter((row) => row.id !== id); if (editing?.id === id) editing = null; paint(); },
     ownership(value) { if (foreign !== value) { foreign = value; paint(); } },
-    unmount() { alive = false; box.remove(); },
+    unmount() { clearInterval(timer); alive = false; box.remove(); },
   };
 }

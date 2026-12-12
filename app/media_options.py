@@ -151,6 +151,7 @@ class EditPreset(Options):
 class NewJob(Options):
     kind: Literal["download", "edit", "doctor-download", "doctor-edit"]
     destination: Destination = ""
+    fresh: bool = False
     download: Download | None = None
     edit: Edit | None = None
 

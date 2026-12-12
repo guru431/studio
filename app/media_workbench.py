@@ -32,7 +32,7 @@ import presets
 import security
 import state
 import transcripts
-from media_options import EditPreset, NewJob
+from media_options import Destination, EditPreset, NewJob
 
 router = APIRouter(prefix="/api/media-workbench")
 FILE_MAX = 256
@@ -158,15 +158,18 @@ def relative(name):
     return PurePosixPath(name)
 
 
-def describe(path, job, *, details=False):
+def describe(path, job, *, details=False, offset=0):
     info = spool.status(path)
     result = {"id": path.name, "kind": job["kind"], "created": job["created"],
               "destination": job.get("destination", ""),
               **{key: info[key] for key in ("state", "progress", "file_progress", "command", "reason") if key in info}}
     if details:
-        result["files"] = info.get("files", [])
-        result["transcribable"] = [i for i, name in enumerate(result["files"]) if transcribe_type(name)]
-        result["file_count"] = info.get("file_count", 0)
+        files = spool.read(path / "files.json", info.get("files", []))
+        result["files"] = files[offset:offset + 100]
+        result["offset"] = offset
+        result["changes"] = spool.read(path / "changes.json", [])[offset:offset + 100]
+        result["transcribable"] = [i for i, name in enumerate(result["files"], offset) if transcribe_type(name)]
+        result["file_count"] = len(files)
         result["archive"] = bool(info.get("archive"))
         try:
             with (path / "log.txt").open("rb") as stream:
@@ -207,6 +210,20 @@ async def capabilities():
             "remote": bool(settings["remote"] and settings["remote_key"]),
             "asr": bool(settings["asr"] and settings["asr_key"]), "proxy": bool(settings["proxy"]),
             "upload_max": spool.UPLOAD_MAX}
+
+
+class BudgetIn(BaseModel):
+    kind: Literal["edit", "download"]
+    destination: Destination
+
+
+@router.post("/budget")
+async def budget(request: Request, body: BudgetIn):
+    directory, _ = root()
+    job = {"owner": request.state.user.id, **body.model_dump()}
+    previous = await asyncio.to_thread(spool.snapshot, directory, job)
+    count, size = await asyncio.to_thread(spool.usage, previous / "output") if previous else (0, 0)
+    return {"found": bool(previous), "count": count, "size": size, "free": max(0, spool.OUTPUT_MAX - size)}
 
 
 @router.get("/jobs")
@@ -375,14 +392,16 @@ async def start(ident: str, request: Request):
 
 
 @router.get("/jobs/{ident}")
-async def get_job(ident: str, request: Request):
+async def get_job(ident: str, request: Request, offset: int = 0):
     path, job = owned(request, ident)
-    return describe(path, job, details=True)
+    return describe(path, job, details=True, offset=max(0, offset))
 
 
 @router.delete("/jobs/{ident}", status_code=204)
-async def stop(ident: str, request: Request):
+async def stop(ident: str, request: Request, uploading_only: bool = False):
     path, _ = owned(request, ident)
+    if uploading_only and spool.status(path).get("state") != "uploading":
+        return Response(status_code=204)
     if spool.status(path).get("state") in spool.ACTIVE:
         (path / "cancel").touch()
         if spool.status(path).get("state") in {"queued", "uploading"} and path not in STAGED:
@@ -391,7 +410,7 @@ async def stop(ident: str, request: Request):
 
 
 @router.get("/jobs/{ident}/result")
-async def result(ident: str, request: Request, file: int | None = None):
+async def result(ident: str, request: Request, file: int | None = None, changed: bool = False):
     path, job = owned(request, ident)
     info = spool.status(path)
     if info.get("state") not in {"done", "failed", "cancelled"}:
@@ -399,8 +418,15 @@ async def result(ident: str, request: Request, file: int | None = None):
     names = spool.read(path / "files.json", [])
     headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
     if file is None and names:
+        if changed:
+            changes = spool.read(path / "changes.json", [])
+            names = [name for i, name in enumerate(names) if i >= len(changes) or changes[i] != "inherited"]
+            if not names:
+                fail(404, "empty", "Нет новых файлов")
         entries = [(name, path / "output" / name, job["created"]) for name in names]
-        return StreamingResponse(media._zip(entries, media.user_zone(request.state.user.id)),
+        if not await asyncio.to_thread(lambda: all(asset.is_file() for _, asset, _ in entries)):
+            fail(409, "missing", "Файл результата уже недоступен")
+        return StreamingResponse(media._zip(entries, media.user_zone(request.state.user.id), strict=True),
                                  media_type="application/zip",
                                  headers={**headers, "Content-Disposition": media.disposition("media.zip")})
     target, filename = result_asset(path, names, file)
@@ -462,13 +488,13 @@ async def send_result(ident: str, file: int, body: ResultDestination, request: R
         if body.kind == "project":
             chat_projects.access(uid, body.id, write=True)
             name = chat_project_files._available_name(body.id, None, name)
-            return chat_project_files._insert(uid, body.id, None, name, mid)
+            return chat_project_files._insert(uid, body.id, None, name, mid) | {"name": name, "media_id": mid}
         chat._chat_row(uid, body.id)
         size = state.DB.execute("SELECT size FROM media WHERE id = ? AND user_id = ?", (mid, uid)).fetchone()[0]
         item_id = uuid.uuid4().hex
         state.DB.execute("INSERT INTO chat_media(id, chat_id, user_id, name, mime, size, media_id, created)"
                          " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (item_id, body.id, uid, name, mime, size, mid, clock.NOW()))
-        return {"id": item_id}
+        return {"id": item_id, "name": name, "media_id": mid}
     except BaseException:
         await media.delete_async(uid, mid)
         raise

@@ -124,6 +124,7 @@ class _Turn:
     queued: list = field(default_factory=list)
     queue_meta: dict = field(default_factory=dict)
     queue_paused: bool = False
+    pause_until: float = 0
     queue_expired: bool = False  # пауза дольше `limits.QUEUE_PAUSE_SEC`: очередь не отправляется, ход кончается
     queue_wake: asyncio.Event = field(default_factory=asyncio.Event)
     attachments: list = field(default_factory=list)
@@ -296,9 +297,10 @@ class Runner:
         правки — ход кончается, очередь уходит в `done.unsent`, слот заданий и обновление не держатся."""
         notified = False
         while t.queue_paused and t.queued and not (t.stopped or t.closing):
-            if not notified:
-                self._send(t, {"k": "queue", "items": self._queue_state(t), "paused": True, "waiting": True})
-                notified = True
+            t.pause_until = self.monotonic() + self.queue_pause_sec
+            self._send(t, {"k": "queue", "items": self._queue_state(t), "paused": True, "waiting": not notified,
+                           "remaining": self.queue_pause_sec})
+            notified = True
             t.queue_wake.clear()
             try:
                 await asyncio.wait_for(t.queue_wake.wait(), self.queue_pause_sec)
@@ -306,6 +308,7 @@ class Runner:
                 t.queue_expired = True
                 log.info("ход %s: пауза очереди истекла", t.turn)
                 return
+        t.pause_until = 0
 
     async def edit_queue(self, pid, chat, message_id, version, text, *, owner=None):
         t = self._turn(pid, chat)
@@ -422,6 +425,8 @@ class Runner:
                 asks = [{k: v for k, v in a.event.items() if k != "k"} for a in t.asks.values()]
                 details = {"timeline": copy.deepcopy(t.feed.timeline), "progress": copy.deepcopy(t.progress),
                            "followups": copy.deepcopy(t.followups), "token_metrics": self._token_metrics(t)}
+                if t.queue_paused and t.pause_until:
+                    details["remaining"] = max(0, t.pause_until - self.monotonic())
                 snap = await asyncio.to_thread(self._snapshot, t, t.feed.text, [dict(s) for s in t.feed.steps], asks, details)
             except BaseException:
                 t.held = None
@@ -450,6 +455,7 @@ class Runner:
                                            **({"owner": t.owner, "accepted": t.accepted} if t.owner else {}),
                                            **({"queue": cls._queue_state(t)} if t.queued else {}),
                                            **({"queue_paused": True} if t.queue_paused else {}),
+                                           **({"remaining": details["remaining"]} if details and "remaining" in details else {}),
                                            **({"followups": followups} if followups else {})}))
 
     def answer(self, pid: str, chat: str, request_id: str, decision: str, message: str | None, answers) -> None:
@@ -950,7 +956,10 @@ class Runner:
                 item = {"id": message_id, "text": originals.get(message_id, text)}
                 actor = t.queue_meta.get(message_id, {}).get("actor")
                 if actor is not None:
-                    item["actor"] = actor
+                    meta = t.queue_meta[message_id]
+                    item.update(actor=actor, version=meta["version"], input_text=meta["text"])
+                if t.queue_meta.get(message_id, {}).get("uncertain"):
+                    item["uncertain"] = True
                 unsent.append(item)
             done["unsent"] = unsent
         log.info("ход %s: %s", t.turn, done["status"])

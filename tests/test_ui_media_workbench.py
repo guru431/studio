@@ -23,6 +23,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
           window.mediaRequests.push([path, options.method, body]);
           if (!path) return payload({ ready: true, versions: {'yt-dlp': 'test', ffmpeg: 'test'},
             gpu: [], upload_max: 1024 });
+          if (path === '/budget') return payload({found: true, count: 1, size: 1048576, free: 2146435072});
           if (path === '/presets') return payload({items: [{id: 'edit-preset', name: 'Fast preview',
             params: {destination: 'Examples', edit: {threads: 2}}}]});
           if (path === '/jobs' && options.method === 'GET') return payload({
@@ -105,6 +106,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
           return form.elements.namedItem('destination').value === 'Examples'
             && form.elements.namedItem('threads').value === '2';
         })()"""),
+        ('wait', "document.querySelector('#media-edit .media-form-footer').textContent.includes('2047 МиБ')"),
         ('eval', 'editColumns', """(() => {
           const form = document.querySelector('#media-edit form').getBoundingClientRect();
           const jobs = document.querySelector('#media-edit .media-activity').getBoundingClientRect();
@@ -119,7 +121,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
         ('eval', 'editInvalidInput', "document.querySelector('#media-edit input[name=threads]').value = '0'"),
         ('click', edit_start),
         ('eval', 'editInvalid', f"""document.querySelector('{encoding}').open
-          && !mediaRequests.some(([, , body]) => body?.kind === 'edit')"""),
+          && !mediaRequests.some(([path, method, body]) => path === '/jobs' && method === 'POST' && body?.kind === 'edit')"""),
         ('eval', 'editEncodingFits', layout),
         ('eval', 'editValidInput', "document.querySelector('#media-edit input[name=threads]').value = '4'"),
         ('click', f'{encoding} summary'),
@@ -135,7 +137,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
         ('eval', 'handoff', "document.querySelector('#media-edit .media-results button').textContent === 'В «Звук»'"),
         ('eval', 'top', "document.querySelector('.media-workbench').scrollTop = 0; true"),
         ('screenshot', str(tmp_path / f'editor-done-{width}.png')),
-        ('eval', 'sent', "mediaRequests.find(([, , body]) => body?.kind === 'edit')[2]"),
+        ('eval', 'sent', "mediaRequests.find(([path, method, body]) => path === '/jobs' && method === 'POST' && body?.kind === 'edit')[2]"),
         ('eval', 'uploaded', "mediaRequests.some(([path, method]) => path === '/jobs/edit-test/input' && method === 'PUT')"),
         ('eval', 'layout', layout),
         ('click', '#media-tab-download'), ('wait', "document.querySelector('#media-tab-download[aria-selected=true]')"),
