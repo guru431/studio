@@ -670,8 +670,12 @@ async def upload(sid: int, request: Request):
     async with _server(request, sid) as (session, files):
         if total > files["max_upload"]:
             raise mcp.refused("Файл больше предела сервера MCP", "too_big", 413)
+        headers = {"X-Studio-Path": _b64(path), "Content-Range": header}
+        for name in ("X-Studio-Upload-Id", "X-Studio-Upload-Checksum"):
+            if value := request.headers.get(name):
+                headers[name] = value
         code, reply = await mcp_contracts.call(
-            session, "PUT", "/files/upload", content=data, headers={"X-Studio-Path": _b64(path), "Content-Range": header},
+            session, "PUT", "/files/upload", content=data, headers=headers,
             timeout=mcp.TIMEOUT + math.ceil(len(data) / (512 << 10)))
     if code == 409 and isinstance(reply, dict) and type(reply.get("size")) is int:
         raise HTTPException(409, {"code": "gap", "message": "Продолжите загрузку с принятого места",

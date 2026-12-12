@@ -722,8 +722,20 @@ export function mount(view, ctx) {
 
   async function uploadOne(file, path, url, { chunk, max_upload: limit }, target) {
     if (file.size > limit) throw new Error(tr("Файл «{0}» больше предела сервера ({1})", file.name, sizeText(limit)));
+    const blockSize = 1 << 20;
+    const blockHashes = new Uint8Array(Math.ceil(file.size / blockSize) * 32);
+    for (let offset = 0; offset < file.size; offset += blockSize) {
+      if (signal.aborted) throw signal.reason;
+      const bytes = await file.slice(offset, offset + blockSize).arrayBuffer();
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+      blockHashes.set(digest, offset / blockSize * 32);
+    }
+    const root = new Uint8Array(await crypto.subtle.digest('SHA-256', blockHashes));
+    const checksum = Array.from(root, byte => byte.toString(16).padStart(2, '0')).join('');
+    const uploadId = crypto.randomUUID().replaceAll('-', '');
     const send = (body, range) => api('PUT', `${url}/upload`, body, { signal, headers: {
-      'content-type': 'application/octet-stream', 'x-studio-name': encodeURIComponent(path), 'content-range': range } });
+      'content-type': 'application/octet-stream', 'x-studio-name': encodeURIComponent(path), 'content-range': range,
+      'x-studio-upload-id': uploadId, 'x-studio-upload-checksum': checksum } });
     if (!file.size) {
       await send(new Blob([]), 'bytes */0');
       return;

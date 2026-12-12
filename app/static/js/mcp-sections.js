@@ -49,7 +49,10 @@ export function protectedSourceTag(detail) {
 
 export function mcpStateWords(item) {
   const parts = [STATE_WORDS[item.state] || item.state];
-  if (item.queue) parts.push(tr("в очереди {0}", item.queue));
+  if (item.queues) {
+    parts.push(tr("AITools: {0}", item.queues.aitools ?? tr("нет данных")),
+      tr("Модели: {0}", item.queues.models ?? tr("нет данных")));
+  } else if (item.queue) parts.push(tr("в очереди {0}", item.queue));
   if (item.message) parts.push(item.message);
   return parts.join(', ');
 }

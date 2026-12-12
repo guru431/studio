@@ -226,8 +226,12 @@ def _state(body):
     if not isinstance(body, dict) or body.get("state") not in STATES:
         return None
     queue = body.get("queue")
-    return {"state": body["state"], "queue": queue if type(queue) is int and 0 <= queue <= QUEUE_MAX else 0,
-            "message": _text(body.get("message"), MESSAGE_MAX)}
+    status = {"state": body["state"], "queue": queue if type(queue) is int and 0 <= queue <= QUEUE_MAX else 0,
+              "message": _text(body.get("message"), MESSAGE_MAX)}
+    if isinstance(queues := body.get("queues"), dict):
+        status["queues"] = {name: value if type(value := queues.get(name)) is int and 0 <= value <= QUEUE_MAX else None
+                            for name in ("aitools", "models")}
+    return status
 
 
 async def _status_of(item, uid):
