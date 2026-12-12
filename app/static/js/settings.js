@@ -677,14 +677,28 @@ export function queueText(pending) {
  * загрузка уйдёт в «Файлы»); нажатие сначала спрашивает GET …/check, затем идёт по ней, как save.js `link`.
  * Отказ — словами в окне. */
 const EXPORT_SECTIONS = [...sectionPairs(['chat', 'photo', 'video', 'transcribe', 'speech']), ['voices', tr("Голоса озвучки")],
-  ...sectionPairs(['ocr', 'translate']), ['code', tr("{0}: чаты", NAMES.code)], ['agents', tr("{0}: подключения", NAMES.code)],
+  ...sectionPairs(['ocr', 'translate']), ['knowledge', tr("Личные базы знаний")],
+  ['code', tr("{0}: чаты", NAMES.code)], ['agents', tr("{0}: подключения", NAMES.code)],
   ['security', tr("Журнал безопасности")]];
 
-function exportDialog(host) {
+let exportSections = EXPORT_SECTIONS.map(([key]) => key);
+
+function exportSummary(summary, wiping = false) {
+  const rows = EXPORT_SECTIONS.filter(([key]) => !wiping || !['agents', 'security'].includes(key))
+    .map(([key, name]) => el('li', {}, `${name} · ${recordsText(summary.counts[key] || 0)} · `,
+      summary.selected.includes(key) ? tr("В выбранной выгрузке") : tr("Вне выбранной выгрузки")));
+  rows.push(el('li', {}, tr("Корзина: {0}. Записи исключены из ZIP.", recordsText(summary.trash))));
+  if (summary.protected_chats) rows.push(el('li', {},
+    tr("Диалоги с защищёнными источниками: {0}. Доступны только сведения о диалоге.", recordsText(summary.protected_chats))));
+  if (wiping) rows.push(el('li', {}, tr("Задания «Медиа» и ссылки на файлы удалятся. В ZIP их нет.")));
+  return el('ul', {}, ...rows);
+}
+
+function exportDialog(host, onSelection = () => {}) {
   const boxes = EXPORT_SECTIONS.map(([key, name]) => el('label', { class: 'check' },
-    el('input', { type: 'checkbox', name: 'export-section', value: key, checked: true }), name));
+    el('input', { type: 'checkbox', name: 'export-section', value: key, checked: exportSections.includes(key) }), name));
   const fail = el('p', { class: 'error', id: 'export-error', 'aria-live': 'polite' });
-  const ready = el('p', { id: 'export-ready', hidden: true });
+  const ready = el('div', { id: 'export-ready', hidden: true });
   const prepare = button(tr("Подготовить"), { class: 'btn btn-accent', id: 'export-prepare' });
   openDialog(host, { id: 'export-dialog', title: tr("Выгрузить мою историю"), cancelText: tr("Закрыть"), actions: [prepare],
     body: [el('p', { class: 'muted small' }, tr("Один ZIP: чаты, промпты, цепочки, расшифровки и файлы, с описанием и списком сумм sha256. Ключей подключений и пароля в нём нет. Ссылка живёт час.")), ...boxes, fail, ready] });
@@ -698,12 +712,14 @@ function exportDialog(host) {
     }
     prepare.disabled = true;
     try {
-      const { id, files, bytes } = await api('POST', '/api/me/export', { sections });
+      const { id, files, bytes, summary } = await api('POST', '/api/me/export', { sections });
+      exportSections = sections;
+      onSelection();
       const count = `${files.toLocaleString(locale())} ${plural(files, [tr("файл"), tr("файла"), tr("файлов")])}`;
       const link = el('a', { class: 'btn btn-accent', id: 'export-download', download: '',
         href: `/api/me/export/${encodeURIComponent(id)}` }, tr("Скачать: {0}, {1}", count, sizeText(bytes)));
       link.addEventListener('click', (event) => checkExport(event, id, link));
-      ready.replaceChildren(link);
+      ready.replaceChildren(link, ...(summary ? [exportSummary(summary)] : []));
       ready.hidden = false;
     } catch (err) {
       fail.textContent = words(err);
@@ -1329,11 +1345,13 @@ function wipeBlock(host, onWiped) {
     const text = el('p', {}, wipeWhat());
     const kept = el('p', { class: 'muted small' }, tr("Останутся настройки, подключения, ключи, журнал безопасности, компьютеры и доступы «Агентов». Доступы к вашим проектам чата будут удалены вместе с проектами и готовыми результатами «Медиа»."));
     const summary = el('p', { role: 'status' });
+    const coverage = el('div');
     let snapshot;
     async function preview() {
-      const n = await api('GET', '/api/history');
+      const n = await api('GET', `/api/history?${new URLSearchParams({ export_sections: exportSections.join(',') })}`);
       summary.textContent = tr("Удалится проектов {0}, доступов {1}, файлов {2}, заданий «Медиа» {3}. В личные папки авторов перейдёт файлов {4}. Останется компьютеров {5}. Ожидают Cleaner {6}.",
         n.projects, n.access, n.files, n.jobs, n.moved, n.agents, n.external);
+      if (n.export) coverage.replaceChildren(exportSummary(n.export, true));
       const changed = snapshot !== JSON.stringify(n);
       snapshot = JSON.stringify(n);
       return changed;
@@ -1347,7 +1365,8 @@ function wipeBlock(host, onWiped) {
     const next = button(tr("Удалить"), { class: 'btn btn-danger', id: 'wipe-next' });
     const confirm = button(tr("Да, удалить навсегда"), { class: 'btn btn-danger solid', id: 'wipe-confirm', hidden: true });
     const dialog = openDialog(host, { id: 'wipe-dialog', title: tr("Удалить всю историю?"),
-      body: [text, kept, summary, button(tr("Выгрузить мою историю"), { class: 'btn' }, () => exportDialog(host)), passwordRow, fail], actions: [next, confirm] });
+      body: [text, kept, summary, coverage, button(tr("Выгрузить мою историю"), { class: 'btn' },
+        () => exportDialog(host, load)), passwordRow, fail], actions: [next, confirm] });
     next.disabled = true;
     const load = () => preview().then(() => { next.disabled = false; fail.replaceChildren(); })
       .catch(err => fail.replaceChildren(words(err), button(tr("Повторить"), { class: 'btn' }, load)));

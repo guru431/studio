@@ -138,6 +138,7 @@ def parse_args(argv):
     p.add_argument("--url", default=URL or os.environ.get("STUDIO_GATEWAY_URL", ""), help="база API или STUDIO_GATEWAY_URL")
     p.add_argument("--token", default="", help="ключ API; можно передать в STUDIO_GATEWAY_TOKEN")
     p.add_argument("--plan", action="store_true", help="показать план без запросов и записи файлов")
+    p.add_argument("--plan-json", action="store_true", help="показать план в JSON без запросов и записи файлов")
     p.add_argument("--list-models", action="store_true", help="показать каталог GET /models и выйти")
     p.add_argument("--make-local", action="store_true",
                    help=f"собрать рядом {LOCAL_NAME} с выбранным ключом из vault и выйти")
@@ -226,9 +227,11 @@ def call(url, token, path, body, timeout, image=None):
         with OPENER.open(request, timeout=timeout) as response:
             return response.status, response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        text = e.read().decode("utf-8", "replace")
-        e.close()
-        return e.code, text
+        with e:
+            try:
+                return e.code, e.read().decode("utf-8", "replace")
+            except (OSError, http.client.HTTPException):
+                return e.code, ""
     except socket.timeout:
         raise Fail(f"шлюз не ответил за {timeout} с")
     except urllib.error.URLError as e:
@@ -265,6 +268,20 @@ def fail_text(status, text):
         429: f"превышен лимит запросов ключа (429): {why}",
         503: f"карта или модель недоступна (503): {why}",
     }.get(status, f"шлюз ответил {status}: {why}")
+
+
+def png_format(data):
+    if data[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR":
+        return False
+    offset, image_data = 8, False
+    while offset + 12 <= len(data):
+        size, kind = struct.unpack_from(">I4s", data, offset)
+        offset += size + 12
+        if kind == b"IDAT" and size:
+            image_data = True
+        if kind == b"IEND":
+            return image_data and size == 0 and offset == len(data)
+    return False
 
 
 def slug(text):
@@ -419,10 +436,11 @@ def run(args):
             if len(c) < 6 or not re.fullmatch(r"[0-9]+-[0-9]+", c[0]):
                 continue
             try:
-                saved = (out_dir / c[1]).stat()
+                saved = out_dir / c[1]
+                valid = saved.is_file() and png_format(saved.read_bytes())
             except OSError:
                 continue
-            if stat.S_ISREG(saved.st_mode) and saved.st_size > 0:
+            if valid:
                 request = ""
                 if args.resume_exact:
                     if len(c) < 7 or not re.fullmatch(r"[0-9a-f]{64}", c[6]):
@@ -434,19 +452,26 @@ def run(args):
         warn(f"Записей без отпечатка запроса: {legacy}. Исходное фото, силу и заданный seed по ним сверить нельзя.")
 
     todo = []                                       # (номер промпта, промпт, варианты к работе)
-    skipped = 0
+    actions = []
+    skipped = invalid = 0
     for p, prompt in enumerate(prompts, 1):
         variants = []
         for k in range(1, args.count + 1):
             key = (str(k), args.size, args.model, SEPARATORS.sub(" ", prompt),
                    fingerprint(prompt, k) if args.resume_exact else "")
             if args.plan:
-                reason = "пропустить — есть результат" if recorded[key] else "создать — нет совпадения"
-                say(f"{p}-{k}: {reason}")
+                action, reason, label = (("skip", "recorded", "пропустить — есть результат") if recorded[key] else
+                                         ("error", "prompt_too_long", f"ошибка — промпт длиннее {MAX_PROMPT} символов")
+                                         if len(prompt) > MAX_PROMPT else ("create", "new", "создать — нет совпадения"))
+                if args.plan_json:
+                    actions.append({"input": p, "variant": k, "action": action, "reason": reason})
+                else:
+                    say(f"{p}-{k}: {label}")
             if recorded[key]:
                 recorded[key] -= 1
                 skipped += 1
             else:
+                invalid += len(prompt) > MAX_PROMPT
                 variants.append(k)
         if variants:
             todo.append((p, prompt, variants))
@@ -454,10 +479,12 @@ def run(args):
     done = failed = 0
     requested = False
     started = time.monotonic()
-    if skipped:
+    if skipped and not args.plan_json:
         say(f"Уже в manifest.tsv — пропущено: {skipped}")
     if args.plan:
-        return 0
+        if args.plan_json:
+            print(json.dumps({"actions": actions}))
+        return 3 if invalid else 0
     say(f"Шлюз: {total} картинок ({len(prompts)} промптов × {args.count}), {args.model}, "
         f"размер {args.size} → {out_dir}")
     say("Если карту держит другой потребитель, первая картинка ждёт её освобождения")
@@ -495,8 +522,8 @@ def run(args):
                     if not item.get("b64_json"):
                         raise Fail("в ответе шлюза нет картинки (data[0].b64_json)")
                     picture = base64.b64decode(item["b64_json"], validate=True)
-                    if not picture:
-                        raise Fail("в ответе шлюза пустая картинка")
+                    if not png_format(picture):
+                        raise Fail("шлюз вернул повреждённый или неподдерживаемый PNG")
                     # Если API не вернул seed, в manifest идёт запрошенный.
                     seed_out = int(item["seed"]) if item.get("seed") is not None else seed
                     stem = f"{p:03d}-{k:02d}_{slug(prompt)}_s{seed_out}"
@@ -534,6 +561,7 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     args = parse_args(argv)
+    args.plan = args.plan or args.plan_json
     try:
         if args.plan and args.make_local:
             raise Fail("--plan несовместим с --make-local")

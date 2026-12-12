@@ -3,7 +3,7 @@ import { tr } from './i18n.js';
  * открытые до выкладки, при первом открытии раздела получают 404 на модули прежнего хеша.
  *
  * `lazy(load, what)` — ленивый import() раздела или его части. Отказ сверяет хеш страницы (адрес этого модуля)
- * со `static` из /health: другой — плашка «Студия обновилась» с кнопкой «Обновить» (location.reload — работает
+ * со `static` из /health: другой — плашка «Студия обновилась» с кнопкой «Обновить» (reloadStudio — работает
  * и в standalone-PWA без адресной строки) и отказ code 'updated'; тот же или нет связи — прежние слова о связи
  * (code 'module'). Английский TypeError браузера наружу не выходит. `check()` — та же сверка для отказа обычной
  * статики (скрипты Markdown). Навигацию служебный работник берёт из сети: перезагрузка получает новую оболочку.
@@ -13,6 +13,7 @@ import { tr } from './i18n.js';
  * настройки показывают её, а версию перечитанного профиля принимают, только когда статика службы та же. */
 import { el } from './ui.js';
 import { me } from './api.js';
+import { reloadStudio } from './refresh.js';
 
 const PAGE = (/\/static\/v\/([0-9a-f]+)\//.exec(import.meta.url) || [])[1] || null;
 export const UPDATED = tr("Студия обновилась — нажмите «Обновить» вверху страницы.");
@@ -25,7 +26,7 @@ let asking = null;
 function bar() {
   if (document.getElementById('studio-updated')) return;
   const go = el('button', { type: 'button', class: 'btn btn-accent', id: 'studio-update' }, tr("Обновить"));
-  go.addEventListener('click', () => location.reload());
+  go.addEventListener('click', reloadStudio);
   document.body.append(el('div', { id: 'studio-updated', class: 'update-bar', role: 'alert' },
     el('span', {}, tr("Студия обновилась")), go));
 }

@@ -182,11 +182,27 @@ def call(task, args):
     return {"kind": "table", "text": json.dumps(result, ensure_ascii=False)}
 
 
-def _records(text):
+class DuplicateField(ValueError):
+    pass
+
+
+def _json(text, field, line=1):
+    def unique(pairs):
+        values = {}
+        for key, value in pairs:
+            if key in values:
+                raise DuplicateField(f"{field}, строка {line}: повторяется поле {key!r}.")
+            values[key] = value
+        return values
+
+    return json.loads(text, parse_float=str, object_pairs_hook=unique)
+
+
+def _records(text, field):
     if not text.strip():
         return []
     if text.lstrip().startswith("{"):
-        rows = [json.loads(line, parse_float=str) for line in text.splitlines() if line.strip()]
+        rows = [_json(line, field, n) for n, line in enumerate(text.splitlines(), 1) if line.strip()]
     else:
         reader = csv.DictReader(io.StringIO(text, newline=""), delimiter="\t" if "\t" in text.splitlines()[0] else ",",
                                 strict=True)
@@ -201,7 +217,7 @@ def _records(text):
 
 def audit(source, corrections, key, column, group, where, model):
     """Apply an explicit patch to copies of unique rows and check decimal totals."""
-    rows, updates = _records(source), _records(corrections)
+    rows, updates = _records(source, "Исходные строки"), _records(corrections, "Поправки")
     if not rows:
         raise ValueError
     columns = list(rows[0])
@@ -240,11 +256,17 @@ def audit(source, corrections, key, column, group, where, model):
         writer.writeheader()
         writer.writerows(items)
         report = subtotal(data.getvalue(), ",", column, [group], where)
-        return {"groups": {g["key"][0]: g["sum"] for g in report["groups"]}, "total": report["total"]}
+        return {"groups": {g["key"][0]: g["sum"] for g in report["groups"]}, "total": report["total"],
+                "matched_rows": report["matched_rows"], "total_rows": len(items)}
 
-    result.update(before=totals(rows), after=totals(by_key.values()))
+    def selected(items):
+        return {row[key] for row in items if all(row[k] == v for k, v in where.items())}
+
+    before, after = selected(rows), selected(by_key.values())
+    result.update(before=totals(rows), after=totals(by_key.values()),
+                  selection={"added": sorted(after - before), "removed": sorted(before - after)})
     if model:
-        expected = json.loads(model, parse_float=str)
+        expected = _json(model, "Ответ модели")
         if not isinstance(expected, dict) or not all(NUMBER.fullmatch(str(v)) for v in expected.values()):
             raise ValueError
         groups = result["after"]["groups"]

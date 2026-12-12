@@ -857,6 +857,7 @@ function build(view, ctx) {
   function repeatBody(item) {
     const known = SIZES.find((s) => s[2] === item.size);
     const body = { prompt: item.prompt, model: item.model, size: known ? known[0] : 'original', seed: seedOf(item) };
+    if (item.connection_id != null) body.connection_id = item.connection_id;
     if (item.source_media_id) {
       body.source_media_id = item.source_media_id;
       if (item.strength !== null && item.strength !== undefined) body.strength = item.strength;

@@ -221,11 +221,19 @@ class Client:
         self.pending[rid] = future
         self.methods[rid] = method
         try:
-            await self.send({"id": rid, "method": method, "params": params})
-            return await asyncio.wait_for(future, RPC_SEC)
+            frame = (json.dumps({"id": rid, "method": method, "params": params}, ensure_ascii=True, allow_nan=False)
+                     + "\n").encode()
+            self.process.stdin.write(frame)
+            try:
+                await self.process.stdin.drain()
+                return await asyncio.wait_for(future, RPC_SEC)
+            except (OSError, TimeoutError) as exc:
+                raise RpcError(method=method, transport=True) from exc
         finally:
             self.pending.pop(rid, None)
             self.methods.pop(rid, None)
+            if future.done() and not future.cancelled():
+                future.exception()
 
     async def _read(self):
         try:

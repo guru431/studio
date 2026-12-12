@@ -1461,7 +1461,9 @@ def _unsent(items, user_id):
              **({"input_text": item["input_text"], "version": item["version"]}
                 if type(item.get("version")) is int and isinstance(item.get("input_text"), str)
                 and not bridge.SURROGATE.search(item["input_text"]) else {}),
-             **({"uncertain": True} if item.get("uncertain") is True else {})} for item in items[:200]
+             **({"uncertain": True} if item.get("uncertain") is True else {}),
+             **({"attachments": item["attachments"]} if type(item.get("attachments")) is int
+                and 0 < item["attachments"] <= 200 else {})} for item in items[:200]
             if isinstance(item, dict) and item.get("actor", user_id) == user_id
             and isinstance(item.get("id"), str) and re.fullmatch(r"[0-9a-f]{16}", item["id"])
             and isinstance(item.get("text"), str) and not bridge.SURROGATE.search(item["text"])]

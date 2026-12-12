@@ -9,6 +9,7 @@
 import { api } from './api.js';
 import { WINDOW } from './code-window.js';
 import { tr } from './i18n.js';
+import { sectionName } from './sections-meta.js';
 import { button, el, openDialog } from './ui.js';
 
 const KEY = 'studioRefresh';
@@ -66,7 +67,8 @@ async function requestReload(automatic) {
     const reachable = await studioReachable();
     if (reloadProbe !== probe || location.hash !== hash || document.visibilityState === 'hidden') return;
     if (reachable) {
-      if (!allowed() && !await confirmLoss()) return;
+      const { allowed, reasons } = refreshState();
+      if (!allowed && !await confirmLoss(reasons)) return;
       if (reloadProbe === probe && location.hash === hash && document.visibilityState !== 'hidden') reload(automatic);
     }
     else offer(tr("Нет связи со Студией. Текущая страница остаётся открытой."), automatic);
@@ -81,11 +83,15 @@ export async function reloadStudio() {
   return requestReload(false);
 }
 
-function confirmLoss() {
+function confirmLoss(reasons) {
   return new Promise((resolve) => {
     const yes = button(tr("Обновить"), { class: 'btn btn-danger solid', id: 'refresh-confirm-yes' });
     const dialog = openDialog(document.body, { id: 'refresh-confirm', title: tr("Обновить и потерять набранное?"),
-      body: [el('p', {}, tr("Набранный текст, запись голоса или идущая загрузка файла пропадут."))], actions: [yes] });
+      body: [el('p', {}, tr("Несохранённая работа может пропасть при обновлении.")),
+        reasons.length ? el('ul', {}, ...reasons.map(([section, reason]) => el('li', {},
+          section ? el('a', { href: `#/${section}` }, tr(sectionName(section))) : null,
+          section ? ' · ' : '', reason))) : null].filter(Boolean), actions: [yes] });
+    for (const link of dialog.querySelectorAll('a')) link.addEventListener('click', () => dialog.close());
     let answer = false;
     yes.addEventListener('click', () => { answer = true; dialog.close(); });
     dialog.addEventListener('close', () => resolve(answer));
@@ -117,8 +123,14 @@ export function holdRefresh(xhr) {
   xhr.addEventListener('loadend', () => { uploads -= 1; }, { once: true });
 }
 
-function allowed() {
-  return !uploads && document.dispatchEvent(new Event('studio-before-auto-refresh', { cancelable: true }));
+function refreshState() {
+  const reasons = [];
+  const detail = { add: (section, reason) => {
+    if (!reasons.some(([key, text]) => key === section && text === reason)) reasons.push([section, reason]);
+  } };
+  if (uploads) detail.add(null, tr("Идёт передача файлов"));
+  const allowed = document.dispatchEvent(new CustomEvent('studio-before-auto-refresh', { cancelable: true, detail }));
+  return { allowed: allowed && !uploads, reasons };
 }
 
 /** Плашка вместо молчаливой перезагрузки: несохранённое остаётся, обновить — по нажатию (как автоматическая). */
@@ -164,7 +176,7 @@ async function retry() {
     // Не заменяем открытую страницу ошибкой браузера, пока недоступна сама Студия.
     if (await studioReachable() && !reloadProbe && cancelled === cancels && pending === hash
       && location.hash === hash && document.visibilityState !== 'hidden') {
-      if (allowed()) reload(true);
+      if (refreshState().allowed) reload(true);
       else offer(tr("Связь восстановилась — обновите Студию, когда сохраните изменения"));
       return;
     }

@@ -39,7 +39,9 @@ export function setCodeActivity(aid, items) {
   aid = Number(aid);
   revisions.set(aid, (revisions.get(aid) || 0) + 1);
   items = items.filter((item) => item.running || item.asking || item.unread)
-    .map((item) => ({ ...item, project: item.project ?? item.pid }));
+    .map((item) => ({ ...item, project: item.project ?? item.pid,
+      ...(Number.isFinite(item.queue_remaining) && item.queue_until == null
+        ? { queue_until: Date.now() + item.queue_remaining * 1000 } : {}) }));
   activity.set(aid, new Map(items.map((item) => [item.chat, item])));
   paint();
   document.dispatchEvent(new CustomEvent('studio-code-snapshot', { detail: { aid, items } }));

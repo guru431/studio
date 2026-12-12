@@ -162,3 +162,27 @@ def test_plan_is_read_only_for_both_clients(runner, service, images, tmp_path):
     assert before == {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
     run_video(runner, fake, tmp_path, "-KeepCard", code=0)
     assert len(manifest_rows(tmp_path)) == 4
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_json_plans_explain_actions_and_list_unbound_receipts(runner, tmp_path):
+    video_folder(tmp_path)
+    pending = tmp_path / ".studio-video-pending"
+    pending.mkdir()
+    (pending / "orphan.json").write_text(json.dumps({"id": "Old", "created": 1, "gateway": GATEWAY}))
+    (pending / "broken.json").write_text("{")
+    cmd = ["-Folder", str(tmp_path), "-Model", MODEL, "-Url", GATEWAY, "-PlanJson"]
+    result = run_client(runner, CLIENT / "studio-video.ps1", cmd)
+    assert result.returncode == 0, result.stderr
+    plan = json.loads(result.stdout)
+    assert [(a["input"], a["action"], a["reason"]) for a in plan["actions"]] == [
+        (1, "create", "new"), (2, "create", "new"), (3, "skip", "legacy_record")]
+    assert [(r["receipt"], r["status"]) for r in plan["receipts"]] == [("broken.json", "invalid"), ("orphan.json", "expired")]
+    prompts = tmp_path / "prompts.txt"
+    prompts.write_text("private prompt\n" + "x" * 24001, encoding="utf-8")
+    out = tmp_path / "out"
+    result = run_client(runner, CLIENT / "studio-batch.ps1",
+                        ["-PromptsFile", str(prompts), "-Model", IMAGE_MODEL, "-OutDir", str(out), "-PlanJson"])
+    assert result.returncode == 3, result.stderr
+    assert [a["reason"] for a in json.loads(result.stdout)["actions"]] == ["new", "prompt_too_long"]
+    assert b"private prompt" not in result.stdout and not out.exists()

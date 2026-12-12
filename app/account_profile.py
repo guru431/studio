@@ -32,6 +32,7 @@ import sections
 import security
 import security_log
 import state
+import takeout
 import totp
 import trash
 
@@ -293,19 +294,21 @@ async def move_failed(body: FailedSections, request: Request):
 
 
 @router.get("/history")
-async def history_preview(request: Request):
+async def history_preview(request: Request, export_sections: str | None = None):
     uid = request.state.user.id
     def count(query):
         return state.DB.execute("SELECT COUNT(*) FROM " + query, (uid,)).fetchone()[0]
 
     jobs = await media_workbench.list_jobs(request)
+    selected = tuple(section for section in takeout.SECTIONS if section in (export_sections or '').split(','))
     return {"projects": count("chat_projects WHERE inbox=0 AND user_id=?"),
             "access": count("chat_project_members m JOIN chat_projects p ON p.id=m.project_id WHERE p.user_id=?"),
             "files": count("media WHERE user_id=?"),
             "moved": count("chat_project_files f JOIN chat_projects p ON p.id=f.project_id WHERE p.user_id=?"
                            " AND p.user_id!=f.user_id AND f.media_id IS NOT NULL AND p.inbox=0"),
             "jobs": len(jobs["items"]), "agents": count("agents WHERE user_id=?"),
-            "external": count("cleaner_deletions WHERE user_id=?")}
+            "external": count("cleaner_deletions WHERE user_id=?"),
+            **({"export": takeout.export_summary(uid, selected)} if export_sections is not None else {})}
 
 
 @router.delete("/history")

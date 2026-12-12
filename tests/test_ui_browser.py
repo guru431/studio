@@ -5176,6 +5176,22 @@ def test_transcribe_edit_hides_the_exits_seeks_by_the_time_and_a_late_save_keeps
     assert not known_refusals(problems(r), 404), problems(r)      # плеер записи без файла (строка — без media)
 
 
+def test_transcribe_keeps_text_typed_while_a_previous_edit_is_saving(browser, live):
+    live.add_user("tr-patch")
+    selector = ".tr-turn[data-index='1'] .tr-edit-text"
+    r = browser.drive(live.url + "/", [*transcribed("tr-patch"),
+        ("click", "#tr-edit"), ("wait", f"document.querySelector({json.dumps(selector)})"),
+        set_value(selector, "Первое исправление."),
+        ("eval", "spy", SLOW_PATCH), ("click", "#tr-save"),
+        set_value(selector, "Второе исправление."), ("wait", "window.patched"),
+        ("eval", "kept", f"document.querySelector({json.dumps(selector)})?.value"),
+        ("click", "#tr-save"), ("wait", "!document.querySelector('.tr-edit-text')"),
+        ("eval", "saved", TR_TEXTS)])
+    assert not r.get("failed"), r
+    assert r["values"]["kept"] == "Второе исправление."
+    assert r["values"]["saved"][-1] == "Второе исправление."
+
+
 #: первый список расшифровок идёт 2 с; window.slow — он пришёл (и страница успела бы выбрать запись)
 SLOW_FIRST_LIST = """(() => { window.slow = false; let first = true; const real = window.fetch;
   window.fetch = async (url, opts = {}) => {

@@ -128,7 +128,7 @@ def _halves(reader, right_first):
                                    lines=ocr_pdf.flow(texts[index]))
 
 
-def _preview(operation, files, readers, pages, right_first):
+def _preview(operation, files, readers, pages, right_first, rotated, angle):
     counts = [len(reader.pages) for reader in readers]
     stem = PurePosixPath(files[0][0]).stem.rstrip(". ") or "document"
     selected = list(range(counts[0]))
@@ -156,7 +156,8 @@ def _preview(operation, files, readers, pages, right_first):
             image.thumbnail((180, 180))
             return base64.b64encode(ocr_render._png(image)).decode("ascii")
 
-    return {"excluded": [n + 1 for n in excluded], "right_first": right_first, "parts": [
+    return {"excluded": [n + 1 for n in excluded], "right_first": right_first,
+            **({"rotated": [n + 1 for n in rotated], "angle": angle} if operation == "rotate" else {}), "parts": [
         {"name": name, "pages": [f"{i + 1} · {n + 1}" if operation == "merge" else str(n + 1) for i, n in refs],
          "images": [thumbnail(ref) for ref in dict.fromkeys((refs[0], refs[-1]))]} for name, refs in parts]}
 
@@ -171,8 +172,11 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
     count = sum(len(reader.pages) for reader in readers)
     if count > PAGES_MAX:
         raise PdfToolError(TOO_MANY)
+    rotated = ()
+    if operation == "rotate":
+        rotated = _page_indices(pages, count) if pages.strip() else range(count)
     if preview:
-        return _preview(operation, files, readers, pages, right_first)
+        return _preview(operation, files, readers, pages, right_first, rotated, angle)
     if operation == "merge":
         writer = PdfWriter()
         for index, reader in enumerate(readers, 1):
@@ -207,8 +211,7 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
         return _write(_copy(reader, keep)), f"{stem}-edited.pdf"
     if operation == "rotate":
         writer = PdfWriter(clone_from=reader)
-        selected = _page_indices(pages, count) if pages.strip() else range(count)
-        for index in selected:
+        for index in rotated:
             writer.pages[index].rotate(angle)
         return _write(writer), f"{stem}-rotated.pdf"
 

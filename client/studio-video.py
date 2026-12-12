@@ -14,8 +14,9 @@ STUDIO_GATEWAY_TOKEN и STUDIO_VIDEO_MODEL. --list-models читает ката�
 длительность, качество, дорисовка, вариант, откуда промпт, промпт, модель, отпечаток).
 
 Промпт картинки: <имя>.txt рядом (UTF-8, целиком) → иначе --prompt → иначе сохранённый авто-
-промпт в .studio-video-prompts/<имя с расширением>.txt → иначе служба придумает, а скрипт его сохранит.
-Старый <имя>.auto.txt читается, если в папке только одна картинка с таким именем без расширения.
+промпт в .studio-video-prompts/<SHA-256 картинки>/<имя с расширением>.txt → иначе служба придумает.
+--reuse-auto-prompt разрешает повторно использовать промпт по имени после замены картинки,
+в том числе старый <имя>.auto.txt при единственной картинке с таким именем без расширения.
 
 Задания уходят очередью: скрипт шлёт все, пока служба принимает; «очередь полна» (429) —
 ждёт, пока выйдут отправленные, и досылает; «карта или служба недоступна» (503) — задание
@@ -47,7 +48,8 @@ STUDIO_GATEWAY_TOKEN и STUDIO_VIDEO_MODEL. --list-models читает ката�
 
 При долгой загрузке модели задайте --timeout. Если шлюз использует общий слот,
 --release-model задаёт его имя для освобождения. --keep-card пропускает освобождение.
-Ctrl+C отменяет собственные незавершённые задания.
+Ctrl+C прекращает опрос. Рендер может продолжиться. Для возобновления запустите клиент
+с тем же шлюзом, исходником и параметрами.
 
 Примеры:
     python3 studio-video.py --list-models
@@ -69,6 +71,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import redirect_stdout
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -179,6 +182,7 @@ def parse_args(argv):
     p.add_argument("--url", default=URL or os.environ.get("STUDIO_GATEWAY_URL", ""), help="база API или STUDIO_GATEWAY_URL")
     p.add_argument("--token", default="", help="ключ API; можно передать в STUDIO_GATEWAY_TOKEN")
     p.add_argument("--plan", action="store_true", help="показать план без запросов и записи файлов")
+    p.add_argument("--plan-json", action="store_true", help="показать план в JSON без запросов и записи файлов")
     p.add_argument("--list-models", action="store_true", help="показать каталог GET /models и выйти")
     p.add_argument("--make-local", action="store_true",
                    help=f"собрать рядом {LOCAL_NAME} с выбранным ключом из vault и выйти")
@@ -294,6 +298,24 @@ def span(seconds):
     return f"{int(seconds // 60)} мин {int(seconds % 60)} с"
 
 
+def video_format(data):
+    boxes = set()
+    offset = 0
+    while offset + 8 <= len(data):
+        size = int.from_bytes(data[offset:offset + 4], "big")
+        kind = data[offset + 4:offset + 8]
+        header = 8
+        if size == 1:
+            header = 16
+            size = int.from_bytes(data[offset + 8:offset + 16], "big")
+        if size < header or offset + size > len(data):
+            return False
+        if size > header:
+            boxes.add(kind)
+        offset += size
+    return offset == len(data) and {b"ftyp", b"moov", b"mdat"} <= boxes
+
+
 class Videos:
     """Один прогон по папке: очередь своих заданий у службы, журнал и счётчики."""
 
@@ -310,7 +332,34 @@ class Videos:
         self.completed_jobs = set()
         self.list_error = ""
         self.list_permanent = False
+        self.invalid_statuses = {}
         self.receipts = folder / ".studio-video-pending"
+        self.plan_actions = []
+        self.bound_receipts = set()
+
+    def action(self, source, variant, action, reason):
+        if self.args.plan:
+            self.plan_actions.append({"input": source, "variant": variant, "action": action, "reason": reason})
+
+    def orphaned_receipts(self):
+        report = []
+        if not self.receipts.is_dir():
+            return report
+        for path in sorted(self.receipts.glob("*.json")):
+            if path in self.bound_receipts:
+                continue
+            item = {"receipt": path.name, "status": "invalid", "reason": "invalid_receipt", "age_seconds": None}
+            try:
+                entry = json.loads(path.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                entry = None
+            if (isinstance(entry, dict) and valid_id(entry.get("id")) and type(entry.get("created")) in (int, float)
+                    and 0 <= entry["created"] <= time.time() + RECEIPT_SEC):
+                age = int(max(0, time.time() - entry["created"]))
+                reason = "different_gateway" if entry.get("gateway") != self.url else "source_or_request_changed"
+                item.update(status="expired" if age >= RECEIPT_SEC else "active", reason=reason, age_seconds=age)
+            report.append(item)
+        return report
 
     def receipt(self, job, *, legacy=False):
         identity = job.key if legacy else f"{job.key}\n{job.image.name}"
@@ -344,9 +393,11 @@ class Videos:
             return True
         except (OSError, ValueError):
             entry = None
+        self.bound_receipts.add(path)
         if (not isinstance(entry, dict) or entry.get("fingerprint") != job.key or entry.get("gateway") != self.url
                 or not valid_id(entry.get("id")) or type(entry.get("created")) not in (int, float)):
             warn(f"{self.label(job)}: состояние принятого задания неизвестно, квитанция не читается")
+            self.action(job.input_number, job.variant, "error", "invalid_receipt")
         elif (job.image.name, job.key, entry["id"]) in self.completed_jobs:
             job.restored_receipt = path
             if not self.args.plan:
@@ -357,6 +408,7 @@ class Videos:
                 job.restored_receipt = None
                 return True
             self.skipped += 1
+            self.action(job.input_number, job.variant, "skip", "completed_receipt")
             return False
         elif time.time() - entry["created"] < RECEIPT_SEC:
             job.restored_receipt = path
@@ -364,9 +416,11 @@ class Videos:
             job.seed = entry.get("seed", job.seed if self.args.seed is not None else "unknown")
             job.sent = time.monotonic()
             say(f"{self.label(job)}: продолжаю опрос задания {job.id}")
+            self.action(job.input_number, job.variant, "resume", "receipt")
             return True
         else:
             warn(f"{self.label(job)}: истёк срок проверки задания {entry['id']}")
+            self.action(job.input_number, job.variant, "error", "expired_receipt")
             if not self.args.plan:
                 path.unlink(missing_ok=True)
         self.failed += 1
@@ -392,9 +446,11 @@ class Videos:
             with OPENER.open(request, timeout=self.args.timeout) as response:
                 return response.status, response.read()
         except urllib.error.HTTPError as e:
-            data = e.read()
-            e.close()
-            return e.code, data
+            with e:
+                try:
+                    return e.code, e.read()
+                except (OSError, http.client.HTTPException):
+                    return e.code, b""
         except socket.timeout:
             raise Fail(f"шлюз не ответил за {self.args.timeout} с")
         except urllib.error.URLError as e:
@@ -480,6 +536,15 @@ class Videos:
             return True
         obj = listing[job.id]
         status = obj.get("status")
+        if status not in ("queued", "in_progress", "completed", "failed"):
+            count = self.invalid_statuses[job.id] = self.invalid_statuses.get(job.id, 0) + 1
+            if count < LIST_TRIES:
+                self.show(job, "служба вернула неизвестный статус — повторю")
+                return False
+            warn(f"{self.label(job)}: опрос остановлен — служба вернула неизвестный статус")
+            self.failed += 1
+            return True
+        self.invalid_statuses.pop(job.id, None)
         if status == "completed":
             job.completed = True
         if obj.get("detail"):
@@ -519,8 +584,8 @@ class Videos:
             status, video = self.call("GET", f"/videos/{job.id}/content")
             if status != 200:
                 why = fail_text(status, video)
-            elif not video:
-                why = "шлюз вернул пустой файл"
+            elif not video_format(video):
+                why = "шлюз вернул повреждённый или неподдерживаемый MP4"
         except Fail as e:
             why = str(e)
         if why:
@@ -582,9 +647,14 @@ class Videos:
                 rows.pop()
             if not a.plan and rows and rows[0].split("\t") in (OLD_HEADER, HEADER[:-1]):
                 # Журнал прежней версии: шапку — с новыми столбцами, строки как есть
-                part = self.folder / (MANIFEST + ".part")
-                part.write_bytes(bom + raw[len(bom):].replace(rows[0].encode(), "\t".join(HEADER).encode(), 1))
-                os.replace(part, self.manifest)
+                part = self.folder / f".studio-video-{uuid.uuid4().hex}.part"
+                stream = part.open("xb")
+                try:
+                    with stream:
+                        stream.write(bom + raw[len(bom):].replace(rows[0].encode(), "\t".join(HEADER).encode(), 1))
+                    os.replace(part, self.manifest)
+                finally:
+                    part.unlink(missing_ok=True)
             for row in rows:
                 c = row.split("\t")
                 if len(c) < 9 or c[0] == "image":
@@ -610,7 +680,7 @@ class Videos:
         images = sorted((p for p in self.folder.iterdir()
                          if p.suffix.lower() in MIME and not p.name.startswith(".") and p.is_file()),
                         key=lambda p: p.name.lower())
-        if not images:
+        if not images and not a.plan:
             raise Fail(f"В папке {self.folder} нет картинок (.jpg .jpeg .png .webp)")
         by_stem = Counter(img.stem.casefold() for img in images)
 
@@ -619,17 +689,21 @@ class Videos:
         say(f"Папка {self.folder}: картинок {len(images)}; {a.seconds} с, {a.quality}, {smooth_label}, "
             f"вариантов {a.count}")
         todo = []
-        for img in images:
+        for source_number, img in enumerate(images, 1):
             if SEPARATORS.search(img.name):
                 raise Fail("Имя изображения содержит разделитель строк или столбцов — переименуйте файл")
             try:
                 with img.open("rb") as source_file:
                     image_bytes = source_file.read(MAX_IMAGE + 1)
             except OSError as e:
+                for variant in range(1, a.count + 1):
+                    self.action(source_number, variant, "error", "unreadable_source")
                 warn(f"{img.name}: не удалось прочитать исходник — {e}")
                 self.failed += a.count
                 continue
             if len(image_bytes) > MAX_IMAGE:
+                for variant in range(1, a.count + 1):
+                    self.action(source_number, variant, "error", "source_too_large")
                 warn(f"{img.name}: больше 20 МБ — пропущена")
                 self.failed += a.count
                 continue
@@ -656,6 +730,8 @@ class Videos:
                 else:
                     label = "придумает служба"
             if len(text) > MAX_PROMPT:
+                for variant in range(1, a.count + 1):
+                    self.action(source_number, variant, "error", "prompt_too_long")
                 warn(f"{img.name}: промпт длиннее {MAX_PROMPT} символов — пропущена")
                 self.failed += a.count
                 continue
@@ -668,16 +744,18 @@ class Videos:
                 key = hashlib.sha256("\n".join([
                     digest, a.model, str(seed) if a.seed is not None else "", str(a.seconds), a.quality,
                     self.smooth, str(k), own_prompt]).encode()).hexdigest()
-                job = SimpleNamespace(n=len(todo) + 1, image=img, base=base, variant=k, seed=seed,
+                job = SimpleNamespace(n=len(todo) + 1, image=img, base=base, variant=k, seed=seed, input_number=source_number,
                                       prompt=text, source=source, key=key, digest=digest, id="", detail="", sent=0.0,
                                       running=0.0, tries=0, unavailable=0, completed=False, restored_receipt=None)
                 pending = self.receipt(job).exists() or self.receipt(job, legacy=True).exists()
                 if not a.redo and not pending and (img.name, key) in recorded:
+                    self.action(source_number, k, "skip", "recorded")
                     if a.plan:
                         say(f"{self.label(job)}: пропустить — совпал отпечаток")
                     self.skipped += 1
                     continue
                 if not a.redo and not pending and (img.name, str(a.seconds), a.quality, self.smooth, str(k)) in legacy:
+                    self.action(source_number, k, "skip", "legacy_record")
                     if a.plan:
                         say(f"{self.label(job)}: пропустить — старая строка без отпечатка")
                     self.skipped += 1
@@ -696,12 +774,39 @@ class Videos:
         return todo
 
     def run(self):
+        if getattr(self.args, "plan_json", False):
+            with redirect_stdout(sys.stderr):
+                failed = self._run()
+            print(json.dumps({"actions": sorted(self.plan_actions, key=lambda a: (a["input"], a["variant"])),
+                              "receipts": self.orphaned_receipts()}))
+            return failed
+        if self.args.plan:
+            return self._run()
+        with (self.folder / ".studio-video.lock").open("a+b") as lock:
+            lock.seek(0)
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB, 1)
+            except OSError as exc:
+                raise Fail("папку уже обрабатывает другой видеоклиент") from exc
+            return self._run()
+
+    def _run(self):
         legacy_receipts = set()
         planned = [job for job in self.plan() if self.restore(job, legacy_receipts)]
         if self.args.plan:
             for job in planned:
                 if not job.id:
+                    self.action(job.input_number, job.variant, "create", "redo" if self.args.redo else "new")
                     say(f"{self.label(job)}: создать — " + ("явный повтор" if self.args.redo else "нет готового варианта"))
+            if not getattr(self.args, "plan_json", False):
+                for receipt in self.orphaned_receipts():
+                    say(f"Квитанция {receipt['receipt']}: {receipt['status']}, {receipt['reason']}, "
+                        f"возраст (с): {receipt['age_seconds'] if receipt['age_seconds'] is not None else '—'}")
             return self.failed
         active = [job for job in planned if job.id]
         todo = [job for job in planned if not job.id]
@@ -773,7 +878,7 @@ class Videos:
                 if job.restored_receipt is not None:
                     warn(f"{self.label(job)}: задание {job.id} сохранено для повторного опроса")
             # Освобождение — в своём try: сетевой сбой не должен затереть исходную ошибку и итог
-            if self.args.keep_card or active or any(job.id and not job.completed and self.receipt(job).exists()
+            if self.args.keep_card or active or any(job.id and not job.completed and job.restored_receipt and job.restored_receipt.exists()
                                                     for job in planned):
                 pass
             elif sent == 0:
@@ -829,6 +934,7 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
     args = parse_args(argv)
+    args.plan = args.plan or args.plan_json
     try:
         if args.plan and args.make_local:
             raise Fail("--plan несовместим с --make-local")

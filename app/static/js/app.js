@@ -72,7 +72,7 @@ const SECTIONS = Object.fromEntries(Object.entries(LOADERS).map(([id, load]) =>
 const HINTS = Object.fromEntries(SECTION_LIST.filter((s) => s.hint).map((s) => [s.id, s.hint]));
 const GROUP_ROUTES = new Map(NAVIGATION.filter(({ sections }) => sections.length > 1)
   .map(({ id, sections }) => [id, sections.map(({ id }) => `#/${id}`)]));
-GROUP_ROUTES.set('media', ['#/media', '#/media/edit']);
+GROUP_ROUTES.set('media', ['#/media', '#/media/edit', '#/media/yandex-disk']);
 const SHORTCUTS = new Map(SECTION_LIST.filter((s) => s.shortcut === undefined)
   .map(({ id }, index) => [index + 1, id]));
 for (const { id, shortcut } of SECTION_LIST) {
@@ -171,6 +171,10 @@ async function render() {
     route = { section: 'myfiles', id: null, query: new URLSearchParams('trash=1') };
     history.replaceState(history.state, '', '#/myfiles?trash=1');
   }
+  if (route.section === 'media' && route.id === 'yandex-disk' && !me.yandex_disk) {
+    route = { section: 'media', id: null, query: new URLSearchParams() };
+    history.replaceState(history.state, '', '#/media');
+  }
   if (!allowed(route)) {
     route = { section: 'chat', id: null, query: new URLSearchParams() };
     history.replaceState(history.state, '', '#/chat');
@@ -246,7 +250,7 @@ function restoreGroupTabs() {
     let href;
     try { href = localStorage.getItem(groupKey(group)); }
     catch { return; }       // При закрытом хранилище ссылки хранят текущий выбор до перезагрузки.
-    if (routes.includes(href)) tab.setAttribute('href', href);
+    if (routes.includes(href) && (href !== '#/media/yandex-disk' || me.yandex_disk)) tab.setAttribute('href', href);
   }
 }
 
@@ -262,7 +266,8 @@ function activateRail({ section, id }) {
     if (!routes) continue;
     // Запоминаем вкладку. Адрес записи и параметры запуска остаются только в истории браузера.
     const nested = id && `#/${section}/${id}`;
-    const href = routes.includes(nested) ? nested : `#/${section}`;
+    const href = routes.includes(nested) && (nested !== '#/media/yandex-disk' || me.yandex_disk)
+      ? nested : `#/${section}`;
     if (tab.getAttribute('href') !== href) tab.setAttribute('href', href);
     try { localStorage.setItem(groupKey(group), href); } catch { /* Ссылка уже обновлена. */ }
   }

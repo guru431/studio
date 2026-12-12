@@ -234,7 +234,7 @@ def test_export_holds_every_section_its_files_and_a_manifest(studio, caplog):
              ((r["id"], r["mime"]) for r in state.DB.execute("SELECT id, mime FROM media"))}
     assert set(names) == {"README.txt", "settings.json", "chats/minechat1.json", "chats/minechat2.json", "images/0001.json",
                           "videos/0001.json", "transcripts/0001.json", "scans/0001.json", "speeches/0001.json",
-                          "voices/0001.json", "translations/0001.json", "code_chats/0001.json",
+                          "voices/0001.json", "translations/0001.json", "knowledge_bases/0001.json", "code_chats/0001.json",
                           "code_chats/workspace.json", "agent_events/0001.json", "security_events/0001.json",
                           f"projects/inbox-{uid}.json", "manifest.json"} | files
     assert {zipfile.ZIP_STORED} == {i.compress_type for i in zf.infolist()}
@@ -305,7 +305,7 @@ def test_export_takes_only_chosen_sections(studio):
                                                                "manifest.json"}
     assert json.loads(unzip(z).read("manifest.json"))["sections"] == ["photo"]
     # разделы — по порядку вкладок студии (спека 2026-10-27-studio-ui-tidy, 4.1), голоса — за озвучкой
-    assert takeout.SECTIONS == ("chat", "photo", "video", "transcribe", "speech", "voices", "ocr", "translate",
+    assert takeout.SECTIONS == ("chat", "photo", "video", "transcribe", "speech", "voices", "ocr", "translate", "knowledge",
                                 "code", "agents", "security")
 
 
@@ -354,9 +354,38 @@ def test_export_missing_file_goes_to_manifest(studio):
     asyncio.run(media.delete_async(uid, m["voice"]))
     zf = unzip(studio.c.get(f"/api/me/export/{token}"))
     manifest = json.loads(zf.read("manifest.json"))
-    assert sorted(manifest["missing"]) == sorted([m["clip"]])            # строки голоса уже нет — в план не попал
+    assert set(manifest["missing"]) == {m["clip"], m["voice"]}
     assert not any(m["clip"] in n or m["voice"] in n for n in zf.namelist() if n.startswith("files/"))
     assert manifest["counts"]["files"] == 7
+
+
+def test_export_reports_a_shortened_file_as_missing(studio):
+    uid = make_user(studio, "owner"); signin(studio, "owner")
+    mid = history(uid, "mine")["clip"]
+    media.path(uid, mid).write_bytes(b"short")
+    zf = unzip(download(studio, ["video"])[1])
+    manifest = json.loads(zf.read("manifest.json"))
+    assert manifest["missing"] == [mid]
+    assert f"files/{mid}.mp4" not in zf.namelist()
+
+
+def test_export_knowledge_contains_only_the_personal_live_documents(studio):
+    uid = make_user(studio, "owner"); signin(studio, "owner")
+    for base, owner in (("own", uid), ("other-personal", uid), ("shared", None)):
+        put("INSERT INTO knowledge_bases(id, user_id, name, created) VALUES (?, ?, ?, ?)", base, owner, base, T0)
+    for doc, base, owner, deleted in (("kept", "own", uid, None), ("gone", "own", uid, T0),
+                                      ("hidden", "shared", None, None)):
+        put("INSERT INTO kb_documents(id, kb_id, user_id, name, chars, state, created, deleted)"
+            " VALUES (?, ?, ?, ?, 4, 'ready', ?, ?)", doc, base, owner, doc, T0, deleted)
+        put("INSERT INTO kb_chunks(doc_id, n, text) VALUES (?, 1, 'data')", doc)
+    estimate, response = download(studio, ["knowledge"])
+    assert estimate["summary"]["counts"]["knowledge"] == 2
+    archive = unzip(response)
+    bases = {base["id"]: base["documents"] for base in json.loads(archive.read("knowledge_bases/0001.json"))}
+    assert set(bases) == {"own", "other-personal"} and not bases["other-personal"]
+    [document] = bases["own"]
+    assert document["id"] == "kept" and document["chunks"] == [{"n": 1, "text": "data"}]
+    assert document["extraction"] == "complete" and document["original"] is False
 
 
 def test_export_without_files_needs_no_share(studio, env, monkeypatch):
@@ -366,7 +395,8 @@ def test_export_without_files_needs_no_share(studio, env, monkeypatch):
         " 'm', ?, ?)", uid, T0, T0)
     monkeypatch.setattr(state, "CFG", dataclasses.replace(state.CFG, media_dir=env.media_dir / "not-mounted"))
     est, z = download(studio, ["chat"])
-    assert est == {"id": est["id"], "files": 0, "bytes": 0}
+    assert (est["files"], est["bytes"]) == (0, 0)
+    assert est["summary"]["counts"]["chat"] == 1 and est["summary"]["selected"] == ["chat"]
     assert "chats/c1.json" in unzip(z).namelist()
     media_id = "f" * 32
     put("INSERT INTO media(id, user_id, rel_path, mime, size, has_thumb, download_name, created)"
@@ -568,8 +598,8 @@ def test_export_sends_entry_headers_apart_from_their_data(studio):
     history(uid, "mine")
     pieces = drain(uid, prepare(studio).json()["id"])
     headers = [p for p in pieces if p[:4] == b"PK\x03\x04"]
-    # README, settings, проект, 2 диалога, 10 разделов, рабочее место Claude Code, 9 файлов, манифест
-    assert len(headers) == 26
+    # README, settings, проект, 2 диалога, 11 разделов, рабочее место Claude Code, 9 файлов, манифест
+    assert len(headers) == 27
     for p in headers:
         name_len, extra_len = struct.unpack_from("<HH", p, 26)
         assert len(p) == 30 + name_len + extra_len, p[30:30 + name_len]

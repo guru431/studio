@@ -6,9 +6,8 @@
  * (ушло ли — неизвестно) — сообщение остаётся первым с отметкой `uncertain`, очередь на паузе со словами:
  * «Продолжить очередь» повторит его тем же `request_id` (принятое сервер не задвоит, а вернёт `replayed`), поздняя
  * квитанция «принято» уберёт его (`done`), «не принято» — хозяин зовёт `unsure(id)`; прочее — пауза до «Продолжить
- * очередь». Закрытие страницы (`pagehide`) дописывает неотправленное к черновику диалога через пустую строку; у
- * черновика с сообщением `uncertain` — квитанция `receipt` (его id): тот же текст уйдёт тем же `request_id`. */
-import { CHAT_DRAFTS, draftStore } from './dialog-drafts.js';
+ * очередь». При закрытии страницы сообщения сохраняются со своими `request_id` отдельно от черновика. */
+import { CHAT_QUEUE, draftStore } from './dialog-drafts.js';
 import { tr } from './i18n.js';
 import { queueView } from './code-queue.js';
 
@@ -26,7 +25,10 @@ new MutationObserver(() => {
 
 // автоматическая перезагрузка (refresh.js) не обрывает очередь: пока в ней есть сообщения — вето, как у drafts.js
 document.addEventListener('studio-before-auto-refresh', (event) => {
-  if ([...queues.values()].some((entry) => entry.items.length)) event.preventDefault();
+  if ([...queues.values()].some((entry) => entry.items.length)) {
+    event.detail?.add('chat', tr("Сообщения в очереди"));
+    event.preventDefault();
+  }
 });
 
 function entryOf(id) {
@@ -39,23 +41,27 @@ function forget(id) {
   if (entry && !entry.items.length) queues.delete(id);
 }
 
+const stored = draftStore(CHAT_QUEUE);
 window.addEventListener('pagehide', (event) => {
-  if (locked && event.persisted) return;       // возврат из bfcache сохранит очередь в памяти запертой страницы
-  const drafts = draftStore(CHAT_DRAFTS);
-  for (const [id, entry] of locked ? [] : queues) {
-    // уходящее (`sending`) не возвращаем: сервер мог его принять — в черновике оно ушло бы второй раз
-    const kept = entry.items.filter((item) => !item.sending);
-    if (!kept.length) continue;
-    const saved = drafts.saved()[id];
-    const typed = saved?.text || '';
-    // ушло ли — неизвестно: с квитанцией тот же текст уйдёт тем же `request_id` (chat-drafts.js `receipt`)
-    drafts.save(id, [typed, ...kept.map((item) => item.text)].filter(Boolean).join('\n\n'),
-      !typed && kept.length === 1 && kept[0].uncertain ? kept[0].id : undefined, saved?.skill);
+  if (event.persisted || locked) return;
+  for (const [id, entry] of queues) {
+    const items = entry.items.map(({ id, text, version, uncertain, attempted }) =>
+      ({ id, text, version, uncertain: uncertain || !!attempted }));
+    if (items.length) stored.save(id, JSON.stringify({ items, paused: entry.paused || items[0].uncertain }));
+    entry.items.length = 0;
   }
-  for (const entry of queues.values()) entry.items.length = 0;   // идущий `send` узнает, что очереди больше нет
   queues.clear();
-  current?.paint();
 });
+
+function restore(id) {
+  const snapshot = stored.saved()[id];
+  if (!snapshot) return;
+  stored.save(id, '');
+  try {
+    const entry = JSON.parse(snapshot.text);
+    if (Array.isArray(entry.items) && entry.items.length) queues.set(id, entry);
+  } catch { /* Снимок очереди повреждён. */ }
+}
 
 export function chatQueue(host, { send, failed }) {
   let shown = null;
@@ -109,6 +115,7 @@ export function chatQueue(host, { send, failed }) {
     if (!entry.items.includes(item)) return;        // принято (done) или страница уже закрывается
     if (outcome === 'unknown') { unsure(item.id); return; }
     item.sending = false;
+  item.attempted = false;
     if (outcome !== 'busy') entry.paused = true;
     if (current === self) paint();
   }
@@ -159,6 +166,7 @@ export function chatQueue(host, { send, failed }) {
     /** На экране диалог `id` (null — новый): его очередь в виде. */
     show(id) {
       shown = id;
+      if (id && !queues.has(id)) restore(id);
       paint();
     },
     idle,

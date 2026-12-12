@@ -19,12 +19,12 @@ const lang = () => (locale().toLowerCase().startsWith('en') ? 'en' : 'ru');
 export function humanText(m) {
   const content = typeof m?.content === 'string' ? m.content : '';
   const chars = Number.isInteger(m?.skill?.chars) ? m.skill.chars : 0;
-  return m?.skill ? content.slice(chars).replace(/^\n\n/, '') : content;
+  return m?.skill ? Array.from(content).slice(chars).join('').replace(/^\n\n/, '') : content;
 }
 
 export function skillMessage(m) {
   if (!m?.skill) return { head: null, text: humanText(m) };
-  const own = (m.content || '').slice(0, m.skill.chars || 0);
+  const own = Array.from(m.content || '').slice(0, m.skill.chars || 0).join('');
   const head = el('details', { class: 'msg-skill' },
     el('summary', { title: m.skill.name }, tr("Навык: {0}", m.skill.name)),
     own ? el('div', { class: 'msg-skill-text' }, own) : null);

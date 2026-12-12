@@ -135,6 +135,8 @@ export function pdfWorkbench() {
       if (inspecting) {
         notice.textContent = '';
         if (result.excluded.length) output.append(el('p', { class: 'error' }, tr("Исключены страницы") + ' ' + result.excluded.join(', ')));
+        if (result.rotated?.length) output.append(el('p', {},
+          tr("Поворот на {0}°", result.angle) + ' · ' + result.rotated.join(', ')));
         if (action === 'spread') output.append(el('p', {}, result.right_first ? tr("Правая половина первой") : tr("Левая половина первой")));
         for (const part of result.parts) {
           output.append(el('p', {}, part.name + ' · ' + part.pages.join(', ')),

@@ -35,7 +35,10 @@ const LOCK_PREFIX = 'studio-recording:';
 
 const volatile = new Map();
 document.addEventListener('studio-before-auto-refresh', event => {
-  if ([...volatile.values()].some(item => item.owner === me?.recording_owner)) event.preventDefault();
+  if (current || [...volatile.values()].some(item => item.owner === me?.recording_owner)) {
+    event.detail?.add('transcribe', tr("Запись встречи"));
+    event.preventDefault();
+  }
 });
 
 let current = null;              // идущая запись встречи студии

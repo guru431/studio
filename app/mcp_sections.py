@@ -1531,9 +1531,13 @@ def history_view(row, *, details=True):
     if output["result"] is not None:
         output["result"].pop("speech_batch", None)
         output["result"].pop("translate", None)
+        if pending := output["result"].pop("retry_artifacts", []):
+            output["retry_files"] = len(pending)
     if not details:
         output["has_photo"] = bool(row["has_photo"])
         output["has_video"] = bool(row["has_video"])
+        if row["retry_files"]:
+            output["retry_files"] = row["retry_files"]
     return output
 
 
@@ -1592,9 +1596,9 @@ async def record_result(session, section, server, tool, args, result, remote_id,
 
 
 def end_history(rid, status, error=""):
-    row = state.DB.execute("UPDATE mcp_section_jobs SET status = ?, error = ?, remote_id = NULL,"
+    row = state.DB.execute("UPDATE mcp_section_jobs SET status = ?, error = ?, remote_id = NULL, finished = ?,"
                            " result = CASE WHEN section = 'speech' THEN json_remove(result, '$.speech_batch') ELSE result END"
-                           " WHERE id = ? RETURNING section", (status, error, rid)).fetchone()
+                           " WHERE id = ? RETURNING section", (status, error, clock.NOW(), rid)).fetchone()
     if row and row["section"] == "transcribe":
         import transcripts
         transcripts.import_mcp_history(rid)
@@ -1626,15 +1630,37 @@ async def cancel_gallery(uid, section, rid):
         await session.close()
 
 
+async def _save_artifact(session, aid, mime, name, maximum):
+    reply = await relay(session, aid, mime, SimpleNamespace(headers={}), name=name)
+    if not isinstance(reply, ArtifactStream):
+        raise ValueError("artifact response")
+    try:
+        if reply.status_code != 200:
+            raise ValueError("incomplete artifact")
+
+        async def nonempty():
+            size = 0
+            async for chunk in reply.body_iterator:
+                size += len(chunk)
+                yield chunk
+            if size == 0:
+                raise ConnectionError("MCP artifact is empty")
+
+        return await media.save_stream(session.uid, nonempty(), mime, name, maximum)
+    finally:
+        await reply.stack.aclose()
+
+
 async def save_history(session, section, rid, result):
     output = await shown(session, section, result)
     operations.check(session.uid)
     data = result.get("structuredContent")
     sources = iter(artifacts(data) if isinstance(data, dict) else ())
     remaining = DOWNLOAD_MAX
-    saved, media_ids = [], []
+    saved, media_ids, retryable = [], [], []
     missing = False
-    stored = state.DB.execute("SELECT result FROM mcp_section_jobs WHERE id = ?", (rid,)).fetchone()[0]
+    row = state.DB.execute("SELECT result, tool FROM mcp_section_jobs WHERE id = ?", (rid,)).fetchone()
+    stored = row["result"]
     previous = json.loads(stored) if stored else {}
     batch = previous.get("speech_batch")
     if batch:
@@ -1642,21 +1668,14 @@ async def save_history(session, section, rid, result):
             "SELECT COALESCE(SUM(m.size), 0) FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = ?",
             (rid,)).fetchone()[0]
     for file in output["files"]:
+        aid = None
         mime = file["mime"]
         name = clean_text(file.get("name"), 120).replace("\\", "/").rsplit("/", 1)[-1]
         name = name or "result" + media.EXT.get(mime, ".bin")
         try:
             if "url" in file:
                 aid, _, _ = next(sources)
-                reply = await relay(session, aid, mime, SimpleNamespace(headers={}), name=name)
-                if not isinstance(reply, ArtifactStream):
-                    raise ValueError("artifact response")
-                try:
-                    if reply.status_code != 200:
-                        raise ValueError("incomplete artifact")
-                    mid = await media.save_stream(session.uid, reply.body_iterator, mime, name, remaining)
-                finally:
-                    await reply.stack.aclose()
+                mid = await _save_artifact(session, aid, mime, name, remaining)
             else:
                 raw = base64.b64decode(file["base64"], validate=True)
                 if not raw or len(raw) > remaining:
@@ -1664,11 +1683,16 @@ async def save_history(session, section, rid, result):
                 mid = await media.save_async(session.uid, raw, mime, name, thumb=mime.startswith("image/"))
         except (HTTPException, media.StorageError, ConnectionError, ValueError, binascii.Error):
             missing = True
+            if aid and not batch and ((section == "photo" and mime.startswith("image/"))
+                                      or (section == "video" and mime.startswith("video/"))):
+                retryable.append({"id": aid, "mime": mime, "name": name})
             continue
         remaining -= state.DB.execute("SELECT size FROM media WHERE id = ?", (mid,)).fetchone()[0]
         media_ids.append(mid)
         saved.append({"mime": mime, "name": name, "url": f"/api/media/{mid}"})
     output["files"] = previous.get("files", []) + saved if batch else saved
+    if retryable:
+        output["retry_artifacts"] = retryable
     operations.check(session.uid)
     if section == "photo":
         output["photo"] = images.mcp_photo_metadata(output | previous)
@@ -1702,12 +1726,15 @@ async def save_history(session, section, rid, result):
             state.DB.execute("UPDATE mcp_section_jobs SET status = 'queued', remote_id = ? WHERE id = ?",
                              (SPEECH_QUEUE, rid))
         else:
-            video_missing = "video" in output and not any(file["mime"].startswith("video/") for file in saved)
-            failed = audio_missing or (missing and (batch or video_missing or not (saved or output["text"])))
+            required = ("image/" if section == "photo" and row["tool"] in images.MCP_PHOTO_TOOLS else
+                        "video/" if section == "video" and row["tool"] in VIDEO_TOOLS else None)
+            required_missing = required and not any(file["mime"].startswith(required) for file in saved)
+            failed = audio_missing or required_missing or (missing and (batch or not (saved or output["text"])))
             end_history(rid, "failed" if failed else "completed",
                         "MCP не вернул аудио для части озвучки" if audio_missing else
                         "Часть файлов MCP не удалось сохранить" if missing and output["files"] else
-                        "Файлы MCP не удалось сохранить" if missing else "")
+                        "Файлы MCP не удалось сохранить" if missing else
+                        "MCP не вернул файл результата" if required_missing else "")
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")
@@ -1832,7 +1859,8 @@ async def history(section: str, request: Request, before: str = "", without_clip
                  " WHERE f.job_id = j.id AND f.user_id = j.user_id AND m.mime LIKE 'video/%')")
     filtered = without_clips and section == "video"
     if filtered:
-        extra += f" AND NOT (j.tool IN {tuple(sorted(VIDEO_TOOLS))} AND (j.status <> 'completed' OR {has_video}))"
+        extra += (f" AND (json_type(j.result, '$.retry_artifacts') = 'array' OR NOT"
+                  f" (j.tool IN {tuple(sorted(VIDEO_TOOLS))} AND (j.status <> 'completed' OR {has_video})))")
     if section == "translate":
         extra += " AND json_extract(j.result, '$.translation_id') IS NULL"
     if section == "transcribe":
@@ -1841,7 +1869,8 @@ async def history(section: str, request: Request, before: str = "", without_clip
     rows = state.DB.execute("SELECT j.*, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id"
                             " WHERE f.job_id = j.id AND m.mime LIKE 'image/%'"
                             f" AND {images.MCP_PHOTO_RESULT}) AS has_photo,"
-                            f" {has_video} AS has_video FROM mcp_section_jobs j WHERE user_id = ? AND section = ?"
+                            f" {has_video} AS has_video, json_array_length(j.result, '$.retry_artifacts') AS retry_files"
+                            " FROM mcp_section_jobs j WHERE user_id = ? AND section = ?"
                             + extra + " ORDER BY created DESC, rowid DESC LIMIT ?",
                             (uid, section, *(tuple(cursor) if cursor else ()), HISTORY_PAGE + 1)).fetchall()
     page = {"items": [history_view(row, details=False) for row in rows[:HISTORY_PAGE]],
@@ -1871,6 +1900,67 @@ async def history_item(section: str, rid: str, request: Request):
     return history_view(row)
 
 
+@router.post("/{section}/history/{rid}/retry-files")
+async def retry_files(section: str, rid: str, request: Request):
+    uid = request.state.user.id
+    row = history_row(uid, section, rid)
+    saved = json.loads(row["result"] or "{}")
+    pending = saved.get("retry_artifacts", [])
+    if section not in ("photo", "video") or not pending or row["remote_id"] or rid in HISTORY_ACTIVE:
+        raise mcp.refused("Нет доступной повторной передачи", "gone", 409)
+    item = media_source_item(uid, section, {"server_id": row["server_id"], "tool": row["tool"],
+                                           "stamp": row["stamp"], "arguments": {}})
+    session = mcp.Session(item, uid=uid)
+    HISTORY_ACTIVE.add(rid)
+    try:
+        await session.ensure()
+        remaining = DOWNLOAD_MAX - state.DB.execute(
+            "SELECT coalesce(sum(size), 0) FROM media WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))",
+            (uid, json.dumps([file["url"].removeprefix("/api/media/") for file in saved["files"]]))).fetchone()[0]
+        for file in list(pending):
+            with operations.bind(uid):
+                operations.check(uid)
+                history_row(uid, section, rid)
+                try:
+                    mid = await _save_artifact(session, file["id"], file["mime"], file["name"], remaining)
+                except HTTPException as error:
+                    operations.check(uid)
+                    if error.status_code != 404:
+                        continue
+                    pending.remove(file)
+                    saved["expired_artifacts"] = saved.get("expired_artifacts", 0) + 1
+                    state.DB.execute("UPDATE mcp_section_jobs SET result = ? WHERE id = ?",
+                                     (json.dumps(saved, ensure_ascii=False), rid))
+                    continue
+                except (media.StorageError, ConnectionError, ValueError):
+                    continue
+                try:
+                    state.DB.execute("BEGIN")
+                    operations.check(uid)
+                    state.DB.execute("INSERT INTO mcp_section_files(job_id, user_id, media_id) VALUES (?, ?, ?)",
+                                     (rid, uid, mid))
+                    remaining -= state.DB.execute("SELECT size FROM media WHERE id = ?", (mid,)).fetchone()[0]
+                    pending.remove(file)
+                    saved["files"].append({"mime": file["mime"], "name": file["name"], "url": f"/api/media/{mid}"})
+                    state.DB.execute("UPDATE mcp_section_jobs SET result = ?, status = 'completed' WHERE id = ?",
+                                     (json.dumps(saved, ensure_ascii=False), rid))
+                    state.DB.execute("COMMIT")
+                except BaseException:
+                    state.DB.execute("ROLLBACK")
+                    await media.delete_async(uid, mid)
+                    raise
+        error = ("Часть файлов MCP не удалось сохранить" if pending else
+                 "Срок хранения части файлов MCP истёк" if saved.get("expired_artifacts") else "")
+        if not pending:
+            saved.pop("retry_artifacts", None)
+        state.DB.execute("UPDATE mcp_section_jobs SET result = ?, error = ? WHERE id = ?",
+                         (json.dumps(saved, ensure_ascii=False), error, rid))
+        return history_view(history_row(uid, section, rid))
+    finally:
+        HISTORY_ACTIVE.discard(rid)
+        await session.close()
+
+
 @router.delete("/{section}/history/{rid}", status_code=204)
 async def delete_history(section: str, rid: str, request: Request):
     uid = request.state.user.id
@@ -1882,7 +1972,7 @@ async def delete_history(section: str, rid: str, request: Request):
         return await transcripts.delete(rid, request)
     if section == "translate" and row["result"] and json.loads(row["result"]).get("translation_id"):
         raise mcp.refused("Запись истории MCP недоступна", "not_found", 404)
-    if row["remote_id"] or row["status"] == "saving":
+    if row["remote_id"] or row["status"] == "saving" or rid in HISTORY_ACTIVE:
         raise mcp.refused("Дождитесь завершения задания MCP")
     mids = state.DB.execute("SELECT media_id FROM mcp_section_files WHERE job_id = ?", (rid,)).fetchall()
     state.DB.execute("BEGIN")
@@ -1923,7 +2013,7 @@ async def purge_gallery(uid, item_id):
 async def delete_gallery_file(row, *, source_id=None, mask_id=None, share_kind=None):
     """Drop one result, retaining the job and inputs while another output still refers to them."""
     uid, job_id, mid = row["user_id"], row["mcp_job_id"], row["media_id"]
-    if row["status"] in GALLERY_ACTIVE:
+    if row["status"] in GALLERY_ACTIVE or row["mcp_job_id"] in HISTORY_ACTIVE:
         raise HTTPException(409, {"code": "running", "message": "Дождитесь завершения задания MCP"})
     state.DB.execute("BEGIN")
     try:

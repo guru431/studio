@@ -516,7 +516,8 @@ async function readBrowser(job, turn) {
           }
           job.applied = { ...job.applied, ...values };
         }
-        if (data.usage) job.usage = usageOf(data.usage) || job.usage;   // кусок `choices: []` перед [DONE]
+        const usage = usageOf(data.usage);
+        if (usage) job.usage = { ...job.usage, ...usage };
         for (const choice of data.choices || []) {
           const text = choice && choice.delta && choice.delta.content;
           if (typeof text === 'string' && text) append(job, text);
@@ -1113,8 +1114,13 @@ function build(view, ctx) {
           output.append(report(tr("Дубли"), result.duplicates), report(tr("Без совпадений"), result.unmatched));
           return;
         }
-        output.append(el('div', { hidden: true }, report(tr("До поправок"), result.before),
-          report(tr("После поправок"), result.after), result.difference ? report(tr("Разница с ответом модели"), result.difference) : null));
+        const totals = (label, { matched_rows, total_rows, groups, total }) =>
+          report(`${label} · ${tr("Отобрано строк: {0} из {1}", matched_rows, total_rows)}`, { groups, total });
+        output.append(el('div', { hidden: true }, totals(tr("До поправок"), result.before),
+          totals(tr("После поправок"), result.after),
+          result.selection?.added.length ? el('p', {}, tr("Вошли в выборку: {0}", result.selection.added.join(', '))) : null,
+          result.selection?.removed.length ? el('p', {}, tr("Вышли из выборки: {0}", result.selection.removed.join(', '))) : null,
+          result.difference ? report(tr("Разница с ответом модели"), result.difference) : null));
         apply.hidden = false;
       } catch (error) { if (mine === revision) output.textContent = words(error); }
     }
@@ -3690,6 +3696,7 @@ function build(view, ctx) {
     }
     pendingTurns.set(id, pendingTurn);
     const attempt = pendingTurn;
+    if (attempt.queued) queuing.item.attempted = true;
     try {
       reply = await api('POST', `/api/chats/${id}/turns`, {
         request_id: attempt.requestId,

@@ -49,6 +49,14 @@ def test_round_trip_carries_mappings_and_choices_but_no_key_or_pin(machines, tmp
     assert not (new / "key.bin").exists() and not (new / "pin.bin").exists()
     assert store.load_config(new).agent_id == 9                                       # config.json не трогается
     assert transfer.import_(new, archive) == 0                                         # повтор ничего не добавит
+    (new_root / "gone").mkdir()
+    replacements = []
+    before = (new / "codex-chats.json").read_bytes()
+    assert transfer.import_(new, archive, preview=True, replacements=replacements) == 0
+    assert replacements == [("c2", "codex-chats.json", str(old_root / "gone"), str(new_root / "gone"))]
+    assert (new / "codex-chats.json").read_bytes() == before
+    transfer.import_(new, archive, rebind=["c2"])
+    assert transfer._read(new / "codex-chats.json")["c2"] == {"project": str(new_root / "gone"), "thread": "t2"}
 
 
 @pytest.mark.parametrize("engine", ["opencode", "antigravity", "pi"])

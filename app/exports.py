@@ -199,22 +199,25 @@ def srt(segments: list[dict], raw: "list[dict] | None" = None, lang: Lang = "ru"
     by_turn: dict[int, list[dict]] = {}
     for r in raw or ():
         by_turn.setdefault(r.get("turn"), []).append(r)
-    cues: list[tuple[float, float, str]] = []
+    cues: list[tuple[float, float, str, bool]] = []
     for n, seg in enumerate(segments):
         own = [] if seg.get("edited") else by_turn.get(n, [])
         spans = [(r["start"], r["end"], _line(r["text"])) for r in own] or [
             (seg["start"], seg["end"], _line(_transcript_text(seg, lang)))]
         prefix = f"{_line(_speaker(seg, lang))}: " if seg.get("speaker") else ""
         for k, (start, end, text) in enumerate(spans):
-            cues += _pieces(start, end, prefix + text if k == 0 else text)
+            cues += [(lo, hi, part, bool(seg.get("system")))
+                     for lo, hi, part in _pieces(start, end, prefix + text if k == 0 else text)]
     blocks, edge = [], 0.0
-    for n, (start, end, text) in enumerate(cues):
+    for n, (start, end, text, marker) in enumerate(cues):
         start = max(start, edge)
+        if marker and (n + 1 == len(cues) or cues[n + 1][0] <= start):
+            continue
         end = min(end if end > start else start + 1, start + SRT_MAX_SEC)
         if n + 1 < len(cues) and cues[n + 1][0] > start:
             end = min(end, cues[n + 1][0])
         edge = end
-        blocks.append(f"{n + 1}\n{_srt_time(start)} --> {_srt_time(end)}\n{text}\n")
+        blocks.append(f"{len(blocks) + 1}\n{_srt_time(start)} --> {_srt_time(end)}\n{text}\n")
     return "\n".join(blocks)
 
 
@@ -379,7 +382,8 @@ def _pipe_lines(lines: list[str]) -> list[bool]:
 
 
 def _pipe_cells(line: str) -> list[str]:
-    return [c.strip().replace("\\|", "|") for c in _PIPE.split(line.strip().removeprefix("|").removesuffix("|"))]
+    return [re.sub(r"<br\s*/?>", " ", c, flags=re.I).strip().replace("\\|", "|")
+            for c in _PIPE.split(line.strip().removeprefix("|").removesuffix("|"))]
 
 
 def _pipes(text: str) -> str:
@@ -416,6 +420,16 @@ def _loose(text: str) -> str:
     return "\n".join([part.rstrip("\t") for part in parts[:-1]] + parts[-1:])
 
 
+_INLINE_MARKDOWN = re.compile(
+    r"(?<!\\)`([^`\n]+)`|(?<!\*)\*\*(?=\S)([^*\n\t]*?\S)\*\*(?!\*)"
+    r"|(?<![\w\\])__(?=\S)((?:(?!__)[^\n\t])*?\S)__(?![\w_])"
+)
+
+
+def _inline_markdown(text: str) -> str:
+    return _INLINE_MARKDOWN.sub(lambda match: next(value for value in match.groups() if value is not None), text)
+
+
 def md_plain(md: str) -> str:
     """Markdown модели — простым текстом: таблица HTML и Markdown — строки ячеек через табуляцию (объединённые
     ячейки — пустыми местами, `_table`), индексы `sup`/`sub` — знаками индекса, прочие теги убраны (`<br>` —
@@ -424,7 +438,7 @@ def md_plain(md: str) -> str:
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.I)
     text = html.unescape(HTML_TAG.sub("", text))
     text = re.sub(r"^[ \t]{0,3}#{1,6}[ \t]+", "", text, flags=re.M)
-    text = text.replace("**", "").replace("__", "").replace("`", "")
+    text = _inline_markdown(text)
     return re.sub(r"\n{3,}", "\n\n", text).strip("\n ")       # табуляция — пустая первая ячейка, не пробел
 
 
@@ -445,15 +459,17 @@ def _heading_text(text: str) -> str:
 def _inline(text: str) -> str:
     """Текст заголовка, пункта, ячейки: индексы — знаками, теги сняты, сущности раскрыты, `**`, `__`, `` ` `` сняты."""
     text = html.unescape(HTML_TAG.sub("", _SCRIPT.sub(_script, text)))
-    return text.replace("**", "").replace("__", "").replace("`", "").strip(" \r\n")    # табуляция — пустая ячейка
+    return _inline_markdown(text).strip(" \r\n")    # табуляция — пустая ячейка
 
 
 def _text_blocks(text: str) -> list[tuple]:
-    text = _loose(re.sub(r"<br\s*/?>", "\n", text, flags=re.I))
-    lines = text.split("\n")
+    lines = _loose(text).split("\n")
     pipes = _pipe_lines(lines)
     out: list[tuple] = []
     for i, line in enumerate(lines):
+        if not pipes[i] and re.search(r"<br\s*/?>", line, flags=re.I):
+            out.extend(_text_blocks(re.sub(r"<br\s*/?>", "\n", line, flags=re.I)))
+            continue
         if pipes[i]:
             if _PIPE_RULE.match(line):
                 continue
@@ -481,7 +497,7 @@ def _text_blocks(text: str) -> list[tuple]:
     return out
 
 
-def blocks(md: str) -> list[tuple]:
+def blocks(md: str, *, with_captions=False) -> list[tuple]:
     """Markdown распознавания — блоки: `("h", уровень, текст)`, `("li", (номер, "." | ")") | None, уровень, текст)`,
     `("table", строки ячеек Cell)`, `("p", текст)` (ячейки строки таблицы вне целой `<table>` — через табуляцию).
     Таблицы — HTML (как пишет HunyuanOCR, с `colspan`/`rowspan`) и Markdown; подпись таблицы — абзацем над ней."""
@@ -492,15 +508,21 @@ def blocks(md: str) -> list[tuple]:
         captions, rows = _html_table(body, lambda cell: _inline(_flat(cell)))
         out += [("p", c) for c in captions if c]
         if any(rows):
-            out.append(("table", [r for r in rows if r]))
+            table = ("table", rows)
+            out.append((*table, " · ".join(c for c in captions if c)) if with_captions else table)
         pos = end
     return out + _text_blocks(md[pos:])
 
 
 def tables(pages: list[dict]) -> list[list[list[tuple]]]:
     """Таблицы распознанных страниц по порядку — сетками (`_grid`)."""
-    return [_grid(b[1]) for p in pages if p["state"] in ("done", "layer") and p["text"]
-            for b in blocks(p["text"]) if b[0] == "table"]
+    return [grid for grid, _, _ in table_catalog(pages)]
+
+
+def table_catalog(pages: list[dict]) -> list[tuple[list, int, str]]:
+    return [(_grid(b[1]), p.get("n", n), b[2] if len(b) > 2 else "")
+            for n, p in enumerate(pages, 1) if p["state"] in ("done", "layer") and p["text"]
+            for b in blocks(p["text"], with_captions=True) if b[0] == "table"]
 
 
 def _page_body(page: dict, convert, lang: str) -> str:
@@ -708,7 +730,7 @@ def _sheet(grid: list[list[tuple]]) -> str:
             if slot and slot[0] == "cell" and (slot[1][1] > 1 or slot[1][2] > 1):
                 merges.append(f'<mergeCell ref="{ref}:{_column(c + slot[1][1] - 1)}{r + slot[1][2] - 1}"/>')
             text = CONTROL.sub(" ", text)
-            if _NUMBER.fullmatch(text):
+            if _NUMBER.fullmatch(text) and len(text.lstrip("-").replace(".", "").lstrip("0").rstrip("0")) <= 15:
                 cells.append(f'<c r="{ref}"><v>{text}</v></c>')
             elif text:
                 cells.append(f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{escape(text)}</t></is></c>')
@@ -718,8 +740,12 @@ def _sheet(grid: list[list[tuple]]) -> str:
             f'<sheetData>{"".join(rows)}</sheetData>{merged}</worksheet>')
 
 
-def xlsx(grids: list[list[list[tuple]]], lang: Lang = "ru") -> bytes:
+def xlsx(grids: list[list[list[tuple]]], lang: Lang = "ru", *, index=None) -> bytes:
     """Книга без новых зависимостей: лист «Таблица N» на таблицу (`tables`), объединённые ячейки — `mergeCells`."""
+    names = [word("Таблица {}", lang, n) for n in range(1, len(grids) + 1)]
+    if index is not None:
+        grids = [*grids, _table_index(names, index, lang)]
+        names.append("Contents" if lang == "en" else "Оглавление")
     sheet_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
     types = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
              '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -732,8 +758,8 @@ def xlsx(grids: list[list[list[tuple]]], lang: Lang = "ru") -> bytes:
     rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
             f'<Relationship Id="rId1" Type="{_REL}officeDocument" Target="xl/workbook.xml"/></Relationships>')
-    sheets = "".join(f'<sheet name="{escape(word("Таблица {}", lang, n))}" sheetId="{n}" r:id="rId{n}"/>'
-                     for n in range(1, len(grids) + 1))
+    sheets = "".join(f'<sheet name="{escape(name)}" sheetId="{n}" r:id="rId{n}"/>'
+                     for n, name in enumerate(names, 1))
     book = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             f'<workbook xmlns="{_SHEET}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
             f"<sheets>{sheets}</sheets></workbook>")
@@ -760,13 +786,22 @@ def _csv(grid: list[list[tuple]]) -> bytes:
     return ("﻿" + out.getvalue()).encode("utf-8")
 
 
-def tables_csv(grids: list[list[list[tuple]]], stem: str) -> tuple[bytes, str]:
+def _table_index(names, index, lang):
+    header = ("Table", "Page", "Caption") if lang == "en" else ("Таблица", "Страница", "Подпись")
+    rows = [header, *((name, str(page), caption) for name, (page, caption) in zip(names, index, strict=True))]
+    return _grid([[(text, 1, 1, n == 0) for text in row] for n, row in enumerate(rows)])
+
+
+def tables_csv(grids: list[list[list[tuple]]], stem: str, *, index=None, lang: Lang = "ru") -> tuple[bytes, str]:
     """Таблицы CSV: одна — файл «<имя>.csv», несколько — ZIP «<имя>.csv.zip» с «<имя>-N.csv» (в CSV листов нет,
     а книга с листами — уже xlsx). Итог — (содержимое, имя файла)."""
     if len(grids) == 1:
         return _csv(grids[0]), f"{stem}.csv"
     out = io.BytesIO()
+    names = [f"{stem}-{n}.csv" for n in range(1, len(grids) + 1)]
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for n, grid in enumerate(grids, 1):
-            z.writestr(f"{stem}-{n}.csv", _csv(grid))
+        for name, grid in zip(names, grids):
+            z.writestr(name, _csv(grid))
+        if index is not None:
+            z.writestr("index.csv", _csv(_table_index(names, index, lang)))
     return out.getvalue(), f"{stem}.csv.zip"

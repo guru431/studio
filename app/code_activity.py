@@ -24,6 +24,10 @@ async def session_activity(request: Request, aid: int, data: dict, *, passive: b
                 and bridge.PID.fullmatch(item["project"]) and isinstance(item.get("chat"), str)
                 and bridge.UUID.fullmatch(item["chat"]) and (item.get("running") or item.get("asking"))):
             clean = {k: v for k, v in item.items() if k != "queue_paused" or v is True}
+            if type(clean.get("queue_count")) is not int or not 1 <= clean["queue_count"] <= 20:
+                clean.pop("queue_count", None)
+            if type(clean.get("queue_remaining")) not in (int, float) or not 0 <= clean["queue_remaining"] <= 3600:
+                clean.pop("queue_remaining", None)
             items[item["chat"]] = {**clean, "running": True, "title": None}
     since = None if allowed is None else {r[0]: r[1] for r in state.DB.execute(
         "SELECT project, created FROM project_members WHERE agent_id = ? AND user_id = ?",

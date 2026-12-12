@@ -492,6 +492,7 @@ ROUTES = {
         ("POST", "/api/mcp-tools/{section}/status"), ("GET", "/api/mcp-tools/{section}/files/{encoded}"),
         ("GET", "/api/mcp-tools/{section}/history"), ("GET", "/api/mcp-tools/{section}/history/{rid}"),
         ("DELETE", "/api/mcp-tools/{section}/history/{rid}"),
+        ("POST", "/api/mcp-tools/{section}/history/{rid}/retry-files"),
         ("PUT", "/api/sections/{section}/default"), ("POST", "/api/sections/{section}/links"),
         ("DELETE", "/api/sections/{section}/links/{conn_id}"), ("PUT", "/api/sections/{section}/links/{conn_id}"),
         ("PUT", "/api/sections/{section}/links/{conn_id}/model-options"),

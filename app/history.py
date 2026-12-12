@@ -56,6 +56,7 @@ async def _delete_all(user_id: int, *, authorize=None) -> int:
         media.queue(user_id, state.DB.execute("SELECT id, rel_path FROM media WHERE user_id = ?", (user_id,)))
         state.DB.execute("DELETE FROM attachments WHERE user_id = ?", (user_id,))
         state.DB.execute("DELETE FROM chats WHERE user_id = ?", (user_id,))      # сообщения — каскадом
+        state.DB.execute("DELETE FROM chat_daily_usage WHERE user_id = ?", (user_id,))
         state.DB.execute("DELETE FROM cleaner_contexts WHERE resource = 'manual' AND user_id = ?", (user_id,))
         chat_project_files.preserve_member_files(user_id)
         state.DB.execute("DELETE FROM chat_project_files WHERE user_id = ?", (user_id,))

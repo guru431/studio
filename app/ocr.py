@@ -1423,7 +1423,7 @@ async def delete(sid: str, request: Request):
     row = _row(uid, sid)
     if row["state"] not in TERMINAL:
         raise HTTPException(409, {"code": "running", "message": "сначала отмените"})
-    state.DB.execute("UPDATE scans SET deleted = ? WHERE id = ?", (clock.NOW(), sid))
+    state.DB.execute("UPDATE scans SET deleted = ?, trashed_with_translation = 0 WHERE id = ?", (clock.NOW(), sid))
     log.info("ocr %s: в корзине", sid[:8])
     return Response(status_code=204)
 
@@ -1511,13 +1511,15 @@ async def export(sid: str, request: Request,
         return Response(await _layer_pdf(request.state.user.id, row), media_type="application/pdf",
                         headers={"Content-Disposition": media.disposition(name), "Cache-Control": "no-store"})
     if format in ("xlsx", "csv"):
-        grids = exports.tables(pages)
-        if not grids:
+        catalog = exports.table_catalog(pages)
+        if not catalog:
             raise HTTPException(409, {"code": "no_tables", "message": "в документе нет таблиц"})
+        grids = [grid for grid, _, _ in catalog]
+        index = [(page, caption) for _, page, caption in catalog]
         if format == "xlsx":
-            body = exports.xlsx(grids, lang)
+            body = exports.xlsx(grids, lang, index=index)
         else:
-            body, name = exports.tables_csv(grids, stem)
+            body, name = exports.tables_csv(grids, stem, index=index, lang=lang)
     elif format == "docx":
         body = exports.pages_docx(pages, stem, lang)
     else:

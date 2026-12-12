@@ -33,12 +33,21 @@ def _image_row(user_id: int, media_id: str):
     return state.DB.execute("SELECT * FROM images WHERE user_id = ? AND media_id = ?", (user_id, media_id)).fetchone()
 
 
-def of_source(user_id: int, media_id: "str | None") -> list[dict]:
+def of_source(user_id: int, media_id: "str | None", *, seen: frozenset[str] = frozenset()) -> list[dict]:
     """Цепочка исходника: картинка истории этого пользователя — её цепочка, прочее — шаг `upload`."""
     if media_id is None:
         return []
     row = _image_row(user_id, media_id)
-    return of_image(user_id, row) if row is not None else [{"kind": "upload", "media_id": media_id}]
+    if row is not None:
+        return of_image(user_id, row)
+    if media_id not in seen and len(seen) < MAX_DEPTH:
+        import images
+        remote = images._mcp_photo_row(user_id, media_id)
+        if remote and state.DB.execute("SELECT 1 FROM mcp_servers WHERE id = ? AND protected = 0",
+                                       (remote["server_id"],)).fetchone():
+            photo = images._mcp_photo_out(remote)
+            return of_source(user_id, photo["source_media_id"], seen=seen | {media_id}) + photo["chain"]
+    return [{"kind": "upload", "media_id": media_id}]
 
 
 def _own_image_step(row) -> dict:
@@ -108,7 +117,7 @@ def video_counts(user_id: int, rows) -> dict[str, int]:
         while source is not None:
             parent = parents.get(source)
             if parent is None:
-                count += 1                                  # загрузка с устройства
+                count += len(of_source(user_id, source))
                 break
             if parent["id"] in seen:
                 break
@@ -137,7 +146,11 @@ def annotate(user_id: int, chain: list[dict]) -> list[dict]:
     for step in chain:
         step = dict(step)
         if "image_id" in step:
-            step["gone"] = not _exists("images", user_id, "id", step["image_id"], " AND deleted IS NULL")
+            if step.get("mcp_job_id"):
+                import images
+                step["gone"] = images._mcp_photo_row(user_id, step["image_id"]) is None
+            else:
+                step["gone"] = not _exists("images", user_id, "id", step["image_id"], " AND deleted IS NULL")
         elif "video_id" in step:
             step["gone"] = not _exists("videos", user_id, "id", step["video_id"], " AND deleted IS NULL")
         if "media_id" in step and not (step["media_id"] and _exists("media", user_id, "id", step["media_id"])):

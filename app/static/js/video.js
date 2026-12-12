@@ -1,4 +1,5 @@
 import { message as serverMessage, tr } from './i18n.js';
+import { transferText } from './time.js';
 /* Раздел «Видео» (#/video): лента роликов по дням в одном из видов (views.js), поле промпта снизу
  * (field.js: «очистить», микрофон) с фото-источником над ним и строкой чипов под ним (модель — если в
  * разделе их больше одной, длительность, качество, «плавно») и «Оживить» справа; seed выбирает студия
@@ -416,6 +417,7 @@ function build(view, ctx) {
   function busyText(entry) {
     const item = entry.item;
     const spent = clock(item.elapsed + (Date.now() - entry.at) / 1000);
+    if (item.transfer) return `${transferText(item.transfer)} · ${spent}`;
     return item.state === 'in_progress' && item.progress != null ? `${item.progress}% · ${spent}` : spent;
   }
 
@@ -781,7 +783,8 @@ function build(view, ctx) {
         }
       }
       const state = card.querySelector('.video-state');
-      if (state) state.textContent = withCard(cap(serverMessage(item.detail)) || tr("В очереди"), item.card);
+      if (state) state.textContent = item.transfer ? transferText(item.transfer) :
+        withCard(cap(serverMessage(item.detail)) || tr("В очереди"), item.card);
       const bar = card.querySelector('.video-bar');
       if (bar) {
         bar.setAttribute('aria-valuenow', String(item.progress));

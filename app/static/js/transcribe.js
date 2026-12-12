@@ -106,7 +106,14 @@ function meetingName(started) {
 // перезагрузка стёрла бы несохранённую правку или оборвала пачку загрузок (между файлами holdRefresh не держит) —
 // автоматическую (refresh.js) они запрещают
 document.addEventListener('studio-before-auto-refresh', (event) => {
-  if (screen?.dirty() || transfer.busy || transfer.checking) event.preventDefault();
+  if (screen?.dirty() || screen?.saving()) {
+    event.detail?.add('transcribe', tr("Изменения расшифровки"));
+    event.preventDefault();
+  }
+  if (transfer.busy || transfer.checking) {
+    event.detail?.add('transcribe', tr("Идёт передача файлов"));
+    event.preventDefault();
+  }
 });
 
 function clock(sec) {
@@ -210,6 +217,7 @@ export function asText(segments) {
 
 function build(view, ctx) {
   let editing = null;         // черновики текста и назначений собеседников выбранной записи
+  const drafts = new Map();
   let audio = null;            // плеер выбранной записи: перерисовка того же id его не пересоздаёт
   let unplayable = null;       // слова под плеером: браузер запись не играет (событие error)
   let busy = null;             // блок «идёт» выбранной записи (feed.busyBlock): опрос меняет в нём только текст
@@ -219,7 +227,7 @@ function build(view, ctx) {
     running: (i) => RUNNING.has(i.state), paint: paintList,
     show() {
       error.textContent = '';
-      if (editing && editing.id !== records.current.id) editing = null;
+      editing = drafts.get(records.current.id) || null;
       paintList();
       paintView();
     },
@@ -526,10 +534,9 @@ function build(view, ctx) {
   /** Правка выбранной записи изменила хоть одну реплику и не сохранена. */
   function dirty() {
     const item = records.current;
-    // идущее «Сохранить» — уже не потеря: ответ ляжет, только если запись та же (adopt)
-    return !!editing && !editing.saving && !!item && editing.id === item.id && !!item.segments
-      && ([...editing.drafts].some(([i, text]) => text !== item.segments[i].text)
-        || [...editing.speakers].some(([i, label]) => label !== item.segments[i].label));
+    return !!editing && !!item && editing.id === item.id && !!item.segments
+      && ([...editing.drafts].some(([i, text]) => text !== (editing.sent?.texts[i] ?? item.segments[i].text))
+        || [...editing.speakers].some(([i, label]) => label !== (editing.sent?.speakers[i] ?? item.segments[i].label)));
   }
 
   /** Уйти от несохранённой правки (другая запись `to`, другой адрес): «Сохранить» (ушла — уйти), «Не сохранять»
@@ -547,7 +554,8 @@ function build(view, ctx) {
       actions: [drop, keep], cancelText: tr("Остаться") });
     keep.addEventListener('click', async () => {
       drop.disabled = true;
-      const saved = await saveEdits(item, keep);
+      if (editing?.pending) await editing.pending.catch(() => {});
+      const saved = !editing || await saveEdits(records.current, keep);
       drop.disabled = false;
       if (!saved) {
         fail.textContent = error.textContent;
@@ -558,6 +566,7 @@ function build(view, ctx) {
     });
     drop.addEventListener('click', () => {
       dialog.close();
+      drafts.delete(item.id);
       editing = null;
       paintView();
       go();
@@ -566,27 +575,42 @@ function build(view, ctx) {
 
   /** true — правка сохранена (или нечего сохранять); отказ — словами, черновик цел. */
   async function saveEdits(item, save) {
+    const own = editing;
+    if (own.pending) return false;
     const texts = {};
     const speakers = {};
     for (const [i, text] of editing.drafts) if (text !== item.segments[i].text) texts[i] = text;
     for (const [i, label] of editing.speakers) if (label !== item.segments[i].label) speakers[i] = label;
     if (!Object.keys(texts).length && !Object.keys(speakers).length) {
+      drafts.delete(item.id);
       editing = null;
       paintView();
       return true;
     }
     save.disabled = true;
     error.textContent = '';
-    const own = editing;
-    own.saving = true;
+    own.sent = { texts, speakers };
+    own.pending = api('PATCH', `/api/transcripts/${item.id}`, own.sent);
     try {
-      const got = await api('PATCH', `/api/transcripts/${item.id}`, { texts, speakers });
-      if (editing && editing.id === item.id) editing = null;   // черновик другой записи — не трогать
+      const got = await own.pending;
+      own.pending = own.sent = null;
+      if (drafts.get(item.id) === own) {
+        for (const [i, text] of own.drafts) if (texts[i] === text || got.segments[i]?.text === text) own.drafts.delete(i);
+        for (const [i, label] of own.speakers) if (speakers[i] === label || got.segments[i]?.label === label) own.speakers.delete(i);
+        if (!own.drafts.size && !own.speakers.size) {
+          drafts.delete(item.id);
+          if (editing === own) editing = null;
+        }
+      }
       adopt(got);
       return true;
     } catch (err) {
-      own.saving = false;
-      if (records.current && records.current.id === item.id) error.textContent = words(err);   // черновик остаётся
+      own.pending = own.sent = null;
+      if (records.current?.id === item.id) {
+        error.textContent = words(err);
+        const currentSave = root.querySelector('#tr-save');
+        if (currentSave) currentSave.disabled = false;
+      }
       save.disabled = false;
       return false;
     }
@@ -775,6 +799,7 @@ function build(view, ctx) {
         const edit = el('button', { type: 'button', class: 'btn btn-sm', id: 'tr-edit' }, tr("Править"));
         edit.addEventListener('click', () => {
           editing = { id: item.id, drafts: new Map(), speakers: new Map() };
+          drafts.set(item.id, editing);
           paintView();
         });
         acts.append(edit);
@@ -856,8 +881,10 @@ function build(view, ctx) {
       if (editing) {
         const save = el('button', { type: 'button', class: 'btn btn-accent btn-sm', id: 'tr-save' }, tr("Сохранить"));
         const cancel = el('button', { type: 'button', class: 'btn btn-sm', id: 'tr-edit-cancel' }, tr("Отмена"));
+        save.disabled = !!editing.pending;
         save.addEventListener('click', () => saveEdits(item, save));
         cancel.addEventListener('click', () => {
+          drafts.delete(item.id);
           editing = null;
           paintView();
         });
@@ -1216,6 +1243,7 @@ function build(view, ctx) {
     follow,
     shortcut,
     dirty,
+    saving: () => [...drafts.values()].some(draft => draft.pending),
     leave,
     paintUpload,
     paintRestore,

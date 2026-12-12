@@ -13,13 +13,13 @@ from test_chat import attach, messages, new_chat, png, sse, turn
 from test_chat_projects import project
 
 
-def answer(chat_id, created, model, *, usage=None, gen_ms=None, unchosen=0, status="done", tools=None) -> str:
+def answer(chat_id, created, model, *, usage=None, gen_ms=None, unchosen=0, status="done", tools=None, origin=None) -> str:
     """Ответ прямой строкой `messages`: числа задаются тестом, а не записью хода."""
     mid = uuid.uuid4().hex
     state.DB.execute("INSERT INTO messages(id, chat_id, role, content, status, via, model, created, usage, gen_ms,"
-                     " unchosen, tools) VALUES (?, ?, 'assistant', 'ответ', ?, 'server', ?, ?, ?, ?, ?, ?)",
+                     " unchosen, tools, generation_origin) VALUES (?, ?, 'assistant', 'ответ', ?, 'server', ?, ?, ?, ?, ?, ?, ?)",
                      (mid, chat_id, status, model, created, json.dumps(usage) if usage else None, gen_ms, unchosen,
-                      json.dumps(tools) if tools else None))
+                      json.dumps(tools) if tools else None, origin))
     return mid
 
 
@@ -86,14 +86,15 @@ def test_project_stats_credit_the_original_generation_and_warn_at_the_daily_budg
     now = studio.clock[0]
     first, second = project(studio, "Original"), project(studio, "Copy")
     origin = answer(new_chat(studio, project_id=first), now, "m1", usage={"in": 9, "out": 3}, gen_ms=400)
-    fork = answer(new_chat(studio, project_id=second), now, "m1", usage={"in": 9, "out": 3}, gen_ms=400)
-    state.DB.execute("UPDATE messages SET generation_origin = ? WHERE id IN (?, ?)", (origin, origin, fork))
+    answer(new_chat(studio, project_id=second), now, "m1", usage={"in": 9, "out": 3}, gen_ms=400, origin=origin)
     assert studio.c.put("/api/chats/stats/budget", json={"tokens": "12"}).status_code == 422
     assert studio.c.put("/api/chats/stats/budget", json={"tokens": 12}).json() == {"tokens": 12}
     stats = studio.c.get("/api/chats/stats?by=project&budget=true").json()
     [row] = stats["days"]
     assert (row["project"], row["answers"], row["in"], row["out"], row["gen_ms"]) == ("Original", 1, 9, 3, 400)
     assert stats["budget"] == {"tokens": 12, "used": 12, "reached": True}
+    state.DB.execute("DELETE FROM messages WHERE id = ?", (origin,))
+    assert studio.c.get("/api/chats/stats?budget=true").json()["budget"] == stats["budget"]
 
 
 def test_files_list_attachments_media_and_mcp_results(studio):

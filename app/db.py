@@ -7,7 +7,7 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 105
+VERSION = 106
 YANDEX_DISK_GROUP = "Яндекс диск"
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
@@ -1426,6 +1426,36 @@ CREATE INDEX code_chats_user ON code_chats(user_id, created);
 """
 SCHEMA += CODE_105
 
+HISTORY_106 = """
+ALTER TABLE scans ADD COLUMN trashed_with_translation INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE mcp_section_jobs ADD COLUMN finished REAL;
+UPDATE scans SET trashed_with_translation = 1 WHERE deleted IS NOT NULL AND EXISTS (
+ SELECT 1 FROM translations x WHERE x.scan_id = scans.id AND x.source_media_id IS NOT NULL AND x.deleted = scans.deleted);
+CREATE TABLE chat_daily_usage(user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+  origin TEXT NOT NULL, created REAL NOT NULL, tokens INTEGER NOT NULL, PRIMARY KEY(user_id, origin));
+CREATE INDEX chat_daily_usage_created ON chat_daily_usage(created);
+INSERT OR IGNORE INTO chat_daily_usage
+ SELECT c.user_id, coalesce(m.generation_origin, m.id), m.created,
+  coalesce(json_extract(m.usage, '$.in'), 0) + coalesce(json_extract(m.usage, '$.out'), 0)
+ FROM messages m JOIN chats c ON c.id = m.chat_id
+ WHERE m.role = 'assistant' AND m.status <> 'streaming' AND json_valid(m.usage)
+  AND (json_type(m.usage, '$.in') = 'integer' OR json_type(m.usage, '$.out') = 'integer')
+  AND m.created >= (SELECT max(created) FROM messages) - 345600
+ ORDER BY m.generation_origin IS NOT NULL, m.created;
+""" + "".join(f"""
+CREATE TRIGGER chat_daily_usage_{action} AFTER {event} ON messages
+ WHEN NEW.role = 'assistant' AND NEW.generation_origin IS NULL AND NEW.status <> 'streaming'
+  AND json_valid(NEW.usage) AND (json_type(NEW.usage, '$.in') = 'integer' OR json_type(NEW.usage, '$.out') = 'integer')
+ BEGIN
+  INSERT INTO chat_daily_usage(user_id, origin, created, tokens)
+   SELECT user_id, NEW.id, NEW.created,
+    coalesce(json_extract(NEW.usage, '$.in'), 0) + coalesce(json_extract(NEW.usage, '$.out'), 0)
+   FROM chats WHERE id = NEW.chat_id
+   ON CONFLICT(user_id, origin) DO UPDATE SET tokens = excluded.tokens;
+ END;
+""" for action, event in (("added", "INSERT"), ("finished", "UPDATE OF usage, status")))
+SCHEMA += HISTORY_106
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1610,6 +1640,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     103: PROJECT_FILE_SEARCH_103,
     104: YANDEX_DISK_104,
     105: CODE_105,
+    106: HISTORY_106,
 }
 
 

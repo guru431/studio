@@ -86,6 +86,7 @@ param(
     [Parameter(ParameterSetName = 'Run')][ValidateSet('portrait', 'square', 'landscape')][string]$Size = 'portrait',
     [Parameter(ParameterSetName = 'Run')][switch]$Resume,
     [Parameter(ParameterSetName = 'Run')][switch]$Plan,
+    [Parameter(ParameterSetName = 'Run')][switch]$PlanJson,
     [Parameter(ParameterSetName = 'Run')][switch]$ResumeExact,
     [Parameter(ParameterSetName = 'Run')][ValidateRange(1, 100)][int]$Count = 1,
     [Parameter(ParameterSetName = 'Run')][Nullable[long]]$Seed = $null,
@@ -112,6 +113,8 @@ $SendTries = 3                         # попыток запроса, на к�
 $PauseSec = 5                          # пауза перед повтором после 429 и 503, с
 $MaxPrompt = 24000                     # предел API картинок
 $MaxSeed = 4294967295
+$Plan = $Plan -or $PlanJson
+if ($PlanJson) { $WarningPreference = 'SilentlyContinue' }
 
 if ($MakeLocal) {
     if ($VaultKey -notmatch '^[A-Za-z_][A-Za-z0-9_]*\z') { throw 'Укажите имя переменной ключа через -VaultKey' }
@@ -367,6 +370,23 @@ function Get-RequestFingerprint([string]$Prompt, [int]$Variant) {
 
 # -Resume: готовые пары «промпт × вариант» той же модели и размера; счётчик — на повторы промпта.
 # Словарь .NET, не @{}: ключи хеш-таблицы PowerShell не различают регистр, а промпты — различают
+function Test-PngFormat([byte[]]$Data) {
+    if ($Data.Length -lt 16 -or [BitConverter]::ToString($Data, 0, 16) -cne '89-50-4E-47-0D-0A-1A-0A-00-00-00-0D-49-48-44-52') {
+        return $false
+    }
+    $offset = 8
+    $hasData = $false
+    while ($offset + 12 -le $Data.Length) {
+        $size = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt32($Data, $offset))
+        if ($size -lt 0 -or $size -gt $Data.Length - $offset - 12) { return $false }
+        $kind = [Text.Encoding]::ASCII.GetString($Data, $offset + 4, 4)
+        $offset += $size + 12
+        if ($kind -ceq 'IDAT' -and $size) { $hasData = $true }
+        if ($kind -ceq 'IEND') { return $hasData -and $size -eq 0 -and $offset -eq $Data.Length }
+    }
+    return $false
+}
+
 $recorded = New-Object 'Collections.Generic.Dictionary[string,int]'
 $legacy = 0
 if (($Resume -or $ResumeExact) -and [IO.File]::Exists($manifest)) {
@@ -376,7 +396,8 @@ if (($Resume -or $ResumeExact) -and [IO.File]::Exists($manifest)) {
         $c = $row.Split("`t")
         if ($c.Count -lt 6 -or $c[0] -cnotmatch '^[0-9]+-[0-9]+$') { continue }
         try { $saved = New-Object IO.FileInfo ([IO.Path]::Combine($OutDir, $c[1])) } catch { continue }
-        if (-not $saved.Exists -or $saved.Length -eq 0) { continue }
+        if (-not $saved.Exists) { continue }
+        try { if (-not (Test-PngFormat ([IO.File]::ReadAllBytes($saved.FullName)))) { continue } } catch { continue }
         $request = ''
         if ($ResumeExact) {
             if ($c.Count -lt 7 -or $c[6] -cnotmatch '^[0-9a-f]{64}$') { $legacy++; continue }
@@ -393,9 +414,12 @@ if ($legacy) {
 }
 $todo = @()                            # номер промпта (с 0) и варианты к работе (с 0)
 $skipped = 0
+$invalidPlan = 0
+$actions = [Collections.Generic.List[object]]::new()
 for ($p = 0; $p -lt $prompts.Count; $p++) {
     $clean = $prompts[$p] -replace '[\t\n\v\f\r\x1c-\x1e\x85  ]+', ' '
     $variants = @()
+    $tooLong = (Get-CodePointCount $prompts[$p]) -gt $MaxPrompt
     for ($k = 0; $k -lt $Count; $k++) {
         $request = if ($ResumeExact) { Get-RequestFingerprint $prompts[$p] ($k + 1) } else { '' }
         $key = "$($k + 1)`t$Size`t$Model`t$clean`t$request"
@@ -403,14 +427,24 @@ for ($p = 0; $p -lt $prompts.Count; $p++) {
         if ($recorded.TryGetValue($key, [ref]$have) -and $have -gt 0) { $recorded[$key] = $have - 1; $skipped++ }
         else { $variants += $k }
         if ($Plan) {
-            $reason = if ($have -gt 0) { 'пропустить — есть результат' } else { 'создать — нет совпадения' }
-            Write-Host "$($p+1)-$($k+1): $reason"
+            $reason = if ($have -gt 0) { 'пропустить — есть результат' }
+                elseif ($tooLong) { $invalidPlan++; "ошибка — промпт длиннее $MaxPrompt символов" }
+                else { 'создать — нет совпадения' }
+            if ($PlanJson) {
+                $action, $key = if ($have -gt 0) { 'skip', 'recorded' } elseif ($tooLong) { 'error', 'prompt_too_long' }
+                    else { 'create', 'new' }
+                $actions.Add([ordered]@{ input = $p + 1; variant = $k + 1; action = $action; reason = $key })
+            } else { Write-Host "$($p+1)-$($k+1): $reason" }
         }
     }
     if ($variants.Count) { $todo += [pscustomobject]@{ P = $p; Variants = $variants } }
 }
 
-if ($Plan) { return }
+if ($Plan) {
+    if ($PlanJson) { ConvertTo-Json -InputObject @{ actions = $actions.ToArray() } -Depth 4 -Compress }
+    if ($invalidPlan) { exit 3 }
+    return
+}
 $total = 0
 foreach ($item in $todo) { $total += $item.Variants.Count }
 $done = 0
@@ -459,7 +493,7 @@ try {
                     throw 'некорректная кодировка картинки'
                 }
                 $picture = [Convert]::FromBase64String($item.b64_json)
-                if (-not $picture.Length) { throw 'в ответе шлюза пустая картинка' }
+                if (-not (Test-PngFormat $picture)) { throw 'шлюз вернул повреждённый или неподдерживаемый PNG' }
                 # Если API не вернул seed, в manifest идёт запрошенный.
                 $seedOut = if ($null -ne $item.seed) { [long]$item.seed } else { $seedValue }
                 $stem = '{0:D3}-{1:D2}_{2}_s{3}' -f ($p + 1), ($k + 1), (Get-Slug $prompt), $seedOut

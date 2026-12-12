@@ -138,7 +138,7 @@ def _mover(manifest: dict, roots: list[str]):
     return move, pairs, len(old_roots)
 
 
-def import_(h: Path, source: Path, *, preview=False, report=None) -> int:
+def import_(h: Path, source: Path, *, preview=False, report=None, rebind=(), replacements=None) -> int:
     manifest, found = _load(source)
     cfg = store.load_config(h)
     move, pairs, count = _mover(manifest, cfg.projects_roots)
@@ -149,6 +149,7 @@ def import_(h: Path, source: Path, *, preview=False, report=None) -> int:
         report = {}
     report["roots"] = {"matched": len(pairs), "unresolved": count - len(pairs)}
     catalog = {name: _read(h / name) or {} for name in found}
+    requested = set(rebind)
     added = 0
     for name, data in found.items():
         path = h / name
@@ -157,8 +158,19 @@ def import_(h: Path, source: Path, *, preview=False, report=None) -> int:
                                   dict(new=0, kept=0, skipped=0, missing=0, unknown=0, available=0))
         stats["kept"] += len(data.keys() & current.keys())
         fresh = {}
+        rebound = {}
         for chat, item in data.items():
             if chat in current:
+                previous = current[chat]
+                session = "thread" if name == "codex-chats.json" else "session"
+                if (name in ALIASES and isinstance(previous, dict) and isinstance(item, dict)
+                        and isinstance(previous.get("project"), str) and previous.get(session)
+                        and previous[session] == item.get(session) and not Path(previous["project"]).is_dir()
+                        and (new := move(item.get("project")))):
+                    if replacements is not None:
+                        replacements.append((chat, name, previous["project"], new))
+                    if chat in requested:
+                        rebound[chat] = {**previous, "project": new}
                 continue
             if isinstance(item, dict) and name in ALIASES:
                 project = move(item.get("project"))
@@ -188,9 +200,9 @@ def import_(h: Path, source: Path, *, preview=False, report=None) -> int:
             fresh = dict(list(fresh.items())[-room:]) if room else {}
         stats["new"] += len(fresh)
         added += len(fresh)
-        if fresh and not preview:
+        if (fresh or rebound) and not preview:
             host.private_dir(path.parent, parents=True, exist_ok=True)
-            write_atomic(path, json.dumps({**fresh, **current}, ensure_ascii=True).encode("ascii"))
+            write_atomic(path, json.dumps({**fresh, **current, **rebound}, ensure_ascii=True).encode("ascii"))
     for old, new in pairs.items():
         if isinstance(spaces.get(old), str):
             cfg.project_namespaces.setdefault(projects._key(new), spaces[old])

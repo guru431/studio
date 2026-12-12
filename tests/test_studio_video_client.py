@@ -122,11 +122,16 @@ def test_python_help_survives_a_pipe_in_a_non_utf8_encoding():
     assert r.returncode == 0, r.stderr.decode("cp1251", "replace")
 
 
+def _mp4(job_id):
+    return b"".join((len(data) + 8).to_bytes(4, "big") + kind + data for kind, data in
+                    ((b"ftyp", b"isom\0\0\0\0isom"), (b"moov", b"test"), (b"mdat", job_id.encode())))
+
+
 class FakeVideos:
     """Подставная служба видео: задание готово с первого опроса, журнал всех запросов."""
 
     def __init__(self, busy_posts=(), fail_names=(), reject_posts=False, unavailable=0, *,
-                 first_listing=None, empty_reads=0, remove_after_post=None):
+                 first_listing=None, empty_reads=0, remove_after_post=None, corrupt_reads=()):
         self.log = []            # (метод, путь) по порядку
         self.posts = []          # поля multipart принятых заданий
         self.post_attempts = 0
@@ -135,6 +140,7 @@ class FakeVideos:
         self.first_listing = first_listing
         self.list_status = 200
         self.empty_reads = empty_reads
+        self.corrupt_reads = list(corrupt_reads)
         self.remove_after_post = remove_after_post
         self.reject_posts = reject_posts     # все создания — 400
         self.fail_names = set(fail_names)    # картинки (по содержимому), задания которых падают
@@ -212,10 +218,12 @@ class FakeVideos:
                     if not job:
                         return self.reply(404, {"error": {"message": "нет такого"}})
                     if m.group(2):
+                        if fake.corrupt_reads:
+                            return self.reply(200, fake.corrupt_reads.pop(0), "video/mp4")
                         if fake.empty_reads:
                             fake.empty_reads -= 1
                             return self.reply(200, b"", "video/mp4")
-                        return self.reply(200, ("mp4-" + job["id"]).encode(), "video/mp4")
+                        return self.reply(200, _mp4(job["id"]), "video/mp4")
                     return self.reply(200, fake.obj(job, "failed" if job["fail"] else "completed"))
 
             def do_DELETE(self):
@@ -340,7 +348,7 @@ def test_folder_run_sends_downloads_records_and_releases(runner, service, tmp_pa
     names = [f"a_5s_s{seeds[0]}_{keys[0][:8]}.mp4", f"B_5s_s{seeds[1]}_{keys[1][:8]}.mp4",
              f"c_5s_s{seeds[2]}_{keys[2][:8]}.mp4"]
     for n, name in enumerate(names, 1):
-        assert (tmp_path / name).read_bytes() == b"mp4-video_%024x" % n
+        assert (tmp_path / name).read_bytes() == _mp4("video_%024x" % n)
         content = fake.log.index(("GET", "/slot/videos/video_%024x/content" % n))
         assert fake.log.index(("DELETE", "/slot/videos/video_%024x" % n)) > content
     assert fake.jobs == {}, "все задания удалены у службы"
@@ -518,8 +526,8 @@ def test_identical_sources_recover_separate_jobs_alongside_stale_partial_file(ru
     run_script(runner, fake, tmp_path, "-Seed", "42")
     rows = {r["image"]: r["video"] for r in manifest_rows(tmp_path)}
     assert fake.post_attempts == 2 and sorted(rows) == ["a.png", "b.png"]
-    assert (tmp_path / rows["a.png"]).read_bytes() == ("mp4-video_%024x" % 1).encode()
-    assert (tmp_path / rows["b.png"]).read_bytes() == ("mp4-video_%024x" % 2).encode()
+    assert (tmp_path / rows["a.png"]).read_bytes() == _mp4("video_%024x" % 1)
+    assert (tmp_path / rows["b.png"]).read_bytes() == _mp4("video_%024x" % 2)
     assert blocked.read_bytes() == b"partial bytes"
     assert not list((tmp_path / ".studio-video-pending").glob("*.json"))
 
@@ -552,6 +560,36 @@ def test_bad_listing_and_empty_download_are_retried(runner, service, tmp_path):
     assert fake.log.index(("DELETE", path)) > fake.log.index(dl, fake.log.index(dl) + 1)
     assert [r["image"] for r in manifest_rows(tmp_path)] == ["y.png", "x.png"]
     assert fake.jobs == {} and all(p.stat().st_size > 0 for p in tmp_path.glob("*.mp4"))
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_corrupt_video_keeps_receipt_and_never_deletes_the_remote_job(runner, service, tmp_path):
+    corrupt = [b"<html>bad proxy</html>", _mp4("sample")[:-1], b"bad"]
+    fake = service(corrupt_reads=corrupt)
+    (tmp_path / "x.png").write_bytes(b"img-x")
+    run_script(runner, fake, tmp_path, "-KeepCard", code=3)
+    assert not list(tmp_path.glob("*.mp4")) and not manifest_rows(tmp_path)
+    assert len(list((tmp_path / ".studio-video-pending").glob("*.json"))) == 1
+    assert not any(method == "DELETE" for method, _ in fake.log)
+    run_script(runner, fake, tmp_path, "-KeepCard")
+    assert fake.post_attempts == 1 and len(manifest_rows(tmp_path)) == 1
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_other_video_client_cannot_submit_while_folder_locked(runner, service, tmp_path):
+    fake = service()
+    (tmp_path / "x.png").write_bytes(b"img-x")
+    with (tmp_path / ".studio-video.lock").open("a+b") as stream:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.lockf(stream, fcntl.LOCK_EX | fcntl.LOCK_NB, 1)
+        run_script(runner, fake, tmp_path, "-KeepCard", code=1)
+        assert not fake.log
+    run_script(runner, fake, tmp_path, "-KeepCard")
+    assert fake.post_attempts == 1
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
@@ -595,7 +633,7 @@ def test_same_name_images_and_taken_names_keep_every_result(runner, service, tmp
     rows = manifest_rows(tmp_path)
     assert [(r["image"], r["video"], r["fingerprint"]) for r in rows] == [
         ("photo.jpg", names[0], keys[0]), ("photo.png", names[1], keys[1])]
-    assert [(tmp_path / n).read_bytes() for n in names] == [b"mp4-video_%024x" % n for n in (1, 2)]
+    assert [(tmp_path / n).read_bytes() for n in names] == [_mp4("video_%024x" % n) for n in (1, 2)]
     assert taken.read_bytes() == b"earlier" and not list(tmp_path.glob("*.part"))
 
 
@@ -646,11 +684,14 @@ def test_old_manifest_rows_are_matched_by_name_with_a_warning(runner, service, t
     old = ["image", "video", "seed", "seconds", "quality", "smooth", "variant", "prompt_source", "prompt"]
     (tmp_path / "video-manifest.tsv").write_text(
         "\t".join(old) + "\n" + "x.png\tx_5s_s1.mp4\t1\t5\tstandard\ttrue\t1\tcommon\told move\n", encoding="utf-8")
+    saved_part = tmp_path / "video-manifest.tsv.part"
+    saved_part.write_bytes(b"from an earlier run")
 
     out = run_script(runner, fake, tmp_path, "-Prompt", "new move")
 
     assert fake.log == [], "строка без отпечатка сверяется по имени картинки и параметрам"
     assert "без отпечатка" in out and "-redo" in out.lower()
+    assert saved_part.read_bytes() == b"from an earlier run"
     rows = manifest_rows(tmp_path)     # шапка дополнена новыми столбцами, строка — как была
     assert [(r["video"], r["prompt"], r.get("fingerprint")) for r in rows] == [("x_5s_s1.mp4", "old move", None)]
 

@@ -199,7 +199,7 @@ async def test_opencode_queued_attachment_lives_until_stop_and_unsent_has_no_loc
     await r.stop(r.pid, ENGINE_CHAT)
     await t.task
     assert not first.parent.exists() and not second.exists()
-    assert r.sent[-1]["e"]["unsent"] == [{"id": reply["id"], "text": "Следом\n[Attachments: 1]"}]
+    assert r.sent[-1]["e"]["unsent"] == [{"id": reply["id"], "text": "Следом\n[Attachments: 1]", "attachments": 1}]
 
 
 async def test_other_window_cannot_write_steer_attachments(codex_runner, monkeypatch):

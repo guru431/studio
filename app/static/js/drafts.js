@@ -3,6 +3,8 @@
  * хранилище браузера: выход и аварийный выход уводят со страницы (память гаснет), блокировка экрана (событие
  * `studio-locked`, lock.js) стирает сохранённые черновики. Картинки и файлы не хранятся. Перезагрузка стёрла бы
  * их: автоматическую (refresh.js) черновик или неотправленный текст поля запрещают. */
+import { tr } from './i18n.js';
+
 const texts = new Map();
 const live = new Set();          // поля на экране: { field, sent(), own() } — текст в них ещё не черновик
 document.addEventListener('studio-locked', () => texts.clear());
@@ -10,8 +12,12 @@ document.addEventListener('studio-sections-locked', ({ detail }) => {
   for (const section of detail.sections) texts.delete(section);
 });
 document.addEventListener('studio-before-auto-refresh', (event) => {
-  if (texts.size || [...live].some(({ field, sent, own }) => field.isConnected && field.value.trim() && field.value !== sent()
-    && own())) {
+  const sections = new Set(texts.keys());
+  for (const { key, field, sent, own } of live) {
+    if (field.isConnected && field.value.trim() && field.value !== sent() && own()) sections.add(key);
+  }
+  if (sections.size) {
+    for (const section of sections) event.detail?.add(section, tr("Неотправленный текст"));
     event.preventDefault();
   }
 });
@@ -25,7 +31,7 @@ export function sectionDraft(key, field, own = () => true) {
   const saved = texts.get(key);
   if (saved && !field.value) field.value = saved;
   let sent = null;
-  const shown = { field, sent: () => sent, own };
+  const shown = { key, field, sent: () => sent, own };
   live.add(shown);
   return {
     sent(value = field.value) {

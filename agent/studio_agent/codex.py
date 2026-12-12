@@ -882,9 +882,7 @@ class CodexRunner(Runner):
                 if frame.get("method") == "turn/completed":
                     if p.get("turn", {}).get("id") != client.turn:
                         continue
-                    if p.get("turn", {}).get("status") == "completed":
-                        await self._wait_queue(t)
-                    async with t.input_lock:
+                    async with self._next_queue_input(t, wait=p.get("turn", {}).get("status") == "completed"):
                         result = p.get("turn", {})
                         status = result.get("status")
                         if status == "interrupted":
@@ -897,9 +895,17 @@ class CodexRunner(Runner):
                             message_id, extra_text, extra_images = t.queued[0]
                             content = [{"type": "text", "text": extra_text}] if extra_text.strip() else []
                             content += [{"type": "image", "url": f"data:{i['mime']};base64,{i['data']}"} for i in extra_images]
-                            next_turn = await rpc.request("turn/start", {**params, "input": content})
+                            client.turn = None
+                            try:
+                                next_turn = await rpc.request("turn/start", {**params, "input": content})
+                            except codex_rpc.RpcError as exc:
+                                if exc.transport or exc.too_large:
+                                    t.queue_meta.get(message_id, {})["uncertain"] = True
+                                raise
                             client.turn = next_turn["turn"]["id"]
                             self._queued_sent(t, message_id)
+                            if t.stopped or t.closing:
+                                await client.interrupt()
                             continue
                         t.finishing = True
                     break

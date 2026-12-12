@@ -37,6 +37,7 @@ import speeches
 import state
 import transcripts
 import translate
+import videos
 
 router = APIRouter(prefix="/api/jobs")
 
@@ -167,8 +168,29 @@ def _video(uid: int, after: float) -> list:
     for row in going + done:
         item = _item("video", row, f"Ролик · {row['seconds']} с", row["detail"], f"video?id={row['id']}")
         item["progress"] = row["progress"]
+        item.update(videos.transfer_status(row["id"]))
         out.append(item)
     return out
+
+
+def _mcp_gallery(uid: int, after: float) -> list:
+    items = []
+    for section, query, title in (("photo", images.MCP_PHOTOS, "Картинка"), ("video", videos.MCP_VIDEOS, "Ролик")):
+        for row in state.DB.execute(f"SELECT * FROM ({query}) WHERE user_id = ? AND (finished >= ? OR (finished IS NULL"
+                                    " AND status IN ('queued', 'running', 'waiting_gpu', 'saving')))"
+                                    " GROUP BY mcp_job_id ORDER BY created DESC", (uid, after)):
+            finished = row["finished"]
+            status = row["status"]
+            item = {"section": section, "id": row["mcp_job_id"], "state": "running" if finished is None else
+                    {"completed": "done", "cancelled": "cancelled"}.get(status, "error"),
+                    "title": f"{title} · {row['model'] or row['tool']}", "started": row["created"], "finished": finished,
+                    "href": f"{section}?id={row['id']}", "detail": row["error"] or
+                    {"queued": "В очереди", "waiting_gpu": "Ожидает GPU", "running": "Генерирую",
+                     "saving": "Сохраняю", "completed": "Готово", "cancelled": "Отменено"}.get(status, "Ошибка")}
+            if status in mcp_sections.ACTIVE:
+                item["cancel"] = CANCEL[section].format(row["id"])
+            items.append(item)
+    return items
 
 
 def _transcribe(uid: int, after: float) -> list:
@@ -305,7 +327,8 @@ async def list_jobs(request: Request, since: "float | None" = None, visible: "bo
         window_start = max(now - JOBS_VISIT_MAX_SEC, min(window_start, seen))
     after = window_start if since is None else max(since, window_start)
     hidden = lock_policy.hidden(request.state.digest)
-    items = (_photo(uid, after) + _photo_text(uid, after) + _video(uid, after) + _transcribe(uid, after) + _ocr(uid, after, hidden)
+    items = (_photo(uid, after) + _photo_text(uid, after) + _video(uid, after) + _mcp_gallery(uid, after)
+             + _transcribe(uid, after) + _ocr(uid, after, hidden)
              + _translate(uid, after) + _speech(uid, after) + ([] if "chat" in hidden else _chat_done(uid, after)))
     if "media" not in hidden:
         for folder, job, info in _workbench_jobs(uid):

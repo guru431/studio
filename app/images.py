@@ -270,7 +270,8 @@ class TranslationIn(BaseModel):
 
 def _prune() -> None:
     now = clock.NOW()
-    for job_id in [j.id for j in JOBS.values() if j.finished_at is not None and now - j.finished_at > KEEP_DONE_SEC]:
+    for job_id in [j.id for j in JOBS.values() if j.finished_at is not None and now - j.finished_at > KEEP_DONE_SEC
+                   and (j.delivered_at is None or now - j.delivered_at > TEXT_KEEP_SEC)]:
         JOBS.pop(job_id, None)
     for job in JOBS.values():
         if job.delivered_at is not None and now - job.delivered_at > TEXT_KEEP_SEC:
@@ -360,6 +361,8 @@ def _out(row, with_chain=True) -> dict:
     for key in ("seed_supported", "model_label"):
         if key in chain[-1]:
             out[key] = chain[-1][key]
+    if row["route"]:
+        out["connection_id"] = json.loads(row["route"])[0]
     if with_chain:
         out["chain"] = chains.annotate(row["user_id"], chain)
     return card.mark(out, "photo", row)
@@ -710,12 +713,13 @@ MCP_PHOTO_RESULT = ("f.media_id IS NOT json_extract(j.result, '$.photo.source_me
 MCP_PHOTO_TOOLS = ('image_generate', 'image_edit', 'generate_image', 'edit_image', 'upscale_image')
 MCP_PHOTOS = f"""
 SELECT COALESCE(m.id, j.id) AS id, j.user_id, j.id AS mcp_job_id, j.server AS mcp_server,
-       j.tool, j.status, j.error, j.model, j.prompt, j.created, m.id AS media_id, j.server_id, json_extract(j.result, '$.photo') AS photo,
+       j.tool, j.status, j.error, j.model, j.prompt, j.created, j.finished, m.id AS media_id, j.server_id,
+       json_extract(j.result, '$.photo') AS photo,
        substr(json_extract(j.result, '$.text'), 1, 100) AS report
 FROM mcp_section_jobs j
-LEFT JOIN mcp_section_files f ON f.job_id = j.id AND f.user_id = j.user_id
-  AND {MCP_PHOTO_RESULT}
-LEFT JOIN media m ON m.id = f.media_id AND m.user_id = j.user_id AND m.mime LIKE 'image/%'
+LEFT JOIN mcp_section_files f ON f.job_id = j.id AND f.user_id = j.user_id AND {MCP_PHOTO_RESULT}
+  AND EXISTS (SELECT 1 FROM media mf WHERE mf.id = f.media_id AND mf.user_id = j.user_id AND mf.mime LIKE 'image/%')
+LEFT JOIN media m ON m.id = f.media_id AND m.user_id = j.user_id
 WHERE j.section = 'photo' AND j.tool IN {MCP_PHOTO_TOOLS}
   AND (m.id IS NOT NULL OR (f.media_id IS NULL AND j.status <> 'completed'))
   AND NOT EXISTS (SELECT 1 FROM mcp_gallery_trash g WHERE g.id = COALESCE(m.id, j.id) AND g.user_id = j.user_id)
@@ -1161,6 +1165,8 @@ async def generate(job: Job) -> "tuple[bytes, int | None, str]":
     if _seed_allowed(job.conn, job.model):
         payload["seed"] = job.seed
     await _release_others(job)
+    if job.state == "cancelling":
+        raise JobError("cancelled", "отменено")
     option = job.options
     timeout = option.get("timeout") or GENERATE_TIMEOUT_SEC
     try:
@@ -1206,6 +1212,8 @@ async def describe(job: Job):
         raise JobError("gateway", f"шлюз недоступен: {type(e).__name__}") from None
     except upstream.UpstreamRefused as e:     # и подключение удалили или сменили (ConnectionChanged)
         raise _refused(job.conn, e) from None
+    if job.state == "cancelling":
+        raise JobError("cancelled", "отменено")
     if job.kind == "translation":
         content, max_tokens = TRANSLATION_PROMPT + job.prompt, TRANSLATION_MAX_TOKENS
     else:

@@ -26,7 +26,7 @@ import { message, tr } from './i18n.js';
 import { activeSessions, claimActiveSessions } from './refresh.js';
 import { api } from './api.js';
 import { svg } from './icons.js';
-import { timeOnly } from './time.js';
+import { timeOnly, transferText } from './time.js';
 import { button, el, openDialog, withCard, words } from './ui.js';
 import { allCodeActivity, codeActivityState, codeActivityLabel, refreshCodeActivity } from './code-activity.js';
 import { jobSignal } from './sound.js';
@@ -121,7 +121,13 @@ function titleText(item) {
 }
 
 function detailText(item) {
-  if (item.section === 'code') return [ENGINE_NAMES[item.engine], codeActivityLabel(item)].filter(Boolean).join(' · ');
+  if (item.section === 'code') {
+    const remaining = item.queue_paused && Number.isFinite(item.queue_until)
+      ? clock(Math.max(0, (item.queue_until - Date.now()) / 1000)) : '';
+    return [ENGINE_NAMES[item.engine], codeActivityLabel(item),
+      item.queue_paused && item.queue_count ? tr("В очереди: {0}", item.queue_count) : '', remaining].filter(Boolean).join(' · ');
+  }
+  if (item.transfer) return `${transferText(item.transfer)} · ${clock(serverNow() - item.started)}`;
   const when = item.finished === null
     ? [withCard(message(item.detail), item.card), item.progress ? `${item.progress}%` : '', clock(serverNow() - item.started)]
     : [message(item.detail), timeOnly(item.finished), item.expires ? tr("До {0}", new Date(item.expires * 1000).toLocaleString()) : ""];

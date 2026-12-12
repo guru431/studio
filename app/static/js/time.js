@@ -36,6 +36,12 @@ export function duration(ms) {
   return tr("{0} ч {1} мин", Math.floor(whole / 3600), Math.floor(whole % 3600 / 60));
 }
 
+export function transferText({ received, total }) {
+  const size = value => value.toLocaleString(locale());
+  return total ? tr("Сохраняю в Studio: {0} из {1} байт", size(received), size(total)) :
+    tr("Сохраняю в Studio: {0} байт", size(received));
+}
+
 /** Календарные сутки считаем по дате выбранного пояса: сутки с переходом часов бывают не по 24 часа. */
 export function calendarDay(stamp) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: timeZone(),

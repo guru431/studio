@@ -13,8 +13,9 @@
   дорисовка, вариант, откуда промпт, промпт, модель, отпечаток).
 
   Промпт картинки: <имя>.txt рядом (UTF-8, целиком) → иначе -Prompt → иначе сохранённый авто-
-  промпт в .studio-video-prompts/<имя с расширением>.txt → иначе служба придумает, а скрипт его сохранит.
-  Старый <имя>.auto.txt читается, если в папке только одна картинка с таким именем без расширения.
+  промпт в .studio-video-prompts/<SHA-256 картинки>/<имя с расширением>.txt → иначе служба придумает.
+  -ReuseAutoPrompt разрешает повторно использовать промпт по имени после замены картинки,
+  в том числе старый <имя>.auto.txt при единственной картинке с таким именем без расширения.
 
   Задания уходят очередью: скрипт шлёт все, пока служба принимает; «очередь полна» (429) —
   ждёт, пока выйдут отправленные, и досылает; «карта или служба недоступна» (503) — задание
@@ -45,7 +46,8 @@
 
   При долгой загрузке модели задайте -Timeout. Если шлюз использует общий слот,
   -ReleaseModel задаёт его имя для освобождения. -KeepCard пропускает освобождение.
-  Ctrl+C отменяет собственные незавершённые задания.
+  Ctrl+C прекращает опрос. Рендер может продолжиться. Для возобновления запустите клиент
+  с тем же шлюзом, исходником и параметрами.
 
 .PARAMETER Folder
   Папка с картинками; ролики и журнал ложатся туда же.
@@ -98,6 +100,7 @@ param(
     [Parameter(ParameterSetName = 'Run')][ValidateRange(1, 20)][int]$Count = 1,
     [Parameter(ParameterSetName = 'Run')][Nullable[long]]$Seed = $null,
     [Parameter(ParameterSetName = 'Run')][switch]$Plan,
+    [Parameter(ParameterSetName = 'Run')][switch]$PlanJson,
     [Parameter(ParameterSetName = 'Run')][switch]$Redo,
     [Parameter(ParameterSetName = 'Run')][switch]$ReuseAutoPrompt,
     [Parameter(ParameterSetName = 'Run')][switch]$KeepCard,
@@ -122,6 +125,8 @@ $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $PollSec = 5                           # опрос заданий и пауза перед повтором отправки после 503
 $SendTries = 3                         # попыток отправки задания, на которые служба отвечает 503
+$Plan = $Plan -or $PlanJson
+if ($PlanJson) { $WarningPreference = 'SilentlyContinue' }
 $MaxPrompt = 4000                      # предел API видео
 $MaxImage = 20MB
 $MaxSeed = 4294967295
@@ -355,7 +360,7 @@ function Get-Listing {
         $script:listError = 'служба вернула неверный список заданий — повторю'
         return $null
     }
-    $map = @{}
+    $map = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     foreach ($v in $obj.data) {
         if ($v -isnot [pscustomobject] -or $v.id -isnot [string] -or -not $v.id) {
             $script:listError = 'служба вернула неверный список заданий — повторю'
@@ -364,6 +369,25 @@ function Get-Listing {
         $map[$v.id] = $v
     }
     return $map
+}
+
+function Test-VideoFormat([byte[]]$Data) {
+    $boxes = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $offset = 0
+    while ($offset + 8 -le $Data.Length) {
+        $size = (([long]$Data[$offset] * 256 + $Data[$offset + 1]) * 256 + $Data[$offset + 2]) * 256 + $Data[$offset + 3]
+        $kind = [Text.Encoding]::ASCII.GetString($Data, $offset + 4, 4)
+        $header = 8
+        if ($size -eq 1) {
+            if ($offset + 16 -gt $Data.Length) { return $false }
+            $header = 16
+            $size = [Net.IPAddress]::NetworkToHostOrder([BitConverter]::ToInt64($Data, $offset + 8))
+        }
+        if ($size -lt $header -or $size -gt $Data.Length - $offset) { return $false }
+        if ($size -gt $header) { [void]$boxes.Add($kind) }
+        $offset += [int]$size
+    }
+    return $offset -eq $Data.Length -and $boxes.Contains('ftyp') -and $boxes.Contains('moov') -and $boxes.Contains('mdat')
 }
 
 # Ход одного задания по списку; $true — задание закончено (готово, не вышло или пропало у службы).
@@ -375,6 +399,17 @@ function Update-Video($Job, $Listing) {
         return $true
     }
     $obj = $Listing[$Job.Id]
+    if ($obj.status -cnotin @('queued', 'in_progress', 'completed', 'failed')) {
+        $Job.InvalidStatus++
+        if ($Job.InvalidStatus -lt 3) {
+            Show-Detail $Job 'служба вернула неизвестный статус — повторю'
+            return $false
+        }
+        Write-Warning "$(Get-Label $Job): опрос остановлен — служба вернула неизвестный статус"
+        $script:failed++
+        return $true
+    }
+    $Job.InvalidStatus = 0
     if ($obj.status -eq 'completed') { $Job.Completed = $true }
     if ($obj.detail) { Show-Detail $Job "$($obj.detail)" }
     if ($obj.status -eq 'in_progress' -and -not $Job.Running) { $Job.Running = Get-Date }
@@ -407,7 +442,7 @@ function Update-Video($Job, $Listing) {
     try {
         $c = Invoke-Gateway 'GET' "/videos/$($Job.Id)/content" -Binary
         if ($c.Status -ne 200) { $why = Get-FailText $c }
-        elseif (-not $c.Bytes.Length) { $why = 'шлюз вернул пустой файл' }
+        elseif (-not (Test-VideoFormat $c.Bytes)) { $why = 'шлюз вернул повреждённый или неподдерживаемый MP4' }
     } catch { $why = $_.Exception.Message }
     if ($why) {
         # Готовый ролик служба держит 30 минут: сетевой сбой не повод его терять
@@ -461,6 +496,19 @@ function Get-Receipt($Job, [switch]$Legacy) {
     return Join-Path $receipts "$id.json"
 }
 
+$folderLock = $null
+$actions = [Collections.Generic.List[object]]::new()
+$boundReceipts = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+
+function Add-PlanAction($Number, $Variant, $Action, $Reason) {
+    if ($Plan) { $actions.Add([pscustomobject]@{ input = $Number; variant = $Variant; action = $Action; reason = $Reason }) }
+}
+
+try {
+if (-not $Plan) {
+    $folderLock = [IO.File]::Open((Join-Path $Folder '.studio-video.lock'), 'OpenOrCreate', 'ReadWrite', 'ReadWrite')
+    try { $folderLock.Lock(0, 1) } catch { throw 'папку уже обрабатывает другой видеоклиент' }
+}
 $manifest = Join-Path $Folder 'video-manifest.tsv'
 $autoDir = Join-Path $Folder '.studio-video-prompts'
 $header = @('image', 'video', 'seed', 'seconds', 'quality', 'smooth', 'variant', 'prompt_source', 'prompt', 'model',
@@ -474,8 +522,15 @@ if (Test-Path -LiteralPath $manifest) {
     if (-not $Plan -and $rows.Count -gt 0 -and ($rows[0] -ceq ($header[0..8] -join "`t") -or $rows[0] -ceq ($header[0..10] -join "`t"))) {
         # Журнал прежней версии (без модели и отпечатка): шапку — с новыми столбцами, строки как есть
         $rows[0] = $header -join "`t"
-        [IO.File]::WriteAllLines("$manifest.part", $rows, $Utf8Bom)
-        Move-Item -LiteralPath "$manifest.part" -Destination $manifest -Force
+        $part = Join-Path $Folder ('.studio-video-{0:N}.part' -f [Guid]::NewGuid())
+        $stream = [IO.File]::Open($part, 'CreateNew', 'Write')
+        try {
+            try {
+                $writer = [IO.StreamWriter]::new($stream, $Utf8Bom)
+                try { foreach ($line in $rows) { $writer.WriteLine($line) } } finally { $writer.Dispose() }
+            } finally { $stream.Dispose() }
+            [IO.File]::Replace($part, $manifest, [NullString]::Value)
+        } finally { [IO.File]::Delete($part) }
     }
     foreach ($row in $rows) {
         $c = $row.Split("`t")
@@ -507,7 +562,7 @@ function Get-Sha256([byte[]]$Bytes) { return ([BitConverter]::ToString($sha.Comp
 $images = @(Get-ChildItem -LiteralPath $Folder -File |
     Where-Object { $Mime.ContainsKey($_.Extension.ToLowerInvariant()) -and -not $_.Name.StartsWith('.') } |
     Sort-Object { $_.Name.ToLowerInvariant() })
-if ($images.Count -eq 0) { throw "В папке $Folder нет картинок (.jpg .jpeg .png .webp)" }
+if ($images.Count -eq 0 -and -not $Plan) { throw "В папке $Folder нет картинок (.jpg .jpeg .png .webp)" }
 $byStem = @{}
 foreach ($img in $images) { $byStem[[IO.Path]::GetFileNameWithoutExtension($img.Name)]++ }
 
@@ -517,21 +572,26 @@ $skipped = 0
 $legacySkipped = 0
 $todo = New-Object Collections.ArrayList
 $smoothLabel = if ($NoSmooth) { 'без дорисовки' } else { 'с дорисовкой' }
-Write-Host "Папка $Folder`: картинок $($images.Count); $Seconds с, $Quality, $smoothLabel, вариантов $Count"
+if (-not $PlanJson) { Write-Host "Папка $Folder`: картинок $($images.Count); $Seconds с, $Quality, $smoothLabel, вариантов $Count" }
+$sourceNumber = 0
 foreach ($img in $images) {
+    $sourceNumber++
     if ($img.Name -match '[\t\n\v\f\r\x1c-\x1e\x85\u2028\u2029]') { throw 'Переименуйте файл с разделителем строк или столбцов' }
     if ($img.Length -gt $MaxImage) {
+        for ($v = 1; $v -le $Count; $v++) { Add-PlanAction $sourceNumber $v 'error' 'source_too_large' }
         Write-Warning "$($img.Name): больше 20 МБ — пропущена"
         $failed += $Count
         continue
     }
     try { $imageBytes = Read-SourceImage $img.FullName }
     catch {
+        for ($v = 1; $v -le $Count; $v++) { Add-PlanAction $sourceNumber $v 'error' 'unreadable_source' }
         Write-Warning "$($img.Name): не удалось прочитать исходник — $($_.Exception.Message)"
         $failed += $Count
         continue
     }
     if ($imageBytes.Length -gt $MaxImage) {
+        for ($v = 1; $v -le $Count; $v++) { Add-PlanAction $sourceNumber $v 'error' 'source_too_large' }
         Write-Warning "$($img.Name): больше 20 МБ — пропущена"
         $failed += $Count
         continue
@@ -554,6 +614,7 @@ foreach ($img in $images) {
         if ($text) { $source = 'auto'; $label = 'авто (сохранён)' } else { $label = 'придумает служба' }
     }
     if ((Get-CodePointCount $text) -gt $MaxPrompt) {
+        for ($v = 1; $v -le $Count; $v++) { Add-PlanAction $sourceNumber $v 'error' 'prompt_too_long' }
         Write-Warning "$($img.Name): промпт длиннее $MaxPrompt символов — пропущена"
         $failed += $Count
         continue
@@ -567,29 +628,31 @@ foreach ($img in $images) {
         $seedKey = if ($null -ne $Seed) { "$seedValue" } else { '' }
         $key = Get-Sha256 ([Text.Encoding]::UTF8.GetBytes((@($digest, $Model, $seedKey, "$Seconds", $Quality,
             $smoothText, "$k", $ownPrompt) -join "`n")))
-        $job = [pscustomobject]@{ N = $todo.Count + 1; Image = $img; Base = $base; Variant = $k
+        $job = [pscustomobject]@{ N = $todo.Count + 1; Image = $img; Base = $base; Variant = $k; InputNumber = $sourceNumber
                                 Seed = $seedValue; Prompt = $text; Source = $source; Key = $key; Digest = $digest
                                 Id = ''; Detail = ''; Sent = $null; Running = $null; Tries = 0
-                                Unavailable = 0; Completed = $false; RestoredReceipt = '' }
+                                Unavailable = 0; InvalidStatus = 0; Completed = $false; RestoredReceipt = '' }
         $hasReceipt = (Test-Path -LiteralPath (Get-Receipt $job)) -or (Test-Path -LiteralPath (Get-Receipt $job -Legacy))
         if (-not $Redo -and -not $hasReceipt -and $recorded.Contains("$($img.Name)`t$key")) {
-            if ($Plan) { Write-Host "$(Get-Label $job): пропустить — совпал отпечаток" }
+            Add-PlanAction $sourceNumber $k 'skip' 'recorded'
+            if ($Plan -and -not $PlanJson) { Write-Host "$(Get-Label $job): пропустить — совпал отпечаток" }
             $skipped++
             continue
         }
         if (-not $Redo -and -not $hasReceipt -and $legacy.ContainsKey((@($img.Name, "$Seconds", $Quality, $smoothText, "$k") -join "`t"))) {
             $skipped++
-            if ($Plan) { Write-Host "$(Get-Label $job): пропустить — старая строка без отпечатка" }
+            Add-PlanAction $sourceNumber $k 'skip' 'legacy_record'
+            if ($Plan -and -not $PlanJson) { Write-Host "$(Get-Label $job): пропустить — старая строка без отпечатка" }
             $legacySkipped++
             continue
         }
         [void]$todo.Add($job)
         $added++
     }
-    if ($added) { Write-Host "  $($img.Name): роликов $added, промпт — $label" }
+    if ($added -and -not $PlanJson) { Write-Host "  $($img.Name): роликов $added, промпт — $label" }
 }
 $total = $todo.Count
-if ($skipped) { Write-Host "Уже в журнале — пропущено: $skipped (-Redo — сделать заново)" }
+if ($skipped -and -not $PlanJson) { Write-Host "Уже в журнале — пропущено: $skipped (-Redo — сделать заново)" }
 if ($legacySkipped) {
     Write-Warning ("из них $legacySkipped — по строкам журнала прежней версии без отпечатка: смена промпта, " +
         'seed, модели или содержимого картинки по ним не видна; -Redo — сделать заново')
@@ -631,17 +694,23 @@ foreach ($job in $todo) {
         $receipt = $old
     }
     $job.RestoredReceipt = $receipt
+    [void]$boundReceipts.Add($receipt)
     try { $entry = Read-Json ([IO.File]::ReadAllText($receipt)) } catch { $entry = $null }
     if ($entry.fingerprint -cne $job.Key -or $entry.gateway -cne $Url -or
         $entry.id -isnot [string] -or $entry.id -cnotmatch '^[A-Za-z0-9_-]{1,128}$' -or
         ($entry.created -isnot [int] -and $entry.created -isnot [long] -and $entry.created -isnot [double])) {
+        Add-PlanAction $job.InputNumber $job.Variant 'error' 'invalid_receipt'
         Write-Warning "$(Get-Label $job): состояние принятого задания неизвестно, квитанция не читается"
     } elseif ($completedJobs.Contains("$($job.Image.Name)`t$($job.Key)`t$($entry.id)")) {
         Remove-Receipt $job
         if ($Redo) {
             $job.RestoredReceipt = ''
             [void]$pending.Add($job)
-        } else { $skipped++; if ($Plan) { Write-Host "$(Get-Label $job): пропустить — уже готово" } }
+        } else {
+            $skipped++
+            Add-PlanAction $job.InputNumber $job.Variant 'skip' 'completed_receipt'
+            if ($Plan -and -not $PlanJson) { Write-Host "$(Get-Label $job): пропустить — уже готово" }
+        }
         continue
     } elseif ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $entry.created -lt 86400) {
         $job.Id = $entry.id
@@ -649,16 +718,45 @@ foreach ($job in $todo) {
         elseif ($null -eq $Seed) { $job.Seed = 'unknown' }
         $job.Sent = Get-Date
         [void]$active.Add($job)
-        Write-Host "$(Get-Label $job): продолжаю опрос задания $($job.Id)"
+        Add-PlanAction $job.InputNumber $job.Variant 'resume' 'receipt'
+        if (-not $PlanJson) { Write-Host "$(Get-Label $job): продолжаю опрос задания $($job.Id)" }
         continue
     } else {
+        Add-PlanAction $job.InputNumber $job.Variant 'error' 'expired_receipt'
         Write-Warning "$(Get-Label $job): истёк срок проверки задания $($entry.id)"
         Remove-Receipt $job
     }
     $failed++
 }
 if ($Plan) {
-    foreach ($job in $pending) { Write-Host "$(Get-Label $job): создать — новый вариант или явный повтор" }
+    foreach ($job in $pending) {
+        Add-PlanAction $job.InputNumber $job.Variant 'create' $(if ($Redo) { 'redo' } else { 'new' })
+        if (-not $PlanJson) { Write-Host "$(Get-Label $job): создать — новый вариант или явный повтор" }
+    }
+    $orphans = @(
+        if ([IO.Directory]::Exists($receipts)) {
+            foreach ($path in (Get-ChildItem -LiteralPath $receipts -File -Filter '*.json' | Sort-Object Name)) {
+                if ($boundReceipts.Contains($path.FullName)) { continue }
+                try { $entry = Read-Json ([IO.File]::ReadAllText($path.FullName)) } catch { $entry = $null }
+                $item = [ordered]@{ receipt = $path.Name; status = 'invalid'; reason = 'invalid_receipt'; age_seconds = $null }
+                if ($entry.id -is [string] -and $entry.id -cmatch '^[A-Za-z0-9_-]{1,128}$' -and
+                        ($entry.created -is [int] -or $entry.created -is [long] -or $entry.created -is [double]) -and
+                        $entry.created -ge 0 -and $entry.created -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 86400) {
+                    $item.age_seconds = [long][Math]::Max(0, [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [long]$entry.created)
+                    $item.status = if ($item.age_seconds -ge 86400) { 'expired' } else { 'active' }
+                    $item.reason = if ($entry.gateway -cne $Url) { 'different_gateway' } else { 'source_or_request_changed' }
+                }
+                $item
+            }
+        }
+    )
+    if ($PlanJson) {
+        ConvertTo-Json -InputObject @{ actions = @($actions | Sort-Object input, variant); receipts = $orphans } -Depth 4 -Compress
+    } else {
+        foreach ($item in $orphans) {
+            Write-Host "Квитанция $($item.receipt): $($item.status), $($item.reason), возраст (с): $($item.age_seconds)"
+        }
+    }
     if ($failed) { exit 3 }
     return
 }
@@ -736,7 +834,7 @@ try {
             Write-Warning "$(Get-Label $job): задание $($job.Id) сохранено для повторного опроса"
         }
     }
-    $unresolved = @($planned | Where-Object { $_.Id -and -not $_.Completed -and (Test-Path -LiteralPath (Get-Receipt $_)) })
+    $unresolved = @($planned | Where-Object { $_.Id -and -not $_.Completed -and $_.RestoredReceipt -and (Test-Path -LiteralPath $_.RestoredReceipt) })
     if ($KeepCard -or $active.Count -gt 0 -or $unresolved.Count -gt 0) { }
     elseif ($sent -eq 0) { Write-Host 'Ничего не отправлено — карту не трогаю' }
     else {
@@ -754,3 +852,4 @@ try {
         $skipped, ((Get-Date) - $started).TotalMinutes, $Folder)
 }
 if ($failed) { exit 3 }    # хотя бы один ролик не вышел: внешний запуск должен это видеть
+} finally { if ($folderLock) { $folderLock.Dispose() } }

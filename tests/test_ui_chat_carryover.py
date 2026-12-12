@@ -291,13 +291,16 @@ def test_queue_pauses_when_the_send_is_uncertain(browser, live):           # Rev
     assert not problems(r), problems(r)
 
 
-def test_cleaner_preview_return_pauses_the_queue_with_words(browser, live):
+@pytest.mark.parametrize("reload_page", [False, True])
+def test_cleaner_preview_preserves_the_pending_queue(browser, live, reload_page):
     """Диалог с предпросмотром Cleaner: сообщение очереди открывает «Что получит модель»; «Вернуться» — очередь на
     паузе со словами, сообщение остаётся в очереди, ход не уходит. Признак `cleaner` диалога и предпросмотр — подменой
     ответов в странице (сам Cleaner здесь не нужен)."""
-    live.add_user("queue-cleaner")
+    login = f"queue-cleaner-{int(reload_page)}"
+    gate = f"go-cleaner-{int(reload_page)}"
+    live.add_user(login)
     before = len(live.gw.chat_requests)
-    live.gw.chat_hold = held_until("go-cleaner")
+    live.gw.chat_hold = held_until(gate)
     fake = """(() => { const real = window.fetch;
       window.fetch = async (url, opts) => {
         const path = String(url);
@@ -318,31 +321,38 @@ def test_cleaner_preview_return_pauses_the_queue_with_words(browser, live):
     resume = "[...document.querySelectorAll('#code-queue > button')].find(b => b.textContent === 'Продолжить очередь')"
     back = ("[...document.querySelectorAll('#cleaner-preview-dialog button')]"
             ".find(b => b.textContent === 'Вернуться')")
+    stored = f"JSON.parse(JSON.parse(sessionStorage.getItem('studio-chat-queue'))?.items?.[{CHAT}].text).items[0]"
+    if reload_page:
+        after = [("eval", "hide", "window.dispatchEvent(new Event('pagehide')); true"),
+                 ("eval", "kept", f"[{stored}.text, {stored}.uncertain]"),
+                 ("eval", "reload", "location.reload()"),
+                 ("wait", f"performance.getEntriesByType('navigation')[0].type === 'reload' && {USERS}.length === 2 && {ANSWERED}")]
+    else:
+        after = [("eval", "back", f"{back}.click(); true"), ("wait", f"{resume} && {ERROR}"), pause(500),
+                 ("eval", "paused", f"[{QUEUED}, {ERROR}, {USERS}, window.previews]")]
     try:
-        r = browser.drive(live.url + "/", [*start("queue-cleaner"),
+        r = browser.drive(live.url + "/", [*start(login),
             ("eval", "fake", fake),
             ("type", "#chat-input", "Первый"), ("press", "Enter"), ("wait", RUNNING),
             ("type", "#chat-input", "Второй"), ("press", "Enter"), ("wait", f"{QUEUED}.length === 1"),
             ("eval", "on", "window.fakeCleaner = true"),
-            release("go-cleaner"),
-            ("wait", "document.querySelector('#cleaner-preview-dialog[open]')"),
-            ("eval", "back", f"{back}.click(); true"),
-            ("wait", f"{resume} && {ERROR}"),
-            pause(500),
-            ("eval", "paused", f"[{QUEUED}, {ERROR}, {USERS}, window.previews]")])
+            release(gate),
+            ("wait", "document.querySelector('#cleaner-preview-dialog[open]')"), *after])
     finally:
         live.gw.chat_hold = False
     assert not r.get("failed"), r
     v = r["values"]
     words = "Сообщение из очереди не отправлено — «Продолжить очередь» снова покажет, что получит модель"
-    assert v["paused"] == [["Второй"], words, ["Первый"], 1]
-    assert len(live.gw.chat_requests) == before + 1
+    if reload_page:
+        assert v["kept"] == ["Второй", False]
+    else:
+        assert v["paused"] == [["Второй"], words, ["Первый"], 1]
+    assert len(live.gw.chat_requests) == before + (2 if reload_page else 1)
     assert not problems(r), problems(r)
 
 
-def test_uncertain_message_returns_to_the_draft_with_its_receipt(browser, live):   # Review Focus 4
-    """Закрытие страницы при сообщении очереди с неизвестным исходом: текст — в черновик с квитанцией (id сообщения);
-    после перезагрузки Enter отправляет его тем же `request_id` — сервер принимает его один раз."""
+def test_uncertain_message_returns_to_the_queue_with_its_receipt(browser, live):
+    """Продолжение восстановленной очереди повторяет неизвестный запрос с прежним идентификатором."""
     live.add_user("queue-receipt")
     before = len(live.gw.chat_requests)
     live.gw.chat_hold = held_until("go-receipt")
@@ -353,7 +363,8 @@ def test_uncertain_message_returns_to_the_draft_with_its_receipt(browser, live):
         }
         return real(url, opts); };
       return true; })()"""
-    stored = f"JSON.parse(sessionStorage.getItem('studio-chat-drafts') || 'null')?.items?.[{CHAT}]"
+    stored = f"JSON.parse(JSON.parse(sessionStorage.getItem('studio-chat-queue'))?.items?.[{CHAT}].text).items[0]"
+    resume = "[...document.querySelectorAll('#code-queue > button')].find(b => b.textContent === 'Продолжить очередь')"
     sent_id = """(() => { const real = window.fetch;
       window.fetch = async (url, opts) => {
         if (opts?.method === 'POST' && /\\/turns$/.test(String(url))) window.sentId = JSON.parse(opts.body).request_id;
@@ -367,28 +378,25 @@ def test_uncertain_message_returns_to_the_draft_with_its_receipt(browser, live):
             release("go-receipt"),
             ("wait", f"{ANSWERED} && {ERROR}.startsWith('Не удалось узнать')"),
             ("eval", "hide", "window.dispatchEvent(new Event('pagehide')); true"),
-            ("eval", "draft", f"[{stored}?.text, {stored}?.receipt === window.cutId]"),
+            ("eval", "draft", f"[{stored}.text, {stored}.id, window.cutId]"),
             ("eval", "reload", "location.reload()"),
             ("wait", f"performance.getEntriesByType('navigation')[0].type === 'reload' && {READY}"
-                     f" && {USERS}.length === 1 && {FIELD} === 'Второй'"),
-            ("eval", "receipt", f"{stored}?.receipt"),
+                     f" && {USERS}.length === 1 && {QUEUED}.length === 1 && {resume}"),
             ("eval", "spy", sent_id),
-            ("press", "Enter"), ("wait", f"{USERS}.length === 2 && {ANSWERED}"),
+            ("eval", "resume", f"{resume}.click(); true"), ("wait", f"{USERS}.length === 2 && {ANSWERED}"),
             ("eval", "same", "window.sentId"),
             ("eval", "users", USERS)])
     finally:
         live.gw.chat_hold = False
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["draft"] == ["Второй", True] and v["same"] == v["receipt"] and v["receipt"]
+    assert v["draft"] == ["Второй", v["same"], v["same"]] and v["same"]
     assert v["users"] == ["Первый", "Второй"] and len(live.gw.chat_requests) == before + 2
     assert not problems(r), problems(r)
 
 
-def test_receipt_draft_queued_again_is_not_sent_twice(browser, live):       # Review Focus 4
-    """Сервер принял сообщение очереди, но страница ответа не получила и закрылась: черновик с квитанцией. После
-    перезагрузки ответ на него ещё идёт — Enter ставит текст в очередь с тем же `request_id`, и после ответа второго
-    хода нет."""
+def test_queue_receipt_and_draft_survive_a_reload_together(browser, live):
+    """Принятый запрос, следующий элемент очереди и поле ввода восстанавливаются раздельно."""
     import state
     live.add_user("queue-twice")
     before = len(live.gw.chat_requests)
@@ -407,7 +415,7 @@ def test_receipt_draft_queued_again_is_not_sent_twice(browser, live):       # Re
         }
         return real(url, opts); };
       return true; })()"""
-    stored = f"JSON.parse(sessionStorage.getItem('studio-chat-drafts') || 'null')?.items?.[{CHAT}]"
+    stored = f"JSON.parse(JSON.parse(sessionStorage.getItem('studio-chat-queue'))?.items?.[{CHAT}].text).items"
     resume = "[...document.querySelectorAll('#code-queue > button')].find(b => b.textContent === 'Продолжить очередь')"
     saved = f"""(async () => (await {API}.api('GET', '/api/chats/' + {CHAT})).messages
       .filter(m => m.role === 'user').map(m => m.content))()"""
@@ -416,25 +424,27 @@ def test_receipt_draft_queued_again_is_not_sent_twice(browser, live):       # Re
             ("eval", "cut", cut),
             ("type", "#chat-input", "Первый"), ("press", "Enter"), ("wait", RUNNING),
             ("type", "#chat-input", "Второй"), ("press", "Enter"), ("wait", f"{QUEUED}.length === 1"),
+            ("type", "#chat-input", "Третий"), ("press", "Enter"), ("wait", f"{QUEUED}.length === 2"),
+            ("type", "#chat-input", "Черновик"),
             release("go-twice-1"),
             ("wait", f"window.cut && {resume}"),
             ("eval", "hide", "window.dispatchEvent(new Event('pagehide')); true"),
-            ("eval", "draft", f"[{stored}?.text, {stored}?.receipt === window.cutId]"),
+            ("eval", "draft", f"[{stored}.map(i => i.text), {stored}[0].id === window.cutId]"),
             ("eval", "reload", "location.reload()"),
             ("wait", f"performance.getEntriesByType('navigation')[0].type === 'reload' && {READY}"
-                     f" && {USERS}.length === 2 && {FIELD} === 'Второй' && {RUNNING}"),
-            ("press", "Enter"), ("wait", f"{QUEUED}.length === 1"),
+                     f" && {USERS}.length === 2 && {FIELD} === 'Черновик' && {QUEUED}.length === 2 && {resume} && {RUNNING}"),
+            ("eval", "resume", f"{resume}.click(); true"),
             release("go-twice-2"),
             ("wait", f"{QUEUED}.length === 0 && {ANSWERED}"),
             pause(1500),
-            ("eval", "users", USERS), ("eval", "saved", saved)])
+            ("eval", "users", USERS), ("eval", "saved", saved), ("eval", "field", FIELD)])
     finally:
         live.gw.chat_hold = False
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["draft"] == ["Второй", True]
-    assert v["users"] == ["Первый", "Второй"] and v["saved"] == ["Первый", "Второй"]
-    assert len(live.gw.chat_requests) == before + 2
+    assert v["draft"] == [["Второй", "Третий"], True]
+    assert v["users"] == v["saved"] == ["Первый", "Второй", "Третий"] and v["field"] == "Черновик"
+    assert len(live.gw.chat_requests) == before + 3
     assert not known_refusals(problems(r), 409), problems(r)
 
 
@@ -465,7 +475,7 @@ def test_queue_waits_for_the_pending_card(browser, live):                  # Rev
     assert not problems(r), problems(r)
 
 
-def test_closed_page_returns_the_queue_to_the_draft(browser, live):        # Review Focus 4: закрытие страницы
+def test_closed_page_preserves_the_queue_and_the_separate_draft(browser, live):
     live.add_user("queue-close")
     live.gw.chat_hold = held_until("go-close")
     try:
@@ -473,8 +483,7 @@ def test_closed_page_returns_the_queue_to_the_draft(browser, live):        # Rev
             ("type", "#chat-input", "Первый"), ("press", "Enter"), ("wait", RUNNING),
             ("type", "#chat-input", "Вернётся"), ("press", "Enter"), ("wait", f"{QUEUED}.length === 1"),
             ("type", "#chat-input", "Набранное"),
-            ("eval", "hide", "window.dispatchEvent(new Event('pagehide')); true"),
-            # возврат из bfcache: поле показывает черновик с очередью, и правка его не затирает
+            ("eval", "hide", "window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); true"),
             ("eval", "back", "window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));"
                              f" {FIELD}"),
             ("eval", "edit", "(() => { const f = document.querySelector('#chat-input'); f.value += '!';"
@@ -486,15 +495,15 @@ def test_closed_page_returns_the_queue_to_the_draft(browser, live):        # Rev
                      f" && {USERS}.length === 1 && {FIELD}"),
             ("eval", "stored", draft_of(CHAT)), ("eval", "field", FIELD),
             release("go-close"),
-            ("wait", ANSWERED), pause(1500),
+            ("wait", f"{USERS}.length === 2 && {ANSWERED}"),
             ("eval", "users", USERS), ("eval", "queued", QUEUED)])
     finally:
         live.gw.chat_hold = False
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["back"] == "Набранное\n\nВернётся" and v["kept"] == "Набранное\n\nВернётся!"
-    assert v["stored"] == "Набранное\n\nВернётся!" == v["field"]
-    assert v["users"] == ["Первый"] and v["queued"] == []
+    assert v["back"] == "Набранное" and v["kept"] == "Набранное!"
+    assert v["stored"] == "Набранное!" == v["field"]
+    assert v["users"] == ["Первый", "Вернётся"] and v["queued"] == []
     assert not problems(r), problems(r)
 
 
@@ -513,18 +522,18 @@ def test_locked_page_keeps_the_queue_out_of_the_drafts(browser, live):
                              " window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));"
                              f" [{QUEUED}, {draft_of(CHAT)}]"),
             hide, pause(100),
-            ("eval", "locked", f"[{draft_of(CHAT)}, sessionStorage.getItem('studio-chat-drafts')]"),
+            ("eval", "locked", f"[{draft_of(CHAT)}, sessionStorage.getItem('studio-chat-queue')]"),
             ("eval", "unlock", "document.documentElement.classList.remove('shrouded'); true"), pause(100),
-            ("type", "#chat-input", "Открытое"), ("press", "Enter"), ("wait", f"{QUEUED}.length === 1"),
+            ("type", "#chat-input", "Открытое"), ("press", "Enter"), ("wait", f"{QUEUED}.length === 2"),
             hide,
-            ("eval", "opened", draft_of(CHAT)),
+            ("eval", "opened", f"JSON.parse(JSON.parse(sessionStorage.getItem('studio-chat-queue')).items[{CHAT}].text).items.map(i => i.text)"),
             release("go-lock"), ("wait", ANSWERED)])
     finally:
         live.gw.chat_hold = False
     assert not r.get("failed"), r
     v = r["values"]
     assert v["back"] == [["Тайное"], None]
-    assert v["locked"] == [None, None] and v["opened"] == "Открытое"
+    assert v["locked"] == [None, None] and v["opened"] == ["Тайное", "Открытое"]
     assert not problems(r), problems(r)
 
 

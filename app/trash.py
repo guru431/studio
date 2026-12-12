@@ -141,7 +141,8 @@ def _head(text: "str | None") -> str:
 KINDS: dict[str, Kind] = {
     "chats": Kind("chats", "chat", chat.purge, lambda row: row["title"],
                   "SELECT a.media_id FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.chat_id = :id"
-                  " UNION SELECT media_id FROM chat_media WHERE chat_id = :id", search="chat", column="title",
+                  " UNION SELECT media_id FROM chat_media WHERE chat_id = :id AND (deleted IS NULL OR EXISTS"
+                  " (SELECT 1 FROM chats c WHERE c.id = :id AND c.deleted IS NOT NULL))", search="chat", column="title",
                   fallback="Новый диалог"),
     # медиа диалога в корзине вместе с диалогом — часть его строки, не отдельная
     "chat_media": Kind("chat_media", "chat", mcp_files.purge_media, lambda row: row["name"],
@@ -156,7 +157,9 @@ KINDS: dict[str, Kind] = {
                    search="video", column="prompt", fallback="Ролик"),
     "mcp_photo_trash": Kind("mcp_photo_trash", "photo", mcp_sections.purge_gallery, lambda row: _head(row["prompt"]),
                             "SELECT media_id FROM mcp_gallery_trash WHERE id = :id"
-                            " UNION SELECT source_media_id FROM mcp_gallery_trash WHERE id = :id", column="prompt", fallback="Картинка"),
+                            " UNION SELECT source_media_id FROM mcp_gallery_trash WHERE id = :id"
+                            " UNION SELECT json_extract(j.result, '$.photo.mask_media_id') FROM mcp_gallery_trash g"
+                            " JOIN mcp_section_jobs j ON j.id = g.mcp_job_id WHERE g.id = :id", column="prompt", fallback="Картинка"),
     "mcp_video_trash": Kind("mcp_video_trash", "video", mcp_sections.purge_gallery, lambda row: _head(row["prompt"]),
                             "SELECT media_id FROM mcp_gallery_trash WHERE id = :id"
                             " UNION SELECT source_media_id FROM mcp_gallery_trash WHERE id = :id", column="prompt", fallback="Ролик"),
@@ -178,7 +181,9 @@ KINDS: dict[str, Kind] = {
     "translations": Kind("translations", "translate", translate.purge, lambda row: _head(row["name"]),
                          "SELECT source_media_id FROM translations WHERE id = :id UNION SELECT p.media_id"
                          " FROM scan_pages p JOIN scans s ON s.id = p.scan_id JOIN translations x ON x.scan_id = s.id"
-                         " WHERE x.id = :id AND x.source_media_id IS NOT NULL AND s.deleted = x.deleted",
+                         " WHERE x.id = :id AND s.deleted IS NOT NULL AND s.trashed_with_translation = 1"
+                         " AND x.id = (SELECT a.id FROM translations a WHERE a.scan_id = s.id AND a.deleted IS NOT NULL"
+                         " ORDER BY a.deleted DESC, a.id LIMIT 1)",
                          search="translate", fallback="Перевод", restoring=translate.restoring),
     # образцы голоса из корзины — в весе голоса, только когда в корзине и он (иначе — своей строкой)
     "voices": Kind("voices", "speech", voices.purge, lambda row: _head(row["name"]),
@@ -322,21 +327,23 @@ async def empty(body: Confirm, request: Request):
     409), остаётся в корзине: `left`."""
     uid = request.state.user.id
     await auth.confirm_password(uid, body.password, "очистка корзины", digest=request.state.digest)
-    done = left = 0
+    done, left = set(), set()
     for name, kind in KINDS.items():
-        for row in state.DB.execute(f"SELECT id FROM {kind.table} WHERE user_id = ? AND deleted IS NOT NULL"
+        group = f", {kind.group}" if kind.group else ""
+        for row in state.DB.execute(f"SELECT id, deleted{group} FROM {kind.table} WHERE user_id = ? AND deleted IS NOT NULL"
                                     f"{_alone(kind)}", (uid,)).fetchall():
             # перед каждой — заново: окончательное удаление прежней могло унести и эту (медиа диалога, скан перевода)
             if state.DB.execute(f"SELECT 1 FROM {kind.table} WHERE id = ? AND deleted IS NOT NULL",
                                 (row["id"],)).fetchone() is None:
                 continue
+            key = (name, row[kind.group] or row["id"], row["deleted"]) if kind.group else (name, row["id"])
             try:
                 await kind.purge(uid, row["id"])
-                done += 1
+                done.add(key)
             except HTTPException:
-                left += 1
-    log.info("пользователь %d: корзина очищена — %d, осталось %d", uid, done, left)
-    return {"purged": done, **({"left": left} if left else {})}
+                left.add(key)
+    log.info("пользователь %d: корзина очищена — %d, осталось %d", uid, len(done - left), len(left))
+    return {"purged": len(done - left), **({"left": len(left)} if left else {})}
 
 
 # ---- «Хранилище» ----------------------------------------------------------------
@@ -356,7 +363,9 @@ FAILED = {
                    " AND o.id != transcripts.id AND o.deleted IS NULL AND o.state NOT IN ('error', 'cancelled')))",
     "scans": "state IN ('error', 'cancelled') AND NOT EXISTS (SELECT 1 FROM scan_pages WHERE scan_id = scans.id"
              " AND state IN ('done', 'layer'))",
-    "translations": "state IN ('error', 'cancelled') AND done_parts = 0",
+    "translations": "state IN ('error', 'cancelled') AND done_parts = 0"
+                    " AND NOT EXISTS (SELECT 1 FROM scan_pages WHERE scan_id = translations.scan_id"
+                    " AND state IN ('done', 'layer'))",
 }
 FAILED_SECTIONS = {KINDS[table].section: table for table in FAILED}
 
@@ -394,6 +403,18 @@ def storage(user_id: int, hidden: "set[str] | frozenset[str]") -> dict:
                                  (user_id,)).fetchone()[0]
         if count:
             failed[KINDS[table].section] = count
+    for name, section, query, source_keys in (
+            ("mcp_photo", "photo", images.MCP_PHOTOS,
+             "json_extract(t.photo, '$.source_media_id'), json_extract(t.photo, '$.mask_media_id')"),
+            ("mcp_video", "video", videos.MCP_VIDEOS, "t.source_media_id")):
+        if section in hidden:
+            continue
+        for row in state.DB.execute(f"SELECT t.id, t.prompt, SUM(m.size) AS bytes FROM ({query}) t JOIN media m"
+                                    f" ON m.user_id = t.user_id AND m.id IN (t.media_id, {source_keys})"
+                                    " WHERE t.user_id = ? AND t.media_id IS NOT NULL"
+                                    " GROUP BY t.id ORDER BY bytes DESC LIMIT ?", (user_id, HEAVIEST)):
+            heaviest.append({"kind": name, "section": section, "id": row["id"], "bytes": row["bytes"],
+                             "title": _head(row["prompt"]) or ("Картинка" if section == "photo" else "Ролик")})
     heaviest.sort(key=lambda item: item["bytes"], reverse=True)
     return {"heaviest": heaviest[:HEAVIEST], "trash": trashed, "failed": failed}
 
@@ -434,10 +455,14 @@ async def purge_expired() -> int:
                                 f"{_alone(kind)}", (row["id"], edge)).fetchone() is None:
                 continue
             try:
-                await kind.purge(row["user_id"], row["id"])
+                if name == "translations":
+                    await translate.purge(row["user_id"], row["id"], expires_before=edge)
+                else:
+                    await kind.purge(row["user_id"], row["id"])
                 done += 1
             except Exception as e:                   # noqa: BLE001 — уборка не должна вставать
                 log.warning("корзина: %s %s — не удалено (%s)", name, row["id"][:8], type(e).__name__)
+    state.DB.execute("DELETE FROM chat_daily_usage WHERE created < ?", (clock.NOW() - 4 * 86400,))
     state.DB.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
                      (PURGE_KEY, json.dumps({"at": clock.NOW(), "purged": done})))
     if done:

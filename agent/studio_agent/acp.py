@@ -730,9 +730,7 @@ class AcpRunner(Runner):
                         failure = self._prompt_failure(result, t.feed.text[response_start:])
                         if failure:
                             break
-                    if not t.stopped:
-                        await self._wait_queue(t)
-                    async with t.input_lock:
+                    async with self._next_queue_input(t):
                         if not t.queued or t.stopped or t.closing or t.queue_expired:
                             t.finishing = True
                             break

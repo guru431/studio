@@ -5,6 +5,7 @@ import { me } from './api.js';
 
 export const AGENT_DRAFTS = 'studio-agent-drafts';
 export const CHAT_DRAFTS = 'studio-chat-drafts';
+export const CHAT_QUEUE = 'studio-chat-queue';
 export const OWUI_DRAFTS = 'studio-owui-drafts';
 export const owuiDraftKey = (aid, chat) => `${aid}/${chat ?? ''}`;
 const KEYS = { code: AGENT_DRAFTS, chat: CHAT_DRAFTS, owui: OWUI_DRAFTS };
@@ -72,9 +73,11 @@ export function draftStore(key) {
 function clear(sections = Object.keys(KEYS)) {
   for (const section of sections) {
     if (!Object.hasOwn(KEYS, section)) continue;
-    const key = KEYS[section];
-    clears.get(key)?.();
-    try { sessionStorage.removeItem(key); } catch { /* Хранилище закрыто. */ }
+    const keys = section === 'chat' ? [CHAT_DRAFTS, CHAT_QUEUE] : [KEYS[section]];
+    for (const key of keys) {
+      clears.get(key)?.();
+      try { sessionStorage.removeItem(key); } catch { /* Хранилище закрыто. */ }
+    }
   }
 }
 

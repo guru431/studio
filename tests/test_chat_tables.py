@@ -84,7 +84,8 @@ def test_confirmed_corrections_move_one_row_and_check_each_group(studio):
                 model='{"A":6,"B":13}')
     result = studio.c.post("/api/chats/check-table", json=body).json()
     assert result["before"]["total"] == "17"
-    assert result["after"] == {"groups": {"A": "4", "B": "15"}, "total": "19"}
+    assert result["after"] == {"groups": {"A": "4", "B": "15"}, "total": "19", "matched_rows": 3, "total_rows": 4}
+    assert result["selection"] == {"added": ["3"], "removed": []}
     assert result["difference"] == {"A": "-2", "B": "2"}
     body["corrections"] += '\n{"id":1,"n":5}\n{"id":5,"n":0}'
     refused = studio.c.post("/api/chats/check-table", json=body).json()

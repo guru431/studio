@@ -57,12 +57,13 @@ def test_share_menu_location_keyboard_and_exported_files(focus_browser, live, mo
             assert abs(status_box['y'] + status_box['height']/2 - controls['y'] - controls['height']/2) < 2
             assert 'M12 15V3' in trigger.locator('path').get_attribute('d')
             def open_share():
-                if not trigger.is_visible():
-                    page.locator('#code-status-more').click()
+                more = page.locator('#code-status-more')
+                if not trigger.is_visible() and more.get_attribute('aria-expanded') != 'true':
+                    more.click()
                 trigger.click()
-            if overflow:
-                page.locator('#code-status-more').click()
             if not mobile:
+                if overflow:
+                    page.locator('#code-status-more').click()
                 trigger.focus()
                 page.keyboard.press('ArrowDown')
                 pw.expect(page.locator('[data-action="link"]')).to_be_focused()

@@ -703,12 +703,14 @@ def test_background_photo_series_appears_in_gallery_and_deletes_individual_files
     rid = job["id"]
     pending = studio.c.get("/api/images/" + rid).json()
     assert pending["state"] == "queued" and pending["media_id"] is None
+    assert [item["id"] for item in studio.c.get("/api/jobs").json()["running"]] == [rid]
     assert studio.c.delete("/api/images/" + rid).status_code == 409
     for _ in range(2):
         row = state.DB.execute("SELECT * FROM mcp_section_jobs WHERE id = ?", (rid,)).fetchone()
         asyncio.run(mcp_sections.refresh_history(row))
     photos = studio.c.get("/api/images?model=photo-b").json()["items"]
     assert len(photos) == 2 and all(p["mcp_job_id"] == rid and p["state"] == "done" for p in photos)
+    assert [item["id"] for item in studio.c.get("/api/jobs").json()["finished"]] == [rid]
     polled = studio.c.get("/api/images/" + rid)
     assert polled.status_code == 200 and polled.json()["id"] in {p["id"] for p in photos}
     first, second = ["/api/images/" + p["id"] for p in photos]
@@ -733,6 +735,36 @@ def test_background_photo_series_appears_in_gallery_and_deletes_individual_files
     remaining = "/api/media/" + photos[1]["media_id"]
     assert [f["url"] for f in history["result"]["files"]] == [remaining]
     assert studio.c.get(remaining).content == PNG_REAL
+
+
+def test_retry_downloads_only_the_missing_mcp_artifact(studio):
+    sid = add(studio)
+    calls = service(studio.gw, photo_job=True)
+    second = "/artifacts/art_" + "3" * 32 + "/content"
+    attempts = []
+
+    async def artifact(request):
+        attempts.append(request.url.path)
+        return httpx.Response(200, content=b"" if attempts.count(second) == 1 and request.url.path == second else PNG_REAL)
+
+    studio.gw.on[PATH] = studio.gw.on[second] = artifact
+    route = f"/api/mcp-tools/photo/servers/{sid}/run"
+    body = {"tool": "image_generate", "record": True, "arguments": {"prompt": "a cup", "model": "photo-b", "n": 2}}
+    rid = studio.c.post(route, json=body).json()["history"]["id"]
+    for _ in range(2):
+        row = state.DB.execute("SELECT * FROM mcp_section_jobs WHERE id = ?", (rid,)).fetchone()
+        asyncio.run(mcp_sections.refresh_history(row))
+    path = f"/api/mcp-tools/photo/history/{rid}"
+    first = studio.c.get(path).json()
+    assert first["retry_files"] == 1 and len(first["result"]["files"]) == 1
+    assert "retry_artifacts" not in first["result"]
+    response = studio.c.post(path + "/retry-files")
+    assert response.status_code == 200, response.text
+    final = response.json()
+    assert [file["url"] for file in final["result"]["files"]][:1] == [first["result"]["files"][0]["url"]]
+    assert len({file["url"] for file in final["result"]["files"]}) == 2 and "retry_files" not in final
+    assert attempts == [PATH, second, second]
+    assert len([name for name, _ in calls if name == "image_generate"]) == 1
 
 
 def test_mcp_photo_brush_validates_the_mask_and_retains_it_until_the_last_result_is_purged(studio):

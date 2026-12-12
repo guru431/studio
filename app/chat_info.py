@@ -73,7 +73,6 @@ async def stats(request: Request, days: int = Query(STATS_DAYS, ge=1, le=STATS_D
                                      + " AND p.inbox=0", {"uid": uid, "now": now}).fetchall())
                 if by == "project" else {})
     groups: dict[tuple[str, str], dict] = {}
-    today_used = None
     for row in state.DB.execute(
             "WITH runs AS (SELECT m.created, m.model, m.usage, m.gen_ms, c.project_id,"
             " ROW_NUMBER() OVER (PARTITION BY coalesce(m.generation_origin, m.id)"
@@ -93,12 +92,14 @@ async def stats(request: Request, days: int = Query(STATS_DAYS, ge=1, le=STATS_D
         group["in"] = _add(group["in"], usage.get("in"))
         group["out"] = _add(group["out"], usage.get("out"))
         group["gen_ms"] = _add(group["gen_ms"], row["gen_ms"])
-        if budget and date == today:
-            today_used = _add(_add(today_used, usage.get("in")), usage.get("out"))
     ordered = sorted(groups.values(), key=lambda g: g[by])
     ordered.sort(key=lambda g: g["date"], reverse=True)
     out = {"days": ordered}
     if budget:
+        midnight = datetime.combine(today, time.min, tzinfo=zone).timestamp()
+        end = datetime.combine(today + timedelta(days=1), time.min, tzinfo=zone).timestamp()
+        today_used = state.DB.execute("SELECT SUM(tokens) FROM chat_daily_usage WHERE user_id = ?"
+                                      " AND created >= ? AND created < ?", (uid, midnight, end)).fetchone()[0]
         tokens = state.DB.execute("SELECT chat_token_budget FROM users WHERE id = ?", (uid,)).fetchone()[0]
         out["budget"] = {"tokens": tokens, "used": today_used, "reached": tokens > 0 and (today_used or 0) >= tokens}
     return out

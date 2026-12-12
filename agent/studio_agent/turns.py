@@ -230,6 +230,8 @@ class Runner:
                 raise Refused("busy", "Уточнения заполнили текущий ход — дождитесь ответа")
             message_id = secrets.token_hex(8)
             prompt = await self._attachment_text(t, text, attachments or [])
+            if t.finishing or t.stopped or t.closing or self._turn(pid, chat) is not t:
+                raise Refused("idle")
             if mode not in ("steer", "queue"):
                 raise Refused("invalid")
             mode = self._queue_input(t, prompt, images, message_id) if mode == "queue" else await self._steer_input(t, prompt, images, message_id)
@@ -287,6 +289,8 @@ class Runner:
             if not t.queued or t.stopped or t.closing or t.finishing:
                 raise Refused("gone", "Очередь уже выполнена")
             t.queue_paused = paused
+            if not paused:
+                t.pause_until = 0
             t.queue_wake.set()  # снятие — продолжить, постановка — заново отсчитать срок паузы
             result = {"items": self._queue_state(t), "paused": paused}
             self._send(t, {"k": "queue", **result})
@@ -309,6 +313,17 @@ class Runner:
                 log.info("ход %s: пауза очереди истекла", t.turn)
                 return
         t.pause_until = 0
+
+    @contextlib.asynccontextmanager
+    async def _next_queue_input(self, t, wait=True):
+        while True:
+            if wait and not t.queue_expired:
+                await self._wait_queue(t)
+            async with t.input_lock:
+                if wait and t.queue_paused and t.queued and not (t.stopped or t.closing or t.queue_expired):
+                    continue
+                yield
+                return
 
     async def edit_queue(self, pid, chat, message_id, version, text, *, owner=None):
         t = self._turn(pid, chat)
@@ -549,7 +564,9 @@ class Runner:
     def activity(self) -> list[dict]:
         """Только идентификаторы и статус; чтение не создаёт сессий CLI."""
         return [{"project": t.pid, "chat": t.chat, "running": True, "asking": bool(t.asks),
-                 **({"queue_paused": True} if t.queue_paused and t.queued else {})}
+                **({"queue_paused": True, "queue_count": len(t.queued),
+                    **({"queue_remaining": max(0, t.pause_until - self.monotonic())} if t.pause_until else {})}
+                   if t.queue_paused and t.queued else {})}
                 for t in self._turns.values()]
 
     def children(self, pid, chat):
@@ -648,10 +665,8 @@ class Runner:
                                     # CLI мог поглотить уведомление текущим ответом без отдельного ResultMessage.
                                     t.background_notices.clear()
                                     t.background_reply.clear()
-                            if not t.waiting and failure is None:
-                                await self._wait_queue(t)
                             queue_sent = False
-                            async with t.input_lock:
+                            async with self._next_queue_input(t, wait=not t.waiting and failure is None):
                                 if (not t.waiting and t.queued and failure is None
                                         and not (t.stopped or t.closing or t.queue_expired)):
                                     message_id, extra_text, extra_images = t.queued[0]
@@ -910,7 +925,8 @@ class Runner:
         finally:  # и при отмене посреди конца: чат не остаётся занятым
             try:
                 try:
-                    await asyncio.to_thread(t.files.cleanup)
+                    async with t.input_lock:
+                        await asyncio.to_thread(t.files.cleanup)
                 finally:
                     if t.mcp_config is not None:
                         await asyncio.to_thread(t.mcp_config.cleanup)
@@ -954,11 +970,13 @@ class Runner:
             unsent = []
             for message_id, text, _ in t.queued:
                 item = {"id": message_id, "text": originals.get(message_id, text)}
-                actor = t.queue_meta.get(message_id, {}).get("actor")
+                meta = t.queue_meta.get(message_id, {})
+                actor = meta.get("actor")
                 if actor is not None:
-                    meta = t.queue_meta[message_id]
                     item.update(actor=actor, version=meta["version"], input_text=meta["text"])
-                if t.queue_meta.get(message_id, {}).get("uncertain"):
+                if count := meta.get("images", 0) + meta.get("attachments", 0):
+                    item["attachments"] = count
+                if meta.get("uncertain"):
                     item["uncertain"] = True
                 unsent.append(item)
             done["unsent"] = unsent

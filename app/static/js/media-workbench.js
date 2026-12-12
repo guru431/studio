@@ -704,6 +704,9 @@ function tabPanel(kind, signal) {
     busy = true;
     controls();
     try {
+      const names = inputs.map(file => file.webkitRelativePath || file.name);
+      if (new Set(names).size !== names.length)
+        throw new Error(tr("Два исходника имеют одинаковый путь. Переименуйте файл или измените выбор."));
       const config = await request('GET', '');
       if (body.kind === 'edit' && inputs.reduce((size, file) => size + file.size, 0) > config.upload_max)
         throw new Error(tr("Превышен предел размера исходных файлов"));
@@ -813,6 +816,8 @@ function tabPanel(kind, signal) {
   signal.addEventListener('abort', () => { clearTimeout(poll); clearTimeout(budgetTimer); }, { once: true });
   return {
     panel,
+    transferring: () => !!upload,
+    cancelTransfer: () => upload?.abort(),
     shortcut: fields.shortcut,
     openJob(id) { if (id && id !== selected && !busy) { reset(id); recent.value = id; void refresh(); } },
     async load() {
@@ -861,12 +866,15 @@ export function mount(host, ctx) {
     entries[index].tab.click();
   };
   mounted = { controller, entries, root };
+  window.addEventListener('beforeunload', warnBeforeUnload);
   host.replaceChildren(head, root);
   update(ctx);
 }
 
 export function update(ctx) {
   if (!mounted) return;
+  mounted.hash = location.hash;
+  mounted.history = history.state;
   const selected = mounted.entries.find(({ kind }) => kind === ctx.id)?.kind ?? 'download';
   for (const entry of mounted.entries) {
     const active = entry.kind === selected;
@@ -884,7 +892,48 @@ export function update(ctx) {
   }
 }
 
+function transferring() {
+  return mounted?.entries.some(entry => entry.transferring?.());
+}
+
+function warnBeforeUnload(event) {
+  if (!transferring() || mounted.leaveConfirmed || history.state?.studioRefresh === 'auto') return;
+  event.preventDefault();
+  event.returnValue = '';
+}
+
+document.addEventListener('studio-before-auto-refresh', event => {
+  if (!transferring()) return;
+  event.detail?.add('media', tr("Идёт передача файлов"));
+  event.preventDefault();
+});
+
+export function hold() {
+  if (!transferring() || mounted.leaveConfirmed || /^#\/media(?:[/?]|$)/.test(location.hash)) return false;
+  const target = location.hash;
+  const existingEntry = !!history.state?.entry;
+  if (existingEntry) history.pushState(mounted.history, '', mounted.hash);
+  else history.replaceState(mounted.history, '', mounted.hash);
+  mounted.leaveDialog?.close();
+  const abort = el('button', { type: 'button', class: 'btn btn-danger' }, tr("Прервать и уйти"));
+  const dialog = openDialog(mounted.root, { id: 'media-transfer-leave', title: tr("Прервать передачу файлов?"),
+    actions: [abort], cancelText: tr("Остаться") });
+  abort.onclick = () => {
+    mounted.leaveConfirmed = true;
+    mounted.entries.forEach(entry => entry.cancelTransfer?.());
+    dialog.close();
+    if (existingEntry) history.back();
+    else location.replace(target);
+  };
+  mounted.leaveDialog = dialog;
+  dialog.addEventListener('close', () => {
+    if (mounted?.leaveDialog === dialog) mounted.leaveDialog = null;
+  }, { once: true });
+  return true;
+}
+
 export function unmount() {
+  window.removeEventListener('beforeunload', warnBeforeUnload);
   mounted?.controller.abort();
   mounted?.root.remove();
   mounted = null;

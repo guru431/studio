@@ -91,7 +91,14 @@ def verify(path):
                     card = json.loads(archive.read(name))
                     section, filename = name.split("/", 1)
                     if section == "projects":
+                        if not isinstance(card, dict):
+                            raise ValueError("invalid project")
                         rows = card.get("files", [])
+                        if (not isinstance(rows, list) or any(not isinstance(row, dict)
+                                or not isinstance(row.get("id"), str)
+                                or (row.get("parent_id") is not None and not isinstance(row["parent_id"], str))
+                                or (row.get("file") is not None and not isinstance(row["file"], str)) for row in rows)):
+                            raise ValueError("invalid project files")
                         folders = {row["id"] for row in rows if row.get("file") is None}
                         if any(row.get("parent_id") is not None and row["parent_id"] not in folders for row in rows):
                             report["broken_references"].append({"card": name, "file": "parent_id"})

@@ -1401,7 +1401,7 @@ async def export(tid: str, request: Request,
         origin = row["detected_lang"] or row["source_lang"]
         body = exports.pairs_docx(pairs, stem, (exports.word("Исходник", lang), exports.word("Перевод", lang)),
                                   markdown=markdown, rtl=(origin in translate_text.RTL, target in translate_text.RTL))
-        format, name = "docx", f"{stem}.{origin}-{target}.docx" if origin != "auto" else f"{stem}.{target}.docx"
+        format, name = "docx", f"{stem}.{origin}-{target}.docx"
     elif format == "docx":
         body = exports.text_docx(text, stem, markdown=markdown, rtl=target in translate_text.RTL)
     else:
@@ -1422,7 +1422,8 @@ async def delete(tid: str, request: Request):
     now = clock.NOW()
     state.DB.execute("UPDATE translations SET deleted = ? WHERE id = ?", (now, tid))
     if row["scan_id"] is not None and row["source_media_id"] is not None and not row["scan_shared"]:
-        state.DB.execute("UPDATE scans SET deleted = ? WHERE id = ? AND user_id = ? AND deleted IS NULL",
+        state.DB.execute("UPDATE scans SET deleted = ?, trashed_with_translation = 1"
+                         " WHERE id = ? AND user_id = ? AND deleted IS NULL",
                          (now, row["scan_id"], uid))
     log.info("перевод %s: в корзине", tid[:8])
     return Response(status_code=204)
@@ -1430,8 +1431,8 @@ async def delete(tid: str, request: Request):
 
 #: условие SQL на строку `scans`: скан ушёл в корзину вместе со своим переводом — у записи перевода с этим сканом и
 #: своим исходником та же отметка `deleted`. Такой скан — часть строки перевода в корзине (trash.py `Kind.part`)
-SCAN_WITH = ("EXISTS (SELECT 1 FROM translations x WHERE x.scan_id = scans.id AND x.source_media_id IS NOT NULL"
-             " AND x.deleted = scans.deleted)")
+SCAN_WITH = ("scans.trashed_with_translation = 1 AND EXISTS"
+             " (SELECT 1 FROM translations x WHERE x.scan_id = scans.id AND x.user_id = scans.user_id)")
 
 
 def restoring(user_id: int, ids: "list[str]") -> None:
@@ -1439,14 +1440,14 @@ def restoring(user_id: int, ids: "list[str]") -> None:
     записи с ним), возвращается тоже — с поиском."""
     for (sid,) in state.DB.execute(
             f"SELECT id FROM scans WHERE user_id = ? AND deleted IS NOT NULL AND {SCAN_WITH} AND id IN"
-            " (SELECT scan_id FROM translations WHERE source_media_id IS NOT NULL"
-            " AND id IN (SELECT value FROM json_each(?)))", (user_id, json.dumps(ids))).fetchall():
-        state.DB.execute("UPDATE scans SET deleted = NULL WHERE id = ?", (sid,))
+            " (SELECT scan_id FROM translations WHERE id IN (SELECT value FROM json_each(?)))",
+            (user_id, json.dumps(ids))).fetchall():
+        state.DB.execute("UPDATE scans SET deleted = NULL, trashed_with_translation = 0 WHERE id = ?", (sid,))
         search.reindex_item("ocr", sid)
         log.info("перевод: скан %s возвращён с записью", sid[:8])
 
 
-async def purge(user_id: int, item_id: str) -> None:
+async def purge(user_id: int, item_id: str, *, expires_before: float | None = None) -> None:
     """Окончательно: строка (куски — каскадом), с ней — её скан (документ «Сканов», что завёл перевод PDF), если на
     него не ссылается другая запись, и в корзине тоже (повтор берёт тот же скан): удалённый в «Переводе» договор не
     остаётся в «Сканах». Запись, созданная из готового скана, не владеет его исходным файлом и не удаляет скан.
@@ -1458,11 +1459,14 @@ async def purge(user_id: int, item_id: str) -> None:
     if row is None:
         return
     scan = None
-    if row["scan_id"] is not None and row["source_media_id"] is not None and state.DB.execute(
+    if row["scan_id"] is not None and state.DB.execute(
             "SELECT 1 FROM translations WHERE user_id = ? AND scan_id = ? AND id != ? LIMIT 1",
             (user_id, row["scan_id"], item_id)).fetchone() is None:
-        scan = state.DB.execute("SELECT id, source_media_id, state FROM scans WHERE id = ? AND user_id = ?",
+        scan = state.DB.execute("SELECT id, source_media_id, state, deleted FROM scans"
+                                " WHERE id = ? AND user_id = ? AND deleted IS NOT NULL AND trashed_with_translation = 1",
                                 (row["scan_id"], user_id)).fetchone()
+        if scan is not None and expires_before is not None and scan["deleted"] >= expires_before:
+            scan = None
         if scan is not None and scan["state"] not in ocr.TERMINAL:
             raise HTTPException(409, {"code": "running", "message": (
                 "распознавание ещё останавливается — удалите чуть позже")})

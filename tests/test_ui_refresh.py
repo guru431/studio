@@ -474,9 +474,9 @@ def test_automatic_refresh_keeps_its_window_and_takes_no_sessions_from_other_win
         server.stop()
     assert not result.get("failed"), result
     values = result["values"]
-    # «Обновить» переносит сессию другого окна один раз; автоматический повтор — уже нет, а окно то же
+    # Сессии переносятся через отдельное действие в «В работе». Обновление сохраняет окно.
     claims = code_requests(machine, "claim")
-    assert [q["chat"] for q in claims] == [CODE_CHAT_B] and claims[0]["window"] == values["before"]
+    assert claims == []
     assert values["after"] == values["before"] and values["state"] is False
 
 

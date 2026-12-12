@@ -141,7 +141,7 @@ export function slashMenu(field, { items, onPick, host = null }) {
       return;
     }
     const move = rows.length > 0 && ['ArrowDown', 'ArrowUp', 'Enter', 'Tab'].includes(event.key);
-    if (event.key !== 'Escape' && !move) return;
+    if (!['Escape', 'Enter'].includes(event.key) && !move) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (event.key === 'Escape') {

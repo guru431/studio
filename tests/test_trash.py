@@ -494,6 +494,30 @@ def test_emptying_the_trash_counts_a_translation_with_its_scan_once(s):
     assert state.DB.execute("SELECT count(*) FROM scans").fetchone()[0] == 0
 
 
+def test_purging_last_trashed_attempt_preserves_scan_for_the_other_attempt(s):
+    uid = owner(s)
+    translated_scan(uid)
+    assert s.c.delete("/api/translate/first").status_code == 204
+    s.clock[0] += 5
+    assert s.c.delete("/api/translate/again").status_code == 204
+    assert s.c.request("DELETE", "/api/trash/translations/again", json={"password": "password-123"}).status_code == 204
+    assert s.c.post("/api/trash/translations/first/restore").status_code == 204
+    s.clock[0] += trash.TRASH_SEC + 1
+    assert s.c.portal.call(trash.purge_expired) == 0
+    assert scan_visible(s)
+
+
+def test_visible_scan_survives_bulk_move_and_purge_of_failed_translation(s):
+    uid = owner(s)
+    translated_scan(uid, ("only",))
+    state.DB.execute("UPDATE translations SET state = 'error' WHERE id = 'only'")
+    assert s.c.post("/api/me/storage/failed", json={"sections": ["translate"]}).json() == {"moved": 0}
+    state.DB.execute("UPDATE translations SET deleted = ? WHERE id = 'only'", (s.clock[0],))  # older bulk move
+    s.clock[0] += trash.TRASH_SEC + 1
+    assert s.c.portal.call(trash.purge_expired) == 1
+    assert scan_visible(s)
+
+
 def test_translation_of_a_recognized_scan_leaves_it_in_scans(s):
     """Скан, распознанный в «Сканах» и потом переведённый (у записи нет своего исходника), переводом не уносится."""
     uid = owner(s)

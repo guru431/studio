@@ -3493,6 +3493,7 @@ button.manual-cleaner-mark { cursor: pointer; }
 }
 @media (max-height: 460px) and (orientation: landscape) {
   .code-main:has(:is(.project-conversation,.code-chat):not([hidden])) > .code-top { max-height: 16dvh; overflow-y: auto; }
+  .code-top > :is(.code-head, .code-tabs-host) { flex-shrink: 0; }
   .code-main:has(.code-chat) .code-body { padding-block: 0; }
   .project-conversation > .chat-history, .code-chat-history { min-height: 28dvh; }
   #composer, .code-compose-area { flex-shrink: 1; max-height: 40dvh; margin-block: 0; overflow-y: auto; }

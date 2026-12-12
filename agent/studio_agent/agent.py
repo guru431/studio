@@ -275,6 +275,11 @@ class Agent:
 
     def emit(self, frame: dict) -> None:
         """Событие хода — в канал, если он есть; иначе пропадает (вернувшись, студия просит `watch`)."""
+        self._remember_done(frame)
+        if self.send is None or self.send(frame) is False:
+            self.missed(frame)
+
+    def _remember_done(self, frame) -> None:
         event = frame.get("e", {})
         if event.get("k") == "done":
             self._metadata.invalidate(frame.get("project"))
@@ -282,9 +287,7 @@ class Agent:
             for item in event.get("unsent", ()):
                 if (actor := item.get("actor")) is not None:
                     self._unsent[(frame["project"], frame["chat"], actor, item["id"])] = {
-                        k: item[k] for k in ("text", "input_text", "version", "uncertain") if k in item}
-        if self.send is None or self.send(frame) is False:
-            self.missed(frame)
+                        k: item[k] for k in ("text", "input_text", "version", "uncertain", "attachments") if k in item}
 
     def missed(self, frame) -> None:
         """Кадр не ушёл в канал: конец хода запоминается для досылки после `welcome` (`completions`), по одному на
@@ -1227,6 +1230,8 @@ class Agent:
         """Хода нет (или он другого проекта) — `{"running": false}` без проверки чата (протокол §4); идёт — снимок
         за ответом."""
         running, frames = await self._runner(frame).watch(frame["project"], frame["chat"])
+        for event in frames[1:]:
+            self._remember_done(event)
         after.extend(frames)
         place = self._queue_place(frame)
         unsent = [{"id": key[-1], **data} for key, data in self._unsent.items() if key[:3] == place]

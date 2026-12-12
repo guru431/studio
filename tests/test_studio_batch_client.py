@@ -13,6 +13,8 @@ import subprocess
 import sys
 import threading
 import base64
+import struct
+import zlib
 import csv
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from email import policy
@@ -27,6 +29,14 @@ from conftest import CLIENT, ROOT
 SCRIPT = CLIENT / "studio-batch.ps1"
 IMAGE_MODEL = "custom-image"
 REPO = ROOT
+
+
+def _png(label):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+            + chunk(b"tEXt", b"Comment\0" + label) + chunk(b"IDAT", zlib.compress(b"\0\x80")) + chunk(b"IEND", b""))
 
 
 def test_script_is_utf8_with_bom():
@@ -128,9 +138,9 @@ def images():
             elif self.path == "/slot/images/generations" and statuses:
                 code, reply = statuses.pop(0), {"error": {"message": "карта занята"}}
             elif self.path == "/slot/images/edits":
-                reply = {"data": [{"b64_json": base64.b64encode(b"result-png").decode(), "seed": 7}]}
+                reply = {"data": [{"b64_json": base64.b64encode(_png(b"result-png")).decode(), "seed": 7}]}
             elif self.path == "/slot/images/generations":
-                value = encoded.pop(0) if encoded else base64.b64encode(b"png-%d" % len(log)).decode()
+                value = encoded.pop(0) if encoded else base64.b64encode(_png(b"png-%d" % len(log))).decode()
                 reply = {"data": [{"b64_json": value}]}
                 if seeds:
                     reply["data"][0]["seed"] = seeds.pop(0)
@@ -217,7 +227,7 @@ def test_photo_upload_uses_multipart_and_writes_result(runner, images, tmp_path)
     assert fields["model"] == IMAGE_MODEL.encode() and fields["seed"] == b"7"
     # Имя файла — своё (имя фото владельца в журналы службы не идёт), тип — по расширению
     assert images.files == [("image", "input.jpg", "image/jpeg")]
-    assert [p.read_bytes() for p in out.glob("*.png")] == [b"result-png"]
+    assert [p.read_bytes() for p in out.glob("*.png")] == [_png(b"result-png")]
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
@@ -242,9 +252,9 @@ def test_resume_skips_recorded_pairs_with_the_file_in_place(runner, images, tmp_
     prompts.write_text("first\nsecond\nFirst\n", encoding="utf-8")
     out = tmp_path / "out"
     out.mkdir()
-    (out / "a.png").write_bytes(b"a")
-    (out / "b.png").write_bytes(b"b")
-    (out / "c.png").write_bytes(b"c")
+    (out / "a.png").write_bytes(_png(b"a"))
+    (out / "b.png").write_bytes(_png(b"b"))
+    (out / "c.png").write_bytes(_png(b"c"))
     rows = ["n\tfile\tseed\tsize\tmodel\tprompt",
             f"1-1\ta.png\t1\tportrait\t{IMAGE_MODEL}\tfirst",          # готово — пропуск
             f"2-1\tgone.png\t1\tportrait\t{IMAGE_MODEL}\tsecond",      # файла нет — заново
@@ -271,7 +281,7 @@ def test_resume_skips_recorded_pairs_with_the_file_in_place(runner, images, tmp_
 def test_bad_base64_and_supplementary_unicode_names(runner, images, tmp_path):
     prompts = tmp_path / "prompts.txt"
     prompts.write_text("bad response\n" + "a" * 39 + "😀b\n", encoding="utf-8")
-    images.encoded[:] = ["%%%", "eA=="]
+    images.encoded[:] = ["%%%", base64.b64encode(_png(b"second")).decode()]
     out = tmp_path / "out"
     run_script(runner, images, "-PromptsFile", str(prompts), "-Seed", "5", "-KeepCard", "-OutDir", str(out), code=3)
     assert [item.name for item in out.glob("*.png")] == ["002-01_" + "a" * 39 + "😀_s5.png"]
@@ -309,7 +319,7 @@ def test_same_seed_keeps_the_image_from_an_earlier_run(runner, images, tmp_path)
     assert len(rows) == 2
     paths = [out / row.split("\t")[1] for row in rows]
     assert paths[0] != paths[1]
-    assert [path.read_bytes() for path in paths] == [b"png-1", b"png-2"]
+    assert [path.read_bytes() for path in paths] == [_png(b"png-1"), _png(b"png-2")]
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
@@ -330,7 +340,7 @@ def test_prompts_file_run_names_files_writes_manifest_and_releases(runner, image
     names = ["001-01_first_prompt_s5.png", "001-02_first_prompt_s6.png",
              "002-01_second_ab_s5.png", "002-02_second_ab_s6.png"]
     assert sorted(p.name for p in out.glob("*.png")) == names
-    assert [(out / n).read_bytes() for n in names] == [b"png-1", b"png-2", b"png-3", b"png-4"]
+    assert [(out / n).read_bytes() for n in names] == [_png(b"png-1"), _png(b"png-2"), _png(b"png-3"), _png(b"png-4")]
     rows = (out / "manifest.tsv").read_text(encoding="utf-8").splitlines()
     assert rows[0].endswith("\trequest_sha256")
     assert all(re.fullmatch(r"[0-9a-f]{64}", row.split("\t")[-1]) for row in rows[1:])

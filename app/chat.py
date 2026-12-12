@@ -2904,6 +2904,8 @@ class CalculationIn(BaseModel):
 async def check_table(body: CalculationIn):
     try:
         return chat_tables.audit(**body.model_dump())
+    except chat_tables.DuplicateField as exc:
+        raise HTTPException(422, {"code": "input", "message": str(exc)}) from None
     except (ValueError, RecursionError, chat_tables.csv.Error):
         raise HTTPException(422, {"code": "input", "message": "Проверьте имена столбцов, группы и условия отбора."}) from None
 
@@ -4342,7 +4344,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         state.DB.execute("INSERT INTO messages(id, chat_id, role, content, status, via, model, created, alive_at,"
                          " transcript_consent) VALUES (?, ?, 'assistant', '', 'streaming', ?, ?, ?, ?, ?)",
                          (answer_id, chat_id, via, model, now, now, consent))
-        title = row["title"] or (None if body.regenerate else _title(body.text) or chat_skills.title(mark))
+        title = fresh["title"] or (None if body.regenerate else _title(body.text) or chat_skills.title(mark))
         state.DB.execute("UPDATE chats SET title = ?, updated = ? WHERE id = ?", (title, now, chat_id))
         if body.request_id is not None:
             state.DB.execute("INSERT INTO chat_turn_requests VALUES (?, ?, ?, ?, ?)",

@@ -183,7 +183,7 @@ def _status(h) -> int:
     return 0
 
 
-def _transfer(h, cmd: str, path: str) -> int:
+def _transfer(h, cmd: str, path: str, rebind=()) -> int:
     """Перенос на новый компьютер: соответствия чатов и выбор моделей — в архив и обратно (без ключа и PIN)."""
     import zipfile
 
@@ -210,9 +210,13 @@ def _transfer(h, cmd: str, path: str) -> int:
         return 1
     try:
         report = {}
-        added = transfer.import_(h, Path(path), preview=cmd == "check-chats", report=report)
+        replacements = []
+        added = transfer.import_(h, Path(path), preview=cmd == "check-chats", report=report,
+                                 rebind=rebind, replacements=replacements)
         for engine, stats in report.items():
             print(engine, " ".join(f"{key}={value}" for key, value in stats.items()))
+        for chat, name, old, new in replacements:
+            print(f"{name} {chat}: {old} → {new}" if cmd == "check-chats" or chat in rebind else f"--rebind {chat}")
         if cmd == "check-chats":
             return 0
     except transfer.CatalogError:
@@ -240,7 +244,10 @@ def main(argv: list[str]) -> int:
     for cmd, words in (("export-chats", "соответствия чатов и выбор моделей — в архив для нового компьютера"),
                        ("check-chats", "проверить перенос без записи"),
                        ("import-chats", "соответствия чатов и выбор моделей — из архива прежнего компьютера")):
-        sub.add_parser(cmd, help=tr(words)).add_argument("archive", help=tr("файл архива ZIP"))
+        command = sub.add_parser(cmd, help=tr(words))
+        command.add_argument("archive", help=tr("файл архива ZIP"))
+        if cmd == "import-chats":
+            command.add_argument("--rebind", action="append", default=[], metavar="CHAT_ID")
     if host.LINUX:
         sub.add_parser("rotate-key", help=tr("заменить ключ существующей привязки"))
         sub.add_parser("menu", help=tr("интерактивные настройки и диагностика"))
@@ -248,7 +255,7 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     h = store.home()
     if args.cmd in ("export-chats", "import-chats", "check-chats"):
-        return _transfer(h, args.cmd, args.archive)
+        return _transfer(h, args.cmd, args.archive, getattr(args, "rebind", ()))
     if host.LINUX:
         from . import linux_menu
         if args.cmd == "rotate-key":

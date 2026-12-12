@@ -66,7 +66,7 @@ MCP_VIDEOS = f"""
 SELECT COALESCE(f.media_id, j.id) AS id, j.user_id, j.id AS mcp_job_id, j.server_id, j.server, j.tool, j.stamp,
        j.status, j.error, COALESCE(NULLIF(j.model, ''), CASE
            WHEN instr(substr(json_extract(j.result, '$.text'), 1, 256), '. Запрос для Wan:') > 0 THEN 'wan' ELSE '' END
-       ) AS model, j.model AS requested_model, j.prompt, j.created, f.media_id,
+       ) AS model, j.model AS requested_model, j.prompt, j.created, j.finished, f.media_id,
        json_extract(j.result, '$.video') AS video, substr(json_extract(j.result, '$.text'), 1, 256) AS report,
        source.id AS source_media_id
 FROM mcp_section_jobs j
@@ -119,6 +119,7 @@ SEND_STALE_SEC = 900
 RESUME_GIVEUP_SEC = 3600
 #: начало работы службы (recover): строка SENDING старше — её запрос оборвала остановка
 BOOT = 0.0
+TRANSFERS: dict[str, dict] = {}
 #: «Ещё варианты» ролика — не больше стольких сразу
 REPEAT_MAX = 4
 
@@ -181,6 +182,7 @@ def _out(row, with_chain=True, steps=None) -> dict:
            "elapsed": int(max(0, end - row["created"])), "steps": len(chain) if with_chain else steps}
     if with_chain:
         out["chain"] = chains.annotate(row["user_id"], chain)
+    out.update(transfer_status(row["id"]))
     return card.mark(out, "video", row)
 
 
@@ -211,6 +213,7 @@ def _mcp_video_out(row, *, with_chain=True):
     finished = metadata.get("finished")
     if status in ACTIVE:
         finished = clock.NOW()
+    source_chain = chains.of_source(row["user_id"], source)
     out = {"id": row["id"], "mcp_job_id": row["mcp_job_id"], "mcp_server_id": row["server_id"],
            "mcp_server": row["server"], "mcp_tool": row["tool"],
            "state": status, "detail": row["error"] or detail, "progress": None, "prompt": row["prompt"],
@@ -218,14 +221,14 @@ def _mcp_video_out(row, *, with_chain=True):
            "smooth": arguments.get("smooth"), "seed": seed, "model": row["model"], "size": size, "source_media_id": source,
            "media_id": result, "created": row["created"],
            "elapsed": int(max(0, finished - row["created"])) if finished is not None else None,
-           "steps": 2 if source else 1}
+           "steps": len(source_chain) + 1}
     if with_chain:
         out["mcp_arguments"] = arguments
         step = chains.video_step(video_id=row["id"], prompt=out["prompt"], prompt_source=out["prompt_source"],
                                  seconds=seconds, quality=out["quality"], created=out["created"])
         if result:
             step["media_id"] = result
-        out["chain"] = chains.annotate(row["user_id"], chains.of_source(row["user_id"], source)) + [step]
+        out["chain"] = chains.annotate(row["user_id"], source_chain) + [step]
     return out
 
 
@@ -689,12 +692,18 @@ async def purge(user_id: int, item_id: str) -> None:
 
 # ---- наблюдатель -------------------------------------------------------------
 
-async def _limited(chunks: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
+def transfer_status(video_id):
+    transfer = TRANSFERS.get(video_id)
+    return {"transfer": dict(transfer), "detail": "Сохраняю в Studio", "progress": None} if transfer is not None else {}
+
+
+async def _limited(chunks: AsyncIterator[bytes], transfer: dict) -> AsyncIterator[bytes]:
     size = 0
     async for chunk in chunks:
         size += len(chunk)
         if size > VIDEO_CONTENT_MAX:
             raise TooBig()
+        transfer["received"] = size
         yield chunk
     if size == 0:
         raise EmptyContent()
@@ -751,8 +760,17 @@ async def _fetch(row, conn: Connection, seed: "int | None") -> None:
                 else:
                     log.warning("ролик %s: mp4 не отдан — код %s", row["id"][:8], r.status_code)
                 return
-            media_id = await media.save_stream(uid, _limited(r.aiter_bytes()), "video/mp4", name,
-                                               max_bytes=VIDEO_CONTENT_MAX)
+            length = r.headers.get("content-length", "")
+            total = int(length) if length.isascii() and length.isdecimal() and len(length) <= 10 else None
+            if r.headers.get("content-encoding", "identity") != "identity" or not total:
+                total = None
+            transfer = TRANSFERS[row["id"]] = {"received": 0, "total": total}
+            try:
+                media_id = await media.save_stream(uid, _limited(r.aiter_bytes(), transfer), "video/mp4", name,
+                                                   max_bytes=VIDEO_CONTENT_MAX)
+            finally:
+                if TRANSFERS.get(row["id"]) is transfer:
+                    TRANSFERS.pop(row["id"], None)
     except upstream.UpstreamRefused as e:        # адрес убран или подключение сменили после опроса
         await _fail(row, upstream.refused_words(e, conn))
         return

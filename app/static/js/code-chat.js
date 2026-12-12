@@ -1268,9 +1268,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       ...(completed ? { attention: completed, unread: true } : {}) } }));
   }
 
-  function publishQueue(paused) {
+  function publishQueue(paused, count, remaining) {
     document.dispatchEvent(new CustomEvent('studio-code-activity', { detail: { aid: Number(aid), pid, chat,
-      engine, ...(title ? { title } : {}), running: true, queue_paused: paused } }));
+      engine, ...(title ? { title } : {}), running: true, queue_paused: paused, queue_count: count,
+      ...(Number.isFinite(remaining) ? { queue_until: Date.now() + remaining * 1000 } : {}) } }));
   }
 
   function continueActivity() {
@@ -1407,18 +1408,27 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       unsentFollowups.add(item.id);
       const queued = queuedInputs.get(draftKey)?.get(item.id);
       const value = item.input_text ?? item.text ?? queued?.value;
+      const suffix = typeof item.input_text === 'string' && item.text.startsWith(item.input_text)
+        ? item.text.slice(item.input_text.length) : '';
+      const count = item.attachments || [...suffix.matchAll(/\n\[(?:Images|Attachments): (\d+)\]/g)]
+        .reduce((sum, match) => sum + Number(match[1]), 0);
+      const missing = count > (queued?.images.length || 0);
       const restore = el('button', { type: 'button', class: 'btn btn-sm' },
         item.uncertain ? tr("Доставка не подтверждена. Проверить текст") : tr("Вернуть в поле"));
       const row = el('div', { class: 'code-queue-item' }, el('span', { class: 'code-queue-preview' },
-        item.text.slice(0, 120)), restore);
+        item.text.slice(0, 120), missing ? el('span', {}, tr("Приложите исходные файлы заново")) : null), restore);
       const recover = () => {
-        if (sending || text.value || images.length) {
+        if (sending || text.value || (!missing && images.length)) {
           showStatus(tr("Сначала освободите поле сообщения"), false);
+          return;
+        }
+        if (missing && images.length < count) {
+          showStatus(tr("Приложите исходные файлы заново"), false);
           return;
         }
         text.value = value;
         drafts.set(draftKey, value);
-        images = queued?.images || [];
+        if (!missing) images = queued?.images || [];
         keepImages();
         autosize();
         row.remove();
@@ -1428,7 +1438,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       };
       restore.addEventListener('click', recover);
       recovery.append(row);
-      if (items.length === 1 && !item.uncertain && !text.value && !images.length && !sending) recover();
+      if (items.length === 1 && !item.uncertain && !missing && !text.value && !images.length && !sending) recover();
     }
     showStatus(tr("Очередь не выполнена. Проверьте восстановленные сообщения"), false);
   }
@@ -1558,7 +1568,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         if (agent?.queue_edit) {
           reconcileQueued(data.queue || []);
           queue.update(data.queue || [], data.queue_paused === true, data.remaining);
-          publishQueue(data.queue_paused === true && !!data.queue?.length);
+          publishQueue(data.queue_paused === true && !!data.queue?.length, data.queue?.length, data.remaining);
         }
         updateControls();
         return false;
@@ -1582,7 +1592,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         return false;
       case 'queue':
         queue.update(data.items, data.paused === true, data.remaining);
-        publishQueue(data.paused === true && !!data.items?.length);
+        publishQueue(data.paused === true && !!data.items?.length, data.items?.length, data.remaining);
         updateControls();
         for (const item of data.items || []) {
           const node = followups.get(item.id);

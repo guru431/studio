@@ -53,7 +53,8 @@ SPY = """(() => { const open = XMLHttpRequest.prototype.open, send = XMLHttpRequ
   };
   const fetch = window.fetch;
   window.fetch = async (url, init) => {
-    if (String(url).endsWith('/api/transcripts/limits')) await new Promise(resolve => { window.releaseLimits = resolve; });
+    if (new URL(url, location.href).pathname === '/api/transcripts/limits')
+      await new Promise(resolve => { window.releaseLimits = resolve; });
     return fetch(url, init);
   };
   return true; })()"""

@@ -300,7 +300,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     if (controller.signal.aborted) return;
     if (!before) list.replaceChildren();
     for (const item of page.items) {
-      if (inGallery(item)) continue;
+      if (inGallery(item) && !item.retry_files) continue;
       const detail = el('div', { class: 'mcp-result' });
       const label = [dateTime(item.created), item.server, item.model && modelLabel(item.model), JOB_WORDS[item.status] || item.status]
         .filter(Boolean).join(' · ');
@@ -314,6 +314,28 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
           if (controller.signal.aborted) return;
           showResult(detail, viewed.result, []);
           if (viewed.error) detail.append(el('p', { class: 'status error' }, viewed.error));
+          if (viewed.retry_files) {
+            const retryFiles = button(tr("Докачать файлы: {0}", viewed.retry_files), { class: 'btn btn-sm' }, async () => {
+              retryFiles.disabled = true;
+              try {
+                const updated = await api('POST', base + '/history/' + item.id + '/retry-files', undefined,
+                  { signal: controller.signal });
+                if (controller.signal.aborted) return;
+                (onVideo || onPhoto)?.(updated);
+                showResult(detail, updated.result, []);
+                if (updated.error) detail.append(el('p', { class: 'status error' }, updated.error));
+                if (updated.retry_files) {
+                  retryFiles.textContent = tr("Докачать файлы: {0}", updated.retry_files);
+                  detail.append(retryFiles);
+                }
+              } catch (err) {
+                if (!controller.signal.aborted) detail.append(el('p', { class: 'error' }, words(err)));
+              } finally {
+                retryFiles.disabled = false;
+              }
+            });
+            detail.append(retryFiles);
+          }
           if (viewed.active) {
             detail.append(el('p', { class: 'status' }, JOB_WORDS[viewed.status] || viewed.status));
             delete entry.dataset.loaded;
