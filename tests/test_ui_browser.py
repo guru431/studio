@@ -1556,10 +1556,10 @@ MARK = f"""(async () => {{ await {API}.api('PATCH', '/api/chats/' + location.has
 
 
 def test_chat_reasoning_switch_and_thinking_line(browser, live):
-    """Кнопка «Рассуждение» у local-gemma-abl: нажата до первого сообщения — уходит PATCH после создания диалога;
+    """Кнопка «Рассуждение» у local-gemma-abl работает до первого сообщения и сохраняется при создании диалога;
     с «Интернетом» — подсказка, что модель реже ищет; пока модель думает — «Думает… N с» и текст рассуждения,
     после — свёрнутое «💭 Рассуждала N с»; рассуждение — только текстом (HTML модели не исполняется); перезагрузка —
-    то же из базы, кнопка нажата; облачная роль шлюза — кнопки нет."""
+    то же из базы, кнопка нажата; у фиксированного режима рассуждения переключатель виден и недоступен."""
     import state
     live.add_user("thinker")
     live.gw.chat_script = [{"reasoning": ["Считаю ", "<img src=x onerror=alert(1)>"], "text": ["410"]}]
@@ -1569,7 +1569,8 @@ def test_chat_reasoning_switch_and_thinking_line(browser, live):
       const link = chat.links.find(l => l.connection.kind === 'srvllm');
       await m.api('PUT', '/api/sections/chat/links/' + link.connection.id, {{ models: ['local-gemma-abl', 'gemma4-abl'] }});
       return true; }})()"""
-    toggle = f"[{THINK_TOGGLE}.hidden, {THINK_TOGGLE}.getAttribute('aria-pressed'), {THINK_TOGGLE}.textContent.trim()]"
+    toggle = (f"[{THINK_TOGGLE}.hidden, {THINK_TOGGLE}.disabled, "
+              f"{THINK_TOGGLE}.getAttribute('aria-pressed'), {THINK_TOGGLE}.textContent.trim()]")
     done = (f"[{LAST_ANSWER}.querySelector('.md').textContent.trim(), {LAST_ANSWER}.querySelector('details.think').open,"
             f" {LAST_ANSWER}.querySelector('details.think summary').textContent,"
             f" {LAST_ANSWER}.querySelector('details.think .think-text').textContent,"
@@ -1578,7 +1579,7 @@ def test_chat_reasoning_switch_and_thinking_line(browser, live):
         r = browser.drive(live.url + "/", [*signin("thinker"), ("wait", READY), add_gateway(),
             ("eval", "exa", EXA_KEY_SET), ("eval", "models", two_models),
             *go("settings"), ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(),
-            ("wait", "document.querySelector('#model-chip').textContent.includes('local-gemma-abl')"),
+            ("wait", "document.querySelector('#model-chip .chip-name').textContent === 'local-gemma-abl'"),
             ("wait", f"{THINK_TOGGLE} && !{THINK_TOGGLE}.hidden"),
             ("eval", "before", toggle),
             ("eval", "settings", "document.querySelector('.response-options[aria-expanded=false]')?.click(); true"), ("click", "#think-toggle"), ("wait", f"{THINK_TOGGLE}.getAttribute('aria-pressed') === 'false'"),
@@ -1601,15 +1602,20 @@ def test_chat_reasoning_switch_and_thinking_line(browser, live):
             ("click", "#model-chip"),
             ("wait", "document.querySelector('.model-option[data-model=\"gemma4-abl\"]')"),
             ("click", ".model-option[data-model=\"gemma4-abl\"]"),
-            ("wait", "document.querySelector('#model-chip').textContent.includes('gemma4-abl')"),
-            ("wait", f"{THINK_TOGGLE}.hidden"),
+            ("wait", "document.querySelector('#model-chip .chip-name').textContent === 'gemma4-abl'"),
+            ("click", ".response-options[aria-expanded=false]"),
+            ("wait", f"{THINK_TOGGLE}.getClientRects().length > 0"),
+            ("eval", "cloud_toggle", toggle),
+            ("eval", "cloud_model", f"""(async () => {{
+              const {{chat}} = await {API}.api('GET', '/api/chats/' + location.hash.split('/')[2]);
+              return [chat.model, chat.thinking_ok]; }})()"""),
             ("eval", "cloud", "document.querySelector('#web-note').textContent")])
     finally:
         live.gw.think_hold = False
         live.gw.chat_script = []
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["before"] == [False, "true", "Рассуждение"]
+    assert v["before"] == [False, False, "true", "Рассуждение"]
     assert v["note"] == "С рассуждением модель реже ищет в интернете"
     assert v["busy"].startswith("Думает… ") and v["busy"].endswith(" сСчитаю "), v["busy"]
     img = "Считаю <img src=x onerror=alert(1)>"
@@ -1617,8 +1623,10 @@ def test_chat_reasoning_switch_and_thinking_line(browser, live):
     sec = max(1, math.floor(v["saved"][2] + 0.5))
     assert v["done"] == ["410", False, f"💭 Рассуждала {sec} с", img, 0]
     assert v["saved"][:2] == [True, img]
-    assert v["kept"] == [[False, "true", "Рассуждение"], v["done"]]
-    assert v["cloud"] == ""
+    assert v["kept"] == [v["before"], v["done"]]
+    assert v["cloud_model"] == ["gemma4-abl", False]
+    assert v["cloud_toggle"] == [False, True, "true", "Рассуждение"]
+    assert v["cloud"] == v["note"]
     assert live.gw.chat_requests[-1]["chat_template_kwargs"] == {"enable_thinking": True}
     assert not problems(r), problems(r)
 
