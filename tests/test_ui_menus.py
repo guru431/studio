@@ -25,7 +25,7 @@ def test_chat_menu_keys_and_escape_closes_only_the_top_menu(engine, live, cookie
         chat = page.evaluate(NEW_CHAT)
         item = page.locator(f'.chat-item[data-id="{chat}"]')
         item.locator('[aria-current=page]').wait_for(state='attached')
-        pw.expect(item.locator('button')).to_have_count(1)
+        pw.expect(item.locator('button[aria-haspopup="menu"]')).to_have_count(1)
         more = toolbar_button(page, '#chat-title-actions', 'chat')
         overflowed = more.evaluate("button => !!button.closest('#chat-status-menu')")
         assert more.get_attribute('aria-haspopup') == 'menu' and more.get_attribute('aria-expanded') == 'false'
@@ -102,9 +102,12 @@ def test_rail_groups_title_and_heading_focus(engine, live, cookie, width, scheme
         pw.expect(page.locator('#view h1')).to_be_focused()
         heading = page.evaluate("document.activeElement.textContent")
         page.screenshot(path=str(tmp_path / f'rail-{width}-{scheme}.png'))
-    assert tabs == [['chat', 'Проекты'], ['generation', 'Генерация'], ['recognition', 'Распознавание'],
-                    ['media', 'Медиа'], ['translate', 'Перевод'], ['cleaner', 'Очистка'],
-                    ['owui', 'Open WebUI'], ['code', 'Агенты']]
+    expected = [['chat', 'Проекты'], ['generation', 'Генерация'], ['recognition', 'Распознавание'],
+                ['media', 'Медиа'], ['translate', 'Перевод'], ['cleaner', 'Очистка'],
+                ['owui', 'Open WebUI'], ['code', 'Агенты']]
+    if width < 760:
+        expected.insert(2, expected.pop())
+    assert tabs == expected
     assert heading == 'Видео'
 
 

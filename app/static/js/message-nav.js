@@ -8,7 +8,7 @@ import { tr } from './i18n.js';
 import { el } from './ui.js';
 import { icon } from './icons.js';
 
-export function messageNav({ scroller, feed, prefix = 'code', own = '.code-msg.user', steps = 'details.code-step', expandLabels,
+export function messageNav({ scroller, feed, heading, prefix = 'code', own = '.code-msg.user', steps = 'details.code-step', expandLabels,
   stuck, ready = () => true, earlier = null, act = () => {}, follow = () => {}, change = (apply) => apply() }) {
   const [expandLabel, collapseLabel] = expandLabels || [tr("Развернуть все команды"), tr("Свернуть все команды")];
   const previous = el('button', { type: 'button', id: `${prefix}-message-up`, class: 'icon-btn',
@@ -53,6 +53,31 @@ export function messageNav({ scroller, feed, prefix = 'code', own = '.code-msg.u
     scroller.scrollTop += delta / scale;
   }
 
+  const read = el('button', { id: prefix + '-read', type: 'button', class: 'icon-btn', title: tr("Читать"), 'aria-label': tr("Читать") }, 'Aa');
+  const back = el('button', { type: 'button', class: 'btn btn-sm' }, tr("Вернуться к вводу"));
+  const label = el('strong');
+  const bar = el('div', { class: 'reading-bar', hidden: true }, label, back);
+  if (heading) node.prepend(read);
+  function reading(on) {
+    const pane = scroller.closest('.project-conversation, .code-chat');
+    if (!pane) return;
+    const top = messageTop();
+    const paragraph = [...feed.querySelectorAll('p, pre, li, .bubble, .code-user-text')]
+      .find(element => element.getBoundingClientRect().bottom > top);
+    const offset = paragraph && paragraph.getBoundingClientRect().top - top;
+    if (on) {
+      label.textContent = heading() || tr("Чат");
+      pane.prepend(bar);
+      follow(false);
+    }
+    pane.classList.toggle('reading', on);
+    bar.hidden = !on;
+    if (paragraph) scrollByViewportPixels(paragraph.getBoundingClientRect().top - messageTop() - offset);
+    if (on) back.focus({ preventScroll: true });
+    else pane.querySelector('textarea')?.focus({ preventScroll: true });
+  }
+  read.onclick = () => reading(true);
+  back.onclick = () => reading(false);
   function paint() {
     if (!scroller || !ready()) return;
     const { before, after } = messageNeighbours();
@@ -113,6 +138,7 @@ export function messageNav({ scroller, feed, prefix = 'code', own = '.code-msg.u
 
   return {
     node,
+    exitReading() { if (!bar.hidden) reading(false); },
     paint,
     target: () => messageTarget,
     drop() { messageTarget = null; },

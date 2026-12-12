@@ -218,7 +218,7 @@ def tool_switch(sid: int, name: str) -> str:
 
 
 def open_dialog(sid: int) -> list:
-    return [("click", "#mcp-toggle"), ("wait", f"{is_open(DIALOG)} && {row(sid)}"
+    return [("eval", "settings", "document.querySelector('.response-options[aria-expanded=false]')?.click(); true"), ("click", "#mcp-toggle"), ("wait", f"{is_open(DIALOG)} && {row(sid)}"
                                                " && !document.querySelector('#chat-mcp-save').disabled")]
 
 

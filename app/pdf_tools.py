@@ -1,6 +1,7 @@
 """Операции с загруженным PDF без распознавания и записи в историю."""
 
 import asyncio
+import base64
 import io
 import re
 from pathlib import PurePosixPath
@@ -9,7 +10,9 @@ from zipfile import ZipFile
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import RectangleObject
+from PIL import Image
+
+import ocr_pdf
 
 import auth
 import documents
@@ -98,26 +101,68 @@ def _split(reader: PdfReader, spec: str, stem: str) -> tuple[bytes, str]:
         return out.getvalue(), f"{stem}-parts.zip"
 
 
-def _spreads(reader: PdfReader, right_first: bool) -> PdfWriter:
-    writer = PdfWriter()
+def _halves(reader, right_first):
+    # Crop the pixels and extract each half independently. A PDF crop box alone
+    # retains the other half's text and embedded resources.
     for source in reader.pages:
-        if source.rotation:
-            # Половины разделяют один поток рисования, поэтому поворачиваем его до копирования.
-            upright = PdfWriter()
-            source = upright.add_page(source)
-            source.transfer_rotation_to_content()
-        box = source.cropbox
-        middle = (box.left + box.right) / 2
-        areas = [(box.left, box.bottom, middle, box.top), (middle, box.bottom, box.right, box.top)]
-        for area in reversed(areas) if right_first else areas:
-            page = writer.add_page(source)
-            for name in ("mediabox", "cropbox", "bleedbox", "trimbox", "artbox"):
-                setattr(page, name, RectangleObject(area))
-    return writer
+        upright = PdfWriter()
+        page = upright.add_page(source)
+        if page.rotation:
+            page.transfer_rotation_to_content()
+        data = _write(upright)
+        x0, y0, x1, y1 = map(float, page.cropbox)
+        middle = (x0 + x1) / 2
+        with ocr_render.PDFIUM:
+            pdf = ocr_render._open(data)
+            try:
+                layer = pdf[0].get_textpage()
+                texts = [layer.get_text_bounded(left, y0, right, y1)
+                         for left, right in ((x0, middle), (middle, x1))]
+            finally:
+                pdf.close()
+        with Image.open(io.BytesIO(ocr_render.render_page(data, 0))) as bitmap:
+            split = bitmap.width // 2
+            for index in ((1, 0) if right_first else (0, 1)):
+                part = bitmap.crop((split if index else 0, 0, bitmap.width if index else split, bitmap.height))
+                yield ocr_pdf.Page(image=ocr_render._png(part), size=(middle - x0, y1 - y0),
+                                   lines=ocr_pdf.flow(texts[index]))
+
+
+def _preview(operation, files, readers, pages, right_first):
+    counts = [len(reader.pages) for reader in readers]
+    stem = PurePosixPath(files[0][0]).stem.rstrip(". ") or "document"
+    selected = list(range(counts[0]))
+    excluded = []
+    if operation == "merge":
+        parts = [("merged.pdf", [(i, n) for i, count in enumerate(counts) for n in range(count)])]
+    elif operation == "split":
+        groups = [_page_indices(s, counts[0]) for s in pages.split(";")] if pages.strip() else [[i] for i in selected]
+        parts = [(f"{stem}-{i:02d}.pdf" if len(groups) > 1 else f"{stem}-pages.pdf",
+                  [(0, n) for n in group]) for i, group in enumerate(groups, 1)]
+    else:
+        if operation == "delete":
+            excluded = _page_indices(pages, counts[0])
+            selected = [n for n in selected if n not in excluded]
+            if not selected:
+                raise PdfToolError("Оставьте хотя бы одну страницу PDF")
+        suffix = {"delete": "edited.pdf", "spread": "single-pages.pdf", "rotate": "rotated.pdf",
+                  "compress": "compressed.pdf", "png": "png.zip"}.get(operation, "info")
+        parts = [(f"{stem}-{suffix}", [(0, n) for n in selected])]
+    if sum(len(refs) for _, refs in parts) > PAGES_MAX:
+        raise PdfToolError(TOO_MANY)
+    def thumbnail(ref):
+        i, n = ref
+        with Image.open(io.BytesIO(ocr_render.render_page(files[i][1], n))) as image:
+            image.thumbnail((180, 180))
+            return base64.b64encode(ocr_render._png(image)).decode("ascii")
+
+    return {"excluded": [n + 1 for n in excluded], "right_first": right_first, "parts": [
+        {"name": name, "pages": [f"{i + 1} · {n + 1}" if operation == "merge" else str(n + 1) for i, n in refs],
+         "images": [thumbnail(ref) for ref in dict.fromkeys((refs[0], refs[-1]))]} for name, refs in parts]}
 
 
 def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angle: int,
-          right_first: bool) -> dict | tuple[bytes, str]:
+          right_first: bool, preview=False) -> dict | tuple[bytes, str]:
     if operation == "merge" and len(files) < 2:
         raise PdfToolError("Для объединения выберите два или больше PDF")
     if operation != "merge" and len(files) != 1:
@@ -126,6 +171,8 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
     count = sum(len(reader.pages) for reader in readers)
     if count > PAGES_MAX:
         raise PdfToolError(TOO_MANY)
+    if preview:
+        return _preview(operation, files, readers, pages, right_first)
     if operation == "merge":
         writer = PdfWriter()
         for index, reader in enumerate(readers, 1):
@@ -148,7 +195,10 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
                     archive.writestr(f"{stem}-{index + 1:02d}.png", ocr_render.render_page(data, index))
             return out.getvalue(), f"{stem}-png.zip"
     if operation == "spread":
-        return _write(_spreads(reader, right_first)), f"{stem}-single-pages.pdf"
+        data = ocr_pdf.build(None, _halves(reader, right_first))
+        if len(data) > OUTPUT_MAX:
+            raise PdfToolError("Результат PDF превышает 60 МиБ. Обработайте меньше страниц.", 413)
+        return data, f"{stem}-single-pages.pdf"
     if operation == "delete":
         removed = set(_page_indices(pages, count))
         keep = [index for index in range(count) if index not in removed]
@@ -170,8 +220,8 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
     return min(data, packed, key=len), f"{stem}-compressed.pdf"
 
 
-async def _process(operation: Operation, files: list[tuple[str, bytes]], pages: str, angle: int, right_first: bool):
-    task = asyncio.create_task(asyncio.to_thread(apply, operation, files, pages, angle, right_first))
+async def _process(operation: Operation, files: list[tuple[str, bytes]], pages: str, angle: int, right_first: bool, preview=False):
+    task = asyncio.create_task(asyncio.to_thread(apply, operation, files, pages, angle, right_first, preview))
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
@@ -182,7 +232,7 @@ async def _process(operation: Operation, files: list[tuple[str, bytes]], pages: 
 
 @router.post("/{operation}")
 async def run(operation: Operation, request: Request, pages: str = Query("", max_length=400),
-              angle: int = Query(90, ge=90, le=270, multiple_of=90), right_first: bool = False):
+              angle: int = Query(90, ge=90, le=270, multiple_of=90), right_first: bool = False, preview: bool = False):
     try:
         files = await documents.read_uploads(request, PAGES_MAX if operation == "merge" else 1)
     except documents.DocumentError as err:
@@ -191,7 +241,7 @@ async def run(operation: Operation, request: Request, pages: str = Query("", max
         raise HTTPException(409, {"code": "busy", "message": "Подождите, пока завершится обработка PDF"})
     async with WORK:
         try:
-            result = await _process(operation, files, pages, angle, right_first)
+            result = await _process(operation, files, pages, angle, right_first, preview)
         except (PdfToolError, documents.DocumentError, ocr_render.ScanError) as err:
             raise HTTPException(err.status, {"code": "pdf", "message": str(err)}) from None
         except Exception:  # noqa: BLE001 — парсеры PDF могут выбрасывать разные исключения, включая текст файла

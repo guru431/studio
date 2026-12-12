@@ -11,6 +11,7 @@ import logging
 import re
 import secrets
 import sqlite3
+from contextlib import contextmanager
 from typing import Annotated, NamedTuple
 
 from cryptography.fernet import InvalidToken
@@ -127,6 +128,15 @@ def _at(agent, root, name, project=None):
         f"SELECT {mirror_groups.COPY_COLUMNS} FROM mirror_copies c"
         " WHERE agent=? AND (root=? AND name_key=? OR project=?) ORDER BY id LIMIT 1",
         (agent, root, mirror_groups.name_key(name), project)).fetchone()
+
+
+@contextmanager
+def _transaction():
+    try:
+        with mirror_groups.transaction():
+            yield
+    except mirror_groups.TooManyExclusions:
+        raise code._refuse(409, "patterns", "после объединения больше 64 исключений или шаблонов") from None
 
 
 def _named(row):
@@ -520,7 +530,7 @@ async def _fill(request, row, **ask):
         target = await _ask(request, aid, "mirror_destination", root=row["root"], name=_where(row)["name"],
                             **flags, **ask)
         update = {"project": _pid(target)}
-    with mirror_groups.transaction():
+    with _transaction():
         return mirror_groups.place(row["id"], **update) if mirror_groups.get(row["id"]) is not None else None
 
 
@@ -681,7 +691,7 @@ async def _compare(request, mine, other, background=False, *, automatic=False):
     comparison = await asyncio.to_thread(compare_trees)
     _owner(request, aid, pid, background)
     if other["project"] != project:
-        with mirror_groups.transaction():
+        with _transaction():
             if mirror_groups.get(other["id"]) is not None:
                 # Слияние строк одной папки может оставить другую строку: пара после передачи — на неё.
                 comparison = comparison._replace(copy=mirror_groups.place(other["id"], project=project))
@@ -725,13 +735,13 @@ async def _record(x, y, state_x, state_y, synced, *, first=False, revisions=None
     for _ in range(3):
         snap = mirror_groups.snapshot(x, y)
         blobs = await asyncio.to_thread(mirror_groups.compute, snap, state_x, state_y)
-        with mirror_groups.transaction():
+        with _transaction():
             saved = mirror_groups.commit(x, y, snap, blobs, synced, only_new=first)
             if saved:
                 mirror_groups.save_file_revisions(y, revisions)
             if saved is not None:
                 return
-    with mirror_groups.transaction():
+    with _transaction():
         snap = mirror_groups.snapshot(x, y)
         if mirror_groups.commit(x, y, snap, mirror_groups.compute(snap, state_x, state_y), synced, only_new=first):
             mirror_groups.save_file_revisions(y, revisions)
@@ -898,7 +908,7 @@ async def create(aid: int, pid: str, request: Request):
     _private_destination(body.destination, project)
     _owner(request, aid, pid)
     try:
-        with mirror_groups.transaction():
+        with _transaction():
             hid, cid, former = _attach(request.state.user.id, aid, pid, found, body, project, folder)
     except sqlite3.IntegrityError:
         raise code._refuse(409, "exists", "эта папка уже назначена зеркалом") from None
@@ -908,8 +918,63 @@ async def create(aid: int, pid: str, request: Request):
     return _item(mirror_groups.get(cid), _copy(hid))
 
 
+def _preview_exclusions(entries, prior, proposed, windows):
+    from fnmatch import fnmatchcase
+
+    def matches(path, pattern):
+        if path.split("/", 1)[0].casefold() == ".git":
+            return False
+        if windows:
+            path, pattern = path.casefold(), pattern.casefold()
+        parts = path.split("/")
+        expected = pattern.removeprefix("**/").split("/")
+        return ((len(parts) >= len(expected) if pattern.startswith("**/") else len(parts) == len(expected))
+                and all(fnmatchcase(part, wanted) for part, wanted in zip(parts[-len(expected):], expected)))
+
+    def excluded(policy):
+        exact, patterns = policy
+        ignored, used = set(), set()
+        for path in sorted(entries):
+            if path in exact:
+                used.add(path)
+            hits = {p for p in patterns if matches(path, p)}
+            used.update(hits)
+            if path in exact or hits or path.rpartition("/")[0] in ignored:
+                ignored.add(path)
+        return {p for p in ignored if entries[p][0] not in ("dir", "skip")}, sorted(set(exact + patterns) - used)
+
+    old, _ = excluded(prior)
+    new, unused = excluded(proposed)
+    return {"added": len(new - old), "returned": len(old - new), "unused": unused,
+            "examples": sorted(new - old)[:4], "restored": sorted(old - new)[:4]}
+
+
+async def _preview_group(request, mine, proposed):
+    prior = mirror_groups.exclusion_policy(mine["grp"])
+    async def preview(row):
+        agent = row["agent"]
+        result = {"computer": row["computer"]}
+        try:
+            if row["project"]:
+                data = await _listed(request, agent, "mirror_scan", project=row["project"], passive=True)
+            else:
+                data = await _listed(request, agent, "mirror_destination", root=row["root"], name=_where(row)["name"], passive=True)
+                _private_destination(agent, _pid(data))
+            link = bridge.LINKS.get(agent)
+            if link and data.get("entries") is not None:
+                result.update(await asyncio.to_thread(_preview_exclusions, _entries(data), prior, proposed,
+                                                      link.hello.get("platform") == "win32"))
+            else:
+                result["unavailable"] = True
+        except (HTTPException, InvalidToken):
+            result["unavailable"] = True
+        return result
+
+    return {"copies": await asyncio.gather(*(preview(row) for row in mirror_groups.members(mine["grp"])))}
+
+
 @router.put("/exclude")
-async def set_exclude(aid: int, pid: str, request: Request):
+async def set_exclude(aid: int, pid: str, request: Request, preview: bool = False):
     """Общие пути и шаблоны исключений группы. Мост сохраняет исключённое в обеих копиях и переносит `.git` целиком."""
     _owner(request, aid, pid)
     mine = mirror_groups.find(aid, pid)
@@ -923,6 +988,10 @@ async def set_exclude(aid: int, pid: str, request: Request):
     if patterns and any(not pattern or any(char in pattern for char in "[]:")
                         or "**" in pattern.removeprefix("**/") or not pattern.removeprefix("**/") for pattern in patterns):
         raise code._refuse(422, "invalid", "недопустимый шаблон исключения")
+    if preview:
+        if _listing(aid, pid).get("exclude_reenter"):
+            raise code._refuse(409, "reenter", REENTER)
+        return await _preview_group(request, mine, (exclude, patterns or []))
     agents = list(dict.fromkeys(row["agent"] for row in mirror_groups.members(mine["grp"])))
     if any(agent in TRANSFERS for agent in agents):
         raise code._refuse(409, "busy", BUSY)
@@ -932,7 +1001,7 @@ async def set_exclude(aid: int, pid: str, request: Request):
     if patterns:
         for agent in agents:
             code.require_capability(agent, PATTERNS_CAP)
-    with mirror_groups.transaction():
+    with _transaction():
         if (mine := mirror_groups.find(aid, pid)) is not None:
             mirror_groups.set_exclusions(mine["grp"], exclude, patterns)
     return _listing(aid, pid)
@@ -1020,7 +1089,7 @@ async def unlink(aid: int, pid: str, cid: int, request: Request):
     _, other = _pair(request, aid, pid, cid)
     if other["agent"] in TRANSFERS:
         raise code._refuse(409, "busy", BUSY)
-    with mirror_groups.transaction():
+    with _transaction():
         mirror_groups.remove(other["id"])
     _forget()
     log.info("зеркало: копия %d отвязана", other["id"])
@@ -1202,7 +1271,7 @@ async def unlink_copy(cid: int, request: Request):
     row = _own_copy(request, cid)
     if row["agent"] in TRANSFERS or any(cid in key and job["state"] == "running" for key, job in RESULTS.items()):
         raise code._refuse(409, "busy", BUSY)
-    with mirror_groups.transaction():
+    with _transaction():
         mirror_groups.remove(row["id"])
     _forget()
     log.info("зеркало: копия %d отвязана из общего списка", row["id"])

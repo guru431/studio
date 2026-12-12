@@ -36,6 +36,7 @@ PAGE = 100
 SELECTION_MAX = 100
 RESULTS_FOLDER = "Результаты чата"
 INDEXER: asyncio.Task | None = None
+INDEX_ERRORS = {}
 log = logging.getLogger("studio")
 _ID = re.compile(r"[0-9a-f]{32}")
 _MILLISECONDS = re.compile(r"-?[0-9]{1,16}")
@@ -163,7 +164,17 @@ def _available_name(pid, parent, raw):
 
 
 def preserve_member_files(uid):
-    """Переносит чужие ветви к ближайшей остающейся папке перед очисткой истории автора."""
+    """Сохранить файлы соавторов до удаления проектов и родительских папок."""
+    shared = state.DB.execute(
+        "SELECT f.* FROM chat_project_files f JOIN chat_projects p ON p.id=f.project_id"
+        " JOIN media m ON m.id=f.media_id AND m.user_id=f.user_id"
+        " WHERE p.user_id=? AND p.inbox=0 AND f.user_id!=? ORDER BY f.created,f.id", (uid, uid)).fetchall()
+    for file in shared:
+        pid = chat_projects.inbox(file["user_id"])
+        name = _available_name(pid, None, file["name"])
+        state.DB.execute("UPDATE chat_project_files SET project_id=?,parent_id=NULL,name=?,name_key=? WHERE id=?",
+                         (pid, name, name.casefold(), file["id"]))
+        _touch_folder(pid, None, clock.NOW())
     rows = state.DB.execute(
         "SELECT id, project_id, parent_id, user_id, name FROM chat_project_files"
         " WHERE project_id IN (SELECT DISTINCT f.project_id FROM chat_project_files f"
@@ -471,9 +482,11 @@ async def _index_file(row):
         if suffix not in documents.SUFFIXES:
             data, name = await office_preview.convert(data, suffix), "preview.pdf"
         return await asyncio.to_thread(documents.extract, name, data)
-    except documents.DocumentError:
+    except documents.DocumentError as error:
+        if str(error) == documents.SCAN:
+            return ""
         log.info("поиск проекта: файл не проиндексирован")
-        return ""
+        return None
     except (OSError, HTTPException, office_preview.PreviewError):
         return None
 
@@ -484,7 +497,11 @@ async def _run_indexer():
         after = row["rowid"]
         text = await _index_file(row)
         if text is None:
+            INDEX_ERRORS[row["id"]] = row["media_id"]
+            if len(INDEX_ERRORS) > 4096:
+                INDEX_ERRORS.pop(next(iter(INDEX_ERRORS)))
             continue
+        INDEX_ERRORS.pop(row["id"], None)
         current = state.DB.execute(PENDING_INDEX + " AND f.id = ? AND f.media_id = ? LIMIT 1",
                                    (documents.DOC_MAX, row["id"], row["media_id"])).fetchone()
         if current is not None:
@@ -505,6 +522,7 @@ def index_project_files(pid=None):
 
 async def stop_indexer():
     global INDEXER
+    INDEX_ERRORS.clear()
     if INDEXER is not None:
         INDEXER.cancel()
         await asyncio.gather(INDEXER, return_exceptions=True)
@@ -570,7 +588,21 @@ async def search(pid: str, body: SearchIn, request: Request):
     complete = not project["file_search"] or _pending_index(pid) is None
     if not complete:
         index_project_files(pid)
-    return {"items": items[:PAGE], "more": len(items) > PAGE, "complete": complete}
+    counters = dict(pending=0, failed=0, unsupported=0, empty=0)
+    if project["file_search"]:
+        for row in state.DB.execute(
+                "SELECT f.id,f.name,f.media_id,m.size,idx.rowid,idx.text='' FROM chat_project_files f"
+                " JOIN media m ON m.id=f.media_id AND m.user_id=f.user_id"
+                " LEFT JOIN project_file_fts idx ON idx.rowid=f.rowid WHERE f.project_id=?", (pid,)):
+            if row[3] > documents.DOC_MAX or PurePosixPath(row[1].lower()).suffix not in (
+                    *documents.SUFFIXES, *office_preview.EXTENSIONS):
+                counters["unsupported"] += 1
+            elif row[4] is None and row[3]:
+                counters["failed" if INDEX_ERRORS.get(row[0]) == row[2] else "pending"] += 1
+            elif row[5] or not row[3]:
+                counters["empty"] += 1
+    return {"items": items[:PAGE], "more": len(items) > PAGE, "complete": complete,
+            **({"index": counters} if any(counters.values()) else {})}
 
 
 @router.get("")
@@ -895,7 +927,7 @@ async def download_zip(pid: str, request: Request, parent: str | None = None,
     else:
         entries = _archive_entries(uid, pid, parent, assets)
         title = _entry(pid, parent)["name"] if parent and parent != CHAT_FILES else project["name"]
-    if item:
+    if assets:
         def check_files():
             for file in assets:
                 if not file.is_file():
@@ -911,7 +943,7 @@ async def download_zip(pid: str, request: Request, parent: str | None = None,
         return {"url": request.url.path + ("?" + query if query else "")}
 
     async def stream():
-        chunks = media._zip_chunks(entries, media.user_zone(uid), strict=bool(item))
+        chunks = media._zip_chunks(entries, media.user_zone(uid), strict=True)
         try:
             async for file, block in iterate_in_threadpool(chunks):
                 if auth.session_user(request.cookies.get(auth.COOKIE), renew=False) is None:

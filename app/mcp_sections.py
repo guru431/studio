@@ -859,7 +859,7 @@ def first_text(result, limit=60_000):
                                 if item.get("type") == "text" and isinstance(item.get("text"), str)), limit)
 
 
-def result_text(data):
+def result_text(data, *, limit=60_000):
     segments = data.get("segments")
     if isinstance(segments, list):
         lines = []
@@ -876,7 +876,7 @@ def result_text(data):
     if isinstance(choices, list) and choices and isinstance(choices[0], dict):
         message = choices[0].get("message")
         if isinstance(message, dict):
-            return clean_text(message.get("content"))
+            return clean_text(message.get("content"), limit)
     return ""
 
 

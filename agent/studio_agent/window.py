@@ -680,7 +680,7 @@ class MainWindow:
         # Короткий экран: обычное окно укладывается в 440 логических px (test_window_integration) — самопроверка
         # кнопкой в строке состояния, её пункты под ней; строка-подсказка — у главной кнопки, а не отдельной строкой.
         head = ttk.Frame(box, style="Card.TFrame")
-        head.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, self.px(8)))
+        head.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, self.px(5)))
         head.columnconfigure(1, weight=1)
         d = self.px(14)
         dot = self.tk.Canvas(head, width=d, height=d, highlightthickness=0, background=self.c["panel"])
@@ -690,10 +690,10 @@ class MainWindow:
         words.grid(row=0, column=1, sticky="w")
         self.check_control(head, box)
         helpers = ttk.Frame(box, style="Card.TFrame")
-        helpers.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, self.px(8)))
+        helpers.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, self.px(5)))
         helpers.columnconfigure(1, weight=1)
         for row, (key, label) in enumerate(BACKENDS):
-            ttk.Label(helpers, text=label, style="Card.TLabel").grid(row=row, column=0, sticky="w", pady=self.px(1))
+            ttk.Label(helpers, text=label, style="Card.TLabel").grid(row=row, column=0, sticky="w")
             line = ttk.Frame(helpers, style="Card.TFrame")
             line.grid(row=row, column=1, sticky="e", padx=(self.px(20), 0))
             size = self.px(8)
@@ -709,9 +709,9 @@ class MainWindow:
                                             ("Компьютер", cfg.name or DASH), ("Версия Studio", DASH),
                                             ("Оперативная память", DASH)), start=3):
             ttk.Label(box, text=tr(label), style="Card.Muted.TLabel").grid(row=i, column=0, sticky="w",
-                                                                       padx=(0, self.px(16)), pady=self.px(1))
+                                                                       padx=(0, self.px(16)))
             shown = ttk.Label(box, text=value, style="Card.TLabel", wraplength=self.px(280), justify="left")
-            shown.grid(row=i, column=1, sticky="w", pady=self.px(1))
+            shown.grid(row=i, column=1, sticky="w")
             if label == "Вход":
                 self.login_value = shown
             elif label == "Версия Studio":
@@ -719,7 +719,7 @@ class MainWindow:
             elif label == "Оперативная память":
                 self.memory_value = shown
         bar = ttk.Frame(box, style="Card.TFrame")
-        bar.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(self.px(8), 0))
+        bar.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(self.px(5), 0))
         bar.columnconfigure(0, weight=1)
         notes = ttk.Frame(bar, style="Card.TFrame")
         notes.grid(row=0, column=0, sticky="w", padx=(0, self.px(12)))
@@ -1307,11 +1307,16 @@ class _Dialog:
 
 def ask_quit(root, controller, quit_now) -> None:
     """«Выйти сейчас» окна и «Выход сейчас» трея: идут задания — сначала подтверждение в окне моста."""
-    tasks = controller.activity_status()["tasks"]
-    if not tasks:
+    state = controller.activity_status()
+    tasks = state["tasks"]
+    if not tasks and not state.get("unsent"):
         quit_now()
         return
-    confirm(open_main(root, controller), tr(CONFIRM_QUIT, tasks), tr("Выйти"), quit_now)
+    message = tr(CONFIRM_QUIT, tasks)
+    if state.get("unsent") or state.get("queued"):
+        message += "\n" + tr("В очереди {0}, на паузе {1}, не восстановлено {2}. Вернитесь в чат перед выходом.",
+                              state["queued"], state["paused"], state["unsent"])
+    confirm(open_main(root, controller), message, tr("Выйти"), quit_now)
 
 
 def confirm(main: MainWindow, text: str, ok: str, on_ok) -> None:

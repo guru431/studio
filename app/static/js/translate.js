@@ -602,13 +602,12 @@ function build(view, ctx) {
     form.append('file', file, file.name);
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/translate/files');
-    holdRefresh(xhr);                // автоматическая перезагрузка загрузку не оборвёт (refresh.js)
     try {
       xhr.setRequestHeader('x-studio-csrf', me.csrf);
       xhr.setRequestHeader('x-studio-source-lang', langs.source_lang);
       xhr.setRequestHeader('x-studio-target-lang', langs.target_lang);
       if (pick.connection_id) xhr.setRequestHeader('x-studio-connection', String(pick.connection_id));
-      if (pick.model) xhr.setRequestHeader('x-studio-model', pick.model);
+      if (pick.model) xhr.setRequestHeader('x-studio-model-encoded', encodeURIComponent(pick.model));
       for (const [name, value] of Object.entries(mcpHeaders(transport) || {})) xhr.setRequestHeader(name, value);
     } catch {
       sending = false;
@@ -616,6 +615,7 @@ function build(view, ctx) {
       error.textContent = tr("Имя модели нельзя передать заголовком — выберите другую");
       return;
     }
+    holdRefresh(xhr);
     xhr.upload.addEventListener('progress', (event) => {
       if (event.lengthComputable) setStatus('', tr("Загружаю · {0}%", Math.round(event.loaded * 100 / event.total)));
     });
@@ -657,7 +657,12 @@ function build(view, ctx) {
     sending = true;
     paintGo();
     try {
-      await started(await api(method, path, payload, { headers: mcpHeaders(transport) }));
+      const answer = await api(method, path, payload, { headers: mcpHeaders(transport) });
+      if (payload.text && input.value === payload.text) {
+        sentText = payload.text;
+        if (!rec) draft.take();
+      }
+      await started(answer);
     } catch (err) {
       error.textContent = words(err);
     } finally {
@@ -682,8 +687,6 @@ function build(view, ctx) {
       error.textContent = tr("Введите текст");
       input.focus();
     } else {
-      sentText = input.value;            // ушедший текст открытая следом запись в черновик не положит
-      if (!rec) draft.take();            // черновик — прежняя копия этого же поля
       send('POST', '/api/translate', { text: input.value, ...langs, ...pick }, transport);
     }
   }

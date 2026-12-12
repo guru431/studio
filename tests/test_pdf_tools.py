@@ -111,3 +111,17 @@ def test_compression_shrinks_uncompressed_stream_without_visual_change(studio, m
     packed = run(studio, "compress", original)
     assert len(pages(packed)) == 1 and len(packed.content) < len(original)
     assert ocr_render.render_page(original, 0) == ocr_render.render_page(packed.content, 0)
+
+
+def test_spread_separates_text_and_previews_parts(studio):
+    import ocr_pdf
+
+    make_user(studio, "owner")
+    signin(studio, "owner")
+    original = ocr_pdf.build(pdf(200), [ocr_pdf.Page(index=0, lines=[
+        ("Left", (50, 100, 220, 200)), ("Right", (620, 100, 840, 200))])])
+    result = run(studio, "spread", original)
+    assert [page.extract_text().strip() for page in pages(result)] == ["Left", "Right"]
+    plan = run(studio, "delete", result.content, pages="1", preview=True).json()
+    assert plan["excluded"] == [1] and plan["parts"][0]["pages"] == ["2"]
+    assert plan["parts"][0]["images"]

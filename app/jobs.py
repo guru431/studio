@@ -28,6 +28,7 @@ import chat
 import clock
 import lock_policy
 import images
+import media_spool
 import mcp_sections
 import ocr
 import owui_link
@@ -56,6 +57,19 @@ RUNNING = {"images": ("working", "cancelling", "queued"), "videos": ("queued", "
            "translations": translate.RUNNING, "speeches": ("working", "queued", "cancelling")}
 
 
+def _workbench_jobs(uid=None):
+    root = media_spool.root()
+    if root is None or not root.is_dir():
+        return
+    for folder in media_spool.jobs(root):
+        job = media_spool.read(folder / "job.json", {})
+        if "owner" not in job or (uid is not None and job["owner"] != uid) or (folder / "purge").exists():
+            continue
+        status = media_spool.status(folder)
+        if status.get("state") in ("queued", "running", "done", "cancelled", "failed"):
+            yield folder, job, status
+
+
 def active_users(now: float) -> set[int]:
     """Only account IDs, with the same state predicates as the job list. No bridge or upstream calls."""
     queries = [f"SELECT 1 FROM {table} WHERE user_id = u.id AND deleted IS NULL"
@@ -73,6 +87,7 @@ def active_users(now: float) -> set[int]:
     for (aid, _), turn in bridge.INITIATORS.items():
         if (link := bridge.LINKS.get(aid)) is not None:
             users.add(link.user_id if turn.user_id is None else turn.user_id)
+    users.update(job["owner"] for _, job, status in _workbench_jobs() if status["state"] in media_spool.ACTIVE)
     return users
 
 
@@ -292,6 +307,23 @@ async def list_jobs(request: Request, since: "float | None" = None, visible: "bo
     hidden = lock_policy.hidden(request.state.digest)
     items = (_photo(uid, after) + _photo_text(uid, after) + _video(uid, after) + _transcribe(uid, after) + _ocr(uid, after, hidden)
              + _translate(uid, after) + _speech(uid, after) + ([] if "chat" in hidden else _chat_done(uid, after)))
+    if "media" not in hidden:
+        for folder, job, info in _workbench_jobs(uid):
+            finished_at = info.get("finished")
+            if info.get("state") in TERMINAL:
+                finished_at = finished_at or (folder / "status.json").stat().st_mtime
+                if finished_at < after:
+                    continue
+            kind = job["kind"].removeprefix("doctor-")
+            item = {"section": "media", "id": folder.name, "state": STATES.get(info["state"], "running"),
+                    "title": "Медиа", "detail": "Загрузка" if kind == "download" else "Обработка",
+                    "started": job["created"], "finished": finished_at, "href": f"media/{kind}?id={folder.name}",
+                    "progress": info.get("progress")}
+            if finished_at:
+                item["expires"] = finished_at + media_spool.TTL
+            else:
+                item["cancel"] = f"/api/media-workbench/jobs/{folder.name}"
+            items.append(item)
     items = [i for i in items if i["section"] not in hidden]
     running = sorted([i for i in items if i["finished"] is None] + ([] if "chat" in hidden else _chat(uid)), key=lambda i: i["started"], reverse=True)
     finished = sorted((i for i in items if i["finished"] is not None), key=lambda i: i["finished"], reverse=True)

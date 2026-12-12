@@ -255,18 +255,29 @@ def _chat(user_id: int, chat_id: str, files: dict) -> "dict | None":
 
 
 def _chat_projects(user_id: int, files: dict):
-    projects = state.DB.execute("SELECT id, name, description, context, memory_on, inbox FROM chat_projects WHERE user_id = ?"
-                                " ORDER BY inbox DESC, created, id", (user_id,)).fetchall()
+    projects = state.DB.execute(
+        "SELECT id,name,description,context,memory_on,inbox,user_id FROM chat_projects WHERE user_id=? OR id IN"
+        " (SELECT project_id FROM chat_project_files WHERE user_id=?) ORDER BY inbox DESC, created, id",
+        (user_id, user_id)).fetchall()
     for project in projects:
         pid = project["id"]
-        entries = state.DB.execute("SELECT id, parent_id, name, media_id, source_section FROM chat_project_files"
-                                   " WHERE project_id = ? AND user_id = ? ORDER BY created, id", (pid, user_id))
+        own = project["user_id"] == user_id
+        entries = state.DB.execute(
+            "WITH RECURSIVE tree(id) AS (SELECT id FROM chat_project_files WHERE project_id=? AND user_id=?"
+            " UNION SELECT f.parent_id FROM chat_project_files f JOIN tree ON f.id=tree.id WHERE f.parent_id IS NOT NULL)"
+            " SELECT id,parent_id,name,media_id,source_section,user_id FROM chat_project_files"
+            " WHERE project_id=? AND id IN tree ORDER BY created,id", (pid, user_id, pid))
         scope = None if project["inbox"] else pid
-        yield dict(project) | {"memory_on": memory.enabled(user_id, scope),
-                              "memory": [] if scope is None else memory.list_for(user_id, scope),
-                              "files": [_pick(row, "id", "parent_id", "name", "source_section")
-                                        | {"file": files.get(row["media_id"])} for row in entries
-                                         if not chat_project_files.protected_media(user_id, row["media_id"])]}
+        card = _pick(project, "id", "name", "description", "context", "memory_on", "inbox") if own else {
+            "id": pid, "name": "", "shared": True}
+        rows = []
+        for row in entries:
+            if row["user_id"] != user_id:
+                rows.append(_pick(row, "id", "parent_id") | {"name": "folder-" + row["id"], "file": None})
+            elif not chat_project_files.protected_media(user_id, row["media_id"]):
+                rows.append(_pick(row, "id", "parent_id", "name", "source_section") | {"file": files.get(row["media_id"])})
+        yield card | {"memory_on": own and memory.enabled(user_id, scope),
+                      "memory": [] if not own or scope is None else memory.list_for(user_id, scope), "files": rows}
 
 
 def _pages(table: str, user_id: int):

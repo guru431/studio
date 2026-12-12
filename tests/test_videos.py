@@ -1150,3 +1150,31 @@ def test_video_needs_a_linked_gateway(studio):
     studio.c.delete(f"/api/sections/video/links/{cid}")
     r = create_video(studio, prompt=PROMPT)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "no_model"
+
+
+def test_late_gateway_refusal_keeps_cancelled_source_after_repeat(studio, env):
+    add_gateway(studio)
+    sending, answer = threading.Event(), threading.Event()
+
+    async def reject(request):
+        if sending.is_set():
+            return await studio.gw.builtin(request)
+        sending.set()
+        async with asyncio.timeout(5):
+            while not answer.is_set():
+                await asyncio.sleep(.001)
+        return httpx.Response(429, json={"error": {"message": "busy"}})
+
+    studio.gw.on["/slot/videos"] = reject
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        creating = executor.submit(create_video, studio)
+        try:
+            assert sending.wait(5)
+            vid, mid = state.DB.execute("SELECT id,source_media_id FROM videos").fetchone()
+            assert studio.c.post(f"/api/videos/{vid}/cancel").json()["state"] == "cancelled"
+            assert studio.c.post(f"/api/videos/{vid}/repeat", json={}).status_code == 201
+        finally:
+            answer.set()
+        assert creating.result(timeout=5).status_code >= 400
+    assert media.alive(owner_id(), mid) and share_files(env)
+    assert state.DB.execute("SELECT count(*) FROM videos WHERE source_media_id=?", (mid,)).fetchone()[0] == 2

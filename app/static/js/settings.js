@@ -136,6 +136,9 @@ function enginePriorityBlock(defaults) {
         [order[index], order[index + step]] = [order[index + step], order[index]];
         note.textContent = '';
         paint();
+        const controls = rows.children[index + step].querySelectorAll('button');
+        const target = controls[step < 0 ? 0 : 1];
+        (target.disabled ? controls[step < 0 ? 1 : 0] : target).focus();
       };
       const up = button('↑', { class: 'btn btn-sm code-engine-up', disabled: index === 0,
         'aria-label': tr("Поднять {0}", ENGINE_NAMES[engine]) }, () => move(-1));
@@ -1152,28 +1155,31 @@ function agentsBlock(host, agents = () => api('GET', '/api/agents')) {
     let asked = 0;
     async function count() {
       const mine = ++asked;
+      yes.disabled = true;
+      fail.replaceChildren();
       losses.hidden = true;
       try {
         const n = await api('GET', `/api/agents/${agent.id}/replace?new_id=${Number(pick.value)}`);
-        if (mine !== asked || !(n.members || n.mirrors || n.shares)) return;
+        if (mine !== asked) return;
+        yes.disabled = false;
         losses.textContent = tr("С выбранным компьютером пропадут: доступов участникам — {0}, копий зеркал — {1}, ссылок «Поделиться» — {2}.",
-          n.members, n.mirrors, n.shares);
+          n.members, n.mirrors, n.shares) + ' ' + tr("Вкладок {0}, отметок {1}", n.tabs, n.marks);
         losses.hidden = false;
       } catch (err) {
-        if (mine === asked) fail.textContent = words(err);
+        if (mine === asked) fail.replaceChildren(words(err), button(tr("Повторить"), { class: 'btn' }, count));
       }
     }
     pick.addEventListener('change', count);
     count();
     yes.addEventListener('click', async () => {
-      yes.disabled = true;
+      yes.disabled = pick.disabled = true;
       try {
         await api('POST', `/api/agents/${agent.id}/replace`, { new_id: Number(pick.value), password: password.value });
         dialog.close();
         reload();
       } catch (err) {
         fail.textContent = words(err);
-        yes.disabled = false;
+        yes.disabled = pick.disabled = false;
       }
     });
   }
@@ -1252,10 +1258,10 @@ function agentsBlock(host, agents = () => api('GET', '/api/agents')) {
  * с их файлами, образцы голосов, ссылки «Поделиться», личные базы знаний (общие остаются) и рабочее место «Агентов». */
 function wipeWhat() {
   // «Агенты» и «Open WebUI» истории в Studio не держат (`history: false` реестра)
-  const sections = RAIL_SECTIONS.filter((s) => s.history !== false || s.eraseRemote).map((s) => `«${s.name}»`).join(', ');
+  const sections = RAIL_SECTIONS.filter((s) => s.id === 'media' || s.history !== false || s.eraseRemote).map((s) => `«${s.name}»`).join(', ');
   return tr("Удалятся безвозвратно: вся история разделов {0} вместе с файлами, образцы голосов, все ссылки ", sections)
     + tr("«Поделиться», личные базы знаний с документами (и из корзины), а в разделе «{0}» — вкладки, отметки чатов и непрочитанные завершения. Сами чаты Claude Code, ", NAMES.code)
-    + tr("Codex, OpenCode и DeepSeek Harness хранятся на компьютерах и останутся.");
+    + tr("Codex, OpenCode, DeepSeek Harness, Antigravity и Pi хранятся на компьютерах и останутся.");
 }
 
 function accountNameBlock() {
@@ -1321,7 +1327,17 @@ function wipeBlock(host, onWiped) {
   const start = button(tr("Удалить всю историю"), { class: 'btn btn-danger', id: 'history-wipe' }, () => {
     say(note, '');
     const text = el('p', {}, wipeWhat());
-    const kept = el('p', { class: 'muted small' }, tr("Подключения, пресеты и ключи останутся, как и настройки, компьютеры, выданные доступы к проектам и журнал безопасности."));
+    const kept = el('p', { class: 'muted small' }, tr("Останутся настройки, подключения, ключи, журнал безопасности, компьютеры и доступы «Агентов». Доступы к вашим проектам чата будут удалены вместе с проектами и готовыми результатами «Медиа»."));
+    const summary = el('p', { role: 'status' });
+    let snapshot;
+    async function preview() {
+      const n = await api('GET', '/api/history');
+      summary.textContent = tr("Удалится проектов {0}, доступов {1}, файлов {2}, заданий «Медиа» {3}. В личные папки авторов перейдёт файлов {4}. Останется компьютеров {5}. Ожидают Cleaner {6}.",
+        n.projects, n.access, n.files, n.jobs, n.moved, n.agents, n.external);
+      const changed = snapshot !== JSON.stringify(n);
+      snapshot = JSON.stringify(n);
+      return changed;
+    }
     const fail = el('p', { class: 'error' });
     // окончательно, с корзиной — только паролем учётки (те же паузы, что у выключения блокировки)
     const password = el('input', { class: 'input', id: 'wipe-password', type: 'password',
@@ -1331,7 +1347,11 @@ function wipeBlock(host, onWiped) {
     const next = button(tr("Удалить"), { class: 'btn btn-danger', id: 'wipe-next' });
     const confirm = button(tr("Да, удалить навсегда"), { class: 'btn btn-danger solid', id: 'wipe-confirm', hidden: true });
     const dialog = openDialog(host, { id: 'wipe-dialog', title: tr("Удалить всю историю?"),
-      body: [text, kept, passwordRow, fail], actions: [next, confirm] });
+      body: [text, kept, summary, button(tr("Выгрузить мою историю"), { class: 'btn' }, () => exportDialog(host)), passwordRow, fail], actions: [next, confirm] });
+    next.disabled = true;
+    const load = () => preview().then(() => { next.disabled = false; fail.replaceChildren(); })
+      .catch(err => fail.replaceChildren(words(err), button(tr("Повторить"), { class: 'btn' }, load)));
+    load();
     next.addEventListener('click', () => {
       text.textContent = tr("Точно? Отменить удаление нельзя: корзина тоже очистится. Введите пароль учётки.");
       next.hidden = true;
@@ -1348,6 +1368,11 @@ function wipeBlock(host, onWiped) {
       }
       confirm.disabled = true;
       try {
+        if (await preview()) {
+          fail.textContent = tr("Состав изменился. Проверьте числа и подтвердите ещё раз.");
+          confirm.disabled = false;
+          return;
+        }
         const { pending_files: left, cleaner_pending } = await api('DELETE', '/api/history', { password: password.value });
         password.value = '';
         dialog.close();
@@ -1485,7 +1510,7 @@ const PERSONAL = new Set(['code', 'appearance', 'skills', 'security', 'notificat
 export function settingsView(host, { sections: base, connections: connBase, section = null, hash = false,
   other = false, direct = false, voices = false, onChange = null, shared = false, access = null, profiles = false }) {
   const names = { ...SECTION_NAMES, cleaner: tr("Очистка данных · Cleaner"), code: NAMES.code, appearance: tr("Оформление"),
-    skills: tr("Навыки"), security: tr("Защита"), notifications: tr("Уведомления"), data: tr("Данные"), smtp: 'SMTP',
+    skills: tr("Навыки"), security: tr("Профиль и защита"), notifications: tr("Уведомления"), data: tr("Данные"), smtp: 'SMTP',
     https: tr("Домен и HTTPS"), input: other ? tr("Ввод и интернет") : tr("Голосовой ввод") };
   // панель администратора (other = false): разделы без «Агентов» и Cleaner, из «Учётки» — только голосовой ввод
   const sectionGroups = NAVIGATION.flatMap(({ id, name, sections }) => {
@@ -1947,7 +1972,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
       return;
     }
     if (shown === 'appearance') {
-      group('appearance', accountNameBlock(), accountLookBlock(), deviceLookBlock(), mobileNavBlock(), timezoneBlock(() => {}));
+      group('appearance', accountLookBlock(), deviceLookBlock(), mobileNavBlock(), timezoneBlock(() => {}));
       return;
     }
     if (shown === 'skills') {
@@ -1955,7 +1980,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
       return;
     }
     if (shown === 'security') {
-      group('security', emailBlock(), totpBlock(host), passwordBlock(), lockBlock(), sessionsBlock(host), accessBlock(host), emergencyBlock(host),
+      group('security', accountNameBlock(), emailBlock(), totpBlock(host), passwordBlock(), lockBlock(), sessionsBlock(host), accessBlock(host), emergencyBlock(host),
         securityEventsBlock());
       return;
     }

@@ -190,7 +190,7 @@ class Agent:
         self._link = 0  # поколение канала (`new_link`): открытие, начатое прежним каналом, сессию не открывает
         self._now = now
         self._steer_receipts: dict[tuple, tuple[float, asyncio.Future]] = {}
-        self._unsent: dict[tuple[str, str, int, str], str] = {}
+        self._unsent: dict[tuple[str, str, int, str], dict] = {}
         self._missed: dict[str, dict] = {}  # chat → конец хода, не ушедший в канал (протокол §18); только память
         self._sending: dict[str, dict] = {}  # последний кадр досылки: вернётся в `_missed`, если не уйдёт
         self._asks: dict[str, dict] = {}  # chat → открытая карточка, возникшая без канала (§18, `welcome.pending_asks`)
@@ -281,7 +281,8 @@ class Agent:
             self._histories.clear()
             for item in event.get("unsent", ()):
                 if (actor := item.get("actor")) is not None:
-                    self._unsent[(frame["project"], frame["chat"], actor, item["id"])] = item["text"]
+                    self._unsent[(frame["project"], frame["chat"], actor, item["id"])] = {
+                        k: item[k] for k in ("text", "input_text", "version", "uncertain") if k in item}
         if self.send is None or self.send(frame) is False:
             self.missed(frame)
 
@@ -948,15 +949,10 @@ class Agent:
         """Общий поиск Студии, чип «Агенты» (`hello.chat_search_all`, 0.47.0): чаты всех проектов корней одной
         просьбой. Пределы `discovery` — на весь запрос (новейшие `discovery.MAX_CHATS` чатов всех проектов); находка
         несёт `project` и `project_name`. Только владельцу: в `SHARED_OPS` её нет."""
-        def places():
-            found = []
-            for item in self._catalog.list(self.cfg):
-                try:
-                    found.append((item["pid"], item["name"], self._catalog.find(self.cfg, item["pid"])))
-                except Refused:
-                    pass                # скрытая папка, ссылка, исчезла — как у `_project`
-            return found
-        return await self._chat_search(frame, await asyncio.to_thread(places))
+        rows, complete = await asyncio.to_thread(projects.scan_catalog, self.cfg)
+        result = await self._chat_search(frame, [(item["pid"], item["name"], path) for item, path in rows])
+        result["complete"] &= complete
+        return result
 
     async def _chat_search(self, frame, places):
         """`places` — [(pid, имя или None, папка)]; имя есть — находки помечаются проектом (поиск по всем)."""
@@ -979,13 +975,16 @@ class Agent:
                         try:
                             rows += await asyncio.wait_for(asyncio.to_thread(sessions.chats, project, self.runner.live()),
                                                            min(4, max(.1, listing - time.monotonic())))
+                            complete &= len(rows) < limits.CHATS_MAX
                         except Exception:
                             complete = False
                         for engine in NAMES:
                             backend = self.backends[engine]
                             if backend is not None and backend.catalog is not None:
                                 try:
-                                    rows += await asyncio.wait_for(backend.chats(project), min(4, max(.1, listing - time.monotonic())))
+                                    more, full = await asyncio.wait_for(backend.chat_listing(project), min(4, max(.1, listing - time.monotonic())))
+                                    rows += more
+                                    complete &= full
                                 except Exception:
                                     complete = False
                         catalog += rows
@@ -1230,7 +1229,7 @@ class Agent:
         running, frames = await self._runner(frame).watch(frame["project"], frame["chat"])
         after.extend(frames)
         place = self._queue_place(frame)
-        unsent = [{"id": key[-1], "text": text} for key, text in self._unsent.items() if key[:3] == place]
+        unsent = [{"id": key[-1], **data} for key, data in self._unsent.items() if key[:3] == place]
         return {"running": running, **({"unsent": unsent} if unsent else {})}
 
     async def _op_unsent_ack(self, frame, after):
@@ -1240,7 +1239,11 @@ class Agent:
             raise Refused("invalid")
         place = self._queue_place(frame)
         for item in items:
-            self._unsent.pop((*place, item), None)
+            key = (*place, item)
+            version = self._unsent.get(key, {}).get("version")
+            versions = frame.get("versions", {})
+            if version is None or (isinstance(versions, dict) and versions.get(item) == version):
+                self._unsent.pop(key, None)
         return {}
 
     @staticmethod

@@ -772,6 +772,15 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
         }));
         return el('li', {}, row);
       });
+      if (result.index) {
+        const { failed, pending, unsupported, empty } = result.index;
+        note.append(' ', tr("Ожидают {0}, ошибки {1}, неподдерживаемые {2}, без текста {3}", pending, failed, unsupported, empty));
+        if (failed || pending) {
+          const retry = el('button', { type: 'button', class: 'btn btn-sm' }, tr("Повторить поиск"));
+          retry.onclick = () => searchForm.requestSubmit(searchButton);
+          note.append(' ', retry);
+        }
+      }
       found.replaceChildren(note, ...(rows.length ? [el('ul', { class: 'code-found-list' }, ...rows)] : []));
     } catch (err) {
       if (!alive || mine !== searchGen) return;

@@ -44,7 +44,7 @@ def test_knowledge_base_in_settings_and_chip_in_chat(browser, live, width):
             *open_new_chat(mobile),
             ("wait", "document.querySelector('#kb-chip') && !document.querySelector('#kb-chip').hidden"),
             ("eval", "chip", "[document.querySelector('#kb-chip').textContent, document.querySelector('#kb-chip').className]"),
-            ("click", "#kb-chip"), ("wait", f"{PANEL}.matches(':popover-open')"),
+            ("eval", "settings", "document.querySelector('.response-options[aria-expanded=false]')?.click(); true"), ("click", "#kb-chip"), ("wait", f"{PANEL}.matches(':popover-open')"),
             ("eval", "options", f"[...{PANEL}.querySelectorAll('.kb-option')].map((o) => o.textContent)"),
             ("eval", "inside", INSIDE),
             ("click", "#kb-panel input[type=checkbox]"),

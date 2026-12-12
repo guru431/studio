@@ -1,6 +1,6 @@
 # AGENTS.md — компонент agent проекта studio
 
-Мост Windows/macOS/Linux: отдаёт студии `studio.example.com` локальные Claude Code, Codex, OpenCode и DeepSeek Harness по протоколу v1. Часть репозитория studio.
+Мост Windows/macOS/Linux: отдаёт студии `studio.example.com` локальные Claude Code, Codex, OpenCode, DeepSeek Harness, Antigravity и Pi по протоколу v1. Часть репозитория studio.
 Общие правила — [../CLAUDE.md](../CLAUDE.md), устройство моста — [CLAUDE.md](CLAUDE.md), установка — [README.md](README.md).
 
 ## Ключевые файлы

@@ -272,7 +272,8 @@ def test_preview_restores_device_values_and_toolbar_targets_do_not_overlap(brows
         s.value = scale; s.dispatchEvent(new Event('change'));
     }"""
     values = """[document.querySelector('#appearance-font').value, document.querySelector('#appearance-scale').value,
-                 document.documentElement.dataset.density || 'normal']"""
+                 document.documentElement.dataset.density || 'normal', document.documentElement.dataset.feed || 'normal',
+                 localStorage.getItem('studio-feed-width')]"""
     targets = """(() => [...document.querySelectorAll('#refresh-app,#search-open,#myfiles-open,#jobs,#avatar')].map(node => {
         const rect = node.getBoundingClientRect(), x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
         const points = [-21, 21].map(delta => document.elementFromPoint(x + delta, y)?.closest('button,a')?.id);
@@ -282,11 +283,12 @@ def test_preview_restores_device_values_and_toolbar_targets_do_not_overlap(brows
         ('wait', "document.querySelector('#appearance-font')"), ('eval', 'initial', f"({settings})(110,85)"),
         ('click', '#appearance-try'),
         ('eval', 'trial', f"({settings})(145,75)"), ('click', 'label:has(#appearance-density-compact)'),
+        ('click', 'label:has(#appearance-feed-full)'),
         ('eval', 'targets', targets),
         ('click', '#appearance-revert'), ('eval', 'values', values)],
         width=320, mobile=True)
     assert not r.get('failed'), r
-    assert r['values']['values'] == ['110', '85', 'normal']
+    assert r['values']['values'] == ['110', '85', 'normal', 'normal', None]
     assert all(t['hit'] == [t['id']] * 2 for t in r['values']['targets']), r['values']['targets']
 
 

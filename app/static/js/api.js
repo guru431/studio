@@ -61,14 +61,16 @@ export function watchSession() {
 
 /** Профиль заново. В браузере за это время вошла другая учётка (канал не дошёл: вкладка спала) — страница прежней
  * скрывается и перезагружается, профиль не подменяется. */
+let profileRequest = 0;
 export async function loadMe() {
+  const mine = ++profileRequest;
   const fresh = await api('GET', '/api/me');
   if (me && (fresh.id !== me.id || fresh.recording_owner !== me.recording_owner)) {
     document.documentElement.classList.add('shrouded');
     location.reload();
     return new Promise(() => {});
   }
-  me = fresh;
+  if (mine === profileRequest || !me) me = fresh;
   return me;
 }
 

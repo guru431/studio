@@ -137,6 +137,7 @@ def parse_args(argv):
     p.add_argument("--keep-card", action="store_true", help="не освобождать карту в конце")
     p.add_argument("--url", default=URL or os.environ.get("STUDIO_GATEWAY_URL", ""), help="база API или STUDIO_GATEWAY_URL")
     p.add_argument("--token", default="", help="ключ API; можно передать в STUDIO_GATEWAY_TOKEN")
+    p.add_argument("--plan", action="store_true", help="показать план без запросов и записи файлов")
     p.add_argument("--list-models", action="store_true", help="показать каталог GET /models и выйти")
     p.add_argument("--make-local", action="store_true",
                    help=f"собрать рядом {LOCAL_NAME} с выбранным ключом из vault и выйти")
@@ -354,10 +355,12 @@ def write_picture(folder, stem, content):
 def run(args):
     """Прогон по файлу промптов; возвращает число не вышедших картинок."""
     token = args.token or os.environ.get("STUDIO_GATEWAY_TOKEN", "") or EMBEDDED_KEY
-    if not token:
+    if args.plan and (args.list_models or args.make_local):
+        raise Fail("--plan несовместим с --list-models и --make-local")
+    if not token and not args.plan:
         raise Fail("Нет ключа шлюза. Задайте STUDIO_GATEWAY_TOKEN, --token или соберите копию через --make-local")
     url = args.url.rstrip("/")
-    if not re.fullmatch(r"https?://[^\s'\"\x60?#]+", url):
+    if not args.plan and not re.fullmatch(r"https?://[^\s'\"\x60?#]+", url):
         raise Fail("Укажите базу API через --url или STUDIO_GATEWAY_URL")
     if args.list_models:
         status, text = call(url, token, "/models", None, args.timeout)
@@ -393,10 +396,12 @@ def run(args):
         raise Fail(f"Seed — от 0 до {MAX_SEED}")
 
     out_dir = Path(args.out_dir or "studio-" + datetime.now().strftime("%Y%m%d-%H%M%S")).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
+    if not args.plan:
+        out_dir.mkdir(parents=True, exist_ok=True)
     manifest = out_dir / "manifest.tsv"
-    with manifest_lock(manifest):
-        prepare_manifest(manifest)
+    if not args.plan:
+        with manifest_lock(manifest):
+            prepare_manifest(manifest)
 
     def fingerprint(prompt, variant):
         seed_key = "" if args.seed is None else str(args.seed + variant - 1)
@@ -405,8 +410,9 @@ def run(args):
     # --resume: готовые пары «промпт × вариант» той же модели и размера; счётчик — на повторы промпта
     recorded = Counter()
     legacy = 0
-    if args.resume or args.resume_exact:
-        with manifest_lock(manifest):
+    if (args.resume or args.resume_exact) and manifest.exists():
+        from contextlib import nullcontext
+        with nullcontext() if args.plan else manifest_lock(manifest):
             rows = re.split(r"\r\n|\r|\n", manifest.read_text(encoding="utf-8-sig", errors="replace"))
         for row in rows:
             c = row.split("\t")
@@ -434,6 +440,9 @@ def run(args):
         for k in range(1, args.count + 1):
             key = (str(k), args.size, args.model, SEPARATORS.sub(" ", prompt),
                    fingerprint(prompt, k) if args.resume_exact else "")
+            if args.plan:
+                reason = "пропустить — есть результат" if recorded[key] else "создать — нет совпадения"
+                say(f"{p}-{k}: {reason}")
             if recorded[key]:
                 recorded[key] -= 1
                 skipped += 1
@@ -447,6 +456,8 @@ def run(args):
     started = time.monotonic()
     if skipped:
         say(f"Уже в manifest.tsv — пропущено: {skipped}")
+    if args.plan:
+        return 0
     say(f"Шлюз: {total} картинок ({len(prompts)} промптов × {args.count}), {args.model}, "
         f"размер {args.size} → {out_dir}")
     say("Если карту держит другой потребитель, первая картинка ждёт её освобождения")
@@ -524,6 +535,8 @@ def main(argv=None):
             stream.reconfigure(errors="replace")
     args = parse_args(argv)
     try:
+        if args.plan and args.make_local:
+            raise Fail("--plan несовместим с --make-local")
         if args.make_local:
             make_local(args.vault_path, args.vault_key, args.gateway_url)
         elif run(args):

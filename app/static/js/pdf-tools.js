@@ -46,7 +46,8 @@ export function pdfWorkbench() {
   const submit = button(tr("Обработать PDF"), { type: 'submit', class: 'btn btn-accent', id: 'pdf-run' });
   const controls = el('fieldset', { class: 'pdf-tool-fields' }, field(tr("Действие"), operation), field('PDF', input),
     filesList, pageField, help, angleField, order);
-  const form = el('form', { class: 'pdf-tool-form' }, controls, el('div', { class: 'row' }, submit));
+  const preview = button(tr("Состав PDF"), { type: 'submit', class: 'btn', id: 'pdf-preview' });
+  const form = el('form', { class: 'pdf-tool-form' }, controls, el('div', { class: 'row' }, submit, preview));
   const node = el('section', { id: 'pdf-tools', class: 'pdf-tools', hidden: true },
     el('div', { class: 'pdf-tools-body' }, el('h2', {}, tr("Инструменты PDF")), form, notice, output));
   let files = [];
@@ -56,17 +57,28 @@ export function pdfWorkbench() {
     [files[from], files[to]] = [files[to], files[from]];
     clearResult();
     paintFiles();
+    const arrows = filesList.children[to].querySelectorAll('button');
+    const target = arrows[to < from ? 0 : 1];
+    (target.disabled ? arrows[to < from ? 1 : 0] : target).focus();
   }
 
   function paintFiles() {
     const merge = operation.value === 'merge';
     filesList.replaceChildren(...files.map((file, index) => el('li', {}, el('span', {}, file.name), merge
       ? el('div', { class: 'row' },
-        button('↑', { class: 'btn btn-sm', title: tr("Выше"), 'aria-label': tr("Выше"), disabled: index === 0 },
+        button('↑', { class: 'btn btn-sm', title: tr("Выше"), 'aria-label': tr("Выше") + ' · ' + file.name, disabled: index === 0 },
           () => move(index, index - 1)),
-        button('↓', { class: 'btn btn-sm', title: tr("Ниже"), 'aria-label': tr("Ниже"), disabled: index === files.length - 1 },
-          () => move(index, index + 1))) : null)));
-    submit.disabled = request !== null || (merge ? files.length < 2 : files.length !== 1);
+        button('↓', { class: 'btn btn-sm', title: tr("Ниже"), 'aria-label': tr("Ниже") + ' · ' + file.name, disabled: index === files.length - 1 },
+          () => move(index, index + 1))) : null,
+      button(tr("Убрать"), { type: 'button', class: 'btn btn-sm' }, () => {
+        files.splice(index, 1);
+        input.value = '';
+        clearResult();
+        paintFiles();
+      }))));
+    preview.hidden = operation.value === 'info';
+    preview.disabled = submit.disabled = request !== null || (merge ? files.length < 2 : files.length !== 1);
+    if (!merge && files.length > 1) notice.textContent = tr("Оставьте один файл PDF");
   }
 
   function paintOperation() {
@@ -89,7 +101,12 @@ export function pdfWorkbench() {
     clearResult();
     paintFiles();
   });
+  for (const control of [pages, angle, rightFirst]) {
+    control.addEventListener('input', clearResult);
+    control.addEventListener('change', clearResult);
+  }
   operation.addEventListener('change', () => {
+    history.replaceState(history.state, '', '#/ocr?pdf=' + operation.value);
     pages.value = '';
     clearResult();
     paintOperation();
@@ -107,13 +124,24 @@ export function pdfWorkbench() {
     if (action === 'rotate') params.set('angle', angle.value);
     if (action === 'spread' && rightFirst.checked) params.set('right_first', 'true');
     const controller = request = new AbortController();
-    controls.disabled = submit.disabled = true;
+    const inspecting = event.submitter === preview;
+    if (inspecting) params.set('preview', 'true');
+    controls.disabled = submit.disabled = preview.disabled = true;
     notice.textContent = tr("Обрабатываю PDF…");
     try {
       const result = await api('POST', `/api/ocr/pdf-tools/${action}?${params}`, body,
         { signal: controller.signal });
       if (controller.signal.aborted) return;
-      if (action === 'info') {
+      if (inspecting) {
+        notice.textContent = '';
+        if (result.excluded.length) output.append(el('p', { class: 'error' }, tr("Исключены страницы") + ' ' + result.excluded.join(', ')));
+        if (action === 'spread') output.append(el('p', {}, result.right_first ? tr("Правая половина первой") : tr("Левая половина первой")));
+        for (const part of result.parts) {
+          output.append(el('p', {}, part.name + ' · ' + part.pages.join(', ')),
+            ...part.images.map(image => el('span', { class: action === 'spread' ? 'spread-preview' : '' },
+              el('img', { alt: part.name, src: 'data:image/png;base64,' + image }))));
+        }
+      } else if (action === 'info') {
         const count = new Intl.NumberFormat(document.documentElement.lang);
         const info = [[tr("Страниц"), result.pages], [tr("Размер, байт"), result.size],
           [tr("С текстом"), result.text_pages], [tr("Сканы"), result.scan_pages],
@@ -125,7 +153,7 @@ export function pdfWorkbench() {
         const data = await result.blob();
         if (controller.signal.aborted) return;
         const file = new File([data], resultName(result), { type: data.type });
-        output.append(button(tr("Скачать"), { class: 'btn btn-accent', id: 'pdf-download' }, () => saveFile(file, node)));
+        output.append(el('span', {}, file.name), button(tr("Скачать"), { class: 'btn btn-accent', id: 'pdf-download' }, () => saveFile(file, node)));
         notice.textContent = action === 'compress' && file.size === files[0].size
           ? tr("Сжатие без потерь не уменьшило размер файла.") : tr("Файл готов");
       }

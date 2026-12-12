@@ -214,6 +214,23 @@ export function diskPanel(signal) {
     };
   }
 
+  function conflict(active) {
+    return new Promise(resolve => {
+      const input = el('input', { class: 'input', value: active.split('/').at(-1), required: true });
+      const answer = value => { resolve(value); dialog.close(); };
+      const dialog = openDialog(panel, { id: 'disk-conflict', title: tr("Имя уже занято"),
+        body: [el('p', {}, active), field(tr("Новое имя"), input)], actions: [
+          ctl(tr("Пропустить"), () => answer('skip')), ctl(tr("Повторить"), () => answer('retry')),
+          ctl(tr("Сохранить под другим именем"), () => {
+            const name = input.value.trim();
+            if (name && !/[\\/]/.test(name) && !['.', '..'].includes(name)) answer({ name });
+            else input.focus();
+          })] });
+      dialog.addEventListener('close', () => resolve(null), { once: true });
+      signal.addEventListener('abort', () => resolve(null), { once: true });
+    });
+  }
+
   async function upload() {
     busy = true;
     controls();
@@ -223,25 +240,38 @@ export function diskPanel(signal) {
     try {
       const oversized = pending.find(({ file }) => file?.size > uploadMax);
       if (oversized) throw new Error(`${oversized.path} · ${tr("Файл слишком большой для загрузки на Яндекс Диск")}`);
-      for (const item of pending) {
+      let skipped = 0;
+      for (const [index, item] of pending.entries()) {
         active = item.path;
-        status.textContent = tr("Выгрузка: {0} из {1}…", done + 1, pending.length);
-        const target = join(path, active);
-        if (item.file) {
-          await request('PUT', '/upload', item.file, { 'x-studio-filename': encodeURIComponent(target) });
-        } else {
-          await request('POST', '/folders', { path: parentOf(target), name: active.split('/').at(-1), existing: true });
+        status.textContent = tr("Выгрузка: {0} из {1}…", index + 1, pending.length);
+        while (true) {
+          const target = join(path, active);
+          try {
+            if (item.file) {
+              await request('PUT', '/upload', item.file, { 'x-studio-filename': encodeURIComponent(target) });
+            } else {
+              await request('POST', '/folders', { path: parentOf(target), name: active.split('/').at(-1), existing: true });
+            }
+            item.complete = true;
+            done++;
+            break;
+          } catch (error) {
+            if (error.code !== 'yandex_disk_conflict' || !item.file || signal.aborted) throw error;
+            const choice = await conflict(active);
+            if (!choice) throw error;
+            if (choice === 'skip') { item.complete = true; skipped++; break; }
+            if (choice !== 'retry') active = item.path = join(parentOf(active), choice.name);
+          }
         }
-        done += 1;
       }
       showEntries([]);
-      status.textContent = tr("Выгрузка завершена");
+      status.textContent = skipped ? tr("Выгружено {0}, пропущено {1}", done, skipped) : tr("Выгрузка завершена");
       await browse(path);
     } catch (error) {
       if (signal.aborted) return;
       status.textContent = active
         ? tr("Выгружено позиций: {0} из {1}. {2} · {3}", done, pending.length, active, words(error)) : words(error);
-      if (done) showEntries(pending.filter(({ file }, index) => !file || index >= done));
+      showEntries(pending.filter(item => !item.file || !item.complete));
       if (['yandex_disk_settings', 'yandex_disk_group', 'yandex_disk_changed'].includes(error.code)) ready = false;
     } finally {
       busy = false;

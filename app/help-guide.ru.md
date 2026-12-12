@@ -64,7 +64,7 @@
 
 ## agents Агенты
 
-**Агенты** запускают Claude Code, Codex, OpenCode или DeepSeek Harness в проектах на подключённом компьютере.
+**Агенты** запускают Claude Code, Codex, OpenCode, DeepSeek Harness, Antigravity или Pi в проектах на подключённом компьютере.
 
 ### Подключить компьютер
 

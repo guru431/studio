@@ -467,9 +467,10 @@ async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: 
                                     f"{failure.detail['message']} — {LOST_UNFOUND if chosen else LOST_MANUAL}"})
     if failure is not None:
         log.warning("ролик пользователя %d не создан: %s", uid, failure.status_code)
-        state.DB.execute("DELETE FROM videos WHERE id = ? AND gateway_id IS NULL", (video_id,))
         if owned:
-            await _forget(uid, source_id)
+            await media.delete_async(uid, source_id, video_attempt=video_id)
+        else:
+            state.DB.execute(f"DELETE FROM videos WHERE id = ? AND gateway_id IS NULL AND {WHERE_ACTIVE}", (video_id,))
         raise failure
     try:
         operations.check(uid)
@@ -477,11 +478,11 @@ async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: 
         await _drop_quietly(conn, answer["id"], video_id)
         state.DB.execute("DELETE FROM videos WHERE id = ? AND gateway_id IS NULL", (video_id,))
         if owned:
-            await _forget(uid, source_id)
+            await media.delete_async(uid, source_id, video_attempt=video_id)
         raise
     if not media.alive(uid, source_id):           # фото удалили, пока шлюз принимал ролик
         await _drop_quietly(conn, answer["id"], video_id)
-        state.DB.execute("DELETE FROM videos WHERE id = ? AND gateway_id IS NULL", (video_id,))
+        state.DB.execute(f"DELETE FROM videos WHERE id = ? AND gateway_id IS NULL AND {WHERE_ACTIVE}", (video_id,))
         raise HTTPException(404, media.GONE)
     if not chosen:
         insert(answer["id"], answer)
@@ -811,6 +812,8 @@ async def _resume(row, conn: Connection) -> None:
         await _fail(row, f"{INTERRUPTED} — {LOST_UNFOUND}")
     elif _attach(row["id"], found["id"], found):
         log.warning("ролик %s: отправка оборвалась — задание найдено в списке шлюза", row["id"][:8])
+    elif not state.DB.execute("SELECT 1 FROM videos WHERE gateway_id=?", (found["id"],)).fetchone():
+        await _drop_quietly(conn, found["id"], row["id"])
 
 
 async def _poll(row) -> None:

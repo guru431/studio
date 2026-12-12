@@ -22,7 +22,10 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
     'aria-label': tr("Другие действия чата"), title: tr("Другие действия чата"), hidden: true }, icon('more'));
   const overflow = el('div', { class: 'code-chat-actions' });
   const panel = el('div', { id: `${id}-menu`, class: 'code-status-menu' }, overflow);
+  let emptyKey = '';
+  const detail = el('details', { hidden: true });
   const controls = el('div', { class: 'code-status-controls' }, actions, more, fixed);
+  panel.append(detail);
   const items = [...actions.children].filter(node => node.tagName === 'BUTTON').map(button => {
     const label = el('span', { class: 'code-status-action-label', hidden: true });
     button.append(label);
@@ -65,6 +68,19 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
       ...items.filter(item => !item.button.hidden && item.keep)];
     const least = available.filter(item => item.keep).length;
     const pinned = [...fixed.children].filter(node => node.tagName === 'BUTTON' && !node.hidden);
+    const empty = pinned.filter(button => id === 'chat-status' &&
+      button.querySelector('.chat-parts-count, .code-changed-count, .code-active-count')?.textContent === '0');
+    for (const button of fixed.children) button.classList.toggle('empty-count', empty.includes(button));
+    const key = empty.map(button => button.id).join(',');
+    if (key !== emptyKey) {
+      emptyKey = key;
+      detail.replaceChildren(el("summary", {}, tr("Подробности")), ...empty.map(button => {
+        const open = el('button', { type: 'button', class: 'btn btn-sm' }, button.getAttribute('aria-label'));
+        open.onclick = () => { popup.close(); button.click(); };
+        return open;
+      }));
+      detail.hidden = !empty.length;
+    }
     const sizes = measure([...available.map(item => item.button), ...pinned, more]);
     const preferred = sizes.slice(available.length, -1);
     controls.style.removeProperty('column-gap');
@@ -122,7 +138,7 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
       button.style.fontSize = `${Math.max(9, Math.min(size.font, size.text ? size.font * (width - 2) / size.text : size.font))}px`;
     }
     more.style.width = `${moreWidth}px`;
-    more.hidden = !hidden;
+    more.hidden = !hidden && !empty.length;
     for (const [index, item] of available.entries()) {
       const inMenu = index < hidden;
       const target = inMenu ? overflow : actions;
@@ -136,7 +152,7 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
       const label = (item.button.getAttribute('aria-label') || item.button.title || '').replace(/:\s*≥?\d+$/, '');
       if (item.label.textContent !== label) item.label.textContent = label;
     }
-    if (!hidden) popup.close();
+    if (!hidden && !empty.length) popup.close();
   };
   const schedule = () => { if (frame === null) frame = requestAnimationFrame(fit); };
   const resize = new ResizeObserver(schedule);

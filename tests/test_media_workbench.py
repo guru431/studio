@@ -235,3 +235,28 @@ def test_send_result_to_a_chat_or_project_uses_their_file_access(studio, worker)
     assert c.post("/api/me/screen-lock", json={"enabled": True, "sections": ["chat"], "timeout": 300}).status_code == 200
     assert c.post("/api/lock/now").status_code == 204
     assert c.post(path, json={"kind": "chat", "id": cid}).status_code == 423
+
+
+def test_published_snapshot_budget_paged_files_and_strict_zip(studio, worker):
+    uid = make_user(studio, "owner")
+    signin(studio, "owner")
+    job = {"owner": uid, "destination": "Clips", "kind": "edit"}
+    for index in (1, 2):
+        folder = worker / (str(index) * 32)
+        (folder / "output").mkdir(parents=True)
+        media_spool.write(folder / "job.json", {**job, "created": 3 - index})
+        media_spool.write(folder / "status.json", {"state": "done", "published": index})
+    assert media_spool.snapshot(worker, job) == folder
+    names = [f"{i}.mp3" for i in range(101)]
+    for name in names:
+        (folder / "output" / name).write_bytes(b"x")
+    media_spool.write(folder / "files.json", names)
+    media_spool.write(folder / "changes.json", ["inherited"] * 100 + ["changed"])
+    path = BASE + "/jobs/" + folder.name
+    assert studio.c.post(BASE + "/budget", json={"kind": "edit", "destination": "Clips"}).json()["size"] == 101
+    assert studio.c.get(path + "?offset=100").json()["transcribable"] == [100]
+    assert studio.c.get(path + "/result?file=100").content == b"x"
+    with zipfile.ZipFile(io.BytesIO(studio.c.get(path + "/result?changed=true").content)) as archive:
+        assert archive.namelist() == ["100.mp3"]
+    (folder / "output/100.mp3").unlink()
+    assert studio.c.get(path + "/result").status_code == 409

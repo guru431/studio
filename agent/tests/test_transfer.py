@@ -190,3 +190,48 @@ def test_console_commands_export_and_import(machines, tmp_path, monkeypatch, cap
     assert cli.main(["import-chats", str(tmp_path / "junk.zip")]) == 1
     out = capsys.readouterr().out
     assert "Сохранено файлов: 1" in out and "Добавлено записей: 1" in out and "не архив переноса" in out
+
+
+def test_export_failure_does_not_replace_archive(machines, tmp_path, monkeypatch):
+    old, _, *_ = machines
+    archive = tmp_path / "move.zip"
+    transfer.export(old, archive)
+    before = archive.read_bytes()
+    write(old / "codex-chats.json", {"new": "text"})
+
+    def fail(*args):
+        raise OSError
+    with monkeypatch.context() as patch:
+        patch.setattr(zipfile.ZipFile, "writestr", fail)
+        with pytest.raises(OSError):
+            transfer.export(old, archive)
+    monkeypatch.setattr(transfer, "FILE_MAX", 8)
+    with pytest.raises(transfer.TransferError):
+        transfer.export(old, archive)
+    assert archive.read_bytes() == before
+
+
+def test_transfer_keeps_extra_root_identity_and_previews_without_writes(machines, tmp_path):
+    from studio_agent import projects
+
+    old, new, *_ = machines
+    for home in (old, new):
+        paths = [home / name for name in ("personal", "work")]
+        for root in paths:
+            (root / "demo").mkdir(parents=True)
+        store.save_config(home, store.Config(projects_roots=list(map(str, paths))))
+    alias = {"session": "local", "project": str(old / "work/demo")}
+    write(old / "opencode-chats.json", {"one": alias})
+    write(old / "opencode/choices.json", {"one": {"additional_directories": [str(old / "personal/demo")]}})
+    archive = tmp_path / "move.zip"
+    transfer.export(old, archive)
+    before = {p: p.stat().st_mtime_ns for p in new.rglob("*")}
+    report = {}
+    assert transfer.import_(new, archive, preview=True, report=report) == 2
+    assert report["roots"]["matched"] == 2
+    assert before == {p: p.stat().st_mtime_ns for p in new.rglob("*")}
+    assert transfer.import_(new, archive) == 2
+    assert transfer._read(new / "opencode-chats.json")["one"]["project"] == str(new / "work/demo")
+    assert transfer._read(new / "opencode/choices.json")["one"]["additional_directories"] == [str(new / "personal/demo")]
+    assert projects.project_id(store.load_config(new), new / "work", "demo") == projects.project_id(
+        store.load_config(old), old / "work", "demo")

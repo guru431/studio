@@ -466,15 +466,21 @@ def test_verify_command_stores_a_short_result_only_for_the_newest_copy(base, env
     add_rows(base)
     monkeypatch.setattr(clock, "NOW", lambda: 1_792_454_400.0)
     assert manage.main(["verify-backup"]) == 2                   # копий нет — тоже провал, и он записан
-    assert manage.last_check(base) == {"ok": False, "skipped": False, "problems": 1, "at": 1_792_454_400.0, "backup_at": None,
+    missing = manage.last_check(base)
+    assert missing.pop("database_ok") is False
+    assert missing.pop("files")["state"] == "skipped"
+    assert missing == {"ok": False, "skipped": False, "problems": 1, "at": 1_792_454_400.0, "backup_at": None,
                                        "notified": False}
     copy = backup_of(base, env, monkeypatch)
     assert manage.main(["verify-backup"]) == 0
     stored = manage.last_check(base)
+    complete = stored.copy()
+    assert stored.pop("database_ok") is True
+    assert stored.pop("files")["state"] == "ok"
     assert stored == {"ok": True, "skipped": False, "problems": 0, "at": 1_792_454_400.0, "backup_at": copy.stat().st_mtime,
                       "notified": True}
     assert manage.main(["verify-backup", str(copy)]) == 0          # явный путь — не «последняя проверка»
-    assert manage.last_check(base) == stored
+    assert manage.last_check(base) == complete
     raw = base.execute("SELECT value FROM settings WHERE key = ?", (manage.CHECK_KEY,)).fetchone()[0]
     assert "secret-login" not in raw and "studio-2026" not in raw and "backup" not in raw.replace("backup_at", "")
 
@@ -610,6 +616,8 @@ def test_overlapping_backups_do_not_share_a_part_file(base, env, monkeypatch):
     ("mirrors", "INSERT INTO project_mirrors(source,project,destination,root,name_key,location)"
                 " VALUES(1,'project',1,'root','copy',?)"),
     ("mirrors", "INSERT INTO mirror_groups(user_id, exclude) VALUES(1, ?)"),
+    ("mirrors", "INSERT INTO mirror_groups(user_id,exclude,exclude_patterns) VALUES(1,x'01',?)"),
+    ("mirrors", "INSERT INTO mirror_copies(grp, agent, file_revisions) VALUES((SELECT min(id) FROM mirror_groups), 1, ?)"),
     ("mirrors", "INSERT INTO mirror_copies(grp, agent, held) VALUES((SELECT min(id) FROM mirror_groups), 1, ?)"),
 ])
 def test_verify_detects_wrong_key_with_only_one_encrypted_setting(base, env, monkeypatch, category, statement):
@@ -647,10 +655,17 @@ def test_data_key_rotation_preserves_totp_and_mcp_identity_and_keeps_the_source(
     import access
     import cleaner_route
     import mcp_sources
+    import mirror_groups as mg
     import totp
 
     add_rows(base, files=())
     monkeypatch.setattr(state, "DB", base)
+    base.execute("INSERT INTO agents(user_id,name,key_hash,has_pin,projects_root,cc_version,created,last_seen)"
+                 " VALUES(1,'host','hash',0,'root','1',0,0)")
+    grp = mg.create_group(1)
+    mg.set_exclusions(grp, ["keep"], ["**/*.tmp"])
+    copy = mg.add(grp, 1, "0123456789abcdef", None, None, None)
+    mg.save_file_revisions(copy, {"one": "a" * 32})
     original_key = state.CFG.data_key
     shared = security.encrypt("{}")
     sid = base.execute("INSERT INTO mcp_servers(user_id, name, url, secret_enc) VALUES(1, 'mcp', 'https://mcp.test', ?)",
@@ -672,8 +687,11 @@ def test_data_key_rotation_preserves_totp_and_mcp_identity_and_keeps_the_source(
     monkeypatch.setenv("STUDIO_DATA_KEY", new_key)
     monkeypatch.setattr(state, "CFG", dataclasses.replace(state.CFG, data_key=new_key))
     assert manage.verify_backup(target)["ok"] is True
+    assert manage.verify_backup(target)["mirrors"]["failed"] == 0
     with closing(db.connect(target)) as conn:
         monkeypatch.setattr(state, "DB", conn)
+        assert mg.exclusion_policy(grp) == (["keep"], ["**/*.tmp"])
+        assert mg.file_revisions(copy) == {"one": "a" * 32}
         ciphertext = conn.execute("SELECT secret_enc FROM mcp_servers WHERE id = ?", (sid,)).fetchone()[0]
         assert ciphertext != shared and security.decrypt(ciphertext) == "{}"
         assert mcp_sources.stamp(ciphertext) == stamp and access.studio_user(1, sid) == identity

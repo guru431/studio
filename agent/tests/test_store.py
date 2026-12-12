@@ -99,8 +99,9 @@ def test_choices_remember_500_newest_chats(home):
     assert c.get("c0") == ("sonnet", "low") and c.get("c1") == (None, None) and c.get("d") == ("opus", "max")
     (home / "choices.json").write_text("{битый", "utf-8")
     assert c.get("d") == (None, None)
-    c.put("e", "opus", None)
-    assert c.get("e") == ("opus", None)
+    with pytest.raises(OSError):
+        c.put("e", "opus", None)
+    assert (home / "choices.json").read_text("utf-8") == "{битый"
 
 
 def test_refused_takes_its_words_from_the_table():
@@ -151,3 +152,23 @@ def test_an_unreadable_config_reads_as_defaults(home, caplog):
     (home / "config.json").mkdir()                                  # чтение — PermissionError, как у файла без прав
     assert store.load_config(home) == store.Config()
     assert f"config.json не читается: {'PermissionError' if os.name == 'nt' else 'IsADirectoryError'}" in caplog.text
+
+
+@pytest.mark.parametrize("operation", ["update", "add_turn"])
+def test_choice_read_failure_preserves_every_previous_chat(home, monkeypatch, operation):
+    choices = store.Choices(home)
+    choices.put("x", "first", None)
+    choices.add_turn("y", 200)
+    before = choices.path.read_bytes()
+    with monkeypatch.context() as patch:
+        def refused(*args, **kwargs):
+            raise PermissionError
+        patch.setattr(type(choices.path), "read_text", refused)
+        with pytest.raises(OSError):
+            if operation == "update":
+                choices.update("z", model="next")
+            else:
+                choices.add_turn("z", 500)
+    assert choices.path.read_bytes() == before
+    assert choices.add_turn("z", 500) == 500
+    assert choices.details("y")["session_ms"] == 200 and choices.get("x")[0] == "first"

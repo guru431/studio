@@ -132,3 +132,27 @@ def test_pi_history_uses_active_branch_and_keeps_tool_result():
     user, assistant = acp.normalize(pi_agent.history_updates(data))
     assert user["id"] == "msg_user" and user["text"] == "Проверь"
     assert assistant["text"] == "" and assistant["steps"][0]["text"] == "Прочитано"
+
+
+async def test_pi_global_folder_filters_before_limit_and_preserves_a_rename(tmp_path, monkeypatch):
+    import json
+
+    project = tmp_path / "demo"
+    project.mkdir()
+    folder = tmp_path / "sessions"
+    folder.mkdir()
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(folder))
+    monkeypatch.setattr(pi_agent.limits, "CHATS_MAX", 1)
+    for i in range(3):
+        (folder / f"{i}.jsonl").write_text(json.dumps({"type": "session", "cwd": str(tmp_path)}) + "\n")
+    session = folder / "demo.jsonl"
+    rows = [{"type": "session", "cwd": str(project)},
+            {"type": "message", "message": {"role": "user", "content": "first"}},
+            {"type": "session_info", "name": "new title"},
+            {"type": "message", "message": {"role": "assistant", "content": "x" * 70000}}]
+    session.write_text("".join(json.dumps(row) + "\n" for row in rows), "utf-8")
+    runner = pi_agent.PiRunner(lambda _: None, home=tmp_path)
+    items, complete = await runner.chat_listing(project)
+    assert complete and [item["title"] for item in items] == ["new title"]
+    assert pi_agent.session_available(tmp_path, project, "native:demo.jsonl")
+    assert not pi_agent.session_available(tmp_path, tmp_path, "native:demo.jsonl")

@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import zipfile
 import zlib
 
-from . import host, store
+from . import host, projects, store
 from .atomic import write_atomic
 
 FORMAT = 1
@@ -52,10 +52,21 @@ def export(h: Path, target: Path) -> int:
     cfg = store.load_config(h)
     roots = [r for r in dict.fromkeys([*cfg.projects_roots, cfg.projects_legacy_root]) if r]
     files = {name: data for name in FILES if (data := _read(h / name)) is not None}
-    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr(MANIFEST, json.dumps({"format": FORMAT, "platform": host.platform_id(), "roots": roots}))
-        for name, data in files.items():  # имена Windows бывают с одиночными суррогатами
-            archive.writestr(name, json.dumps(data, ensure_ascii=True))
+    spaces = {r: cfg.project_namespaces.get(projects._key(r), "" if r == cfg.projects_legacy_root else projects._key(r))
+              for r in roots}
+    manifest = {"format": FORMAT, "platform": host.platform_id(), "roots": roots, "namespaces": spaces}
+    with host.temporary_dir(target.parent, "export-") as temp:
+        candidate = Path(temp) / "transfer.zip"
+        with zipfile.ZipFile(candidate, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name, value in [(MANIFEST, manifest), *files.items()]:
+                encoded = json.dumps(value, ensure_ascii=True).encode("ascii")
+                limit = MANIFEST_MAX if name == MANIFEST else FILE_MAX
+                if len(encoded) > limit:
+                    raise TransferError(f"{name}: {len(encoded)} > {limit}")
+                archive.writestr(name, encoded)
+        if _load(candidate) != (manifest, files):
+            raise TransferError("verification")
+        candidate.replace(target)
     return len(files)
 
 
@@ -98,42 +109,91 @@ def _mover(manifest: dict, roots: list[str]):
         if isinstance(manifest.get("roots"), list) else []
     flavour = PureWindowsPath if manifest.get("platform") == "win32" else PurePosixPath
 
-    def move(item):
-        if not isinstance(item, dict) or not isinstance(item.get("project"), str):
-            return item
-        old = flavour(item["project"])
-        for root in old_roots:
+    pairs = {}
+    for root in old_roots:
+        matches = [Path(r) for r in roots if Path(r).name.casefold() == flavour(root).name.casefold()]
+        if len(roots) == len(old_roots) == 1:
+            matches = [Path(roots[0])]
+        if len(matches) == 1:
+            pairs[root] = matches[0]
+    pairs = {k: v for k, v in pairs.items() if list(pairs.values()).count(v) == 1}
+
+    def move(value):
+        if not isinstance(value, str):
+            return None
+        for root in sorted(old_roots, key=len, reverse=True):
             try:
-                inner = old.relative_to(flavour(root))
+                inner = flavour(value).relative_to(flavour(root))
             except ValueError:
                 continue
-            for new_root in roots:
-                candidate = Path(new_root, *inner.parts)
-                if candidate.is_dir():
-                    return {**item, "project": str(candidate.resolve())}
-        return item
-    return move
+            if ".." in inner.parts:
+                return None
+            options = [pairs[root]] if root in pairs else [Path(r) for r in roots]
+            candidates = {c.resolve() for r in options if (c := r.joinpath(*inner.parts)).is_dir()
+                          and c.resolve().is_relative_to(r.resolve())}
+            if len(candidates) == 1:
+                return str(candidates.pop())
+            return None
+        return None
+    return move, pairs, len(old_roots)
 
 
-def import_(h: Path, source: Path) -> int:
-    """Записи архива `source` — в файлы каталога моста `h`, где их ещё нет; итог — сколько записей добавлено."""
+def import_(h: Path, source: Path, *, preview=False, report=None) -> int:
     manifest, found = _load(source)
-    move = _mover(manifest, store.load_config(h).projects_roots)
+    cfg = store.load_config(h)
+    move, pairs, count = _mover(manifest, cfg.projects_roots)
+    spaces = manifest.get("namespaces", {})
+    if not isinstance(spaces, dict):
+        raise TransferError(MANIFEST)
+    if report is None:
+        report = {}
+    report["roots"] = {"matched": len(pairs), "unresolved": count - len(pairs)}
     catalog = {name: _read(h / name) or {} for name in found}
     added = 0
     for name, data in found.items():
-        if name in ALIASES:
-            data = {chat: move(item) for chat, item in data.items()}
         path = h / name
         current = catalog[name]
-        fresh = {k: v for k, v in data.items() if k not in current}
+        stats = report.setdefault(name.split("/")[0].split("-")[0] if "/" in name or "-" in name else "claude",
+                                  dict(new=0, kept=0, skipped=0, missing=0, unknown=0, available=0))
+        stats["kept"] += len(data.keys() & current.keys())
+        fresh = {}
+        for chat, item in data.items():
+            if chat in current:
+                continue
+            if isinstance(item, dict) and name in ALIASES:
+                project = move(item.get("project"))
+                if project:
+                    item = {**item, "project": project}
+                    if name == "pi-chats.json":
+                        from .pi_agent import session_available
+                        stats["available" if session_available(h, Path(project), item.get("session")) else "missing"] += 1
+                    else:
+                        stats["unknown"] += 1
+                else:
+                    stats["missing"] += 1
+                    if count > 1 or len(cfg.projects_roots) > 1:
+                        stats["skipped"] += 1
+                        continue
+            if isinstance(item, dict) and name in CHOICES and item.get("additional_directories"):
+                dirs = item["additional_directories"]
+                mapped = [move(v) for v in dirs] if isinstance(dirs, list) else [None]
+                if None in mapped:
+                    stats["skipped"] += 1
+                    continue
+                item = {**item, "additional_directories": mapped}
+            fresh[chat] = item
         if name in CHOICES:
-            room = store.CHOICES_MAX - len(current)
-            fresh = dict(list(fresh.items())[-room:]) if room > 0 else {}
-        if not fresh:
-            continue
-        merged = {**fresh, **current}  # свои — свежее, в конце
+            room = max(0, store.CHOICES_MAX - len(current))
+            stats["skipped"] += max(0, len(fresh) - room)
+            fresh = dict(list(fresh.items())[-room:]) if room else {}
+        stats["new"] += len(fresh)
         added += len(fresh)
-        host.private_dir(path.parent, parents=True, exist_ok=True)
-        write_atomic(path, json.dumps(merged, ensure_ascii=True).encode("utf-8"))  # `\udc80` из архива — не сбой
+        if fresh and not preview:
+            host.private_dir(path.parent, parents=True, exist_ok=True)
+            write_atomic(path, json.dumps({**fresh, **current}, ensure_ascii=True).encode("ascii"))
+    for old, new in pairs.items():
+        if isinstance(spaces.get(old), str):
+            cfg.project_namespaces.setdefault(projects._key(new), spaces[old])
+    if not preview and cfg.project_namespaces != store.load_config(h).project_namespaces:
+        store.save_config(h, cfg)
     return added

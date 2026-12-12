@@ -91,15 +91,26 @@ class Client:
 
     async def _write(self, frame):
         self.process.stdin.write((json.dumps(frame, ensure_ascii=True, allow_nan=False) + "\n").encode())
-        await self.process.stdin.drain()
+        try:
+            await self.process.stdin.drain()
+        except BaseException as error:
+            error.written = True
+            raise
 
-    async def request(self, method, params, *, timeout=RPC_SEC):
+    async def request(self, method, params, *, timeout=RPC_SEC, delivered=None):
         self.seq += 1
         rid = self.seq
         future = asyncio.get_running_loop().create_future()
         self.pending[rid], self.methods[rid] = future, method
         try:
-            await self.send({"id": rid, "method": method, "params": params})
+            try:
+                await self.send({"id": rid, "method": method, "params": params})
+            except BaseException as error:
+                if delivered is not None and not delivered.done():
+                    delivered.set_result("unknown" if getattr(error, "written", False) else "failed")
+                raise
+            if delivered is not None and not delivered.done():
+                delivered.set_result("sent")
             if timeout is None:
                 return await future
             return await asyncio.wait_for(future, timeout)
@@ -349,7 +360,12 @@ class AcpRunner(Runner):
     """Ходы помощника ACP. Подкласс задаёт атрибуты класса и `_connect`, `_open`, `_discard`, `_history_items`;
     если он сообщает детей (`_child_of` не None), то и `_child(t, child)`."""
 
-    ENGINE: str  # имя движка в протоколе студии
+    def start(self, project, pid, chat, text, model, effort, *, agent_mode=None, additional_directories=None, **kwargs):
+        result = super().start(project, pid, chat, text, model, effort, **kwargs)
+        self._turns[chat].opencode_options = {'agent_mode': agent_mode, 'additional_directories': additional_directories}
+        return result
+
+    ENGINE: str
     LABEL: str  # имя помощника в журнале и запасной версии
     SESSION_ID: re.Pattern
     EFFORT_KEY = "effort"  # id опции усилия в `configOptions`
@@ -724,8 +740,23 @@ class AcpRunner(Runner):
                         content = [{"type": "text", "text": extra_text}] if extra_text.strip() else []
                         content += [{"type": "image", "mimeType": i["mime"], "data": i["data"]} for i in extra_images]
                         response_start = len(t.feed.text)
-                        prompt = asyncio.create_task(rpc.request("session/prompt", {"sessionId": target, "prompt": content}, timeout=None))
+                        params = {"sessionId": target, "prompt": content}
+                        delivered = asyncio.get_running_loop().create_future()
+                        options = {"delivered": delivered} if isinstance(rpc, Client) else {}
+                        prompt = asyncio.create_task(rpc.request("session/prompt", params, timeout=None, **options))
                         prompt.add_done_callback(lambda _: rpc.inbox.put_nowait(marker))
+                        if options:
+                            await asyncio.wait((prompt, delivered), return_when=asyncio.FIRST_COMPLETED)
+                            status = delivered.result() if delivered.done() else "failed"
+                            if status == "unknown":
+                                t.queue_meta[message_id]["uncertain"] = True
+                            if status != "sent":
+                                await prompt
+                                raise RpcError()
+                        else:
+                            await asyncio.sleep(0)
+                            if prompt.done():
+                                prompt.result()
                         self._queued_sent(t, message_id)
                     continue
                 if frame is None:

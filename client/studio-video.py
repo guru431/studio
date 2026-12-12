@@ -178,6 +178,7 @@ def parse_args(argv):
     p.add_argument("--timeout", type=bounded(1, 3600), default=TIMEOUT, help="таймаут одного запроса в секундах")
     p.add_argument("--url", default=URL or os.environ.get("STUDIO_GATEWAY_URL", ""), help="база API или STUDIO_GATEWAY_URL")
     p.add_argument("--token", default="", help="ключ API; можно передать в STUDIO_GATEWAY_TOKEN")
+    p.add_argument("--plan", action="store_true", help="показать план без запросов и записи файлов")
     p.add_argument("--list-models", action="store_true", help="показать каталог GET /models и выйти")
     p.add_argument("--make-local", action="store_true",
                    help=f"собрать рядом {LOCAL_NAME} с выбранным ключом из vault и выйти")
@@ -348,7 +349,10 @@ class Videos:
             warn(f"{self.label(job)}: состояние принятого задания неизвестно, квитанция не читается")
         elif (job.image.name, job.key, entry["id"]) in self.completed_jobs:
             job.restored_receipt = path
-            self.forget(job)
+            if not self.args.plan:
+                self.forget(job)
+            else:
+                say(f"{self.label(job)}: " + ("создать заново" if self.args.redo else "пропустить — уже готово"))
             if self.args.redo:
                 job.restored_receipt = None
                 return True
@@ -363,7 +367,8 @@ class Videos:
             return True
         else:
             warn(f"{self.label(job)}: истёк срок проверки задания {entry['id']}")
-            path.unlink(missing_ok=True)
+            if not self.args.plan:
+                path.unlink(missing_ok=True)
         self.failed += 1
         return False
 
@@ -400,6 +405,11 @@ class Videos:
             raise Fail(f"шлюз недоступен ({self.url}): {e}")
 
     def add_row(self, cells):
+        if self.manifest.exists() and self.manifest.stat().st_size:
+            with self.manifest.open("rb+") as previous:
+                previous.seek(-1, 2)
+                if previous.read(1) not in (b"\n", b"\r"):
+                    previous.write(b"\n")
         with open(self.manifest, "a", encoding="utf-8", newline="\n") as f:
             f.write("\t".join(SEPARATORS.sub(" ", c) for c in cells) + "\n")
 
@@ -570,7 +580,7 @@ class Videos:
             rows = LINES.split(raw[len(bom):].decode("utf-8", "replace"))
             if rows and not rows[-1]:
                 rows.pop()
-            if rows and rows[0].split("\t") in (OLD_HEADER, HEADER[:-1]):
+            if not a.plan and rows and rows[0].split("\t") in (OLD_HEADER, HEADER[:-1]):
                 # Журнал прежней версии: шапку — с новыми столбцами, строки как есть
                 part = self.folder / (MANIFEST + ".part")
                 part.write_bytes(bom + raw[len(bom):].replace(rows[0].encode(), "\t".join(HEADER).encode(), 1))
@@ -591,7 +601,7 @@ class Videos:
                         self.completed_jobs.add((c[0], c[10], c[11]))
                 else:
                     legacy.add((c[0], c[3], c[4], c[5], c[6]))
-        if not any(row.strip() for row in rows):
+        if not a.plan and not any(row.strip() for row in rows):
             # Журнала нет или в нём ни одной строки (пустой файл, один BOM) — начать с шапки
             self.manifest.write_bytes(b"")
             self.add_row(HEADER)
@@ -610,6 +620,8 @@ class Videos:
             f"вариантов {a.count}")
         todo = []
         for img in images:
+            if SEPARATORS.search(img.name):
+                raise Fail("Имя изображения содержит разделитель строк или столбцов — переименуйте файл")
             try:
                 with img.open("rb") as source_file:
                     image_bytes = source_file.read(MAX_IMAGE + 1)
@@ -659,10 +671,15 @@ class Videos:
                 job = SimpleNamespace(n=len(todo) + 1, image=img, base=base, variant=k, seed=seed,
                                       prompt=text, source=source, key=key, digest=digest, id="", detail="", sent=0.0,
                                       running=0.0, tries=0, unavailable=0, completed=False, restored_receipt=None)
-                if not a.redo and (img.name, key) in recorded and not self.receipt(job).exists():
+                pending = self.receipt(job).exists() or self.receipt(job, legacy=True).exists()
+                if not a.redo and not pending and (img.name, key) in recorded:
+                    if a.plan:
+                        say(f"{self.label(job)}: пропустить — совпал отпечаток")
                     self.skipped += 1
                     continue
-                if not a.redo and (img.name, str(a.seconds), a.quality, self.smooth, str(k)) in legacy:
+                if not a.redo and not pending and (img.name, str(a.seconds), a.quality, self.smooth, str(k)) in legacy:
+                    if a.plan:
+                        say(f"{self.label(job)}: пропустить — старая строка без отпечатка")
                     self.skipped += 1
                     legacy_skipped += 1
                     continue
@@ -681,6 +698,11 @@ class Videos:
     def run(self):
         legacy_receipts = set()
         planned = [job for job in self.plan() if self.restore(job, legacy_receipts)]
+        if self.args.plan:
+            for job in planned:
+                if not job.id:
+                    say(f"{self.label(job)}: создать — " + ("явный повтор" if self.args.redo else "нет готового варианта"))
+            return self.failed
         active = [job for job in planned if job.id]
         todo = [job for job in planned if not job.id]
         next_job, sent = 0, len(active)
@@ -776,9 +798,11 @@ class Videos:
 def run(args):
     """Прогон по папке; возвращает число не вышедших роликов."""
     token = args.token or os.environ.get("STUDIO_GATEWAY_TOKEN", "") or EMBEDDED_KEY
-    if not token:
+    if args.plan and (args.list_models or args.make_local):
+        raise Fail("--plan несовместим с --list-models и --make-local")
+    if not token and not args.plan:
         raise Fail("Нет ключа шлюза. Задайте STUDIO_GATEWAY_TOKEN, --token или соберите копию через --make-local")
-    if not re.fullmatch(r"https?://[^\s'\"\x60?#]+", args.url.rstrip("/")):
+    if not args.plan and not re.fullmatch(r"https?://[^\s'\"\x60?#]+", args.url.rstrip("/")):
         raise Fail("Укажите базу API через --url или STUDIO_GATEWAY_URL")
     if args.list_models:
         status, data = Videos(args, token, Path(".")).call("GET", "/models")
@@ -806,6 +830,8 @@ def main(argv=None):
             stream.reconfigure(errors="replace")
     args = parse_args(argv)
     try:
+        if args.plan and args.make_local:
+            raise Fail("--plan несовместим с --make-local")
         if args.make_local:
             make_local(args.vault_path, args.vault_key, args.gateway_url)
         elif run(args):

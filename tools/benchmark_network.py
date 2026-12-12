@@ -150,11 +150,10 @@ def profile_run(browser, live, aid, profile, attachment, *, loading_only=False):
             page.locator(selector).wait_for(state='attached', timeout=30000)
             row['sections'].append({'route': route, 'mounted_ms': elapsed(start),
                 'overflow': page.evaluate('document.documentElement.scrollWidth > innerWidth')})
-        goto_hash(page, 'chat')
+        goto_hash(page, 'chat?new=1')
         page.locator('#chat-input').wait_for()
         page.locator('#model-chip').wait_for()
-        page.evaluate("document.querySelector('#chat-new').click()")
-        wait(page, "location.hash==='#/chat' && !document.querySelector('#messages .msg')")
+        wait(page, "location.hash==='#/chat?new=1' && !document.querySelector('#messages .msg')")
         # Submit through the UI, including a genuine multipart attachment upload.
         page.locator('#chat-input').fill('Synthetic slow network check ' + profile['name'])
         file_input = page.locator('#attach')
@@ -214,10 +213,9 @@ def outage_run(browser, live, aid, machine):
         result['recovery'] = {'ms': elapsed(start), 'turns': machine.turns - count,
                               'draft_cleared': page.locator('#code-text').input_value() == ''}
         # A live server-side answer continues while the phone temporarily has no network.
-        goto_hash(page, 'chat')
+        goto_hash(page, 'chat?new=1')
         page.locator('#chat-input').wait_for()
-        page.evaluate("document.querySelector('#chat-new').click()")
-        wait(page, "location.hash==='#/chat' && !document.querySelector('#messages .msg')")
+        wait(page, "location.hash==='#/chat?new=1' && !document.querySelector('#messages .msg')")
         live.gw.chat_reply = ['Before outage ', 'after recovery']
         live.gw.chat_hold = True
         page.evaluate("""() => {
@@ -284,7 +282,8 @@ def offline_shell_run(browser, live):
         offline = {'title': page.title(), 'message': 'Нет связи' in page.locator('body').inner_text(),
                    'overflow': page.evaluate('document.documentElement.scrollWidth>innerWidth')}
         context.set_offline(False)
-        page.get_by_role('link', name='Повторить').click()
+        if page.locator('#retry').is_visible():
+            page.evaluate("document.getElementById('retry')?.click()")
         page.wait_for_function(READY)
         offline['recovers'] = page.locator('#rail').is_visible()
         return offline
@@ -323,11 +322,10 @@ def response_loss_run(browser, live):
     page.set_default_timeout(30000)
     result = {}
     try:
-        page.goto(live.url + '/#/chat')
+        page.goto(live.url + '/#/chat?new=1')
         page.wait_for_function(READY)
         page.locator('#chat-input').wait_for()
-        page.evaluate("document.querySelector('#chat-new').click()")
-        wait(page, "location.hash==='#/chat' && !document.querySelector('#messages .msg')")
+        wait(page, "location.hash==='#/chat?new=1' && !document.querySelector('#messages .msg')")
         page.evaluate("""() => {
             const real=window.fetch; let lost=false;
             window.fetch=async (...args) => {
@@ -423,6 +421,8 @@ def run(args):
                         print('OUTAGE ' + json.dumps(output['outage']), flush=True)
                         output['offline_shell'] = offline_shell_run(browser, live)
                         print('OFFLINE ' + json.dumps(output['offline_shell']), flush=True)
+                except Exception as error:
+                    output["error"] = type(error).__name__
                 finally:
                     browser.close()
     args.output.write_text(json.dumps(output, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')

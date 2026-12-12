@@ -36,6 +36,7 @@ class Page:
     index: "int | None" = None
     image: "bytes | None" = None
     lines: list = field(default_factory=list)
+    size: tuple[float, float] | None = None
 
 
 def flow(text: str) -> list:
@@ -159,18 +160,26 @@ def build(source: "bytes | None", pages: list) -> bytes:
             texts.append((out, _text(page.lines, (float(crop.left), float(crop.bottom), float(crop.right),
                                                   float(crop.top)), fonts), None))
             continue
-        data, w, h = _jpeg(page.image)
-        k = PHOTO_SIDE / max(w, h)
-        out = writer.add_blank_page(w * k, h * k)
+        if page.size:
+            with Image.open(io.BytesIO(page.image)) as img:
+                data, w, h = img.convert("RGB").tobytes(), img.width, img.height
+            width, height = page.size
+        else:
+            data, w, h = _jpeg(page.image)
+            scale = PHOTO_SIDE / max(w, h)
+            width, height = w * scale, h * scale
+        out = writer.add_blank_page(width, height)
         picture = DecodedStreamObject()
-        picture._data = data                         # уже JPEG: пишется как есть, с /Filter /DCTDecode
+        picture._data = data
         picture.update({NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Image"),
                         NameObject("/Width"): NumberObject(w), NameObject("/Height"): NumberObject(h),
                         NameObject("/ColorSpace"): NameObject("/DeviceRGB"),
                         NameObject("/BitsPerComponent"): NumberObject(8),
-                        NameObject("/Filter"): NameObject("/DCTDecode")})
-        draw = f"q {_num(w * k)} 0 0 {_num(h * k)} 0 0 cm /StudioPage Do Q\n"
-        texts.append((out, draw + _text(page.lines, (0, 0, w * k, h * k), fonts), writer._add_object(picture)))
+                         **({} if page.size else {NameObject("/Filter"): NameObject("/DCTDecode")})})
+        if page.size:
+            picture = picture.flate_encode()
+        draw = f"q {_num(width)} 0 0 {_num(height)} 0 0 cm /StudioPage Do Q\n"
+        texts.append((out, draw + _text(page.lines, (0, 0, width, height), fonts), writer._add_object(picture)))
     refs = [writer._add_object(DictionaryObject()) for _ in range(fonts.count())]
     fonts.write(writer, refs)
     for out, ops, picture in texts:

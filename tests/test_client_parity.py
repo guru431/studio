@@ -145,3 +145,20 @@ def test_local_copy_drift_ignores_only_the_key_and_the_address(tmp_path):
     assert local_copy_drift(script, local) == [5]
     local.write_text("\n".join(copy[:4]), encoding="utf-8")
     assert local_copy_drift(script, local) == [5]
+
+
+@pytest.mark.parametrize("runner", RUNNERS)
+def test_plan_is_read_only_for_both_clients(runner, service, images, tmp_path):
+    fake = service()
+    video_folder(tmp_path)
+    log = tmp_path / "video-manifest.tsv"
+    log.write_bytes(log.read_bytes().rstrip(b"\n"))
+    prompts = tmp_path / "prompts.txt"
+    prompts.write_text("test", encoding="utf-8")
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
+    assert "создать" in run_video(runner, fake, tmp_path, "-Plan", code=0)
+    run_batch(runner, images, "-PromptsFile", str(prompts), "-Plan", "-OutDir", str(tmp_path / "out"), code=0)
+    assert not fake.posts and not images.log and not (tmp_path / "out").exists()
+    assert before == {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
+    run_video(runner, fake, tmp_path, "-KeepCard", code=0)
+    assert len(manifest_rows(tmp_path)) == 4

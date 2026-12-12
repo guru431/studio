@@ -414,7 +414,10 @@ async def replace_losses(request: Request, aid: int, new_id: int):
     _own_pair(request.state.user.id, aid, new_id)
     now = clock.NOW()
     count = lambda sql, *args: state.DB.execute(sql, args).fetchone()[0]    # noqa: E731
-    return {"members": count("SELECT COUNT(*) FROM project_members WHERE agent_id = ?"
+    tabs = sum(count(f"SELECT coalesce(sum(json_array_length(tabs)),0) FROM {table} WHERE agent_id=? AND json_valid(tabs)", new_id)
+               for table in ("code_tabs", "code_member_tabs"))
+    return {"tabs": tabs, "marks": count("SELECT count(*) FROM code_chats WHERE agent_id=?", new_id),
+            "members": count("SELECT COUNT(*) FROM project_members WHERE agent_id = ?"
                              " AND (expires IS NULL OR expires > ?)", new_id, now),
             "mirrors": count("SELECT COUNT(*) FROM mirror_copies WHERE agent = ?", new_id),
             "shares": count("SELECT COUNT(*) FROM chat_shares WHERE agent_id = ?"

@@ -97,6 +97,7 @@ param(
     [Parameter(ParameterSetName = 'Run')][switch]$NoSmooth,
     [Parameter(ParameterSetName = 'Run')][ValidateRange(1, 20)][int]$Count = 1,
     [Parameter(ParameterSetName = 'Run')][Nullable[long]]$Seed = $null,
+    [Parameter(ParameterSetName = 'Run')][switch]$Plan,
     [Parameter(ParameterSetName = 'Run')][switch]$Redo,
     [Parameter(ParameterSetName = 'Run')][switch]$ReuseAutoPrompt,
     [Parameter(ParameterSetName = 'Run')][switch]$KeepCard,
@@ -161,12 +162,12 @@ if ($MakeLocal) {
 
 if (-not $Token) { $Token = $env:STUDIO_GATEWAY_TOKEN }
 if (-not $Token) { $Token = $EmbeddedKey }
-if (-not $Token) {
+if (-not $Token -and -not $Plan) {
     throw 'Нет ключа шлюза. Задайте STUDIO_GATEWAY_TOKEN, -Token или соберите копию через -MakeLocal'
 }
 if (-not $Url) { $Url = $env:STUDIO_GATEWAY_URL }
-if ($Url -notmatch '^https?://[^\s''"`?#]+\z') { throw 'Укажите базу API через -Url или STUDIO_GATEWAY_URL' }
-$Url = $Url.TrimEnd('/')
+if (-not $Plan -and $Url -notmatch '^https?://[^\s''"`?#]+\z') { throw 'Укажите базу API через -Url или STUDIO_GATEWAY_URL' }
+$Url = ([string]$Url).TrimEnd('/')
 function Get-CodePointCount([string]$Text) {
     return $Text.Length - [Regex]::Matches($Text, '[\uD800-\uDBFF][\uDC00-\uDFFF]').Count
 }
@@ -189,7 +190,7 @@ $handler = [Net.Http.HttpClientHandler]::new()
 $handler.AllowAutoRedirect = $false
 $Http = [Net.Http.HttpClient]::new($handler)
 $Http.Timeout = [TimeSpan]::FromSeconds($Timeout)
-$Http.DefaultRequestHeaders.Authorization = New-Object Net.Http.Headers.AuthenticationHeaderValue('Bearer', $Token)
+if (-not $Plan) { $Http.DefaultRequestHeaders.Authorization = New-Object Net.Http.Headers.AuthenticationHeaderValue('Bearer', $Token) }
 
 # Запрос к шлюзу: код ответа, тело байтами и текстом (UTF-8 — сами, без угадывания кодировки).
 # Ждём ответ кусочками по 250 мс: так Ctrl+C прерывает и долгий запрос.
@@ -294,6 +295,15 @@ function Format-Span([TimeSpan]$Span) {
 function Add-ManifestLine([string[]]$Cells) {
     # Ячейка — без табуляции и любых разделителей строк Unicode (тот же класс у Python-версии)
     $line = ($Cells | ForEach-Object { $_ -replace '[\t\n\v\f\r\x1c-\x1e\x85\u2028\u2029]+', ' ' }) -join "`t"
+    if ([IO.File]::Exists($manifest)) {
+        $stream = [IO.File]::Open($manifest, 'Open', 'ReadWrite')
+        try {
+            if ($stream.Length) {
+                $stream.Position = $stream.Length - 1
+                if ($stream.ReadByte() -notin 10, 13) { $stream.WriteByte(10) }
+            }
+        } finally { $stream.Dispose() }
+    }
     [IO.File]::AppendAllText($manifest, $line + "`r`n", $Utf8Bom)    # BOM — только в новом файле
 }
 
@@ -461,7 +471,7 @@ $legacy = @{}
 $rows = @()
 if (Test-Path -LiteralPath $manifest) {
     $rows = [IO.File]::ReadAllLines($manifest, [Text.Encoding]::UTF8)
-    if ($rows.Count -gt 0 -and ($rows[0] -ceq ($header[0..8] -join "`t") -or $rows[0] -ceq ($header[0..10] -join "`t"))) {
+    if (-not $Plan -and $rows.Count -gt 0 -and ($rows[0] -ceq ($header[0..8] -join "`t") -or $rows[0] -ceq ($header[0..10] -join "`t"))) {
         # Журнал прежней версии (без модели и отпечатка): шапку — с новыми столбцами, строки как есть
         $rows[0] = $header -join "`t"
         [IO.File]::WriteAllLines("$manifest.part", $rows, $Utf8Bom)
@@ -477,7 +487,7 @@ if (Test-Path -LiteralPath $manifest) {
         else { $legacy[(@($c[0], $c[3], $c[4], $c[5], $c[6]) -join "`t")] = $true }
     }
 }
-if (-not @($rows | Where-Object { $_.Trim() }).Count) {
+if (-not $Plan -and -not @($rows | Where-Object { $_.Trim() }).Count) {
     # Журнала нет или в нём ни одной строки (пустой файл, один BOM) — начать с шапки
     [IO.File]::WriteAllText($manifest, '')
     Add-ManifestLine $header
@@ -509,6 +519,7 @@ $todo = New-Object Collections.ArrayList
 $smoothLabel = if ($NoSmooth) { 'без дорисовки' } else { 'с дорисовкой' }
 Write-Host "Папка $Folder`: картинок $($images.Count); $Seconds с, $Quality, $smoothLabel, вариантов $Count"
 foreach ($img in $images) {
+    if ($img.Name -match '[\t\n\v\f\r\x1c-\x1e\x85\u2028\u2029]') { throw 'Переименуйте файл с разделителем строк или столбцов' }
     if ($img.Length -gt $MaxImage) {
         Write-Warning "$($img.Name): больше 20 МБ — пропущена"
         $failed += $Count
@@ -560,12 +571,15 @@ foreach ($img in $images) {
                                 Seed = $seedValue; Prompt = $text; Source = $source; Key = $key; Digest = $digest
                                 Id = ''; Detail = ''; Sent = $null; Running = $null; Tries = 0
                                 Unavailable = 0; Completed = $false; RestoredReceipt = '' }
-        if (-not $Redo -and $recorded.Contains("$($img.Name)`t$key") -and -not (Test-Path -LiteralPath (Get-Receipt $job))) {
+        $hasReceipt = (Test-Path -LiteralPath (Get-Receipt $job)) -or (Test-Path -LiteralPath (Get-Receipt $job -Legacy))
+        if (-not $Redo -and -not $hasReceipt -and $recorded.Contains("$($img.Name)`t$key")) {
+            if ($Plan) { Write-Host "$(Get-Label $job): пропустить — совпал отпечаток" }
             $skipped++
             continue
         }
-        if (-not $Redo -and $legacy.ContainsKey((@($img.Name, "$Seconds", $Quality, $smoothText, "$k") -join "`t"))) {
+        if (-not $Redo -and -not $hasReceipt -and $legacy.ContainsKey((@($img.Name, "$Seconds", $Quality, $smoothText, "$k") -join "`t"))) {
             $skipped++
+            if ($Plan) { Write-Host "$(Get-Label $job): пропустить — старая строка без отпечатка" }
             $legacySkipped++
             continue
         }
@@ -595,6 +609,7 @@ function Save-Receipt($Job) {
 }
 
 function Remove-Receipt($Job) {
+    if ($Plan) { return }
     try {
         $path = if ($Job.RestoredReceipt) { $Job.RestoredReceipt } else { Get-Receipt $Job }
         [IO.File]::Delete($path)
@@ -626,7 +641,7 @@ foreach ($job in $todo) {
         if ($Redo) {
             $job.RestoredReceipt = ''
             [void]$pending.Add($job)
-        } else { $skipped++ }
+        } else { $skipped++; if ($Plan) { Write-Host "$(Get-Label $job): пропустить — уже готово" } }
         continue
     } elseif ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $entry.created -lt 86400) {
         $job.Id = $entry.id
@@ -641,6 +656,11 @@ foreach ($job in $todo) {
         Remove-Receipt $job
     }
     $failed++
+}
+if ($Plan) {
+    foreach ($job in $pending) { Write-Host "$(Get-Label $job): создать — новый вариант или явный повтор" }
+    if ($failed) { exit 3 }
+    return
 }
 $planned = $todo
 $todo = $pending

@@ -57,6 +57,9 @@ def tr(text: str, *args) -> str:
 
 
 EN = {
+    "В очереди {0}, на паузе {1}, не восстановлено {2}. Вернитесь в чат перед выходом.": "Queued {0}, paused {1}, not recovered {2}. Return to chat before exiting.",
+    "Архив не прошёл проверку: {0}": "Archive verification failed: {0}",
+    "проверить перенос без записи": "preview transfer without writing",
     "Программы": "Programs",
     "Программа": "Program",
     "Источник": "Source",

@@ -309,7 +309,8 @@ def attachment_text(scan_id: str, marks: bool = True) -> str:
 
 def _attachment(attachment_id: "str | None", text: str) -> None:
     if attachment_id is not None:
-        state.DB.execute("UPDATE attachments SET text = ?, chars = ? WHERE id = ?", (text, len(text), attachment_id))
+        state.DB.execute("UPDATE attachments SET text = ?, chars = ? WHERE id = ? AND (message_id IS NULL OR text IS NULL)",
+                         (text, len(text), attachment_id))
 
 
 # ---- скан в чате (chat.py) и в переводе (translate.py) ---------------------------
@@ -454,7 +455,8 @@ def retry(user_id: int, scan_id: str, page: "int | None" = None) -> None:
         state.DB.execute("UPDATE scans SET state = 'queued', detail = ?, finished = NULL, done_pages = done_pages - ?,"
                          " layer_prior = NULL WHERE id = ?", (QUEUED, counted, scan_id))
         if row["attachment_id"] is not None:
-            state.DB.execute("UPDATE attachments SET text = NULL, chars = 0 WHERE id = ?", (row["attachment_id"],))
+            state.DB.execute("UPDATE attachments SET text = NULL, chars = 0 WHERE id = ?"
+                             " AND (message_id IS NULL OR ? != 'done')", (row["attachment_id"], row["state"]))
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")
@@ -693,8 +695,15 @@ async def _mcp_page(job: Job, png: bytes) -> str:
     except HTTPException as exc:
         raise PageFailed(exc.detail.get("message", "сбой MCP") if isinstance(exc.detail, dict) else "сбой MCP") from None
     data = result.get("structuredContent")
-    text = mcp_sections.result_text(data) if isinstance(data, dict) else mcp_sections.first_text(result, PAGE_TEXT_MAX)
-    return documents.nfc(mcp_sections.clean_text(text.strip(), PAGE_TEXT_MAX))
+    text = mcp_sections.result_text(data, limit=PAGE_TEXT_MAX + 1).strip() if isinstance(data, dict) else ""
+    if not text:
+        text = "\n".join(b["text"] for b in mcp_sections.blocks(result)
+                         if b.get("type") == "text" and isinstance(b.get("text"), str)).strip()
+    if not text:
+        raise PageFailed(EMPTY)
+    if len(text) > PAGE_TEXT_MAX:
+        raise PageFailed("ответ модели обрезан — страница слишком плотная")
+    return documents.nfc(mcp_sections.clean_text(text, PAGE_TEXT_MAX))
 
 
 async def _checked_page(job: Job, png: bytes, retries: int) -> tuple[str | None, str | None, int]:
@@ -1155,7 +1164,7 @@ def _inspect(files: list[tuple[str, bytes]], first: "int | None" = None,
             if total > ocr_render.PAGES_MAX:
                 raise _Range(TOO_MANY_PAGES, total)
             return range(1, total + 1), []
-        first, last = first or 1, last or total
+        first, last = 1 if first is None else first, total if last is None else last
         if not 1 <= first <= last <= total or last - first + 1 > ocr_render.PAGES_MAX:
             raise _Range(BAD_RANGE.format(total), total)
         return range(first, last + 1), []
@@ -1177,14 +1186,23 @@ async def _drop(user_id: int, media_ids: list[str]) -> None:
 
 def _int_header(request: Request, key: str) -> "int | None":
     value = request.headers.get(key, "").strip()
-    return int(value) if value.isdigit() else None
+    if key.endswith("-page") and key in request.headers and not (value.isascii() and value.isdigit() and len(value) <= 9):
+        raise HTTPException(422, {"code": "pages", "message": "Проверьте номера и диапазоны страниц PDF"})
+    return int(value) if value.isascii() and value.isdigit() and len(value) <= 18 else None
+
+
+def model_header(request):
+    from urllib.parse import unquote
+    if "x-studio-model-encoded" in request.headers:
+        return unquote(request.headers["x-studio-model-encoded"])
+    return request.headers.get("x-studio-model")
 
 
 @router.post("", status_code=202)
 async def upload(request: Request):
     uid = request.state.user.id
     conn, model, mcp_source = _source(uid, mcp_sections.media_source_header(request),
-                                      _int_header(request, "x-studio-connection"), request.headers.get("x-studio-model"))
+                                      _int_header(request, "x-studio-connection"), model_header(request))
     try:
         files = await documents.read_uploads(request, ocr_render.PAGES_MAX)
         numbers, formats = await asyncio.to_thread(_inspect, files, _int_header(request, "x-studio-first-page"),

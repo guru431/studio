@@ -432,7 +432,7 @@ ROUTES = {
         ("POST", "/api/admin/knowledge/bases/{kb_id}/documents"),
         ("POST", "/api/admin/knowledge/bases/{kb_id}/documents/{doc_id}/retry"),
         ("DELETE", "/api/admin/knowledge/bases/{kb_id}/documents/{doc_id}"),
-        ("DELETE", "/api/history"), ("PATCH", "/api/me"), ("DELETE", "/api/me/exa-key"), ("PUT", "/api/me/exa-key"),
+        ("GET", "/api/history"), ("DELETE", "/api/history"), ("PATCH", "/api/me"), ("DELETE", "/api/me/exa-key"), ("PUT", "/api/me/exa-key"),
         ("GET", "/api/me/yandex-disk"), ("PUT", "/api/me/yandex-disk"), ("DELETE", "/api/me/yandex-disk"),
         ("POST", "/api/me/export"), ("GET", "/api/me/export/{token}"), ("GET", "/api/me/export/{token}/check"),
         ("DELETE", "/api/me/ntfy"),

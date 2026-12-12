@@ -22,6 +22,7 @@ import cleaner_client
 import cleaner_route
 import db
 import history
+import media_workbench
 import lock_policy
 import media
 import my_files
@@ -289,6 +290,22 @@ async def move_failed(body: FailedSections, request: Request):
     if any(section not in trash.FAILED_SECTIONS for section in body.sections):
         raise HTTPException(422, {"code": "sections", "message": "разделы — " + ", ".join(trash.FAILED_SECTIONS)})
     return {"moved": trash.move_failed(request.state.user.id, body.sections)}
+
+
+@router.get("/history")
+async def history_preview(request: Request):
+    uid = request.state.user.id
+    def count(query):
+        return state.DB.execute("SELECT COUNT(*) FROM " + query, (uid,)).fetchone()[0]
+
+    jobs = await media_workbench.list_jobs(request)
+    return {"projects": count("chat_projects WHERE inbox=0 AND user_id=?"),
+            "access": count("chat_project_members m JOIN chat_projects p ON p.id=m.project_id WHERE p.user_id=?"),
+            "files": count("media WHERE user_id=?"),
+            "moved": count("chat_project_files f JOIN chat_projects p ON p.id=f.project_id WHERE p.user_id=?"
+                           " AND p.user_id!=f.user_id AND f.media_id IS NOT NULL AND p.inbox=0"),
+            "jobs": len(jobs["items"]), "agents": count("agents WHERE user_id=?"),
+            "external": count("cleaner_deletions WHERE user_id=?")}
 
 
 @router.delete("/history")

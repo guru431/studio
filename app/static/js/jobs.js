@@ -42,6 +42,7 @@ const NOTIFY_KEY = 'studio-notify';
 const BADGE = 'studio-badge';    // кэш числа значка — то же имя в sw.js
 /** Слова уведомления раздела: готово, не получилось. Без промпта, текста и имён — их видно на запертом экране. */
 const NOTICES = {
+  media: [tr("обработка завершена"), tr("обработка не удалась")],
   photo: [tr("картинка готова"), tr("картинка не получилась")],
   video: [tr("ролик готов"), tr("ролик не получился")],
   transcribe: [tr("расшифровка готова"), tr("расшифровка не получилась")],
@@ -54,9 +55,9 @@ const NOTICES = {
 };
 /** Адрес записи из ответа или от service worker (и строки «Поиска»): иное не открывается. Push Claude Code
  * (bridge.py) ведёт в чат: code/<agent_id>/<pid>/<chat>; описание и перевод промпта — раздел «Фото» без id. */
-export const HREF = /^(?:(?:photo|video|transcribe|ocr|translate|speech)\?id=[\w-]+|photo|chat\/[\w-]+|code\/\d+\/[0-9a-f]{16}\/[0-9a-f-]{36})$/;
+export const HREF = /^(?:(?:photo|video|transcribe|ocr|translate|speech)\?id=[\w-]+|media\/(?:download|edit)\?id=[0-9a-f]{32}|photo|chat\/[\w-]+|code\/\d+\/[0-9a-f]{16}\/[0-9a-f-]{36})$/;
 /** Адрес отмены из ответа (jobs.py CANCEL): иное не отправляется. */
-const CANCEL = /^\/api\/(?:(?:images|videos|transcripts|ocr|translate|speeches|speeches\/chats)\/[\w-]+\/cancel|chats\/[\w-]+\/stop)$/;
+const CANCEL = /^\/api\/(?:(?:images|videos|transcripts|ocr|translate|speeches|speeches\/chats)\/[\w-]+\/cancel|media-workbench\/jobs\/[0-9a-f]{32}|chats\/[\w-]+\/stop)$/;
 let badge = null;
 let count;
 let dot;
@@ -123,7 +124,7 @@ function detailText(item) {
   if (item.section === 'code') return [ENGINE_NAMES[item.engine], codeActivityLabel(item)].filter(Boolean).join(' · ');
   const when = item.finished === null
     ? [withCard(message(item.detail), item.card), item.progress ? `${item.progress}%` : '', clock(serverNow() - item.started)]
-    : [message(item.detail), timeOnly(item.finished)];
+    : [message(item.detail), timeOnly(item.finished), item.expires ? tr("До {0}", new Date(item.expires * 1000).toLocaleString()) : ""];
   return when.filter(Boolean).join(' · ');
 }
 
@@ -144,7 +145,7 @@ function cancelButton(item) {
   stop.addEventListener('click', async () => {
     stop.disabled = true;
     try {
-      await api('POST', item.cancel);
+      await api(item.section === 'media' ? 'DELETE' : 'POST', item.cancel);
     } catch (err) {
       const detail = stop.closest('.jobs-row')?.querySelector('.jobs-detail');
       if (detail) {

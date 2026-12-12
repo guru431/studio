@@ -470,9 +470,9 @@ def test_replace_window_counts_what_goes_with_the_new_computer(studio):
                          " x'00', 'h', '', 0, ?)", (f"s{n}", uid, new, f"chat{n}", f"t{n}", expires))
     signin(studio, "owner")
     url = f"/api/agents/{old}/replace"
-    assert studio.c.get(url, params={"new_id": new}).json() == {"members": 2, "mirrors": 1, "shares": 1}
+    assert studio.c.get(url, params={"new_id": new}).json() == {"members": 2, "mirrors": 1, "shares": 1, "tabs": 0, "marks": 0}
     assert studio.c.get(f"/api/agents/{new}/replace", params={"new_id": old}).json() == {
-        "members": 1, "mirrors": 0, "shares": 0}
+        "members": 1, "mirrors": 0, "shares": 0, "tabs": 0, "marks": 0}
     assert studio.c.get(url, params={"new_id": old}).status_code == 422
     assert studio.c.get(url, params={"new_id": 999}).status_code == 404
 

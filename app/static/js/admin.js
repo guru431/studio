@@ -1101,6 +1101,11 @@ function serviceStatusBlock() {
   const check = info => !info ? tr("проверки ещё не было") :
     `${info.skipped ? tr("Пропущена") : info.ok ? tr("Успешно") : tr("Ошибка")} — ${momentText(info.at)}`;
 
+  function fileCheck(files) {
+    const state = { skipped: tr("Пропущена"), partial: tr("Неполная проверка"), down: tr("недоступно") };
+    return [state[files.state], tr("Проверено {0} из {1}, отсутствует {2}, не совпадает {3}",
+      files.checked, files.total, files.missing, files.mismatched)].filter(Boolean).join(' · ');
+  }
   async function load() {
     refresh.disabled = true;
     note.textContent = '';
@@ -1109,6 +1114,9 @@ function serviceStatusBlock() {
       list.replaceChildren(...row(tr("Шара"), availability(status.share === 'ok')),
         ...row(tr("Обработчик медиа"), availability(status.media_worker)),
         ...row(tr("Проверка копии"), check(status.backup_check)),
+        ...(!status.backup_check?.files ? [] : [
+          ...row(tr("База"), status.backup_check.skipped ? tr("Пропущена") : availability(status.backup_check.database_ok)),
+          ...row(tr("Файлы"), fileCheck(status.backup_check.files))]),
         ...row(tr("Репетиция восстановления"), check(status.rehearsal)),
         ...row(tr("Удаление файлов"), queueText(status.media_pending)[0]),
         ...row(tr("Очередь удаления Cleaner"), status.cleaner_pending.oldest === null ? '0' :

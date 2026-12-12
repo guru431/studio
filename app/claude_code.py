@@ -1457,7 +1457,11 @@ class _Watch(StreamingResponse):
 def _unsent(items, user_id):
     if not isinstance(items, list):
         return []
-    return [{"id": item["id"], "text": item["text"]} for item in items[:200]
+    return [{"id": item["id"], "text": item["text"],
+             **({"input_text": item["input_text"], "version": item["version"]}
+                if type(item.get("version")) is int and isinstance(item.get("input_text"), str)
+                and not bridge.SURROGATE.search(item["input_text"]) else {}),
+             **({"uncertain": True} if item.get("uncertain") is True else {})} for item in items[:200]
             if isinstance(item, dict) and item.get("actor", user_id) == user_id
             and isinstance(item.get("id"), str) and re.fullmatch(r"[0-9a-f]{16}", item["id"])
             and isinstance(item.get("text"), str) and not bridge.SURROGATE.search(item["text"])]
@@ -1617,6 +1621,7 @@ class QueuePause(BaseModel):
 
 class UnsentAck(BaseModel):
     items: list[str] = Field(min_length=1, max_length=200)
+    versions: dict[str, int] = Field(default_factory=dict, max_length=200)
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/queue/recovered", status_code=204)
@@ -1628,7 +1633,8 @@ async def unsent_ack(aid: int, pid: str, chat: str, body: UnsentAck, request: Re
         raise _refuse(422, "invalid", BAD_BODY)
     link = bridge.LINKS.get(aid)
     if link and link.hello.get("unsent_recovery"):
-        await ask(request, aid, "unsent_ack", project=pid, chat=chat, items=body.items, passive=True)
+        await ask(request, aid, "unsent_ack", project=pid, chat=chat, items=body.items, passive=True,
+                  **({"versions": body.versions} if body.versions else {}))
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/queue/pause")

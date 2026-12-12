@@ -115,8 +115,12 @@ function downloadForm(form) {
     updateQueue();
     url.focus();
   }, 'btn-sm');
-  const queueGroup = el('div', { class: 'media-queue' }, queue, line(remove, clear));
+  const total = el('span', { class: 'muted small' });
+  url.addEventListener('input', () => url.setCustomValidity(''));
+  const queueGroup = el('div', { class: 'media-queue' }, queue, line(remove, clear, total));
   function updateQueue() {
+    url.setCustomValidity('');
+    total.textContent = queue.length + ' / 30';
     queueGroup.hidden = !queue.length;
     empty.hidden = !queueGroup.hidden;
     queue.size = Math.max(2, Math.min(4, queue.length));
@@ -125,12 +129,19 @@ function downloadForm(form) {
   queue.onchange = updateQueue;
   function add() {
     const value = url.value.trim();
-    if (!value || !url.reportValidity()) return;
-    if (!Array.from(queue.options).some((item) => item.value === value) && queue.length < 30)
-      queue.append(el('option', { value }, value));
+    url.setCustomValidity('');
+    if (!value || !url.reportValidity()) return false;
+    const duplicate = Array.from(queue.options).some(item => item.value === value);
+    if (duplicate || queue.length >= 30) {
+      url.setCustomValidity(duplicate ? tr("Ссылка уже в очереди") : tr("В очереди уже 30 ссылок"));
+      url.reportValidity();
+      return false;
+    }
+    queue.append(el('option', { value }, value));
     updateQueue();
     url.value = '';
     url.focus();
+    return true;
   }
   url.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') { event.preventDefault(); add(); }
@@ -203,7 +214,7 @@ function downloadForm(form) {
       if (action === 'range' || action === 'download') focusDesktop(url);
     },
     read() {
-      if (url.value.trim()) add();
+      if (url.value.trim() && !add()) throw new Error(url.validationMessage);
       const urls = Array.from(queue.options, (item) => item.value);
       if (!urls.length) throw new Error(tr("Добавьте ссылку на видео или плейлист"));
       const { destination, proxy_host, proxy_port, proxy_user, proxy_password, ...options } = fields.read();
@@ -352,6 +363,7 @@ function editForm(form) {
     },
     apply({ destination, edit }) {
       f.apply({ destination, ...edit });
+      by('destination').dispatchEvent(new Event('input'));
       syncModes();
     },
     read() {
@@ -482,11 +494,12 @@ function tabPanel(kind, signal) {
   startButton.prepend(icon(download ? 'save' : 'play'));
   const stopButton = button(tr("Остановить"), async () => {
     if (!selected) return;
+    const id = selected, controller = upload;
     try {
-      await request('DELETE', `/jobs/${selected}`);
-      upload?.abort();
-      void refresh();
-    } catch (error) { failure(error); }
+      await request('DELETE', `/jobs/${id}`);
+      controller?.abort();
+      if (selected === id) void refresh();
+    } catch (error) { if (selected === id) failure(error); }
   });
   const doctor = button(tr("Проверить окружение"), () => start({ kind: `doctor-${kind}` }, []));
   const updates = button(tr("Проверить обновления"), async () => {
@@ -522,6 +535,10 @@ function tabPanel(kind, signal) {
   }
   function paint(job) {
     currentState = job.state;
+    const option = Array.from(recent.options).find(o => o.value === job.id);
+    if (option) option.textContent = Number.isFinite(job.created)
+      ? [time.format(job.created * 1000), job.destination, title(job.state)].filter(Boolean).join(' · ')
+      : [...option.textContent.split(' · ').slice(0, -1), title(job.state)].join(' · ');
     showMessage(({
       timeout: tr("Истекло время выполнения"), size: tr("Превышен предел размера результатов"),
       restart: tr("Сервер перезапустился во время обработки"),
@@ -546,22 +563,50 @@ function tabPanel(kind, signal) {
       if (atEnd) log.scrollTop = log.scrollHeight;
     }
     if (!ACTIVE.has(job.state)) {
-      results.replaceChildren(...(job.files || []).map((name, index) => {
-        const send = job.state === 'done' ? button(tr("Добавить в чат или проект"), () => sendResult(job, index), 'btn-sm') : null;
-        const handoff = job.state === 'done' && job.transcribable?.includes(index) ? button(tr("В «Звук»"), async () => {
-          handoff.disabled = true;
-          try {
-            const item = await request('POST', `/jobs/${job.id}/result/${index}/transcribe`);
-            if (!signal.aborted && selected === job.id) location.hash = `#/transcribe?id=${item.id}`;
-          } catch (error) {
-            if (!signal.aborted && selected === job.id) showMessage(words(error), 'failed');
-          } finally { handoff.disabled = false; }
-        }, 'btn-sm') : null;
-        return el('li', {}, el('a', { href: `${BASE}/jobs/${job.id}/result?file=${index}`, download: '' },
-          icon('save'), name), handoff, send);
-      }));
-      archive.hidden = !job.archive;
-      archive.href = `${BASE}/jobs/${job.id}/result`;
+      const filter = el('input', { type: 'checkbox' });
+      const count = el('span', { class: 'small muted' });
+      const more = button(tr("Показать ещё"), async () => {
+        more.disabled = true;
+        try {
+          const next = await request('GET', `/jobs/${job.id}?offset=${shown}`);
+          if (selected === job.id && more.isConnected) append(next);
+        } catch (err) { failure(err); }
+        finally { more.disabled = false; }
+      }, 'btn-sm');
+      let shown = 0;
+      results.replaceChildren(el('li', {}, pair(tr("Только этот запуск"), filter), count), el('li', {}, more));
+      const apply = () => {
+        for (const row of results.querySelectorAll('[data-inherited]')) row.hidden = filter.checked;
+        archive.href = `${BASE}/jobs/${job.id}/result` + (filter.checked ? '?changed=true' : '');
+        archive.hidden = !job.archive || (filter.checked && more.hidden && !results.querySelector('li:not([hidden]) a'));
+      };
+      filter.onchange = apply;
+      function append(page) {
+        const labels = { new: tr("Новый"), changed: tr("Изменён"), inherited: tr("Из прежнего запуска") };
+        const rows = (page.files || []).map((name, i) => {
+          const index = shown + i;
+          const change = page.changes?.[i];
+          const send = job.state === 'done' ? button(tr("Добавить в чат или проект"), () => sendResult(job, index), 'btn-sm') : null;
+          const handoff = job.state === 'done' && page.transcribable?.includes(index) ? button(tr("В «Звук»"), async () => {
+            handoff.disabled = true;
+            try {
+              const item = await request('POST', `/jobs/${job.id}/result/${index}/transcribe`);
+              if (!signal.aborted && selected === job.id) location.hash = `#/transcribe?id=${item.id}`;
+            } catch (error) {
+              if (!signal.aborted && selected === job.id) showMessage(words(error), 'failed');
+            } finally { handoff.disabled = false; }
+          }, 'btn-sm') : null;
+          return el('li', change === 'inherited' ? { 'data-inherited': '1' } : {},
+            el('a', { href: `${BASE}/jobs/${job.id}/result?file=${index}`, download: '' },
+              icon('save'), name), labels[change] || '', handoff, send);
+        });
+        more.parentElement.before(...rows);
+        shown += rows.length;
+        count.textContent = tr("{0} из {1}", shown, job.file_count ?? shown);
+        more.hidden = more.parentElement.hidden = shown >= (job.file_count ?? shown) || !rows.length;
+        apply();
+      }
+      append(job);
     }
     controls();
   }
@@ -571,12 +616,17 @@ function tabPanel(kind, signal) {
     const target = el('select', { disabled: true });
     const save = button(tr("Добавить"), async () => {
       const option = target.selectedOptions[0];
+      if (save.disabled) return;
       if (!option) return;
       save.disabled = target.disabled = true;
       try {
-        await request('POST', `/jobs/${job.id}/result/${index}/send`, { id: option.value, kind: option.dataset.kind });
+        const saved = await request('POST', `/jobs/${job.id}/result/${index}/send`, { id: option.value, kind: option.dataset.kind });
         dialog.close();
-        if (!signal.aborted && selected === job.id) showMessage(tr("Файл добавлен"), 'done');
+        if (!signal.aborted && selected === job.id) {
+          showMessage(tr("Файл добавлен") + ' · ' + (saved.name || '') + ' · ' + option.textContent, 'done');
+          const route = option.dataset.kind === 'project' ? '?history=1&p=' + option.value + '&' : '/' + option.value + '?';
+          if (saved.media_id) message.append(' ', el('a', { href: '#/chat' + route + 'file=' + saved.media_id }, tr("Открыть файл")));
+        }
       } catch (error) {
         note.textContent = words(error);
       } finally {
@@ -593,11 +643,25 @@ function tabPanel(kind, signal) {
         [tr("Проекты"), 'project', projects.items.filter((item) => !item.inbox && item.role !== 'viewer')],
         [tr("Чаты"), 'chat', chats.items.filter((item) => !item.readonly)],
       ];
-      target.replaceChildren(...groups.filter(([, , items]) => items.length).map(([label, kind, items]) =>
-        el('optgroup', { label }, ...items.map((item) => el('option', { value: item.id, 'data-kind': kind },
-          item.name || item.title || tr("Без названия"))))));
+      const labelFor = (item, kind) => {
+        const project = kind === 'project' ? item : projects.items.find(p => p.id === item.project_id);
+        const role = project?.role === 'editor' ? tr("Редактор") : project?.member_count ? tr("Общий проект") : tr("Личный");
+        return [item.name || item.title || tr("Без названия"), kind === 'chat' && project?.name, role].filter(Boolean).join(' · ');
+      };
+      let ambiguous = false;
+      target.replaceChildren(...groups.filter(([, , items]) => items.length).map(([label, kind, items]) => {
+        const names = items.map(i => i.name || i.title || '');
+        return el('optgroup', { label }, ...items.map((item, i) => {
+          const same = names.indexOf(names[i]) !== names.lastIndexOf(names[i]);
+          ambiguous ||= same;
+          return el('option', { value: item.id, 'data-kind': kind }, labelFor(item, kind) + (same ? ' · ' + item.id.slice(-8) : ''));
+        }));
+      }));
       note.textContent = target.options.length ? '' : tr("Создайте чат или проект, чтобы добавить файл");
-      target.disabled = save.disabled = !target.options.length;
+      target.disabled = !target.options.length;
+      if (ambiguous) target.selectedIndex = -1;
+      save.disabled = target.selectedIndex < 0;
+      target.onchange = () => { save.disabled = target.selectedIndex < 0; };
     } catch (error) {
       note.textContent = words(error);
     }
@@ -658,14 +722,32 @@ function tabPanel(kind, signal) {
           headers: { 'x-studio-filename': encodeURIComponent(file.webkitRelativePath || file.name) } });
         progress.value = (index + 1) * 100 / inputs.length;
       }
-      staged = null; // A lost response to start can belong to a running job.
       const active = await request('POST', `/jobs/${job.id}/start`, undefined, { signal: uploading });
+      staged = null;
       paint(active);
       void history().catch(failure);
       void refresh();
     } catch (error) {
       failure(error);
-      if (staged) await request('DELETE', `/jobs/${staged}`).catch(() => {});
+      if (staged) {
+        const id = staged;
+        const cleanup = { signal: undefined, keepalive: true };
+        await request('DELETE', `/jobs/${id}?uploading_only=true`, undefined, cleanup).catch(() => {});
+        if (!signal.aborted && selected === id) {
+          const state = await request('GET', `/jobs/${id}`).catch(() => null);
+          if (state && selected === id && state.state !== 'uploading') {
+            paint(state);
+            if (ACTIVE.has(state.state)) void refresh();
+            else if (error.name !== 'AbortError') failure(error);
+            void history().catch(failure);
+            return;
+          }
+          if (!state && !error.status) {
+            poll = setTimeout(refresh, 1500);
+            return;
+          }
+        }
+      }
       if (currentState === 'uploading') {
         currentState = '';
         clearTimeout(poll);
@@ -682,7 +764,7 @@ function tabPanel(kind, signal) {
     formError.textContent = '';
     try {
       const { body, inputs } = fields.read();
-      if (form.reportValidity()) void start(body, inputs);
+      if (form.reportValidity()) void start(fresh.checked && body.destination ? { ...body, fresh: true } : body, inputs);
     } catch (error) {
       formError.textContent = words(error);
     }
@@ -697,7 +779,27 @@ function tabPanel(kind, signal) {
     const group = target.closest('details');
     if (group) group.open = true;
   }, true);
-  form.append(el('div', { class: 'media-form-footer' }, line(startButton, stopButton), formError));
+  const fresh = el('input', { type: 'checkbox' });
+  const capacity = el('span', { class: 'small muted', role: 'status' });
+  const destination = form.elements.namedItem('destination');
+  let budgetVersion = 0, budgetTimer;
+  function estimate() {
+    const mine = ++budgetVersion;
+    clearTimeout(budgetTimer);
+    capacity.textContent = '';
+    if (!ready || !destination?.value.trim() || fresh.checked || signal.aborted) return;
+    budgetTimer = setTimeout(async () => {
+      try {
+        const n = await request('POST', '/budget', { kind, destination: destination.value.trim() });
+        if (mine === budgetVersion) capacity.textContent = (n.found ? '' : tr("Прежнего снимка нет или срок истёк") + ' · ')
+          + tr("Файлов {0}, занято {1} МиБ, осталось {2} МиБ", n.count, (n.size / 1048576).toFixed(1), Math.floor(n.free / 1048576));
+      } catch (err) { if (mine === budgetVersion) capacity.textContent = words(err); }
+    }, 300);
+  }
+  destination?.addEventListener('input', estimate);
+  fresh.onchange = estimate;
+  form.append(el('div', { class: 'media-form-footer' }, line(pair(tr("Начать с пустой папки"), fresh), capacity),
+    line(startButton, stopButton), formError));
   const jobsTitle = `media-${kind}-jobs-title`;
   const activity = el('section', { class: 'media-card media-activity', 'aria-labelledby': jobsTitle },
     el('h2', { class: 'media-card-title', id: jobsTitle }, icon('jobs'), tr("Задания")),
@@ -708,10 +810,11 @@ function tabPanel(kind, signal) {
   const panel = el('section', { id: `media-${kind}`, role: 'tabpanel', 'aria-labelledby': `media-tab-${kind}`,
     class: 'media-layout' }, form, activity);
   controls();
-  signal.addEventListener('abort', () => clearTimeout(poll), { once: true });
+  signal.addEventListener('abort', () => { clearTimeout(poll); clearTimeout(budgetTimer); }, { once: true });
   return {
     panel,
     shortcut: fields.shortcut,
+    openJob(id) { if (id && id !== selected && !busy) { reset(id); recent.value = id; void refresh(); } },
     async load() {
       try {
         const config = await request('GET', '');
@@ -720,6 +823,7 @@ function tabPanel(kind, signal) {
         const tool = download ? 'yt-dlp' : 'ffmpeg';
         version.textContent = config.versions?.[tool] ? `${tool} · ${config.versions[tool]}` : tool;
         fields.enable(config);
+        estimate();
         if (!ready) showMessage(tr("Обработчик медиа на сервере недоступен"), 'failed');
         controls();
         await Promise.all([history(), presets?.load()]);
@@ -769,7 +873,10 @@ export function update(ctx) {
     entry.panel.hidden = !active;
     entry.tab.tabIndex = active ? 0 : -1;
     entry.tab.setAttribute('aria-selected', String(active));
-    if (active) entry.shortcut?.(ctx.query.get('action'));
+    if (active) {
+      entry.shortcut?.(ctx.query.get('action'));
+      entry.openJob?.(ctx.query.get('id'));
+    }
     if (active && !entry.loaded) {
       entry.loaded = true;
       void entry.load();

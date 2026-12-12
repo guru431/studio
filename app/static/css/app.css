@@ -2580,7 +2580,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .project-conversation { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .project-conversation .messages { width: calc(100% - 2 * var(--composer-inset)); max-width: var(--composer-max);
   align-self: center; scrollbar-width: auto; scrollbar-color: var(--text-2) var(--surface-1); scrollbar-gutter: stable; }
-.project-conversation .chat-history > .code-message-nav { padding-inline-end: var(--space-7); }
+.project-conversation .chat-history > .code-message-nav { padding-inline-end: 0; }
 @media (width > 760px) {
   .project-workspace > .code-panel { height: auto; align-self: stretch; }
 }
@@ -3447,3 +3447,87 @@ button.manual-cleaner-mark { cursor: pointer; }
   :is(.manual-cleaner-cell, .manual-cleaner-editors) .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
   .manual-cleaner-editors select { text-overflow: ellipsis; }
 }
+
+/* Narrow composers and independent touch targets. */
+#composer .model-wrap { flex: 1 1 7rem; min-width: min(100%, 6rem); max-width: 100%; }
+#composer .model-chip { max-width: 100%; }
+.composer-opts .pick:has(:is(#section-mcp-tool-pick, #section-photo-operation-pick)),
+.composer-opts :is(#section-mcp-tool-pick, #section-photo-operation-pick) { flex-basis: 9rem; min-width: min(100%, 8rem); }
+.source-actions, .response-settings, .quick-filter { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
+.quick-filter > * { flex: 1 1 10rem; min-width: 0; }
+#mobile-section-links small { display: block; }
+.menu-accent { display: inline-block; width: 1em; height: 1em; border-radius: 50%; background: var(--accent); margin-right: .6em; }
+#menu-logout { color: var(--danger); }
+.workspace-sample.phone .theme-sample { max-width: 320px; margin-inline: auto; }
+.workspace-sample .theme-sample { margin-block: 1rem; overflow-wrap: anywhere; }
+.workspace-sample textarea { outline: 2px solid var(--accent); outline-offset: 2px; }
+:root[data-border="more"] { --line: var(--text-2); --field-border: var(--text-2); }
+:root[data-border="more"] :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+:root[data-border="more"] :is([role="tab"][aria-selected="true"], .tab[aria-current="page"]) {
+  font-weight: 700; text-decoration: underline; text-underline-offset: .25em; }
+:root[data-border="more"] .block + .block { margin-top: 1rem; }
+.spread-preview { position: relative; display: inline-block; }
+.spread-preview::after { content: ''; position: absolute; inset: 0 50% 0 auto; border-right: 2px dashed var(--danger); }
+.pdf-tools-result { flex-wrap: wrap; overflow-wrap: anywhere; }
+.pdf-tools-result img { max-width: 100%; }
+.code-chat-history .code-chat-scroll { padding-inline-end: calc(30px + var(--space-4)); }
+.code-message-nav { max-height: 100%; overflow-y: auto; }
+.code-message-nav > button { flex-shrink: 1; min-height: 0; }
+.chat-file.selected-file { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (max-height: 460px) {
+  .code-message-nav > button:disabled { display: none; }
+}
+.reading-bar { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.reading-bar strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.reading-bar button { flex: none; }
+.code-main:has(.reading) > .code-top, .reading .code-message-nav, .reading .turn-metrics,
+.reading .composer > :not(.composer-bar), .reading .composer-opts, .reading .composer-actions > :not(.composer-stop, #stop),
+.reading .composer:not(:has(:is(#stop,#code-stop):not([hidden]))), .reading .code-status-controls { display: none; }
+.reading .code-activity { flex: 1; }
+.reading .composer { border: 0; width: auto; align-self: flex-end; }
+@media (pointer: coarse) {
+  .code-status-bar .icon-btn::after, .code-message-nav .icon-btn::after { inset: 0; }
+  :is(#composer,#code-composer) .field-tools { width: auto; display: grid; grid-template-columns: repeat(2, auto); }
+  :is(#composer,#code-composer) :is(.field-tools,.source-actions) .icon-btn,
+  :is(#composer,#code-composer) .composer-actions .composer-go { min-width: calc(44px / var(--ui-scale, 1)); min-height: calc(44px / var(--ui-scale, 1)); }
+}
+@media (max-height: 460px) and (orientation: landscape) {
+  .code-main:has(:is(.project-conversation,.code-chat):not([hidden])) > .code-top { max-height: 16dvh; overflow-y: auto; }
+  .code-main:has(.code-chat) .code-body { padding-block: 0; }
+  .project-conversation > .chat-history, .code-chat-history { min-height: 28dvh; }
+  #composer, .code-compose-area { flex-shrink: 1; max-height: 40dvh; margin-block: 0; overflow-y: auto; }
+  .code-compose-area > .code-composer { flex: none; }
+  .project-conversation .turn-metrics, .code-compose-area .turn-metrics { display: none; }
+  .project-conversation .composer-bar, .code-compose-area .composer-bar { position: sticky; }
+  .code-main:has(.code-chat) .code-compose-area { max-height: 45dvh; }
+  .project-conversation .field-box > textarea { height: 2lh; }
+  #composer .field-box > textarea, #code-composer .field-box > textarea { min-height: 2lh; }
+}
+
+#check-table pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#check-table input, #check-table textarea { max-width: 100%; }
+#composer .response-settings { flex: none; }
+#composer .source-actions { flex: none; }
+.project-workspace .project-actions { max-width: 100%; overflow-x: auto; }
+@media (max-width: 440px), (max-height: 460px) {
+  #composer .response-options { width: 36px; overflow: hidden; white-space: nowrap; justify-content: center; }
+  #composer .response-options > .option-title { position: absolute; clip-path: inset(50%); }
+  #composer .response-options::before { content: '⚙'; }
+  #composer .field-box > textarea { min-height: 2lh; }
+  .project-conversation .chat-history { min-height: min(24dvh, 132px); }
+  #composer { flex-shrink: 1; }
+  #composer .composer-opts { flex-basis: auto; }
+  #composer .composer-bar { gap: 4px; }
+  #composer .composer-go { padding-inline: 5px; }
+  .project-workspace .chat-main:has(.project-conversation:not([hidden])) > .code-top { max-height: 28dvh; overflow-y: auto; }
+}
+@media (max-height: 460px) {
+  .project-workspace .chat-main:has(.project-conversation:not([hidden])) > .code-top { max-height: 14dvh; }
+  #composer .field-box > textarea { height: 1.6lh; min-height: 1.6lh; }
+  #composer .field-tools { display: flex; flex-direction: row; }
+  #composer .composer-go .go-label { display: none; }
+  #composer .composer-go .go-icon { display: block; }
+}
+
+.chat-status-bar .empty-count .code-changed-count, .chat-status-bar .empty-count .chat-parts-count,
+.chat-status-bar .empty-count .code-active-count { display: none; }

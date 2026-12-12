@@ -1221,7 +1221,7 @@ async def translate_file(request: Request):
     source_lang = request.headers.get("x-studio-source-lang", "")
     target_lang = request.headers.get("x-studio-target-lang", "")
     _langs(source_lang, target_lang)
-    conn, model, source = _source(uid, request, _int_header(request, "x-studio-connection"), request.headers.get("x-studio-model"))
+    conn, model, source = _source(uid, request, _int_header(request, "x-studio-connection"), ocr.model_header(request))
     try:
         name, data = await documents.read_upload(request)
     except documents.DocumentError as e:

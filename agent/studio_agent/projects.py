@@ -44,7 +44,9 @@ def project_id(config, root, name: str) -> str:
     """Прежняя папка сохраняет pid имени; у остальных папок постоянное пространство абсолютного пути."""
     paths = roots(config)
     legacy = getattr(config, "projects_legacy_root", "") or (paths[0] if paths else "")
-    return pid(name) if legacy and _key(root) == _key(legacy) else pid(_key(root) + "\0" + name)
+    key = _key(root)
+    space = getattr(config, "project_namespaces", {}).get(key, "" if legacy and key == _key(legacy) else key)
+    return pid(space + "\0" + name) if space else pid(name)
 
 
 def valid_name(name) -> bool:
@@ -90,12 +92,9 @@ def scan_catalog(config) -> tuple[list[tuple[dict, Path]], bool]:
     items, seen = [], set()
     complete = True
     paths = roots(config)
-    legacy = getattr(config, "projects_legacy_root", "") or (paths[0] if paths else "")
-    legacy_key = _key(legacy) if legacy else ""
     for root in paths:
         try:
             real_root = os.path.realpath(root)
-            root_key = _key(real_root)
             with os.scandir(real_root) as children:
                 entries = list(children)
         except OSError:
@@ -116,7 +115,7 @@ def scan_catalog(config) -> tuple[list[tuple[dict, Path]], bool]:
                 complete = False
                 continue
             seen.add(key)
-            ident = pid(entry.name) if root_key == legacy_key else pid(root_key + "\0" + entry.name)
+            ident = project_id(config, root, entry.name)
             row = {"pid": ident, "name": entry.name}
             items.append((row, path))
     counts = {}

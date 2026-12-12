@@ -52,12 +52,14 @@
   `/var/lib/studio/tmp` (файл, не каталог: `audio.clean_tmp` при старте удаляет файлы, каталог
   уронил бы старт; это диск рабочей базы — свободно меньше копии плюс `VERIFY_RESERVE` или 10 % — «мало
   места», не копирует), гоняет `integrity_check`, шаги `db.STEPS`, расшифровку токенов текущим ключом и
-  `stat` файлов шары (`VERIFY_FILES_SEC` от начала обхода файлов), рабочую базу не открывает; JSON в stdout, код 0 —
-  поднимается, 1 — нет, 2 — копии нет. На хосте — от `studio` с окружением юнита, как
+  `stat` файлов шары (`VERIFY_FILES_SEC` от начала обхода файлов). Укажите точный путь к копии. Без пути
+  команда выбирает последнюю копию и записывает сводку в рабочую базу. Код 2 означает отсутствие копии, 1 — ошибку.
+  При коде 0 проверьте JSON. Продолжайте только при `ok=true` и `skipped=false`. Если схема новее приложения,
+  запустите совместимую версию Studio и повторите проверку. На хосте — от `studio` с окружением юнита, как
   `create-admin` в `install.sh`: `sudo systemd-run --quiet --collect --pipe --wait
   --service-type=exec -p User=studio -p Group=www-data -p EnvironmentFile=/etc/studio/studio.env
   -p "Environment=$(systemctl show -p Environment --value studio-web)"
-  /opt/services/studio/.venv/bin/python /opt/services/studio/app/manage.py verify-backup`. Затем —
+  /opt/services/studio/.venv/bin/python /opt/services/studio/app/manage.py verify-backup /путь/к/копии.db`. Затем —
   остановить `studio-web`, положить копию на место `/var/lib/studio/studio.db` (владелец
   `studio:www-data`, удалить `-wal`/`-shm`), запустить. На Docker-хосте — свой порядок (владелец 10001:10001,
 `studio-docker.service`): [deploy-docker](deploy-docker.md#восстановление-и-sql-обходы). Файлов, удалённых после даты копии, на шаре

@@ -24,7 +24,7 @@ def main():
             parser.error(f"workload differs in {key}")
     for key in ("corpus_digest", "archive_digest"):
         fingerprints = {r[key] for r in results if key in r}
-        if len(fingerprints) > 1:
+        if len(fingerprints) > 1 or (fingerprints and any(not r.get(key) for r in results)):
             parser.error(f"generated input corpora differ in {key}")
     row(
         "check",

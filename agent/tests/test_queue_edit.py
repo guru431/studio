@@ -75,3 +75,25 @@ async def test_claude_queue_runs_only_after_current_result(home, tmp_path, monke
     done = next(frame["e"] for frame in sent if frame["e"]["k"] == "done")
     if finish == "expire":
         assert done["status"] == "done" and done["unsent"] == [{"id": queued["id"], "text": "corrected"}]
+
+
+@pytest.mark.parametrize("drain", [False, True])
+async def test_acp_cannot_acknowledge_before_drain(tmp_path, drain):
+    from types import SimpleNamespace
+    from studio_agent import acp
+
+    class Channel:
+        def write(self, data):
+            if not drain:
+                raise BrokenPipeError
+
+        async def drain(self):
+            raise BrokenPipeError
+
+    rpc = acp.Client([], tmp_path)
+    rpc.process = SimpleNamespace(stdin=Channel())
+    delivered = asyncio.get_running_loop().create_future()
+    with pytest.raises(BrokenPipeError):
+        await rpc.request("session/prompt", {}, delivered=delivered)
+    assert delivered.result() == ("unknown" if drain else "failed")
+    assert not rpc.pending

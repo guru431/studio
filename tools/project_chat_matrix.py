@@ -337,6 +337,14 @@ def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), re
     direct_source = hashlib.sha256()
     for relative in (
         "app/chat.py",
+        "app/documents.py",
+        "app/chat_projects.py",
+        "app/chat_project_files.py",
+        "app/media.py",
+        "app/static/js/api.js",
+        "app/static/js/save.js",
+        "app/static/js/chat-project-files.js",
+        "app/static/js/chat-drafts.js",
         "app/chat_artifacts.py",
         "app/chat_file_labels.py",
         "app/chat_fork.py",
