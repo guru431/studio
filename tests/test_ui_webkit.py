@@ -985,7 +985,7 @@ def test_new_chat_quick_actions_and_bottom_composer_accept_phone_taps(iphone, tm
     }""")
     page.locator('.code-quick-action').first.tap()
     pw.expect(page.locator('#code-quick-actions')).to_be_hidden()
-    pw.expect(page.locator('.code-msg.user').first).to_have_text(code_actions.DEFAULTS[0]['text'])
+    pw.expect(page.locator('#code-feed .code-msg.user .code-user-text').first).to_have_text(code_actions.DEFAULTS[0]['text'])
     page.wait_for_function("() => typeof window.__releaseQuickHistory === 'function'")
     assert not [r for r in page.studio_machine.requests if r['op'] == 'turn']
     page.evaluate('() => window.__releaseQuickHistory()')
