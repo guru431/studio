@@ -78,6 +78,8 @@ def _seconds(value):
 
 
 class Edit(Options):
+    operation: Literal["probe", "clip", "mix", "replace", "add"] | None = None
+    track_speed: float = Field(1, ge=0.5, le=10, allow_inf_nan=False)
     audio_only: bool = False
     merge_files: bool = False
     create_frame: bool = False

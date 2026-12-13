@@ -1,0 +1,324 @@
+/* Short, explicit user actions. No model or MCP receives the selected files or service credentials. */
+import { api } from './api.js';
+import { button, el, field, openDialog, words } from './ui.js';
+import { tr } from './i18n.js';
+import { computer, local as l, printFile, printText, records } from './document-actions.js';
+import { mediaTask, faceEditor } from './tool-media.js';
+
+const tools = [
+  [l('Документы и почта', 'Documents and mail'), [
+    ['slides', l('Презентация из текста или документа', 'Slides from text or a document'), 'doc text'],
+    ['fill', l('Протокол по шаблону Word', 'Word minutes template'), 'template text'],
+    ['merge', l('Word по строкам Excel', 'Mail merge from Excel'), 'template xlsx sheet'],
+    ['compare', l('Сравнить версии с правками Word', 'Compare with Word revisions'), 'doc second'],
+    ['convert', l('Конвертировать документ или книгу', 'Convert document or book'), 'doc target'],
+    ['mail', l('Письмо и вложения', 'Email and attachments'), 'mail'],
+    ['unpack', l('Распаковать архив', 'Unpack archive'), 'archive'],
+    ['extract', l('Прочитать документ или книгу', 'Read document or book'), 'doc'],
+    ['print', l('Печать файла или текста', 'Print file or text'), 'print text']]],
+  [l('Таблицы', 'Spreadsheets'), [
+    ['table', l('Excel из списка или текста', 'Excel from text or list'), 'doc text'],
+    ['inspect', l('Структура и строки Excel', 'Excel structure and rows'), 'xlsx sheet'],
+    ['report', l('Группировка, топ и диаграмма', 'Groups, ranking and chart'), 'xlsx sheet group metric top']]],
+  [l('Видео, фото и субтитры', 'Video, photo and subtitles'), [
+    ['video-info', l('Сведения о ролике YouTube', 'YouTube video details'), 'url'],
+    ['youtube', l('Субтитры YouTube в TXT и SRT', 'YouTube subtitles as TXT and SRT'), 'url'],
+    ['subtitles', l('Правка и переразбивка SRT', 'Edit and reflow SRT'), 'srt text width'],
+    ['probe', l('Сведения о медиафайле', 'Media file details'), 'media'],
+    ['track', l('Заменить, добавить или смешать звук', 'Replace, add or mix sound'), 'video audio mix'],
+    ['dub', l('Перевести видео с озвучкой', 'Dub a video in Russian'), 'video url startSec length mix'],
+    ['face', l('Заменить лицо', 'Replace face'), 'portrait photo']]],
+  [l('База знаний', 'Knowledge bases'), [
+    ['person', l('Сводка по сотруднику', 'Employee summary'), 'person'],
+    ['connections', l('Связи человека', 'Person connections'), 'person'],
+    ['meetings', l('Последние встречи', 'Recent meetings'), 'filter start end'],
+    ['deadlines', l('Сроки и личные отметки', 'Deadlines and personal status'), 'filter start end']]],
+  [l('Поиск и справка', 'Search and reference'), [
+    ['books', l('Книги Project Gutenberg', 'Project Gutenberg books'), 'query'],
+    ['torrents', l('Торренты Internet Archive', 'Internet Archive torrents'), 'query'],
+    ['rates', l('Курс ЦБ РФ', 'Bank of Russia exchange rates'), 'currency start'],
+    ['calendar', l('Производственный календарь России', 'Russian working calendar'), 'start end hours'],
+    ['help', l('Что умеет Studio · функции Spark', 'What Studio can do · Spark features'), '']]],
+  [l('МТС Бизнес', 'MTS Business'), [
+    ['balance', l('Баланс', 'Balance'), 'number'],
+    ['packages', l('Остатки пакетов', 'Allowances'), 'number'],
+    ['charges', l('Начисления', 'Current charges'), 'number'],
+    ['payments', l('Платежи', 'Payments'), 'number start end'],
+    ['statement', l('Детализация', 'Statement'), 'number start end excel'],
+    ['plan', l('Тариф', 'Plan'), 'number'],
+    ['services', l('Подключённые услуги', 'Active services'), 'number'],
+    ['structure', l('Договоры и счета', 'Contracts and accounts'), ''],
+    ['delivery', l('Доставка счетов', 'Bill delivery'), 'account'],
+    ['promise', l('Доступные обещанные платежи', 'Available promised payments'), 'account'],
+    ['status', l('Статус заявки', 'Request status'), 'event start end'],
+    ['blocks', l('Блокировки номера', 'Line restrictions'), 'number'],
+    ['codes', l('Коды ошибок', 'Error codes'), 'code'],
+  ].map(([key, title, keys]) => ['mts-' + key, title, key === 'codes' ? keys : (keys + ' token').trim()])],
+];
+
+const labels = {
+  doc: l('Документ', 'Document'), second: l('Новая версия', 'New version'), template: l('Шаблон DOCX', 'DOCX template'),
+  sheet: l('Имя листа (по умолчанию первый)', 'Sheet name (first by default)'), group: l('Группировать по столбцу', 'Group by column'),
+  metric: l('Столбец суммы (пусто для количества)', 'Sum column (blank to count)'), top: l('Первые строки', 'Top rows'),
+  width: l('Знаков в строке', 'Characters per line'), text: l('Текст', 'Text'), target: l('Формат результата', 'Output format'),
+  url: 'YouTube URL', query: l('Название или автор', 'Title or author'), person: l('Фамилия', 'Last name'),
+  filter: l('Содержит', 'Contains'), start: l('С даты', 'From date'), end: l('По дату', 'Through date'),
+  hours: l('Часов в неделю', 'Hours per week'), currency: l('Валюта (например, USD)', 'Currency (e.g. USD)'),
+  token: 'MTS Business API · access_token', number: l('Телефон (7…)', 'Phone (7…)'), account: l('Лицевой счёт', 'Account number'),
+  code: l('Код ошибки', 'Error code'), event: 'EventID / messageId', excel: l('Скачать Excel', 'Download Excel'),
+  media: l('Медиафайл', 'Media file'), video: l('Видео', 'Video'), audio: l('Новая дорожка', 'New track'),
+  startSec: l('Начало в секундах', 'Start in seconds'), length: l('Длительность в секундах', 'Duration in seconds'),
+  mix: l('Звуковая дорожка', 'Audio track'), portrait: l('Своё лицо', 'Your portrait'), photo: l('Целевое фото', 'Target photo'),
+  print: 'PDF, JPG, PNG, TXT', archive: 'ZIP, TAR, 7z', mail: 'EML, MSG',
+};
+const accept = { doc: '', second: '', template: '.docx', xlsx: '.xlsx', mail: '.eml,.msg', srt: '.srt',
+  archive: '.zip,.tar,.7z,.tgz,.tar.gz', print: '.pdf,.jpg,.jpeg,.png,.txt', video: 'video/*', audio: 'audio/*',
+  media: 'video/*,audio/*', portrait: 'image/*', photo: 'image/*' };
+const initial = { width: 42, top: 10, startSec: 0, length: '', hours: 40 };
+const options = { target: 'pdf docx xlsx pptx txt odt ods odp csv rtf epub fb2 mobi azw3'.split(' '),
+  mix: ['replace', 'mix', 'add'] };
+const hints = {
+  slides: l('Загрузите файл или введите текст. Начните заголовки с #.', 'Upload a file or enter text. Start headings with #.'),
+  table: l('Вставьте список или строки с разделителем (табуляция, запятая, точка с запятой).', 'Paste a list or tab, comma or semicolon separated rows.'),
+  fill: l('Поля {{Дата}}, {{Решения}}, {{Задачи}}, {{Ответственные}}, {{Сроки}} заполняются по строкам «Поле: значение».',
+          'Use one Field: value per line for Word placeholders such as {{Date}} and {{Decisions}}.'),
+  merge: l('В первой строке листа укажите имена полей {{…}} без скобок.', 'First row contains {{…}} field names without braces.'),
+  convert: l('Office внутри одного типа и в PDF, книги EPUB, FB2, MOBI, AZW3 и PDF. DjVu в PDF с распознаванием. Между типами переносится текст.',
+    'Office within a format family and to PDF, EPUB, FB2, MOBI, AZW3 and PDF books. DjVu to searchable PDF. Cross-family conversion transfers text.'),
+  print: l('Выберите принтер, страницы и число копий в окне печати. Для PDF нажмите «Печать» в просмотрщике.',
+    'Select printer, pages and copies in the print dialog. For PDF use Print in the viewer.'),
+  subtitles: l('Загрузите SRT, поправьте текст ниже. Для перевода с исходными таймингами откройте «Перевод».',
+    'Load SRT and edit below. Use Translate to keep original timestamps.'),
+  dub: l('Выберите файл или укажите ссылку. Будут использованы подключения по умолчанию для расшифровки, перевода и чтения. Оставьте окно открытым.',
+    'Select a file or enter a URL. Uses default transcription, translation and speech services. Keep this window open.'),
+  connections: l('Совместные упоминания в соседних строках. Сверяйте имена, встречи и объекты с источником.',
+    'Co-occurrences on adjacent lines. Verify names, meetings and sites in the source.'),
+  deadlines: l('Поиск по строкам со словом «срок», «до» или «дедлайн» и датой ДД.ММ.ГГГГ или ГГГГ-ММ-ДД.',
+    'Searches for due dates on lines with a deadline keyword and DD.MM.YYYY or YYYY-MM-DD.'),
+  meetings: l('Поиск по датам встреч, протоколов и совещаний в тексте и именах файлов.', 'Looks for dated meetings in text and filenames.'),
+  face: l('Загрузите две фотографии с согласия изображённых людей. Дальше отметьте глаза и рот.', 'Use photos with consent. Then mark eyes and mouth.'),
+};
+
+const BASE = '/api/my-files/tools';
+const small = (title, run) => button(title, { type: 'button', class: 'btn btn-sm' }, run);
+
+function control(key) {
+  if (key in accept) return el('input', { type: 'file', class: 'input', accept: accept[key] });
+  if (key === 'text') return el('textarea', { class: 'input', rows: 5 });
+  if (key in options) return el('select', { class: 'input' }, ...options[key].map(value =>
+    el('option', { value }, ({ replace: l('Заменить', 'Replace'), mix: l('Смешать', 'Mix'), add: l('Добавить', 'Add') })[value] || value.toUpperCase())));
+  const type = key in initial ? 'number' : ['start', 'end'].includes(key) ? 'date'
+    : key === 'token' ? 'password' : key === 'excel' ? 'checkbox' : 'text';
+  return el('input', { type, class: key === 'excel' ? '' : 'input', value: initial[key], autocomplete: 'off' });
+}
+
+export function studioTools(host, { attach, start = 'slides', restricted = false, text = '', project } = {}) {
+  const selector = el('select', { id: 'tool-operation', class: 'input' });
+  const panels = new Map();
+  for (const [label, ops] of tools) {
+    const group = el('optgroup', { label });
+    for (const [key, title, fields] of ops) {
+      if (restricted && (key.startsWith('mts-') || ['books', 'torrents', 'calendar', 'rates', 'youtube', 'video-info', 'dub'].includes(key))) continue;
+      group.append(el('option', { value: key }, title));
+      panels.set(key, fields.split(' ').filter(Boolean));
+    }
+    if (group.children.length) selector.append(group);
+  }
+  selector.value = panels.has(start) ? start : 'slides';
+  const fields = el('div');
+  const status = el('p', { role: 'status' });
+  const result = el('div', { class: 'tool-result' });
+  const run = button(l('Выполнить', 'Run'), { class: 'btn btn-accent', id: 'tool-run' });
+  const dialog = openDialog(host, { id: 'studio-tools', title: tr("Встроенные инструменты"),
+    body: [field(l('Действие', 'Action'), selector), fields, status, result], actions: [run], cancelText: tr("Закрыть") });
+  let inputs;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const urls = [];
+  function clear() {
+    urls.splice(0).forEach(url => URL.revokeObjectURL(url));
+    result.replaceChildren();
+    status.textContent = '';
+  }
+  dialog.onclose = () => { controller.abort(); clear(); fields.replaceChildren(); };
+  selector.onchange = () => {
+    clear();
+    const key = selector.value;
+    inputs = {};
+    fields.replaceChildren();
+    const hint = key.startsWith('mts-') ? l('МТС Бизнес API. Только чтение. Токен действует в этом окне, Studio его не сохраняет.',
+      'Read-only MTS Business API. Studio does not store the token.') : hints[key];
+    if (hint) fields.append(el('p', { class: 'muted small' }, hint));
+    if (key === 'books' || key === 'torrents') fields.append(el('p', { class: 'muted small' },
+      l('Запрос будет отправлен в открытый каталог', 'Query will be sent to the public catalog') +
+        ' · ' + (key === 'books' ? 'Gutendex' : 'Internet Archive')));
+    for (const name of panels.get(key)) {
+      const input = inputs[name] = control(name);
+      const label = name === 'start' && key === 'rates' ? l('На дату', 'As of')
+        : name === 'text' && key === 'fill' ? l('Черновик протокола', 'Minutes draft') : labels[name] || name.toUpperCase();
+      fields.append(field(label, input));
+    }
+    if (inputs.text) inputs.text.value = text;
+    if (inputs.srt) inputs.srt.onchange = async () => {
+      const target = inputs.text;
+      const file = inputs.srt.files[0];
+      if (file) target.value = await file.text();
+    };
+    run.hidden = key === 'help';
+    if (run.hidden) {
+      fields.append(el('p', {}, l('Здесь доступны встроенные инструменты Studio без Spark MCP. Выберите действие в списке. Доступ к файлам и знаниям зависит от вашей учётной записи.',
+        'Studio tools work without Spark MCP. Pick an action above. File and knowledge access depends on your account.')));
+      fields.append(el('p', {}, l('В Spark инструменты выбирают в меню «+». В Studio откройте «Мои файлы» для папок, результатов и ссылок, «В работе» для заданий, «Знания» для доступных баз. Доступ к файлу по ссылке не даёт прав на базу.',
+        'In Spark, tools are selected with +. Studio keeps folders, results and links in My files, tasks in Jobs and accessible sources in Knowledge. A file link gives no access to the knowledge base.')));
+      fields.append(el('p', {}, l('Расшифровка, озвучка, перевод, сканы, изображения и видео открываются в своих разделах. Для моделей нужны подключения. В защищённом чате внешние запросы ограничены.',
+        'Transcription, speech, translation, scans, images and video have dedicated sections. Models require connections. Protected chats restrict external queries.')));
+      for (const [label, ops] of tools) fields.append(el('details', {}, el('summary', {}, label),
+        ...ops.filter(([id]) => panels.has(id)).map(([id, title]) => small(title, () => { selector.value = id; selector.onchange(); }))));
+    }
+  };
+  selector.onchange();
+
+  function offer(blob, name) {
+    if (signal.aborted) return;
+    const url = URL.createObjectURL(blob);
+    urls.push(url);
+    const file = new File([blob], name.split('/').pop(), { type: blob.type });
+    const row = el('div', { class: 'row' }, el('a', { class: 'btn btn-sm', download: file.name, href: url }, name));
+    if (attach && /\.(txt|csv|tsv|pdf|docx|xlsx|pptx|epub|fb2|eml|msg|srt|md|png|jpe?g|webp)$/i.test(file.name)) {
+      row.append(small(l('В чат', 'Attach'), () => { attach([file]); dialog.close(); }));
+    }
+    if (project) row.append(small(l('В проект', 'Save to project'), async () => {
+      try { await project([{ name, file }]); status.textContent = l('Сохранено', 'Saved'); }
+      catch (err) { status.textContent = words(err); }
+    }));
+    if (!restricted) row.append(small(tr("На ПК"), () => computer(dialog, [{ name, blob }])));
+    result.append(row);
+    return { name, file };
+  }
+
+  function show(data) {
+    result.append(el('pre', { class: 'kb-source-text' }, typeof data === 'string' ? data : JSON.stringify(data, null, 2)));
+  }
+
+  function grid(header, rows) {
+    const table = el('table', {}, el('thead', {}, el('tr', {}, ...header.map(label => el('th', {}, label)))));
+    const body = el('tbody');
+    for (const row of rows) body.append(el('tr', {}, ...row.map(value => el('td', {}, String(value ?? '—')))));
+    table.append(body);
+    result.append(el('div', { class: 'tool-table', tabindex: 0 }, table));
+  }
+
+  function present(key, data) {
+    if (key === 'calendar') {
+      grid([l('Рабочих дней', 'Work days'), l('Выходных', 'Days off'), l('Норма часов', 'Working hours')],
+        [[data.working_days, data.days_off.length, data.hours]]);
+      for (const [title, list] of [[l('Сокращённые', 'Short days'), data.short_days], [l('Выходные', 'Days off'), data.days_off]]) {
+        result.append(el('details', {}, el('summary', {}, title), el('p', {}, list.join(', ') || '—')));
+      }
+    } else if (key === 'rates') {
+      result.append(el('p', {}, l('Банк России', 'Bank of Russia') + ' · ' + data.date));
+      grid([l('Валюта', 'Currency'), l('Номинал', 'Units'), 'RUB'],
+        Object.entries(data.rates).map(([code, rate]) => [code, rate.nominal, rate.rub]));
+    } else if (key === 'inspect') {
+      result.append(el('p', {}, l('Строк данных', 'Data rows') + ' · ' + data.rows));
+      grid(data.columns, data.preview.map(row => data.columns.map(key => row[key])));
+    } else if (key === 'video-info') {
+      result.append(el('p', {}, data.title), el('p', {}, [data.channel, (data.duration ?? '—') + ' s',
+        data.quality.map(n => n + 'p').join(', ')].join(' · ')));
+    } else if (key === 'probe') {
+      const format = data.format;
+      result.append(el('p', {}, [format.format_name, (format.duration ?? '—') + ' s', (format.size ?? '—') + ' B'].join(' · ')));
+      grid([l('Поток', 'Stream'), l('Кодек', 'Codec'), l('Размер или частота', 'Size or rate')], data.streams.map(s =>
+        [s.codec_type, s.codec_name, s.width ? s.width + ' × ' + s.height : s.sample_rate ? s.sample_rate + ' Hz' : null]));
+    } else if (key === 'mts-codes') {
+      result.append(el('p', {}, data.code + ' · ' + data.description),
+        el('a', { href: data.url, target: '_blank', rel: 'noreferrer' }, l('Справочник МТС', 'MTS documentation')));
+    } else if (key.startsWith('mts-')) {
+      const rows = [];
+      function collect(value, path) {
+        if (rows.length >= 300) return;
+        if (value != null && typeof value === 'object') {
+          for (const [name, next] of Object.entries(value)) collect(next, [...path, name]);
+        } else rows.push([path.join(' · '), value]);
+      }
+      collect(data.result, []);
+      grid([l('Параметр', 'Field'), l('Значение', 'Value')], rows);
+      if (rows.length >= 300 || !rows.length) show(data.result);
+    } else show(data);
+  }
+
+  async function process(key) {
+    const files = [];
+    const opts = {};
+    for (const [name, input] of Object.entries(inputs)) {
+      if (input.type === 'file') {
+        if (input.files.length && name !== 'srt') files.push(input.files[0]);
+      } else if (input.value && name !== 'text') {
+        const prop = ['event', 'person', 'currency', 'filter', 'url', 'code'].includes(name) ? 'query' : name === 'account' ? 'number' : name;
+        opts[prop] = input.type === 'checkbox' ? input.checked : input.type === 'number' ? Number(input.value) : input.value;
+      }
+    }
+    if (key === 'print') return files.length ? printFile(files[0]) : printText(inputs.text.value);
+    if (key === 'face') return faceEditor(result, files, offer);
+    if (['person', 'meetings', 'connections', 'deadlines'].includes(key)) return records(result, key, opts);
+    if (['dub', 'track', 'probe'].includes(key)) {
+      const media = await mediaTask(key, files, opts, signal, message => { status.textContent = message; });
+      if (key === 'probe') present(key, await media.json());
+      else offer(await media.blob(), 'video.mp4');
+      return;
+    }
+    let response;
+    const lookup = (action, params) => api('POST', `${BASE}/reference/${action}`, params, { signal });
+    if (key.startsWith('mts-') || ['books', 'torrents', 'rates', 'calendar', 'youtube', 'video-info'].includes(key)) {
+      response = await lookup(key, opts);
+    } else {
+      if (inputs.text && (!files.length || key === 'fill')) {
+        files.push(new File([inputs.text.value], key === 'subtitles' ? 'cues.srt' : 'source.txt'));
+      }
+      if (!files.length) throw new Error(l('Выберите файл', 'Choose a file'));
+      const form = new FormData();
+      for (const file of files) form.append('file', file);
+      form.append('file', new Blob([JSON.stringify(opts)]), 'options.json');
+      response = await api('POST', `${BASE}/files/${key}`, form, { signal });
+    }
+    if (response instanceof Response) {
+      const ext = response.headers.get('x-studio-extension');
+      return offer(await response.blob(), `${key}.${ext}`);
+    }
+    if (response.results) {
+      if (!response.results.length) show(l('Совпадений нет', 'No matches'));
+      for (const [i, item] of response.results.entries()) {
+        const get = small(l('Получить EPUB', 'Get EPUB'), async () => {
+          get.disabled = true;
+          try {
+            const book = await lookup('book', { number: String(item.id) });
+            offer(await book.blob(), `${item.id}.epub`);
+          } catch (e) { status.textContent = words(e); }
+          finally { get.disabled = false; }
+        });
+        result.append(el('p', {}, el('a', { href: item.url, rel: 'noreferrer', target: '_blank' }, `${i+1}. ${item.title}`),
+          ' ' + (item.authors || []).join(', ') + ' ', item.torrent ? el('a', { href: item.torrent, rel: 'noreferrer' }, '.torrent') : get));
+      }
+    } else if ('text' in response) {
+      show(response.text);
+      if (response.srt) {
+        offer(new Blob([response.srt]), 'subtitles.srt');
+        offer(new Blob([response.text]), 'subtitles.txt');
+      }
+      const list = (response.files || []).map(({ name, data }) => offer(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))]), name));
+      if (project && list.length > 1) result.prepend(small(l('Всё в проект', 'Save all to project'), async () => {
+        try { await project(list); status.textContent = l('Сохранено', 'Saved'); }
+        catch (e) { status.textContent = words(e); }
+      }));
+    } else present(key, response);
+  }
+
+  run.onclick = async () => {
+    clear();
+    run.disabled = selector.disabled = true;
+    status.textContent = l('Обработка…', 'Working…');
+    try { await process(selector.value); status.textContent = ''; }
+    catch (e) { status.textContent = words(e); }
+    finally { run.disabled = selector.disabled = false; }
+  };
+}

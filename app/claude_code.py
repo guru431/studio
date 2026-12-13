@@ -1988,8 +1988,20 @@ async def file_upload(aid: int, pid: str, request: Request):
     raw = await auth.small_body(request, RAW_MAX)
     if raw is None:
         raise _refuse(413, "too_large", TOO_LARGE_RAW)
+    parts = {}
+    if "x-studio-transfer" in request.headers:
+        require_capability(aid, "file_upload_parts")
+        token = request.headers["x-studio-transfer"]
+        span = re.fullmatch(r"bytes (\d{1,10})-(\d{1,10})/(\d{1,10})", request.headers.get("content-range", ""))
+        if (not re.fullmatch("[a-f0-9]{32}", token) or not span or not raw or
+                request.headers.get("x-studio-replace") or own_agent(request, aid)["user_id"] != request.state.user.id):
+            raise _refuse(422, "invalid", BAD_BODY)
+        offset, end, total = map(int, span.groups())
+        if end != offset + len(raw) - 1 or end >= total or total > 2 << 30:
+            raise _refuse(422, "invalid", BAD_BODY)
+        parts = {"transfer": token, "offset": offset, "total": total}
     await ask(request, aid, "file_upload", project=pid, path=path, data=base64.b64encode(raw).decode("ascii"),
-              replace=request.headers.get("x-studio-replace") == "1")
+              replace=request.headers.get("x-studio-replace") == "1", **parts)
     _forget_pdf(request.state.user.id, bridge.tag(request.state.digest))
     return Response(status_code=204)
 

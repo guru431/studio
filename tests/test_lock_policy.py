@@ -468,6 +468,8 @@ ROUTES = {
         ("POST", "/api/my-files/{sid}/trash"), ("POST", "/api/my-files/{sid}/restore"),
         ("POST", "/api/my-files/{sid}/zip"), ("POST", "/api/my-files/{sid}/links"), ("GET", "/api/my-files/links"),
         ("DELETE", "/api/my-files/links/{lid}"),
+        ("POST", "/api/my-files/project-links"), ("POST", "/api/my-files/tools/files/{action}"),
+        ("POST", "/api/my-files/tools/reference/{action}"),
         ("POST", "/api/media/archives"), ("GET", "/api/media/archives/{token}"),
         ("GET", "/api/passkeys"), ("POST", "/api/passkeys"), ("POST", "/api/passkeys/options"),
         ("DELETE", "/api/passkeys/{key_id}"),

@@ -292,6 +292,20 @@ def test_upload_failed_write_leaves_no_partial_file(tmp_path, monkeypatch):
     assert not (tmp_path / "half.bin").exists()
 
 
+async def test_result_chunks_are_ordered_exclusive_and_bound_to_the_project(agent, root):
+    (root / "demo").mkdir(exist_ok=True)
+    await opened(agent)
+    upload = req("file_upload", project=projects.pid("demo"), path="movie.mp4", data=_b64(b"ab"),
+                 transfer="a" * 32, offset=0, total=4, replace=False)
+    assert agent.hello()["file_upload_parts"]
+    assert (await agent.handle(upload))[0]["data"] == {"complete": False}
+    assert not (root / "demo/movie.mp4").exists()
+    assert (await agent.handle(upload | {"path": "other", "offset": 2}))[0]["code"] == "invalid"
+    assert (await agent.handle(upload | {"offset": 2, "data": _b64(b"cd")}))[0]["data"] == {"complete": True}
+    assert (await agent.handle(upload))[0]["code"] == "exists"
+    assert (root / "demo/movie.mp4").read_bytes() == b"abcd"
+
+
 async def test_upload_and_search_through_agent(agent, root):
     (root / "demo/src").mkdir(parents=True, exist_ok=True)
     (root / "demo/src/main.py").write_text("print('hello')\n# Привет, мир\n", encoding="utf-8")

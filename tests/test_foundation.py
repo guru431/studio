@@ -17,7 +17,7 @@ import upstream
 from historical_schema import install_schema
 
 #: номер последнего шага схемы — точная проверка `db.VERSION`; перенумерация шага при слиянии меняет только его
-SCHEMA_VERSION = 106
+SCHEMA_VERSION = 107
 
 
 @pytest.fixture

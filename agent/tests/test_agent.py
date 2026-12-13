@@ -359,7 +359,7 @@ def test_hello(agent):
                              "file_suggestions": True, "chat_search": True, "chat_search_all": True, "queue_edit": True,
                              "steer_receipts": True, "unsent_recovery": True,
                              "chat_fork": True, "subagents": True, "worktrees": True, "project_create": True, "project_mirror": True, "pin_timeout": True,
-                             "account_disabled": True, "git_compare": True, "file_upload": True, "file_search": True,
+                             "account_disabled": True, "git_compare": True, "file_upload": True, "file_upload_parts": True, "file_search": True,
                              "project_mirror_discovery": True, "mirror_exclude": True, "mirror_groups": True,
                              "mirror_file_revisions": True, "mirror_exclude_patterns": True,
                              "computer_info": True, "software_versions": True, "software_update_all": True,

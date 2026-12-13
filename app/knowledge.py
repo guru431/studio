@@ -69,6 +69,7 @@ NAME_WORDS = "имя базы — от 1 до 100 знаков"
 PERSONAL_BASES_MAX = 50
 PERSONAL_DOCS_MAX = 1000
 PERSONAL_CHARS_MAX = 50_000_000
+PERSONAL_ORIGINALS_MAX = 512 << 20
 TIMEOUT_SEC = 120                # векторы кусков фоновой индексацией (`_vectors`)
 #: вектор запроса и переранжирование в ходе и в `knowledge_search`: ответ ждёт; отказ источника в ходе запоминается
 #: (`cache["down"]`) — дальше без векторов и без переранжирования
@@ -743,6 +744,7 @@ async def _upload_body(request: Request) -> tuple[str, bytes]:
 
 
 async def add_document(owner: "int | None", kb_id: str, request: Request) -> dict:
+    import knowledge_records
     _base(owner, kb_id)
     name, data = await _upload_body(request)
     try:
@@ -751,19 +753,23 @@ async def add_document(owner: "int | None", kb_id: str, request: Request) -> dic
         raise HTTPException(e.status, {"code": "document", "message": str(e)}) from None
     if not text.strip():
         raise HTTPException(422, {"code": "document", "message": EMPTY})
-    if owner is not None:
-        operations.check(owner)
+    text, original, secrets = await asyncio.to_thread(knowledge_records.prepare, name, data, text)
+    auth.recheck(request)
     _base(owner, kb_id)                              # базу удалили, пока читался файл
     if owner is not None:
+        operations.check(owner)
         count, chars = state.DB.execute(
             "SELECT count(*), coalesce(sum(chars), 0) FROM kb_documents WHERE user_id = ? AND kb_id IS NOT NULL",
             (owner,)).fetchone()
-        if count >= PERSONAL_DOCS_MAX or chars + len(text) > PERSONAL_CHARS_MAX:
+        size = state.DB.execute("SELECT coalesce(sum(o.size),0) FROM kb_originals o JOIN kb_documents d"
+                                " ON o.doc_id=d.id WHERE d.user_id=?", (owner,)).fetchone()[0]
+        if count >= PERSONAL_DOCS_MAX or chars + len(text) > PERSONAL_CHARS_MAX or size + len(data) > PERSONAL_ORIGINALS_MAX:
             raise HTTPException(409, QUOTA)
     doc_id = uuid.uuid4().hex
     with sections.transaction():
         state.DB.execute("INSERT INTO kb_documents(id, kb_id, user_id, name, chars, state, created)"
                          " VALUES (?, ?, ?, ?, ?, 'queued', ?)", (doc_id, kb_id, owner, name, len(text), clock.NOW()))
+        state.DB.execute("INSERT INTO kb_originals VALUES (?,?,?,?)", (doc_id, original, secrets, len(data)))
         queued = index(doc_id, text)
     if queued:
         kick()

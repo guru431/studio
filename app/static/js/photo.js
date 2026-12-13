@@ -1,4 +1,5 @@
 import { message as serverMessage, tr } from './i18n.js';
+import { studioTools } from './studio-tools.js';
 /* Раздел «Фото» (#/photo): лента картинок по дням в одном из видов (превью, плитка, таблица —
  * views.js), поле промпта снизу (field.js: «очистить», «EN» — перевод промпта, микрофон) и строка чипов под
  * ним (исходное фото и сила, модель, размер, серия, пресеты) с «Создать» справа; seed студия выбирает сама
@@ -125,6 +126,8 @@ function build(view, ctx) {
     onSelect: () => { menuPopup.close(true); describeFile.click(); } });
   // выбор файла — кнопкой меню: поле файла вне меню, закрытое меню его не прячет
   const menuItems = [describePick, upscalePick,
+    menuItem(tr("Заменить лицо"), { attrs: { id: 'photo-face' },
+      onSelect: () => { menuPopup.close(true); studioTools(root, { start: 'face' }); } }),
     menuItem(tr("Фильтр по модели"), { attrs: { id: 'photo-filter-model' },
       onSelect: () => { menuPopup.close(true); feedModel.open(root); } })];
   if (ctx.me.is_admin) menuItems.push(menuItem(tr("Освободить карту"), { attrs: { id: 'photo-release' }, onSelect: release }));

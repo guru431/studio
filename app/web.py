@@ -336,7 +336,7 @@ async def _yt(argv: list[str]) -> "tuple[int, bytes, bytes]":
         raise ToolError(f"YouTube не ответил за {YTDLP_TIMEOUT_SEC} с") from None
 
 
-async def youtube(url: str) -> dict:
+async def youtube(url: str, *, info_only=False, timed=False) -> dict:
     vid = youtube_id(url)
     if vid is None:
         raise ToolError("это не адрес ролика YouTube")
@@ -354,6 +354,10 @@ async def youtube(url: str) -> dict:
                 info = None
             if not isinstance(info, dict):
                 raise ToolError("субтитры не получены")
+            if info_only:
+                return {"title": info.get("title"), "channel": info.get("channel") or info.get("uploader"),
+                        "duration": info.get("duration"), "quality": sorted({f["height"] for f in info.get("formats", [])
+                                                                          if isinstance(f.get("height"), int)})}
             track = pick_track(info)
             if track is None:
                 raise ToolError("у ролика нет субтитров")
@@ -364,6 +368,12 @@ async def youtube(url: str) -> dict:
             path = Path(f"{folder}/{name}.{key}.vtt")
             if code != 0 or not path.is_file():
                 raise ToolError(_yt_words(err))
+            if timed:
+                import document_layout
+                if path.stat().st_size > 8 << 20:
+                    raise ToolError("слишком большая дорожка субтитров")
+                vtt = await asyncio.to_thread(path.read_text, encoding="utf-8", errors="replace")
+                return {"text": vtt_text(vtt), "srt": document_layout.subtitles(vtt, vtt=True)}
             body = await asyncio.to_thread(lambda: vtt_text(path.read_text(encoding="utf-8", errors="replace")))
         finally:
             for f in folder.glob(f"{name}.*"):

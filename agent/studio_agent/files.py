@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import sys
+import tempfile
 from pathlib import Path
 
 from . import host, limits, store
@@ -276,6 +277,42 @@ def _overwrite(p: Path, new: bytes) -> None:
     keep = attrs & KEEP_ATTRIBUTES
     if not ctypes.windll.kernel32.SetFileAttributesW(str(p), keep or stat.FILE_ATTRIBUTE_NORMAL):
         log.warning("правка: атрибуты файла не перенесены")
+
+
+class Incoming:
+    """Stage chunks outside the project. Create the destination only after receiving the final chunk."""
+
+    def __init__(self):
+        self.stream = tempfile.TemporaryFile()
+        self.total = 0
+
+    def write(self, project: Path, path: str, data: str, offset: int, total: int) -> bool:
+        target = _mutation_path(project, path)
+        if os.path.lexists(target):
+            raise Refused("exists", "файл или папка с таким именем уже существует")
+        try:
+            part = base64.b64decode(data, validate=True)
+        except (TypeError, ValueError):
+            raise Refused("invalid") from None
+        if (not part or len(part) > limits.RAW_MAX or self.stream.tell() != offset
+                or offset + len(part) > total or self.total not in (0, total)):
+            raise Refused("invalid")
+        self.total = total
+        self.stream.write(part)
+        if self.stream.tell() < total:
+            return False
+        self.stream.seek(0)
+        try:
+            output = target.open("xb")
+        except FileExistsError:
+            raise Refused("exists", "файл или папка с таким именем уже существует") from None
+        try:
+            with output:
+                shutil.copyfileobj(self.stream, output, length=1 << 20)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+        return True
 
 
 def upload(project: Path, path: str, data: str, replace: bool) -> dict:

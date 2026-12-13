@@ -72,11 +72,11 @@ const UPLOAD_MAX = 20 * 1024 * 1024;     // documents.DOC_MAX
 const AUTO = 'auto';
 const LANGUAGE_NAMES = language() === 'en' ? new Intl.DisplayNames([locale()], { type: 'language' }) : null;
 const RUNNING = new Set(['queued', 'working', 'cancelling']);
-const FILE_ACCEPT = '.pdf,.docx,.txt,.md,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.ini,.log,.py,.js,.ts,.html,.css,.sql,.sh,.ps1';
+const FILE_ACCEPT = '.pdf,.docx,.xlsx,.pptx,.epub,.fb2,.srt,.eml,.msg,.txt,.md,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.ini,.log,.py,.js,.ts,.html,.css,.sql,.sh,.ps1';
 const PHOTO_ACCEPT = 'image/png,image/jpeg,image/webp';
 const FORMATS = [['txt', tr("Текст .txt")], ['md', 'Markdown .md'], ['docx', 'Word .docx'],
-  ['bilingual', tr("Двуязычный .docx")]];
-const FILE_KINDS = { pdf: 'PDF', docx: 'Word', txt: 'TXT', md: 'MD' };
+  ['bilingual', tr("Двуязычный .docx")], ['layout', tr("В исходном формате")]];
+const FILE_KINDS = { pdf: 'PDF', docx: 'Word', xlsx: 'Excel', pptx: 'PowerPoint', srt: 'SRT', txt: 'TXT', md: 'MD' };
 
 let screen = null;
 
@@ -189,7 +189,9 @@ function build(view, ctx) {
   attachMenu.append(menuItem(tr("Файл"), { onSelect: () => { attachPopup.close(true); fileInput.click(); } }),
     menuItem(tr("Фото"), { onSelect: () => { attachPopup.close(true); photoInput.click(); } }));
   const textBox = fieldBox(input, { attach, fit: true });
-  const sourceContent = el('div', { class: 'tl-source-content', hidden: true }, chip, sourceText);
+  const preserve = el('input', { type: 'checkbox', id: 'tl-preserve', checked: true });
+  const preserveField = el('label', { class: 'check small', hidden: true }, preserve, tr("Сохранить макет документа"));
+  const sourceContent = el('div', { class: 'tl-source-content', hidden: true }, chip, preserveField, sourceText);
   textBox.box.prepend(sourceContent);
   const count = el('span', { id: 'tl-count', class: 'muted small tl-count' });
   const goBtn = el('button', { type: 'button', id: 'tl-go', class: 'btn btn-accent composer-go', hidden: !!ctx.hint }, tr("Перевести"));
@@ -354,6 +356,7 @@ function build(view, ctx) {
     const shown = !pending && rec && rec.kind !== 'text' ? rec : null;
     input.hidden = !!(pending || shown);
     sourceContent.hidden = !(pending || shown);
+    preserveField.hidden = !pending || !/\.(docx|pdf)$/i.test(pending.file.name);
     textBox.box.querySelector('.field-clear').hidden = !!(pending || shown) || !input.value;
     textBox.box.querySelector('.mic').hidden = !!(pending || shown);
     count.hidden = !!(pending || shown);
@@ -460,6 +463,7 @@ function build(view, ctx) {
       output.hidden = true;
     }
     const formatMd = formats.querySelector('[data-format=md]');
+    formats.querySelector('[data-format=layout]').hidden = !rec?.layout || rec.state !== 'done';
     formatMd.hidden = !(rec && (rec.scan_id || /\.md$/i.test(rec.name || '')));
     if (!rec) setStatus('', '');
     else if (running) setStatus('', withCard(serverMessage(rec.detail) || '', rec.card), true);
@@ -606,6 +610,7 @@ function build(view, ctx) {
       xhr.setRequestHeader('x-studio-csrf', me.csrf);
       xhr.setRequestHeader('x-studio-source-lang', langs.source_lang);
       xhr.setRequestHeader('x-studio-target-lang', langs.target_lang);
+      if (preserve.checked && /\.(docx|pdf)$/i.test(file.name)) xhr.setRequestHeader('x-studio-layout', '1');
       if (pick.connection_id) xhr.setRequestHeader('x-studio-connection', String(pick.connection_id));
       if (pick.model) xhr.setRequestHeader('x-studio-model-encoded', encodeURIComponent(pick.model));
       for (const [name, value] of Object.entries(mcpHeaders(transport) || {})) xhr.setRequestHeader(name, value);

@@ -143,8 +143,10 @@ import { samplingChooser, SAMPLING_FIELDS } from './chat-sampling.js';
 import { answerSignal } from './sound.js';
 import { quoteChip, selectionQuote } from './quote.js';
 import { messageMenu } from './message-menu.js';
+import { studioTools } from './studio-tools.js';
+import { printText } from './document-actions.js';
 
-const DOC_EXT = ['.pdf', '.docx', '.txt', '.md', '.csv', '.tsv', '.json', '.jsonl', '.xml', '.yaml', '.yml', '.toml',
+const DOC_EXT = ['.pdf', '.docx', '.xlsx', '.pptx', '.epub', '.fb2', '.eml', '.msg', '.srt', '.txt', '.md', '.csv', '.tsv', '.json', '.jsonl', '.xml', '.yaml', '.yml', '.toml',
   '.ini', '.log', '.py', '.js', '.ts', '.html', '.css', '.sql', '.sh', '.ps1'];   // как documents.SUFFIXES
 const ACCEPT = [...DOC_EXT, 'image/*'].join(',');
 const ATTACH_MAX = 10;           // как chat.ATTACH_MAX
@@ -1155,7 +1157,11 @@ function build(view, ctx) {
       }
     };
   });
-  sources.append(verify);
+  sources.append(verify, button(tr("Встроенные инструменты"), { type: 'button', class: 'btn btn-sm', id: 'chat-file-tools' }, () => {
+    const mine = opened;
+    studioTools(root, { restricted: !!(chat?.chat.protected || chat?.chat.model_protected || webState() === 'protected'), text: input.value,
+      attach: files => { if (alive && mine === opened) addFiles(files); } });
+  }));
   fieldTools.prepend(addSource);
   inputBox.box.before(sources);
   let suggestKey = null;       // подсказки пустого экрана: { query, items } последнего запроса (items — когда пришли)
@@ -1235,7 +1241,9 @@ function build(view, ctx) {
   const quoteText = (node) => (node.matches('.msg.user') ? node.querySelector(':scope > .bubble')?.textContent || ''
     : chat?.messages.find((m) => m.id === node.dataset.id)?.content || '');
   const selQuote = selectionQuote(scroller, { texts: '.msg.user > .bubble, .msg.assistant .md', quote: quote.set });
-  const msgMenu = messageMenu(scroller, { message: '.msg', text: quoteText, quote: quote.set });
+  const msgMenu = messageMenu(scroller, { message: '.msg', text: quoteText, quote: quote.set,
+    print: printText, tools: (text) => studioTools(root, { text,
+      restricted: !!(chat?.chat.protected || chat?.chat.model_protected || webState() === 'protected') }) });
 
   function shareContext() {
     const current = chat?.chat.id === chatId ? chat.chat : null;
@@ -2466,7 +2474,8 @@ function build(view, ctx) {
     if (!files.length) return null;
     const buttons = (items) => el('div', { class: 'msg-files' }, ...items.map((item) => {
       const href = `/api/media/${encodeURIComponent(item.media_id)}?download=1`;
-      return resultFileButtons({ name: item.name, href, open: () => showProjectFiles(item.media_id) });
+      return resultFileButtons({ name: item.name, href, open: () => showProjectFiles(item.media_id),
+        send: () => !chat?.chat.protected });
     }));
     const saved = files.filter((item) => item.saved_to_project);
     const other = files.filter((item) => !item.saved_to_project);
@@ -3342,7 +3351,7 @@ function build(view, ctx) {
     const ext = /\.[^.]*$/.exec(f.name.toLowerCase())?.[0] || '';
     const doc = DOC_EXT.includes(ext);
     const photo = !doc && (PHOTO_TYPES.includes(f.type) || PHOTO_EXT.includes(ext));
-    if (!doc && !photo && (ext || f.type)) return tr("поддерживаются PDF, DOCX, текстовые файлы и код, фото PNG, JPEG, WebP");
+    if (!doc && !photo && (ext || f.type)) return tr("поддерживаются PDF, DOCX, XLSX, PPTX, EPUB, FB2, EML, MSG, текстовые файлы и код, фото PNG, JPEG, WebP");
     if (photo && f.size > PHOTO_MAX) return tr("фото больше {0} МиБ", PHOTO_MAX >> 20);
     if (f.size > DOC_MAX) return tr("файл больше {0} МиБ", DOC_MAX >> 20);
     return '';

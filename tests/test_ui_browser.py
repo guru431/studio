@@ -1381,8 +1381,8 @@ def test_chat_refuses_unfit_files_at_once_and_drops_the_empty_chat(browser, live
                           " document.querySelector('#chat-input').value, document.querySelectorAll('#messages .msg').length]")])
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["chip"] == "Поддерживаются PDF, DOCX, текстовые файлы и код, фото PNG, JPEG, WebP"
-    assert v["refused"] == ["Уберите неподходящие файлы", "#/chat"]
+    assert v["chip"] == "Поддерживаются PDF, DOCX, XLSX, PPTX, EPUB, FB2, EML, MSG, текстовые файлы и код, фото PNG, JPEG, WebP"
+    assert v["refused"] == ["Уберите неподходящие файлы", "#/chat?new=1"]
     assert v["after"] == ["Документ повреждён", "Посмотри", 0]
     created = [s for s in r["sent"] if s == "POST /api/chats"]
     dropped = [s for s in r["sent"] if re.fullmatch(r"DELETE /api/chats/[0-9a-f]{32}", s)]
@@ -7928,7 +7928,7 @@ def test_translate_file_shows_source_and_translation(browser, live, translator):
     v = r["values"]
     assert "Записка.docx" in v["chosen"][0] and v["chosen"][1] is True
     assert v["left"] == ["Hello world.", True, "Записка.docx"] and v["kind"] is True
-    assert v["formats"] == ["txt", "docx", "bilingual"]
+    assert v["formats"] == ["txt", "docx", "bilingual", "layout"]
     assert v["clicked"] == [f"/api/translate/{v['tid']}/export?format=txt&lang=ru", True]
     assert v["body"] == "Привет, мир."
     assert v["cleared"] == [True, "", ""]

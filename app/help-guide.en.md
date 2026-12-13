@@ -16,6 +16,8 @@ Choose a project and select **New chat** to start a conversation. Use the paperc
 
 The project remembers open conversations. Use the star to pin one, the list search to find a title, or the magnifier to search inside a conversation. On a narrow screen, open the additional actions above the composer. **Share** creates a read-only snapshot with a PIN and an expiry. You can refresh or revoke it later.
 
+Select **+ → Built-in tools** in chat or open **My files**. Choose **What Studio can do** for a list of actions. Upload XLSX, PPTX, EPUB, FB2, EML and MSG to chat for summaries. For SRT, DOCX, XLSX and text PDFs use **Translate → Download → Original format** after translation. Review line lengths and formatting.
+
 ## internet Internet, MCP and knowledge
 
 Enable **Internet** in a chat to allow web searches. Turn it off to stop further searches. Earlier results stay in the conversation. Connect an MCP server in Settings and select the tools you want this chat to use.

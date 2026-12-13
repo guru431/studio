@@ -113,6 +113,8 @@ class IdIn(BaseModel):
 
 class TokenIn(BaseModel):
     token: str = Field(max_length=128)
+    password: str = Field(default="", max_length=128)
+    item: str = Field(default="", max_length=64)
 
 
 def _not_found(message=UNAVAILABLE):
@@ -789,8 +791,10 @@ async def links(request: Request):
     rows = state.DB.execute("SELECT l.*, s.name AS server FROM file_links l JOIN mcp_servers s ON s.id = l.server_id"
                             " WHERE l.user_id = ? AND l.revoked IS NULL ORDER BY l.created DESC",
                             (request.state.user.id,)).fetchall()
-    return [{"id": row["id"], "sid": row["server_id"], "server": row["server"], "name": _plain(row["name_enc"]) or "",
-             "size": row["size"], "created": row["created"], "expires": row["expires"]} for row in rows]
+    import project_links
+    result = [{"id": row["id"], "sid": row["server_id"], "server": row["server"], "name": _plain(row["name_enc"]) or "",
+               "size": row["size"], "created": row["created"], "expires": row["expires"]} for row in rows]
+    return sorted([*result, *project_links.links(request)], key=lambda r: r["created"], reverse=True)
 
 
 @router.delete("/links/{lid}", status_code=204)
@@ -798,7 +802,7 @@ async def revoke(lid: str, request: Request):
     uid = request.state.user.id
     done = state.DB.execute("UPDATE file_links SET revoked = ? WHERE id = ? AND user_id = ? AND revoked IS NULL"
                             " AND expires > ?", (clock.NOW(), lid, uid, clock.NOW())).rowcount
-    if not done:
+    if not done and not state.DB.execute("DELETE FROM project_links WHERE id=? AND user_id=?", (lid, uid)).rowcount:
         raise _not_found("Ссылки нет")
     security_log.record(uid, "file_link_revoke", digest=request.state.digest, ip=auth.client_ip(request))
     log.info("пользователь %d: ссылка на файл %s отозвана", uid, lid[:8])
@@ -963,6 +967,10 @@ async def _verified(body, request):
     if not TOKEN_RE.fullmatch(body.token):
         raise _gone()
     row = _live("l.token_hash", security.digest(body.token))
+    if row is None:
+        import project_links
+        row, entries = await project_links.verified(body, request)
+        return row, row["name"], entries
     session, path, name = _resolve(row)
     try:
         await _link_metadata(session, row, path)
@@ -980,14 +988,23 @@ async def page():
 @public.post("/f/check")
 async def check(body: TokenIn, request: Request):
     row, name, size = await _verified(body, request)
+    if isinstance(size, dict):
+        return JSONResponse({"name": name, "expires": row["expires"], "remaining": row["remaining"],
+                             "items": [{"id": key, "name": value[0]} for key, value in size.items()]},
+                            headers=chat_shares.PUBLIC_HEADERS)
     return JSONResponse({"name": name, "size": size, "expires": row["expires"]},
                         headers=chat_shares.PUBLIC_HEADERS)
 
 
 @public.post("/f/open", status_code=204)
 async def open_link(body: TokenIn, request: Request):
-    row, _, _ = await _verified(body, request)
-    opened = security.encrypt(json.dumps([COOKIE, row["id"], clock.NOW()])).decode("ascii")
+    row, _, entries = await _verified(body, request)
+    ticket = [COOKIE, row["id"], clock.NOW()]
+    if isinstance(entries, dict):
+        if body.item not in entries:
+            raise _gone()
+        ticket.append(body.item)
+    opened = security.encrypt(json.dumps(ticket)).decode("ascii")
     log.info("ссылка на файл %s открыта", row["id"][:8])
     response = Response(status_code=204, headers=chat_shares.PUBLIC_HEADERS)
     response.set_cookie(COOKIE, opened, max_age=OPEN_SEC, path="/f/file", secure=True, httponly=True,
@@ -1001,11 +1018,14 @@ async def link_file(request: Request):
     try:
         if not opened or len(opened) > 512:
             raise ValueError
-        scope, lid, issued = json.loads(security.decrypt(opened.encode("ascii")))
+        scope, lid, issued, *selection = json.loads(security.decrypt(opened.encode("ascii")))
         if scope != COOKIE or not ID_RE.fullmatch(lid) or not 0 <= clock.NOW() - issued < OPEN_SEC:
             raise ValueError
     except (InvalidToken, TypeError, ValueError):
         raise _gone() from None
+    if selection:
+        import project_links
+        return await project_links.download(request, lid, selection[0])
     row = _live("l.id", lid)
     session, path, name = _resolve(row)
     async with AsyncExitStack() as stack:

@@ -73,6 +73,9 @@ KINDS = ("image", "video", "audio", "document", "other")
 EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif",
        "video/mp4": ".mp4", "application/pdf": ".pdf", "text/plain": ".txt", "text/markdown": ".md",
        DOCX: ".docx",
+       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+       "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+       "application/epub+zip": ".epub",
        "audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/wav": ".wav", "audio/x-wav": ".wav",
        "audio/ogg": ".ogg", "audio/webm": ".webm", "audio/flac": ".flac", "audio/aac": ".aac", "video/webm": ".webm",
        "video/quicktime": ".mov", "application/json": ".json"}

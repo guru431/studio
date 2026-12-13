@@ -111,7 +111,41 @@ def optional(value):
     return "-" if value is None else "+" + str(value)
 
 
+def track_plan(path, opts, ffmpeg):
+    inputs = sorted(spool.files(path / "inputs"))
+    mode = opts["operation"]
+    if len(inputs) != (1 if mode in {"probe", "clip"} else 2):
+        raise ValueError("input count")
+    video = ["-protocol_whitelist", "file,pipe", "-i", str(inputs[0])]
+    if mode == "probe":
+        return [["/usr/bin/ffprobe", "-v", "error", *video, "-show_entries",
+                 "format=format_name,duration,size,bit_rate:stream=codec_name,codec_type,width,height,sample_rate,channels",
+                 "-of", "json", "-o", str(path / "output" / "info.json")]], {}
+    cmd = [ffmpeg, "-nostdin", "-v", "error", "-y"]
+    if opts.get("start"):
+        cmd += ["-ss", opts["start"].replace("-", ":")]
+    cmd += video
+    if mode == "clip":
+        cmd += ["-map", "0:v:0", "-map", "0:a:0", "-c:v", "libx264", "-preset", "veryfast"]
+    else:
+        cmd += ["-protocol_whitelist", "file,pipe", "-i", str(inputs[1]), "-map", "0:v:0", "-c:v", "copy"]
+        effect = f"atempo={opts.get('track_speed', 1)}"
+        if mode == "mix":
+            cmd += ["-filter_complex", f"[1:a:0]{effect}[dub];[0:a:0][dub]amix=inputs=2:duration=first:weights=0.3 1[out]",
+                    "-map", "[out]"]
+        else:
+            if mode == "add":
+                cmd += ["-map", "0:a:0"]
+            cmd += ["-map", "1:a:0", "-filter:a:" + str(int(mode == "add")), effect]
+    if opts.get("length"):
+        cmd += ["-t", opts["length"].replace("-", ":")]
+    cmd += ["-c:a", "aac", str(path / "output" / "video.mp4")]
+    return [cmd], {}
+
+
 def edit_plan(path, opts, services, *, ffmpeg_bin="/usr/bin/ffmpeg"):
+    if opts and opts.get("operation"):
+        return track_plan(path, opts, ffmpeg_bin)
     run_dir = path / "run"
     shutil.copytree(TOOLS / "ffmpeg", run_dir)
     ffmpeg = run_dir / "ffmpeg"

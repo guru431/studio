@@ -15,6 +15,8 @@ import { sectionName } from './sections-meta.js';
 import { sizeText } from './settings.js';
 import { dateOnly, dateTime } from './time.js';
 import { renderTrash } from './trash.js';
+import { studioTools } from './studio-tools.js';
+import { computer, shareProjectItem } from './document-actions.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
 const RETRIES = 3;                           // попыток одного куска при обрыве связи
@@ -207,7 +209,7 @@ export function mount(view, ctx) {
   signal.addEventListener('abort', () => stopTrash?.(), { once: true });
   const linksBox = el('section', { hidden: trash },
     el('h2', {}, tr("Мои ссылки")),
-    el('p', { class: 'muted small' }, tr("Ссылка открывает один файл без входа в Студию и действует сутки.")), links);
+    el('p', { class: 'muted small' }, tr("Получатели и срок задаются при создании ссылки на файл или папку проекта.")), links);
   const browser = el('div', { id: 'myfiles-browser', hidden: !trash }, crumbs, toolbar, projectToolbar, sortFiles, selectionBar,
     fresh, studioTrash, list, more, linksBox);
   const trashLink = el('a', { class: 'btn btn-sm', id: trash ? 'myfiles-back' : 'myfiles-trash',
@@ -215,7 +217,32 @@ export function mount(view, ctx) {
   trash ? tr("Вернуться к файлам") : tr("Корзина"));
   view.append(el('header', { class: 'head' }, el('h1', {}, sectionName(trash ? 'trash' : 'myfiles'))),
     el('div', { class: `page myfiles-page${trash ? '' : ' myfiles-layout'}` },
-      el('div', { class: 'myfiles-switches' }, tabs, trashLink), el('div', { class: 'myfiles-pane' }, note, projectGallery, browser)));
+      el('div', { class: 'myfiles-switches' }, tabs, trashLink),
+      el('div', { class: 'myfiles-pane' }, trash ? null :
+        button(tr("Встроенные инструменты"), { class: 'btn btn-sm', id: 'myfiles-tools' }, tools),
+      note, projectGallery, browser)));
+
+  function tools() {
+    const project = state.sid === 'projects' && state.project && writable();
+    const target = place();
+    studioTools(host, { project: project ? async items => {
+      if (target !== place()) throw new Error(tr("Выберите проект"));
+      const url = projectBase();
+      const folders = new Map();
+      for (const { name, file } of items) {
+        let parent = folder();
+        const parts = name.split('/');
+        const basename = parts.pop();
+        for (const part of parts) {
+          const key = `${parent}/${part}`;
+          if (!folders.has(key)) folders.set(key, (await createProjectFolder(url, part, parent, signal, true)).id);
+          parent = folders.get(key);
+        }
+        await uploadProjectFile(url, file, basename, parent, signal);
+      }
+      await load();
+    } : null });
+  }
 
   const thumbs = new WeakMap();
   const visible = new IntersectionObserver((entries) => {
@@ -485,6 +512,7 @@ export function mount(view, ctx) {
             await api('POST', `${PROJECTS_API}/${pid}/files/from-section`, { media_id: entry.id, section: entry.section }, { signal });
             say(tr("Файл добавлен в проект"), 'ok');
           })) : null,
+        !entry.protected ? button(tr("На ПК"), { class: 'btn btn-sm' }, () => computer(host, [{ name: entry.name, href: entry.download }])) : null,
         button(tr("Скачать"), { class: 'btn btn-sm myfiles-download', 'aria-label': tr("Скачать: {0}", name) },
           () => fetchFile(entry.download, entry.name))));
   }
@@ -493,6 +521,9 @@ export function mount(view, ctx) {
     const name = entry.dir && entry.from_chat ? tr("Файлы диалогов") : entry.name;
     const actions = el('div', { class: 'session-actions' });
     if (!entry.dir) actions.append(button(tr("Скачать"), { class: 'btn btn-sm' }, () => fetchFile(entry.download, name)));
+    if (!entry.from_chat && !state.project?.role && !entry.protected) actions.append(
+      button(tr("Поделиться"), { class: 'btn btn-sm', title: tr("Создать ссылку на файл или папку") },
+        () => shareProjectItem(host, entry, loadLinks)));
     if (!entry.from_chat && writable()) actions.append(button(tr("Удалить"), { class: 'btn btn-sm btn-danger' }, () => {
       const remove = button(tr("Удалить"), { class: 'btn btn-danger' });
       const dialog = openDialog(host, { id: 'project-file-delete', title: tr("Удалить из проекта?"),
@@ -683,7 +714,12 @@ export function mount(view, ctx) {
     links.replaceChildren(...(items.length ? items.map((item) => el('li', { class: 'agent session myfiles-link-item', 'data-id': item.id },
       el('div', { class: 'session-info' }, el('b', {}, item.name),
         el('p', { class: 'muted small' }, [item.server, tr("действует до {0}", moment(item.expires))].join(' · '))),
-      el('div', { class: 'session-actions' }, button(tr("Отозвать"), { class: 'btn btn-sm btn-danger', 'aria-label': tr("Отозвать: {0}", item.name) },
+      el('div', { class: 'session-actions' },
+        item.url ? button(tr("Копировать"), { class: 'btn btn-sm' }, () => act(async () => {
+          await navigator.clipboard.writeText(item.url);
+          say(tr("Скопировано"), 'ok');
+        })) : null,
+        button(tr("Отозвать"), { class: 'btn btn-sm btn-danger', 'aria-label': tr("Отозвать: {0}", item.name) },
         () => act(async () => {
           await api('DELETE', `/api/my-files/links/${encodeURIComponent(item.id)}`, undefined, { signal });
           fresh.hidden = true;

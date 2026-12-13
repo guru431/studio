@@ -201,7 +201,7 @@ async def emergency(body: Emergency, request: Request):
         chat_projects.revoke_all(uid)
         # и почтовые ссылки и коды (смена почты, восстановление, код входа): чужой, знающий пароль, мог их запросить;
         # и ссылки на файлы «Моих файлов» — уже открытый по ним файл закрывает проверка строки на каждом запросе
-        for table in ("chat_shares", "file_links", "push_subs", "ntfy_devices", "ntfy_settings", "email_tokens"):
+        for table in ("chat_shares", "file_links", "project_links", "push_subs", "ntfy_devices", "ntfy_settings", "email_tokens"):
             state.DB.execute(f"DELETE FROM {table} WHERE user_id = ?", (uid,))   # имена — из кода
         digests = auth.end_sessions(uid)
         state.DB.execute("DELETE FROM chat_shares WHERE agent_id IN (SELECT id FROM agents WHERE user_id = ?)", (uid,))
@@ -291,8 +291,9 @@ def _item_share(row) -> dict:
 
 def _file_links(uid) -> int:
     """Действующие ссылки на файлы «Моих файлов» учётки (my_files.py: список — там же, «Мои ссылки»)."""
-    return state.DB.execute("SELECT COUNT(*) FROM file_links WHERE user_id = ? AND revoked IS NULL AND expires > ?",
-                            (uid, clock.NOW())).fetchone()[0]
+    return state.DB.execute("SELECT (SELECT COUNT(*) FROM file_links WHERE user_id = ? AND revoked IS NULL AND expires > ?)"
+                            " + (SELECT COUNT(*) FROM project_links WHERE user_id=? AND expires>? AND coalesce(remaining,1)>0)",
+                            (uid, clock.NOW(), uid, clock.NOW())).fetchone()[0]
 
 
 @router.get("/access")
@@ -399,6 +400,7 @@ async def revoke_access(request: Request):
                                   " (SELECT id FROM agents WHERE user_id = ?)", (uid, uid)).rowcount
         files = _file_links(uid)
         state.DB.execute("DELETE FROM file_links WHERE user_id = ?", (uid,))      # и отозванные, и истёкшие
+        state.DB.execute("DELETE FROM project_links WHERE user_id = ?", (uid,))
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")

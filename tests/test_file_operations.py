@@ -70,6 +70,20 @@ def test_upload_capability_header_path_no_overwrite_and_replace(studio):
     assert r.status_code == 413 and len(machine.requests) == count
 
 
+def test_large_result_relay_requires_new_bridge_and_consistent_range(studio):
+    aid, machine, link = setup(studio)
+    link.hello["file_upload"] = True
+    url = f"/api/code/agents/{aid}/projects/{ALPHA}/files/upload"
+    headers = {"x-studio-name": "movie.mp4", "x-studio-transfer": "a" * 32, "content-range": "bytes 0-3/7"}
+    assert studio.c.put(url, content=b"test", headers=headers).json()["detail"]["code"] == "unsupported"
+    link.hello["file_upload_parts"] = True
+    assert studio.c.put(url, content=b"x", headers=headers).status_code == 422
+    assert studio.c.put(url, content=b"test", headers=headers | {"x-studio-replace": "1"}).status_code == 422
+    assert studio.c.put(url, content=b"test", headers=headers).status_code == 204
+    last = machine.requests[-1]
+    assert (last["transfer"], last["offset"], last["total"]) == ("a" * 32, 0, 7)
+
+
 def test_download_sends_attachment_with_the_name_in_the_header_only(studio):
     aid, machine, _ = setup(studio)
     machine.projects["alpha"]["files"]["build/отчёт 1.zip"] = b"PK\x03\x04data"

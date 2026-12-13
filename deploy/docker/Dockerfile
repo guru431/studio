@@ -16,7 +16,8 @@ RUN --mount=type=cache,id=studio-trixie-apt,target=/var/cache/apt/archives,shari
     apt-get update; \
     apt-get install -y --no-install-recommends \
        ca-certificates chromium curl fonts-dejavu-core fonts-liberation ffmpeg nginx-light nodejs npm util-linux \
-       libreoffice-writer libreoffice-calc libreoffice-impress; \
+       libreoffice-writer libreoffice-calc libreoffice-impress libarchive-tools calibre djvulibre-bin \
+       tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd --gid 10001 studio; \
     useradd --uid 10001 --gid 10001 --no-create-home studio

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 106
+VERSION = 107
 YANDEX_DISK_GROUP = "Яндекс диск"
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
@@ -1456,6 +1456,24 @@ CREATE TRIGGER chat_daily_usage_{action} AFTER {event} ON messages
 """ for action, event in (("added", "INSERT"), ("finished", "UPDATE OF usage, status")))
 SCHEMA += HISTORY_106
 
+DOCUMENTS_107 = """
+CREATE TABLE kb_originals(
+    doc_id TEXT PRIMARY KEY REFERENCES kb_documents ON DELETE CASCADE,
+    original BLOB NOT NULL, secrets BLOB, size INTEGER NOT NULL);
+CREATE TABLE kb_completed(
+    user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    doc_id TEXT NOT NULL REFERENCES kb_documents ON DELETE CASCADE,
+    item TEXT NOT NULL, PRIMARY KEY(user_id, doc_id, item));
+CREATE TABLE project_links(
+    id TEXT PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, token_enc BLOB NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    item_id TEXT NOT NULL REFERENCES chat_project_files ON DELETE CASCADE,
+    audience TEXT NOT NULL, recipients TEXT NOT NULL, password_hash TEXT,
+    remaining INTEGER, created REAL NOT NULL, expires REAL NOT NULL);
+CREATE INDEX project_links_user ON project_links(user_id);
+"""
+SCHEMA += DOCUMENTS_107
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1641,6 +1659,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     104: YANDEX_DISK_104,
     105: CODE_105,
     106: HISTORY_106,
+    107: DOCUMENTS_107,
 }
 
 

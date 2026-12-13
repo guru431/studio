@@ -14,6 +14,7 @@ import { tr } from './i18n.js';
  * окно с ней и «Скачать»), видео и звук с `preload="none"`, остальное — ссылка «Скачать «имя»»; файл не загрузился —
  * подпись вместо него. Адрес — GET /api/chats/<id>/messages/<id>/files/<номер шага>/<номер файла>. */
 import { api } from './api.js';
+import { computer, printFile } from './document-actions.js';
 import { filePreviewLink } from './chat-preview.js';
 import { stateOf } from './chat-mcp.js';
 import { icon } from './icons.js';
@@ -120,14 +121,27 @@ function preview(host, url, name) {
 }
 
 /** Файлы результатов MCP под ответом `message` диалога `chatId` (`files` шагов); нет — null. */
-export function resultFileButtons({ name, href, open }) {
+function outputActions(name, href, send) {
+  const pc = send?.() ? el('button', { type: 'button', class: 'btn btn-sm' }, tr("На ПК")) : null;
+  if (pc) pc.onclick = () => { if (send()) computer(document.body, [{ name, href }]); };
+  const print = /\.(pdf|jpe?g|png|txt)$/i.test(name) ? el('button', { type: 'button', class: 'btn btn-sm' }, tr("Печать")) : null;
+  if (print) print.onclick = async () => {
+    try {
+      const response = await api('GET', href);
+      await printFile(new File([await response.blob()], name));
+    } catch (e) { print.textContent = e.message; }
+  };
+  return [pc, print];
+}
+
+export function resultFileButtons({ name, href, open, send }) {
   const label = tr("Скачать «{0}»", name);
   const show = el('a', { class: 'btn btn-sm msg-file-open', href, title: name },
     icon('doc'), el('span', {}, name));
   show.addEventListener('click', (event) => { event.preventDefault(); open(); });
   const download = el('a', { class: 'icon-btn msg-file-download', href, download: name,
     title: label, 'aria-label': label }, icon('save'));
-  return el('div', { class: 'msg-file msg-file-controls' }, show, download);
+  return el('div', { class: 'msg-file msg-file-controls' }, show, download, ...outputActions(name, href, send));
 }
 
 export function resultFiles(chatId, message, host, previewContext) {
@@ -139,7 +153,8 @@ export function resultFiles(chatId, message, host, previewContext) {
       const url = `/api/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(message.id)}/files/${i}/${n}`;
       const name = f.name || tr("файл");
       if (f.project_media_id && previewContext?.openMedia) {
-        items.push(resultFileButtons({ name, href: url, open: () => previewContext.openMedia(f.project_media_id) }));
+        items.push(resultFileButtons({ name, href: url, open: () => previewContext.openMedia(f.project_media_id),
+          send: () => previewContext.allowed?.(true) }));
         return;
       }
       const mime = String(f.mime || '');
@@ -158,7 +173,7 @@ export function resultFiles(chatId, message, host, previewContext) {
       }
       const open = f.preview_kind && previewContext
         ? filePreviewLink(host, { url: `${url}?preview=1`, name, kind: f.preview_kind }, previewContext) : null;
-      items.push(el('div', { class: 'msg-file' }, open, node));
+      items.push(el('div', { class: 'msg-file' }, open, node, ...outputActions(name, url, () => previewContext?.allowed?.(true))));
     });
   });
   return items.length ? el('div', { class: 'msg-files' }, ...items) : null;

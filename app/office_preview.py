@@ -12,6 +12,12 @@ import media_spool
 
 
 EXTENSIONS = (".docx", ".doc", ".odt", ".rtf", ".xlsx", ".xls", ".ods", ".pptx", ".ppt", ".odp")
+BOOKS = (".epub", ".fb2", ".mobi", ".azw3", ".pdf")
+# Keep existing PDF request indices stable for the preview client.
+PAIRS = ([(ext, ".pdf") for ext in EXTENSIONS] +
+         [(src, dst) for group in (EXTENSIONS[:4], EXTENSIONS[4:7] + (".csv",), EXTENSIONS[7:], BOOKS)
+          for src in group for dst in group if src != dst] +
+         [(".djvu", ".pdf"), (".7z", ".tar"), (".txt", ".pdf"), (".csv", ".pdf")])
 LIMIT = 16 << 20
 TIMEOUT = 35
 RESTART = 81  # LibreOffice's normal restart after initializing a fresh profile.
@@ -40,15 +46,15 @@ class PreviewError(Exception):
     pass
 
 
-async def convert(data: bytes, suffix: str) -> bytes:
+async def convert(data: bytes, suffix: str, target=".pdf") -> bytes:
     root = media_spool.root()
-    if root is None or suffix not in EXTENSIONS or not 0 < len(data) <= LIMIT:
+    if root is None or (suffix, target) not in PAIRS or not 0 < len(data) <= LIMIT:
         raise PreviewError()
     try:
         async with asyncio.timeout(TIMEOUT + 5):
             reader, writer = await asyncio.open_unix_connection(str(root / SOCKET))
             try:
-                writer.write(REQUEST.pack(EXTENSIONS.index(suffix), len(data)))
+                writer.write(REQUEST.pack(PAIRS.index((suffix, target)), len(data)))
                 writer.write(data)
                 await writer.drain()
                 size, = SIZE.unpack(await reader.readexactly(SIZE.size))
@@ -78,16 +84,28 @@ def _read_pdf(directory):
     return pdf
 
 
-async def render(data, suffix, binary):
+async def render(data, suffix, binary, target=".pdf"):
     with tempfile.TemporaryDirectory(prefix="office-") as temp:
         directory = Path(temp)
         input_path, profile = await asyncio.to_thread(_stage, directory, data, suffix)
         sandbox = str(Path(__file__).with_name("media_sandbox.py"))
-        command = (sys.executable, sandbox, temp, "--document", "/usr/bin/prlimit", f"--fsize={LIMIT}", "--",
-                   binary, "-env:UserInstallation=" + profile.as_uri(),
-                   "--headless", "--norestore", "--convert-to", "pdf", "--outdir", temp, str(input_path))
-        env = {"PATH": os.defpath, "HOME": temp, "TMPDIR": temp, "OSL_SOCKET_PATH": temp, "LANG": "C.UTF-8"}
-        for _ in range(2):
+        prefix = (sys.executable, sandbox, temp, "--document", "/usr/bin/prlimit", f"--fsize={LIMIT}", "--")
+        dest = "source" + target
+        if suffix in BOOKS:
+            commands = [("/usr/bin/ebook-convert", input_path.name, dest)]
+        elif suffix == ".7z":
+            commands = [("/usr/bin/bsdtar", "-cf", dest, "--format=pax", "@" + input_path.name)]
+        elif suffix == ".djvu":
+            commands = [("/usr/bin/ddjvu", "-format=tiff", "-quality=80", input_path.name, "scan.tif"),
+                        ("/usr/bin/tesseract", "scan.tif", "source", "-l", "rus+eng", "pdf")]
+        else:
+            commands = [(binary, "-env:UserInstallation=" + profile.as_uri(), "--headless", "--norestore",
+                         "--convert-to", target[1:], "--outdir", temp, str(input_path))]
+        env = {"PATH": os.defpath, "HOME": temp, "TMPDIR": temp, "OSL_SOCKET_PATH": temp, "LANG": "C.UTF-8",
+               "QT_QPA_PLATFORM": "offscreen", "CALIBRE_TEMP_DIR": temp}
+        restarted = False
+        while commands:
+            command = prefix + commands[0]
             process = await asyncio.create_subprocess_exec(
                 *command, env=env, cwd=temp, stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
@@ -100,10 +118,17 @@ async def render(data, suffix, binary):
                     except ProcessLookupError:
                         pass
                     await process.wait()
-            if returncode != RESTART:
-                break
-        if returncode != 0:
-            raise PreviewError()
+            if returncode == RESTART and not restarted:
+                restarted = True
+                continue
+            if returncode != 0:
+                raise PreviewError()
+            commands.pop(0)
+        if target != ".pdf":
+            file = directory / dest
+            if file.is_symlink() or not file.is_file() or not 0 < file.stat().st_size <= LIMIT:
+                raise PreviewError()
+            return await asyncio.to_thread(file.read_bytes)
         return await asyncio.to_thread(_read_pdf, directory)
 
 
@@ -126,10 +151,11 @@ async def start(root):
                     raise PreviewError()
                 async with slots:
                     index, size = REQUEST.unpack(await reader.readexactly(REQUEST.size))
-                    if index >= len(EXTENSIONS) or not 0 < size <= LIMIT:
+                    if index >= len(PAIRS) or not 0 < size <= LIMIT:
                         raise PreviewError()
                     data = await reader.readexactly(size)
-                    pdf = await render(data, EXTENSIONS[index], binary)
+                    suffix, target = PAIRS[index]
+                    pdf = await render(data, suffix, binary, target)
                 writer.write(SIZE.pack(len(pdf)))
                 writer.write(pdf)
                 await writer.drain()

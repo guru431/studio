@@ -4,6 +4,8 @@ import { icon } from './icons.js';
 import { el, focusDesktop, openDialog, words } from './ui.js';
 import { groupHeader } from './section-tabs.js';
 import { diskPanel } from './yandex-disk.js';
+import { studioTools } from './studio-tools.js';
+import { computer } from './document-actions.js';
 
 const BASE = '/api/media-workbench';
 const ACTIVE = new Set(['uploading', 'queued', 'running']);
@@ -449,6 +451,7 @@ function tabPanel(kind, signal) {
   const form = el('form', { class: 'media-card' }, el('h2', { class: 'media-card-title' },
     icon(download ? 'save' : 'pencil'), download ? tr("Новая загрузка") : tr("Обработка файлов")));
   const fields = (download ? downloadForm : editForm)(form);
+  form.append(button(tr("Встроенные инструменты"), () => studioTools(form, { start: download ? 'youtube' : 'track' }), 'btn-sm'));
   const formError = el('div', { class: 'media-form-error', role: 'status' });
   const version = el('span', { class: 'muted' });
   const idle = tr("Задание не выбрано");
@@ -580,6 +583,23 @@ function tabPanel(kind, signal) {
       }, 'btn-sm');
       let shown = 0;
       results.replaceChildren(el('li', {}, pair(tr("Только этот запуск"), filter), count), el('li', {}, more));
+      if (job.state === 'done' && job.file_count > 1) {
+        const all = button(tr("На ПК"), async () => {
+          all.disabled = true;
+          try {
+            const names = [...job.files];
+            while (names.length < job.file_count) {
+              const page = await request('GET', `/jobs/${job.id}?offset=${names.length}`);
+              if (!page.files?.length) throw new Error(tr("Файл не найден"));
+              names.push(...page.files);
+            }
+            const chosen = names.map((name, i) => ({ name, href: `${BASE}/jobs/${job.id}/result?file=${i}` }));
+            computer(form, chosen, job.destination || 'playlist');
+          } catch (e) { showMessage(words(e), 'failed'); }
+          finally { all.disabled = false; }
+        }, 'btn-sm');
+        results.firstChild.append(all);
+      }
       const apply = () => {
         for (const row of results.querySelectorAll('[data-inherited]')) row.hidden = filter.checked;
         archive.href = `${BASE}/jobs/${job.id}/result` + (filter.checked ? '?changed=true' : '');
@@ -603,7 +623,9 @@ function tabPanel(kind, signal) {
           }, 'btn-sm') : null;
           return el('li', change === 'inherited' ? { 'data-inherited': '1' } : {},
             el('a', { href: `${BASE}/jobs/${job.id}/result?file=${index}`, download: '' },
-              icon('save'), name), labels[change] || '', handoff, send);
+              icon('save'), name), labels[change] || '', handoff, send,
+            job.state === 'done' ? button(tr("На ПК"), () => computer(form, [
+              { name, href: `${BASE}/jobs/${job.id}/result?file=${index}` }]), 'btn-sm') : null);
         });
         more.parentElement.before(...rows);
         shown += rows.length;

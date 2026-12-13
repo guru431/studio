@@ -283,6 +283,10 @@ IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
 #: файл с этим типом на адресе студии, и разметка из вложения не должна там открываться страницей, а скрипт и стиль —
 #: подключаться ею (CSP `script-src 'self'`)
 DOC_MIME = {".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown",
+            ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ".eml": "application/octet-stream", ".msg": "application/octet-stream",
+            ".epub": "application/epub+zip", ".fb2": "application/octet-stream", ".srt": "text/plain",
             ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             ".csv": "text/csv", ".tsv": "text/tab-separated-values", ".json": "application/json",
             ".jsonl": "application/x-ndjson", ".xml": "text/plain", ".yaml": "application/yaml",

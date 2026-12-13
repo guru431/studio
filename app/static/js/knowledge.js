@@ -10,9 +10,10 @@ import { api } from './api.js';
 import { icon } from './icons.js';
 import { accessPicker } from './mcp-settings.js';
 import { popupPanel } from './menu.js';
+import { documentButton } from './document-actions.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
-const ACCEPT = ['.pdf', '.docx', '.txt', '.md', '.csv', '.tsv', '.json', '.jsonl', '.xml', '.yaml', '.yml', '.toml',
+const ACCEPT = ['.pdf', '.docx', '.xlsx', '.pptx', '.epub', '.fb2', '.eml', '.msg', '.srt', '.txt', '.md', '.csv', '.tsv', '.json', '.jsonl', '.xml', '.yaml', '.yml', '.toml',
   '.ini', '.log', '.py', '.js', '.ts', '.html', '.css', '.sql', '.sh', '.ps1'].join(',');   // documents.SUFFIXES
 const STATES = { queued: tr("индексируется"), ready: tr("готов"), error: tr("без векторов — только поиск по словам") };
 
@@ -49,7 +50,7 @@ function basesList({ note, prefix, editable, remove, extra = () => [], reload })
         await reload();
       } catch (err) { say(note, words(err), 'error'); retry.disabled = false; }
     }) : null;
-    return el('li', { class: 'kb-doc', 'data-doc-id': doc.id }, el('span', { class: 'kb-doc-name' }, doc.name),
+    return el('li', { class: 'kb-doc', 'data-doc-id': doc.id }, el('span', { class: 'kb-doc-name' }, documentButton(doc.id, doc.name)),
       el('span', { class: 'muted small' }, ` · ${STATES[doc.state] || doc.state}`), retry, del);
   }
 

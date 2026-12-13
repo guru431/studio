@@ -63,6 +63,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+import auth
 import chat
 import cleaner_route
 import card
@@ -70,6 +71,7 @@ import clock
 import connections
 import db
 import documents
+import document_layout
 import exports
 import images
 import lock_policy
@@ -697,7 +699,7 @@ async def _translate(job: Job, row) -> "str | None":
     origin, lang = await _languages(job, row)
     waiting = state.DB.execute("SELECT n, source FROM translation_parts WHERE translation_id = ? AND state = 'waiting'"
                                " ORDER BY n", (job.id,)).fetchall()
-    if row["kind"] == "photo" and not job.mcp_source:
+    if (row["kind"] == "photo" or _layout(job.id)) and not job.mcp_source:
         await _blocks(job, waiting, row["parts"], origin, lang)
         return None
     for part in waiting:                         # у снимка контекста нет: блоки — отдельные надписи
@@ -941,6 +943,11 @@ def _photo_heads(tid: str) -> "tuple[str | None, str | None]":
     return "".join(src[:-1])[:HEAD_CHARS] or None, "".join(txt[:-1])[:HEAD_CHARS] or None
 
 
+def _layout(tid):
+    part = state.DB.execute("SELECT box FROM translation_parts WHERE translation_id=? AND n=1", (tid,)).fetchone()
+    return bool(part and part[0] and '"layout"' in part[0])
+
+
 def _out(row) -> dict:
     job = JOBS.get(row["id"])
     heads = (_photo_heads(row["id"]) if row["kind"] == "photo" else (row["source_head"], row["text_head"]))
@@ -951,6 +958,7 @@ def _out(row) -> dict:
             "done_parts": row["done_parts"], "created": row["created"], "finished": row["finished"],
             "source_head": heads[0], "text_head": heads[1], "can_continue": _can_continue(row),
             "scan_id": row["scan_id"], "scan_shared": bool(row["scan_shared"]),
+            **({"layout": True} if row["kind"] == "file" and _layout(row["id"]) else {}),
             "scan_owned": row["scan_id"] is not None and row["source_media_id"] is not None,
             **({"mcp": mcp_sections.public_media_source(row["mcp_source"])} if row["mcp_source"] else {}),
             # «готово» с предупреждением: страницы скана (UNREAD, SCAN_REVIEW), снимок без текста (NO_TEXT)
@@ -1196,7 +1204,8 @@ def _photo_reader(user_id: int, *, gate: bool = True):
 
 
 def _start_file(user_id: int, conn, model: str, *, name: str, source_lang: str, target_lang: str, media_id: str,
-                text: "str | None", pages: "list[dict] | None", reader, kind: str = "file", mcp_source=None) -> str:
+                text: "str | None", pages: "list[dict] | None", reader, kind: str = "file", mcp_source=None,
+                blocks=None) -> str:
     """Запись-файл или снимок (`kind`, исходник распознает задание) в полосу `file`; скан — сначала документ
     «Сканов» с тем же файлом. Без await: между проверкой очереди и записью она не изменится, отказ (409 busy любой
     из двух очередей) не оставит половины."""
@@ -1206,7 +1215,7 @@ def _start_file(user_id: int, conn, model: str, *, name: str, source_lang: str, 
         scan_id = ocr.create(user_id, reader[0], reader[1], name, origin="section", source_media_id=media_id,
                              pages=pages)
     tid = create(user_id, conn, model, kind=kind, name=name, source_lang=source_lang, target_lang=target_lang,
-                 source=text, source_media_id=media_id, scan_id=scan_id,
+                 source=text, source_media_id=media_id, scan_id=scan_id, blocks=blocks,
                  ocr_conn=reader[0] if kind == "photo" else None,
                  ocr_model=reader[1] if kind == "photo" else None, mcp_source=mcp_source)
     if scan_id is not None:
@@ -1242,6 +1251,19 @@ async def translate_file(request: Request):
     else:
         kind, (text, pages, reader) = "file", await _read_file(uid, name, data)
         mime, stored = chat.DOC_MIME[PurePosixPath(name.lower()).suffix], name
+    blocks = None
+    suffix = PurePosixPath(name.lower()).suffix
+    if kind == "file" and pages is None and (suffix in (".srt", ".xlsx") or (
+            suffix in (".pdf", ".docx") and request.headers.get("x-studio-layout") == "1")):
+        try:
+            blocks = await asyncio.to_thread(document_layout.layout, suffix, data)
+        except documents.DocumentError as e:
+            raise HTTPException(422, {"code": "layout", "message": str(e)}) from None
+        except Exception:
+            raise HTTPException(422, {"code": "layout", "message": documents.BROKEN}) from None
+        text = "\n".join(b["source"] for b in blocks)
+        if len(text) > translate_text.TEXT_MAX:
+            raise HTTPException(422, {"code": "too_long", "message": TOO_LONG})
     needs_ocr = pages is not None or kind == "photo"
     if needs_ocr and conn is not None:
         cleaner_route.refuse_ocr(reader[0], conn.routed)
@@ -1257,7 +1279,7 @@ async def translate_file(request: Request):
         if needs_ocr and conn is not None:
             cleaner_route.refuse_ocr(reader[0], conn.routed or cleaner_route.dialog_routed(uid, conn.id))
         tid = _start_file(uid, conn, model, name=name, source_lang=source_lang, target_lang=target_lang,
-                          media_id=media_id, text=text, pages=pages, reader=reader, kind=kind, mcp_source=source)
+                          media_id=media_id, text=text, pages=pages, reader=reader, kind=kind, mcp_source=source, blocks=blocks)
     except HTTPException:                            # очередь заполнилась, пока шла запись
         await media.delete_async(uid, media_id)
         raise
@@ -1382,7 +1404,7 @@ def _scan_done(user_id: int, sid: "str | None") -> bool:
 
 @router.get("/{tid}/export")
 async def export(tid: str, request: Request,
-                 format: str = Query(..., pattern="^(txt|md|docx|bilingual)$"),  # noqa: A002
+                 format: str = Query(..., pattern="^(txt|md|docx|bilingual|layout)$"),  # noqa: A002
                  lang: exports.Lang = "ru"):
     """Перевод файлом — у кончившейся записи с переведённым: «<имя без расширения>.<язык перевода>.<формат>»,
     у текста — «Перевод.ru.txt» (по-английски, `lang` — «Translation.ru.txt»). md — перевод как есть.
@@ -1397,6 +1419,20 @@ async def export(tid: str, request: Request,
     markdown = row["scan_id"] is not None
     target = row["result_lang"] or row["target_lang"]
     name = f"{stem}.{target}.{format}"
+    if format == "layout":
+        if not _layout(tid) or row["state"] != "done" or not row["source_media_id"]:
+            raise HTTPException(409, {"code": "layout", "message": "нет готового перевода с макетом"})
+        suffix = PurePosixPath(row["name"].lower()).suffix
+        data = await _read_media(request.state.user.id, row["source_media_id"])
+        pairs = state.DB.execute("SELECT source, text FROM translation_parts WHERE translation_id=? ORDER BY n",
+                                 (tid,)).fetchall()
+        try:
+            body = await asyncio.to_thread(document_layout.layout, suffix, data, pairs)
+        except Exception:
+            raise HTTPException(422, {"code": "layout", "message": "не удалось восстановить макет"}) from None
+        auth.recheck(request)
+        return Response(body, media_type=chat.DOC_MIME[suffix],
+                        headers={"Content-Disposition": media.disposition(f"{stem}.{target}{suffix}"), "Cache-Control": "no-store"})
     if format == "bilingual":
         pairs = []
         for p in state.DB.execute("SELECT state, source, text FROM translation_parts WHERE translation_id = ?"

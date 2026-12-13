@@ -73,6 +73,10 @@ import help as help_page
 import images
 import jobs
 import knowledge
+import knowledge_records
+import project_links
+import file_tools
+import reference_tools
 import ldap_auth
 import media
 import media_workbench
@@ -259,6 +263,7 @@ app.include_router(chat_list.router)
 app.include_router(chat_fork.router)
 app.include_router(chat_continue.router)         # «Новый диалог с итогом»
 app.include_router(knowledge.router)
+app.include_router(knowledge_records.router)
 app.include_router(roles.router)
 app.include_router(skills.router)
 app.include_router(memory.router)
@@ -267,6 +272,9 @@ app.include_router(mcp_client.router)
 app.include_router(mcp_sections.router)
 app.include_router(mcp_files.router)
 app.include_router(my_files.router)
+app.include_router(project_links.router)
+app.include_router(file_tools.router)
+app.include_router(reference_tools.router)
 app.include_router(my_files.public)            # анонимный `/f` со своей защитой (my_files.py)
 app.include_router(chat_exports.router)
 app.include_router(chat_shares.router)

@@ -26,7 +26,7 @@ import auth
 
 DOC_MAX = 20 * 1024 * 1024
 TEXT_MAX_CHARS = 2_000_000
-SUFFIXES = (".pdf", ".docx", ".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".xml", ".yaml", ".yml", ".toml",
+SUFFIXES = (".pdf", ".docx", ".xlsx", ".pptx", ".epub", ".fb2", ".eml", ".msg", ".srt", ".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".xml", ".yaml", ".yml", ".toml",
             ".ini", ".log", ".py", ".js", ".ts", ".html", ".css", ".sql", ".sh", ".ps1")
 #: язык блока кода, в который chat._content оборачивает текст документа с таким расширением; прочие — как есть
 LANG = {".json": "json", ".jsonl": "json", ".xml": "xml", ".yaml": "yaml", ".yml": "yaml", ".toml": "toml",
@@ -39,7 +39,7 @@ NAME_MAX = 200
 XML_MAX = 16 * 1024 * 1024
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
-UNSUPPORTED = "поддерживаются PDF, DOCX, текстовые файлы и код, фото PNG, JPEG, WebP"   # фото принимает chat.upload_attachment
+UNSUPPORTED = "поддерживаются PDF, DOCX, XLSX, PPTX, EPUB, FB2, EML, MSG, текстовые файлы и код, фото PNG, JPEG, WebP"
 SCAN = "в PDF нет текстового слоя — это скан"
 BROKEN = "документ повреждён"
 TOO_LONG = "текст длиннее 2 млн знаков"
@@ -231,7 +231,16 @@ def extract(name: str, data: bytes) -> str:
     suffix = PurePosixPath(name.lower()).suffix
     if suffix not in SUFFIXES:
         raise DocumentError(UNSUPPORTED)
-    text = _pdf(data) if suffix == ".pdf" else nfc(_docx(data) if suffix == ".docx" else _plain(data))
+    if suffix in (".xlsx", ".pptx", ".epub", ".fb2", ".eml", ".msg"):
+        import office_tools
+        try:
+            text = nfc(office_tools.extract(suffix, data))
+        except DocumentError:
+            raise
+        except Exception:
+            raise DocumentError(BROKEN) from None
+    else:
+        text = _pdf(data) if suffix == ".pdf" else nfc(_docx(data) if suffix == ".docx" else _plain(data))
     if len(text) > TEXT_MAX_CHARS:
         raise DocumentError(TOO_LONG)
     return text

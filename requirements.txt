@@ -13,5 +13,10 @@ pypdfium2==5.14.0
 markdown-it-py==4.0.0
 ddgs==9.14.4
 python-docx==1.2.0
+defusedxml==0.7.1
+openpyxl==3.1.5
+python-pptx==1.0.2
+olefile==0.47
+reportlab==4.4.10
 webauthn==3.0.1
 ldap3==2.9.1

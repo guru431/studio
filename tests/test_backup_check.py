@@ -666,6 +666,11 @@ def test_data_key_rotation_preserves_totp_and_mcp_identity_and_keeps_the_source(
     mg.set_exclusions(grp, ["keep"], ["**/*.tmp"])
     copy = mg.add(grp, 1, "0123456789abcdef", None, None, None)
     mg.save_file_revisions(copy, {"one": "a" * 32})
+    base.execute("INSERT INTO knowledge_bases VALUES('kb',1,'documents',1,NULL)")
+    base.execute("INSERT INTO kb_documents(id,kb_id,user_id,name,chars,state,created)"
+                 " VALUES('doc','kb',1,'book.xlsx',0,'ready',1)")
+    base.execute("INSERT INTO kb_originals VALUES ('doc',?,?,2)",
+                 (security.encrypt(base64.b64encode(b'PK').decode()), security.encrypt('[]')))
     original_key = state.CFG.data_key
     shared = security.encrypt("{}")
     sid = base.execute("INSERT INTO mcp_servers(user_id, name, url, secret_enc) VALUES(1, 'mcp', 'https://mcp.test', ?)",
@@ -688,6 +693,7 @@ def test_data_key_rotation_preserves_totp_and_mcp_identity_and_keeps_the_source(
     monkeypatch.setattr(state, "CFG", dataclasses.replace(state.CFG, data_key=new_key))
     assert manage.verify_backup(target)["ok"] is True
     assert manage.verify_backup(target)["mirrors"]["failed"] == 0
+    assert manage.verify_backup(target)["knowledge_files"] == {"ok": 2, "failed": 0}
     with closing(db.connect(target)) as conn:
         monkeypatch.setattr(state, "DB", conn)
         assert mg.exclusion_policy(grp) == (["keep"], ["**/*.tmp"])

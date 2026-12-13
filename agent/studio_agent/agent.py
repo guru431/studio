@@ -177,6 +177,7 @@ class Agent:
         self._claude_reset_lock = asyncio.Lock()
         self._file_stats_lock = asyncio.Lock()
         self._files_lock = asyncio.Lock()
+        self._incoming = {}
         self._mirrors = mirror.Transfers()
         self._search_lock = asyncio.Lock()
         self._grep_lock = asyncio.Lock()
@@ -215,7 +216,7 @@ class Agent:
                  "file_suggestions": True, "chat_search": True, "chat_search_all": True, "queue_edit": True, "steer_receipts": True,
                  "unsent_recovery": True,
                  "chat_fork": True, "subagents": True, "worktrees": True, "project_create": True, "project_mirror": True, "pin_timeout": True,
-                 "git_compare": True, "file_upload": True, "file_search": True,
+                 "git_compare": True, "file_upload": True, "file_upload_parts": True, "file_search": True,
                  "account_disabled": True,  # 4403 — учётка отключена: ходы прочь, переподключение с паузами (`link`)
                  "project_mirror_discovery": True, "mirror_exclude": True, "mirror_groups": True,
                  "mirror_file_revisions": True, "mirror_exclude_patterns": True,
@@ -1305,7 +1306,43 @@ class Agent:
     async def _op_file_upload(self, frame, after):
         project = await self._project(frame)
         async with self._files_lock:
+            if "transfer" in frame:
+                if frame["replace"] or frame.get("shared_projects") is not None:
+                    raise Refused("invalid")
+                return await self._upload_part(project, frame)
             return await asyncio.to_thread(files.upload, project, frame["path"], frame["data"], frame["replace"])
+
+    async def _upload_part(self, project, frame):
+        token, offset, total = (frame.get(k) for k in ("transfer", "offset", "total"))
+        if (not isinstance(token, str) or not SESSION.fullmatch(token) or type(total) is not int
+                or type(offset) is not int or not 0 <= offset < total <= 2 << 30):
+            raise Refused("invalid")
+        key = (frame["session"], project, frame["path"], token)
+        entry = self._incoming.pop(key, None)
+        if entry:
+            incoming, timer = entry
+            timer.cancel()
+        elif offset:
+            raise Refused("invalid")
+        elif len(self._incoming) >= 3:
+            raise Refused("busy")
+        else:
+            incoming = await asyncio.to_thread(files.Incoming)
+
+        def expire():
+            self._incoming.pop(key, None)
+            incoming.stream.close()
+
+        try:
+            done = await asyncio.to_thread(incoming.write, project, frame["path"], frame["data"], offset, total)
+        except BaseException:
+            incoming.stream.close()
+            raise
+        if done:
+            incoming.stream.close()
+        else:
+            self._incoming[key] = (incoming, asyncio.get_running_loop().call_later(180, expire))
+        return {"complete": done}
 
     async def _op_file_search(self, frame, after):
         project = await self._project(frame)

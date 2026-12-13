@@ -20,7 +20,7 @@ const MOVE_PX = 10;
 const NATIVE = 'a[href], img, video, audio, input, textarea';
 const ACTIONS = ':is(.msg-actions, .code-msg-actions) button, .code-fork';
 
-export function messageMenu(scroller, { message, text, quote = null, said = null }) {
+export function messageMenu(scroller, { message, text, quote = null, said = null, print = null, tools = null }) {
   const anchor = el('button', { type: 'button', class: 'msg-menu-anchor', tabindex: '-1',
     'aria-label': tr("Действия сообщения") });
   const menu = el('div', { id: 'msg-menu', class: 'msg-menu', 'aria-label': tr("Действия сообщения") });
@@ -49,6 +49,8 @@ export function messageMenu(scroller, { message, text, quote = null, said = null
         }
       } }));
       if (quote) items.push(menuItem(tr("Цитировать"), { onSelect: () => { close(false); quote(words); } }));
+      if (print) items.push(menuItem(tr("Печать"), { onSelect: () => { close(false); print(words); } }));
+      if (tools) items.push(menuItem(tr("Встроенные инструменты"), { onSelect: () => { close(false); tools(words); } }));
     }
     for (const button of node.querySelectorAll(ACTIONS)) {
       if (button.matches('.msg-copy') || button.disabled || button.hidden || button.closest(message) !== node) continue;

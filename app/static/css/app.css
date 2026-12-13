@@ -651,6 +651,20 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .dialog { width: min(520px, calc(100 * var(--vw) - 32px)); max-height: calc(100 * var(--dvh) - 32px); padding: var(--space-8); overflow: auto;
   border: 1px solid var(--line); border-radius: var(--r-card); background: var(--surface-1); color: var(--text-1); box-shadow: var(--shadow-2); }
 .dialog::backdrop { background: var(--backdrop); }
+#studio-tools, #kb-record { width: min(660px, calc(100 * var(--vw) - 24px)); overflow-wrap: anywhere; }
+#studio-tools .input, #studio-tools .field { min-width: 0; max-width: 100%; }
+.tool-result .row, .tool-records .block { margin-block: var(--space-3); }
+.tool-table { overflow: auto; max-height: 48dvh; }
+.tool-table table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.tool-table :is(td, th) { padding: var(--space-3); text-align: start; border-bottom: 1px solid var(--line); min-width: 6rem; }
+.tool-table th { position: sticky; top: 0; background: var(--surface-2); }
+.tool-records p { white-space: pre-wrap; }
+#myfiles-tools { margin-bottom: var(--space-4); max-width: 100%; white-space: normal; }
+.tool-result canvas { display: block; width: 100%; margin-block: var(--space-3); cursor: crosshair; }
+.tool-result canvas[hidden] { display: none; }
+.tool-result pre, #kb-record pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#studio-tools .btn-sm, #kb-record .btn-sm { max-width: 100%; white-space: normal; }
+.msg-file.msg-file-controls { flex-wrap: wrap; }
 .dialog h2 { margin: 0 0 var(--space-6); font-size:var(--fs-xl); }
 .dialog .actions, .dialog .dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-4); margin-top: var(--space-7); flex-wrap: wrap; }
 

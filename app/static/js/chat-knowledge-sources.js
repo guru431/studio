@@ -5,6 +5,7 @@
 import { tr } from './i18n.js';
 import { api } from './api.js';
 import { el, openDialog, words } from './ui.js';
+import { documentButton, evidence } from './document-actions.js';
 
 const stepOf = new WeakMap();          // кнопка куска → её шаг (номер шага ищется в `m.tools` при нажатии)
 
@@ -38,7 +39,9 @@ export function sourceClicks(list, { chatId, message, host }) {
     try {
       const got = await api('GET', `/api/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(message.id)}`
         + `/sources/${step}/${open.dataset.k}`);
-      body = [el('pre', { class: 'kb-source-text' }, got.text)];
+      const id = s.hits[Number(open.dataset.k)]?.id;
+      body = id && !id.startsWith('attachment:') ? [evidence(got.text, id), documentButton(id)]
+        : [el('pre', { class: 'kb-source-text' }, got.text)];
     } catch (err) {
       body = [el('p', { class: 'error' }, words(err))];
     } finally {
