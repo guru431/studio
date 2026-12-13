@@ -126,7 +126,7 @@ function build(view, ctx) {
   const aside = el('aside', { class: 'split-aside', id: 'ocr-aside' }, list);
   const backdrop = el('div', { class: 'split-backdrop', hidden: true });
   const toggle = el('button', { type: 'button', class: 'btn btn-sm split-toggle', 'aria-label': tr("История сканов"),
-    'aria-controls': 'ocr-aside', 'aria-expanded': 'false' }, icon('list'), tr("История"));
+    'aria-controls': 'ocr-aside', 'aria-expanded': 'false' }, icon('list'), el('span', {}, tr("История")));
   const upload = el('button', { type: 'button', class: 'ctl-primary', id: 'ocr-upload' }, icon('plus'), tr("Загрузить скан"));
   let quickFormat = null;
   const quickResult = el('p', { class: 'muted small', id: 'ocr-quick-result', hidden: true });
@@ -137,7 +137,7 @@ function build(view, ctx) {
   // движок загрузки — когда отмеченных пар раздела больше одной; иначе — умолчание раздела на сервере.
   // Выбор «как у Агентов» (picker.js) — рядом с загрузкой, после выбора инструмента MCP.
   const engine = el('select', { id: 'ocr-model', hidden: true });
-  const pdfLink = el('a', { href: '#/ocr?pdf=info', class: 'btn btn-sm', id: 'pdf-tools-link' }, tr("Инструменты PDF"));
+  const pdfLink = el('a', { class: 'btn btn-sm', id: 'pdf-tools-link' });
   const pdfTools = pdfWorkbench();
   const head = groupHeader(NAMES.ocr, 'recognition-head', toggle, pdfLink);
   const error = el('p', { class: 'error tr-error', 'aria-live': 'polite' });
@@ -812,8 +812,11 @@ function build(view, ctx) {
   function shortcut(action, pdf) {
     const toolsOpen = pdfTools.show(pdf);
     root.hidden = toggle.hidden = toolsOpen;
+    const label = toolsOpen ? tr("К распознаванию") : tr("Инструменты PDF");
     pdfLink.href = toolsOpen ? '#/ocr' : '#/ocr?pdf=info';
-    pdfLink.textContent = toolsOpen ? tr("К распознаванию") : tr("Инструменты PDF");
+    pdfLink.title = label;
+    pdfLink.setAttribute('aria-label', label);
+    pdfLink.replaceChildren(icon(toolsOpen ? 'ocr' : 'file'), el('span', {}, label));
     const format = QUICK_FORMATS.has(action) ? action : null;
     if (format === quickFormat) return;
     quickFormat = format;

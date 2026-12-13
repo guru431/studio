@@ -1,7 +1,7 @@
 """Контраст, увеличенный текст и сохранение оформления в настоящем браузере."""
 import pytest
 
-from test_ui_browser import READY, browser, go, live, signin
+from test_ui_browser import READY, add_translator, browser, go, live, signin
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
 
@@ -36,6 +36,40 @@ def test_mobile_labels_do_not_overlap_at_large_font(browser, live):
     geometry = r['values']['geometry']
     assert not geometry['overlaps'], geometry
     assert all(label['inside'] and label['hit'] for label in geometry['labels']), geometry
+
+
+@pytest.mark.parametrize('width', [320, 393, 440])
+def test_section_controls_share_first_row_with_studio_buttons(browser, live, width):
+    login = f'section-header-{width}'
+    live.add_user(login)
+    steps = [*signin(login), ('wait', READY), add_translator()]
+    sections = []
+    for section, selector in [
+        ('chat', '#chats-toggle'), ('photo', '.photo .head-tools button'),
+        ('video', '.video .head-tools button'), ('speech', '.speech .head-tools button'),
+        ('transcribe', '.head [aria-controls=tr-aside]'), ('ocr', '.head :is([aria-controls=ocr-aside], #pdf-tools-link)'),
+        ('ocr?pdf=info', '#pdf-tools-link[href="#/ocr"]'),
+        ('media', '.media-tabs .section-tabs a'), ('translate', '#tl-new'),
+        ('cleaner', '.head .split-toggle'), ('owui', '#owui-panel-toggle'),
+    ]:
+        sections.append(section)
+        steps += [*go(section), ('wait', f"document.querySelector({selector!r}) && !document.querySelector('#view').inert"),
+                  ('eval', section, f"""(() => {{
+                    const toolbar = document.querySelector('.refresh-toggle').getBoundingClientRect();
+                    return [...document.querySelectorAll({selector!r})].filter(node => node.getClientRects().length).map(node => {{
+                      const r = node.getBoundingClientRect();
+                      const x = r.x + r.width / 2, y = r.y + r.height / 2;
+                      const hit = document.elementFromPoint(x, y);
+                      const fits = r.left >= 0 && r.right <= toolbar.left + 1
+                        && y >= toolbar.top && y <= toolbar.bottom && node.contains(hit);
+                      if (fits) return null;
+                      return [node.id || node.getAttribute('aria-label'), x, y, r.right, toolbar.left, hit?.id];
+                    }});
+                  }})()""")]
+    result = browser.drive(live.url + '/', steps, width=width, height=956, mobile=True, touch=True)
+    assert not result.get('failed'), result
+    for section in sections:
+        assert result['values'][section] and not any(result['values'][section]), (section, result['values'][section])
 
 
 CONTRAST = """(() => {

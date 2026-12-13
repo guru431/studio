@@ -57,6 +57,8 @@ def test_main_composers_share_styles_and_remain_below_scrolling_content(engine, 
                     'e.getBoundingClientRect().top>=c[i-1].getBoundingClientRect().bottom-1);}')
                 if upload:
                     trigger = form.locator(upload)
+                    if section == 'chat':
+                        form.locator('.add-source').click()
                     if section == 'translate':
                         trigger.click()
                         trigger = page.locator('#tl-attach-menu').get_by_role('menuitem', name='Файл', exact=True)

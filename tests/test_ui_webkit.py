@@ -674,8 +674,8 @@ def test_message_arrows_accept_taps_and_align_below_header_at_reduced_scale(ipho
         page.wait_for_function("""number => {
           const top = document.querySelector('#code-chat-scroll').getBoundingClientRect().top;
           const message = [...document.querySelectorAll('#code-feed .code-msg.user')]
-            .find(e => e.textContent === `Запрос ${number}`);
-          return Math.abs(message.getBoundingClientRect().top - top) < 2;
+            .find(e => e.querySelector('.code-user-text')?.textContent === `Запрос ${number}`);
+          return message && Math.abs(message.getBoundingClientRect().top - top) < 2;
         }""", arg=number)
         if number == 0:
             pw.expect(page.locator('#code-message-up')).to_be_disabled()
@@ -685,6 +685,12 @@ def test_message_arrows_accept_taps_and_align_below_header_at_reduced_scale(ipho
     page.wait_for_function("""() => { const view = document.querySelector('#code-chat-scroll');
       return view.scrollHeight - view.clientHeight - view.scrollTop < 2; }""")
     pw.expect(page.locator('#code-message-down')).to_be_disabled()
+    page.locator('#code-text').fill('Черновик')
+    page.locator('#code-read').tap()
+    back = page.locator('.reading-bar button')
+    assert back.bounding_box()['y'] >= page.locator('#avatar').bounding_box()['y'] + page.locator('#avatar').bounding_box()['height']
+    back.tap()
+    pw.expect(page.locator('#code-text')).to_have_value('Черновик')
     fits(page)
     page.screenshot(path=str(tmp_path / f'message-arrows-{scale}.png'))
 
@@ -1023,7 +1029,7 @@ def test_code_composer_fits_long_draft_and_sends_followup_while_working(iphone, 
     page.screenshot(path=str(tmp_path / 'composer.png'))
     page.locator('#code-send').tap()
     pw.expect(page.locator('#code-text')).to_have_value('')
-    pw.expect(page.locator('#code-feed .code-msg.user').last).to_have_text(draft)
+    pw.expect(page.locator('#code-feed .code-msg.user .code-user-text').last).to_have_text(draft)
     assert len([r for r in machine.requests if r['op'] == 'turn']) == 1
     assert [r for r in machine.requests if r['op'] == 'steer'][0]['text'] == draft
     assert CODE_CHAT_A in machine.running

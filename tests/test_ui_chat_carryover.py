@@ -756,13 +756,21 @@ def test_delayed_first_role_cannot_redirect_a_turn(browser, live):
 def test_quick_search_and_reading_preserve_input(browser, live):
     live.add_user("quick-reading")
     result = browser.drive(live.url + "/", [*start("quick-reading", True),
+        ("eval", "font", "[...document.querySelectorAll('.quick-filter .input, .chat-quick-action')]"
+                         ".filter(n=>n.getClientRects().length).map(n=>getComputedStyle(n).fontSize)"),
         ("type", ".quick-filter input", "разворот"),
         ("eval", "matches", "[...document.querySelectorAll('.chat-quick-group:not([hidden]) button:not([hidden])')]"
                             ".map(n=>n.dataset.quickAction)"),
-        ("type", "#chat-input", "Example"), ("press", "Enter"), ("wait", ANSWERED),
+        ("type", "#chat-input", "Example"), ("click", "#send"), ("wait", ANSWERED),
         ("type", "#chat-input", "Draft message"), ("click", "#chat-read"),
         ("wait", "!!document.querySelector('.project-conversation.reading')"),
-        ("click", ".reading-bar button"), ("eval", "text", FIELD)], width=390, height=844, mobile=True)
+        ("eval", "backReachable", """(() => {
+          const button = document.querySelector('.reading-bar button');
+          const {x, y, width, height} = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        })()"""),
+        ("click", ".reading-bar button"), ("eval", "text", FIELD)], width=440, height=956, mobile=True, touch=True)
     assert not result.get("failed"), result
+    assert result["values"]["backReachable"] and len(set(result["values"]["font"])) == 1, result["values"]
     assert result["values"]["matches"] == ["pdf-tool-spread"] and result["values"]["text"] == "Draft message"
     assert not problems(result), problems(result)

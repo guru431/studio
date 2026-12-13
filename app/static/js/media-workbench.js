@@ -876,7 +876,7 @@ export function mount(host, ctx) {
   const root = el('div', { class: 'media-workbench' });
   const entries = choices.map(([kind, glyph, label]) => {
     const tab = el('a', { role: 'tab', id: `media-tab-${kind}`, href: `#/media/${kind}`,
-      'aria-controls': `media-${kind}` }, icon(glyph), el('span', {}, label));
+      'aria-controls': `media-${kind}`, 'aria-label': label, title: label }, icon(glyph), el('span', {}, label));
     const ui = kind === 'yandex-disk' ? diskPanel(controller.signal) : tabPanel(kind, controller.signal);
     tabs.append(tab);
     root.append(ui.panel);

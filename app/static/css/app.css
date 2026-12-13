@@ -295,6 +295,7 @@ body.shell { display:flex; height:calc(100 * var(--dvh)); min-height:0; overflow
 @media (hover: hover) { :is(.search-toggle, .myfiles-toggle, .refresh-toggle):hover { color: var(--text-1); } }
 :is(.search-toggle, .myfiles-toggle, .refresh-toggle) svg.ico { width: 18px; height: 18px; }
 #view { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: auto; padding-bottom: var(--tabs-h);
+  margin-top: var(--view-top-inset, 0px);
   padding-right: var(--safe-right); }
 /* только экран: в печати (@media print) #view раскрывается во всю ленту */
 @media screen { #view:has(> :is(.chat, .photo, .video, .speech, .translate)) { min-height: 0; overflow: hidden; } }
@@ -357,8 +358,7 @@ body.shell { display:flex; height:calc(100 * var(--dvh)); min-height:0; overflow
   border-bottom: 1px solid var(--line); }
 .head h1 { flex: none; margin: 0; font-size:var(--title-font); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .head .grow { flex: 1; }
-/* кнопки-значки шапки «Фото» и «Видео» одной группой справа; не помещаются рядом с заголовком — целиком уходят под него
-   (ряд инструментов, как у «Агентов») */
+/* Кнопки шапки «Фото» и «Видео» держатся одной группой. */
 .head-tools { display: flex; flex: none; align-items: center; gap: var(--space-5); margin-left: auto; }
 .mcp-tool { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
 /* состояние источника MCP (mcp_contracts, `studio/status`): точка у чипа MCP чата и у выбора «Студия/MCP» разделов
@@ -465,7 +465,9 @@ button[data-mcp-state]:not(.pick-trigger)::after, .pick-trigger[data-mcp-state]:
   .appearance-mobile-nav { display: block; }
   :root { --tabs-h: calc(74px + env(safe-area-inset-bottom, 0px));
     --fixed-icon-step: calc(44px / var(--ui-scale, 1));
-    --fixed-icons-w: calc(8px + 5 * var(--fixed-icon-step)); }
+    --fixed-icons-w: calc(8px + 5 * var(--fixed-icon-step));
+    --mobile-toolbar-top: calc(4px + env(safe-area-inset-top, 0px));
+    --mobile-toolbar-bottom: calc(var(--mobile-toolbar-top) + var(--fixed-icon-step) + var(--space-2)); }
   #rail { position: fixed; left: 0; right: 0; bottom: 0; z-index: var(--z-nav); width: auto; height: auto;
     flex-direction: row; justify-content: space-around; align-items: stretch; gap: 0; overflow: visible;
     padding: var(--space-2) 0 env(safe-area-inset-bottom, 0px); background: var(--surface-side); border-right: 0; border-top: 1px solid var(--line); }
@@ -482,7 +484,7 @@ button[data-mcp-state]:not(.pick-trigger)::after, .pick-trigger[data-mcp-state]:
     position: fixed; z-index: var(--z-nav-icons);
     width: var(--fixed-icon-step);
     height: var(--fixed-icon-step);
-    top: calc(4px + env(safe-area-inset-top, 0px));
+    top: var(--mobile-toolbar-top);
   }
   #rail :is(#avatar, .jobs-toggle, .search-toggle, .myfiles-toggle, .refresh-toggle)::after { content: none; }
   #avatar { right: 8px; }
@@ -501,21 +503,22 @@ button[data-mcp-state]:not(.pick-trigger)::after, .pick-trigger[data-mcp-state]:
   .menu { left: auto; right: 12px; bottom: auto; top: calc(8px + var(--fixed-icon-step) + env(safe-area-inset-top, 0px)); }
   /* справа сверху служебные значки и зазор */
   .head { padding-top: calc(10px + env(safe-area-inset-top, 0px)); padding-right: calc(var(--fixed-icons-w) + var(--space-6)); }
+  .head h1 { flex-shrink: 1; }
   /* в режиме выделения «✕ Выбрано N» и кнопки вида не помещаются слева от значков — вторая строка */
   [data-selecting] .head { flex-wrap: wrap; row-gap: var(--space-3); }
   .media-head .head-tools { margin-left: 0; }
-  /* На самых узких экранах три действия ленты помещаются слева от служебных кнопок. */
+  /* Три действия ленты помещаются слева от служебных кнопок даже при 320 px. */
   @media (max-width: 400px) {
     .media-head { padding-left: var(--space-5); }
     .media-head .head-tools { gap: var(--space-2); }
-    .media-head .head-tools .icon-btn { width: 32px; min-width: 0; }
+    .media-head .head-tools :is(.icon-btn, .select-btn) { width: 32px; min-width: 0; }
     .media-head .view-toggle svg.caret { display: none; }
   }
   @media (max-width: 360px) {
     .head { gap: var(--space-3); padding-right: calc(var(--fixed-icons-w) + var(--space-4)); }
-    .head .view-toggle { width: var(--h-icon); }
-    .head .view-toggle svg.caret { display: none; }
     .head-tools { gap: var(--space-3); }
+    .media-head .head-tools { gap: var(--space-1); }
+    .media-head .head-tools :is(.icon-btn, .select-btn) { width: 28px; }
   }
   /* шапка, что прокручивается с разделом (профиль, панель), — на месте: иначе блоки шли бы под аватар */
   #view > .head { position: sticky; top: 0; z-index: var(--z-sticky); background: var(--surface-0); }
@@ -528,14 +531,23 @@ button[data-mcp-state]:not(.pick-trigger)::after, .pick-trigger[data-mcp-state]:
 .group-head > .section-tabs { grid-area: tabs; width: 100%; }
 .group-head > .section-tabs > a { flex: 1 1 0; }
 .group-head-actions { grid-area: actions; display: flex; align-items: center; justify-content: flex-end; gap: var(--space-4); }
+#pdf-tools-link > .ico { display: none; }
 @media (max-width: 760px) {
   .head.group-head { grid-template-areas: "actions ." "tabs tabs";
-    grid-template-columns: minmax(0, 1fr) calc(var(--fixed-icons-w) - var(--space-7) + var(--space-4));
-    grid-template-rows: minmax(var(--h-icon), auto) auto; column-gap: 0;
-    padding: calc(10px + env(safe-area-inset-top, 0px)) var(--space-7) var(--space-3); }
-  .group-head-actions { flex-wrap: wrap; justify-content: flex-start; min-width: 0; }
+    grid-template-columns: minmax(0, 1fr) calc(var(--fixed-icons-w) - var(--space-4));
+    grid-template-rows: minmax(var(--fixed-icon-step), auto) auto; gap: var(--space-2) 0;
+    padding: var(--mobile-toolbar-top) var(--space-4) var(--space-3) var(--space-5); }
+  .group-head-actions { justify-content: flex-start; min-width: 0; }
+  [data-selecting] .group-head-actions { flex-wrap: wrap; }
   .group-head-actions .select-count { white-space: normal; }
-  @media (max-width: 400px) { .head.group-head { padding-inline: var(--space-5); } }
+  .head.media-tabs { grid-template-areas: "tabs ."; grid-template-rows: auto; }
+  @media (max-width: 520px) {
+    .recognition-head .btn-sm { width: var(--h-icon); min-height: var(--fixed-icon-step); padding-inline: 0; }
+    .recognition-head .btn-sm > span, .media-tabs .section-tabs > a > span { display: none; }
+    .recognition-head #pdf-tools-link > .ico { display: block; }
+    .media-tabs .section-tabs > a { padding-inline: 0; }
+  }
+  @media (max-width: 360px) { .head.group-head { padding-left: var(--space-2); } }
 }
 
 /* ---- элементы управления ------------------------------------------------------- */
@@ -864,7 +876,6 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 }
 /* «Перевод» (translate.js): результат и история прокручиваются над полем ввода */
 .translate { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.tl-head h1 { flex: none; }   /* шапка в одну строку: заголовок и «Новый перевод» (на телефоне — значком) */
 .tl-view { flex: 1; min-height: 0; overflow: auto; width: 100%; max-width: 1400px; margin: 0 auto; padding: var(--space-7);
   display: flex; flex-direction: column; gap: var(--space-6); }
 .tl-view > .hint.hint-bar { margin: 0; }
@@ -2964,7 +2975,8 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 @media (pointer: coarse) {
   /* iOS увеличивает страницу при фокусе мелкого поля. Минимум 16px учитывает CSS zoom
      и имеет приоритет над компактными размерами полей отдельных разделов. */
-  :is(input, textarea, select):not([type="range"]):not([type="checkbox"]):not([type="file"]) {
+  :is(input, textarea, select):not([type="range"], [type="checkbox"], [type="file"],
+    .quick-filter > input:not(:focus), .quick-filter > select) {
     font-size:max(var(--fs-lg), calc(16px / var(--ui-scale, 1))) !important;
   }
 }
@@ -3170,16 +3182,19 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   :is(.icon-btn, .code-tab-close, .btn-sm, .btn-link, .msg-actions .btn, #avatar, .jobs-toggle, .search-toggle, .myfiles-toggle, .refresh-toggle, .copy,
       .code-agent-update, .code-agent-info, .code-agent-desktop, .code-agent-terminal)::after {
     content: ''; position: absolute; inset: min(0px, calc(50% - var(--h-touch) / 2 / var(--ui-scale, 1))); }
+  #view .group-head-actions :is(.icon-btn, .btn-sm)::after { inset-inline: 0; }
 }
 @media (max-width: 420px) {
-  #view { margin-top: calc(8px + var(--fixed-icon-step) + env(safe-area-inset-top, 0px)); }
-  #view .code-location { padding-right: 0; }
-  #view:has(> .code-ws #code-place:not([hidden])) { margin-top: 0; }
+  #view { --view-top-inset: var(--mobile-toolbar-bottom); }
+  #view:has(> :is(.project-workspace, .owui-ws, .manual-cleaner), .group-head, .tl-head,
+    > .code-ws #code-place:not([hidden])) { --view-top-inset: 0px; }
+  .code-ws:not(.project-workspace):has(#code-place[hidden]) .code-location { padding-right: 0; }
   .code-ws .code-head:has(#code-place:not([hidden])) { padding-left: var(--space-3); }
   #view .code-ws .code-location:has(#code-place:not([hidden])) {
     gap: var(--space-1); padding-right: calc(var(--fixed-icons-w) - var(--space-7) + var(--space-1)); }
-  #view .head:not(.group-head) { padding-right: var(--space-5); }
-  #view .head.group-head { grid-template-columns: minmax(0, 1fr) auto; }
+  #view > .head:not(.group-head) { padding-right: var(--space-5); }
+  #view :is(.tl-head, .owui-main > .head, .manual-cleaner-header > .head) {
+    padding-left: var(--space-4); padding-right: var(--fixed-icons-w); }
 }
 /* режим высокой контрастности: фон выбранного пропадает — выбор обводкой системного цвета */
 @media (forced-colors: active) {
@@ -3468,7 +3483,7 @@ button.manual-cleaner-mark { cursor: pointer; }
 .composer-opts .pick:has(:is(#section-mcp-tool-pick, #section-photo-operation-pick)),
 .composer-opts :is(#section-mcp-tool-pick, #section-photo-operation-pick) { flex-basis: 9rem; min-width: min(100%, 8rem); }
 .source-actions, .quick-filter { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
-.quick-filter > .input { flex: 1 1 11rem; min-width: 0; max-width: 100%; }
+.quick-filter > .input { flex: 1 1 11rem; min-width: 0; max-width: 100%; font-size: var(--fs-sm); }
 #mobile-section-links small { display: block; }
 .menu-accent { display: inline-block; width: 1em; height: 1em; border-radius: 50%; background: var(--accent); margin-right: .6em; }
 #menu-logout { color: var(--danger); }
@@ -3491,7 +3506,7 @@ button.manual-cleaner-mark { cursor: pointer; }
 @media (max-height: 460px) {
   .code-message-nav > button:disabled { display: none; }
 }
-.reading-bar { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.reading-bar { flex: none; display: flex; align-items: center; gap: 8px; justify-content: space-between; }
 .reading-bar strong { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .reading-bar button { flex: none; }
 .code-main:has(.reading) > .code-top, .reading .code-message-nav, .reading .turn-metrics,
@@ -3499,10 +3514,14 @@ button.manual-cleaner-mark { cursor: pointer; }
 .reading .composer:not(:has(:is(#stop,#code-stop):not([hidden]))), .reading .code-status-controls { display: none; }
 .reading .code-activity { flex: 1; }
 .reading .composer { border: 0; width: auto; align-self: flex-end; }
+@media (max-width: 760px) {
+  #view:has(.reading) { margin-top: var(--mobile-toolbar-bottom); }
+  .reading-bar { min-height: var(--fixed-icon-step); }
+  .project-conversation > .reading-bar { padding-inline: var(--space-4); }
+}
 @media (pointer: coarse) {
   .code-status-bar .icon-btn::after, .code-message-nav .icon-btn::after { inset: 0; }
-  :is(#composer,#code-composer) .field-tools { width: auto; display: grid; grid-template-columns: repeat(2, auto); }
-  :is(#composer,#code-composer) :is(.field-tools,.source-actions) .icon-btn,
+  :is(#composer,#code-composer) .source-actions .icon-btn,
   :is(#composer,#code-composer) .composer-actions .composer-go { min-width: calc(44px / var(--ui-scale, 1)); min-height: calc(44px / var(--ui-scale, 1)); }
 }
 @media (max-height: 460px) and (orientation: landscape) {
@@ -3524,7 +3543,6 @@ button.manual-cleaner-mark { cursor: pointer; }
 #composer .source-actions { flex: none; }
 .project-workspace .project-actions { max-width: 100%; overflow-x: auto; }
 @media (max-width: 440px), (max-height: 460px) {
-  #composer .field-box > textarea { min-height: 2lh; }
   .project-conversation .chat-history { min-height: min(24dvh, 132px); }
   #composer { flex-shrink: 1; }
   #composer .composer-opts { flex-basis: auto; }
@@ -3535,7 +3553,6 @@ button.manual-cleaner-mark { cursor: pointer; }
 @media (max-height: 460px) {
   .project-workspace .chat-main:has(.project-conversation:not([hidden])) > .code-top { max-height: 14dvh; }
   #composer .field-box > textarea { height: 1.6lh; min-height: 1.6lh; }
-  #composer .field-tools { display: flex; flex-direction: row; }
   #composer .composer-go .go-label { display: none; }
   #composer .composer-go .go-icon { display: block; }
 }

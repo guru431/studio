@@ -246,7 +246,7 @@ function build(view, ctx) {
   const aside = el('aside', { class: 'split-aside', id: 'tr-aside' }, list);
   const backdrop = el('div', { class: 'split-backdrop', hidden: true });
   const toggle = el('button', { type: 'button', class: 'btn btn-sm split-toggle', 'aria-label': tr("История записей"),
-    'aria-controls': 'tr-aside', 'aria-expanded': 'false' }, icon('list'), tr("История"));
+    'aria-controls': 'tr-aside', 'aria-expanded': 'false' }, icon('list'), el('span', {}, tr("История")));
   const upload = el('button', { type: 'button', class: 'ctl-primary', id: 'transcribe-upload', hidden: !!ctx.hint }, icon('plus'), tr("Загрузить запись"));
   upload.addEventListener('click', () => input.click());
   const record = el('button', { type: 'button', class: 'ctl-chip', id: 'transcribe-record', hidden: !!ctx.hint }, icon('mic'), tr("Записать"));
