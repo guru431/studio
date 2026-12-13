@@ -1,9 +1,64 @@
-"""Ограниченные снимки в памяти моста: срок, общий запрос и инвалидация без записи на диск."""
+"""Общие процессы чтения метаданных и ограниченные снимки в памяти моста."""
 import asyncio
-import time
 import json
+import logging
 import threading
+import time
 from collections import OrderedDict
+from contextlib import asynccontextmanager
+
+log = logging.getLogger(__name__)
+RPC_IDLE_SEC = 120
+
+
+class SharedRpc:
+    """Один служебный процесс. Запрос и отключение по простою исключают друг друга."""
+
+    def __init__(self, connect, *, keep_on=()):
+        self._connect, self._keep_on = connect, keep_on
+        self._lock = asyncio.Lock()
+        self.client = self._idle = None
+
+    def _cancel_idle(self):
+        if self._idle is not None:
+            self._idle.cancel()
+            self._idle = None
+
+    @asynccontextmanager
+    async def use(self, project):
+        async with self._lock:
+            self._cancel_idle()
+            if self.client is None:
+                self.client = await self._connect(project)
+            try:
+                yield self.client
+            except BaseException as error:
+                # Отказ живого сервера (например, not_found) не требует перезапуска.
+                if not isinstance(error, self._keep_on) or error.transport:
+                    await self._disconnect()
+                raise
+            finally:
+                if self.client is not None:
+                    self._idle = asyncio.create_task(self._expire())
+
+    async def _disconnect(self):
+        client, self.client = self.client, None
+        if client is not None:
+            await client.disconnect()
+
+    async def _expire(self):
+        await asyncio.sleep(RPC_IDLE_SEC)
+        async with self._lock:
+            self._idle = None
+            try:
+                await self._disconnect()
+            except Exception as error:
+                log.warning("Отключение по простою: %s", type(error).__name__)
+
+    async def close(self):
+        async with self._lock:
+            self._cancel_idle()
+            await self._disconnect()
 
 
 class Cache:

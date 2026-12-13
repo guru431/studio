@@ -229,14 +229,18 @@ async def test_github_does_not_block_local_summary_and_remote_reads_are_shared(h
     assert read.call_count == 2
 
 
-async def test_quota_has_an_independent_metadata_channel(home):
+async def test_quota_and_catalog_go_idle_independently_and_reopen(home, monkeypatch):
+    monkeypatch.setattr(metadata, "RPC_IDLE_SEC", 0)
     entered, release = asyncio.Event(), asyncio.Event()
     instances = []
 
     class Rpc:
-        def __init__(self, *args): instances.append(self)
+        def __init__(self, *args):
+            self.closed = asyncio.Event()
+            instances.append(self)
+
         async def connect(self): pass
-        async def disconnect(self): pass
+        async def disconnect(self): self.closed.set()
         async def request(self, method, params):
             if method == 'account/read':
                 entered.set(); await release.wait()
@@ -245,11 +249,23 @@ async def test_quota_has_an_independent_metadata_channel(home):
     runner = CodexRunner(lambda frame: None, home=home, find_cli=lambda: home / 'codex.exe', factory=Rpc)
     runner.catalog = {}
     quota = asyncio.create_task(runner.subscription_usage(home))
-    await entered.wait()
-    assert await runner.chats(home) == []
-    assert len(instances) == 2 and not quota.done()
-    release.set(); await quota
-    await runner.close(final=True)
+    try:
+        await entered.wait()
+        assert await runner.chats(home) == []
+        assert len(instances) == 2 and not quota.done()
+        await asyncio.wait_for(instances[1].closed.wait(), 1)
+        assert not instances[0].closed.is_set()
+        release.set()
+        assert await quota == {"account": {}, "limits": {}, "usage": {}}
+        await asyncio.wait_for(instances[0].closed.wait(), 1)
+        await runner.chats(home)
+        await runner.subscription_usage(home)
+        assert len(instances) == 4
+    finally:
+        release.set()
+        await quota
+        await runner.close(final=True)
+    assert all(rpc.closed.is_set() for rpc in instances)
 
 
 def test_history_index_reuses_pages_and_rejects_concurrent_source_change(monkeypatch,tmp_path):

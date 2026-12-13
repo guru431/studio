@@ -264,11 +264,9 @@ class CodexRunner(Runner):
         self.catalog = None
         self.models, self.efforts, self.version = [], [], ""
         self.default_efforts = {}
-        self._meta = None
-        self._meta_lock = asyncio.Lock()
+        self._meta = metadata.SharedRpc(self._connect_meta, keep_on=codex_rpc.RpcError)
         self._catalog_lock = asyncio.Lock()
-        self._usage_meta = None
-        self._usage_lock = asyncio.Lock()
+        self._usage_meta = metadata.SharedRpc(self._connect_meta)
         self._histories = metadata.HistoryIndex()
         self._history_paths = {}
         self._children_cache = {}
@@ -332,6 +330,14 @@ class CodexRunner(Runner):
                 result["code"] = "writer_active"
         return result
 
+    async def _connect_meta(self, project):
+        path = await asyncio.to_thread(self.find_codex)
+        if path is None:
+            raise Refused("unsupported", "Codex не найден на компьютере")
+        rpc = self.rpc_factory(path, Path(project))
+        await rpc.connect()
+        return rpc
+
     async def subscription_usage(self, root):
         """Только account RPC: не открывает thread и не расходует квоту генерации.
 
@@ -340,55 +346,29 @@ class CodexRunner(Runner):
         """
         result = {}
         try:
-            async with asyncio.timeout(24):
-                async with self._usage_lock:
+            async with asyncio.timeout(24), self._usage_meta.use(root) as rpc:
+                for key, method, params in (("account", "account/read", {"refreshToken": False}),
+                        ("limits", "account/rateLimits/read", {}), ("usage", "account/usage/read", {})):
                     try:
-                        if self._usage_meta is None:
-                            path = await asyncio.to_thread(self.find_codex)
-                            if path is None:
-                                return result
-                            self._usage_meta = self.rpc_factory(path, Path(root))
-                            await self._usage_meta.connect()
-                        for key, method, params in (("account", "account/read", {"refreshToken": False}),
-                                ("limits", "account/rateLimits/read", {}), ("usage", "account/usage/read", {})):
-                            try:
-                                value = await self._usage_meta.request(method, params)
-                                if isinstance(value, dict):
-                                    result[key] = value
-                            except codex_rpc.RpcError:
-                                continue
-                    except BaseException:
-                        if self._usage_meta is not None:
-                            await self._usage_meta.disconnect()
-                            self._usage_meta = None
-                        raise
-        except (TimeoutError, OSError, codex_rpc.RpcError):
+                        value = await rpc.request(method, params)
+                        if isinstance(value, dict):
+                            result[key] = value
+                    except codex_rpc.RpcError as error:
+                        if error.transport:
+                            raise
+        except (TimeoutError, OSError, codex_rpc.RpcError, Refused):
             pass
         return result
 
     async def reset_usage(self, root, idempotency_key):
         """Одно явное списание; повтор с тем же UUID безопасен на стороне Codex."""
         try:
-            async with asyncio.timeout(24):
-                async with self._usage_lock:
-                    try:
-                        if self._usage_meta is None:
-                            path = await asyncio.to_thread(self.find_codex)
-                            if path is None:
-                                raise Refused("unsupported", "Codex не найден на компьютере")
-                            self._usage_meta = self.rpc_factory(path, Path(root))
-                            await self._usage_meta.connect()
-                        raw = await self._usage_meta.request("account/rateLimitResetCredit/consume",
-                            {"idempotencyKey": idempotency_key})
-                        if not isinstance(raw, dict) or raw.get("outcome") not in (
-                                "reset", "alreadyRedeemed", "nothingToReset", "noCredit"):
-                            raise Refused("error", "Codex ответил непонятно; повторите с тем же сбросом")
-                        return {"outcome": raw["outcome"]}
-                    except BaseException:
-                        if self._usage_meta is not None:
-                            await self._usage_meta.disconnect()
-                            self._usage_meta = None
-                        raise
+            async with asyncio.timeout(24), self._usage_meta.use(root) as rpc:
+                raw = await rpc.request("account/rateLimitResetCredit/consume", {"idempotencyKey": idempotency_key})
+                if not isinstance(raw, dict) or raw.get("outcome") not in (
+                        "reset", "alreadyRedeemed", "nothingToReset", "noCredit"):
+                    raise Refused("error", "Codex ответил непонятно; повторите с тем же сбросом")
+                return {"outcome": raw["outcome"]}
         except codex_rpc.RpcError as error:
             if error.code == -32601:
                 raise Refused("unsupported", "Обновите Codex на компьютере для сброса лимита") from None
@@ -397,26 +377,13 @@ class CodexRunner(Runner):
             raise Refused("error", "Не удалось подтвердить сброс Codex; повторите с тем же сбросом") from None
 
     async def _metadata(self, project, method, params):
-        async with self._meta_lock:
-            try:
-                if self._meta is None:
-                    path = await asyncio.to_thread(self.find_codex)
-                    if path is None:
-                        raise Refused("unsupported", "Codex не найден на компьютере")
-                    self._meta = self.rpc_factory(path, Path(project))
-                    await self._meta.connect()
-                return await self._meta.request(method, params)
-            except BaseException as e:
-                # Ответ живого сервера (not_found нового чата и прочие RpcError) процесс не гасит:
-                # перезапуск задержал бы под `_meta_lock` все чтения Codex. Закрывают обрыв, срок, отмена.
-                if isinstance(e, codex_rpc.RpcError) and e.too_large:
-                    raise Refused("too_large", "Чат Codex слишком большой для чтения мостом") from None
-                if isinstance(e, codex_rpc.RpcError) and not e.transport:
-                    raise
-                if self._meta is not None:
-                    await self._meta.disconnect()
-                    self._meta = None
-                raise
+        try:
+            async with self._meta.use(project) as rpc:
+                return await rpc.request(method, params)
+        except codex_rpc.RpcError as error:
+            if error.too_large:
+                raise Refused("too_large", "Чат Codex слишком большой для чтения мостом") from None
+            raise
 
     async def probe(self, root) -> bool:
         async with self._catalog_lock:
@@ -430,7 +397,7 @@ class CodexRunner(Runner):
                 self.catalog = None
                 return False
             self.version = await asyncio.to_thread(codex_rpc.version, path)
-            # Постоянный metadata app-server держит собственный каталог. Короткий клиент читает
+            # Общий metadata app-server держит собственный каталог. Короткий клиент читает
             # свежие модели, не закрывая историю и отдельные процессы выполняемых ходов.
             rpc = self.rpc_factory(path, Path(root))
             await rpc.connect()
@@ -1292,11 +1259,5 @@ class CodexRunner(Runner):
         self._full.clear()
         self._indexed.clear()
         self._scanned.clear()
-        async with self._meta_lock:
-            if self._meta is not None:
-                await self._meta.disconnect()
-                self._meta = None
-        async with self._usage_lock:
-            if self._usage_meta is not None:
-                await self._usage_meta.disconnect()
-                self._usage_meta = None
+        await self._meta.close()
+        await self._usage_meta.close()

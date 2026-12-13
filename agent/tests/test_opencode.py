@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from studio_agent import opencode, opencode_rpc, projects
+from studio_agent import metadata, opencode, opencode_rpc, projects
 from studio_agent.errors import Refused
 from turn_events import asking
 
@@ -152,7 +152,7 @@ async def test_history_images_load_from_the_same_owned_session_and_release_the_r
     with pytest.raises(Refused, match="not_found"):
         await runner.history_image(runner.project, CHAT, "foreign", 0)
     # открытым остаётся только общий процесс каталога (ревизии сессий), процессы чтения закрыты
-    assert all(client.closed for client in runner.fake.clients if client is not runner._catalog_rpc)
+    assert all(client.closed for client in runner.fake.clients if client is not runner._catalog_rpc.client)
 
 
 async def test_history_pages_reuse_one_replay_until_the_session_revision_changes(runner):
@@ -459,6 +459,33 @@ async def test_probe_cleanup_failure_does_not_break_other_backends(runner):
     assert runner.catalog == previous and all(c.closed for c in runner.fake.clients)
 
 
+async def test_history_revision_renews_catalog_idle_timer_and_listing_waits_for_disconnect(runner, monkeypatch):
+    rows = await runner.chats(runner.project)
+    client, = runner.fake.clients
+    first_timer = runner._catalog_rpc._idle
+    closing, release = asyncio.Event(), asyncio.Event()
+
+    async def disconnect():
+        closing.set()
+        await release.wait()
+        client.closed = True
+
+    monkeypatch.setattr(client, "disconnect", disconnect)
+    with monkeypatch.context() as patch:
+        patch.setattr(metadata, "RPC_IDLE_SEC", 0)
+        assert (await runner._row(runner.project, SESSION))["updatedAt"] == runner.fake.updated
+        await asyncio.wait_for(closing.wait(), 1)
+    assert first_timer.cancelled()
+    listing = asyncio.create_task(runner.chats(runner.project))
+    await asyncio.sleep(0)
+    assert not listing.done() and len(runner.fake.clients) == 1
+    release.set()
+    assert await listing == rows and client.closed
+    assert len(runner.fake.clients) == 2 and not runner.fake.clients[1].closed
+    await runner.close()
+    assert runner.fake.clients[1].closed
+
+
 async def test_catalog_rpc_survives_a_server_error_and_closes_on_transport_failure(runner, monkeypatch):
     original = FakeRpc.request
     failure = {"error": opencode_rpc.RpcError(method="session/list", code=-32000, not_found=True)}
@@ -478,4 +505,4 @@ async def test_catalog_rpc_survives_a_server_error_and_closes_on_transport_failu
     failure["error"] = opencode_rpc.RpcError(transport=True)
     with pytest.raises(opencode_rpc.RpcError):
         await runner.chats(runner.project)
-    assert runner.fake.clients[0].closed and runner._catalog_rpc is None
+    assert runner.fake.clients[0].closed and runner._catalog_rpc.client is None

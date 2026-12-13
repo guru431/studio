@@ -384,8 +384,7 @@ class AcpRunner(Runner):
         self.aliases = Aliases(home, self.ALIASES_FILE, self.SESSION_ID)
         self.catalog = None
         self.models, self.efforts, self.version = [], [], ""
-        self._catalog_rpc = None
-        self._catalog_lock = asyncio.Lock()
+        self._catalog_rpc = metadata.SharedRpc(self._connect, keep_on=RpcError)
         self._probe_lock = asyncio.Lock()
         self._histories = metadata.HistoryIndex()  # история по ревизии строки `session/list`: страницы и поиск
 
@@ -501,26 +500,15 @@ class AcpRunner(Runner):
     async def chat_listing(self, project):
         if self.catalog is None:
             return [], False
-        async with self._catalog_lock:
-            try:
-                if self._catalog_rpc is None:
-                    self._catalog_rpc = await self._connect(project)
-                rows, cursor = [], None
-                while len(rows) < limits.CHATS_MAX:
-                    data = await self._catalog_rpc.request("session/list", {"cwd": str(project), **({"cursor": cursor} if cursor else {})})
-                    rows.extend(data.get("sessions", []))
-                    next_cursor = data.get("nextCursor")
-                    if not next_cursor or next_cursor == cursor:
-                        break
-                    cursor = next_cursor
-            except BaseException as e:
-                # Ответ живого ACP (RpcError без обрыва) процесс каталога не гасит — как Codex `_metadata`.
-                if isinstance(e, RpcError) and not e.transport:
-                    raise
-                if self._catalog_rpc is not None:
-                    await self._catalog_rpc.disconnect()
-                    self._catalog_rpc = None
-                raise
+        async with self._catalog_rpc.use(project) as rpc:
+            rows, cursor = [], None
+            while len(rows) < limits.CHATS_MAX:
+                data = await rpc.request("session/list", {"cwd": str(project), **({"cursor": cursor} if cursor else {})})
+                rows.extend(data.get("sessions", []))
+                next_cursor = data.get("nextCursor")
+                if not next_cursor or next_cursor == cursor:
+                    break
+                cursor = next_cursor
         saved = await asyncio.to_thread(self.aliases.load)
         reverse = {row["session"]: chat for chat, row in saved.items()
                    if isinstance(row, dict) and isinstance(row.get("session"), str)
@@ -549,10 +537,7 @@ class AcpRunner(Runner):
     async def close(self, final=False, hold=False):
         await super().close(final=final, hold=hold)
         self._histories.clear()
-        async with self._catalog_lock:
-            if self._catalog_rpc is not None:
-                await self._catalog_rpc.disconnect()
-                self._catalog_rpc = None
+        await self._catalog_rpc.close()
 
     @staticmethod
     def _revision(row):
@@ -562,13 +547,11 @@ class AcpRunner(Runner):
     async def _row(self, project, target):
         """Строка `session/list` сессии через общий процесс каталога (как `chats`): ревизия `updatedAt` и каталоги
         без запуска процесса ACP на каждое чтение; не нашлась или сбой — None (чтение идёт прежним путём)."""
-        async with self._catalog_lock:
-            try:
-                if self._catalog_rpc is None:
-                    self._catalog_rpc = await self._connect(project)
+        try:
+            async with self._catalog_rpc.use(project) as rpc:
                 cursor, seen = None, set()
                 for _ in range(100):
-                    page = await self._catalog_rpc.request(
+                    page = await rpc.request(
                         'session/list', {'cwd': str(project), **({'cursor': cursor} if cursor else {})})
                     row = next((row for row in page.get('sessions', []) if row.get('sessionId') == target
                                 and self._session_project(row, project)), None)
@@ -578,13 +561,8 @@ class AcpRunner(Runner):
                     if not cursor or cursor in seen:
                         return None
                     seen.add(cursor)
-            except BaseException as e:
-                if not (isinstance(e, RpcError) and not e.transport) and self._catalog_rpc is not None:
-                    await self._catalog_rpc.disconnect()
-                    self._catalog_rpc = None
-                if not isinstance(e, Exception):
-                    raise
-                log.info("%s: ревизия истории: %s", self.LABEL, type(e).__name__)
+        except Exception as e:
+            log.info("%s: ревизия истории: %s", self.LABEL, type(e).__name__)
         return None
 
     async def history(self, project, chat, before, limit):

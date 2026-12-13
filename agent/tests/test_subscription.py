@@ -25,13 +25,12 @@ async def test_codex_reset_reuses_rpc_key_and_filters_response(home):
         rpc.request.side_effect = codex_rpc.RpcError(transport=True)
         with pytest.raises(Refused, match="error"):
             await runner.reset_usage(home, key)
-        assert runner._usage_meta is None
+        assert runner._usage_meta.client is None
         rpc.request.side_effect = codex_rpc.RpcError(code=-32601)
         with pytest.raises(Refused, match="unsupported"):
             await runner.reset_usage(home, key)
     finally:
-        if runner._usage_meta is not None:
-            await runner._usage_meta.disconnect()
+        await runner.close(final=True)
 
 
 def test_codex_limits_and_subscription_statistics_are_independent():
@@ -335,30 +334,21 @@ async def test_cache_ttl_refresh_and_simultaneous_reads_share_one_request(monkey
     assert not unavailable["available"] and unavailable["links"]
 
 
-async def test_codex_old_cli_keeps_limits_when_usage_rpc_is_unsupported(home):
-    class Rpc:
-        def __init__(self, path, root):
-            self.calls = []
-
-        async def connect(self):
-            pass
-
-        async def disconnect(self):
-            pass
-
-        async def request(self, method, params):
-            self.calls.append(method)
-            if method == "account/read":
-                return {"account": {"planType": "pro"}}
-            if method == "account/rateLimits/read":
-                return {"rateLimits": {"primary": {"usedPercent": 20, "windowDurationMins": 300}}}
-            raise codex_rpc.RpcError(code=-32601)
-
-    runner = codex.CodexRunner(lambda f: None, home=home, find_cli=lambda: home / "codex.exe", factory=Rpc)
+@pytest.mark.parametrize("transport", [False, True])
+async def test_codex_keeps_limits_when_usage_is_unsupported_or_disconnected(home, transport):
+    rpc = SimpleNamespace(connect=AsyncMock(), disconnect=AsyncMock(), request=AsyncMock(side_effect=[
+        {"account": {"planType": "pro"}},
+        {"rateLimits": {"primary": {"usedPercent": 20, "windowDurationMins": 300}}},
+        codex_rpc.RpcError(transport=True) if transport else codex_rpc.RpcError(code=-32601),
+    ]))
+    runner = codex.CodexRunner(lambda f: None, home=home, find_cli=lambda: home / "codex.exe", factory=lambda *_: rpc)
     raw = await runner.subscription_usage(home)
     assert list(raw) == ["account", "limits"]
-    assert runner._usage_meta.calls == ["account/read", "account/rateLimits/read", "account/usage/read"]
+    assert [call.args[0] for call in rpc.request.await_args_list] == [
+        "account/read", "account/rateLimits/read", "account/usage/read"]
+    assert rpc.disconnect.await_count == int(transport)
     assert subscription.codex_usage(raw, 1000)["available"]
+    await runner.close(final=True)
 
 
 async def test_deepseek_usage_is_cached_per_model(monkeypatch):

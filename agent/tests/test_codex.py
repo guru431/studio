@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from studio_agent import codex, codex_rpc, projects
+from studio_agent import codex, codex_rpc, metadata, projects
 from studio_agent.errors import Refused
 from studio_agent.turns import _Turn
 from turn_events import asking, bare
@@ -256,7 +256,7 @@ async def test_codex_cannot_silently_drop_messages_before_a_mid_turn_fork(runner
     assert codex.normalize(runner.fake.turns)[1]["forkable"] is False
 
 
-async def test_codex_queue_starts_a_new_turn_after_completion(runner):
+async def test_codex_queue_starts_a_new_turn_after_completion(runner, monkeypatch):
     pid = projects.pid(runner.project.name)
     delivered = asyncio.Event()
     original_emit = runner.emit
@@ -271,6 +271,11 @@ async def test_codex_queue_starts_a_new_turn_after_completion(runner):
     task = runner._turns[CHAT].task
     first = await asking(runner)
     queued = await runner.steer(pid, CHAT, "second", [], mode="queue")
+    # Пока ход ждёт ответа, каталог успевает закрыться. Ход и правка очереди остаются доступны.
+    monkeypatch.setattr(metadata, "RPC_IDLE_SEC", 0)
+    await runner._metadata(runner.project, "model/list", {})
+    await runner._meta._idle
+    assert runner.fake.clients[-1].closed and not runner._turns[CHAT].client.rpc.closed
     await runner.edit_queue(pid, CHAT, queued["id"], 1, "corrected")
     assert len([1 for method, _ in runner.fake.calls if method == "turn/start"]) == 1
     runner.answer(pid, CHAT, first, "allow", None, None)
@@ -668,7 +673,7 @@ async def test_probe_reads_new_models_without_replacing_metadata_or_an_active_tu
     monkeypatch.setattr(FakeRpc, "connect", connect)
     monkeypatch.setattr(FakeRpc, "request", request)
     await runner._metadata(runner.project, "model/list", {"limit": 50})
-    metadata_client = runner._meta
+    metadata_client = runner._meta.client
     runner.start(runner.project, "a" * 16, CHAT, "Тест", None, None)
     try:
         rid = await asking(runner)
@@ -677,7 +682,7 @@ async def test_probe_reads_new_models_without_replacing_metadata_or_an_active_tu
         available.extend(["gpt-6.2-sol", "gpt-6.2-astra"])
         assert await runner.probe(str(runner.project))
         assert [model["id"] for model in runner.models] == available
-        assert runner._meta is metadata_client and not metadata_client.closed
+        assert runner._meta.client is metadata_client and not metadata_client.closed
         assert turn.client.rpc is turn_client and not turn_client.closed and not turn.task.done()
         assert runner.fake.clients[-1].closed
         runner.answer("a" * 16, CHAT, rid, "allow", None, None)
@@ -875,7 +880,7 @@ async def test_subagent_cache_reuses_equivalent_project_paths(runner):
 
 async def test_expected_not_found_keeps_the_shared_metadata_process(runner):
     """Новый чат без thread: `history` и `state` получают штатный not_found живого сервера — общий
-    metadata-процесс остаётся; закрывает его только обрыв канала."""
+    metadata-процесс остаётся до простоя или обрыва канала."""
     with pytest.raises(Refused, match="not_found"):
         await runner.history(runner.project, CHAT, None, 10)
     await runner.state(runner.project, CHAT)
@@ -887,7 +892,7 @@ async def test_expected_not_found_keeps_the_shared_metadata_process(runner):
     runner.fake.read_error = codex_rpc.RpcError(transport=True)
     with pytest.raises(codex_rpc.RpcError):
         await runner.history(runner.project, CHAT, None, 10)
-    assert runner.fake.clients[0].closed and runner._meta is None
+    assert runner.fake.clients[0].closed and runner._meta.client is None
 
 
 async def test_subagents_of_a_new_chat_are_empty_until_codex_creates_the_thread(runner):
@@ -909,4 +914,4 @@ async def test_oversized_history_is_refused_without_restarting_the_shared_proces
         with pytest.raises(Refused) as refused:
             await read
         assert refused.value.code == "too_large"
-    assert len(runner.fake.clients) == 1 and not runner.fake.clients[0].closed and runner._meta is not None
+    assert len(runner.fake.clients) == 1 and not runner.fake.clients[0].closed and runner._meta.client is not None

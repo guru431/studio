@@ -162,7 +162,7 @@ class DeepSeekRunner(acp.AcpRunner):
         return ready
 
     async def chat_listing(self, project):
-        token = _LIST.set(True)  # процесс списка запускается здесь и живёт до `close()` — без наложения
+        token = _LIST.set(True)  # и первый запуск списка, и повторный после простоя — без наложения
         try:
             items, complete = await super().chat_listing(project)
         finally:
