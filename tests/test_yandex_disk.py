@@ -36,8 +36,18 @@ def test_migration_keeps_the_existing_group_and_its_members(env):
         conn.execute("INSERT INTO access_group_members VALUES (14, 1)")
         db.migrate(conn)
         assert [tuple(row) for row in conn.execute("SELECT group_id, user_id FROM access_group_members")] == [(14, 1)]
-        conn.execute("INSERT INTO yandex_disk_accounts VALUES (1, x'00')")
+        conn.execute("INSERT INTO yandex_disk_connections(user_id, secret_enc) VALUES (1, x'00')")
         conn.execute("DELETE FROM users WHERE id = 1")
+        assert not conn.execute("SELECT 1 FROM yandex_disk_connections").fetchone()
+
+
+def test_migration_moves_saved_credentials_out_of_the_legacy_table(env):
+    with closing(db.connect(env.db_path)) as conn:
+        install_schema(conn, 107)
+        conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'alice', 'Alice', 'hash', 0)")
+        conn.execute("INSERT INTO yandex_disk_accounts VALUES (1, x'01')")
+        db.migrate(conn)
+        assert conn.execute("SELECT user_id, secret_enc FROM yandex_disk_connections").fetchone()[:] == (1, b"\x01")
         assert not conn.execute("SELECT 1 FROM yandex_disk_accounts").fetchone()
 
 
@@ -49,6 +59,8 @@ def test_group_is_required_and_credentials_belong_to_the_member(studio):
     signin(studio, "admin")
     assert c.get("/api/me").json()["yandex_disk"] is False
     for method, path in [("GET", disk.SETTINGS), ("PUT", disk.SETTINGS), ("DELETE", disk.SETTINGS),
+                         ("POST", disk.SETTINGS), ("PUT", disk.SETTINGS + "/1"),
+                         ("DELETE", disk.SETTINGS + "/1"), ("POST", disk.SETTINGS + "/1/check"),
                          ("GET", disk.MEDIA), ("POST", FOLDERS + "/list"), ("POST", FOLDERS),
                          ("PATCH", FOLDERS), ("PUT", UPLOAD)]:
         assert c.request(method, path).status_code == 403
@@ -56,8 +68,10 @@ def test_group_is_required_and_credentials_belong_to_the_member(studio):
     access.set_members(group_id(), [first, second])
     signin(studio, "first")
     assert c.get("/api/me").json()["yandex_disk"] is True
-    assert c.put(disk.SETTINGS, json=LOGIN).json() == {"login": LOGIN["login"], "configured": True}
-    blob = state.DB.execute("SELECT secret_enc FROM yandex_disk_accounts WHERE user_id = ?", (first,)).fetchone()[0]
+    studio.gw.hosts["webdav.yandex.ru:443"] = available_root
+    saved = c.put(disk.SETTINGS, json=LOGIN).json()
+    assert saved["login"] == LOGIN["login"] and saved["configured"] is True
+    blob = state.DB.execute("SELECT secret_enc FROM yandex_disk_connections WHERE user_id = ?", (first,)).fetchone()[0]
     assert all(value.encode() not in blob for value in LOGIN.values())
     assert disk.Credentials.model_validate_json(security.decrypt(blob)).model_dump() == LOGIN
     assert LOGIN["password"] not in c.get(disk.SETTINGS).text
@@ -65,7 +79,9 @@ def test_group_is_required_and_credentials_belong_to_the_member(studio):
     assert invalid.status_code == 422 and LOGIN["password"] not in invalid.text
 
     signin(studio, "second")
-    assert c.get(disk.SETTINGS).json() == {"login": "", "configured": False}
+    assert c.get(disk.SETTINGS).json() == {"login": "", "configured": False, "accounts": []}
+    assert c.post(f"{disk.SETTINGS}/{saved['id']}/check").status_code == 404
+    assert c.delete(f"{disk.SETTINGS}/{saved['id']}").status_code == 404
     assert upload(c, "clip.mp4", b"video").status_code == 409
     access.set_members(group_id(), [second])
     signin(studio, "first")
@@ -80,23 +96,111 @@ def member(studio, monkeypatch):
     uid = make_user(studio, "member")
     access.set_members(group_id(), [uid])
     signin(studio, "member")
+    studio.gw.hosts["webdav.yandex.ru:443"] = available_root
     assert studio.c.put(disk.SETTINGS, json=LOGIN).status_code == 200
     studio.c.headers["x-studio-disk-connection"] = studio.c.get(disk.MEDIA).json()["connection"]
     monkeypatch.setattr(disk.shutil, "disk_usage", lambda _: SimpleNamespace(free=10 * disk.UPLOAD_MAX))
     return uid
 
 
-def multistatus(paths):
+def multistatus(paths, *, public_url=None):
     tree = XML.Element("multistatus", xmlns="DAV:")
     for path, folder in paths:
         response = XML.SubElement(tree, "response")
         XML.SubElement(response, "href").text = path
         propstat = XML.SubElement(response, "propstat")
         XML.SubElement(propstat, "status").text = "HTTP/1.1 200 OK"
-        kind = XML.SubElement(XML.SubElement(propstat, "prop"), "resourcetype")
+        props = XML.SubElement(propstat, "prop")
+        kind = XML.SubElement(props, "resourcetype")
         if folder:
             XML.SubElement(kind, "collection")
+        else:
+            XML.SubElement(props, "getcontentlength").text = "3"
+        if public_url:
+            XML.SubElement(props, disk.PUBLIC_URL).text = public_url
     return httpx.Response(207, content=XML.tostring(tree))
+
+
+async def available_root(request):
+    assert (request.method, request.url.path, request.headers["depth"]) == ("PROPFIND", "/", "0")
+    return multistatus([("/", True)])
+
+
+def test_refused_password_is_not_saved_and_existing_account_can_be_rechecked(studio):
+    uid = make_user(studio, "member")
+    access.set_members(group_id(), [uid])
+    signin(studio, "member")
+    accepted = b64encode(f"{LOGIN['login']}:{LOGIN['password']}".encode()).decode()
+    refused = True
+
+    async def webdav(request):
+        assert (request.method, request.url.path, request.headers["depth"]) == ("PROPFIND", "/", "0")
+        if refused or request.headers["authorization"] != f"Basic {accepted}":
+            return httpx.Response(401)
+        return multistatus([("/", True)])
+
+    studio.gw.hosts["webdav.yandex.ru:443"] = webdav
+    c = studio.c
+    assert c.put(disk.SETTINGS, json=LOGIN).status_code == 403
+    assert c.get(disk.SETTINGS).json() == {"login": "", "configured": False, "accounts": []}
+
+    refused = False
+    saved = c.post(disk.SETTINGS, json=LOGIN).json()
+    assert saved["configured"] is True
+    endpoint = f"{disk.SETTINGS}/{saved['id']}"
+    connection = c.get(disk.MEDIA).json()["connection"]
+    assert c.post(endpoint + "/check").status_code == 204
+    assert c.put(endpoint, json={**LOGIN, "password": "wrong"}).status_code == 403
+    assert c.get(disk.SETTINGS).json()["accounts"] == [{"id": saved["id"], "login": LOGIN["login"]}]
+    assert c.get(disk.MEDIA).json()["connection"] == connection
+
+    refused = True
+    assert c.post(endpoint + "/check").status_code == 403
+    assert c.get(disk.SETTINGS).json()["configured"] is True
+
+
+def test_accounts_use_independent_destinations_and_survive_removing_the_first(studio, member):
+    c = studio.c
+    assert c.post(disk.SETTINGS, json={**LOGIN, "login": LOGIN["login"].upper()}).status_code == 409
+    assert c.post(disk.SETTINGS, json={**LOGIN, "login": "personal"}).status_code == 201
+    items = c.get(disk.MEDIA).json()["accounts"]
+    assert [item["login"] for item in items] == [LOGIN["login"], "personal"]
+
+    async def webdav(request):
+        assert request.method == "PROPFIND"
+        personal = b64encode(f"personal:{LOGIN['password']}".encode()).decode()
+        folder = "/Personal/" if request.headers["authorization"] == f"Basic {personal}" else "/Work/"
+        return multistatus([("/", True), (folder, True)])
+
+    studio.gw.hosts["webdav.yandex.ru:443"] = webdav
+    for item, name in zip(items, ["Work", "Personal"], strict=True):
+        response = c.post(FOLDERS + "/list", json={"path": ""}, headers={"x-studio-disk-connection": item["connection"]})
+        assert response.json()["folders"] == [name]
+    assert c.delete(f"{disk.SETTINGS}/{items[0]['id']}").status_code == 204
+    assert c.get(disk.MEDIA).json()["accounts"] == [items[1]]
+    assert c.post(FOLDERS + "/list", json={"path": ""}).status_code == 409
+
+
+def test_public_link_accepts_the_provider_link_for_the_requested_file_or_folder(studio, member):
+    c = studio.c
+    url = "http://yadi.sk/d/public-test"
+    seen = []
+
+    async def webdav(request):
+        assert request.method == "PROPPATCH"
+        xml = XML.fromstring(await request.aread())
+        assert xml.findtext(f"{{DAV:}}set/{{DAV:}}prop/{disk.PUBLIC_URL}") == "true"
+        seen.append(request.url.path)
+        return multistatus([(quote(request.url.path), request.url.path.endswith("/"))], public_url=url)
+
+    studio.gw.hosts["webdav.yandex.ru:443"] = webdav
+    endpoint = disk.MEDIA + "/public-link"
+    for path, folder in [("папка/файл.txt", False), ("папка", True)]:
+        assert c.post(endpoint, json={"path": path, "folder": folder}).json() == {"url": "https://yadi.sk/d/public-test"}
+    assert seen == ["/папка/файл.txt", "/папка/"]
+    assert c.post(endpoint, json={"path": "", "folder": True}).status_code == 422
+    url = "https://other.example/d/public-test"
+    assert c.post(endpoint, json={"path": "папка", "folder": True}).status_code == 502
 
 
 def test_webdav_browse_create_rename_and_upload_preserve_paths(studio, member):
@@ -133,8 +237,11 @@ def test_webdav_browse_create_rename_and_upload_preserve_paths(studio, member):
 
     studio.gw.hosts["webdav.yandex.ru:443"] = webdav
     c = studio.c
-    assert c.post(FOLDERS + "/list", json={"path": ""}).json() == {"folders": ["Архив"]}
-    assert c.post(FOLDERS + "/list", json={"path": "Архив"}).json() == {"folders": ["Закрыто"]}
+    assert c.post(FOLDERS + "/list", json={"path": ""}).json() == {"folders": ["Архив"], "items": [
+        {"name": "Архив", "kind": "folder", "modified": "", "size": None},
+        {"name": "Документ.txt", "kind": "file", "modified": "", "size": 3},
+    ]}
+    assert c.post(FOLDERS + "/list", json={"path": "Архив"}).json()["folders"] == ["Закрыто"]
     assert c.post(FOLDERS, json={"path": "", "name": "Съёмка"}).status_code == 204
     assert c.patch(FOLDERS, json={"path": "Съёмка", "name": "Готово #1"}).status_code == 204
     folder = {"path": "Готово #1", "name": "День 1", "existing": True}
@@ -147,6 +254,7 @@ def test_webdav_browse_create_rename_and_upload_preserve_paths(studio, member):
     assert files == {"/Документ.txt": b"doc", "/Готово #1/День 1/100%.mp4": b"video", "/Готово #1/пустой.txt": b""}
     assert [path for method, path in seen if method == "PUT"] == ["/Готово #1/День 1/100%.mp4", "/Готово #1/пустой.txt"]
     before = len(seen)
+    studio.gw.hosts["webdav.yandex.ru:443"] = available_root
     assert c.put(disk.SETTINGS, json={**LOGIN, "login": "new-account"}).status_code == 200
     blocked = upload(c, "Готово #1/другой.mp4", b"would reach the wrong account")
     assert blocked.status_code == 409 and blocked.json()["detail"]["code"] == "yandex_disk_changed"

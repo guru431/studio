@@ -1,6 +1,7 @@
 import { api } from './api.js';
-import { tr } from './i18n.js';
+import { locale, tr } from './i18n.js';
 import { icon } from './icons.js';
+import { dateTime } from './time.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
 const SETTINGS = '/api/me/yandex-disk';
@@ -9,48 +10,150 @@ const join = (...parts) => parts.filter(Boolean).join('/');
 const parentOf = (path) => path.split('/').slice(0, -1).join('/');
 const line = (...children) => el('div', { class: 'media-line' }, ...children);
 
+function diskSize(bytes) {
+  if (!Number.isSafeInteger(bytes) || bytes < 0) return '';
+  const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte', 'terabyte'];
+  const order = bytes ? Math.min(units.length - 1, Math.floor(Math.log10(bytes) / 3)) : 0;
+  return new Intl.NumberFormat(locale(), { style: 'unit', unit: units[order], maximumFractionDigits: 1 }).format(bytes / 1000 ** order);
+}
+
 export function diskSettingsBlock() {
+  const account = el('select', { class: 'input', id: 'yandex-disk-account' });
+  const accountField = field(tr("Аккаунт Яндекса"), account);
   const login = el('input', { class: 'input', name: 'yandex-disk-login', maxlength: 254, required: true,
     autocomplete: 'off', spellcheck: 'false' });
   const password = el('input', { class: 'input', name: 'yandex-disk-password', type: 'password', maxlength: 256,
     autocomplete: 'new-password', required: true });
-  const status = el('p', { class: 'muted', role: 'status' });
-  const save = button(tr("Сохранить"), { class: 'btn btn-accent', type: 'submit' });
+  const heading = el('strong');
+  const detail = el('p', { class: 'muted status' });
+  const status = el('div', { class: 'disk-account-summary', role: 'status', 'aria-atomic': 'true' }, heading, detail);
+  const failure = el('p', { class: 'status error', role: 'alert' });
+  const save = button(tr("Подключить"), { class: 'btn btn-accent', type: 'submit' });
+  const check = button(tr("Проверить доступ"), { class: 'btn', hidden: true });
   const remove = button(tr("Отключить"), { class: 'btn', hidden: true });
-  const fields = el('fieldset', { disabled: true }, field(tr("Логин Яндекса"), login),
-    field(tr("Пароль приложения WebDAV"), password), el('div', { class: 'actions' }, save, remove));
+  const fields = el('fieldset', { class: 'disk-settings-fields', disabled: true }, field(tr("Логин Яндекса"), login),
+    field(tr("Пароль приложения WebDAV"), password), el('div', { class: 'actions' }, save, check, remove));
   const form = el('form', {}, fields);
   const note = el('p', { class: 'muted' }, tr("Нужен тариф Яндекс 360 и пароль приложения «Файлы WebDAV»."), ' ',
     el('a', { href: 'https://yandex.ru/support/yandex-360/customers/disk/web/ru/upload-and-download/webdav', target: '_blank',
       rel: 'noopener noreferrer' }, tr("Как создать пароль")));
-  function show(data) {
-    login.value = data.login;
-    password.value = '';
-    remove.hidden = !data.configured;
+  let accounts = [];
+  let loaded = false;
+  let busy = false;
+  let checking = null;
+  const active = () => accounts.find(item => String(item.id) === account.value);
+
+  function showStatus(title, text = '', kind = '') {
+    heading.textContent = title;
+    heading.className = kind;
+    detail.textContent = text;
   }
-  async function change(action, message) {
-    fields.disabled = true;
-    status.textContent = '';
+
+  function controls() {
+    fields.disabled = account.disabled = busy || !loaded;
+    remove.hidden = check.hidden = !active();
+    check.disabled = !!checking;
+  }
+
+  function stopCheck() {
+    checking?.abort();
+    checking = null;
+  }
+
+  async function verify(item) {
+    stopCheck();
+    const probe = checking = new AbortController();
+    showStatus(tr("Проверяем доступ к Яндекс Диску…"), item.login);
+    controls();
     try {
-      show(await action());
-      status.textContent = message;
+      await api('POST', `${SETTINGS}/${item.id}/check`, undefined, { unlock: false, signal: probe.signal });
+      if (!probe.signal.aborted) showStatus(tr("Аккаунт подключён"), item.login, 'ok');
     } catch (error) {
-      status.textContent = words(error);
+      if (!probe.signal.aborted) showStatus(tr("Аккаунт сохранён, доступ не подтверждён"), `${item.login} · ${words(error)}`, 'error');
     } finally {
-      fields.disabled = false;
+      if (checking === probe) checking = null;
+      controls();
     }
   }
+
+  function choose(verified = false) {
+    stopCheck();
+    const item = active();
+    login.value = item?.login ?? '';
+    password.value = '';
+    failure.textContent = '';
+    save.textContent = item ? tr("Обновить подключение") : tr("Подключить");
+    if (item && verified) showStatus(tr("Аккаунт подключён"), item.login, 'ok');
+    else if (item) void verify(item);
+    else showStatus(accounts.length ? tr("Добавление аккаунта") : tr("Аккаунт не подключён"));
+    controls();
+  }
+
+  function showAccounts(id, verified = false) {
+    account.replaceChildren(...accounts.map(item => el('option', { value: item.id }, item.login)),
+      el('option', { value: '' }, tr("Добавить аккаунт")));
+    accountField.hidden = !accounts.length;
+    account.value = id === undefined ? '' : String(id);
+    choose(verified);
+  }
+
+  async function change(action, onError = words) {
+    busy = true;
+    controls();
+    failure.textContent = '';
+    try {
+      await action();
+    } catch (error) {
+      failure.textContent = onError(error);
+    } finally {
+      busy = false;
+      controls();
+    }
+  }
+
+  account.onchange = () => choose();
+  check.onclick = () => {
+    const item = active();
+    if (item) void verify(item);
+  };
   form.onsubmit = (event) => {
     event.preventDefault();
+    if (busy) return;
+    const item = active();
     const body = { login: login.value, password: password.value };
-    void change(() => api('PUT', SETTINGS, body, { unlock: false }), tr("Сохранено"));
+    void change(async () => {
+      save.textContent = tr("Проверяем доступ…");
+      try {
+        const saved = await api(item ? 'PUT' : 'POST', item ? `${SETTINGS}/${item.id}` : SETTINGS, body, { unlock: false });
+        if (item) accounts = accounts.map(account => account.id === item.id ? saved : account);
+        else accounts.push(saved);
+        showAccounts(saved.id, true);
+      } finally {
+        save.textContent = active() ? tr("Обновить подключение") : tr("Подключить");
+      }
+    }, error => tr("Аккаунт не сохранён. {0}", words(error)));
   };
-  remove.onclick = () => change(async () => {
-    await api('DELETE', SETTINGS, undefined, { unlock: false });
-    return { login: '', configured: false };
-  }, tr("Яндекс Диск отключён"));
-  void change(() => api('GET', SETTINGS, undefined, { unlock: false }), '');
-  return el('section', { class: 'block', id: 'yandex-disk-settings' }, el('h2', {}, tr("Яндекс Диск")), note, form, status);
+  remove.onclick = () => {
+    const item = active();
+    if (!item) return;
+    void change(async () => {
+      await api('DELETE', `${SETTINGS}/${item.id}`, undefined, { unlock: false });
+      accounts = accounts.filter(account => account.id !== item.id);
+      showAccounts(accounts[0]?.id);
+    });
+  };
+  accountField.hidden = true;
+  showStatus(tr("Загрузка…"));
+  void change(async () => {
+    ({ accounts } = await api('GET', SETTINGS, undefined, { unlock: false }));
+    loaded = true;
+    showAccounts(accounts[0]?.id);
+  }, error => {
+    showStatus(tr("Не удалось загрузить аккаунты Яндекс Диска"), '', 'error');
+    return words(error);
+  });
+  return el('section', { class: 'block', id: 'yandex-disk-settings' }, el('h2', {}, tr("Яндекс Диск")), note,
+    accountField, status, form, failure);
 }
 
 async function readDirectory(handle, path, entries) {
@@ -81,6 +184,7 @@ function fromPicker(files) {
 
 export function diskPanel(signal) {
   let connection = '';
+  let accounts = [];
   const request = (method, suffix = '', body, headers, requestSignal = signal) =>
     api(method, MEDIA + suffix, body, { signal: requestSignal, unlock: false,
       headers: { ...(connection ? { 'x-studio-disk-connection': connection } : {}), ...headers } });
@@ -94,15 +198,23 @@ export function diskPanel(signal) {
   let entries = [];
 
   const destination = el('p', { class: 'disk-path' });
-  const folders = el('div', { class: 'disk-folders' });
+  const account = el('select', { id: 'media-disk-account' });
+  const accountField = el('label', {}, el('span', {}, tr("Аккаунт Яндекса")), account);
+  accountField.hidden = true;
+  const rows = el('tbody');
+  const listing = el('table', { class: 'disk-list', hidden: true }, el('thead', {}, el('tr', {},
+    el('th', { scope: 'col' }, tr("Название")), el('th', { scope: 'col', class: 'disk-date' }, tr("Дата изменения")),
+    el('th', { scope: 'col', class: 'disk-size' }, tr("Размер")),
+    el('th', { scope: 'col', class: 'disk-link-col' }, el('span', { class: 'sr' }, tr("Публичная ссылка"))))), rows);
   const diskStatus = el('p', { class: 'muted', role: 'status' });
   const settings = el('a', { class: 'btn', href: '#/settings/data', hidden: true }, tr("Настройки Яндекс Диска"));
   const up = ctl(tr("На уровень выше"), () => browse(parentOf(path)));
   const refresh = ctl(tr("Обновить"), load);
   const create = ctl(tr("Создать папку"), () => folderDialog(false));
   const rename = ctl(tr("Переименовать папку"), () => folderDialog(true));
-  const browser = el('section', { class: 'media-card' }, title('folder', tr("Папка на Яндекс Диске")), destination,
-    line(up, refresh), folders, line(create, rename), diskStatus, settings);
+  const browser = el('section', { class: 'media-card disk-browser' },
+    el('div', { class: 'disk-toolbar' }, title('folder', tr("Папка на Яндекс Диске")), line(up, refresh)),
+    destination, listing, diskStatus);
 
   const status = el('p', { class: 'muted', role: 'status' });
   const selection = el('p', { class: 'muted' });
@@ -112,20 +224,21 @@ export function diskPanel(signal) {
   const pickFolder = ctl(tr("Выбрать папку"), pickDirectory);
   const send = ctl(tr("Выгрузить на Яндекс Диск"), upload, 'btn btn-accent');
   const cancel = ctl(tr("Прервать выгрузку"), () => transfer?.abort());
-  const source = el('section', { class: 'media-card' }, title('save', tr("Выгрузка файлов")),
-    line(pickFiles, pickFolder), files, directory, selection, line(send, cancel), status);
-  const panel = el('section', { class: 'media-layout', id: 'media-yandex-disk', role: 'tabpanel',
-    'aria-labelledby': 'media-tab-yandex-disk' }, browser, source);
+  const source = el('aside', { class: 'media-card disk-actions' }, title('folder', tr("Яндекс Диск")), accountField,
+    line(create, rename), settings, el('div', { class: 'disk-upload-controls' }, el('h3', {}, tr("Выгрузка файлов")),
+      line(pickFiles, pickFolder), files, directory, selection, line(send, cancel), status));
+  const panel = el('section', { class: 'media-layout disk-layout', id: 'media-yandex-disk', role: 'tabpanel',
+    'aria-labelledby': 'media-tab-yandex-disk' }, source, browser);
 
   function controls() {
-    refresh.disabled = busy;
+    account.disabled = refresh.disabled = busy;
     up.disabled = busy || !path;
     create.disabled = busy || !ready;
     rename.disabled = busy || !ready || !path;
     send.disabled = busy || !ready || !entries.length;
     cancel.hidden = !transfer;
     pickFiles.disabled = pickFolder.disabled = busy;
-    folders.inert = busy;
+    rows.inert = busy;
   }
 
   function showEntries(list) {
@@ -174,22 +287,76 @@ export function diskPanel(signal) {
     controls();
     diskStatus.textContent = tr("Загрузка…");
     try {
-      const { folders: names } = await request('POST', '/folders/list', { path: next });
+      const { items } = await request('POST', '/folders/list', { path: next });
       path = next;
       destination.textContent = path ? `/${path}` : tr("Корень Яндекс Диска");
-      folders.replaceChildren(...names.map((name) => ctl(name, () => browse(join(path, name)))));
-      diskStatus.textContent = names.length ? '' : tr("В этой папке нет подпапок");
+      rows.replaceChildren(...items.map(diskRow));
+      listing.hidden = !items.length;
+      diskStatus.textContent = items.length ? '' : tr("Папка пуста");
       settings.hidden = true;
       ready = true;
     } catch (error) {
       if (signal.aborted) return;
-      folders.replaceChildren();
+      rows.replaceChildren();
+      listing.hidden = true;
       settings.hidden = !['yandex_disk_settings', 'yandex_disk_refused'].includes(error.code);
       diskStatus.textContent = words(error);
     } finally {
       busy = false;
       controls();
     }
+  }
+
+  function diskRow(item) {
+    const folder = item.kind === 'folder';
+    const name = folder ? ctl(item.name, () => browse(join(path, item.name)), 'disk-entry-open') : el('span', {}, item.name);
+    const share = button('', { class: 'btn disk-share', title: tr("Публичная ссылка"),
+      'aria-label': tr("Публичная ссылка для «{0}»", item.name) }, () => shareItem(item));
+    share.append(icon('share'));
+    const modified = Date.parse(item.modified);
+    return el('tr', {}, el('td', {}, el('div', { class: 'disk-entry' }, icon(folder ? 'folder' : 'doc'), name)),
+      el('td', { class: 'disk-date' }, Number.isFinite(modified) ? dateTime(modified / 1000, { dateStyle: 'short' }) : ''),
+      el('td', { class: 'disk-size' }, diskSize(item.size)), el('td', { class: 'disk-link-col' }, share));
+  }
+
+  function shareItem(item) {
+    const target = join(path, item.name);
+    const selected = connection;
+    const result = el('input', { class: 'input', type: 'url', readonly: true });
+    const resultField = field(tr("Публичная ссылка"), result);
+    resultField.hidden = true;
+    const feedback = el('p', { class: 'status', role: 'status' });
+    const explainer = el('p', { class: 'muted' }, tr("Любой, у кого есть ссылка, сможет открыть этот объект."));
+    const copy = button(tr("Скопировать адрес"), { class: 'btn btn-accent', hidden: true }, async () => {
+      try {
+        await navigator.clipboard.writeText(result.value);
+        feedback.textContent = tr("Ссылка скопирована");
+      } catch {
+        result.select();
+      }
+    });
+    const publish = ctl(tr("Создать ссылку"), async () => {
+      publish.disabled = true;
+      feedback.className = 'status';
+      feedback.textContent = tr("Создаём ссылку…");
+      try {
+        const { url } = await request('POST', '/public-link', { path: target, folder: item.kind === 'folder' },
+          { 'x-studio-disk-connection': selected });
+        result.value = url;
+        feedback.textContent = '';
+        resultField.hidden = copy.hidden = false;
+        publish.hidden = explainer.hidden = true;
+        copy.focus();
+      } catch (error) {
+        feedback.className = 'status error';
+        feedback.textContent = words(error);
+      } finally {
+        publish.disabled = false;
+      }
+    }, 'btn btn-accent');
+    openDialog(panel, { id: 'yandex-disk-public-link', title: tr("Публичная ссылка"),
+      body: [el('p', { class: 'disk-path' }, `/${target}`), explainer, resultField, feedback], actions: [publish, copy],
+      guard: () => !publish.disabled });
   }
 
   function folderDialog(renaming) {
@@ -303,14 +470,14 @@ export function diskPanel(signal) {
     try {
       const config = await request('GET');
       uploadMax = config.upload_max;
-      if (config.connection !== connection) {
-        path = '';
-        destination.textContent = '';
-        folders.replaceChildren();
-      }
-      connection = config.connection;
-      if (config.configured) await browse(path);
+      const selected = account.value;
+      accounts = config.accounts;
+      account.replaceChildren(...accounts.map(item => el('option', { value: item.id }, item.login)));
+      accountField.hidden = !accounts.length;
+      account.value = String(accounts.find(item => String(item.id) === selected)?.id ?? accounts[0]?.id ?? '');
+      if (accounts.length) await browseAccount();
       else {
+        selectConnection('');
         diskStatus.textContent = tr("Укажите логин и пароль приложения в настройках учётки");
         settings.hidden = false;
       }
@@ -321,6 +488,23 @@ export function diskPanel(signal) {
       controls();
     }
   }
+
+  function selectConnection(next) {
+    if (next !== connection) {
+      path = '';
+      destination.textContent = '';
+      rows.replaceChildren();
+      listing.hidden = true;
+    }
+    connection = next;
+  }
+
+  function browseAccount() {
+    selectConnection(accounts.find(item => String(item.id) === account.value).connection);
+    return browse(path);
+  }
+
+  account.onchange = browseAccount;
 
   showEntries([]);
   return { panel, load, transferring: () => !!transfer, cancelTransfer: () => transfer?.abort() };

@@ -55,9 +55,28 @@
   border-radius: var(--r-control);
 }
 .media-layout .btn { white-space: normal; }
-.disk-folders { display: grid; gap: var(--space-2); }
-.disk-folders > .btn { justify-content: flex-start; text-align: start; }
-.disk-folders > .btn, .disk-path, #media-yandex-disk [role="status"] { overflow-wrap: anywhere; }
+.disk-path, .disk-entry, #media-yandex-disk [role="status"] { overflow-wrap: anywhere; }
+.disk-upload-controls { display: grid; gap: var(--space-4); padding-top: var(--space-5); border-top: 1px solid var(--line); }
+.disk-upload-controls :is(h3, p), .disk-path, .disk-browser > p { margin: 0; }
+.disk-upload-controls h3 { font-size: var(--fs-base); }
+.disk-actions .btn { padding-inline: var(--space-4); }
+.disk-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-4); }
+.disk-list { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.disk-list :is(td, th) { padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--line); text-align: start; }
+.disk-list th { color: var(--text-2); font-size: var(--fs-sm); }
+.disk-list .disk-link-col { width: calc(var(--h-touch) + var(--space-3) + var(--space-3)); text-align: end; }
+.disk-entry { display: flex; align-items: center; gap: var(--space-3); min-height: var(--h-md); }
+.disk-entry > .ico { flex: none; color: var(--accent); }
+.disk-entry-open { padding: 0; border: 0; background: transparent; color: inherit; text-align: start;
+  cursor: pointer; min-height: var(--h-md); overflow-wrap: anywhere; }
+.disk-entry-open:hover { text-decoration: underline; }
+.disk-date, .disk-size { display: none; color: var(--text-2); font-size: var(--fs-sm); }
+.disk-share.btn { min-width: var(--h-md); padding: 0; }
+@container (min-width: 700px) {
+  .disk-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 2.4fr); }
+  .disk-date, .disk-size { display: table-cell; width: 7em; }
+  .disk-list .disk-date { width: 9em; }
+}
 .media-layout :is(input:not([type="checkbox"], .sr), select) {
   min-width: 0;
   width: 100%;

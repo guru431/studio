@@ -728,6 +728,10 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .row .input { flex: 1; min-width: 0; width: auto; }
 .status { margin: 0; font-size:var(--fs-md); }
 .status:empty { display: none; }
+#yandex-disk-settings .disk-settings-fields { margin: 0; padding: 0; border: 0; min-inline-size: 0; }
+.disk-account-summary { padding: var(--space-4) var(--space-5); margin-bottom: var(--space-6);
+  border: 1px solid var(--line); border-radius: var(--r-control); background: var(--surface-0); overflow-wrap: anywhere; }
+.disk-account-summary .status:not(:empty), #yandex-disk-settings > .error:not(:empty) { margin-top: var(--space-3); }
 .field { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; margin-bottom: var(--space-6); }
 .field .label { font-size:var(--fs-sm); color: var(--text-2); }
 .field .error { margin: 0; font-size:var(--fs-sm); }
