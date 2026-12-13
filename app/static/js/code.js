@@ -252,7 +252,7 @@ function layout() {
     el('span', { class: 'code-place-sep', 'aria-hidden': 'true' }, ' / '), placeProject);
   const switches = VIEWS.map(([key, glyph, text]) => {
     const button = el('button', { type: 'button', role: 'tab', id: `code-tab-${key}`, class: 'project-mode',
-      'aria-selected': 'false' }, icon(glyph), text);
+      'aria-selected': 'false', 'aria-label': text, title: text }, icon(glyph), el('span', {}, text));
     button.addEventListener('click', () => switchTo(key));
     return button;
   });

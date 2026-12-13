@@ -107,8 +107,17 @@ export function mount(host, ctx) {
   const reload = button(tr("Обновить"), { class: 'btn btn-sm' }, () => run(async () => {
     await Promise.all([loadList(), path && refresh()]);
   }, false));
+  function headerAction(node, glyph, caption) {
+    const name = node.textContent;
+    node.title = name;
+    node.setAttribute('aria-label', name);
+    node.replaceChildren(el('span', { class: 'cleaner-action-name' }, name),
+      el('span', { class: 'cleaner-action-short', 'aria-hidden': 'true' }, glyph ? icon(glyph) : caption));
+  }
+  headerAction(reload, 'refresh');
   const full = el('a', { class: 'btn btn-sm', hidden: true, target: '_blank', rel: 'noopener noreferrer' },
     tr("Открыть полный интерфейс Cleaner"));
+  headerAction(full, null, 'Cleaner');
   actions.append(reload, full);
   const mobile = matchMedia('(max-width: 760px)');
   const columnsKey = `studio:cleaner:columns:${me.id}`;
@@ -525,7 +534,7 @@ export function mount(host, ctx) {
     if (transfer) replyOptions.append(button(tr("Отменить перенос"), { class: 'btn btn-sm' },
       () => run(() => request('DELETE', `${path}/transfer/${transfer}`))));
 
-    const remove = button(tr("Удалить диалог"), { class: 'btn btn-sm' }, () => {
+    const remove = button(tr("Удалить диалог"), { class: 'btn btn-sm btn-danger' }, () => {
       const confirm = button(tr("Удалить"), { class: 'btn btn-danger' }, () => run(async () => {
         await request('DELETE', path);
         remembered(key, null);
@@ -534,6 +543,7 @@ export function mount(host, ctx) {
       }, false));
       const dialog = openDialog(host, { id: 'cleaner-delete-dialog', title: tr("Удалить диалог очистки?"), actions: [confirm] });
     });
+    headerAction(remove, 'trash');
     actions.replaceChildren(mobileCreate, reload, full, remove);
     chatTitle.textContent = conversation.title;
     open.href = conversation.url;

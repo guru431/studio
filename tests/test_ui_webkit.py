@@ -156,7 +156,7 @@ def test_mobile_more_keeps_all_sections_reachable_at_large_font(iphone):
                 page.locator('#mobile-more').tap()
                 pw.expect(page.locator('#mobile-sections')).to_be_visible()
             link = page.locator(f'#mobile-section-links a[data-section="{section}"]')
-            name = link.inner_text().strip()
+            name = link.locator('> span:last-child').evaluate('e => e.firstChild.textContent')
             with tap_state(page, f'#mobile-section-links a[data-section="{section}"]'):
                 link.tap()
                 pw.expect(page.locator('#mobile-sections')).not_to_be_visible()
@@ -893,10 +893,10 @@ def test_text_fields_stay_readable_and_fit_when_focused_at_reduced_scale(iphone,
       const root = document.documentElement, field = document.querySelector('#code-text');
       const scale = parseFloat(root.style.zoom), box = field.getBoundingClientRect();
       return { readable: parseFloat(getComputedStyle(field).fontSize) * scale >= 16,
-        // подписи не мельче 11 px: --fs-2xs / --fs-xs = max(11px, 11 или 12 × размер текста)
+        // У видимой кнопки общий шрифт ряда, у прозрачного select — нижний предел iOS.
         compactPicks: [...document.querySelectorAll('.pick-value')].every(e =>
           Math.abs(parseFloat(getComputedStyle(e).fontSize) - Math.max(11,
-            (parseFloat(getComputedStyle(document.querySelector('.code-compose-area')).width) <= 550 ? 11 : 12)
+            (parseFloat(getComputedStyle(document.querySelector('.code-compose-area')).width) <= 550 ? 12 : 13)
               * parseFloat(getComputedStyle(root).getPropertyValue('--font-scale')))) < .01),
         nativePicks: [...document.querySelectorAll('.pick select')].every(e =>
           parseFloat(getComputedStyle(e).fontSize) * scale >= 16),

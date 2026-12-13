@@ -34,7 +34,7 @@
   align-items: center;
   gap: var(--space-5);
   margin: 0;
-  font-size: var(--fs-2xl);
+  font-size: var(--fs-xl);
   line-height: 1.25;
   overflow-wrap: anywhere;
 }
@@ -88,6 +88,7 @@
 .media-layout label { min-width: 0; overflow-wrap: anywhere; }
 .media-layout label:not(.media-check, .btn) {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
   font-size: var(--fs-sm);
   font-weight: 500;
@@ -307,8 +308,14 @@
   }
 }
 @media (max-width: 520px) {
-  .media-workbench { padding-inline: var(--space-3); }
-  .media-layout > .media-card, .media-library { padding: var(--space-6); }
+  .media-workbench { padding: var(--space-4); }
+  .media-card-title { font-size: var(--title-font); gap: var(--space-4); }
+  .media-card-title > .ico { width: var(--h-sm); height: var(--h-sm); padding: var(--space-3); }
+  .media-layout, .media-layout > .media-card, .media-library { gap: var(--space-5); }
+  .media-layout > .media-card, .media-library { padding: var(--space-5); }
+  .media-workbench > .media-library { margin-block-start: var(--space-5); }
+  .media-layout .btn { font-size: var(--fs-sm); padding-inline: var(--space-4); }
+  .media-url-row { grid-template-columns: minmax(0, 1fr) fit-content(42%); }
   .media-library :is(.btn, .media-entry label, .media-entry a, .media-entry button) { min-height: 44px; }
   .media-layout :is(input:not([type="checkbox"], .sr), select) { font-size: max(16px, var(--fs-sm)); }
   #media-edit > form { gap: var(--space-5); }

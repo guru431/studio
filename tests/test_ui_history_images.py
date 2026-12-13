@@ -54,7 +54,7 @@ def test_image_is_restored_after_switching_chat_and_revoked_on_leave(desktop_bro
             page.wait_for_function(loaded)
             source = page.locator('.code-sent-image').get_attribute('src')
             assert source.startswith('blob:')
-            assert page.locator('.code-msg.user').inner_text() == 'Посмотри на скриншот'
+            assert page.locator('.code-msg.user .code-user-text').inner_text() == 'Посмотри на скриншот'
             page.evaluate('hash => location.hash=hash', path + CODE_CHAT_B)
             page.locator(f'#code-chat[data-chat="{CODE_CHAT_B}"][data-loaded="1"]').wait_for()
             assert page.locator('.code-sent-image').count() == 0

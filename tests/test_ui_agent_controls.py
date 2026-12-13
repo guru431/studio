@@ -242,7 +242,8 @@ def test_file_tree_details_expand_and_refresh_after_saving(browser, live, width,
               table.scrollLeft = table.scrollWidth;
               const scrolled = table.scrollLeft > 0;
               table.scrollLeft = 0;
-              return { overflow, scrolled, fits: document.documentElement.scrollWidth <= innerWidth };
+              return { overflow, scrolled, fits: document.documentElement.scrollWidth <= innerWidth,
+                compact: !!table.querySelector('.code-file-sort-compact')?.offsetWidth };
             })()"""),
             ("screenshot", str(tmp_path / f"file-details-{width}.png")),
             ("click", code_item("app.py")), ("wait", "document.querySelector('#code-editor')"),
@@ -264,7 +265,11 @@ def test_file_tree_details_expand_and_refresh_after_saving(browser, live, width,
     assert values["legacy"]["created"] == '—' and values["legacy"]["size"] == '0'
     assert values["dotfile"]["ext"] == '—'
     assert values["limited"]["files"] == '≥1' and values["limited"]["folders"] == '≥0'
-    assert values["table"]["fits"] and (width != 320 or values["table"]["overflow"] and values["table"]["scrolled"])
+    assert values["table"]["fits"]
+    if width == 320:
+        assert values["table"]["compact"] and not values["table"]["overflow"], values["table"]
+    elif values["table"]["overflow"]:
+        assert values["table"]["scrolled"]
     assert values["saved"]["size"] == '17' and values["saved"]["modified"] != values["date"]
     assert values["saved"]["created"] == values["date"]
     assert values["expanded"] == 'true' and values["editor"] == "print('changed')\n"
@@ -291,7 +296,7 @@ def test_chat_arrows_follow_user_messages_and_load_earlier_history(browser, live
     at_top = """(() => {
       const top = document.querySelector('#code-chat-scroll').getBoundingClientRect().top;
       return [...document.querySelectorAll('#code-feed .code-msg.user')]
-        .find(n => Math.abs(n.getBoundingClientRect().top - top) < 3)?.textContent;
+        .find(n => Math.abs(n.getBoundingClientRect().top - top) < 3)?.querySelector('.code-user-text').textContent;
     })()"""
     placement = """(() => {
       const nav = document.querySelector('.code-message-nav').getBoundingClientRect();
@@ -475,7 +480,7 @@ def test_new_tab_picker_fills_workspace_and_preserves_chat_draft(browser, live, 
     values = result["values"]
     assert all(values["initial"].values()) and all(values["opened"].values()), values
     # мета-строка — не мельче 11 px (--fs-2xs = max(11px, 11px × размер текста)), прежде 10 px
-    assert values["fonts"] == [f"{11 if width <= 550 else 12}px"] * 4 + ["11px"]
+    assert values["fonts"] == [f"{12 if width <= 550 else 13}px"] * 4 + ["11px"]
     assert values["rows"] == [CODE_CHAT_B] and values["stillOpen"] and values["lastClosed"]
     assert values["draft"] == "Черновик задания"
     assert not problems(result), problems(result)
@@ -542,7 +547,7 @@ def test_agent_attachments_context_project_status_and_subscription(browser, live
         "cache_ttl": 60, "plan": "max", "windows": [
             {"id": "five_hour", "label": "5 часов", "available": True, "used_percent": 25,
              "remaining_percent": 75, "window_minutes": 300, "resets_at": 1800010000},
-            {"id": "weekly", "label": "Неделя", "available": True, "used_percent": 40,
+            {"id": "seven_day", "label": "Неделя", "available": True, "used_percent": 40,
              "remaining_percent": 60, "window_minutes": 10080, "resets_at": 1800500000},
             {"id": "monthly", "label": "Месяц", "available": False, "reason": "Не сообщается"}],
         "statistics": {"available": True, "source": "CLI", "summary": {"lifetime_tokens": 12345},
@@ -588,7 +593,7 @@ def test_agent_attachments_context_project_status_and_subscription(browser, live
     assert result["values"]["sameTab"] and not result["values"]["accept"]
     assert "Осталось 75%" in result["values"]["usage"] and "Нет данных" in result["values"]["usage"]
     assert "null" not in result["values"]["usage"]
-    assert "Доступные сбросы лимита" not in result["values"]["usage"]
+    assert "Доступные сбросы лимита" in result["values"]["usage"]
     assert "12" in result["values"]["usage"] and "345" in result["values"]["usage"]
     turn = code_requests(machine, "turn")[-1]
     assert turn["text"] == "" and [item["name"] for item in turn["attachments"]] == ["документ.pdf", "archive.zip"]

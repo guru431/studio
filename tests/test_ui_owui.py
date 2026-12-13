@@ -616,11 +616,14 @@ def test_new_chat_streams_answer_and_appears_in_tree(owui_browser, live, fake, w
     fake.add_model("m1", "Model One")
     cookie = session(live, f"owui-new-{owui_browser.browser_type.name}-{width}")
     aid = connected(live, cookie)
-    with opened(owui_browser, live, cookie, width, f"owui/{aid}") as page:
+    with opened(owui_browser, live, cookie, width, f"owui/{aid}", service_workers="block") as page:
         hide_panel(page)
         pw.expect(page.locator(".owui-feed-title")).to_have_text("Новый чат")
         pw.expect(page.locator("#owui-model-pick")).to_have_attribute("title", re.compile("Model One"))
         socket_ready(page, fake)
+        # Задерживаем первый снимок переписки. Название по SSE успевает измениться за время запроса.
+        pending = []
+        page.route(f"**/api/owui/accounts/{aid}/chats/*", lambda route: pending.append((route, route.fetch())), times=1)
         page.locator("#owui-input").fill("Hello model")
         page.locator("#owui-send").click()
         until(page, lambda: fake.completions)
@@ -643,6 +646,9 @@ def test_new_chat_streams_answer_and_appears_in_tree(owui_browser, live, fake, w
             "type": "function_call", "call_id": "c9", "name": "calculator", "status": "in_progress"}})
         pw.expect(answer.locator(".owui-tool .owui-tool-name")).to_have_text("calculator")
 
+        until(page, lambda: pending)
+        delayed, snapshot = pending[0]
+        assert snapshot.json()["title"] != "Greeting"
         fake.chats[chat]["title"] = "Greeting"
         emit(fake, None, None, "chat:list", {"chat_id": chat})
         emit(fake, chat, None, "chat:title", "Greeting")
@@ -650,6 +656,11 @@ def test_new_chat_streams_answer_and_appears_in_tree(owui_browser, live, fake, w
         pw.expect(row).to_contain_text("Greeting")
         pw.expect(row).to_have_attribute("aria-current", "page")
         pw.expect(page.locator(".owui-feed-title")).to_have_text("Greeting")
+        with page.expect_response(delayed.request.url) as reply:
+            delayed.fulfill(response=snapshot)
+        reply.value.finished()
+        page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        assert page.locator(".owui-feed-title").inner_text() == "Greeting"
 
         fake.finish(chat, message, "Hello **world**")
         finished(fake, chat, message)

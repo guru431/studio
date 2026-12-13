@@ -236,6 +236,63 @@ def test_no_horizontal_scroll(measured, section, width, lang):
     assert scroll <= inner, (scroll, inner)
 
 
+@pytest.mark.parametrize("engine", ["chromium", "webkit"], indirect=True)
+@pytest.mark.parametrize("width,height,font", [(320, 640, 150), (393, 852, 100), (485, 940, 110),
+                                                (667, 375, 100), (768, 1024, 150), (844, 390, 100)])
+def test_toolbar_content_fits(engine, live, studio, width, height, font):
+    """Проверяем содержимое, не только общий scrollWidth. У сжатого списка оставалась одна стрелка."""
+    context, page = shell(engine, live, studio["cookie"], width=width, height=height, touch=True,
+                          init=f"localStorage.setItem('studio-font-size','{font}')")
+    with context:
+        if not studio["prepared"]:
+            prepare(page)
+            studio["prepared"] = True
+        errors = {}
+        for section in ("transcribe", "video", "photo", "translate", "chat", "code", "owui"):
+            visit(page, section, studio["aid"])
+            if section == "code":
+                page.evaluate("""() => {
+                  for (const badge of document.querySelectorAll('.code-mirror-count, .code-access-count')) {
+                    badge.hidden = false; badge.textContent = '12';
+                  }
+                }""")
+            bad = page.evaluate("""() => {
+              const bad = [], rect = e => e.getBoundingClientRect();
+              for (const e of document.querySelectorAll('.composer .pick-trigger,.code-views button,'
+                + '#code-repo-status,.code-tab-add,#owui-connect-first,#code-send,#code-composer .mic')) {
+                const r = rect(e);
+                if (!r.width) continue;
+                const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+                if (!e.contains(hit) || r.left < -1 || r.right > innerWidth + 1) bad.push([e.id, 'hit']);
+                if (e.matches('#code-send') && r.bottom > document.querySelector('#rail').getBoundingClientRect().top + 1
+                    && innerWidth <= 760) bad.push([e.id, 'rail']);
+                const label = e.querySelector('.pick-value');
+                if (label && label.clientWidth < 24 && label.scrollWidth > label.clientWidth + 1)
+                  bad.push([e.id, 'label', label.clientWidth]);
+                const badge = e.querySelector(':is(.code-mirror-count,.code-access-count):not([hidden])');
+                if (badge) {
+                  const range = document.createRange();
+                  range.selectNodeContents(e.firstChild);
+                  if (range.getBoundingClientRect().right > rect(badge).left) bad.push([e.id, 'badge']);
+                }
+              }
+              if (innerWidth <= 760 && document.querySelector('#code-send')) {
+                const title = rect(document.querySelector('.code-place-project'));
+                const icons = rect(document.querySelector('#refresh-app'));
+                const tools = rect(document.querySelector('.code-project-tools'));
+                const tabs = rect(document.querySelector('.code-tabbar'));
+                if (title.right > icons.left || title.top >= icons.bottom || title.bottom <= icons.top
+                    || icons.bottom > tools.top + 1 || tools.bottom > tabs.top + 1) bad.push(['header', 'rows']);
+              }
+              for (const e of document.querySelectorAll('#view,.composer,.code-views,.composer-opts'))
+                if (e.scrollWidth > e.clientWidth + 1) bad.push([e.id || e.className, 'overflow']);
+              return bad;
+            }""")
+            if bad:
+                errors[section] = bad
+        assert not errors, errors
+
+
 @pytest.mark.parametrize("engine", ["webkit"], indirect=True)
 def test_fields_do_not_zoom_on_iphone(engine, live, studio):
     context, page = shell(engine, live, studio["cookie"], width=390, height=844, touch=True, device_scale_factor=3,

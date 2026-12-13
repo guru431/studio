@@ -874,11 +874,12 @@ function build(view, ctx) {
   const projectSep = el('span', { class: 'code-place-sep', 'aria-hidden': 'true', hidden: true }, ' / ');
   let projectFiles = null;
   let filesOpen = false;
-  const filesButton = button('', { class: 'project-mode', title: tr("Файлы проекта"), 'aria-controls': 'chat-project-files',
+  const filesButton = button('', { class: 'project-mode', title: tr("Файлы проекта"), 'aria-label': tr("Файлы"), 'aria-controls': 'chat-project-files',
     'aria-pressed': 'false' }, () => showProjectFiles());
-  filesButton.append(icon('folder'), tr("Файлы"));
-  const chatButton = button('', { id: 'chat-project-chat', class: 'project-mode', 'aria-pressed': 'true' }, showProjectChat);
-  chatButton.append(icon('chat'), tr("Чат"));
+  filesButton.append(icon('folder'), el('span', {}, tr("Файлы")));
+  const chatButton = button('', { id: 'chat-project-chat', class: 'project-mode', 'aria-pressed': 'true',
+    'aria-label': tr("Чат"), title: tr("Чат") }, showProjectChat);
+  chatButton.append(icon('chat'), el('span', {}, tr("Чат")));
   const accessButton = button(tr("Доступ"), { id: 'chat-project-access', class: 'chip', hidden: true });
   projectPopupTrigger(accessButton, 'chat-project-access-dialog', () => {
     const project = currentProject();

@@ -330,6 +330,7 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
   async function load() {
     if (!chat) return;
     const mine = ++loadGen;
+    const requestedMeta = meta;
     try {
       const data = await api('GET', `${base}/chats/${encodeURIComponent(chat)}`);
       if (gone || mine !== loadGen) return;
@@ -345,7 +346,9 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
         arrived.splice(at, 1);
         return false;
       });
-      meta = { id: chat, title: data.title || tr("Без названия"), updated: data.updated, pinned: data.pinned };
+      // Пока шёл GET, событие chat:title или правка в списке могли заменить заголовок.
+      const currentTitle = meta !== requestedMeta ? meta?.title : data.title;
+      meta = { id: chat, title: currentTitle || tr("Без названия"), updated: data.updated, pinned: data.pinned };
       paintMeta();
       chatModel = Array.isArray(data.models) && typeof data.models[0] === 'string' ? data.models[0] : null;
       chooseModel();

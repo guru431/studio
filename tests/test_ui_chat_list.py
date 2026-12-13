@@ -173,8 +173,10 @@ def test_dialog_tabs_open_close_limit_and_device_storage(browser, live, width, l
             ("click", "#chat-tab-add"),
             ("wait", "location.hash.includes('history=1') && !document.querySelector('.project-history').hidden"),
             set_value("#chat-search", "Диалог 2"),
-            ("wait", "document.querySelectorAll('.chat-list .code-chat-link').length === 1"),
-            ("click", ".chat-list .code-chat-link"),
+            # Поиск по словам находит и «Диалог 12». Открываем именно вторую запись.
+            ("wait", "document.querySelectorAll('.chat-list .code-chat-link').length === 2"),
+            ("eval", "matches", SHOWN),
+            ("eval", "choose", """document.querySelector('.chat-list [data-id="' + window.ids[1] + '"] .code-chat-link').click()"""),
             ("wait", f"{ACTIVE}?.dataset.chat === window.ids[1]"),
             *open_chat(1), *open_chat(2),
             ("wait", "!document.querySelector('#chat-tabs').hidden"),
@@ -228,6 +230,7 @@ def test_dialog_tabs_open_close_limit_and_device_storage(browser, live, width, l
     assert not r.get("failed"), r
     v = r["values"]
     ids = v["ids"]
+    assert sorted(v["matches"]) == ["Диалог 12", "Диалог 2"]
     assert v["one"] is False and v["three"] == ["Диалог 1", "Диалог 2", "Диалог 3"] and v["active"] == "Диалог 3"
     assert v["limit"] == [12, "Диалог 2"]                  # тринадцатый вытеснил самую левую не текущую вкладку
     assert v["stored"] == {"user": uid, "ids": ids[1:], "active": {f"inbox-{uid}": ids[-1]}}

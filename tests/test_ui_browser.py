@@ -3179,8 +3179,7 @@ def test_photo_feed_module_groups_days_and_pages(browser, live):
 @pytest.mark.parametrize("width", [320, 390, 1280])
 def test_rail_labels_fit_their_tabs(browser, live, width):
     """Все разделы — в порядке реестра (sections-meta.js); на телефоне — основные и «Ещё», подписи целиком, страница
-    без горизонтальной прокрутки. На телефоне шапка раздела кончается у «Обновить» — справа сверху четыре значка
-    (обновление, поиск, «В работе», профиль)."""
+    без горизонтальной прокрутки. У верхнего ряда действий раздела остаётся место под пять служебных значков."""
     fits = """[...document.querySelectorAll('#rail .tab > span:last-child, #mobile-more-label')]
       .filter(s => s.getBoundingClientRect().width).map(s => {
       const b = s.getBoundingClientRect(); return [s.textContent, b.left >= 0 && b.right <= innerWidth,
@@ -3194,8 +3193,8 @@ def test_rail_labels_fit_their_tabs(browser, live, width):
         .map(n => n.getBoundingClientRect()).filter(b => b.width);
       return [Math.max(...gaps) - Math.min(...gaps), labels.every((b, i) => !i || b.left >= labels[i - 1].right)];
     })()"""
-    room = """(() => { const h = document.querySelector('#view .head'); const end = h.getBoundingClientRect().right
-      - parseFloat(getComputedStyle(h).paddingRight); return document.querySelector('#refresh-app').getBoundingClientRect().left - end; })()"""
+    room = """(() => { const end = document.querySelector('#view .group-head-actions').getBoundingClientRect().right;
+      return document.querySelector('#refresh-app').getBoundingClientRect().left - end; })()"""
     r = browser.drive(live.url + "/", [*signin(), ("wait", READY), *go("photo"),
                                        ("wait", "document.querySelector('#view .head')"),
                                        ("eval", "fits", fits), ("eval", "spacing", spacing),
@@ -4916,15 +4915,15 @@ def test_one_line_fields_keep_their_height_and_clear_sends_input(browser, live, 
 
 @pytest.mark.parametrize("width,scale", [(320, 1), (390, 1), (390, 1.5)])
 def test_photo_and_video_heads_fit_the_phone(browser, live, width, scale):
-    """Шапки «Фото» и «Видео» на телефоне: заголовок целиком, «Выбрать» не сжата, всё — левее значков справа сверху
-    (крайний левый — «Обновить»); на 320 px кнопки уходят второй строкой."""
+    """Действия «Фото» и «Видео» слева от обновления, видимое название целиком во вкладке ниже."""
     login = f"heads{width}-{scale}"
     live.add_user(login)
-    head = """((root) => { const h = document.querySelector(root + ' .head'); const t = h.querySelector('h1');
-      const end = document.querySelector('#refresh-app').getBoundingClientRect().left;
-      const kids = [...h.children].filter(e => e.getBoundingClientRect().width > 0 && !e.classList.contains('grow'));
-      return [t.textContent, t.scrollWidth <= t.clientWidth, h.querySelector('.select-btn').offsetWidth,
-        kids.every(e => e.getBoundingClientRect().right <= end)]; })"""
+    head = """((root) => { const h = document.querySelector(root + ' .head');
+      const t = h.querySelector('.section-tabs a[aria-current=page]');
+      const refresh = document.querySelector('#refresh-app').getBoundingClientRect();
+      const kids = [...h.querySelectorAll('.group-head-actions button')].filter(e => e.offsetWidth);
+      return [t.textContent, t.scrollWidth <= t.clientWidth && t.getBoundingClientRect().top >= refresh.bottom,
+        h.querySelector('.select-btn').offsetWidth, kids.every(e => e.getBoundingClientRect().right <= refresh.left)]; })"""
     font = f"document.documentElement.style.setProperty('--font-scale', '{scale}'); true"
     r = browser.drive(live.url + "/", [*photo_screen(login), ("eval", "font", font), ("eval", "photo", f"({head})('.photo')"),
         *go("video"), ("wait", VIDEO_FEED_READY), ("eval", "video", f"({head})('.video')")],
@@ -9152,9 +9151,10 @@ def test_code_project_pin_is_shared_across_browser_sessions(browser, live, width
             ("wait", f"{first} === 'alpha'"), *code_project(aid, "beta"), ("wait", unpinned),
             ("eval", "placement", f"""(() => {{
               const star = document.querySelector('{pin}').getBoundingClientRect();
-              const computer = document.querySelector('#code-place .code-place-agent').getBoundingClientRect();
-              return !document.querySelector('#code-projects .code-project-pin') && star.width > 0 && computer.width > 0
-                && star.right <= computer.left && star.top < computer.bottom && computer.top < star.bottom;
+              const label = document.querySelector(innerWidth <= 420 ? '#code-place .code-place-project'
+                : '#code-place .code-place-agent').getBoundingClientRect();
+              return !document.querySelector('#code-projects .code-project-pin') && star.width > 0 && label.width > 0
+                && star.right <= label.left && star.top < label.bottom && label.top < star.bottom;
             }})()"""),
             ("click", pin), ("wait", f"{pinned} && {first} === 'beta'"),
             ("eval", "sort", """(() => { const s = document.querySelector('#code-project-sort');
@@ -12410,6 +12410,9 @@ def test_code_tabs_work_from_the_keyboard(browser, live):
             ("wait", "document.querySelector('#code-tab-files').getAttribute('aria-selected') === 'true'"
                      " && !document.querySelector('#code-tabbar .code-tab[aria-selected=true]')"),
             ("eval", "files", stops),
+            ("eval", "hiddenInFiles", "!document.querySelector('#code-tabbar').getClientRects().length"),
+            ("click", "#code-tab-chat"),
+            ("wait", "document.querySelector('#code-tabbar').getClientRects().length > 0"),
             *code_tab_click(CODE_CHAT_B), ("eval", "stops", stops), ("eval", "closes", closes),
             ("eval", "focus", focus_b),
             ("press", "ArrowRight"), ("eval", "right", CODE_FOCUS), ("press", "ArrowRight"), ("eval", "wrap", CODE_FOCUS),
@@ -12424,7 +12427,8 @@ def test_code_tabs_work_from_the_keyboard(browser, live):
         sb.stop()
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["files"] == [0, -1, -1] and v["stops"] == [-1, 0, -1] and v["closes"] == [-1, -1, -1]
+    assert v["hiddenInFiles"] and v["files"] == [0, -1, -1]
+    assert v["stops"] == [-1, 0, -1] and v["closes"] == [-1, -1, -1]
     assert [v[k] for k in ("focus", "right", "wrap", "end", "home", "left", "polled", "picked")] == [
         CODE_CHAT_B, CODE_CHAT_C, CODE_CHAT_A, CODE_CHAT_C, CODE_CHAT_A, CODE_CHAT_C, CODE_CHAT_C, CODE_CHAT_C]
     assert v["deleted"] == [CODE_CHAT_B, [[CODE_CHAT_A, "Чат A", "false"], [CODE_CHAT_B, "Чат B", "true"]]]

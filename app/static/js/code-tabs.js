@@ -44,7 +44,8 @@ export function tabBar(host, { pick, close, add: choose, move = () => {} }) {
   function tabNode(chat) {
     const known = state.info.get(chat);
     const title = known ? known.title || UNTITLED : state.loaded ? SESSION : '';
-    const engine = known ? el('span', { class: 'tag code-tab-engine' }, ENGINE_NAMES[known.engine || 'claude']) : null;
+    const engineName = known && ENGINE_NAMES[known.engine || 'claude'];
+    const engine = known ? el('span', { class: 'tag code-tab-engine', title: engineName }, engineName) : null;
     let mark = null;
     if (known && known.asking) mark = el('span', { class: 'code-tab-mark asking', title: tr("ждёт ответа") }, el('span', { class: 'sr' }, tr("ждёт ответа")));
     else if (known?.queue_paused) mark = el('span', { class: 'code-tab-mark asking paused', title: tr("Очередь на паузе") }, el('span', { class: 'sr' }, tr("Очередь на паузе")));

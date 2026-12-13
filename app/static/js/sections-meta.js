@@ -33,6 +33,14 @@ export const GROUPS = {
   recognition: tr("Распознавание"),
 };
 
+// В полной нижней панели восемь кнопок. Доступное имя и подсказка остаются полными.
+export const SHORT_NAV_NAMES = {
+  chat: [tr("Проект"), tr("Пр.")], generation: [tr("Генер."), tr("Ген.")],
+  recognition: [tr("Распозн."), tr("Расп.")], media: [tr("Мед.")],
+  translate: [tr("Перев."), tr("Пер.")], cleaner: [tr("Очист."), tr("Оч.")],
+  owui: ['WebUI', 'Web'], code: [tr("Аг.")],
+};
+
 const parents = new Map(SECTIONS.map(({ id, group }) => [id, group]));
 
 export function navigationId(section) {

@@ -3,7 +3,7 @@ import { tr } from './i18n.js';
  * Сохранённые отдельные разделы переносятся в их группы. */
 import { el } from './ui.js';
 import { icon } from './icons.js';
-import { AUDIO_TASKS, NAVIGATION, navigationId } from './sections-meta.js';
+import { AUDIO_TASKS, NAVIGATION, SHORT_NAV_NAMES, navigationId } from './sections-meta.js';
 
 const DEFAULT = ['chat', 'generation', 'code'];
 
@@ -12,6 +12,7 @@ let openEditor = null;
 export function setupMobileNavigation(me) {
   const rail = document.getElementById('rail');
   const tabs = [...rail.querySelectorAll('a.tab[data-section]')];
+  const captions = tabs.map(tab => tab.lastElementChild);
   const names = new Map(NAVIGATION.map(({ id, name }) => [id, name]));
   const key = `studio-mobile-nav:${me.id}`;
   const modeKey = `studio-mobile-nav-mode:${me.id}`;
@@ -92,6 +93,7 @@ export function setupMobileNavigation(me) {
     rail.classList.toggle('mobile-all', mode === 'all');
     more.hidden = mode === 'all';
     for (const tab of tabs) tab.classList.toggle('mobile-secondary', mode !== 'all' && !primary.includes(tab.dataset.section));
+    measure();
     links.replaceChildren(...tabs.filter(tab => !primary.includes(tab.dataset.section)).map(tab => {
       const link = el('a', { href: tab.getAttribute('href'), 'data-section': tab.dataset.section },
         el('span', { class: 'section-icon' }, icon(tab.dataset.section),
@@ -205,14 +207,27 @@ export function setupMobileNavigation(me) {
     else if (selected.length >= 3 && selected.length <= 4) store([...order]);
   });
 
-  // Высота следует реальному переносу подписей, включая увеличенный текст.
+  // Сначала проверяем полные подписи с текущим системным шрифтом, затем сокращаем только тесные.
   function measure() {
+    for (const node of captions) {
+      const name = names.get(node.parentNode.dataset.section);
+      if (node.textContent !== name) node.textContent = name;
+    }
+    if (mobile.matches && mode === 'all') {
+      for (const variant of [0, 1]) {
+        const tight = captions.filter(node => node.scrollWidth > node.clientWidth);
+        for (const node of tight) {
+          const short = SHORT_NAV_NAMES[node.parentNode.dataset.section]?.[variant];
+          if (short) node.textContent = short;
+        }
+      }
+    }
     document.documentElement.style.setProperty('--tabs-h', mobile.matches ? `${rail.offsetHeight}px` : '0px');
   }
   new ResizeObserver(measure).observe(rail);
-  mobile.addEventListener('change', () => { if (!mobile.matches && dialog.open) dialog.close(); paint(); measure(); });
+  document.addEventListener('studio-appearance', measure);
+  mobile.addEventListener('change', () => { if (!mobile.matches && dialog.open) dialog.close(); paint(); });
   paint();
-  measure();
   return { setActive };
 }
 

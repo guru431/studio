@@ -15,6 +15,7 @@ def test_avatar_sizes_are_immediate_synchronized_and_persistent(engine, live, wi
     context, page = shell(engine, live, cookie, width=width, touch=width == 320)
     with context:
         page.locator('#avatar').click()
+        page.locator('#menu-device > summary').click()
         pw.expect(page.locator('#menu-font')).to_be_visible()
         pw.expect(page.locator('#menu-scale')).to_be_visible()
         assert page.evaluate("document.querySelector('#menu-theme').getBoundingClientRect().bottom <= "
@@ -55,8 +56,9 @@ def test_scan_and_transcript_upload_and_list_are_visible_on_iphone(engine, live,
         page.evaluate("section => location.hash='#/' + section", section)
         trigger = page.locator('#' + upload)
         pw.expect(trigger).to_be_visible()
-        pw.expect(page.locator('.split-main .head .split-toggle')).to_have_text('История')
-        pw.expect(page.locator('.split-main .head .split-toggle')).to_have_attribute('aria-label', name)
+        history = page.locator(f'.recognition-head .split-toggle[aria-controls="{aside}"]')
+        pw.expect(history).to_have_text('История')
+        pw.expect(history).to_have_attribute('aria-label', name)
         assert trigger.evaluate("""upload => {
             const control = upload.closest('.composer');
             const main = upload.closest('.split-main').getBoundingClientRect();
@@ -65,7 +67,7 @@ def test_scan_and_transcript_upload_and_list_are_visible_on_iphone(engine, live,
         }""")
         with page.expect_file_chooser():
             trigger.click()
-        page.locator('.split-main .head .split-toggle').click()
+        history.click()
         pw.expect(page.locator('#' + aside)).to_be_visible()
         pw.expect(page.locator('#' + aside + ' .tr-add')).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

@@ -326,8 +326,12 @@ def test_cleaner_api_shares_the_native_dialog_and_restores_selection(live, clean
                 with page.expect_popup() as popup:
                     page.get_by_role("link", name="Открыть полный интерфейс Cleaner").click()
                 direct = popup.value
+                if width < 760:
+                    direct.locator(".side .nav-toggle").click()
                 direct.locator(f".chat-list a[href='/chats/{chat}']").click()
                 pw.expect(direct.locator(".conversation h1")).to_have_text("Общий диалог")
+                if width < 760:
+                    direct.locator(".side .nav-toggle").click()
                 direct.locator(".side-new input[name=title]").fill("Из Cleaner")
                 direct.locator(".side-new button.primary").click()
                 page.locator(".manual-cleaner-actions").get_by_role("button", name="Обновить", exact=True).click()

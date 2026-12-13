@@ -247,7 +247,9 @@ function build(view, ctx) {
   const backdrop = el('div', { class: 'split-backdrop', hidden: true });
   const toggle = el('button', { type: 'button', class: 'btn btn-sm split-toggle', 'aria-label': tr("История записей"),
     'aria-controls': 'tr-aside', 'aria-expanded': 'false' }, icon('list'), el('span', {}, tr("История")));
-  const upload = el('button', { type: 'button', class: 'ctl-primary', id: 'transcribe-upload', hidden: !!ctx.hint }, icon('plus'), tr("Загрузить запись"));
+  const upload = el('button', { type: 'button', class: 'ctl-primary', id: 'transcribe-upload', hidden: !!ctx.hint,
+    'aria-label': tr("Загрузить запись"), title: tr("Загрузить запись") }, icon('plus'),
+    el('span', { class: 'upload-wide' }, tr("Загрузить запись")), el('span', { class: 'upload-short' }, tr("Загрузить")));
   upload.addEventListener('click', () => input.click());
   const record = el('button', { type: 'button', class: 'ctl-chip', id: 'transcribe-record', hidden: !!ctx.hint }, icon('mic'), tr("Записать"));
   let starting = false;        // запись встречи ждёт разрешения на микрофон

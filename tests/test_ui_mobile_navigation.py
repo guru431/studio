@@ -196,7 +196,12 @@ def test_mobile_navigation_switches_between_all_icons_and_more(browser, live, wi
         *large_font(), ('idle',), ('eval', 'geometry', NAV_GEOMETRY),
         ('eval', 'names', "[...document.querySelectorAll('#rail a.tab')].map(t => [t.getAttribute('aria-label'),"
                           " t.querySelector(':scope > span:last-child').getClientRects().length > 0])"),
-        ('eval', 'buttonRow', "[...document.querySelectorAll('#rail a.tab')].map(t => {const b=t.getBoundingClientRect(); return {top:b.top, width:b.width, height:b.height, iconTop:t.querySelector('svg').getBoundingClientRect().top};})"),
+        ('eval', 'buttonRow', """[...document.querySelectorAll('#rail a.tab')].map(t => {
+          const b = t.getBoundingClientRect(), label = t.lastElementChild;
+          return {top:b.top, width:b.width, height:b.height, iconTop:t.querySelector('svg').getBoundingClientRect().top,
+            fits: label.textContent.trim() && label.scrollWidth <= label.clientWidth + 1
+              && label.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(label).lineHeight))};
+        })"""),
         ('eval', 'overflow', 'document.documentElement.scrollWidth > innerWidth'),
         ('screenshot', str(tmp_path / f'all-tabs-{width}-{theme}.png')),
         ('click', '#rail a[data-section=translate]'),
@@ -228,6 +233,8 @@ def test_mobile_navigation_switches_between_all_icons_and_more(browser, live, wi
     assert all(shown for _, shown in values['names']), values['names']
     tops = {round(button['top']) for button in values['buttonRow']}
     assert len(tops) == (2 if width < 8 * 44 else 1)
+    assert all(button['fits'] for button in values['buttonRow']), values['buttonRow']
+    assert all(sum(round(button['top']) == top for button in values['buttonRow']) == 8 // len(tops) for top in tops)
     assert len({round(button['iconTop']) for button in values['buttonRow']}) == len(tops)
     assert all(button['width'] >= 44 and button['height'] >= 44
                for button in values['buttonRow'])

@@ -263,7 +263,7 @@ def test_photo_reference_stays_visible_and_requires_a_tool_that_accepts_it(brows
         ("eval", "drop", "(() => { const data = new DataTransfer();"
          f" data.items.add(new File([Uint8Array.from(atob({base64.b64encode(PNG_REAL).decode()!r}), c => c.charCodeAt(0))],"
          " 'dropped.png', { type: 'image/png' }));"
-         " document.querySelector('#photo-composer').dispatchEvent(new DragEvent('drop', { dataTransfer: data })); })()"),
+         " document.querySelector('#photo-composer').dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true })); })()"),
         ("wait", "document.querySelector('#photo-source img')?.naturalWidth > 0"),
         ("click", "#photo-go"), ("eval", "blocked", "document.querySelector('#photo-error').textContent"),
         ("click", "#photo-source-change"),
