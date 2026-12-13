@@ -12,6 +12,7 @@ import db
 import mcp_client
 from test_ui_speech_read import answer_chat
 from test_mcp import TOKEN as MCP_KEY
+from test_mcp_contracts import contract_server
 from test_mcp_dialog import HOST, server, tool
 from test_mcp_sections import service
 from test_ui_browser import (ANSWERED, API, NO_OVERFLOW, READY, add_cloud, add_gateway, browser, go, is_open, live, open_new_chat,  # noqa: F401
@@ -220,6 +221,35 @@ def tool_switch(sid: int, name: str) -> str:
 def open_dialog(sid: int) -> list:
     return [("click", "#mcp-toggle"), ("wait", f"{is_open(DIALOG)} && {row(sid)}"
                                                " && !document.querySelector('#chat-mcp-save').disabled")]
+
+
+@pytest.mark.parametrize("lang, label", [("ru", "Модели"), ("en", "Models")])
+def test_recent_model_jobs_use_a_provider_neutral_label(browser, live, monkeypatch, lang, label):
+    monkeypatch.setattr(live.gw, "on", live.gw.on.copy())
+    contract_server(live, experimental={"studio/jobs": {"version": 1}}, resources=None,
+                    tools=("job_list", "job_result"))
+
+    async def jobs(request):
+        return httpx.Response(200, json={"jobs": [
+            {"id": "job_" + "a" * 32, "source": "models", "status": "completed", "tool": "text_translate"},
+        ]})
+
+    live.gw.on["/jobs"] = jobs
+    login = f"mcp-jobs-{lang}"
+    live.add_user(login)
+    setup = f"""(async () => {{ const m = {API};
+      await m.api('POST', '/api/mcp', {{name: 'Local tools', url: '{HOST}/mcp', token: '{MCP_KEY}'}});
+      const {{chooseDialogMcp}} = await import('/static/js/chat-mcp.js');
+      chooseDialogMcp(document.getElementById('view'), {{ids: [], off: [], toolsOff: {{}}, toolsOn: {{}}}}, () => {{}});
+    }})()"""
+    history = f"{DIALOG} .mcp-history"
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
+        ("eval", "setup", setup), ("click", f"{history} summary"),
+        ("wait", f"document.querySelector('{history} .mcp-history-entry')"),
+        ("eval", "job", f"document.querySelector('{history} .mcp-history-entry p').textContent.split(' · ')")],
+        timeout=10000, init=f"localStorage.setItem('studio-language', '{lang}')")
+    assert not result.get("failed"), result
+    assert result["values"]["job"][:2] == [label, "text_translate"]
 
 
 def state(sid: int) -> tuple:

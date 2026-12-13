@@ -238,6 +238,7 @@ def test_quick_catalog_opens_every_tool_and_hides_external_actions_when_restrict
       const groups = [...root.querySelectorAll('.chat-quick-group')];
       const operations = {};
       const names = new Set();
+      let help;
       const quick = id => root.querySelector('[data-quick-action="' + id + '"]');
       const open = async id => {
         quick(id).click();
@@ -245,6 +246,7 @@ def test_quick_catalog_opens_every_tool_and_hides_external_actions_when_restrict
         const select = dialog.querySelector('#tool-operation');
         const target = dialog.querySelector('.field select:not(#tool-operation)');
         operations[id] = [select.value, target?.value ?? null];
+        if (id === 'help') help = [select.selectedOptions[0].textContent, /spark/i.test(dialog.innerText)];
         names.add(select.value);
         if (select.options.length === 2) {
           select.selectedIndex = 1 - select.selectedIndex; select.onchange(); names.add(select.value);
@@ -265,14 +267,15 @@ def test_quick_catalog_opens_every_tool_and_hides_external_actions_when_restrict
         find.value = query; find.oninput();
         return [...root.querySelectorAll('section:not([hidden]) button:not([hidden])')].map(b=>b.dataset.quickAction);
       }
-      const search = [matches('мтс платеж'), matches('письмо MSG'), matches('djvu'), matches('xlsx топ')];
+      const search = [matches('мтс платеж'), matches('письмо MSG'), matches('djvu'), matches('xlsx топ'),
+                      matches('что умеет studio'), matches('spark')];
       select.value = 'mts'; select.onchange();
       const selected = [find.value, groups.filter(g => !g.hidden).length, !quick('mts-balance').hidden];
       root.setRestricted(true);
       const protectedIds = ['mts-balance', 'web-page', 'youtube', 'torrents', 'get-book', 'rates', 'dub', 'share', 'computer'];
       const secured = protectedIds.every(id => quick(id).hidden) && !quick('compare').hidden && select.value === '';
       root.setRestricted(false);
-      return {groups:groups.map(g=>g.querySelectorAll('button').length), operations, search, selected, secured, missing,
+      return {groups:groups.map(g=>g.querySelectorAll('button').length), operations, help, search, selected, secured, missing,
               restored:protectedIds.every(id => !quick(id).hidden)};
     })()"""
     result = browser.drive(live.url + "/", [*signin(), ("wait", READY), *open_new_chat(),
@@ -287,7 +290,8 @@ def test_quick_catalog_opens_every_tool_and_hides_external_actions_when_restrict
                              "get-book": "books", "mark-deadline": "deadlines"}.get(action, action)
         if operation == "convert":
             assert target == ("epub" if action == "convert-book" else "pdf")
-    assert data["search"] == [["mts-payments", "mts-delivery"], ["mail"], ["djvu"], ["report"]]
+    assert data["help"] == ["Что умеет Studio", False]
+    assert data["search"] == [["mts-payments", "mts-delivery"], ["mail"], ["djvu"], ["report"], ["help"], []]
     assert data["selected"] == ["", 1, True]
     assert data["secured"] and data["restored"] and result["values"]["draft"] == "Черновик"
     assert not any("/my-files/tools/" in url or url.endswith("/turns") for url in result["sent"])

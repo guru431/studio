@@ -5608,7 +5608,6 @@ globalThis.StudioEnglish = Object.freeze({
   "знания": "knowledge",
   "Недавние задания": "Recent jobs",
   "Заданий пока нет": "No jobs yet",
-  "Модели Spark": "Spark models",
   "Исполнитель недоступен": "Worker unavailable",
   "Истёк срок хранения": "Expired",
   "Прервано": "Interrupted",

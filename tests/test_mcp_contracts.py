@@ -219,7 +219,7 @@ def test_status_skips_servers_without_the_contract(studio):
     assert item["contracts"] == {"files": False, "user_files": False, "status": False}
 
 
-def test_spark_job_list_forwards_only_the_current_studio_user(studio):
+def test_job_list_forwards_only_the_current_studio_user(studio):
     member, sid, _ = member_with_server(studio, experimental={"studio/jobs": {"version": 1}})
     first = "job_" + "a" * 32
 
@@ -238,7 +238,7 @@ def test_spark_job_list_forwards_only_the_current_studio_user(studio):
     assert studio.c.get(url).json() == {"jobs": []}
 
 
-def test_spark_job_result_respects_the_tool_access_rule(studio):
+def test_job_result_respects_the_tool_access_rule(studio):
     member, sid, seen = member_with_server(studio, experimental={"studio/jobs": {"version": 1}},
                                           tools=("job_list", "job_result"))
     job = "job_" + "a" * 32

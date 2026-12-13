@@ -43,7 +43,7 @@ function recentJobs(server) {
         return;
       }
       list.replaceChildren(...jobs.map((job) => {
-        const source = job.source === 'models' ? tr("Модели Spark") : 'AITools';
+        const source = job.source === 'models' ? tr("Модели") : 'AITools';
         const row = el('div', {class: 'mcp-history-entry'},
           el('p', {}, [source, job.tool, job.created && dateTime(job.created), JOB_STATES[job.status]].filter(Boolean).join(' · ')));
         if (job.status === 'completed' && canReadResult) {

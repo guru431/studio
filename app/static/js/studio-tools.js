@@ -38,7 +38,7 @@ const tools = [
     ['torrents', l('Торренты Internet Archive', 'Internet Archive torrents'), 'query'],
     ['rates', l('Курс ЦБ РФ', 'Bank of Russia exchange rates'), 'currency start'],
     ['calendar', l('Производственный календарь России', 'Russian working calendar'), 'start end hours'],
-    ['help', l('Что умеет Studio · функции Spark', 'What Studio can do · Spark features'), '']]],
+    ['help', tr("Что умеет Studio"), '']]],
   [l('МТС Бизнес', 'MTS Business'), [
     ['balance', l('Баланс', 'Balance'), 'number'],
     ['packages', l('Остатки пакетов', 'Allowances'), 'number'],
@@ -229,10 +229,10 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
     }
     run.hidden = key === 'help';
     if (run.hidden) {
-      fields.append(el('p', {}, l('Здесь доступны встроенные инструменты Studio без Spark MCP. Выберите действие в списке. Доступ к файлам и знаниям зависит от вашей учётной записи.',
-        'Studio tools work without Spark MCP. Pick an action above. File and knowledge access depends on your account.')));
-      fields.append(el('p', {}, l('В Spark инструменты выбирают в меню «+». В Studio откройте «Мои файлы» для папок, результатов и ссылок, «В работе» для заданий, «Знания» для доступных баз. Доступ к файлу по ссылке не даёт прав на базу.',
-        'In Spark, tools are selected with +. Studio keeps folders, results and links in My files, tasks in Jobs and accessible sources in Knowledge. A file link gives no access to the knowledge base.')));
+      fields.append(el('p', {}, l('Выберите действие в списке. Доступ к файлам и базам знаний зависит от вашей учётной записи.',
+        'Choose an action from the list. Access to files and knowledge bases depends on your account.')));
+      fields.append(el('p', {}, l('Папки, результаты и ссылки доступны в «Моих файлах», задания — в панели «В работе», базы — в «Знаниях». Доступ к файлу по ссылке не даёт прав на базу знаний.',
+        'Open My files for folders, results and links, In progress for jobs, and Knowledge for available bases. A file link gives no access to the knowledge base.')));
       fields.append(el('p', {}, l('Расшифровка, озвучка, перевод, сканы, изображения и видео открываются в своих разделах. Для моделей нужны подключения. В защищённом чате внешние запросы ограничены.',
         'Transcription, speech, translation, scans, images and video have dedicated sections. Models require connections. Protected chats restrict external queries.')));
       for (const [label, ops] of tools) fields.append(el('details', {}, el('summary', {}, label),

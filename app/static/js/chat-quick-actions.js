@@ -20,7 +20,7 @@ const GROUPS = [
     tool('dub', tr("Перевести ролик с озвучкой"), 'YouTube MP4'),
   ]],
   ['files', tr("Чат и файлы"), [
-    tool('help', tr("Что умеет Studio"), 'Spark'),
+    tool('help'),
     { id: 'files', title: tr("Мои файлы"), route: 'myfiles' },
     { id: 'jobs', title: tr("Мои задания") },
     { id: 'attach', title: tr("Прикрепить файл") },

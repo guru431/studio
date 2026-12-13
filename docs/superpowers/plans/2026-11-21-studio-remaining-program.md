@@ -10,7 +10,7 @@
 **Architecture:** Studio остаётся универсальной: источник (API моделей или MCP) приносит требования стандартными
 средствами MCP (`instructions`, `prompts`, `resources`, `annotations`, `capabilities.experimental`, `_meta`) или
 профилем подключения. Новое в Studio — общие механизмы (пауза хода, корзина, контракты файлов и состояния, знания,
-речь частями); Spark — только образец, его особенности живут в обёртке aitools вне репозитория. Один шаг схемы 58.
+речь частями). Один шаг схемы 58.
 
 **Tech Stack:** FastAPI, SQLite (FTS5), httpx, Fernet (`STUDIO_DATA_KEY`), ES-модули без сборки, ffmpeg, yt-dlp;
 обёртка — MCP SDK 2.3 lowlevel + Starlette; панель s06 — FastAPI + `ai-ctl` (проект vLLM).
@@ -273,7 +273,7 @@ def test_limits_hint_becomes_meta(): assert tool["_meta"]["studio/limits"] == {"
 ### Task 16: Панель s06 и шлюз речи s06 (проект `../vLLM`)
 
 Правила — CLAUDE.md проекта vLLM: привилегированные действия только через `ai-ctl`, проверка дублируется в
-`app/configs.py` и `ai-ctl`, LF, ключи не копировать в файлы и вывод. Панель Spark не меняется; srvllm — задача 17.
+`app/configs.py` и `ai-ctl`, LF, ключи не копировать в файлы и вывод. Панель srvllm — задача 17.
 
 **Files (проект vLLM):** `dashboard/app/{api.py, settings.py, sampler.py, jobs.py, db.py}`, `dashboard/deploy/ai-ctl`,
 `dashboard/static/{app.js, index.html, style.css}`, шлюз речи s06 (найти по `speech/transcriptions`), тесты

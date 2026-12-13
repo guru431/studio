@@ -10,8 +10,15 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(180)]
 def test_create_table_from_chat(browser, live, width):
     login = f"tools-{width}"
     live.add_user(login)
+    lang = "ru" if width == 320 else "en"
     result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(),
         ("click", "#myfiles-open"), ("wait", "document.querySelector('#myfiles-tools')"),
+        ("click", "#myfiles-tools"), set_value("#tool-operation", "help"),
+        ("eval", "help", """(() => {
+          const dialog = document.querySelector('#studio-tools');
+          return [dialog.querySelector('#tool-operation').selectedOptions[0].textContent, /spark/i.test(dialog.innerText)];
+        })()"""),
+        ("press", "Escape"), ("wait", "!document.querySelector('#studio-tools[open]')"),
         *open_new_chat(width == 320),
         ("click", "#composer .add-source"), ("click", "#chat-file-tools"),
         ("wait", "document.querySelector('#tool-operation')"),
@@ -34,8 +41,9 @@ def test_create_table_from_chat(browser, live, width):
           if (!a) return d.innerText;
           const raw = window.createdToolFile;
           return [a.download, await raw.slice(0, 2).text()];
-        })()""")], width=width, mobile=width == 320)
+        })()""")], width=width, mobile=width == 320, init=f"localStorage.setItem('studio-language', '{lang}')")
     assert not result.get("failed"), result
+    assert result["values"]["help"] == ["Что умеет Studio" if lang == "ru" else "What Studio can do", False]
     assert result["values"]["file"] == ["table.xlsx", "PK"]
     assert not result["values"]["panels"]
     assert not problems(result), result.get("log")
