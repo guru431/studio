@@ -1392,7 +1392,8 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .project-conversation .feed:has(> .chat-empty) { max-width: none; padding-inline: var(--space-6); }
 .chat-empty { width: 100%; max-width: none; margin: auto; padding: var(--space-4) 0; font-size: var(--empty-font); }
 .chat-quick-title { margin: 0; font-size: var(--title-font); }
-.chat-quick { container-type: inline-size; display: grid; width: 100%; gap: var(--space-6); text-align: start; }
+.chat-quick { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr);
+  width: 100%; gap: var(--space-6); text-align: start; }
 .chat-quick-group { min-width: 0; }
 .chat-quick-group h3 { margin: 0 0 var(--space-3); font-size: var(--fs-sm); }
 .chat-quick-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--space-2); }
@@ -3467,7 +3468,7 @@ button.manual-cleaner-mark { cursor: pointer; }
 .composer-opts .pick:has(:is(#section-mcp-tool-pick, #section-photo-operation-pick)),
 .composer-opts :is(#section-mcp-tool-pick, #section-photo-operation-pick) { flex-basis: 9rem; min-width: min(100%, 8rem); }
 .source-actions, .quick-filter { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
-.quick-filter > * { flex: 1 1 10rem; min-width: 0; }
+.quick-filter > .input { flex: 1 1 11rem; min-width: 0; max-width: 100%; }
 #mobile-section-links small { display: block; }
 .menu-accent { display: inline-block; width: 1em; height: 1em; border-radius: 50%; background: var(--accent); margin-right: .6em; }
 #menu-logout { color: var(--danger); }

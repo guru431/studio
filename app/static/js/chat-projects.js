@@ -209,12 +209,18 @@ export function chooseProject(host, title, items, action) {
   });
 }
 
-export function projectFilePicker(host, item, pick) {
+export function projectFilePicker(host, item, pick, { share = false } = {}) {
   const base = `${PROJECTS_API}/${item.id}/files`;
   const nav = el('div', { class: 'row' });
   const list = el('div', { class: 'project-file-picker' });
   const fail = el('p', { class: 'error', role: 'status' });
-  const dialog = openDialog(host, { id: 'project-file-picker', title: tr("Файлы проекта"), body: [nav, list, fail] });
+  const dialog = openDialog(host, { id: 'project-file-picker', title: share ? tr("Поделиться файлом или папкой по ссылке")
+    : tr("Файлы проекта"), body: [nav, list, fail],
+    actions: share ? [el('a', { class: 'btn', href: `#/myfiles?p=${encodeURIComponent(item.id)}` }, tr("Мои файлы"))] : [] });
+  function shareEntry(entry) {
+    dialog.close();
+    pick(entry);
+  }
   const folders = [];
   let version = 0;
 
@@ -228,18 +234,21 @@ export function projectFilePicker(host, item, pick) {
       folders.length = i + 1;
       load();
     })));
+    if (share && parent) nav.append(button(tr("Поделиться этой папкой"), { class: 'btn btn-sm' },
+      () => shareEntry(folders.at(-1))));
     list.replaceChildren();
     fail.textContent = '';
     try {
       const { entries } = await api('GET', parent ? `${base}?parent=${parent}` : base);
       if (!dialog.open || mine !== version) return;
-      const choices = entries.filter((entry) => !entry.from_chat);
+      const choices = entries.filter((entry) => !entry.from_chat && !(share && entry.protected));
       list.replaceChildren(...(choices.length ? choices.map((entry) => button(entry.name, { class: 'btn' }, async (event) => {
         if (entry.dir) {
           folders.push(entry);
           load();
           return;
         }
+        if (share) return shareEntry(entry);
         const control = event.currentTarget;
         control.disabled = true;
         try {

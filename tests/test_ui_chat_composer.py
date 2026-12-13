@@ -223,13 +223,136 @@ def test_quick_media_actions_open_forms_with_presets_and_keep_draft(browser, liv
     assert not r.get("failed"), r
     v = r["values"]
     assert v["download"] == ["#/media/download?action=download", ""]
-    assert v["catalog"][0] == "download" and len(set(v["catalog"])) == len(v["catalog"]) == 42
+    assert v["catalog"][0] == "download" and len(set(v["catalog"])) == len(v["catalog"]) == 92
     assert v["layout"] == [2 if width == 320 else 5, 1, "Быстрые действия",
-                           "Напишите сообщение или прикрепите документ — PDF, DOCX, TXT, MD или фото", True, "auto", 9]
+                           "Напишите сообщение или прикрепите документ — PDF, DOCX, TXT, MD или фото", True, "auto", 7]
     assert v["quickSizing"] == [True, True, True]
     assert v["fits"] and all(v[action] for action in presets)
     assert not [request for request in r["sent"] if request in {"POST /api/chats", "POST /api/media-workbench/jobs"}], r["sent"]
     assert not problems(r), problems(r)
+
+
+def test_quick_catalog_opens_every_tool_and_hides_external_actions_when_restricted(browser, live):
+    check = """(async () => {
+      const root = document.querySelector('.chat-quick');
+      const groups = [...root.querySelectorAll('.chat-quick-group')];
+      const operations = {};
+      const names = new Set();
+      const quick = id => root.querySelector('[data-quick-action="' + id + '"]');
+      const open = async id => {
+        quick(id).click();
+        const dialog = document.querySelector('#studio-tools[open]');
+        const select = dialog.querySelector('#tool-operation');
+        const target = dialog.querySelector('.field select:not(#tool-operation)');
+        operations[id] = [select.value, target?.value ?? null];
+        names.add(select.value);
+        if (select.options.length === 2) {
+          select.selectedIndex = 1 - select.selectedIndex; select.onchange(); names.add(select.value);
+        }
+        dialog.close();
+        await new Promise(resolve => dialog.addEventListener('close', resolve, {once:true}));
+      };
+      for (const id of ('help youtube video-info dub fill subtitles track probe extract compare slides word-merge '
+        + 'convert mail print table inspect report unpack convert-book djvu books get-book torrents rates calendar face '
+        + 'person connections meetings deadlines mark-deadline mts-balance mts-packages mts-charges mts-payments '
+        + 'mts-statement mts-plan mts-structure mts-delivery mts-status mts-codes').split(' ')) await open(id);
+      document.querySelector('#composer .add-source').click();
+      document.querySelector('#chat-file-tools').click();
+      const missing = [...document.querySelector('#tool-operation').options].filter(o => !names.has(o.value)).map(o => o.value);
+      document.querySelector('#studio-tools').close();
+      const find = root.querySelector('input'), select = root.querySelector('select');
+      function matches(query) {
+        find.value = query; find.oninput();
+        return [...root.querySelectorAll('section:not([hidden]) button:not([hidden])')].map(b=>b.dataset.quickAction);
+      }
+      const search = [matches('мтс платеж'), matches('письмо MSG'), matches('djvu'), matches('xlsx топ')];
+      select.value = 'mts'; select.onchange();
+      const selected = [find.value, groups.filter(g => !g.hidden).length, !quick('mts-balance').hidden];
+      root.setRestricted(true);
+      const protectedIds = ['mts-balance', 'web-page', 'youtube', 'torrents', 'get-book', 'rates', 'dub', 'share', 'computer'];
+      const secured = protectedIds.every(id => quick(id).hidden) && !quick('compare').hidden && select.value === '';
+      root.setRestricted(false);
+      return {groups:groups.map(g=>g.querySelectorAll('button').length), operations, search, selected, secured, missing,
+              restored:protectedIds.every(id => !quick(id).hidden)};
+    })()"""
+    result = browser.drive(live.url + "/", [*signin(), ("wait", READY), *open_new_chat(),
+        set_value("#chat-input", "Черновик"), ("eval", "check", check),
+        ("eval", "draft", "document.getElementById('chat-input').value")])
+    assert not result.get("failed"), result
+    data = result["values"]["check"]
+    assert data["groups"] == [7, 7, 4, 3, 3, 7, 8, 2, 3, 2, 12, 5, 4, 5, 10, 10]
+    assert not data["missing"] and len(data["operations"]) == 42
+    for action, (operation, target) in data["operations"].items():
+        assert operation == {"word-merge": "merge", "convert-book": "convert", "djvu": "convert",
+                             "get-book": "books", "mark-deadline": "deadlines"}.get(action, action)
+        if operation == "convert":
+            assert target == ("epub" if action == "convert-book" else "pdf")
+    assert data["search"] == [["mts-payments", "mts-delivery"], ["mail"], ["djvu"], ["report"]]
+    assert data["selected"] == ["", 1, True]
+    assert data["secured"] and data["restored"] and result["values"]["draft"] == "Черновик"
+    assert not any("/my-files/tools/" in url or url.endswith("/turns") for url in result["sent"])
+    assert not problems(result), problems(result)
+
+
+def test_quick_actions_use_attachments_and_prepare_translation_without_sending(browser, live):
+    result = browser.drive(live.url + "/", [*signin(), ("wait", READY), *open_new_chat(True),
+        set_value("#chat-input", "Draft"), attach(files(["data.xlsx"])),
+        ("wait", "document.querySelector('.quick-filter select').value === 'tables'"),
+        quick_action("inspect"),
+        ("eval", "prefill", "document.querySelector('#studio-tools input[type=file]').files[0]?.name"),
+        ("click", "#studio-tools .field + .btn-sm"),
+        ("wait", "!document.querySelector('#studio-tools[open]')"),
+        ("eval", "prompt", f"[document.getElementById('chat-input').value, {CHIPS}]"),
+        ("click", ".att-remove"), attach(files(["movie.srt"])),
+        ("wait", "document.querySelector('.quick-filter select').value === 'subtitles'"),
+        quick_action("translate-srt"),
+        ("wait", "document.querySelector('#tl-chip')?.textContent.includes('movie.srt') && document.querySelector('#tl-target')?.value === 'ru'"),
+        ("eval", "srt", "location.hash"), ("eval", "back", "history.back()"),
+        ("wait", "document.querySelector('.chat-quick') && !document.getElementById('view').inert"),
+        quick_action("translate-document"),
+        ("wait", "document.querySelector('#tl-quick-file:not([hidden])')"),
+        ("eval", "doc", "location.hash")], width=320, mobile=True)
+    assert not result.get("failed"), result
+    values = result["values"]
+    assert values["prefill"] == "data.xlsx"
+    assert values["prompt"][0].startswith("Draft\n\nПроанализируй таблицу") and values["prompt"][1] == 1
+    assert values["srt"] == "#/translate?action=subtitles" and values["doc"] == "#/translate?action=document"
+    assert not any(url.endswith(("/turns", "/translate/files")) for url in result["sent"])
+    assert not problems(result), problems(result)
+
+
+def test_quick_source_sharing_and_computer_actions_require_a_choice(browser, live):
+    login = "quick-sources"
+    live.add_user(login)
+    seed = """(async () => {
+      const {api} = API_MODULE;
+      const kb = await api('POST', '/api/knowledge', {name:'Notes'});
+      await api('POST', '/api/knowledge/'+kb.id+'/documents', new Blob(['Row 1\\nRow 2']),
+        {headers:{'x-studio-name':'notes.txt'}});
+      const project = (await api('GET','/api/chat-projects')).items.find(p=>p.inbox);
+      await api('POST', '/api/chat-projects/'+project.id+'/files/folders', {name:'Folder'});
+      return true;
+    })()""".replace("API_MODULE", API)
+    steps = [*signin(login), ("wait", READY), ("eval", "seed", seed), *open_new_chat(),
+             quick_action("share"), ("click", "#project-file-picker .project-file-picker button"),
+             ("click", "#project-file-picker .row button:last-child"),
+             ("wait", "document.querySelector('#project-link[open]')"), ("click", "#project-link .dialog-close"),
+             quick_action("computer"), ("click", "#quick-computer .dialog-close")]
+    for name in ("kb-source", "kb-file", "kb-password", "kb-document"):
+        steps += [quick_action(name), ("click", "#quick-knowledge .project-file-picker button"),
+                  ("wait", "document.querySelector('#kb-record [role=status] b')")]
+        if name == "kb-source":
+            steps += [set_value("#kb-record input", "Row 2"), ("eval", name, "document.querySelector('#kb-record pre').textContent")]
+        else:
+            steps.append(("eval", name, "document.querySelector('#kb-record [role=status]').textContent"))
+        steps += [("click", "#kb-record .dialog-close"), ("click", "#quick-knowledge .dialog-close")]
+    result = browser.drive(live.url + "/", steps, width=1280)
+    assert not result.get("failed"), result
+    v = result["values"]
+    assert v["kb-source"] == "Row 2" and "Скачать" in v["kb-file"]
+    assert "Скрытых полей" in v["kb-password"] and "Row 1\nRow 2" in v["kb-document"]
+    assert not any("/show/" in url or url.endswith(("/project-links", "/files/upload", "/turns")) for url in result["sent"])
+    assert not problems(result), problems(result)
 
 
 def test_pdf_quick_action_opens_the_selected_tool_and_processes_uploaded_pdf(browser, live):

@@ -56,6 +56,13 @@ const tools = [
   ].map(([key, title, keys]) => ['mts-' + key, title, key === 'codes' ? keys : (keys + ' token').trim()])],
 ];
 
+export const toolTitles = new Map(tools.flatMap(([, ops]) => ops.map(([key, title]) => [key, title])));
+const external = new Set(['books', 'torrents', 'calendar', 'rates', 'youtube', 'video-info', 'dub']);
+
+export function toolAllowed(key, restricted) {
+  return toolTitles.has(key) && !(restricted && (key.startsWith('mts-') || external.has(key)));
+}
+
 const labels = {
   doc: l('Документ', 'Document'), second: l('Новая версия', 'New version'), template: l('Шаблон DOCX', 'DOCX template'),
   sheet: l('Имя листа (по умолчанию первый)', 'Sheet name (first by default)'), group: l('Группировать по столбцу', 'Group by column'),
@@ -112,24 +119,41 @@ function control(key) {
   return el('input', { type, class: key === 'excel' ? '' : 'input', value: initial[key], autocomplete: 'off' });
 }
 
-export function studioTools(host, { attach, start = 'slides', restricted = false, text = '', project } = {}) {
+function prefill(inputs, files) {
+  const remaining = files.slice();
+  for (const input of Object.values(inputs)) {
+    if (input.type !== 'file') continue;
+    const index = remaining.findIndex(file => !input.accept || input.accept.split(',').some(type =>
+      type.endsWith('/*') ? file.type.startsWith(type.slice(0, -1)) : file.name.toLowerCase().endsWith(type)));
+    if (index < 0) continue;
+    const transfer = new DataTransfer();
+    transfer.items.add(remaining.splice(index, 1)[0]);
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change'));
+  }
+}
+
+export function studioTools(host, { attach, start = 'slides', restricted = false, text = '', project,
+  quick, files = [], ask, books } = {}) {
+  if (!toolAllowed(start, restricted)) return;
   const selector = el('select', { id: 'tool-operation', class: 'input' });
   const panels = new Map();
   for (const [label, ops] of tools) {
     const group = el('optgroup', { label });
     for (const [key, title, fields] of ops) {
-      if (restricted && (key.startsWith('mts-') || ['books', 'torrents', 'calendar', 'rates', 'youtube', 'video-info', 'dub'].includes(key))) continue;
+      if (!toolAllowed(key, restricted)) continue;
+      if (quick?.alternative && key !== start && key !== quick.alternative) continue;
       group.append(el('option', { value: key }, title));
       panels.set(key, fields.split(' ').filter(Boolean));
     }
     if (group.children.length) selector.append(group);
   }
-  selector.value = panels.has(start) ? start : 'slides';
+  selector.value = start;
   const fields = el('div');
   const status = el('p', { role: 'status' });
   const result = el('div', { class: 'tool-result' });
-  const run = button(l('Выполнить', 'Run'), { class: 'btn btn-accent', id: 'tool-run' });
-  const dialog = openDialog(host, { id: 'studio-tools', title: tr("Встроенные инструменты"),
+  const run = button('', { class: 'btn btn-accent', id: 'tool-run' });
+  const dialog = openDialog(host, { id: 'studio-tools', title: quick?.title || tr("Встроенные инструменты"),
     body: [field(l('Действие', 'Action'), selector), fields, status, result], actions: [run], cancelText: tr("Закрыть") });
   let inputs;
   const controller = new AbortController();
@@ -144,6 +168,9 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
   selector.onchange = () => {
     clear();
     const key = selector.value;
+    if (quick) dialog.querySelector('h2').textContent = key === start || quick.alternative ? quick.title : toolTitles.get(key);
+    run.textContent = key === 'extract' ? tr("Показать текст") : key === 'inspect' ? tr("Показать структуру")
+      : ['books', 'torrents', 'person', 'connections', 'meetings', 'deadlines'].includes(key) ? tr("Найти") : l('Выполнить', 'Run');
     inputs = {};
     fields.replaceChildren();
     const hint = key.startsWith('mts-') ? l('МТС Бизнес API. Только чтение. Токен действует в этом окне, Studio его не сохраняет.',
@@ -162,8 +189,44 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
     if (inputs.srt) inputs.srt.onchange = async () => {
       const target = inputs.text;
       const file = inputs.srt.files[0];
-      if (file) target.value = await file.text();
+      if (file) {
+        const content = await file.text();
+        if (target === inputs.text && inputs.srt.files[0] === file) target.value = content;
+      }
     };
+    if (key === start && quick) {
+      if (quick.id === 'convert-book') {
+        inputs.doc.accept = '.epub,.fb2,.mobi,.azw3,.pdf';
+        inputs.target.value = 'epub';
+        inputs.doc.onchange = () => {
+          const suffix = inputs.doc.files[0]?.name.split('.').pop().toLowerCase();
+          if (suffix === inputs.target.value) inputs.target.value = suffix === 'epub' ? 'azw3' : 'epub';
+        };
+      } else if (quick.id === 'djvu') {
+        inputs.doc.accept = '.djvu';
+        inputs.target.value = 'pdf';
+        inputs.target.disabled = true;
+      }
+      if (key === 'books' && quick.id === 'get-book') {
+        if (books?.results) showBooks(books.results);
+        else fields.append(el('p', { class: 'muted small' },
+          tr("Сначала найдите книгу, затем выберите «Получить EPUB» у нужного номера.")));
+      }
+      if (key === 'deadlines' && quick.id === 'mark-deadline') fields.append(el('p', { class: 'muted small' },
+        tr("Найдите срок. Поставьте отметку о выполнении или снимите её, чтобы вернуть задачу в работу.")));
+      if (ask && (key === 'extract' || key === 'inspect')) {
+        const input = inputs.doc || inputs.xlsx;
+        const prepare = small(key === 'extract' ? tr("Подготовить пересказ в чате") : tr("Подготовить анализ в чате"), () => {
+          ask(input.files[0], key === 'extract' ? tr("Кратко изложи документ. Выдели главное и выводы.")
+            : tr("Проанализируй таблицу. Опиши структуру, итоги и выводы."));
+          dialog.close();
+        });
+        prepare.disabled = true;
+        input.onchange = () => { prepare.disabled = !input.files.length; };
+        fields.append(prepare);
+      }
+      if (files.length && typeof DataTransfer === 'function') prefill(inputs, files);
+    }
     run.hidden = key === 'help';
     if (run.hidden) {
       fields.append(el('p', {}, l('Здесь доступны встроенные инструменты Studio без Spark MCP. Выберите действие в списке. Доступ к файлам и знаниям зависит от вашей учётной записи.',
@@ -176,8 +239,6 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
         ...ops.filter(([id]) => panels.has(id)).map(([id, title]) => small(title, () => { selector.value = id; selector.onchange(); }))));
     }
   };
-  selector.onchange();
-
   function offer(blob, name) {
     if (signal.aborted) return;
     const url = URL.createObjectURL(blob);
@@ -247,6 +308,26 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
     } else show(data);
   }
 
+  const lookup = (action, params) => api('POST', `${BASE}/reference/${action}`, params, { signal });
+
+  function showBooks(items) {
+    if (!items.length) show(l('Совпадений нет', 'No matches'));
+    for (const [i, item] of items.entries()) {
+      const get = small(l('Получить EPUB', 'Get EPUB'), async () => {
+        get.disabled = true;
+        try {
+          const book = await lookup('book', { number: String(item.id) });
+          offer(await book.blob(), `${item.id}.epub`);
+        } catch (e) { status.textContent = words(e); }
+        finally { get.disabled = false; }
+      });
+      result.append(el('p', {}, el('a', { href: item.url, rel: 'noreferrer', target: '_blank' }, `${i+1}. ${item.title}`),
+        ' ' + (item.authors || []).join(', ') + ' ', item.torrent ? el('a', { href: item.torrent, rel: 'noreferrer' }, '.torrent') : get));
+    }
+  }
+
+  selector.onchange();
+
   async function process(key) {
     const files = [];
     const opts = {};
@@ -268,7 +349,6 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
       return;
     }
     let response;
-    const lookup = (action, params) => api('POST', `${BASE}/reference/${action}`, params, { signal });
     if (key.startsWith('mts-') || ['books', 'torrents', 'rates', 'calendar', 'youtube', 'video-info'].includes(key)) {
       response = await lookup(key, opts);
     } else {
@@ -286,19 +366,8 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
       return offer(await response.blob(), `${key}.${ext}`);
     }
     if (response.results) {
-      if (!response.results.length) show(l('Совпадений нет', 'No matches'));
-      for (const [i, item] of response.results.entries()) {
-        const get = small(l('Получить EPUB', 'Get EPUB'), async () => {
-          get.disabled = true;
-          try {
-            const book = await lookup('book', { number: String(item.id) });
-            offer(await book.blob(), `${item.id}.epub`);
-          } catch (e) { status.textContent = words(e); }
-          finally { get.disabled = false; }
-        });
-        result.append(el('p', {}, el('a', { href: item.url, rel: 'noreferrer', target: '_blank' }, `${i+1}. ${item.title}`),
-          ' ' + (item.authors || []).join(', ') + ' ', item.torrent ? el('a', { href: item.torrent, rel: 'noreferrer' }, '.torrent') : get));
-      }
+      if (books && key === 'books') books.results = response.results;
+      showBooks(response.results);
     } else if ('text' in response) {
       show(response.text);
       if (response.srt) {

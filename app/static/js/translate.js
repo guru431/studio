@@ -180,13 +180,21 @@ function build(view, ctx) {
     placeholder: tr("Введите или вставьте текст") });
   const chip = el('div', { id: 'tl-chip', class: 'att-chip tl-chip', hidden: true });
   const sourceText = el('div', { class: 'tl-source-text', dir: 'auto', hidden: true });
+  const quick = ctx.query?.get('action');
+  const fileMode = quick === 'document' || quick === 'subtitles';
   const fileInput = el('input', { type: 'file', id: 'tl-file-input', class: 'sr', accept: FILE_ACCEPT });
+  const quickFile = el('button', { type: 'button', class: 'btn btn-sm', id: 'tl-quick-file', hidden: true },
+    quick === 'subtitles' ? tr("Выбрать субтитры SRT") : tr("Выбрать документ"));
+  quickFile.onclick = () => {
+    fileInput.accept = quick === 'subtitles' ? '.srt' : FILE_ACCEPT;
+    fileInput.click();
+  };
   const photoInput = el('input', { type: 'file', id: 'tl-photo-input', class: 'sr', accept: PHOTO_ACCEPT });
   const attach = el('button', { type: 'button', class: 'icon-btn attach', id: 'tl-attach',
     'aria-label': tr("Прикрепить файл или фото"), title: tr("Прикрепить файл или фото"), hidden: !!ctx.hint }, icon('clip'));
   const attachMenu = el('div', { class: 'tr-formats', id: 'tl-attach-menu', role: 'menu', 'aria-label': tr("Прикрепить") });
   const attachPopup = popupMenu(attach, attachMenu, { side: 'above' });
-  attachMenu.append(menuItem(tr("Файл"), { onSelect: () => { attachPopup.close(true); fileInput.click(); } }),
+  attachMenu.append(menuItem(tr("Файл"), { onSelect: () => { attachPopup.close(true); fileInput.accept = FILE_ACCEPT; fileInput.click(); } }),
     menuItem(tr("Фото"), { onSelect: () => { attachPopup.close(true); photoInput.click(); } }));
   const textBox = fieldBox(input, { attach, fit: true });
   const preserve = el('input', { type: 'checkbox', id: 'tl-preserve', checked: true });
@@ -208,7 +216,7 @@ function build(view, ctx) {
       }
     } });
   const bar = el('div', { class: 'composer-bar' },
-    el('div', { class: 'composer-opts' }, mcp.control, mcp.fields, count), ctx.hint ? null : goBtn);
+    el('div', { class: 'composer-opts' }, mcp.control, mcp.fields, quickFile, count), ctx.hint ? null : goBtn);
   const left = el('div', { class: 'composer tl-left', id: 'tl-composer' }, langRow, textBox.box, textBox.error, bar,
     fileInput, photoInput, attachMenu);
 
@@ -360,6 +368,7 @@ function build(view, ctx) {
     textBox.box.querySelector('.field-clear').hidden = !!(pending || shown) || !input.value;
     textBox.box.querySelector('.mic').hidden = !!(pending || shown);
     count.hidden = !!(pending || shown);
+    quickFile.hidden = !fileMode || !!ctx.hint || !!(pending || shown);
     sourceText.hidden = !shown || (shown.kind === 'photo' && photoMode === 'overlay');
     chip.hidden = !(pending || shown);
     const key = pending ? `pending:${pending.photo}:${pending.file.name}`
@@ -952,11 +961,13 @@ function build(view, ctx) {
   }
 
   const linked = ctx.query && ctx.query.get('id');
-  const wanted = linked || selection.recall();
+  const wanted = linked || (fileMode ? null : selection.recall());
+  if (fileMode && !linked && !ctx.hint && ctx.file) choose(ctx.file, false);
   Promise.all([loadModels(), follow(wanted, !!linked)]).then(() => {
     if (!alive) return;
     const last = docs.items[0];
-    if (!touched && !rec && !wanted && last) setLangs(last.source_lang, last.target_lang);   // пара прошлого раза
+    if (!touched && !rec && !wanted && quick === 'subtitles') setLangs(AUTO, 'ru');
+    else if (!touched && !rec && !wanted && last) setLangs(last.source_lang, last.target_lang);   // пара прошлого раза
     paintAuto();
   });
 

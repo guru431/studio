@@ -31,7 +31,7 @@ export function shareProjectItem(host, entry, refresh) {
         controls.hidden = true;
         password.value = '';
         make.textContent = tr("Копировать");
-        refresh();
+        refresh?.();
       }
       url.select();
       await navigator.clipboard.writeText(url.value);
@@ -80,7 +80,29 @@ export function evidence(text, id) {
   return node;
 }
 
-export function documentButton(id, label = local('Весь документ', 'Full document')) {
+export function knowledgeDocuments(host, { id, title }) {
+  const search = el('input', { type: 'search', class: 'input' });
+  const list = el('div', { class: 'project-file-picker', role: 'status' }, '…');
+  const dialog = openDialog(host, { id: 'quick-knowledge', title,
+    body: [field(tr("Поиск по базе и названию документа"), search), list], cancelText: tr("Закрыть") });
+  api('GET', '/api/knowledge').then(({ items }) => {
+    if (!dialog.open) return;
+    function paint() {
+      const query = search.value.toLowerCase().trim();
+      const rows = [];
+      for (const base of items) {
+        const docs = base.documents.filter(doc => `${base.name} ${doc.name}`.toLowerCase().includes(query));
+        if (docs.length) rows.push(el('strong', {}, base.name), ...docs.map(doc => documentButton(doc.id, doc.name, id)));
+      }
+      list.replaceChildren(...(rows.length ? rows : [el('p', { class: 'muted' }, tr("Документы не найдены"))]));
+      if (!items.length) list.append(el('a', { class: 'btn', href: '#/settings/chat' }, tr("Открыть настройки")));
+    }
+    search.oninput = paint;
+    paint();
+  }).catch(e => { list.textContent = words(e); });
+}
+
+export function documentButton(id, label = local('Весь документ', 'Full document'), mode = '') {
   return action(label, async () => {
     const box = el('div', { role: 'status' }, '…');
     const dialog = openDialog(document.body, { id: 'kb-record', title: label, body: [box], cancelText: tr("Закрыть") });
@@ -88,10 +110,26 @@ export function documentButton(id, label = local('Весь документ', 'F
     try {
       const result = await api('GET', path);
       if (!dialog.open) return;
-      box.replaceChildren(el('b', {}, result.name), evidence(result.text, id));
+      box.replaceChildren(el('b', {}, result.name));
+      if (mode === 'kb-file' && !result.original) box.append(el('p', {}, tr("Оригинал этого документа недоступен.")));
       if (result.original) box.append(el('a', { class: 'btn', href: path + '/original', download: '' }, tr("Скачать")));
+      if (mode === 'kb-password' && !result.masked) box.append(el('p', {}, tr("Скрытых полей в документе нет.")));
       if (result.masked) box.append(el('p', {}, local('Значения скрыты. Нажмите на плашку, чтобы увидеть на 120 секунд.',
         'Values are masked. Click to reveal for 120 seconds.')));
+      if (mode === 'kb-source') {
+        const find = el('input', { type: 'search', class: 'input' });
+        const excerpt = el('div');
+        find.oninput = () => {
+          const term = find.value.trim().toLowerCase();
+          const text = term ? result.text.split('\n').filter(line => line.toLowerCase().includes(term)).join('\n') : result.text;
+          excerpt.replaceChildren(evidence(text || local('Совпадений нет', 'No matches'), id));
+        };
+        box.append(field(tr("Найти строки в источнике"), find), excerpt);
+        find.oninput();
+      } else if (mode !== 'kb-file') {
+        const text = mode === 'kb-password' ? result.text.split('\n').filter(line => line.includes('⟦••••')).join('\n') : result.text;
+        if (text) box.append(evidence(text, id));
+      }
     } catch (e) { box.textContent = words(e); }
   });
 }
@@ -183,6 +221,22 @@ export function printFile(file) {
     image.src = url;
     win.document.body.append(image);
   }
+}
+
+export function chooseComputerFiles(host, attached) {
+  const input = el('input', { class: 'input', type: 'file', multiple: true });
+  const send = files => {
+    if (!files.length) return;
+    dialog.close();
+    computer(host, files.map(file => ({ name: file.name, blob: file })), files.length > 1 ? 'playlist' : '');
+  };
+  input.onchange = () => send([...input.files]);
+  const dialog = openDialog(host, { id: 'quick-computer', title: tr("Отправить файл или плейлист на ПК"),
+    body: [attached.length ? action(tr("Взять вложения чата"), () => send(attached)) : null,
+      field(tr("Выбрать файлы"), input), el('p', {}, tr("Для готовых результатов нажмите «На ПК» у файла или списка роликов.")),
+      el('div', { class: 'row' },
+        el('a', { class: 'btn', href: '#/myfiles' }, tr("Мои файлы")),
+        el('a', { class: 'btn', href: '#/media/download' }, tr("Медиа")))] });
 }
 
 export function computer(host, files, folder = '') {

@@ -124,8 +124,12 @@ function hintOf(section) {
     { href: `#/settings/${section}`, text: tr("Открыть настройки") });
 }
 
-function navigate(path) {
-  location.hash = '#/' + String(path).replace(/^#?\/?/, '');
+// A local attachment belongs to the next translation view only, never URL or history state.
+let translationFile = null;
+function navigate(path, file) {
+  const hash = '#/' + String(path).replace(/^#?\/?/, '');
+  translationFile = hash.startsWith('#/translate?') && file instanceof File ? { hash, file } : null;
+  location.hash = hash;
 }
 
 function allowed({ section, id }) {
@@ -147,6 +151,8 @@ function revealView() {
 }
 
 async function render() {
+  const file = translationFile?.hash === location.hash ? translationFile.file : null;
+  translationFile = null;
   if (current && current.module.hold && current.module.hold()) {
     // Несохранённый файл вернул прежний адрес. Его диалог и сохранённые узлы тоже защищены PIN.
     const held = ++renders;
@@ -208,7 +214,7 @@ async function render() {
   // своей записи, держат history.state
   if (!(history.state && history.state.entry)) history.replaceState({ ...history.state, entry: ++entries }, '');
   activateRail(route);
-  const ctx = { me, navigate, id: route.id, query: route.query, hint: hintOf(route.section) };
+  const ctx = { me, navigate, id: route.id, query: route.query, hint: hintOf(route.section), file };
   if (current && current.section === route.section && current.module.update) {
     await current.module.update(ctx);
     if (mine !== renders) return;

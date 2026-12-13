@@ -143,8 +143,8 @@ import { samplingChooser, SAMPLING_FIELDS } from './chat-sampling.js';
 import { answerSignal } from './sound.js';
 import { quoteChip, selectionQuote } from './quote.js';
 import { messageMenu } from './message-menu.js';
-import { studioTools } from './studio-tools.js';
-import { printText } from './document-actions.js';
+import { studioTools, toolAllowed } from './studio-tools.js';
+import { chooseComputerFiles, knowledgeDocuments, printText, shareProjectItem } from './document-actions.js';
 
 const DOC_EXT = ['.pdf', '.docx', '.xlsx', '.pptx', '.epub', '.fb2', '.eml', '.msg', '.srt', '.txt', '.md', '.csv', '.tsv', '.json', '.jsonl', '.xml', '.yaml', '.yml', '.toml',
   '.ini', '.log', '.py', '.js', '.ts', '.html', '.css', '.sql', '.sh', '.ps1'];   // как documents.SUFFIXES
@@ -1157,11 +1157,25 @@ function build(view, ctx) {
       }
     };
   });
-  sources.append(verify, button(tr("Встроенные инструменты"), { type: 'button', class: 'btn btn-sm', id: 'chat-file-tools' }, () => {
+  let bookList = {};
+  function restrictedTools() {
+    return !!(chat?.chat.protected || chat?.chat.model_protected || webState() === 'protected');
+  }
+  function openTools(quick) {
     const mine = opened;
-    studioTools(root, { restricted: !!(chat?.chat.protected || chat?.chat.model_protected || webState() === 'protected'), text: input.value,
-      attach: files => { if (alive && mine === opened) addFiles(files); } });
-  }));
+    const restricted = restrictedTools();
+    const canAttach = !form.hidden && mcpAllowsAttachments();
+    studioTools(root, { quick, start: quick?.start, restricted, text: input.value, books: bookList,
+      files: quick && !restricted ? atts.map(a => a.file).filter(Boolean) : [],
+      attach: canAttach ? files => { if (alive && mine === opened) addFiles(files); } : null,
+      ask: canAttach ? (selected, prompt) => {
+        if (!alive || mine !== opened) return;
+        if (!atts.some(a => a.file === selected)) addFiles([selected]);
+        insertSuggestion(input, prompt);
+      } : null });
+  }
+  sources.append(verify, button(tr("Встроенные инструменты"), { type: 'button', class: 'btn btn-sm', id: 'chat-file-tools' },
+    () => openTools()));
   fieldTools.prepend(addSource);
   inputBox.box.before(sources);
   let suggestKey = null;       // подсказки пустого экрана: { query, items } последнего запроса (items — когда пришли)
@@ -1242,8 +1256,7 @@ function build(view, ctx) {
     : chat?.messages.find((m) => m.id === node.dataset.id)?.content || '');
   const selQuote = selectionQuote(scroller, { texts: '.msg.user > .bubble, .msg.assistant .md', quote: quote.set });
   const msgMenu = messageMenu(scroller, { message: '.msg', text: quoteText, quote: quote.set,
-    print: printText, tools: (text) => studioTools(root, { text,
-      restricted: !!(chat?.chat.protected || chat?.chat.model_protected || webState() === 'protected') }) });
+    print: printText, tools: (text) => studioTools(root, { text, restricted: restrictedTools(), books: bookList }) });
 
   function shareContext() {
     const current = chat?.chat.id === chatId ? chat.chat : null;
@@ -1646,6 +1659,7 @@ function build(view, ctx) {
 
   function paintWeb() {
     const mode = webState();
+    feed.querySelector('.chat-quick')?.setRestricted(restrictedTools());
     const hint = { protected: PROTECTED_HINT, cleaner: CLEANER_WEB_HINT }[mode] || '';
     webToggle.hidden = mode === 'hidden';
     webToggle.disabled = ['protected', 'cleaner'].includes(mode);
@@ -2963,12 +2977,29 @@ function build(view, ctx) {
   function emptyNote() {
     const suggest = el('div', { class: 'chat-suggest', id: 'chat-suggest', role: 'group', 'aria-label': tr("Подсказки"),
       hidden: true });
-    paintSuggest(suggest);
+    if (!form.hidden) paintSuggest(suggest);
     return el('div', { class: 'empty chat-empty' }, el('h2', { class: 'chat-quick-title' }, tr("Быстрые действия")),
-      quickActions({ navigate: ctx.navigate, run: runQuickAction, file: atts[0]?.file?.name || atts[0]?.meta?.name }), suggest);
+      quickActions({ run: runQuickAction, restricted: restrictedTools(), file: atts[0]?.file?.name || atts[0]?.meta?.name }), suggest);
   }
 
-  async function runQuickAction(action, prompt) {
+  async function runQuickAction(item) {
+    const { id: action, route, prompt, start } = item;
+    const restricted = restrictedTools();
+    if (start) {
+      if (toolAllowed(start, restricted)) openTools(item);
+      return;
+    }
+    if (restricted && (prompt || action === 'share' || action === 'computer')) return;
+    if (route) {
+      const source = !restricted && route.startsWith('translate?') && atts.find(a => a.file && !a.error &&
+        (action === 'translate-srt' ? /\.srt$/i : /\.(docx|xlsx|pdf|pptx|epub|fb2|txt|md|csv|tsv|eml|msg)$/i).test(a.file.name));
+      ctx.navigate(route, source?.file);
+      return;
+    }
+    if (form.hidden && (prompt || ['attach', 'project-file', 'document', 'knowledge'].includes(action))) {
+      ctx.navigate('settings/chat');
+      return;
+    }
     if (prompt) {
       if (webState() !== 'ready') {
         notice.textContent = webNote.textContent || tr("Выберите модель с поддержкой веб-инструментов.");
@@ -2982,6 +3013,17 @@ function build(view, ctx) {
     switch (action) {
       case 'attach': file.click(); break;
       case 'project-file': projectAttach.click(); break;
+      case 'share': {
+        const project = currentProject();
+        if (!project || project.role) { ctx.navigate('myfiles'); break; }
+        projectFilePicker(root, project, entry => shareProjectItem(root, entry), { share: true });
+        break;
+      }
+      case 'computer': chooseComputerFiles(root, atts.map(a => a.file).filter(Boolean)); break;
+      case 'kb-source':
+      case 'kb-password':
+      case 'kb-file':
+      case 'kb-document': knowledgeDocuments(root, item); break;
       case 'jobs': openJobs(); break;
       case 'knowledge':
         if (kbs.chip.hidden) ctx.navigate('settings/chat');
@@ -3193,6 +3235,8 @@ function build(view, ctx) {
     root.querySelector('#chat-project-dialog-reader[open]')?.close();
     root.querySelector('#project-file-picker[open]')?.close();
     root.querySelector('#kb-source-dialog[open]')?.close();
+    root.querySelector('#studio-tools[open]')?.close();
+    bookList = {};
     quote.clear();
     closeEdit();
     unqueueField();                                  // в поле — набранное, а не текст уходящего сообщения очереди
@@ -3254,7 +3298,7 @@ function build(view, ctx) {
     form.hidden = id === null && !!ctx.hint && !mcpModelServers.length;         // без модели новый диалог не начать; прежний — по правилам сервера
     if (!inHistory && (!ctx.hint || id !== null)) focusDesktop(input);
     if (id === null) {
-      feed.replaceChildren(form.hidden ? ctx.hint() : emptyNote());
+      feed.replaceChildren(...(form.hidden ? [ctx.hint()] : []), emptyNote());
       scroller.scrollTop = 0;
       return;
     }
