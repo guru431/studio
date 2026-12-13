@@ -197,7 +197,17 @@ def test_chat_response_controls_are_direct_and_compact(engine, live, width, heig
             assert button.locator("svg").first.is_visible()
             label = button.locator(".toggle-word")
             assert label.count() == 1 and label.is_visible() == (not compact)
-        assert page.locator("#model-chip .chip-name").bounding_box()["width"] >= 30
+        model = page.locator("#model-chip")
+        assert model.locator(".chip-name").bounding_box()["width"] >= 30
+        model_box = model.bounding_box()
+        first = page.locator(".chat-options > .ctl-chip:visible").first.bounding_box()
+        if not compact:
+            assert first["y"] < model_box["y"] + model_box["height"], (model_box, first)
+        if first["y"] >= model_box["y"] + model_box["height"]:
+            assert first["x"] == pytest.approx(model_box["x"], abs=1)
+        else:
+            gap = page.locator("#composer .composer-opts").evaluate("node => parseFloat(getComputedStyle(node).columnGap)")
+            assert first["x"] == pytest.approx(model_box["x"] + model_box["width"] + gap, abs=1)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         for control, panel in (("role-chip", "#role-menu:popover-open"), ("sampling-chip", "#sampling-panel:popover-open"),
                                ("kb-chip", "#kb-panel:popover-open"), ("mcp-toggle", "#chat-mcp-dialog[open]")):
