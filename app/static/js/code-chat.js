@@ -40,7 +40,7 @@ import { icon, iconButton } from './icons.js';
 import { canDelete, canRename, deleteChat, renameChat } from './code-chat-manage.js';
 import { ACCESS, ENGINE_NAMES, NATIVE_ACCESS_ONLY, QUEUE_ONLY, USAGE_BY_MODEL, accessChoices, accessLabel, effortLabel, engineHas } from './code-options.js';
 import { picker as choice } from './picker.js';
-import { enterSends, fieldBox } from './field.js';
+import { enterSends, fieldBox, fitText } from './field.js';
 import { renderMarkdown, renderMarkdownInto, renderNodesInto } from './markdown.js';
 import { readSSE } from './sse.js';
 import { copyMessageButton, el, focusDesktop, words } from './ui.js';
@@ -1987,13 +1987,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   /* ---- действия ----------------------------------------------------------------- */
 
   function autosize() {
-    const top = text.scrollTop;
-    const caretAtEnd = document.activeElement === text
-      && text.selectionStart === text.value.length && text.selectionEnd === text.value.length;
-    text.style.height = 'auto';
-    if (text.value) text.style.height = `${text.scrollHeight}px`;
-    // Пересчёт через auto сбрасывает прокрутку поля. Оставляем видимой строку, которую редактируют.
-    text.scrollTop = caretAtEnd ? text.scrollHeight : top;
+    fitText(text);
   }
 
   /** Выбор здесь действует в этом чате; умолчания учётки меняются в настройках. */

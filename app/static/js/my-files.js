@@ -16,6 +16,7 @@ import { sizeText } from './settings.js';
 import { dateOnly, dateTime } from './time.js';
 import { renderTrash } from './trash.js';
 import { studioTools } from './studio-tools.js';
+import { mediaLibrary } from './media-library.js';
 import { computer, shareProjectItem } from './document-actions.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
@@ -67,7 +68,9 @@ export function mount(view, ctx) {
   const studio = { sid: 0, name: tr("Записи Studio"), local: true };
   const projectsSection = { key: 'projects', name: tr("Проекты"), glyph: 'project' };
   const mediaSection = (section) => ({ sid: 0, key: section, local: true, section, name: sectionName(section), glyph: section });
-  const mainSections = [projectsSection, mediaSection('photo'), mediaSection('video')];
+  const mainSections = [projectsSection, mediaSection('photo'), mediaSection('video'), mediaSection('media')];
+  const library = mediaLibrary(signal);
+  library.node.hidden = true;
   const linksSection = { key: 'links', name: tr("Мои ссылки"), glyph: 'share' };
   const state = { servers: trash ? [studio] : [...mainSections, linksSection],
     sid: trash ? 0 : ctx.query.has('links') ? 'links' : 'projects', project: null, path: '', folders: [], projects: [] };
@@ -220,7 +223,7 @@ export function mount(view, ctx) {
       el('div', { class: 'myfiles-switches' }, tabs, trashLink),
       el('div', { class: 'myfiles-pane' }, trash ? null :
         button(tr("Встроенные инструменты"), { class: 'btn btn-sm', id: 'myfiles-tools' }, tools),
-      note, projectGallery, browser)));
+      note, projectGallery, browser, library.node)));
 
   function tools() {
     const project = state.sid === 'projects' && state.project && writable();
@@ -634,7 +637,8 @@ export function mount(view, ctx) {
     }
     stopTrash?.();
     stopTrash = null;
-    browser.hidden = gallery;
+    library.node.hidden = state.sid !== 'media';
+    browser.hidden = gallery || !library.node.hidden;
     projectGallery.hidden = !gallery;
     toolbar.hidden = !remote || trash;
     projectToolbar.hidden = !project;
@@ -645,6 +649,7 @@ export function mount(view, ctx) {
     linksBox.hidden = !(linkList || (remote && !trash));
     if (!remote) fresh.hidden = true;
     paintTabs();
+    if (!library.node.hidden) return library.load();
     if (gallery) {
       paintProjects();
       return;

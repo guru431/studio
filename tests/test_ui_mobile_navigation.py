@@ -60,8 +60,9 @@ def test_section_controls_share_first_row_with_studio_buttons(browser, live, wid
                       const r = node.getBoundingClientRect();
                       const x = r.x + r.width / 2, y = r.y + r.height / 2;
                       const hit = document.elementFromPoint(x, y);
-                      const fits = r.left >= 0 && r.right <= toolbar.left + 1
-                        && y >= toolbar.top && y <= toolbar.bottom && node.contains(hit);
+                      const fits = r.left >= 0 && node.contains(hit) && (node.closest('.media-tabs')
+                        ? r.right <= innerWidth && r.top >= toolbar.bottom
+                        : r.right <= toolbar.left + 1 && y >= toolbar.top && y <= toolbar.bottom);
                       if (fits) return null;
                       return [node.id || node.getAttribute('aria-label'), x, y, r.right, toolbar.left, hit?.id];
                     }});

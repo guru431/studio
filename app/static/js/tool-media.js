@@ -31,7 +31,11 @@ export async function mediaTask(action, files, opts, signal, status) {
       await api('DELETE', path + '?uploading_only=true').catch(() => {});
       throw e;
     }
-    const result = await wait(path, label);
+    const stop = () => { void api('DELETE', path, undefined, { keepalive: true }).catch(() => {}); };
+    signal.addEventListener('abort', stop, { once: true });
+    let result;
+    try { result = await wait(path, label); }
+    finally { signal.removeEventListener('abort', stop); }
     if (!result.files?.length) throw new Error(l('Нет файлов результата', 'No output'));
     return path;
   }

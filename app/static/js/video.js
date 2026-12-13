@@ -26,7 +26,7 @@ import { icon } from './icons.js';
 import { menuItem, popupMenu } from './menu.js';
 import { chainList } from './chain.js';
 import { createFeed, pageQuery } from './feed.js';
-import { enterSends, fieldBox, imagePaste } from './field.js';
+import { enterSends, fieldBox, fitText, imagePaste } from './field.js';
 import { sectionDraft } from './drafts.js';
 import { kick } from './jobs.js';
 import { shareDialog } from './chat-share.js';
@@ -896,9 +896,7 @@ function build(view, ctx) {
   }
 
   function autosize() {
-    prompt.style.height = 'auto';
-    // Пустое поле сохраняет три строки из общих стилей, непустое растёт по содержимому.
-    if (prompt.value) prompt.style.height = `${prompt.scrollHeight}px`;
+    fitText(prompt);
   }
 
   /* события (меню качества закрывает себя само: menu.js) */

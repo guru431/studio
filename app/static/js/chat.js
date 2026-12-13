@@ -109,7 +109,7 @@ import { mcpStateWords, protectedSourceTag } from './mcp-sections.js';
 import { api, me, unknownOutcome } from './api.js';
 import { icon, iconButton } from './icons.js';
 import { menuItem, popupMenu } from './menu.js';
-import { enterSends, fieldBox } from './field.js';
+import { enterSends, fieldBox, fitText } from './field.js';
 import { sectionDraft } from './drafts.js';
 import { chatDrafts } from './chat-drafts.js';
 import { messageNav } from './message-nav.js';
@@ -2985,15 +2985,17 @@ function build(view, ctx) {
   async function runQuickAction(item) {
     const { id: action, route, prompt, start } = item;
     const restricted = restrictedTools();
-    if (start) {
-      if (toolAllowed(start, restricted)) openTools(item);
+    if (start && !toolAllowed(start, restricted)) return;
+    if (start && !route) {
+      openTools(item);
       return;
     }
     if (restricted && (prompt || action === 'share' || action === 'computer')) return;
     if (route) {
       const source = !restricted && route.startsWith('translate?') && atts.find(a => a.file && !a.error &&
         (action === 'translate-srt' ? /\.srt$/i : /\.(docx|xlsx|pdf|pptx|epub|fb2|txt|md|csv|tsv|eml|msg)$/i).test(a.file.name));
-      ctx.navigate(route, source?.file);
+      const attachment = !restricted && route.startsWith('media/') && atts.find(a => a.file && !a.error);
+      ctx.navigate(route, source?.file || attachment?.file);
       return;
     }
     if (form.hidden && (prompt || ['attach', 'project-file', 'document', 'knowledge'].includes(action))) {
@@ -3384,9 +3386,7 @@ function build(view, ctx) {
   }
 
   function autosize() {
-    input.style.height = 'auto';
-    // Пустое поле сохраняет три строки из общих стилей, непустое растёт по содержимому.
-    if (input.value) input.style.height = `${input.scrollHeight}px`;
+    fitText(input);
   }
 
   /* файл не подойдёт — слова сразу при выборе, а не после «Отправить»: тип по расширению и типу файла, размер —

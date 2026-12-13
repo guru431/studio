@@ -12,7 +12,7 @@ from urllib.parse import quote, unquote
 
 import httpx
 from cryptography.fernet import InvalidToken
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
@@ -25,6 +25,7 @@ import clock
 import forms
 import media
 import media_broker
+import media_library as library
 import media_spool as spool
 import my_files
 import operations
@@ -37,6 +38,7 @@ from media_options import Destination, EditPreset, NewJob
 router = APIRouter(prefix="/api/media-workbench")
 FILE_MAX = 256
 STAGED = set()
+BROKER = None
 RELEASES = {}
 PRESET_SECTION = "media"
 TRANSCRIBE_EXTRA = {".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".ts": "video/mp2t",
@@ -104,6 +106,7 @@ def _policy(token):
 
 
 async def start_broker():
+    global BROKER
     root = spool.root()
     if root is None:
         return None
@@ -113,6 +116,7 @@ async def start_broker():
         socket.unlink()
     broker = media_broker.Broker(socket, _policy, job_allowed=_job_allowed)
     await broker.start()
+    BROKER = broker
     return broker
 
 
@@ -147,6 +151,8 @@ def stop_user(uid, *, purge=False):
                     (folder / "purge").touch()
         except FileNotFoundError:
             continue
+    if purge:
+        library.purge(path, uid)
 
 
 def relative(name):
@@ -162,10 +168,23 @@ def describe(path, job, *, details=False, offset=0):
     info = spool.status(path)
     result = {"id": path.name, "kind": job["kind"], "created": job["created"],
               "destination": job.get("destination", ""),
-              **{key: info[key] for key in ("state", "progress", "file_progress", "command", "reason") if key in info}}
+              **{key: info[key] for key in ("state", "progress", "file_progress", "reason", "retry") if key in info}}
+    if result.get("state") in spool.ACTIVE and (path / "cancel").exists():
+        result["state"] = "stopping"
+    if info.get("transfers"):
+        result["name"] = info["transfers"][-1]["name"]
     if details:
+        result["command"] = info.get("command", "")
+        result["transfers"] = info.get("transfers", [])
+        if job["kind"] == "download" and info.get("state") in spool.ACTIVE:
+            urls = (job.get("download") or {}).get("urls", [])
+            result["waiting"] = max(0, len(urls) - info.get("item", 0) - bool(result["transfers"]))
         files = spool.read(path / "files.json", info.get("files", []))
         result["files"] = files[offset:offset + 100]
+        assets = spool.read(path / "assets.json")
+        if assets is not None:
+            entries = library.read(path.parent, job["owner"])
+            result["assets"] = [key if key in entries else None for key in assets[offset:offset + 100]]
         result["offset"] = offset
         result["changes"] = spool.read(path / "changes.json", [])[offset:offset + 100]
         result["transcribable"] = [i for i, name in enumerate(result["files"], offset) if transcribe_type(name)]
@@ -220,10 +239,85 @@ class BudgetIn(BaseModel):
 @router.post("/budget")
 async def budget(request: Request, body: BudgetIn):
     directory, _ = root()
-    job = {"owner": request.state.user.id, **body.model_dump()}
-    previous = await asyncio.to_thread(spool.snapshot, directory, job)
-    count, size = await asyncio.to_thread(spool.usage, previous / "output") if previous else (0, 0)
-    return {"found": bool(previous), "count": count, "size": size, "free": max(0, spool.OUTPUT_MAX - size)}
+    entries = await asyncio.to_thread(library.read, directory, request.state.user.id)
+    return {"found": bool(entries), **library.usage(entries)}
+
+
+class LibraryChange(BaseModel):
+    action: Literal["mkdir", "move", "delete"]
+    parent: str = Field("", max_length=32)
+    name: str = Field("", max_length=100)
+    ids: list[str] = Field(default_factory=list, max_length=100)
+
+
+def library_root():
+    path = spool.root()
+    if path is None:
+        fail(503, "media_worker", "Обработчик медиа на сервере недоступен")
+    return path
+
+
+@router.get("/library")
+async def browse(request: Request, parent: str = "", source: list[str] = Query(default=[], max_length=100)):
+    if spool.root() is None and not parent and not source:
+        return {"available": False}
+    root, uid = library_root(), request.state.user.id
+    try:
+        entries = await asyncio.to_thread(library.read, root, uid)
+        if source:
+            return {"items": [{"id": key, "name": PurePosixPath(library.entry(entries, key)["path"]).name}
+                              for key in source]}
+        return library.children(entries, parent)
+    except KeyError:
+        fail(404, "not_found", "Папка не найдена")
+
+
+@router.post("/library")
+async def change_library(request: Request, body: LibraryChange):
+    uid = request.state.user.id
+    operations.check(uid)
+    if body.action == "mkdir":
+        if "/" in body.name:
+            fail(422, "name", "Недопустимое имя файла или папки")
+        relative(body.name.strip())
+    elif not body.ids:
+        fail(422, "empty", "Выберите файлы")
+    try:
+        ident = await asyncio.to_thread(library.change, library_root(), uid, body.action, body.ids,
+                                        body.parent, body.name.strip())
+        return {"id": ident}
+    except KeyError:
+        fail(404, "not_found", "Файл не найден")
+    except library.Conflict:
+        fail(409, "media_conflict", "Проверьте папку назначения и совпадения имён")
+
+
+@router.get("/library/zip")
+async def download_selection(request: Request, item: list[str] = Query(min_length=1, max_length=100)):
+    root, uid = library_root(), request.state.user.id
+    folder = library.directory(root, uid)
+    try:
+        entries = await asyncio.to_thread(library.read, root, uid)
+        batch = library.selected(entries, item)
+        parent = entries[item[0]]["path"].rpartition("/")[0]
+    except (KeyError, library.Conflict):
+        fail(404, "not_found", "Файл не найден")
+    files = [(row["path"].removeprefix(parent + "/" if parent else "") + ("/" if row["size"] is None else ""),
+              None if row["size"] is None else folder / key, row["created"]) for key, row in batch.items()]
+    return StreamingResponse(media._zip(files, media.user_zone(uid), strict=True), media_type="application/zip",
+                             headers={"Cache-Control": "private, no-store",
+                                      "Content-Disposition": media.disposition("media.zip")})
+
+
+@router.get("/library/{ident}")
+async def download_asset(ident: str, request: Request):
+    try:
+        target, name = await asyncio.to_thread(library.asset, library_root(), request.state.user.id, ident)
+    except KeyError:
+        fail(404, "not_found", "Файл не найден")
+    return FileResponse(target, media_type="application/octet-stream",
+                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+                                 "Content-Disposition": media.disposition(name)})
 
 
 @router.get("/jobs")
@@ -280,6 +374,16 @@ async def new_job(body: NewJob, request: Request):
             fail(409, "media_asr", "Распознавание речи не настроено на сервере")
         if body.edit.remote and not body.edit.asr and not (settings["remote"] and settings["remote_key"]):
             fail(409, "media_transcode", "Сервер конвертации не настроен")
+    if body.destination:
+        relative(body.destination)
+    if body.kind in {"download", "edit"}:
+        entries = await asyncio.to_thread(library.read, path, uid)
+        auth.recheck(request)
+        operations.check(uid)
+        if not library.usage(entries)["free"]:
+            fail(507, "media_quota", "Хранилище Медиа заполнено. Освободите место и повторите задание.")
+        if any(key not in entries or entries[key]["size"] is None for key in body.sources):
+            fail(404, "not_found", "Файл не найден")
     # Staging and start run on this event loop. An in-flight upload owns its reservation.
     for folder in spool.jobs(path):
         status_file = folder / "status.json"
@@ -294,7 +398,7 @@ async def new_job(body: NewJob, request: Request):
     reserved = sum(spool.reservation(folder, phase) for folder, phase in active)
     inputs = (2 * spool.UPLOAD_MAX if body.edit else
               2 * spool.COOKIE_MAX if body.download and body.download.cookies else 0)
-    if shutil.disk_usage(path).free < spool.DISK_FLOOR + reserved + inputs + spool.OUTPUT_MAX:
+    if shutil.disk_usage(path).free < spool.DISK_FLOOR + reserved + inputs + spool.WORK_RESERVE:
         fail(507, "media_space", "Недостаточно места для обработки медиа")
     folder = path / uuid.uuid4().hex
     folder.mkdir(mode=0o700)
@@ -376,17 +480,10 @@ async def start(ident: str, request: Request):
     uploading(path)
     if (path / "cancel").exists():
         fail(409, "media_state", "Задание остановлено")
-    if job["kind"] == "edit" and not any(spool.files(path / "inputs")):
+    if job["kind"] == "edit" and not job.get("sources") and not any(spool.files(path / "inputs")):
         fail(422, "media_input", "Загрузите исходные файлы")
     if job["kind"] == "download" and job["download"]["cookies"] and not (path / "cookies.txt").is_file():
         fail(422, "media_input", "Загрузите файл cookies")
-    if job.get("destination"):
-        for other in spool.jobs(path.parent):
-            prior = spool.read(other / "job.json", {})
-            if (other != path and prior.get("owner") == job["owner"] and prior.get("kind") == job["kind"]
-                    and prior.get("destination") == job["destination"]
-                    and spool.status(other).get("state") in {"queued", "running"}):
-                fail(409, "media_state", "В эту папку уже выполняется задание")
     spool.write(path / "status.json", {"state": "queued"})
     return describe(path, job)
 
@@ -404,6 +501,8 @@ async def stop(ident: str, request: Request, uploading_only: bool = False):
         return Response(status_code=204)
     if spool.status(path).get("state") in spool.ACTIVE:
         (path / "cancel").touch()
+        if BROKER is not None:
+            BROKER.cancel(ident)
         if spool.status(path).get("state") in {"queued", "uploading"} and path not in STAGED:
             spool.write(path / "status.json", {"state": "cancelled"})
     return Response(status_code=204)
@@ -423,7 +522,17 @@ async def result(ident: str, request: Request, file: int | None = None, changed:
             names = [name for i, name in enumerate(names) if i >= len(changes) or changes[i] != "inherited"]
             if not names:
                 fail(404, "empty", "Нет новых файлов")
-        entries = [(name, path / "output" / name, job["created"]) for name in names]
+        assets = spool.read(path / "assets.json")
+        if assets is None:
+            entries = [(name, path / "output" / name, job["created"]) for name in names]
+        else:
+            folder = library.directory(path.parent, job["owner"])
+            indexed = library.read(path.parent, job["owner"])
+            chosen = set(names)
+            entries = [(name, folder / key, job["created"]) for name, key in
+                       zip(spool.read(path / "files.json"), assets) if key in indexed and name in chosen]
+            if not entries:
+                fail(404, "empty", "Файл не найден")
         if not await asyncio.to_thread(lambda: all(asset.is_file() for _, asset, _ in entries)):
             fail(409, "missing", "Файл результата уже недоступен")
         return StreamingResponse(media._zip(entries, media.user_zone(request.state.user.id), strict=True),
@@ -438,6 +547,12 @@ def result_asset(path, names, file):
     if file is None or not 0 <= file < len(names):
         fail(404, "not_found", "Файл не найден")
     filename = PurePosixPath(names[file]).name
+    assets = spool.read(path / "assets.json")
+    if assets is not None:
+        try:
+            return library.asset(path.parent, spool.read(path / "job.json")["owner"], assets[file])
+        except (IndexError, KeyError):
+            fail(404, "not_found", "Файл не найден")
     target = path / "output" / names[file]
     if not target.is_file() or target.is_symlink() or not target.resolve().is_relative_to(path / "output"):
         fail(404, "not_found", "Файл не найден")

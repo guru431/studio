@@ -20,6 +20,25 @@ import { el } from './ui.js';
 
 const FOLD_EM = 6;
 
+/** После достижения предела высоты прокручиваются и поле, и форма с вложениями. */
+export function fitText(field) {
+  const form = field.closest('.composer');
+  const top = field.scrollTop;
+  const atEnd = document.activeElement === field && field.selectionStart === field.value.length;
+  if (!field.value || field.scrollHeight <= field.clientHeight + 1) field.style.height = 'auto';
+  if (field.value) field.style.height = `${field.scrollHeight}px`;
+  if (!atEnd) {
+    field.scrollTop = top;
+    return;
+  }
+  field.scrollTop = field.scrollHeight;
+  if (form) {
+    form.scrollTop = form.scrollHeight;
+    const area = form.closest('.code-compose-area');
+    if (area) area.scrollTop = area.scrollHeight;
+  }
+}
+
 export function fieldBox(field, { mic = true, clear = true, attach = null, tools = [], fit = false, painted = null,
   dialog = null, fold = false } = {}) {
   const error = el('div', { class: 'field-error' });
@@ -57,8 +76,7 @@ export function fieldBox(field, { mic = true, clear = true, attach = null, tools
   const paint = () => {
     for (const node of shown) node.hidden = !field.value;
     if (fit && field.tagName === 'TEXTAREA' && field.rows === 1 && field.isConnected) {
-      field.style.height = 'auto';
-      if (field.value) field.style.height = `${field.scrollHeight}px`;
+      fitText(field);
     }
     if (folder) {
       if (!field.value) box.classList.remove('field-folded');

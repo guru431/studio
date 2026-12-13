@@ -8,7 +8,10 @@ from pathlib import Path
 IDENT = re.compile(r"[0-9a-f]{32}")
 ACTIVE = {"uploading", "queued", "running"}
 UPLOAD_MAX = 1024 ** 3
+LIBRARY_MAX = 50 * 1024 ** 3
 OUTPUT_MAX = 2 * UPLOAD_MAX
+# The single worker can use additional free space. Queued jobs reserve only staging and working space.
+WORK_RESERVE = OUTPUT_MAX
 DISK_FLOOR = 2 * UPLOAD_MAX
 COOKIE_MAX = 1 << 20
 UPLOAD_IDLE = 30 * 60
@@ -71,22 +74,5 @@ def reservation(path, phase):
         job = read(path / "job.json", {})
         inputs = (2 * UPLOAD_MAX - usage(path / "inputs")[1] if job.get("edit") else
                   2 * COOKIE_MAX if (job.get("download") or {}).get("cookies") else 0)
-        return max(0, inputs) + OUTPUT_MAX
-    return max(0, OUTPUT_MAX - usage(path / "output", path / "home", path / "run")[1])
-
-
-def snapshot(directory, job, skip=None):
-    if not job.get("destination") or job.get("fresh") or (job.get("edit") or {}).get("dry_run"):
-        return None
-    candidates = []
-    for folder in jobs(directory):
-        if folder == skip or (folder / "purge").exists():
-            continue
-        status_ = status(folder)
-        if status_.get("state") != "done":
-            continue
-        prior = read(folder / "job.json", {})
-        if not (prior.get("edit") or {}).get("dry_run") and all(
-                prior.get(k) == job.get(k) for k in ("owner", "kind", "destination")):
-            candidates.append((status_.get("published", int(prior["created"] * 1e9)), folder))
-    return max(candidates)[1] if candidates else None
+        return max(0, inputs) + WORK_RESERVE
+    return max(0, WORK_RESERVE - usage(path / "output", path / "home", path / "run")[1])

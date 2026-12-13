@@ -1,8 +1,93 @@
+from types import SimpleNamespace
+
 import pytest
+
+import media_library
+import media_spool
+import media_workbench
 
 from test_ui_browser import READY, browser, live, problems, signin
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_queue_split_progress_and_editor_use_same_media_library(browser, live, width, tmp_path, monkeypatch):
+    login = f"library-{width}"
+    uid = live.add_user(login)
+    root = tmp_path / "jobs"
+    monkeypatch.setenv("STUDIO_MEDIA_WORKBENCH", str(root))
+    monkeypatch.setattr(media_workbench, "time", SimpleNamespace(time=lambda: 1235))
+    running = root / ("1" * 32)
+    running.mkdir(parents=True)
+    job = {"owner": uid, "destination": "Видео", "kind": "download", "created": 1234}
+    media_spool.write(running / "job.json", job)
+    media_spool.write(running / "status.json", {"state": "running", "progress": 43.5,
+                      "transfers": [{"name": "Урок 1", "file": 100},
+                                    {"name": "Урок 2", "audio": 30.5, "video": 100, "merge": 0}]})
+    old = root / ("2" * 32)
+    names = ["Канал/Плейлист/Длинное название первого ролика.mp4", "Канал/Плейлист/Звук.mp3"]
+    for name in names:
+        target = old / "output" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"old")
+    media_library.publish(old, job, names)
+    media_spool.write(root / "worker.json", {"seen": 1235, "ready": True, "versions": {}, "gpu": []})
+    node = "document.querySelector"
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
+        ("eval", "open", "location.hash = '#/media'; true"),
+        ("wait", "document.querySelectorAll('.media-transfer progress').length === 4"),
+        ("eval", "values", "[...document.querySelectorAll('.media-stages strong')].map(e => e.textContent)"),
+        ("eval", "fits", "[...document.querySelectorAll('#view, .media-workbench, .media-transfers')]"
+         ".every(e=>e.scrollWidth<=e.clientWidth)"),
+        ("screenshot", str(tmp_path / "running.png")),
+        ("type", "#media-url", "https://example.com/next"), ("click", ".media-url-row button"),
+        ("wait", "document.querySelectorAll('.media-queue-item').length === 2"),
+        ("click", ".media-queue-item"),
+        ("wait", f"{node}('.media-transfer')"),
+        ("click", ".media-job-status button"),
+        ("wait", f"{node}('.media-status').dataset.state === 'stopping'"),
+        ("click", ".media-folder"), ("wait", f"{node}('.media-folder')?.textContent === 'Канал'"),
+        ("click", ".media-folder"), ("wait", f"{node}('.media-folder')?.textContent === 'Плейлист'"),
+        ("click", ".media-folder"), ("wait", f"{node}('.media-entry a')"),
+        ("click", ".media-library > label input"),
+        ("eval", "zip", f"{node}('.media-selected a').href"),
+        ("eval", "bottom", f"{node}('.media-workbench').scrollTop = 5000; true"),
+        ("screenshot", str(tmp_path / "files.png")),
+        ("click", ".media-selected button"),
+        ("wait", f"{node}('#media-edit:not([hidden]) .media-source-status').textContent.includes('2')"),
+        ("click", "#media-edit .media-form-footer button"),
+        ("wait", f"{node}('#media-edit .media-status').dataset.state === 'queued'"),
+        ("eval", "myfiles", "location.hash = '#/myfiles'; true"),
+        ("wait", f"{node}('#myfiles-tabs [data-sid=media]')"),
+        ("click", "#myfiles-tabs [data-sid=media]"),
+        ("wait", f"{node}('.myfiles-pane .media-folder')?.textContent === 'Видео'"),
+        ("eval", "new", "[...document.querySelectorAll('.media-library button')]"
+         ".find(b=>b.textContent === 'Новая папка').click();true"),
+        ("type", "#media-mkdir input", "Монтаж"), ("click", "#media-mkdir .btn-accent"),
+        ("wait", "document.querySelectorAll('.media-folder').length === 2"),
+        ("click", ".media-entry input"),
+        ("eval", "move", "[...document.querySelectorAll('.media-selected button')]"
+         ".find(b=>b.textContent === 'Переместить').click();true"),
+        ("eval", "folder", """(() => {const select = document.querySelector('#media-move select');
+          select.value = [...select.options].find(o => o.textContent === 'Монтаж').value; return select.value;})()"""),
+        ("click", "#media-move .btn-accent"),
+        ("wait", "document.querySelectorAll('.media-folder').length === 1"),
+        ("click", ".media-folder"), ("wait", f"{node}('.media-folder')?.textContent === 'Видео'"),
+        ("click", ".media-entry input"), ("click", ".media-selected .btn-danger"),
+        ("click", "#media-delete .btn-danger"),
+        ("wait", "!document.querySelector('.media-entry')")],
+        width=width, mobile=width == 320, timeout=8000)
+    assert not result.get("failed"), result
+    assert not problems(result), problems(result)
+    assert result["values"]["values"] == ["100%", "30.5%", "100%", "0%"] and result["values"]["fits"]
+    assert result["values"]["zip"].count("item=") == 2
+    assert (running / "cancel").exists()
+    assert media_library.usage(media_library.read(root, uid))["count"] == 0
+    queued = [media_spool.read(p / "job.json") for p in media_spool.jobs(root)
+              if media_spool.status(p).get("state") == "queued"]
+    assert {row["kind"] for row in queued} == {"download", "edit"}
+    assert len(next(row for row in queued if row["kind"] == "edit")["sources"]) == 2
 
 
 @pytest.mark.parametrize("width", [320, 1280])
@@ -23,7 +108,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
           window.mediaRequests.push([path, options.method, body]);
           if (!path) return payload({ ready: true, versions: {'yt-dlp': 'test', ffmpeg: 'test'},
             gpu: [], upload_max: 1024 });
-          if (path === '/budget') return payload({found: true, count: 1, size: 1048576, free: 2146435072});
+          if (path === '/library') return payload({items: [], folders: [], path: '', count: 1, size: 1048576, limit: 50 * 2**30});
           if (path === '/presets') return payload({items: [{id: 'edit-preset', name: 'Fast preview',
             params: {destination: 'Examples', edit: {threads: 2}}}]});
           if (path === '/jobs' && options.method === 'GET') return payload({
@@ -107,7 +192,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
           return form.elements.namedItem('destination').value === 'Examples'
             && form.elements.namedItem('threads').value === '2';
         })()"""),
-        ('wait', "document.querySelector('#media-edit .media-form-footer').textContent.includes('2047 МиБ')"),
+        ('wait', "document.querySelector('.media-library').textContent.includes('50 ГиБ')"),
         ('eval', 'editColumns', """(() => {
           const form = document.querySelector('#media-edit form').getBoundingClientRect();
           const jobs = document.querySelector('#media-edit .media-activity').getBoundingClientRect();
@@ -142,7 +227,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
         ('eval', 'uploaded', "mediaRequests.some(([path, method]) => path === '/jobs/edit-test/input' && method === 'PUT')"),
         ('eval', 'layout', layout),
         ('click', '#media-tab-download'), ('wait', "document.querySelector('#media-tab-download[aria-selected=true]')"),
-        ('eval', 'queue', "document.querySelector('#media-download select[multiple]').options[0].value"),
+        ('eval', 'queue', "document.querySelector('#media-download select[multiple]').options.length"),
     ], width=width, mobile=width < 760)
     assert not r.get('failed'), r
     assert not problems(r), problems(r)
@@ -156,7 +241,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
     assert r['values']['choose'] == 'Выбрано файлов: 1'
     assert all(r['values'][key] for key in ('editMissing', 'editInvalid', 'editEncodingFits', 'editProgress', 'editDone')), r['values']
     assert r['values']['layout'] and r['values']['uploaded'], r['values']
-    assert r['values']['queue'] == 'https://example.com/video'
+    assert r['values']['queue'] == 0  # Submitted URLs cannot be sent again by the next submit.
     assert all(tab['single'] and tab['clear'] and tab['width'] >= 44 for tab in r['values']['tabSize'])
     if width < 760:
         assert all(tab['height'] >= 44 for tab in r['values']['tabSize'])

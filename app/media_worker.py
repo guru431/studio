@@ -11,10 +11,11 @@ import signal
 import subprocess
 import sys
 import time
-import hashlib
 from pathlib import Path
 
 import media_spool as spool
+import media_library as library
+import media_progress
 import audio_worker
 import office_preview
 from media_broker import exchange
@@ -26,7 +27,6 @@ FFMPEG = "FFmpeg_Converter_run_v21.sh"
 MAX_RUNTIME = 4 * 3600
 MAX_RESULTS = 12000
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-PERCENT = re.compile(r"^\s*\[(?:download|[# -]+)\]\s*(\d{1,3}(?:\.\d+)?)\s*%")
 BASE_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
 
 
@@ -66,7 +66,7 @@ def ini(path, sections):
         config.write(stream)
 
 
-def download_plan(path, opts, proxy, *, ytdlp_bin="/usr/local/bin/yt-dlp"):
+def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="/usr/local/bin/yt-dlp"):
     quality = opts["quality"]
     subtitle_only = quality.startswith("subs_")
     run_dir = path / "run"
@@ -78,7 +78,11 @@ def download_plan(path, opts, proxy, *, ytdlp_bin="/usr/local/bin/yt-dlp"):
         command.append("--subs")
     ini(path / "config.ini", {
         "proxy": {"url": proxy},
-        "output": {"base_dir": path / "output"},
+        "output": {"base_dir": path / "output",
+                   "template": "%(uploader,channel|Video)s/%(upload_date)s - %(title).100U.%(ext)s",
+                   "playlist_template": "%(uploader,channel|Video)s/%(playlist,playlist_title|Playlist)s/"
+                                        "%(playlist_index)03d - %(title).100U.%(ext)s"},
+        "network": {"speed_profile": "careful"},
         "download": {"default_quality": "1080" if subtitle_only else quality,
                      "format_preset": opts["format_preset"], "audio_format": opts["audio_format"],
                      "sponsorblock": opts["sponsorblock"], "use_archive": "false"},
@@ -91,8 +95,8 @@ def download_plan(path, opts, proxy, *, ytdlp_bin="/usr/local/bin/yt-dlp"):
                  "end": "+" + opts["trim_end"].replace("-", ":") if opts["trim_end"] else "-00:01:00",
                  "force_keyframes": str(opts["exact"]).lower()},
     })
-    flags = ["--ignore-config", "--no-color", "--newline", "--proxy", proxy, "--socket-timeout", "20",
-             "--max-filesize", str(spool.OUTPUT_MAX)]
+    flags = ["--ignore-config", "--proxy", proxy, "--http-chunk-size", "8M",
+             "--max-filesize", str(available), *media_progress.arguments(path)]
     if opts["playlist_start"] is not None:
         flags += ["--playlist-start", str(opts["playlist_start"])]
     if opts["playlist_end"] is not None:
@@ -121,7 +125,7 @@ def track_plan(path, opts, ffmpeg):
         return [["/usr/bin/ffprobe", "-v", "error", *video, "-show_entries",
                  "format=format_name,duration,size,bit_rate:stream=codec_name,codec_type,width,height,sample_rate,channels",
                  "-of", "json", "-o", str(path / "output" / "info.json")]], {}
-    cmd = [ffmpeg, "-nostdin", "-v", "error", "-y"]
+    cmd = [ffmpeg, "-nostdin", "-hide_banner", "-nostats", "-progress", "pipe:1", "-y"]
     if opts.get("start"):
         cmd += ["-ss", opts["start"].replace("-", ":")]
     cmd += video
@@ -198,7 +202,11 @@ def edit_plan(path, opts, services, *, ffmpeg_bin="/usr/bin/ffmpeg"):
 
 
 async def proxy_socket(path):
+    clients = set()
+
     async def accept(reader, writer):
+        task = asyncio.current_task()
+        clients.add(task)
         other = None
         try:
             remote, other = await asyncio.open_unix_connection(path.parent / "egress.sock")
@@ -208,11 +216,14 @@ async def proxy_socket(path):
         except OSError:
             pass
         finally:
+            clients.discard(task)
             if other is not None:
                 other.close()
             writer.close()
 
-    return await asyncio.start_server(accept, "127.0.0.1", 0)
+    server = await asyncio.start_server(accept, "127.0.0.1", 0)
+    server.tunnels = clients
+    return server
 
 
 async def job_services(path):
@@ -250,45 +261,32 @@ def output_paths(path):
                    and not file.name.endswith((".part", ".ytdl", ".tmp", ".part-frag"))), key=str)
 
 
-class DiskBudgetExceeded(OSError):
-    pass
-
-
-def seed_output(path, job):
-    """Reuse the most recent successful snapshot of the owner's named destination."""
-    old = spool.snapshot(path.parent, job, path)
-    if old is None:
+def prepare_sources(path, job):
+    ids = job.get("sources")
+    if not ids:
         return
-    pending = spool.OUTPUT_MAX
-    for file in spool.files(old / "output"):
-        if not file.resolve().is_relative_to(old / "output"):
-            continue
-        target = path / "output" / file.relative_to(old / "output")
-        if file.name.endswith((".part", ".ytdl", ".tmp")):
-            continue
-        size = file.stat().st_size
-        pending -= size
-        if pending < 0 or shutil.disk_usage(path).free < spool.DISK_FLOOR + size:
-            raise DiskBudgetExceeded()
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if file.name.startswith(".") and file.suffix == ".ffconv":
-            target.write_bytes(file.read_bytes().replace(os.fsencode(old) + b"/", os.fsencode(path) + b"/"))
-        else:
-            shutil.copyfile(file, target)
-
-
-def fingerprints(path, outputs):
-    result = {}
-    for file in outputs:
-        with file.open("rb") as stream:
-            result[file.relative_to(path / "output").as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
-    return result
+    root, uid = path.parent, job["owner"]
+    tracks = (job.get("edit") or {}).get("operation") in {"mix", "replace", "add"}
+    for i, key in enumerate(ids):
+        source, name = library.asset(root, uid, key)
+        if tracks:
+            name = f"{i}-{name}"
+        target = path / "inputs" / name
+        with source.open("rb") as src, target.open("xb") as dest:
+            while chunk := src.read(4 << 20):
+                if (path / "cancel").exists():
+                    return
+                if shutil.disk_usage(path).free < spool.DISK_FLOOR + len(chunk):
+                    raise library.Full()
+                dest.write(chunk)
 
 
 class Job:
     def __init__(self, path):
         self.path = path
         self.status = {"state": "running", "progress": 0}
+        self.tracker = media_progress.Tracker(path, self.status)
+        self.available = spool.LIBRARY_MAX
         self.start = time.monotonic()
         self.last_save = 0
         self.secrets = []
@@ -304,19 +302,22 @@ class Job:
         spool.write(self.path / "status.json", self.status)
 
     def output(self, line, stream, index, total):
-        line = ANSI.sub("", line.decode("utf-8", "replace")).replace(str(self.path) + "/", "")
+        line = ANSI.sub("", line.decode("utf-8", "replace"))
+        try:
+            event = self.tracker.accept(line, index, total)
+        except (ValueError, TypeError):
+            event = False  # Truncated or incomplete progress output must not abort the download.
+        line = line.replace(str(self.path) + "/", "")
         for secret in self.secrets:
             line = line.replace(secret, "***")
         line = line[:3000]
-        if self.log_bytes < 1024 * 1024:
+        if "larger than max-filesize" in line:
+            self.status["reason"] = "quota"
+        if not event and self.log_bytes < 1024 * 1024:
             self.log_bytes += stream.write(line + "\n")
             stream.flush()
-        if "Команда: " in line or "[DRY-RUN]" in line:
+        if not event and ("Команда: " in line or "[DRY-RUN]" in line):
             self.status["command"] = line.split("Команда: ", 1)[-1]
-        if match := PERCENT.search(line):
-            percent = min(100, float(match[1]))
-            self.status["file_progress"] = percent
-            self.status["progress"] = (index * 100 + percent) / total if total > 1 else None
         now = time.monotonic()
         if now - self.last_save >= 0.4:
             self.save()
@@ -346,6 +347,10 @@ class Job:
                 await asyncio.sleep(0.3)
                 if reader.done():
                     reader.result()
+                self.tracker.merging(index, count)
+                if time.monotonic() - self.last_save >= 0.5:
+                    self.save()
+                    self.last_save = time.monotonic()
                 if (self.path / "cancel").exists():
                     reason = "cancelled"
                 elif time.monotonic() - self.start >= MAX_RUNTIME:
@@ -353,31 +358,35 @@ class Job:
                 elif time.monotonic() >= next_check:
                     next_check = time.monotonic() + 1
                     try:
-                        files, size = await asyncio.to_thread(
-                            spool.usage, self.path / "output", self.path / "home", self.path / "run")
+                        files, size = await asyncio.to_thread(spool.usage, self.path / "output")
+                        work_files, work_size = await asyncio.to_thread(spool.usage, self.path / "home", self.path / "run")
                     except FileNotFoundError:
                         continue
-                    if files > MAX_RESULTS or size > spool.OUTPUT_MAX or shutil.disk_usage(self.path).free < spool.DISK_FLOOR:
+                    # During muxing FFmpeg writes a copy before removing the source streams.
+                    if files + work_files > MAX_RESULTS or work_size > spool.WORK_RESERVE:
                         reason = "size"
+                    elif size > 2 * self.available:
+                        reason = "quota"
+                    elif shutil.disk_usage(self.path).free < spool.DISK_FLOOR:
+                        reason = "space"
                 if reason:
                     break
         finally:
-            if process.returncode is None:
+            if process.returncode is None or reason or (self.path / "cancel").exists():
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGTERM)
-                try:
-                    await asyncio.wait_for(process.wait(), 5)
-                except TimeoutError:
-                    with contextlib.suppress(ProcessLookupError):
-                        os.killpg(process.pid, signal.SIGKILL)
-                    await process.wait()
+                # The shell can exit first while its downloader still holds an open tunnel.
+                await asyncio.sleep(0.25)
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                await process.wait()
             if not reader.done():
                 try:
                     await asyncio.wait_for(reader, 3)
                 except TimeoutError:
                     with contextlib.suppress(ProcessLookupError):
                         os.killpg(process.pid, signal.SIGKILL)
-        return process.returncode, reason
+        return process.returncode, "cancelled" if (self.path / "cancel").exists() else reason
 
     async def process(self):
         try:
@@ -397,7 +406,6 @@ class Job:
         broker = None
         reason = ""
         failed = False
-        before = {}
         try:
             broker = await proxy_socket(path)
             proxy = "http://127.0.0.1:" + str(broker.sockets[0].getsockname()[1])
@@ -408,19 +416,29 @@ class Job:
                    "HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "ALL_PROXY": proxy,
                    "NODE_USE_ENV_PROXY": "1", "DENO_DIR": str(home / "deno")}
             kind = data["kind"]
-            await asyncio.to_thread(seed_output, path, data)
-            before = await asyncio.to_thread(lambda: fingerprints(path, output_paths(path)))
+            if kind in {"edit", "download"}:
+                entries = await asyncio.to_thread(library.read, path.parent, data["owner"])
+                self.available = library.usage(entries)["free"]
+                if not self.available:
+                    self.status["reason"] = "quota"
+                    raise library.Full()
+            await asyncio.to_thread(prepare_sources, path, data)
             if kind == "download":
-                commands, extra = download_plan(path, data["download"], proxy)
+                commands, extra = download_plan(path, data["download"], proxy, available=self.available)
             elif kind.endswith("edit"):
                 opts = data["edit"]
                 services = await job_services(path) if opts and (opts["asr"] or opts["remote"]) else {}
                 self.secrets = [value for key, value in services.items() if key.endswith("_key") and value]
                 commands, extra = edit_plan(path, opts, services)
+                if opts and opts.get("operation"):
+                    self.tracker.begin(min(spool.files(path / "inputs")).name)
+                    if opts["operation"] != "probe":
+                        self.tracker.track = opts
             else:
                 commands, extra = [["/bin/bash", str(TOOLS / "yt-dlp" / YTDLP), "--doctor"]], {}
             with (path / "log.txt").open("w", encoding="utf-8") as stream:
                 for index, command in enumerate(commands):
+                    self.status["item"] = index
                     if (path / "cancel").exists():
                         reason = "cancelled"
                         break
@@ -428,36 +446,54 @@ class Job:
                     failed |= code != 0
                     if reason:
                         break
-                    self.status["progress"] = (index + 1) * 100 / len(commands)
+                    self.status["progress"] = round((index + 1) * 100 / len(commands), 1)
                     self.save()
-        except DiskBudgetExceeded:
-            reason = "size"
+        except library.Full:
+            reason = "space"
+        except (KeyError, FileNotFoundError):
+            reason = "missing"
         except (OSError, ValueError, subprocess.SubprocessError):
             failed, reason = True, "worker"
         finally:
             if broker is not None:
                 broker.close()
+                for task in getattr(broker, "tunnels", ()):
+                    task.cancel()
                 await broker.wait_closed()
             self.save()
-            for name in ("cookies.txt", "config.ini", "yt-dlp", ".ffmpeg-command"):
+            for name in ("cookies.txt", "config.ini", "yt-dlp", ".ffmpeg-command", ".merge-progress"):
                 (path / name).unlink(missing_ok=True)
             for name in ("inputs", "run", "home"):
                 shutil.rmtree(path / name, ignore_errors=True)
+        if (path / "cancel").exists():
+            reason = "cancelled"
+        elif self.status.get("reason") == "quota":
+            reason = "quota"
         outputs = await asyncio.to_thread(output_paths, path)
-        if reason == "size" or sum(file.stat().st_size for file in outputs) > spool.OUTPUT_MAX:
-            shutil.rmtree(path / "output")
-            outputs, reason = [], "size"
+        if reason or failed:
+            # Only yt-dlp's confirmed after_move results survive an interrupted playlist.
+            outputs = [file for file in outputs if file in self.tracker.finished]
         files = [file.relative_to(path / "output").as_posix() for file in outputs]
-        after = await asyncio.to_thread(fingerprints, path, outputs) if before else {}
-        spool.write(path / "changes.json", [
-            "new" if name not in before else "inherited" if before[name] == after[name] else "changed"
-            for name in files])
+        if not files and data["kind"] == "download" and not reason:
+            reason = "network" if "retry" in self.status else "empty"
+        if files and not (data.get("edit") or {}).get("dry_run"):
+            try:
+                if not await asyncio.to_thread(library.publish, path, data, files):
+                    files, reason = [], "cancelled"
+            except library.Full:
+                files, reason = [], "quota"
+            except library.Conflict:
+                files, reason = [], "conflict"
+        if not files:
+            shutil.rmtree(path / "output", ignore_errors=True)
         spool.write(path / "files.json", files)
         terminal = "cancelled" if reason == "cancelled" else "failed" if failed or reason else "done"
+        self.status.pop("retry", None)
         if terminal == "done":
-            previous = spool.snapshot(path.parent, data, path)
-            stamp = spool.status(previous).get("published", 0) if previous else 0
-            self.status.update(progress=100, file_progress=100, published=max(time.time_ns(), stamp + 1))
+            for item in self.tracker.rows:
+                for key in item.keys() - {"name"}:
+                    item[key] = 100
+            self.status.update(progress=100, file_progress=100)
         self.status.update(state=terminal, finished=time.time(), reason=reason, file_count=len(files), archive=len(files) > 1,
                            files=files[:100])
         self.save()
@@ -465,10 +501,23 @@ class Job:
 
 def reap(root, *, startup=False):
     now = time.time()
-    for path in spool.jobs(root):
+    snapshots = {}
+    jobs = spool.jobs(root)
+    if startup:
+        jobs = sorted(jobs, key=lambda p: spool.status(p).get("published", 0))
+    for path in jobs:
         status = spool.status(path)
         file = path / "status.json"
         stamp = file.stat().st_mtime if file.exists() else path.stat().st_mtime
+        if (status.get("state") == "done" and (path / "output").is_dir()
+                and not (path / "purge").exists()):
+            job = spool.read(path / "job.json", {})
+            if not (job.get("edit") or {}).get("dry_run") and "owner" in job:
+                try:
+                    names = spool.read(path / "files.json", status.get("files", []))
+                    library.publish(path, job, names, snapshots=snapshots)
+                except (OSError, library.Conflict):
+                    continue  # Keep the original result intact until it can be imported.
         if (path / "purge").exists():
             shutil.rmtree(path)
         elif startup and status.get("state") == "running":

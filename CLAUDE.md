@@ -42,7 +42,8 @@ minor для возможностей, major для несовместимых �
   журнал — события с id, кодами и числами). Сторожат тесты журналов разделов. Тексты агентских чатов в базе бывают
   только в снимке ссылки «Поделиться» и только шифром `STUDIO_DATA_KEY` ([sharing-export](docs/architecture/sharing-export.md)).
   Apache пишет стандартный журнал доступа `combined` с методом, путём, IP и Referer. Диагностика заданий «Медиа»
-  хранится в приватном томе задания и удаляется по сроку задания.
+  хранится в приватном томе задания и удаляется по сроку задания. Личное хранилище `media_library`
+  на том же томе сохраняет результаты после удаления заданий, до 50 ГиБ на учётку.
 - **Анонимны только**: `/health`, `/login` (страница и вход), `/logout`, `/robots.txt`, оболочка PWA (`/static/*`,
   `/manifest.webmanifest` (и английский `/manifest.en.webmanifest`), `/sw.js`, `/offline.html`, значки из корня `/apple-touch-icon.png`,
   `/apple-touch-icon-precomposed.png`, `/favicon.ico`) и входы **со своей защитой**:
@@ -147,7 +148,7 @@ minor для возможностей, major для несовместимых �
 | История и файлы чата | `chat_handoff` (исходные фрагменты при сжатии), `chat_tables` (суммы по видимым таблицам), `chat_file_labels` (имена файлов из ответа модели) | [chat](docs/architecture/chat.md) |
 | Ссылки и экспорт | `chat_shares`, `chat_exports`, `chat_export_selection`, `my_files` («Мои файлы» на серверах MCP, личная ссылка на файл на сутки и анонимный `/f`) | [sharing-export](docs/architecture/sharing-export.md), [mcp-contracts](docs/architecture/mcp-contracts.md) |
 | Фото, видео, файлы | `images`, `image_upload`, `videos`, `forms`, `chains`, `presets`, `media`, `takeout`, `history`, `trash` (корзина истории) | [media](docs/architecture/media.md) |
-| Медиа | `media_workbench` (HTTP), `media_options` (параметры форм), `media_spool` (очередь и результаты), `media_worker` (запуск утилит), `media_sandbox` (доступ к файлам), `media_broker` (исходящая сеть), `public_address` (проверка IP для посредника и подключений), `yandex_disk` (личные настройки и выгрузка); страница — `media-workbench.js` | [media](docs/architecture/media.md), [deploy-docker](docs/architecture/deploy-docker.md#обработка-медиа) |
+| Медиа | `media_workbench` (HTTP), `media_options` (параметры форм), `media_spool` (очередь), `media_library` (папки и квота), `media_progress` (проценты по файлам), `media_worker` (запуск утилит), `media_sandbox` (доступ к файлам), `media_broker` (исходящая сеть), `public_address` (проверка IP для посредника и подключений), `yandex_disk` (личные настройки и выгрузка). Страница — `media-workbench.js` и `media-library.js` | [media](docs/architecture/media.md), [deploy-docker](docs/architecture/deploy-docker.md#обработка-медиа) |
 | Речь (раздел «Озвучка», «Расшифровка», голосовой ввод) | `speech`, `audio`, `audio_worker`, `dictation`, `transcripts`, `voices`, `speeches`, `exports` | [speech](docs/architecture/speech.md) |
 | Сканы и перевод | `ocr`, `ocr_render`, `ocr_quality` (проверки текста и сверка страниц), `ocr_pdf` («PDF со слоем»), `pdf_tools` («Инструменты PDF»), `translate`, `translate_text`, `translate_spot` | [ocr-translate](docs/architecture/ocr-translate.md) |
 | Поиск, задания, уведомления | `search`, `jobs`, `card` (очередь карты шлюза), `push`, `ntfy` | [search](docs/architecture/search.md), [notifications](docs/architecture/notifications.md) |

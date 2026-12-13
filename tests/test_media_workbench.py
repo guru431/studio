@@ -1,12 +1,21 @@
 import asyncio
 import io
+import json
+import os
+import shutil
+import subprocess
+import threading
 import time
 import zipfile
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
 
 import media_broker
+import media_library
+import media_progress
 import media_spool
 import media_workbench
 import media_worker
@@ -19,6 +28,56 @@ from test_chat_projects import project
 BASE = "/api/media-workbench"
 
 
+@pytest.mark.integration
+def test_real_split_download_reports_both_streams_and_ffmpeg_time(tmp_path):
+    if not shutil.which("yt-dlp") or not shutil.which("ffmpeg"):
+        pytest.skip("local media tools not installed")
+    for spec, filename in [("color=black:s=128x72", "video.mp4"), ("sine=frequency=440", "audio.m4a")]:
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", spec, "-t", "2", filename],
+                       check=True, timeout=10, cwd=tmp_path)
+    class Source(SimpleHTTPRequestHandler):
+        busy = True
+
+        def do_GET(self):
+            if Source.busy:
+                Source.busy = False
+                self.send_error(503)
+            else:
+                super().do_GET()
+
+    http = ThreadingHTTPServer(("127.0.0.1", 0), partial(Source, directory=tmp_path))
+    server = threading.Thread(target=http.serve_forever)
+    server.start()
+    try:
+        base = f"http://127.0.0.1:{http.server_port}/"
+        info = {"id": "test", "title": "Sample", "duration": 2, "extractor": "generic", "webpage_url": base,
+                "formats": [{"format_id": "v", "url": base + "video.mp4", "vcodec": "h264", "acodec": "none"},
+                            {"format_id": "a", "url": base + "audio.m4a", "vcodec": "none", "acodec": "aac"}]}
+        (tmp_path / "source.json").write_text(json.dumps(info), encoding="utf-8")
+        command = ["yt-dlp", "--ignore-config", "--proxy", "", "--http-chunk-size", "8M",
+                   *media_progress.arguments(tmp_path),
+                   "-f", "v+a", "-o", "merged.%(ext)s", "--load-info-json", "source.json"]
+        run = subprocess.run(command, cwd=tmp_path, timeout=20, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        assert run.returncode == 0, run.stdout
+        state = {}
+        tracker = media_progress.Tracker(tmp_path / "unused", state)
+        retried = False
+        for line in run.stdout.decode(errors="replace").splitlines():
+            tracker.accept(line, 0, 1)
+            retried |= bool(state.get("retry"))
+            if line.startswith(media_progress.STEP) and "finished" in line:
+                assert tracker.current["video"] == 100
+            if line.startswith(media_progress.DONE):
+                assert tracker.rows[-1]["audio"] == 100
+        assert retried and "retry" not in state, run.stdout
+        assert state["transfers"] == [{"name": "Sample", "audio": 100, "video": 100, "merge": 100}], run.stdout
+        assert "out_time_us=" in (tmp_path / ".merge-progress").read_text(), run.stdout
+    finally:
+        http.shutdown()
+        http.server_close()
+        server.join()
+
+
 def test_spool_failed_write_preserves_the_previous_snapshot(tmp_path):
     status = tmp_path / "status.json"
     media_spool.write(status, {"state": "queued"})
@@ -26,6 +85,28 @@ def test_spool_failed_write_preserves_the_previous_snapshot(tmp_path):
         media_spool.write(status, {"state": object()})
     assert media_spool.read(status) == {"state": "queued"}
     assert list(tmp_path.iterdir()) == [status]
+
+
+def test_playlist_tracks_are_independent_and_merge_uses_ffmpeg_time(tmp_path):
+    status = {}
+    tracker = media_progress.Tracker(tmp_path, status)
+    for line in ['studio:begin 80 140 "First"', 'studio:step h264 none finished 100%',
+                 'studio:step none aac downloading 35.5%', '[download] Got error: Read timed out. Retrying (6/10)...']:
+        tracker.accept(line, 0, 1)
+    assert status["retry"] == [6, 10]
+    assert tracker.rows == [{"name": "First", "video": 100, "audio": 35.5, "merge": 0}]
+    tracker.accept("studio:step none aac finished 100%", 0, 1)
+    (tmp_path / ".merge-progress").write_text("out_time_us=20000000\nprogress=continue\n")
+    tracker.merging(0, 1)
+    assert tracker.current["merge"] == 25 and "retry" not in status
+    tracker.accept('studio:done "First.mp4"', 0, 1)
+    tracker.accept('studio:begin 100 - "Second"', 0, 1)
+    tracker.accept('studio:step h264 aac downloading 62.3%', 0, 1)
+    assert tracker.rows == [{"name": "First", "video": 100, "audio": 100, "merge": 100},
+                            {"name": "Second", "file": 62.3}]
+    assert status["progress"] == 62.3
+    tracker.accept("  [##........] 20%  clip.mov", 0, 1)
+    assert tracker.rows[-1] == {"name": "clip.mov", "file": 20}
 
 
 def test_media_worker_publishes_failure_for_an_invalid_job(tmp_path, monkeypatch):
@@ -61,6 +142,166 @@ def worker(tmp_path, monkeypatch):
                         lambda _: type("Disk", (), {"free": 10 * media_spool.UPLOAD_MAX})())
     media_spool.write(tmp_path / "worker.json", {"ready": True, "seen": time.time(), "versions": {"ffmpeg": "test"}})
     return tmp_path
+
+
+def test_queue_accepts_same_destination_and_stops_only_selected_job(studio, worker, monkeypatch):
+    make_user(studio, "owner")
+    signin(studio, "owner")
+    jobs = BASE + "/jobs"
+    body = {"kind": "download", "destination": "Clips", "download": {"urls": ["https://example.com/v"]}}
+    c = studio.c
+    first = c.post(jobs, json=body).json()["id"]
+    assert c.post(f"{jobs}/{first}/start").status_code == 200
+    media_spool.write(worker / first / "status.json", {"state": "running"})
+    second = c.post(jobs, json=body).json()["id"]
+    assert c.post(f"{jobs}/{second}/start").json()["state"] == "queued"
+    closed = []
+    monkeypatch.setattr(media_workbench, "BROKER", SimpleNamespace(cancel=closed.append))
+    assert c.delete(f"{jobs}/{first}").status_code == 204
+    assert closed == [first] and (worker / first / "cancel").exists()
+    assert c.get(f"{jobs}/{first}").json()["state"] == "stopping"
+    assert c.get(f"{jobs}/{second}").json()["state"] == "queued"
+    assert not (worker / second / "cancel").exists()
+
+
+def test_worker_cancel_closes_the_download_group_even_if_the_shell_exits(tmp_path, monkeypatch):
+    sent = []
+
+    async def exercise():
+        reader = asyncio.StreamReader()
+        proc = SimpleNamespace(pid=73, returncode=None, stdout=reader)
+
+        async def exited():
+            return proc.returncode
+
+        async def launch(*args, **kwargs):
+            assert kwargs["start_new_session"]
+            (tmp_path / "cancel").touch()
+            return proc
+
+        def terminate(pid, sig):
+            sent.append((pid, sig))
+            proc.returncode = -sig
+            if sig == 9:
+                reader.feed_eof()
+
+        proc.wait = exited
+        monkeypatch.setattr(media_worker.asyncio, "create_subprocess_exec", launch)
+        monkeypatch.setattr(media_worker, "signal", SimpleNamespace(SIGTERM=15, SIGKILL=9))
+        monkeypatch.setattr(media_worker.os, "killpg", terminate, raising=False)
+        _, reason = await media_worker.Job(tmp_path).run(["tool"], {}, io.StringIO(), 0, 1)
+        assert reason == "cancelled" and sent == [(73, 15), (73, 9)]
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.integration
+def test_media_worker_publishes_only_finished_items_on_stop(worker, monkeypatch):
+    path = worker / ("d" * 32)
+    path.mkdir()
+    media_spool.write(path / "job.json", {"owner": 42, "kind": "download", "created": 10, "download": {}})
+    monkeypatch.setattr(media_worker, "download_plan", lambda *_, **kwargs: ([["tool"]], {}))
+
+    async def run(job, *args):
+        complete = path / "output" / "first.mp4"
+        complete.write_bytes(b"first")
+        (path / "output" / "second.f123.mp4").write_bytes(b"unmerged")
+        job.tracker.accept(media_progress.DONE + json.dumps(str(complete)), 0, 1)
+        (path / "cancel").touch()
+        return 1, "cancelled"
+
+    monkeypatch.setattr(media_worker.Job, "run", run)
+    asyncio.run(media_worker.Job(path).process())
+    assert media_spool.status(path)["state"] == "cancelled"
+    assert media_spool.read(path / "files.json") == ["first.mp4"]
+    assert [row["path"] for row in media_library.read(worker, 42).values()] == ["first.mp4"]
+
+
+def test_library_is_shared_persistent_and_private_and_folder_moves_are_atomic(studio, worker):
+    uid = make_user(studio, "owner")
+    make_user(studio, "other")
+    signin(studio, "owner")
+    c = studio.c
+    lib = BASE + "/library"
+    folder = worker / ("a" * 32)
+    job = {"owner": uid, "destination": "Video", "created": 10, "kind": "download"}
+    names = ["Channel/List/one.mp4", "Channel/List/two.mp4"]
+    for name in names:
+        target = folder / "output" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(name.encode())
+    media_spool.write(folder / "job.json", job)
+    media_spool.write(folder / "status.json", {"state": "done"})
+    media_spool.write(folder / "files.json", names)
+    media_worker.reap(worker, startup=True)
+    data = c.get(lib).json()
+    assert data["limit"] == 50 * 1024 ** 3 and data["count"] == 2
+    video, channel, playlist = data["folders"]
+    assert playlist["path"] == "Video/Channel/List"
+    ids = [row["id"] for row in c.get(lib, params={"parent": playlist["id"]}).json()["items"]]
+    assert c.post(lib, json={"action": "move", "parent": playlist["id"], "ids": [channel["id"]]}).status_code == 409
+    parent = c.post(lib, json={"action": "mkdir", "name": "Cut"}).json()["id"]
+    assert c.post(lib, json={"action": "move", "parent": parent, "ids": ids}).status_code == 200
+    assert c.get(lib, params={"parent": playlist["id"]}).json()["items"] == []
+    with zipfile.ZipFile(io.BytesIO(c.get(lib + "/zip", params={"item": ids}).content)) as archive:
+        assert archive.read("one.mp4") == names[0].encode()
+        assert archive.read("two.mp4") == names[1].encode()
+    with zipfile.ZipFile(io.BytesIO(c.get(lib + "/zip", params={"item": parent}).content)) as archive:
+        assert archive.read("Cut/two.mp4") == names[1].encode()
+    assert c.get(BASE + "/jobs/" + folder.name + "/result?file=0").content == names[0].encode()
+    edit = {"kind": "edit", "edit": {"merge_files": True}, "sources": ids}
+    ident = c.post(BASE + "/jobs", json=edit).json()["id"]
+    assert c.post(BASE + "/jobs/" + ident + "/start").json()["state"] == "queued"
+    media_worker.prepare_sources(worker / ident, media_spool.read(worker / ident / "job.json"))
+    assert (worker / ident / "inputs/one.mp4").read_bytes() == names[0].encode()
+    signin(studio, "other")
+    assert c.get(lib).json()["items"] == []
+    assert c.get(lib + "/" + ids[0]).status_code == 404
+    assert c.post(lib, json={"action": "delete", "ids": ids}).status_code == 404
+    assert c.post(BASE + "/jobs", json=edit).status_code == 404
+    signin(studio, "owner")
+    os.utime(folder / "status.json", (1, 1))
+    media_worker.reap(worker)
+    assert not folder.exists()
+    assert c.get(lib + "/" + ids[0]).content == names[0].encode()
+    assert c.post(lib, json={"action": "delete", "ids": [parent, video["id"]]}).status_code == 200
+    assert c.get(lib).json()["count"] == 0
+    assert c.get(lib + "/" + ids[0]).status_code == 404
+
+
+def test_publishing_checks_combined_quota_and_preserves_previous_files(worker, monkeypatch):
+    monkeypatch.setattr(media_spool, "LIBRARY_MAX", 8)
+    job = {"owner": 42, "destination": "Media", "created": 5}
+    for number in range(3):
+        path = worker / str(number)
+        (path / "output").mkdir(parents=True)
+        (path / "output/item.mp4").write_bytes(b"clip")
+        if number == 2:
+            with pytest.raises(media_library.Full):
+                media_library.publish(path, job, ["item.mp4"])
+        else:
+            assert media_library.publish(path, job, ["item.mp4"])
+    entries = media_library.read(worker, 42)
+    assert [row["path"] for row in entries.values()] == ["Media", "Media/item.mp4", "Media/item (2).mp4"]
+    assert media_library.usage(entries)["free"] == 0
+    media_workbench.stop_user(42, purge=True)
+    assert not media_library.read(worker, 42)
+
+
+def test_import_keeps_versions_without_duplicating_inherited_files(worker):
+    for version, (data, change) in enumerate([(b"one", "new"), (b"two", "changed"), (b"two", "inherited")], 1):
+        folder = worker / (str(version) * 32)
+        (folder / "output").mkdir(parents=True)
+        (folder / "output/file.mp4").write_bytes(data)
+        media_spool.write(folder / "job.json", {"owner": 42, "kind": "edit", "created": version})
+        media_spool.write(folder / "files.json", ["file.mp4"])
+        media_spool.write(folder / "changes.json", [change])
+        media_spool.write(folder / "status.json", {"state": "done", "published": version})
+    media_worker.reap(worker, startup=True)
+    media_worker.reap(worker, startup=True)
+    assert media_library.usage(media_library.read(worker, 42))["count"] == 2
+    [latest] = media_spool.read(folder / "assets.json")
+    assert media_library.asset(worker, 42, latest)[0].read_bytes() == b"two"
 
 
 def test_edit_stages_only_owned_files_and_streams_results(studio, worker):
@@ -283,17 +524,17 @@ def test_published_snapshot_budget_paged_files_and_strict_zip(studio, worker):
         (folder / "output").mkdir(parents=True)
         media_spool.write(folder / "job.json", {**job, "created": 3 - index})
         media_spool.write(folder / "status.json", {"state": "done", "published": index})
-    assert media_spool.snapshot(worker, job) == folder
     names = [f"{i}.mp3" for i in range(101)]
     for name in names:
         (folder / "output" / name).write_bytes(b"x")
     media_spool.write(folder / "files.json", names)
     media_spool.write(folder / "changes.json", ["inherited"] * 100 + ["changed"])
     path = BASE + "/jobs/" + folder.name
+    media_worker.reap(worker, startup=True)
     assert studio.c.post(BASE + "/budget", json={"kind": "edit", "destination": "Clips"}).json()["size"] == 101
     assert studio.c.get(path + "?offset=100").json()["transcribable"] == [100]
     assert studio.c.get(path + "/result?file=100").content == b"x"
     with zipfile.ZipFile(io.BytesIO(studio.c.get(path + "/result?changed=true").content)) as archive:
         assert archive.namelist() == ["100.mp3"]
-    (folder / "output/100.mp3").unlink()
+    media_library.asset(worker, uid, media_spool.read(folder / "assets.json")[-1])[0].unlink()
     assert studio.c.get(path + "/result").status_code == 409

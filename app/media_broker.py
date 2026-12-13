@@ -149,6 +149,7 @@ class Broker:
         self.socket, self.policy = socket, policy
         self.server = None
         self.clients = set()
+        self.tunnels = {}
         self.job_allowed = job_allowed
 
     async def start(self):
@@ -157,11 +158,16 @@ class Broker:
 
     async def close(self):
         self.server.close()
-        await self.server.wait_closed()
         for task in self.clients.copy():
             task.cancel()
         await asyncio.gather(*self.clients, return_exceptions=True)
+        await self.server.wait_closed()
         self.socket.unlink(missing_ok=True)
+
+    def cancel(self, token):
+        for task, job in self.tunnels.items():
+            if job == token:
+                task.cancel()
 
     async def accept(self, reader, writer):
         if len(self.clients) >= 48:
@@ -187,6 +193,7 @@ class Broker:
                     return
                 if mode != "P":
                     raise ValueError("mode")
+                self.tunnels[task] = token
                 raw = (await reader.readuntil(b"\r\n\r\n")).split(b"\r\n")
                 method, destination, http = raw[0].decode("ascii").split()
                 if not method.isalpha() or http not in ("HTTP/1.0", "HTTP/1.1"):
@@ -233,3 +240,4 @@ class Broker:
                 upstream_writer.close()
             writer.close()
             self.clients.discard(task)
+            self.tunnels.pop(task, None)

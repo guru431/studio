@@ -30,6 +30,36 @@ def remove(name: str) -> list:
             ("click", "#skill-remove-confirm"), ("wait", f"!{is_open('#skill-remove')} && !{_item(name)}")]
 
 
+def test_long_agent_draft_keeps_last_line_above_send_bar_with_attachments(browser, live):
+    login = "agent-long-input"
+    live.add_user(login)
+    machine = code_free_machine({CODE_CHAT_A: code_session("Черновик")})
+    aid, server = code_online(live, login, machine)
+    try:
+        result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
+            ("eval", "typing", r"""(async () => {
+              const text = document.querySelector('#code-text');
+              const files = document.querySelector('#code-images');
+              files.hidden = false;
+              files.append(Object.assign(document.createElement('span'), {textContent:'video.mp4'}));
+              files.style.minHeight = '78px';
+              text.focus();
+              for (const suffix of ['Длинное задание\n'.repeat(60), 'Ещё строка']) {
+                text.value += suffix;
+                text.dispatchEvent(new Event('input', {bubbles:true}));
+                await new Promise(requestAnimationFrame);
+              }
+              const bar = document.querySelector('#code-composer .composer-bar');
+              return [text.scrollHeight - text.clientHeight - text.scrollTop,
+                text.getBoundingClientRect().bottom - bar.getBoundingClientRect().top];
+            })()""")], width=980, height=480)
+    finally:
+        server.stop()
+    assert not result.get("failed"), result
+    assert max(result["values"]["typing"]) <= 2, result["values"]
+    assert not problems(result), problems(result)
+
+
 @pytest.mark.parametrize("width", [320, 1280])
 def test_empty_chat_composer_and_status_toolbar_stay_at_bottom(browser, live, width, tmp_path):
     login = f"chat-bottom-{width}"

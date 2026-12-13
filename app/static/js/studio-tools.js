@@ -134,14 +134,16 @@ function prefill(inputs, files) {
 }
 
 export function studioTools(host, { attach, start = 'slides', restricted = false, text = '', project,
-  quick, files = [], ask, books } = {}) {
-  if (!toolAllowed(start, restricted)) return;
-  const selector = el('select', { id: 'tool-operation', class: 'input' });
+  quick, files = [], ask, books, inline } = {}) {
+  if (!inline && !toolAllowed(start, restricted)) return;
+  const selector = el('select', { id: inline ? null : 'tool-operation', class: 'input' });
+  if (inline) selector.append(el('option', { value: '' }, inline.label));
   const panels = new Map();
   for (const [label, ops] of tools) {
     const group = el('optgroup', { label });
     for (const [key, title, fields] of ops) {
       if (!toolAllowed(key, restricted)) continue;
+      if (inline && !inline.keys.includes(key)) continue;
       if (quick?.alternative && key !== start && key !== quick.alternative) continue;
       group.append(el('option', { value: key }, title));
       panels.set(key, fields.split(' ').filter(Boolean));
@@ -152,19 +154,25 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
   const fields = el('div');
   const status = el('p', { role: 'status' });
   const result = el('div', { class: 'tool-result' });
-  const run = button('', { class: 'btn btn-accent', id: 'tool-run' });
-  const dialog = openDialog(host, { id: 'studio-tools', title: quick?.title || tr("Встроенные инструменты"),
+  const run = button('', { class: 'btn btn-accent', id: inline ? null : 'tool-run' });
+  const dialog = inline ? host : openDialog(host, { id: 'studio-tools', title: quick?.title || tr("Встроенные инструменты"),
     body: [field(l('Действие', 'Action'), selector), fields, status, result], actions: [run], cancelText: tr("Закрыть") });
   let inputs;
-  const controller = new AbortController();
-  const { signal } = controller;
+  let controller = new AbortController();
+  let signal = controller.signal;
   const urls = [];
   function clear() {
     urls.splice(0).forEach(url => URL.revokeObjectURL(url));
     result.replaceChildren();
     status.textContent = '';
   }
-  dialog.onclose = () => { controller.abort(); clear(); fields.replaceChildren(); };
+  const dispose = () => { controller.abort(); clear(); fields.replaceChildren(); };
+  const stop = small(tr("Остановить"), () => controller.abort());
+  stop.hidden = true;
+  if (inline) {
+    host.append(field(l('Действие', 'Action'), selector), fields, status, result, stop);
+    inline.signal.addEventListener('abort', dispose, { once: true });
+  } else dialog.onclose = dispose;
   selector.onchange = () => {
     clear();
     const key = selector.value;
@@ -173,6 +181,10 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
       : ['books', 'torrents', 'person', 'connections', 'meetings', 'deadlines'].includes(key) ? tr("Найти") : l('Выполнить', 'Run');
     inputs = {};
     fields.replaceChildren();
+    if (inline) {
+      inline.change(key);
+      if (!key) return;
+    }
     const hint = key.startsWith('mts-') ? l('МТС Бизнес API. Только чтение. Токен действует в этом окне, Studio его не сохраняет.',
       'Read-only MTS Business API. Studio does not store the token.') : hints[key];
     if (hint) fields.append(el('p', { class: 'muted small' }, hint));
@@ -180,6 +192,10 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
       l('Запрос будет отправлен в открытый каталог', 'Query will be sent to the public catalog') +
         ' · ' + (key === 'books' ? 'Gutendex' : 'Internet Archive')));
     for (const name of panels.get(key)) {
+      if (name === 'url' && inline) {
+        inputs.url = inline.url;
+        continue;
+      }
       const input = inputs[name] = control(name);
       const label = name === 'start' && key === 'rates' ? l('На дату', 'As of')
         : name === 'text' && key === 'fill' ? l('Черновик протокола', 'Minutes draft') : labels[name] || name.toUpperCase();
@@ -383,11 +399,22 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
   }
 
   run.onclick = async () => {
+    if (run.disabled || !selector.value) return;
+    if (inline) {
+      controller = new AbortController();
+      signal = controller.signal;
+      stop.hidden = false;
+    }
     clear();
     run.disabled = selector.disabled = true;
     status.textContent = l('Обработка…', 'Working…');
     try { await process(selector.value); status.textContent = ''; }
-    catch (e) { status.textContent = words(e); }
-    finally { run.disabled = selector.disabled = false; }
+    catch (e) { status.textContent = signal.aborted ? tr("Остановлено") : words(e); }
+    finally { run.disabled = selector.disabled = false; stop.hidden = true; inline?.done(); }
   };
+  if (inline) return { selector, submit: () => run.click(), select(key, file) {
+    selector.value = inline.keys.includes(key) ? key : '';
+    selector.onchange();
+    if (file) prefill(inputs, [file]);
+  } };
 }

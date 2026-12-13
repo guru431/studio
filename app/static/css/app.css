@@ -540,14 +540,13 @@ button[data-mcp-state]:not(.pick-trigger)::after, .pick-trigger[data-mcp-state]:
   .group-head-actions { justify-content: flex-start; min-width: 0; }
   [data-selecting] .group-head-actions { flex-wrap: wrap; }
   .group-head-actions .select-count { white-space: normal; }
-  .head.media-tabs { grid-template-areas: "tabs ."; grid-template-rows: auto; }
   @media (max-width: 520px) {
     .recognition-head .btn-sm { width: var(--h-icon); min-height: var(--fixed-icon-step); padding-inline: 0; }
-    .recognition-head .btn-sm > span, .media-tabs .section-tabs > a > span { display: none; }
+    .recognition-head .btn-sm > span, .media-tabs .section-tabs > a > .ico { display: none; }
     .recognition-head #pdf-tools-link > .ico { display: block; }
-    .media-tabs .section-tabs > a { padding-inline: 0; }
+    .media-tabs .section-tabs > a { padding-inline: 0; flex: 1 1 auto; min-width: 44px; white-space: nowrap; }
   }
-  @media (max-width: 360px) { .head.group-head { padding-left: var(--space-2); } }
+  @media (max-width: 360px) { .head.group-head { padding-inline: var(--space-2); } }
 }
 
 /* ---- элементы управления ------------------------------------------------------- */

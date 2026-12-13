@@ -5,7 +5,7 @@ import platform
 import sys
 from pathlib import Path
 
-from media_spool import OUTPUT_MAX
+from media_spool import LIBRARY_MAX, OUTPUT_MAX
 
 READ_FILE = 1 << 2
 READ = (1 << 0) | READ_FILE | (1 << 3)  # execute, read file, read directory
@@ -80,7 +80,8 @@ if __name__ == "__main__":
 
     try:
         restrict(Path(work), media_tools=media_tools, office=office)
-        resource.setrlimit(resource.RLIMIT_FSIZE, (OUTPUT_MAX, OUTPUT_MAX))
+        limit = LIBRARY_MAX if media_tools else OUTPUT_MAX
+        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
         os.execv(command[0], command)
     except OSError:
         sys.exit(125)

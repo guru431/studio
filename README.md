@@ -104,6 +104,7 @@ The server runs on infrastructure you control. Connect local models through the 
 ### Media
 
 - Queue video and playlist downloads with quality, format, audio and subtitle options.
+- Track each file, including separate audio, video and muxing progress. Downloads and edited files share 50 GiB per account in **My files → Media**. Select files to edit, move, download or delete them together.
 - Process files or folders in the **Editor** with batch conversion, audio extraction, merging, frame export, trimming and speed changes. Follow progress, cancel jobs and download results individually or as ZIP.
 - Members of the **Яндекс диск** access group can upload files and folder trees to their own Yandex Disk and create or rename destination folders. Account settings accept a Yandex username and a WebDAV app password.
 
