@@ -2,8 +2,7 @@
 историей до него. Переносятся выбранные варианты ответов (`messages.unchosen` = 0) и их вложения — новыми строками
 `attachments` со ссылками на те же файлы (`media_id`): файл держит любая из строк (`media.referenced`), удаление
 одного диалога его не уносит. Документы знаний больших вложений ветке не копируются — ход заводит их сам
-(`knowledge.adopt`). Вложения самого сообщения-точки не переносятся; его текст (без текста навыка) уходит странице
-для поля ввода.
+(`knowledge.adopt`). Текст самого сообщения (без текста навыка) и отдельные копии его вложений уходят в поле ввода.
 
 Ветка — диалог-наследник `new_dialog`: подключение, модель, роль, MCP, базы знаний и отметка защищённого источника
 (`chats.protected_used`) — как у исходного. Пересказ переносится, если его граница лежит в скопированной истории.
@@ -40,6 +39,50 @@ class ForkIn(BaseModel):
     message_id: str = Field(min_length=1, max_length=64)
 
 
+class CopyIn(ForkIn):
+    attachment_ids: list[str] = Field(min_length=1, max_length=chat.ATTACH_MAX)
+
+
+def _draft_attachments(uid: int, message_id: str, expected: list[str] | None = None) -> list:
+    """Копии для поля ввода в транзакции вызывающего. Срок уборки начинается с момента копирования."""
+    rows = state.DB.execute("SELECT * FROM attachments WHERE user_id = ? AND message_id = ? ORDER BY created, rowid",
+                            (uid, message_id)).fetchall()
+    if expected is not None and expected != [a["id"] for a in rows]:
+        raise HTTPException(409, {"code": "edit_stale", "message": "диалог изменился — откройте сообщение заново"})
+    unread = [a["id"] for a in rows if a["kind"] == "document" and a["text"] is None]
+    if unread and ocr.pending(uid, unread):
+        raise HTTPException(409, {"code": "not_ready", "message": chat.NOT_READY})
+    draft = []
+    now = clock.NOW()
+    for row in rows:
+        item = {**row, "id": uuid.uuid4().hex, "created": now}
+        state.DB.execute(
+            f"INSERT INTO attachments(id, user_id, {', '.join(ATTACHMENT_COLUMNS)})"
+            f" VALUES (?, ?, {', '.join('?' * len(ATTACHMENT_COLUMNS))})",
+            (item["id"], uid, *(item[c] for c in ATTACHMENT_COLUMNS)))
+        draft.append(chat._attachment_out(item))
+    return draft
+
+
+@router.post("/chats/{chat_id}/copy-attachments", status_code=201)
+async def copy_attachments(chat_id: str, body: CopyIn, request: Request):
+    """Вставка скопированного запроса. Для каждой вставки нужны свои ещё не отправленные вложения."""
+    uid = request.state.user.id
+    chat._chat_row(uid, chat_id)
+    target = chat._user_turn(chat_id, body.message_id)
+    if target["unchosen"]:
+        raise chat._gone("такого сообщения нет")
+    operations.check(uid)
+    state.DB.execute("BEGIN")
+    try:
+        attachments = _draft_attachments(uid, target["id"], body.attachment_ids)
+        state.DB.execute("COMMIT")
+    except BaseException:
+        state.DB.execute("ROLLBACK")
+        raise
+    return {"attachments": attachments}
+
+
 def new_dialog(uid: int, row, *, title: "str | None" = None) -> str:
     """Диалог-наследник `row` (строка `chats` учётки `uid`) без сообщений; итог — его id. Наследует подключение,
     модель, роль, рассуждение, параметры ответа, MCP (набор, выключенные серверы и инструменты), отметку защищённого источника, базы
@@ -73,7 +116,7 @@ def _through_cleaner(uid: int, conn_id: "int | None") -> bool:
 
 @router.post("/chats/{chat_id}/fork", status_code=201)
 async def fork(chat_id: str, body: ForkIn, request: Request):
-    """Ветка от своего сообщения `message_id`: 201 `{chat_id, text}`. Нет диалога или своего выбранного сообщения —
+    """Ветка от своего сообщения `message_id`: 201 `{chat_id, text, attachments}`. Нет диалога или своего выбранного сообщения —
     404 `gone`; диалог через Cleaner — 409 `cleaner`; документ истории до точки ещё распознаётся — 409 `not_ready`."""
     uid = request.state.user.id
     row = chat._chat_row(uid, chat_id)
@@ -92,6 +135,7 @@ async def fork(chat_id: str, body: ForkIn, request: Request):
     # дальше без await: строки ветки — одной транзакцией
     state.DB.execute("BEGIN")
     try:
+        draft = _draft_attachments(uid, target["id"])
         new = new_dialog(uid, row)
         rows = state.DB.execute(
             f"SELECT id, generation_origin, {', '.join(MESSAGE_COLUMNS)} FROM messages WHERE chat_id = ? AND unchosen = 0"
@@ -139,4 +183,4 @@ async def fork(chat_id: str, body: ForkIn, request: Request):
         state.DB.execute("ROLLBACK")
         raise
     log.info("чат %s: ветка %s, сообщений %d", chat_id[:8], new[:8], len(rows))
-    return {"chat_id": new, "text": chat_skills.human(target)}   # в поле — только уточнение, без навыка
+    return {"chat_id": new, "text": chat_skills.human(target), "attachments": draft}

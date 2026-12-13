@@ -341,6 +341,7 @@ class CleanerRule(BaseModel):
 class EditTurnIn(BaseModel):
     id: str = Field(min_length=1, max_length=64)
     last_id: str = Field(min_length=1, max_length=64)
+    remove_attachment_ids: list[str] = Field(default_factory=list, max_length=ATTACH_MAX)
 
 
 class TurnIn(BaseModel):
@@ -3529,6 +3530,23 @@ def _edit_target(chat_id: str, body: TurnIn):
     return target
 
 
+def _edit_files(edit: EditTurnIn, history: dict) -> list:
+    original = history.get(edit.id, [])
+    removed = set(edit.remove_attachment_ids)
+    if not removed.issubset(a["id"] for a in original):
+        raise HTTPException(409, {"code": "edit_stale", "message": "диалог изменился — откройте сообщение заново"})
+    return [a for a in original if a["id"] not in removed]
+
+
+def _trim_edit(chat_id: str, target, edit: EditTurnIn) -> None:
+    """Только внутри транзакции хода. Отказ оставляет исходные вложения и ответы на месте."""
+    _touch_summary(chat_id, target["created"], target["rowid"])
+    state.DB.execute("DELETE FROM messages WHERE chat_id = ? AND (created, rowid) > (?, ?)",
+                     (chat_id, target["created"], target["rowid"]))
+    state.DB.executemany("DELETE FROM attachments WHERE message_id = ? AND id = ?",
+                         [(edit.id, aid) for aid in edit.remove_attachment_ids])
+
+
 @router.delete("/chats/{chat_id}/turns/{user_message_id}", status_code=204)
 async def delete_turn(chat_id: str, user_message_id: str, request: Request):
     uid = request.state.user.id
@@ -3574,14 +3592,15 @@ def _known_links(chat_id: str) -> dict[str, str]:
     return known
 
 
-def _pending_scans(user_id: int, chat_id: str, atts: list, target=None) -> list[str]:
+def _pending_scans(user_id: int, chat_id: str, atts: list, target=None, edit: EditTurnIn | None = None) -> list[str]:
     """Идущие сканы вложений хода и истории диалога (повтор сразу после «Остановить», пока документ
     отменяется): модели вложение уходит только готовым."""
     earlier = " AND (m.created, m.rowid) <= (?, ?)" if target is not None else ""
     args = (chat_id, target["created"], target["rowid"]) if target is not None else (chat_id,)
+    removed = edit.remove_attachment_ids if edit else ()
     ids = [a["id"] for a in atts if a["kind"] == "document"] + [r["id"] for r in state.DB.execute(
         "SELECT a.id FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ?"
-        " AND a.kind = 'document'" + earlier, args)]
+        " AND a.kind = 'document'" + earlier, args) if r["id"] not in removed]
     return ocr.pending(user_id, ids)
 
 
@@ -3689,7 +3708,7 @@ def _title(text: str) -> str | None:
 
 def _cleaner_messages(uid, chat_id, body, atts, model, conn):
     edit = _edit_target(chat_id, body)
-    if _pending_scans(uid, chat_id, atts, edit):
+    if _pending_scans(uid, chat_id, atts, edit, body.edit):
         raise HTTPException(409, {"code": "not_ready", "message": NOT_READY})
     if any(a["kind"] == "document" and a["text"] is None for a in atts):
         raise cleaner.refused("Документ ещё не распознан")
@@ -3702,7 +3721,7 @@ def _cleaner_messages(uid, chat_id, body, atts, model, conn):
     messages = compose(chat_id, last["id"], model, limit) if last else []
     text, _ = chat_skills.apply(uid, body, edit)     # с текстом навыка — как его запишет ход
     if edit is not None:
-        kept = _attachments(chat_id).get(edit["id"], [])
+        kept = _edit_files(body.edit, _attachments(chat_id))
         messages = compose(chat_id, edit["id"], model, limit, replacement=(text, [*kept, *atts]))
     elif not body.regenerate:
         content = _content(text, atts)
@@ -3728,7 +3747,7 @@ async def cleaner_preview(chat_id: str, body: TurnIn, request: Request):
         raise mcp_client.refused("MCP доступен для моделей через сервер, кроме Cleaner")
     atts = [] if body.regenerate else _free_attachments(uid, body.attachment_ids)
     edit = _edit_target(chat_id, body)
-    saved = _attachments(chat_id).get(edit["id"], []) if edit is not None else []
+    saved = _edit_files(body.edit, _attachments(chat_id)) if edit is not None else []
     if (not body.regenerate and not body.text.strip() and not atts and not saved
             and body.skill_id is None and not body.skill_keep):      # один навык без текста — не пусто
         raise cleaner.refused("Пустое сообщение", 422)
@@ -3786,6 +3805,8 @@ def _turn_fingerprint(body: TurnIn) -> str:
     fields = [body.text, body.attachment_ids, body.regenerate]
     if body.edit is not None:
         fields += [body.edit.id, body.edit.last_id]
+        if body.edit.remove_attachment_ids:
+            fields.append(body.edit.remove_attachment_ids)
     if body.skill_id is not None or body.skill_keep:    # только тогда: отпечатки прежних отправок не меняются
         fields.append([body.skill_id, body.skill_keep])
     raw = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
@@ -4103,6 +4124,9 @@ async def create_mcp_turn(uid, row, body, request):
         return {"replayed": True, **receipt}
     _busy(chat_id)
     history = _attachments(chat_id)
+    edit = _edit_target(chat_id, body)
+    if edit is not None:
+        history[edit["id"]] = _edit_files(body.edit, history)
     _check_mcp_history(model_tool, history)
     endpoint = _mcp_chat_endpoint(item)
     controls = mcp_sections.chat_controls(model_tool)
@@ -4110,7 +4134,6 @@ async def create_mcp_turn(uid, row, body, request):
     mcp_ok = controls["mcp_ok"]
     mcp_ids = mcp_sources.dialog_servers(uid, row, None) if mcp_ok else []
     kinds = web.tools_for(None, mcp_model=True) if mcp_ok and row["web"] and not protected else []
-    edit = _edit_target(chat_id, body)
     atts = [] if body.regenerate else _free_attachments(uid, body.attachment_ids)
     saved = history.get(edit["id"], []) if edit is not None else []
     if (not body.regenerate and not body.text.strip() and not atts and not saved
@@ -4124,7 +4147,7 @@ async def create_mcp_turn(uid, row, body, request):
                         " AND m.via = 'server' AND m.status = 'streaming'", (uid,)).fetchone()[0] >= USER_STREAMS:
         raise HTTPException(429, {"code": "streams", "message": "Дождитесь завершения ответов в других диалогах"})
     operations.check(uid)
-    scans = _pending_scans(uid, chat_id, atts, edit) if atts or history else []
+    scans = _pending_scans(uid, chat_id, atts, edit, body.edit) if atts or history else []
     now, answer_id = clock.NOW(), uuid.uuid4().hex
     state.DB.execute("BEGIN")
     try:
@@ -4134,9 +4157,7 @@ async def create_mcp_turn(uid, row, body, request):
             user_mid = _new_variant(chat_id)
         elif edit is not None:
             user_mid = edit["id"]
-            _touch_summary(chat_id, edit["created"], edit["rowid"])
-            state.DB.execute("DELETE FROM messages WHERE chat_id = ? AND (created, rowid) > (?, ?)",
-                             (chat_id, edit["created"], edit["rowid"]))
+            _trim_edit(chat_id, edit, body.edit)
             state.DB.execute("UPDATE messages SET content = ?, skill = ?, via = 'server', model = ? WHERE id = ?",
                              (content, mark, model, user_mid))
         else:
@@ -4212,7 +4233,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
     _admit(uid, conn, model, row["mcp_ids"])          # те же допуски у «Сжать сейчас» — до записи хода
     edit = _edit_target(chat_id, body)
     atts = [] if body.regenerate else _free_attachments(uid, body.attachment_ids)
-    saved = _attachments(chat_id).get(edit["id"], []) if edit is not None else []
+    saved = _edit_files(body.edit, _attachments(chat_id)) if edit is not None else []
     if (not body.regenerate and not body.text.strip() and not atts and not saved
             and body.skill_id is None and not body.skill_keep):      # один навык без текста — не пусто
         raise HTTPException(422, {"code": "empty", "message": "пустое сообщение"})
@@ -4251,7 +4272,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
             limit = model_options.get(conn, "chat", model).get("context_window")
     via = "server" if conn.proxied else "browser"
     # скан ещё распознаётся: ход через сервер подождёт его в StreamTask, прямой — ждёт страница
-    scans = _pending_scans(uid, chat_id, atts, edit)
+    scans = _pending_scans(uid, chat_id, atts, edit, body.edit)
     if scans and via == "browser":
         raise HTTPException(409, {"code": "not_ready", "message": NOT_READY})
     free = _consent_free(conn, model)
@@ -4296,9 +4317,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
                                  (user_mid, chat_id, content, mark, via, model, now))
             else:
                 user_mid = edit["id"]
-                _touch_summary(chat_id, edit["created"], edit["rowid"])
-                state.DB.execute("DELETE FROM messages WHERE chat_id = ? AND (created, rowid) > (?, ?)",
-                                 (chat_id, edit["created"], edit["rowid"]))
+                _trim_edit(chat_id, edit, body.edit)
                 state.DB.execute("UPDATE messages SET content = ?, skill = ?, via = ?, model = ? WHERE id = ?",
                                  (content, mark, via, model, user_mid))
             for a in atts:

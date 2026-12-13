@@ -10498,8 +10498,9 @@ def test_code_reopened_chat_shows_history_and_more(browser, live):
                  "steps": [], "time": T0 + i} for i in range(250)]
     machine = code_free_machine({CODE_CHAT_A: code_session("Длинный", messages=messages),
                                  CODE_CHAT_B: code_session("Короткий")})
+    machine.passive_requests = True   # счётчик источников отдельно читает те же страницы в фоне
     aid, sb = code_online(live, login, machine)
-    first = "document.querySelector('#code-feed .code-msg').textContent.trim()"
+    first = "document.querySelector('#code-feed .code-msg .code-user-text').textContent.trim()"
     count = "document.querySelectorAll('#code-feed .code-msg').length"
     remaining = []
     for expected in (72, 102, 132, 162, 192, 222, 250):
@@ -10531,7 +10532,7 @@ def test_code_reopened_chat_shows_history_and_more(browser, live):
     assert v["composer"] is True and v["fits"] is True
     assert v["restored"] is True
     assert (v["first2"], v["shown2"], v["first3"], v["shown3"]) == ("сообщение 208", True, "сообщение 0", False)
-    assert [q["before"] for q in code_requests(machine, "history") if q["chat"] == CODE_CHAT_A] == [
+    assert [q["before"] for q in code_requests(machine, "history") if q["chat"] == CODE_CHAT_A and not q.get("passive")] == [
         None, None, 238, 208, 178, 148, 118, 88, 58, 28]
     assert not known_refusals(problems(r), 409), problems(r)
 

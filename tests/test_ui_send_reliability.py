@@ -171,7 +171,8 @@ def add_cloud(page, live):
                   [live.cloud.base_url, live.cloud.TOKEN])
     page.goto(live.url + "/#/chat?new=1")
     page.reload()
-    page.locator("#model-chip").click()
+    # Меню строится при открытии. Дождаться подключения из /api/sections.
+    page.locator('#model-chip[title]:not([title=""])').click()
     page.locator('.model-option[data-model="cloud-chat"]').click()
     pw.expect(page.locator("#model-chip")).to_contain_text("cloud-chat")
 
@@ -400,9 +401,9 @@ def test_enter_breaks_the_line_on_touch_screens_and_sends_on_desktop(engine, liv
                 pw.expect(field).to_have_value("первая\nвторая")
                 pw.expect(page.locator("#messages .msg")).to_have_count(0)
                 page.locator("#send").click()
-                pw.expect(page.locator("#messages .msg.user")).to_have_text("первая\nвторая")
+                pw.expect(page.locator("#messages .msg.user > .bubble")).to_have_text("первая\nвторая")
             else:
-                pw.expect(page.locator("#messages .msg.user")).to_have_text("первая")
+                pw.expect(page.locator("#messages .msg.user > .bubble")).to_have_text("первая")
                 pw.expect(field).to_have_value("")
 
             machine.script = [DONE]

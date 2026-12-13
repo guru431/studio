@@ -43,7 +43,9 @@ import { picker as choice } from './picker.js';
 import { enterSends, fieldBox, fitText } from './field.js';
 import { renderMarkdown, renderMarkdownInto, renderNodesInto } from './markdown.js';
 import { readSSE } from './sse.js';
-import { copyMessageButton, el, focusDesktop, words } from './ui.js';
+import { button, el, focusDesktop, words } from './ui.js';
+import { requestCopyButton, requestPaste } from './request-clipboard.js';
+import { historyPrompt, promptFiles, readAttachment, rememberPrompt } from './code-prompts.js';
 import { usageView } from './code-usage.js';
 import { turnMetrics } from './turn-metrics.js';
 import { contextView } from './code-context.js';
@@ -695,39 +697,39 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     acted = Date.now();
   }
 
-  async function addImages(files) {
-    if (!files.length || sending || adding) return;
+  function validateFiles(kept, files) {
     if (!agent?.images && !agent?.attachments) {
-      showStatus(tr("Обновите мост на компьютере для отправки изображений"));
-      return;
+      throw new Error(tr("Обновите мост на компьютере для отправки изображений"));
     }
+    const refusal = countRefusal(kept, files, attachCounts(agent));
+    if (refusal) throw new Error(refusal);
+    if (!agent?.attachments && files.some(f => !IMAGE_TYPES.has(f.mime || f.type))) {
+      throw new Error(tr("Обновите мост на компьютере для отправки файлов любого типа"));
+    }
+    const limits = attachLimits(agent);
+    if (files.some(f => f.size > limits.file * MIB)) throw new Error(tr("Размер файла — до {0} МиБ", limits.file));
+    if ([...kept, ...files].reduce((sum, f) => sum + f.size, 0) > limits.total * MIB) {
+      throw new Error(tr("Общий размер вложений — до {0} МиБ", limits.total));
+    }
+  }
+
+  async function addImages(files, source = null, insert = null) {
+    if ((!source && !files.length) || sending || adding) return;
     adding = true;
-    send.disabled = true;
+    updateControls();
     attach.disabled = true;
     showStatus('');
     try {
-      const refusal = countRefusal(images, files, attachCounts(agent));
-      if (refusal) throw new Error(refusal);
-      if (!agent?.attachments && files.some((f) => !IMAGE_TYPES.has(f.type))) {
-        throw new Error(tr("Обновите мост на компьютере для отправки файлов любого типа"));
-      }
-      const limits = attachLimits(agent);
-      if (files.some((f) => f.size > limits.file * MIB)) throw new Error(tr("Размер файла — до {0} МиБ", limits.file));
-      if ([...images, ...files].reduce((sum, f) => sum + f.size, 0) > limits.total * MIB) {
-        throw new Error(tr("Общий размер вложений — до {0} МиБ", limits.total));
-      }
-      const selected = await Promise.all(files.map((file) => new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve({ mime: file.type || 'application/octet-stream', data: String(reader.result).split(',')[1] || '',
-          name: file.name || tr("Вложение"), size: file.size });
-        reader.onerror = () => reject(new Error(tr("Не получилось прочитать изображение")));
-        reader.readAsDataURL(file);
-      })));
+      if (!source) validateFiles(images, files);
+      const selected = source ? await promptFiles(source, api, added => validateFiles(images, added))
+        : await Promise.all(files.map(file => readAttachment(file)));
+      if (insert && (!alive || !insert())) return;
       // Даже после ухода к PIN черновик остаётся у своего чата.
       images = [...images, ...selected];
       keepImages();
     } catch (err) {
-      if (alive) showStatus(words(err));
+      if (alive && err.code === 'closed') closed();
+      else if (alive) showStatus(words(err));
     } finally {
       adding = false;
       updateControls();
@@ -740,7 +742,27 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     addImages([...picker.files]);
     picker.value = '';
   });
-  if (!readonly) fileDrop(form, addImages, host, () => alive && !attach.disabled);
+  if (!readonly) {
+    fileDrop(form, addImages, host, () => alive && !attach.disabled);
+    requestPaste(text, 'code', (source, insert) => addImages([], source, insert));
+  }
+
+  function editPrompt(value, source) {
+    if (running || sending || adding || readonly) return;
+    const insert = () => {
+      if (text.value || images.length || skills.selected() || quote.value() || running) {
+        showStatus(tr("Сначала освободите поле сообщения"), false);
+        return false;
+      }
+      text.value = value;
+      text.dispatchEvent(new Event('input', { bubbles: true }));
+      showStatus(tr("Изменённое задание уйдёт новым сообщением"), false);
+      text.focus();
+      return true;
+    };
+    if (source.images?.length) addImages([], source, insert);
+    else insert();
+  }
 
   /* ---- лента -------------------------------------------------------------------- */
 
@@ -974,21 +996,29 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         const notice = taskNotice(m.text);
         if (notice) return notice;
       }
-      const branch = forkBeforeMessage && m.forkable !== false && typeof m.id === 'string'
-        ? el('button', { type: 'button', class: 'btn btn-sm code-fork', disabled: running,
-          title: tr("Создать ветку до этого сообщения. Текст задания будет скопирован; вложения прикрепите заново.") }, tr("Продолжить иначе")) : null;
-      branch?.addEventListener('click', () => forkAt(m.id));
       const skill = skills.label(m.text);     // начато текстом навыка, отправленного отсюда: «Навык: имя» и уточнение
       const text = typeof m.text === 'string' ? m.text : '';
-      const copy = text.trim() ? text : m.images?.map((image) => image.name).filter(Boolean).join('\n');
+      const source = { images: Array.isArray(m.images) ? m.images : [], id: m.id,
+        url: agent?.history_images ? endpoint('/image') : null };
+      const png = source.images.find(i => i.mime === 'image/png' && i.data);
+      const copy = requestCopyButton('code', text, source.images, source, png ?
+        () => new Blob([Uint8Array.from(atob(png.data), c => c.charCodeAt(0))], { type: 'image/png' }) : null);
+      const edit = !readonly && (text || source.images.length)
+        ? button(tr("Изменить"), { class: 'btn btn-sm msg-edit', disabled: running || sending,
+          title: tr("Вернуть текст и вложения в поле. Изменённое задание уйдёт новым сообщением.") },
+        () => editPrompt(text, source)) : null;
+      const branch = !readonly && forkBeforeMessage && m.forkable !== false && (m.live || typeof m.id === 'string')
+        ? button(tr("Продолжить иначе"), { class: 'btn btn-sm code-fork', disabled: running || sending,
+          title: tr("Открыть ветку до этого сообщения и перенести текст и вложения в поле ввода") }, () => forkAt(m, source)) : null;
       return el('div', { class: 'code-msg user' },
       ...(skill ? [el('span', { class: 'code-user-skill' }, tr("Навык: {0}", skill.name))] : []),
-      ...(Array.isArray(m.images) ? m.images : []).map((i) => IMAGE_TYPES.has(i.mime)
+      ...source.images.map((i) => IMAGE_TYPES.has(i.mime)
         ? el('img', { class: 'code-sent-image', src: `data:${i.mime};base64,${i.data}`, alt: i.name })
         : agent?.history_images && typeof m.id === 'string' && Number.isInteger(i.index) && i.index >= 0
           ? pictures.node(m.id, i) : el('span', { class: 'code-sent-file' }, i.name)),
+      m.missing?.length ? el('span', { class: 'code-sent-file' }, tr("Приложите исходные файлы заново"), ': ', m.missing.join(', ')) : null,
       el('span', { class: 'code-user-text' }, skill ? skill.rest : text),
-      el('div', { class: 'msg-actions code-msg-actions' }, copy ? copyMessageButton(copy) : null, branch));
+      el('div', { class: 'msg-actions code-msg-actions' }, copy, edit, branch));
     }
     const body = el('div', { class: 'code-steps code-timeline' });
     const progress = progressView({ onChanges: paintChangedFiles,
@@ -1003,9 +1033,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     return node;
   }
 
-  function messages(items) {
-    return (Array.isArray(items) ? items : []).filter((m) => m && (m.role === 'user' || m.role === 'assistant'))
-      .map(messageNode);
+  function messages({ items, start }) {
+    return (Array.isArray(items) ? items : []).flatMap((m, n) => m && (m.role === 'user' || m.role === 'assistant')
+      ? [messageNode(historyPrompt(historyKey, start + n, m))] : []);
   }
 
   /** Ответ идущего хода — в конце ленты (первое событие хода его заводит). */
@@ -1053,7 +1083,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     deliveryPick.hidden = !running || !agent?.queue_edit || queueOnly;
     delivery.disabled = foreign || sending;
     queue.ownership(foreign || external);
-    for (const button of host.querySelectorAll('.code-fork')) button.disabled = running || sending || resolving || historyLoading || !settingsReady;
+    for (const button of host.querySelectorAll('.code-fork, .msg-edit')) {
+      button.disabled = running || sending || adding || resolving || historyLoading || !settingsReady;
+    }
     paintQuickActions();
     model.disabled = effort.disabled = access.disabled = resolving || historyLoading || running;
     access.disabled ||= accessFixed;
@@ -1113,6 +1145,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     if (!pending) return;
     historyEmpty = false;
     if (pending.quick) { pendingInputs.delete(draftKey); return; }
+    rememberPrompt(historyKey, pending.beforeTotal, pending.value, pending.images);
     if (sendIds.get(draftKey)?.value === pending.value) sendIds.delete(draftKey);
     if (drafts.get(draftKey) === pending.typed) drafts.delete(draftKey);
     pendingInputs.delete(draftKey);
@@ -1183,14 +1216,30 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     nav.paint();
   }
 
-  async function forkAt(messageId) {
-    if (running || sending) return;
+  async function forkAt(message, source) {
+    if (running || sending || adding || readonly) return;
     sending = true;
     updateControls();
     try {
+      let messageId = message?.id || null;
+      if (message?.live) {
+        // Идентификатора CLI в потоке нет. Сверяем позицию до отправки, в том числе у одинаковых запросов.
+        const page = await api('GET', historyEndpoint(message.position + 1));
+        if (!alive) return;
+        const item = page.items[message.position - page.start];
+        if (item?.role !== 'user' || !item.id || item.forkable === false ||
+            historyPrompt(historyKey, message.position, item).text !== message.text) {
+          throw new Error(tr("Не удалось найти это задание в истории. Нажмите «Изменить», чтобы вернуть его в поле."));
+        }
+        messageId = item.id;
+      }
+      const files = source ? await promptFiles(source, api, added => validateFiles([], added)) : [];
+      if (!alive) return;
       const data = await api('POST', endpoint('/fork'), { message_id: messageId });
       if (!alive) return;
-      if (data.draft) drafts.set(`${aid}/${data.chat}`, data.draft);
+      const draft = message?.text ?? data.draft;
+      if (draft) drafts.set(`${aid}/${data.chat}`, draft);
+      if (files.length) imageDrafts.set(`${aid}/${data.chat}`, files);
       forked?.(data);
     } catch (err) {
       if (alive) {
@@ -1813,7 +1862,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   }
 
   function replaceHistory(page, serial) {
-    feed.replaceChildren(...messages(page.items));
+    feed.replaceChildren(...messages(page));
     renderedHistory = { serial, nodes: [...feed.children] };
     start = Number.isInteger(page.start) ? page.start : 0;
     more.hidden = start <= 0;
@@ -1886,6 +1935,11 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     // Ответ идущего хода остаётся в конце ленты до снимка live (возврат на экран): иначе его текст мигает.
     // Кончился, пока не смотрели, — live ответит idle, и он сам перечитает историю.
     const tail = turn && turn.node === feed.lastElementChild ? turn.node : null;
+    const pending = pendingInputs.get(draftKey);
+    const submitted = pending && page.items?.[pending.beforeTotal - page.start];
+    if (submitted?.role === 'user' && historyPrompt(historyKey, pending.beforeTotal, submitted).text === pending.value) {
+      acknowledgeInput();   // вернуть вложения из памяти до отрисовки истории
+    }
     const offset = renderedHistory ? feed.children.length - (tail ? 1 : 0) - renderedHistory.nodes.length : -1;
     const unchanged = renderedHistory?.serial === serial && offset >= 0 && (offset === 0 || start < page.start)
       && renderedHistory.nodes.every((node, index) => feed.children[offset + index] === node);
@@ -1898,9 +1952,6 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     historyEmpty = page.total === 0 && !unreadable;
     paintQuickActions();
     if (!tail) followups.clear();
-    const pending = pendingInputs.get(draftKey);
-    const lastUser = page.items?.findLast((m) => m.role === 'user');
-    if (pending && page.total > pending.beforeTotal && lastUser?.text === pending.value) acknowledgeInput();
     if (!tail) turn = null;
     if (thenLive) {
       if (settings) await settings;
@@ -2101,7 +2152,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     paintImages();
     send.disabled = true;
     showStatus('');
-    const mine = messageNode({ role: 'user', text: value, images: sentImages });
+    const prompt = { role: 'user', text: value, images: sentImages, live: true };
+    const mine = messageNode(prompt);
     pendingInputs.set(draftKey, { value, typed, lead: lead?.item || null, images: sentImages, mine, quick: !!quick });
     grow(() => feed.append(mine));
     if (!quick) { text.value = ''; skills.clear(); } // Действие Git и быстрое действие сохраняют текст и вложения черновика.
@@ -2113,6 +2165,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     try {
       // Старое сообщение с таким же текстом не подтверждает принятие нового задания.
       const before = await api('GET', endpoint(), undefined, { signal: own.signal });
+      prompt.position = before.total;
       const pending = pendingInputs.get(draftKey);
       if (pending) pending.beforeTotal = before.total;
       posted = true;
@@ -2187,7 +2240,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       if (!alive || revision !== historyRevision) return false;
       const anchor = feed.firstElementChild;
       const top = anchor?.getBoundingClientRect().top;
-      feed.prepend(...messages(page.items));
+      feed.prepend(...messages(page));
       await Promise.all([...pendingPaints]);
       if (!alive || revision !== historyRevision) return false;
       const oldStart = start;

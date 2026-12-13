@@ -3,12 +3,160 @@ import pytest
 
 from fake_bridge import pid
 from fakes import PNG_REAL
+from test_codex import CATALOG
 from test_ui_browser import (CODE_CHAT_A, add_gateway, add_translator, code_free_machine,
     code_online, code_session, live)
 from test_ui_design_tokens import cookie_for, engine, shell
 from test_ui_webkit import pw
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
+
+
+UPLOADS = [{'name': 'shot.png', 'mimeType': 'image/png', 'buffer': PNG_REAL},
+           {'name': 'notes.txt', 'mimeType': 'text/plain', 'buffer': b'notes for the model'}]
+
+
+def copy_and_paste(page, message, field, *, menu=False):
+    # ClipboardItem и paste настоящие, системный буфер компьютера тест не меняет.
+    page.evaluate("""() => {
+      Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {
+        write: async ([item]) => {
+          const transfer = new DataTransfer();
+          for (const type of ['text/plain', 'text/html']) transfer.setData(type, await (await item.getType(type)).text());
+          const png = await item.getType('image/png');
+          transfer.items.add(new File([png], 'screen.png', {type: png.type}));
+          window.transfer = transfer;
+        }
+      }});
+    }""")
+    if menu:
+        message.locator('.bubble').click(button='right')
+        page.locator('#msg-menu').get_by_text('Копировать', exact=True).click()
+    else:
+        message.locator('.msg-copy').click()
+    pw.expect(message.locator('.msg-copy')).to_have_text('Скопировано')
+    assert page.evaluate("window.transfer.files[0].size > 0 && window.transfer.files[0].type === 'image/png'")
+    assert 'notes.txt' in page.evaluate("window.transfer.getData('text/plain')")
+    field.evaluate("""el => {
+      el.focus();
+      el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: window.transfer, bubbles: true, cancelable: true}));
+    }""")
+
+
+@pytest.mark.parametrize('cli', ['claude', 'codex'])
+def test_stopped_agent_prompt_with_image_and_document(engine, live, cli):
+    login = f'stop-{cli}-{engine.browser_type.name}'
+    cookie = cookie_for(live, login)
+    machine = code_free_machine({CODE_CHAT_A: {**code_session('Задание'), 'engine': cli}})
+    if cli == 'codex':
+        machine.codex = CATALOG
+    machine.attachments = machine.chat_fork = machine.chat_control = True
+    aid, channel = code_online(live, login, machine)
+    try:
+        context, page = shell(engine, live, cookie, width=320, touch=True,
+                              route=f'#/code/{aid}/{pid("alpha")}/{CODE_CHAT_A}')
+        with context:
+            field = page.locator('#code-text')
+            files = page.locator('#code-images .code-image')
+            field.fill('Проверь')
+            page.locator('#code-image-input').set_input_files(UPLOADS)
+            pw.expect(files).to_have_count(2)
+            page.locator('#code-send').tap()
+            page.locator('#code-stop').tap()
+            pw.expect(page.locator('#code-stop')).to_be_hidden()
+            user = page.locator('#code-feed .code-msg.user').first
+            user.locator('.msg-edit').tap()
+            pw.expect(field).to_have_value('Проверь')
+            pw.expect(files).to_have_count(2)
+            field.fill('Исправь')
+            machine.script = [{'k': 'done', 'status': 'done'}]
+            page.locator('#code-send').tap()
+            pw.expect(files).to_have_count(0)
+            turns = [r for r in machine.requests if r['op'] == 'turn']
+            assert [r['text'] for r in turns] == ['Проверь', 'Исправь']
+            for key in ('images', 'attachments'):
+                assert turns[0][key] == turns[1][key]
+            copy_and_paste(page, user, field)
+            pw.expect(field).to_have_value('Проверь')
+            pw.expect(files).to_have_count(2)
+            # В истории моста исходное имя документа сопровождается уже недействующим временным путём.
+            history = machine.projects['alpha']['chats'][CODE_CHAT_A]['messages']
+            history[0]['text'] += ('\n\nAttached files are available on this computer until the task finishes. '
+                                   'Read the files you need at the given paths; the names below are file metadata.\n'
+                                   '[{"name":"notes.txt","mime":"text/plain","path":"tmp/file-1.txt"}]')
+            user.locator('.code-fork').tap()
+            page.locator(f'#code-chat[data-loaded="1"]:not([data-chat="{CODE_CHAT_A}"])').wait_for()
+            pw.expect(field).to_have_value('Проверь')
+            pw.expect(files).to_have_count(2)
+            assert page.locator('#code-feed .code-msg').count() == 0
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            page.evaluate("hash => location.hash = hash", f'#/code/{aid}/{pid("alpha")}/{CODE_CHAT_A}')
+            page.locator(f'#code-chat[data-loaded="1"][data-chat="{CODE_CHAT_A}"]').wait_for()
+            pw.expect(user.locator('.code-user-text')).to_have_text('Проверь')
+            pw.expect(user.locator('.code-sent-file')).to_have_text('notes.txt')
+    finally:
+        channel.stop()
+
+
+def test_project_stop_during_send_and_reuse_attachments(engine, live):
+    cookie = cookie_for(live, f'stop-chat-{engine.browser_type.name}')
+    context, page = shell(engine, live, cookie, route='#/photo')
+    with context:
+        page.evaluate(add_gateway()[2])
+        page.evaluate("""async () => {
+          const {api} = await import('/static/js/api.js');
+          const project = await api('POST', '/api/chat-projects', {name: 'Вложения'});
+          location.hash = '#/chat?p=' + project.id + '&new=1';
+        }""")
+        field = page.locator('#chat-input')
+        files = page.locator('#composer .att-chip')
+        field.fill('Проверь')
+        page.locator('#attach').set_input_files(UPLOADS)
+        pw.expect(files).to_have_count(2)
+        # Нажатие «Остановить» до получения сервером POST /turns.
+        page.evaluate("""() => {
+          const send = window.fetch;
+          window.fetch = async (url, opts) => {
+            if (String(url).endsWith('/turns')) {
+              window.fetch = send;
+              await new Promise(resolve => { window.releaseTurn = resolve; });
+            }
+            return send(url, opts);
+          };
+        }""")
+        live.gw.chat_hold = True
+        try:
+            page.locator('#send').click()
+            page.locator('#stop').click()
+            page.evaluate("window.releaseTurn()")
+            pw.expect(page.locator('#stop')).to_be_hidden(timeout=4000)
+            pw.expect(page.locator('.msg.assistant .msg-meta')).to_contain_text('остановлено')
+        finally:
+            live.gw.chat_hold = False
+        user = page.locator('#messages .msg.user')
+        user.locator('.msg-edit').click()
+        pw.expect(field).to_have_value('Проверь')
+        pw.expect(files).to_have_count(2)
+        files.last.locator('.att-remove').click()
+        page.locator('.chat-edit-cancel').click()
+        pw.expect(files).to_have_count(0)
+        copy_and_paste(page, user, field, menu=True)
+        pw.expect(field).to_have_value('Проверь')
+        pw.expect(files).to_have_count(2)
+        assert page.locator('#messages .msg.user .att').count() == 2
+        # У правки свои файлы. Удаляем один, отправляем, прежняя вставка остаётся в черновике.
+        user.locator('.msg-edit').click()
+        files.last.locator('.att-remove').click()
+        field.fill('Исправь')
+        page.locator('#send').click()
+        pw.expect(user.locator('.bubble')).to_have_text('Исправь')
+        pw.expect(user.locator('.att')).to_have_count(1)
+        pw.expect(page.locator('#send')).to_be_visible()
+        pw.expect(field).to_have_value('Проверь')
+        pw.expect(files).to_have_count(2)
+        parts = live.gw.chat_requests[-1]['messages'][-1]['content']
+        assert any(p.get('type') == 'image_url' for p in parts)
+        assert not any('notes for the model' in p.get('text', '') for p in parts)
 
 
 @pytest.mark.parametrize('width', [320, 393, 1280])

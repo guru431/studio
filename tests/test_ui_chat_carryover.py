@@ -690,24 +690,25 @@ def test_pasted_and_dropped_files_become_attachments(browser, live):
           if (!ev.defaultPrevented) document.execCommand('insertText', false, dt.getData('text/plain'));
           return [ev.defaultPrevented, field.value]; })()"""),
         ("eval", "count", "document.querySelectorAll('#composer .att-chip').length"),
-        # отправка — как со скрепкой; ветка от сообщения с вложениями: их нет в ветке — слова в #chat-error
+        # Ветка возвращает оба файла в поле. Проверяем и содержимое запроса после повторной отправки.
         ("click", "#composer .att-chip.bad .att-remove"), ("wait", "!document.querySelector('#composer .att-chip.bad')"),
         ("click", "#send"), ("wait", ANSWERED),
         ("eval", "sent", "[...document.querySelectorAll('#messages .msg.user .att')].map(a => a.textContent.includes('notes.txt')"
                          " || !!a.querySelector('img'))"),
         ("eval", "old", f"window.oldChat = {CHAT}"),
         ("click", "#messages .msg.user .msg-fork"),
-        ("wait", f"{CHAT} !== window.oldChat && {FIELD} === 'просто текст' && {ERROR}"),
-        ("eval", "forked", f"[{ERROR}, document.querySelectorAll('#messages .msg').length]")])
+        ("wait", f"{CHAT} !== window.oldChat && {FIELD} === 'просто текст' && {chips}.length === 2"),
+        ("eval", "forked", f"[{ERROR}, document.querySelectorAll('#messages .msg').length, {chips}]"),
+        ("click", "#send"), ("wait", ANSWERED)])
     assert not r.get("failed"), r
     v = r["values"]
     assert v["pasted"] is True and v["over"] is True and v["dropped"] is True
     assert v["chips"] == ["p.png", "notes.txt"]
     # слова — как у скрепки (test_ui_browser: «02:F11»), с заглавной буквы чипа
-    assert v["unfit"] == "Поддерживаются PDF, DOCX, текстовые файлы и код, фото PNG, JPEG, WebP"
+    assert v["unfit"] == "Поддерживаются PDF, DOCX, XLSX, PPTX, EPUB, FB2, EML, MSG, текстовые файлы и код, фото PNG, JPEG, WebP"
     assert v["text_paste"] == [False, "просто текст"] and v["count"] == 3
     assert v["sent"] == [True, True]
-    assert v["forked"] == ["Вложения сообщения в новый диалог не перенесены", 0]
+    assert v["forked"] == ["", 0, ["p.png", "notes.txt"]]
     sent = live.gw.chat_requests[-1]["messages"][-1]["content"]
     assert any(p.get("type") == "image_url" for p in sent) and any("line of notes.txt" in p.get("text", "") for p in sent)
     assert not problems(r), problems(r)

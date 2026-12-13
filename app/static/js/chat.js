@@ -115,6 +115,7 @@ import { chatDrafts } from './chat-drafts.js';
 import { messageNav } from './message-nav.js';
 import { QUEUE_MAX, chatQueue } from './chat-queue.js';
 import { fileDrop } from './chat-drop.js';
+import { requestCopyButton, requestPaste } from './request-clipboard.js';
 import { keep } from './feed.js';
 import { kick, openPanel as openJobs } from './jobs.js';
 import { renderMarkdown, renderMarkdownInto } from './markdown.js';
@@ -1243,10 +1244,29 @@ function build(view, ctx) {
     failed: (err) => { notice.textContent = words(err); } });
   const stopping = new Set();
   let queuing = null;          // { item, typed, back } — сообщение очереди уходит: его текст в поле на время submit
-  let forkNote = null;         // { id, text } — слова для #chat-error ветки после её загрузки
   let idleTimer = 0;
   // вставка и перетаскивание файлов в поле — тем же путём, что скрепка
   fileDrop(form, (files) => addFiles(files), main);
+  requestPaste(input, 'chat', async (source, insert) => {
+    if (sending || form.hidden) return;
+    if (!mcpAllowsAttachments()) { notice.textContent = MCP_TEXT_CHAT; return; }
+    if (atts.length + source.ids.length > ATTACH_MAX) {
+      notice.textContent = tr("не больше {0} вложений в сообщении", ATTACH_MAX);
+      return;
+    }
+    const mine = opened;
+    const edit = editing;
+    try {
+      const { attachments } = await api('POST', `/api/chats/${source.chat}/copy-attachments`,
+        { message_id: source.message.id, attachment_ids: source.ids });
+      if (!alive || opened !== mine || sending || edit !== editing || !insert()) return;
+      atts.push(...attachments.map(meta => ({ meta })));
+      dropWaiting();
+      paintAtts();
+    } catch (err) {
+      if (alive && mine === opened) notice.textContent = words(err);
+    }
+  });
   // «Новый диалог с итогом» у отказа по длине (chat-continue.js) — строкой под #chat-error
   const offer = continueOffer({ chatId: () => chatId, openWith, busy: summaryBusy,
     failed: (err) => { notice.textContent = words(err); } });
@@ -2026,6 +2046,11 @@ function build(view, ctx) {
     stopping.add(id);
     syncBusy();
     try {
+      // «Остановить» видно до принятия POST /turns. Раньше /stop мог прийти первым и не найти ход.
+      if (job?.posting) {
+        try { await job.posting; } catch { return; }  // отказ отправки обрабатывает turn()
+        if (jobs.get(id) !== job) return;
+      }
       if (clarification === null || job?.message.via === 'browser') job?.controller.abort();
       if (job?.message.via !== 'browser') {
         const query = clarification === null ? '' : `?message_id=${encodeURIComponent(message.id)}`;
@@ -2122,7 +2147,7 @@ function build(view, ctx) {
   /* ход унесёт расшифровку во внешний сервис без подтверждения: в этом ходе (новое вложение) или в
    * истории открытого диалога (`external` сервера — после смены модели, и для «Ответить заново») */
   function needsConsent(regenerate) {
-    const fresh = !regenerate && atts.some((a) => a.transcript);
+    const fresh = !regenerate && atts.some(isNewTranscript);
     if (chat) return !!chat.chat.external || (fresh && !chat.chat.transcript_consent_free);
     if (!fresh) return false;
     const { connection_id: id, model } = chosen();
@@ -2134,7 +2159,7 @@ function build(view, ctx) {
    * сервера; он не считает неотправленное вложение) или в этом ходе (новое вложение из расшифровки) */
   function needsWebConsent(regenerate) {
     if (!mcpCount() && !webOn()) return false;
-    const fresh = !regenerate && atts.some((a) => a.transcript);
+    const fresh = !regenerate && atts.some(isNewTranscript);
     return fresh || (!!chat && !!chat.chat.external_web);
   }
 
@@ -2148,8 +2173,12 @@ function build(view, ctx) {
     return null;
   }
 
+  function isNewTranscript(a) {
+    return !a.saved && (a.transcript || a.meta?.source?.transcript_id);
+  }
+
   function blocked() {
-    return needModel && !chatId && atts.some((a) => a.transcript);
+    return needModel && !chatId && atts.some(isNewTranscript);
   }
 
   function samplingSaving() {
@@ -2186,7 +2215,7 @@ function build(view, ctx) {
       button(tr("Убрать фото"), { class: 'btn-link passport-drop' }, () => {
         const gone = photoAtts();
         atts = atts.filter((a) => !gone.includes(a));
-        for (const a of gone) if (a.meta) api('DELETE', `/api/attachments/${a.meta.id}`).catch(() => {});
+        for (const a of gone) if (a.meta && !a.saved) api('DELETE', `/api/attachments/${a.meta.id}`).catch(() => {});
         dropWaiting();
         paintAtts();
         input.focus({ preventScroll: true });
@@ -2572,35 +2601,38 @@ function build(view, ctx) {
   function closeEdit() {
     if (!editing) return;
     input.value = editing.previous;
+    atts = editing.previousAtts;
     skills.restore(editing.previousSkill);         // чип, выбранный до «Изменить»
     editing = null;
     editNote.hidden = true;
     autosize();
-    ring.schedule();
+    paintAtts();
   }
 
   function editTurn(m) {
     if (sending || jobs.has(chatId) || remoteStream() || otherTab()) return;
     if (talking) talking();
     closeEdit();
-    editing = { message: m, last: chat.messages.at(-1).id, previous: input.value, previousSkill: skills.chosen() };
+    editing = { message: m, last: chat.messages.at(-1).id, previous: input.value, previousSkill: skills.chosen(),
+      previousAtts: atts };
+    atts = (m.attachments || []).map(meta => ({ meta, saved: true }));
     input.value = humanText(m);
     skills.keep(m.skill);                          // навык сообщения — чипом; крестик — правка без навыка
     autosize();
     editNote.hidden = false;
+    paintAtts();
     ring.hide();
     input.focus();
   }
 
-  /* «Продолжить иначе» (chat_fork.py): новый диалог с историей до сообщения `m`, его текст — в поле (openWith);
-     вложения самого сообщения ветка не получает — слова об этом в #chat-error, когда ветка откроется */
+  /* История до сообщения, само сообщение — черновиком с независимыми вложениями. */
   async function forkAt(m) {
     const id = chatId;
     try {
       const out = await api('POST', `/api/chats/${id}/fork`, { message_id: m.id });
       if (!alive) return;
       if (chatId !== id) { loadList(); return; }       // человек уже ушёл в другой диалог — ветка ждёт в списке
-      forkNote = (m.attachments || []).length ? { id: out.chat_id, text: tr("Вложения сообщения в новый диалог не перенесены") } : null;
+      if (out.attachments?.length) attachmentDrafts.set(out.chat_id, out.attachments.map(meta => ({ meta })));
       openWith(out.chat_id, out.text);
     } catch (err) {
       if (chatId === id) notice.textContent = words(err);
@@ -2700,13 +2732,16 @@ function build(view, ctx) {
       const { head, text } = skillMessage(m);      // навык — свёрнутым «Навык: имя», в пузыре — уточнение
       if (head) box.append(head);
       if (text) box.append(el('div', { class: 'bubble' }, text));
-      const copy = m.content || m.attachments?.map((item) => item.name).filter(Boolean).join('\n');
-      const actions = el('div', { class: 'msg-actions' }, copy ? copyMessageButton(copy) : null);
+      const photo = m.attachments?.find(a => a.kind === 'image');
+      const copy = requestCopyButton('chat', m.content, m.attachments,
+        { chat: chatId, message: m, ids: m.attachments?.map(a => a.id) },
+        photo ? () => api('GET', `/api/media/${encodeURIComponent(photo.media_id)}`).then(r => r.blob()) : null);
+      const actions = el('div', { class: 'msg-actions' }, copy);
       if (m.id) {
         actions.append(
           button(tr("Изменить"), { class: 'btn btn-sm msg-edit' }, () => editTurn(m)),
           button(tr("Продолжить иначе"), { class: 'btn btn-sm msg-fork',
-            title: tr("Новый диалог с историей до этого сообщения, его текст — в поле") }, () => forkAt(m)),
+            title: tr("Открыть ветку до этого сообщения и перенести текст и вложения в поле ввода") }, () => forkAt(m)),
           button(tr("Удалить ход"), { class: 'btn btn-sm msg-delete-turn' }, () => askDeleteTurn(m)));
         if (chat?.chat.cleaner && (m.content || (m.attachments || []).some((a) => a.kind === 'document'))) {
           actions.append(cleanerCopy(m));
@@ -3333,10 +3368,6 @@ function build(view, ctx) {
       return;
     }
     if (prefill?.id === id) prefill = null;
-    if (forkNote?.id === id) {                       // ветка от сообщения с вложениями
-      notice.textContent = forkNote.text;
-      forkNote = null;
-    }
     renderFeed();
     paintChip();
     syncBusy();
@@ -3363,7 +3394,7 @@ function build(view, ctx) {
         dropWaiting();
         paintAtts();
         // уже загружено, но не отправлено — и с сервера; отказ не важен: остаток уберёт уборка
-        if (a.meta) api('DELETE', `/api/attachments/${a.meta.id}`).catch(() => {});
+        if (a.meta && !a.saved) api('DELETE', `/api/attachments/${a.meta.id}`).catch(() => {});
       });
       let label = el('span', { class: 'att-name' }, name);
       if (a.transcript || a.scan) {                  // весь передаваемый текст — по нажатию
@@ -3471,14 +3502,13 @@ function build(view, ctx) {
     if (!regenerate && !queuing && !voiceWait) quote.fold();   // цитата — в начало поля (очередь и «Разговор» не трогаем)
     stopWaiting();                                 // ждали скан — ход идёт сейчас
     const text = input.value;
-    const retained = editing?.message.attachments?.length || 0;
-    if (sending || jobs.has(chatId) || (!regenerate && !text.trim() && !atts.length && !retained && !skills.chosen())) return;
+    if (sending || jobs.has(chatId) || (!regenerate && !text.trim() && !atts.length && !skills.chosen())) return;
     if (!regenerate && blocked()) return;
     if (!regenerate && atts.some((a) => a.unfit)) {   // слова — у чипа с выбора файла; диалог не создаётся
       notice.textContent = tr("Уберите неподходящие файлы");
       return;
     }
-    if (!regenerate && atts.length + retained > ATTACH_MAX) {
+    if (!regenerate && atts.length > ATTACH_MAX) {
       notice.textContent = tr("не больше {0} вложений в сообщении", ATTACH_MAX);
       return;
     }
@@ -3645,7 +3675,8 @@ function build(view, ctx) {
       throw new Error(MCP_TEXT_CHAT);
     }
     const edited = regenerate ? null : editing;
-    const sent = regenerate ? [] : atts.slice();
+    const sent = regenerate ? [] : atts.filter(a => !a.saved);
+    const retained = edited ? atts.filter(a => a.saved).map(a => a.meta) : [];
     const id = await ensureChat(made);
     if (!alive || made.view !== opened || chatId !== id) return;
     for (const a of sent) {
@@ -3653,6 +3684,10 @@ function build(view, ctx) {
     }
     if (!alive || chatId !== id || opened !== made.view) return;
     const edit = edited ? { id: edited.message.id, last_id: edited.last } : null;
+    if (edited) {
+      const removed = (edited.message.attachments || []).filter(a => !retained.includes(a)).map(a => a.id);
+      if (removed.length) edit.remove_attachment_ids = removed;
+    }
     const turnInput = regenerate ? { regenerate: true } : { text, attachment_ids: sent.map((a) => a.meta.id),
       ...(edit ? { edit } : {}), ...skills.body() };
     const skill = regenerate ? null : skills.chosen();
@@ -3715,7 +3750,7 @@ function build(view, ctx) {
     }
     const before = chat.messages;
     const user = regenerate ? null : { id: edit?.id || null, role: 'user', content: text, status: 'done', skill: skills.view(),
-      attachments: [...(edited?.message.attachments || []), ...sent.map((a) =>
+      attachments: [...retained, ...sent.map((a) =>
         (a.transcript ? { ...a.meta, source: { transcript_id: a.transcript, exists: true } } : a.meta))] };
     const message = { id: null, role: 'assistant', content: '', status: 'streaming', via: null, attachments: [],
       model: chat.chat.model, cleanerTurn: !!cleanerTicket };
@@ -3745,11 +3780,13 @@ function build(view, ctx) {
     const attempt = pendingTurn;
     if (attempt.queued) queuing.item.attempted = true;
     try {
-      reply = await api('POST', `/api/chats/${id}/turns`, {
+      job.posting = api('POST', `/api/chats/${id}/turns`, {
         request_id: attempt.requestId,
         ...turnInput,
         ...(externalOk ? { external_ok: true } : {}), ...(webOk ? { web_ok: true } : {}),
         ...(cleanerTicket ? { cleaner_ticket: cleanerTicket } : {}) });
+      reply = await job.posting;
+      job.posting = null;
     } catch (err) {
       jobs.delete(id);
       answering.textContent = '';                  // отказ — словами в #chat-error
@@ -3989,11 +4026,11 @@ function build(view, ctx) {
     destroy() {
       closeProjectPopup(root);
       clearProjectFiles();
+      closeEdit();
       for (const url of attachmentPreviews.values()) URL.revokeObjectURL(url);
       attachmentPreviews.clear();
       document.removeEventListener('studio-locked', clearProjectFiles);
       if (talking) talking();
-      closeEdit();
       unqueueField();
       if (chatId !== undefined) dialogDrafts.leave(chatId);   // черновик — у диалога (chat-drafts.js), не у раздела
       queue.unmount();

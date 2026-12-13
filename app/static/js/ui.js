@@ -87,12 +87,12 @@ export function button(text, attrs = {}, onClick) {
   return node;
 }
 
-export function copyMessageButton(text) {
+export function copyMessageButton(text, write = null) {
   let timer;
   const copy = button(tr("Копировать"), { class: 'btn btn-sm msg-copy' }, async () => {
     try {
-      await navigator.clipboard.writeText(text);
-      copy.textContent = tr("Скопировано");
+      const result = write ? await write() : await navigator.clipboard.writeText(text);
+      copy.textContent = result || tr("Скопировано");
     } catch {
       copy.textContent = tr("Не вышло");
     }

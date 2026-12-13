@@ -36,11 +36,14 @@ export function messageMenu(scroller, { message, text, quote = null, said = null
   };
   const popup = popupMenu(anchor, menu, { fill: (close) => {
     const node = target;
-    const words = picked() || String(text(node) ?? '').trim();
+    const selection = picked();
+    const words = selection || String(text(node) ?? '').trim();
+    const copy = !selection && node.querySelector(':scope > .msg-actions .msg-copy[data-attachments]');
     const items = [];
-    if (words) {
+    if (words || copy) {
       items.push(menuItem(tr("Копировать"), { onSelect: async () => {
         close(true);
+        if (copy) { copy.click(); return; }
         try {
           await navigator.clipboard.writeText(words);
           say(tr("Скопировано"));
@@ -48,6 +51,8 @@ export function messageMenu(scroller, { message, text, quote = null, said = null
           say(tr("Не вышло"));
         }
       } }));
+    }
+    if (words) {
       if (quote) items.push(menuItem(tr("Цитировать"), { onSelect: () => { close(false); quote(words); } }));
       if (print) items.push(menuItem(tr("Печать"), { onSelect: () => { close(false); print(words); } }));
       if (tools) items.push(menuItem(tr("Встроенные инструменты"), { onSelect: () => { close(false); tools(words); } }));
@@ -91,7 +96,9 @@ export function messageMenu(scroller, { message, text, quote = null, said = null
     const sel = document.getSelection();
     return !!sel && !sel.isCollapsed && sel.toString().trim() !== '';
   };
+  let release = null;
   const onContext = (event) => {
+    release?.abort();
     const node = own(event);
     if (!node) return;
     // сенсор: долгое нажатие Android выделяет слово действием contextmenu — его не отменять, меню — по отпусканию
@@ -99,7 +106,18 @@ export function messageMenu(scroller, { message, text, quote = null, said = null
     if (press) { press.long = true; press.native = true; return; }
     if (event.pointerType === 'touch') return;
     event.preventDefault();
-    show(node, event.clientX, event.clientY);
+    const { clientX, clientY } = event;
+    if (!(event.buttons & 2)) { show(node, clientX, clientY); return; }
+    // В WebKit contextmenu приходит с зажатой правой кнопкой. Её отпускание закроет уже открытый popover.
+    const wait = release = new AbortController();
+    const options = { capture: true, signal: wait.signal };
+    window.addEventListener('pointerup', e => {
+      wait.abort();
+      if (e.button === 2 && node.isConnected) show(node, clientX, clientY);
+    }, options);
+    for (const type of ['pointercancel', 'pointerdown', 'blur']) {
+      window.addEventListener(type, () => wait.abort(), options);
+    }
   };
   const onStart = (event) => {
     drop();
@@ -130,6 +148,7 @@ export function messageMenu(scroller, { message, text, quote = null, said = null
   scroller.addEventListener('touchcancel', onEnd);   // Android мог отменить касание, отдав его contextmenu
   return {
     unmount() {
+      release?.abort();
       drop();
       scroller.removeEventListener('contextmenu', onContext);
       scroller.removeEventListener('touchstart', onStart);

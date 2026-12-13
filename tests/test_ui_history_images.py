@@ -10,8 +10,34 @@ from test_codex import CATALOG
 from test_ui_browser import (CODE_CHAT_A, CODE_CHAT_B, READY, browser, code_chat, code_free_machine, code_loaded,
                              code_online, code_send, code_session, go, live, problems, signin)
 from test_ui_desktop import desktop_browser
+from test_ui_design_tokens import cookie_for, shell
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
+
+
+def test_branch_from_saved_agent_screenshot_without_text(desktop_browser, live):
+    login = f'branch-picture-{desktop_browser.browser_type.name}'
+    cookie = cookie_for(live, login)
+    message = {'id': 'shot', 'role': 'user', 'text': '', 'images': [{'index': 0, 'name': 'План'}]}
+    png = {'mime': 'image/png', 'data': base64.b64encode(PNG_REAL).decode()}
+    original = code_session('Изображение', messages=[message])
+    original['image_data'] = {('shot', 0): png}
+    machine = code_free_machine({CODE_CHAT_A: original})
+    machine.history_images = machine.chat_fork = True
+    aid, channel = code_online(live, login, machine)
+    try:
+        context, page = shell(desktop_browser, live, cookie, route=f'#/code/{aid}/{pid("alpha")}/{CODE_CHAT_A}')
+        with context:
+            page.locator('#code-feed .code-msg.user .code-fork').click()
+            page.locator('#code-images img').wait_for()
+            assert page.locator('#code-text').input_value() == ''
+            page.locator('#code-send').click()
+            page.locator('#code-stop').wait_for()
+            sent, = [r for r in machine.requests if r['op'] == 'turn']
+            assert sent['chat'] != CODE_CHAT_A and sent['text'] == '' and sent['images'] == [png]
+            page.locator('#code-stop').click()
+    finally:
+        channel.stop()
 
 
 @pytest.mark.parametrize('width', [320, 1280])

@@ -166,11 +166,58 @@ def test_fork_point_rules(studio, monkeypatch):
     refused = post(studio, later, point)
     assert code_of(refused) == "not_ready" and refused.json()["detail"]["message"] == chat.NOT_READY
     assert count_chats() == before
-    # скан, вложенный в само сообщение-точку, не мешает: вложения точки не переносятся
-    assert messages(studio, fork(studio, later, messages(studio, later)[0]["id"])["chat_id"]) == []
+    # В черновик нельзя класть незавершённый скан без привязки к его заданию.
+    assert code_of(post(studio, later, messages(studio, later)[0]["id"]), 409) == "not_ready"
+    assert count_chats() == before
     # корзина: из корзины ветки нет
     assert studio.c.delete(f"/api/chats/{cid}").status_code == 204
     assert code_of(post(studio, cid, first["id"]), 404) == "gone"
+
+
+def test_fork_and_copy_prepare_independent_draft_attachments(studio):
+    add_gateway(studio)
+    cid = new_chat(studio)
+    photo = attach(studio, "shot.png", png(), "image/png")
+    doc = attach(studio, "note.txt", b"Keep me", "text/plain")
+    ids = [photo["id"], doc["id"]]
+    sse(turn(studio, cid, "", attachment_ids=ids))
+    user, answer = messages(studio, cid)
+    branch = fork(studio, cid, user["id"])
+    draft = branch["attachments"]
+    assert [a["media_id"] for a in draft] == [photo["media_id"], doc["media_id"]]
+    branch_ids = [a["id"] for a in draft]
+    assert not set(branch_ids).intersection(ids)
+    assert not messages(studio, branch["chat_id"])
+    url = f"/api/chats/{cid}/copy-attachments"
+    body = {"message_id": user["id"], "attachment_ids": ids}
+    copied = studio.c.post(url, json=body)
+    assert copied.status_code == 201
+    copy_ids = [a["id"] for a in copied.json()["attachments"]]
+    assert len(set(ids + copy_ids + branch_ids)) == 6
+    for aid in copy_ids:
+        assert studio.c.delete("/api/attachments/" + aid).status_code == 204
+    assert messages(studio, cid)[0] == user
+    assert code_of(studio.c.post(url, json={**body, "message_id": answer["id"]}), 404) == "gone"
+    make_user(studio, "other")
+    signin(studio, "other")
+    assert code_of(studio.c.post(url, json=body), 404) == "gone"
+    signin(studio, "owner")
+    edit = {"id": user["id"], "last_id": answer["id"], "remove_attachment_ids": [doc["id"]]}
+    stale = turn(studio, cid, "Changed", edit={**edit, "remove_attachment_ids": branch_ids})
+    assert code_of(stale, 409) == "edit_stale"
+    assert code_of(turn(studio, cid, "", edit={**edit, "remove_attachment_ids": ids}), 422) == "empty"
+    assert messages(studio, cid) == [user, answer]
+    key = "1234567890abcdef"
+    sse(turn(studio, cid, "Changed", edit=edit, request_id=key))
+    assert turn(studio, cid, "Changed", edit=edit, request_id=key).json()["replayed"]
+    conflict = turn(studio, cid, "Changed", edit={**edit, "remove_attachment_ids": []}, request_id=key)
+    assert code_of(conflict, 409) == "request_conflict"
+    assert [a["id"] for a in messages(studio, cid)[0]["attachments"]] == [photo["id"]]
+    assert studio.c.post(url, json=body).status_code == 409
+    sse(turn(studio, branch["chat_id"], "Try again", attachment_ids=branch_ids))
+    sent = studio.gw.chat_requests[-1]["messages"][-1]["content"]
+    assert any(p.get("type") == "image_url" for p in sent)
+    assert any("Keep me" in p.get("text", "") for p in sent)
 
 
 def test_fork_of_a_protected_dialog_stays_protected(studio):                   # Review Focus 3
