@@ -7,6 +7,7 @@ import { tr } from './i18n.js';
  * сразу). `knowledgeChip` — чип «Знания» поля ввода чата (`.ctl-chip`) с панелью флажков баз (menu.js popupPanel):
  * выбор — PUT /api/chats/<id>/knowledge. Документ уходит телом-файлом, имя — заголовком X-Studio-Name. */
 import { api } from './api.js';
+import { icon } from './icons.js';
 import { accessPicker } from './mcp-settings.js';
 import { popupPanel } from './menu.js';
 import { button, el, field, openDialog, words } from './ui.js';
@@ -245,9 +246,8 @@ export function knowledgeAdminBlock(host) {
  * диалога). Баз нет — чип скрыт; `refresh()` перечитывает базы, `paint()` — подпись. */
 export function knowledgeChip({ current, choose, failed }) {
   let bases = [], lookupError = null;
-  const label = el('span', { class: 'chip-name' }, tr("Знания"));
-  const chip = el('button', { type: 'button', id: 'kb-chip', class: 'ctl-chip kb-chip', hidden: true,
-    title: tr("Базы знаний диалога") }, label);
+  const label = el('span', { class: 'toggle-word' }, tr("Знания"));
+  const chip = el('button', { type: 'button', id: 'kb-chip', class: 'chip ctl-chip', hidden: true }, icon('file-database'), label);
   const panel = el('div', { id: 'kb-panel', class: 'kb-panel' });
   const popup = popupPanel(chip, panel, { label: tr("Базы знаний диалога"), side: 'above' });
   // флажки — до размещения и фокуса панели: beforetoggle идёт внутри showPopover
@@ -280,6 +280,9 @@ export function knowledgeChip({ current, choose, failed }) {
     const known = new Set(bases.map((kb) => kb.id));
     const n = current().filter((id) => known.has(id)).length;
     label.textContent = n ? tr("Знания ({0})", n) : tr("Знания");
+    chip.title = n ? label.textContent : tr("Базы знаний диалога");
+    chip.setAttribute('aria-label', chip.title);
+    chip.classList.toggle('on', n > 0);
     chip.hidden = !lookupError && !bases.length;
   }
 

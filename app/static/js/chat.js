@@ -975,8 +975,9 @@ function build(view, ctx) {
   // на узком экране слово кнопки прячется (.toggle-word), остаётся значок: слово — в aria-label и title
   const webToggle = el('button', { type: 'button', id: 'web-toggle', class: 'chip ctl-chip web-toggle', 'aria-pressed': 'false',
     'aria-label': tr("Интернет"), title: WEB_TITLE, hidden: true }, icon('globe'), el('span', { class: 'toggle-word' }, tr("Интернет")));
+  const mcpLabel = el('span', { class: 'toggle-word' }, 'MCP');
   const mcpToggle = el('button', { type: 'button', id: 'mcp-toggle', class: 'chip ctl-chip', hidden: true,
-    'aria-label': tr("Инструменты MCP"), 'aria-haspopup': 'dialog' }, 'MCP');
+    'aria-label': tr("Инструменты MCP"), 'aria-haspopup': 'dialog' }, icon('plug'), mcpLabel);
   const thinkToggle = el('button', { type: 'button', id: 'think-toggle', class: 'chip ctl-chip think-toggle', 'aria-pressed': 'true',
     'aria-label': tr("Рассуждение"), title: THINK_TITLE }, icon('bulb'),
   el('span', { class: 'toggle-word' }, tr("Рассуждение")));
@@ -1054,9 +1055,11 @@ function build(view, ctx) {
   const ring = contextRing(estimateContext, { open: () => ctxWindow.open() });
   // навык над полем (chat-skills.js): меню «/» и чип #skill-chip; выбор и снятие — новая оценка контекста
   const skillHost = el('div', { class: 'chat-skill', id: 'chat-skill', hidden: true });
+  const options = el('div', { class: 'chat-options' }, webToggle, thinkToggle, roles.chip, roles.menu,
+    mcpToggle, sampling.chip, kbs.chip, kbs.panel);
   const form = el('form', { class: 'composer', id: 'composer' }, mediaBox, chipsBox, passportNote, attachmentNote, moveNote, editNote, skillHost, inputBox.box, inputBox.error,
-    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, modelWrap, routedTag, webToggle, thinkToggle,
-      roles.chip, roles.menu, mcpToggle, sampling.chip, kbs.chip, kbs.panel), el('div', { class: 'composer-actions' }, stop, send, queueAdd)),
+    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, modelWrap, routedTag, options),
+      el('div', { class: 'composer-actions' }, stop, send, queueAdd)),
     webNote, talkNote, sampling.panel);
   const skills = chatSkills({ input, host: skillHost, changed: () => {
     ring.schedule();
@@ -1155,25 +1158,6 @@ function build(view, ctx) {
   sources.append(verify);
   fieldTools.prepend(addSource);
   inputBox.box.before(sources);
-  const settings = el('div', { class: 'response-settings', hidden: true }, thinkToggle, roles.chip, roles.menu,
-    mcpToggle, sampling.chip, kbs.chip, kbs.panel);
-  const configure = button(tr("Настроить ответ"), { type: 'button', class: 'ctl-chip response-options',
-    'aria-expanded': 'false' }, () => {
-    settings.hidden = !settings.hidden;
-    configure.setAttribute('aria-expanded', String(!settings.hidden));
-  });
-  const updateSettings = () => {
-    const n = [roles.chip, mcpToggle, sampling.chip, kbs.chip, thinkToggle].filter(b =>
-      !b.hidden && (b.classList.contains('on') || b.getAttribute('aria-pressed') === 'true')).length;
-    const label = tr("Настроить ответ");
-    configure.title = label;
-    configure.replaceChildren(el('span', { class: 'option-title' }, label), n ? String(n) : '');
-  };
-  const settingsObserver = new MutationObserver(updateSettings);
-  settingsObserver.observe(settings, { subtree: true, attributes: true, attributeFilter: ['class', 'aria-pressed', 'hidden'] });
-  updateSettings();
-  form.querySelector('.composer-opts').append(configure);
-  inputBox.box.before(settings);
   let suggestKey = null;       // подсказки пустого экрана: { query, items } последнего запроса (items — когда пришли)
   const conversation = el('div', { class: 'project-conversation' }, modelNote, scroller, answering, form);
   const filesPane = el('section', { id: 'chat-project-files', class: 'code-pane code-body chat-project-files-workspace',
@@ -1662,7 +1646,8 @@ function build(view, ctx) {
     webNote.textContent = hint || (webOn() && thinkOn() ? THINK_NOTE : '');
     mcpToggle.hidden = !chatMcpOk();
     const count = mcpCount();
-    mcpToggle.textContent = count ? `MCP (${count})` : 'MCP';
+    mcpLabel.textContent = count ? `MCP (${count})` : 'MCP';
+    mcpToggle.setAttribute('aria-label', count ? tr("Инструменты MCP ({0})", count) : tr("Инструменты MCP"));
     mcpToggle.setAttribute('aria-pressed', String(count > 0));
     paintMcpState();
     paintMedia();
@@ -1676,7 +1661,7 @@ function build(view, ctx) {
     const worst = ['down', 'busy', 'ok'].find((state) => known.some((item) => item.state === state));
     if (worst) mcpToggle.dataset.mcpState = worst;
     else delete mcpToggle.dataset.mcpState;
-    mcpToggle.title = known.map((item) => `${item.name}: ${mcpStateWords(item)}`).join(' · ');
+    mcpToggle.title = known.map((item) => `${item.name}: ${mcpStateWords(item)}`).join(' · ') || mcpToggle.getAttribute('aria-label');
   }
 
   /* звук и видео диалога (как mcp_files.media_limit): через сервер, не Cleaner; серверы набора с `chat_files`, кроме
@@ -3948,7 +3933,6 @@ function build(view, ctx) {
       else if (sid) fromScan(sid, query.get('ask') || 'discuss');
     },
     destroy() {
-      settingsObserver.disconnect();
       closeProjectPopup(root);
       clearProjectFiles();
       for (const url of attachmentPreviews.values()) URL.revokeObjectURL(url);

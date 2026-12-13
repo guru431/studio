@@ -737,7 +737,7 @@ def test_delayed_first_role_cannot_redirect_a_turn(browser, live):
         ("eval", "other", "window.other = location.hash"),
         ("eval", "new", "location.hash = '#/chat?new=1'"),
         ("wait", "!document.querySelector('#messages .msg')"),
-        ("click", ".response-options"), ("click", "#role-chip"),
+        ("click", "#role-chip"),
         ("wait", f"{MENU_OPEN} && document.querySelectorAll('#role-menu .role-option').length"),
         pick("Юрист"), ("wait", "document.querySelector('#role-chip').textContent === 'Юрист'"),
         ("eval", "slow", intercept),

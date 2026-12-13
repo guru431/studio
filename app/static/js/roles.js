@@ -24,9 +24,9 @@ const lang = () => (language() === 'en' ? 'en' : 'ru');
 /** Чип роли диалога. `current()` — {id, name} | null; `choose(role | null)` — Promise выбора. */
 export function roleChooser({ current, choose, failed = () => {} }) {
   let roles = [];
-  const name = el('span', { class: 'chip-name' });
-  const chip = el('button', { type: 'button', id: 'role-chip', class: 'chip ctl-chip role-chip', title: tr("Роль диалога") },
-    name, icon('down', 'ico caret'));
+  const name = el('span', { class: 'chip-name toggle-word' });
+  const chip = el('button', { type: 'button', id: 'role-chip', class: 'chip ctl-chip role-chip' },
+    icon('person'), name, icon('down', 'ico caret'));
   const menu = el('div', { id: 'role-menu', class: 'role-menu', role: 'menu', 'aria-label': tr("Роль диалога") });
   const popup = popupMenu(chip, menu, { side: 'above', fill: (close) => {
     const chosen = current();
@@ -53,7 +53,8 @@ export function roleChooser({ current, choose, failed = () => {} }) {
   function paint() {
     const role = current();
     name.textContent = role ? role.name : tr("Без роли");
-    chip.setAttribute('aria-label', role ? tr("Роль диалога: {0}", role.name) : tr("Роль диалога: без роли"));
+    chip.title = role ? tr("Роль диалога: {0}", role.name) : tr("Роль диалога: без роли");
+    chip.setAttribute('aria-label', chip.title);
     chip.setAttribute('aria-pressed', String(!!role));
   }
 

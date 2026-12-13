@@ -591,9 +591,6 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 @media (pointer: coarse) {
   .composer { padding-right: max(var(--space-4), calc((var(--h-touch) / var(--ui-scale, 1) - 28px) / 2)); }
 }
-@media (max-width: 760px) { #web-toggle .toggle-word, #think-toggle .toggle-word { display: none; } }
-@media (max-width: 420px) { .composer-opts .toggle-word { display: none; } }
-
 /* выбор «как у Агентов» (picker.js) и кнопки ряда управления: размеры — токены --ctl-* */
 .pick { position: relative; display: inline-flex; flex: 0 1 auto; min-width: 0; max-width: 180px; }
 .pick-name { display: none; }
@@ -1310,7 +1307,6 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .model-note { margin: var(--space-2) var(--space-4) var(--space-3); }
 .model-option { overflow-wrap: anywhere; }
-#sampling-chip[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 .sampling-panel { width: 240px; font-size: var(--ctl-font); }
 @container composer (max-width: 550px) {
   .sampling-panel { font-size: var(--ctl-font-tight); }
@@ -3451,9 +3447,18 @@ button.manual-cleaner-mark { cursor: pointer; }
 /* Narrow composers and independent touch targets. */
 #composer .model-wrap { flex: 1 1 7rem; min-width: min(100%, 6rem); max-width: 100%; }
 #composer .model-chip { max-width: 100%; }
+.chat-options { display: flex; flex: 0 1 auto; flex-wrap: wrap; min-width: 0; align-items: center; gap: inherit; }
+.chat-options > .ctl-chip { min-width: var(--chat-option-width, 0px); justify-content: center; }
+.chat-options :is(.toggle-word, .caret) { display: var(--chat-option-label, inline); }
+@container composer (max-width: 550px) {
+  .chat-options { --chat-option-width: var(--h-sm); --chat-option-label: none; }
+}
+@media (max-height: 460px) {
+  .chat-options { --chat-option-width: var(--h-sm); --chat-option-label: none; }
+}
 .composer-opts .pick:has(:is(#section-mcp-tool-pick, #section-photo-operation-pick)),
 .composer-opts :is(#section-mcp-tool-pick, #section-photo-operation-pick) { flex-basis: 9rem; min-width: min(100%, 8rem); }
-.source-actions, .response-settings, .quick-filter { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
+.source-actions, .quick-filter { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
 .quick-filter > * { flex: 1 1 10rem; min-width: 0; }
 #mobile-section-links small { display: block; }
 .menu-accent { display: inline-block; width: 1em; height: 1em; border-radius: 50%; background: var(--accent); margin-right: .6em; }
@@ -3507,13 +3512,9 @@ button.manual-cleaner-mark { cursor: pointer; }
 
 #check-table pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 #check-table input, #check-table textarea { max-width: 100%; }
-#composer .response-settings { flex: none; }
 #composer .source-actions { flex: none; }
 .project-workspace .project-actions { max-width: 100%; overflow-x: auto; }
 @media (max-width: 440px), (max-height: 460px) {
-  #composer .response-options { width: 36px; overflow: hidden; white-space: nowrap; justify-content: center; }
-  #composer .response-options > .option-title { position: absolute; clip-path: inset(50%); }
-  #composer .response-options::before { content: '⚙'; }
   #composer .field-box > textarea { min-height: 2lh; }
   .project-conversation .chat-history { min-height: min(24dvh, 132px); }
   #composer { flex-shrink: 1; }

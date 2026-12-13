@@ -281,7 +281,7 @@ def test_unreachable_mcp_server_is_named_in_the_chat_answer_and_in_sections(brow
         result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), add_gateway(), add_down,
             ('eval', 'nav', "location.hash='#/settings'"), ('wait', "document.querySelector('.settings-nav')"),
             *open_new_chat(), ('wait', "document.querySelector('#model-chip').textContent.includes('local-gemma-abl')"),
-            ('wait', f"{toggle} && !{toggle}.hidden"), ("eval", "settings", "document.querySelector('.response-options[aria-expanded=false]')?.click(); true"), ('click', '#mcp-toggle'),
+            ('wait', f"{toggle} && !{toggle}.hidden"), ('click', '#mcp-toggle'),
             # недоступный сервер окно показывает с его словами, включить его всё равно можно
             ('wait', "document.querySelector('#chat-mcp-dialog .chat-mcp-error')"
                      " && !document.querySelector('#chat-mcp-save').disabled"),
@@ -418,7 +418,6 @@ def test_chat_mcp_selection_is_saved_for_the_current_dialog(browser, live):
         shared = client.get(f'/api/chats/{cid}').json()['chat']['mcp_ids']
         result = browser.drive(live.url + '/', [*signin(login), ('wait', READY),
             ('eval','nav',f"location.hash='#/chat/{cid}'"), ('wait', "document.querySelector('#mcp-toggle')?.hidden === false"),
-            ('click', '.response-options'),
             ('click','#mcp-toggle'), ('wait', f"document.querySelector('#chat-mcp-dialog')?.open && document.querySelector('#chat-mcp-{sid}')"
                                               " && !document.querySelector('#chat-mcp-save').disabled"),
             ('click',f'#chat-mcp-{sid}'), ('click','#chat-mcp-save'),

@@ -14,7 +14,8 @@ const defaultLabels = {
 export function samplingChooser({ current, offered, choose, describe, identity }) {
   const title = tr("Параметры ответа");
   const defaultLabel = tr("По умолчанию");
-  const chip = button(icon('sliders'), { id: 'sampling-chip', class: 'chip ctl-chip', title, 'aria-label': title, hidden: true });
+  const chip = el('button', { type: 'button', id: 'sampling-chip', class: 'chip ctl-chip', title, 'aria-label': title, hidden: true },
+    icon('sliders'), el('span', { class: 'toggle-word' }, title));
   let metadata = {};
   let generation = 0;
   let source = '';

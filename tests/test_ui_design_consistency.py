@@ -177,6 +177,36 @@ def test_project_heading_at_large_font(engine, live, studio, lang, caption):
         }""")
 
 
+@pytest.mark.parametrize("engine", ["chromium", "webkit"], indirect=True)
+@pytest.mark.parametrize("width,height", [(320, 568), (844, 390), (1280, 900)])
+def test_chat_response_controls_are_direct_and_compact(engine, live, width, height):
+    mobile = width == 320
+    compact = mobile or height == 390
+    cookie = cookie_for(live, f"chat-controls-{engine.browser_type.name}-{width}")
+    context, page = shell(engine, live, cookie, width=width, height=height, touch=compact,
+                          scheme="dark" if compact else "light", route="#/chat?new=1",
+                          init="localStorage.setItem('studio-font-size', '150')" if mobile else None)
+    with context:
+        page.evaluate(add_gateway()[2])
+        page.evaluate(f"async () => (await {API}).api('POST', '/api/knowledge', {{name: 'Регламенты'}})")
+        page.reload()
+        for control in ("think-toggle", "role-chip", "mcp-toggle", "sampling-chip", "kb-chip"):
+            button = page.locator(f".composer-opts #{control}")
+            button.wait_for()
+            assert button.get_attribute("aria-label")
+            assert button.locator("svg").first.is_visible()
+            label = button.locator(".toggle-word")
+            assert label.count() == 1 and label.is_visible() == (not compact)
+        assert page.locator("#model-chip .chip-name").bounding_box()["width"] >= 30
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        for control, panel in (("role-chip", "#role-menu:popover-open"), ("sampling-chip", "#sampling-panel:popover-open"),
+                               ("kb-chip", "#kb-panel:popover-open"), ("mcp-toggle", "#chat-mcp-dialog[open]")):
+            page.locator(f"#{control}").click()
+            page.locator(panel).wait_for()
+            page.keyboard.press("Escape")
+            page.locator(panel).wait_for(state="hidden")
+
+
 @CHROMIUM
 @grid("controls")
 def test_composer_controls_match_agents(measured, section, width, lang):
