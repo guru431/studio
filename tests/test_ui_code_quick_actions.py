@@ -3,6 +3,7 @@
 import pytest
 
 import code_actions
+import skills
 from test_ui_browser import (API, CODE_CHAT_A, CODE_CHAT_B, READY, browser, code_chat, code_free_machine,  # noqa: F401
                              code_online, code_session, code_tab_click, go, is_open, known_refusals, live, problems,
                              set_value, signin)
@@ -10,6 +11,7 @@ from test_ui_browser import (API, CODE_CHAT_A, CODE_CHAT_B, READY, browser, code
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
 
 SKILLS = "[...document.querySelectorAll('#skills-settings .skill-item-name')].map(e => e.textContent)"
+SKILL_COUNT = len(skills.BUILTIN["ru"])
 #: тексты кнопок пустого чата «Агентов» — навыков с отметкой `quick`, как их читает страница (`/api/skills`)
 QUICK_TEXTS = """(async () => {
   const rows = (await (await fetch('/api/skills?scope=agents')).json()).items.filter(s => s.quick);
@@ -87,6 +89,13 @@ def test_empty_chat_composer_and_status_toolbar_stay_at_bottom(browser, live, wi
     })()"""
     try:
         result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
+            ("wait", "!document.querySelector('#code-quick-actions').hidden"),
+            ("eval", "buttons", """[...document.querySelectorAll('.code-quick-action')].map(b => {
+              b.scrollIntoView({block:'nearest'});
+              const r = b.getBoundingClientRect();
+              return [b.textContent, b.scrollWidth <= b.clientWidth,
+                document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b];
+            })"""),
             ("eval", "empty", shape), ("screenshot", str(tmp_path / f"empty-chat-{width}.png")),
             set_value("#code-text", "Начать работу"), ("click", "#code-send"),
             ("wait", "document.querySelector('#code-chat').dataset.running === '1'"),
@@ -113,6 +122,7 @@ def test_empty_chat_composer_and_status_toolbar_stay_at_bottom(browser, live, wi
         server.stop()
     assert not result.get("failed"), result
     values = result["values"]
+    assert values["buttons"] == [[a["title"], True, True] for a in code_actions.DEFAULTS]
     assert all(values["empty"].values()), str(values)
     assert all(values["working"].values()) and all(values["scrolled"].values()), values
     assert values["delivery"] and values["oldBottom"] and values["reopenedBottom"], values
@@ -131,7 +141,7 @@ def test_quick_actions_settings_and_exact_first_message(browser, live, width, tm
     try:
         # быстрые действия — навыки с отметкой «Кнопкой в пустом чате» на странице «Настройки → Навыки»
         result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("settings/skills"),
-            ("wait", f"{SKILLS}.length === 9"),
+            ("wait", f"{SKILLS}.length === {SKILL_COUNT}"),
             ("eval", "defaults", QUICK_TEXTS),
             *edit(code_actions.DEFAULTS[0]["title"]), set_value("#skill-name", title), set_value("#skill-text", prompt),
             ("click", "#skill-save"), ("wait", f"!{is_open('#skill-dialog')} && {SKILLS}[4] === {title.strip()!r}"),
@@ -140,7 +150,7 @@ def test_quick_actions_settings_and_exact_first_message(browser, live, width, tm
             set_value("#skill-name", "Добавленное действие"), set_value("#skill-text", "Добавленный текст"),
             set_value("#skill-scope", "agents"), ("click", "#skill-quick"), ("click", "#skill-save"),
             ("wait", f"!{is_open('#skill-dialog')} && {SKILLS}.at(-1) === 'Добавленное действие'"),
-            ("eval", "reload", "location.reload(); true"), ("wait", READY), ("wait", f"{SKILLS}.length === 9"),
+            ("eval", "reload", "location.reload(); true"), ("wait", READY), ("wait", f"{SKILLS}.length === {SKILL_COUNT}"),
             ("eval", "kept", f"""(async () => {{ const m = {API};
               const skill = (await m.api('GET', '/api/skills?scope=agents')).items.find(s => s.name === {title.strip()!r});
               return (await m.api('GET', '/api/skills/' + skill.id)).text; }})()"""),
@@ -206,9 +216,9 @@ def test_quick_action_keeps_the_typed_draft_and_can_be_retried(browser, live):
             ("wait", "document.querySelector('#code-chat').dataset.running === '0' && document.querySelector('.code-msg.assistant .md')?.textContent.includes('Готово')"),
             ("eval", "hidden", "document.querySelector('#code-quick-actions').hidden"),
             ("eval", "kept", "document.querySelector('#code-text').value"),
-            *go("settings/skills"), ("wait", f"{SKILLS}.length === 9"),
+            *go("settings/skills"), ("wait", f"{SKILLS}.length === {SKILL_COUNT}"),
             *[step for action in code_actions.DEFAULTS for step in remove(action["title"])],
-            ("wait", f"{SKILLS}.length === 6"),
+            ("wait", f"{SKILLS}.length === {SKILL_COUNT - len(code_actions.DEFAULTS)}"),
             *go("code"), ("click", "#code-tab-add"), ("wait", "!!document.querySelector('#code-new-chat')"),
             ("click", "#code-new-chat"), ("wait", "document.querySelector('#code-chat')?.dataset.loaded === '1'"),
             ("eval", "disabled", "document.querySelector('#code-quick-actions').hidden && document.querySelectorAll('.code-quick-action').length===0")])

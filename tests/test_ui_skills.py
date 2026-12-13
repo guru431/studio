@@ -31,7 +31,7 @@ def test_skills_page_seeds_creates_edits_orders_and_restores(browser, live, widt
     first, acceptance = builtin[0], builtin[3].name
     text = "  Мой навык: проверь всё.\n\nБез сокращений.  "
     steps = [*signin(login), ("wait", READY), *go("settings/skills"),
-        ("wait", f"{NAMES}.length === 9"), ("eval", "seeded", NAMES),
+        ("wait", f"{NAMES}.length === {len(builtin)}"), ("eval", "seeded", NAMES),
         ("eval", "nav", "document.querySelector('.settings-nav a[data-section=skills]').textContent"),
         # создать: «Агенты», кнопкой в пустом чате
         ("click", "#skills-settings-add"), ("wait", is_open("#skill-dialog")),
@@ -39,7 +39,7 @@ def test_skills_page_seeds_creates_edits_orders_and_restores(browser, live, widt
         set_value("#skill-text", text), set_value("#skill-scope", "agents"),
         ("eval", "partsOff", "document.querySelector('#skill-parts').disabled"),
         ("click", "#skill-quick"), ("click", "#skill-save"),
-        ("wait", f"!{is_open('#skill-dialog')} && {NAMES}.length === 10"),
+        ("wait", f"!{is_open('#skill-dialog')} && {NAMES}.length === {len(builtin) + 1}"),
         ("eval", "created", f"""(async () => {{ const m = {API};
           const id = document.querySelector('#skills-settings .skill-item:last-child').dataset.skill;
           return await m.api('GET', '/api/skills/' + id); }})()"""),
@@ -48,18 +48,18 @@ def test_skills_page_seeds_creates_edits_orders_and_restores(browser, live, widt
         ("eval", "fullText", "document.querySelector('#skill-text').value"),
         set_value("#skill-name", "Переименованный"), ("click", "#skill-save"),
         ("wait", f"!{is_open('#skill-dialog')} && {NAMES}[0] === 'Переименованный'"),
-        # выше у последнего — он девятый, и после перезагрузки тоже
+        # выше у последнего — он предпоследний, и после перезагрузки тоже
         ("eval", "up", "document.querySelector('#skills-settings .skill-item:last-child .skill-up').click()"),
-        ("wait", f"{NAMES}[8] === 'Мой навык'"),
+        ("wait", f"{NAMES}.at(-2) === 'Мой навык'"),
         ("eval", "reload", "location.reload()"),
         ("wait", f"performance.getEntriesByType('navigation')[0].type === 'reload' && {READY}"
-                 f" && {NAMES}.length === 10"),
+                 f" && {NAMES}.length === {len(builtin) + 1}"),
         ("eval", "afterReload", NAMES),
         # удалить «Приёмку» с подтверждением, вернуть её умолчаниями
         press("#skills-settings", acceptance, ".skill-delete"), ("wait", is_open("#skill-remove")),
-        ("click", "#skill-remove-confirm"), ("wait", f"{NAMES}.length === 9"),
+        ("click", "#skill-remove-confirm"), ("wait", f"{NAMES}.length === {len(builtin)}"),
         ("eval", "deleted", NAMES),
-        ("click", "#skill-defaults"), ("wait", f"{NAMES}.length === 10"),
+        ("click", "#skill-defaults"), ("wait", f"{NAMES}.length === {len(builtin) + 1}"),
         ("eval", "restored", NAMES), ("eval", "fits", NO_OVERFLOW),
         # кнопки пустого чата «Агентов» — навыки с отметкой «кнопкой»
         ("eval", "quick", "fetch('/api/skills?scope=agents').then(r => r.json())"
@@ -79,8 +79,8 @@ def test_skills_page_seeds_creates_edits_orders_and_restores(browser, live, widt
     assert created["quick"] is True and created["parts"] is False and created["scope"] == "agents"
     assert created["text"] == text and created["description"] == "Одна фраза" and created["origin"] is None
     assert values["fullText"] == first.text
-    assert values["afterReload"] == ["Переименованный", *names[1:8], "Мой навык", names[8]]
-    assert acceptance not in values["deleted"] and len(values["deleted"]) == 9
+    assert values["afterReload"] == ["Переименованный", *names[1:-1], "Мой навык", names[-1]]
+    assert acceptance not in values["deleted"] and len(values["deleted"]) == len(builtin)
     assert values["restored"][-1] == acceptance and values["restored"][:-1] == values["deleted"]
     assert values["fits"] is True
     assert values["quick"] == [b.name for b in builtin if b.quick] + ["Мой навык"]

@@ -14,8 +14,10 @@ import skills
 import state
 from conftest import erase_history, make_user, signin
 
-KEYS = ["spec", "split", "queue", "acceptance", "close-journals", "audit", "critics", "parts", "minutes"]
-ANY = {"spec": ["tasks/todo/", "tasks/index.md", "NeedInfo", "Todo"], "split": ["tasks/todo/"], "parts": ["todo_write",
+QUICK = ["close-journals", "audit", "critics", "find-frustrations", "check-functionality", "suggest-features"]
+KEYS = ["spec", "split", "queue", "acceptance", *QUICK, "parts", "minutes"]
+ANY = {"check-functionality": ["FINDINGS.md", "IDEAS.md"], "suggest-features": ["Git", "IDEAS.md"],
+       "spec": ["tasks/todo/", "tasks/index.md", "NeedInfo", "Todo"], "split": ["tasks/todo/"], "parts": ["todo_write",
        "ask_user", "run_part", "7"], "queue": ["tasks/index.md", "Todo", "NeedInfo", "Errors", "Done", "tasks/done/", "git add"]}
 RU = {"spec": ["финализируй", "вариант", "рекоменд"], "queue": ["подзадач", "коммит", "новый чат"], "split": ["Цель",
       "Владение", "Зависимости", "Критерии приёмки", "Команда проверки", "Ограничения"],
@@ -42,17 +44,24 @@ def count(uid: int) -> int:
     return state.DB.execute("SELECT COUNT(*) FROM skills WHERE user_id = ?", (uid,)).fetchone()[0]
 
 
-def test_builtin_set_has_nine_skills_with_required_content():
+def test_builtin_set_has_required_skills_and_content():
     for lang, words in (("ru", RU), ("en", EN)):
         items = {b.key: b for b in skills.BUILTIN[lang]}
         assert list(items) == KEYS and all(skills.KEY.fullmatch(k) for k in KEYS)
-        assert {k: b.scope for k, b in items.items()} == {**dict.fromkeys(KEYS[:7], "agents"), "parts": "chat", "minutes": "chat"}
-        assert [k for k in KEYS if items[k].quick] == list(skills.QUICK_KEYS) and [k for k in KEYS if items[k].parts] == ["parts"]
+        assert {k: b.scope for k, b in items.items()} == {**dict.fromkeys(KEYS[:-2], "agents"), "parts": "chat", "minutes": "chat"}
+        assert [k for k in KEYS if items[k].quick] == QUICK == list(skills.QUICK_KEYS)
+        assert [k for k in KEYS if items[k].parts] == ["parts"]
         assert all(0 < len(b.name) <= 80 and 0 < len(b.description) <= 200 and 0 < len(b.text) <= 100_000 for b in items.values())
         assert [(k, w) for k in KEYS for w in ANY.get(k, []) + words.get(k, []) if w not in items[k].text] == []
-    ru = {b.key: b for b in skills.BUILTIN["ru"]}                    # три быстрых — слово в слово прежние действия
+    ru = {b.key: b for b in skills.BUILTIN["ru"]}
     assert [(ru[k].name, ru[k].text) for k in skills.QUICK_KEYS] == [(a["title"], a["text"]) for a in code_actions.DEFAULTS]
-    assert [b.name for b in skills.BUILTIN["en"][4:7]] == ["Resolve issues and ideas", "Deep project audit", "Independent critics"]
+    assert [ru[k].name for k in QUICK[3:]] == ["Найти негатив", "Проверить функциональность", "Предложить новые функции"]
+    assert ru["find-frustrations"].text == (
+        "Найди вещи, которые точно разочаровали бы меня как пользователя или вызвали негатив если бы я начал использовать это прямо сейчас.\n"
+        "Всё найденное занеси в соответствующие файлы - FINDINGS.md и IDEAS.md")
+    assert [b.name for b in skills.BUILTIN["en"] if b.quick] == [
+        "Resolve issues and ideas", "Deep project audit", "Independent critics",
+        "Find user frustrations", "Check functionality", "Suggest new features"]
     # описание — одна фраза одной строкой; тексты проходят те же проверки, что и навык из настроек
     for lang in skills.LANGS:
         for b in skills.BUILTIN[lang]:
@@ -64,11 +73,11 @@ def test_create_and_reorder_seed_an_unseeded_library(studio):
     assert state.DB.execute("SELECT skills_seeded FROM users WHERE id = ?", (first,)).fetchone()[0] is None
     assert studio.c.post("/api/skills?lang=en", json=BASE).status_code == 201     # свой навык не отнимает умолчания
     assert state.DB.execute("SELECT skills_seeded FROM users WHERE id = ?", (first,)).fetchone()[0] is not None
-    assert names(listed(studio)) == EN_NAMES + ["Навык"] and count(first) == 10
+    assert names(listed(studio)) == EN_NAMES + ["Навык"] and count(first) == len(KEYS) + 1
     second = make_user(studio, "second"); signin(studio, "second")
     assert studio.c.put("/api/skills/order", json={"ids": []}).status_code == 409   # список устарел, но посев состоялся
     assert state.DB.execute("SELECT skills_seeded FROM users WHERE id = ?", (second,)).fetchone()[0] is not None
-    assert count(second) == 9 and names(listed(studio)) == RU_NAMES
+    assert count(second) == len(KEYS) and names(listed(studio)) == RU_NAMES
 
 
 def test_first_list_seeds_once_in_page_language(env, schema_db, request):
@@ -81,32 +90,67 @@ def test_first_list_seeds_once_in_page_language(env, schema_db, request):
     assert state.DB.execute("SELECT skills_seeded FROM users WHERE id = ?", (uid,)).fetchone()[0] is not None
     again = listed(studio, "/api/skills?lang=en")                    # засеяна — язык страницы её не меняет
     assert [i["id"] for i in again] == [i["id"] for i in items] and names(again) == RU_NAMES
-    assert count(uid) == 9
+    assert count(uid) == len(KEYS)
     # встроенный набор в умолчаниях — один раз на базу: повторный старт службы не дублирует
-    assert state.DB.execute("SELECT COUNT(*) FROM skill_defaults").fetchone()[0] == 18
+    assert state.DB.execute("SELECT COUNT(*) FROM skill_defaults").fetchone()[0] == 2 * len(KEYS)
     skills.seed_defaults()
-    assert state.DB.execute("SELECT COUNT(*) FROM skill_defaults").fetchone()[0] == 18
+    assert state.DB.execute("SELECT COUNT(*) FROM skill_defaults").fetchone()[0] == 2 * len(KEYS)
     assert studio.c.get("/api/skills?lang=de").status_code == 422
     assert studio.c.get("/api/skills?scope=x").status_code == 422
     english = make_user(studio, "english")
     assert names(skills.list_for(english, "en")) == EN_NAMES
 
 
+def test_upgrade_adds_only_new_buttons_once_and_keeps_personal_choices(studio):
+    # До обновления в обоих языках было три кнопки. Язык страницы может с тех пор измениться.
+    state.DB.execute("UPDATE settings SET value = '1' WHERE key = ?", (skills.SEEDED,))
+    state.DB.execute("DELETE FROM skill_defaults WHERE builtin IN (?, ?, ?)", QUICK[3:])
+    ru, en, edited, empty = [make_user(studio, name) for name in ("russian", "english", "edited", "empty")]
+    original = skills.list_for(ru, "ru")
+    skills.list_for(en, "en")
+    audit = next(s for s in skills.list_for(edited, "ru") if s["origin"] == "audit")
+    skills.replace(edited, audit["id"], skills.SkillIn(name=audit["name"], text="Свой текст", scope="agents", quick=True))
+    for s in skills.list_for(empty, "en"):
+        if s["quick"]:
+            skills.delete(empty, s["id"])
+    before = skills.list_for(edited, "ru"), skills.list_for(empty, "en")
+    state.DB.execute("DELETE FROM skill_defaults WHERE lang = 'ru' AND builtin = 'spec'")
+    state.DB.execute("UPDATE skill_defaults SET text = 'Правка' WHERE lang = 'ru' AND builtin = 'audit'")
+
+    skills.seed_defaults()
+    assert skills.list_for(ru, "ru")[:len(original)] == original
+    for uid, lang, page in ((ru, "ru", "en"), (en, "en", "ru")):
+        quick = [s for s in skills.list_for(uid, page) if s["quick"]]
+        assert [s["origin"] for s in quick] == QUICK
+        assert [skills.get(uid, s["id"])["text"] for s in quick] == [b.text for b in skills.BUILTIN[lang] if b.quick]
+        skills.delete(uid, quick[-1]["id"])
+    assert (skills.list_for(edited, "ru"), skills.list_for(empty, "en")) == before
+    defaults = {s["builtin"]: s for s in skills.defaults("ru")}
+    assert "spec" not in defaults and defaults["audit"]["text"] == "Правка"
+    assert [s["origin"] for s in skills.list_for(make_user(studio, "fresh"), "ru") if s["quick"]] == QUICK
+    assert [s["origin"] for s in skills.add_defaults(edited, "ru") if s["quick"]] == QUICK
+    assert skills.get(edited, audit["id"])["text"] == "Свой текст"
+    skills.delete_default(defaults[QUICK[-1]]["id"])
+    skills.seed_defaults()
+    assert [s["origin"] for s in skills.list_for(en, "en") if s["quick"]] == QUICK[:-1]
+    assert [s["builtin"] for s in skills.defaults("ru") if s["quick"]] == QUICK[:-1]
+
+
 def test_scope_filter_and_text_only_by_id(studio):
     make_user(studio, "owner"); signin(studio, "owner")
     chat = listed(studio, "/api/skills?scope=chat")
     agents = listed(studio, "/api/skills?scope=agents")
-    assert [i["origin"] for i in chat] == ["parts", "minutes"] and [i["origin"] for i in agents] == KEYS[:7]
+    assert [i["origin"] for i in chat] == ["parts", "minutes"] and [i["origin"] for i in agents] == KEYS[:-2]
     item = chat[0]
     assert set(item) == {"id", "name", "description", "scope", "quick", "parts", "origin"}
     assert item["parts"] is True and item["quick"] is False
     by_id = studio.c.get(f"/api/skills/{item['id']}").json()
-    assert "text" in by_id and by_id["text"] == skills.BUILTIN["ru"][7].text
+    assert "text" in by_id and by_id["text"] == skills.BUILTIN["ru"][-2].text
     assert {k: v for k, v in by_id.items() if k != "text"} == item
     both = studio.c.post("/api/skills", json={**BASE, "scope": "both"}).json()
     assert both["id"] in [i["id"] for i in listed(studio, "/api/skills?scope=chat")]
     assert both["id"] in [i["id"] for i in listed(studio, "/api/skills?scope=agents")]
-    assert len(listed(studio)) == 10
+    assert len(listed(studio)) == len(KEYS) + 1
 
 
 def test_own_quick_actions_become_skills_once(studio):
@@ -124,13 +168,13 @@ def test_own_quick_actions_become_skills_once(studio):
     assert studio.c.delete(f"/api/skills/{quick[0]['id']}").status_code == 204
     assert "Моё" not in names(listed(studio))
     added = studio.c.post("/api/skills/defaults").json()["items"]   # вернулись только недостающие
-    assert sorted(s["origin"] for s in added if s["quick"] and s["origin"]) == ["audit", "close-journals", "critics"]
-    assert len(added) == 1 + 6 + 2 and "Моё" not in names(added)
+    assert sorted(s["origin"] for s in added if s["quick"] and s["origin"]) == sorted(QUICK)
+    assert len(added) == len(KEYS) and "Моё" not in names(added)
 
 
 def test_unseeded_and_empty_quick_actions(studio):
     make_user(studio, "owner"); signin(studio, "owner")
-    quick = [s for s in listed(studio, "/api/skills?scope=agents") if s["quick"]]   # без своего списка — три набора
+    quick = [s for s in listed(studio, "/api/skills?scope=agents") if s["quick"]]
     assert [s["name"] for s in quick] == [a["title"] for a in code_actions.DEFAULTS]
     empty = make_user(studio, "empty")
     state.DB.execute("UPDATE users SET code_quick_actions = '[]' WHERE id = ?", (empty,))
@@ -148,7 +192,7 @@ def test_create_replace_reorder_delete_and_limits(studio):
                  {**BASE, "extra": 1}, {"name": "x", "text": "t"}, {**BASE, "quick": "maybe"}):
         r = studio.c.post("/api/skills", json=body)
         assert r.status_code == 422 and r.json()["detail"]["code"] == "input", body
-    assert listed(studio) and count(uid) == 9
+    assert listed(studio) and count(uid) == len(KEYS)
     big = studio.c.post("/api/skills", json={"name": "x" * 80, "description": "d" * 200, "text": "t" * 100_000,
                                              "scope": "both", "quick": True, "parts": True})
     assert big.status_code == 201
@@ -208,7 +252,7 @@ def test_foreign_skill_is_404_and_admin_sees_only_defaults(studio):
     assert [i["builtin"] for i in defaults] == KEYS and {i["lang"] for i in defaults} == {"ru"}
     assert {"lang", "builtin", "position", "text", "scope", "quick", "parts"} <= set(defaults[0])
     every = listed(studio, "/api/admin/skills")
-    assert len(every) == 18 and "Чужой" not in names(every) and "чужой текст" not in json.dumps(every, ensure_ascii=False)
+    assert len(every) == 2 * len(KEYS) and "Чужой" not in names(every) and "чужой текст" not in json.dumps(every, ensure_ascii=False)
     signin(studio, "bob")
     assert studio.c.get("/api/admin/skills").status_code == 403
     assert studio.c.post("/api/admin/skills", json={**BASE, "lang": "ru"}).status_code == 403
@@ -240,7 +284,7 @@ def test_admin_defaults_reach_new_accounts_only(studio):
     assert skills.list_for(old, "ru") == before                     # библиотека прежней учётки не изменилась
     fresh = make_user(studio, "fresh")
     seeded = skills.list_for(fresh, "ru")
-    assert names(seeded) == [*RU_NAMES[:8], "Свой набор"]
+    assert names(seeded) == [*RU_NAMES[:-1], "Свой набор"]
     assert seeded[-1]["origin"] == f"default-{created['id']}"
     assert skills.get(fresh, seeded[5]["id"])["text"] == "новый текст аудита"
     # удалённое администратором встроенное умолчание повторный старт службы не возвращает
@@ -252,9 +296,9 @@ def test_history_wipe_keeps_skills_and_takeout_contains_them(studio):
     bob = make_user(studio, "bob")
     skills.create(bob, skills.SkillIn(name="Чужой", text="чужой текст", scope="chat"))
     uid = make_user(studio, "owner"); signin(studio, "owner")
-    assert len(listed(studio)) == 9
+    assert len(listed(studio)) == len(KEYS)
     assert erase_history(studio).status_code == 200
-    assert len(listed(studio)) == 9 and count(uid) == 9
+    assert len(listed(studio)) == len(KEYS) and count(uid) == len(KEYS)
     mine = studio.c.post("/api/skills", json={"name": "Мой", "description": "о моём", "text": "мой текст",
                                               "scope": "agents", "quick": True}).json()
     r = studio.c.post("/api/me/export", json={"sections": ["photo"]})
@@ -265,7 +309,7 @@ def test_history_wipe_keeps_skills_and_takeout_contains_them(studio):
     assert settings["skills"][0]["text"] == skills.BUILTIN["ru"][0].text
     row = state.DB.execute("SELECT updated FROM skills WHERE id = ?", (mine["id"],)).fetchone()
     assert settings["skills"][-1] == {"id": mine["id"], "origin": None, "name": "Мой", "description": "о моём",
-                                      "text": "мой текст", "scope": "agents", "quick": 1, "parts": 0, "position": 9,
+                                      "text": "мой текст", "scope": "agents", "quick": 1, "parts": 0, "position": len(KEYS),
                                       "updated": row["updated"]}
     assert "чужой текст" not in json.dumps(settings, ensure_ascii=False)
 

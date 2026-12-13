@@ -948,8 +948,8 @@ def test_code_phone_projects_fill_the_panel_and_accept_taps(iphone, tmp_path):
     fits(page)
 
 
-@pytest.mark.parametrize("iphone", [(320, 740), (393, 852), (852, 393)], indirect=True)
-def test_new_chat_quick_actions_and_bottom_composer_accept_phone_taps(iphone, tmp_path):
+@pytest.mark.parametrize("iphone, action", [((320, 740), 3), ((393, 852), 4), ((852, 393), 5)], indirect=["iphone"])
+def test_new_chat_quick_actions_and_bottom_composer_accept_phone_taps(iphone, action, tmp_path):
     import code_actions
 
     page, aid = iphone
@@ -959,6 +959,8 @@ def test_new_chat_quick_actions_and_bottom_composer_accept_phone_taps(iphone, tm
     page.locator('#code-new-chat').tap()
     page.locator('#code-chat[data-loaded="1"]').wait_for()
     pw.expect(page.locator('#code-quick-actions')).to_be_visible()
+    buttons = page.locator('.code-quick-action')
+    pw.expect(buttons).to_have_text([a['title'] for a in code_actions.DEFAULTS])
     assert page.evaluate("""() => {
       const c=document.querySelector('#code-composer').getBoundingClientRect();
       const v=document.querySelector('#view'), r=v.getBoundingClientRect();
@@ -969,6 +971,10 @@ def test_new_chat_quick_actions_and_bottom_composer_accept_phone_taps(iphone, tm
     }""")
     fits(page)
     page.screenshot(path=str(tmp_path / 'quick-actions-phone.png'))
+    pw.expect(page.locator('#code-quick-actions h2')).to_be_in_viewport(ratio=1)
+    for button in buttons.all():
+        button.tap(trial=True)
+        assert button.evaluate("b => b.scrollWidth <= b.clientWidth")
     # Управляемая задержка чтения перед turn: текст задания рисуется ещё до принятия мостом.
     page.evaluate("""() => {
       const real = window.fetch, chat = document.querySelector('#code-chat').dataset.chat;
@@ -983,15 +989,15 @@ def test_new_chat_quick_actions_and_bottom_composer_accept_phone_taps(iphone, tm
         return real(url, options);
       };
     }""")
-    page.locator('.code-quick-action').first.tap()
+    buttons.nth(action).tap()
     pw.expect(page.locator('#code-quick-actions')).to_be_hidden()
-    pw.expect(page.locator('#code-feed .code-msg.user .code-user-text').first).to_have_text(code_actions.DEFAULTS[0]['text'])
+    pw.expect(page.locator('#code-feed .code-msg.user .code-user-text').first).to_have_text(code_actions.DEFAULTS[action]['text'])
     page.wait_for_function("() => typeof window.__releaseQuickHistory === 'function'")
     assert not [r for r in page.studio_machine.requests if r['op'] == 'turn']
     page.evaluate('() => window.__releaseQuickHistory()')
     wait_for(lambda: any(r['op'] == 'turn' for r in page.studio_machine.requests))
     requests = [r for r in page.studio_machine.requests if r['op'] == 'turn']
-    assert len(requests) == 1 and requests[0]['text'] == code_actions.DEFAULTS[0]['text']
+    assert len(requests) == 1 and requests[0]['text'] == code_actions.DEFAULTS[action]['text']
     fits(page)
 
 

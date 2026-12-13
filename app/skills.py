@@ -2,7 +2,7 @@
 вызывает через «/», а Studio подставляет в сообщение. Строение — как у ролей (`roles.py`).
 
 Два уровня. Умолчания (`skill_defaults`) ведёт администратор в панели; первый запуск службы копирует в них
-встроенный набор `BUILTIN` (флаг `settings` `skill_defaults_seeded`), дальше его правки и удаления не
+встроенный набор `BUILTIN` (версия в `settings` под ключом `skill_defaults_seeded`), дальше его правки и удаления не
 возвращаются. Библиотека учётки (`skills`) засевается умолчаниями языка страницы при первом чтении
 (`users.skills_seeded`) — одной транзакцией и один раз: опустошённая библиотека снова не засевается, вернуть
 умолчания — «Добавить умолчания» (`add_defaults`, недостающие по `origin`).
@@ -44,7 +44,8 @@ SEEDED = "skill_defaults_seeded"
 # текст — до 100 000 знаков, а знак — до 12 байт в JSON с `\uXXXX` (суррогатная пара)
 BODY_MAX = 1536 * 1024
 #: ключи встроенных быстрых навыков — по порядку `code_actions.DEFAULTS`
-QUICK_KEYS = ("close-journals", "audit", "critics")
+_ORIGINAL_QUICK = ("close-journals", "audit", "critics")
+QUICK_KEYS = (*_ORIGINAL_QUICK, "find-frustrations", "check-functionality", "suggest-features")
 #: ключ встроенного навыка — имя папки и поле `name` файла `SKILL.md` в проекте («Агенты»)
 KEY = re.compile(r"[a-z][a-z0-9-]{0,39}")
 INPUT = {"code": "input",
@@ -195,16 +196,41 @@ _EN_QUICK = (
     ("Independent critics",
      "Run this project through an independent adversarial orchestration: several critics with different lenses.\n"
      "Record everything you find in the corresponding files — FINDINGS.md and IDEAS.md"),
+    ("Find user frustrations",
+     "Find things that would definitely disappoint or frustrate me as a user if I started using this right now.\n"
+     "Record everything you find in the corresponding files — FINDINGS.md and IDEAS.md"),
+    ("Check functionality",
+     """Check whether each feature of the app helps users accomplish what it was designed for. Leave the code unchanged.
+
+1. List all features using the interface, documentation, code and tests. Use my requirements and the change history to establish how each feature should work.
+2. Walk through each user scenario from the first action to the final result. Run the available tests. Check typical and edge cases, error handling and how features work together.
+3. Record confirmed bugs, incomplete features and deviations from the intended behavior in FINDINGS.md. For each issue, give steps to reproduce it, the expected result and why, the actual result and the impact on the user.
+4. Even when a feature works as intended, consider better ways to accomplish the same task. In IDEAS.md, suggest what to simplify, redesign or extend. Give a concrete example of how the user would benefit.
+
+Check the journals and their archives to avoid duplicates. Distinguish what you tested in practice from what you assessed only by reading the code. State what you could not verify and why."""),
+    ("Suggest new features",
+     """Review the last few months of Git history and suggest new features in the spirit of my past requests. Leave everything unchanged for now.
+
+1. Read commit messages, the changes themselves and related tasks and documents. Identify features I personally asked for and the problems I wanted them to solve. For each request, cite a commit hash or link to a document that records it. Commit authorship alone is insufficient evidence.
+2. Identify recurring needs and what matters most to me. If there is little or no direct evidence, say so. Label conclusions based solely on code changes as inferences.
+3. Suggest features that would help me in similar situations. Check the current product, IDEAS.md and its archive. Exclude features already implemented, proposed or rejected.
+4. Start with the most useful ideas. For each, show which request or need inspired it, how I handle the task today, how I would do it with the new feature and what I would gain."""),
 )
 
-#: описания трёх быстрых навыков (порядок — `QUICK_KEYS`): одна фраза, видна в меню «/»
+#: описания быстрых навыков (порядок — `QUICK_KEYS`): одна фраза, видна в меню «/»
 _QUICK_DESCRIPTIONS = {
     "ru": ("Решить всё из FINDINGS.md и IDEAS.md и оставить в файлах только шапку.",
            "Проверить проект на ошибки и логику, записать находки в FINDINGS.md и IDEAS.md.",
-           "Прогнать проект через независимых критиков и записать находки в FINDINGS.md и IDEAS.md."),
+           "Прогнать проект через независимых критиков и записать находки в FINDINGS.md и IDEAS.md.",
+           "Найти, что разочарует пользователя, и записать находки в FINDINGS.md и IDEAS.md.",
+           "Проверить все функции на практике, записать проблемы в FINDINGS.md и улучшения в IDEAS.md.",
+           "Предложить новые функции на основе моих прежних запросов из истории Git."),
     "en": ("Resolve everything in FINDINGS.md and IDEAS.md and leave only the header.",
            "Audit the project for bugs and logic errors, record findings in FINDINGS.md and IDEAS.md.",
-           "Run the project past independent critics and record findings in FINDINGS.md and IDEAS.md."),
+           "Run the project past independent critics and record findings in FINDINGS.md and IDEAS.md.",
+           "Find what would frustrate users and record it in FINDINGS.md and IDEAS.md.",
+           "Test each feature and record issues in FINDINGS.md and improvements in IDEAS.md.",
+           "Suggest new features based on my past requests in Git history."),
 }
 
 #: встроенный набор по языкам: порядок — порядок в библиотеке; ключ — `skill_defaults.builtin` и `origin` навыка
@@ -333,19 +359,42 @@ def _seeded(uid: int) -> bool:
 
 # ---- умолчания -------------------------------------------------------------------
 
+def _extend_original_buttons(additions: dict[str, list[Builtin]]) -> None:
+    """Язык первой загрузки не храним. Узнаём его по точному совпадению трёх кнопок, включая порядок."""
+    original = {tuple(b for b in items if b.key in _ORIGINAL_QUICK): lang for lang, items in BUILTIN.items()}
+    for (uid,) in state.DB.execute("SELECT id FROM users WHERE skills_seeded IS NOT NULL AND code_quick_actions IS NULL"):
+        buttons = tuple(Builtin(*row) for row in state.DB.execute(
+            "SELECT origin, name, description, text, scope, quick, parts FROM skills"
+            " WHERE user_id = ? AND quick = 1 ORDER BY position, id", (uid,)))
+        lang = original.get(buttons)
+        if lang:
+            _insert(uid, additions[lang])
+
+
 def seed_defaults() -> None:
-    """Один раз на базу (при старте службы): встроенный набор — в умолчания администратора."""
+    """Новая база получает весь набор. В версии 1 дополняем только умолчания и неизменённые тройки кнопок."""
     with sections.transaction():
-        if state.DB.execute("SELECT 1 FROM settings WHERE key = ?", (SEEDED,)).fetchone() is not None:
+        version = state.DB.execute("SELECT value FROM settings WHERE key = ?", (SEEDED,)).fetchone()
+        if version and version[0] != "1":
             return
+        additions = {}
         for lang, items in BUILTIN.items():
-            for position, b in enumerate(items):
+            start = 0
+            if version:
+                existing = defaults(lang)
+                start = max((s["position"] for s in existing), default=-1) + 1
+                have = {s["builtin"] for s in existing}
+                new = [b for b in items if b.quick and b.key not in _ORIGINAL_QUICK and b.key not in have]
+                items = additions[lang] = new[:max(0, MAX_SKILLS - len(existing))]
+            for position, b in enumerate(items, start):
                 state.DB.execute("INSERT INTO skill_defaults(builtin, lang, name, description, text, scope, quick, parts,"
                                  " position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                                  (b.key, lang, b.name, b.description, b.text, b.scope, int(b.quick), int(b.parts),
                                   position))
-        state.DB.execute("INSERT INTO settings(key, value) VALUES (?, '1')", (SEEDED,))
-    log.info("навыки: умолчания засеяны, %d", sum(len(items) for items in BUILTIN.values()))
+        if version:
+            _extend_original_buttons(additions)
+        state.DB.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, '2')", (SEEDED,))
+    log.info("навыки: добавлено умолчаний %d", sum(map(len, (additions or BUILTIN).values())))
 
 
 def defaults(lang: "str | None" = None) -> list[dict]:

@@ -786,7 +786,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   }
 
   function trackScroll() {
-    if (host.classList.contains('reading')) {
+    if (host.classList.contains('reading') || !quickActions.hidden) {
       followTail = false;
       return;
     }
@@ -1969,13 +1969,14 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     // Навигация вкладок с клавиатуры сохраняет фокус в ряду вкладок.
     if (thenLive && !interactions && !document.activeElement?.matches('[role="tab"]:focus-visible')) focusDesktop(text);
     if (scroller && action === interactions && (!preserveScroll || !unchanged)) {
-      scroller.scrollTop = followed ? scroller.scrollHeight : previousScroll;
+      // В коротком окне список навыков начинается с заголовка, история сообщений — с конца.
+      scroller.scrollTop = followed && quickActions.hidden ? scroller.scrollHeight : previousScroll;
     }
     nav.paint();
     markRead();
     const initialScroll = scroller?.scrollTop;
     if (thenLive) requestAnimationFrame(() => {
-      if (alive && revision === historyRevision && scroller && !nav.target()
+      if (alive && revision === historyRevision && scroller && quickActions.hidden && !nav.target()
           && Math.abs(scroller.scrollTop - initialScroll) <= 2) {
         scroller.scrollTop = scroller.scrollHeight;
         nav.paint();

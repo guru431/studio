@@ -187,7 +187,7 @@ def test_english_default_action_labels_keep_prompts_and_custom_titles(browser, l
             ('wait', "!document.querySelector('#code-quick-actions').hidden"),
             ('eval', 'defaults', "[...document.querySelectorAll('.code-quick-action')].map(b=>b.textContent)"),
             # «Settings → Skills» засевает библиотеку на английском; имя первого быстрого навыка — своё
-            *go('settings/skills'), ('wait', f"{SKILL_NAMES}.length === 9"),
+            *go('settings/skills'), ('wait', f"{SKILL_NAMES}.length === {len(skills.BUILTIN['en'])}"),
             ('eval', 'edit', f"{SKILL_ITEMS}.find(e => e.querySelector('.skill-item-name').textContent === "
                              "'Resolve issues and ideas').querySelector('.skill-edit').click()"),
             ('wait', "!!document.querySelector('#skill-dialog')?.open"),
@@ -210,7 +210,7 @@ def test_english_default_action_labels_keep_prompts_and_custom_titles(browser, l
     finally:
         server.stop()
     assert not result.get('failed'), result
-    assert result['values']['defaults'] == ['Resolve issues and ideas', 'Deep project audit', 'Independent critics']
+    assert result['values']['defaults'] == [skill.name for skill in skills.BUILTIN['en'] if skill.quick]
     assert result['values']['custom'] == 'Чат'
     assert result['values']['visualization'] == ['Open visualization', 'Visualization']
     assert result['values']['texts'] == [skill.text for skill in skills.BUILTIN['en'] if skill.quick]
