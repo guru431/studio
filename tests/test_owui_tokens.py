@@ -40,7 +40,7 @@ def setup(studio):
     return studio, fake, add_account(fake, user)
 
 
-def test_schema_has_owui_accounts_and_step_65():
+def test_schema_has_owui_accounts_and_step_65(studio_db):
     def check(conn):
         cols = [r[1] for r in conn.execute("PRAGMA table_info(owui_accounts)")]
         assert cols == ["id", "user_id", "label", "base_url", "who_enc", "secret_enc", "cert_pem", "state",
@@ -60,7 +60,7 @@ def test_schema_has_owui_accounts_and_step_65():
 
     assert db.VERSION >= 65 and db.STEPS[65] == db.OWUI_65
     with closing(db.connect(":memory:")) as conn:                      # новая база
-        db.migrate(conn)
+        conn.deserialize(studio_db)
         check(conn)
     with closing(db.connect(":memory:")) as conn:                      # база 64 после шага 65
         install_schema(conn, 64)
