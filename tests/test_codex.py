@@ -13,6 +13,30 @@ from test_code import ALPHA, A, detail, project_url, setup
 
 CATALOG = {"version": "codex-test", "models": [{"id": "codex-test", "label": "Codex Test"}],
            "efforts": ["minimal", "high", "ultra"]}
+PERSISTENT_CATALOG = {"version": "codex-test", "efforts": ["high", "ultra"],
+                      "models": [{"id": "short", "label": "Short", "efforts": ["high"]},
+                                 {"id": "long", "label": "gpt-6.3-astra", "efforts": ["high", "ultra", "persistent"]}]}
+
+
+def test_codex_persistent_catalog_defaults_and_turn(studio):
+    aid, machine, link = setup(studio)
+    machine.codex = PERSISTENT_CATALOG
+    link.hello = bridge.parse_hello(machine.hello)
+    catalog = studio.c.get("/api/agents").json()["items"][0]["codex"]
+    assert catalog == {**PERSISTENT_CATALOG, "efforts": ["high", "ultra", "persistent"]}
+    choice = {"model": "long", "effort": "persistent"}
+    assert studio.c.patch("/api/me", json={"code_defaults": {"codex": choice}}).status_code == 200
+    assert studio.c.get("/api/me").json()["code_defaults"]["codex"] == choice
+    assert studio.c.patch("/api/me", json={"code_defaults": {"claude": {"effort": "persistent"}}}).status_code == 422
+    chat = studio.c.post(project_url(aid, "chats") + "?engine=codex").json()["chat"]
+    endpoint = project_url(aid, "chats", chat) + "/turn"
+    bad = studio.c.post(endpoint, json={**choice, "model": "short", "text": "test"})
+    assert (bad.status_code, detail(bad)["code"]) == (422, "effort")
+    assert not any(req["op"] == "turn" for req in machine.requests)
+    machine.script = [{"k": "done", "status": "done"}]
+    assert studio.c.post(endpoint, json={**choice, "text": "test"}).status_code == 200
+    [turn] = [req for req in machine.requests if req["op"] == "turn"]
+    assert (turn["model"], turn["effort"]) == ("long", "persistent")
 
 
 @pytest.mark.parametrize("engine", ["opencode", "codex", "deepseek"])
@@ -36,11 +60,11 @@ def test_explicit_refresh_replaces_codex_catalog_on_the_same_link(studio):
     aid, machine, link = setup(studio)
     machine.codex, machine.codex_models, machine.passive_requests = CATALOG, True, True
     link.hello = bridge.parse_hello(machine.hello)
-    new = {**CATALOG, "models": [*CATALOG["models"], {"id": "gpt-6.2-sol", "label": "GPT-6.2 Sol"}]}
-    machine.codex = new
+    machine.codex = PERSISTENT_CATALOG
     assert studio.c.get("/api/agents").json()["items"][0]["codex"] == CATALOG
     assert not any(req["op"] == "models" for req in machine.requests)
-    assert studio.c.get("/api/agents?refresh=true").json()["items"][0]["codex"] == new
+    refreshed = studio.c.get("/api/agents?refresh=true").json()["items"][0]["codex"]
+    assert refreshed == {**PERSISTENT_CATALOG, "efforts": ["high", "ultra", "persistent"]}
     assert bridge.LINKS[aid] is link
     request = next(req for req in machine.requests if req["op"] == "models")
     assert request["engine"] == "codex" and request["passive"] is True
@@ -103,6 +127,9 @@ def test_optional_hello_catalog_is_validated_separately_and_old_bridge_works(stu
     assert studio.c.get("/api/agents").json()["items"][0]["codex"] == CATALOG
     with pytest.raises(bridge.ProtocolError):
         bridge.parse_hello({**machine.hello, "codex": {**CATALOG, "efforts": ["invented"]}})
+    with pytest.raises(bridge.ProtocolError):
+        bridge.parse_hello({**machine.hello, "codex": {**CATALOG,
+            "models": [{**CATALOG["models"][0], "efforts": ["invented"]}]}})
     with pytest.raises(bridge.ProtocolError):
         bridge.parse_hello({**machine.hello, "codex": {**CATALOG, "models": [{"id": "bad/path", "label": "bad"}]}})
 

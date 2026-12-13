@@ -6,7 +6,8 @@ import { el } from './ui.js';
 import { popupMenu } from './menu.js';
 
 const EFFORT_NAMES = { minimal: tr("Минимальное"), low: tr("Низкое"), medium: tr("Среднее"), high: tr("Высокое"),
-  xhigh: tr("Очень высокое"), max: tr("Максимальное"), ultra: tr("Предельное"), auto: tr("Автоматически"), adaptive: tr("Адаптивное") };
+  xhigh: tr("Очень высокое"), max: tr("Максимальное"), ultra: tr("Предельное"), persistent: tr("Для долгих задач"),
+  auto: tr("Автоматически"), adaptive: tr("Адаптивное") };
 
 const shown = (select) => {
   const option = select.selectedOptions[0];

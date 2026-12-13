@@ -55,6 +55,7 @@ EVENT_KINDS = frozenset({"text", "step", "result", "ask", "asked", "snapshot", "
                          "input_accepted", "followup", "followup_sent", "followup_removed", "queue", "ownership",
                          "step_update", "progress"})
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+CODEX_EFFORTS = ("none", "minimal", *EFFORTS, "ultra", "persistent")
 FRAME_MAX = 48 * 1024 * 1024
 #: json.loads идёт на цикле событий: кадр из мелких структур на 4 МиБ — 0,13 с, на 48 МиБ — секунды и ГиБ памяти.
 #: Любой кадр — не больше VALUES_MAX запятых и скобок (2 млн значений — около 0,1 с). Кадр больше EVENT_FRAME_MAX
@@ -232,6 +233,12 @@ def _string(value, limit: int) -> str:
     return value
 
 
+def _codex_efforts(levels):
+    if not isinstance(levels, list) or not all(isinstance(e, str) and e in CODEX_EFFORTS for e in levels):
+        raise ProtocolError("hello")
+    return list(dict.fromkeys(levels))
+
+
 def parse_hello(frame: dict) -> dict:
     """Кадр `hello` (протокол §2.1) → поля, которые студия держит; иначе `ProtocolError`."""
     if not isinstance(frame, dict) or frame.get("t") != "hello" or type(frame.get("v")) is not int \
@@ -287,14 +294,15 @@ def parse_hello(frame: dict) -> dict:
         codex = frame["codex"]
         if not isinstance(codex, dict):
             raise ProtocolError("hello")
-        levels = codex.get("efforts")
-        if not isinstance(levels, list) or not all(isinstance(e, str) and e in
-                ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra") for e in levels):
-            raise ProtocolError("hello")
+        levels = _codex_efforts(codex.get("efforts"))
         parsed = parse_hello({"t": "hello", "v": 1, "has_pin": False, "projects_root": "",
                               "cc_version": codex.get("version"), "models": codex.get("models"), "efforts": []})
+        for raw, model in zip(codex["models"], parsed["models"]):
+            if "efforts" in raw:
+                model["efforts"] = _codex_efforts(raw["efforts"])
+                levels.extend(e for e in model["efforts"] if e not in levels)
         result["codex"] = {"version": parsed["cc_version"], "models": parsed["models"],
-                           "efforts": list(dict.fromkeys(levels))}
+                           "efforts": levels}
         if isinstance(codex.get("defaults"), dict):
             result["codex"]["defaults"] = {k: v for k, v in codex["defaults"].items()
                 if k in ("model", "effort", "access") and (v is None or isinstance(v, str) and len(v) <= 100)}

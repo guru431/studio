@@ -10539,14 +10539,14 @@ def test_code_reopened_chat_shows_history_and_more(browser, live):
 
 @pytest.mark.parametrize("engine,width", [("claude", 320), ("codex", 1280)])
 def test_code_defaults_are_saved_in_settings_and_used_after_reload(browser, live, engine, width):
-    from test_codex import CATALOG
+    from test_codex import PERSISTENT_CATALOG
     login = "settings-code-" + engine
     live.add_user(login)
     machine = code_free_machine()
-    machine.codex = CATALOG
+    machine.codex = PERSISTENT_CATALOG
     aid, sb = code_online(live, login, machine)
-    chosen_model = "codex-test" if engine == "codex" else "sonnet"
-    chosen_effort = "ultra" if engine == "codex" else "high"
+    chosen_model = "long" if engine == "codex" else "sonnet"
+    chosen_effort = "persistent" if engine == "codex" else "high"
     chosen_access = "read-only" if engine == "codex" else "plan"
     prefix = f"#code-defaults-{engine}"
     try:

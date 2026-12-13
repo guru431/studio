@@ -37,7 +37,7 @@ import { accessBlock, emergencyBlock, securityEventsBlock, sessionsBlock } from 
 import { accountLookBlock, deviceLookBlock } from './appearance.js';
 import { openMobileNavigationEditor } from './mobile-navigation.js';
 import { DEFAULT_TIMEZONE, dateOnly, dateTime } from './time.js';
-import { ENGINE_NAMES, accessChoices, accessLabel, effortLabel, engineOrder } from './code-options.js';
+import { ENGINE_NAMES, accessChoices, accessLabel, fillEfforts, engineOrder } from './code-options.js';
 import { mirrorsBlock } from './mirror-list.js';
 import { ntfyBlock } from './ntfy-settings.js';
 import { notifyPrefsBlock } from './notify-prefs.js';
@@ -181,24 +181,20 @@ function codeDefaultsBlock(agents = () => api('GET', '/api/agents')) {
       const forms = ['codex', 'claude', 'opencode', 'deepseek', 'antigravity', 'pi'].map((engine) => {
         const catalogs = items.filter((a) => a.online).map((a) => engine === 'claude' ? a : a[engine]).filter(Boolean);
         const models = new Map();
-        const efforts = new Set();
         const native = catalogs.find((c) => c.defaults)?.defaults || {};
         for (const catalog of catalogs) {
           for (const model of catalog.models || []) models.set(model.id, model.label || model.id);
-          for (const effort of catalog.efforts || []) efforts.add(effort);
         }
         const saved = profile.code_defaults?.[engine] || {};
         if (saved.model && !models.has(saved.model)) models.set(saved.model, tr("{0} (сейчас недоступна)", saved.model));
-        if (saved.effort) efforts.add(saved.effort);
         const prefix = `code-defaults-${engine}`;
         const model = el('select', { class: 'input', id: `${prefix}-model` },
           el('option', { value: '' }, (engine === 'deepseek' && models.get(native.model)) || native.model || (catalogs.length ? tr("Не получено") : tr("Компьютер не на связи"))),
           ...[...models].map(([id, label]) => el('option', { value: id }, label)));
-        const effort = el('select', { class: 'input', id: `${prefix}-effort` },
-          el('option', { value: '' }, effortLabel(native.effort)),
-          ...[...efforts].map((e) => el('option', { value: e }, effortLabel(e))));
+        const effort = el('select', { class: 'input', id: `${prefix}-effort` });
         model.value = saved.model || '';
-        effort.value = saved.effort || '';
+        fillEfforts(effort, catalogs, model.value, native.effort, { value: saved.effort, keepSaved: true });
+        model.addEventListener('change', () => fillEfforts(effort, catalogs, model.value, native.effort));
         const access = el('select', { class: 'input', id: `${prefix}-access` },
           el('option', { value: '' }, accessLabel(engine, native.access)),
           ...accessChoices(engine, catalogs.some(c => c.features?.includes('rights')) || !!saved.access)

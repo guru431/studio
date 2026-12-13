@@ -93,7 +93,7 @@ class MePatch(BaseModel):
         for engine, choice in value.items():
             if choice.model is not None and not (models.get(engine) or bridge.MODEL_ID).fullmatch(choice.model):
                 raise ValueError("model")
-            if engine == "codex" and choice.effort not in (None, "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"):
+            if engine == "codex" and choice.effort is not None and choice.effort not in bridge.CODEX_EFFORTS:
                 raise ValueError("effort")
             if choice.access is not None and choice.access not in claude_code.ACCESS[engine]:
                 raise ValueError("access")

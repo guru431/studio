@@ -3,6 +3,7 @@ import httpx
 import pytest
 
 from fake_bridge import pid
+from test_codex import PERSISTENT_CATALOG
 from test_ui_browser import CODE_CHAT_A, code_free_machine, code_online, code_session, live
 from test_ui_chat_focus import focus_browser, pw
 
@@ -21,11 +22,11 @@ GEOMETRY = """menuId => {
 }"""
 
 
-def open_chat(focus_browser, live, width, login):
+def open_chat(focus_browser, live, width, login, catalog=None):
     engine = focus_browser.browser_type.name
     live.add_user(login)
     machine = code_free_machine({CODE_CHAT_A: {**code_session("Параметры"), "engine": "codex"}})
-    machine.codex = {"version": "test", "efforts": ["low", "high", "xhigh"],
+    machine.codex = catalog or {"version": "test", "efforts": ["low", "high", "xhigh"],
         "models": [{"id": "gpt-6.1-sol", "label": "gpt-6.1-sol"},
                    {"id": "long-model", "label": "Модель с очень длинным названием " * 2}]}
     aid, bridge = code_online(live, login, machine)
@@ -43,6 +44,33 @@ def open_chat(focus_browser, live, width, login):
     page.goto(live.url + f"/#/code/{aid}/{pid('alpha')}/{CODE_CHAT_A}")
     pw.expect(page.locator("#code-chat")).to_have_attribute("data-loaded", "1")
     return bridge, context, page, mobile
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_codex_persistent_only_for_the_selected_model(focus_browser, live, width):
+    login = f"persistent-{focus_browser.browser_type.name}-{width}"
+    bridge, context, page, mobile = open_chat(focus_browser, live, width, login, PERSISTENT_CATALOG)
+    try:
+        with context:
+            trigger = page.locator("#code-effort-pick")
+            pw.expect(trigger).to_be_enabled()
+            option = page.locator('#code-effort option[value="persistent"]')
+            pw.expect(option).to_have_count(0)
+            page.locator("#code-model-pick").click()
+            page.locator("#code-model-menu").get_by_role("menuitemradio", name="gpt-6.3-astra", exact=True).click()
+            trigger.tap() if mobile else trigger.click()
+            item = page.locator("#code-effort-menu").get_by_role("menuitemradio", name="Для долгих задач persistent")
+            item.tap() if mobile else item.click()
+            pw.expect(page.locator("#code-effort")).to_have_value("persistent")
+            pw.expect(trigger).to_contain_text("Persistent")
+            assert trigger.locator(".pick-value").evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+            page.locator("#code-model-pick").click()
+            page.locator("#code-model-menu").get_by_role("menuitemradio", name="Short", exact=True).click()
+            pw.expect(option).to_have_count(0)
+            pw.expect(page.locator("#code-effort")).to_have_value("")
+            pw.expect(trigger).not_to_contain_text("Persistent")
+    finally:
+        bridge.stop()
 
 
 def styles(page, scale, font, theme):

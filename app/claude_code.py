@@ -1561,9 +1561,13 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
             if any(size > 5 * 1024 * 1024 for size in sizes) or sum(sizes) > 8 * 1024 * 1024:
                 raise _refuse(409, "unsupported", "Обновите мост на компьютере для вложений до 10 МиБ и 30 МиБ на сообщение")
         catalog = link.hello if engine == "claude" else link.hello.get(engine, {})
-        if body.model is not None and body.model not in {m["id"] for m in catalog.get("models", ())}:
-            raise _refuse(422, "model", NO_MODEL)
-        if body.effort is not None and body.effort not in catalog.get("efforts", ()):
+        efforts = catalog.get("efforts", ())
+        if body.model is not None:
+            model = next((m for m in catalog.get("models", ()) if m["id"] == body.model), None)
+            if model is None:
+                raise _refuse(422, "model", NO_MODEL)
+            efforts = model.get("efforts", efforts)
+        if body.effort is not None and body.effort not in efforts:
             raise _refuse(422, "effort", NO_EFFORT)
     key = (request.state.user.id, aid, chat, body.request_id) if body.request_id is not None else None
     if (prior := await _prior(key)) is not None:

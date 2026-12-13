@@ -38,7 +38,7 @@ import { deepseekView } from './code-deepseek.js';
 import { api as request, me, unknownOutcome } from './api.js';
 import { icon, iconButton } from './icons.js';
 import { canDelete, canRename, deleteChat, renameChat } from './code-chat-manage.js';
-import { ACCESS, ENGINE_NAMES, NATIVE_ACCESS_ONLY, QUEUE_ONLY, USAGE_BY_MODEL, accessChoices, accessLabel, effortLabel, engineHas } from './code-options.js';
+import { ACCESS, ENGINE_NAMES, NATIVE_ACCESS_ONLY, QUEUE_ONLY, USAGE_BY_MODEL, accessChoices, accessLabel, fillEfforts, engineHas } from './code-options.js';
 import { picker as choice } from './picker.js';
 import { enterSends, fieldBox, fitText } from './field.js';
 import { renderMarkdown, renderMarkdownInto, renderNodesInto } from './markdown.js';
@@ -276,11 +276,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const models = Array.isArray(catalog?.models) ? catalog.models : [];
   const displayModel = (id) => ((engine === 'deepseek' || NATIVE_ACCESS_ONLY.has(engine))
     && models.find((item) => String(item.id) === id)?.label) || id;
-  const efforts = Array.isArray(catalog?.efforts) ? catalog.efforts : [];
   const model = el('select', { id: 'code-model', class: 'chip' }, el('option', { value: '' }, DEFAULT),
     ...models.map((m) => el('option', { value: String(m.id) }, String(m.label || m.id))));
-  const effort = el('select', { id: 'code-effort', class: 'chip' }, el('option', { value: '' }, DEFAULT),
-    ...efforts.map((e) => el('option', { value: String(e) }, String(e))));
+  const effort = el('select', { id: 'code-effort', class: 'chip' }, el('option', { value: '' }, DEFAULT));
   const access = el('select', { id: 'code-access', class: 'chip', 'aria-label': tr("Права доступа") },
     el('option', { value: '' }, DEFAULT), ...accessChoices(engine, engineHas(agent, engine, 'rights'), !!agent?.shared).map(([value, label]) =>
       el('option', { value }, label)));
@@ -293,6 +291,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     messages: () => feed.querySelectorAll('.code-msg').length, onCache: metrics.cache });
   const contextBox = context.button;
   let effectiveModel = '';
+  let effectiveEffort = DEFAULT;
+  function updateEfforts(value = effort.value) {
+    fillEfforts(effort, [catalog], model.value || effectiveModel, effectiveEffort, { value });
+  }
   const canReadUsage = engine !== 'pi' && (engine !== 'antigravity' || agent?.antigravity_usage);
   const usage = usageView(host, { aid, engine, supported: agent?.subscription_usage && canReadUsage, shared: !!agent?.shared,
     canReset: engine === 'claude' ? agent?.claude_usage_reset : agent?.usage_reset,
@@ -318,12 +320,13 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     if (touched) return;
     usingDefaults = true;
     if (models.some((m) => String(m.id) === savedDefaults.model)) model.value = savedDefaults.model;
-    if (efforts.some((e) => String(e) === savedDefaults.effort)) effort.value = savedDefaults.effort;
+    updateEfforts(savedDefaults.effort);
     if ([...access.options].some(({ value }) => value === savedDefaults.access)) access.value = savedDefaults.access;
     paintPicks();
   }
 
   if (fresh) applyDefaults();
+  else updateEfforts();
   const send = el('button', { type: 'submit', id: 'code-send', class: 'btn btn-accent composer-go',
     'aria-label': tr("Отправить"), title: tr("Отправить") }, el('span', { class: 'go-label' }, tr("Отправить")));
   const stop = el('button', { type: 'button', id: 'code-stop', class: 'btn composer-go composer-stop', hidden: true,
@@ -606,7 +609,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     const modelText = displayModel(data.model);
     model.options[0].textContent = typeof data.model === 'string' && data.model ? modelText : tr("Не получено");
     model.title = typeof data.model === 'string' ? data.model : '';
-    effort.options[0].textContent = effortLabel(data.effort);
+    effectiveEffort = data.effort;
+    updateEfforts();
     access.options[0].textContent = accessLabel(engine, data.access);
     if (model.value && typeof data.model === 'string' && data.model) model.selectedOptions[0].textContent = modelText;
     paintPicks();
@@ -2291,7 +2295,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   });
   takeSession.addEventListener('click', () => claimSession(external));
 
-  model.addEventListener('change', remember);
+  model.addEventListener('change', () => { updateEfforts(); remember(); });
   if (USAGE_BY_MODEL.has(engine)) model.addEventListener('change', () => usage.refresh());
   effort.addEventListener('change', remember);
   access.addEventListener('change', remember);

@@ -1,4 +1,5 @@
 import { tr } from './i18n.js';
+import { el } from './ui.js';
 /* Режимы CLI: сервер и мост проверяют значения независимо от страницы. */
 export const ENGINE_NAMES = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', deepseek: 'DeepSeek Harness',
   antigravity: 'Antigravity', pi: 'Pi Coding Agent' };
@@ -36,5 +37,23 @@ export function accessLabel(engine, value) {
 }
 
 export function effortLabel(value) {
-  return value === 'auto' ? 'auto' : value || tr("Не получено");
+  return value === 'persistent' ? 'Persistent' : value || tr("Не получено");
+}
+
+/** У старого моста только общий список. В настройках объединяем возможности одной модели на разных компьютерах. */
+export function fillEfforts(select, catalogs, model, current, { value = select.value, keepSaved = false } = {}) {
+  const efforts = new Set();
+  let scoped = false;
+  for (const catalog of catalogs) {
+    const models = catalog?.models || [];
+    const row = models.find(m => m.id === (model || catalog.defaults?.model));
+    if (!row && models.some(m => m.efforts)) continue;
+    if (row?.efforts) scoped = true;
+    for (const e of row?.efforts || catalog?.efforts || []) efforts.add(e);
+  }
+  if (keepSaved && value && !scoped) efforts.add(value);
+  const label = scoped && current && !efforts.has(current) ? tr("По умолчанию") : effortLabel(current);
+  select.replaceChildren(el('option', { value: '' }, label),
+    ...[...efforts].map(e => el('option', { value: e }, effortLabel(e))));
+  select.value = efforts.has(value) ? value : '';
 }

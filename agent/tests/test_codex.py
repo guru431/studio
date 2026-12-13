@@ -560,10 +560,10 @@ async def test_read_error_does_not_silently_start_a_new_conversation(runner):
 async def test_probe_reports_a_failure_even_with_a_saved_catalog(runner, monkeypatch):
     monkeypatch.setattr(codex_rpc, "version", lambda path: "test")
     assert await runner.probe(str(runner.project)) is True
-    assert runner.catalog["models"] == [{"id": "codex-test", "label": "Codex"}]
+    assert runner.catalog["models"] == [{"id": "codex-test", "label": "Codex", "efforts": []}]
     runner.fake.read_error = codex_rpc.RpcError()
     assert await runner.probe(str(runner.project)) is False
-    assert runner.catalog["models"] == [{"id": "codex-test", "label": "Codex"}]
+    assert runner.catalog["models"] == [{"id": "codex-test", "label": "Codex", "efforts": []}]
     await runner.close(final=True)
 
 
@@ -583,6 +583,71 @@ async def test_probe_keeps_models_with_missing_or_malformed_effort_options(runne
     assert await runner.probe(str(runner.project))
     assert [row["id"] for row in runner.models] == ["default", "fixed", "tunable"]
     assert runner.efforts == ["high"]
+
+
+async def test_persistent_follows_the_model_on_start_resume_and_switch(runner, monkeypatch):
+    monkeypatch.setattr(codex_rpc, "version", lambda path: "test")
+    original = FakeRpc.request
+
+    async def request(rpc, method, params):
+        if method == "model/list":
+            return {"data": [{"model": model, "defaultReasoningEffort": "high",
+                              "supportedReasoningEfforts": [{"reasoningEffort": e} for e in levels]}
+                             for model, levels in [("long", ["persistent", "high", "unknown", "persistent"]),
+                                                   ("short", ["high"])]]}
+        return await original(rpc, method, params)
+
+    monkeypatch.setattr(FakeRpc, "request", request)
+    assert await runner.probe(runner.project)
+    assert runner.efforts == ["high", "persistent"]
+    assert runner.catalog["efforts"] == ["high"]  # старые серверы принимают hello
+    assert [m["efforts"] for m in runner.catalog["models"]] == [["high", "persistent"], ["high"]]
+    with pytest.raises(Refused, match="invalid"):
+        await runner.state(runner.project, CHAT, "short", "persistent")
+    pid = projects.pid(runner.project.name)
+    for model, effort, expected in [("long", "persistent", "persistent"), (None, None, "persistent"),
+                                     ("short", None, "high")]:
+        state = await runner.state(runner.project, CHAT, model, effort)
+        assert state["settings"]["effort"] == expected
+        runner.start(runner.project, pid, CHAT, "test", model, effort)
+        task = runner._turns[CHAT].task
+        runner.answer(pid, CHAT, await asking(runner), "allow", None, None)
+        await task
+        assert runner.sent[-1]["e"]["status"] == "done"
+    starts = [p for method, p in runner.fake.calls if method == "turn/start"]
+    assert [p.get("effort") for p in starts] == ["persistent", "persistent", None]
+    assert runner.choices.get(CHAT) == ("short", None)
+    await runner.close(final=True)
+
+
+async def test_global_persistent_is_overridden_for_an_incompatible_model(runner, monkeypatch):
+    """Codex 0.177.1 возвращает глобальное усилие даже для модели, у которой его нет в model/list."""
+    monkeypatch.setattr(codex_rpc, "version", lambda path: "test")
+    original = FakeRpc.request
+
+    async def request(rpc, method, params):
+        data = await original(rpc, method, params)
+        if method == "model/list":
+            data["data"][0]["supportedReasoningEfforts"] = [{"reasoningEffort": "high"}]
+        if method == "config/read":
+            data["config"]["model_reasoning_effort"] = "persistent"
+        if method == "thread/start":
+            data["reasoningEffort"] = "persistent"
+        return data
+
+    monkeypatch.setattr(FakeRpc, "request", request)
+    assert await runner.probe(runner.project)
+    assert runner.catalog["defaults"]["effort"] == "high"
+    state = await runner.state(runner.project, CHAT)
+    assert state["settings"]["effort"] == "high"
+    pid = projects.pid(runner.project.name)
+    runner.start(runner.project, pid, CHAT, "test", None, None)
+    task = runner._turns[CHAT].task
+    runner.answer(pid, CHAT, await asking(runner), "allow", None, None)
+    await task
+    assert [p["effort"] for method, p in runner.fake.calls if method == "turn/start"] == ["high"]
+    assert runner.choices.get(CHAT) == (None, None)
+    await runner.close(final=True)
 
 
 async def test_probe_reads_new_models_without_replacing_metadata_or_an_active_turn(runner, monkeypatch):
@@ -642,6 +707,7 @@ async def test_agent_dispatches_models_requests_and_shared_limit(runner, home, m
     assert runner.fake.clients[-1].closed
     # Выборки усилий дальше задаёт этот тест, независимо от пробы каталога.
     runner.efforts = ["ultra"]
+    runner.models[0]["efforts"] = runner.efforts
     runner.catalog["efforts"] = runner.efforts
     pid = projects.pid(runner.project.name)
     out = await agent.handle(req("chats", project=pid))

@@ -17,7 +17,7 @@ from .errors import Refused
 from .turns import Runner, _Ask
 
 log = logging.getLogger(__name__)
-EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 SCAN_EVERY_SEC = 600  # полный обход сессий проекта для сверки готового индекса — не чаще
 CHILDREN_CACHE_SEC = 10
 CHILDREN_CACHE_MAX = 32
@@ -439,7 +439,7 @@ class CodexRunner(Runner):
             if not isinstance(entries, list):
                 return False
             rows = [row for row in entries if isinstance(row, dict)]
-            models, efforts = [], set()
+            models = []
             defaults = {}
             for m in rows:
                 value = m.get("model")
@@ -448,24 +448,31 @@ class CodexRunner(Runner):
                 defaults[value] = m.get("defaultReasoningEffort")
                 if m.get("hidden") or not limits.MODEL_ID.fullmatch(value):
                     continue
-                models.append({"id": value, "label": str(m.get("displayName") or value)[:100]})
                 options = m.get("supportedReasoningEfforts")
+                efforts = set()
                 if isinstance(options, list):
                     for option in options:
                         if isinstance(option, dict) and (effort := option.get("reasoningEffort")) in EFFORTS:
                             efforts.add(effort)
+                models.append({"id": value, "label": str(m.get("displayName") or value)[:100],
+                               "efforts": [e for e in EFFORTS if e in efforts]})
             if not models:
                 return False
             self.models = models[:50]
             self.default_efforts = defaults
-            self.efforts = [e for e in EFFORTS if e in efforts]
-            self.catalog = {"version": self.version, "models": self.models, "efforts": self.efforts}
+            self.efforts = [e for e in EFFORTS if any(e in m["efforts"] for m in self.models)]
+            # Старая Studio разрывает канал при неизвестном усилии в общем списке hello.
+            # Новая читает persistent из списка конкретной модели.
+            self.catalog = {"version": self.version, "models": self.models,
+                            "efforts": [e for e in self.efforts if e != "persistent"]}
             try:
                 cfg = (await rpc.request("config/read", {"cwd": str(root), "includeLayers": False}))["config"]
                 default = next((m for m in rows if m.get("isDefault")), {})
                 native = await rpc.request("thread/start", {"cwd": str(root), "ephemeral": True})
-                self.catalog["defaults"] = {"model": native.get("model") or cfg.get("model") or default.get("model"),
-                    "effort": cfg.get("model_reasoning_effort") or default.get("defaultReasoningEffort"),
+                model = native.get("model") or cfg.get("model") or default.get("model")
+                level = native.get("reasoningEffort") or cfg.get("model_reasoning_effort")
+                _, effort = self._effort(model, None, None, level)
+                self.catalog["defaults"] = {"model": model, "effort": effort,
                     "access": permissions.codex_value(native.get("sandbox")) or cfg.get("sandbox_mode")}
                 if tid := native.get("thread", {}).get("id"):
                     with contextlib.suppress(codex_rpc.RpcError):
@@ -758,9 +765,23 @@ class CodexRunner(Runner):
         page = await asyncio.to_thread(sessions.fit, items)
         return {"items": page, "complete": len(page) == len(items)}
 
+    def _effort(self, model, requested, saved, native):
+        """Выбор чата для сохранения и фактическое усилие модели."""
+        levels = next((m.get("efforts") for m in self.models if m["id"] == model), None)
+        if levels is not None:
+            if requested and requested not in levels:
+                raise Refused("invalid", "Выбранная модель Codex не поддерживает это усилие")
+            if saved not in levels:
+                saved = None
+            # app-server может вернуть глобальный persistent даже у несовместимой модели.
+            if native == "persistent" and native not in levels:
+                native = None
+        choice = requested or saved
+        return choice, choice or native or self.default_efforts.get(model)
+
     async def state(self, project, chat, model=None, effort=None, access=None):
         saved = await asyncio.to_thread(self.choices.details, chat)
-        model, effort, access = model or saved.get("model"), effort or saved.get("effort"), access or saved.get("access")
+        model, access = model or saved.get("model"), access or saved.get("access")
         target = await asyncio.to_thread(self.aliases.target, project, chat)
         try:
             thread = (await self._metadata(project, "thread/read", {"threadId": target})).get("thread")
@@ -789,6 +810,7 @@ class CodexRunner(Runner):
             raise Refused("unsupported", "обновите Codex: недоступно безопасное чтение состояния чата")
         try:
             actual_model = data.get("model") or model
+            _, actual_effort = self._effort(actual_model, effort, saved.get("effort"), data.get("reasoningEffort"))
             default_effort = self.default_efforts.get(actual_model)
             if default_effort is None:
                 default_effort = next((m.get("defaultReasoningEffort") for m in
@@ -796,7 +818,7 @@ class CodexRunner(Runner):
                     if m.get("model") == actual_model), None)
             context = await asyncio.to_thread(last_context, (thread or {}).get("path"))
             return {"settings": {"model": actual_model,
-                        "effort": effort or data.get("reasoningEffort") or default_effort,
+                        "effort": actual_effort or default_effort,
                         "access": permissions.codex_value(data.get("sandbox")) or access,
                         "approval": data.get("approvalPolicy")}, "context": context or saved.get("context")}
         finally:
@@ -817,7 +839,7 @@ class CodexRunner(Runner):
             saved = await asyncio.to_thread(self.choices.details, t.chat)
             t.access = t.access or saved.get("access")
             t.context = saved.get("context")
-            model, effort = model or saved_model, effort or saved_effort
+            model = model or saved_model
             rpc = self.rpc_factory(path, t.project)
             client = t.client = _TurnClient(rpc)
             await rpc.connect()
@@ -853,8 +875,10 @@ class CodexRunner(Runner):
                 raise Refused("not_found")
             client.thread = target
             actual_model = data.get("model") or model
+            native_effort = data.get("reasoningEffort")
+            effort, actual_effort = self._effort(actual_model, effort, saved_effort, native_effort)
             t.settings = {"model": actual_model,
-                          "effort": effort or data.get("reasoningEffort") or self.default_efforts.get(actual_model),
+                          "effort": actual_effort,
                           "access": permissions.codex_value(data.get("sandbox")) or t.access,
                           "approval": data.get("approvalPolicy")}
             self._send(t, {"k": "settings", **t.settings})
@@ -871,8 +895,8 @@ class CodexRunner(Runner):
             params = {"threadId": target, "input": content, **permissions.codex_turn(t.access)}
             if model is not None:
                 params["model"] = model
-            if effort is not None:
-                params["effort"] = effort
+            if effort is not None or (native_effort and actual_effort and native_effort != actual_effort):
+                params["effort"] = actual_effort
             t.start_attempted = True
             data = await rpc.request("turn/start", params)
             client.turn = data["turn"]["id"]
