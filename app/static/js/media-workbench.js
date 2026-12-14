@@ -104,7 +104,7 @@ function collect() {
     [...values].map(([key, read]) => [key, read()])) };
 }
 
-function downloadForm(form) {
+function downloadForm(form, request) {
   const fields = collect();
   const url = el('input', { type: 'url', id: 'media-url', maxlength: 4096, placeholder: tr("Вставьте ссылку") });
   const queue = el('select', { multiple: '', size: 4, 'aria-label': tr("Очередь ссылок") });
@@ -175,12 +175,21 @@ function downloadForm(form) {
     fields.choice('voice', tr("Голос"), ['live', 'tts'], 'live'),
   ];
   const proxy = fields.choice('proxy', tr("Прокси"), [
-    ['default', tr("Без внешнего прокси")], ['configured', tr("Прокси сервера")],
+    ['default', tr("По умолчанию")], ['configured', tr("Прокси сервера")],
+    ['direct', tr("Без внешнего прокси")],
     ...['https', 'http', 'socks5', 'socks5h', 'socks4', 'socks4a'],
   ], 'default');
   const proxyFields = grid(
     fields.value('proxy_host', tr("Хост"), ''), fields.value('proxy_port', tr("Порт"), '', 'number', [1, 65535]),
     fields.value('proxy_user', tr("Логин"), ''), fields.value('proxy_password', tr("Пароль"), '', 'password'));
+  const serverProxy = el('small', { class: 'media-proxy-address' });
+  const personalProxy = el('small', { class: 'media-proxy-address', hidden: true });
+  const proxyFeedback = el('small', { role: 'status' });
+  const saveProxy = button(tr("Сохранить личный прокси"), () => {
+    if ([...proxyFields.querySelectorAll('input')].every(input => input.reportValidity())) void updateProxy(proxyUrl());
+  });
+  const clearProxy = button(tr("Удалить личный прокси"), () => updateProxy(''));
+  clearProxy.hidden = true;
   const advanced = disclosure(tr("Дополнительные настройки"), 'list',
     destination,
     box(tr("Аудио и субтитры"),
@@ -193,7 +202,8 @@ function downloadForm(form) {
       grid(fields.flag('trim_start', tr("Фрагмент с"), '00:00:00', { time: true, on: false }),
         fields.flag('trim_end', tr("Фрагмент по"), '00:01:00', { time: true, on: false })),
       fields.check('exact', tr("Точная обрезка (требуется перекодирование)"))),
-    box(tr("Подключение"), grid(proxy, cookieChoice), proxyFields, cookies));
+    box(tr("Подключение"), grid(proxy, cookieChoice), serverProxy, personalProxy, proxyFields,
+      line(saveProxy, clearProxy, proxyFeedback), cookies));
   form.append(
     el('div', { class: 'media-source' },
       el('div', { class: 'media-url-row' }, pair(tr("URL видео"), url), addButton), active, queueGroup),
@@ -203,6 +213,33 @@ function downloadForm(form) {
     advanced,
   );
   const by = (key) => form.elements.namedItem(key);
+  const serverOption = by('proxy').querySelector('[value="configured"]');
+  serverOption.disabled = true;
+  function proxyUrl() {
+    const { proxy, proxy_host, proxy_port, proxy_user, proxy_password } = fields.read();
+    const auth = proxy_user ? `${encodeURIComponent(proxy_user)}:${encodeURIComponent(proxy_password)}@` : '';
+    const port = proxy_port ? `:${proxy_port}` : '';
+    return `${proxy}://${auth}${proxy_host}${port}`;
+  }
+  function showPersonal(address) {
+    clearProxy.hidden = personalProxy.hidden = !address;
+    personalProxy.textContent = address ? tr("Личный прокси: {0}", address) : '';
+  }
+  async function updateProxy(url) {
+    saveProxy.disabled = clearProxy.disabled = true;
+    proxyFeedback.textContent = '';
+    try {
+      const { personal_proxy } = await request('PUT', '/proxy', { proxy_url: url });
+      fields.apply({ proxy: 'default', proxy_host: '', proxy_port: null, proxy_user: '', proxy_password: '' });
+      showPersonal(personal_proxy);
+      enable();
+      proxyFeedback.textContent = url ? tr("Личный прокси сохранён") : tr("Личный прокси удалён");
+    } catch (error) {
+      proxyFeedback.textContent = words(error);
+    } finally {
+      saveProxy.disabled = clearProxy.disabled = false;
+    }
+  }
   const enable = () => {
     const subtitlesOnly = by('quality').value.startsWith('subs_');
     audio.hidden = by('audio_format').disabled = by('quality').value !== 'audio';
@@ -211,7 +248,7 @@ function downloadForm(form) {
     by('subtitles').disabled = subtitlesOnly;
     cookies.hidden = by('cookies').value !== 'file';
     cookies.required = !cookies.hidden;
-    proxyFields.hidden = ['default', 'configured'].includes(by('proxy').value);
+    saveProxy.hidden = proxyFields.hidden = ['default', 'configured', 'direct'].includes(by('proxy').value);
     for (const control of proxyFields.querySelectorAll('input')) control.disabled = proxyFields.hidden;
     by('proxy_host').required = !proxyFields.hidden;
     by('translate').disabled = subtitlesOnly;
@@ -248,16 +285,17 @@ function downloadForm(form) {
       if (!urls.length) throw new Error(tr("Добавьте ссылку на видео или плейлист"));
       const { destination, proxy_host, proxy_port, proxy_user, proxy_password, ...options } = fields.read();
       if (!proxyFields.hidden) {
-        const auth = proxy_user ? `${encodeURIComponent(proxy_user)}:${encodeURIComponent(proxy_password)}@` : '';
-        const port = proxy_port ? `:${proxy_port}` : '';
-        options.proxy_url = `${options.proxy}://${auth}${proxy_host}${port}`;
+        options.proxy_url = proxyUrl();
         options.proxy = 'custom';
       }
       return { body: { kind: 'download', destination, download: { ...options, urls, cookies: options.cookies === 'file' } },
         inputs: options.cookies === 'file' && cookies.files.length ? [cookies.files[0]] : [] };
     },
     enable(config) {
-      by('proxy').options[1].disabled = !config.proxy;
+      serverOption.disabled = !config.proxy;
+      serverProxy.textContent = config.proxy_address ? tr("Прокси сервера: {0}", config.proxy_address)
+        : tr("Прокси не настроен на сервере");
+      showPersonal(config.personal_proxy);
       if (!config.versions?.vot) by('translate').title = tr("AI-перевод аудио недоступен на сервере");
     },
   };
@@ -527,9 +565,10 @@ function transferView(rows) {
 
 function tabPanel(kind, signal, library) {
   const download = kind === 'download';
+  const request = (method, part, body, options = {}) => api(method, BASE + part, body, { unlock: false, signal, ...options });
   const form = el('form', { class: 'media-card' }, el('h2', { class: 'media-card-title' },
     icon(download ? 'save' : 'pencil'), download ? tr("Новая загрузка") : tr("Обработка файлов")));
-  const fields = (download ? downloadForm : editForm)(form);
+  const fields = download ? downloadForm(form, request) : editForm(form);
   form.elements.namedItem('destination').setAttribute('list', 'media-folders');
   const formError = el('div', { class: 'media-form-error', role: 'status' });
   const version = el('span', { class: 'muted' });
@@ -561,7 +600,6 @@ function tabPanel(kind, signal, library) {
   let logSource = '';
   let cleared = '';
 
-  const request = (method, part, body, options = {}) => api(method, BASE + part, body, { unlock: false, signal, ...options });
   const presets = download ? null : editPresets(fields, form, request, signal);
   if (presets) form.append(presets.node);
   const title = (state) => ({

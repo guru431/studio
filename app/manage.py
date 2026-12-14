@@ -73,6 +73,8 @@ _ENCRYPTED_COLUMNS = (
     ("owui", "учётки Open WebUI", (("owui_accounts", "who_enc"), ("owui_accounts", "secret_enc"))),
     ("smtp", "настройки SMTP", (("settings", "value", "key = 'smtp'"),)),
     ("ldap", "настройки LDAP", (("settings", "value", "key = 'ldap'"),)),
+    ("media_proxy", "прокси загрузок Медиа", (("settings", "value", "key = 'media_download_proxy'"),
+                                            ("users", "media_download_proxy_enc"))),
     ("mcp", "настройки MCP", (("mcp_servers", "secret_enc"),)),
     ("yandex_disk", "учётки Яндекс Диска", (("yandex_disk_connections", "secret_enc"),
                                           ("yandex_disk_accounts", "secret_enc"))),

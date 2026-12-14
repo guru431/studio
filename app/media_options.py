@@ -26,6 +26,28 @@ def http_url(value):
     return parts
 
 
+def proxy_parts(value):
+    if not value or len(value) > 1100 or any(c.isspace() or ord(c) < 33 or c in "\\\x7f" for c in value):
+        raise ValueError("proxy")
+    parts = urlsplit(value)
+    if (parts.scheme not in ("http", "https", "socks4", "socks4a", "socks5", "socks5h")
+            or not parts.hostname or parts.path or parts.query or parts.fragment or parts.port == 0
+            or "%" in parts.hostname or "@" in parts.hostname):
+        raise ValueError("proxy")
+    return parts
+
+
+class ProxySettings(Options):
+    proxy_url: str = Field(max_length=1100)
+
+    @field_validator("proxy_url")
+    @classmethod
+    def valid_proxy(cls, value):
+        if value:
+            proxy_parts(value)
+        return value
+
+
 class Download(Options):
     urls: list[str] = Field(min_length=1, max_length=30)
     quality: Literal["audio", "360", "480", "720", "1080", "1440", "2160", "subs_ru", "subs_en"] = "1080"
@@ -44,7 +66,7 @@ class Download(Options):
     target_lang: Literal["ru", "en", "kk"] = "ru"
     voice: Literal["live", "tts"] = "live"
     translation_mode: Literal["mix", "dual_track", "replace"] = "mix"
-    proxy: Literal["default", "configured", "custom"] = "default"
+    proxy: Literal["default", "configured", "direct", "custom"] = "default"
     proxy_url: str = Field("", max_length=1100)
 
     @field_validator("urls")
@@ -61,12 +83,7 @@ class Download(Options):
         if self.trim_end and _seconds(self.trim_end) <= _seconds(self.trim_start or "00-00-00"):
             raise ValueError("trim")
         if self.proxy == "custom":
-            parts = urlsplit(self.proxy_url)
-            if (parts.scheme not in ("http", "https", "socks4", "socks4a", "socks5", "socks5h")
-                    or not parts.hostname or parts.path or parts.query or parts.fragment
-                    or any(c.isspace() or ord(c) < 33 or c == "\\" for c in self.proxy_url)):
-                raise ValueError("proxy")
-            _ = parts.port
+            proxy_parts(self.proxy_url)
         elif self.proxy_url:
             raise ValueError("proxy")
         return self

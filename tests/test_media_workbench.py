@@ -10,6 +10,7 @@ import zipfile
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -503,7 +504,7 @@ def test_broker_scopes_local_endpoints_to_the_configured_editor_job(studio, work
     assert service["asr_key"] == "example-token"
 
 
-def test_only_the_administrator_configured_proxy_can_use_a_lan_address(studio, worker, monkeypatch):
+def test_only_the_host_configured_proxy_can_use_a_lan_address(studio, worker, monkeypatch):
     uid = make_user(studio, "owner")
     proxy_url = "http://proxy.example.com:3128"
     monkeypatch.setenv("STUDIO_MEDIA_DOWNLOAD_PROXY", proxy_url)
@@ -517,6 +518,82 @@ def test_only_the_administrator_configured_proxy_can_use_a_lan_address(studio, w
     job["proxy_sealed"] = security.encrypt(proxy_url).decode("ascii")
     media_spool.write(folder / "job.json", job)
     assert media_workbench._policy(folder.name) == (None, media_broker.Proxy(proxy_url), {})
+
+
+def test_relay_connects_to_the_checked_ip_and_verifies_the_proxy_hostname(monkeypatch):
+    observed = []
+
+    async def addresses(host, port, *, public):
+        observed.append((host, port, public))
+        return ["203.0.113.8"]
+
+    async def start_tls(context, *, server_hostname, ssl_handshake_timeout):
+        observed.append((server_hostname, context.check_hostname))
+
+    async def via_relay(proxy, host, port):
+        observed.append((proxy, host, port))
+        return "reader", writer
+
+    writer = SimpleNamespace(start_tls=start_tls)
+    monkeypatch.setattr(media_broker, "addresses", addresses)
+    monkeypatch.setattr(media_broker, "via_proxy", via_relay)
+    relay = "http://relay.example.com:3128"
+    proxy = media_broker.Proxy("https://proxy.example.com", relay=relay)
+    assert asyncio.run(media_broker.connect_proxy(proxy, urlsplit(proxy.url), 443)) == ("reader", writer)
+    assert observed == [("proxy.example.com", 443, True),
+                        (media_broker.Proxy(relay, configured=True), "203.0.113.8", 443),
+                        ("proxy.example.com", True)]
+
+
+def test_default_and_personal_proxies_are_private_and_apply_to_downloads(studio, worker, monkeypatch):
+    monkeypatch.delenv("STUDIO_MEDIA_DOWNLOAD_PROXY", raising=False)
+    make_user(studio, "admin", is_admin=True)
+    make_user(studio, "reader")
+    admin = "/api/admin/media-download-proxy"
+    server_url = "https://server-user:server-password@server.example.com:443"
+    personal_url = "socks5://own-user:own-password@[2001:4860:4860::8888]:1080"
+    exposed_server = "https://server.example.com:443"
+    c = studio.c
+    signin(studio, "admin")
+    assert c.put(admin, json={"proxy_url": server_url}).json() == {"address": exposed_server}
+    assert c.get(admin).json() == {"address": exposed_server}
+    invalid = c.put(admin, json={"proxy_url": server_url + "/private"})
+    assert invalid.status_code == 422 and "server-password" not in invalid.text
+
+    def job_proxy(**options):
+        response = c.post(BASE + "/jobs", json={"kind": "download", "download": {
+            "urls": ["https://example.com/v"], **options}})
+        assert response.status_code == 201, response.text
+        folder = worker / response.json()["id"]
+        raw = (folder / "job.json").read_text(encoding="utf-8")
+        assert all(secret not in raw + response.text for secret in ("server-user", "server-password", "own-user", "own-password"))
+        media_spool.write(folder / "status.json", {"state": "running"})
+        _, proxy, _ = media_workbench._policy(folder.name)
+        media_spool.write(folder / "status.json", {"state": "done"})
+        return proxy
+
+    signin(studio, "reader")
+    assert c.put(admin, json={"proxy_url": ""}).status_code == 403
+    config = c.get(BASE).json()
+    assert config["proxy_address"] == exposed_server and config["personal_proxy"] is None
+    assert "server-user" not in str(config) and "server-password" not in str(config)
+    assert job_proxy() == media_broker.Proxy(server_url)
+    assert c.put(BASE + "/proxy", json={"proxy_url": personal_url}).json() == {
+        "personal_proxy": "socks5://[2001:4860:4860::8888]:1080"}
+    assert job_proxy() == media_broker.Proxy(personal_url)
+    assert job_proxy(proxy="direct") == ""
+    assert job_proxy(proxy="configured") == media_broker.Proxy(server_url)
+
+    signin(studio, "admin")
+    assert c.get(BASE).json()["personal_proxy"] is None
+    assert job_proxy() == media_broker.Proxy(server_url)
+    assert c.put(admin, json={"proxy_url": ""}).json() == {"address": None}
+    assert job_proxy() == ""
+
+    signin(studio, "reader")
+    assert job_proxy() == media_broker.Proxy(personal_url)
+    assert c.put(BASE + "/proxy", json={"proxy_url": ""}).json() == {"personal_proxy": None}
+    assert job_proxy() == ""
 
 
 def test_editor_presets_are_typed_owner_scoped_and_separate_from_photo(studio):

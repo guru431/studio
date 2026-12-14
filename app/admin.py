@@ -41,6 +41,7 @@ import manage
 import mcp_client
 import mcp_sources
 import media
+import media_proxy
 import media_workbench
 import operations
 import profiles
@@ -60,6 +61,18 @@ PRESENT_SEC = 45                        # browser heartbeat every 15 seconds
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(auth.require_admin)])
+
+
+@router.get("/media-download-proxy")
+async def get_media_download_proxy():
+    proxy = media_proxy.server()
+    return {"address": media_proxy.address(proxy.url) if proxy else None}
+
+
+@router.put("/media-download-proxy")
+async def put_media_download_proxy(request: Request):
+    url = await media_proxy.read_url(request)
+    return {"address": media_proxy.save_server(url)}
 
 
 class UserPatch(BaseModel):

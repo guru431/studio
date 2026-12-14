@@ -7,7 +7,7 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 108
+VERSION = 109
 YANDEX_DISK_GROUP = "Яндекс диск"
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
@@ -1484,6 +1484,9 @@ DELETE FROM yandex_disk_accounts;
 """
 SCHEMA += YANDEX_CONNECTIONS_108
 
+MEDIA_PROXY_109 = "ALTER TABLE users ADD COLUMN media_download_proxy_enc BLOB;"
+SCHEMA += MEDIA_PROXY_109
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1671,6 +1674,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     106: HISTORY_106,
     107: DOCUMENTS_107,
     108: YANDEX_CONNECTIONS_108,
+    109: MEDIA_PROXY_109,
 }
 
 

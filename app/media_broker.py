@@ -19,6 +19,7 @@ DOWNLOAD_PORTS = {80, 443}
 class Proxy:
     url: str
     configured: bool = False
+    relay: str = ""
 
 
 async def relay(left, right):
@@ -78,6 +79,30 @@ async def connect(host, port, *, public, tls=False):
     raise OSError("connect")
 
 
+async def connect_proxy(proxy, parts, port):
+    tls = parts.scheme == "https"
+    if not proxy.relay:
+        return await connect(parts.hostname, port, public=not proxy.configured, tls=tls)
+    # The relay receives a validated IP. HTTPS authenticates the selected proxy by its original hostname.
+    relay = Proxy(proxy.relay, configured=True)
+    for address in await addresses(parts.hostname, port, public=not proxy.configured):
+        try:
+            reader, writer = await via_proxy(relay, address, port)
+        except (OSError, ValueError):
+            continue
+        try:
+            if tls:
+                await writer.start_tls(ssl.create_default_context(), server_hostname=parts.hostname,
+                                       ssl_handshake_timeout=5)
+        except BaseException as error:
+            writer.close()
+            if isinstance(error, OSError):
+                continue
+            raise
+        return reader, writer
+    raise OSError("connect")
+
+
 async def via_proxy(proxy, host, port):
     parts = urlsplit(proxy.url)
     if parts.scheme not in ("http", "https", "socks4", "socks4a", "socks5", "socks5h") or not parts.hostname:
@@ -86,8 +111,7 @@ async def via_proxy(proxy, host, port):
     port_of_proxy = parts.port if parts.port is not None else default_port
     if not port_of_proxy:
         raise ValueError("proxy port")
-    reader, writer = await connect(parts.hostname, port_of_proxy, public=not proxy.configured,
-                                   tls=parts.scheme == "https")
+    reader, writer = await connect_proxy(proxy, parts, port_of_proxy)
     try:
         if parts.scheme in ("http", "https"):
             address = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"

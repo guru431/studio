@@ -11,7 +11,6 @@ from typing import Literal
 from urllib.parse import quote, unquote
 
 import httpx
-from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
@@ -26,6 +25,7 @@ import forms
 import media
 import media_broker
 import media_library as library
+import media_proxy
 import media_spool as spool
 import my_files
 import operations
@@ -59,8 +59,7 @@ def config():
         return os.environ.get("STUDIO_MEDIA_" + name, "").strip()
 
     return {"remote": setting("TRANSCODE_URL"), "remote_key": setting("TRANSCODE_KEY"),
-            "asr": setting("ASR_URL"), "asr_key": setting("ASR_KEY"), "asr_pin": setting("ASR_PIN"),
-            "proxy": setting("DOWNLOAD_PROXY")}
+            "asr": setting("ASR_URL"), "asr_key": setting("ASR_KEY"), "asr_pin": setting("ASR_PIN")}
 
 
 def _job_allowed(token):
@@ -79,16 +78,20 @@ def _policy(token):
     if spool.status(path).get("state") != "running":
         raise ValueError("inactive job")
     job = spool.read(path / "job.json")
-    settings = config()
     if job.get("kind") == "download":
         mode = job["download"]["proxy"]
-        proxy = settings["proxy"] if mode == "configured" else ""
+        if mode == "configured":
+            proxy = media_proxy.server()
+            if proxy is None:
+                raise ValueError("proxy settings")
+            return None, proxy, {}
         if mode == "custom":
-            try:
-                proxy = security.decrypt(job["proxy_sealed"].encode("ascii"))
-            except (InvalidToken, KeyError):
-                raise ValueError("proxy settings") from None
-        return None, media_broker.Proxy(proxy, configured=mode == "configured") if proxy else "", {}
+            proxy = media_proxy.unseal(job.get("proxy_sealed", "").encode("ascii"))
+            if not proxy:
+                raise ValueError("proxy settings")
+            return None, media_broker.Proxy(proxy), {}
+        return None, "", {}
+    settings = config()
     edit = job.get("edit") or {}
     if edit.get("asr"):
         endpoints = settings["asr"].split()
@@ -219,16 +222,29 @@ async def delete_preset(preset_id: str, request: Request):
     return presets.remove(request.state.user.id, PRESET_SECTION, preset_id)
 
 
-@router.get("")
 async def capabilities():
     path = spool.root()
     worker = spool.read(path / "worker.json", {}) if path else {}
     settings = config()
+    proxy = media_proxy.server()
     return {"ready": bool(worker.get("ready") and time.time() - worker["seen"] <= 20),
             "versions": worker.get("versions", {}), "gpu": worker.get("gpu", []),
             "remote": bool(settings["remote"] and settings["remote_key"]),
-            "asr": bool(settings["asr"] and settings["asr_key"]), "proxy": bool(settings["proxy"]),
+            "asr": bool(settings["asr"] and settings["asr_key"]), "proxy": proxy is not None,
+            "proxy_address": media_proxy.address(proxy.url) if proxy else None,
             "upload_max": spool.UPLOAD_MAX}
+
+
+@router.get("")
+async def get_capabilities(request: Request):
+    personal = media_proxy.unseal(media_proxy.personal_sealed(request.state.user.id))
+    return {**await capabilities(), "personal_proxy": media_proxy.address(personal)}
+
+
+@router.put("/proxy")
+async def save_proxy(request: Request):
+    url = await media_proxy.read_url(request)
+    return {"personal_proxy": media_proxy.save_personal(request.state.user.id, url)}
 
 
 class BudgetIn(BaseModel):
@@ -368,8 +384,6 @@ async def new_job(body: NewJob, request: Request):
     if body.download:
         if body.download.translate and not worker["versions"].get("vot"):
             fail(409, "media_vot", "AI-перевод аудио недоступен на сервере")
-        if body.download.proxy == "configured" and not settings["proxy"]:
-            fail(409, "media_proxy", "Прокси не настроен на сервере")
     if body.edit:
         if body.edit.asr and not (settings["asr"] and settings["asr_key"]):
             fail(409, "media_asr", "Распознавание речи не настроено на сервере")
@@ -403,15 +417,25 @@ async def new_job(body: NewJob, request: Request):
     if free < needed:
         raise HTTPException(507, {"code": "media_space", "message": "Недостаточно места для обработки медиа",
                                   "disk_free": free, "required": needed})
+    job = {**body.model_dump(mode="json"), "owner": uid, "created": time.time()}
+    if download := job["download"]:
+        proxy_url = download.pop("proxy_url")
+        proxy = download["proxy"]
+        if proxy == "default":
+            personal = media_proxy.personal_sealed(uid)
+            if personal:
+                download["proxy"] = "custom"
+                job["proxy_sealed"] = personal.decode("ascii")
+            else:
+                download["proxy"] = "configured" if media_proxy.server() else "direct"
+        elif proxy == "configured" and media_proxy.server() is None:
+            fail(409, "media_proxy", "Прокси не настроен на сервере")
+        if proxy_url:
+            job["proxy_sealed"] = security.encrypt(proxy_url).decode("ascii")
     folder = path / uuid.uuid4().hex
     folder.mkdir(mode=0o700)
     try:
         spool.prepare(folder)
-        job = {**body.model_dump(mode="json"), "owner": uid, "created": time.time()}
-        if job["download"] is not None:
-            proxy_url = job["download"].pop("proxy_url", "")
-            if proxy_url:
-                job["proxy_sealed"] = security.encrypt(proxy_url).decode("ascii")
         spool.write(folder / "job.json", job)
         spool.write(folder / "status.json", {"state": "uploading"})
     except BaseException as error:

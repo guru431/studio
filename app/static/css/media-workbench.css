@@ -14,6 +14,7 @@
 }
 .media-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); }
 .media-line > * { min-width: 0; }
+.media-proxy-address { overflow-wrap: anywhere; }
 .media-workbench :is(input, select):disabled { opacity: .6; }
 
 .media-layout {

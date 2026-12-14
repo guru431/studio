@@ -111,6 +111,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
           const body = typeof options.body === 'string' ? JSON.parse(options.body) : null;
           window.mediaRequests.push([path, options.method, body]);
           if (!path) return payload({ ready: true, versions: {'yt-dlp': 'test', ffmpeg: 'test'},
+            proxy: true, proxy_address: 'https://proxy.example.net:443', personal_proxy: null,
             gpu: [], upload_max: 1024 });
           if (path === '/library') return payload({items: [], folders: [], path: '', count: 1, size: 1048576, limit: 50 * 2**30});
           if (path === '/presets') return payload({items: [{id: 'edit-preset', name: 'Fast preview',
@@ -163,6 +164,13 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
         ('type', '#media-url', 'https://example.com/video'), ('click', '#media-download form button'),
         ('wait', f"document.querySelector('{start}')?.disabled === false"),
         ('click', f'{advanced} summary'),
+        ('eval', 'serverProxy', """(() => {
+          const form = document.querySelector('#media-download form');
+          return form.querySelector('select[name=proxy]').value === 'default'
+            && form.querySelector('.media-proxy-address').textContent.includes('https://proxy.example.net:443')
+            && [...form.querySelectorAll('input[name=proxy_user], input[name=proxy_password]')]
+              .every(input => input.disabled && input.value === '');
+        })()"""),
         ('eval', 'proxy', """(() => {
           const proxy = document.querySelector('#media-download select[name=proxy]');
           proxy.value = 'http';
@@ -235,7 +243,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
     ], width=width, mobile=width < 760)
     assert not r.get('failed'), r
     assert not problems(r), problems(r)
-    assert all(r['values'][key] for key in ('compact', 'proxy', 'invalid', 'optionsFit', 'done', 'logFits')), r['values']
+    assert all(r['values'][key] for key in ('compact', 'serverProxy', 'proxy', 'invalid', 'optionsFit', 'done', 'logFits')), r['values']
     assert r['values']['download']['download']['urls'] == ['https://example.com/video']
     assert r['values']['download']['download']['proxy_url'] == 'http://proxy.example'
     assert r['values']['downloadLabel'] == r['values']['download']['destination'] + ' · Готово'

@@ -682,6 +682,50 @@ function chatSettingsBlock() {
   };
 }
 
+function mediaProxyBlock() {
+  const path = '/api/admin/media-download-proxy';
+  const input = el('input', { class: 'input', type: 'password', maxlength: 1100, autocomplete: 'new-password' });
+  const address = el('p', { class: 'muted small', style: 'overflow-wrap: anywhere' });
+  const status = el('p', { class: 'status', role: 'status' });
+  const save = button(tr("Сохранить"), { class: 'btn btn-accent', disabled: true }, () => update(input.value.trim()));
+  const clear = button(tr("Отключить общий прокси"), { disabled: true }, () => update(''));
+  let configured = false;
+  const controls = () => {
+    save.disabled = !input.value.trim();
+    clear.disabled = !configured;
+  };
+  input.oninput = controls;
+  function paint(config) {
+    configured = Boolean(config.address);
+    address.textContent = config.address ? tr("Прокси сервера: {0}", config.address)
+      : tr("Прокси не настроен на сервере");
+    controls();
+  }
+  async function update(proxy_url) {
+    input.disabled = save.disabled = clear.disabled = true;
+    status.textContent = '';
+    try {
+      paint(await api('PUT', path, { proxy_url }));
+      input.value = '';
+      status.textContent = tr("Настройки сохранены");
+    } catch (error) {
+      status.textContent = words(error);
+    } finally {
+      input.disabled = false;
+      controls();
+    }
+  }
+  return {
+    el: el('section', { class: 'block', id: 'admin-media-proxy' }, el('h2', {}, tr("Прокси для загрузок Медиа")), address,
+      field(tr("URL прокси с учётными данными"), input, 'media-proxy'),
+      el('div', { class: 'row' }, save, clear), status),
+    async load() {
+      try { paint(await api('GET', path)); }
+      catch (error) { status.textContent = words(error); }
+    },
+  };
+}
+
 /* «Cleaner» (cleaner_route): адрес шлюза Cleaner, служебный ключ (страница его не получает — только `key_set`),
  * флажки «Cleaner для всех внешних моделей» и «Веб и внешние MCP — только через Cleaner» (со вторым — предупреждение
  * об Open WebUI) и проверка связи. Флажки — только при адресе и ключе. */
@@ -1143,6 +1187,7 @@ export function mount(view, ctx) {
   stopActivity = users.stop;
   const invitations = invitationsBlock(root);
   const allow = allowlistBlock();
+  const mediaProxy = mediaProxyBlock();
   const cleaner = cleanerBlock();
   const storage = storageBlock();
   const status = serviceStatusBlock();
@@ -1150,7 +1195,7 @@ export function mount(view, ctx) {
   const groups = groupsBlock(root, users.reload);
   const areas = [
     ['accounts', tr("Пользователи и доступ"), users.el, invitations.el, groups.el, !me.ldap ? ldapSettings(users.reload) : null],
-    ['connections', tr("Модели и подключения"), sharedModelsBlock(root), chatMcpBlock({ admin: true }), allow.el, cleaner.el],
+    ['connections', tr("Модели и подключения"), sharedModelsBlock(root), chatMcpBlock({ admin: true }), allow.el, cleaner.el, mediaProxy.el],
     ['chat', tr("Настройки чата"), chatSettings.el, roleDefaultsBlock(), skillDefaultsBlock(), knowledgeAdminBlock(root)],
     ['storage', tr("Хранилище и копии"), storage.el],
     ['status', tr("Состояние и безопасность"), status.el],
@@ -1171,6 +1216,7 @@ export function mount(view, ctx) {
   groups.reload();
   invitations.reload();
   allow.load();
+  mediaProxy.load();
   cleaner.load();
   chatSettings.load();
   storage.load();
