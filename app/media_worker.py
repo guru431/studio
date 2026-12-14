@@ -78,7 +78,7 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
         command.append("--subs")
     ini(path / "config.ini", {
         "proxy": {"url": proxy},
-        "output": {"base_dir": path / "output",
+        "output": {"base_dir": spool.work(path) / "output",
                    "template": "%(uploader,channel|Video)s/%(upload_date)s - %(title).100U.%(ext)s",
                    "playlist_template": "%(uploader,channel|Video)s/%(playlist,playlist_title|Playlist)s/"
                                         "%(playlist_index)03d - %(title).100U.%(ext)s"},
@@ -116,6 +116,7 @@ def optional(value):
 
 
 def track_plan(path, opts, ffmpeg):
+    path = spool.work(path)
     inputs = sorted(spool.files(path / "inputs"))
     mode = opts["operation"]
     if len(inputs) != (1 if mode in {"probe", "clip"} else 2):
@@ -172,7 +173,7 @@ def edit_plan(path, opts, services, *, ffmpeg_bin="/usr/bin/ffmpeg"):
             ("quality", "quality"), ("container", "container"))}
         video["keep_aspect_ratio"] = "+" + yes(opts["keep_aspect_ratio"])
         config = {
-            "folders": {"source": path / "inputs", "destination": path / "output"},
+            "folders": {"source": spool.work(path) / "inputs", "destination": spool.work(path) / "output"},
             "options": {field: yes(opts[field]) for field in ("audio_only", "merge_files", "create_frame",
                          "copy_codecs", "extract_audio_copy", "overwrite_existing")},
             "audio": audio, "video": video,
@@ -185,7 +186,7 @@ def edit_plan(path, opts, services, *, ffmpeg_bin="/usr/bin/ffmpeg"):
                       "silence_threshold": opts["silence_threshold"]},
             "other": {"save_old_extension": yes(opts["save_old_extension"]), "format_files_in": opts["format_files_in"],
                       "subtitles_style": opts["subtitles_style"], "dry_run": yes(opts["dry_run"]),
-                      "enable_log": yes(opts["enable_log"]), "log_file": path / "output" / "ffmpeg_convert.log"},
+                      "enable_log": yes(opts["enable_log"]), "log_file": spool.work(path) / "output" / "ffmpeg_convert.log"},
             "remote": {"enabled": yes(opts["remote"] and not opts["asr"]), "endpoint": "${TRANSCODE_URL}",
                        "api_key": "${TRANSCODE_API_KEY}", "prefer": opts["remote_prefer"],
                        "wait_timeout": opts["remote_wait"]},
@@ -254,7 +255,7 @@ async def job_allowed(path):
 
 
 def output_paths(path):
-    output = path / "output"
+    output = spool.work(path) / "output"
     return sorted((file for file in spool.files(output)
                    if file.resolve().is_relative_to(output) and not any(
                        part.startswith(".") for part in file.relative_to(output).parts)
@@ -271,12 +272,12 @@ def prepare_sources(path, job):
         source, name = library.asset(root, uid, key)
         if tracks:
             name = f"{i}-{name}"
-        target = path / "inputs" / name
+        target = spool.work(path) / "inputs" / name
         with source.open("rb") as src, target.open("xb") as dest:
             while chunk := src.read(4 << 20):
                 if (path / "cancel").exists():
                     return
-                if shutil.disk_usage(path).free < spool.DISK_FLOOR + len(chunk):
+                if shutil.disk_usage(target.parent).free < spool.DISK_FLOOR + len(chunk):
                     raise library.Full()
                 dest.write(chunk)
 
@@ -284,6 +285,7 @@ def prepare_sources(path, job):
 class Job:
     def __init__(self, path):
         self.path = path
+        self.data = spool.work(path)
         self.status = {"state": "running", "progress": 0}
         self.tracker = media_progress.Tracker(path, self.status)
         self.available = spool.LIBRARY_MAX
@@ -298,7 +300,7 @@ class Job:
             with command.open(encoding="utf-8", errors="replace") as stream:
                 line = stream.read(3000).strip()
             if line:
-                self.status["command"] = line.replace(str(self.path) + "/", "")
+                self.status["command"] = line.replace(str(self.path) + "/", "").replace(str(self.data) + "/", "")
         spool.write(self.path / "status.json", self.status)
 
     def output(self, line, stream, index, total):
@@ -307,12 +309,14 @@ class Job:
             event = self.tracker.accept(line, index, total)
         except (ValueError, TypeError):
             event = False  # Truncated or incomplete progress output must not abort the download.
-        line = line.replace(str(self.path) + "/", "")
+        line = line.replace(str(self.path) + "/", "").replace(str(self.data) + "/", "")
         for secret in self.secrets:
             line = line.replace(secret, "***")
         line = line[:3000]
         if "larger than max-filesize" in line:
             self.status["reason"] = "quota"
+        if not event and ("No space left on device" in line or "Disk quota exceeded" in line):
+            self.status.update(reason="space", disk_free=shutil.disk_usage(self.data).free)
         if not event and self.log_bytes < 1024 * 1024:
             self.log_bytes += stream.write(line + "\n")
             stream.flush()
@@ -358,8 +362,8 @@ class Job:
                 elif time.monotonic() >= next_check:
                     next_check = time.monotonic() + 1
                     try:
-                        files, size = await asyncio.to_thread(spool.usage, self.path / "output")
-                        work_files, work_size = await asyncio.to_thread(spool.usage, self.path / "home", self.path / "run")
+                        files, size = await asyncio.to_thread(spool.usage, self.data / "output")
+                        work_files, work_size = await asyncio.to_thread(spool.usage, self.data / "home", self.path / "run")
                     except FileNotFoundError:
                         continue
                     # During muxing FFmpeg writes a copy before removing the source streams.
@@ -367,7 +371,8 @@ class Job:
                         reason = "size"
                     elif size > 2 * self.available:
                         reason = "quota"
-                    elif shutil.disk_usage(self.path).free < spool.DISK_FLOOR:
+                    elif (free := shutil.disk_usage(self.data).free) < spool.DISK_FLOOR:
+                        self.status["disk_free"] = free
                         reason = "space"
                 if reason:
                     break
@@ -394,7 +399,8 @@ class Job:
             await self._process(data)
         except Exception as error:  # contain a broken job without stopping the worker's other services
             print("Media job failed:", type(error).__name__, flush=True)
-            self.status.update(state="failed", finished=time.time(), reason="worker")
+            space = isinstance(error, OSError) and error.errno in spool.SPACE_ERRORS
+            self.status.update(state="failed", finished=time.time(), reason="space" if space else "worker")
             try:
                 spool.write(self.path / "status.json", self.status)
             except OSError as write_error:
@@ -409,12 +415,14 @@ class Job:
         try:
             broker = await proxy_socket(path)
             proxy = "http://127.0.0.1:" + str(broker.sockets[0].getsockname()[1])
-            (path / "output").mkdir(mode=0o700)
-            home = path / "home"
+            (self.data / "output").mkdir(mode=0o700)
+            home = self.data / "home"
             home.mkdir(mode=0o700)
             env = {**BASE_ENV, "HOME": str(home), "TMPDIR": str(home), "http_proxy": proxy, "https_proxy": proxy,
                    "HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "ALL_PROXY": proxy,
                    "NODE_USE_ENV_PROXY": "1", "DENO_DIR": str(home / "deno")}
+            if self.data != path:
+                env["STUDIO_MEDIA_DATA"] = str(spool.storage(path.parent))
             kind = data["kind"]
             if kind in {"edit", "download"}:
                 entries = await asyncio.to_thread(library.read, path.parent, data["owner"])
@@ -431,7 +439,7 @@ class Job:
                 self.secrets = [value for key, value in services.items() if key.endswith("_key") and value]
                 commands, extra = edit_plan(path, opts, services)
                 if opts and opts.get("operation"):
-                    self.tracker.begin(min(spool.files(path / "inputs")).name)
+                    self.tracker.begin(min(spool.files(self.data / "inputs")).name)
                     if opts["operation"] != "probe":
                         self.tracker.track = opts
             else:
@@ -452,7 +460,9 @@ class Job:
             reason = "space"
         except (KeyError, FileNotFoundError):
             reason = "missing"
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except OSError as exc:
+            reason = "space" if exc.errno in spool.SPACE_ERRORS else "worker"
+        except (ValueError, subprocess.SubprocessError):
             failed, reason = True, "worker"
         finally:
             if broker is not None:
@@ -463,17 +473,17 @@ class Job:
             self.save()
             for name in ("cookies.txt", "config.ini", "yt-dlp", ".ffmpeg-command", ".merge-progress"):
                 (path / name).unlink(missing_ok=True)
-            for name in ("inputs", "run", "home"):
-                shutil.rmtree(path / name, ignore_errors=True)
+            for directory in (self.data / "inputs", path / "run", self.data / "home"):
+                shutil.rmtree(directory, ignore_errors=True)
         if (path / "cancel").exists():
             reason = "cancelled"
-        elif self.status.get("reason") == "quota":
-            reason = "quota"
+        elif self.status.get("reason") in {"quota", "space"}:
+            reason = self.status["reason"]
         outputs = await asyncio.to_thread(output_paths, path)
         if reason or failed:
             # Only yt-dlp's confirmed after_move results survive an interrupted playlist.
             outputs = [file for file in outputs if file in self.tracker.finished]
-        files = [file.relative_to(path / "output").as_posix() for file in outputs]
+        files = [file.relative_to(self.data / "output").as_posix() for file in outputs]
         if not files and data["kind"] == "download" and not reason:
             reason = "network" if "retry" in self.status else "empty"
         if files and not (data.get("edit") or {}).get("dry_run"):
@@ -485,7 +495,7 @@ class Job:
             except library.Conflict:
                 files, reason = [], "conflict"
         if not files:
-            shutil.rmtree(path / "output", ignore_errors=True)
+            shutil.rmtree(self.data / "output", ignore_errors=True)
         spool.write(path / "files.json", files)
         terminal = "cancelled" if reason == "cancelled" else "failed" if failed or reason else "done"
         self.status.pop("retry", None)
@@ -519,18 +529,18 @@ def reap(root, *, startup=False):
                 except (OSError, library.Conflict):
                     continue  # Keep the original result intact until it can be imported.
         if (path / "purge").exists():
-            shutil.rmtree(path)
+            spool.remove_job(path)
         elif startup and status.get("state") == "running":
             for name in ("cookies.txt", "config.ini", ".ffmpeg-command", "yt-dlp"):
                 (path / name).unlink(missing_ok=True)
-            for name in ("inputs", "run", "home"):
-                shutil.rmtree(path / name, ignore_errors=True)
+            for directory in (spool.work(path) / "inputs", path / "run", spool.work(path) / "home", spool.work(path) / "output"):
+                shutil.rmtree(directory, ignore_errors=True)
             spool.write(file, {"state": "failed", "reason": "restart"})
         elif now - stamp > spool.TTL:
-            shutil.rmtree(path)
+            spool.remove_job(path)
         elif (path / "cancel").exists() and status.get("state") in {"queued", "uploading", "cancelled"} and now - stamp > 10:
             (path / "cookies.txt").unlink(missing_ok=True)
-            shutil.rmtree(path / "inputs", ignore_errors=True)
+            shutil.rmtree(spool.work(path) / "inputs", ignore_errors=True)
             if status["state"] != "cancelled":
                 spool.write(file, {"state": "cancelled"})
 

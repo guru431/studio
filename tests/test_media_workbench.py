@@ -396,6 +396,96 @@ def test_parallel_upload_budget_and_disabled_owner_stop_at_admission(studio, wor
     assert (worker / ident / "cancel").is_file()
 
 
+def test_download_queue_and_storage_use_the_media_disk_not_docker(studio, worker, monkeypatch):
+    uid = make_user(studio, "owner")
+    signin(studio, "owner")
+    data = worker / "mounted"
+    data.mkdir()
+    monkeypatch.setenv("STUDIO_MEDIA_DATA", str(data))
+    free = 3 * media_spool.UPLOAD_MAX
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(
+        free=free if path.is_relative_to(data) else 300 * 1024 ** 2))
+    body = {"kind": "download", "destination": "Clips", "download": {"urls": ["https://example.com/v"]}}
+    c = studio.c
+    first = c.post(BASE + "/jobs", json=body)
+    assert first.status_code == 201, first.text
+    path = worker / first.json()["id"]
+    media_spool.write(path / "status.json", {"state": "running"})
+    assert c.post(BASE + "/jobs", json=body).status_code == 201
+    output = media_spool.work(path) / "output"
+    assert output.is_relative_to(data)
+    output.mkdir()
+    (output / "one.mp4").write_bytes(b"video")
+    media_library.publish(path, media_spool.read(path / "job.json"), ["one.mp4"])
+    [key] = media_spool.read(path / "assets.json")
+    assert media_library.asset(worker, uid, key)[0].is_relative_to(data)
+    assert c.get(BASE + "/library/" + key).content == b"video"
+    assert c.get(BASE + "/library").json()["disk_free"] == free
+    free = media_spool.DISK_FLOOR - 1
+    refused = c.post(BASE + "/jobs", json=body)
+    assert refused.status_code == 507
+    assert refused.json()["detail"]["required"] == media_spool.DISK_FLOOR
+    assert refused.json()["detail"]["disk_free"] == free
+    assert c.get(BASE + "/library").json()["free"] == media_spool.LIBRARY_MAX - 5
+    media_library.change(worker, uid, "delete", [key])
+    assert not list(data.rglob(key))
+
+
+def test_folder_totals_and_dates_include_nested_results(worker):
+    job = worker / ("f" * 32)
+    (job / "output/Channel/Playlist").mkdir(parents=True)
+    names = ["Channel/a.mp4", "Channel/Playlist/b.mp4"]
+    for name in names:
+        (job / "output" / name).write_bytes(b"123")
+        os.utime(job / "output" / name, (102, 102))
+    media_library.publish(job, {"owner": 42, "created": 101}, names)
+    rows = media_library.read(worker, 42)
+    [channel] = media_library.children(rows)["items"]
+    assert (channel["files"], channel["folders"], channel["bytes"], channel["modified"]) == (2, 1, 6, 102)
+    assert channel["size"] is None
+    [folder, clip] = sorted(media_library.children(rows, channel["id"])["items"], key=lambda r: r["name"])
+    assert folder["files"] == 1 and clip["bytes"] == 3 and clip["created"] == 101
+
+
+def test_existing_library_and_new_editor_sources_survive_separate_data_mount(studio, worker, monkeypatch):
+    uid = make_user(studio, "owner")
+    signin(studio, "owner")
+    old = worker / ("a" * 32)
+    (old / "output").mkdir(parents=True)
+    (old / "output/old.mp4").write_bytes(b"old")
+    media_library.publish(old, {"owner": uid, "created": 10}, ["old.mp4"])
+    [source] = media_spool.read(old / "assets.json")
+    data = worker / "mounted"
+    data.mkdir()
+    monkeypatch.setenv("STUDIO_MEDIA_DATA", str(data))
+    c = studio.c
+    ident = c.post(BASE + "/jobs", json={"kind": "edit", "edit": {"operation": "replace"},
+                                         "sources": [source]}).json()["id"]
+    endpoint = BASE + "/jobs/" + ident
+    assert c.put(endpoint + "/input", headers={"x-studio-filename": "1-dub.mp3"}, content=b"dub").status_code == 204
+    assert c.post(endpoint + "/start").status_code == 200
+    control = worker / ident
+    job = media_spool.read(control / "job.json")
+    media_worker.prepare_sources(control, job)
+    work = media_spool.work(control)
+    assert work == data / "jobs" / ident
+    assert (work / "inputs/0-old.mp4").read_bytes() == b"old"
+    assert (work / "inputs/1-dub.mp3").read_bytes() == b"dub"
+    [command], _ = media_worker.track_plan(control, job["edit"], "ffmpeg")
+    assert command[-1] == str(work / "output/video.mp4")
+    (work / "output").mkdir()
+    (work / "output/video.mp4").write_bytes(b"new")
+    media_library.publish(control, job, ["video.mp4"])
+    entries = media_library.read(worker, uid)
+    assert media_library.usage(entries)["size"] == 6
+    with zipfile.ZipFile(io.BytesIO(c.get(BASE + "/library/zip", params={"item": list(entries)}).content)) as z:
+        assert z.read("old.mp4") == b"old" and z.read("video.mp4") == b"new"
+    media_workbench.stop_user(uid, purge=True)
+    media_worker.reap(worker)
+    assert not work.exists() and not control.exists()
+    assert not any(media_library.file_path(worker, uid, key).exists() for key in entries)
+
+
 def test_broker_scopes_local_endpoints_to_the_configured_editor_job(studio, worker, monkeypatch):
     uid = make_user(studio, "owner")
     monkeypatch.setenv("STUDIO_MEDIA_ASR_URL", "https://asr.example.com:8040")

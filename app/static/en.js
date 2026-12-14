@@ -1,5 +1,17 @@
 /* English interface catalog. Russian source strings are stable keys. */
 globalThis.StudioEnglish = Object.freeze({
+  "На диске обработки осталось {0}. Достигнут резерв свободного места.": "Only {0} remains on the processing disk. The free-space reserve has been reached.",
+  "На Яндекс Диск": "Send to Yandex Disk",
+  "На диске сервера свободно {0}, резерв {1}": "Free on server disk: {0}, reserved: {1}",
+  "Для обработки нужно {0} с учётом резерва. На диске свободно {1}.": "Processing requires {0} including the reserve. Disk space available: {1}.",
+  "Файлов: {0}, папок: {1}": "Files: {0}, folders: {1}",
+  "Дерево папок": "Folder tree",
+  "Публичные ссылки": "Public links",
+  "Обработка: {0} из {1}": "Processing {0} of {1}",
+  "Выполнено: {0} из {1}": "Completed {0} of {1}",
+  "Создать ссылки": "Create links",
+  "Выбранные файлы и папки со всем содержимым будут удалены с Яндекс Диска.": "The selected files and folders including all their contents will be removed from Yandex Disk.",
+  "Содержимое папки изменилось. Обновите список": "Folder contents changed. Refresh the list",
   "Показать структуру": "Show structure",
   "Скачивание и перевод роликов": "Video downloads and dubbing",
   "Субтитры ролика": "Video subtitles",

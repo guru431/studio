@@ -1,6 +1,10 @@
-import { api } from './api.js';
+import { api, me } from './api.js';
 import { tr, locale } from './i18n.js';
 import { icon } from './icons.js';
+import { fileExtension, fileFormat } from './file-types.js';
+import { dateTime } from './time.js';
+import { folderTree } from './media-folders.js';
+import { sendMediaToDisk } from './yandex-disk.js';
 import { sizeText } from './settings.js';
 import { button, el, openDialog, words } from './ui.js';
 
@@ -11,16 +15,42 @@ const action = (name, handler, glyph = null) => {
   return b;
 };
 const compare = (a, b) => a.localeCompare(b, locale(), { numeric: true });
+const columns = [['name', tr("Имя")], ['ext', tr("Расш.")], ['bytes', tr("Размер")], ['files', tr("Файлы")],
+  ['folders', tr("Папки")], ['created', tr("Создан")], ['modified', tr("Изменён")]];
+const stamp = time => Number.isFinite(time) ? dateTime(time,
+  { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 
 export function mediaLibrary(signal, edit = null, changed = null) {
   let parent = '', snapshot, revision = 0;
   const selection = new Map();
   const note = el('div', { class: 'muted small', role: 'status' });
   const capacity = el('span', { class: 'small muted' });
+  const space = el('span', { class: 'small muted media-space' });
   const quota = el('meter', { min: 0, 'aria-label': tr("Хранилище Медиа") });
   const crumbs = el('nav', { class: 'media-line media-crumbs', 'aria-label': tr("Путь") });
   const destinations = el('datalist', { id: 'media-folders' });
-  const list = el('ul', { class: 'media-file-list' });
+  const tree = folderTree(tr("Медиа"), item => load(item.id));
+  const list = el('tbody');
+  let order = 'name', descending = false;
+  const sortBy = el('select', { class: 'input', 'aria-label': tr("Сортировка файлов") },
+    ...columns.map(([value, name]) => el('option', { value }, name)));
+  sortBy.onchange = () => {
+    order = sortBy.value;
+    descending = false;
+    renderList();
+  };
+  const reverse = action('', () => { descending = !descending; renderList(); });
+  const compactSort = el('div', { class: 'media-compact-sort' }, sortBy, reverse);
+  const headers = columns.map(([key, label]) => {
+    const sort = button(label, { class: 'media-sort', 'data-column': key }, () => {
+      descending = order === key && !descending;
+      order = key;
+      renderList();
+    });
+    return el('th', { scope: 'col', class: 'media-col-' + key }, sort);
+  });
+  const table = el('table', { class: 'media-file-list' },
+    el('thead', {}, el('tr', {}, el('th', { class: 'media-col-check' }, el('span', { class: 'sr' }, tr("Выбрать"))), ...headers)), list);
   const all = el('input', { type: 'checkbox', 'aria-label': tr("Выбрать все показанные") });
   const mkdir = action(tr("Новая папка"), () => dialog('mkdir'), 'plus');
   const reload = action(tr("Обновить"), () => load(), 'refresh');
@@ -34,12 +64,17 @@ export function mediaLibrary(signal, edit = null, changed = null) {
     if (edit) edit(files);
     else location.hash = '#/media/edit?' + new URLSearchParams(files.map(f => ['source', f.id]));
   }, 'pencil');
-  const selected = el('div', { class: 'media-line media-selected' }, count, download, use, move, remove);
+  const send = me?.yandex_disk ? action(tr("На Яндекс Диск"),
+    () => sendMediaToDisk(node, signal, [...selection.keys()]), 'send') : null;
+  const selected = el('div', { class: 'media-line media-selected' }, count, download, use, send, move, remove);
   const title = el('h2', { class: 'media-card-title' }, icon('folder'), tr("Хранилище Медиа"));
   const node = el('section', { class: 'media-library media-card' },
-    el('div', { class: 'media-line' }, title, capacity, quota),
+    el('div', { class: 'media-line' }, title, capacity, quota, space),
     el('div', { class: 'media-line' }, crumbs, mkdir, reload),
-    el('label', { class: 'media-line' }, all, tr("Выбрать все показанные")), selected, note, list, destinations);
+    el('label', { class: 'media-line' }, all, tr("Выбрать все показанные")), selected,
+    el('div', { class: 'media-library-body' }, tree.toggle, tree.box,
+      el('div', { class: 'media-table-wrap' }, note, compactSort, table)),
+    destinations);
 
   function sync() {
     const items = [...selection.values()];
@@ -47,7 +82,7 @@ export function mediaLibrary(signal, edit = null, changed = null) {
     selected.hidden = !items.length;
     const total = snapshot?.items.length || 0;
     all.parentElement.hidden = !total;
-    all.checked = !!total && items.length === total;
+    all.checked = !!total && items.length === Math.min(100, total);
     all.indeterminate = !!items.length && !all.checked;
     use.hidden = items.some(f => f.size == null);
     const single = items.length === 1 && items[0].size != null;
@@ -100,6 +135,10 @@ export function mediaLibrary(signal, edit = null, changed = null) {
     quota.max = data.limit;
     quota.value = data.size;
     quota.title = capacity.textContent;
+    space.textContent = Number.isFinite(data.disk_free)
+      ? tr("На диске сервера свободно {0}, резерв {1}", sizeText(data.disk_free), sizeText(data.disk_floor)) : '';
+    space.classList.toggle('error', data.disk_free <= data.disk_floor);
+    tree.paint(data.folders, data.path);
     data.folders.sort((a, b) => compare(a.path, b.path));
     if (edit) destinations.replaceChildren(...data.folders.map(f => el('option', { value: f.path })));
     crumbs.replaceChildren(action(tr("Медиа"), () => load('')));
@@ -107,9 +146,33 @@ export function mediaLibrary(signal, edit = null, changed = null) {
       if (data.path === folder.path || data.path.startsWith(folder.path + '/'))
         crumbs.append('/', action(folder.path.split('/').at(-1), () => load(folder.id)));
     }
-    data.items.sort((a, b) => Number(a.size != null) - Number(b.size != null) || compare(a.name, b.name));
+    for (const item of data.items) {
+      item.ext = item.size == null ? '' : fileExtension(item.name);
+      item.bytes ??= item.size;
+      item.modified ??= item.created;
+    }
     for (const id of selection.keys()) if (!data.items.some(item => item.id === id)) selection.delete(id);
-    list.replaceChildren(...data.items.map(item => {
+    renderList();
+    note.textContent = !data.items.length ? tr("В этой папке пока нет файлов") :
+      data.items.length > 100 ? tr("За раз можно выбрать до 100 файлов и папок") : '';
+  }
+  function renderList() {
+    sortBy.value = order;
+    reverse.replaceChildren(icon(descending ? 'downward' : 'upward'));
+    reverse.setAttribute('aria-label', descending ? tr("По возрастанию") : tr("По убыванию"));
+    compactSort.hidden = !snapshot.items.length;
+    headers.forEach((head, i) => {
+      const [key, label] = columns[i];
+      head.setAttribute('aria-sort', order !== key ? 'none' : descending ? 'descending' : 'ascending');
+      head.firstChild.replaceChildren(label, icon(order !== key ? 'sort' : descending ? 'downward' : 'upward'));
+    });
+    snapshot.items.sort((a, b) => {
+      if ((a.size == null) !== (b.size == null)) return a.size == null ? -1 : 1;
+      const diff = ['name', 'ext'].includes(order) ? compare(a[order], b[order]) : a[order] - b[order];
+      return (descending ? -diff : diff) || compare(a.name, b.name);
+    });
+    table.hidden = !snapshot.items.length;
+    list.replaceChildren(...snapshot.items.map(item => {
       const box = el('input', { type: 'checkbox', value: item.id, 'aria-label': item.name });
       box.onchange = () => {
         if (box.checked) selection.set(item.id, item);
@@ -119,13 +182,20 @@ export function mediaLibrary(signal, edit = null, changed = null) {
       const child = item.size == null;
       const link = child ? button(item.name, { class: 'media-folder' }, () => load(item.id))
         : el('a', { download: item.name, href: BASE + '/' + item.id }, item.name);
-      link.prepend(icon(child ? 'folder' : 'file'));
-      return el('li', { class: 'media-entry' }, el('label', {}, box), link,
-        child ? icon('next') : el('span', { class: 'muted small' }, sizeText(item.size)));
+      link.prepend(icon(child ? 'folder' : fileFormat(item.name).icon));
+      const values = { ext: item.ext || '—', bytes: Number.isFinite(item.bytes) ? sizeText(item.bytes) : '—',
+        files: child ? item.files ?? '—' : '—', folders: child ? item.folders ?? '—' : '—',
+        created: stamp(item.created), modified: stamp(item.modified) };
+      const summary = child ? tr("Файлов: {0}, папок: {1}", values.files, values.folders) : values.ext;
+      const compact = el('div', { class: 'media-compact-info muted' }, [summary, values.bytes].join(' · '),
+        el('div', {}, tr("Создан") + ' ' + values.created), el('div', {}, tr("Изменён") + ' ' + values.modified));
+      return el('tr', { class: 'media-entry' }, el('td', {}, el('label', {}, box)),
+        el('td', { class: 'media-col-name' }, link, compact),
+        ...columns.slice(1).map(([key]) => el('td', { class: 'media-col-' + key,
+          title: key === 'bytes' && Number.isFinite(item.bytes) ? item.bytes.toLocaleString(locale()) + tr(" Б") : null },
+        String(values[key]))));
     }));
     sync();
-    note.textContent = !data.items.length ? tr("В этой папке пока нет файлов") :
-      data.items.length > 100 ? tr("За раз можно выбрать до 100 файлов и папок") : '';
   }
   async function load(id = parent) {
     const mine = ++revision;

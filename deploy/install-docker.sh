@@ -76,7 +76,8 @@ install -d -o 10001 -g 10001 -m 0750 /run/studio-docker
 install -d -m 0755 /usr/local/share/studio "$R/releases"
 install -d -m 0755 /var/lib/studio-https
 # Test actual writes before altering the current release.
-probe="$STUDIO_MEDIA_DIR/.studio-deploy-$$"
+setpriv --reuid=10001 --regid=10001 --clear-groups mkdir -p -m 0700 "$STUDIO_MEDIA_DIR/.studio-workbench"
+probe="$STUDIO_MEDIA_DIR/.studio-workbench/.studio-deploy-$$"
 setpriv --reuid=10001 --regid=10001 --clear-groups touch "$probe"
 setpriv --reuid=10001 --regid=10001 --clear-groups rm "$probe"
 # One check per file: under set -e a failed left side of `A && B` does not stop the script.

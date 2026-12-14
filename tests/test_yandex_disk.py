@@ -1,3 +1,5 @@
+import io
+import zipfile
 from base64 import b64encode
 from contextlib import closing
 from types import SimpleNamespace
@@ -9,6 +11,7 @@ import pytest
 
 import access
 import db
+import media_library
 import security
 import state
 import yandex_disk as disk
@@ -276,3 +279,79 @@ def test_revoked_access_after_the_upload_body_prevents_webdav(studio, member, mo
     monkeypatch.setattr(disk, "dav", no_outbound)
     assert upload(studio.c, "clip.mp4", b"video").status_code == 403
     assert not disk.UPLOADS and not list(state.CFG.tmp_dir.iterdir())
+
+
+def test_send_media_tree_to_disk_streams_only_owned_assets_and_skips_overwrites(studio, member, tmp_path, monkeypatch):
+    root = tmp_path / "work"
+    monkeypatch.setenv("STUDIO_MEDIA_WORKBENCH", str(root))
+    monkeypatch.setattr(disk, "UPLOAD_MAX", 1)
+    job = root / ("f" * 32)
+    (job / "output/Канал/Плейлист").mkdir(parents=True)
+    (job / "output/Канал/Плейлист/clip.mp4").write_bytes(b"movie")
+    media_library.publish(job, {"owner": member, "created": 123}, ["Канал/Плейлист/clip.mp4"])
+    folder, _sub, clip = media_library.read(root, member)
+    c = studio.c
+    plan = c.post(disk.MEDIA + "/library/list", json={"ids": [folder]}).json()["items"]
+    assert [item["path"] for item in plan] == ["Канал", "Канал/Плейлист", "Канал/Плейлист/clip.mp4"]
+    assert [item["id"] for item in plan] == [None, None, clip]
+    sent = []
+
+    async def webdav(request):
+        if request.method == "PROPFIND":
+            return multistatus([(request.url.path, False)]) if sent else httpx.Response(404)
+        assert request.method == "PUT" and request.headers["if-none-match"] == "*"
+        assert int(request.headers["content-length"]) == 5
+        sent.append((request.url.path, await request.aread()))
+        return httpx.Response(201)
+
+    studio.gw.hosts["webdav.yandex.ru:443"] = webdav
+    endpoint = UPLOAD + "/media"
+    target = {"path": "Видео/" + plan[-1]["path"], "id": clip}
+    assert c.post(endpoint, json={**target, "id": folder}).status_code == 404
+    assert c.post(endpoint, json={**target, "id": "0" * 32}).status_code == 404
+    assert c.post(endpoint, json=target, headers={"x-studio-disk-connection": "old"}).status_code == 409
+    result = c.post(endpoint, json=target)
+    assert result.status_code == 200 and "event: done\ndata: 100" in result.text
+    assert c.post(endpoint, json=target).status_code == 409
+    assert sent == [("/Видео/Канал/Плейлист/clip.mp4", b"movie")]
+    assert not disk.UPLOADS and media_library.asset(root, member, clip)[0].read_bytes() == b"movie"
+
+
+def test_disk_actions_and_streaming_selection_keep_folder_structure_and_account(studio, member):
+    seen = []
+
+    async def webdav(request):
+        path = request.url.path
+        if request.method == "PROPFIND":
+            items = [(quote(path), path.endswith("/"))]
+            if request.headers["depth"] == "1" and path == "/A/":
+                items += [("/A/empty/", True), ("/A/part.mp4", False), ("/Other/", True)]
+            return multistatus(items)
+        if request.method == "GET":
+            return httpx.Response(200, content=path.encode())
+        seen.append((request.method, path, request.headers.get("destination"), request.headers.get("overwrite")))
+        return httpx.Response(204)
+
+    studio.gw.hosts["webdav.yandex.ru:443"] = webdav
+    c = studio.c
+    op = disk.MEDIA + "/operation"
+    folder = {"path": "A", "folder": True}
+    file = {"path": "item.txt", "folder": False}
+    assert c.post(op, json={**folder, "action": "move", "destination": "A/sub"}).status_code == 409
+    assert c.post(op, json={**folder, "action": "delete", "path": ""}).status_code == 422
+    assert c.post(op, json={**folder, "action": "move", "destination": "Dest"}).status_code == 204
+    assert c.post(op, json={**file, "action": "copy", "destination": "Dest"}).status_code == 204
+    assert c.post(op, json={**file, "action": "delete"}).status_code == 204
+    assert seen == [("MOVE", "/A/", "/Dest/A/", "F"), ("COPY", "/item.txt", "/Dest/item.txt", "F"),
+                    ("DELETE", "/item.txt", None, None)]
+    downloads = disk.MEDIA + "/downloads"
+    def prepare(items):
+        return downloads + "/" + c.post(downloads, json={"items": items, "path": ""}).json()["id"]
+    assert c.get(prepare([file])).content == b"/item.txt"
+    url = prepare([file, folder])
+    with zipfile.ZipFile(io.BytesIO(c.get(url).content)) as archive:
+        assert set(archive.namelist()) == {"A/", "A/empty/", "A/part.mp4", "item.txt"}
+        assert archive.read("A/part.mp4") == b"/A/part.mp4"
+    studio.gw.hosts["webdav.yandex.ru:443"] = available_root
+    assert c.put(disk.SETTINGS, json={**LOGIN, "password": "other"}).status_code == 200
+    assert c.get(url).status_code == 409

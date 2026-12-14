@@ -1,9 +1,10 @@
-"""Persistent per-account Media folders on the private workbench volume.
+"""Persistent per-account Media folders with a local index and separate content storage.
 
 Only opaque IDs address files on disk. Moving folders changes the index, so a job's
 result links and an editor's selection survive a move. Tools never see this directory.
 """
 import contextlib
+import errno
 import os
 import shutil
 import threading
@@ -28,6 +29,12 @@ def directory(root, uid):
     return root / "library" / str(int(uid))
 
 
+def file_path(root, uid, ident):
+    # Files published before a data mount was configured remain readable in place.
+    local = directory(root, uid) / ident
+    return local if local.is_file() else directory(spool.storage(root), uid) / ident
+
+
 def read(root, uid):
     return spool.read(directory(root, uid) / "index.json", {})
 
@@ -48,10 +55,10 @@ def writing(root, uid):
         except BaseException:
             for key, row in entries.items():
                 if key not in previous and row["size"] is not None:
-                    (folder / key).unlink(missing_ok=True)
+                    file_path(root, uid, key).unlink(missing_ok=True)
             raise
         for key in previous - entries.keys():
-            (folder / key).unlink(missing_ok=True)
+            file_path(root, uid, key).unlink(missing_ok=True)
 
 
 def usage(entries):
@@ -70,22 +77,39 @@ def entry(entries, ident, *, folder=False):
 
 def asset(root, uid, ident):
     item = entry(read(root, uid), ident)
-    target = directory(root, uid) / ident
+    target = file_path(root, uid, ident)
     if not target.is_file():
         raise KeyError(ident)
     return target, PurePosixPath(item["path"]).name
 
 
-def children(entries, parent=""):
+def children(entries, parent="", *, legacy_dir=None):
     prefix = entry(entries, parent, folder=True)["path"] + "/" if parent else ""
-    items, folders = [], []
+    folders = []
+    items = {}
     for key, item in entries.items():
         name = item["path"]
         if item["size"] is None:
             folders.append({"id": key, "path": name})
+        elif legacy_dir and "modified" not in item and name.startswith(prefix):
+            # The first library version recorded only job creation time.
+            with contextlib.suppress(OSError):
+                item["modified"] = (legacy_dir / key).stat().st_mtime
         if name.startswith(prefix) and "/" not in name[len(prefix):]:
-            items.append({"id": key, "name": name[len(prefix):], **item})
-    return {**usage(entries), "path": prefix.rstrip("/"), "items": items, "folders": folders}
+            items[name[len(prefix):]] = {"id": key, "name": name[len(prefix):], **item,
+                                         "modified": item.get("modified", item["created"]),
+                                         "bytes": item["size"] or 0, "files": 0, "folders": 0}
+    for item in entries.values():
+        name = item["path"]
+        if not name.startswith(prefix):
+            continue
+        top, sep, _ = name[len(prefix):].partition("/")
+        if sep:
+            row = items[top]
+            row["folders" if item["size"] is None else "files"] += 1
+            row["bytes"] += item["size"] or 0
+            row["modified"] = max(row["modified"], item["created"], item.get("modified", 0))
+    return {**usage(entries), "path": prefix.rstrip("/"), "items": list(items.values()), "folders": folders}
 
 
 def create(entries, name, size, created):
@@ -104,7 +128,8 @@ def publish(path, job, names, *, snapshots=None):
         destination = ""
     created = job["created"]
     history = (uid, job["kind"], destination) if legacy else None
-    with writing(path.parent, uid) as (folder, entries):
+    output = spool.work(path) / "output"
+    with writing(path.parent, uid) as (_, entries):
         if (path / "purge").exists():
             return False
         existing = spool.read(path / "assets.json", [])
@@ -112,16 +137,19 @@ def publish(path, job, names, *, snapshots=None):
             return True
         paths = {item["path"]: key for key, item in entries.items()}
         free = usage(entries)["free"]
+        folder = directory(spool.storage(path.parent), uid)
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         ids, links = [], []
         for index, name in enumerate(names):
-            source = path / "output" / name
+            source = output / name
             if (not source.is_file() or source.is_symlink()
-                    or not source.resolve().is_relative_to((path / "output").resolve())):
+                    or not source.resolve().is_relative_to(output.resolve())):
                 if legacy:
                     ids.append(None)
                     continue
                 raise FileNotFoundError()
-            size = source.stat().st_size
+            stat = source.stat()
+            size = stat.st_size
             prefix = ""
             relative = PurePosixPath(destination, name)
             for part in relative.parts[:-1]:
@@ -145,15 +173,23 @@ def publish(path, job, names, *, snapshots=None):
                 n += 1
                 target = f"{prefix}{relative.stem} ({n}){relative.suffix}"
             ident = create(entries, target, size, created)
+            entries[ident]["modified"] = stat.st_mtime
             paths[target] = ident
             ids.append(ident)
             links.append((source, folder / ident))
         spool.write(path / "assets.json", ids)
         for source, target in links:
-            os.link(source, target)
+            try:
+                os.link(source, target)
+            except OSError as exc:
+                if exc.errno not in (errno.EXDEV, errno.EOPNOTSUPP, errno.EPERM):
+                    raise
+                if shutil.disk_usage(folder).free < source.stat().st_size + spool.DISK_FLOOR:
+                    raise OSError(errno.ENOSPC, "media storage full") from None
+                shutil.copyfile(source, target)
     if legacy:
         snapshots[history] = dict(zip(names, ids))
-    shutil.rmtree(path / "output", ignore_errors=True)
+    shutil.rmtree(output, ignore_errors=True)
     return True
 
 
@@ -169,15 +205,23 @@ def selected(entries, ids):
 def change(root, uid, action, ids=(), parent="", name=""):
     with writing(root, uid) as (_, entries):
         prefix = entry(entries, parent, folder=True)["path"] + "/" if parent else ""
+        now = time.time()
+        if parent and action != "delete":
+            entries[parent]["modified"] = now
         if action == "mkdir":
             if any(item["path"] == prefix + name for item in entries.values()):
                 raise Conflict()
-            return create(entries, prefix + name, None, time.time())
+            return create(entries, prefix + name, None, now)
         batch = selected(entries, ids)
+        old = entries[ids[0]]["path"].rpartition("/")[0]
+        if old:
+            for item in entries.values():
+                if item["path"] == old:
+                    item["modified"] = now
+                    break
         if action == "move":
             if parent in batch:
                 raise Conflict()
-            old = entries[ids[0]]["path"].rpartition("/")[0]
             paths = {item["path"] for key, item in entries.items() if key not in batch}
             for item in batch.values():
                 new = prefix + item["path"].removeprefix(old + "/" if old else "")
@@ -195,7 +239,9 @@ def purge(root, uid):
     folder = directory(root, uid)
     if folder.is_dir():
         with writing(root, uid) as (_, entries):
-            for item in folder.iterdir():
-                if spool.IDENT.fullmatch(item.name) and item.name not in entries:
-                    item.unlink(missing_ok=True)
+            for base in {folder, directory(spool.storage(root), uid)}:
+                if base.is_dir():
+                    for item in base.iterdir():
+                        if spool.IDENT.fullmatch(item.name) and item.name not in entries:
+                            item.unlink(missing_ok=True)
             entries.clear()

@@ -5,6 +5,22 @@ import subprocess
 
 from test_deploy import _bash
 import pytest
+import yaml
+
+
+def test_worker_and_web_mount_the_same_dedicated_data_directory_beside_the_control_volume():
+    config = Path(__file__).parents[1] / 'deploy/docker/compose.yaml'
+    services = yaml.safe_load(config.read_text(encoding="utf-8"))["services"]
+    for service in ("web", "media-worker"):
+        settings = services[service]
+        control = settings["environment"]["STUDIO_MEDIA_WORKBENCH"]
+        payload = settings["environment"]["STUDIO_MEDIA_DATA"]
+        assert f"media-workbench:{control}" in settings["volumes"]
+        [mount] = [v for v in settings["volumes"] if isinstance(v, dict) and v["target"] == payload]
+        assert mount["source"] == "${STUDIO_MEDIA_DIR:?Set STUDIO_MEDIA_DIR}/.studio-workbench"
+        assert mount["bind"]["create_host_path"] is False
+        assert payload != control
+    assert len(services["media-worker"]["volumes"]) == 2
 
 
 @pytest.mark.integration  # три запуска Bash под нагрузкой набора: > 1 с на Windows

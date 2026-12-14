@@ -5,7 +5,7 @@ import platform
 import sys
 from pathlib import Path
 
-from media_spool import LIBRARY_MAX, OUTPUT_MAX
+import media_spool as spool
 
 READ_FILE = 1 << 2
 READ = (1 << 0) | READ_FILE | (1 << 3)  # execute, read file, read directory
@@ -46,6 +46,8 @@ def restrict(work, *, media_tools=True, office=True):
         permissions = {work: IO, Path("/usr"): READ, Path("/etc/fonts"): READ, Path("/etc/ld.so.cache"): READ_FILE,
                        Path("/dev/null"): READ_FILE | WRITE, Path("/dev/urandom"): READ_FILE}
         if media_tools:
+            if spool.IDENT.fullmatch(work.name):
+                permissions[spool.work(work)] = IO
             permissions.update({Path("/opt/studio/video-tools"): READ, Path("/etc/ssl"): READ,
                                 Path("/dev/dri"): READ | WRITE})
         elif office:
@@ -80,7 +82,7 @@ if __name__ == "__main__":
 
     try:
         restrict(Path(work), media_tools=media_tools, office=office)
-        limit = LIBRARY_MAX if media_tools else OUTPUT_MAX
+        limit = spool.LIBRARY_MAX if media_tools else spool.OUTPUT_MAX
         resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
         os.execv(command[0], command)
     except OSError:

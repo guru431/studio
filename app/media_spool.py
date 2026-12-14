@@ -1,7 +1,9 @@
 """Small filesystem protocol shared by the app and its single media worker."""
+import errno
 import json
 import os
 import re
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -16,11 +18,38 @@ DISK_FLOOR = 2 * UPLOAD_MAX
 COOKIE_MAX = 1 << 20
 UPLOAD_IDLE = 30 * 60
 TTL = 24 * 3600
+SPACE_ERRORS = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
 
 
 def root():
     value = os.environ.get("STUDIO_MEDIA_WORKBENCH")
     return Path(value) if value else None
+
+
+def storage(control):
+    """Large files use the mounted data disk. Sockets and manifests stay local."""
+    value = os.environ.get("STUDIO_MEDIA_DATA")
+    return Path(value) if value else control
+
+
+def work(path):
+    # Jobs staged before the upgrade retain their original location.
+    if (path / "external").is_file():
+        return storage(path.parent) / "jobs" / path.name
+    return path
+
+
+def prepare(path):
+    if storage(path.parent) != path.parent:
+        (path / "external").touch()
+    (work(path) / "inputs").mkdir(mode=0o700, parents=True)
+
+
+def remove_job(path):
+    data = work(path)
+    if data != path and data.exists():
+        shutil.rmtree(data)
+    shutil.rmtree(path)
 
 
 def read(path, default=None):
@@ -68,11 +97,17 @@ def usage(*directories):
     return len(sizes), sum(sizes)
 
 
-def reservation(path, phase):
-    if phase == "uploading":
-        # A replacement is staged before the existing input is moved out of the way.
-        job = read(path / "job.json", {})
-        inputs = (2 * UPLOAD_MAX - usage(path / "inputs")[1] if job.get("edit") else
-                  2 * COOKIE_MAX if (job.get("download") or {}).get("cookies") else 0)
-        return max(0, inputs) + WORK_RESERVE
-    return max(0, WORK_RESERVE - usage(path / "output", path / "home", path / "run")[1])
+def reservation(active):
+    # Uploads can overlap. Only one job at a time writes its output.
+    inputs = 0
+    working = 0
+    for path, phase in active:
+        if phase == "uploading":
+            job = read(path / "job.json", {})
+            if job.get("edit"):
+                inputs += max(0, 2 * UPLOAD_MAX - usage(work(path) / "inputs")[1])
+            elif (job.get("download") or {}).get("cookies"):
+                inputs += 2 * COOKIE_MAX
+        elif phase == "running":
+            working = usage(work(path) / "output", work(path) / "home")[1]
+    return inputs + max(0, WORK_RESERVE - working)

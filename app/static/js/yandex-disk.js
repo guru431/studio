@@ -1,6 +1,9 @@
-import { api } from './api.js';
+import { api, ApiError } from './api.js';
+import { readSSE } from './sse.js';
 import { locale, tr } from './i18n.js';
 import { icon } from './icons.js';
+import { folderTree } from './media-folders.js';
+import { fileFormat } from './file-types.js';
 import { dateTime } from './time.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
@@ -182,6 +185,129 @@ function fromPicker(files) {
   return entries;
 }
 
+const diskCall = (connection, suffix, body, signal) => api('POST', MEDIA + suffix, body,
+  { signal, unlock: false, headers: { 'x-studio-disk-connection': connection } });
+
+function chooseDiskFolder(host, signal, title, submit, count, perform, fixed = null) {
+  const account = el('select', { class: 'input' });
+  const here = el('strong', { class: 'disk-path' });
+  const folders = el('div', { class: 'disk-choices' });
+  const note = el('p', { class: 'status', role: 'status' });
+  const up = button(tr("На уровень выше"));
+  const accept = button(submit, { class: 'btn btn-accent' });
+  const stop = button(tr("Остановить"), { class: 'btn', hidden: true });
+  const controller = new AbortController();
+  const active = AbortSignal.any([signal, controller.signal]);
+  stop.onclick = () => controller.abort();
+  const modal = openDialog(host, { id: 'media-disk-target', title,
+    body: [el('p', {}, tr("Выбрано: {0}", count)), field(tr("Аккаунт Яндекса"), account),
+      line(up, here), folders, note], actions: [accept, stop], guard: () => stop.hidden });
+  modal.addEventListener('close', () => controller.abort(), { once: true });
+  let path = '', connection = '';
+  function lock(busy) {
+    account.disabled = busy || !!fixed;
+    up.disabled = busy || !path;
+    accept.disabled = folders.inert = busy;
+  }
+  async function browse(next) {
+    lock(true);
+    note.textContent = tr("Загрузка…");
+    try {
+      const { items } = await diskCall(connection, '/folders/list', { path: next }, active);
+      path = next;
+      here.textContent = path ? '/' + path : tr("Корень Яндекс Диска");
+      folders.replaceChildren(...items.filter(item => item.kind === 'folder').map(({ name }) => {
+        const open = button(name, { class: 'disk-entry-open' }, () => browse(join(path, name)));
+        open.prepend(icon('folder'));
+        return open;
+      }));
+      note.textContent = '';
+      lock(false);
+    } catch (error) {
+      note.textContent = words(error);
+      account.disabled = !!fixed;
+      up.disabled = !path;
+    }
+  }
+  up.onclick = () => browse(parentOf(path));
+  account.onchange = () => {
+    connection = account.value;
+    folders.replaceChildren();
+    here.textContent = path = '';
+    void browse('');
+  };
+  accept.onclick = async () => {
+    lock(true);
+    stop.hidden = false;
+    const warn = event => {
+      event.preventDefault();
+      if (event.type === 'beforeunload') event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warn);
+    document.addEventListener('studio-before-auto-refresh', warn);
+    try {
+      await perform(connection, path, active, note);
+      if (fixed) modal.close();
+      else {
+        accept.hidden = true;
+        modal.querySelector('.dialog-close').textContent = tr("Закрыть");
+      }
+    } catch (error) {
+      note.textContent = [note.textContent, active.aborted ? tr("Остановлено") : words(error)].join(' · ');
+      if (!active.aborted) lock(false);
+    } finally {
+      stop.hidden = true;
+      window.removeEventListener('beforeunload', warn);
+      document.removeEventListener('studio-before-auto-refresh', warn);
+    }
+  };
+  lock(true);
+  void (async () => {
+    try {
+      const accounts = fixed ? [fixed] : (await api('GET', MEDIA, undefined, { signal: active })).accounts;
+      if (!accounts.length) {
+        note.replaceChildren(el('a', { href: '#/settings/data' }, tr("Настройки Яндекс Диска")));
+        return;
+      }
+      account.replaceChildren(...accounts.map(a => el('option', { value: a.connection }, a.login)));
+      account.onchange();
+    } catch (e) { note.textContent = words(e); }
+  })();
+}
+
+export function sendMediaToDisk(host, signal, ids) {
+  chooseDiskFolder(host, signal, tr("На Яндекс Диск"), tr("Выгрузить на Яндекс Диск"), ids.length,
+    async (connection, path, active, note) => {
+      const post = (route, body) => diskCall(connection, route, body, active);
+      const { items } = await post('/library/list', { ids });
+      let skipped = 0;
+      for (const [i, item] of items.entries()) {
+        const target = join(path, item.path);
+        const label = tr("Выгрузка: {0} из {1}…", i + 1, items.length) + ' · ' + item.path;
+        note.textContent = label;
+        if (item.id) {
+          try {
+            const response = await post('/upload/media', { id: item.id, path: target });
+            let done = false;
+            for await (const { event, data } of readSSE(response)) {
+              if (event === 'error') throw new ApiError(0, data.code, data.message);
+              if (event === 'done') done = true;
+              if (event === 'progress') note.textContent = label + ' · ' + data + '%';
+            }
+            if (!done) throw new Error(tr("Нет связи с сервером"));
+          } catch (e) {
+            if (e.code !== 'yandex_disk_conflict') throw e;
+            skipped++;
+          }
+        } else {
+          await post('/folders', { path: parentOf(target), name: target.split('/').at(-1), existing: true });
+        }
+      }
+      note.textContent = skipped ? tr("Выгружено {0}, пропущено {1}", items.length - skipped, skipped) : tr("Выгрузка завершена");
+      document.dispatchEvent(new Event('studio-disk-changed'));
+    });
+}
+
 export function diskPanel(signal) {
   let connection = '';
   let accounts = [];
@@ -196,13 +322,19 @@ export function diskPanel(signal) {
   let transfer = null;
   let uploadMax = Infinity;
   let entries = [];
+  const selected = new Map();
+  let listed = [];
+  const known = new Map();
+  const tree = folderTree(tr("Яндекс Диск"), item => browse(item.path));
 
   const destination = el('p', { class: 'disk-path' });
   const account = el('select', { id: 'media-disk-account' });
   const accountField = el('label', {}, el('span', {}, tr("Аккаунт Яндекса")), account);
   accountField.hidden = true;
   const rows = el('tbody');
+  const all = el('input', { type: 'checkbox', 'aria-label': tr("Выбрать все показанные") });
   const listing = el('table', { class: 'disk-list', hidden: true }, el('thead', {}, el('tr', {},
+    el('th', { class: 'disk-check' }, el('label', {}, all)),
     el('th', { scope: 'col' }, tr("Название")), el('th', { scope: 'col', class: 'disk-date' }, tr("Дата изменения")),
     el('th', { scope: 'col', class: 'disk-size' }, tr("Размер")),
     el('th', { scope: 'col', class: 'disk-link-col' }, el('span', { class: 'sr' }, tr("Публичная ссылка"))))), rows);
@@ -212,9 +344,17 @@ export function diskPanel(signal) {
   const refresh = ctl(tr("Обновить"), load);
   const create = ctl(tr("Создать папку"), () => folderDialog(false));
   const rename = ctl(tr("Переименовать папку"), () => folderDialog(true));
+  const count = el('span', { class: 'small' });
+  const download = ctl(tr("Скачать"), downloadSelected, 'btn btn-sm');
+  const selectedActions = el('div', { class: 'media-line media-selected', hidden: true }, count, download,
+    ctl(tr("Переместить"), () => relocate('move'), 'btn btn-sm'),
+    ctl(tr("Копировать"), () => relocate('copy'), 'btn btn-sm'),
+    ctl(tr("Публичные ссылки"), () => confirmBatch('share'), 'btn btn-sm'),
+    ctl(tr("Удалить"), () => confirmBatch('delete'), 'btn btn-sm btn-danger'));
+  const report = el('div', { class: 'disk-report', role: 'status' });
   const browser = el('section', { class: 'media-card disk-browser' },
     el('div', { class: 'disk-toolbar' }, title('folder', tr("Папка на Яндекс Диске")), line(up, refresh)),
-    destination, listing, diskStatus);
+    destination, selectedActions, report, listing, diskStatus);
 
   const status = el('p', { class: 'muted', role: 'status' });
   const selection = el('p', { class: 'muted' });
@@ -225,7 +365,7 @@ export function diskPanel(signal) {
   const send = ctl(tr("Выгрузить на Яндекс Диск"), upload, 'btn btn-accent');
   const cancel = ctl(tr("Прервать выгрузку"), () => transfer?.abort());
   const source = el('aside', { class: 'media-card disk-actions' }, title('folder', tr("Яндекс Диск")), accountField,
-    line(create, rename), settings, el('div', { class: 'disk-upload-controls' }, el('h3', {}, tr("Выгрузка файлов")),
+    line(create, rename), settings, tree.toggle, tree.box, el('div', { class: 'disk-upload-controls' }, el('h3', {}, tr("Выгрузка файлов")),
       line(pickFiles, pickFolder), files, directory, selection, line(send, cancel), status));
   const panel = el('section', { class: 'media-layout disk-layout', id: 'media-yandex-disk', role: 'tabpanel',
     'aria-labelledby': 'media-tab-yandex-disk' }, source, browser);
@@ -238,7 +378,7 @@ export function diskPanel(signal) {
     send.disabled = busy || !ready || !entries.length;
     cancel.hidden = !transfer;
     pickFiles.disabled = pickFolder.disabled = busy;
-    rows.inert = busy;
+    selectedActions.inert = listing.inert = tree.box.inert = busy;
   }
 
   function showEntries(list) {
@@ -282,6 +422,9 @@ export function diskPanel(signal) {
   }
 
   async function browse(next) {
+    selected.clear();
+    selectedActions.hidden = true;
+    report.replaceChildren();
     busy = true;
     ready = false;
     controls();
@@ -289,8 +432,18 @@ export function diskPanel(signal) {
     try {
       const { items } = await request('POST', '/folders/list', { path: next });
       path = next;
+      if (path) known.set(path, { path });
+      const children = new Set(items.filter(item => item.kind === 'folder').map(item => join(path, item.name)));
+      for (const key of known.keys()) {
+        const child = key.slice(path ? path.length + 1 : 0).split('/')[0];
+        if ((!path || key.startsWith(path + '/')) && !children.has(join(path, child))) known.delete(key);
+      }
+      for (const key of children) known.set(key, { path: key });
+      tree.paint([...known.values()], path);
       destination.textContent = path ? `/${path}` : tr("Корень Яндекс Диска");
+      listed = items;
       rows.replaceChildren(...items.map(diskRow));
+      selectItems();
       listing.hidden = !items.length;
       diskStatus.textContent = items.length ? '' : tr("Папка пуста");
       settings.hidden = true;
@@ -308,15 +461,113 @@ export function diskPanel(signal) {
   }
 
   function diskRow(item) {
+    const box = el('input', { type: 'checkbox', 'aria-label': item.name, value: item.name });
+    box.onchange = () => {
+      if (box.checked) selected.set(item.name, item);
+      else selected.delete(item.name);
+      selectItems();
+    };
     const folder = item.kind === 'folder';
     const name = folder ? ctl(item.name, () => browse(join(path, item.name)), 'disk-entry-open') : el('span', {}, item.name);
     const share = button('', { class: 'btn disk-share', title: tr("Публичная ссылка"),
       'aria-label': tr("Публичная ссылка для «{0}»", item.name) }, () => shareItem(item));
     share.append(icon('share'));
     const modified = Date.parse(item.modified);
-    return el('tr', {}, el('td', {}, el('div', { class: 'disk-entry' }, icon(folder ? 'folder' : 'doc'), name)),
-      el('td', { class: 'disk-date' }, Number.isFinite(modified) ? dateTime(modified / 1000, { dateStyle: 'short' }) : ''),
-      el('td', { class: 'disk-size' }, diskSize(item.size)), el('td', { class: 'disk-link-col' }, share));
+    const date = Number.isFinite(modified) ? dateTime(modified / 1000, { dateStyle: 'short' }) : '';
+    const size = diskSize(item.size);
+    return el('tr', {}, el('td', { class: 'disk-check' }, el('label', {}, box)),
+      el('td', {}, el('div', { class: 'disk-entry' }, icon(folder ? 'folder' : fileFormat(item.name).icon), name),
+        el('span', { class: 'disk-facts muted small' }, [size, date].filter(Boolean).join(' · '))),
+      el('td', { class: 'disk-date' }, date),
+      el('td', { class: 'disk-size' }, size), el('td', { class: 'disk-link-col' }, share));
+  }
+
+  function selectItems() {
+    const inputs = rows.querySelectorAll('input');
+    count.textContent = tr("Выбрано: {0}", selected.size);
+    selectedActions.hidden = !selected.size;
+    all.checked = selected.size > 0 && selected.size === Math.min(inputs.length, 100);
+    all.indeterminate = !!selected.size && !all.checked;
+    all.title = inputs.length > 100 ? tr("За раз можно выбрать до 100 файлов и папок") : '';
+    download.textContent = selected.size === 1 && [...selected.values()][0].kind === 'file'
+      ? tr("Скачать") : tr("Скачать ZIP");
+    for (const input of inputs) input.disabled = !input.checked && selected.size >= 100;
+  }
+  all.onchange = () => {
+    const checked = all.checked;
+    selected.clear();
+    for (const [i, input] of [...rows.querySelectorAll('input')].entries()) {
+      input.checked = checked && i < 100;
+      if (input.checked) selected.set(input.value, listed[i]);
+    }
+    selectItems();
+  };
+  const chosen = () => [...selected.values()].map(item => ({ path: item.name, folder: item.kind === 'folder' }));
+  async function downloadSelected() {
+    busy = true;
+    controls();
+    try {
+      const { id } = await request('POST', '/downloads', { path, items: chosen() });
+      const link = el('a', { href: MEDIA + '/downloads/' + encodeURIComponent(id), download: '', hidden: true });
+      panel.append(link);
+      link.click();
+      link.remove();
+    } catch (e) { report.textContent = words(e); }
+    finally { busy = false; controls(); }
+  }
+
+  async function batch(action, items, destination, selectedConnection, active, note) {
+    const links = [];
+    let done = 0;
+    busy = true;
+    controls();
+    const source = path;
+    let failure = '';
+    try {
+      for (const item of items) {
+        note.textContent = tr("Обработка: {0} из {1}", done + 1, items.length) + ' · ' + item.path;
+        const body = { ...item, path: join(source, item.path) };
+        if (action === 'share') {
+          const { url } = await diskCall(selectedConnection, '/public-link', body, active);
+          links.push(el('a', { href: url, target: '_blank', rel: 'noreferrer' }, item.path + ' · ' + url));
+        } else {
+          await diskCall(selectedConnection, '/operation', { ...body, action, destination }, active);
+        }
+        done++;
+      }
+    } catch (e) {
+      failure = (active.aborted ? tr("Остановлено") : words(e)) + ' · ' + items[done].path;
+    } finally {
+      if (!signal.aborted) {
+        await browse(source);
+        report.replaceChildren(el('span', { class: failure ? 'error' : 'muted' },
+          tr("Выполнено: {0} из {1}", done, items.length) + (failure ? ' · ' + failure : '')), ...links);
+      }
+      busy = false;
+      controls();
+    }
+  }
+  function relocate(action) {
+    const items = chosen();
+    const caption = action === 'copy' ? tr("Копировать") : tr("Переместить");
+    chooseDiskFolder(panel, signal, caption, caption, items.length,
+      (key, target, active, note) => batch(action, items, target, key, active, note),
+      accounts.find(a => a.connection === connection));
+  }
+  function confirmBatch(action) {
+    const items = chosen(), key = connection;
+    const share = action === 'share';
+    const submit = ctl(share ? tr("Создать ссылки") : tr("Удалить"), async () => {
+      submit.disabled = true;
+      await batch(action, items, '', key, signal, note);
+      dialog.close();
+    }, share ? 'btn btn-accent' : 'btn btn-danger');
+    const note = el('p', { role: 'status' }, tr("Выбрано: {0}", items.length));
+    const dialog = openDialog(panel, { id: 'disk-confirm-selection', guard: () => !submit.disabled,
+      title: share ? tr("Публичные ссылки") : tr("Удалить выбранное?"),
+      body: [el('p', {}, share ? tr("Любой, у кого есть ссылка, сможет открыть этот объект.")
+        : tr("Выбранные файлы и папки со всем содержимым будут удалены с Яндекс Диска.")),
+      el('ul', { class: 'disk-choices' }, ...items.map(item => el('li', {}, item.path))), note], actions: [submit] });
   }
 
   function shareItem(item) {
@@ -375,6 +626,9 @@ export function diskPanel(signal) {
       try {
         const name = input.value.trim();
         await request(renaming ? 'PATCH' : 'POST', '/folders', { path: current, name });
+        if (renaming) {
+          for (const key of known.keys()) if (key === current || key.startsWith(current + '/')) known.delete(key);
+        }
         dialog.close();
         await browse(join(renaming ? parentOf(current) : current, name));
       } catch (err) {
@@ -491,12 +745,18 @@ export function diskPanel(signal) {
 
   function selectConnection(next) {
     if (next !== connection) {
+      known.clear();
+      tree.box.replaceChildren();
+      selected.clear();
+      selectedActions.hidden = tree.toggle.hidden = true;
+      report.replaceChildren();
       path = '';
       destination.textContent = '';
       rows.replaceChildren();
       listing.hidden = true;
     }
     connection = next;
+    tree.toggle.hidden = !connection;
   }
 
   function browseAccount() {
@@ -505,6 +765,7 @@ export function diskPanel(signal) {
   }
 
   account.onchange = browseAccount;
+  document.addEventListener('studio-disk-changed', () => { if (!busy && ready) void browse(path); }, { signal });
 
   showEntries([]);
   return { panel, load, transferring: () => !!transfer, cancelTransfer: () => transfer?.abort() };

@@ -6,6 +6,7 @@ import { groupHeader } from './section-tabs.js';
 import { diskPanel } from './yandex-disk.js';
 import { studioTools, toolTitles } from './studio-tools.js';
 import { mediaLibrary } from './media-library.js';
+import { sizeText } from './settings.js';
 import { computer } from './document-actions.js';
 
 const BASE = '/api/media-workbench';
@@ -668,7 +669,8 @@ function tabPanel(kind, signal, library) {
     const status = ({
       timeout: tr("Истекло время выполнения"), size: tr("Превышен предел размера результатов"),
       quota: tr("Хранилище Медиа заполнено. Освободите место и повторите задание."),
-      space: tr("Недостаточно места для обработки медиа"),
+      space: Number.isFinite(job.disk_free) ? tr("На диске обработки осталось {0}. Достигнут резерв свободного места.", sizeText(job.disk_free))
+        : tr("Недостаточно места для обработки медиа"),
       conflict: tr("Проверьте папку назначения и совпадения имён"),
       missing: tr("Файл не найден"), empty: tr("Нет файлов результата"),
       network: tr("Источник не ответил после повторных попыток"),
@@ -865,7 +867,9 @@ function tabPanel(kind, signal, library) {
           reset(item.id);
           recent.value = item.id;
           void refresh();
-          activity.scrollIntoView({ block: 'nearest' });
+          const viewport = activity.closest('.media-workbench');
+          if (activity.offsetTop > viewport.scrollTop + viewport.clientHeight / 2)
+            viewport.scrollTop = activity.offsetTop;
         }, 'media-queue-item');
         row.append(el('span', {}, (i + 1) + '. ' + label), el('span', {}, title(item.state)
           + (item.state === 'running' && item.progress != null ? ' · ' + item.progress + '%' : '')));
@@ -928,6 +932,11 @@ function tabPanel(kind, signal, library) {
       void refresh();
     } catch (error) {
       if (!signal.aborted && error.name !== 'AbortError') formError.textContent = words(error);
+      if (error.code === 'media_space' && !signal.aborted) {
+        if (error.detail?.required) formError.textContent = tr("Для обработки нужно {0} с учётом резерва. На диске свободно {1}.",
+          sizeText(error.detail.required), sizeText(error.detail.disk_free));
+        void library.load();
+      }
       if (staged) {
         const id = staged;
         const cleanup = { signal: undefined, keepalive: true };

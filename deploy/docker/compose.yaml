@@ -35,6 +35,7 @@ services:
       STUDIO_MEDIA_DIR: /media
       STUDIO_MEDIA_FSTYPE: ${STUDIO_MEDIA_FSTYPE:-cifs}
       STUDIO_MEDIA_WORKBENCH: /var/lib/studio-media
+      STUDIO_MEDIA_DATA: /var/lib/studio-content
       STUDIO_ORIGIN: ${STUDIO_URL:?Set STUDIO_URL}
       STUDIO_ALTERNATE_ORIGIN: ${STUDIO_ALTERNATE_ORIGIN:-}
       STUDIO_MANAGED_HTTPS: ${STUDIO_MANAGED_HTTPS:-0}
@@ -48,6 +49,12 @@ services:
       - /tmp:mode=1777,size=256m
     volumes:
       - media-workbench:/var/lib/studio-media
+      - &media-data
+        type: bind
+        source: ${STUDIO_MEDIA_DIR:?Set STUDIO_MEDIA_DIR}/.studio-workbench
+        target: /var/lib/studio-content
+        bind:
+          create_host_path: false
       - type: bind
         source: /var/lib/studio
         target: /var/lib/studio
@@ -92,9 +99,11 @@ services:
     init: true
     environment:
       STUDIO_MEDIA_WORKBENCH: /var/lib/studio-media
+      STUDIO_MEDIA_DATA: /var/lib/studio-content
       TMPDIR: /run/studio-tmp
     volumes:
       - media-workbench:/var/lib/studio-media
+      - *media-data
     mem_limit: 2g
     cpus: 4
     pids_limit: 128

@@ -3,20 +3,28 @@ import asyncio
 import hashlib
 import json
 import re
+import secrets
 import shutil
 import tempfile
+import zipfile
+from contextlib import contextmanager
+from typing import Literal
 from urllib.parse import quote, unquote, urlsplit
 from xml.etree import ElementTree
 
 import httpx
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import access
 import auth
+import clock
 import db
 import forms
+import media
+import media_library
 import media_spool
 import sections
 import security
@@ -32,6 +40,7 @@ XML_MAX = 8 * 1024 * 1024
 PATH_MAX = 1200  # UTF-8 bytes before URL encoding
 CHUNK = 1024 * 1024
 UPLOADS: set[int] = set()
+DOWNLOADS = {}
 DAV = {"d": "DAV:"}
 PROPERTIES = b'<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>'
 LIST_PROPERTIES = (b'<propfind xmlns="DAV:"><prop><resourcetype/><getlastmodified/><getcontentlength/>'
@@ -65,6 +74,23 @@ class RenameFolder(Folder):
 
 class PublishItem(Folder):
     folder: bool
+
+
+class DiskAction(PublishItem):
+    action: Literal["move", "copy", "delete"]
+    destination: str = Field("", max_length=PATH_MAX)
+
+
+class MediaSelection(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=100)
+
+
+class MediaFile(Folder):
+    id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+class Downloads(Folder):
+    items: list[PublishItem] = Field(min_length=1, max_length=100)
 
 
 class DAVTree(ElementTree.TreeBuilder):
@@ -114,9 +140,10 @@ def accounts(uid, *, media=False):
     return result
 
 
-async def read_model(request, model):
+async def read_model(request, model, limit=8192):
     member(request)
-    raw = await forms.read_body(request, 8192)
+    raw = await forms.read_body(request, limit)
+    auth.recheck(request)
     member(request)
     try:
         return model.model_validate_json(raw)
@@ -377,6 +404,10 @@ async def list_folders(request: Request):
     body = await read_model(request, Folder)
     parent = path_parts(body.path)
     row, authn = selected_connection(request)
+    return await listing(request, row, authn, parent)
+
+
+async def listing(request, row, authn, parent):
     status, tree = await properties(authn, parent, depth=1, folder=True)
     check_connection(request, row)
     check_status(status, (207,))
@@ -393,6 +424,151 @@ async def list_folders(request: Request):
                       "size": int(length) if kind == "file" and re.fullmatch(r"[0-9]{1,16}", length) else None})
     items.sort(key=lambda item: (item["kind"] != "folder", item["name"].casefold()))
     return {"folders": [item["name"] for item in items if item["kind"] == "folder"], "items": items}
+
+
+@router.post(MEDIA + "/operation", status_code=204)
+async def item_action(request: Request):
+    body = await read_model(request, DiskAction)
+    parts = path_parts(body.path, empty=False)
+    row, authn = selected_connection(request)
+    headers = {}
+    if body.action != "delete":
+        target = child_path(path_parts(body.destination), parts[-1])
+        if target == parts or body.folder and target[:len(parts)] == parts:
+            fail(409, "yandex_disk_conflict", "Проверьте папку назначения и совпадения имён")
+        headers = {"Destination": url_path(target, folder=body.folder), "Overwrite": "F"}
+    status, tree = await properties(authn, parts, folder=body.folder)
+    check_status(status, (207,))
+    if resource_type(dict(dav_resources(tree)).get(parts, {})) != ("folder" if body.folder else "file"):
+        fail(409, "yandex_disk_conflict", "Содержимое папки изменилось. Обновите список")
+    check_connection(request, row)
+    status, _ = await dav(authn, body.action.upper(), url_path(parts, folder=body.folder), headers=headers)
+    check_status(status, (200, 201, 204))
+
+
+@router.post(MEDIA + "/library/list")
+async def export_list(request: Request):
+    body = await read_model(request, MediaSelection)
+    row, _ = selected_connection(request)
+    root = media_spool.root()
+    if root is None:
+        fail(503, "media_worker", "Обработчик медиа на сервере недоступен")
+    entries = await asyncio.to_thread(media_library.read, root, member(request))
+    try:
+        batch = media_library.selected(entries, body.ids)
+    except (KeyError, media_library.Conflict):
+        fail(404, "not_found", "Файл не найден")
+    base = entries[body.ids[0]]["path"].rpartition("/")[0]
+    items = [{"path": item["path"].removeprefix(base + "/" if base else ""),
+              "id": key if item["size"] is not None else None, "size": item["size"]}
+             for key, item in batch.items()]
+    items.sort(key=lambda i: (i["path"].count("/"), i["id"] is not None, i["path"]))
+    check_connection(request, row)
+    return {"items": items}
+
+
+@router.post(MEDIA + "/downloads")
+async def prepare_download(request: Request):
+    body = await read_model(request, Downloads, 64 * 1024)
+    row, _ = selected_connection(request)
+    parent = path_parts(body.path)
+    items = [(child_path(parent, item.path), item.folder) for item in body.items]
+    if len({parts for parts, _ in items}) != len(items):
+        fail(422, "yandex_disk_input", "Проверьте данные Яндекс Диска")
+    uid, now = member(request), clock.NOW()
+    for token, held in list(DOWNLOADS.items()):
+        if now - held[0] > media.ARCHIVE_TTL_SEC:
+            del DOWNLOADS[token]
+    token = secrets.token_urlsafe(18)
+    DOWNLOADS[token] = (now, uid, row["id"], connection_id(row["secret_enc"]), items)
+    for old in [key for key, held in DOWNLOADS.items() if held[1] == uid][:-media.ARCHIVE_KEEP]:
+        del DOWNLOADS[old]
+    return {"id": token}
+
+
+class ZipBuffer:
+    """Non-seekable ZIP output, drained after each chunk from WebDAV."""
+    def __init__(self):
+        self.data = bytearray()
+
+    def write(self, data):
+        self.data.extend(data)
+        return len(data)
+
+    def flush(self):
+        pass
+
+    def take(self):
+        data = bytes(self.data)
+        self.data.clear()
+        return data
+
+
+async def disk_bytes(request, row, authn, parts):
+    check_connection(request, row)
+    async with state.HTTP.stream("GET", ORIGIN + url_path(parts), auth=authn, follow_redirects=False,
+                                 headers={"Accept-Encoding": "identity"}) as response:
+        check_status(response.status_code, (200,))
+        async for chunk in response.aiter_bytes(CHUNK):
+            yield chunk
+
+
+async def disk_archive(request, row, authn, items):
+    buffer = ZipBuffer()
+    prefix = len(items[0][0]) - 1
+    pending = list(reversed(items))
+    with zipfile.ZipFile(buffer, "w") as archive:
+        while pending:
+            parts, folder = pending.pop()
+            name = "/".join(parts[prefix:])
+            if folder:
+                check_connection(request, row)
+                children = await listing(request, row, authn, parts)
+                pending.extend((child_path(parts, item["name"]), item["kind"] == "folder")
+                               for item in reversed(children["items"]))
+                archive.writestr(name + "/", b"")
+                yield buffer.take()
+            else:
+                with archive.open(name, "w", force_zip64=True) as entry:
+                    async for chunk in disk_bytes(request, row, authn, parts):
+                        entry.write(chunk)
+                        yield buffer.take()
+                yield buffer.take()
+    yield buffer.take()
+
+
+@router.get(MEDIA + "/downloads/{token}")
+async def download(token: str, request: Request):
+    uid = member(request)
+    held = DOWNLOADS.get(token)
+    if not held or held[1] != uid or clock.NOW() - held[0] > media.ARCHIVE_TTL_SEC:
+        fail(404, "not_found", "Файл не найден")
+    _, _, account, connection, items = held
+    row = require_account(uid, account)
+    if connection_id(row["secret_enc"]) != connection:
+        connection_changed()
+    authn = account_auth(row)
+    single = len(items) == 1 and not items[0][1]
+    name = items[0][0][-1] if single else "yandex-disk.zip"
+    stream = disk_bytes(request, row, authn, items[0][0]) if single else disk_archive(request, row, authn, items)
+    try:
+        first = await anext(stream, b"")
+    except httpx.HTTPError:
+        fail(502, "yandex_disk_upstream", "Яндекс Диск не выполнил запрос")
+
+    async def content():
+        try:
+            yield first
+            async for chunk in stream:
+                yield chunk
+        except (HTTPException, httpx.HTTPError):
+            raise media.StorageError("WebDAV download interrupted") from None
+        finally:
+            await stream.aclose()
+
+    return StreamingResponse(content(), media_type="application/octet-stream" if single else "application/zip",
+                             headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+                                      "Content-Disposition": media.disposition(name)})
 
 
 @router.post(MEDIA + "/public-link")
@@ -467,6 +643,75 @@ async def chunks(stream):
         yield data
 
 
+@contextmanager
+def upload_slot(uid):
+    if uid in UPLOADS or len(UPLOADS) >= 2:
+        fail(429, "yandex_disk_busy", "Дождитесь завершения текущей выгрузки на Яндекс Диск")
+    UPLOADS.add(uid)
+    try:
+        yield
+    finally:
+        UPLOADS.discard(uid)
+
+
+async def check_destination(request, row, authn, parts):
+    check_connection(request, row)
+    status, _ = await properties(authn, parts)
+    check_status(412 if status == 207 else status, (404,))
+
+
+async def put_stream(request, row, authn, parts, stream, size, *, wait=UPLOAD_SEC):
+    check_connection(request, row)
+    status, _ = await dav(authn, "PUT", url_path(parts), wait=wait, content=chunks(stream) if size else b"",
+                          headers={"Content-Length": str(size), "Content-Type": "application/octet-stream",
+                                   "If-None-Match": "*"})
+    check_status(status, (201, 204))
+
+
+@router.post(MEDIA + "/upload/media")
+async def export_file(request: Request):
+    body = await read_model(request, MediaFile)
+    row, authn = selected_connection(request)
+    parts = path_parts(body.path, empty=False)
+    uid = request.state.user.id
+    root = media_spool.root()
+    if root is None:
+        fail(503, "media_worker", "Обработчик медиа на сервере недоступен")
+    try:
+        target, _ = await asyncio.to_thread(media_library.asset, root, uid, body.id)
+        size = (await asyncio.to_thread(target.stat)).st_size
+    except (KeyError, FileNotFoundError):
+        fail(404, "not_found", "Файл не найден")
+    except OSError:
+        raise HTTPException(503, forms.STORAGE) from None
+    await check_destination(request, row, authn, parts)
+
+    async def progress():
+        # A long PUT should keep the proxy alive and stop on client disconnect.
+        try:
+            with upload_slot(uid), target.open("rb") as stream:
+                task = asyncio.create_task(put_stream(request, row, authn, parts, stream, size, wait=4 * 3600))
+                try:
+                    yield "event: progress\ndata: 0\n\n"
+                    while not task.done():
+                        await asyncio.wait([task], timeout=1)
+                        if not task.done():
+                            check_connection(request, row)
+                            yield f"event: progress\ndata: {min(99, stream.tell() * 100 // max(1, size))}\n\n"
+                    await task
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+            yield "event: done\ndata: 100\n\n"
+        except HTTPException as error:
+            yield f"event: error\ndata: {json.dumps(error.detail)}\n\n"
+        except OSError:
+            yield f"event: error\ndata: {json.dumps(forms.STORAGE)}\n\n"
+
+    return StreamingResponse(progress(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
 @router.put(MEDIA + "/upload", status_code=204)
 async def upload(request: Request):
     row, authn = selected_connection(request)
@@ -482,24 +727,13 @@ async def upload(request: Request):
             fail(422, "yandex_disk_input", "Проверьте данные Яндекс Диска")
         if int(length) > UPLOAD_MAX:
             fail(413, "yandex_disk_size", "Файл слишком большой для загрузки на Яндекс Диск")
-    if uid in UPLOADS or len(UPLOADS) >= 2:
-        fail(429, "yandex_disk_busy", "Дождитесь завершения текущей выгрузки на Яндекс Диск")
-    UPLOADS.add(uid)
     try:
         state.CFG.tmp_dir.mkdir(mode=0o700, exist_ok=True)
-        with tempfile.TemporaryFile(dir=state.CFG.tmp_dir) as stream:
+        with upload_slot(uid), tempfile.TemporaryFile(dir=state.CFG.tmp_dir) as stream:
             size = await stage(request, stream)
             if length is not None and size != int(length):
                 fail(422, "yandex_disk_input", "Проверьте данные Яндекс Диска")
-            check_connection(request, row)
-            status, _ = await properties(authn, parts)
-            check_status(412 if status == 207 else status, (404,))
-            check_connection(request, row)
-            status, _ = await dav(authn, "PUT", url_path(parts), wait=UPLOAD_SEC, content=chunks(stream) if size else b"",
-                                  headers={"Content-Length": str(size), "Content-Type": "application/octet-stream",
-                                           "If-None-Match": "*"})
-            check_status(status, (201, 204))
+            await check_destination(request, row, authn, parts)
+            await put_stream(request, row, authn, parts, stream, size)
     except OSError:
         fail(507, "yandex_disk_storage", "На сервере Studio недостаточно места для загрузки")
-    finally:
-        UPLOADS.discard(uid)

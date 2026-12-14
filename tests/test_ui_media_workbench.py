@@ -53,6 +53,8 @@ def test_queue_split_progress_and_editor_use_same_media_library(browser, live, w
         ("click", ".media-library > label input"),
         ("eval", "zip", f"{node}('.media-selected a').href"),
         ("eval", "bottom", f"{node}('.media-workbench').scrollTop = 5000; true"),
+        ("eval", "topBar", """document.querySelector('#media-tab-edit').getBoundingClientRect().top >=
+          document.querySelector('#avatar').getBoundingClientRect().bottom"""),
         ("screenshot", str(tmp_path / "files.png")),
         ("click", ".media-selected button"),
         ("wait", f"{node}('#media-edit:not([hidden]) .media-source-status').textContent.includes('2')"),
@@ -82,6 +84,8 @@ def test_queue_split_progress_and_editor_use_same_media_library(browser, live, w
     assert not problems(result), problems(result)
     assert result["values"]["values"] == ["100%", "30.5%", "100%", "0%"] and result["values"]["fits"]
     assert result["values"]["zip"].count("item=") == 2
+    if width == 320:
+        assert result["values"]["topBar"]
     assert (running / "cancel").exists()
     assert media_library.usage(media_library.read(root, uid))["count"] == 0
     queued = [media_spool.read(p / "job.json") for p in media_spool.jobs(root)

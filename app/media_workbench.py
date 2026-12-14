@@ -168,7 +168,7 @@ def describe(path, job, *, details=False, offset=0):
     info = spool.status(path)
     result = {"id": path.name, "kind": job["kind"], "created": job["created"],
               "destination": job.get("destination", ""),
-              **{key: info[key] for key in ("state", "progress", "file_progress", "reason", "retry") if key in info}}
+              **{key: info[key] for key in ("state", "progress", "file_progress", "reason", "retry", "disk_free") if key in info}}
     if result.get("state") in spool.ACTIVE and (path / "cancel").exists():
         result["state"] = "stopping"
     if info.get("transfers"):
@@ -267,7 +267,9 @@ async def browse(request: Request, parent: str = "", source: list[str] = Query(d
         if source:
             return {"items": [{"id": key, "name": PurePosixPath(library.entry(entries, key)["path"]).name}
                               for key in source]}
-        return library.children(entries, parent)
+        data = await asyncio.to_thread(library.children, entries, parent, legacy_dir=library.directory(root, uid))
+        disk = await asyncio.to_thread(shutil.disk_usage, spool.storage(root))
+        return {**data, "disk_free": disk.free, "disk_floor": spool.DISK_FLOOR}
     except KeyError:
         fail(404, "not_found", "Папка не найдена")
 
@@ -295,7 +297,6 @@ async def change_library(request: Request, body: LibraryChange):
 @router.get("/library/zip")
 async def download_selection(request: Request, item: list[str] = Query(min_length=1, max_length=100)):
     root, uid = library_root(), request.state.user.id
-    folder = library.directory(root, uid)
     try:
         entries = await asyncio.to_thread(library.read, root, uid)
         batch = library.selected(entries, item)
@@ -303,7 +304,7 @@ async def download_selection(request: Request, item: list[str] = Query(min_lengt
     except (KeyError, library.Conflict):
         fail(404, "not_found", "Файл не найден")
     files = [(row["path"].removeprefix(parent + "/" if parent else "") + ("/" if row["size"] is None else ""),
-              None if row["size"] is None else folder / key, row["created"]) for key, row in batch.items()]
+              None if row["size"] is None else library.file_path(root, uid, key), row["created"]) for key, row in batch.items()]
     return StreamingResponse(media._zip(files, media.user_zone(uid), strict=True), media_type="application/zip",
                              headers={"Cache-Control": "private, no-store",
                                       "Content-Disposition": media.disposition("media.zip")})
@@ -395,15 +396,17 @@ async def new_job(body: NewJob, request: Request):
               if (phase := spool.status(folder).get("state")) in spool.ACTIVE]
     if len(active) >= 8 or sum(spool.read(folder / "job.json", {}).get("owner") == uid for folder, _ in active) >= 3:
         fail(409, "media_queue", "Очередь медиа заполнена")
-    reserved = sum(spool.reservation(folder, phase) for folder, phase in active)
-    inputs = (2 * spool.UPLOAD_MAX if body.edit else
-              2 * spool.COOKIE_MAX if body.download and body.download.cookies else 0)
-    if shutil.disk_usage(path).free < spool.DISK_FLOOR + reserved + inputs + spool.WORK_RESERVE:
-        fail(507, "media_space", "Недостаточно места для обработки медиа")
+    # URL jobs only queue metadata. The single worker monitors the disk during processing.
+    inputs = 2 * spool.UPLOAD_MAX if body.edit and not body.sources else 0
+    needed = spool.DISK_FLOOR + (spool.reservation(active) + inputs if inputs else 0)
+    free = shutil.disk_usage(spool.storage(path)).free
+    if free < needed:
+        raise HTTPException(507, {"code": "media_space", "message": "Недостаточно места для обработки медиа",
+                                  "disk_free": free, "required": needed})
     folder = path / uuid.uuid4().hex
     folder.mkdir(mode=0o700)
     try:
-        (folder / "inputs").mkdir(mode=0o700)
+        spool.prepare(folder)
         job = {**body.model_dump(mode="json"), "owner": uid, "created": time.time()}
         if job["download"] is not None:
             proxy_url = job["download"].pop("proxy_url", "")
@@ -411,8 +414,10 @@ async def new_job(body: NewJob, request: Request):
                 job["proxy_sealed"] = security.encrypt(proxy_url).decode("ascii")
         spool.write(folder / "job.json", job)
         spool.write(folder / "status.json", {"state": "uploading"})
-    except BaseException:
-        shutil.rmtree(folder)
+    except BaseException as error:
+        spool.remove_job(folder)
+        if isinstance(error, OSError) and error.errno in spool.SPACE_ERRORS:
+            fail(507, "media_space", "Недостаточно места для обработки медиа")
         raise
     return describe(folder, job)
 
@@ -429,8 +434,8 @@ async def upload(ident: str, request: Request):
     path, job = owned(request, ident)
     uploading(path)
     if job["kind"] == "edit":
-        target = path / "inputs" / relative(unquote(request.headers.get("x-studio-filename", "")))
-        have = list(spool.files(path / "inputs"))
+        target = spool.work(path) / "inputs" / relative(unquote(request.headers.get("x-studio-filename", "")))
+        have = list(spool.files(spool.work(path) / "inputs"))
         if len(have) >= FILE_MAX and not target.exists():
             fail(413, "media_files", "Слишком много исходных файлов")
         limit = spool.UPLOAD_MAX - sum(item.stat().st_size for item in have if item != target)
@@ -439,7 +444,7 @@ async def upload(ident: str, request: Request):
     else:
         fail(422, "media_input", "Этому заданию не нужны исходные файлы")
     STAGED.add(path)
-    temp = path / ".upload"
+    temp = (spool.work(path) if job["kind"] == "edit" else path) / ".upload"
     try:
         size = 0
         with temp.open("xb") as stream:
@@ -449,7 +454,7 @@ async def upload(ident: str, request: Request):
                     fail(413, "media_size", "Превышен предел размера исходных файлов")
                 if (path / "cancel").exists():
                     fail(409, "media_state", "Задание остановлено")
-                if shutil.disk_usage(path).free < spool.DISK_FLOOR + len(chunk):
+                if shutil.disk_usage(temp.parent).free < (spool.DISK_FLOOR if job["kind"] == "edit" else limit) + len(chunk):
                     fail(507, "media_space", "Недостаточно места для обработки медиа")
                 if chunk:
                     await asyncio.to_thread(stream.write, chunk)
@@ -463,6 +468,10 @@ async def upload(ident: str, request: Request):
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         temp.replace(target)
         os.utime(path / "status.json", None)
+    except OSError as error:
+        if error.errno in spool.SPACE_ERRORS:
+            fail(507, "media_space", "Недостаточно места для обработки медиа")
+        raise HTTPException(503, forms.STORAGE) from None
     finally:
         temp.unlink(missing_ok=True)
         STAGED.discard(path)
@@ -480,7 +489,7 @@ async def start(ident: str, request: Request):
     uploading(path)
     if (path / "cancel").exists():
         fail(409, "media_state", "Задание остановлено")
-    if job["kind"] == "edit" and not job.get("sources") and not any(spool.files(path / "inputs")):
+    if job["kind"] == "edit" and not job.get("sources") and not any(spool.files(spool.work(path) / "inputs")):
         fail(422, "media_input", "Загрузите исходные файлы")
     if job["kind"] == "download" and job["download"]["cookies"] and not (path / "cookies.txt").is_file():
         fail(422, "media_input", "Загрузите файл cookies")
@@ -524,12 +533,11 @@ async def result(ident: str, request: Request, file: int | None = None, changed:
                 fail(404, "empty", "Нет новых файлов")
         assets = spool.read(path / "assets.json")
         if assets is None:
-            entries = [(name, path / "output" / name, job["created"]) for name in names]
+            entries = [(name, spool.work(path) / "output" / name, job["created"]) for name in names]
         else:
-            folder = library.directory(path.parent, job["owner"])
             indexed = library.read(path.parent, job["owner"])
             chosen = set(names)
-            entries = [(name, folder / key, job["created"]) for name, key in
+            entries = [(name, library.file_path(path.parent, job["owner"], key), job["created"]) for name, key in
                        zip(spool.read(path / "files.json"), assets) if key in indexed and name in chosen]
             if not entries:
                 fail(404, "empty", "Файл не найден")
@@ -553,8 +561,9 @@ def result_asset(path, names, file):
             return library.asset(path.parent, spool.read(path / "job.json")["owner"], assets[file])
         except (IndexError, KeyError):
             fail(404, "not_found", "Файл не найден")
-    target = path / "output" / names[file]
-    if not target.is_file() or target.is_symlink() or not target.resolve().is_relative_to(path / "output"):
+    output = spool.work(path) / "output"
+    target = output / names[file]
+    if not target.is_file() or target.is_symlink() or not target.resolve().is_relative_to(output):
         fail(404, "not_found", "Файл не найден")
     return target, filename
 
