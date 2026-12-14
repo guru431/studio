@@ -5,7 +5,7 @@ import { el, focusDesktop, openDialog, words } from './ui.js';
 import { groupHeader } from './section-tabs.js';
 import { diskPanel } from './yandex-disk.js';
 import { studioTools, toolTitles } from './studio-tools.js';
-import { mediaLibrary } from './media-library.js';
+import { MEDIA_SOURCE_MAX, mediaLibrary, mediaSources, openMediaPicker } from './media-library.js';
 import { sizeText } from './settings.js';
 import { computer } from './document-actions.js';
 
@@ -301,7 +301,7 @@ function downloadForm(form, request) {
   };
 }
 
-function editForm(form) {
+function editForm(form, pickStored) {
   const f = collect();
   const files = el('input', { class: 'sr', type: 'file', multiple: '' });
   const folder = el('input', { class: 'sr', type: 'file', webkitdirectory: '', multiple: '' });
@@ -316,10 +316,20 @@ function editForm(form) {
     const names = [...sources, ...inputs].map(f => f.name);
     picked.textContent = names.length ? tr("Выбрано файлов: {0}", names.length) : tr("Файлы не выбраны");
     picked.title = names.join(', ');
-    stored.replaceChildren(...sources.map(item => button(item.name + ' ×',
-      () => choose(sources.filter(other => other !== item), inputs), 'btn-sm')));
+    stored.replaceChildren(...sources.map(item => {
+      const remove = button(item.name + ' ×', () => choose(sources.filter(other => other !== item), inputs), 'btn-sm');
+      remove.title = item.path || item.name;
+      return remove;
+    }));
+  }
+  function addSources(items) {
+    const merged = new Map([...sources, ...items].map(item => [item.id, item]));
+    if (merged.size > MEDIA_SOURCE_MAX) throw new Error(tr("В редактор можно добавить до 100 файлов из хранилища"));
+    choose([...merged.values()], inputs);
   }
   const stored = line();
+  const fromLibrary = button(tr("Из хранилища Медиа"), pickStored, 'media-file-picker media-file-picker-library');
+  fromLibrary.prepend(icon('folder'));
   for (const input of [files, folder]) input.onchange = () => {
     if (!input.files.length) return;
     inputs = Array.from(input.files).filter((file) =>
@@ -391,7 +401,7 @@ function editForm(form) {
   processing.classList.add('media-edit-modes');
   form.append(
     el('div', { class: 'media-source' },
-      grid(picker(files, 'file', tr("Выбрать файлы")), picker(folder, 'folder', tr("Выбрать папку"))),
+      grid(picker(files, 'file', tr("Выбрать файлы")), picker(folder, 'folder', tr("Выбрать папку")), fromLibrary),
       el('div', { class: 'media-source-status' }, icon('list'), picked), stored),
     output, box(tr("Режим обработки"), processing),
     el('div', { class: 'media-settings' }, advanced, encoding, trim));
@@ -445,7 +455,7 @@ function editForm(form) {
     return { destination, edit };
   }
   return {
-    options, advanced, choose, syncModes,
+    options, advanced, addSources, syncModes,
     shortcut(action, file) {
       const edit = EDIT_ACTIONS.get(action);
       if (!edit) return;
@@ -568,7 +578,8 @@ function tabPanel(kind, signal, library) {
   const request = (method, part, body, options = {}) => api(method, BASE + part, body, { unlock: false, signal, ...options });
   const form = el('form', { class: 'media-card' }, el('h2', { class: 'media-card-title' },
     icon(download ? 'save' : 'pencil'), download ? tr("Новая загрузка") : tr("Обработка файлов")));
-  const fields = download ? downloadForm(form, request) : editForm(form);
+  const fields = download ? downloadForm(form, request) : editForm(form,
+    () => openMediaPicker(form.closest('.media-workbench'), signal, addSources));
   form.elements.namedItem('destination').setAttribute('list', 'media-folders');
   const formError = el('div', { class: 'media-form-error', role: 'status' });
   const version = el('span', { class: 'muted' });
@@ -646,6 +657,10 @@ function tabPanel(kind, signal, library) {
       void history().catch(failure);
     },
   } });
+  function addSources(files) {
+    fields.addSources(files);
+    if (operation) extras.select('');
+  }
   function updateStart() {
     const label = operation ? toolTitles.get(operation) : !download ? tr("Начать обработку")
       : pending.length ? tr("В очередь") : tr("Начать загрузку");
@@ -1095,15 +1110,12 @@ function tabPanel(kind, signal, library) {
       extras.select(action, file);
       fields.shortcut(action, file);
     },
-    choose(files) {
-      if (operation) extras.select('');
-      fields.choose(files);
-    },
+    choose: addSources,
     reload: () => { if (!busy && selected) void refresh(); },
     async sources(ids) {
       try {
-        const { items } = await request('GET', '/library?' + new URLSearchParams(ids.map(id => ['source', id])));
-        if (!signal.aborted) fields.choose(items);
+        const items = await mediaSources(ids, signal);
+        if (!signal.aborted) addSources(items);
       } catch (e) { failure(e); }
     },
     openJob(id) { if (id && id !== selected && !busy) { reset(id); recent.value = id; void refresh(); } },

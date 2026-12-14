@@ -2,6 +2,7 @@ import { api, me } from './api.js';
 import { tr, locale } from './i18n.js';
 import { icon } from './icons.js';
 import { fileExtension, fileFormat } from './file-types.js';
+import { showFilePreview } from './chat-preview.js';
 import { dateTime } from './time.js';
 import { folderTree } from './media-folders.js';
 import { sendMediaToDisk } from './yandex-disk.js';
@@ -9,6 +10,7 @@ import { sizeText } from './settings.js';
 import { button, el, openDialog, words } from './ui.js';
 
 const BASE = '/api/media-workbench/library';
+export const MEDIA_SOURCE_MAX = 100;
 const action = (name, handler, glyph = null) => {
   const b = button(name, { type: 'button', class: 'btn btn-sm' }, handler);
   if (glyph) b.prepend(icon(glyph));
@@ -20,15 +22,41 @@ const columns = [['name', tr("Имя")], ['ext', tr("Расш.")], ['bytes', tr(
 const stamp = time => Number.isFinite(time) ? dateTime(time,
   { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
 
-export function mediaLibrary(signal, edit = null, changed = null) {
+export async function mediaSources(ids, signal) {
+  const query = new URLSearchParams(ids.map(id => ['source', id]));
+  const { items } = await api('GET', BASE + '?' + query, undefined, { signal, unlock: false });
+  return items;
+}
+
+export function openMediaPicker(host, signal, add) {
+  const controller = new AbortController();
+  const picker = mediaLibrary(AbortSignal.any([signal, controller.signal]), (files) => {
+    if (!dialog.open) return;
+    add(files);
+    dialog.close();
+  }, null, { picker: true });
+  const dialog = openDialog(host, { id: 'media-source-picker', title: tr("Хранилище Медиа"),
+    body: [picker.node], actions: [picker.use] });
+  const close = () => dialog.close();
+  signal.addEventListener('abort', close, { once: true });
+  dialog.addEventListener('close', () => {
+    controller.abort();
+    signal.removeEventListener('abort', close);
+  }, { once: true });
+  void picker.load();
+}
+
+export function mediaLibrary(signal, edit = null, changed = null, { picker = false } = {}) {
   let parent = '', snapshot, revision = 0;
+  let choosing = false;
   const selection = new Map();
   const note = el('div', { class: 'muted small', role: 'status' });
+  const sourceError = el('div', { class: 'error', role: 'alert', hidden: true });
   const capacity = el('span', { class: 'small muted' });
   const space = el('span', { class: 'small muted media-space' });
   const quota = el('meter', { min: 0, 'aria-label': tr("Хранилище Медиа") });
   const crumbs = el('nav', { class: 'media-line media-crumbs', 'aria-label': tr("Путь") });
-  const destinations = el('datalist', { id: 'media-folders' });
+  const destinations = picker ? null : el('datalist', { id: 'media-folders' });
   const tree = folderTree(tr("Медиа"), item => load(item.id));
   const list = el('tbody');
   let order = 'name', descending = false;
@@ -59,19 +87,37 @@ export function mediaLibrary(signal, edit = null, changed = null) {
   const move = action(tr("Переместить"), () => dialog('move'));
   const remove = action(tr("Удалить"), () => dialog('delete'), 'trash');
   remove.classList.add('btn-danger');
-  const use = action(tr("В редактор"), () => {
-    const files = [...selection.values()];
-    if (edit) edit(files);
-    else location.hash = '#/media/edit?' + new URLSearchParams(files.map(f => ['source', f.id]));
-  }, 'pencil');
-  const send = me?.yandex_disk ? action(tr("На Яндекс Диск"),
+  const use = action(picker ? tr("Добавить выбранное") : tr("В редактор"), async () => {
+    const ids = [...selection.keys()];
+    if (!edit) {
+      location.hash = '#/media/edit?' + new URLSearchParams(ids.map(id => ['source', id]));
+      return;
+    }
+    choosing = sourceError.hidden = true;
+    sync();
+    try {
+      const files = await mediaSources(ids, signal);
+      if (!signal.aborted) edit(files);
+    } catch (err) {
+      if (!signal.aborted) {
+        sourceError.textContent = words(err);
+        sourceError.hidden = false;
+      }
+    } finally {
+      choosing = false;
+      sync();
+    }
+  }, picker ? 'plus' : 'pencil');
+  if (picker) use.classList.add('btn-accent');
+  const send = !picker && me?.yandex_disk ? action(tr("На Яндекс Диск"),
     () => sendMediaToDisk(node, signal, [...selection.keys()]), 'send') : null;
-  const selected = el('div', { class: 'media-line media-selected' }, count, download, use, send, move, remove);
+  const selected = el('div', { class: 'media-line media-selected' }, count,
+    ...(picker ? [] : [download, use, send, move, remove]));
   const title = el('h2', { class: 'media-card-title' }, icon('folder'), tr("Хранилище Медиа"));
   const node = el('section', { class: 'media-library media-card' },
-    el('div', { class: 'media-line' }, title, capacity, quota, space),
-    el('div', { class: 'media-line' }, crumbs, mkdir, reload),
-    el('label', { class: 'media-line' }, all, tr("Выбрать все показанные")), selected,
+    picker ? null : el('div', { class: 'media-line' }, title, capacity, quota, space),
+    el('div', { class: 'media-line' }, crumbs, picker ? null : mkdir, reload),
+    el('label', { class: 'media-line' }, all, tr("Выбрать все показанные")), selected, sourceError,
     el('div', { class: 'media-library-body' }, tree.toggle, tree.box,
       el('div', { class: 'media-table-wrap' }, note, compactSort, table)),
     destinations);
@@ -84,7 +130,7 @@ export function mediaLibrary(signal, edit = null, changed = null) {
     all.parentElement.hidden = !total;
     all.checked = !!total && items.length === Math.min(100, total);
     all.indeterminate = !!items.length && !all.checked;
-    use.hidden = items.some(f => f.size == null);
+    use.disabled = !items.length || choosing;
     const single = items.length === 1 && items[0].size != null;
     download.replaceChildren(icon('save'), single ? tr("Скачать") : tr("Скачать ZIP"));
     download.href = single ? BASE + '/' + items[0].id : BASE + '/zip?' + new URLSearchParams(items.map(f => ['item', f.id]));
@@ -142,7 +188,7 @@ export function mediaLibrary(signal, edit = null, changed = null) {
     space.classList.toggle('error', lowSpace);
     tree.paint(data.folders, data.path);
     data.folders.sort((a, b) => compare(a.path, b.path));
-    if (edit) destinations.replaceChildren(...data.folders.map(f => el('option', { value: f.path })));
+    if (edit && destinations) destinations.replaceChildren(...data.folders.map(f => el('option', { value: f.path })));
     crumbs.replaceChildren(action(tr("Медиа"), () => load('')));
     for (const folder of data.folders) {
       if (data.path === folder.path || data.path.startsWith(folder.path + '/'))
@@ -182,9 +228,20 @@ export function mediaLibrary(signal, edit = null, changed = null) {
         sync();
       };
       const child = item.size == null;
+      const url = BASE + '/' + item.id;
       const link = child ? button(item.name, { class: 'media-folder' }, () => load(item.id))
-        : el('a', { download: item.name, href: BASE + '/' + item.id }, item.name);
-      link.prepend(icon(child ? 'folder' : fileFormat(item.name).icon));
+        : item.preview ? el('a', { href: url + '?preview=true', title: tr("Открыть {0}", item.name) }, item.name)
+        : el('a', { href: url, download: item.name }, item.name);
+      if (item.preview) {
+        link.addEventListener('click', (event) => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          showFilePreview(node, { url: link.href, kind: item.preview, name: item.name, downloadUrl: url },
+            () => !signal.aborted, signal);
+        });
+      }
+      const playable = item.preview?.startsWith('audio/') || item.preview?.startsWith('video/');
+      link.prepend(icon(child ? 'folder' : playable ? 'play' : fileFormat(item.name).icon));
       const values = { ext: item.ext || '—', bytes: Number.isFinite(item.bytes) ? sizeText(item.bytes) : '—',
         files: child ? item.files ?? '—' : '—', folders: child ? item.folders ?? '—' : '—',
         created: stamp(item.created), modified: stamp(item.modified) };
@@ -223,5 +280,5 @@ export function mediaLibrary(signal, edit = null, changed = null) {
   }
   sync();
   mkdir.disabled = true;
-  return { node, load };
+  return { node, load, use };
 }

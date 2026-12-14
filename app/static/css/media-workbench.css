@@ -143,6 +143,7 @@
   cursor: pointer;
 }
 .media-file-picker > .ico { width: 1em; height: 1em; }
+.media-file-picker-library { grid-column: 1 / -1; }
 .media-queue select[multiple] { padding-block: var(--space-2); }
 .media-queue option { padding-block: var(--space-2); }
 .media-queue .media-line { justify-content: flex-end; }
@@ -371,6 +372,12 @@
 .media-library input[type="checkbox"] { accent-color: var(--accent); }
 .media-entry:has(:checked) { background: var(--accent-soft); }
 .media-library dialog :is(input, select) { width: 100%; min-width: 0; }
+.media-library #myfiles-preview { overflow-wrap: anywhere; }
+.media-library #myfiles-preview:has(video, img) { width: min(840px, calc(100 * var(--vw) - 32px)); }
+.media-library .myfiles-preview :is(video, audio) { width: 100%; }
+.media-library .myfiles-preview :is(video, img) { max-height: 62dvh; object-fit: contain; margin-inline: auto; }
+#media-source-picker { width: min(940px, calc(100 * var(--vw) - 24px)); }
+#media-source-picker > .media-library { padding: 0; border: 0; background: transparent; }
 @media (hover: hover) {
   .media-entry :is(a, button):hover, .media-result a:hover { color: var(--accent); text-decoration: underline; }
   .media-tree-row:hover, .media-entry:hover { background: var(--surface-2); }

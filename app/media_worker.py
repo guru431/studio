@@ -4,6 +4,7 @@ import configparser
 import contextlib
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -11,7 +12,7 @@ import signal
 import subprocess
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import media_spool as spool
 import media_library as library
@@ -285,11 +286,18 @@ def prepare_sources(path, job):
         return
     root, uid = path.parent, job["owner"]
     tracks = (job.get("edit") or {}).get("operation") in {"mix", "replace", "add"}
-    for i, key in enumerate(ids):
-        source, name = library.asset(root, uid, key)
-        if tracks:
-            name = f"{i}-{name}"
-        target = spool.work(path) / "inputs" / name
+    entries = library.read(root, uid)
+    names = [PurePosixPath(library.entry(entries, key)["path"]) for key in ids]
+    if any(name.is_absolute() or ".." in name.parts or "\\" in str(name) for name in names):
+        raise ValueError("Invalid library path")
+    common = PurePosixPath(posixpath.commonpath([name.parent.as_posix() for name in names]))
+    inputs = spool.work(path) / "inputs"
+    for i, (key, name) in enumerate(zip(ids, names)):
+        source = library.file_path(root, uid, key)
+        target = inputs / (f"{i}-{name.name}" if tracks else name.relative_to(common))
+        if not target.resolve().is_relative_to(inputs.resolve()):
+            raise ValueError("Invalid editor input path")
+        target.parent.mkdir(parents=True, exist_ok=True)
         with source.open("rb") as src, target.open("xb") as dest:
             while chunk := src.read(4 << 20):
                 if (path / "cancel").exists():

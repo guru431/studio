@@ -83,6 +83,22 @@ def asset(root, uid, ident):
     return target, PurePosixPath(item["path"]).name
 
 
+def source_files(entries, ids):
+    """Expand folders in path order, retaining the order of explicitly selected files."""
+    files = {}
+    for key in ids:
+        item = entries[key]
+        if item["size"] is not None:
+            files[key] = item
+            continue
+        prefix = item["path"] + "/"
+        nested = sorted(((ident, row) for ident, row in entries.items()
+                         if row["size"] is not None and row["path"].startswith(prefix)),
+                        key=lambda pair: pair[1]["path"])
+        files.update(nested)
+    return files
+
+
 def children(entries, parent="", *, legacy_dir=None):
     prefix = entry(entries, parent, folder=True)["path"] + "/" if parent else ""
     folders = []

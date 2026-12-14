@@ -1,3 +1,5 @@
+import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -5,10 +7,117 @@ import pytest
 import media_library
 import media_spool
 import media_workbench
+from fakes import PNG_REAL
 
-from test_ui_browser import READY, browser, live, problems, signin
+from test_ui_browser import READY, browser, live, problems, signin, wav_of
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_media_library_opens_downloaded_video_and_processed_audio(browser, live, width, tmp_path, monkeypatch):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("ffmpeg is required to generate a playable video")
+    login = f"library-preview-{width}"
+    uid = live.add_user(login)
+    root = tmp_path / "jobs"
+    monkeypatch.setenv("STUDIO_MEDIA_WORKBENCH", str(root))
+    downloaded = root / ("1" * 32)
+    edited = root / ("2" * 32)
+    for path in (downloaded, edited):
+        (path / "output").mkdir(parents=True)
+    clip = downloaded / "output" / "Клип.mp4"
+    subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:d=3",
+                    "-c:v", "libx264", "-threads", "1", "-pix_fmt", "yuv420p", str(clip)], check=True, timeout=15)
+    (downloaded / "output" / "Кадр.png").write_bytes(PNG_REAL)
+    (edited / "output" / "Звук.wav").write_bytes(wav_of(3))
+    (edited / "output" / "Повреждён.mp4").write_bytes(b"not a video")
+    media_library.publish(downloaded, {"owner": uid, "kind": "download", "created": 10}, [clip.name, "Кадр.png"])
+    media_library.publish(edited, {"owner": uid, "kind": "edit", "created": 20}, ["Звук.wav", "Повреждён.mp4"])
+
+    dialog = "#myfiles-preview"
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
+        ("eval", "open", "location.hash = '#/media'; true"),
+        ("wait", "document.querySelectorAll('.media-entry a').length === 4"),
+        ("click", '.media-entry a[title="Открыть Клип.mp4"]'),
+        ("wait", f"document.querySelector('{dialog} video')?.videoWidth === 160"),
+        ("eval", "video", f"window.player = document.querySelector('{dialog} video'); player.controls && player.playsInline"),
+        ("eval", "seek", "player.currentTime = 2; player.muted = true; player.play()"),
+        ("wait", "window.player.currentTime > 2"),
+        ("eval", "fits", f"(() => {{const d = document.querySelector('{dialog}'); return d.scrollWidth <= d.clientWidth;}})()"),
+        ("press", "Escape"),
+        ("wait", f"!document.querySelector('{dialog}') && !player.hasAttribute('src') && player.paused"),
+        ("click", '.media-entry a[title="Открыть Звук.wav"]'),
+        ("wait", f"document.querySelector('{dialog} audio')?.duration === 3"),
+        ("eval", "audio", f"window.player = document.querySelector('{dialog} audio'); player.controls"),
+        ("eval", "play", "player.muted = true; player.play()"),
+        ("wait", "window.player.currentTime > 0"),
+        ("click", f"{dialog} .dialog-close"),
+        ("wait", f"!document.querySelector('{dialog}') && !player.hasAttribute('src') && player.paused"),
+        ("click", '.media-entry a[title="Открыть Кадр.png"]'),
+        ("wait", f"document.querySelector('{dialog} img')?.naturalWidth === 64"),
+        ("click", f"{dialog} .dialog-close"),
+        ("click", '.media-entry a[title="Открыть Повреждён.mp4"]'),
+        ("wait", f"document.querySelector('{dialog} [role=status]')?.textContent.includes('Не удалось открыть файл')"),
+        ("eval", "download", f"document.querySelector('{dialog} a[download]').getAttribute('href')")],
+        width=width, mobile=width == 320, touch=width == 320, timeout=8000)
+    assert not result.get("failed"), result
+    assert not problems(result), problems(result)
+    assert all(result["values"][key] for key in ("video", "audio", "fits"))
+    [_, bad_id] = media_spool.read(edited / "assets.json")
+    assert result["values"]["download"] == f"/api/media-workbench/library/{bad_id}"
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_media_editor_picker_adds_a_folder_and_file_to_device_inputs(browser, live, width, tmp_path, monkeypatch):
+    login = f"library-picker-{width}"
+    uid = live.add_user(login)
+    root = tmp_path / "jobs"
+    monkeypatch.setenv("STUDIO_MEDIA_WORKBENCH", str(root))
+    monkeypatch.setattr(media_workbench, "time", SimpleNamespace(time=lambda: 1235))
+    original = root / ("1" * 32)
+    names = ["Подборка/Сезон/Первый.mp4", "Подборка/Второй.mp4", "Вступление.mp4"]
+    for name in names:
+        target = original / "output" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"library clip")
+    media_library.publish(original, {"owner": uid, "kind": "download", "created": 1234}, names)
+    media_spool.write(root / "worker.json", {"seen": 1235, "ready": True, "versions": {}, "gpu": []})
+
+    dialog = "#media-source-picker"
+    open_picker = "#media-edit .media-file-picker-library"
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
+        ("eval", "open", "location.hash = '#/media/edit'; true"),
+        ("wait", "document.querySelector('#media-edit:not([hidden]) .media-file-picker-library')"),
+        ("eval", "device", """(() => {
+          const input = document.querySelector('#media-edit input[type=file]');
+          const transfer = new DataTransfer();
+          transfer.items.add(new File(['device clip'], 'device.mp4', {type:'video/mp4'}));
+          input.files = transfer.files;
+          input.dispatchEvent(new Event('change', {bubbles:true}));
+        })()"""),
+        ("click", open_picker),
+        ("wait", f"document.querySelectorAll('{dialog} .media-entry').length === 2"),
+        ("eval", "fits", f"(() => {{const d = document.querySelector('{dialog}'); return d.scrollWidth <= d.clientWidth;}})()"),
+        ("click", f'{dialog} input[aria-label="Подборка"]'),
+        ("click", f'{dialog} input[aria-label="Вступление.mp4"]'),
+        ("click", f"{dialog} > .actions .btn-accent"),
+        ("wait", "document.querySelector('#media-edit .media-source-status').textContent.includes('4')"),
+        ("click", open_picker),
+        ("click", f'{dialog} input[aria-label="Вступление.mp4"]'),
+        ("click", f"{dialog} > .actions .btn-accent"),
+        ("wait", f"!document.querySelector('{dialog}')"),
+        ("eval", "stillFour", "document.querySelector('#media-edit .media-source-status').textContent.includes('4')"),
+        ("click", "#media-edit .media-form-footer button"),
+        ("wait", "document.querySelector('#media-edit .media-status').dataset.state === 'queued'")],
+        width=width, mobile=width == 320, touch=width == 320, timeout=8000)
+    assert not result.get("failed"), result
+    assert not problems(result), problems(result)
+    assert result["values"]["fits"] and result["values"]["stillFour"]
+    [queued] = [path for path in media_spool.jobs(root) if media_spool.status(path).get("state") == "queued"]
+    assert set(media_spool.read(queued / "job.json")["sources"]) == set(media_spool.read(original / "assets.json"))
+    assert (queued / "inputs" / "device.mp4").read_bytes() == b"device clip"
 
 
 @pytest.mark.parametrize("width", [320, 1280])

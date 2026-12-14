@@ -34,7 +34,7 @@ import presets
 import security
 import state
 import transcripts
-from media_options import Destination, EditPreset, NewJob, Options
+from media_options import SOURCE_MAX, Destination, EditPreset, NewJob, Options
 
 router = APIRouter(prefix="/api/media-workbench")
 FILE_MAX = 256
@@ -44,6 +44,9 @@ RELEASES = {}
 PRESET_SECTION = "media"
 TRANSCRIBE_EXTRA = {".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".ts": "video/mp2t",
                     ".mpeg": "video/mpeg", ".mpg": "video/mpeg", ".wma": "audio/x-ms-wma"}
+LIBRARY_PREVIEW_TYPES = {**my_files.PREVIEW_MEDIA, **TRANSCRIBE_EXTRA,
+                         ".m4a": "audio/mp4", ".m4b": "audio/mp4", ".opus": "audio/ogg",
+                         ".m4v": "video/mp4", ".ogv": "video/ogg", ".avif": "image/avif"}
 
 
 class ResultDestination(BaseModel):
@@ -292,17 +295,29 @@ def library_root():
     return path
 
 
+def library_preview_type(name):
+    return LIBRARY_PREVIEW_TYPES.get(PurePosixPath(name).suffix.lower())
+
+
 @router.get("/library")
-async def browse(request: Request, parent: str = "", source: list[str] = Query(default=[], max_length=100)):
+async def browse(request: Request, parent: str = "", source: list[str] = Query(default=[], max_length=SOURCE_MAX)):
     if spool.root() is None and not parent and not source:
         return {"available": False}
     root, uid = library_root(), request.state.user.id
     try:
         entries = await asyncio.to_thread(library.read, root, uid)
         if source:
-            return {"items": [{"id": key, "name": PurePosixPath(library.entry(entries, key)["path"]).name}
-                              for key in source]}
+            files = await asyncio.to_thread(library.source_files, entries, source)
+            if not files:
+                fail(422, "media_input", "В выбранных папках нет файлов")
+            if len(files) > SOURCE_MAX:
+                fail(413, "media_files", "В редактор можно добавить до 100 файлов из хранилища")
+            return {"items": [{"id": key, "name": PurePosixPath(item["path"]).name, "path": item["path"]}
+                              for key, item in files.items()]}
         data = await asyncio.to_thread(library.children, entries, parent, legacy_dir=library.directory(root, uid))
+        for item in data["items"]:
+            if item["size"] is not None and (mime := library_preview_type(item["name"])):
+                item["preview"] = mime
         disk = await asyncio.to_thread(shutil.disk_usage, spool.storage(root))
         return {**data, "disk_free": disk.free, "disk_floor": spool.DISK_FLOOR}
     except KeyError:
@@ -346,14 +361,20 @@ async def download_selection(request: Request, item: list[str] = Query(min_lengt
 
 
 @router.get("/library/{ident}")
-async def download_asset(ident: str, request: Request):
+async def download_asset(ident: str, request: Request, preview: bool = False):
     try:
         target, name = await asyncio.to_thread(library.asset, library_root(), request.state.user.id, ident)
     except KeyError:
         fail(404, "not_found", "Файл не найден")
+    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
+    if preview:
+        mime = library_preview_type(name)
+        if not mime:
+            fail(415, "preview", "Предпросмотр недоступен")
+        return FileResponse(target, media_type=mime, content_disposition_type="inline", filename=name,
+                            headers={**headers, "Content-Security-Policy": "sandbox; default-src 'none'"})
     return FileResponse(target, media_type="application/octet-stream",
-                        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-                                 "Content-Disposition": media.disposition(name)})
+                        headers={**headers, "Content-Disposition": media.disposition(name)})
 
 
 @router.get("/jobs")

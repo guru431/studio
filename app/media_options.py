@@ -10,6 +10,7 @@ Resolution = Annotated[str, Field(pattern=r"^[1-9]\d{1,3}x[1-9]\d{1,3}$")]
 Extensions = Annotated[str, Field(pattern=r"^[a-zA-Z0-9]{1,10}(,[a-zA-Z0-9]{1,10})*$", max_length=350)]
 Destination = Annotated[str, Field(max_length=480, pattern=r'^[^\x00-\x1f\x7f\\:*?"<>|]*$')]
 DEFAULT_FORMATS = "3gp,avi,flv,mp4,mpg,mpeg,wmv,mov,asf,mkv,m4v,webm,mts,m2ts,vob,m4b,mp3,wma,ogg,m4a,aac,wav,flac,opus"
+SOURCE_MAX = 100
 
 
 class Options(BaseModel):
@@ -171,7 +172,7 @@ class NewJob(Options):
     kind: Literal["download", "edit", "doctor-download", "doctor-edit"]
     destination: Destination = ""
     fresh: bool = False
-    sources: list[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]] = Field(default_factory=list, max_length=100)
+    sources: list[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]] = Field(default_factory=list, max_length=SOURCE_MAX)
     download: Download | None = None
     edit: Edit | None = None
 

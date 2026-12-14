@@ -79,25 +79,36 @@ export function filePreviewLink(host, file, { allowed, failed }) {
   return link;
 }
 
-export async function showFilePreview(host, { url, kind, name }, current, signal) {
+export async function showFilePreview(host, { url, kind, name, downloadUrl }, current, signal) {
   if (!current()) return;
   if (kind === 'html' || kind === 'svg') {
     openWebPreview(host, url, name);
     return;
   }
   const type = kind.split('/')[0];
+  const player = type === 'audio' || type === 'video';
   let content;
   if (type === 'text') {
     const shown = await api('GET', url, undefined, { signal });
     content = el('pre', {}, shown.text);
-  } else if (type === 'audio' || type === 'video') {
-    content = el(type, { src: url, controls: true, playsinline: true, preload: 'metadata' });
+  } else if (player) {
+    content = el(type, { src: url, controls: true, playsinline: true, preload: 'metadata', 'aria-label': name });
   } else {
     content = el('img', { src: url, alt: name });
   }
   if (!current()) return;
   const body = el('div', { class: 'mcp-result myfiles-preview' }, content);
   if (type === 'pdf') body.prepend(el('p', { class: 'muted small' }, tr("Первая страница PDF")));
-  content.addEventListener('error', () => body.replaceChildren(el('p', { class: 'error' }, tr("Не удалось открыть файл"))));
-  openDialog(host, { id: 'myfiles-preview', title: name, body: [body], cancelText: tr("Закрыть") });
+  content.addEventListener('error', () => body.replaceChildren(el('p', { class: 'error', role: 'status' }, tr("Не удалось открыть файл"))));
+  const actions = downloadUrl ? [el('a', { class: 'btn', href: downloadUrl, download: name }, tr("Скачать"))] : [];
+  const dialog = openDialog(host, { id: 'myfiles-preview', title: name, body: [body], actions, cancelText: tr("Закрыть") });
+  const close = () => dialog.close();
+  signal?.addEventListener('abort', close, { once: true });
+  dialog.addEventListener('close', () => {
+    if (player) {
+      content.removeAttribute('src');
+      content.load();
+    }
+    signal?.removeEventListener('abort', close);
+  }, { once: true });
 }

@@ -423,6 +423,84 @@ def test_library_is_shared_persistent_and_private_and_folder_moves_are_atomic(st
     assert c.get(lib + "/" + ids[0]).status_code == 404
 
 
+def test_library_previews_stream_owner_files_and_keep_downloads_as_attachments(studio, worker):
+    uid = make_user(studio, "viewer")
+    make_user(studio, "other")
+    signin(studio, "viewer")
+    client = studio.c
+    lib = BASE + "/library"
+    contents = b"0123456789"
+    for kind, names in (("download", ["Ролик.MP4", "page.html"]), ("edit", ["Звук.opus"])):
+        path = worker / kind
+        (path / "output").mkdir(parents=True)
+        for name in names:
+            (path / "output" / name).write_bytes(contents)
+        media_library.publish(path, {"owner": uid, "kind": kind, "created": 10}, names)
+
+    items = {item["name"]: item for item in client.get(lib).json()["items"]}
+    for name, mime in (("Ролик.MP4", "video/mp4"), ("Звук.opus", "audio/ogg")):
+        item = items[name]
+        assert item["preview"] == mime
+        url = f"{lib}/{item['id']}"
+        preview = client.get(url, params={"preview": "true"}, headers={"Range": "bytes=3-5"})
+        assert preview.status_code == 206 and preview.content == b"345"
+        assert preview.headers["content-type"] == mime
+        assert preview.headers["content-range"] == "bytes 3-5/10"
+        assert preview.headers["content-disposition"].startswith("inline")
+        assert preview.headers["cache-control"] == "private, no-store"
+        assert preview.headers["x-content-type-options"] == "nosniff"
+        download = client.get(url)
+        assert download.headers["content-type"] == "application/octet-stream"
+        assert download.headers["content-disposition"].startswith("attachment")
+        assert download.content == contents
+
+    page = items["page.html"]
+    assert not page.get("preview")
+    assert client.get(f"{lib}/{page['id']}", params={"preview": "true"}).status_code == 415
+    signin(studio, "other")
+    assert client.get(url, params={"preview": "true"}).status_code == 404
+    client.cookies.clear()
+    assert client.get(url, params={"preview": "true"}).status_code == 401
+
+
+def test_library_folders_expand_to_distinct_editor_inputs(studio, worker, monkeypatch):
+    uid = make_user(studio, "owner")
+    make_user(studio, "other")
+    signin(studio, "owner")
+    client = studio.c
+    lib = BASE + "/library"
+    original = worker / ("a" * 32)
+    names = ["Playlist/One/clip.mp4", "Playlist/One/clip.srt", "Playlist/Two/clip.mp4", "intro.mp4"]
+    for name in names:
+        target = original / "output" / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(name.encode())
+    media_library.publish(original, {"owner": uid, "kind": "download", "created": 10}, names)
+    first, _, _, intro = media_spool.read(original / "assets.json")
+    playlist = next(item["id"] for item in client.get(lib).json()["items"] if item["name"] == "Playlist")
+    empty = client.post(lib, json={"action": "mkdir", "name": "Empty"}).json()["id"]
+    assert client.get(lib, params={"source": [empty]}).status_code == 422
+    response = client.get(lib, params={"source": [intro, playlist, first, empty]})
+    assert response.status_code == 200
+    items = response.json()["items"]
+    assert [item["path"] for item in items] == [names[3], *names[:3]]
+    with monkeypatch.context() as limited:
+        limited.setattr(media_workbench, "SOURCE_MAX", 2)
+        assert client.get(lib, params={"source": [playlist]}).status_code == 413
+
+    job = client.post(BASE + "/jobs", json={"kind": "edit", "edit": {}, "sources": [row["id"] for row in items]})
+    assert job.status_code == 201
+    ident = job.json()["id"]
+    assert client.post(f"{BASE}/jobs/{ident}/start").status_code == 200
+    path = worker / ident
+    media_worker.prepare_sources(path, media_spool.read(path / "job.json"))
+    for name in names:
+        assert (path / "inputs" / name).read_bytes() == name.encode()
+
+    signin(studio, "other")
+    assert client.get(lib, params={"source": [playlist]}).status_code == 404
+
+
 def test_publishing_checks_combined_quota_and_preserves_previous_files(worker, monkeypatch):
     monkeypatch.setattr(media_spool, "LIBRARY_MAX", 8)
     job = {"owner": 42, "destination": "Media", "created": 5}
