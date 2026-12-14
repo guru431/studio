@@ -124,7 +124,9 @@ def test_upgrade_adds_only_new_buttons_once_and_keeps_personal_choices(studio):
         assert [s["origin"] for s in quick] == QUICK
         assert [skills.get(uid, s["id"])["text"] for s in quick] == [b.text for b in skills.BUILTIN[lang] if b.quick]
         skills.delete(uid, quick[-1]["id"])
-    assert (skills.list_for(edited, "ru"), skills.list_for(empty, "en")) == before
+    assert skills.list_for(edited, "ru")[:len(before[0])] == before[0]
+    assert [s["origin"] for s in skills.list_for(edited, "ru") if s["quick"]] == QUICK
+    assert skills.list_for(empty, "en") == before[1]
     defaults = {s["builtin"]: s for s in skills.defaults("ru")}
     assert "spec" not in defaults and defaults["audit"]["text"] == "Правка"
     assert [s["origin"] for s in skills.list_for(make_user(studio, "fresh"), "ru") if s["quick"]] == QUICK
@@ -134,6 +136,33 @@ def test_upgrade_adds_only_new_buttons_once_and_keeps_personal_choices(studio):
     skills.seed_defaults()
     assert [s["origin"] for s in skills.list_for(en, "en") if s["quick"]] == QUICK[:-1]
     assert [s["builtin"] for s in skills.defaults("ru") if s["quick"]] == QUICK[:-1]
+
+
+def test_upgrade_repairs_triples_skipped_in_version_two(studio):
+    legacy, edited, removed = [make_user(studio, name) for name in ("legacy", "edited", "removed")]
+    saved = [dict(a) for a in code_actions.DEFAULTS[:3]]
+    saved[1]["text"] = "Мой аудит"
+    state.DB.execute("UPDATE users SET code_quick_actions = ? WHERE id = ?", (json.dumps(saved), legacy))
+    for uid in (legacy, edited, removed):
+        for s in skills.list_for(uid, "en" if uid == edited else "ru"):
+            if s["origin"] in QUICK[3:]:
+                skills.delete(uid, s["id"])
+    old = [s for s in skills.list_for(legacy, "ru") if s["quick"]]
+    order = [s["id"] for s in skills.list_for(edited, "en")][::-1]
+    skills.reorder(edited, order)
+    state.DB.execute("UPDATE settings SET value = '2' WHERE key = ?", (skills.SEEDED,))
+    skills.seed_defaults()
+    buttons = [s for s in skills.list_for(legacy, "ru") if s["quick"]]
+    assert buttons[:3] == old and [s["origin"] for s in buttons[3:]] == QUICK[3:]
+    assert skills.get(legacy, buttons[1]["id"])["text"] == "Мой аудит"
+    english = [s for s in skills.list_for(edited, "ru") if s["quick"]]
+    assert [s["origin"] for s in english] == QUICK[:3][::-1] + QUICK[3:]
+    assert english[-1]["name"] == "Suggest new features"
+    # У неизменённой тройки в версии 2 уже были новые кнопки, пользователь их удалил.
+    assert [s["origin"] for s in skills.list_for(removed, "ru") if s["quick"]] == QUICK[:3]
+    skills.delete(legacy, buttons[-1]["id"])
+    skills.seed_defaults()
+    assert [s for s in skills.list_for(legacy, "ru") if s["quick"]] == buttons[:-1]
 
 
 def test_scope_filter_and_text_only_by_id(studio):

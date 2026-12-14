@@ -8,9 +8,9 @@
 умолчания — «Добавить умолчания» (`add_defaults`, недостающие по `origin`).
 
 Быстрые действия «Агентов» стали навыками с отметкой `quick` («кнопкой в пустом чате»). Свой список учётки
-(`users.code_quick_actions` не NULL) посев переносит в библиотеку по порядку, а быстрые умолчания пропускает —
-иначе вернулись бы удалённые кнопки. Сам `users.code_quick_actions` не меняется: его читает прежний код после
-отката.
+(`users.code_quick_actions` не NULL) посев переносит в библиотеку по порядку. К прежней тройке добавляются
+только три новых действия. Удалённые старые кнопки не возвращаются. Сам `users.code_quick_actions` не меняется:
+его читает прежний код после отката.
 
 Навыки — настройки, а не история: «Удалить всю историю» их не трогает, удаление учётки уносит каскадом, выгрузка
 (`takeout`) их содержит. Только свои: чужой id — 404; администратор видит только умолчания. Журнал — только id и
@@ -45,7 +45,8 @@ SEEDED = "skill_defaults_seeded"
 BODY_MAX = 1536 * 1024
 #: ключи встроенных быстрых навыков — по порядку `code_actions.DEFAULTS`
 _ORIGINAL_QUICK = ("close-journals", "audit", "critics")
-QUICK_KEYS = (*_ORIGINAL_QUICK, "find-frustrations", "check-functionality", "suggest-features")
+_NEW_QUICK = ("find-frustrations", "check-functionality", "suggest-features")
+QUICK_KEYS = _ORIGINAL_QUICK + _NEW_QUICK
 #: ключ встроенного навыка — имя папки и поле `name` файла `SKILL.md` в проекте («Агенты»)
 KEY = re.compile(r"[a-z][a-z0-9-]{0,39}")
 INPUT = {"code": "input",
@@ -359,42 +360,61 @@ def _seeded(uid: int) -> bool:
 
 # ---- умолчания -------------------------------------------------------------------
 
-def _extend_original_buttons(additions: dict[str, list[Builtin]]) -> None:
-    """Язык первой загрузки не храним. Узнаём его по точному совпадению трёх кнопок, включая порядок."""
-    original = {tuple(b for b in items if b.key in _ORIGINAL_QUICK): lang for lang, items in BUILTIN.items()}
-    for (uid,) in state.DB.execute("SELECT id FROM users WHERE skills_seeded IS NOT NULL AND code_quick_actions IS NULL"):
-        buttons = tuple(Builtin(*row) for row in state.DB.execute(
-            "SELECT origin, name, description, text, scope, quick, parts FROM skills"
-            " WHERE user_id = ? AND quick = 1 ORDER BY position, id", (uid,)))
-        lang = original.get(buttons)
-        if lang:
-            _insert(uid, additions[lang])
+def _new_buttons(lang: str, rows: list[Builtin]) -> list[Builtin]:
+    names = {r.name for r in rows}
+    return [b for b in _from_defaults(lang, {r.key for r in rows})
+            if b.key in _NEW_QUICK and b.quick and b.scope != "chat" and b.name not in names]
+
+
+def _extend_original_buttons(retry: bool) -> None:
+    """Версия 2 пропустила перенесённые, отредактированные и переставленные тройки."""
+    original = {tuple(b for b in items if b.key in _ORIGINAL_QUICK) for items in BUILTIN.values()}
+    titles = {lang: {b.name for b in items} for lang, items in BUILTIN.items()}
+    for uid, legacy in state.DB.execute("SELECT id, code_quick_actions IS NOT NULL FROM users"
+                                       " WHERE skills_seeded IS NOT NULL"):
+        rows = [Builtin(*r) for r in state.DB.execute("SELECT origin, name, description, text, scope, quick, parts"
+                                                       " FROM skills WHERE user_id = ? ORDER BY position, id", (uid,))]
+        buttons = tuple(r for r in rows if r.quick and r.scope != "chat")
+        if len(buttons) != len(_ORIGINAL_QUICK):
+            continue
+        if retry and not legacy and buttons in original:
+            continue  # Версия 2 уже добавляла их. После ручного удаления не возвращаем.
+        if any(b.key in _NEW_QUICK for b in buttons):
+            continue
+        # Язык посева не хранится. Учитываем и другие навыки, если кнопки переименованы.
+        names = {r.name for r in rows}
+        lang = max(LANGS, key=lambda lang: len(names & titles[lang]))
+        _insert(uid, _new_buttons(lang, rows))
+
+
+def _seed_builtin(lang: str, upgrade: bool) -> int:
+    items = BUILTIN[lang]
+    start = 0
+    if upgrade:
+        existing = defaults(lang)
+        start = max((s["position"] for s in existing), default=-1) + 1
+        have = {s["builtin"] for s in existing}
+        new = [b for b in items if b.key in _NEW_QUICK and b.key not in have]
+        items = new[:max(0, MAX_SKILLS - len(existing))]
+    for position, b in enumerate(items, start):
+        state.DB.execute("INSERT INTO skill_defaults(builtin, lang, name, description, text, scope, quick, parts,"
+                         " position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         (b.key, lang, b.name, b.description, b.text, b.scope, int(b.quick), int(b.parts), position))
+    return len(items)
 
 
 def seed_defaults() -> None:
-    """Новая база получает весь набор. В версии 1 дополняем только умолчания и неизменённые тройки кнопок."""
+    """Новая база получает весь набор. После версии 2 исправляем только пропущенные библиотеки."""
     with sections.transaction():
-        version = state.DB.execute("SELECT value FROM settings WHERE key = ?", (SEEDED,)).fetchone()
-        if version and version[0] != "1":
+        row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (SEEDED,)).fetchone()
+        version = row[0] if row else None
+        if version not in (None, "1", "2"):
             return
-        additions = {}
-        for lang, items in BUILTIN.items():
-            start = 0
-            if version:
-                existing = defaults(lang)
-                start = max((s["position"] for s in existing), default=-1) + 1
-                have = {s["builtin"] for s in existing}
-                new = [b for b in items if b.quick and b.key not in _ORIGINAL_QUICK and b.key not in have]
-                items = additions[lang] = new[:max(0, MAX_SKILLS - len(existing))]
-            for position, b in enumerate(items, start):
-                state.DB.execute("INSERT INTO skill_defaults(builtin, lang, name, description, text, scope, quick, parts,"
-                                 " position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                 (b.key, lang, b.name, b.description, b.text, b.scope, int(b.quick), int(b.parts),
-                                  position))
+        added = 0 if version == "2" else sum(_seed_builtin(lang, upgrade=version == "1") for lang in LANGS)
         if version:
-            _extend_original_buttons(additions)
-        state.DB.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, '2')", (SEEDED,))
-    log.info("навыки: добавлено умолчаний %d", sum(map(len, (additions or BUILTIN).values())))
+            _extend_original_buttons(retry=version == "2")
+        state.DB.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, '3')", (SEEDED,))
+    log.info("навыки: добавлено умолчаний %d", added)
 
 
 def defaults(lang: "str | None" = None) -> list[dict]:
@@ -449,13 +469,13 @@ def _insert(uid: int, rows: list[tuple]) -> int:
     return len(rows)
 
 
-def _from_defaults(lang: str, skip, quick: bool = True) -> list[tuple]:
+def _from_defaults(lang: str, skip, quick: bool = True) -> list[Builtin]:
     """Умолчания языка по порядку, кроме `skip` (по `origin`); без быстрых — при `quick=False`."""
     rows = []
     for row in state.DB.execute("SELECT * FROM skill_defaults WHERE lang = ? ORDER BY position, id", (lang,)):
         origin = row["builtin"] or f"default-{row['id']}"
         if origin not in skip and (quick or not row["quick"]):
-            rows.append((origin, row["name"], row["description"], row["text"], row["scope"], row["quick"], row["parts"]))
+            rows.append(Builtin(origin, row["name"], row["description"], row["text"], row["scope"], row["quick"], row["parts"]))
     return rows
 
 
@@ -467,8 +487,10 @@ def _seed(uid: int, lang: str) -> None:
         for action in code_actions.for_account(saved):
             origin = next((key for key, known in zip(QUICK_KEYS, code_actions.DEFAULTS)
                            if known["text"] == action["text"]), None)
-            rows.append((origin, action["title"], "", action["text"], "agents", 1, 0))
+            rows.append(Builtin(origin, action["title"], "", action["text"], "agents", 1, 0))
     moved = len(rows)
+    if moved == len(_ORIGINAL_QUICK):
+        rows += _new_buttons(lang, rows)
     added = _insert(uid, rows + _from_defaults(lang, set(), quick=saved is None))
     state.DB.execute("UPDATE users SET skills_seeded = ? WHERE id = ?", (clock.NOW(), uid))
     log.info("навыки учётки %d: засеяно %d, из них быстрых действий %d", uid, added, min(moved, added))

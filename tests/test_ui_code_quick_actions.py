@@ -1,8 +1,12 @@
 """Быстрые действия нового чата и расположение панели задания. Быстрые действия — навыки с отметкой «Кнопкой в
 пустом чате» («Настройки → Навыки», skills.js)."""
+import json
+from contextlib import closing
+
 import pytest
 
 import code_actions
+import db
 import skills
 from test_ui_browser import (API, CODE_CHAT_A, CODE_CHAT_B, READY, browser, code_chat, code_free_machine,  # noqa: F401
                              code_online, code_session, code_tab_click, go, is_open, known_refusals, live, problems,
@@ -65,7 +69,12 @@ def test_long_agent_draft_keeps_last_line_above_send_bar_with_attachments(browse
 @pytest.mark.parametrize("width", [320, 1280])
 def test_empty_chat_composer_and_status_toolbar_stay_at_bottom(browser, live, width, tmp_path):
     login = f"chat-bottom-{width}"
-    live.add_user(login)
+    uid = live.add_user(login)
+    if width == 320:
+        # Прежний редактор сохранял три действия в профиле. У нового чата должны быть все шесть кнопок.
+        with closing(db.connect(live.db_path)) as conn:
+            conn.execute("UPDATE users SET code_quick_actions = ? WHERE id = ?",
+                         (json.dumps(code_actions.DEFAULTS[:3]), uid))
     messages = [{"id": str(i), "role": "user" if i % 2 == 0 else "assistant",
                  "text": "Длинная история.\n\n" * 30, "steps": [], "time": i + 1} for i in range(20)]
     machine = code_free_machine({CODE_CHAT_A: code_session("Пустой чат"),
