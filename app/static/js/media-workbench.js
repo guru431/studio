@@ -711,6 +711,7 @@ function tabPanel(kind, signal, library) {
         : tr("Недостаточно места для обработки медиа"),
       conflict: tr("Проверьте папку назначения и совпадения имён"),
       missing: tr("Файл не найден"), empty: tr("Нет файлов результата"),
+      youtube_login: tr("YouTube требует вход. Смените подключение или добавьте cookies YouTube."),
       network: tr("Источник не ответил после повторных попыток"),
       restart: tr("Сервер перезапустился во время обработки"),
     })[job.reason] || title(job.state);

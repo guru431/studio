@@ -25,6 +25,7 @@ import forms
 import media
 import media_broker
 import media_library as library
+import media_progress
 import media_proxy
 import media_spool as spool
 import my_files
@@ -199,6 +200,9 @@ def describe(path, job, *, details=False, offset=0):
                 result["log"] = stream.read(32768).decode("utf-8", "replace")
         except FileNotFoundError:
             result["log"] = ""
+        if (job["kind"] == "download" and result.get("reason") == "empty"
+                and media_progress.YOUTUBE_LOGIN.search(result["log"])):
+            result["reason"] = "youtube_login"
     return result
 
 

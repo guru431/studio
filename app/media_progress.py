@@ -10,6 +10,7 @@ DONE = "studio:done "
 PERCENT = re.compile(r"^\s*\[(download|[#. -]+)\]\s*(\d{1,3}(?:\.\d+)?)\s*%\s*(.*)")
 RETRY = re.compile(r"Retrying\s*\((\d+)/(\d+)\)", re.I)
 DURATION = re.compile(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)")
+YOUTUBE_LOGIN = re.compile(r"^ERROR: \[youtube(?::tab)?\][^\r\n]*Sign in to confirm you[’']re not a bot", re.I | re.M)
 
 
 def arguments(path):

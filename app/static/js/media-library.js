@@ -135,9 +135,11 @@ export function mediaLibrary(signal, edit = null, changed = null) {
     quota.max = data.limit;
     quota.value = data.size;
     quota.title = capacity.textContent;
-    space.textContent = Number.isFinite(data.disk_free)
-      ? tr("На диске сервера свободно {0}, резерв {1}", sizeText(data.disk_free), sizeText(data.disk_floor)) : '';
-    space.classList.toggle('error', data.disk_free <= data.disk_floor);
+    const lowSpace = data.disk_free <= data.disk_floor;
+    space.textContent = !Number.isFinite(data.disk_free) ? '' : lowSpace
+      ? tr("На диске обработки осталось {0}. Достигнут резерв свободного места.", sizeText(data.disk_free))
+      : tr("На диске сервера свободно {0}", sizeText(data.disk_free));
+    space.classList.toggle('error', lowSpace);
     tree.paint(data.folders, data.path);
     data.folders.sort((a, b) => compare(a.path, b.path));
     if (edit) destinations.replaceChildren(...data.folders.map(f => el('option', { value: f.path })));

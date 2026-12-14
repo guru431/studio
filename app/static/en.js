@@ -2,7 +2,8 @@
 globalThis.StudioEnglish = Object.freeze({
   "На диске обработки осталось {0}. Достигнут резерв свободного места.": "Only {0} remains on the processing disk. The free-space reserve has been reached.",
   "На Яндекс Диск": "Send to Yandex Disk",
-  "На диске сервера свободно {0}, резерв {1}": "Free on server disk: {0}, reserved: {1}",
+  "На диске сервера свободно {0}": "Free on server disk: {0}",
+  "YouTube требует вход. Смените подключение или добавьте cookies YouTube.": "YouTube requires sign-in. Change the connection or add your YouTube cookies.",
   "Для обработки нужно {0} с учётом резерва. На диске свободно {1}.": "Processing requires {0} including the reserve. Disk space available: {1}.",
   "Файлов: {0}, папок: {1}": "Files: {0}, folders: {1}",
   "Дерево папок": "Folder tree",

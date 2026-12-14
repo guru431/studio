@@ -16,6 +16,7 @@ import pytest
 
 import media_broker
 import media_library
+import media_options
 import media_progress
 import media_spool
 import media_workbench
@@ -133,6 +134,44 @@ def test_media_worker_publishes_failure_for_an_invalid_job(tmp_path, monkeypatch
     status = media_spool.status(tmp_path)
     assert (status["state"], status["reason"]) == ("failed", "worker")
     assert status["finished"] > 0
+
+
+def test_youtube_login_required_is_reported_for_new_and_existing_jobs(worker, monkeypatch):
+    path = worker / ("d" * 32)
+    path.mkdir()
+    data = {"owner": 42, "kind": "download", "created": 10, "download": {}}
+    media_spool.write(path / "job.json", data)
+
+    async def close():
+        pass
+
+    async def proxy(_):
+        return SimpleNamespace(sockets=[SimpleNamespace(getsockname=lambda: ("127.0.0.1", 1))],
+                               close=lambda: None, wait_closed=close)
+
+    async def run(job, command, env, stream, index, total):
+        job.output("ERROR: [youtube] abc: Sign in to confirm you’re not a bot.".encode(), stream, index, total)
+        return 1, ""
+
+    monkeypatch.setattr(media_worker, "proxy_socket", proxy)
+    monkeypatch.setattr(media_worker, "download_plan", lambda *_, **kwargs: ([["tool"]], {}))
+    monkeypatch.setattr(media_worker.Job, "run", run)
+    asyncio.run(media_worker.Job(path).process())
+    status = media_spool.status(path)
+    assert (status["state"], status["reason"], status["file_count"]) == ("failed", "youtube_login", 0)
+    media_spool.write(path / "status.json", {**status, "reason": "empty"})
+    assert media_workbench.describe(path, data, details=True)["reason"] == "youtube_login"
+
+
+def test_automatic_download_checks_that_formats_are_downloadable(tmp_path, monkeypatch):
+    tools = tmp_path / "tools"
+    runner = tools / "yt-dlp" / media_worker.YTDLP
+    runner.parent.mkdir(parents=True)
+    runner.touch()
+    monkeypatch.setattr(media_worker, "TOOLS", tools)
+    options = media_options.Download(urls=["https://example.com/playlist"]).model_dump()
+    media_worker.download_plan(tmp_path, options, "http://127.0.0.1:8000")
+    assert "--check-formats" in (tmp_path / "yt-dlp").read_text(encoding="utf-8")
 
 
 @pytest.fixture

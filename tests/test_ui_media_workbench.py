@@ -113,7 +113,8 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
           if (!path) return payload({ ready: true, versions: {'yt-dlp': 'test', ffmpeg: 'test'},
             proxy: true, proxy_address: 'https://proxy.example.net:443', personal_proxy: null,
             gpu: [], upload_max: 1024 });
-          if (path === '/library') return payload({items: [], folders: [], path: '', count: 1, size: 1048576, limit: 50 * 2**30});
+          if (path === '/library') return payload({items: [], folders: [], path: '', count: 1, size: 1048576,
+            limit: 50 * 2**30, disk_free: 100 * 2**30, disk_floor: 2 * 2**30});
           if (path === '/presets') return payload({items: [{id: 'edit-preset', name: 'Fast preview',
             params: {destination: 'Examples', edit: {threads: 2}}}]});
           if (path === '/jobs' && options.method === 'GET') return payload({
@@ -129,6 +130,8 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
           const edit = path.startsWith('/jobs/edit-test');
           if (edit && !window.completeEdit)
             return payload({id: 'edit-test', state: 'running', progress: 24, file_progress: 46});
+          if (!edit && window.youtubeLogin)
+            return payload({id: 'test', state: 'failed', reason: 'youtube_login', files: []});
           return payload({id: edit ? 'edit-test' : 'test', state: 'done', progress: 100, files: ['result.mp4'], transcribable: [0],
             log: edit ? '[ffmpeg] 100%' : '[download] 100%',
             command: edit ? 'ffmpeg -i sample.mp4 result.mp4' : 'yt-dlp --no-playlist https://example.com/video'});
@@ -205,6 +208,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
             && form.elements.namedItem('threads').value === '2';
         })()"""),
         ('wait', "document.querySelector('.media-library').textContent.includes('50 ГиБ')"),
+        ('eval', 'diskSpace', "document.querySelector('.media-library .media-space').textContent"),
         ('eval', 'editColumns', """(() => {
           const form = document.querySelector('#media-edit form').getBoundingClientRect();
           const jobs = document.querySelector('#media-edit .media-activity').getBoundingClientRect();
@@ -240,6 +244,13 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
         ('eval', 'layout', layout),
         ('click', '#media-tab-download'), ('wait', "document.querySelector('#media-tab-download[aria-selected=true]')"),
         ('eval', 'queue', "document.querySelector('#media-download select[multiple]').options.length"),
+        ('eval', 'blocked', """(() => {
+          window.youtubeLogin = true;
+          document.querySelector('#media-download select[aria-label=Задания]').dispatchEvent(new Event('change'));
+          return true;
+        })()"""),
+        ('wait', "document.querySelector('#media-download .media-status').dataset.state === 'failed'"),
+        ('eval', 'youtubeLogin', "document.querySelector('#media-download .media-status').textContent"),
     ], width=width, mobile=width < 760)
     assert not r.get('failed'), r
     assert not problems(r), problems(r)
@@ -247,6 +258,8 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
     assert r['values']['download']['download']['urls'] == ['https://example.com/video']
     assert r['values']['download']['download']['proxy_url'] == 'http://proxy.example'
     assert r['values']['downloadLabel'] == r['values']['download']['destination'] + ' · Готово'
+    assert r['values']['diskSpace'] == 'На диске сервера свободно 100 ГиБ'
+    assert r['values']['youtubeLogin'].startswith('YouTube требует вход.')
     assert r['values']['sent']['edit']['copy_codecs'] is True
     assert r['values']['preset'] and r['values']['handoff']
     assert r['values']['editColumns'] == (width == 1280)

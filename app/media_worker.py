@@ -97,6 +97,8 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
     })
     flags = ["--ignore-config", "--proxy", proxy, "--http-chunk-size", "8M",
              "--max-filesize", str(available), *media_progress.arguments(path)]
+    if opts["format_preset"] == "auto" and not subtitle_only:
+        flags.append("--check-formats")
     if opts["playlist_start"] is not None:
         flags += ["--playlist-start", str(opts["playlist_start"])]
     if opts["playlist_end"] is not None:
@@ -293,6 +295,7 @@ class Job:
         self.last_save = 0
         self.secrets = []
         self.log_bytes = 0
+        self.youtube_login = False
 
     def save(self):
         command = self.path / ".ffmpeg-command"
@@ -315,6 +318,8 @@ class Job:
         line = line[:3000]
         if "larger than max-filesize" in line:
             self.status["reason"] = "quota"
+        if not event and media_progress.YOUTUBE_LOGIN.match(line):
+            self.youtube_login = True
         if not event and ("No space left on device" in line or "Disk quota exceeded" in line):
             self.status.update(reason="space", disk_free=shutil.disk_usage(self.data).free)
         if not event and self.log_bytes < 1024 * 1024:
@@ -485,7 +490,10 @@ class Job:
             outputs = [file for file in outputs if file in self.tracker.finished]
         files = [file.relative_to(self.data / "output").as_posix() for file in outputs]
         if not files and data["kind"] == "download" and not reason:
-            reason = "network" if "retry" in self.status else "empty"
+            if self.youtube_login:
+                reason = "youtube_login"
+            else:
+                reason = "network" if "retry" in self.status else "empty"
         if files and not (data.get("edit") or {}).get("dry_run"):
             try:
                 if not await asyncio.to_thread(library.publish, path, data, files):

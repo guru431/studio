@@ -25,7 +25,7 @@ WORKDIR /opt/studio
 COPY requirements.txt constraints.txt ./
 # yt-dlp with its `default` extra (yt-dlp-ejs) and deno, the JavaScript runtime YouTube now requires;
 # versions of deno and the extra's packages are in constraints.txt, raising yt-dlp — deploy-docker.md.
-RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt "yt-dlp[default]==2026.10.26" deno
+RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt "yt-dlp[default]==2026.12.12" deno
 RUN npm install --global --ignore-scripts --no-audit --no-fund vot-cli-live@1.7.5 \
     && npm cache clean --force
 # The Media worker executes the same runners as video-tools. Keep the paths and digests pinned.
