@@ -34,7 +34,7 @@ import presets
 import security
 import state
 import transcripts
-from media_options import Destination, EditPreset, NewJob
+from media_options import Destination, EditPreset, NewJob, Options
 
 router = APIRouter(prefix="/api/media-workbench")
 FILE_MAX = 256
@@ -49,6 +49,11 @@ TRANSCRIBE_EXTRA = {".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".ts"
 class ResultDestination(BaseModel):
     kind: Literal["chat", "project"]
     id: str = Field(min_length=1, max_length=64)
+
+
+class ResumeDownload(Options):
+    direct: bool = False
+    cookies: bool = False
 
 
 def fail(status, code, message):
@@ -168,6 +173,10 @@ def relative(name):
     return PurePosixPath(name)
 
 
+def continuation(path):
+    return path.with_name(uuid.uuid5(uuid.NAMESPACE_URL, "studio:media:resume:" + path.name).hex)
+
+
 def describe(path, job, *, details=False, offset=0):
     info = spool.status(path)
     result = {"id": path.name, "kind": job["kind"], "created": job["created"],
@@ -194,6 +203,12 @@ def describe(path, job, *, details=False, offset=0):
         result["transcribable"] = [i for i, name in enumerate(result["files"], offset) if transcribe_type(name)]
         result["file_count"] = len(files)
         result["archive"] = bool(info.get("archive"))
+        if job.get("download") and result.get("state") in spool.INTERRUPTED:
+            result["resume"] = {"cookies": job["download"].get("cookies", False),
+                                "untracked_files": bool(files and not (path / "downloaded.json").is_file())}
+            next_path = continuation(path)
+            if (next_path / "status.json").is_file() and not (next_path / "purge").exists():
+                result["resume"]["job_id"] = next_path.name
         try:
             with (path / "log.txt").open("rb") as stream:
                 stream.seek(max(0, os.fstat(stream.fileno()).st_size - 32768))
@@ -379,30 +394,19 @@ async def updates(kind: Literal["download", "edit"]):
     return {"installed": worker["versions"][tool], "latest": latest}
 
 
-@router.post("/jobs", status_code=201)
-async def new_job(body: NewJob, request: Request):
+async def check_library(request, path, sources=()):
     uid = request.state.user.id
+    entries = await asyncio.to_thread(library.read, path, uid)
+    auth.recheck(request)
     operations.check(uid)
-    path, worker = root()
-    settings = config()
-    if body.download:
-        if body.download.translate and not worker["versions"].get("vot"):
-            fail(409, "media_vot", "AI-перевод аудио недоступен на сервере")
-    if body.edit:
-        if body.edit.asr and not (settings["asr"] and settings["asr_key"]):
-            fail(409, "media_asr", "Распознавание речи не настроено на сервере")
-        if body.edit.remote and not body.edit.asr and not (settings["remote"] and settings["remote_key"]):
-            fail(409, "media_transcode", "Сервер конвертации не настроен")
-    if body.destination:
-        relative(body.destination)
-    if body.kind in {"download", "edit"}:
-        entries = await asyncio.to_thread(library.read, path, uid)
-        auth.recheck(request)
-        operations.check(uid)
-        if not library.usage(entries)["free"]:
-            fail(507, "media_quota", "Хранилище Медиа заполнено. Освободите место и повторите задание.")
-        if any(key not in entries or entries[key]["size"] is None for key in body.sources):
-            fail(404, "not_found", "Файл не найден")
+    if not library.usage(entries)["free"]:
+        fail(507, "media_quota", "Хранилище Медиа заполнено. Освободите место и повторите задание.")
+    if any(key not in entries or entries[key]["size"] is None for key in sources):
+        fail(404, "not_found", "Файл не найден")
+    return entries
+
+
+def check_queue(path, uid, inputs=0):
     # Staging and start run on this event loop. An in-flight upload owns its reservation.
     for folder in spool.jobs(path):
         status_file = folder / "status.json"
@@ -415,12 +419,45 @@ async def new_job(body: NewJob, request: Request):
     if len(active) >= 8 or sum(spool.read(folder / "job.json", {}).get("owner") == uid for folder, _ in active) >= 3:
         fail(409, "media_queue", "Очередь медиа заполнена")
     # URL jobs only queue metadata. The single worker monitors the disk during processing.
-    inputs = 2 * spool.UPLOAD_MAX if body.edit and not body.sources else 0
     needed = spool.DISK_FLOOR + (spool.reservation(active) + inputs if inputs else 0)
     free = shutil.disk_usage(spool.storage(path)).free
     if free < needed:
         raise HTTPException(507, {"code": "media_space", "message": "Недостаточно места для обработки медиа",
                                   "disk_free": free, "required": needed})
+
+
+def stage(folder, job, *, phase="uploading"):
+    folder.mkdir(mode=0o700)
+    try:
+        spool.prepare(folder)
+        spool.write(folder / "job.json", job)
+        spool.write(folder / "status.json", {"state": phase})
+    except BaseException as error:
+        spool.remove_job(folder)
+        if isinstance(error, OSError) and error.errno in spool.SPACE_ERRORS:
+            fail(507, "media_space", "Недостаточно места для обработки медиа")
+        raise
+    return describe(folder, job)
+
+
+@router.post("/jobs", status_code=201)
+async def new_job(body: NewJob, request: Request):
+    uid = request.state.user.id
+    operations.check(uid)
+    path, worker = root()
+    settings = config()
+    if body.download and body.download.translate and not worker["versions"].get("vot"):
+        fail(409, "media_vot", "AI-перевод аудио недоступен на сервере")
+    if body.edit:
+        if body.edit.asr and not (settings["asr"] and settings["asr_key"]):
+            fail(409, "media_asr", "Распознавание речи не настроено на сервере")
+        if body.edit.remote and not body.edit.asr and not (settings["remote"] and settings["remote_key"]):
+            fail(409, "media_transcode", "Сервер конвертации не настроен")
+    if body.destination:
+        relative(body.destination)
+    if body.kind in {"download", "edit"}:
+        await check_library(request, path, body.sources)
+    check_queue(path, uid, 2 * spool.UPLOAD_MAX if body.edit and not body.sources else 0)
     job = {**body.model_dump(mode="json"), "owner": uid, "created": time.time()}
     if download := job["download"]:
         proxy_url = download.pop("proxy_url")
@@ -436,18 +473,43 @@ async def new_job(body: NewJob, request: Request):
             fail(409, "media_proxy", "Прокси не настроен на сервере")
         if proxy_url:
             job["proxy_sealed"] = security.encrypt(proxy_url).decode("ascii")
-    folder = path / uuid.uuid4().hex
-    folder.mkdir(mode=0o700)
-    try:
-        spool.prepare(folder)
-        spool.write(folder / "job.json", job)
-        spool.write(folder / "status.json", {"state": "uploading"})
-    except BaseException as error:
-        spool.remove_job(folder)
-        if isinstance(error, OSError) and error.errno in spool.SPACE_ERRORS:
-            fail(507, "media_space", "Недостаточно места для обработки медиа")
-        raise
-    return describe(folder, job)
+    return stage(path / uuid.uuid4().hex, job)
+
+
+@router.post("/jobs/{ident}/resume", status_code=201)
+async def resume(ident: str, body: ResumeDownload, request: Request):
+    uid = request.state.user.id
+    operations.check(uid)
+    path, original = owned(request, ident)
+    if not original.get("download") or spool.status(path).get("state") not in spool.INTERRUPTED:
+        fail(409, "media_state", "Это задание нельзя продолжить")
+    parent, worker = root()
+    entries = await check_library(request, parent)
+    # Recheck ownership after the yield and give repeated requests the same continuation.
+    path, original = owned(request, ident)
+    folder = continuation(path)
+    if folder.exists():
+        _, next_job = owned(request, folder.name)
+        if spool.status(folder).get("state") == "uploading":
+            fail(409, "media_state", "Продолжение загрузки уже готовится")
+        return describe(folder, next_job, details=True)
+    options = dict(original["download"])
+    options["cookies"] = options.get("cookies", False) or body.cookies
+    if body.direct:
+        options["proxy"] = "direct"
+    if options["proxy"] == "configured" and media_proxy.server() is None:
+        fail(409, "media_proxy", "Прокси не настроен на сервере")
+    if options.get("translate") and not worker["versions"].get("vot"):
+        fail(409, "media_vot", "AI-перевод аудио недоступен на сервере")
+    check_queue(parent, uid)
+    completed = {(index, video): asset for index, video, asset in
+                 original.get("completed", []) + spool.read(path / "downloaded.json", []) if asset in entries}
+    job = {"kind": "download", "owner": uid, "destination": original.get("destination", ""),
+           "created": time.time(), "download": options,
+           "completed": [[index, video, asset] for (index, video), asset in completed.items()]}
+    if options["proxy"] == "custom":
+        job["proxy_sealed"] = original["proxy_sealed"]
+    return stage(folder, job, phase="uploading" if options["cookies"] else "queued")
 
 
 def uploading(path):

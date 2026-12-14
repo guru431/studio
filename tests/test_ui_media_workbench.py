@@ -121,17 +121,20 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
             items: window.mediaRequests.filter(([route, method]) => route === '/jobs' && method === 'POST')
               .map(([, , body]) => ({id: body.kind === 'edit' ? 'edit-test' : 'test', kind: body.kind,
                 state: 'done', created: body.kind === 'edit' ? 1796036400 : null,
-                destination: body.destination})),
+                destination: body.destination})).concat(window.resumed ? [{id: 'resumed', kind: 'download', state: 'queued'}] : []),
           });
           if (path === '/jobs') return payload({
             id: body.kind === 'edit' ? 'edit-test' : 'test', state: 'uploading',
           }, 201);
           if (path.endsWith('/input')) return new Response(null, { status: 204 });
+          if (path === '/jobs/test/resume') window.resumed = true;
+          if (window.resumed && ['/jobs/test/resume', '/jobs/resumed'].includes(path))
+            return payload({id: 'resumed', state: 'queued'});
           const edit = path.startsWith('/jobs/edit-test');
           if (edit && !window.completeEdit)
             return payload({id: 'edit-test', state: 'running', progress: 24, file_progress: 46});
           if (!edit && window.youtubeLogin)
-            return payload({id: 'test', state: 'failed', reason: 'youtube_login', files: []});
+            return payload({id: 'test', state: 'failed', reason: 'youtube_login', files: [], resume: {cookies: false}});
           return payload({id: edit ? 'edit-test' : 'test', state: 'done', progress: 100, files: ['result.mp4'], transcribable: [0],
             log: edit ? '[ffmpeg] 100%' : '[download] 100%',
             command: edit ? 'ffmpeg -i sample.mp4 result.mp4' : 'yt-dlp --no-playlist https://example.com/video'});
@@ -251,6 +254,14 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
         })()"""),
         ('wait', "document.querySelector('#media-download .media-status').dataset.state === 'failed'"),
         ('eval', 'youtubeLogin', "document.querySelector('#media-download .media-status').textContent"),
+        ('click', '#media-download .media-job-status button:not([hidden])'),
+        ('wait', "document.querySelector('#media-resume-download[open]')"),
+        ('eval', 'resumeDialogFits', "document.querySelector('#media-resume-download').getBoundingClientRect().right <= innerWidth"),
+        ('click', '#media-resume-download input[type=checkbox]'),
+        ('click', '#media-resume-download .btn-accent'),
+        ('wait', "document.querySelector('#media-download .media-status').dataset.state === 'queued'"),
+        ('wait', "document.querySelector('#media-download select[aria-label=Задания]').value === 'resumed'"),
+        ('eval', 'resume', "mediaRequests.find(([path, method]) => path === '/jobs/test/resume' && method === 'POST')[2]"),
     ], width=width, mobile=width < 760)
     assert not r.get('failed'), r
     assert not problems(r), problems(r)
@@ -260,6 +271,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
     assert r['values']['downloadLabel'] == r['values']['download']['destination'] + ' · Готово'
     assert r['values']['diskSpace'] == 'На диске сервера свободно 100 ГиБ'
     assert r['values']['youtubeLogin'].startswith('YouTube требует вход.')
+    assert r['values']['resume'] == {'direct': True, 'cookies': False} and r['values']['resumeDialogFits']
     assert r['values']['sent']['edit']['copy_codecs'] is True
     assert r['values']['preset'] and r['values']['handoff']
     assert r['values']['editColumns'] == (width == 1280)

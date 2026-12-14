@@ -18,7 +18,7 @@ def arguments(path):
             "--print", "before_dl:" + START + "%(duration|0)s %(requested_formats.1.format_id|-)s %(title)j",
             "--progress-template", "download:" + STEP + "%(info.vcodec|-)s %(info.acodec|-)s "
             "%(progress.status)s %(progress._percent_str)s",
-            "--print", "after_move:" + DONE + "%(filepath)j", "--no-quiet",
+            "--print", "after_move:" + DONE + "%(filepath)j\t%(extractor_key|)j\t%(id|)j", "--no-quiet",
             "--postprocessor-args", 'Merger+ffmpeg_o:-progress "' + (path / ".merge-progress").as_posix() + '"']
 
 
@@ -27,7 +27,7 @@ class Tracker:
         self.path = path / ".merge-progress"
         self.status = status
         self.rows = status.setdefault("transfers", [])
-        self.finished = set()
+        self.finished = {}
         self.current = None
         self.duration = 0
         self.track = None
@@ -74,7 +74,16 @@ class Tracker:
                 self.update(phase, min(99.9, float(match[1])), index, total)
             return True
         if line.startswith(DONE):
-            self.finished.add(Path(json.loads(line[len(DONE):])))
+            filename, *identity = map(json.loads, line[len(DONE):].split("\t"))
+            archive = None
+            if len(identity) == 2:
+                extractor, video = identity
+                if (isinstance(extractor, str) and re.fullmatch(r"[\w.-]{1,100}", extractor)
+                        and isinstance(video, str) and 0 < len(video) <= 1000 and video == video.strip()
+                        and not any(ord(char) < 32 for char in video)):
+                    archive = (index, f"{extractor.lower()} {video}")
+            # yt-dlp can emit after_move for a name it has already downloaded with --no-overwrites.
+            self.finished.setdefault(Path(filename), archive)
             if self.current:
                 for key in self.current.keys() - {"name"}:
                     self.update(key, 100, index, total)

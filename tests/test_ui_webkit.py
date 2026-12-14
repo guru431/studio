@@ -5,10 +5,14 @@ import hashlib
 import threading
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
+import media_options
+import media_spool
+import media_workbench
 from browser import document_errors, run_playwright
 
 from fake_bridge import pid
@@ -28,6 +32,45 @@ def webkit():
         browser = driver.webkit.launch()
         yield browser
         browser.close()
+
+
+def test_media_resume_requests_fresh_cookies_on_iphone(webkit, live, tmp_path, monkeypatch):
+    login = "webkit-media-resume"
+    uid = live.add_user(login)
+    root = tmp_path / "jobs"
+    original = root / ("e" * 32)
+    original.mkdir(parents=True)
+    monkeypatch.setenv("STUDIO_MEDIA_WORKBENCH", str(root))
+    monkeypatch.setattr(media_workbench, "time", SimpleNamespace(time=lambda: 1235))
+    options = media_options.Download(urls=["https://example.com/playlist"], cookies=True,
+                                     proxy="configured").model_dump(exclude={"proxy_url"})
+    media_spool.write(original / "job.json", {"owner": uid, "kind": "download", "created": 1234,
+                                              "download": options})
+    media_spool.write(original / "status.json", {"state": "failed", "reason": "youtube_login"})
+    media_spool.write(root / "worker.json", {"seen": 1235, "ready": True, "versions": {}, "gpu": []})
+    signed = httpx.post(live.url + "/login", data={"login": login, "password": "password-123"})
+    assert signed.status_code == 303
+    cookie = "; ".join(f"{key}={value}" for key, value in signed.cookies.items())
+    with webkit.new_context(viewport={"width": 320, "height": 680}, is_mobile=True,
+                            has_touch=True, extra_http_headers={"Cookie": cookie}) as context:
+        page = context.new_page()
+        errors = document_errors(page)
+        page.set_default_timeout(10000)
+        page.goto(live.url + "/#/media")
+        page.get_by_role("button", name="Продолжить загрузку").tap()
+        dialog = page.get_by_role("dialog", name="Продолжить загрузку")
+        dialog.get_by_role("button", name="Продолжить", exact=True).tap()
+        assert dialog.is_visible()
+        fits(page)
+        dialog.get_by_label("Файл cookies").set_input_files(
+            {"name": "cookies.txt", "mimeType": "text/plain", "buffer": b"fresh cookie file"})
+        dialog.get_by_text("Без внешнего прокси").tap()
+        dialog.get_by_role("button", name="Продолжить", exact=True).tap()
+        page.locator("#media-download .media-status[data-state=queued]").wait_for()
+        assert not errors
+    resumed = media_workbench.continuation(original)
+    assert media_spool.read(resumed / "job.json")["download"]["proxy"] == "direct"
+    assert (resumed / "cookies.txt").read_bytes() == b"fresh cookie file"
 
 
 @pytest.fixture

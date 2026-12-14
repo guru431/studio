@@ -104,9 +104,24 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
     if opts["playlist_end"] is not None:
         flags += ["--playlist-end", str(opts["playlist_end"])]
     launcher = path / "yt-dlp"
-    launcher.write_text("#!/bin/sh\nexec " + shlex.join([ytdlp_bin, *flags]) + ' "$@"\n', encoding="utf-8")
+    launcher.write_text('#!/bin/sh\nif [ -n "$STUDIO_DOWNLOAD_ARCHIVE" ]; then\n'
+                        '    set -- --download-archive "$STUDIO_DOWNLOAD_ARCHIVE" "$@"\nfi\n'
+                        'exec ' + shlex.join([ytdlp_bin, *flags]) + ' "$@"\n', encoding="utf-8")
     launcher.chmod(0o700)
     return [command + [url] for url in opts["urls"]], {"YTDLP_BIN": str(launcher)}
+
+
+def download_archives(path, job, entries):
+    contents = {}
+    for index, archive, asset in job.get("completed", []):
+        if asset in entries and library.file_path(path.parent, job["owner"], asset).is_file():
+            contents.setdefault(index, set()).add(archive)
+    archives = {}
+    for index, records in contents.items():
+        archive = path / "run" / f"archive-{index}.txt"
+        archive.write_text("\n".join(sorted(records)) + "\n", encoding="utf-8")
+        archives[index] = str(archive)
+    return archives
 
 
 def yes(value):
@@ -417,6 +432,7 @@ class Job:
         broker = None
         reason = ""
         failed = False
+        archives = {}
         try:
             broker = await proxy_socket(path)
             proxy = "http://127.0.0.1:" + str(broker.sockets[0].getsockname()[1])
@@ -438,6 +454,7 @@ class Job:
             await asyncio.to_thread(prepare_sources, path, data)
             if kind == "download":
                 commands, extra = download_plan(path, data["download"], proxy, available=self.available)
+                archives = await asyncio.to_thread(download_archives, path, data, entries)
             elif kind.endswith("edit"):
                 opts = data["edit"]
                 services = await job_services(path) if opts and (opts["asr"] or opts["remote"]) else {}
@@ -455,7 +472,10 @@ class Job:
                     if (path / "cancel").exists():
                         reason = "cancelled"
                         break
-                    code, reason = await self.run(command, {**env, **extra}, stream, index, len(commands))
+                    command_env = {**env, **extra}
+                    if index in archives:
+                        command_env["STUDIO_DOWNLOAD_ARCHIVE"] = archives[index]
+                    code, reason = await self.run(command, command_env, stream, index, len(commands))
                     failed |= code != 0
                     if reason:
                         break
@@ -489,14 +509,16 @@ class Job:
             # Only yt-dlp's confirmed after_move results survive an interrupted playlist.
             outputs = [file for file in outputs if file in self.tracker.finished]
         files = [file.relative_to(self.data / "output").as_posix() for file in outputs]
-        if not files and data["kind"] == "download" and not reason:
+        if not files and data["kind"] == "download" and not reason and (failed or not archives):
             if self.youtube_login:
                 reason = "youtube_login"
             else:
                 reason = "network" if "retry" in self.status else "empty"
         if files and not (data.get("edit") or {}).get("dry_run"):
+            downloads = {name: archive for name, file in zip(files, outputs)
+                         if (archive := self.tracker.finished.get(file)) is not None}
             try:
-                if not await asyncio.to_thread(library.publish, path, data, files):
+                if not await asyncio.to_thread(library.publish, path, data, files, downloads=downloads):
                     files, reason = [], "cancelled"
             except library.Full:
                 files, reason = [], "quota"

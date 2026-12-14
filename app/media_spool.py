@@ -9,6 +9,7 @@ from pathlib import Path
 
 IDENT = re.compile(r"[0-9a-f]{32}")
 ACTIVE = {"uploading", "queued", "running"}
+INTERRUPTED = {"failed", "cancelled"}
 UPLOAD_MAX = 1024 ** 3
 LIBRARY_MAX = 50 * 1024 ** 3
 OUTPUT_MAX = 2 * UPLOAD_MAX

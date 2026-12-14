@@ -118,7 +118,7 @@ def create(entries, name, size, created):
     return ident
 
 
-def publish(path, job, names, *, snapshots=None):
+def publish(path, job, names, *, snapshots=None, downloads=None):
     """Commit a batch before dropping staging links. Never copy a previous job."""
     uid = job["owner"]
     legacy = snapshots is not None
@@ -177,6 +177,10 @@ def publish(path, job, names, *, snapshots=None):
             paths[target] = ident
             ids.append(ident)
             links.append((source, folder / ident))
+        if downloads:
+            # Resume checks these IDs against the committed index before skipping a download.
+            spool.write(path / "downloaded.json", [[*downloads[name], key] for name, key in zip(names, ids)
+                                                    if name in downloads])
         spool.write(path / "assets.json", ids)
         for source, target in links:
             try:

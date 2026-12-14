@@ -588,6 +588,7 @@ function tabPanel(kind, signal, library) {
   const time = new Intl.DateTimeFormat(document.documentElement.lang, { dateStyle: 'short', timeStyle: 'short' });
   let selected = null;
   let currentState = '';
+  let resumeOptions = null;
   let busy = false;
   let ready = false;
   let logOffset = 0;
@@ -663,6 +664,32 @@ function tabPanel(kind, signal, library) {
       void history().catch(failure);
     } catch (error) { if (selected === id) { failure(error); controls(); } }
   });
+  const resumeButton = download ? button(tr("Продолжить загрузку"), () => {
+    if (!selected || !resumeOptions || busy) return;
+    if (resumeOptions.job_id) {
+      reset(resumeOptions.job_id);
+      void history().catch(failure);
+      void refresh();
+      return;
+    }
+    const previous = selected;
+    const direct = el('input', { type: 'checkbox' });
+    const cookieFile = el('input', { type: 'file', accept: '.txt' });
+    cookieFile.required = resumeOptions.cookies;
+    const submit = button(tr("Продолжить"), () => {
+      if (!cookieFile.reportValidity()) return;
+      const inputs = Array.from(cookieFile.files);
+      dialog.close();
+      void start({ direct: direct.checked, cookies: !!inputs.length }, inputs, previous);
+    }, 'btn-accent');
+    const dialog = openDialog(form.parentElement, { id: 'media-resume-download', title: tr("Продолжить загрузку"),
+      body: [
+        resumeOptions.untracked_files ? el('p', { class: 'muted small' },
+          tr("В этом задании есть файлы без отметки о скачивании. Они могут скачаться повторно.")) : null,
+        el('label', { class: 'media-check' }, direct, tr("Без внешнего прокси")),
+        pair(tr("Файл cookies"), cookieFile),
+      ], actions: [submit] });
+  }) : null;
   const doctor = button(tr("Проверить окружение"), () => start({ kind: `doctor-${kind}` }, []));
   const updates = button(tr("Проверить обновления"), async () => {
     updates.disabled = true;
@@ -679,12 +706,17 @@ function tabPanel(kind, signal, library) {
     stopButton.hidden = !selected || !ACTIVE.has(currentState);
     stopButton.disabled = stopButton.hidden || currentState === 'stopping';
     if (stopFocused && stopButton.hidden && !startButton.disabled) startButton.focus({ preventScroll: true });
+    if (resumeButton) {
+      resumeButton.hidden = !resumeOptions;
+      resumeButton.disabled = !ready || busy;
+    }
     updates.disabled = !ready;
     recent.disabled = busy;
   }
   function reset(job) {
     revision += 1;
     selected = job;
+    resumeOptions = null;
     clearTimeout(poll);
     currentState = command.value = log.textContent = '';
     results.replaceChildren();
@@ -700,6 +732,7 @@ function tabPanel(kind, signal, library) {
   function paint(job) {
     const finished = ACTIVE.has(currentState) && !ACTIVE.has(job.state);
     currentState = job.state;
+    resumeOptions = job.resume || null;
     const option = Array.from(recent.options).find(o => o.value === job.id);
     if (option) option.textContent = Number.isFinite(job.created)
       ? jobLabel(job)
@@ -934,7 +967,7 @@ function tabPanel(kind, signal, library) {
     reset(recent.value);
     void refresh();
   };
-  async function start(body, inputs) {
+  async function start(body, inputs, previous = null) {
     if (busy || !ready) return;
     let staged = null;
     const follow = download && currentState === 'running' ? selected : null;
@@ -947,7 +980,14 @@ function tabPanel(kind, signal, library) {
       const config = await request('GET', '');
       if (body.kind === 'edit' && inputs.reduce((size, file) => size + file.size, 0) > config.upload_max)
         throw new Error(tr("Превышен предел размера исходных файлов"));
-      const job = await request('POST', '/jobs', body);
+      const job = await request('POST', previous ? `/jobs/${previous}/resume` : '/jobs', body);
+      if (previous && job.state !== 'uploading') {
+        reset(job.id);
+        paint(job);
+        void history().catch(failure);
+        void refresh();
+        return;
+      }
       staged = job.id;
       reset(job.id);
       currentState = 'uploading';
@@ -970,10 +1010,17 @@ function tabPanel(kind, signal, library) {
       void history().catch(failure);
       void refresh();
     } catch (error) {
-      if (!signal.aborted && error.name !== 'AbortError') formError.textContent = words(error);
+      if (!signal.aborted && error.name !== 'AbortError') {
+        if (previous) failure(error);
+        else formError.textContent = words(error);
+      }
       if (error.code === 'media_space' && !signal.aborted) {
-        if (error.detail?.required) formError.textContent = tr("Для обработки нужно {0} с учётом резерва. На диске свободно {1}.",
-          sizeText(error.detail.required), sizeText(error.detail.disk_free));
+        if (error.detail?.required) {
+          const text = tr("Для обработки нужно {0} с учётом резерва. На диске свободно {1}.",
+            sizeText(error.detail.required), sizeText(error.detail.disk_free));
+          if (previous) showMessage(text, 'failed');
+          else formError.textContent = text;
+        }
         void library.load();
       }
       if (staged) {
@@ -1031,7 +1078,8 @@ function tabPanel(kind, signal, library) {
   const jobsTitle = `media-${kind}-jobs-title`;
   const activity = el('section', { class: 'media-card media-activity', 'aria-labelledby': jobsTitle },
     el('h2', { class: 'media-card-title', id: jobsTitle }, icon('jobs'), tr("Задания")),
-    recent, el('div', { class: 'media-job-status' }, message, progress, fileProgressGroup, transfers, stopButton), results, archive,
+    recent, el('div', { class: 'media-job-status' }, message, progress, fileProgressGroup, transfers, stopButton, resumeButton),
+    results, archive,
     disclosure(tr("Журнал и диагностика"), 'doc',
       log, pair(tr("Команда"), command), clear, version, line(doctor, updates)));
   const panel = el('section', { id: `media-${kind}`, role: 'tabpanel', 'aria-labelledby': `media-tab-${kind}`,

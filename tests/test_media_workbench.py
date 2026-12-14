@@ -9,6 +9,7 @@ import time
 import zipfile
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -52,7 +53,8 @@ def test_real_split_download_reports_both_streams_and_ffmpeg_time(tmp_path):
     server.start()
     try:
         base = f"http://127.0.0.1:{http.server_port}/"
-        info = {"id": "test", "title": "Sample", "duration": 2, "extractor": "generic", "webpage_url": base,
+        info = {"id": "test", "title": "Sample", "duration": 2, "extractor": "generic", "extractor_key": "Generic",
+                "webpage_url": base,
                 "formats": [{"format_id": "v", "url": base + "video.mp4", "vcodec": "h264", "acodec": "none"},
                             {"format_id": "a", "url": base + "audio.m4a", "vcodec": "none", "acodec": "aac"}]}
         (tmp_path / "source.json").write_text(json.dumps(info), encoding="utf-8")
@@ -74,6 +76,13 @@ def test_real_split_download_reports_both_streams_and_ffmpeg_time(tmp_path):
         assert retried and "retry" not in state, run.stdout
         assert state["transfers"] == [{"name": "Sample", "audio": 100, "video": 100, "merge": 100}], run.stdout
         assert "out_time_us=" in (tmp_path / ".merge-progress").read_text(), run.stdout
+        assert list(tracker.finished.values()) == [(0, "generic test")]
+        archive = tmp_path / "archive.txt"
+        archive.write_text("generic test\n", encoding="utf-8")
+        skipped = subprocess.run([*command, "--download-archive", str(archive), "-o", "again.%(ext)s"],
+                                 cwd=tmp_path, timeout=20, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        assert skipped.returncode == 0 and b"recorded in the archive" in skipped.stdout, skipped.stdout
+        assert not list(tmp_path.glob("again.*"))
     finally:
         http.shutdown()
         http.server_close()
@@ -102,6 +111,8 @@ def test_playlist_tracks_are_independent_and_merge_uses_ffmpeg_time(tmp_path):
     tracker.merging(0, 1)
     assert tracker.current["merge"] == 25 and "retry" not in status
     tracker.accept('studio:done "First.mp4"', 0, 1)
+    tracker.accept('studio:done "First.mp4"\t"Youtube"\t"other-id"', 0, 1)
+    assert tracker.finished[Path("First.mp4")] is None
     tracker.accept('studio:begin 100 - "Second"', 0, 1)
     tracker.accept('studio:step h264 aac downloading 62.3%', 0, 1)
     assert tracker.rows == [{"name": "First", "video": 100, "audio": 100, "merge": 100},
@@ -182,6 +193,109 @@ def worker(tmp_path, monkeypatch):
                         lambda _: type("Disk", (), {"free": 10 * media_spool.UPLOAD_MAX})())
     media_spool.write(tmp_path / "worker.json", {"ready": True, "seen": time.time(), "versions": {"ffmpeg": "test"}})
     return tmp_path
+
+
+@pytest.mark.integration
+def test_continue_download_skips_published_playlist_items_across_multiple_attempts(studio, worker, monkeypatch):
+    uid = make_user(studio, "owner")
+    make_user(studio, "other")
+    signin(studio, "owner")
+    client = studio.c
+    jobs = BASE + "/jobs"
+    opts = {"urls": ["https://example.com/playlist", "https://example.org/other"], "playlist_start": 2,
+            "proxy": "custom", "proxy_url": "http://user:password@proxy.example.net:8080"}
+    first = client.post(jobs, json={"kind": "download", "destination": "Lectures", "download": opts}).json()["id"]
+    assert client.post(f"{jobs}/{first}/start").json()["state"] == "queued"
+    tools = worker / "tools"
+    runner = tools / "yt-dlp" / media_worker.YTDLP
+    runner.parent.mkdir(parents=True)
+    runner.touch()
+    monkeypatch.setattr(media_worker, "TOOLS", tools)
+
+    async def close():
+        pass
+
+    async def proxy(_):
+        return SimpleNamespace(sockets=[SimpleNamespace(getsockname=lambda: ("127.0.0.1", 1))],
+                               close=lambda: None, wait_closed=close)
+
+    script = iter([
+        (0, [], ["2", "4"], 1), (1, [], [], 1),
+        (0, ["youtube 4"], ["2", "3"], 0), (1, [], [], 1),
+        (0, ["youtube 2", "youtube 3", "youtube 4"], [], 0), (1, [], ["4"], 0),
+    ])
+
+    async def run(job, command, env, stream, index, total):
+        expected_index, expected_archive, results, code = next(script)
+        archive = env.get("STUDIO_DOWNLOAD_ARCHIVE")
+        assert index == expected_index
+        assert (Path(archive).read_text(encoding="utf-8").splitlines() if archive else []) == expected_archive
+        for item in results:
+            file = job.data / "output" / f"{index}-{item}.mp4"
+            file.write_bytes(item.encode())
+            line = media_progress.DONE + "\t".join(map(json.dumps, (str(file), "Youtube", item)))
+            job.output(line.encode(), stream, index, total)
+        if code:
+            (job.data / "output" / "unmerged.mp4").write_bytes(b"not published")
+        return code, ""
+
+    monkeypatch.setattr(media_worker, "proxy_socket", proxy)
+    monkeypatch.setattr(media_worker.Job, "run", run)
+    asyncio.run(media_worker.Job(worker / first).process())
+    first_status = client.get(f"{jobs}/{first}").json()
+    assert first_status["state"] == "failed" and first_status["files"] == ["0-2.mp4", "0-4.mp4"]
+    assert first_status["resume"] == {"cookies": False, "untracked_files": False}
+    signin(studio, "other")
+    assert client.post(f"{jobs}/{first}/resume", json={}).status_code == 404
+    signin(studio, "owner")
+
+    retry = client.post(f"{jobs}/{first}/resume", json={"direct": True}).json()
+    second = retry["id"]
+    assert retry["state"] == "queued" and second != first
+    assert client.post(f"{jobs}/{first}/resume", json={}).json()["id"] == second
+    assert client.get(f"{jobs}/{first}").json()["resume"]["job_id"] == second
+    second_job = media_spool.read(worker / second / "job.json")
+    assert second_job["download"]["playlist_start"] == 2 and second_job["download"]["proxy"] == "direct"
+    assert "proxy_sealed" not in second_job and second_job["destination"] == "Lectures"
+    # A user can remove an asset while the continuation is in the queue.
+    folder = next(key for key, entry in media_library.read(worker, uid).items() if entry["path"] == "Lectures")
+    media_library.change(worker, uid, "delete", [first_status["assets"][0]], parent=folder)
+    asyncio.run(media_worker.Job(worker / second).process())
+    assert client.get(f"{jobs}/{second}").json()["files"] == ["0-2.mp4", "0-3.mp4"]
+
+    third = client.post(f"{jobs}/{second}/resume", json={}).json()["id"]
+    asyncio.run(media_worker.Job(worker / third).process())
+    assert client.get(f"{jobs}/{third}").json()["state"] == "done"
+    assert client.post(f"{jobs}/{third}/resume", json={}).status_code == 409
+    assert client.get(f"{jobs}/{first}/result?file=1").content == b"4"
+    assert {row["path"] for row in media_library.read(worker, uid).values() if row["size"] is not None} == {
+        "Lectures/0-2.mp4", "Lectures/0-3.mp4", "Lectures/0-4.mp4", "Lectures/1-4.mp4"}
+
+
+def test_continue_older_download_reuses_options_and_requests_fresh_cookies(studio, worker):
+    uid = make_user(studio, "owner")
+    signin(studio, "owner")
+    client = studio.c
+    jobs = BASE + "/jobs"
+    opts = {"urls": ["https://example.com/playlist"], "cookies": True, "proxy": "direct"}
+    first = client.post(jobs, json={"kind": "download", "download": opts}).json()["id"]
+    original = worker / first
+    output = original / "output"
+    output.mkdir()
+    (output / "old.mp4").write_bytes(b"old")
+    media_library.publish(original, media_spool.read(original / "job.json"), ["old.mp4"])
+    media_spool.write(original / "files.json", ["old.mp4"])
+    media_spool.write(original / "status.json", {"state": "failed"})
+    assert client.get(f"{jobs}/{first}").json()["resume"] == {"cookies": True, "untracked_files": True}
+
+    next_job = client.post(f"{jobs}/{first}/resume", json={}).json()
+    second = next_job["id"]
+    assert next_job["state"] == "uploading" and media_spool.read(worker / second / "job.json")["owner"] == uid
+    assert client.post(f"{jobs}/{first}/resume", json={}).status_code == 409
+    assert client.post(f"{jobs}/{second}/start").status_code == 422
+    assert client.put(f"{jobs}/{second}/input", content=b"new cookies").status_code == 204
+    assert client.post(f"{jobs}/{second}/start").json()["state"] == "queued"
+    assert client.get(f"{jobs}/{first}/result?file=0").content == b"old"
 
 
 def test_queue_accepts_same_destination_and_stops_only_selected_job(studio, worker, monkeypatch):
