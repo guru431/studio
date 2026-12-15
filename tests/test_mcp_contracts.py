@@ -259,3 +259,21 @@ def test_catalog_names_declared_contracts(studio):
     member_with_server(studio)
     item = studio.c.get("/api/mcp/catalog").json()["items"][0]
     assert item["state"] == "ok" and item["contracts"] == {"files": True, "user_files": True, "status": True}
+
+
+def test_active_jobs_and_history_cursor(studio):
+    _, sid, _ = member_with_server(studio, experimental={"studio/jobs": {"version": 1}})
+    ids = ["job_" + f"{i:032x}" for i in range(14)]
+    async def jobs(request):
+        cursor = request.headers.get("x-studio-jobs-cursor")
+        if cursor:
+            assert cursor == ids[12]
+            return httpx.Response(200, json={"jobs": [{"id": ids[-1], "status": "completed"}]})
+        return httpx.Response(200, json={"jobs": [{"id": jid, "status": "completed" if i else "running"}
+                                                 for i, jid in enumerate(ids[:13])], "next_cursor": ids[12]})
+    studio.gw.on["/jobs"] = jobs
+    url = f"/api/mcp/servers/{sid}/jobs"
+    page = studio.c.get(url).json()
+    assert len(page["jobs"]) == 13 and page["jobs"][0]["status"] == "running"
+    assert studio.c.get(url, params={"cursor": page["next_cursor"]}).json()["jobs"][0]["id"] == ids[-1]
+    assert studio.c.get(url, params={"cursor": "bad"}).status_code == 422

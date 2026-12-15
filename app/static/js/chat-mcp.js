@@ -17,6 +17,7 @@ import { tr } from './i18n.js';
 import { api } from './api.js';
 import { button, el, openDialog, words } from './ui.js';
 import { dateTime } from './time.js';
+import { copyButton, retention } from './mcp-file-actions.js';
 
 const HINT = tr("Выбранная модель задаёт канал ответа. Отмеченные серверы MCP предоставляют ей дополнительные инструменты.");
 const MAX_SERVERS = 16;   // как mcp_client.MAX_SERVERS
@@ -26,7 +27,7 @@ const JOB_STATES = {
   cancelled: tr("Отменено"), expired: tr("Истёк срок хранения"), unknown: tr("Исполнитель недоступен"),
 };
 
-function recentJobs(server) {
+function recentJobs(server, host) {
   const base = `/api/mcp/servers/${server.id}/jobs`;
   const canReadResult = server.tools.some((tool) => tool.name === 'job_result');
   const list = el('div', {class: 'mcp-history-list', 'aria-live': 'polite'});
@@ -34,10 +35,18 @@ function recentJobs(server) {
     button(tr("Обновить"), {class: 'btn btn-sm'}, refresh), list);
   group.addEventListener('toggle', () => { if (group.open) refresh(); });
 
-  async function refresh() {
-    list.textContent = tr("Загружаю…");
+  let loaded = new Map(), version = 0;
+  async function refresh(cursor = '') {
+    const request = ++version;
+    if (typeof cursor !== 'string') cursor = '';
+    if (!cursor) list.textContent = tr("Загружаю…");
     try {
-      const {jobs} = await api('GET', base);
+      const page = await api('GET', base + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''));
+      if (request !== version) return;
+      if (!cursor) loaded = new Map();
+      for (const job of page.jobs) loaded.set(job.id, job);
+      const active = job => ['queued', 'running', 'waiting_gpu'].includes(job.status);
+      const jobs = [...loaded.values()].sort((a,b) => Number(active(b)) - Number(active(a)) || b.created - a.created);
       if (!jobs.length) {
         list.textContent = tr("Заданий пока нет");
         return;
@@ -48,12 +57,15 @@ function recentJobs(server) {
           el('p', {}, [source, job.tool, job.created && dateTime(job.created), JOB_STATES[job.status]].filter(Boolean).join(' · ')));
         if (job.status === 'completed' && canReadResult) {
           const output = el('div', {class: 'mcp-result', role: 'status'});
-          const open = button(tr("Показать результат"), {class: 'btn btn-sm'}, async () => {
+          const open = button(tr("Открыть результат"), {class: 'btn btn-sm'}, async () => {
             open.disabled = true;
             try {
               const {text, files} = await api('GET', `${base}/${job.id}/result`);
               output.replaceChildren(...(text ? [el('pre', {}, text)] : []),
-                ...files.filter((file) => file.url).map((file) => el('a', {href: file.url}, file.name || tr("Скачать"))));
+                ...files.filter(file => file.url).map(file => el('div', {},
+                  el('a', {href: file.url}, file.name || tr("Скачать")),
+                  el('p', {class:'muted small'}, retention(file)),
+                  file.expires_at && file.path ? copyButton(host, server.id, file) : null)));
             } catch (error) {
               output.textContent = words(error);
             } finally {
@@ -64,8 +76,10 @@ function recentJobs(server) {
         }
         return row;
       }));
+      if (page.next_cursor) list.append(button(tr("Показать ещё"), {class:'btn btn-sm'},
+        () => refresh(page.next_cursor)));
     } catch (error) {
-      list.textContent = words(error);
+      if (version === request) list.textContent = words(error);
     }
   }
   return group;
@@ -191,7 +205,7 @@ export function chooseDialogMcp(host, state, save) {
       s.instructions ? el('details', { class: 'chat-mcp-rules' }, el('summary', {}, tr("Правила сервера")),
         el('p', { class: 'small chat-mcp-instructions' }, s.instructions)) : null,
       tools.length ? el('details', { class: 'chat-mcp-tools' }, el('summary', {}, count), el('ul', {}, ...tools)) : null,
-      s.contracts?.jobs ? recentJobs(s) : null);
+      s.contracts?.jobs ? recentJobs(s, host) : null);
   }
 
   async function load(again = false) {

@@ -902,13 +902,22 @@ def present(session, section, result):
             files.append({"mime": mime, "base64": encoded})
     if not isinstance(data, dict):
         return {"text": first_text(result), "files": files}
+    metadata = {item.get("id"): item for item in data.get("artifacts", [])[:128]
+                if isinstance(item, dict) and isinstance(item.get("id"), str)} if isinstance(data.get("artifacts"), list) else {}
     for aid, mime, name in artifacts(data):
         mime = mime if mime in TICKET_MIME else "application/octet-stream"
         # имя файла — для скачивания (`.srt`, `.docx`, `.md` под своим именем): только последняя часть пути
         plain = name.replace("\\", "/").rsplit("/", 1)[-1][:80]
         files.append({"mime": mime, "name": name,
                       "url": f"/api/mcp-tools/{section}/files/{ticket(session, section, 'file', aid, mime, plain)}"})
+        item = metadata[aid]
+        if section == "jobs" and "expires_at" in item and isinstance(item.get("path"), str):
+            expires = item["expires_at"]
+            if expires is None or type(expires) in (int, float) and 0 <= expires < 4102444800:
+                files[-1].update(path=item["path"], expires_at=expires, artifact_id=aid)
     text = result_text(data)
+    if data.get("truncated"):
+        text = "Текст сокращён. Полный текст доступен в файле.\n" + text
     if not text and not files:
         text = json.dumps(data, ensure_ascii=False, indent=2)
     return {"text": clean_text(text), "files": files}

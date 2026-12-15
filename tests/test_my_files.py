@@ -323,3 +323,25 @@ def test_previews_are_safely_typed_and_remain_private(studio):
     assert studio.c.post(route, json={"path": "out/unsafe.svg", "preview": True}).status_code == 422
     signin(studio, "admin")
     assert studio.c.get(made["url"]).status_code == 404
+
+
+def test_retention_and_selected_zip_entries(studio):
+    uid, sid, server = member_with_files(studio)
+    user = access.studio_user(uid, sid)
+    root = f"/api/my-files/{sid}"
+    server.folder(user)["record.txt"] = b"abc"
+    server.metadata["record.txt"] = {"expires_at": 1800000000}
+    assert studio.c.post(root + "/list", json={}).json()["entries"][0]["expires_at"] == 1800000000
+    async def handle(request):
+        assert request.headers["x-studio-user"] == user
+        data = json.loads(request.content)
+        if request.url.path.endswith("/zip"):
+            assert data["exclude"] == ["out", "studio_uploads"]
+            return httpx.Response(200, json={"id": ZID, "size": 3})
+        assert data == {"path": "record.txt", "destination": "notes"}
+        return httpx.Response(200, json={"path": "notes/record (2).txt"})
+    studio.gw.on["/files/copy"] = studio.gw.on["/files/zip"] = handle
+    assert studio.c.post(root + "/zip", json={"exclude": ["out", "studio_uploads"]}).json()["size"] == 3
+    assert studio.c.post(root + "/zip", json={"exclude": ["other/dir"]}).status_code == 422
+    body = {"path": "record.txt", "destination": "notes"}
+    assert studio.c.post(root + "/copy", json=body).json()["path"] == "notes/record (2).txt"

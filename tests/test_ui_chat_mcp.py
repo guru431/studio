@@ -230,9 +230,14 @@ def test_recent_model_jobs_use_a_provider_neutral_label(browser, live, monkeypat
                     tools=("job_list", "job_result"))
 
     async def jobs(request):
+        first = "job_" + "a" * 32
+        if request.headers.get("x-studio-jobs-cursor") == first:
+            return httpx.Response(200, json={"jobs": [
+                {"id": first, "source": "models", "status": "completed", "tool": "text_translate"},
+                {"id": "job_" + "b" * 32, "source": "aitools", "status": "completed", "tool": "ocr_image"}]})
         return httpx.Response(200, json={"jobs": [
-            {"id": "job_" + "a" * 32, "source": "models", "status": "completed", "tool": "text_translate"},
-        ]})
+            {"id": first, "source": "models", "status": "running", "tool": "text_translate"},
+        ], "next_cursor": first})
 
     live.gw.on["/jobs"] = jobs
     login = f"mcp-jobs-{lang}"
@@ -246,7 +251,10 @@ def test_recent_model_jobs_use_a_provider_neutral_label(browser, live, monkeypat
     result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
         ("eval", "setup", setup), ("click", f"{history} summary"),
         ("wait", f"document.querySelector('{history} .mcp-history-entry')"),
-        ("eval", "job", f"document.querySelector('{history} .mcp-history-entry p').textContent.split(' · ')")],
+        ("eval", "job", f"document.querySelector('{history} .mcp-history-entry p').textContent.split(' · ')"),
+        ("click", f"{history} .mcp-history-list > button"),
+        ("wait", f"document.querySelectorAll('{history} .mcp-history-entry').length === 2"
+                 f" && document.querySelectorAll('{history} .mcp-history-entry button').length === 2")],
         timeout=10000, init=f"localStorage.setItem('studio-language', '{lang}')")
     assert not result.get("failed"), result
     assert result["values"]["job"][:2] == [label, "text_translate"]

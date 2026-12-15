@@ -278,16 +278,19 @@ JOB_STATES = {"queued", "running", "completed", "failed", "cancelled", "interrup
 
 
 @router.get("/servers/{sid}/jobs")
-async def jobs(sid: int, request: Request):
+async def jobs(sid: int, request: Request, cursor: str = ""):
+    if cursor and not JOB_ID.fullmatch(cursor):
+        raise HTTPException(422, "Неверный номер задания")
     session = _session(request, sid)
     try:
         if not access.tool_allowed(session.uid, sid, "job_list") or not (await server_features(session)).jobs:
             raise HTTPException(404, "Сервер не объявляет список заданий")
-        code, body = await call(session, "GET", "/jobs", timeout=10)
+        headers = {"X-Studio-Jobs-Cursor": cursor} if cursor else {}
+        code, body = await call(session, "GET", "/jobs", headers=headers, timeout=10, reply_max=1 << 20)
         if code != 200 or not isinstance(body, dict) or not isinstance(body.get("jobs"), list):
             raise HTTPException(503, "Задания сервера недоступны")
         found = []
-        for item in body["jobs"][:12]:
+        for item in body["jobs"]:
             if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not JOB_ID.fullmatch(item["id"]):
                 continue
             created = item.get("created_at")
@@ -296,6 +299,9 @@ async def jobs(sid: int, request: Request):
                           "status": state if state in JOB_STATES else "unknown",
                           "tool": _text(item.get("tool"), 64),
                           "created": created if type(created) in (int, float) and 0 <= created < 4102444800 else None})
+        next_cursor = body.get("next_cursor")
+        if isinstance(next_cursor, str) and JOB_ID.fullmatch(next_cursor):
+            return {"jobs": found, "next_cursor": next_cursor}
         return {"jobs": found}
     finally:
         await session.close()

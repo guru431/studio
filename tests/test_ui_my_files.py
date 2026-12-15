@@ -3,6 +3,8 @@
 import base64
 import json
 
+import httpx
+
 import pytest
 import media
 
@@ -69,6 +71,9 @@ def test_my_files_upload_folder_and_day_link_opens_in_a_clean_browser(browser, c
         ("wait", ITEM.format("отчёт.txt")),
         ("click", "#myfiles-mkdir"), ("type", "#myfiles-folder-name", "Папка"), ("click", "#myfiles-folder-create"),
         ("wait", ITEM.format("Папка")),
+        ("click", "#myfiles-zip"), ("wait", "document.querySelector('#myfiles-zip-preview[open]')"),
+        ("eval", "archiveEntries", "document.querySelectorAll('#myfiles-zip-preview input:checked').length"),
+        ("click", "#myfiles-zip-preview .dialog-close"),
         ("click", f"#myfiles-list .myfiles-item[data-name='отчёт.txt'] .myfiles-share"),
         ("wait", "document.querySelector('#myfiles-link-url')?.value.includes('/f#')"
                  " && document.querySelector('#myfiles-links .myfiles-link-item')"),
@@ -80,6 +85,7 @@ def test_my_files_upload_folder_and_day_link_opens_in_a_clean_browser(browser, c
     assert not r.get("failed"), r
     values = r["values"]
     assert values["title"] == "Мои файлы" and values["picked"] == 1 and values["railOrder"] and not values["overflow"]
+    assert values["archiveEntries"] == 2
     assert values["url"].startswith(live.url + "/f#")
     assert not problems(r), problems(r)
 
@@ -343,3 +349,24 @@ def test_avatar_menu_under_expired_partial_lock_does_not_force_the_lock_screen(b
         ("eval", "hash", "location.hash")])
     assert not r.get("failed"), r
     assert r["values"]["later"] is False and r["values"]["hash"] == "#/photo"
+
+
+def test_save_permanent_copy_from_temporary_item(browser, live, monkeypatch):
+    async def listing(request):
+        return httpx.Response(200, json={"entries": [{"name": "record.txt", "size": 6,
+                                                       "expires_at": 1800000000}], "zip_exclude": True})
+    async def copy_file(request):
+        assert json.loads(request.content) == {"path": "record.txt", "destination": "notes"}
+        return httpx.Response(200, json={"path": "notes/record (2).txt"})
+    monkeypatch.setitem(live.gw.on, "/files/list", listing)
+    monkeypatch.setitem(live.gw.on, "/files/copy", copy_file)
+    login = "files-copy"
+    live.add_user(login)
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
+        ("click", "#myfiles-open"), ("click", MCP_TAB),
+        ("wait", ITEM.format("record.txt") + "?.textContent.includes('Автоудаление')"),
+        ("click", "#myfiles-list .myfiles-item .session-actions button"),
+        ("type", "#mcp-save-copy input", "notes"), ("click", "#mcp-save-copy .btn-accent"),
+        ("wait", "document.querySelector('#mcp-save-copy')?.textContent.includes('notes/record (2).txt')"),
+        ("eval", "fits", "document.documentElement.scrollWidth <= innerWidth")], width=320, mobile=True)
+    assert not result.get("failed") and result["values"]["fits"], result

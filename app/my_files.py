@@ -103,6 +103,15 @@ class PathIn(BaseModel):
     path: str = Field(default="", max_length=PATH_MAX)
 
 
+class CopyIn(PathIn):
+    destination: str = Field(default="", max_length=PATH_MAX)
+    artifact_id: str | None = Field(default=None, pattern=r"^art_[a-f0-9]{32}$")
+
+
+class ZipIn(PathIn):
+    exclude: list[str] = Field(default_factory=list, max_length=ENTRIES_MAX)
+
+
 class TicketIn(PathIn):
     preview: bool = False
 
@@ -191,6 +200,7 @@ def _file_entry(entry, name):
               if folder and type(entry.get(key)) is int and entry[key] >= 0}
     return {"name": name, "dir": folder, "size": _size(entry.get("size")),
             "mtime": mtime if mtime is not None and mtime >= 0 else None,
+            **({"expires_at": file_timestamp(entry["expires_at"])} if "expires_at" in entry and not folder else {}),
             **({"created": created} if created is not None else {}), **counts}
 
 
@@ -204,7 +214,8 @@ def _listing(reply, path):
         entries.append(_file_entry(entry, name))
         if len(entries) >= ENTRIES_MAX:
             break
-    return {"path": path, "total_bytes": _size(reply.get("total_bytes")), "entries": entries}
+    return {"path": path, "total_bytes": _size(reply.get("total_bytes")), "entries": entries,
+            **({"zip_exclude": True} if reply.get("zip_exclude") is True else {})}
 
 
 async def _entry(session, path, *, timeout=mcp.TIMEOUT):
@@ -720,12 +731,25 @@ async def restore(sid: int, body: IdIn, request: Request):
     return {"path": reply.get("path") if isinstance(reply.get("path"), str) else ""}
 
 
+@router.post("/{sid}/copy")
+async def permanent_copy(sid: int, body: CopyIn, request: Request):
+    data = {"path": _path(body.path), "destination": _path(body.destination, root=True)}
+    if body.artifact_id:
+        data["artifact_id"] = body.artifact_id
+    async with _server(request, sid) as (session, _):
+        reply = await _post(session, "copy", data, timeout=ZIP_SEC)
+        return {"path": _path(reply.get("path"))}
+
+
 @router.post("/{sid}/zip")
-async def zip_files(sid: int, body: PathIn, request: Request):
+async def zip_files(sid: int, body: ZipIn, request: Request):
     """ZIP папки или файла на сервере → `{url, size}`: адрес скачивания по ticket (Range — докачка)."""
     path = _path(body.path, root=True)
     async with _server(request, sid) as (session, _):
-        reply = await _post(session, "zip", {"path": path}, timeout=ZIP_SEC)
+        if any(not _name(name) or name in (".", "..") for name in body.exclude):
+            raise mcp.refused("Неверное имя файла", "invalid", 422)
+        data = {"path": path, **({"exclude": body.exclude} if body.exclude else {})}
+        reply = await _post(session, "zip", data, timeout=ZIP_SEC)
         zid = reply.get("id")
         if not isinstance(zid, str) or not ID_RE.fullmatch(zid):
             raise mcp.refused("MCP не вернул архив")

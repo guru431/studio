@@ -10,6 +10,7 @@ import { dropFiles } from './chat-drop.js';
 import { showFilePreview } from './chat-preview.js';
 import { chooseProject, projectEditor, projectName, PROJECTS_API } from './chat-projects.js';
 import { icon } from './icons.js';
+import { copyButton, retention } from './mcp-file-actions.js';
 import { createProjectFolder, uploadFileTree, uploadProjectFile } from './project-file-uploads.js';
 import { sectionName } from './sections-meta.js';
 import { sizeText } from './settings.js';
@@ -575,7 +576,8 @@ export function mount(view, ctx) {
     const path = join(state.path, entry.name);
     const endpoint = `${base()}/ticket`;
     const actions = el('div', { class: 'session-actions' });
-    const facts = entry.dir ? folderFacts(entry) : [sizeText(entry.size)];
+    const facts = entry.dir ? folderFacts(entry) : [sizeText(entry.size), retention(entry)];
+    if (entry.expires_at) actions.append(copyButton(host, server().sid, {...entry, path}, load));
     if (entry.dir) {
       actions.append(button(tr("ZIP"), { class: 'btn btn-sm', 'aria-label': tr("ZIP: {0}", entry.name) }, () => zip(path)));
     } else {
@@ -753,9 +755,38 @@ export function mount(view, ctx) {
   }
 
   async function zip(path) {
+    const target = base();
+    await act(async () => {
+      const { entries, zip_exclude } = await api('POST', target + '/list', { path }, { signal });
+      if (target !== base() || signal.aborted) return;
+      const total = el('p', {role:'status'});
+      const download = button(tr("Скачать ZIP"), {class:'btn btn-accent'});
+      const items = entries.map(entry => {
+        const input = el('input', {type:'checkbox', checked:true, disabled:!zip_exclude || null});
+        const label = el('label', {class:'check'}, input,
+          el('span', {}, entry.name + (entry.dir ? '/' : '') + ' · ' + sizeText(entry.size)));
+        return {entry, input, label};
+      });
+      const update = () => {
+        const chosen = items.filter(item => item.input.checked);
+        total.textContent = tr("Данные в архиве · {0}", sizeText(chosen.reduce((sum, item) => sum + item.entry.size, 0)));
+        download.disabled = items.length > 0 && !chosen.length;
+      };
+      for (const {input} of items) input.addEventListener('change', update);
+      update();
+      const dialog = openDialog(host, {id:'myfiles-zip-preview', title:tr("Состав ZIP"),
+        body:[total, el('div', {class:'stack'}, ...items.map(item => item.label))], actions:[download]});
+      download.addEventListener('click', () => {
+        dialog.close();
+        pack(target, path, items.filter(item => !item.input.checked).map(item => item.entry.name));
+      });
+    });
+  }
+
+  async function pack(target, path, exclude) {
     await act(async () => {
       say(tr("Собираю ZIP…"));
-      const made = await api('POST', `${base()}/zip`, { path }, { signal });
+      const made = await api('POST', target + '/zip', { path, exclude }, { signal });
       fetchFile(made.url, `${path.split('/').pop() || 'files'}.zip`);
       say(tr("ZIP готов: {0}", sizeText(made.size)), 'ok');
     });
