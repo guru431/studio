@@ -65,6 +65,7 @@ def test_hello_deepseek_catalog_parsed_and_bad_rejected(studio):
         bridge.parse_hello({**machine.hello, "deepseek_usage": "yes"})
 
 
+@pytest.mark.integration  # Полная миграция от схемы 63 занимает больше секунды под xdist.
 def test_step_64_widens_engine_check_and_keeps_origin():
     with closing(db.connect(":memory:")) as conn:
         install_schema(conn, 63)

@@ -459,7 +459,13 @@ def export_summary(user_id: int, selected: tuple[str, ...]) -> dict:
     trashed = sum(value["count"] for value in trash.storage(user_id, set(SECTIONS))["trash"].values())
     protected = state.DB.execute("SELECT count(*) FROM chats WHERE user_id = ? AND deleted IS NULL AND protected_used = 1",
                                  (user_id,)).fetchone()[0]
-    return {"counts": counts, "selected": list(selected), "trash": trashed, "protected_chats": protected}
+    tree = {"projects": 0, "folders": 0, "files": 0}
+    for project in _chat_projects(user_id, {r[0]: True for r in state.DB.execute(
+            "SELECT media_id FROM chat_project_files WHERE user_id=? AND media_id IS NOT NULL", (user_id,))}):
+        tree["projects"] += 1
+        for item in project["files"]:
+            tree["files" if item["file"] else "folders"] += 1
+    return {"counts": counts, "selected": list(selected), "trash": trashed, "protected_chats": protected, "tree": tree}
 
 
 # ---- запись: JSON и суммы — в потоке ------------------------------------------------

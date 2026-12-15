@@ -73,7 +73,9 @@ def test_chat_mcp_sends_photo_and_document_from_the_regular_composer(browser, li
          " && document.querySelector('#chat-attachment-note')?.hidden && !document.querySelector('#attach')?.disabled"),
         put_files("#attach", [("picture.png", PNG_REAL)]),
         put_files("#attach", [("context.txt", b"Text from the attached document.")], "text/plain"),
-        ("wait", "document.querySelectorAll('#composer .att-name').length === 2"),
+        ("wait", "document.querySelectorAll('#composer .att-chip').length === 2"
+                 " && document.querySelector('#composer .att-chip img')"
+                 " && document.querySelector('#composer .att-name')?.textContent === 'context.txt'"),
         ("type", "#chat-input", "Review the attachments"), ("press", "Enter"),
         ("wait", "document.querySelector('.chat-history')?.textContent.includes('Reply from MCP')"),
     ], width=320, mobile=True)

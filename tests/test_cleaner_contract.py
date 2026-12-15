@@ -241,6 +241,10 @@ def test_real_cleaner_client_key_turn_tools_web_sent_and_delete(studio, cleaner_
 
     # MCP: заглушка вызывает инструмент, чьё имя есть в вопросе, с текстом вопроса в аргументе
     cid_chat = new_chat(studio, connection_id=cid, model="stub-model")
+    path = f"/api/chats/{cid_chat}"
+    assert sid not in studio.c.get(path).json()["chat"]["mcp_ids"]
+    assert studio.c.patch(path, json={"mcp_ids": [sid]}).status_code == 200
+    assert sid in studio.c.get(path).json()["chat"]["mcp_ids"]
     assert sse(turn(studio, cid_chat, f"{tool}: почта {CANARY}"))[-1] == ("done", {"status": "done"})
     assert calls == [{"q": f"{tool}: почта {CANARY}"}]                      # инструмент — оригинал
     answer = messages(studio, cid_chat)[-1]

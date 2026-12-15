@@ -142,8 +142,9 @@ function groupFor(name) {
 const normalize = text => text.toLowerCase().replaceAll('ё', 'е');
 
 /** A shortcut prepares an explicit operation. Only the form's submit button starts work. */
-export function quickActions({ run, file = '', restricted = false }) {
+export function quickActions({ run, unavailable, file = '', restricted = false }) {
   const search = el('input', { type: 'search', class: 'input', placeholder: tr("Что сделать?"), 'aria-label': tr("Что сделать?") });
+  const ready = el('input', { type: 'checkbox' });
   const all = el('option', { value: '' });
   const group = el('select', { class: 'input', 'aria-label': tr("Группа действий") }, all);
   const groups = GROUPS.map(([key, label, actions]) => {
@@ -154,10 +155,12 @@ export function quickActions({ run, file = '', restricted = false }) {
       const terms = normalize([title, label, keywords, id, toolTitles.get(start), toolTitles.get(alternative)].join(' '));
       const node = button(el('span', { class: 'chat-quick-label' }, title),
         { class: 'chip chat-quick-action', 'data-quick-action': id, title }, () => run(action));
-      return { node, action, terms };
+      const note = el('a', { class: 'small', hidden: true });
+      const tile = el('div', { class: 'quick-tile' }, node, note);
+      return { node, action, terms, tile, note };
     });
     const section = el('section', { class: 'chat-quick-group' },
-      el('h3', {}, label), el('div', { class: 'chat-quick-grid' }, ...controls.map(c => c.node)));
+      el('h3', {}, label), el('div', { class: 'chat-quick-grid' }, ...controls.map(c => c.tile)));
     return { key, option, section, controls };
   });
   const none = el('p', { class: 'muted small', hidden: true, role: 'status' }, tr("Действий не найдено"));
@@ -166,11 +169,19 @@ export function quickActions({ run, file = '', restricted = false }) {
     let count = 0, matches = 0;
     for (const { option, controls } of groups) {
       let enabled = 0;
-      for (const { node, action, terms } of controls) {
+      for (const { node, action, terms, tile, note } of controls) {
         const allowed = action.start ? toolAllowed(action.start, restricted)
           : !restricted || (!action.prompt && !['computer', 'share'].includes(action.id));
-        if (allowed) enabled++;
-        node.hidden = !allowed || !words.every(word => terms.includes(word));
+        const needed = unavailable(action);
+        note.hidden = !needed;
+        if (needed) {
+          note.href = '#/settings/' + needed.section;
+          note.textContent = needed.reason;
+          node.title = action.title + ' · ' + needed.reason;
+        } else node.title = action.title;
+        const show = allowed && (!ready.checked || !needed);
+        if (show) enabled++;
+        tile.hidden = node.hidden = !show || !words.every(word => terms.includes(word));
       }
       count += enabled;
       option.hidden = !enabled;
@@ -183,12 +194,12 @@ export function quickActions({ run, file = '', restricted = false }) {
     all.textContent = tr("Все действия ({0})", count);
     none.hidden = matches > 0;
   }
+  ready.onchange = filter;
   search.oninput = () => { group.value = ''; filter(); };
   group.onchange = () => { search.value = ''; filter(); };
   const root = el('div', { class: 'chat-quick', role: 'group', 'aria-label': tr("Быстрые действия") },
-    el('div', { class: 'row quick-filter' }, search, group), none, ...groups.map(g => g.section));
+    el('div', { class: 'row quick-filter' }, search, group, el('label', { class: 'check' }, ready, tr("Доступно сейчас"))), none, ...groups.map(g => g.section));
   root.setRestricted = value => {
-    if (value === restricted) return;
     restricted = value;
     filter();
   };

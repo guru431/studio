@@ -117,7 +117,40 @@ function build(view, ctx) {
       paintView();
     },
     fail(err) { error.textContent = words(err); } });
-  const { select, refresh } = docs;
+  const { refresh } = docs;
+  const dirty = () => editing && (editing.saving || editing.draft !== editing.original);
+  const select = (id, linked) => {
+    if (dirty() && id !== editing.id) return leave(() => docs.select(id, linked));
+    return docs.select(id, linked);
+  };
+  function leave(go) {
+    if (root.querySelector('#ocr-unsaved[open]')) return;
+    const keep = el('button', { type: 'button', class: 'btn btn-accent', id: 'ocr-unsaved-save' }, tr("Сохранить"));
+    const drop = el('button', { type: 'button', class: 'btn btn-danger' }, tr("Не сохранять"));
+    const dialog = openDialog(root, { id: 'ocr-unsaved', title: tr("Изменения не сохранены"),
+      actions: [drop, keep], cancelText: tr("Остаться") });
+    keep.onclick = async () => {
+      keep.disabled = drop.disabled = true;
+      if (editing?.saving) await editing.saving;
+      if (editing) await savePage(keep);
+      if (!dialog.open) return;
+      dialog.close();
+      if (!editing) go();
+    };
+    drop.onclick = () => { editing = null; dialog.close(); paintView(); go(); };
+  }
+  function savePage(button) {
+    const entry = editing;
+    entry.saving = pageEdit(docs.current, entry.n, 'PATCH', { text: entry.draft }, button)
+      .finally(() => { entry.saving = null; });
+    return entry.saving;
+  }
+  function preventLoss(event) {
+    if (!dirty()) return;
+    event.detail?.add('ocr', tr("Изменения не сохранены"));
+    event.preventDefault();
+  }
+  document.addEventListener('studio-before-auto-refresh', preventLoss);
 
   const input = el('input', { type: 'file', id: 'ocr-file', class: 'sr', accept: ACCEPT, multiple: true });
   const add = el('div', { id: 'ocr-add', hidden: true }, input);
@@ -413,7 +446,14 @@ function build(view, ctx) {
     error.textContent = '';
     try {
       const got = await api(method, `/api/ocr/${item.id}/pages/${n}${method === 'DELETE' ? '/edit' : ''}`, body);
-      if (editing && editing.id === item.id && editing.n === n) editing = null;
+      if (editing?.id === item.id && editing.n === n && method === 'PATCH') {
+        if (editing.draft === body.text) editing = null;
+        else {
+          editing.original = body.text;
+          button.disabled = false;
+          error.textContent = tr("Остались несохранённые изменения");
+        }
+      }
       if (docs.current && docs.current.id === got.id) docs.current = got;
       paintView();
     } catch (err) {
@@ -439,7 +479,7 @@ function build(view, ctx) {
     area.addEventListener('input', () => { editing.draft = area.value; });
     const save = el('button', { type: 'button', class: 'btn btn-sm btn-accent', id: 'ocr-edit-save' }, tr("Сохранить"));
     const cancel = el('button', { type: 'button', class: 'btn btn-sm', id: 'ocr-edit-cancel' }, tr("Отмена"));
-    save.addEventListener('click', () => pageEdit(item, page.n, 'PATCH', { text: area.value }, save));
+    save.addEventListener('click', () => savePage(save));
     cancel.addEventListener('click', () => {
       editing = null;
       paintView();
@@ -454,6 +494,7 @@ function build(view, ctx) {
       // узел кнопок переживает сохранение правки — текст берётся из документа на момент нажатия
       const now = docs.current.pages.find((p) => p.n === page.n);
       editing = { id: item.id, n: page.n, draft: (now || page).text || '' };
+      editing.original = editing.draft;
       paintView();
       body.querySelector('#ocr-edit-text')?.focus();
     });
@@ -684,7 +725,7 @@ function build(view, ctx) {
   }
 
   /** PDF длиннее предела: «страницы 1–50 из 187» с правкой диапазона, затем тот же файл заново с ним. */
-  function rangeDialog(files, total, max, settings) {
+  function rangeDialog(files, total, max, settings, received) {
     const number = (id, value) => el('input', { type: 'number', class: 'input', id, min: '1', max: String(total),
       step: '1', inputmode: 'numeric', value: String(value) });
     const first = number('ocr-range-first', 1);
@@ -706,14 +747,17 @@ function build(view, ctx) {
     first.addEventListener('input', paint);
     last.addEventListener('input', paint);
     paint();
+    let confirmed = false;
+    dialog.addEventListener('close', () => { if (!confirmed) received?.(false); });
     go.addEventListener('click', () => {
       const [a, b] = range();
+      confirmed = true;
       dialog.close();
-      send(files, { first: a, last: b }, settings);
+      send(files, { first: a, last: b }, settings, received);
     });
   }
 
-  async function send(chosen, range = null, settings = null) {
+  async function send(chosen, range = null, settings = null, received = null) {
     if (chosen.length > FILES_MAX) {
       error.textContent = tr("Больше {0} файлов за раз", FILES_MAX);
       return;
@@ -767,6 +811,7 @@ function build(view, ctx) {
         // не JSON — ниже словами по коду
       }
       if (xhr.status === 202 && answer) {
+        received?.(true);
         kick();
         picked = true;
         await docs.load();
@@ -777,20 +822,23 @@ function build(view, ctx) {
       const detail = answer && answer.detail;
       if (xhr.status === 423 && detail && detail.code === 'screen_locked' && hooks.locked) {
         await hooks.locked();          // студия заперта (lock.js): те же файлы — после отпирания
-        send(files, range, settings);
+        if (!await send(files, range, settings, received)) received?.(false);
         return;
       }
       if (xhr.status === 422 && detail && detail.code === 'pages' && detail.pages && !range) {
-        rangeDialog(files, detail.pages, detail.max, settings);      // PDF длиннее предела — выбрать страницы
+        rangeDialog(files, detail.pages, detail.max, settings, received);      // PDF длиннее предела — выбрать страницы
         return;
       }
+      received?.(false);
       error.textContent = words((detail && detail.message) || (xhr.status ? tr("Ошибка сервера ({0})", xhr.status) : tr("Нет связи с сервером")));
     });
     xhr.send(form);
     return true;
   }
 
-  input.acceptSharedFiles = files => !input.disabled && send(files);
+  input.acceptSharedFiles = files => !input.disabled && new Promise((resolve, reject) => {
+    send(files, null, null, resolve).then(started => { if (!started) resolve(false); }, reject);
+  });
   input.addEventListener('change', () => {
     const files = [...input.files];
     input.value = '';
@@ -833,7 +881,9 @@ function build(view, ctx) {
   return {
     follow,
     shortcut,
+    dirty, leave, home: location.hash, entry: history.state?.entry,
     destroy() {
+      document.removeEventListener('studio-before-auto-refresh', preventLoss);
       pdfTools.destroy();
       mcp.destroy();
       clearRead(readBox);
@@ -851,6 +901,16 @@ export function update(ctx) {
   const wanted = ctx.query && ctx.query.get('id');
   screen?.shortcut(ctx.query.get('action'), ctx.query.get('pdf'));
   if (screen && wanted) screen.follow(wanted);
+}
+
+export function hold() {
+  if (!screen?.dirty() || location.hash === screen.home) return false;
+  const target = location.hash;
+  const back = !!history.state?.entry;
+  if (back) history.pushState({ entry: screen.entry }, '', screen.home);
+  else history.replaceState({ entry: screen.entry }, '', screen.home);
+  screen.leave(() => back ? history.back() : location.replace(target));
+  return true;
 }
 
 export function unmount() {

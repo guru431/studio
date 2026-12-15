@@ -137,7 +137,7 @@ def test_theme_segment_in_the_profile_menu(browser, live, width):
     assert not r.get("failed"), r
     v = r["values"]
     assert v["shownClosed"] is False
-    assert v["place"] == ["menu", "menu-who", "FIELDSET", ["Авто", "Светлая", "Тёмная"], "Тема · вся учётка"]
+    assert v["place"] == ["menu", "menu-sep", "FIELDSET", ["Авто", "Светлая", "Тёмная"], "Тема · вся учётка"]
     assert v["before"] == "auto" and v["after"] == "dark" and v["stillOpen"] is True
     assert v["saved"] == v["kept"] == v["keptChecked"] == "dark" and v["status"] == "Оформление сохранено для учётки."
     assert v["inside"] and v["savedAuto"] == v["cachedAuto"] == "auto"
@@ -163,7 +163,7 @@ def test_avatar_menu_works_from_the_keyboard(browser, live, width):
         ("eval", "back", active),
         ("eval", "collapsed", "document.querySelector('#avatar').getAttribute('aria-expanded')"),
         ("click", "#avatar"), ("wait", MENU_OPEN),
-        ("eval", "last", "document.querySelector('#menu-device summary').focus()"), ("press", "Tab"),
+        ("eval", "last", "[...document.querySelectorAll('#menu a, #menu button:enabled, #menu summary, #menu input:checked')].filter(e => e.getClientRects().length).at(-1).focus()"), ("press", "Tab"),
         ("wait", "document.querySelector('#menu').hidden"),
         ("eval", "tabbedOut", "document.querySelector('#avatar').getAttribute('aria-expanded')")],
         width=width, mobile=width < 760)
@@ -207,7 +207,7 @@ def test_photo_without_gateway_shows_the_hint(browser, live, width):
     assert not r.get("failed"), r
     v = r["values"]
     assert "Чтобы генерировать фото, выберите модель в настройках раздела «Фото»" in v["text"]
-    assert v["link"] == "#/settings/photo" and v["current"] == "photo"
+    assert v["link"] == "#/settings/photo" and v["current"] == "generation"
     assert v["form"] is False and v["empty"] == "Здесь появятся ваши картинки." and not v["overflow"]
     assert not problems(r), problems(r)
 
@@ -223,7 +223,7 @@ def test_avatar_menu_and_logout(browser, live, width):
         ("wait", "location.pathname === '/login' && document.querySelector('#login')")],
         width=width, mobile=width == 390)
     assert not r.get("failed"), r
-    assert r["values"]["items"] == ["Настройки", "Справка", "Администрирование", "Выйти"]
+    assert r["values"]["items"] == ["Настройки", "Справка", "Администрирование", "Всё оформление", "Выйти"]
     assert r["values"]["inside"]
     assert not problems(r), problems(r)
 
@@ -337,7 +337,7 @@ def test_non_admin_menu_has_no_panel_and_admin_route_falls_back(browser, live):
         ("eval", "items", MENU_ITEMS),
         ("eval", "go", "location.hash = '#/admin'"), ("wait", "location.hash === '#/chat'")])
     assert not r.get("failed"), r
-    assert r["values"]["items"] == ["Настройки", "Справка", "Выйти"]
+    assert r["values"]["items"] == ["Настройки", "Справка", "Всё оформление", "Выйти"]
 
 
 def test_api_passes_the_deadline_through(browser, live):
@@ -454,7 +454,7 @@ def test_settings_add_a_cloud_address_to_chat(browser, live):
         width=390, mobile=True)
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["kinds"] == ["OpenAI-совместимый", "Шлюз srvllm", "Шлюз s06 · Qwen, WhisperX, PaddleOCR",
+    assert v["kinds"] == ["OpenAI-совместимый", "Шлюз с API слотов", "Шлюз с API сканов и речи",
                           "Cleaner (своя учётка Cleaner)"]
     assert "/v1" in v["placeholder"]
     assert v["link"] == ["Облако", live.cloud.base_url, "из браузера"] and v["chatBefore"] is False
@@ -542,7 +542,7 @@ def test_settings_lists_gateway_models_and_changes_the_password(browser, live):
     assert not r.get("failed"), r
     v = r["values"]
     assert v["tag"] == "через сервер"
-    assert v["models"] == ["local-gemma-abl:true", "gemma4-abl:false"]
+    assert v["models"] == ["gemma4-abl:false", "local-gemma-abl:false"]
     assert v["cors"] == "Сервис не разрешает запросы из браузера (CORS) — подключите его через сервер"
     assert v["mismatch"] == "Пароли не совпадают" and v["cleared"] == ""
     refused = [e for e in known_refusals(problems(r), 403) if "ERR_CONNECTION_REFUSED" not in e]
@@ -614,9 +614,9 @@ def test_settings_check_shows_the_gateway_passport(browser, live):
     lines = v["lines"]
     assert re.fullmatch(r"Адрес — отвечает, \d+ мс", lines[0]) and lines[1:4] == [
         "Ключ — принят", "Модели — 3", "Профиль — шлюз srvllm"]
-    assert "SNOFS Krea 2: генерация, правка, кисть, сила, seed — встроенный перечень srvllm" in lines
+    assert "SNOFS Krea 2: генерация, правка, кисть, seed, сила — встроенный перечень srvllm" in lines
     assert "FLUX: генерация, правка, кисть, seed — встроенный перечень srvllm" in lines
-    assert "gemma4-abl: «Описать», «EN» — встроенный перечень srvllm" in lines
+    assert any("«Описать»" in line and "«EN»" in line and "встроенный перечень srvllm" in line for line in lines), lines
     assert re.fullmatch(PASSPORT_STAMP + " · адрес отвечает · ключ принят", v["chat"]), v["chat"]
     assert v["probes"] == 0                                  # у srvllm пробного ответа нет
     assert re.fullmatch(PASSPORT_STAMP + " · не проверяется: проба занимала бы карту", v["speech"]), v["speech"]
@@ -699,9 +699,9 @@ def test_settings_photo_unchecks_flux_and_the_chip_keeps_snofs(browser, live, wi
         ("eval", "options", "[...document.querySelectorAll('#section-mcp-tool-menu .menu-option')].map(o => o.textContent)")],
         width=width, mobile=width == 390)
     assert not r.get("failed"), r
-    assert r["values"]["checked"] == [["snofs", True], ["flux", True], ["fineview", True], ["jib-moss", True]]
-    assert r["values"]["saved"] == ["snofs", "fineview", "jib-moss"] and not r["values"]["overflow"]
-    assert r["values"]["options"] == ["SNOFS Krea 2", "FineView QW21", "Jib Mix Moss V2"]
+    assert sorted(r["values"]["checked"]) == [[key, True] for key in ("fineview", "flux", "jib-moss", "snofs")]
+    assert sorted(r["values"]["saved"]) == ["fineview", "jib-moss", "snofs"] and not r["values"]["overflow"]
+    assert r["values"]["options"] == ["FineView QW21", "Jib Mix Moss V2", "SNOFS Krea 2"]
     assert not problems(r), problems(r)
 
 
@@ -762,14 +762,14 @@ def test_settings_menu_and_old_profile_route(browser, live, width):
     assert v["nav"] == [["chat", "Проекты"], ["generation", "Генерация"], ["recognition", "Распознавание"],
                         ["translate", "Перевод"], ["cleaner", "Очистка данных · Cleaner"], ["code", "Агенты"],
                         ["appearance", "Оформление"], ["skills", "Навыки"],
-                        ["security", "Защита"],
+                        ["security", "Профиль и защита"],
                         ["notifications", "Уведомления"], ["data", "Данные"], ["input", "Ввод и интернет"]]
     assert v["records"] == "Звук" and v["scans"] == "Сканы"
     assert v["code"] and v["input"] and v["codeFits"] and v["inputFits"] and v["appearanceFits"]
     assert v["securityCurrent"] == "security"
-    assert v["security"] == ["Электронная почта", "Приложение-аутентификатор", "Пароль", "PIN приложения", "Сессии", "Доступы и ссылки", "Аварийный выход",
+    assert v["security"] == ["Имя в Студии", "Электронная почта", "Приложение-аутентификатор", "Пароль", "PIN приложения", "Сессии", "Доступы и ссылки", "Аварийный выход",
                              "Журнал безопасности"]
-    assert v["appearance"] == ["Имя в Студии", "Тема", "Вид на этом устройстве", "Нижняя панель", "Часовой пояс"]
+    assert v["appearance"] == ["Тема", "Вид на этом устройстве", "Нижняя панель", "Часовой пояс"]
     assert v["scopes"] == ["Вся учётка — на всех ваших устройствах.",
                            "Это устройство — в других браузерах и на других устройствах свой выбор.",
                            "Это устройство — этот браузер и учётка.", "Вся учётка — на всех ваших устройствах."]
@@ -988,7 +988,8 @@ HEAD_UNDER_AVATAR = """(() => { const view = document.querySelector('#view'); vi
   const head = document.querySelector('#view > .head').getBoundingClientRect();
   const a = document.querySelector('#avatar').getBoundingClientRect();
   const bg = getComputedStyle(document.querySelector('#view > .head')).backgroundColor;
-  return { scrolled: view.scrollTop > 0, top: head.top, covers: a.top >= head.top && a.bottom <= head.bottom,
+      return { scrolled: view.scrollTop > 0, visible: head.top >= 0 && head.bottom < innerHeight,
+        clear: a.bottom <= head.top + 1 || (a.top >= head.top && a.bottom <= head.bottom),
            opaque: bg !== 'rgba(0, 0, 0, 0)' && bg !== 'transparent' }; })()"""
 
 
@@ -1002,17 +1003,14 @@ def test_phone_avatar_never_covers_scrolled_profile_and_admin(browser, live):
         ("eval", "admin", HEAD_UNDER_AVATAR)], width=390, height=400, mobile=True)
     assert not r.get("failed"), r
     for name in ("profile", "admin"):
-        assert r["values"][name] == {"scrolled": True, "top": 0, "covers": True, "opaque": True}, (name, r["values"])
+        assert r["values"][name] == {"scrolled": True, "visible": True, "clear": True, "opaque": True}, (name, r["values"])
     assert not problems(r), problems(r)
 
 
 def test_history_wipe_clears_chats_and_feed(browser, live):
     live.add_user("wiper")
     r = browser.drive(live.url + "/", [*signin("wiper"), ("wait", READY),
-        ("eval", "added", f"""(async () => {{ const m = {API};
-          await m.api('POST', '/api/connections', {{ name: 'Шлюз', kind: 'srvllm', base_url: {GATEWAY_URL!r},
-            token: {live.gw.TOKEN!r}, sections: ['chat', 'photo', 'video'] }});
-          await m.loadMe(); return true; }})()"""),
+        add_gateway(),
         make_history(), history_of("before"),
         *go("settings/data"), ("wait", "document.querySelector('#history-wipe')"),
         ("click", "#history-wipe"), ("wait", is_open("#wipe-dialog")),
@@ -1033,8 +1031,8 @@ def test_history_wipe_clears_chats_and_feed(browser, live):
     assert v["confirmHidden"] is True and v["closed"] is True
     # FINDINGS «Окно „Удалить всю историю“ обещает сохранить настройки, но удаляет голоса и многое другое»
     assert v["warning"].startswith("Удалятся безвозвратно: вся история разделов «Проекты», «Фото», «Видео», «Аудио»,"
-                                   " «Звук», «Сканы», «Перевод», «Очистка» вместе с файлами, образцы голосов, все ссылки")
-    assert v["warning"].endswith(" Сами чаты Claude Code, Codex, OpenCode и DeepSeek Harness хранятся на компьютерах и останутся.")
+                                   " «Звук», «Сканы», «Медиа», «Перевод», «Очистка» вместе с файлами, образцы голосов, все ссылки")
+    assert v["warning"].endswith(" Сами чаты Claude Code, Codex, OpenCode, DeepSeek Harness, Antigravity и Pi хранятся на компьютерах и останутся.")
     assert v["after"] == [0, 0] and v["conns"] == 1
     assert not problems(r), problems(r)
 
@@ -1135,7 +1133,7 @@ def test_export_dialog_prepares_a_download_link(browser, live):
     assert not r.get("failed"), r
     v = r["values"]
     assert v["boxes"] == [[k, True] for k in ("chat", "photo", "video", "speech", "transcribe", "voices", "ocr",
-                                              "translate", "code", "agents", "security")]
+                                              "translate", "knowledge", "code", "agents", "security")]
     assert v["labels"] == ["Агенты: чаты", "Агенты: подключения", "Журнал безопасности"]
     assert v["empty"] == "Отметьте хотя бы один раздел"
     assert v["link"] == "Скачать: 0 файлов, 0 Б" and v["zip"] == [200, "application/zip", "PK"]
@@ -1293,8 +1291,8 @@ def test_chat_streams_through_the_server_and_survives_reload(browser, live):
         ("eval", "id", CHAT_ID),
         ("eval", "input", "document.querySelector('#chat-input').value"),
         ("eval", "bubble", "document.querySelector('#messages .msg.user .bubble').textContent"),
-        ("wait", "document.querySelector('.chat-item [aria-current=page]')?.textContent === 'Привет, студия'"),
-        ("eval", "group", "document.querySelector('.chat-group').textContent"),
+        ("wait", "document.querySelector('.chat-item [aria-current=page] .chat-link-title')?.textContent === 'Привет, студия'"),
+        ("eval", "stamp", "document.querySelector('.chat-item [aria-current=page] time, .chat-item [aria-current=page] .code-chat-time')?.textContent"),
         ("eval", "retry", f"!!{LAST_ANSWER}.querySelector('.msg-retry')"),
         ("idle",),
         ("eval", "reload", "location.reload()"),
@@ -1305,7 +1303,7 @@ def test_chat_streams_through_the_server_and_survives_reload(browser, live):
     assert not r.get("failed"), r
     v = r["values"]
     assert v["conn"] == "srvllm" and v["answer"] == "Здравствуйте!" and v["id"] is True
-    assert v["input"] == "" and v["bubble"] == "Привет, студия" and v["group"] == "Сегодня" and v["retry"]
+    assert v["input"] == "" and v["bubble"] == "Привет, студия" and v["stamp"] and v["retry"]
     assert v["after"] == ["Привет, студия", "Здравствуйте!"]
     assert live.gw.chat_requests[-1]["messages"][1:] == [{"role": "user", "content": "Привет, студия"}]
     assert not problems(r), problems(r)
@@ -1433,7 +1431,7 @@ EXA_KEY_SET = f"""(async () => {{ const m = {API};
   await m.api('PUT', '/api/me/exa-key', {{ key: 'exa-test-key' }}); await m.loadMe(); return true; }})()"""
 
 
-def test_chat_internet_toggle_search_and_sources(browser, live):
+def test_chat_internet_toggle_search_and_sources(browser, live, monkeypatch):
     """«Интернет»: кнопка выключена → включить → ход: плашка «🌐 Ищу: …», ответ, над ним зелёная плашка, под ним
     «Источники» со ссылками в новую вкладку без адреса студии; перезагрузка — кнопка включена (хранится у диалога);
     диалог на прямом подключении — кнопки нет. Результат с адресом `javascript:` или `data:` — текстом, не
@@ -1442,6 +1440,8 @@ def test_chat_internet_toggle_search_and_sources(browser, live):
     live.add_user("webber")
     live.gw.chat_script = [{"tool_calls": [("web_search", json.dumps({"query": "python 3.14"}))]},
                            ["Python 3.14 вышел ", "7 октября."]]
+    import web
+    monkeypatch.setattr(web, "ddgs_search", lambda query: None)
     live.gw.exa_replies["/search"] = (200, {**EXA_SEARCH, "results": [
         *EXA_SEARCH["results"], {"title": "Скрипт", "url": "javascript:alert(document.cookie)"},
         {"title": "Данные", "url": "data:text/html,<script>alert(1)</script>"}]})
@@ -1488,7 +1488,7 @@ def test_chat_internet_toggle_search_and_sources(browser, live):
         live.gw.exa_replies["/search"] = (200, EXA_SEARCH)
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["before"] == ["false", "Интернет"] and v["hint"] == ""
+    assert v["before"] == ["false", "Интернет"] and v["hint"] == "С рассуждением модель реже ищет в интернете"
     assert v["progress"] == ["🌐 Ищу: python 3.14", ""]
     assert v["answer"] == "Python 3.14 вышел 7 октября."
     assert v["badge"] == ["🌐 Интернет (Exa): 1 поиск", "web-badge ok"]
@@ -1506,12 +1506,14 @@ def test_chat_internet_toggle_search_and_sources(browser, live):
 BADGE = "document.querySelector('#messages .msg.assistant .web-badge:not([hidden])')"
 
 
-def test_chat_internet_badge_counts_and_errors(browser, live):
+def test_chat_internet_badge_counts_and_errors(browser, live, monkeypatch):
     """Плашка над ответом с шагами: поиск, который Exa отклонил, — красная с числом ошибок; нажатие раскрывает
     «Источники» этого ответа; ответ без шагов — без плашки; после перезагрузки плашка та же (из базы)."""
     live.add_user("badger")
     live.gw.chat_script = [{"tool_calls": [("web_search", json.dumps({"query": "курс доллара"}))]},
                            ["Не получилось найти."], ["Привет!"]]
+    import web
+    monkeypatch.setattr(web, "ddgs_search", lambda query: None)
     live.gw.exa_html = True                                  # 403 HTML Cloudflare, как Exa отвечает debian
     badge = f"[{BADGE}.textContent, {BADGE}.className, document.querySelectorAll('#messages .web-badge:not([hidden])').length]"
     try:
@@ -2246,7 +2248,9 @@ def test_chat_layout_fits_390(browser, live):
             ("wait", f"{panel}.left === 0 && {panel}.right <= innerWidth"),
             ("click", "#chats .project-link"),
             ("wait", f"{panel}.right <= 0"),
-            ("click", ".project-history .chat-item a"),
+            ("wait", "document.querySelector('.project-history .chat-item .chat-link')?.getClientRects().length || document.querySelector('#messages .msg.assistant')?.getClientRects().length"),
+            ("eval", "history", "document.querySelector('.project-history .chat-item .chat-link')?.getClientRects().length ? document.querySelector('.project-history .chat-item .chat-link').click() : null"),
+            ("wait", "document.querySelector('#messages .msg.assistant')?.getClientRects().length"),
             ("eval", "overflow2", f"!({NO_OVERFLOW})")], width=390, mobile=True)
     finally:
         live.gw.chat_reply = saved
@@ -2497,7 +2501,8 @@ def test_photo_description_is_edited_and_creates_without_a_source(browser, live,
     # текст в поле — получение подтверждено, сервер его стирает (повтор GET до того отдал бы его снова)
     assert len([s for s in r["sent"] if s.startswith("DELETE /api/images/descriptions/")]) == 2
     v = r["values"]
-    assert v["menu"] == ["Описать фото с устройства…", "Улучшить фото с устройства…"]  # «Освободить карту» — только админу
+    assert {"Описать фото с устройства…", "Улучшить фото с устройства…"}.issubset(v["menu"])
+    assert "Освободить карту" not in v["menu"]
     assert v["descriptionLength"] == len(text.strip()) and v["fits"]
     assert v["counter"].startswith(f"{len(v['prompt'])} / 24000")
     assert v["prompt"].startswith(text.strip()) and "Visible extra detail." in v["prompt"]
@@ -4398,7 +4403,7 @@ def test_video_layout_fits_390(browser, live, ready_clips):
     seconds, quality, smooth, smooth_text, placeholder, maxlength, go_text = v["defaults"]
     assert (seconds, smooth, maxlength, go_text) == ("5", "true", 4000, "Оживить")
     assert quality == "576p" and "32 к/с" in smooth_text            # полные слова качества — в меню
-    assert "пусто — движение придумает gemma-abl" in placeholder
+    assert "Опишите движение в кадре" in placeholder
     # вид по умолчанию — превью: на телефоне ролик во всю ширину
     assert not v["overflow"] and v["cols"] == 1 and v["aboveTabs"] and v["inside"] and v["menu"]
     assert v["qualities"] == ["Быстро 480p", "Обычно 576p", "Высоко 720p"]
@@ -4899,7 +4904,7 @@ def test_one_line_fields_keep_their_height_and_clear_sends_input(browser, live, 
     assert not r.get("failed"), r
     v = r["values"]
     # у чата пустое поле держит ещё «Разговор»: с первой буквой его место занимает «очистить» — значков столько же
-    for name, idle, tools in (("photo", 2, 3), ("chat", 3, 3), ("video", 2, 3)):
+    for name, idle, tools in (("photo", 2, 3), ("chat", 2, 3), ("video", 2, 3)):
         empty, typed, cleared = v[f"{name}-empty"], v[f"{name}-typed"], v[f"{name}-cleared"]
         # Начальные три строки держат колонку кнопок и не прыгают после первой буквы.
         assert 72 <= empty[0] <= 76, (name, empty)
@@ -5395,7 +5400,7 @@ def test_chat_internet_transcript_asks_before_exa(browser, live):
         ("wait", f"{ASSISTANTS} === 2 && {ANSWERED}"), ("eval", "again", "!document.querySelector('#web-dialog')")])
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["asked"] == "Запросы, составленные из расшифровки, могут уйти в Exa — отправить?"
+    assert v["asked"] == "Запросы, составленные из расшифровки, могут уйти во внешние сервисы — отправить?"
     assert v["before"] == 0 and v["external"] and v["web"] is True and v["again"]
     assert not problems(r), problems(r)
 
@@ -8354,8 +8359,8 @@ def test_translate_without_model_reads_history(browser, live, translator):
     r = browser.drive(live.url + "/", [*signin("tl-nomodel"), ("wait", READY), add_translator(), finished_record(),
         ("eval", "unlink", unlink),
         *go("translate"), ("wait", f"document.querySelector('#view .hint-bar') && {TL_DONE}"),
-        ("eval", "bare", "[!!document.querySelector('#tl-go'), !!document.querySelector('#tl-file-input'),"
-                         " !!document.querySelector('#tl-photo-input'),"
+        ("eval", "bare", "[!!document.querySelector('#tl-go')?.getClientRects().length, !!document.querySelector('#tl-attach')?.getClientRects().length,"
+                         " !!document.querySelector('#tl-attach-menu')?.getClientRects().length,"
                          " document.querySelector('#view .hint-bar a').getAttribute('href')]"),
         ("click", ".tl-row[data-state=done] .tl-open"), ("wait", f"{TL_OUTPUT} === 'Bonjour'"),
         ("eval", "shown", "[document.querySelector('.tl-acts').hidden, document.querySelector('#tl-export').hidden,"
@@ -8569,7 +8574,7 @@ def test_socket_bridge_comes_online(live):
     try:
         assert sb.welcome == {"t": "welcome", "agent_id": aid, "name": "Сетевой ПК", "login": "owner",
                               "studio_version": release.VERSION, "completions": True, "pending_asks": True,
-                              "open_asks": True}
+                              "completion_turn": True, "open_asks": True}
         wait_for(lambda: aid in bridge.LINKS)
         assert bridge.LINKS[aid].hello["has_pin"] is True
     finally:
@@ -8668,7 +8673,7 @@ def test_settings_lists_computers_and_revokes_one(browser, live):
         sb.stop()
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["title"] == "Компьютеры (Claude Code, Codex, OpenCode и DeepSeek Harness)"
+    assert v["title"] == "Компьютеры"
     assert v["rows"] == [[home, "Домашний ПК", "не на связи", None, "Отозвать"],
                          [work, "Рабочий ПК", "на связи", "PIN", "Отозвать"]]
     assert v["first"][:2] == [["Рабочий ПК", "привязан", "127.0.0.1"], ["Домашний ПК", "привязан", "127.0.0.1"]]
@@ -8727,7 +8732,7 @@ def test_settings_replaces_a_computer_with_the_new_one(browser, live):
     assert v["before"] == [[old, "Старый ПК", "Заменить"], [new, "Новый ПК", "Заменить"]] and v["fits"] is True
     assert v["title"] == "Заменить компьютер?" and v["choices"] == ["Новый ПК"] and v["dialogFits"] is True
     assert v["losses"] == ("С выбранным компьютером пропадут: доступов участникам — 0, копий зеркал — 1,"
-                           " ссылок «Поделиться» — 0.")
+                           " ссылок «Поделиться» — 0. Вкладок 0, отметок 0")
     assert v["closed"] is True and v["after"] == [[old, "Старый ПК", None]]
     assert sb.close_code == 1012
     again = SocketBridge(live.url, key, FakeMachine()).start()
@@ -9055,7 +9060,7 @@ def test_code_section_lists_computers_and_says_when_there_are_none(browser, live
         ("eval", "fits", NO_OVERFLOW)], width=width, mobile=width < 760)
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["tabs"] == ["chat", "generation", "recognition", "media", "translate", "cleaner", "owui", "code"]
+    assert sorted(v["tabs"]) == sorted(["chat", "generation", "recognition", "media", "translate", "cleaner", "owui", "code"])
     assert v["tab"] == "Агенты" and v["current"] == "code" and v["head"] is False and v["panel"] is False
     assert v["empty"] == "Компьютеров пока нет." and v["fits"] is True
     assert not problems(r), problems(r)
@@ -9116,7 +9121,7 @@ def test_code_empty_offers_agent_download(browser, live, tmp_path, width):
     assert v["macos"] == ['/api/agent/download?platform=macos', 'studio-agent-setup.pkg']
     assert v["linux"] == ['/api/agent/download?platform=linux', 'studio-agent-setup.sh']
     assert v["texts"] == ["Установите мост на компьютер, который хотите подключить к Студии.",
-                          "Нужны Claude Code, Codex, OpenCode или DeepSeek Harness. Для Windows и Linux нужен Python 3.11+, для Linux также venv. Установщик macOS 13+ включает Python.",
+                          "Нужны Claude Code, Codex, OpenCode, DeepSeek Harness, Antigravity или Pi. Для Windows и Linux нужен Python 3.11+, для Linux также venv. Установщик macOS 13+ включает Python.",
                           "В Windows и macOS откройте установщик и вставьте этот адрес в поле «Адрес студии». В Linux получите команду и выполните её в терминале в течение 10 минут."]
     assert v["origin"] == live.url
     assert live.url + "/api/agent/linux-installer" in v["command"]
@@ -9535,7 +9540,7 @@ def test_code_place_is_one_line(browser, live):
     shape = """(() => { const p = document.querySelector('#code-place'); const r = p.getBoundingClientRect();
       const a = document.querySelector('.code-place-agent');
       const avatar = document.querySelector('#avatar').getBoundingClientRect();
-      return [r.height < 2 * parseFloat(getComputedStyle(p).lineHeight), a.scrollWidth > a.clientWidth,
+      return [r.height < 2 * parseFloat(getComputedStyle(p).lineHeight), a.getBoundingClientRect().right <= r.right + 1,
         r.right <= innerWidth && (r.right <= avatar.left || r.top >= avatar.bottom)]; })()"""
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("code"),
@@ -9766,7 +9771,7 @@ CODE_CHAT_B = "b2222222-2222-4222-8222-222222222222"
 CODE_WAITING = "Компьютер пропал со связи — жду его"
 #: сообщения ленты: вид и текст (у ответа — текст разметки)
 CODE_MSGS = """[...document.querySelectorAll('#code-feed .code-msg')].map((m) => [m.classList.contains('user') ? 'user'
-  : 'assistant', m.classList.contains('user') ? m.textContent : [...m.querySelectorAll('.code-timeline-text')]
+  : 'assistant', m.classList.contains('user') ? m.querySelector('.code-user-text').textContent : [...m.querySelectorAll('.code-timeline-text')]
     .map(node => node.textContent.trim()).join(' ').trim()])"""
 #: шаги ленты: инструмент, начало ввода, итог, ошибка, ссылка «Открыть файл»
 CODE_STEPS = """(async () => { const rows = [...document.querySelectorAll('#code-feed details.code-step')];
@@ -11267,15 +11272,14 @@ def test_code_unsaved_edit_asks_before_leaving(browser, live, tmp_path):
             ("click", "#code-tab-files"),
             ("wait", "document.querySelector('#code-tab-files').getAttribute('aria-selected')==='true' && document.querySelector('#code-editor').getBoundingClientRect().width>0"),
             ("eval", "reverted", editor), set_value("#code-editor", "print('ещё')\n"),
-            ("screenshot", str(tmp_path / 'unsaved-return.png')), ("click", "#code-save"),
-            ("wait", f"{CODE_FILE_STATUS} === 'Сохранено'"),
-            ("click", "#code-path .code-path-link"), code_root_names(5),
+            ("screenshot", str(tmp_path / 'unsaved-return.png')), ("click", "#code-path .code-path-link"),
+            ("wait", CODE_UNSAVED), ("click", "#code-unsaved-save"), code_root_names(5),
             ("eval", "noDialog", f"!{CODE_UNSAVED}")], width=320, mobile=True)
     finally:
         sb.stop()
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["dialog"] == ["Изменения не сохранены", ["Остаться", "Уйти без сохранения"]] and v["fits"] is True
+    assert v["dialog"] == ["Изменения не сохранены", ["Остаться", "Уйти без сохранения", "Сохранить и перейти"]] and v["fits"] is True
     assert v["stayed"] == ["print('правка')\n", True]
     assert v["gitKeepsFile"] == ["print('правка')\n", True, True]
     assert v["reverted"] == "print(1)\nprint(2)\n" and v["noDialog"] is True

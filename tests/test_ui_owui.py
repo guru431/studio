@@ -729,8 +729,17 @@ def test_attach_image(owui_browser, live, fake, width):
         page.unroute(upload_route)
         pw.expect(chip).to_have_count(0)
         assert "remove-while-uploading.png" not in fake.file_names.values()
+        page.route(upload_route, lambda route: route.fulfill(status=422, json={
+            "detail": {"code": "invalid", "message": "invalid upload"}}), times=1)
         page.set_input_files("#owui-attach", files=[{"name": "boat.png", "mimeType": "image/png", "buffer": PNG}])
         pw.expect(chip).to_have_count(1)
+        pw.expect(chip).to_have_attribute("data-state", "error")
+        page.locator("#owui-input").fill("Wait for the file")
+        pw.expect(page.locator("#owui-send")).to_be_disabled()
+        page.locator("#owui-input").press("Enter")
+        pw.expect(chip).to_have_count(1)
+        assert not fake.completions
+        chip.get_by_role("button", name="Повторить").click()
         pw.expect(chip).to_have_attribute("data-state", "ready")
         pw.expect(chip.locator(".att-name")).to_have_text("boat.png")
         fake.processing = ["failed"]                                         # Open WebUI не обработал документ

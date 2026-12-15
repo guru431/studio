@@ -72,27 +72,42 @@ def unpack(name, data):
     return result
 
 
-def sheet_rows(data, sheet="", *, all_sheets=False):
+def sheet_rows(data, sheet="", *, all_sheets=False, check_formulas=False):
     from openpyxl import load_workbook
     package(data).close()
     book = load_workbook(BytesIO(data), read_only=True, data_only=True, keep_links=False)
+    formulas = None
     budget = MAX_CELLS
     try:
+        if check_formulas:
+            formulas = load_workbook(BytesIO(data), read_only=True, keep_links=False)
         for tab in (book.worksheets if all_sheets else [book[sheet] if sheet else book.worksheets[0]]):
             # Ignore a stale dimension in an exported worksheet. Count even missing rows.
             tab.reset_dimensions()
+            if formulas:
+                raw = formulas[tab.title]
+                raw.reset_dimensions()
+                formula_rows = raw.iter_rows()
             for n, row in enumerate(tab.iter_rows(values_only=True), 1):
                 budget -= max(len(row), 1)
                 if budget < 0:
                     raise documents.DocumentError("больше 250 000 ячеек")
+                if formulas:
+                    missing = [c.coordinate for c, value in zip(next(formula_rows), row)
+                               if value is None and c.data_type == "f"]
+                    if missing:
+                        raise documents.DocumentError(f"{tab.title} · {', '.join(missing[:10])}: "
+                                                      "пересчитайте формулы и сохраните книгу")
                 if any(c is not None for c in row):
                     yield tab.title, n, ["" if c is None else str(c) for c in row]
     finally:
         book.close()
+        if formulas:
+            formulas.close()
 
 
 def table(data, sheet=""):
-    rows = [r for _, _, r in sheet_rows(data, sheet)]
+    rows = [r for _, _, r in sheet_rows(data, sheet, check_formulas=True)]
     if not rows:
         raise documents.DocumentError("пустой лист")
     header = [s.strip() for s in rows[0]]
@@ -133,14 +148,33 @@ def spreadsheet(rows, *, chart=False):
     return out.getvalue()
 
 
-def from_text(text):
-    first = text.strip().splitlines()[0]
-    delim = next((d for d in ("\t", ";", "|", ",") if d in first), "\t")
-    rows = csv.reader(StringIO(text.strip()), delimiter=delim)
-    return spreadsheet(r for r in rows if r)
+def text_rows(text, delimiter=""):
+    def parse(char):
+        return [r for r in csv.reader(StringIO(text), delimiter=char, strict=True) if r]
+
+    choices = ("\t", ";", "|", ",")
+    if delimiter in choices:
+        rows = parse(delimiter)
+    else:
+        matches = []
+        for char in choices:
+            try:
+                trial = parse(char)
+            except csv.Error:
+                continue
+            if trial and len(trial[0]) > 1 and all(len(r) == len(trial[0]) for r in trial):
+                matches.append(char)
+        if len(matches) > 1:
+            raise documents.DocumentError("укажите разделитель столбцов")
+        if not matches and any(char in text for char in choices):
+            raise documents.DocumentError("проверьте разделитель и число столбцов в каждой строке")
+        rows = parse(matches[0] if matches else "\t")
+    if not rows or any(len(r) != len(rows[0]) for r in rows):
+        raise documents.DocumentError("проверьте число столбцов в каждой строке")
+    return rows
 
 
-def summary(data, sheet, group, metric, limit):
+def summary(data, sheet, group, metric, limit, *, preview=False):
     header, rows = table(data, sheet)
     if group not in header or (metric and metric not in header):
         raise documents.DocumentError("проверьте заголовки столбцов")
@@ -155,6 +189,9 @@ def summary(data, sheet, group, metric, limit):
             raise documents.DocumentError("в суммируемом столбце есть нечисловое значение") from None
         totals[key] = totals.get(key, 0) + number
     top = sorted(totals.items(), key=lambda x: x[1], reverse=True)[:max(1, min(5000, int(limit)))]
+    if preview:
+        return {"columns": [group, metric or "Количество"], "rows": len(rows),
+                "preview": [[key, str(value)] for key, value in top[:10]]}
     return spreadsheet([(group, metric or "Количество"), *top], chart=True)
 
 
@@ -250,7 +287,7 @@ def mail(name, data):
             from lxml.html import fromstring as html
             content = html(content).text_content()
         text = "\n".join([*(f"{k}: {msg.get(k, '')}" for k in ("From", "To", "Date", "Subject")), "", content])
-        files = [(p.get_filename(), p.get_payload(decode=True) or p.as_bytes())
+        files = [(p.get_filename(), raw if (raw := p.get_payload(decode=True)) is not None else p.as_bytes())
                  for p in msg.walk() if p.get_filename() or p.is_attachment()]
     return text, [(f"{i}-{documents.clean_name(str(n or 'file'))}", raw)
                   for i, (n, raw) in enumerate(files, 1) if isinstance(raw, bytes)]

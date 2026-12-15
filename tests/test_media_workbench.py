@@ -32,6 +32,32 @@ BASE = "/api/media-workbench"
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("audio", [False, True])
+def test_track_commands_accept_silent_and_narrated_video(tmp_path, audio):
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        pytest.skip("FFmpeg required")
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    (tmp_path / "output").mkdir()
+    tone = ["-f", "lavfi", "-i", "sine=duration=1"]
+    subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:d=1",
+                    *(tone if audio else []), "-c:v", "libx264", "-threads", "1", str(inputs / "0-video.mp4")],
+                   check=True, timeout=10)
+    for op in ["clip", "add", "replace"] + (["mix"] if audio else []):
+        if op == "add":
+            subprocess.run([ffmpeg, "-v", "error", *tone, str(inputs / "1-sound.wav")], check=True, timeout=10)
+        [cmd], _ = media_worker.track_plan(tmp_path, {"operation": op, "track_speed": 1.2}, ffmpeg)
+        subprocess.run(cmd, check=True, capture_output=True, timeout=10)
+        verify = subprocess.run([ffmpeg, "-hide_banner", "-i", cmd[-1], "-map", "0", "-f", "null", "-"],
+                                capture_output=True, check=True, timeout=10)
+        streams = verify.stderr.partition(b"Stream mapping:")[0]
+        assert streams.count(b"Video:") == 1
+        assert streams.count(b"Audio:") == (int(audio) if op == "clip" else 1 + (op == "add" and audio))
+
+
+
+@pytest.mark.integration
 def test_real_split_download_reports_both_streams_and_ffmpeg_time(tmp_path):
     if not shutil.which("yt-dlp") or not shutil.which("ffmpeg"):
         pytest.skip("local media tools not installed")

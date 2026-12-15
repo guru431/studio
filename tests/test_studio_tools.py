@@ -29,6 +29,34 @@ def run(studio, action, *files, **options):
         for name, data in [*files, ("options.json", json.dumps(options).encode())]])
 
 
+def test_office_previews_and_exact_inputs(studio):
+    from openpyxl import Workbook, load_workbook
+    signin_as(studio)
+    for source, expected in [(b"\tTeam\tCount\n1\tRed\t3", [None, "Team", "Count"]),
+                             (b'"Team;name",Count\nRed,3', ["Team;name", "Count"])]:
+        result = run(studio, "table", ("input.txt", source))
+        assert list(load_workbook(BytesIO(result.content)).active.values)[0] == tuple(expected)
+    book = Workbook()
+    sheet = book.create_sheet("Totals")
+    sheet.append(["Team", "Sum"])
+    sheet.append(["Red", "=1+2"])
+    data = BytesIO()
+    book.save(data)
+    source = ("source.xlsx", data.getvalue())
+    assert run(studio, "sheets", source).json()["sheets"] == ["Sheet", "Totals"]
+    report = run(studio, "report", source, sheet="Totals", group="Team", metric="Sum")
+    assert report.status_code == 422 and "Totals" in report.text and "B2" in report.text
+    template = ("template.docx", docx(["{{Task}}", "{{Date}}"]))
+    values = ("data.txt", b"Task: Call\nTask: Write\nDate:")
+    preview = run(studio, "fill", template, values, preview=True).json()
+    assert preview["missing"] == ["Date"] and preview["duplicates"] == ["Task"]
+    assert run(studio, "fill", template, values).status_code == 422
+    msg = EmailMessage()
+    msg.set_content("hi")
+    msg.add_attachment(b"", maintype="application", subtype="octet-stream", filename="empty.bin")
+    assert run(studio, "mail", ("test.eml", msg.as_bytes())).json()["files"][0]["data"] == ""
+
+
 def test_xlsx_merge_report_and_slide_text(studio):
     from openpyxl import load_workbook
     signin_as(studio)
@@ -172,6 +200,9 @@ def test_srt_reflow_and_export_translation_preserve_times(studio):
     assert wait_row(studio, tid)["state"] == "done"
     response = studio.c.get(f"/api/translate/{tid}/export?format=layout")
     assert response.content.decode() == source.replace("Hello", "Привет")
+    inline = source.replace("<i>Hello</i>", "A <i>Hello</i> there!").encode()
+    translated = document_layout.layout(".srt", inline, [("A", "А"), ("Hello", "привет"), ("there!", "мир!")])
+    assert "А <i>привет</i> мир!" in translated.decode()
     fixed = document_layout.subtitles(source.replace("Hello", "Text " * 22), width=22)
     assert "00:00:02,100" in fixed and "00:00:05,200" in fixed and fixed.count("-->") > 1
 

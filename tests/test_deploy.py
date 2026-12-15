@@ -490,7 +490,7 @@ def test_deploy_cleanup_removes_only_the_folder_it_created(tmp_path, outcome):
         package = Path(directory) / "package"
         package.mkdir()
         setup = DEPLOY_SH[DEPLOY_SH.index("IN=$R/"):
-                          DEPLOY_SH.index('git -C "$D" show "$REV:deploy/build-agent-bundle.py"')]
+                          DEPLOY_SH.index("trap cleanup EXIT") + len("trap cleanup EXIT")] + "\n"
         create = DEPLOY_SH[DEPLOY_SH.index('echo "==> код '):
                            DEPLOY_SH.index('git -C "$D" -c core.autocrlf=false archive --format=tar')]
         script = ("set -euo pipefail\n"
@@ -500,12 +500,13 @@ def test_deploy_cleanup_removes_only_the_folder_it_created(tmp_path, outcome):
                   # POSIX-права на Windows не моделируем, создание и удаление — настоящие.
                   'sudo() { case "$1" in install) mkdir -p -- "${*: -1}" ;; '
                   'mkdir) mkdir -- "${*: -1}" ;; *) "$@" ;; esac; }\n'
-                  'ssh() { eval "${*: -1}"; }\n' + setup)
+                  'ssh() { echo "${*: -1}"; eval "${*: -1}"; }\n' + setup)
         if outcome == "mkdir-failed":
             script += 'IN=$R/.incoming-collision\n'
         script += create + ("exit 7\n" if outcome == "upload-failed" else "exit 0\n")
         result = subprocess.run([bash, "-c", script], capture_output=True, text=True,
                                 encoding="utf-8", timeout=20)
+        assert "sudo mkdir -m 0700" in result.stdout, result.stderr
         for name in (".incoming-old", ".incoming-active", ".incoming-collision"):
             assert (root / name / "payload").read_bytes() == b"another deployment", result.stderr
         assert {p.name for p in root.iterdir()} == {".incoming-old", ".incoming-active", ".incoming-collision"}, result.stderr
@@ -766,6 +767,7 @@ def _bash():
     return None
 
 
+@pytest.mark.integration  # Git Bash and filesystem subprocesses on Windows exceed one second.
 @pytest.mark.parametrize("configured,mounted,success", [
     ("", "cifs", True), ("", "ext4", False),
     ("ext4", "ext4", True), ("ext4", "cifs", False),
@@ -827,7 +829,7 @@ def _install_environment(tmp_path, contents, replacement=None):
         pytest.skip("нет bash")
     path = tmp_path / "studio.env"
     path.write_text(contents, encoding="utf-8", newline="\n")
-    block = INSTALL[INSTALL.index('if [ "$SECRET" = 1 ]; then'):INSTALL.index('# Файлы истории')]
+    block = INSTALL[INSTALL.index('if [ "$SECRET" != 0 ]; then'):INSTALL.index('# Файлы истории')]
     script = (f"set -euo pipefail\nENV_FILE={shlex.quote(path.as_posix())}\n"
               f"SECRET={int(replacement is not None)}\nADMIN=0\n" + block)
     # deploy.sh strips CR before SSH. Bytes keep that LF-only stdin on Windows as well.
@@ -1539,13 +1541,17 @@ def test_docker_build_uses_application_version_in_tag_and_metadata(tmp_path):
     app.mkdir()
     version_file = app / 'release.py'
     start = INSTALL_DOCKER.index('version=$(sed')
-    block = INSTALL_DOCKER[start:INSTALL_DOCKER.index('\ndocker compose', start)]
+    block = INSTALL_DOCKER[start:INSTALL_DOCKER.index('\nincoming=(docker compose', start)]
     stubs = f'NEW={tmp_path.as_posix()}; REVISION={"a" * 40}; REFRESH_BASE=0\ndocker() {{ printf "%s\\n" "$*"; }}\n'
     (tmp_path / 'deploy/docker').mkdir(parents=True)
+    (tmp_path / 'deploy/docker/host.conf').touch()
+    stubs += 'date() { echo 20261215T010203; }\n'
     version_file.write_text('VERSION = "0.18.3"\n')
     result = subprocess.run([bash, '-c', stubs + block], capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
-    image = 'arcane.local/studio:0.18.3-' + 'a' * 40
+    image = re.search(r' -t (\S+) ', result.stdout)[1]
+    assert re.fullmatch('arcane[.]local/studio:0[.]18[.]3-' + 'a' * 40 + '-20261215T010203-[0-9a-f]{12}', image)
+    assert '--build-arg STUDIO_REVISION=' + 'a' * 40 in result.stdout
     assert '--build-arg STUDIO_VERSION=0.18.3' in result.stdout and f'-t {image}' in result.stdout
     assert (tmp_path / 'deploy/docker/host.conf').read_text().strip() == f'STUDIO_IMAGE={image}'
     version_file.write_text('VERSION = "invalid"\n')

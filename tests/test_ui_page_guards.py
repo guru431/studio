@@ -218,12 +218,12 @@ QUICK = """const delay = window.setTimeout;
 
 def test_unsent_chat_text_turns_the_automatic_refresh_into_an_offer(browser, live):
     navigation = "performance.getEntriesByType('navigation')[0].type"
-    r = browser.drive(live.url + "/", [*signin(), ("wait", READY), *go("chat"),
+    r = browser.drive(live.url + "/", [*signin(), ("wait", READY), *go("chat?new=1"),
         ("wait", "document.querySelector('#chat-input')"), ("type", "#chat-input", "Не потерять этот текст"),
         ("eval", "failed", FAILURE), ("wait", "document.querySelector('#studio-refresh-offer')"),
         ("eval", "kept", f"new Promise(r => setTimeout(() => r([{navigation},"
                          " document.querySelector('#chat-input').value]), 1000))"),
-        ("click", "#studio-refresh-go"), ("wait", f"{navigation} === 'reload' && {READY}"),
+        ("click", "#studio-refresh-go"), ("wait", "document.querySelector('#refresh-confirm-yes')"), ("click", "#refresh-confirm-yes"), ("wait", f"{navigation} === 'reload' && {READY}"),
         ("eval", "offer", "!!document.querySelector('#studio-refresh-offer')")], init=QUICK)
     assert not r.get("failed"), r
     v = r["values"]

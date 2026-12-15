@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from browser import run_playwright
+from browser import CHROMIUM_ARGS, find_browser, run_playwright
 
 import account_mail
 import db
@@ -49,9 +49,12 @@ def mail(monkeypatch, live):
 def browser(request):
     with run_playwright(pw) as driver:
         engine = getattr(driver, request.param)
-        if not Path(engine.executable_path).is_file():
+        if Path(engine.executable_path).is_file():
+            instance = engine.launch()
+        elif request.param == "chromium" and (executable := find_browser()):
+            instance = engine.launch(executable_path=executable, args=CHROMIUM_ARGS)
+        else:
             pytest.skip(f"Нет установленного {request.param}")
-        instance = engine.launch()
         yield instance, request.param
         instance.close()
 
@@ -273,9 +276,9 @@ def test_unconfigured_mail_leads_from_invitation_to_smtp_and_test_letter(browser
             assert page.evaluate("""() => {
               const fields = [...document.querySelectorAll('#invite-form input')];
               const password = fields.indexOf(document.querySelector('#invite-password'));
-              const user = fields.findIndex((f) => f.autocomplete === 'username');
+              const user = fields.findIndex((f) => f.getAttribute('autocomplete') === 'username');
               return [user >= 0 && user < password && fields[user].value,
-                      document.querySelector('#invite-email').autocomplete];
+                      document.querySelector('#invite-email').getAttribute('autocomplete')];
             }""") == [login, "off"]
             page.locator("#invite-email").fill(f"nomail-{engine}@example.com")
             page.locator("#invite-password").fill("wrong-password")

@@ -190,7 +190,7 @@ def test_model_menu_filters_by_media_operation(browser, live):
         ("click", "#section-mcp-tool-pick"), ("eval", "estimate", choices),
         ("eval", "selected", "document.querySelector('#section-mcp-tool').value")])
     assert not result.get("failed"), result
-    assert result["values"]["create"] == result["values"]["estimate"] == ["Wan", "H3 · DR34ML4Y"]
+    assert result["values"]["create"] == result["values"]["estimate"] == ["H3 · DR34ML4Y", "Wan"]
     assert result["values"]["selected"].endswith(":video_estimate")
     assert not problems(result), result.get("log")
 
@@ -239,7 +239,7 @@ def test_photo_upscaler_appears_in_mcp_menu_and_saves_the_result(browser, live):
         width=390, mobile=True)
     assert not result.get("failed"), result
     assert result["values"]["group"] == "MCP (личное): srvllm"
-    assert result["values"]["menu"] == ["SeedVR2", "RealESRGAN"]
+    assert result["values"]["menu"] == ["RealESRGAN", "SeedVR2"]
     assert result["values"]["uploadVisible"] and result["values"]["fits"] and result["values"]["share"]
     assert [args for name, args in calls if name == "upscale_image"] == [
         {"artifact_id": UPLOADED, "mode": "restore", "scale": 1}, {"artifact_id": UPLOADED, "mode": "fast", "scale": 2}]

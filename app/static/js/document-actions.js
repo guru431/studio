@@ -149,7 +149,7 @@ export function records(host, mode, params) {
   });
   async function load(offset) {
     more.disabled = true;
-    const data = await api('POST', '/api/knowledge/records', { mode, ...params, offset });
+    const data = await api('POST', '/api/knowledge/records', { mode, stable_order: mode === 'deadlines', ...params, offset });
     for (const item of data.items) {
       if (mode === 'meetings') {
         list.append(el('tr', {}, el('td', {}, item.date), el('td', {}, item.text),

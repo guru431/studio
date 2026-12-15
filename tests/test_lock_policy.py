@@ -468,6 +468,7 @@ ROUTES = {
         ("GET", "/api/my-files/servers"), ("POST", "/api/my-files/{sid}/list"), ("POST", "/api/my-files/{sid}/ticket"),
         ("GET", "/api/my-files/0/preview/{mid}"), ("GET", "/api/my-files/{sid}/download/{encoded}"), ("PUT", "/api/my-files/{sid}/upload"),
         ("POST", "/api/my-files/{sid}/mkdir"), ("POST", "/api/my-files/{sid}/delete"),
+        ("POST", "/api/my-files/{sid}/copy"),
         ("POST", "/api/my-files/{sid}/trash"), ("POST", "/api/my-files/{sid}/restore"),
         ("POST", "/api/my-files/{sid}/zip"), ("POST", "/api/my-files/{sid}/links"), ("GET", "/api/my-files/links"),
         ("DELETE", "/api/my-files/links/{lid}"),

@@ -159,7 +159,7 @@ def test_pinned_context_accepts_only_its_certificate(studio, tmp_path, strict):
     server_ctx.load_cert_chain(tmp_path / "c.pem", tmp_path / "k.pem")
 
     async def served(client):
-        async def answer(reader, writer):
+        def answer(reader, writer):
             writer.close()
         server = await asyncio.start_server(answer, "127.0.0.1", 0, ssl=server_ctx)
         port = server.sockets[0].getsockname()[1]
@@ -167,6 +167,7 @@ def test_pinned_context_accepts_only_its_certificate(studio, tmp_path, strict):
             return port, await client(port)
         finally:
             server.close()
+            await server.wait_closed()
 
     async def handshake(context, port):
         _, writer = await asyncio.open_connection("127.0.0.1", port, ssl=context, server_hostname="owui")

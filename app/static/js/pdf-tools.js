@@ -139,8 +139,9 @@ export function pdfWorkbench() {
           tr("Поворот на {0}°", result.angle) + ' · ' + result.rotated.join(', ')));
         if (action === 'spread') output.append(el('p', {}, result.right_first ? tr("Правая половина первой") : tr("Левая половина первой")));
         for (const part of result.parts) {
+          if (action === 'spread') output.append(el('p', {}, tr("Разворотов: {0} → страниц: {1}", part.pages.length, part.pages.length * 2)));
           output.append(el('p', {}, part.name + ' · ' + part.pages.join(', ')),
-            ...part.images.map(image => el('span', { class: action === 'spread' ? 'spread-preview' : '' },
+            ...part.images.map(image => el('span', { class: 'pdf-preview' },
               el('img', { alt: part.name, src: 'data:image/png;base64,' + image }))));
         }
       } else if (action === 'info') {

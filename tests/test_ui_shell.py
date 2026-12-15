@@ -115,7 +115,7 @@ def test_alt_digits_open_sections_in_rail_order(browser, live):
     v = r["values"]
     order = ["chat", "generation", "recognition", "media", "translate", "cleaner", "owui", "code"]
     assert [row[0] for row in v["keys"]] == order
-    assert [row[1] for row in v["keys"]] == ["Alt+1", "Alt+2", "Alt+5", None, "Alt+7", "Alt+0", "Alt+8", "Alt+9"]
+    assert [row[1] for row in v["keys"]] == ["Alt+1", "Alt+2 Alt+3 Alt+4", "Alt+5 Alt+6", None, "Alt+7", "Alt+0", "Alt+8", "Alt+9"]
     assert v["keys"][0][2] == "Проекты · Alt+1" and v["searchKeys"] == ["Alt+/", "Поиск · Alt+/"]
     assert [v["video"], v["owui"], v["code"], v["cleaner"], v["search"]] == [
         "#/video", "#/owui", "#/code", "#/cleaner", "#/search",

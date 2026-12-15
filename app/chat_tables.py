@@ -222,7 +222,7 @@ def audit(source, corrections, key, column, group, where, model):
         raise ValueError
     columns = list(rows[0])
     if not key:
-        return {"columns": columns}
+        return {"columns": columns, "rows": rows}
     if not {key, column, group, *where}.issubset(columns) or len({key, column, group}) != 3:
         raise ValueError
     by_key, changes, duplicates, unknown = {}, [], set(), []

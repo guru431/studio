@@ -280,7 +280,8 @@ export function sendMediaToDisk(host, signal, ids) {
     async (connection, path, active, note) => {
       const post = (route, body) => diskCall(connection, route, body, active);
       const { items } = await post('/library/list', { ids });
-      let skipped = 0;
+    let sent = 0, created = 0;
+    const skipped = [];
       for (const [i, item] of items.entries()) {
         const target = join(path, item.path);
         const label = tr("Выгрузка: {0} из {1}…", i + 1, items.length) + ' · ' + item.path;
@@ -295,15 +296,19 @@ export function sendMediaToDisk(host, signal, ids) {
               if (event === 'progress') note.textContent = label + ' · ' + data + '%';
             }
             if (!done) throw new Error(tr("Нет связи с сервером"));
+          sent++;
           } catch (e) {
             if (e.code !== 'yandex_disk_conflict') throw e;
-            skipped++;
+          skipped.push(item.path);
           }
         } else {
-          await post('/folders', { path: parentOf(target), name: target.split('/').at(-1), existing: true });
+        const folder = await post('/folders', { path: parentOf(target), name: target.split('/').at(-1), existing: true, report: true });
+        if (folder?.created) created++;
         }
       }
-      note.textContent = skipped ? tr("Выгружено {0}, пропущено {1}", items.length - skipped, skipped) : tr("Выгрузка завершена");
+    note.textContent = !skipped.length && !created && sent ? tr("Выгрузка завершена") : [
+      sent ? tr("Выгружено {0}, пропущено {1}", sent, skipped.length) : tr("Ничего не выгружено. Пропущено: {0}", skipped.length),
+      tr("Создано папок: {0}", created), ...skipped].join(' · ');
       document.dispatchEvent(new Event('studio-disk-changed'));
     });
 }

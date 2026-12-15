@@ -150,16 +150,20 @@ def _preview(operation, files, readers, pages, right_first, rotated, angle):
         parts = [(f"{stem}-{suffix}", [(0, n) for n in selected])]
     if sum(len(refs) for _, refs in parts) > PAGES_MAX:
         raise PdfToolError(TOO_MANY)
-    def thumbnail(ref):
+    def thumbnail(ref, side=None):
         i, n = ref
         with Image.open(io.BytesIO(ocr_render.render_page(files[i][1], n))) as image:
+            if side is not None:
+                mid = image.width // 2
+                image = image.crop((mid if side else 0, 0, image.width if side else mid, image.height))
             image.thumbnail((180, 180))
             return base64.b64encode(ocr_render._png(image)).decode("ascii")
 
     return {"excluded": [n + 1 for n in excluded], "right_first": right_first,
             **({"rotated": [n + 1 for n in rotated], "angle": angle} if operation == "rotate" else {}), "parts": [
         {"name": name, "pages": [f"{i + 1} · {n + 1}" if operation == "merge" else str(n + 1) for i, n in refs],
-         "images": [thumbnail(ref) for ref in dict.fromkeys((refs[0], refs[-1]))]} for name, refs in parts]}
+         "images": [thumbnail(refs[0], side) for side in (right_first, not right_first)]
+                   if operation == "spread" else [thumbnail(ref) for ref in dict.fromkeys((refs[0], refs[-1]))]} for name, refs in parts]}
 
 
 def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angle: int,

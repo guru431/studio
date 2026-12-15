@@ -1,6 +1,7 @@
 """Short, stateless operations for the Studio file tools dialog."""
 import asyncio
 from base64 import b64encode
+from io import BytesIO
 from pathlib import PurePosixPath
 import json
 
@@ -47,20 +48,42 @@ def operation(action, files, opts):
     if action == "mail":
         text, attachments = office.mail(name, data)
         return collection(attachments, text) if attachments else {"text": text}
+    if action == "sheets":
+        from openpyxl import load_workbook
+        office.package(data).close()
+        book = load_workbook(BytesIO(data), read_only=True, keep_links=False)
+        try:
+            return {"sheets": [tab.title for tab in book.worksheets]}
+        finally:
+            book.close()
     if action == "report":
-        return download("report.xlsx", office.summary(data, sheet, opts["group"], opts.get("metric"), opts.get("top", 10)))
+        report = office.summary(data, sheet, opts["group"], opts.get("metric"), opts.get("top", 10),
+                                preview=opts.get("preview"))
+        return report if opts.get("preview") else download("report.xlsx", report)
     if action == "inspect":
         header, rows = office.table(data, sheet)
         return {"columns": header, "rows": len(rows), "preview": rows[:10]}
     if action == "merge":
         return download("documents.zip", merge(data, other[0][1], sheet))
     if action == "fill":
-        text = documents.extract(*other[0])
+        text = documents.extract(*other[0]) if other else ""
         fields = {}
+        duplicates = set()
         for line in text.splitlines():
             field, sep, value = line.partition(":")
-            if sep:
-                fields[field.strip()] = value.strip()
+            if sep and field.strip():
+                key = field.strip()
+                if key in fields:
+                    duplicates.add(key)
+                fields[key] = value.strip()
+        required = document_layout.fill(data, {}, preview=True)
+        missing = [key for key in required if not fields.get(key)]
+        if opts.get("preview"):
+            return {"fields": required, "missing": missing, "duplicates": sorted(duplicates)}
+        if duplicates:
+            raise documents.DocumentError("повторяются поля: " + ", ".join(sorted(duplicates)))
+        if missing:
+            raise documents.DocumentError("заполните поля: " + ", ".join(missing))
         return download("minutes.docx", document_layout.fill(data, fields))
     if action == "subtitles":
         return download("subtitles.srt", document_layout.subtitles(documents._plain(data), int(opts.get("width", 42))).encode())
@@ -73,7 +96,10 @@ def operation(action, files, opts):
     if action == "slides" or (action == "convert" and target == "pptx"):
         return download("presentation.pptx", office.slides(text))
     if action == "table" or (action == "convert" and target == "xlsx"):
-        return download("table.xlsx", office.from_text(text))
+        rows = office.text_rows(text, opts.get("delimiter"))
+        if opts.get("preview"):
+            return {"columns": rows[0], "rows": len(rows) - 1, "preview": rows[1:11]}
+        return download("table.xlsx", office.spreadsheet(rows))
     if action == "convert" and target == "docx":
         return download("document.docx", exports.text_docx(text, "", markdown=False))
     if action == "convert" and target == "txt":

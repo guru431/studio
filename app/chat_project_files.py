@@ -1,5 +1,6 @@
 """Project folders and files, stored in Studio media. Files from chat history follow their chat."""
 import asyncio
+import json
 import logging
 from pathlib import PurePosixPath
 import re
@@ -305,6 +306,9 @@ PROTECTED_MEDIA = """
       JOIN mcp_servers s ON s.id = source.server_id
       WHERE s.protected = 1
     UNION ALL
+SELECT f.media_id, f.user_id FROM project_file_trash f JOIN json_each(f.sources) source
+JOIN mcp_servers s ON s.id = source.value WHERE s.protected = 1
+UNION ALL
 """ + protected_policy.SECTION_MEDIA
 
 
@@ -666,7 +670,7 @@ async def import_preview(pid: str, body: ImportPreview, request: Request):
         except HTTPException:
             results.append("invalid")
             continue
-        if len(parts) < 2 or depth + len(parts) - 1 > DEPTH_MAX:
+        if depth + len(parts) - 1 > DEPTH_MAX:
             results.append("invalid")
             continue
         if file.size > UPLOAD_MAX:
@@ -765,34 +769,118 @@ def _selection(pid, ids):
     return rows
 
 
+def _trash(uid, pid, selected):
+    ids = [row["id"] for row in selected]
+    marks = ",".join("?" * len(ids))
+    now = clock.NOW()
+    state.DB.execute("BEGIN")
+    try:
+        rows = state.DB.execute(
+            "WITH RECURSIVE tree(root, id, depth) AS ("
+            f" SELECT id, id, 0 FROM chat_project_files WHERE project_id = ? AND id IN ({marks})"
+            " UNION ALL SELECT tree.root, f.id, tree.depth + 1 FROM chat_project_files f JOIN tree ON f.parent_id = tree.id"
+            " WHERE f.project_id = ?) SELECT tree.root, f.*, (SELECT json_group_array(server_id)"
+            " FROM chat_project_mcp_sources WHERE file_id=f.id) AS sources"
+            " FROM tree JOIN chat_project_files f ON f.id=tree.id ORDER BY depth", (pid, *ids, pid)).fetchall()
+        for row in rows:
+            _require_deletable(uid, row)
+        # The results folder has a deterministic live id and may be deleted more than once.
+        archived = {r["id"]: uuid.uuid4().hex for r in rows}
+        state.DB.executemany(
+            "INSERT INTO project_file_trash(id, root_id, deleted, actor, project_id, user_id, parent_id, name,"
+            " created, mtime, media_id, source_section, sources) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ((archived[r["id"]], archived[r["root"]], now, uid, pid, r["user_id"],
+              archived.get(r["parent_id"], r["parent_id"]), r["name"], r["created"],
+              r["mtime"], r["media_id"], r["source_section"], r["sources"]) for r in rows))
+        state.DB.execute(f"DELETE FROM chat_project_files WHERE project_id = ? AND id IN ({marks})", (pid, *ids))
+        _touch_folder(pid, selected[0]["parent_id"], now)
+        state.DB.execute("COMMIT")
+    except BaseException:
+        state.DB.execute("ROLLBACK")
+        raise
+
+
+def _deleted(uid, pid, root=None):
+    import trash
+    project = chat_projects.access(uid, pid, write=True)
+    rows = state.DB.execute(
+        "SELECT t.*, m.size FROM project_file_trash t LEFT JOIN media m ON m.id=t.media_id"
+        " WHERE t.project_id=? AND (t.actor=? OR ?) AND t.deleted>=?"
+        " AND (? IS NULL OR t.root_id=?) ORDER BY t.deleted DESC, t.rowid",
+        (pid, uid, project["user_id"] == uid, clock.NOW() - trash.TRASH_SEC, root, root))
+    groups = {}
+    for row in rows:
+        groups.setdefault(row["root_id"], []).append(row)
+    for key, group in groups.items():
+        if group[0]["id"] == key and all(not r["media_id"] or _readable(uid, r["user_id"], r["media_id"]) for r in group):
+            yield group
+
+
+@router.get("/trash")
+async def deleted(pid: str, request: Request):
+    return {"items": [{"id": group[0]["id"], "name": group[0]["name"], "deleted": group[0]["deleted"],
+                       "files": sum(bool(r["media_id"]) for r in group), "bytes": sum(r["size"] or 0 for r in group)}
+                      for group in _deleted(request.state.user.id, pid)]}
+
+
+@router.post("/trash/{root}/restore")
+async def restore(pid: str, root: str, request: Request):
+    uid = request.state.user.id
+    operations.check(uid)
+    group = next(_deleted(uid, pid, root), None)
+    if not group:
+        raise _error(404, "gone", "запись корзины не найдена")
+    original = group[0]
+    parent = original["parent_id"]
+    if parent and not state.DB.execute("SELECT 1 FROM chat_project_files WHERE project_id=? AND id=?",
+                                       (pid, parent)).fetchone():
+        parent = None
+    name = _available_name(pid, parent, original["name"])
+    restored = {}
+    state.DB.execute("BEGIN")
+    try:
+        for row in group:
+            is_root = row["id"] == root
+            dest = parent if is_root else restored.get(row["parent_id"])
+            item_id = uuid.uuid4().hex
+            restored[row["id"]] = item_id
+            title = name if is_root else _available_name(pid, dest, row["name"])
+            _add(item_id, row["user_id"], pid, dest, title, row["created"],
+                 row["media_id"], row["source_section"], row["mtime"])
+            state.DB.executemany("INSERT OR IGNORE INTO chat_project_mcp_sources(file_id,server_id) VALUES (?,?)",
+                                 ((item_id, sid) for sid in json.loads(row["sources"])))
+        _touch_folder(pid, parent, clock.NOW())
+        state.DB.execute("DELETE FROM project_file_trash WHERE project_id=? AND root_id=?", (pid, root))
+        state.DB.execute("COMMIT")
+    except BaseException:
+        state.DB.execute("ROLLBACK")
+        raise
+    return {"id": restored[root], "name": name, "parent": parent}
+
+
+def purge_expired(edge):
+    state.DB.execute("BEGIN")
+    try:
+        rows = state.DB.execute("SELECT DISTINCT t.user_id, t.media_id, m.rel_path FROM project_file_trash t"
+                                " JOIN media m ON m.id=t.media_id WHERE t.deleted < ?", (edge,)).fetchall()
+        count = state.DB.execute("DELETE FROM project_file_trash WHERE deleted < ?", (edge,)).rowcount
+        for author, mid, path in rows:
+            if not media.referenced(author, mid):
+                media.queue(author, [(mid, path)])
+                state.DB.execute("DELETE FROM media WHERE user_id=? AND id=?", (author, mid))
+        state.DB.execute("COMMIT")
+        return count
+    except BaseException:
+        state.DB.execute("ROLLBACK")
+        raise
+
+
 @router.post("/delete-selection", status_code=204)
 async def remove_selection(pid: str, body: SelectionIn, request: Request):
     uid = request.state.user.id
     operations.check(uid)
     chat_projects.access(uid, pid, write=True)
-    selected = _selection(pid, body.ids)
-    ids = [row["id"] for row in selected]
-    marks = ",".join("?" * len(ids))
-    state.DB.execute("BEGIN")
-    try:
-        rows = state.DB.execute(
-            "WITH RECURSIVE tree(id, user_id, media_id) AS ("
-            f" SELECT id, user_id, media_id FROM chat_project_files WHERE project_id = ? AND id IN ({marks})"
-            " UNION ALL SELECT f.id, f.user_id, f.media_id FROM chat_project_files f JOIN tree ON f.parent_id = tree.id"
-            " WHERE f.project_id = ?) SELECT tree.user_id, tree.media_id, m.rel_path FROM tree JOIN media m"
-            " ON m.id = tree.media_id AND m.user_id = tree.user_id", (pid, *ids, pid)).fetchall()
-        for row in rows:
-            _require_deletable(uid, row)
-        state.DB.execute(f"DELETE FROM chat_project_files WHERE project_id = ? AND id IN ({marks})", (pid, *ids))
-        _touch_folder(pid, selected[0]["parent_id"], clock.NOW())
-        for author, mid, path in {tuple(row) for row in rows}:
-            if not media.referenced(author, mid):
-                media.queue(author, [(mid, path)])
-                state.DB.execute("DELETE FROM media WHERE user_id = ? AND id = ?", (author, mid))
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    _trash(uid, pid, _selection(pid, body.ids))
 
 
 @router.delete("/{item_id}", status_code=204)
@@ -806,16 +894,7 @@ async def remove(pid: str, item_id: str, request: Request):
     if mid is None and state.DB.execute("SELECT 1 FROM chat_project_files WHERE parent_id = ? LIMIT 1",
                                         (item_id,)).fetchone():
         raise _error(409, "not_empty", "сначала удалите содержимое папки")
-    state.DB.execute("BEGIN")
-    try:
-        state.DB.execute("DELETE FROM chat_project_files WHERE id = ?", (item_id,))
-        _touch_folder(pid, row["parent_id"], clock.NOW())
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
-    if mid and not media.referenced(row["user_id"], mid):
-        await media.delete_async(row["user_id"], mid)
+    _trash(uid, pid, [row])
 
 
 def _asset(uid: int, pid: str, item_id: str):

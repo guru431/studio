@@ -11,6 +11,35 @@ from test_ui_browser import (CODE_ACTIVE_TAB, CODE_CHAT_A, CODE_CHAT_B, CODE_IDL
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
 
 
+@pytest.mark.parametrize("action,section,selector", [
+    ("image-edit", "photo", "#photo-source:not([hidden]) img"),
+    ("animate", "video", "#video-source:not([hidden]) img"),
+    ("transcribe", "transcribe", "#transcribe-attached"),
+])
+def test_local_source_follows_quick_action_without_starting(browser, live, action, section, selector):
+    from test_ui_browser import add_gateway, wav_of
+    login = "source-" + action
+    live.add_user(login)
+    audio = section == "transcribe"
+    file = ("source.wav", wav_of(1)) if audio else ("source.png", PNG_REAL)
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), *open_new_chat(),
+        put_files("#attach", [file], "audio/wav" if audio else "image/png"),
+        ("wait", "document.querySelector('#composer .att-chip')"),
+        ("eval", "guard", "!document.dispatchEvent(new CustomEvent('studio-before-auto-refresh', {cancelable: true}))"),
+        ("click", f'[data-quick-action="{action}"]'),
+        ("wait", f"document.querySelector('{selector}')"),
+        ("eval", "target", "location.hash.split('?')[0]"),
+        *go("chat?new=1"), ("wait", "document.querySelector('#composer .att-chip')"),
+        ("click", "#composer .att-remove"),
+        ("eval", "removed", "!document.querySelector('#composer .att-chip')")],
+        width=393, mobile=True, timeout=12000)
+    assert not result.get("failed"), result
+    assert result["values"]["guard"] and result["values"]["removed"]
+    assert result["values"]["target"] == "#/" + section
+    assert not set(result["sent"]) & {"POST /api/images", "POST /api/videos", "POST /api/transcripts"}
+
+
+
 def test_submit_missing_chat_closes_its_tab(browser, live):
     login = "submit-missing-chat"
     live.add_user(login)
@@ -212,9 +241,14 @@ def test_calculation_checker_reports_an_unreadable_file(browser, live):
     })()"""
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *open_new_chat(),
         ("eval", "open", fail), ("wait", "document.querySelector('#check-table')?.open"),
+        put_files("#check-table input[type=file]", [("old.csv", b"id,n,g\n1,7,A")], "text/csv"),
+        ("wait", "document.querySelector('#check-table select option')"),
         put_files("#check-table input[type=file]", [("rows.csv", b"a,b\n1,2")], "text/csv"),
+        ("wait", "document.querySelector('#check-table [role=status]').textContent"),
+        ("eval", "cleared", "[document.querySelector('#check-table input[type=file]').value,document.querySelector('#check-table textarea').value]"),
         ("eval", "error", "document.querySelector('#check-table [role=status]').textContent")], timeout=10000)
     assert not r.get("failed"), r
+    assert r["values"]["cleared"] == ["", ""]
     assert r["values"]["error"] == "Файл недоступен"
     assert not problems(r), problems(r)
 

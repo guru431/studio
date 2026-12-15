@@ -102,14 +102,15 @@ def test_running_row_keeps_focus_through_list_polls(browser, live, section):
     строке выбирает её."""
     login = f"lfocus{section}"
     ids = seed_list(live, section, live.add_user(login), 3, running_newest=True)
-    url = LISTS[section][1] + ('/chats' if section == 'speech' else '')
-    row = f".tr-item[data-id='{ids[-1]}']"
+    url = LISTS[section][1]
+    cls = ".sp-item" if section == "speech" else ".tr-item"
+    row = f"{cls}[data-id='{ids[-1]}']"
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), *go("settings"),
         ("wait", "document.querySelector('.settings-nav')"),
         fast_polls(3000, rf"^/api/{url}\?"), *go(section),
         ("wait", f"document.querySelector(\"{row}[data-state=working]\")"),
         hold(row), ("wait", AFTER_POLLS), ("eval", "kept", KEPT),
-        ("eval", "rows", "[...document.querySelectorAll('.tr-list .tr-item')].map(e => e.dataset.id)"),
+        ("eval", "rows", f"[...document.querySelectorAll('{cls}')].map(e => e.dataset.id)"),
         ("click", row), ("wait", f"document.querySelector(\"{row}[aria-current=true]\")"),
         ("eval", "still", "window.held.isConnected")], width=1280, timeout=20000)
     assert not r.get("failed"), r
@@ -166,9 +167,8 @@ def test_panel_cancel_keeps_focus_through_detail_changes(browser, live, section)
     uid = live.add_user(login)
     record = seed_scan(live, uid) if section == "ocr" else seed_list(live, section, uid, 1, running_newest=True)[0]
     url, cancel = PANELS[section]
-    if section == 'speech':
-        url += '/chats'
-    row = f".tr-item[data-id='{record}']"
+    cls = ".sp-item" if section == "speech" else ".tr-item"
+    row = f"{cls}[data-id='{record}']"
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), *go("settings"),
         ("wait", "document.querySelector('.settings-nav')"),
         ("eval", "spy", f"{STAGES}({json.dumps(url)}, {json.dumps(record)})"), *go(section),

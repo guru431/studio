@@ -68,7 +68,7 @@ def answer_chat(live, uid, text="**Короткий** ответ модели.")
 @pytest.mark.parametrize("width", [320, 1280])
 def test_long_read_is_cancelled_as_a_whole(browser, live, width):
     """C-I3: «Отменить» в проигрывателе «Прочитать» отменяет весь чат; повторное «Прочитать» отменяет прежний чат;
-    «Отменить» в «Озвучке» — весь чат из нескольких записей."""
+    из плеера отменяются все части каждой группы."""
     from fakes import WAV_FAKE
 
     login = f"readcancel{width}"
@@ -87,13 +87,16 @@ def test_long_read_is_cancelled_as_a_whole(browser, live, width):
             ("wait", f"document.querySelector('{cancel}') && !document.querySelector('{cancel}').hidden"),
             ("click", ".msg.assistant .msg-read"),                 # заменяет прежний — его чат отменяется
             ("wait", f"document.querySelector('{cancel}') && !document.querySelector('{cancel}').hidden"),
+            ("click", cancel), ("wait", f"document.querySelector('{cancel}').hidden"),
             *go("speech"), ("wait", "document.querySelector('.sp-item')"),
-            ("click", ".sp-item"),
-            ("wait", "!document.querySelector('#sp-cancel-chat').hidden"),
             ("eval", "fits", NO_OVERFLOW),
-            ("click", "#sp-cancel-chat"),
-            ("wait", "document.querySelector('#sp-cancel-chat').hidden"),
-            ("eval", "chats", "fetch('/api/speeches/chats').then(r => r.json()).then(b => b.items.map(c => c.state))")],
+            ("eval", "chats", """(async () => {
+              const groups = await fetch('/api/speeches/chats').then(r => r.json());
+              return Promise.all(groups.items.map(async c => {
+                const group = await fetch('/api/speeches/chats/' + c.id).then(r => r.json());
+                return group.items.length > 1 && group.items.every(i => i.state === 'cancelled') && c.state;
+              }));
+            })()""")],
             width=width, height=900, mobile=width == 320, timeout=30000)
     finally:
         gw.tts_replies = [(200, WAV_FAKE)]

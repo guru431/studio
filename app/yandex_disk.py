@@ -66,6 +66,7 @@ class Folder(BaseModel):
 class NewFolder(Folder):
     name: str = Field(max_length=255)
     existing: bool = False  # reuse an existing directory when copying a local tree
+    report: bool = False
 
 
 class RenameFolder(Folder):
@@ -592,7 +593,7 @@ async def public_link(request: Request):
     return {"url": link._replace(scheme="https").geturl()}
 
 
-@router.post(MEDIA + "/folders", status_code=204)
+@router.post(MEDIA + "/folders")
 async def create_folder(request: Request):
     body = await read_model(request, NewFolder)
     parts = child_path(path_parts(body.path), body.name)
@@ -602,8 +603,9 @@ async def create_folder(request: Request):
         check_connection(request, row)
         found, tree = await properties(authn, parts, folder=True)
         if found == 207 and parts in collections(tree):
-            return
+            return {"created": False} if body.report else Response(status_code=204)
     check_status(status, (201,))
+    return {"created": True} if body.report else Response(status_code=204)
 
 
 @router.patch(MEDIA + "/folders", status_code=204)

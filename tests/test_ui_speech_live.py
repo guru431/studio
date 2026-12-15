@@ -31,6 +31,8 @@ def test_silero_voice_picker_works_without_a_sample(browser, live, monkeypatch):
     add_silero = f"""(async () => {{ const m = {API};
       const c = await m.api('POST', '/api/connections', {{ name: 'Silero', kind: 'openai',
         base_url: {GATEWAY_URL + '/v1'!r}, token: 'local', sections: ['speech'] }});
+      await m.api('PUT', `/api/sections/speech/links/${{c.id}}/model-options`, {{
+        model: 'silero-tts-ru', options: {{format: 'named_wav', voices: {{aidar: 'Айдар', kseniya: 'Ксения'}}}} }});
       await m.api('PUT', `/api/sections/speech/links/${{c.id}}`, {{ models: ['silero-tts-ru'] }});
       await m.loadMe(); }})()"""
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), ("eval", "setup", add_silero),

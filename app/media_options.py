@@ -173,11 +173,15 @@ class NewJob(Options):
     destination: Destination = ""
     fresh: bool = False
     sources: list[Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]] = Field(default_factory=list, max_length=SOURCE_MAX)
+    library_audio: bool = False
     download: Download | None = None
     edit: Edit | None = None
 
     @model_validator(mode="after")
     def check_kind(self):
+        if self.library_audio and (len(self.sources) != 1 or not self.edit
+                                   or self.edit.operation not in {"mix", "add", "replace"}):
+            raise ValueError("library audio requires a local video")
         if self.sources and self.kind != "edit":
             raise ValueError("sources")
         if (self.kind == "download") != (self.download is not None) or (self.kind == "edit") != (self.edit is not None):

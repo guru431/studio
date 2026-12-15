@@ -683,6 +683,8 @@ function exportSummary(summary, wiping = false) {
   const rows = EXPORT_SECTIONS.filter(([key]) => !wiping || !['agents', 'security'].includes(key))
     .map(([key, name]) => el('li', {}, `${name} · ${recordsText(summary.counts[key] || 0)} · `,
       summary.selected.includes(key) ? tr("В выбранной выгрузке") : tr("Вне выбранной выгрузки")));
+  if (summary.tree) rows[0].append(' · ', tr("Проектов: {0}, папок: {1}, файлов: {2}",
+    summary.tree.projects, summary.tree.folders, summary.tree.files));
   rows.push(el('li', {}, tr("Корзина: {0}. Записи исключены из ZIP.", recordsText(summary.trash))));
   if (summary.protected_chats) rows.push(el('li', {},
     tr("Диалоги с защищёнными источниками: {0}. Доступны только сведения о диалоге.", recordsText(summary.protected_chats))));

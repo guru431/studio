@@ -144,12 +144,30 @@ def test_section_return_restores_selected_dialog_and_its_draft(browser, live, wi
         ("wait", "document.querySelector('#chat-find-count').textContent === '1 из 1'"),
         ("press", "Escape"),
         set_value("#chat-input", "Черновик текущего диалога"),
+        ("eval", "attachments", """(() => {
+          const add = name => { const files = new DataTransfer();
+            files.items.add(new File(['draft'], name, {type: 'text/plain'}));
+            const input = document.querySelector('#attach'); input.files = files.files;
+            input.dispatchEvent(new Event('change', {bubbles:true})); };
+          add('first.txt'); add('second.txt');
+          return true;
+        })()"""),
+        ("wait", "document.querySelectorAll('#composer .att-chip').length === 2"),
         *go("settings"), ("wait", "document.querySelector('.settings-nav')"),
         *go("chat"), ("wait", "document.querySelector('#chat-input')"),
         ("eval", "returned", "[location.hash === '#/chat/' + window.chatId, document.querySelector('#chat-input').value]"),
+        ("eval", "files", "[...document.querySelectorAll('#composer .att-name')].map(e => e.textContent)"),
+        ("wait", "document.querySelector('.msg-edit')"), ("click", ".msg-edit"),
+        set_value("#chat-input", "Моя правка"), ("click", ".msg-edit"),
+        *go("photo"), ("wait", "document.querySelector('#photo-feed')"),
+        *go("chat"), ("wait", "document.querySelector('.chat-edit-note:not([hidden])')"),
+        ("eval", "edit", "document.querySelector('#chat-input').value"), ("click", ".chat-edit-cancel"),
+        ("eval", "original", "[document.querySelector('#chat-input').value,document.querySelectorAll('#composer .att-chip').length]"),
     ], width=width, mobile=width == 320)
     assert not r.get("failed"), r
     assert r["values"]["returned"] == [True, "Черновик текущего диалога"]
+    assert r["values"]["files"] == ["first.txt", "second.txt"]
+    assert r["values"]["edit"] == "Моя правка" and r["values"]["original"] == ["Черновик текущего диалога", 2]
     assert r["values"]["send_label"] == "Отправить" and r["values"]["toolbar"]
 
 

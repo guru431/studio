@@ -36,7 +36,8 @@ import { quoteChip, selectionQuote } from './quote.js';
 import { messageMenu } from './message-menu.js';
 import { messageNav } from './message-nav.js';
 import { statusActions } from './status-bar.js';
-import { el, openDialog, words } from './ui.js';
+import { button, el, openDialog, words } from './ui.js';
+import { guardFiles } from './drafts.js';
 
 /** Предел вложения, байт (owui.FILE_MAX) и число вложений сообщения (owui.FILES_MAX). */
 const FILE_MAX = 20 * 1024 * 1024;
@@ -455,7 +456,12 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
       return el('span', { class: `att-chip owui-att${a.error || a.failed ? ' bad' : ''}`, 'data-state':
         a.uploading ? 'uploading' : a.error ? 'error' : a.failed ? 'failed' : 'ready' },
       icon(a.kind === 'image' ? 'photo' : 'file'), el('span', { class: 'att-name' }, a.name),
-      state ? el('span', { class: `att-state${a.error || a.failed ? ' error' : ' muted'}` }, state) : null, remove);
+      state ? el('span', { class: `att-state${a.error || a.failed ? ' error' : ' muted'}` }, state) : null,
+      a.retry ? button(tr("Повторить"), { class: 'btn btn-sm' }, () => {
+        if (!attachments.includes(a) || sending) return;
+        attachments = attachments.filter(item => item !== a);
+        attach([a.retry]);
+      }) : null, remove);
     }));
   }
 
@@ -481,7 +487,7 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
           item.kind = out.kind === 'image' ? 'image' : 'file';
           item.failed = out.failed === true;
         })
-        .catch((err) => { item.error = words(err); })
+        .catch((err) => { item.retry = f; item.error = words(err); })
         .finally(() => {
           item.uploading = false;
           if (!gone) { paintChips(); sync(); }
@@ -499,7 +505,7 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
   /* ---- отправка, стоп, пауза ---- */
 
   function sync() {
-    const pending = attachments.some((a) => a.uploading || a.removing);
+    const pending = attachments.some((a) => a.uploading || a.removing || !a.id);
     send.disabled = sending || pending || !select.value;
     stop.hidden = !chat || !active;
     activity.dataset.state = active ? 'running' : 'idle';
@@ -518,7 +524,7 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
     quote.fold();                    // цитата — в начало поля: дальше обычное поле
     const text = input.value;
     const ready = attachments.filter((a) => a.id);
-    if (attachments.some((a) => a.uploading || a.removing)) return;
+    if (attachments.some((a) => a.uploading || a.removing || !a.id)) return;
     if (!text.trim() && !ready.length) { input.focus(); return; }
     const model = select.value;
     if (!model) return;
@@ -706,6 +712,7 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
   load();
   loadModels();
 
+  const releaseFiles = guardFiles('owui', () => attachments.length);
   return {
     account,
     chat: () => chat,
@@ -714,6 +721,7 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
     event,
     retry,
     unmount() {
+      releaseFiles();
       gone = true;
       if (!sending) {
         for (const a of attachments) if (!a.removing) discard(a).catch(() => {});

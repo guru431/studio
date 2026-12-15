@@ -110,7 +110,7 @@ import { api, me, unknownOutcome } from './api.js';
 import { icon, iconButton } from './icons.js';
 import { menuItem, popupMenu } from './menu.js';
 import { enterSends, fieldBox, fitText } from './field.js';
-import { sectionDraft } from './drafts.js';
+import { memoryDrafts, sectionDraft } from './drafts.js';
 import { chatDrafts } from './chat-drafts.js';
 import { messageNav } from './message-nav.js';
 import { QUEUE_MAX, chatQueue } from './chat-queue.js';
@@ -213,12 +213,18 @@ const tokens = new Map();        // id подключения → { token, url }
 /** Ответы прямого подключения, которые не удалось сохранить: id → { chatId, message, body, error } — только память
  * вкладки; у ответа «Сохранить ещё раз», пока сервер держит его `streaming`. */
 const unsaved = new Map();
+const attachmentDrafts = memoryDrafts('chat', tr("Неотправленные вложения"));
+const editDrafts = memoryDrafts('chat', tr("Изменения не сохранены"));
 let screen = null;               // смонтированный раздел
 let lastChat = null;             // последний диалог в этой вкладке Студии
 // перезагрузка потеряла бы ответ, который читает сама вкладка (прямое подключение, ещё не принятый ход), и
 // несохранённые ответы — автоматическую (refresh.js) они запрещают; ответ через сервер идёт и без вкладки
 document.addEventListener('studio-before-auto-refresh', (event) => {
   if (unsaved.size || [...jobs.values()].some((job) => job.message.via !== 'server')) event.preventDefault();
+  if (screen?.hasDraft()) {
+    event.detail?.add('chat', tr("Неотправленные вложения или правка сообщения"));
+    event.preventDefault();
+  }
 });
 
 function elapsed(since) {
@@ -819,7 +825,6 @@ function build(view, ctx) {
   let failures = 0;
   let historyRead = null;
   const pendingTurns = new Map();
-  const attachmentDrafts = new Map();
   let pendingAnswer = null;    // { signature, requestId } ответа на паузу: повтор того же ответа — с тем же id
   let editing = null;         // выбранное сообщение и снимок конца диалога
   let droppedNote = '';        // адрес подключения чипа убран из списка администратора — слова для #model-note
@@ -1094,6 +1099,16 @@ function build(view, ctx) {
     const pick = el('input', { type: 'file', accept: '.jsonl,.csv,.tsv' });
     const columns = [0, 1, 2].map(() => el('select', { class: 'input' }));
     const output = el('div', { role: 'status' });
+    const row = el('select', { class: 'input' });
+    const target = el('select', { class: 'input' });
+    const value = el('input', { class: 'input' });
+    const correction = el('details', { hidden: true }, el('summary', {}, tr("Добавить поправку")),
+      field(tr("Ключ строки"), row), field(tr("Столбец"), target), field(tr("Новое значение"), value),
+      button(tr("Добавить"), { class: 'btn btn-sm' }, () => {
+        const change = { [columns[0].value]: row.value, [target.value]: value.value };
+        patches.value = [patches.value.trimEnd(), JSON.stringify(change)].filter(Boolean).join('\n');
+        patches.dispatchEvent(new Event('input', { bubbles: true }));
+      }));
     const apply = button(tr("Подтвердить поправки"), { hidden: true, class: 'btn btn-accent' }, () => {
       apply.hidden = true;
       output.lastChild.hidden = false;
@@ -1113,6 +1128,14 @@ function build(view, ctx) {
             select.replaceChildren(...result.columns.map(name => el('option', { value: name }, name)));
             select.selectedIndex = Math.min(i, result.columns.length - 1);
           });
+          const refreshKeys = () => {
+            const key = columns[0].value;
+            row.replaceChildren(...result.rows.map(item => el('option', { value: item[key] }, item[key])));
+            target.replaceChildren(...result.columns.filter(name => name !== key).map(name => el('option', { value: name }, name)));
+            correction.hidden = !row.options.length || !target.options.length;
+          };
+          columns[0].onchange = refreshKeys;
+          refreshKeys();
           return;
         }
         const report = (label, data) => el('pre', {}, label + '\n' + JSON.stringify(data, null, 2));
@@ -1135,27 +1158,34 @@ function build(view, ctx) {
       body: [pick, field(tr("Исходные строки CSV, TSV или JSONL"), source),
         button(tr("Прочитать столбцы"), { class: 'btn' }, check),
         ...[tr("Ключ строки"), tr("Количество"), tr("Группа")].map((label, i) => field(label, columns[i])),
-        field(tr("Фильтр"), filter), field(tr("Замените значения по ключу строки (JSONL)"), patches),
+        field(tr("Фильтр"), filter), correction, field(tr("Замените значения по ключу строки (JSONL)"), patches),
         field(tr("Суммы модели по группам (JSON)"), model), output],
       actions: [button(tr("Сверить строки"), { class: 'btn' }, check), apply] });
+    function resetSource() {
+      columns.forEach(control => control.replaceChildren());
+      correction.hidden = apply.hidden = true;
+      output.replaceChildren();
+    }
     dialog.oninput = event => {
       revision++;
-      if (event.target === source || event.target === pick) columns.forEach(c => c.replaceChildren());
+      if (event.target === source) { pick.value = ''; resetSource(); }
       output.replaceChildren();
       apply.hidden = true;
     };
     pick.onchange = async () => {
       const selected = pick.files[0];
       if (!selected) return;
-      if (selected.size > 131072) { output.textContent = tr("Файл слишком большой"); return; }
       const mine = ++revision;
+      source.value = '';
+      resetSource();
+      if (selected.size > 131072) { pick.value = ''; output.textContent = tr("Файл слишком большой"); return; }
       try {
         const content = await selected.text();
         if (!dialog.open || mine !== revision) return;
         source.value = content;
         await check();
       } catch (error) {
-        if (dialog.open && mine === revision) output.textContent = words(error);
+        if (dialog.open && mine === revision) { pick.value = ''; output.textContent = words(error); }
       }
     };
   });
@@ -1732,7 +1762,7 @@ function build(view, ctx) {
   }
 
   function paintMedia() {
-    file.accept = mediaState() ? `${ACCEPT},${MEDIA_ACCEPT}` : ACCEPT;
+    file.accept = mediaState() || (!chatId && !restrictedTools()) ? `${ACCEPT},${MEDIA_ACCEPT}` : ACCEPT;
     mediaBox.replaceChildren(...(chat?.media || []).map((item) => {
       const chip = mediaChip(item);
       const remove = iconButton('x', tr("Удалить {0}", item.name), { class: 'icon-btn att-remove' });
@@ -2598,6 +2628,17 @@ function build(view, ctx) {
     });
   }
 
+  function stashComposer() {
+    if (chatId === undefined || inHistory || document.documentElement.classList.contains('shrouded')) return;
+    if (editing) {
+      editDrafts.set(chatId, { editing, text: input.value, atts, skill: skills.chosen() });
+      closeEdit();
+    }
+    unqueueField();
+    dialogDrafts.leave(chatId);
+    if (atts.length) attachmentDrafts.set(chatId ?? draftProject ?? '', atts);
+  }
+
   function closeEdit() {
     if (!editing) return;
     input.value = editing.previous;
@@ -2612,6 +2653,8 @@ function build(view, ctx) {
   function editTurn(m) {
     if (sending || jobs.has(chatId) || remoteStream() || otherTab()) return;
     if (talking) talking();
+    if (editing?.message.id === m.id) { input.focus(); return; }
+    if (editing && !window.confirm(tr("Отменить текущую правку сообщения?"))) return;
     closeEdit();
     editing = { message: m, last: chat.messages.at(-1).id, previous: input.value, previousSkill: skills.chosen(),
       previousAtts: atts };
@@ -3010,12 +3053,35 @@ function build(view, ctx) {
     nav.paint();
   }
 
+  let computers;
+  function loadComputers() {
+    if (computers !== undefined || me.screen_lock_sections?.includes('code')) return;
+    computers = null;
+    api('GET', '/api/agents', undefined, { unlock: false }).then(({ items }) => {
+      computers = items.some(pc => pc.online && pc.file_upload && !pc.shared);
+      if (alive) feed.querySelector('.chat-quick')?.setRestricted(restrictedTools());
+    }, () => {});
+  }
+
   function emptyNote() {
+    loadComputers();
     const suggest = el('div', { class: 'chat-suggest', id: 'chat-suggest', role: 'group', 'aria-label': tr("Подсказки"),
       hidden: true });
     if (!form.hidden) paintSuggest(suggest);
     return el('div', { class: 'empty chat-empty' }, el('h2', { class: 'chat-quick-title' }, tr("Быстрые действия")),
-      quickActions({ run: runQuickAction, restricted: restrictedTools(), file: atts[0]?.file?.name || atts[0]?.meta?.name }), suggest);
+      quickActions({ run: runQuickAction, unavailable, restricted: restrictedTools(), file: atts[0]?.file?.name || atts[0]?.meta?.name }), suggest);
+  }
+
+  function unavailable(item) {
+    const section = item.route?.split(/[/?]/)[0];
+    const model = id => ({ section: id, reason: tr("Выберите модель") });
+    if (['photo', 'video', 'speech', 'translate', 'transcribe', 'ocr'].includes(section)
+        && !item.id.startsWith('pdf-tool-') && !me.capabilities[section]) return model(section);
+    if (item.prompt && webState() !== 'ready') return { section: 'chat', reason: tr("Нужна модель с веб-поиском") };
+    if (form.hidden && ['attach', 'project-file', 'document', 'knowledge'].includes(item.id)) return model('chat');
+    if (item.id === 'knowledge' && kbs.chip.hidden) return { section: 'chat', reason: tr("Добавьте базу знаний") };
+    if (item.id === 'computer' && computers === false) return { section: 'code', reason: tr("Подключите компьютер") };
+    return null;
   }
 
   async function runQuickAction(item) {
@@ -3028,10 +3094,25 @@ function build(view, ctx) {
     }
     if (restricted && (prompt || action === 'share' || action === 'computer')) return;
     if (route) {
-      const source = !restricted && route.startsWith('translate?') && atts.find(a => a.file && !a.error &&
-        (action === 'translate-srt' ? /\.srt$/i : /\.(docx|xlsx|pdf|pptx|epub|fb2|txt|md|csv|tsv|eml|msg)$/i).test(a.file.name));
-      const attachment = !restricted && route.startsWith('media/') && atts.find(a => a.file && !a.error);
-      ctx.navigate(route, source?.file || attachment?.file);
+      let accepts;
+      if (route.startsWith('translate?')) accepts = action === 'translate-srt' ? /\.srt$/i : /\.(docx|xlsx|pdf|pptx|epub|fb2|txt|md|csv|tsv|eml|msg)$/i;
+      if (['animate', 'image-edit', 'upscale'].includes(action)) accepts = /\.(png|jpe?g|webp)$/i;
+      if (route.startsWith('transcribe')) accepts = /\.(mp3|wav|m4a|aac|ogg|opus|flac|mp4|webm|mov|avi|mkv)$/i;
+      if (route.startsWith('media/edit')) accepts = action === 'subtitles' ? /\.srt$/i : /./;
+      const files = restricted || !accepts ? [] : atts.filter(a => a.file?.size && (!a.error || a.unfit) && accepts.test(a.file.name)).map(a => a.file);
+      if (accepts && atts.length && !files.length) {
+        notice.textContent = tr("Для этого действия выберите подходящий файл с устройства.");
+        return;
+      }
+      if (files.length > 1) {
+        const dialog = openDialog(root, { title: item.title, body: files.map(file =>
+          button(file.name + ' · ' + byteSize(file.size), { class: 'btn' }, () => {
+            dialog.close();
+            ctx.navigate(route, file);
+          })) });
+        return;
+      }
+      ctx.navigate(route, files[0]);
       return;
     }
     if (form.hidden && (prompt || ['attach', 'project-file', 'document', 'knowledge'].includes(action))) {
@@ -3173,9 +3254,14 @@ function build(view, ctx) {
     // сообщение очереди принято — из очереди уходит; поле и черновик — набранное человеком, их не трогаем
     if (attempt.queued) queue.done(attempt.queued);
     if (!attempt.queued && !attempt.edit) dialogDrafts.sent(attempt.id, attempt.text, attempt.skill);
-    if (chatId !== attempt.id) {
+    if (attempt.edit && editDrafts.get(attempt.id)?.editing.message.id === attempt.edit.id) editDrafts.delete(attempt.id);
+    if (!alive || chatId !== attempt.id) {
       const saved = attachmentDrafts.get(attempt.id);
-      if (saved) attachmentDrafts.set(attempt.id, saved.filter(a => !attempt.sent.includes(a)));
+      if (saved) {
+        const rest = saved.filter(a => !attempt.sent.includes(a));
+        if (rest.length) attachmentDrafts.set(attempt.id, rest);
+        else attachmentDrafts.delete(attempt.id);
+      }
       return;
     }
     inputDraft.sent(attempt.text);
@@ -3276,14 +3362,7 @@ function build(view, ctx) {
     root.querySelector('#studio-tools[open]')?.close();
     bookList = {};
     quote.clear();
-    closeEdit();
-    unqueueField();                                  // в поле — набранное, а не текст уходящего сообщения очереди
-    if (chatId !== undefined) {
-      dialogDrafts.leave(chatId);
-      const key = chatId ?? draftProject ?? '';
-      if (atts.length) attachmentDrafts.set(key, atts);
-      else attachmentDrafts.delete(key);
-    }
+    stashComposer();
     creating = null;
     if (talking) talking();                          // «Разговор» — у своего диалога, другой его останавливает
     const mine = ++opened;
@@ -3295,8 +3374,27 @@ function build(view, ctx) {
     if (previous !== currentProject()?.id) listing.resetSearch();
     paintProjects();
     lastChat = id;
-    dialogDrafts.enter(id);
-    atts = attachmentDrafts.get(id ?? draftProject ?? '') || [];
+    atts = [];
+    if (!inHistory) {
+      dialogDrafts.enter(id);
+      const key = id ?? draftProject ?? '';
+      atts = attachmentDrafts.get(key) || [];
+      attachmentDrafts.delete(key);
+      const saved = editDrafts.get(id);
+      if (saved) {
+        editDrafts.delete(id);
+        editing = saved.editing;
+        input.value = saved.text;
+        atts = saved.atts;
+        skills.restore(saved.skill);
+        editNote.hidden = false;
+        autosize();
+      }
+    } else {
+      input.value = '';
+      skills.clear();
+      autosize();
+    }
     paintAtts();
     queue.show(id);
     found = null;                                    // ?m= нового адреса ставит query() следом
@@ -3328,7 +3426,7 @@ function build(view, ctx) {
     }
     if (id !== null && !inList) {                    // диалог новее списка (другая вкладка, ссылка)
       firstList.then(() => {                         // первый список раздела ещё мог не прийти
-        if (chatId === id && ![...list.querySelectorAll('.chat-item')].some((n) => n.dataset.id === id)) loadList();
+        if (alive && chatId === id && !listed.some(item => item.id === id)) loadList();
       });
     }
     syncBusy();
@@ -3965,7 +4063,9 @@ function build(view, ctx) {
   const firstList = loadList();
   loadProjects();
   roles.reload().catch(() => {});
-  kbs.refresh();                                   // нет баз — чипа нет
+  Promise.resolve(kbs.refresh()).then(() => {
+    if (alive) feed.querySelector('.chat-quick')?.setRestricted(restrictedTools());
+  });
   api('GET', '/api/mcp').then(({ items }) => {     // нет списка — у нового диалога чип без числа
     mcpServers = items;
     paintWeb();
@@ -3995,6 +4095,8 @@ function build(view, ctx) {
   return {
     open,
     refresh,
+    hasDraft: () => editing || atts.length,
+    clearFiles() { closeEdit(); atts = []; paintAtts(); },
     hold() {
       const importing = projectFiles?.importRoute?.();
       if (!importing || location.hash === importing.hash) return false;
@@ -4026,13 +4128,11 @@ function build(view, ctx) {
     destroy() {
       closeProjectPopup(root);
       clearProjectFiles();
-      closeEdit();
+      stashComposer();
       for (const url of attachmentPreviews.values()) URL.revokeObjectURL(url);
       attachmentPreviews.clear();
       document.removeEventListener('studio-locked', clearProjectFiles);
       if (talking) talking();
-      unqueueField();
-      if (chatId !== undefined) dialogDrafts.leave(chatId);   // черновик — у диалога (chat-drafts.js), не у раздела
       queue.unmount();
       nav.unmount();
       find.unmount();
@@ -4072,6 +4172,8 @@ function build(view, ctx) {
 
 export function mount(view, ctx) {
   screen = build(view, ctx);
+  document.addEventListener('studio-locked', screen.clearFiles);
+  document.addEventListener('studio-sections-locked', clearLockedFiles);
   const restore = !ctx.id && !ctx.query?.size && lastChat !== null;
   if (restore) history.replaceState(history.state, '', `#/chat/${encodeURIComponent(lastChat)}`);
   const opening = screen.open(restore ? lastChat : ctx.id, restore, ctx.query);
@@ -4090,5 +4192,11 @@ export function hold() {
 
 export function unmount() {
   if (screen) screen.destroy();
+  if (screen) document.removeEventListener('studio-locked', screen.clearFiles);
+  document.removeEventListener('studio-sections-locked', clearLockedFiles);
   screen = null;
+}
+
+function clearLockedFiles({ detail }) {
+  if (detail.sections.includes('chat')) screen?.clearFiles();
 }

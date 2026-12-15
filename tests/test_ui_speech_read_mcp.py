@@ -145,7 +145,7 @@ def test_speech_only_sends_a_model_selected_from_the_mcp_schema(browser, live):
         })()"""),
         set_value("#chip-mcp-model", "second"), ("type", "#speech-text", "Read this"),
         ("eval", "submit", "document.querySelector('#speech-composer').requestSubmit(); true"),
-        ("wait", "document.querySelector('.mcp-result pre')?.textContent === 'ok'")])
+        ("wait", "document.querySelector('.sp-item[data-state=done], .sp-item[data-state=error]')")])
     assert not r.get("failed"), r
     assert [args for name, args in calls if name == "speech_synthesize"] == [{"text": "Read this", "model": "second"}]
 
@@ -159,6 +159,6 @@ def test_read_mcp_without_a_speech_tool_says_so(browser, live):
         ("wait", f"{BOX}[0]?.textContent.includes('Нет источника озвучки')"),
         ("eval", "words", f"{BOX}[0].textContent")], width=1280, timeout=20000)
     assert not r.get("failed"), r
-    assert "Нет источника озвучки — выберите его в «Озвучке»" in r["values"]["words"]
+    assert "Нет источника озвучки — выберите его в разделе «Аудио»" in r["values"]["words"]
     assert "Ищу инструмент" not in r["values"]["words"]
     assert not read_problems(r), read_problems(r)

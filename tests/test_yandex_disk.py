@@ -249,6 +249,7 @@ def test_webdav_browse_create_rename_and_upload_preserve_paths(studio, member):
     assert c.patch(FOLDERS, json={"path": "Съёмка", "name": "Готово #1"}).status_code == 204
     folder = {"path": "Готово #1", "name": "День 1", "existing": True}
     assert c.post(FOLDERS, json=folder).status_code == c.post(FOLDERS, json=folder).status_code == 204
+    assert c.post(FOLDERS, json={**folder, "report": True}).json() == {"created": False}
     assert upload(c, "Готово #1/День 1/100%.mp4", b"video").status_code == 204
     assert upload(c, "Готово #1/пустой.txt", b"").status_code == 204
     assert upload(c, "Готово #1/пустой.txt", b"replacement").status_code == 409

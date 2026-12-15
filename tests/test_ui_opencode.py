@@ -237,7 +237,7 @@ def test_opencode_session_reopens_and_pages_its_own_history(browser, live):
             ("eval", "n", count),
             *[step for total in (42, 72, 102, 110) for step in
               (("click", "#code-more"), ("wait", f"{count} === {total}"))],
-            ("eval", "first", "document.querySelector('#code-feed .code-msg').textContent.trim()"),
+            ("eval", "first", "document.querySelector('#code-feed .code-msg .code-user-text').textContent.trim()"),
             ("eval", "reopened", f"(async () => (await {API}.api('GET', '{path.rsplit('/', 1)[0]}')).items.find(c => c.chat === '{chat}').state)()")],
             width=1280)
     finally:
@@ -247,6 +247,8 @@ def test_opencode_session_reopens_and_pages_its_own_history(browser, live):
     assert v["badge"] == "OpenCode" and v["n"] == 12 and v["first"] == "сообщение 0" and v["reopened"] == "open"
     history = code_requests(machine, "history")
     assert all(q["engine"] == "opencode" for q in history)
-    assert [q['before'] for q in history if q['before'] is not None] == [98, 68, 38, 8]
+    # Лента и счётчик источников читают страницы независимо.
+    from collections import Counter
+    assert Counter(q['before'] for q in history if q['before'] is not None) == Counter([98, 68, 38, 8] * 2)
     assert any(q['before'] is None and q['limit'] == 12 for q in history)
     assert not known_refusals(problems(r), 409), problems(r)

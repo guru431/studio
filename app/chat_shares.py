@@ -234,7 +234,8 @@ def _inventory(snapshot):
     for file in [item.get("file"), *(record.get("file") for record in item.get("records", []))]:
         if isinstance(file, dict):
             attachments.append({"name": file.get("name", ""), "file": file.get("file", "")})
-    return {"files": attachments, "reasoning": any(m.get("reasoning") for m in messages),
+    return {**({"segments": len(item["segments"])} if "segments" in item else {}),
+            "files": attachments, "reasoning": any(m.get("reasoning") for m in messages),
             "source": bool(item.get("attachments")), "messages": len(messages) if not item else 0}
 
 
@@ -298,7 +299,13 @@ async def _store(request: Request, body: RefreshIn, snapshot: dict, expected, fi
         previous = _published(current)
         version = hashlib.sha256((current["id"] + _encode(previous) + raw).encode()).hexdigest()
         if body.preview:
-            return {"published": _inventory(previous), "proposed": _inventory(snapshot), "version": version}
+            preview = {"published": _inventory(previous), "proposed": _inventory(snapshot), "version": version}
+            if kind == "transcripts":
+                from itertools import zip_longest
+                old = previous["item"]["segments"]
+                new = snapshot["item"]["segments"]
+                preview["changes"] = [{"before": a, "after": b} for a, b in zip_longest(old, new) if a != b]
+            return preview
         if version != body.expected_snapshot:
             raise _refuse(409, "share_changed", "настройки ссылки изменились — откройте окно заново")
     # название чата без своей строки в базе Студии — шифром у ссылки («Доступы и ссылки»)

@@ -299,10 +299,13 @@ def test_project_files_sort_by_name_size_and_both_dates(browser, live, width):
         }})()"""), ("wait", f"({order}) === {json.dumps(names)}")])
     result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), ("click", "#myfiles-open"),
         ("click", f'#myfiles-projects [data-project="inbox-{uid}"]'),
-        ("wait", f"({order}) === 'a.txt,b.txt,c.txt'"), *steps,
+        ("wait", f"({order}) === 'a.txt,b.txt,c.txt'"), ("click", "#myfiles-select"),
+        ("click", '#myfiles-list li[data-name="a.txt"] input[type=checkbox]'), *steps,
+        ("eval", "kept", "document.querySelector('#myfiles-list input:checked')?.closest('li').dataset.name"),
         ("eval", "fits", "document.documentElement.scrollWidth <= innerWidth")],
         width=width, mobile=width == 320)
     assert not result.get("failed"), result
+    assert result["values"]["kept"] == "a.txt"
     assert result["values"]["fits"] and not problems(result), problems(result)
 
 

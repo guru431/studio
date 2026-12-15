@@ -52,7 +52,10 @@ OCR_POSTS = """() => {
     return open.call(this, method, url, ...rest);
   };
   XMLHttpRequest.prototype.send = function (body) {
-    if (this.ocrPost) window.ocrPosts += 1;
+    if (this.ocrPost) {
+      window.ocrPosts += 1;
+      this.dispatchEvent(new Event('loadend'));
+    }
     else send.call(this, body);
   };
 }"""
@@ -128,17 +131,23 @@ def test_shared_photo_and_text_land_in_the_chosen_section(chromium, live, mobile
             pw.expect(page.locator("#received-confirm .received-what")).to_have_text("документ.png")
             pw.expect(page.locator("#received-upload")).to_have_text("Загрузить скан")
             if upload:
-                page.eval_on_selector("#ocr-file", "node => node.disabled = true")
+                # The initial model refresh also updates disabled. Keep the fixture busy until retry.
+                page.eval_on_selector("#ocr-file", """node => Object.defineProperty(node, 'disabled',
+                    {configurable: true, get: () => true, set: () => {}})""")
                 page.locator("#received-upload").click()
                 pw.expect(page.locator("#received-busy")).to_be_visible()
                 assert page.evaluate(HAS_RECEIVED) and page.evaluate("window.ocrPosts") == 0
-                page.eval_on_selector("#ocr-file", "node => node.disabled = false")
+                page.eval_on_selector("#ocr-file", "node => { delete node.disabled; node.disabled = false; }")
                 page.locator("#received-busy .btn-accent").click()
                 page.locator('#received [data-section="ocr"]').click()
             page.locator("#received-upload" if upload else "#received-confirm .dialog-close").click()
             pw.expect(page.locator("#received-confirm")).to_have_count(0)
             if upload:
                 page.wait_for_function("window.ocrPosts === 1")
+                pw.expect(page.locator("#received-busy")).to_be_visible()
+                assert page.evaluate(HAS_RECEIVED)
+                page.locator("#received-busy .dialog-close").click()
+                until(page, f"({HAS_RECEIVED}).then(found => !found)")
             else:
                 assert page.evaluate("window.ocrPosts") == 0
 
@@ -238,6 +247,7 @@ def test_mixed_share_recomputes_sections_and_cannot_deliver_after_expiry(chromiu
           const form = new FormData();
           form.append('files', new File(['image'], 'picture.png', {type:'image/png'}));
           form.append('files', new File(['audio'], 'voice.wav', {type:'audio/wav'}));
+          form.append('files', new File(['pdf'], 'scan.pdf', {type:'application/pdf'}));
           const response = await fetch('/receive', {method:'POST', body:form});
           location.href = response.url;
         }""")
@@ -245,6 +255,8 @@ def test_mixed_share_recomputes_sections_and_cannot_deliver_after_expiry(chromiu
         pw.expect(page.locator("#received")).to_be_visible()
         assert choices(page) == []
         page.get_by_role("checkbox", name="voice.wav").uncheck()
+        assert choices(page) == [["chat", "Проекты"]]
+        page.get_by_role("checkbox", name="scan.pdf").uncheck()
         assert choices(page) == [["ocr", "Сканы"], ["photo", "Фото"], ["chat", "Проекты"]]
         page.locator('#received [data-section="ocr"]').click()
         pw.expect(page.locator("#received-confirm")).to_be_visible()

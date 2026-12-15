@@ -105,16 +105,17 @@ def test_engine_is_chosen_for_upload_and_for_recognizing_again(browser, live, wi
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(),
             ("eval", "s06", f"""(async () => {{ const m = {API};
-              await m.api('POST', '/api/connections', {{ name: 's06', kind: 'openai', s06: true,
-                base_url: 'http://10.77.1.15:4000', token: {TOKEN!r}, sections: ['ocr'] }}); return true; }})()"""),
-            *go("ocr"), ("wait", "document.querySelector('.split-toolbar .pick:not([hidden]) #ocr-model option:nth-child(2)')"),
+              const c = await m.api('POST', '/api/connections', {{ name: 's06', kind: 'openai', s06: true,
+                base_url: 'http://10.77.1.15:4000', token: {TOKEN!r}, sections: ['ocr'] }}); await m.api('PUT','/api/sections/ocr/links/' + c.id + '/model-options',
+              {{model: 'ocr-ru', options: {{capabilities: ['ocr']}}}}); await m.api('PUT','/api/sections/ocr/links/' + c.id, {{models: ['ocr-ru']}}); return true; }})()"""),
+            *go("ocr"), ("wait", "document.querySelectorAll('#ocr-model option').length === 2"),
             ("eval", "options", "[...document.querySelectorAll('#ocr-model option')].map(o => o.textContent)"),
             ("eval", "fits", NO_OVERFLOW),
             ("eval", "pick", "(() => { const s = document.querySelector('#ocr-model'); s.selectedIndex ="
-                             " [...s.options].findIndex(o => o.textContent.includes('ocr-ru')); return s.value; })()"),
+                             " [...s.options].findIndex(o => o.textContent.includes('PaddleOCR-VL 1.6')); return s.value; })()"),
             put_files("#ocr-add input", [("Лист.png", photo("PNG"))]),
             ("wait", "document.querySelector('.ocr-item[data-state=done]') && document.querySelector('.ocr-text.md')"),
-            ("wait", f"{meta}?.endsWith('s06 · ocr-ru')"),
+            ("wait", f"{meta}?.endsWith('s06 · PaddleOCR-VL 1.6')"),
             ("click", "#ocr-retry"), ("wait", "document.querySelector('#ocr-retry-dialog')?.open"),
             ("eval", "chosen", "document.querySelector('#ocr-retry-model').selectedOptions[0].textContent"),
             ("eval", "other", "(() => { const s = document.querySelector('#ocr-retry-model'); s.selectedIndex ="
@@ -128,8 +129,8 @@ def test_engine_is_chosen_for_upload_and_for_recognizing_again(browser, live, wi
         live.gw.ocr_reply = before
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["options"] == ["Шлюз · HunyuanOCR", "s06 · ocr-ru"]  # подписи — models.js and v["fits"] is True
-    assert v["chosen"] == "s06 · ocr-ru" and "Текст s06" not in v["text"]
+    assert sorted(v["options"]) == sorted(["HunyuanOCR", "PaddleOCR-VL 1.6"]) and v["fits"] is True
+    assert v["chosen"] == "PaddleOCR-VL 1.6" and "Текст s06" not in v["text"]
     assert [json.loads(q.content)["model"] for q in live.gw.ocr_requests[first:]] == ["ocr-ru", "tencent/HunyuanOCR"]
     assert not problems(r), problems(r)
 
@@ -292,7 +293,22 @@ def test_long_pdf_range_and_page_edit(browser, live, width):
         ("eval", "pagerStops", "document.querySelector('#ocr-prev').disabled"),
         ("eval", "fitsEdit", NO_OVERFLOW),
         set_value("#ocr-edit-text", "# Договор\n\nСумма: 1 600 руб."),
-        ("click", "#ocr-edit-save"),
+        ("eval", "delay", """(() => { const request = window.fetch;
+          window.fetch = async (url, opts) => {
+            const response = await request(url, opts);
+            if (opts?.method === 'PATCH' && String(url).includes('/pages/')) {
+              window.fetch = request;
+              await new Promise(resolve => { window.releasePage = resolve; });
+            }
+            return response;
+          }; })()"""),
+        ("click", "#ocr-edit-save"), ("wait", "window.releasePage"),
+        set_value("#ocr-edit-text", "1 600 и ещё строка"),
+        ("eval", "resume", "window.releasePage(); true"),
+        ("wait", "document.querySelector('#ocr-edit-save')?.disabled === false"),
+        *go("transcribe"), ("wait", "document.querySelector('#ocr-unsaved[open]')"),
+        ("eval", "late", "document.querySelector('#ocr-edit-text').value"),
+        ("click", "#ocr-unsaved .dialog-close"), ("click", "#ocr-edit-save"),
         ("wait", f"document.querySelector('#ocr-edited') && {text}?.includes('1 600')"),
         ("click", "#ocr-restore"), ("wait", "document.querySelector('#ocr-restore-dialog')?.open"),
         ("click", "#ocr-restore-confirm"),
@@ -300,6 +316,7 @@ def test_long_pdf_range_and_page_edit(browser, live, width):
         width=width, mobile=width == 320)
     assert not r.get("failed"), r
     v = r["values"]
+    assert v["late"] == "1 600 и ещё строка"
     assert v["offered"] == "страницы 1–50 из 52" and v["tooMany"] is True and v["chosen"] == "страницы 50–52 из 52"
     assert v["first"] == "страница 50 · 1 из 3" and "стр. 50–52" in v["meta"]
     assert v["draft"] == "# Договор\n\nТекст страницы." and v["pagerStops"] is True

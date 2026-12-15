@@ -1,7 +1,7 @@
 /* Черновики основных полей «Чата», «Фото», «Видео», «Озвучки» и «Перевода»: раздел → текст, только память вкладки
  * (как черновики «Агентов» в code-chat.js). Смена раздела пересоздаёт поле — набранное возвращается. Не сервер и не
  * хранилище браузера: выход и аварийный выход уводят со страницы (память гаснет), блокировка экрана (событие
- * `studio-locked`, lock.js) стирает сохранённые черновики. Картинки и файлы не хранятся. Перезагрузка стёрла бы
+ * `studio-locked`, lock.js) стирает сохранённые черновики. Файлы живут только в памяти страницы. Перезагрузка стёрла бы
  * их: автоматическую (refresh.js) черновик или неотправленный текст поля запрещают. */
 import { tr } from './i18n.js';
 
@@ -21,6 +21,33 @@ document.addEventListener('studio-before-auto-refresh', (event) => {
     event.preventDefault();
   }
 });
+
+/** Черновики файлов и правок не попадают в sessionStorage. */
+export function memoryDrafts(section, reason, clear) {
+  const saved = new Map();
+  const reset = () => { clear?.(); saved.clear(); };
+  document.addEventListener('studio-locked', reset);
+  document.addEventListener('submit', event => { if (event.target.matches('form[action="/logout"]')) reset(); });
+  document.addEventListener('studio-sections-locked', ({ detail }) => {
+    if (detail.sections.includes(section)) reset();
+  });
+  document.addEventListener('studio-before-auto-refresh', event => {
+    if (!saved.size) return;
+    event.detail?.add(section, reason);
+    event.preventDefault();
+  });
+  return saved;
+}
+
+export function guardFiles(section, pending) {
+  function check(event) {
+    if (!pending()) return;
+    event.detail?.add(section, tr("Неотправленные вложения"));
+    event.preventDefault();
+  }
+  document.addEventListener('studio-before-auto-refresh', check);
+  return () => document.removeEventListener('studio-before-auto-refresh', check);
+}
 
 /** Черновик поля раздела `key`: пустое поле при сборке получает его. `sent(value)` — текст ушёл (успешная
  * отправка) и черновиком не станет; `save(keep)` — при уходе из раздела: непустое, не отправленное и `keep` —

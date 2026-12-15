@@ -168,6 +168,10 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
                 assert step.evaluate("""node => {
                   const rect = part => node.querySelector(`.code-step-${part}`).getBoundingClientRect();
                   const tool = rect('tool'), state = rect('state'), duration = rect('duration'), preview = rect('preview');
+                  const separate = duration.top >= preview.bottom - 1;
+                  if (separate) return !!node.querySelector('.code-step-launcher:not(:empty)')
+                    && state.top >= preview.bottom - 1 && preview.top >= tool.bottom - 1
+                    && Math.abs(preview.left - tool.left) < 1 && Math.abs(preview.right - duration.right) < 1;
                   return Math.max(tool.top, state.top, duration.top) < Math.min(tool.bottom, state.bottom, duration.bottom)
                     && preview.top >= Math.max(tool.bottom, state.bottom, duration.bottom)
                     && Math.abs(preview.left - tool.left) < 1 && Math.abs(preview.right - duration.right) < 1;
@@ -179,7 +183,7 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
                   return Math.abs(node.getBoundingClientRect().height - 2 * line) < 1;
                 }""")
             assert page.locator('.code-message-nav').evaluate('node => [...node.children].map(child => child.id)') == [
-                'code-message-up', 'code-toggle-steps', 'code-message-down']
+                'code-read', 'code-message-up', 'code-toggle-steps', 'code-message-down']
             measure_navigation = """node => {
               const bounds = element => element.getBoundingClientRect().toJSON();
               const boxes = [...node.children].map(bounds);
@@ -189,14 +193,16 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
               const epsilon = 0.1; // Firefox can round adjacent subpixel edges differently.
               const fits = boxes.every(box => Math.abs(box.left - boxes[0].left) < 1
                 && box.top >= scroll.top - epsilon && box.bottom <= scroll.bottom + epsilon
-                && box.right <= scroll.right + epsilon)
-                && boxes[0].bottom < boxes[1].top && boxes[1].bottom < boxes[2].top
+                && box.right <= status.right + epsilon && box.right <= innerWidth && box.left >= status.left - epsilon)
+                && boxes.every((box, i) => (!i || boxes[i-1].bottom < box.top)
+                  && node.children[i].contains(document.elementFromPoint(box.x + box.width/2, box.y + box.height/2)))
                 && navigation.bottom <= status.top + epsilon;
-              return { fits, boxes, scroll, navigation, status };
+              return { fits, boxes, scroll, navigation, status, hits: boxes.map(box =>
+                document.elementFromPoint(box.x + box.width/2, box.y + box.height/2)?.outerHTML.slice(0, 100)) };
             }"""
             def assert_navigation_fits():
                 geometry = page.locator('.code-message-nav').evaluate(measure_navigation)
-                assert geometry['fits'], geometry
+                assert geometry['fits'], str(geometry)
 
             preview_fits = """node =>
               node.getBoundingClientRect().height <= 2 * parseFloat(getComputedStyle(node).lineHeight) + 1"""
@@ -581,7 +587,7 @@ def test_followups_stay_between_commands_and_split_streamed_text_after_reload(de
                  {'k': 'step', 'id': 'after', 'tool': 'Shell', 'input': {'command': 'last'}, 'status': 'running'})
             page.locator('.code-step[data-id="after"]').wait_for()
             order = """() => [...document.querySelectorAll('.code-timeline > *')].map(node =>
-                node.classList.contains('code-step') ? node.dataset.id : node.textContent.trim()).filter(Boolean)"""
+                node.classList.contains('code-step') ? node.dataset.id : (node.querySelector('.code-user-text') || node).textContent.trim()).filter(Boolean)"""
             expected = ['До 🛠', 'before', 'Уточнение №1', 'После первого 🛠', 'Уточнение №2', 'После второго', 'after']
             page.wait_for_function("() => document.querySelector('#code-feed').textContent.includes('После второго')")
             assert page.evaluate(order) == expected

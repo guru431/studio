@@ -1,6 +1,7 @@
 """Общее для тестов студии: пути проекта, окружение службы, приложение main.app."""
 import asyncio
 import math
+import gc
 import os
 import sys
 from contextlib import ExitStack, closing
@@ -157,6 +158,10 @@ def pytest_collection_modifyitems(config, items):
             if groups and not item.nodeid.endswith(suffix):
                 from _pytest.nodeid import NodeId
                 item._id = NodeId.parse(item.nodeid + suffix)
+    if config.option.markexpr == "not integration and not manual" and hasattr(config, "workerinput"):
+        # Imported modules and collected items live until this xdist worker exits.
+        # Avoid walking them on every full collection during the HTTP tests.
+        gc.freeze()
     return result
 
 
@@ -356,6 +361,7 @@ def studio(env, studio_db, monkeypatch, request):
     owui.FAILS.clear()                   # неудачи входа в Open WebUI (ключ — uid той базы)
     clear_owui_links()
     with ExitStack() as stack:
+        startup = stack.enter_context(pytest.MonkeyPatch.context())
         if not env.db_path.exists():
             if any(request.node.get_closest_marker(mark) for mark in ("file_db", "integration", "manual")):
                 env.db_path.write_bytes(studio_db)
@@ -378,10 +384,19 @@ def studio(env, studio_db, monkeypatch, request):
                 patch.setattr(db, "connect", connect_studio)
                 # The fresh snapshot already ran the database-only startup steps.
                 patch.setattr(main, "prepare_database", lambda: None)
+                # The snapshot has no outstanding jobs or temporary exports. File-backed
+                # startup tests still exercise recovery on their own prepared databases.
+                for module in (images, chat, transcripts, ocr, translate, speeches, videos):
+                    startup.setattr(module, "recover", lambda: None)
+                for module in (images, transcripts, speeches, main.knowledge):
+                    startup.setattr(module, "resume", lambda: None)
+                for module in (ocr, translate):
+                    startup.setattr(module, "resume_queued", lambda: None)
         client_type = (TestClient if any(request.node.get_closest_marker(mark)
                                         for mark in ("integration", "manual")) else FastTestClient)
         client = stack.enter_context(client_type(main.app, base_url="https://testserver",
                                                 backend_options={"loop_factory": new_event_loop}))
+        startup.undo()
         yield SimpleNamespace(c=client, clock=now, sleeps=sleeps, gw=gw)
     auth.FAILS.clear()
     screenlock.CHALLENGES.clear()

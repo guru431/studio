@@ -49,7 +49,11 @@ function targetsOf(file) {
 export function targets(files, text) {
   if (!files.length) return text ? ['chat', 'translate'] : [];
   return files.map(targetsOf).reduce((all, one) => all.filter((id) => one.includes(id)))
-    .filter((id) => files.length === 1 || !SINGLE.has(id));
+    .filter(id => files.length === 1 || !SINGLE.has(id) && !(id === 'ocr' && files.some(isPdf)));
+}
+
+function isPdf(file) {
+  return file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
 }
 
 /** Текст листа: заголовок, текст и ссылка без повторов (ссылку браузер часто кладёт и в текст). */
@@ -161,15 +165,17 @@ document.addEventListener('submit', (event) => {
 document.addEventListener('studio-signed-out', () => forgetReceived(true));
 
 /** В поле раздела: файлы — как выбор файла (change), текст — как набор (input), к уже набранному. */
-function retryTransfer(section, message, retry) {
+function retryTransfer(section, message, retry, discard) {
   const again = button(tr("Повторить"), { class: 'btn btn-accent' });
-  const busy = openDialog(document.body, { id: 'received-busy', title: sectionName(section), actions: [again],
+  const busy = openDialog(document.body, { id: 'received-busy', title: sectionName(section), actions: [again], cancelText: tr("Не отправлять"),
     body: [el('p', {}, message)] });
-  again.onclick = () => { busy.close(); retry(); };
+  let retrying = false;
+  again.onclick = () => { retrying = true; busy.close(); retry(); };
+  busy.addEventListener('close', () => { if (!retrying) discard(); });
   return false;
 }
 
-async function deliver(section, { files, text, at, markAccepted }, retry) {
+async function deliver(section, { files, text, at, markAccepted }, retry, discard) {
   if (!isFresh(at)) return showReceiveError(EXPIRED());
   const draft = section === 'chat' ? new URLSearchParams(location.hash.split('?')[1]).has('new') : true;
   if (sectionOf() !== section || location.hash.includes('/', 2) || !draft) {
@@ -182,14 +188,14 @@ async function deliver(section, { files, text, at, markAccepted }, retry) {
     if (!input) return false;
     if (UPLOAD[section] && !await confirmUpload(section, files)) return true;
     if (!input.isConnected || input.disabled) {
-      return retryTransfer(section, tr("Раздел занят. Файл сохранён для повторной передачи."), retry);
+      return retryTransfer(section, tr("Раздел занят. Файл сохранён для повторной передачи."), retry, discard);
     }
     if (!isFresh(at)) return showReceiveError(EXPIRED());
     if (UPLOAD[section]) {
       try {
         if (await input.acceptSharedFiles(files, markAccepted)) return true;
       } catch { /* The transfer stays in the device cache for the next attempt. */ }
-      return retryTransfer(section, tr("Раздел не принял передачу. Можно повторить."), retry);
+      return retryTransfer(section, tr("Раздел не принял передачу. Можно повторить."), retry, discard);
     }
     const list = new DataTransfer();
     for (const file of files) list.items.add(file);
@@ -243,8 +249,10 @@ export async function offerReceived(again = null) {
   function update() {
     const files = checks.length ? got.files.filter((_, i) => checks[i].checked) : got.files;
     const ids = checks.length && !files.length ? [] : targets(files, got.text);
-    hint.hidden = !!ids.length;
-    hint.textContent = files.length ? tr("Эти файлы вместе не принимает ни один раздел. Измените выбор.")
+    const mixed = files.length > 1 && files.some(isPdf);
+    hint.hidden = !!ids.length && !mixed;
+    hint.textContent = mixed ? tr("Для сканов оставьте один PDF или только фотографии.")
+      : files.length ? tr("Эти файлы вместе не принимает ни один раздел. Измените выбор.")
       : tr("Отметьте хотя бы один файл.");
     choices.replaceChildren(...ids.map((id) => button(sectionName(id), { class: 'btn btn-accent', 'data-section': id }, () => {
       chosen = { id, files };
@@ -256,7 +264,7 @@ export async function offerReceived(again = null) {
   dialog.addEventListener('close', async () => {
     const retry = () => offerReceived(got.name.slice(RECEIVED.length + 1));
     if (!chosen || await deliver(chosen.id, { ...got, files: chosen.files,
-      text: chosen.files.length && !caption.checked ? '' : got.text }, retry)) {
+      text: chosen.files.length && !caption.checked ? '' : got.text }, retry, () => caches.delete(got.name))) {
       await caches.delete(got.name).catch(() => {});
     }
   });

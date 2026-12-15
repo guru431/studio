@@ -149,7 +149,7 @@ def track_plan(path, opts, ffmpeg):
         cmd += ["-ss", opts["start"].replace("-", ":")]
     cmd += video
     if mode == "clip":
-        cmd += ["-map", "0:v:0", "-map", "0:a:0", "-c:v", "libx264", "-preset", "veryfast"]
+        cmd += ["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast"]
     else:
         cmd += ["-protocol_whitelist", "file,pipe", "-i", str(inputs[1]), "-map", "0:v:0", "-c:v", "copy"]
         effect = f"atempo={opts.get('track_speed', 1)}"
@@ -158,8 +158,8 @@ def track_plan(path, opts, ffmpeg):
                     "-map", "[out]"]
         else:
             if mode == "add":
-                cmd += ["-map", "0:a:0"]
-            cmd += ["-map", "1:a:0", "-filter:a:" + str(int(mode == "add")), effect]
+                cmd += ["-map", "0:a:0?"]
+            cmd += ["-filter_complex", f"[1:a:0]{effect}[dub]", "-map", "[dub]"]
     if opts.get("length"):
         cmd += ["-t", opts["length"].replace("-", ":")]
     cmd += ["-c:a", "aac", str(path / "output" / "video.mp4")]
@@ -294,7 +294,7 @@ def prepare_sources(path, job):
     inputs = spool.work(path) / "inputs"
     for i, (key, name) in enumerate(zip(ids, names)):
         source = library.file_path(root, uid, key)
-        target = inputs / (f"{i}-{name.name}" if tracks else name.relative_to(common))
+        target = inputs / (f"{1 if job.get('library_audio') else i}-{name.name}" if tracks else name.relative_to(common))
         if not target.resolve().is_relative_to(inputs.resolve()):
             raise ValueError("Invalid editor input path")
         target.parent.mkdir(parents=True, exist_ok=True)

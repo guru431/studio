@@ -124,11 +124,17 @@ function hintOf(section) {
     { href: `#/settings/${section}`, text: tr("Открыть настройки") });
 }
 
-// A local attachment belongs to the next translation view only, never URL or history state.
-let translationFile = null;
+// Pass the local file to the next section in memory only.
+let routeFile = null;
+let opening;
+function openingSection() {
+  const status = el('p', { class: 'section-loading', role: 'status' }, tr("Открываем раздел…"));
+  const timer = setTimeout(() => view.before(status), 400);
+  opening = () => { clearTimeout(timer); status.remove(); };
+}
 function navigate(path, file) {
   const hash = '#/' + String(path).replace(/^#?\/?/, '');
-  translationFile = hash.startsWith('#/translate?') && file instanceof File ? { hash, file } : null;
+  routeFile = file instanceof File ? { hash, file } : null;
   location.hash = hash;
 }
 
@@ -151,8 +157,9 @@ function revealView() {
 }
 
 async function render() {
-  const file = translationFile?.hash === location.hash ? translationFile.file : null;
-  translationFile = null;
+  opening?.();
+  const file = routeFile?.hash === location.hash ? routeFile.file : null;
+  routeFile = null;
   if (current && current.module.hold && current.module.hold()) {
     // Несохранённый файл вернул прежний адрес. Его диалог и сохранённые узлы тоже защищены PIN.
     const held = ++renders;
@@ -188,6 +195,7 @@ async function render() {
   const mine = ++renders;
   preloadSection(route.section);
   // Проверка идёт до update/mount: старые узлы и кэш защищённого раздела не мелькают при переходе.
+  openingSection();
   view.style.visibility = 'hidden';
   view.inert = true;
   const guardedSection = lockSection(route);
@@ -201,6 +209,7 @@ async function render() {
     retry.addEventListener('click', render);
     view.replaceChildren(head(route.section), notice('wait', err.message, 'empty'), retry);
     showTabs(route.section);
+    opening();
     revealView();
     announce(route.section);
     return;
@@ -216,7 +225,7 @@ async function render() {
   activateRail(route);
   const ctx = { me, navigate, id: route.id, query: route.query, hint: hintOf(route.section), file };
   if (current && current.section === route.section && current.module.update) {
-    await current.module.update(ctx);
+    try { await current.module.update(ctx); } finally { if (mine === renders) opening(); }
     if (mine !== renders) return;
     revealView();
     return;
@@ -229,6 +238,7 @@ async function render() {
       notice('wait', err.message, 'empty')); }, unmount() {} };
   }
   if (mine !== renders) return;
+  opening();
   cancelRecording({ section: true });           // запись голоса прежнего раздела не переживает его (встреча — переживает)
   if (current) current.module.unmount();
   view.replaceChildren();

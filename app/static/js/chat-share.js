@@ -171,7 +171,7 @@ export function shareDialog(host, endpoint, title = tr("Чат"), request = api,
     tr("Ссылку больше не открыть: ключ данных студии сменили. Создайте новую или отключите эту."));
   const linkBox = el('div', {}, field(tr("Ссылка для чтения"), link, 'share-link'), el('div', { class: 'row' }, copy, native));
   const published = el('p', { class: 'small' });
-  const summary = part => [tr("Сообщений: {0}", part.messages),
+  const summary = part => [part.segments != null ? tr("Реплик: {0}", part.segments) : tr("Сообщений: {0}", part.messages),
     part.reasoning ? tr("С рассуждением") : tr("Без рассуждения"),
     part.source ? tr("С исходным файлом") : '', ...part.files.map(f => f.name)].filter(Boolean).join(' · ');
   const output = el('div', { hidden: true }, linkBox, broken, info, published);
@@ -262,10 +262,18 @@ export function shareDialog(host, endpoint, title = tr("Чат"), request = api,
       if (!dialog.isConnected) return;
       const names = (from, to) => from.files.filter(f => !to.files.some(g => g.file === f.file && g.name === f.name)).map(f => f.name);
       const add = names(preview.proposed, preview.published), drop = names(preview.published, preview.proposed);
+      const line = part => part ? [part.speaker, part.text].filter(Boolean).join(' · ') : '—';
+      const changes = preview.changes?.map(({ before, after }) => {
+        const start = Math.floor((after || before).start);
+        const stamp = [Math.floor(start / 60), start % 60].map(n => String(n).padStart(2, '0')).join(':');
+        return el('details', {}, el('summary', {}, stamp),
+          el('p', {}, tr("Было: {0}", line(before))), el('p', {}, tr("Станет: {0}", line(after))));
+      });
       const yes = button(tr("Обновить снимок"), { class: 'btn btn-accent' });
       const confirm = openDialog(host, { id: 'share-preview', title: tr("Обновить снимок"), actions: [yes],
         body: [el('p', {}, tr("Опубликовано: {0}", summary(preview.published))),
           el('p', {}, tr("После обновления: {0}", summary(preview.proposed))),
+          changes ? el('details', {}, el('summary', {}, tr("Изменено реплик: {0}", changes.length)), ...changes) : null,
           add.length ? el('p', {}, tr("Будут добавлены: {0}", add.join(', '))) : null,
           drop.length ? el('p', {}, tr("Будут удалены: {0}", drop.join(', '))) : null] });
       let accepted = false;

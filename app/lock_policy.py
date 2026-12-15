@@ -83,7 +83,7 @@ def hidden_scans(uid: int, closed) -> tuple[str, tuple]:
 #: раздел → таблицы и столбцы файлов его истории; сканы и снимки «Поделиться» — отдельными запросами
 #: `media_sections`. Вместе — все ссылки `media.REFERENCES` (сверяет tests/test_lock_policy.py).
 MEDIA_SOURCES = {
-    "chat": (("attachments", ("media_id",)), ("chat_media", ("media_id",)), ("chat_project_files", ("media_id",))),
+    "chat": (("attachments", ("media_id",)), ("chat_media", ("media_id",)), ("chat_project_files", ("media_id",)), ("project_file_trash", ("media_id",))),
     "photo": (("images", ("media_id", "source_media_id", "mask_media_id")),),
     "video": (("videos", ("media_id", "source_media_id")),),
     "transcribe": (("transcripts", ("source_media_id", "result_media_id", "listen_media_id")),
@@ -103,8 +103,9 @@ def media_sections(uid: int, media_id: str) -> set[str]:
         " UNION SELECT section FROM mcp_gallery_trash WHERE user_id = ? AND ? IN (media_id, source_media_id)",
         (uid, media_id, uid, media_id))}
     found.update(row[0] for row in state.DB.execute(
-        "SELECT source_section FROM chat_project_files WHERE user_id = ? AND media_id = ? AND source_section IS NOT NULL",
-        (uid, media_id)))
+        "SELECT source_section FROM chat_project_files WHERE user_id = ? AND media_id = ? AND source_section IS NOT NULL"
+        " UNION SELECT source_section FROM project_file_trash WHERE user_id = ? AND media_id = ? AND source_section IS NOT NULL",
+        (uid, media_id, uid, media_id)))
     for section, tables in MEDIA_SOURCES.items():
         for table, columns in tables:
             where = " OR ".join(f"{column} = ?" for column in columns)
@@ -141,6 +142,8 @@ def restricted_media(assets) -> set[tuple[int, str]]:
         item_kinds.add("speech_chats")
     queries = [
         "SELECT w.* FROM wanted w JOIN chat_project_files f ON f.user_id = w.uid AND f.media_id = w.mid"
+        " WHERE f.source_section IN closed",
+        "SELECT w.* FROM wanted w JOIN project_file_trash f ON f.user_id = w.uid AND f.media_id = w.mid"
         " WHERE f.source_section IN closed",
         "SELECT w.* FROM wanted w JOIN mcp_section_files f ON f.user_id = w.uid AND f.media_id = w.mid"
         " JOIN mcp_section_jobs j ON j.id = f.job_id WHERE j.section IN closed",

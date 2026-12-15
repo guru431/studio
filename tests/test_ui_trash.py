@@ -66,7 +66,7 @@ def test_trash_restores_and_empties_only_by_password(browser, live, width):
         width=width, mobile=width == 320)
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["title"] == "Корзина" and v["group"] == ["Чат"] and not v["overflow"]
+    assert v["title"] == "Корзина" and v["group"] == ["Проекты"] and not v["overflow"]
     assert v["before"] == []
     assert v["left"] == [f"drop{width}"] and v["restored"] == [f"keep{width}"]
     assert v["said"] == "Возвращено: Сохранить"

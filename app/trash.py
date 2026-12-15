@@ -462,6 +462,8 @@ async def purge_expired() -> int:
                 done += 1
             except Exception as e:                   # noqa: BLE001 — уборка не должна вставать
                 log.warning("корзина: %s %s — не удалено (%s)", name, row["id"][:8], type(e).__name__)
+    import chat_project_files
+    done += chat_project_files.purge_expired(edge)
     state.DB.execute("DELETE FROM chat_daily_usage WHERE created < ?", (clock.NOW() - 4 * 86400,))
     state.DB.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
                      (PURGE_KEY, json.dumps({"at": clock.NOW(), "purged": done})))

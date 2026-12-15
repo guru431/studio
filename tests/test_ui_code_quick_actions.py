@@ -167,6 +167,11 @@ def test_quick_actions_settings_and_exact_first_message(browser, live, width, tm
             ("eval", "titles", """[...document.querySelectorAll('.code-quick-action')].every(b => {
               const s=getComputedStyle(b); return s.whiteSpace==='nowrap' && b.getBoundingClientRect().right <= innerWidth;
             })"""), ("screenshot", str(tmp_path / f"quick-actions-{width}.png")),
+            ("click", ".code-quick-preview"),
+            ("wait", "document.querySelector('dialog[open] .kb-source-text')"),
+            ("eval", "preview", "document.querySelector('dialog[open] .kb-source-text').textContent"),
+            ("click", "dialog[open] .btn-accent"),
+            ("eval", "inserted", "document.querySelector('#code-text').value"),
             ("click", ".code-quick-action"),
             ("wait", "document.querySelector('#code-chat').dataset.running === '1'"),
             ("eval", "hidden", "document.querySelector('#code-quick-actions').hidden"),
@@ -179,6 +184,7 @@ def test_quick_actions_settings_and_exact_first_message(browser, live, width, tm
         server.stop()
     assert not result.get("failed"), result
     values = result["values"]
+    assert values["preview"] == values["inserted"] == values["kept"]
     assert values["defaults"] == [a["text"] for a in code_actions.DEFAULTS]
     assert values["kept"] == prompt
     assert values["titles"] and values["hidden"] and values["stillHidden"]

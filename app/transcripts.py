@@ -931,7 +931,7 @@ async def patch_transcript(tid: str, body: EditIn, request: Request):
                 edits[part][key] = value
     edited = any(edits[key] for key in checked)
     segments = _edited_segments(result, edits)
-    edits["speaker_count"] = len({s["speaker"] for s in segments if s["speaker"]}) if edits["speakers"] else None
+    edits["speaker_count"] = len({s["speaker"] for s in segments if s["speaker"]}) if edits["speakers"] or edits["names"] else None
     stored = json.dumps(edits, ensure_ascii=False) if edited else None
     state.DB.execute("UPDATE transcripts SET edits = ?, text = ? WHERE id = ?",
                      (stored, " ".join(s["text"] for s in segments), tid))

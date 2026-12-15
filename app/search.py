@@ -269,6 +269,8 @@ async def find(body: SearchIn, request: Request):
         if value:
             where.append(f"d.{column} = ?")
             args.append(value)
+    if body.since and body.until and body.since > body.until:
+        raise HTTPException(422, {"code": "invalid", "message": "Конечная дата должна быть не раньше начальной."})
     if body.since or body.until:
         zone = ZoneInfo(state.DB.execute('SELECT timezone FROM users WHERE id = ?', (uid,)).fetchone()[0])
     if body.since:

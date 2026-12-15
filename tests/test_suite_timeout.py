@@ -20,7 +20,6 @@ def test_live_server_stops_with_an_open_stream(tmp_path, monkeypatch):
     from starlette.responses import StreamingResponse
 
     import main
-    import manage
     from live_app import start_live_app
 
     app = FastAPI()
@@ -38,7 +37,6 @@ def test_live_server_stops_with_an_open_stream(tmp_path, monkeypatch):
         return StreamingResponse(body())
 
     monkeypatch.setattr(main, 'app', app)
-    monkeypatch.setattr(manage, 'create_admin', lambda _env: 0)
     live = start_live_app(tmp_path)
     try:
         with httpx.stream('GET', live.url + '/held', timeout=5) as response:

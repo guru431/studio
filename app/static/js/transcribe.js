@@ -1232,6 +1232,17 @@ function build(view, ctx) {
   paintMeeting();
   paintRestore();
   follow(ctx.query && ctx.query.get('id'));
+  if (ctx.file) {
+    const start = el('button', { type: 'button', class: 'btn btn-accent', id: 'transcribe-attached' }, tr("Расшифровать"));
+    const pending = el('div', { class: 'row' }, el('span', {}, ctx.file.name), start);
+    composer.prepend(pending);
+    start.onclick = async () => {
+      if (input.disabled) return;
+      start.disabled = true;
+      try { if (await deliver([ctx.file])) pending.remove(); }
+      finally { start.disabled = false; }
+    };
+  }
 
   /** Закрытие вкладки и ручная перезагрузка с несохранённой правкой — вопрос браузера. */
   function unload(event) {

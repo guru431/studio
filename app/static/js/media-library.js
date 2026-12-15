@@ -113,22 +113,33 @@ export function mediaLibrary(signal, edit = null, changed = null, { picker = fal
     () => sendMediaToDisk(node, signal, [...selection.keys()]), 'send') : null;
   const selected = el('div', { class: 'media-line media-selected' }, count,
     ...(picker ? [] : [download, use, send, move, remove]));
+  let pageStart = 0;
+  const batch = button(tr("Следующие 100"), { class: 'btn btn-sm' }, () => {
+    pageStart = pageStart + 100 >= snapshot.items.length ? 0 : pageStart + 100;
+    selectPage();
+  });
+  const allText = el('span');
   const title = el('h2', { class: 'media-card-title' }, icon('folder'), tr("Хранилище Медиа"));
   const node = el('section', { class: 'media-library media-card' },
     picker ? null : el('div', { class: 'media-line' }, title, capacity, quota, space),
     el('div', { class: 'media-line' }, crumbs, picker ? null : mkdir, reload),
-    el('label', { class: 'media-line' }, all, tr("Выбрать все показанные")), selected, sourceError,
+    el('label', { class: 'media-line' }, all, allText), batch, selected, sourceError,
     el('div', { class: 'media-library-body' }, tree.toggle, tree.box,
       el('div', { class: 'media-table-wrap' }, note, compactSort, table)),
     destinations);
 
   function sync() {
     const items = [...selection.values()];
-    count.textContent = tr("Выбрано: {0}", items.length);
     selected.hidden = !items.length;
     const total = snapshot?.items.length || 0;
+    count.textContent = total > 100 ? tr("{0} из {1}", items.length, total) : tr("Выбрано: {0}", items.length);
+    allText.textContent = total > 100 ? tr("Выбрать первые 100") : tr("Выбрать все показанные");
+    all.setAttribute('aria-label', allText.textContent);
+    batch.hidden = total <= 100;
+    batch.textContent = pageStart + 100 >= total ? tr("Первые 100") :
+      tr("Выбрать {0}–{1}", pageStart + 101, Math.min(total, pageStart + 200));
     all.parentElement.hidden = !total;
-    all.checked = !!total && items.length === Math.min(100, total);
+    all.checked = !!total && items.length === total;
     all.indeterminate = !!items.length && !all.checked;
     use.disabled = !items.length || choosing;
     const single = items.length === 1 && items[0].size != null;
@@ -140,10 +151,15 @@ export function mediaLibrary(signal, edit = null, changed = null, { picker = fal
     }
   }
   all.onchange = () => {
-    selection.clear();
-    if (all.checked) for (const item of snapshot.items.slice(0, 100)) selection.set(item.id, item);
-    sync();
+    pageStart = 0;
+    if (all.checked) selectPage();
+    else { selection.clear(); sync(); }
   };
+  function selectPage() {
+    selection.clear();
+    for (const item of snapshot.items.slice(pageStart, pageStart + 100)) selection.set(item.id, item);
+    sync();
+  }
 
   function dialog(action) {
     const ids = [...selection.keys()];
@@ -156,9 +172,16 @@ export function mediaLibrary(signal, edit = null, changed = null, { picker = fal
     const dest = el('select', { class: 'input', 'aria-label': tr("Папка") },
       el('option', { value: '' }, tr("Медиа")),
       ...snapshot.folders.filter(f => !ids.includes(f.id)).map(f => el('option', { value: f.id }, f.path)));
+    const items = [...selection.values()];
+    const details = el('details', { open: items.length === 1 },
+      el('summary', {}, tr("Файлов: {0}, папок: {1}", items.reduce((n, item) => n + (item.size == null ? item.files : 1), 0),
+        items.reduce((n, item) => n + (item.size == null ? 1 + (item.folders || 0) : 0), 0)),
+      ' · ', sizeText(items.reduce((n, item) => n + (item.bytes || 0), 0))),
+      ...items.map(item => el('p', {}, [snapshot.path, item.name].filter(Boolean).join('/') + ' · ' +
+        (item.size == null ? tr("Файлов: {0}", item.files) + ' · ' : '') + sizeText(item.bytes))));
     const control = action === 'move' ? dest : action === 'mkdir' ? name
       : el('p', {}, tr("Будут безвозвратно удалены выбранные файлы и содержимое папок. Выбрано: {0}", ids.length));
-    const modal = openDialog(node, { id: 'media-' + action, title: label, body: [control, error], actions: [confirm] });
+    const modal = openDialog(node, { id: 'media-' + action, title: label, body: [control, action === 'delete' ? details : null, error], actions: [confirm] });
     if (action === 'mkdir') {
       name.focus();
       name.onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) confirm.click(); };
@@ -177,6 +200,7 @@ export function mediaLibrary(signal, edit = null, changed = null, { picker = fal
 
   function paint(data) {
     snapshot = data;
+    pageStart = 0;
     capacity.textContent = tr("Занято {0} из {1}", sizeText(data.size), sizeText(data.limit));
     quota.max = data.limit;
     quota.value = data.size;

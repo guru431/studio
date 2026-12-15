@@ -54,8 +54,12 @@ def test_media_tree_sends_folder_and_file_and_disk_handles_multiple_items(focus_
             return multistatus(items) if items else httpx.Response(404)
         calls.append((request.method, path))
         if request.method == "MKCOL":
+            if path in folders:
+                return httpx.Response(405)
             folders.add(path)
         elif request.method == "PUT":
+            if path in stored:
+                return httpx.Response(412)
             stored[path] = await request.aread()
         elif request.method == "COPY":
             assert request.headers["destination"].startswith("/Inbox/")
@@ -116,8 +120,17 @@ def test_media_tree_sends_folder_and_file_and_disk_handles_multiple_items(focus_
         dialog.locator(".disk-entry-open", has_text="Media").click()
         pw.expect(dialog.locator(".disk-path")).to_have_text("/Media")
         dialog.locator(".btn-accent").click()
-        pw.expect(dialog.locator("[role=status]")).to_have_text("Выгрузка завершена")
+        pw.expect(dialog.locator("[role=status]")).to_have_text("Выгружено 2, пропущено 0 · Создано папок: 1")
         assert all(stored["/Media/" + name.removeprefix("Канал/")] == b"sample" for name in names)
+        dialog.locator(".dialog-close").click()
+        library.get_by_role("button", name="На Яндекс Диск", exact=True).click()
+        dialog.locator("select").select_option(label="new")
+        dialog.locator(".disk-entry-open", has_text="Media").click()
+        pw.expect(dialog.locator(".disk-path")).to_have_text("/Media")
+        dialog.locator(".btn-accent").click()
+        pw.expect(dialog.locator("[role=status]")).to_contain_text("Ничего не выгружено. Пропущено: 2")
+        for name in names:
+            pw.expect(dialog.locator("[role=status]")).to_contain_text(name.removeprefix("Канал/"))
         dialog.locator(".dialog-close").click()
         page.locator("#media-tab-yandex-disk").click()
         disk = page.locator(".disk-browser")

@@ -52,7 +52,7 @@ import { actionMenu, menuItem, popupMenu } from './menu.js';
 import { timeOnly } from './time.js';
 import { createPicker, dayTitle, recordSelection } from './feed.js';
 import { fieldBox } from './field.js';
-import { sectionDraft } from './drafts.js';
+import { guardFiles, sectionDraft } from './drafts.js';
 import { kick } from './jobs.js';
 import { shareDialog } from './chat-share.js';
 import { mcpHeaders, protectedSourceTag, sectionMcp } from './mcp-sections.js';
@@ -282,6 +282,7 @@ function build(view, ctx) {
   mcp.control.after(mcp.operations, model);
   // запись по ?id — позже, её исходник встанет вместо черновика; исходник открытой записи — не набранный текст
   const draft = sectionDraft('translate', input, () => !rec || input.value !== (rec.source || ''));
+  const releaseFiles = guardFiles('translate', () => pending || preparing);
 
   /* модель и языки */
   function chosen() {
@@ -891,7 +892,7 @@ function build(view, ctx) {
     setLangs(to, from);
     if (rec && rec.kind === 'text' && rec.state === 'done') {   // окна — текстом: перевод влево, исходник вправо
       const done = translation(rec);
-      loose = rec.source || '';
+      loose = input.value;
       rec = null;
       docs.deselect();                   // перечитывание в пути запись не вернёт
       selection.save(null);
@@ -974,6 +975,7 @@ function build(view, ctx) {
   return {
     follow,
     destroy() {
+      releaseFiles();
       // черновик — только текст без записи: исходник открытой (отправленной) записи им не становится, а набранное
       // до её открытия — становится
       if (rec && input.value === (rec.source || '')) input.value = draft.take();

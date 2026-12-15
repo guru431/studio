@@ -48,9 +48,10 @@ def test_conversation_hears_a_phrase_answers_aloud_and_listens_again(browser, li
     live.gw.chat_reply = ["Хорошо, спасибо. ", "А у вас как?"]
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(), add_voice(),
-            *go("settings"), ("wait", "document.querySelector('.settings-nav')"), *go("chat"), ("wait", f"document.querySelector('{TALK}') && document.querySelector('#model-chip')"),
+            *go("settings"), ("wait", "document.querySelector('.settings-nav')"), *go("chat?new=1"), ("wait", f"document.querySelector('{TALK}') && document.querySelector('#model-chip')"),
             ("eval", "fake", FAKE_TALKER),
             ("eval", "fits", NO_OVERFLOW),
+            ("click", "#composer .add-source"),
             ("click", TALK), ("wait", f"{STATE} === 'listening'"),
             ("eval", "pressed", f"document.querySelector('{TALK}').getAttribute('aria-pressed')"),
             ("eval", "on", "window.talk(true)"), ("wait", f"{STATE} === 'hearing'"),

@@ -16,6 +16,7 @@
  * «Проверить другим помощником: {0}» — новый чат другого помощника того же проекта с навыком «Приёмка» (`origin`
  * acceptance) и списком изменённых файлов последнего ответа в поле; отправляет человек. */
 import { api, me } from './api.js';
+import { icon } from './icons.js';
 import { locale, tr } from './i18n.js';
 import { menuItem } from './menu.js';
 import { ENGINE_NAMES, engineOrder } from './code-options.js';
@@ -224,7 +225,26 @@ export function agentSkills(host, { aid, pid, key, agent, engine, text, chipHost
             }
             submit(value);
           });
-          section.append(action);
+          const preview = button(icon('info'), { class: 'icon-btn code-quick-preview', title: tr("Просмотр"), 'aria-label': tr("Просмотр: {0}", row.name) }, async () => {
+            if (section.hidden || !available()) return;
+            busy(true);
+            try {
+              const value = await libraryText(row.id);
+              if (!section.isConnected) return;
+              const insert = button(tr("Вставить в поле"), { class: 'btn btn-accent' });
+              const dialog = openDialog(host, { title: row.name, body: [el('pre', { class: 'kb-source-text' }, value)],
+                actions: [insert], cancelText: tr("Закрыть") });
+              insert.onclick = () => {
+                if (!available()) return;
+                text.value = [text.value, value].filter(Boolean).join('\n\n');
+                text.dispatchEvent(new Event('input', { bubbles: true }));
+                dialog.close();
+                text.focus();
+              };
+            } catch (err) { failed(err); }
+            finally { busy(false); }
+          });
+          section.append(el('div', { class: 'code-quick-row' }, action, preview));
         }
         paint();
       }, () => {});

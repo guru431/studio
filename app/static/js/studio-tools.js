@@ -17,7 +17,7 @@ const tools = [
     ['extract', l('Прочитать документ или книгу', 'Read document or book'), 'doc'],
     ['print', l('Печать файла или текста', 'Print file or text'), 'print text']]],
   [l('Таблицы', 'Spreadsheets'), [
-    ['table', l('Excel из списка или текста', 'Excel from text or list'), 'doc text'],
+    ['table', l('Excel из списка или текста', 'Excel from text or list'), 'doc text delimiter'],
     ['inspect', l('Структура и строки Excel', 'Excel structure and rows'), 'xlsx sheet'],
     ['report', l('Группировка, топ и диаграмма', 'Groups, ranking and chart'), 'xlsx sheet group metric top']]],
   [l('Видео, фото и субтитры', 'Video, photo and subtitles'), [
@@ -32,7 +32,7 @@ const tools = [
     ['person', l('Сводка по сотруднику', 'Employee summary'), 'person'],
     ['connections', l('Связи человека', 'Person connections'), 'person'],
     ['meetings', l('Последние встречи', 'Recent meetings'), 'filter start end'],
-    ['deadlines', l('Сроки и личные отметки', 'Deadlines and personal status'), 'filter start end']]],
+    ['deadlines', l('Сроки и личные отметки', 'Deadlines and personal status'), 'filter start end line_only']]],
   [l('Поиск и справка', 'Search and reference'), [
     ['books', l('Книги Project Gutenberg', 'Project Gutenberg books'), 'query'],
     ['torrents', l('Торренты Internet Archive', 'Internet Archive torrents'), 'query'],
@@ -64,6 +64,7 @@ export function toolAllowed(key, restricted) {
 }
 
 const labels = {
+  line_only: l('Только строка поручения', 'Task line only'), delimiter: l('Разделитель', 'Delimiter'),
   doc: l('Документ', 'Document'), second: l('Новая версия', 'New version'), template: l('Шаблон DOCX', 'DOCX template'),
   sheet: l('Имя листа (по умолчанию первый)', 'Sheet name (first by default)'), group: l('Группировать по столбцу', 'Group by column'),
   metric: l('Столбец суммы (пусто для количества)', 'Sum column (blank to count)'), top: l('Первые строки', 'Top rows'),
@@ -110,13 +111,16 @@ const BASE = '/api/my-files/tools';
 const small = (title, run) => button(title, { type: 'button', class: 'btn btn-sm' }, run);
 
 function control(key) {
+  if (key === 'delimiter') return el('select', { class: 'input' },
+    ...[['', l('Авто', 'Auto')], ['\t', l('Табуляция', 'Tab')], [',', ','], [';', ';'], ['|', '|']]
+      .map(([value, name]) => el('option', { value }, name)));
   if (key in accept) return el('input', { type: 'file', class: 'input', accept: accept[key] });
   if (key === 'text') return el('textarea', { class: 'input', rows: 5 });
   if (key in options) return el('select', { class: 'input' }, ...options[key].map(value =>
     el('option', { value }, ({ replace: l('Заменить', 'Replace'), mix: l('Смешать', 'Mix'), add: l('Добавить', 'Add') })[value] || value.toUpperCase())));
   const type = key in initial ? 'number' : ['start', 'end'].includes(key) ? 'date'
-    : key === 'token' ? 'password' : key === 'excel' ? 'checkbox' : 'text';
-  return el('input', { type, class: key === 'excel' ? '' : 'input', value: initial[key], autocomplete: 'off' });
+    : key === 'token' ? 'password' : ['excel', 'line_only'].includes(key) ? 'checkbox' : 'text';
+  return el('input', { type, class: ['excel', 'line_only'].includes(key) ? '' : 'input', value: initial[key], autocomplete: 'off' });
 }
 
 function prefill(inputs, files) {
@@ -161,6 +165,8 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
   let controller = new AbortController();
   let signal = controller.signal;
   const urls = [];
+  let version = 0;
+  fields.addEventListener('input', () => { version++; clear(); });
   function clear() {
     urls.splice(0).forEach(url => URL.revokeObjectURL(url));
     result.replaceChildren();
@@ -174,6 +180,7 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
     inline.signal.addEventListener('abort', dispose, { once: true });
   } else dialog.onclose = dispose;
   selector.onchange = () => {
+    version++;
     clear();
     const key = selector.value;
     if (quick) dialog.querySelector('h2').textContent = key === start || quick.alternative ? quick.title : toolTitles.get(key);
@@ -196,7 +203,8 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
         inputs.url = inline.url;
         continue;
       }
-      const input = inputs[name] = control(name);
+      const input = inputs[name] = key === 'report' && ['sheet', 'group', 'metric'].includes(name)
+        ? el('select', { class: 'input' }) : control(name);
       const label = name === 'start' && key === 'rates' ? l('На дату', 'As of')
         : name === 'text' && key === 'fill' ? l('Черновик протокола', 'Minutes draft') : labels[name] || name.toUpperCase();
       fields.append(field(label, input));
@@ -243,6 +251,45 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
       }
       if (files.length && typeof DataTransfer === 'function') prefill(inputs, files);
     }
+    if (key === 'report') {
+      const { xlsx, sheet, group, metric } = inputs;
+      const choices = (control, names) => control.replaceChildren(...names.map(name => el('option', { value: name }, name)));
+      async function inspect(reload) {
+        const mine = ++version;
+        const file = xlsx.files[0];
+        if (reload) choices(sheet, []);
+        choices(group, []);
+        choices(metric, []);
+        if (!file) return;
+        try {
+          if (reload) {
+            const data = await fileRequest('sheets', [file], {});
+            if (version !== mine) return;
+            choices(sheet, data.sheets);
+          }
+          const data = await fileRequest('inspect', [file], { sheet: sheet.value });
+          if (version !== mine) return;
+          choices(group, data.columns);
+          choices(metric, ['', ...data.columns]);
+          status.textContent = l('Строк данных', 'Data rows') + ' · ' + data.rows;
+        } catch (e) { if (version === mine) status.textContent = words(e); }
+      }
+      xlsx.onchange = () => inspect(true);
+      sheet.onchange = () => inspect(false);
+      if (xlsx.files.length) inspect(true);
+    }
+    if (['table', 'report', 'fill'].includes(key)) {
+      const preview = small(l('Предпросмотр', 'Preview'), async () => {
+        if (run.disabled) return;
+        clear();
+        preview.disabled = true;
+        const mine = ++version;
+        try { await process(key, true); }
+        catch (e) { if (version === mine) status.textContent = words(e); }
+        finally { preview.disabled = false; }
+      });
+      fields.append(preview);
+    }
     run.hidden = key === 'help';
     if (run.hidden) {
       fields.append(el('p', {}, l('Выберите действие в списке. Доступ к файлам и базам знаний зависит от вашей учётной записи.',
@@ -265,7 +312,11 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
       row.append(small(l('В чат', 'Attach'), () => { attach([file]); dialog.close(); }));
     }
     if (project) row.append(small(l('В проект', 'Save to project'), async () => {
-      try { await project([{ name, file }]); status.textContent = l('Сохранено', 'Saved'); }
+        try {
+          const report = await project([{ name, file }]);
+          if (report) status.textContent = report.saved.length ? tr("Сохранено")
+            : [...report.failed, ...report.unsent].join(', ');
+        }
       catch (err) { status.textContent = words(err); }
     }));
     if (!restricted) row.append(small(tr("На ПК"), () => computer(dialog, [{ name, blob }])));
@@ -344,7 +395,15 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
 
   selector.onchange();
 
-  async function process(key) {
+  function fileRequest(key, files, opts) {
+    const form = new FormData();
+    for (const file of files) form.append('file', file);
+    form.append('file', new Blob([JSON.stringify(opts)]), 'options.json');
+    return api('POST', BASE + '/files/' + key, form, { signal });
+  }
+
+  async function process(key, preview = false) {
+    const mine = version;
     const files = [];
     const opts = {};
     for (const [name, input] of Object.entries(inputs)) {
@@ -372,10 +431,20 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
         files.push(new File([inputs.text.value], key === 'subtitles' ? 'cues.srt' : 'source.txt'));
       }
       if (!files.length) throw new Error(l('Выберите файл', 'Choose a file'));
-      const form = new FormData();
-      for (const file of files) form.append('file', file);
-      form.append('file', new Blob([JSON.stringify(opts)]), 'options.json');
-      response = await api('POST', `${BASE}/files/${key}`, form, { signal });
+      response = await fileRequest(key, files, { ...opts, preview });
+      if (version !== mine) return;
+      if (preview) {
+        if (key === 'fill') {
+          for (const [label, names] of [[l('Поля', 'Fields'), response.fields], [l('Заполните', 'Missing'), response.missing],
+            [l('Объедините повторяющиеся строки', 'Combine duplicate lines'), response.duplicates]]) {
+            if (names.length) result.append(el('p', {}, label + ' · ' + names.join(', ')));
+          }
+        } else {
+          result.append(el('p', {}, l('Строк данных', 'Data rows') + ' · ' + response.rows));
+          grid(response.columns, response.preview);
+        }
+        return;
+      }
     }
     if (response instanceof Response) {
       const ext = response.headers.get('x-studio-extension');
@@ -391,10 +460,25 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
         offer(new Blob([response.text]), 'subtitles.txt');
       }
       const list = (response.files || []).map(({ name, data }) => offer(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))]), name));
-      if (project && list.length > 1) result.prepend(small(l('Всё в проект', 'Save all to project'), async () => {
-        try { await project(list); status.textContent = l('Сохранено', 'Saved'); }
-        catch (e) { status.textContent = words(e); }
-      }));
+      if (project && list.length > 1) {
+        let pending = list;
+        const all = small(l('Всё в проект', 'Save all to project'), async () => {
+          all.disabled = true;
+          try {
+            const report = await project(pending);
+            if (!report) return;
+            pending = pending.filter(item => !report.saved.includes(item.name));
+            const summary = [[tr("Сохранено"), report.saved], [tr("Не отправлено"), report.unsent],
+              [tr("Ошибки"), report.failed]].filter(([, items]) => items.length);
+            result.prepend(...summary.map(([name, paths]) => el('details', {}, el('summary', {}, name + ' · ' + paths.length),
+              ...paths.map(path => el('p', {}, path)))));
+            all.textContent = l('Повторить оставшиеся', 'Retry remaining files');
+            all.hidden = !pending.length;
+          } catch (e) { status.textContent = words(e); }
+          finally { all.disabled = false; }
+        });
+        result.prepend(all);
+      }
     } else present(key, response);
   }
 
@@ -405,6 +489,7 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
       signal = controller.signal;
       stop.hidden = false;
     }
+    version++;
     clear();
     run.disabled = selector.disabled = true;
     status.textContent = l('Обработка…', 'Working…');

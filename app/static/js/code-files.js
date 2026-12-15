@@ -881,8 +881,14 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       return;
     }
     const yes = button(tr("Уйти без сохранения"), { class: 'btn btn-danger', id: 'code-unsaved-leave' });
-    const dialog = openDialog(host, { id: 'code-unsaved', title: tr("Изменения не сохранены"), actions: [yes],
+    const keep = button(tr("Сохранить и перейти"), { class: 'btn btn-accent', id: 'code-unsaved-save' });
+    const dialog = openDialog(host, { id: 'code-unsaved', title: tr("Изменения не сохранены"), actions: [yes, keep],
       cancelText: tr("Остаться") });
+    keep.onclick = async () => {
+      dialog.close();
+      const mark = editing;
+      if (mark && await mark.save() && alive && editing === mark && !dirty()) go();
+    };
     yes.addEventListener('click', () => {
       dialog.close();
       if (!alive) return;
@@ -1244,7 +1250,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     editing = mark;
     const save = el('button', { type: 'button', id: 'code-save', class: 'btn btn-accent btn-sm' }, tr("Сохранить"));
     editor.addEventListener('input', () => say(status, '', false));
-    save.addEventListener('click', async () => {
+    mark.save = async () => {
       if (save.disabled) return;
       save.disabled = true;
       say(status, '', false);
@@ -1263,6 +1269,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
           loadDir(parentOf(path), true);
           git.refresh(true);
         }
+        return true;
       } catch (err) {
         if (!alive || mine !== fileGen) return;
         if (err.code === 'conflict') await showConflict();
@@ -1276,7 +1283,8 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       } finally {
         save.disabled = false;
       }
-    });
+    };
+    save.addEventListener('click', mark.save);
     /* 409 conflict: версия на компьютере читается заново и сравнивается с правкой (#code-conflict); выбор —
      * взять версию компьютера, сохранить свою поверх неё (с её version) или скопировать свою. */
     let conflict = null;

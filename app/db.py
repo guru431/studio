@@ -7,7 +7,7 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 109
+VERSION = 110
 YANDEX_DISK_GROUP = "Яндекс диск"
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
@@ -1487,6 +1487,19 @@ SCHEMA += YANDEX_CONNECTIONS_108
 MEDIA_PROXY_109 = "ALTER TABLE users ADD COLUMN media_download_proxy_enc BLOB;"
 SCHEMA += MEDIA_PROXY_109
 
+PROJECT_TRASH_110 = """
+CREATE TABLE project_file_trash(
+    id TEXT PRIMARY KEY, root_id TEXT NOT NULL, deleted REAL NOT NULL, actor INTEGER REFERENCES users ON DELETE SET NULL,
+    project_id TEXT NOT NULL REFERENCES chat_projects ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, parent_id TEXT, name TEXT NOT NULL,
+    created REAL NOT NULL, mtime REAL, media_id TEXT REFERENCES media ON DELETE CASCADE, source_section TEXT,
+    sources TEXT NOT NULL
+);
+CREATE INDEX project_file_trash_list ON project_file_trash(project_id, root_id);
+CREATE INDEX project_file_trash_media ON project_file_trash(user_id, media_id);
+"""
+SCHEMA += PROJECT_TRASH_110
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1675,6 +1688,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     107: DOCUMENTS_107,
     108: YANDEX_CONNECTIONS_108,
     109: MEDIA_PROXY_109,
+    110: PROJECT_TRASH_110,
 }
 
 

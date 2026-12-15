@@ -450,6 +450,7 @@ function build(view, ctx) {
     const dialog = viewer;
     await choicesReady;
     if (!alive || !dialog?.open || viewer !== dialog || records.current?.id !== item.id || cancelEdit.disabled) return;
+    if (editing && !window.confirm(tr("Отменить правку озвучки?"))) return;
     let source;
     try { source = mcp.selection(); }
     catch (err) { dialog.querySelector('.sp-view-error').textContent = words(err); return; }
@@ -735,6 +736,12 @@ function build(view, ctx) {
   return {
     follow,
     shortcut,
+    holdEdit() {
+      if (!editing || location.hash.startsWith('#/speech')) return false;
+      if (window.confirm(tr("Отменить правку озвучки?"))) return false;
+      history.replaceState(history.state, '', '#/speech');
+      return true;
+    },
     destroy() {
       alive = false;
       selection.destroy();
@@ -761,7 +768,7 @@ export function update(ctx) {
 }
 
 export function hold() {
-  return holdVoiceEditor();
+  return holdVoiceEditor() || screen?.holdEdit();
 }
 
 export function unmount() {

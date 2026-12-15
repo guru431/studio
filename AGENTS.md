@@ -46,7 +46,7 @@
 
 - Мост Windows/macOS/Linux для Claude Code, Codex, OpenCode, DeepSeek Harness, Antigravity и Pi — [agent/](agent/README.md), правила — [agent/CLAUDE.md](agent/CLAUDE.md).
   Наборы тестов `main` и `agent` объявлены вместе в `local-config/cron/project-registry.json::studio.tests`.
-- Тесты: `.venv/Scripts/python -m pytest -q` (быстрый набор, 8 процессов pytest-xdist; один
+- Тесты: `.venv/Scripts/python -m pytest -q` (быстрый набор, 6 процессов pytest-xdist; один
   тест без параллели — `-n0`), `-m integration` (браузер, PowerShell — одним процессом по очереди),
   `-m manual` (живая приёмка `tests/test_studio_upload_live.py` после выкладки:
   рабочие `STUDIO_ADMIN_LOGIN` и `STUDIO_ADMIN_PASSWORD` для приёмки передаются отдельно,

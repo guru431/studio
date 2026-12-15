@@ -126,16 +126,17 @@
   gap: var(--space-4);
 }
 .media-source-status {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: var(--space-4) var(--space-5);
   border: 1px dashed var(--line);
   border-radius: var(--r-control);
   color: var(--text-2);
   font-size: var(--fs-sm);
 }
-.media-source-status > .ico { width: 1em; height: 1em; }
+.media-frame video { width: 100%; max-height: 45vh; }
+.media-source-status summary { cursor: pointer; }
+.media-source-status .media-line span { min-width: 0; overflow-wrap: anywhere; }
 .media-file-picker {
   position: relative;
   padding-inline: var(--space-5);

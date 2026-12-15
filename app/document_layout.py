@@ -103,19 +103,22 @@ def office(data, suffix, edit):
     return out.getvalue()
 
 
-def fill(data, fields):
+def fill(data, fields, *, preview=False):
     found = set()
 
     def edit(nodes, text):
         for m in reversed(list(office_tools.FIELD.finditer(text))):
             key = m[1].strip()
-            if key not in fields:
-                raise documents.DocumentError("для части полей шаблона нет значений")
             found.add(key)
-            replace(nodes, m.start(), m.end(), str(fields[key]))
+            if not preview and key in fields:
+                replace(nodes, m.start(), m.end(), str(fields[key]))
     body = office(data, ".docx", edit)
     if not found:
         raise documents.DocumentError("в шаблоне нужны поля вида {{Дата}}")
+    if preview:
+        return sorted(found)
+    if missing := found - fields.keys():
+        raise documents.DocumentError("нет значений для полей шаблона: " + ", ".join(sorted(missing)))
     return body
 
 
@@ -182,6 +185,8 @@ def layout(suffix, data, translations=None):
         original, translated = next(pending)
         if source != original or not translated:
             raise ValueError()
+        if suffix == ".srt":
+            return text[:len(text) - len(text.lstrip())] + translated.strip() + text[len(text.rstrip()):]
         return translated
 
     if suffix == ".srt":

@@ -290,7 +290,21 @@ function mountScreen(view, ctx) {
     if (returnTo?.key !== key) returnTo = null;
     // новый запрос ещё ждал паузы после ввода — «Показать ещё» начинает его заново, а не дописывает
     // его страницу (курсором прежнего) к прежнему списку
-    if (key !== shown) append = false;
+    if (key !== shown) {
+      append = false;
+      items = [];
+      shown = '';
+      more = false;
+      paint();
+    }
+    until.removeAttribute('aria-invalid');
+    if (memory.since && memory.until && memory.since > memory.until) {
+      until.setAttribute('aria-invalid', 'true');
+      until.focus();
+      status.textContent = tr("Конечная дата должна быть не раньше начальной.");
+      results.dataset.state = 'error';
+      return;
+    }
     if (!HAS_WORD.test(memory.q) && !memory.section && !memory.model && !memory.since && !memory.until) {
       items = [];
       shown = '';

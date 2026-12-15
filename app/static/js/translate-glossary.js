@@ -35,22 +35,38 @@ export function glossaryBlock() {
     note.classList.toggle('error', kind === 'error');
     note.classList.toggle('ok', kind === 'ok');
   };
-  const show = (data) => {
-    tone.value = data.tone;
-    terms.value = data.glossary.map((p) => `${p.term} = ${p.translation}`).join('\n');
+  const changes = new Map([[tone, 0], [terms, 0]]);
+  const dirty = () => say(tr("Остались несохранённые изменения"));
+  for (const field of changes.keys()) field.addEventListener('input', () => {
+    changes.set(field, changes.get(field) + 1);
+    dirty();
+  });
+  let saving = false;
+  const show = (data, original) => {
+    if (changes.get(tone) === original.get(tone)) tone.value = data.tone;
+    if (changes.get(terms) === original.get(terms)) {
+      terms.value = data.glossary.map(p => p.term + ' = ' + p.translation).join('\n');
+    }
+    return [...changes].every(([field, version]) => original.get(field) === version);
   };
   save.addEventListener('click', async () => {
     save.disabled = true;
     try {
-      show(await api('PUT', '/api/translate/glossary', { tone: tone.value, glossary: parse(terms.value) }));
-      say(tr("Сохранено"), 'ok');
+      const original = new Map(changes);
+      const body = { tone: tone.value, glossary: parse(terms.value) };
+      saving = true;
+      if (show(await api('PUT', '/api/translate/glossary', body), original)) say(tr("Сохранено"), 'ok');
+      else dirty();
     } catch (err) {
       say(words(err), 'error');
     } finally {
       save.disabled = false;
     }
   });
-  api('GET', '/api/translate/glossary').then(show, (err) => say(words(err), 'error'));
+  const initial = new Map(changes);
+  api('GET', '/api/translate/glossary').then(data => {
+    if (!saving) show(data, initial);
+  }, err => { if (!saving) say(words(err), 'error'); });
   return el('section', { class: 'block', id: 'translate-glossary' }, el('h2', {}, tr("Глоссарий и тон")),
     field(tr("Тон перевода"), tone, 'tone'), field(tr("Термины — по одному на строке: «термин = перевод»"), terms, 'glossary'),
     el('p', { class: 'muted small' }, tr("Термины и имена переводятся одинаково во всех кусках документа. Модель получает только пары, которые встретились в переводимом куске, — через Cleaner вместе с текстом и его очисткой.")),

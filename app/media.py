@@ -464,6 +464,7 @@ REFERENCES = {
     "attachments": ("media_id",),
     "chat_media": ("media_id",),                # звук и видео диалога для MCP
     "chat_project_files": ("media_id",),
+    "project_file_trash": ("media_id",),
     "transcripts": ("source_media_id", "result_media_id", "listen_media_id"),
     "voices": ("media_id",),
     "voice_samples": ("media_id",),

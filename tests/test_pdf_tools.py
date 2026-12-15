@@ -122,6 +122,9 @@ def test_spread_separates_text_and_previews_parts(studio):
         ("Left", (50, 100, 220, 200)), ("Right", (620, 100, 840, 200))])])
     result = run(studio, "spread", original)
     assert [page.extract_text().strip() for page in pages(result)] == ["Left", "Right"]
+    left, right = [run(studio, "spread", original, preview=True, right_first=flag).json()["parts"][0]["images"]
+                   for flag in (False, True)]
+    assert len(left) == 2 and left[::-1] == right
     plan = run(studio, "delete", result.content, pages="1", preview=True).json()
     assert plan["excluded"] == [1] and plan["parts"][0]["pages"] == ["2"]
     assert plan["parts"][0]["images"]

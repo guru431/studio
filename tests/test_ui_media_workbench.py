@@ -60,11 +60,29 @@ def test_media_library_opens_downloaded_video_and_processed_audio(browser, live,
         ("click", f"{dialog} .dialog-close"),
         ("click", '.media-entry a[title="Открыть Повреждён.mp4"]'),
         ("wait", f"document.querySelector('{dialog} [role=status]')?.textContent.includes('Не удалось открыть файл')"),
-        ("eval", "download", f"document.querySelector('{dialog} a[download]').getAttribute('href')")],
+        ("eval", "download", f"document.querySelector('{dialog} a[download]').getAttribute('href')"),
+        ("click", f"{dialog} .dialog-close"),
+        ("eval", "frame", """(() => {
+          const key = document.querySelector('.media-entry a[title="Открыть Клип.mp4"]').closest('tr').querySelector('input').value;
+          const create = URL.createObjectURL.bind(URL), downloads = new Map();
+          URL.createObjectURL = blob => { const url = create(blob); downloads.set(url, blob); return url; };
+          HTMLAnchorElement.prototype.click = function() { window.framePng = downloads.get(this.href); };
+          location.hash = '#/media/edit?action=frame&source=' + key;
+        })()"""),
+        ("wait", "document.querySelector('.media-frame video')?.videoWidth === 160"),
+        ("eval", "seekFrame", "document.querySelector('.media-frame video').currentTime = 1.25"),
+        ("wait", "document.querySelector('.media-frame video').readyState >= 2 && !document.querySelector('.media-frame video').seeking"),
+        ("click", "#media-edit .media-form-footer .btn-accent"), ("wait", "window.framePng"),
+        ("eval", "captured", """(async () => {
+          const png = window.framePng;
+          const bitmap = await createImageBitmap(png);
+          return [png.type, bitmap.width, bitmap.height];
+        })()""")],
         width=width, mobile=width == 320, touch=width == 320, timeout=8000)
     assert not result.get("failed"), result
     assert not problems(result), problems(result)
     assert all(result["values"][key] for key in ("video", "audio", "fits"))
+    assert result["values"]["captured"] == ["image/png", 160, 90]
     [_, bad_id] = media_spool.read(edited / "assets.json")
     assert result["values"]["download"] == f"/api/media-workbench/library/{bad_id}"
 
@@ -118,6 +136,47 @@ def test_media_editor_picker_adds_a_folder_and_file_to_device_inputs(browser, li
     [queued] = [path for path in media_spool.jobs(root) if media_spool.status(path).get("state") == "queued"]
     assert set(media_spool.read(queued / "job.json")["sources"]) == set(media_spool.read(original / "assets.json"))
     assert (queued / "inputs" / "device.mp4").read_bytes() == b"device clip"
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_media_editor_keeps_inputs_and_order_across_sections(browser, live, tmp_path, monkeypatch, width):
+    login = f"media-draft-{width}"
+    uid = live.add_user(login)
+    root = tmp_path / "jobs"
+    monkeypatch.setenv("STUDIO_MEDIA_WORKBENCH", str(root))
+    monkeypatch.setattr(media_workbench, "time", SimpleNamespace(time=lambda: 1235))
+    original = root / ("2" * 32)
+    (original / "output").mkdir(parents=True)
+    (original / "output" / "dub.wav").write_bytes(b"sound")
+    media_library.publish(original, {"owner": uid, "kind": "edit", "created": 1234}, ["dub.wav"])
+    media_spool.write(root / "worker.json", {"seen": 1235, "ready": True, "versions": {}, "gpu": []})
+    choose = """(() => { const f = document.querySelector('#media-edit input[type=file]');
+      const dt = new DataTransfer(); dt.items.add(new File(['clip'], 'clip.mp4'));
+      f.files = dt.files; f.dispatchEvent(new Event('change', {bubbles:true})); })()"""
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
+        ("eval", "edit", "location.hash = '#/media/edit?action=track'"),
+        ("wait", "document.querySelector('#media-edit .media-file-picker-library')"),
+        ("eval", "pick", choose), ("click", "#media-edit .media-file-picker-library"),
+        ("click", '#media-source-picker input[aria-label="dub.wav"]'), ("click", "#media-source-picker > .actions .btn-accent"),
+        ("wait", "document.querySelector('#media-edit .media-source-status').textContent.includes('dub.wav')"),
+        ("eval", "leave", "location.hash = '#/settings'"), ("wait", "document.querySelector('.settings-nav')"),
+        ("eval", "guard", "!document.dispatchEvent(new CustomEvent('studio-before-auto-refresh', {cancelable:true}))"),
+        ("eval", "back", "location.hash = '#/media/edit'"),
+        ("wait", "document.querySelector('#media-edit .media-form-footer button:not(:disabled)')"),
+        ("eval", "order", "document.querySelector('#media-edit .media-source-status').textContent"),
+        ("click", "#media-edit .media-form-footer .btn-accent"),
+        ("wait", "document.querySelector('#media-edit .media-status').dataset.state === 'queued'")],
+        width=width, mobile=width == 320, timeout=12000)
+    assert not result.get("failed"), result
+    assert result["values"]["guard"]
+    order = result["values"]["order"]
+    assert order.index("clip.mp4") < order.index("dub.wav")
+    [job] = [path for path in media_spool.jobs(root) if media_spool.status(path).get("state") == "queued"]
+    config = media_spool.read(job / "job.json")
+    assert config["library_audio"] and config["edit"]["operation"] == "replace"
+    import media_worker
+    media_worker.prepare_sources(job, config)
+    assert sorted(p.name for p in (job / "inputs").iterdir()) == ["0-clip.mp4", "1-dub.wav"]
 
 
 @pytest.mark.parametrize("width", [320, 1280])
@@ -258,7 +317,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
         const input = document.querySelector('#media-edit input[type=file]');
         input.files = files.files;
         input.dispatchEvent(new Event('change', {bubbles: true}));
-        return document.querySelector('#media-edit .media-source-status').textContent;
+        return document.querySelector('#media-edit .media-source-status summary').textContent;
       })()
     """
     layout = "[...document.querySelectorAll('#view, .media-workbench')].every(e => e.scrollWidth <= e.clientWidth)"
@@ -278,6 +337,12 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
         ('screenshot', str(tmp_path / f'media-empty-{width}.png')),
         ('type', '#media-url', 'https://example.com/video'), ('click', '#media-download form button'),
         ('wait', f"document.querySelector('{start}')?.disabled === false"),
+        ('eval', 'noVot', """(() => {
+          const form = document.querySelector('#media-download form');
+          const quality = form.elements.namedItem('quality');
+          quality.dispatchEvent(new Event('change', {bubbles:true}));
+          return form.elements.namedItem('translate').disabled && form.elements.namedItem('voice').disabled;
+        })()"""),
         ('click', f'{advanced} summary'),
         ('eval', 'serverProxy', """(() => {
           const form = document.querySelector('#media-download form');
@@ -325,6 +390,15 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
           const form = document.querySelector('#media-edit form').getBoundingClientRect();
           const jobs = document.querySelector('#media-edit .media-activity').getBoundingClientRect();
           return form.x < jobs.x && form.y === jobs.y;
+        })()"""),
+        ('eval', 'bitrate', """(() => {
+          const form = document.querySelector('#media-edit form');
+          const bitrate = form.elements.namedItem('video_bitrate');
+          const quality = form.elements.namedItem('quality');
+          bitrate.closest('.media-flag').firstElementChild.click();
+          const changed = !bitrate.disabled && quality.disabled;
+          quality.closest('.media-flag').firstElementChild.click();
+          return changed && bitrate.disabled && !quality.disabled;
         })()"""),
         ('eval', 'top', "document.querySelector('.media-workbench').scrollTop = 0; true"),
         ('screenshot', str(tmp_path / f'editor-empty-{width}.png')),
@@ -382,6 +456,7 @@ def test_media_tabs_keep_the_download_queue_and_submit_an_edit(browser, live, wi
     assert r['values']['youtubeLogin'].startswith('YouTube требует вход.')
     assert r['values']['resume'] == {'direct': True, 'cookies': False} and r['values']['resumeDialogFits']
     assert r['values']['sent']['edit']['copy_codecs'] is True
+    assert r['values']['noVot'] and r['values']['bitrate']
     assert r['values']['preset'] and r['values']['handoff']
     assert r['values']['editColumns'] == (width == 1280)
     assert r['values']['choose'] == 'Выбрано файлов: 1'

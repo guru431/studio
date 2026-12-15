@@ -27,11 +27,16 @@ def test_fast_search_dates_use_the_accounts_day_and_work_with_quotes(browser, li
         ("wait", search_ready(2)), ("click", ".search-periods [data-days='1']"), ("wait", search_ready(1)),
         ("eval", "today", dates), ("click", ".search-periods [data-days='7']"), ("wait", search_ready(2)),
         ("eval", "week", dates), ("click", ".search-periods [data-days='30']"), ("wait", search_ready(2)),
-        ("eval", "month", dates), ("click", "#search-reset"), ("wait", search_ready(2)), ("eval", "reset", dates)],
+        ("eval", "month", dates), ("click", "#search-reset"), ("wait", search_ready(2)), ("eval", "reset", dates),
+        set_value("#search-since", "2026-03-08"), set_value("#search-until", "2026-03-07"),
+        ("wait", "document.querySelector('#search-until').getAttribute('aria-invalid') === 'true'"),
+        ("eval", "cleared", "!document.querySelector('.search-row') && document.querySelector('#search-more').hidden"),
+        set_value("#search-until", "2026-03-08"), ("wait", search_ready(1))],
         width=390, mobile=True)
     assert not result.get("failed"), result
     assert result["values"]["today"] == ["2026-03-08", "2026-03-08", "1"]
     assert result["values"]["week"] == ["2026-03-02", "2026-03-08", "7"]
     assert result["values"]["month"] == ["2026-02-07", "2026-03-08", "30"]
     assert result["values"]["reset"] == ["", "", ""]
+    assert result["values"]["cleared"]
     assert not problems(result), problems(result)

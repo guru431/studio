@@ -25,6 +25,24 @@ const RETRIES = 3;                           // попыток одного ку
 const SELECTION_MAX = 100;
 const PROTECTED = tr("Сервер MCP — защищённый источник: ссылкой на его файл поделиться нельзя");   // как my_files.PROTECTED
 let controller = null;
+let activeUpload = null;
+export function hold() {
+  if (!activeUpload || location.hash === activeUpload.hash) return false;
+  const { report, files, state, hash } = activeUpload;
+  const message = tr("Загрузка не завершена. Остановить и уйти?") + '\n' +
+    tr("Подтверждено: {0} из {1}", report.saved.length, files.length);
+  if (window.confirm(message)) return false;
+  history.replaceState(state, '', hash);
+  return true;
+}
+
+function interrupted(report) {
+  openDialog(document.body, { title: tr("Загрузка прервана"), cancelText: tr("Закрыть"),
+    body: [[tr("Сохранено"), report.saved], [tr("Проверьте в папке"), report.pending],
+      [tr("Не отправлено"), report.unsent], [tr("Ошибки"), report.failed]]
+      .filter(([, items]) => items.length).map(([title, items]) =>
+        el('details', {}, el('summary', {}, title + ' · ' + items.length), ...items.map(name => el('p', {}, name)))) });
+}
 
 const moment = (ts) => dateTime(ts, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
 const fileDate = (ts) => Number.isFinite(ts)
@@ -92,8 +110,30 @@ export function mount(view, ctx) {
   const projectUpload = button(tr("Загрузить"), { class: 'btn btn-accent' }, () => projectPicker.click());
   const projectImport = button(tr("Импортировать папку"), { class: 'btn', id: 'project-files-import' }, () => projectDirPicker.click());
   const projectMkdir = button(tr("Новая папка"), { class: 'btn' }, () => projectFolderDialog());
+  const projectTrash = button(tr("Корзина проекта"), { class: 'btn' }, () => act(async () => {
+    const url = projectBase() + '/trash';
+    const { items } = await api('GET', url, undefined, { signal });
+    if (signal.aborted || state.project == null || url !== projectBase() + '/trash') return;
+    const message = el('p', { role: 'status' });
+    const dialog = openDialog(host, { title: tr("Корзина проекта"), cancelText: tr("Закрыть"),
+      body: [el('p', {}, tr("Срок хранения — 14 дней. Старые ссылки не восстанавливаются.")), message,
+        !items.length ? el('p', {}, tr("Корзина пуста")) : null,
+        ...items.map(item => el('div', { class: 'block' }, el('strong', {}, item.name),
+          el('p', {}, [moment(item.deleted), tr("Файлов: {0}", item.files), sizeText(item.bytes)].join(' · ')),
+          button(tr("Вернуть"), { class: 'btn' }, async event => {
+            const restore = event.currentTarget;
+            restore.disabled = true;
+            try {
+              const restored = await api('POST', url + '/' + item.id + '/restore', {}, { signal });
+              dialog.close();
+              await load();
+              say(tr("Возвращено: {0}", restored.name), 'ok');
+            } catch (e) { message.textContent = words(e); restore.disabled = false; }
+          })))] });
+  }));
   const projectToolbar = el('div', { class: 'row myfiles-actions', role: 'group', 'aria-label': tr("Действия"), hidden: true },
     projectUpload, projectImport, projectMkdir,
+    projectTrash,
     button(tr("Скачать ZIP"), { class: 'btn' }, () => {
       const parent = folder();
       fetchFile(`${projectBase()}/zip${parent ? `?parent=${parent}` : ''}`, '');
@@ -120,7 +160,7 @@ export function mount(view, ctx) {
   const createProject = button(tr("Новый проект"), { class: 'btn btn-sm myfiles-new-project', disabled: true }, () => {
     projectEditor(host, null, (item) => {
       if (signal.aborted) return;
-      const made = { ...item, role: 'owner' };
+      const made = item;
       state.projects.push(made);
       openProject(made);
     });
@@ -142,7 +182,7 @@ export function mount(view, ctx) {
   sortFiles.addEventListener('change', () => {
     fileOrder = { sort: sortField.value, direction: sortDirection.value };
     say('');
-    load();
+    load(null, Boolean(state.project));
   });
   const list = el('ul', { class: 'agents myfiles-list', id: 'myfiles-list' });
   const choices = new Map();
@@ -183,7 +223,8 @@ export function mount(view, ctx) {
     const confirm = button(tr("Удалить"), { class: 'btn btn-danger', id: 'myfiles-confirm-selection' });
     const dialog = openDialog(host, { id: 'myfiles-delete-selection', title: tr("Удалить выбранное?"),
       body: [el('p', {}, tr("Выбрано: {0}", items.length)), el('p', {}, project
-        ? tr("Папки будут удалены из проекта вместе с содержимым.") : local
+        ? tr("В корзину проекта на 14 дней. Файлов: {0}. Ссылки перестанут действовать.",
+          items.reduce((count, item) => count + (item.dir ? item.files : 1), 0)) : local
           ? tr("Записи Studio, к которым относятся файлы, будут перемещены в корзину.")
           : tr("Файлы и папки будут перемещены в корзину сервера."))],
       actions: [confirm] });
@@ -232,19 +273,25 @@ export function mount(view, ctx) {
     studioTools(host, { project: project ? async items => {
       if (target !== place()) throw new Error(tr("Выберите проект"));
       const url = projectBase();
-      const folders = new Map();
-      for (const { name, file } of items) {
-        let parent = folder();
-        const parts = name.split('/');
-        const basename = parts.pop();
-        for (const part of parts) {
-          const key = `${parent}/${part}`;
-          if (!folders.has(key)) folders.set(key, (await createProjectFolder(url, part, parent, signal, true)).id);
-          parent = folders.get(key);
-        }
-        await uploadProjectFile(url, file, basename, parent, signal);
+      const root = folder();
+      const { issues } = await api('POST', url + '/import-preview', { parent: root,
+        files: items.map(({ name, file }) => ({ path: name, size: file.size })) }, { signal });
+      const conflicts = items.filter((_, i) => issues[i]).map(item => item.name);
+      if (conflicts.length && !window.confirm(tr("Эти пути будут пропущены. Продолжить без перезаписи?") + '\n' + conflicts.join('\n'))) return;
+      const available = items.filter((_, i) => !issues[i]);
+      const report = { saved: [], failed: [], pending: [], unsent: [...conflicts] };
+      const upload = activeUpload = { report, files: items, hash: location.hash, state: history.state };
+      try {
+        await uploadFileTree(available.map(({ name, file }) => new File([file], name, { type: file.type,
+          lastModified: file.lastModified })), { root, directory: false, signal, report,
+          ensureFolder: async (parent, name) => (await createProjectFolder(url, name, parent, signal, true)).id,
+          upload: (parent, name, file) => uploadProjectFile(url, file, name, parent, signal) });
+      } finally {
+        if (activeUpload === upload) activeUpload = null;
+        if (signal.aborted) interrupted(report);
+        else if (target === place()) await load();
       }
-      await load();
+      return report;
     } : null });
   }
 
@@ -531,7 +578,10 @@ export function mount(view, ctx) {
     if (!entry.from_chat && writable()) actions.append(button(tr("Удалить"), { class: 'btn btn-sm btn-danger' }, () => {
       const remove = button(tr("Удалить"), { class: 'btn btn-danger' });
       const dialog = openDialog(host, { id: 'project-file-delete', title: tr("Удалить из проекта?"),
-        body: [el('p', {}, name)], actions: [remove] });
+        body: [el('p', {}, name), el('p', {}, entry.dir && (entry.files || entry.folders)
+          ? tr("Чтобы удалить папку с содержимым, отметьте её через «Выбрать». Файлов: {0}.", entry.files)
+          : tr("В корзину проекта на 14 дней. Файлов: {0}. Ссылки перестанут действовать.", entry.dir ? 0 : 1))],
+        actions: entry.dir && (entry.files || entry.folders) ? [] : [remove] });
       const url = `${projectBase()}/${entry.id}`;
       remove.addEventListener('click', () => {
         dialog.close();
@@ -616,7 +666,8 @@ export function mount(view, ctx) {
         }))));
   }
 
-  async function load(after = null) {
+  async function load(after = null, keep = false) {
+    const retained = keep && selecting ? new Set(selected().map(item => item.id)) : null;
     const version = ++loadVersion;
     const local = Boolean(server()?.local);
     const project = state.project;
@@ -634,7 +685,7 @@ export function mount(view, ctx) {
       next = null;
       more.hidden = true;
       choices.clear();
-      selecting = false;
+      selecting = !!retained;
       paintSelection();
     }
     stopTrash?.();
@@ -645,6 +696,7 @@ export function mount(view, ctx) {
     toolbar.hidden = !remote || trash;
     projectToolbar.hidden = !project;
     projectUpload.hidden = projectImport.hidden = projectMkdir.hidden = !writable();
+    projectTrash.hidden = state.project?.role === 'viewer';
     crumbs.hidden = trash || linkList;
     studioTrash.hidden = !(trash && local);
     list.hidden = linkList || (trash && local);
@@ -688,6 +740,7 @@ export function mount(view, ctx) {
       const row = project ? projectRow(entry) : local ? studioRow(entry) : trash ? trashRow(entry) : entryRow(entry);
       return trash || (entry.from_chat && entry.dir) ? row : selectable(row, remote ? { ...entry, path: join(state.path, entry.name) } : entry);
     });
+    if (retained) for (const [input, item] of choices) input.checked = retained.has(item.id);
     if (after) list.append(...rows);
     else list.replaceChildren(...(rows.length ? rows
       : [el('li', { class: 'muted', id: 'myfiles-none' }, trash ? tr("Корзина сервера пуста") : tr("Папка пуста"))]));
@@ -844,7 +897,7 @@ export function mount(view, ctx) {
   const uploadButtons = [uploadFiles, uploadFolder, projectUpload, projectImport];
   const canUpload = () => !trash && !uploading && (state.project ? writable() : server()?.sid > 0);
   document.addEventListener('studio-before-auto-refresh', (event) => {
-    if (uploading) event.preventDefault();
+    if (uploading || activeUpload) event.preventDefault();
   }, { signal });
   async function receive(files, project, directory) {
     if (!files.length || !canUpload()) return;
@@ -853,10 +906,12 @@ export function mount(view, ctx) {
     const url = project ? projectBase() : base();
     const root = project ? folder() : state.path;
     uploading = true;
+    const report = { saved: [], failed: [], pending: [], unsent: [] };
+    const upload = activeUpload = { hash: location.hash, state: history.state, files, report };
     uploadButtons.forEach((control) => { control.disabled = true; });
     say('');
     try {
-      const failures = await uploadFileTree(files, { root, directory, signal,
+      const failures = await uploadFileTree(files, { root, directory, signal, report,
         ensureFolder: async (parent, name) => {
           if (project) return (await createProjectFolder(url, name, parent, signal, true)).id;
           const path = join(parent, name);
@@ -874,6 +929,8 @@ export function mount(view, ctx) {
       if (target === place()) say([tr("Загружено файлов: {0}", files.length - failures.length), ...failures].join('\n'),
         failures.length ? 'error' : 'ok');
     } finally {
+      if (activeUpload === upload) activeUpload = null;
+      if (signal.aborted) interrupted(report);
       uploading = false;
       uploadButtons.forEach((control) => { control.disabled = false; });
     }

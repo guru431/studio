@@ -529,6 +529,22 @@ def test_project_folder_import_reuses_only_folders_and_bulk_actions_keep_the_tre
     assert studio.c.post(f"{files}/delete-selection", json={"ids": [root, sibling]}).status_code == 204
     assert studio.c.get(files).json()["entries"] == []
     assert studio.c.get(content).status_code == 404
+    import chat_project_files
+    entries = studio.c.get(files + "/trash").json()["items"]
+    root = next(entry["id"] for entry in entries if entry["name"] == "Import")
+    sibling = next(entry["id"] for entry in entries if entry["name"] == "same.txt")
+    assert {e["name"]: e["files"] for e in entries} == {"Import": 1, "same.txt": 1}
+    assert studio.c.post(f"{other}/trash/{root}/restore").status_code == 404
+    assert studio.c.post(files + "/folders", json={"name": "Import"}).status_code == 201
+    restore = studio.c.post(f"{files}/trash/{root}/restore")
+    assert restore.status_code == 200 and restore.json()["name"] == "Import (2)"
+    assert restore.json()["id"] != root and studio.c.get(content).status_code == 404
+    with zipfile.ZipFile(io.BytesIO(studio.c.get(files + "/zip").content)) as archive:
+        assert archive.read("Import (2)/Sub/same.txt") == b"Nested"
+    studio.clock[0] += 15 * 86400
+    assert studio.c.get(files + "/trash").json()["items"] == []
+    assert chat_project_files.purge_expired(studio.clock[0] - 14 * 86400) == 1
+    assert studio.c.post(f"{files}/trash/{sibling}/restore").status_code == 404
 
 
 def test_project_content_index_follows_grants_and_deletes_excerpts(studio):

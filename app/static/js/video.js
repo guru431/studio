@@ -27,7 +27,7 @@ import { menuItem, popupMenu } from './menu.js';
 import { chainList } from './chain.js';
 import { createFeed, pageQuery } from './feed.js';
 import { enterSends, fieldBox, fitText, imagePaste } from './field.js';
-import { sectionDraft } from './drafts.js';
+import { memoryDrafts, sectionDraft } from './drafts.js';
 import { kick } from './jobs.js';
 import { shareDialog } from './chat-share.js';
 import { saveMedia } from './save.js';
@@ -54,6 +54,7 @@ const RUNNING = new Set(['queued', 'in_progress']);
 const MOTION_HINT = tr("Опишите движение в кадре");
 
 let screen = null;
+const sources = memoryDrafts('video', tr("Неотправленные вложения"), () => screen?.clearSource());
 
 function clock(sec) {
   const s = Math.max(0, Math.floor(sec));
@@ -307,6 +308,8 @@ function build(view, ctx) {
     error.textContent = '';
     if (source && source.file) URL.revokeObjectURL(source.url);
     source = next;
+    if (source) sources.set('source', source);
+    else sources.delete('source');
     photoPrompt.value = source?.photoPrompt || '';
     photoContext.hidden = pick.hidden || !photoPrompt.value;
     photoContext.open = false;
@@ -872,10 +875,12 @@ function build(view, ctx) {
     submitting = true;
     paintGo();
     const value = prompt.value;
+    const submitted = source;
     try {
       if (mcp.tool) {
         if (await mcp.run({ ...values, prompt: values.prompt || undefined }, { files: { artifact_id: source?.file || source } })) {
           draft.sent(value);
+          if (sources.get('source') === submitted) sources.delete('source');
         }
         return;
       }
@@ -885,6 +890,7 @@ function build(view, ctx) {
       for (const [key, value] of Object.entries(values)) body.append(key, String(value));
       const out = await api('POST', '/api/videos', body);
       draft.sent(value);                            // отправленный промпт черновиком не возвращается
+      if (sources.get('source') === submitted) sources.delete('source');
       kick();
       if (alive) admit([out]);
     } catch (err) {
@@ -938,10 +944,14 @@ function build(view, ctx) {
   });
 
   paintQuality();
-  setSource(null);
+  const pending = sources.get('source');
+  if (ctx.file) attachSource(ctx.file);
+  else if (pending?.file) attachSource(pending.file);
+  else setSource(pending || null);
   transfer(ctx.query);
 
   return {
+    clearSource() { setSource(null); },
     follow,
     transfer,
     destroy() {

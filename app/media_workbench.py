@@ -202,7 +202,10 @@ def describe(path, job, *, details=False, offset=0):
             entries = library.read(path.parent, job["owner"])
             result["assets"] = [key if key in entries else None for key in assets[offset:offset + 100]]
         result["offset"] = offset
-        result["changes"] = spool.read(path / "changes.json", [])[offset:offset + 100]
+        changes = spool.read(path / "changes.json", [])
+        result["changes"] = changes[offset:offset + 100]
+        if "inherited" in changes:
+            result["changed_count"] = len(files) - changes.count("inherited")
         result["transcribable"] = [i for i, name in enumerate(result["files"], offset) if transcribe_type(name)]
         result["file_count"] = len(files)
         result["archive"] = bool(info.get("archive"))
@@ -312,7 +315,7 @@ async def browse(request: Request, parent: str = "", source: list[str] = Query(d
                 fail(422, "media_input", "В выбранных папках нет файлов")
             if len(files) > SOURCE_MAX:
                 fail(413, "media_files", "В редактор можно добавить до 100 файлов из хранилища")
-            return {"items": [{"id": key, "name": PurePosixPath(item["path"]).name, "path": item["path"]}
+            return {"items": [{"id": key, "name": PurePosixPath(item["path"]).name, "path": item["path"], "size": item["size"]}
                               for key, item in files.items()]}
         data = await asyncio.to_thread(library.children, entries, parent, legacy_dir=library.directory(root, uid))
         for item in data["items"]:

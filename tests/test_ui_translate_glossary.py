@@ -7,6 +7,32 @@ from test_ui_browser import NO_OVERFLOW, READY, add_gateway, browser, go, live, 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 
+def test_late_glossary_replies_preserve_newer_input(browser, live):
+    live.add_user("late-glossary")
+    delay = """(() => { const send = window.fetch;
+      window.fetch = async (url, opts) => {
+        const response = await send(url, opts);
+        if (String(url).endsWith('/api/translate/glossary')) {
+          await new Promise(resolve => { window.release = resolve; });
+          window.release = null;
+        }
+        return response;
+      }; })()"""
+    r = browser.drive(live.url + "/", [*signin("late-glossary"), ("wait", READY),
+        ("eval", "delay", delay), *go("settings/translate"), ("wait", "window.release"),
+        set_value("#translate-tone", "formal"), set_value("#translate-glossary-terms", "North = Север"),
+        ("eval", "get", "window.release(); true"), ("wait", "!window.release"),
+        ("click", "#translate-glossary-save"), ("wait", "window.release"),
+        set_value("#translate-tone", "plain"), set_value("#translate-glossary-terms", "North = Север\nSouth = Юг"),
+        ("eval", "put", "window.release(); true"),
+        ("wait", "!document.querySelector('#translate-glossary-save').disabled"),
+        ("eval", "state", """[document.querySelector('#translate-tone').value,
+          document.querySelector('#translate-glossary-terms').value,
+          document.querySelector('#translate-glossary-status').textContent]""")], width=393, mobile=True)
+    assert not r.get("failed"), r
+    assert r["values"]["state"] == ["plain", "North = Север\nSouth = Юг", "Остались несохранённые изменения"]
+
+
 @pytest.mark.parametrize("width", [320, 1280])
 def test_glossary_and_tone_are_saved_from_settings(browser, live, width):
     login = f"glossary-{width}"

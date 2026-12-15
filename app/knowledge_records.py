@@ -106,6 +106,8 @@ async def reveal(doc_id: str, number: int, request: Request):
 class Lookup(BaseModel):
     mode: Literal["person", "connections", "meetings", "deadlines"]
     query: str = Field("", max_length=120)
+    line_only: bool = False
+    stable_order: bool = False
     start: date | None = None
     end: date | None = None
     offset: int = Field(0, ge=0)
@@ -166,6 +168,8 @@ def records(doc, text, body):
                 if body.mode == "meetings" and not dated(date_source):
                     date_source = line
         if body.mode == "deadlines":
+            if body.line_only and term not in line.casefold():
+                continue
             if not MARK.search(line) and date_source == line:
                 continue
             if marker := MARK.search(date_source):
@@ -202,7 +206,8 @@ async def lookup(body: Lookup, request: Request):
                     yield dict(item, id=doc["id"], name=doc["name"], base=base["name"])
 
     select = heapq.nlargest if body.mode == "meetings" else heapq.nsmallest
-    result = select(body.offset + 100, matches(), key=lambda i: (i.get("done", False), i.get("date", ""), i["name"]))
+    result = select(body.offset + 100, matches(), key=lambda i: (
+        not body.stable_order and i.get("done", False), i.get("date", ""), i["name"], i["id"], i.get("key", "")))
     return {"items": result[body.offset:], "total": total}
 
 

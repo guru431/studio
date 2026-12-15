@@ -48,7 +48,7 @@ import { openCompare } from './compare.js';
 import { openEditor } from './editor.js';
 import { createFeed, pageQuery } from './feed.js';
 import { enterSends, fieldBox, fitText, imagePaste } from './field.js';
-import { sectionDraft } from './drafts.js';
+import { memoryDrafts, sectionDraft } from './drafts.js';
 import { kick } from './jobs.js';
 import { shareDialog } from './chat-share.js';
 import { schemaLimits, sectionMcp } from './mcp-sections.js';
@@ -79,6 +79,7 @@ const RUNNING = new Set(['working', 'cancelling', 'queued']);
 const CANCELLABLE = new Set(['working', 'queued']);
 
 let screen = null;
+const sources = memoryDrafts('photo', tr("Неотправленные вложения"), () => screen?.clearSource());
 
 function clock(sec) {
   const s = Math.max(0, Math.floor(sec));
@@ -168,6 +169,7 @@ function build(view, ctx) {
   const file = el('input', { type: 'file', id: 'photo-file', class: 'sr', accept: ACCEPT });
   let quickAction = ctx.query.get('action');
   const quickPick = button('', { id: 'photo-quick-pick', class: 'ctl-primary', hidden: true }, () => {
+    if (quickAction === 'upscale' && source?.file) { chooseUpscale({ file: source.original }); return; }
     (quickAction === 'upscale' ? upscaleFile : file).click();
   });
   const chipPhoto = el('label', { class: 'icon-btn attach', id: 'chip-photo', title: tr("Исходное фото") }, icon('clip'),
@@ -337,6 +339,8 @@ function build(view, ctx) {
     if (source?.file) URL.revokeObjectURL(source.url);
     source = f ? { file: f, original, url: URL.createObjectURL(f) } : mediaId ? { mediaId, url: media(mediaId, '?thumb=1') } : null;
     mcp.syncPhotoSource(!!source);
+    if (source) sources.set('source', source);
+    else sources.delete('source');
     if (source) sourceImg.src = source.url;
     else sourceImg.removeAttribute('src');
     chipPhoto.classList.toggle('on', !!source);
@@ -348,7 +352,7 @@ function build(view, ctx) {
     const active = !!mcp.tool;
     describePick.hidden = !canDescribe;
     upscalePick.hidden = !upscaleModes.size && !mcp.fileSource(['upscale_image']);
-    quickPick.textContent = quickAction === 'upscale' ? tr("Улучшить фото с устройства…") : tr("Выбрать исходное фото");
+    quickPick.textContent = quickAction === 'upscale' ? (source?.file ? tr("Улучшить фото") : tr("Улучшить фото с устройства…")) : tr("Выбрать исходное фото");
     quickPick.hidden = quickAction === 'upscale' ? upscalePick.hidden : quickAction !== 'edit' || !!source;
     const describe = ['image_describe', 'describe_image'].includes(mcp.tool);
     const upscale = mcp.tool === 'upscale_image';
@@ -767,9 +771,8 @@ function build(view, ctx) {
   }
 
   /** Тело задания из поля и чипов (без seed — его выбирает студия); withSource — с исходным фото, если оно выбрано. */
-  function compose(text, withSource) {
+  function compose(text, withSource, many) {
     const picked = choice ? { model: choice.model, connection_id: choice.connection_id } : {};
-    const many = withSource ? series.value() : null;
     if (!withSource || !source) return { prompt: text, size, ...picked, ...(many ? { series: many } : {}) };
     if (source.mediaId) {
       return { prompt: text, size, ...picked, source_media_id: source.mediaId,
@@ -797,14 +800,17 @@ function build(view, ctx) {
         error.textContent = tr("Выберите исходное фото");
         return;
       }
+      const originalSource = source;
+      const accepted = ok => { if (ok && sources.get('source') === originalSource) sources.delete('source'); };
       if (mcp.tool === 'upscale_image') {
-        mcp.run({}, { files: { artifact_id: source.original || source } });
+        mcp.run({}, { files: { artifact_id: source.original || source } }).then(accepted);
         return;
       }
       const many = series.value();
       const raw = prompt.value;
       mcp.run({ prompt: text || undefined, size: (sizes.find(([key]) => key === size) || sizes[0])[2],
         strength: Number(strength.value), n: many?.count || 1 }, { files: { artifact_id: source?.file || source } }).then(ok => {
+        accepted(ok);
         if (ok) draft.sent(raw);
         if (ok && many && mcp.has('n')) series.reset();
       });
@@ -818,18 +824,20 @@ function build(view, ctx) {
       error.textContent = tr("Выберите исходное фото");
       return;
     }
+    const many = withSource && series.value();
     withSource = withSource && mcp.operation === 'edit';
     let body;
     try {
-      body = compose(text, withSource);
+      body = compose(text, withSource, many);
     } catch (err) {
       error.textContent = words(err);
       return;
     }
-    const many = withSource && series.value();
     const value = prompt.value;
+    const submitted = source;
     create(body).then((ok) => {
       if (ok) draft.sent(value);                    // отправленный промпт черновиком не возвращается
+      if (ok && withSource && sources.get('source') === submitted) sources.delete('source');
       if (ok && many) series.reset();               // серия — на один запуск
     });
   }
@@ -1500,7 +1508,7 @@ function build(view, ctx) {
     const fail = el('p', { class: 'error', 'aria-live': 'polite' });
     const submit = button(tr("Улучшить фото"), { class: 'btn btn-accent', id: 'photo-upscale-submit' });
     const dialog = openDialog(root, { id: 'photo-upscale-dialog', title: tr("Улучшить фото"),
-      body: [key && el('p', { class: 'muted small' }, tr("Обработка на сервере {0}", mcp.sourceName(key))),
+      body: [input && el('p', {}, input.name), key && el('p', { class: 'muted small' }, tr("Обработка на сервере {0}", mcp.sourceName(key))),
         mode && field(tr("Режим улучшения"), mode, 'upscale-mode'),
         scale && field(tr("Масштаб от {0} до {1}", low, high), scale, 'upscale-scale'), fail],
       actions: [submit], guard: () => !submitting && !mcp.busy });
@@ -1557,6 +1565,10 @@ function build(view, ctx) {
     event.preventDefault();
     if (!go.disabled) submit(true);
   });
+  const pending = sources.get('source');
+  if (ctx.file) attachSource(ctx.file);
+  else if (pending) setSource(pending.file, pending.mediaId, pending.original);
+  else if (quickAction === 'edit') mcp.syncPhotoSource(true);
   syncBusy();
   reopenText();
   if (!ctx.hint) presets.load();
@@ -1565,6 +1577,7 @@ function build(view, ctx) {
   }, (err) => say(words(err), true));
 
   return {
+    clearSource() { setSource(null); },
     follow,
     reopenText,
     shortcut(action) {

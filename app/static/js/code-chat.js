@@ -137,9 +137,18 @@ const drafts = new class extends Drafts {
   }
 }();
 const imageDrafts = new Drafts();  // вложения черновика живут в памяти страницы
+const draftTitles = new Map();
 const historyCache = new Map(); // последние 12 историй, только память этой страницы
 document.addEventListener('studio-code-clear', () => historyCache.clear());
 const pendingInputs = new Map(); // до подтверждения, что CLI принял исходное задание
+document.addEventListener('studio-before-auto-refresh', event => {
+  const keys = new Set(imageDrafts.keys());
+  for (const [key, pending] of pendingInputs) if (pending.images.length) keys.add(key);
+  for (const key of keys) {
+    event.detail?.add('code', tr("Неотправленные вложения · {0}", draftTitles.get(key) || key.slice(key.indexOf('/') + 1)));
+    event.preventDefault();
+  }
+});
 /** Квитанции отправки (`${aid}/${chat}` → { id, value, images }): исход не известен (обрыв связи) — тот же текст и
  * те же картинки уходят с тем же `request_id`, и сервер второй раз ход не начнёт; правка — новый id. */
 const sendIds = new Map();
@@ -148,6 +157,7 @@ const sendIds = new Map();
 function clearDrafts() {
   for (const key of [...drafts.keys()]) drafts.delete(key);
   for (const key of [...imageDrafts.keys()]) imageDrafts.delete(key);
+  draftTitles.clear();
 }
 document.addEventListener('studio-locked', clearDrafts);
 document.addEventListener('studio-sections-locked', ({ detail }) => {
@@ -695,8 +705,11 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   }
 
   function keepImages() {
-    if (images.length) imageDrafts.set(draftKey, images);
-    else imageDrafts.delete(draftKey);
+    if (images.length) {
+      imageDrafts.set(draftKey, images);
+      if (title) draftTitles.set(draftKey, title);
+    }
+    else { imageDrafts.delete(draftKey); draftTitles.delete(draftKey); }
     paintImages();
     acted = Date.now();
   }
@@ -2356,7 +2369,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
 
   return {
     focus() { if (alive) focusDesktop(text); },
-    refreshBlocked() { return sending || (pendingInputs.get(draftKey)?.images.length > 0); },
+    refreshBlocked() { return adding || sending || (pendingInputs.get(draftKey)?.images.length > 0); },
     unmount() {
       alive = false;
       askObserver.disconnect();
