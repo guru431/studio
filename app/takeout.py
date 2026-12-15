@@ -22,6 +22,7 @@
 - Журнал — «export: N файлов» и предупреждение на сбой, без имён, путей и промптов.
 """
 import asyncio
+import async_file
 import hashlib
 import json
 import logging
@@ -88,9 +89,9 @@ REFS = {
 #: вторые таблицы раздела с файлами — так же, со своим user_id (медиа диалога, фото страниц распознавания, образцы)
 MCP_PHOTOS = (f"SELECT p.*, json_extract(p.photo, '$.source_media_id') AS source_media_id,"
               f" json_extract(p.photo, '$.mask_media_id') AS mask_media_id FROM ({images.MCP_PHOTOS}) p"
-              " LEFT JOIN mcp_servers s ON s.id = p.server_id WHERE COALESCE(s.protected, 0) = 0")
+              " LEFT JOIN mcp_servers s ON s.id = p.server_id WHERE s.protected = 0")
 MCP_VIDEOS = ("SELECT v.* FROM (" + videos.MCP_VIDEOS + ") v LEFT JOIN mcp_servers s ON s.id = v.server_id"
-              " WHERE COALESCE(s.protected, 0) = 0")
+              " WHERE s.protected = 0")
 MCP_GALLERIES = {"photo": ("mcp_photos", MCP_PHOTOS, images._mcp_photo_out,
                            ("media_id", "source_media_id", "mask_media_id")),
                  "video": ("mcp_videos", MCP_VIDEOS, partial(videos._mcp_video_out, with_chain=False),
@@ -509,9 +510,7 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
     def check_session():
         if session_digest is None:
             return
-        row, now = lock_policy.session(session_digest), clock.NOW()
-        if (row is None or row["user_id"] != user_id or row["disabled"] or row["expires"] <= now
-                or lock_policy.expired(row, now)):
+        if not lock_policy.stream_live(session_digest, user_id):
             raise _Revoked()
 
     def check_media(ids):
@@ -526,8 +525,8 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
             check_media(watched)
             if source_ids:
                 placeholders = ",".join("?" for _ in source_ids)
-                if state.DB.execute(f"SELECT 1 FROM mcp_servers WHERE protected = 1 AND id IN ({placeholders})",
-                                    tuple(source_ids)).fetchone():
+                if state.DB.execute(f"SELECT count(*) FROM mcp_servers WHERE protected = 0 AND id IN ({placeholders})",
+                                    tuple(source_ids)).fetchone()[0] != len(source_ids):
                     raise _Revoked()
             if chat_id and not value.get("protected") and state.DB.execute(
                     "SELECT 1 FROM chats WHERE id = ? AND protected_used = 1", (chat_id,)).fetchone():
@@ -617,8 +616,8 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
                     missing.add(row["id"])
                     continue
                 try:
-                    f, crc, size, digest = await asyncio.to_thread(
-                        media.open_summed, state.CFG.media_dir / alive["rel_path"], CHUNK, True)
+                    f, crc, size, digest = await async_file.file_io(
+                        media.open_summed, state.CFG.media_dir / alive["rel_path"], CHUNK, True, dispose=async_file.discard_summed)
                 except FileNotFoundError:
                     # каталога шары нет (отмонтировали) — OSError и обрыв, а не «missing» у всех остальных
                     await asyncio.to_thread(state.CFG.media_dir.stat)
@@ -635,7 +634,7 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
                     left = size
                     while left > 0:
                         check_session()
-                        block = await asyncio.to_thread(f.read, min(CHUNK, left))
+                        block = await async_file.file_io(f.read, min(CHUNK, left))
                         check_session()
                         check_media((row["id"],))
                         if not block:
@@ -643,7 +642,7 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
                         left -= len(block)
                         yield block
                 finally:
-                    f.close()
+                    await async_file.file_io(f.close)
                 listed.append({"path": files[row["id"]], "media_id": row["id"], "mime": row["mime"], "size": size,
                                "sha256": digest, "download_name": row["download_name"], "created": row["created"]})
         except OSError:

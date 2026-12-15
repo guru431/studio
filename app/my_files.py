@@ -335,7 +335,7 @@ async def _declared(uid):
 SPEECH_TITLE_CHARS = 80
 STUDIO_FILE_SOURCES = f"""
 WITH section_files(id, section, protected, title, record_id) AS (
-    SELECT f.media_id, j.section, COALESCE(s.protected, 0), NULL,
+    SELECT f.media_id, j.section, COALESCE(s.protected, 1), NULL,
       CASE WHEN (j.section = 'photo' AND j.tool IN {images.MCP_PHOTO_TOOLS} AND m.mime LIKE 'image/%')
              OR (j.section = 'video' AND j.tool IN {tuple(sorted(mcp_sections.VIDEO_TOOLS))} AND m.mime LIKE 'video/%')
       THEN f.media_id END

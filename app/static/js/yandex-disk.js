@@ -69,7 +69,7 @@ export function diskSettingsBlock() {
     showStatus(tr("Проверяем доступ к Яндекс Диску…"), item.login);
     controls();
     try {
-      await api('POST', `${SETTINGS}/${item.id}/check`, undefined, { unlock: false, signal: probe.signal });
+      await api('POST', `${SETTINGS}/${item.id}/check`, undefined, { signal: probe.signal });
       if (!probe.signal.aborted) showStatus(tr("Аккаунт подключён"), item.login, 'ok');
     } catch (error) {
       if (!probe.signal.aborted) showStatus(tr("Аккаунт сохранён, доступ не подтверждён"), `${item.login} · ${words(error)}`, 'error');
@@ -127,7 +127,7 @@ export function diskSettingsBlock() {
     void change(async () => {
       save.textContent = tr("Проверяем доступ…");
       try {
-        const saved = await api(item ? 'PUT' : 'POST', item ? `${SETTINGS}/${item.id}` : SETTINGS, body, { unlock: false });
+        const saved = await api(item ? 'PUT' : 'POST', item ? `${SETTINGS}/${item.id}` : SETTINGS, body);
         if (item) accounts = accounts.map(account => account.id === item.id ? saved : account);
         else accounts.push(saved);
         showAccounts(saved.id, true);
@@ -140,7 +140,7 @@ export function diskSettingsBlock() {
     const item = active();
     if (!item) return;
     void change(async () => {
-      await api('DELETE', `${SETTINGS}/${item.id}`, undefined, { unlock: false });
+      await api('DELETE', `${SETTINGS}/${item.id}`, undefined);
       accounts = accounts.filter(account => account.id !== item.id);
       showAccounts(accounts[0]?.id);
     });
@@ -148,7 +148,7 @@ export function diskSettingsBlock() {
   accountField.hidden = true;
   showStatus(tr("Загрузка…"));
   void change(async () => {
-    ({ accounts } = await api('GET', SETTINGS, undefined, { unlock: false }));
+    ({ accounts } = await api('GET', SETTINGS, undefined));
     loaded = true;
     showAccounts(accounts[0]?.id);
   }, error => {
@@ -186,7 +186,7 @@ function fromPicker(files) {
 }
 
 const diskCall = (connection, suffix, body, signal) => api('POST', MEDIA + suffix, body,
-  { signal, unlock: false, headers: { 'x-studio-disk-connection': connection } });
+  { signal, headers: { 'x-studio-disk-connection': connection } });
 
 function chooseDiskFolder(host, signal, title, submit, count, perform, fixed = null) {
   const account = el('select', { class: 'input' });
@@ -317,7 +317,7 @@ export function diskPanel(signal) {
   let connection = '';
   let accounts = [];
   const request = (method, suffix = '', body, headers, requestSignal = signal) =>
-    api(method, MEDIA + suffix, body, { signal: requestSignal, unlock: false,
+    api(method, MEDIA + suffix, body, { signal: requestSignal,
       headers: { ...(connection ? { 'x-studio-disk-connection': connection } : {}), ...headers } });
   const ctl = (label, action, cls = 'btn') => button(label, { class: cls }, action);
   const title = (glyph, text) => el('h2', { class: 'media-card-title' }, icon(glyph), text);

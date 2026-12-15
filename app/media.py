@@ -237,6 +237,8 @@ async def save_async(user_id: int, data: bytes, mime: str, download_name: str, *
     queue(user_id, [plan])
     SAVING.add(plan[0])
     task = asyncio.ensure_future(asyncio.to_thread(write, user_id, data, mime, download_name, thumb=thumb, plan=plan))
+    WRITERS.add(task)
+    task.add_done_callback(WRITERS.discard)
     try:
         written = await asyncio.wait_for(asyncio.shield(task), SAVE_TIMEOUT_SEC)
     except TimeoutError:
@@ -310,6 +312,8 @@ async def save_stream(user_id: int, chunks: AsyncIterator[bytes], mime: str, dow
     SAVING.add(media_id)
     stalled = asyncio.get_running_loop().create_future()
     task = asyncio.ensure_future(_stream(state.CFG.media_dir / rel, chunks, max_bytes, stalled))
+    WRITERS.add(task)
+    task.add_done_callback(WRITERS.discard)
     try:
         await asyncio.wait({task, stalled}, return_when=asyncio.FIRST_COMPLETED)
         if not task.done():
@@ -479,7 +483,7 @@ REFERENCES = {
 }
 #: `*media_id`, которые не ссылки: очередь удаления держит путь файла, чьей строки уже нет; загрузка на MCP
 #: ссылается на строку `chat_media`, а не на файл
-NOT_REFERENCES = {("purge", "media_id"), ("mcp_media_uploads", "chat_media_id")}
+NOT_REFERENCES = {("project_index_failures", "media_id"), ("purge", "media_id"), ("mcp_media_uploads", "chat_media_id")}
 
 
 def _owned(table: str, columns: tuple) -> str:
@@ -571,6 +575,12 @@ def _record_orphans(found: "int | None") -> None:
 #: удаления файлов, которых delete_async не дождался за DELETE_WAIT_SEC (шара зависла): пока такое идёт,
 #: следующие удаления не занимают ещё поток пула to_thread — их пути ждут проход очереди
 REMOVING: set[asyncio.Task] = set()
+WRITERS: set[asyncio.Task] = set()
+
+
+async def settle():
+    if pending := REMOVING | WRITERS:
+        await asyncio.wait(pending, timeout=5)
 
 
 async def delete_async(user_id: int, media_id: str, *, video_attempt: str | None = None) -> None:

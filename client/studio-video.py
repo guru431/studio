@@ -61,6 +61,7 @@ import hashlib
 import http.client
 import json
 import os
+import tempfile
 import re
 import secrets
 import shutil
@@ -222,7 +223,7 @@ def make_local(vault_path, vault_key, gateway_url=""):
     text = source[:slots[0].start()] + "EMBEDDED_KEY = " + repr(key) + source[slots[0].end():]
     what = "ключ вписан"
     if gateway_url:
-        if not re.fullmatch(r"https?://[^\s'\"`]+", gateway_url):
+        if not re.fullmatch(r"https?://[^\s'\"\x60?#]+", gateway_url):
             raise Fail(f"Адрес шлюза — http(s)://хост[:порт]/путь без пробелов и кавычек: {gateway_url}")
         gateway_url = gateway_url.rstrip("/")
         urls = list(re.finditer(r"^URL = .*$", text, re.M))
@@ -232,10 +233,17 @@ def make_local(vault_path, vault_key, gateway_url=""):
         what = f"ключ и адрес шлюза {gateway_url} вписаны"
     target = script.with_name(LOCAL_NAME)
     # Ключ — только владельцу файла; LF — иначе shebang на Linux не найдёт python3
-    with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700), "w",
-                   encoding="utf-8", newline="\n") as f:
-        f.write(text)
-    os.chmod(target, 0o700)
+    if target.is_symlink():
+        raise Fail("Локальная копия не должна быть символической ссылкой")
+    fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=".studio-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        os.chmod(temporary, 0o700)
+        os.replace(temporary, target)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
     say(f"Готово: {target} — {what} (файл в .gitignore). Дальше запускайте его.")
 
 

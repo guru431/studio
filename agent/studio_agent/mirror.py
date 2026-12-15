@@ -192,11 +192,31 @@ def _standalone_git(root):
         raise Refused("conflict", "Папка использует внешний каталог Git. Выберите основной репозиторий или отдельный клон.")
 
 
+def _verify_links(root):
+    folders = [root]
+    while folders:
+        with os.scandir(folders.pop()) as children:
+            for child in children:
+                path = Path(child.path)
+                if child.is_symlink() or _reparse(child.stat(follow_symlinks=False)):
+                    if not _safe_link(root, path, os.readlink(path)):
+                        raise Refused("outside")
+                elif child.is_dir(follow_symlinks=False):
+                    folders.append(path)
+
+
 def _safe_link(root, path, link):
     if not link or len(link) > 1024 or any(ord(c) < 32 or c == ":" for c in link) or Path(link).anchor:
         return False
     try:
-        return files.inside(str(root), os.path.realpath(path.parent / link))
+        current = path.parent
+        for part in Path(link).parts:
+            if part == ".." and not current.is_dir():
+                return False
+            current /= part
+            if not files.inside(str(root), os.path.realpath(current)):
+                return False
+        return True
     except (OSError, ValueError):
         return False
 
@@ -511,6 +531,7 @@ class Transfer:
                 else:
                     os.link(staged[path], full)  # Создаёт имя атомарно и отказывает при существующем пути.
                 undo.append((full, None, full.lstat()))
+            _verify_links(dest)
         except BaseException:
             recovery = {}
             for full, saved, created in reversed(undo):

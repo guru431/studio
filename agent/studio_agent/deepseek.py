@@ -199,6 +199,8 @@ class DeepSeekRunner(acp.AcpRunner):
         return out
 
     async def _mcp(self, rpc, project):
+        if getattr(rpc, "studio_policy", None) is None:
+            return []
         return await asyncio.to_thread(lambda: mcp.deepseek(mcp.load(store.home(), project, "deepseek"), rpc.info))
 
     async def _open(self, rpc, project, target, directories=None):

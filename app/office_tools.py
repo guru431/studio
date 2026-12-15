@@ -22,8 +22,27 @@ MAX_EXPANDED = 48 << 20
 FIELD = re.compile(r"{{\s*([^{}\n]+?)\s*}}")
 
 
+class Package(ZipFile):
+    remaining = MAX_EXPANDED
+
+    def read(self, name):
+        raw = documents.zip_read_limited(self, name, self.remaining)
+        self.remaining -= len(raw)
+        return raw
+
+
+def workbook_data(data):
+    # openpyxl reopens XML streams. Give it only members already read within the budget.
+    output = BytesIO()
+    with package(data) as source, ZipFile(output, "w", ZIP_DEFLATED) as target:
+        for member in source.infolist():
+            if not member.is_dir():
+                target.writestr(member.filename, source.read(member))
+    return output.getvalue()
+
+
 def package(data):
-    archive = ZipFile(BytesIO(data))
+    archive = Package(BytesIO(data))
     entries = archive.infolist()
     if (len(entries) > 4000 or sum(f.file_size for f in entries) > MAX_EXPANDED
             or len({f.filename for f in entries}) != len(entries)):
@@ -74,7 +93,7 @@ def unpack(name, data):
 
 def sheet_rows(data, sheet="", *, all_sheets=False, check_formulas=False):
     from openpyxl import load_workbook
-    package(data).close()
+    data = workbook_data(data)
     book = load_workbook(BytesIO(data), read_only=True, data_only=True, keep_links=False)
     formulas = None
     budget = MAX_CELLS

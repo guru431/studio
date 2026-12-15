@@ -181,3 +181,34 @@ def test_read_uploads_takes_several_files_in_order_within_the_limits(monkeypatch
     monkeypatch.setattr(documents, "DOC_MAX", 5)
     status, message = upload_refusal([("file", ("a.png", b"xxx", "image/png")), ("file", ("b.png", b"yyy", "image/png"))])
     assert status == 413 and "вместе" in message
+
+
+def test_docx_and_office_members_are_read_in_bounded_chunks(monkeypatch):
+    import office_tools
+    original = zipfile.ZipExtFile.read
+    reads = []
+
+    def bounded(self, n=-1):
+        assert 0 < n <= 65536
+        reads.append(n)
+        return original(self, n)
+
+    monkeypatch.setattr(zipfile.ZipExtFile, "read", bounded)
+    archive = docx(["a" * 150_000])
+    assert documents._docx(archive).strip() == "a" * 150_000
+    with office_tools.package(archive) as source:
+        source.remaining = 100
+        with pytest.raises(DocumentError):
+            source.read("word/document.xml")
+    assert len(reads) >= 3
+
+
+@pytest.mark.integration
+def test_worker_round_trips_office_text_pdf_and_binary_download():
+    import document_worker
+    source = [("sample.docx", docx(["Studio"]))]
+    assert document_worker.run("text", source).strip() == "Studio"
+    response = document_worker.run("files", source, "convert", {"target": "txt"})
+    assert response.body.strip() == b"Studio" and response.headers["x-studio-extension"] == "txt"
+    info = document_worker.run("pdf", [("sample.pdf", pdf("sample"))], "info", "", 90, False, False)
+    assert info["pages"] == 1

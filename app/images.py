@@ -75,6 +75,7 @@ import clock
 import connections
 import db
 import forms
+import protected_policy
 import media
 import model_options
 import operations
@@ -574,6 +575,7 @@ async def create_job(request: Request):
     except (ValidationError, json.JSONDecodeError):
         raise HTTPException(422, {"code": "input", "message": "проверьте промпт, модель, размер, seed и силу изменения"}) from None
     conn, model = sections.resolve(uid, "photo", body.connection_id, body.model)
+    protected_policy.require_media(uid, protected_policy.api_model_trusted(conn), body.source_media_id, body.mask_media_id)
     if mask is not None and not _mask_allowed(conn, model):
         raise HTTPException(422, {"code": "brush", "message": "выбранная модель не поддерживает правку кистью"})
     option = model_options.get(conn, "photo", model)
@@ -674,6 +676,7 @@ async def create_upscale(request: Request):
         body = UpscaleIn.model_validate(fields)
         conn, model = _photo_operation(uid, "upscale_" + body.mode)
         source_id = body.source_media_id
+        protected_policy.require_media(uid, protected_policy.api_model_trusted(conn), source_id)
         image = upload if upload is not None else await forms.history_file(uid, source_id)
         mime, size = await asyncio.to_thread(_upscale_source, image, body)
     except ValidationError:
@@ -802,6 +805,7 @@ async def create_description(request: Request):
         # отклоняет до отправки, называя предел
         fields, upload, _ = await asyncio.to_thread(forms.decode, await forms.read_body(request, MAX_BODY + MAX_UPLOAD),
                                                     request.headers.get("content-type", ""), max_upload=VIDEO_UPLOAD)
+        protected_policy.require_media(uid, protected_policy.api_model_trusted(conn), fields.get("source_media_id"))
         image = await forms.photo(uid, upload, fields.get("source_media_id"), VIDEO_PIXELS)
     except UploadError as e:
         raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None

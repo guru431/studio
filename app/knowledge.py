@@ -83,6 +83,10 @@ QUOTA = {"code": "knowledge_quota", "message": "достигнут предел 
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api")
+ACTIVE_USER = None
+ELIGIBLE = ("kb_documents.deleted IS NULL AND (kb_id IS NULL OR EXISTS (SELECT 1 FROM knowledge_bases b"
+            " WHERE b.id=kb_documents.kb_id AND b.deleted IS NULL)) AND (kb_documents.user_id IS NULL OR EXISTS"
+            " (SELECT 1 FROM users u WHERE u.id=kb_documents.user_id AND u.disabled=0))")
 WORKER: list = []                # обработчик векторов (одна задача на цикл событий)
 
 
@@ -150,7 +154,7 @@ def set_source(body: SourceIn) -> "dict | None":
     old = (before or {}).get("connection_id"), (before or {}).get("embed_model")
     if value is not None and old != (value["connection_id"], value["embed_model"]):
         state.DB.execute("UPDATE kb_chunks SET vector = NULL")
-        count = state.DB.execute("UPDATE kb_documents SET state = 'queued'").rowcount
+        count = state.DB.execute("UPDATE kb_documents SET state = 'queued' WHERE " + ELIGIBLE).rowcount
         log.info("знания: источник сменён, документов на векторы — %d", count)
         kick()
     return value
@@ -289,12 +293,31 @@ def kick() -> None:
     WORKER[:] = [asyncio.create_task(_drain())]
 
 
+async def stop():
+    tasks, WORKER[:] = WORKER[:], []
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def stop_user(uid):
+    if ACTIVE_USER == uid:
+        await stop()
+        resume()
+
+
 async def _drain() -> None:
+    global ACTIVE_USER
     while True:
-        row = state.DB.execute("SELECT id FROM kb_documents WHERE state = 'queued' ORDER BY created LIMIT 1").fetchone()
+        row = state.DB.execute("SELECT id,user_id FROM kb_documents WHERE state = 'queued' AND " + ELIGIBLE +
+                               " ORDER BY created LIMIT 1").fetchone()
         if row is None:
             return
-        await _vectors(row["id"])
+        ACTIVE_USER = row["user_id"]
+        try:
+            await _vectors(row["id"])
+        finally:
+            ACTIVE_USER = None
 
 
 def complete_text(doc_id: str) -> bool:
@@ -314,6 +337,8 @@ async def _vectors(doc_id: str) -> None:
         return
     try:
         while True:
+            if not state.DB.execute("SELECT 1 FROM kb_documents WHERE id=? AND " + ELIGIBLE, (doc_id,)).fetchone():
+                return
             found = _source_conn()
             if found is None:
                 raise SourceError("none")
@@ -347,7 +372,8 @@ def queue_missing_vectors() -> None:
     """После отключения обязательного Cleaner дополнить индексы баз. Вложения диалогов не переотправляем."""
     if _source_conn() is None:
         return
-    count = state.DB.execute("UPDATE kb_documents SET state = 'queued' WHERE state = 'ready' AND attachment_id IS NULL"
+    count = state.DB.execute("UPDATE kb_documents SET state = 'queued' WHERE " + ELIGIBLE +
+                             " AND state = 'ready' AND attachment_id IS NULL"
                              " AND EXISTS ("
                              "SELECT 1 FROM kb_chunks WHERE doc_id = kb_documents.id AND vector IS NULL)").rowcount
     if count:

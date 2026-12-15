@@ -319,7 +319,7 @@ export function deviceLookBlock() {
   const trial = el('button', { id: 'appearance-try', type: 'button', class: 'btn' }, tr("Примерить"));
   const sizeMode = el('button', { type: 'button', class: 'btn btn-sm' }, tr("Телефон / Компьютер"));
   const sample = el('div', { class: 'block workspace-sample', hidden: true }, sizeMode,
-    ...['light', 'dark'].map(theme => el('div', { class: 'theme-sample', style: 'color-scheme:' + theme },
+    ...['light', 'dark'].map(theme => el('div', { class: 'theme-sample', 'data-sample': theme },
       el('strong', {}, tr("Проекты") + ' · ' + tr("Новый чат") + ' · Example Instruct 32B Long Context'),
       el('table', {}, el('tbody', {}, el('tr', {}, el('th', {}, 'А'), el('td', {}, '4')), el('tr', {}, el('th', {}, 'B'), el('td', {}, '15')))),
       el('code', { class: 'theme-sample-code' }, 'total = 4 + 15'),

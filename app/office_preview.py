@@ -155,7 +155,17 @@ async def start(root):
                         raise PreviewError()
                     data = await reader.readexactly(size)
                     suffix, target = PAIRS[index]
-                    pdf = await render(data, suffix, binary, target)
+                    work = asyncio.create_task(render(data, suffix, binary, target))
+                    disconnected = asyncio.create_task(reader.read(1))
+                    try:
+                        await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
+                        if disconnected.done():
+                            return
+                        pdf = work.result()
+                    finally:
+                        work.cancel()
+                        disconnected.cancel()
+                        await asyncio.gather(work, disconnected, return_exceptions=True)
                 writer.write(SIZE.pack(len(pdf)))
                 writer.write(pdf)
                 await writer.drain()

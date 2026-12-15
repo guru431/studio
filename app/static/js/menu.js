@@ -59,7 +59,7 @@ export function placePopup(menu, trigger, { side = 'below', align = 'start', ver
 /** Popover у кнопки: общий каркас меню и панели — открыть/закрыть, aria-expanded, нажатие кнопки при открытом
  * закрывает, прокрутка страницы, смена размера и уход со страницы закрывают. */
 function popover(trigger, node, { side, align, blocked = () => false, before = () => {}, after = () => {}, kind,
-  followViewport = false }) {
+  followViewport = false, signal }) {
   node.setAttribute('popover', 'auto');
   node.classList.add('popup-menu');
   if (!node.id && trigger.id) node.id = `${trigger.id}-menu`;
@@ -97,8 +97,10 @@ function popover(trigger, node, { side, align, blocked = () => false, before = (
     if (followViewport) window.visualViewport?.[how]('scroll', moved);
     document[how]('visibilitychange', hidden);
   };
+  const unmount = () => { close(); listen(false); node.remove(); };
+  signal?.addEventListener('abort', unmount, { once: true });
   const open = (...args) => {
-    if (blocked() || isOpen() || !trigger.isConnected) return;
+    if (signal?.aborted || blocked() || isOpen() || !trigger.isConnected) return;
     before(...args);
     placePopup(node, trigger, { side, align });
     anchor = trigger.getBoundingClientRect();
@@ -125,12 +127,12 @@ function popover(trigger, node, { side, align, blocked = () => false, before = (
     trigger.setAttribute('aria-expanded', String(shown));
     listen(shown);
   });
-  return { open, close, isOpen };
+  return { open, close, isOpen, unmount };
 }
 
 /** Меню у кнопки. fill(close) → [узлы, пункты по порядку] — пересобирать при каждом открытии (выбор, ✓); без fill
  * пункты — [role^=menuitem] внутри меню. Ответ — { open(last), close(focus), isOpen(), unmount() }. */
-export function popupMenu(trigger, menu, { blocked, fill = null, side = 'below', align = 'start' } = {}) {
+export function popupMenu(trigger, menu, { blocked, signal, fill = null, side = 'below', align = 'start' } = {}) {
   let items = [];
   if (!menu.getAttribute('role')) menu.setAttribute('role', 'menu');
   const live = () => items.filter((item) => !item.disabled && !item.hidden && item.isConnected);
@@ -142,7 +144,7 @@ export function popupMenu(trigger, menu, { blocked, fill = null, side = 'below',
       menu.scrollTop = item.offsetTop + item.offsetHeight - menu.clientHeight;
     }
   };
-  const box = popover(trigger, menu, { side, align, blocked, kind: 'menu',
+  const box = popover(trigger, menu, { side, align, blocked, signal, kind: 'menu',
     before: () => {
       if (fill) {
         const [nodes, list] = fill(close);
@@ -182,16 +184,16 @@ export function popupMenu(trigger, menu, { blocked, fill = null, side = 'below',
     event.preventDefault();
     if (next !== undefined && available.length) focusItem(available[next]);
   });
-  return { open: box.open, close, isOpen: box.isOpen, unmount() { close(); menu.remove(); } };
+  return { open: box.open, close, isOpen: box.isOpen, unmount: box.unmount };
 }
 
 /** Панель у кнопки (popover без role="menu"): для формы — серия картинок. Tab ходит по полям; фокус ушёл из панели —
  * она закрывается; Escape закрывает только её и возвращает фокус на кнопку. */
 export function popupPanel(trigger, panel, { label, side = 'below', align = 'start', blocked,
-  followViewport = false, autoFocus = true } = {}) {
+  followViewport = false, autoFocus = true, signal } = {}) {
   panel.setAttribute('role', 'dialog');
   if (label) panel.setAttribute('aria-label', label);
-  const box = popover(trigger, panel, { side, align, blocked, kind: 'dialog', followViewport,
+  const box = popover(trigger, panel, { side, align, blocked, signal, kind: 'dialog', followViewport,
     after: () => autoFocus && (panel.querySelector('[aria-checked="true"]:not([hidden])')
       || panel.querySelector('button:not([disabled]):not([hidden]), input:not([disabled])'))?.focus({ preventScroll: true }) });
   panel.addEventListener('keydown', (event) => {
@@ -204,20 +206,20 @@ export function popupPanel(trigger, panel, { label, side = 'below', align = 'sta
     const to = event.relatedTarget;
     if (to && !panel.contains(to) && to !== trigger) box.close();
   });
-  return { open: box.open, close: box.close, isOpen: box.isOpen };
+  return box;
 }
 
 /** Кнопка с текстом («Скачать ▾», «В чат ▾») и меню действий: entries — [[текст, атрибуты пункта, onSelect]].
  * Ответ — узел-обёртка с кнопкой и меню. */
-export function actionMenu(label, { id = null, cls = '', entries }) {
+export function actionMenu(label, { id = null, cls = '', entries, signal }) {
   const trigger = el('button', { type: 'button', class: 'btn btn-sm', id }, label);
   const menu = el('div', { class: `tr-formats ${cls}`.trim(), role: 'menu', 'aria-label': label.replace(/\s*▾$/, '') });
-  const popup = popupMenu(trigger, menu);
+  const popup = popupMenu(trigger, menu, { signal });
   menu.append(...entries.map(([text, attrs, onSelect]) => menuItem(text, { attrs, onSelect: () => {
     popup.close(true);
     onSelect();
   } })));
-  return el('div', { class: 'tr-download-wrap' }, trigger, menu);
+  return Object.assign(el('div', { class: 'tr-download-wrap' }, trigger, menu), { unmount: popup.unmount });
 }
 
 /** Пункт меню: radio — menuitemradio с aria-checked; onSelect(event) — по нажатию. attrs — прочие атрибуты (id,

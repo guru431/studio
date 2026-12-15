@@ -77,3 +77,48 @@ SECTION_MEDIA = " UNION ALL ".join([
     "SELECT p.media_id, p.user_id FROM scan_pages p JOIN scans"
     f" ON scans.id = p.scan_id AND scans.user_id = p.user_id WHERE {record_sql('scans')}",
 ])
+
+
+ATTACHED_MEDIA = """
+    SELECT a.media_id, c.user_id, c.project_id, c.protected_used, c.deleted
+      FROM attachments a JOIN messages msg ON msg.id = a.message_id
+      JOIN chats c ON c.id = msg.chat_id AND a.user_id = c.user_id
+    UNION ALL
+    SELECT cm.media_id, c.user_id, c.project_id, c.protected_used, COALESCE(c.deleted, cm.deleted)
+      FROM chat_media cm JOIN chats c ON c.id = cm.chat_id AND cm.user_id = c.user_id
+"""
+
+
+# Источник MCP проверяется по текущему флагу, даже для файлов, добавленных раньше.
+PROTECTED_MEDIA = """
+    SELECT media_id, user_id FROM (
+""" + ATTACHED_MEDIA + """
+    ) WHERE protected_used = 1
+    UNION ALL
+    SELECT f.media_id, f.user_id FROM mcp_section_files f
+      JOIN mcp_section_jobs j ON j.id = f.job_id AND j.user_id = f.user_id
+      LEFT JOIN mcp_servers s ON s.id = j.server_id
+      WHERE COALESCE(s.protected, 1) = 1
+    UNION ALL
+    SELECT f.media_id, f.user_id FROM chat_project_files f
+      JOIN chat_project_mcp_sources source ON source.file_id = f.id
+      LEFT JOIN mcp_servers s ON s.id = source.server_id
+      WHERE COALESCE(s.protected, 1) = 1
+    UNION ALL
+SELECT f.media_id, f.user_id FROM project_file_trash f JOIN json_each(f.sources) source
+LEFT JOIN mcp_servers s ON s.id = source.value WHERE COALESCE(s.protected, 1) = 1
+UNION ALL
+""" + SECTION_MEDIA
+
+
+
+def media_is_protected(author, mid):
+    return mid is not None and state.DB.execute(
+        "SELECT 1 FROM (" + PROTECTED_MEDIA + ") WHERE media_id = ? AND user_id = ? LIMIT 1",
+        (mid, author)).fetchone() is not None
+
+
+def require_media(uid, trusted, *ids):
+    if not trusted and any(media_is_protected(uid, mid) for mid in ids if mid):
+        from fastapi import HTTPException
+        raise HTTPException(409, {"code": "protected", "message": "Нельзя отправить защищённый файл внешней модели"})

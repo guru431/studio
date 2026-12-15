@@ -122,3 +122,19 @@ def test_upload_requires_admin_csrf_password_and_origin(studio, monkeypatch):
     response = studio.c.put(path, json=body)
     assert response.status_code == 200 and response.json() == {"port": 443}
     assert submitted == [{"domain": DOMAIN, "certificate": "YQ==", "key": "Yg==", "chain": ""}]
+
+
+def test_managed_domain_suffix_and_clear(tmp_path, monkeypatch):
+    monkeypatch.setattr(HOST, "ROOT", tmp_path)
+    monkeypatch.setattr(HOST, "PUBLISHED", tmp_path / "status.json")
+    with pytest.raises(HOST.Rejected, match="domain"):
+        HOST.activate({"domain": "otherexample.net"}, {"allowed_suffixes": ["example.net"]})
+    for name in ("status.json", "site.conf", "slot-a/key.pem", "slot-b/key.pem"):
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("test")
+    commands = []
+    monkeypatch.setattr(HOST, "command", lambda *args: commands.append(args))
+    HOST.activate({"action": "clear"}, {})
+    assert [args[1] for args in commands] == ["-t", "reload"]
+    assert not list(tmp_path.rglob("*.pem")) and not (tmp_path / "site.conf").exists() and not HOST.PUBLISHED.exists()

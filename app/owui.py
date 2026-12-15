@@ -523,7 +523,8 @@ async def drop_user(uid: int, *, revoke: bool = True) -> None:
     if revoke:
         await asyncio.gather(*(_revoke(acc) for acc in accounts))
     for acc in accounts:
-        owui_tokens.forget(acc.id)
+        async with owui_tokens.LOCKS.setdefault(acc.id, asyncio.Lock()):
+            owui_tokens.forget(acc.id)
 
 
 # ---- чтение --------------------------------------------------------------------------------------------------------
@@ -1022,11 +1023,14 @@ async def resolve(aid: int, chat: str, body: ResolveIn, request: Request):
     try:
         response = await call(acc, "POST", f"/api/v1/chats/{chat}/messages/{message_id}/resolve", json=payload)
         if response.status_code == 409:
+            owui_link.WAITING.pop((aid, chat), None)
             raise HTTPException(409, RESOLVED)
         _cut_status(acc, response, NO_CHAT)
         result = _ok(acc, response, dict)
         if not result.get("task_ids"):                                 # ждут решения другие вызовы — ответ не идёт
             owui_link.untrack(acc.id, message_id)
+        else:
+            owui_link.WAITING.pop((aid, chat), None)
     except BaseException:
         owui_link.untrack(acc.id, message_id)
         raise
@@ -1344,7 +1348,8 @@ async def delete_account(aid: int, request: Request):
     acc = load(uid, aid)
     await owui_link.drop_account(aid)
     await _revoke(acc)
-    owui_tokens.forget(aid)
-    state.DB.execute("DELETE FROM owui_accounts WHERE id = ? AND user_id = ?", (aid, uid))
+    async with owui_tokens.LOCKS.setdefault(aid, asyncio.Lock()):
+        owui_tokens.forget(aid)
+        state.DB.execute("DELETE FROM owui_accounts WHERE id = ? AND user_id = ?", (aid, uid))
     log.info("owui %d: удалена", aid)
     return Response(status_code=204)

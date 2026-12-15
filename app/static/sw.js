@@ -128,7 +128,9 @@ self.addEventListener('pushsubscriptionchange', (event) => {
     let sub = event.newSubscription || null;
     try {
       if (!sub) {
-        const { key } = await fetch('/api/me/push').then(check).then((r) => r.json());
+        const key = event.oldSubscription?.options?.applicationServerKey
+          || await (await caches.open('studio-push')).match('/vapid').then(r => r?.arrayBuffer())
+          || (await fetch('/api/me/push').then(check).then((r) => r.json())).key;
         sub = await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
       }
       const { csrf } = await fetch('/api/me').then(check).then((r) => r.json());
@@ -152,7 +154,12 @@ async function shell(reason, fallback) {
   if (!page) return fallback || Response.error();
   const body = reason ? (await page.text()).replace('<body class="solo">', `<body class="solo" data-reason="${reason}">`)
     : page.body;
-  return new Response(body, { status: page.status, headers: page.headers });
+  const headers = new Headers(page.headers);
+  if (reason) {
+    headers.delete('content-length');
+    headers.delete('content-encoding');
+  }
+  return new Response(body, { status: page.status, headers });
 }
 
 /** Системный лист «Поделиться» (share_target манифеста): POST RECEIVE с файлами, текстом и ссылкой до сервера не идёт —

@@ -3048,7 +3048,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   /* iOS увеличивает страницу при фокусе мелкого поля. Минимум 16px учитывает CSS zoom
      и имеет приоритет над компактными размерами полей отдельных разделов. */
   :is(input, textarea, select):not([type="range"], [type="checkbox"], [type="file"],
-    .quick-filter > input:not(:focus), .quick-filter > select) {
+    .quick-filter > input:not(:focus), .quick-filter > select:not(:focus)) {
     font-size:max(var(--fs-lg), calc(16px / var(--ui-scale, 1))) !important;
   }
 }
@@ -3662,3 +3662,8 @@ button.manual-cleaner-mark { cursor: pointer; }
 
 .chat-status-bar .empty-count .code-changed-count, .chat-status-bar .empty-count .chat-parts-count,
 .chat-status-bar .empty-count .code-active-count { display: none; }
+
+
+.admin-address { overflow-wrap: anywhere; }
+.theme-sample[data-sample="light"] { color-scheme: light; }
+.theme-sample[data-sample="dark"] { color-scheme: dark; }

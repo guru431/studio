@@ -66,6 +66,11 @@ FORBIDDEN = {"host", "cookie", "content-length", "transfer-encoding", "connectio
              "mcp-session-id", "mcp-protocol-version", "x-studio-user"}
 
 
+def require_destination(url):
+    if cleaner_route.forced() and cleaner_route.is_external_url(url):
+        raise refused("Внешний MCP недоступен при обязательном Cleaner", "cleaner_forced")
+
+
 def refused(message, code="mcp", status=409):
     return HTTPException(status, {"code": code, "message": message})
 
@@ -448,6 +453,8 @@ class Session:
         if not notification:
             payload["id"] = self.seq
         try:
+            if method == "tools/call":
+                require_destination(self.url)
             headers = self.headers()
             if on_call is not None:
                 on_call()

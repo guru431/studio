@@ -2,15 +2,16 @@
  * хранилище сессии вкладки по id диалога (dialog-drafts.js, ключ `studio-chat-drafts`), у нового диалога — `'new'`.
  * Вложения — только в памяти страницы (поле общее для диалогов). Блокировка и выход стирают черновики сами
  * (dialog-drafts.js). Квитанция `receipt` (id сообщения очереди, ушло ли которое — неизвестно, chat-queue.js) живёт,
- * пока текст черновика тот же: такой текст уходит тем же `request_id`. До отпирания (с <html> снят `shrouded`,
- * lock.js) ввод и уход из диалога черновик не пишут — как очередь (chat-queue.js); поле на экране остаётся. */
-import { CHAT_DRAFTS, draftStore, draftsLocked } from './dialog-drafts.js';
+ * пока текст черновика тот же: такой текст уходит тем же `request_id`. До отпирания раздела
+ * ввод и уход из диалога черновик не пишут. */
+import { isSectionLocked } from './section-clear.js';
+import { CHAT_DRAFTS, draftStore } from './dialog-drafts.js';
 
 const store = draftStore(CHAT_DRAFTS);
 export function chatDrafts(input, { autosize, skills, project = () => null }) {
   const keyOf = (id) => id ?? (project() ? `new-${project()}` : 'new');
   const save = (id) => {
-    if (draftsLocked) return;
+    if (isSectionLocked('chat')) return;
     const text = input.value.trim() ? input.value : '';
     const old = store.saved()[keyOf(id)];
     const chosen = skills.chosen();

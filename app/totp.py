@@ -322,3 +322,9 @@ async def disable(body: OffIn, request: Request):
     log.info("пользователь %d: приложение-аутентификатор отключено", uid)
     return {"status": "off"}
 
+
+async def stop():
+    tasks = list(TASKS)
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)

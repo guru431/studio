@@ -13,7 +13,7 @@ from urllib.parse import SplitResult, urlsplit
 TEMPLATES = {"deploy/install.sh", "deploy/studio-web.service",
              "deploy/studio-backup.service", "deploy/apache-vhost.conf",
              "deploy/docker/host.conf", "deploy/docker/nginx.conf",
-             "deploy/docker/studio-docker.service", "deploy/docker/studio-backup.service"}
+             "deploy/docker/studio-rehearsal.service", "deploy/docker/studio-docker.service", "deploy/docker/studio-backup.service"}
 HTTPS_POLICY = "deploy/managed-https/policy.json"
 
 
@@ -44,11 +44,28 @@ def managed_https(environ):
     hosts = [ip]
     if alternate := environ.get("STUDIO_ALTERNATE_ORIGIN"):
         hosts.append(https_origin(alternate, "STUDIO_ALTERNATE_ORIGIN").hostname)
-    return {"probe_ip": ip, "port": port, "existing_hosts": hosts}
+    policy = {"probe_ip": ip, "port": port, "existing_hosts": hosts}
+    if raw := environ.get("STUDIO_MANAGED_HTTPS_DOMAINS"):
+        suffixes = [value.strip().lower() for value in raw.split(",")]
+        if any(len(s) > 253 or not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", s)
+               for s in suffixes):
+            raise ValueError("Invalid STUDIO_MANAGED_HTTPS_DOMAINS")
+        policy["allowed_suffixes"] = suffixes
+    return policy
 
 
 def settings(environ):
     replacements = []
+    for option in ("STUDIO_LOCAL_SOCKET", "STUDIO_REHEARSAL"):
+        if environ.get(option, "0") not in {"0", "1"}:
+            raise ValueError("Invalid " + option)
+    if environ.get("STUDIO_LOCAL_SOCKET") == "1":
+        if (environ.get("STUDIO_RUNTIME") != "docker" or not environ.get("STUDIO_SSH")
+                or environ.get("STUDIO_PROXY_SSH") != environ["STUDIO_SSH"]
+                or environ.get("STUDIO_PROXY_SSH_PORT", environ.get("STUDIO_SSH_PORT")) != environ.get("STUDIO_SSH_PORT")):
+            raise ValueError("Local socket requires Apache on the Docker host")
+        replacements.append(("unix:/run/studio/web.sock", "unix:/run/studio-docker/web.sock"))
+        replacements.append(("-g 10001 -m 0750 /run/studio-docker", "-g www-data -m 2750 /run/studio-docker"))
     media_fstype = environ.get("STUDIO_MEDIA_FSTYPE", "cifs")
     if media_fstype not in {"cifs", "ext4", "xfs", "btrfs"}:
         raise ValueError("Invalid STUDIO_MEDIA_FSTYPE")
@@ -108,7 +125,7 @@ def settings(environ):
             raise ValueError(f"Invalid {name}: use IPv4")
         replacements.append((default, value))
     backend = environ.get("STUDIO_BACKEND_URL")
-    if backend:
+    if backend and environ.get("STUDIO_LOCAL_SOCKET") != "1":
         target = urlsplit(backend)
         if (target.scheme != "http" or not target.hostname or target.username or target.password
                 or target.path or target.query or target.fragment or not target.port
@@ -154,6 +171,8 @@ def render(source, destination, environ):
     replacements, service_env = settings(environ)
     https_policy = managed_https(environ)
     if https_policy:
+        if not environ.get("STUDIO_ALTERNATE_ORIGIN"):
+            replacements.append(("# Preserve Host when a second origin is configured.", "ProxyPreserveHost On"))
         replacements.append(("STUDIO_MANAGED_HTTPS=0", "STUDIO_MANAGED_HTTPS=1"))
     environment = "".join(f"\nEnvironment={name}={value}" for name, value in service_env.items() if value)
     with tarfile.open(fileobj=source, mode="r|") as incoming:
@@ -162,6 +181,12 @@ def render(source, destination, environ):
                 if member.isfile():
                     with incoming.extractfile(member) as contents:
                         body = contents.read()
+                    if environ.get("STUDIO_LOCAL_SOCKET") == "1" and member.name == "deploy/docker/compose.yaml":
+                        body = re.sub(rb"(?ms)^  ingress:.*?^volumes:", b"volumes:", body)
+                    if environ.get("STUDIO_LOCAL_SOCKET") == "1" and member.name == "deploy/install-docker.sh":
+                        body = body.replace(b"-g 10001 -m 0750 /run/studio-docker", b"-g www-data -m 2750 /run/studio-docker")
+                    if member.name == "deploy/docker/host.conf" and environ.get("STUDIO_REHEARSAL") == "1":
+                        body += b"\nSTUDIO_REHEARSAL=1\n"
                     if member.name in TEMPLATES:
                         text = substitute(body.decode("utf-8"), replacements)
                         if environment and member.name.endswith(".service"):

@@ -75,9 +75,15 @@ function offer(sub) {
 async function sync() {
   if (!pushFlag() || !('serviceWorker' in navigator) || !('PushManager' in window) || !crypto.subtle) return;
   const registration = await navigator.serviceWorker.getRegistration('/');
-  const sub = registration ? await registration.pushManager.getSubscription() : null;
-  if (!sub) return;                      // подписки браузера нет — флажок «Настроек» покажет это сам (pushBox)
-  const answer = await api('GET', '/api/me/push');
+  if (!registration) return;
+  let sub = await registration.pushManager.getSubscription();
+  if (!sub && (!('Notification' in window) || Notification.permission !== 'granted')) return;
+  const answer = await api('GET', '/api/me/push', undefined, { unlock: false });
+  if (!sub && answer?.key) {
+    const key = Uint8Array.from(atob(answer.key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+    sub = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+  }
+  if (!sub || !pushFlag()) return;
   if (!answer || typeof answer.subscribed !== 'boolean') return;
   if (!answer.subscribed) {              // сессия новая: подписка прежней ушла с ней
     if ('Notification' in window && Notification.permission === 'granted') offer(sub);
@@ -110,6 +116,7 @@ document.addEventListener('submit', (event) => {
 
 export function setupPushSync() {
   syncLanguage();
+  document.addEventListener('studio-unlocked', syncPush);
   if (!('serviceWorker' in navigator)) return;
   navigator.serviceWorker.addEventListener('message', (event) => {
     if (event.data && event.data.push === 'resync') syncPush();

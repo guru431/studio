@@ -783,7 +783,8 @@ async def test_opencode_routes_use_its_catalog_and_share_the_turn_limit(agent, r
     agent.codex = None
     res = (await agent.handle(req("turn", **frame, text="тест", model=model, effort="high", access="default")))[0]
     assert res["ok"]
-    backend.start.assert_called_once_with(project, pid, CHAT, "тест", model, "high", images=[], access="default", owner=None)
+    backend.start.assert_called_once_with(project, pid, CHAT, "тест", model, "high", images=[], access="default",
+                                          owner=None, policy=turns.TurnPolicy(owner_only=True))
     assert (await agent.handle(req("watch", **frame)))[0]["data"] == {"running": False}
     backend.watch.assert_awaited_once_with(pid, CHAT)
     assert (await agent.handle(req("answer", **frame, request_id="1" * 16, decision="allow")))[0]["ok"]
@@ -801,7 +802,7 @@ def deepseek_backend(model="[\"deepseek-official\",\"deepseek-v4\"]", **extra):
                            history=AsyncMock(return_value={"messages": []}),
                            state=AsyncMock(return_value={"settings": {"model": model}}),
                            live=Mock(return_value={}), activity=Mock(return_value=[]), start=Mock(return_value="turn-id"),
-                           probe=AsyncMock(return_value=True), max_turns=12, **extra)
+                           probe=AsyncMock(return_value=True), choices=SimpleNamespace(details=lambda _: {}), max_turns=12, **extra)
 
 
 async def test_hello_declares_deepseek_catalog_and_flags(agent):
@@ -1034,3 +1035,28 @@ async def test_journal_has_no_secrets(home, tmp_path, monkeypatch, caplog):
     assert caplog.text
     for secret in ("2468", "1111", "секретный-проект", "пароли.txt", "тайное задание", "тайна", "тайный"):
         assert secret not in caplog.text
+
+
+async def test_shared_control_cannot_take_privileged_turn(agent, root):
+    pid = projects.pid("demo")
+    active = turns._Turn(root / "demo", pid, CHAT, "turn")
+    active.policy.check("danger-full-access", None)
+    agent.runner._turns[CHAT] = active
+    frame = {"project": pid, "chat": CHAT, "shared_projects": [pid]}
+    try:
+        for op, options in (("claim", {"window": SESSION}), ("steer", {"text": "next"}),
+                            ("queue_pause", {"paused": True}), ("answer", {"request_id": "q"})):
+            with pytest.raises(turns.Refused) as exc:
+                await getattr(agent, "_op_" + op)({**frame, **options}, [])
+            assert exc.value.code == "closed"
+        assert active.owner is None
+    finally:
+        del agent.runner._turns[CHAT]
+
+
+async def test_shared_fork_checks_saved_directories_before_copying(agent, root):
+    pid = projects.pid("demo")
+    agent.runner.choices.update(CHAT, additional_directories=[str(root)])
+    with pytest.raises(turns.Refused) as exc:
+        await agent._op_chat_fork({"chat": CHAT, "project": pid, "shared_projects": [pid]}, [])
+    assert exc.value.code == "closed"

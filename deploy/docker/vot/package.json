@@ -1,0 +1,7 @@
+{
+  "name": "studio-vot",
+  "private": true,
+  "dependencies": {
+    "vot-cli-live": "1.7.5"
+  }
+}

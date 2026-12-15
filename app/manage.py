@@ -38,7 +38,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import closing
+from contextlib import closing, suppress
+from functools import wraps
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -289,6 +290,18 @@ def _ensure_admin(conn, login: str, password: str, email: str | None = None) -> 
     return 0
 
 
+def private_backup(fn):
+    @wraps(fn)
+    def protected(*args, **kwargs):
+        previous = os.umask(0o077)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            os.umask(previous)
+    return protected
+
+
+@private_backup
 def backup() -> int:
     try:
         cfg = config.load()
@@ -330,8 +343,12 @@ def _copy_backup(cfg: config.Config) -> int:
             src.backup(dst)
             # копия — один файл без -wal/-shm: открывать её с шары и переносить проще
             dst.execute("PRAGMA journal_mode=DELETE")
-        folder.mkdir(exist_ok=True)
+        folder.mkdir(mode=0o700, exist_ok=True)
+        with suppress(OSError):
+            folder.chmod(0o700)
         shutil.copyfile(local, shared)
+        with suppress(OSError):
+            shared.chmod(0o600)
         os.replace(shared, target)
     except (OSError, sqlite3.Error) as e:     # шара недоступна: копии нет, база не тронута
         try:
@@ -357,6 +374,7 @@ def _copy_backup(cfg: config.Config) -> int:
     return 0
 
 
+@private_backup
 def migration_backup(cfg: config.Config) -> int:
     """Keep checked pre-migration snapshots outside the daily rotation."""
     if not cfg.db_path.exists():
@@ -376,7 +394,10 @@ def migration_backup(cfg: config.Config) -> int:
                 dst.execute("PRAGMA journal_mode=DELETE")
                 if dst.execute("PRAGMA user_version").fetchone()[0] != previous:
                     raise sqlite3.DatabaseError("schema changed during backup")
-            target_dir.mkdir(parents=True, exist_ok=True)
+            for folder in (target_dir.parent, target_dir):
+                folder.mkdir(mode=0o700, exist_ok=True)
+                with suppress(OSError):
+                    folder.chmod(0o700)
             now = datetime.fromtimestamp(clock.NOW(), timezone.utc)
             label = f"schema-{previous}-{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(6)}"
             staged = target_dir / f".{label}.part"
@@ -388,6 +409,8 @@ def migration_backup(cfg: config.Config) -> int:
                 with closing(sqlite3.connect(staged.as_uri() + "?immutable=1", uri=True)) as copy:
                     if copy.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                         raise sqlite3.DatabaseError("backup integrity check failed")
+                with suppress(OSError):
+                    staged.chmod(0o600)
                 os.replace(staged, target_dir / f"{label}.db")
             finally:
                 staged.unlink(missing_ok=True)
@@ -833,8 +856,10 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["rehearse-restore"] and len(argv) == 2:
         return rehearsal(Path(argv[1]))
     if argv[:1] == ["rehearse-restore"] and len(argv) == 3 and argv[2] == "--record":
-        source, destination = Path(argv[1]), config.load().db_path
-        if not source.is_file() or not destination.is_file() or source.samefile(destination):
+        cfg = config.load()
+        source = _newest_backup(cfg.media_dir / "backup") if argv[1] == "newest" else Path(argv[1])
+        destination = cfg.db_path
+        if source is None or not source.is_file() or not destination.is_file() or source.samefile(destination):
             print("rehearsal requires a backup separate from STUDIO_DB", file=sys.stderr)
             return 1
         return rehearsal(source, record=destination)

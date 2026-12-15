@@ -1,5 +1,6 @@
 """Personal Yandex Disk WebDAV connections and file export from Media."""
 import asyncio
+import async_file
 import hashlib
 import json
 import re
@@ -20,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import access
 import auth
+import lock_policy
 import clock
 import db
 import forms
@@ -640,8 +642,12 @@ async def stage(request, stream):
     return size
 
 
-async def chunks(stream):
-    while data := await asyncio.to_thread(stream.read, CHUNK):
+async def chunks(stream, request, progress):
+    while data := await async_file.file_io(stream.read, CHUNK):
+        if not lock_policy.stream_live(request.state.digest, request.state.user.id, {"media"}):
+            fail(423, "locked", "Раздел заблокирован")
+        if progress is not None:
+            progress[0] += len(data)
         yield data
 
 
@@ -662,9 +668,9 @@ async def check_destination(request, row, authn, parts):
     check_status(412 if status == 207 else status, (404,))
 
 
-async def put_stream(request, row, authn, parts, stream, size, *, wait=UPLOAD_SEC):
+async def put_stream(request, row, authn, parts, stream, size, *, wait=UPLOAD_SEC, progress=None):
     check_connection(request, row)
-    status, _ = await dav(authn, "PUT", url_path(parts), wait=wait, content=chunks(stream) if size else b"",
+    status, _ = await dav(authn, "PUT", url_path(parts), wait=wait, content=chunks(stream, request, progress) if size else b"",
                           headers={"Content-Length": str(size), "Content-Type": "application/octet-stream",
                                    "If-None-Match": "*"})
     check_status(status, (201, 204))
@@ -691,19 +697,21 @@ async def export_file(request: Request):
     async def progress():
         # A long PUT should keep the proxy alive and stop on client disconnect.
         try:
-            with upload_slot(uid), target.open("rb") as stream:
-                task = asyncio.create_task(put_stream(request, row, authn, parts, stream, size, wait=4 * 3600))
-                try:
-                    yield "event: progress\ndata: 0\n\n"
-                    while not task.done():
-                        await asyncio.wait([task], timeout=1)
-                        if not task.done():
-                            check_connection(request, row)
-                            yield f"event: progress\ndata: {min(99, stream.tell() * 100 // max(1, size))}\n\n"
-                    await task
-                finally:
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
+            sent = [0]
+            with upload_slot(uid):
+                async with async_file.reading(target) as stream:
+                    task = asyncio.create_task(put_stream(request, row, authn, parts, stream, size, wait=4 * 3600, progress=sent))
+                    try:
+                        yield "event: progress\ndata: 0\n\n"
+                        while not task.done():
+                            await asyncio.wait([task], timeout=1)
+                            if not task.done():
+                                check_connection(request, row)
+                                yield f"event: progress\ndata: {min(99, sent[0] * 100 // max(1, size))}\n\n"
+                        await task
+                    finally:
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
             yield "event: done\ndata: 100\n\n"
         except HTTPException as error:
             yield f"event: error\ndata: {json.dumps(error.detail)}\n\n"

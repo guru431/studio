@@ -17,6 +17,7 @@ x-common: &common
 
 services:
   web:
+    init: true
     <<: *common
     # Upstreams on this host restrict their callers to host/LAN addresses. Web still has no TCP listener.
     network_mode: host

@@ -306,11 +306,11 @@ def test_server_answer_is_capped_by_size(studio, monkeypatch):
 
 
 def test_browser_cuts_a_direct_answer_like_the_server():
-    """Прямое подключение (chat.js readBrowser) обрезает ответ тем же пределом и пометкой, что и сервер,
+    """Прямое подключение (chat-stream.js readBrowser) обрезает ответ тем же пределом и пометкой, что и сервер,
     а PUT принимает обрезанный с пометкой: иначе длинный ответ получал 422 и пропадал."""
     from pathlib import Path
     import re
-    js = (Path(chat.__file__).parent / "static" / "js" / "chat.js").read_text(encoding="utf-8")
+    js = (Path(chat.__file__).parent / "static" / "js" / "chat-stream.js").read_text(encoding="utf-8")
     consts = {name: value for name, value in re.findall(r"^const (CUT_\w+|ANSWER_MAX) = (.+?);", js, re.M)}
     assert int(consts["ANSWER_MAX"]) == chat.ANSWER_MAX
     for name in ("CUT_SIZE", "CUT_LENGTH"):
@@ -1472,3 +1472,22 @@ def test_new_chat_takes_the_sections_default(studio):
     studio.c.put("/api/sections/chat/default", json={"connection_id": cid, "model": "gemma4-abl"})
     assert studio.c.post("/api/chats", json={}).json()["model"] == "gemma4-abl"
     assert studio.c.post("/api/chats", json={"connection_id": cid, "model": "other"}).status_code == 422
+
+
+@pytest.mark.parametrize("change", ["logout", "model"])
+def test_turn_revalidates_while_waiting_for_model_window(studio, monkeypatch, change):
+    gateway = add_gateway(studio)
+    cid = new_chat(studio, connection_id=gateway, model="local-gemma-abl")
+
+    async def switch(*args, **kwargs):
+        if change == "logout":
+            state.DB.execute("DELETE FROM sessions")
+        else:
+            state.DB.execute("UPDATE chats SET model='different' WHERE id=?", (cid,))
+        return None
+
+    monkeypatch.setattr(chat, "model_window", switch)
+    response = turn(studio, cid)
+    assert response.status_code == (401 if change == "logout" else 409)
+    assert not state.DB.execute("SELECT id FROM messages WHERE chat_id=?", (cid,)).fetchall()
+    assert not studio.gw.chat_requests

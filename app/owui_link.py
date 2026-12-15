@@ -314,6 +314,12 @@ class Link:
         """Ответ из Студии кончился (итог, ошибка, пауза или конец ответа в чате) — он больше не держит сокет.
         Итог, ошибка и пауза такого ответа — push владельцу (вне экрана, без текста ответа и вопроса модели)."""
         kind = event["type"]
+        if kind in ("pending", "done"):
+            key = self.acc.id, event["chat_id"]
+            if kind == "pending":
+                WAITING.setdefault(key, (self.acc.user_id, clock.NOW()))
+            else:
+                WAITING.pop(key, None)
         if kind in ("done", "pending") and event.get("message_id") in self.turns:
             message_id = event["message_id"]
             del self.turns[message_id]
@@ -339,6 +345,8 @@ class Link:
 
 #: id учётки Open WebUI → её соединение
 LINKS: dict[int, Link] = {}
+WAITING: dict[tuple[int, str], tuple[int, float]] = {}
+
 
 
 def _link(acc) -> Link:
@@ -410,6 +418,8 @@ def untrack(aid: int, message_id: str) -> None:
 
 async def drop_account(aid: int) -> None:
     """Закрыть соединение учётки (удаление учётки, учётка Студии удалена или отключена)."""
+    for key in [key for key in WAITING if key[0] == aid]:
+        del WAITING[key]
     link = LINKS.pop(aid, None)
     if link is not None:
         await link.close()
@@ -429,6 +439,7 @@ async def restart_account(acc) -> None:
 
 
 async def stop() -> None:
+    WAITING.clear()
     for aid in list(LINKS):
         try:
             await drop_account(aid)

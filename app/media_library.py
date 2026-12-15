@@ -8,13 +8,16 @@ import errno
 import os
 import shutil
 import threading
+import tempfile
+from weakref import WeakValueDictionary
 import time
 import uuid
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 import media_spool as spool
 
 LOCK = threading.Lock()
+WRITERS = WeakValueDictionary()
 
 
 class Full(Exception):
@@ -43,7 +46,9 @@ def read(root, uid):
 def writing(root, uid):
     folder = directory(root, uid)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with LOCK, (folder / ".lock").open("a") as lock:
+    with LOCK:
+        local = WRITERS.setdefault(uid, threading.Lock())
+    with local, (folder / ".lock").open("a") as lock:
         if os.name == "posix":  # Docker web and worker have separate processes.
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -145,60 +150,17 @@ def publish(path, job, names, *, snapshots=None, downloads=None):
     created = job["created"]
     history = (uid, job["kind"], destination) if legacy else None
     output = spool.work(path) / "output"
-    with writing(path.parent, uid) as (_, entries):
-        if (path / "purge").exists():
-            return False
-        existing = spool.read(path / "assets.json", [])
-        if existing and all(key in entries for key in existing):
-            return True
-        paths = {item["path"]: key for key, item in entries.items()}
-        free = usage(entries)["free"]
-        folder = directory(spool.storage(path.parent), uid)
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        ids, links = [], []
+    folder = directory(spool.storage(path.parent), uid)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder, prefix=".publish-") as temp:
+        prepared = {}
         for index, name in enumerate(names):
             source = output / name
-            if (not source.is_file() or source.is_symlink()
-                    or not source.resolve().is_relative_to(output.resolve())):
+            if not source.is_file() or source.is_symlink() or not source.resolve().is_relative_to(output.resolve()):
                 if legacy:
-                    ids.append(None)
                     continue
                 raise FileNotFoundError()
-            stat = source.stat()
-            size = stat.st_size
-            prefix = ""
-            relative = PurePosixPath(destination, name)
-            for part in relative.parts[:-1]:
-                prefix += part
-                if prefix in paths and entries[paths[prefix]]["size"] is not None:
-                    raise Conflict()
-                if prefix not in paths:
-                    paths[prefix] = create(entries, prefix, None, created)
-                prefix += "/"
-            target = prefix + relative.name
-            if legacy and index < len(changes) and changes[index] == "inherited":
-                previous = snapshots.get(history, {}).get(name)
-                if previous in entries:
-                    ids.append(previous)
-                    continue
-            free -= size
-            if free < 0 and not legacy:
-                raise Full()
-            n = 1
-            while target in paths:
-                n += 1
-                target = f"{prefix}{relative.stem} ({n}){relative.suffix}"
-            ident = create(entries, target, size, created)
-            entries[ident]["modified"] = stat.st_mtime
-            paths[target] = ident
-            ids.append(ident)
-            links.append((source, folder / ident))
-        if downloads:
-            # Resume checks these IDs against the committed index before skipping a download.
-            spool.write(path / "downloaded.json", [[*downloads[name], key] for name, key in zip(names, ids)
-                                                    if name in downloads])
-        spool.write(path / "assets.json", ids)
-        for source, target in links:
+            target = Path(temp) / str(index)
             try:
                 os.link(source, target)
             except OSError as exc:
@@ -207,6 +169,56 @@ def publish(path, job, names, *, snapshots=None, downloads=None):
                 if shutil.disk_usage(folder).free < source.stat().st_size + spool.DISK_FLOOR:
                     raise OSError(errno.ENOSPC, "media storage full") from None
                 shutil.copyfile(source, target)
+            prepared[index] = (target, source.stat().st_mtime)
+        with writing(path.parent, uid) as (_, entries):
+            if (path / "purge").exists():
+                return False
+            existing = spool.read(path / "assets.json", [])
+            if existing and all(key in entries for key in existing):
+                return True
+            paths = {item["path"]: key for key, item in entries.items()}
+            free = usage(entries)["free"]
+            ids, links = [], []
+            for index, name in enumerate(names):
+                if index not in prepared:
+                    ids.append(None)
+                    continue
+                source, modified = prepared[index]
+                size = source.stat().st_size
+                prefix = ""
+                relative = PurePosixPath(destination, name)
+                for part in relative.parts[:-1]:
+                    prefix += part
+                    if prefix in paths and entries[paths[prefix]]["size"] is not None:
+                        raise Conflict()
+                    if prefix not in paths:
+                        paths[prefix] = create(entries, prefix, None, created)
+                    prefix += "/"
+                target = prefix + relative.name
+                if legacy and index < len(changes) and changes[index] == "inherited":
+                    previous = snapshots.get(history, {}).get(name)
+                    if previous in entries:
+                        ids.append(previous)
+                        continue
+                free -= size
+                if free < 0 and not legacy:
+                    raise Full()
+                n = 1
+                while target in paths:
+                    n += 1
+                    target = f"{prefix}{relative.stem} ({n}){relative.suffix}"
+                ident = create(entries, target, size, created)
+                entries[ident]["modified"] = modified
+                paths[target] = ident
+                ids.append(ident)
+                links.append((source, folder / ident))
+            if downloads:
+                # Resume checks these IDs against the committed index before skipping a download.
+                spool.write(path / "downloaded.json", [[*downloads[name], key] for name, key in zip(names, ids)
+                                                        if name in downloads])
+            spool.write(path / "assets.json", ids)
+            for source, target in links:
+                os.replace(source, target)
     if legacy:
         snapshots[history] = dict(zip(names, ids))
     shutil.rmtree(output, ignore_errors=True)

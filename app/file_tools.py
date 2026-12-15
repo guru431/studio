@@ -50,7 +50,7 @@ def operation(action, files, opts):
         return collection(attachments, text) if attachments else {"text": text}
     if action == "sheets":
         from openpyxl import load_workbook
-        office.package(data).close()
+        data = office.workbook_data(data)
         book = load_workbook(BytesIO(data), read_only=True, keep_links=False)
         try:
             return {"sheets": [tab.title for tab in book.worksheets]}
@@ -122,7 +122,11 @@ async def process(action: str, request: Request):
             suffix = PurePosixPath(data[0][0].lower()).suffix
             if action == "unpack" and suffix == ".7z":
                 data[0] = ("files.tar", await office_preview.convert(data[0][1], suffix, ".tar"))
-            result = await asyncio.to_thread(operation, action, data, opts)
+            import document_worker
+            if document_worker.enabled():
+                result = await asyncio.to_thread(document_worker.run, "files", data, action, opts)
+            else:
+                result = await asyncio.to_thread(operation, action, data, opts)
             if result is None:
                 target = "." + opts["target"]
                 result = download("document" + target, await office_preview.convert(data[0][1], suffix, target))

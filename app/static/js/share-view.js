@@ -209,7 +209,7 @@ function fileButtons(files) {
 function itemNodes(item, markdown) {
   const text = (value, md) => {
     const body = el('div', { class: md && markdown ? 'md shared-body' : 'shared-user', dir: 'auto' });
-    if (md && markdown) body.append(markdown.renderMarkdown(typeof value === 'string' ? value : ''));
+    if (md && markdown) body.append(markdown.renderMarkdown(typeof value === 'string' ? value : '', { html: item.kind === 'scans' }));
     else body.textContent = typeof value === 'string' ? value : '';
     return body;
   };

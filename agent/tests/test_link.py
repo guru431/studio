@@ -605,3 +605,13 @@ def test_ws_url_rules():
                 "https://u@studio.example.com", "https://studio.example.com?x=1"):
         with pytest.raises(ValueError):
             link.ws_url(bad)
+
+
+async def test_control_replies_bypass_output_without_reordering_done():
+    queue = link.Outbox(Mock())
+    delta = {"t": "ev", "turn": "a", "e": {"k": "text"}}
+    done = {"t": "ev", "turn": "a", "e": {"k": "done"}}
+    for frame in (delta, done, {"t": "res"}):
+        queue.put_nowait(frame)
+    assert [await queue.get() for _ in range(3)] == [{"t": "res"}, delta, done]
+    assert not queue.pending

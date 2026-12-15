@@ -1109,6 +1109,8 @@ LAYER_BROKEN = "PDF со слоем из этого файла не собрат
 
 def _row(user_id: int, sid: str):
     """Свой документ не из корзины (`deleted`, trash.py), иначе 404."""
+    if lock_policy.RESTRICTED.get() and lock_policy.scan_sections(user_id, sid) & lock_policy.RESTRICTED.get():
+        raise HTTPException(423, {"code": "locked", "message": "Раздел заблокирован"})
     row = state.DB.execute(f"SELECT {COLUMNS} FROM scans WHERE id = ? AND user_id = ? AND deleted IS NULL",
                            (sid, user_id)).fetchone()
     if row is None:

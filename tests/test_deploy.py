@@ -1295,7 +1295,10 @@ def test_failed_docker_start_never_links_current_to_itself(tmp_path, first):
     target = release if first else root / "releases" / "old"
     same = subprocess.run([bash, "-c", '[ -d "$1/current" ] && [ "$1/current" -ef "$2" ]',
                            "x", root.as_posix(), target.as_posix()], env=env, timeout=20)
-    assert same.returncode == 0, "current → не тот релиз"
+    if first:
+        assert not (root / "current").is_symlink() and same.returncode != 0
+    else:
+        assert same.returncode == 0, "current → не тот релиз"
     calls = (root / "calls").read_text().splitlines()
     assert sum("up -d --no-build" in call for call in calls) == (1 if first else 2)
     assert sum("ps --status running" in call for call in calls) == (0 if first else 2)
@@ -1312,7 +1315,7 @@ def test_docker_installer_reads_data_key_without_a_trailing_newline(tmp_path):
     stop = INSTALL_DOCKER.index("install -d -o 10001", start)
     block = INSTALL_DOCKER[start:stop].replace("/etc/studio", _posix(tmp_path))
     line = "STUDIO_DATA_KEY=" + "a" * 43 + "="
-    result = subprocess.run([bash, "-c", "set -euo pipefail\nSECRET=rotate\n" + block],
+    result = subprocess.run([bash, "-c", "set -euo pipefail\nCREATE_ADMIN=0\nSECRET=rotate\n" + block],
                             input=line, capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "studio.env").read_text(encoding="utf-8") == line + "\n"
@@ -1645,3 +1648,16 @@ def test_initial_key_requires_an_affirmative_remote_probe(reply, code, expected)
         assert result.returncode == 13
     else:
         assert result.returncode == 0 and result.stdout.decode().strip() == expected
+
+
+def test_pinned_vot_and_docker_admin_input():
+    import json
+    lock = json.loads((DEPLOY / "docker/vot/package-lock.json").read_text())
+    assert lock["packages"]["node_modules/vot-cli-live"]["version"] == "1.7.5"
+    assert all(v["integrity"].startswith("sha512-") for k, v in lock["packages"].items() if k)
+    assert INSTALL_DOCKER.index("admin_lines=$(cat)") < INSTALL_DOCKER.index("migration-backup")
+    assert '"$admin_lines" | "${compose[@]}" exec -T web' in INSTALL_DOCKER
+    assert "--remove-orphans" in INSTALL_DOCKER
+    proxy = (DEPLOY / "apache-vhost.conf").read_text(encoding="utf-8")
+    assert any("upload/media " in line and "flushpackets=on" in line for line in proxy.splitlines())
+    assert 'upload/media$" no-gzip=1' in proxy

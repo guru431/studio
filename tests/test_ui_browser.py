@@ -2002,10 +2002,10 @@ TOKEN_TRACES = """(names) => { const where = { local: JSON.stringify({ ...localS
   return Object.entries(where).flatMap(([k, v]) => names.filter(n => v.includes(n)).map(n => k + ':' + n)); }"""
 
 
-def test_direct_token_stays_in_tab_memory_and_goes_only_to_its_address(browser, live):
+def test_direct_token_goes_only_to_its_address(browser, live):
     """B1-I1/M10: токен прямого подключения — ни в хранилищах, ни в DOM; после смены адреса
     подключения (другая вкладка, администратор) прежний токен новому адресу не уходит — ни из
-    чата (токен в памяти вкладки), ни из профиля (список подключений на экране устарел)."""
+    чата (свежий токен на каждый ход), ни из профиля (список подключений на экране устарел)."""
     from fakes import FakeCloud
     live.add_user("tokens")
     second = FakeCloud()
@@ -12659,3 +12659,41 @@ def test_code_lock_then_another_project_leads_to_the_pin(browser, live):
     assert [q.get("pin") for q in code_requests(machine, "open")] == [None, CODE_PIN, CODE_PIN]
     assert [q["project"] for q in code_requests(machine, "chats")][-2:] == [pid("beta")] * 2   # отказ closed, после PIN
     assert not known_refusals(problems(r), 409, 423), problems(r)
+
+
+def test_partial_lock_does_not_restore_chat_drafts_on_navigation(browser, live):
+    login = "pin-chat-draft"
+    live.add_user(login)
+    configure = f"""(async () => {{ const m = {API};
+      await m.api('POST', '/api/me/screen-lock', {{enabled:true, sections:['chat'], timeout:60}});
+      await m.loadMe(); document.dispatchEvent(new Event('studio-me')); return true; }})()"""
+    r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), ("eval", "configure", configure),
+        add_gateway(), *go("photo"), ("wait", "document.querySelector('#photo-prompt')"), *open_new_chat(),
+        ("wait", "document.querySelector('#chat-input')?.offsetWidth > 0"),
+        ("type", "#chat-input", "private draft"), hide(), later(61000), show(), ("wait", LOCK_OPEN),
+        ("click", "#lock-elsewhere"), ("wait", "location.hash === '#/photo' && !document.querySelector('#chat-input')"),
+        ("eval", "draft", "sessionStorage.getItem('studio-chat-drafts')"),
+        ("eval", "queue", "sessionStorage.getItem('studio-chat-queue')")])
+    assert not r.get("failed"), r
+    assert not r["values"]["draft"] and not r["values"]["queue"]
+
+
+def test_rejected_agent_turn_preserves_draft_after_navigation(browser, live):
+    from fake_bridge import pid
+    login = "code-not-sent"
+    live.add_user(login)
+    machine = code_free_machine({CODE_CHAT_A: code_session("First")})
+    aid, sb = code_online(live, login, machine)
+    reject = """(() => { const real = window.fetch; window.fetch = (u, o) => !String(u).endsWith('/turn') ? real(u, o)
+      : new Promise(ok => setTimeout(() => ok(new Response(JSON.stringify({detail:{code:'busy',message:'busy'}}),
+        {status:409,headers:{'content-type':'application/json'}})), 500)); return true; })()"""
+    try:
+        r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
+            ("eval", "reject", reject), *code_send("Draft"), *go("chat"),
+            ("wait", "location.hash === '#/chat'"), ("eval", "pause", settled("true", 900)),
+            *go(f"code/{aid}/{pid('alpha')}/{CODE_CHAT_A}"), code_loaded(CODE_CHAT_A),
+            ("eval", "field", "document.querySelector('#code-text').value")], width=320, mobile=True)
+    finally:
+        sb.stop()
+    assert not r.get("failed"), r
+    assert r["values"]["field"] == "Draft"

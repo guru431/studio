@@ -22,15 +22,17 @@ export function httpsSettings() {
   const chain = el('input', { class: 'input', type: 'file', accept: '.crt,.cer,.der,.pem,.p7b' });
   const password = el('input', { class: 'input', type: 'password', required: true, autocomplete: 'current-password' });
   const save = button(tr("Применить сертификат"), { class: 'btn btn-accent', type: 'submit' });
+  const clear = button(tr("Отключить домен"), { class: 'btn', type: 'button', hidden: true });
   const note = el('p', { class: 'status', 'aria-live': 'polite' });
   const active = el('p', { class: 'muted' });
   const controls = el('fieldset', { disabled: true }, field(tr("Доменное имя"), domain),
     field(tr("Сертификат сайта (.crt, .der, .pem, .p7b)"), certificate),
     field(tr("Закрытый ключ (.key)"), key), field(tr("Цепочка сертификатов (необязательно)"), chain),
-    field(tr("Пароль учётной записи"), password), el('div', { class: 'row' }, save));
+    field(tr("Пароль учётной записи"), password), el('div', { class: 'row' }, save, clear));
   const form = el('form', {}, controls, note);
 
   function show(value) {
+    clear.hidden = !value.origin;
     domain.value = value.domain || '';
     if (value.origin) {
       active.replaceChildren(el('a', { href: value.origin, target: '_blank', rel: 'noopener' }, value.origin), ' · ',
@@ -41,6 +43,21 @@ export function httpsSettings() {
   }
 
   api('GET', path).then(value => { show(value); controls.disabled = false; }).catch(err => { note.textContent = words(err); });
+  clear.addEventListener('click', async () => {
+    if (!password.reportValidity() || !window.confirm(tr("Отключить домен и удалить сертификат и ключ? Для входа используйте основной адрес."))) return;
+    controls.disabled = true;
+    try {
+      const updated = await api('PUT', path, { action: 'clear', password: password.value });
+      form.reset();
+      show(updated);
+      note.textContent = tr("Домен отключён.");
+    } catch (error) {
+      note.textContent = words(error);
+    } finally {
+      password.value = '';
+      controls.disabled = false;
+    }
+  });
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const files = [certificate, key, chain].map(input => input.files[0]);

@@ -55,7 +55,11 @@ class RpcError(Exception):
                    auth="authentication required" in message)
 
 
+INSPECT = object()  # omitted access means metadata only, even when a turn uses default permissions
+
+
 class Client:
+    tracks_delivery = True
     """ACP JSON-RPC с процессом `command` (целиком: программа и аргументы); `env` — окружение процесса или наследуемое."""
 
     def __init__(self, command: Sequence[str], cwd: Path, *, env: Mapping[str, str] | None = None,
@@ -657,7 +661,9 @@ class AcpRunner(Runner):
                 directories = saved.get('additional_directories')
             model, effort = model or saved.get("model"), effort or saved.get("effort")
             t.access, t.context = t.access or saved.get("access"), saved.get("context")
+            t.policy.check(t.access, directories)
             rpc = await self._connect(t.project, access=t.access)
+            rpc.studio_policy = t.policy
             client = t.client = TurnClient(rpc)
             target = await asyncio.to_thread(self.aliases.target, t.project, t.chat)
             if t.stopped or t.closing:
@@ -672,6 +678,8 @@ class AcpRunner(Runner):
                 data = await self._resume_turn(rpc, t.project, target, directories)
                 if directories is None:
                     directories = data.get('_studio_directories')
+            t.policy.owner_only = False
+            t.policy.check(t.access, directories)
             client.session = target
             replay = self._updates(rpc, target)
             self._remember_history(t, replay)
@@ -723,7 +731,7 @@ class AcpRunner(Runner):
                         response_start = len(t.feed.text)
                         params = {"sessionId": target, "prompt": content}
                         delivered = asyncio.get_running_loop().create_future()
-                        options = {"delivered": delivered} if isinstance(rpc, Client) else {}
+                        options = {"delivered": delivered} if getattr(rpc, "tracks_delivery", False) else {}
                         prompt = asyncio.create_task(rpc.request("session/prompt", params, timeout=None, **options))
                         prompt.add_done_callback(lambda _: rpc.inbox.put_nowait(marker))
                         if options:

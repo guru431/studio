@@ -198,7 +198,7 @@ def test_other_users_jobs_are_not_listed(studio):
     speech(other, "s9", state_="done", finished=T0 - 5)
     answer(other, "c9", "m9")
     me(studio)
-    assert get(studio) == {"now": T0, "window_start": T0 - 3600, "running": [], "finished": [], "push": False}
+    assert get(studio) == {"now": T0, "window_start": T0 - 3600, "running": [], "waiting": [], "finished": [], "push": False}
 
 
 def test_jobs_since_last_visit_preserves_one_hour_minimum_and_one_day_maximum(studio):
@@ -355,3 +355,21 @@ def test_jobs_list_translations(studio, caplog):
 
 def test_window_constants():
     assert jobs.JOBS_RECENT_SEC == 3600 and jobs.FINISHED_MAX == 50
+
+
+def test_waiting_lists_only_navigation_and_filters_locked_sections(studio, monkeypatch):
+    uid = me(studio)
+    answer(uid, "dialog", "reply", status="done")
+    state.DB.execute("INSERT INTO chat_pending(id,chat_id,message_id,kind,payload,view,created)"
+                     " VALUES ('ask','dialog','reply','ask','private','secret',?)", (T0,))
+    link = SimpleNamespace(user_id=uid, name="Desktop")
+    with monkeypatch.context() as patch:
+        patch.setitem(jobs.bridge.LINKS, 42, link)
+        patch.setitem(jobs.bridge.CARDS, (42, "agent"), {"project": "demo", "at": T0, "body": "secret"})
+        patch.setitem(jobs.owui_link.WAITING, (8, "ow"), (uid, T0))
+        waiting = get(studio)["waiting"]
+        assert {row["href"] for row in waiting} == {"chat/dialog", "code/42/demo/agent", "owui/8/ow"}
+        assert all(set(row) == {"href", "section", "id", "title", "started"} for row in waiting)
+        patch.setattr(jobs.lock_policy, "hidden", lambda _: {"code", "owui"})
+        state.DB.execute("UPDATE chats SET deleted=?", (T0,))
+        assert not get(studio)["waiting"]

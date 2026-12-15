@@ -174,6 +174,27 @@ def restricted_media(assets) -> set[tuple[int, str]]:
         {"assets": json.dumps(list(assets)), "closed": json.dumps(list(closed)), "item_kinds": json.dumps(list(item_kinds))})}
 
 
+def stream_live(digest, uid, sections=None, *, chat_id=None):
+    row, now = session(digest), clock.NOW()
+    if not row or row["user_id"] != uid or row["disabled"] or row["expires"] <= now:
+        return False
+    if expired(row, now) and (sections is None or any(protected(row, name) for name in sections)):
+        return False
+    return chat_id is None or state.DB.execute(
+        "SELECT 1 FROM chats WHERE id=? AND user_id=? AND protected_used=0 AND deleted IS NULL",
+        (chat_id, uid)).fetchone() is not None
+
+
+CROSS_SECTION_ROUTES = {
+    ("media-workbench", "send"): "chat", ("media-workbench", "transcribe"): "transcribe",
+    ("transcripts", "attachments"): "chat", ("ocr", "attachments"): "chat",
+}
+OPEN_GET = {"/api/connections", "/api/agent/download", "/api/jobs", "/api/me", "/api/me/ntfy",
+            "/api/me/push", "/api/me/notify", "/api/me/storage", "/api/skills", "/api/search/models",
+            "/api/sections", "/api/trash", "/api/help", "/api/help/studio", "/api/help/topics"}
+OPEN_POST = {"/api/dictation", "/api/search", "/api/help/server"}
+
+
 def blocks(request, uid: int, digest: str) -> bool:
     row = session(digest)
     if not expired(row):
@@ -190,35 +211,27 @@ def blocks(request, uid: int, digest: str) -> bool:
                "media-workbench": "media"}.get(head)
     if path == "/api/cleaner/manual/access" and request.method != "GET":
         return True
+    if head == "mcp" and pieces[3:4] == ["servers"] and pieces[5:6] == ["jobs"]:
+        return True
+    if target := CROSS_SECTION_ROUTES.get((head, pieces[-1])):
+        if protected(row, target):
+            return True
+    if head == "translate" and pieces[3:4] == ["scans"] and len(pieces) > 4:
+        return protected(row, "translate") or protected(row, "ocr") or bool(scan_sections(uid, pieces[4]) & hidden(digest))
     if section == "ocr" and not protected(row, section) and len(pieces) > 3:
         return bool(scan_sections(uid, pieces[3]) & hidden(digest))     # документ закрытого чата или перевода
-    if head == "media-workbench" and path.endswith("/send"):
-        return protected(row, "media") or protected(row, "chat")
     if section is not None:
         return protected(row, section)
     if path.startswith("/api/mcp-tools/servers/"):
         return True  # настройка моделей подключения затрагивает разные разделы
     if head in ("sections", "mcp-tools") and len(pieces) > 3:
-        return protected(row, pieces[3])
+        return pieces[3] not in SECTIONS or protected(row, pieces[3])
     if head == "media" and len(pieces) > 3 and pieces[3] != "archives":
         return bool(media_sections(uid, pieces[3]) & hidden(digest))
-    # Общие выгрузки, управление защитой, сессиями и ключами не должны обходить закрытый раздел; изменение
-    # уведомлений (ntfy, push) увело бы на чужое устройство события закрытых разделов, изменение подключений
-    # (адрес, ключ, разделы) — переписку закрытого раздела на чужой сервер. Каждый маршрут /api/*
-    # отнесён к разделу, закрываемым или открытым явно — реестр в tests/test_lock_policy.py.
-    # Корзина: список (`GET /api/trash`) прячет закрытые разделы сам, а «Вернуть» и «Удалить навсегда» любой
-    # записи закрыты, пока заперт хоть один раздел — записи разных разделов на одном адресе; так же «Очистить
-    # корзину» и перенос неудачных из «Хранилища». «Мои файлы» на MCP (my_files.py) — результаты инструментов любых
-    # разделов в одной папке: закрыты, пока заперт хоть один раздел.
-    return (path.startswith(("/api/me/export", "/api/media/archives", "/api/passkeys", "/api/admin", "/api/trash/",
-                             "/api/my-files",
-                             "/api/me/sessions", "/api/me/security-events", "/api/me/access", "/api/me/email",
-                             "/api/me/totp", "/api/me/login-notice", "/api/me/yandex-disk"))
-            or path in ("/api/history", "/api/me/account", "/api/me/screen-lock", "/api/me/pin", "/api/me/password", "/api/me/emergency",
-                        "/api/me/password-reset", "/api/me/storage/failed")
-            or (path in ("/api/me", "/api/me/ntfy", "/api/me/ntfy/test", "/api/me/push", "/api/me/notify", "/api/me/exa-key")
-                and request.method != "GET")
-            or (head == "connections" and request.method != "GET")
-            # навыки: чтение открыто (кнопки пустого чата, как `GET /api/me`), правка — как `PATCH /api/me`
-            or (head == "skills" and request.method != "GET")
-            or (head == "connections" and path.endswith("/token") and protected(row, "chat")))
+    if request.method == "GET":
+        if head == "connections" and len(pieces) == 5:
+            if pieces[4] == "token":
+                return protected(row, "chat")
+            return pieces[4] not in ("models", "profile")
+        return path not in OPEN_GET and not (head == "skills" and len(pieces) == 4)
+    return request.method != "POST" or path not in OPEN_POST

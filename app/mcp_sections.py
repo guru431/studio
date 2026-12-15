@@ -646,7 +646,7 @@ async def catalog(section: str, request: Request, internal_only: bool = False):
     section_tools(section)
     uid = request.state.user.id
     rows = mcp.servers(uid, enabled_only=True)
-    if internal_only:
+    if internal_only or cleaner_route.forced():
         rows = [item for item in rows if not cleaner_route.is_external_url(item["url"])]
 
     async def discover(item):
@@ -782,6 +782,7 @@ def media_source_header(request):
 def media_source_item(uid, section, source):
     sid, name = source["server_id"], source["tool"]
     item = mcp.row(uid, sid)
+    mcp.require_destination(item["url"])
     if (not item["enabled"] or name not in section_tools(section) or not access.tool_allowed(uid, sid, name)
             or ("stamp" in source and source["stamp"] != mcp_sources.stamp(item["secret_enc"]))
             or (item["protected"] and source.get("protected") is False)):
@@ -834,6 +835,7 @@ def redeem(request, section, encoded, kind):
             raise ValueError
     except (InvalidToken, TypeError, ValueError):
         raise mcp.refused("Результат MCP недоступен", "not_found", 404) from None
+    mcp.require_destination(item["url"])
     return mcp.Session(item, uid=uid), payload
 
 
@@ -1234,6 +1236,8 @@ def upload_bytes(file):
 async def prepare_upload(session, kind, file, *, named=False, original_size=False):
     name = file.name.strip() if named and isinstance(file.name, str) and file.name.strip() else None
     if file.media_id is not None:
+        item = mcp.row(session.uid, session.sid)
+        protected_policy.require_media(session.uid, protected_policy.mcp_model_trusted(item), file.media_id)
         if kind != "image" or file.data is not None:
             raise mcp.refused("Выберите одно исходное фото", "invalid", 422)
         try:
@@ -1268,7 +1272,8 @@ async def upload(session, kind, file, *, named=False, original_size=False, trans
     return (await upload_artifact(session, data, mime, name, transfer=transfer))["id"]
 
 
-async def prepare_photo_mask(uid, file, image):
+async def prepare_photo_mask(uid, file, image, item):
+    protected_policy.require_media(uid, protected_policy.mcp_model_trusted(item), file.media_id)
     if file.media_id and file.data is not None:
         raise mcp.refused("Выберите одну маску", "invalid", 422)
     try:
@@ -1376,6 +1381,7 @@ def _check_read_source(uid: int, origin: speeches.Origin, url: str) -> None:
 async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None):
     names = section_tools(section)
     item = mcp.row(uid, sid)
+    mcp.require_destination(item["url"])
     if stamp is not None and stamp != mcp_sources.stamp(item["secret_enc"]):
         raise mcp.refused("Подключение или права MCP изменились")
     if body.origin is not None:
@@ -1442,7 +1448,7 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
                 if key == "artifact_id" and (mask_file is not None or (body.record and keep_source)):
                     image, mime, name = await prepare_upload(session, "image", file, named=named,
                                                              original_size=body.tool == "upscale_image")
-                    mask = await prepare_photo_mask(uid, mask_file, image) if mask_file is not None else None
+                    mask = await prepare_photo_mask(uid, mask_file, image, item) if mask_file is not None else None
                     args[key] = (await upload_artifact(session, image, mime, name, transfer=transfer))["id"]
                     if mask is not None:
                         args["mask_artifact_id"] = (await upload_artifact(session, mask, "image/png", transfer=transfer))["id"]
@@ -1751,6 +1757,7 @@ async def save_history(session, section, rid, result):
 
 
 async def start_speech_part(session, row, item):
+    mcp.require_destination(item["url"])
     rid = row["id"]
     batch = json.loads(row["result"])["speech_batch"]
     # The request may succeed upstream without a reply. A restart in this interval must not submit it again.
@@ -1782,17 +1789,26 @@ async def start_speech_part(session, row, item):
         end_history(rid, "failed", "Не удалось запустить часть озвучки MCP")
 
 
+def stop_user(uid):
+    state.DB.execute("UPDATE mcp_section_jobs SET remote_id=NULL, status='cancelled', finished=?"
+                     " WHERE user_id=? AND (remote_id IS NOT NULL OR status='saving')", (clock.NOW(), uid))
+
+
 async def refresh_history(row):
     rid, uid, sid = row["id"], row["user_id"], row["server_id"]
     if rid in HISTORY_ACTIVE:
         return
     HISTORY_ACTIVE.add(rid)
     try:
+        if not state.DB.execute("SELECT 1 FROM users WHERE id=? AND disabled=0", (uid,)).fetchone():
+            stop_user(uid)
+            return
         if clock.NOW() - row["created"] > HISTORY_MAX_WAIT:
             end_history(rid, "failed", "Истекло время ожидания задания MCP")
             return
         try:
             item = mcp.row(uid, sid)
+            mcp.require_destination(item["url"])
             if (not item["enabled"] or row["stamp"] != mcp_sources.stamp(item["secret_enc"])
                     or not access.tool_allowed(uid, sid, row["tool"])):
                 raise mcp.refused("Подключение или права MCP изменились")
@@ -1829,8 +1845,12 @@ async def refresh_history(row):
                 error = job.get("error")
                 words = clean_text(error.get("message"), 600) if isinstance(error, dict) else ""
                 end_history(rid, clean_text(status, 80), words or "Задание MCP не завершилось")
-        except (HTTPException, TimeoutError):
-            pass                            # Retry transient server failures on the next pass within the wait limit.
+        except HTTPException as error:
+            if error.status_code == 401 or (isinstance(error.detail, dict) and
+                                            error.detail.get("code") in ("history_changed", "cleaner_forced")):
+                end_history(rid, "cancelled")
+        except TimeoutError:
+            pass
         finally:
             await session.close()
     finally:
@@ -1843,7 +1863,8 @@ async def watch_history():
         end_history(rid, "failed", "Сохранение результата прервано перезапуском Studio")
     cursor = (0.0, "")
     while True:
-        rows = state.DB.execute("SELECT * FROM mcp_section_jobs WHERE remote_id IS NOT NULL AND (created, id) > (?, ?)"
+        rows = state.DB.execute("SELECT * FROM mcp_section_jobs WHERE remote_id IS NOT NULL"
+                                " AND user_id IN (SELECT id FROM users WHERE disabled=0) AND (created, id) > (?, ?)"
                                 " ORDER BY created, id LIMIT ?", (*cursor, HISTORY_BATCH)).fetchall()
         if rows:
             await asyncio.gather(*(refresh_history(row) for row in rows), return_exceptions=True)
@@ -2077,6 +2098,7 @@ def endpoint(session: mcp.Session, path: str) -> httpx.URL:
     `/status`, `/user-files/…`), никогда не из ответа сервера или инструмента."""
     if not path.startswith("/") or not path.isascii() or "?" in path or "#" in path:
         raise ValueError("contract path")
+    mcp.require_destination(session.url)
     return httpx.URL(session.url).copy_with(raw_path=path.encode())
 
 

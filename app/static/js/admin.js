@@ -685,7 +685,7 @@ function chatSettingsBlock() {
 function mediaProxyBlock() {
   const path = '/api/admin/media-download-proxy';
   const input = el('input', { class: 'input', type: 'password', maxlength: 1100, autocomplete: 'new-password' });
-  const address = el('p', { class: 'muted small', style: 'overflow-wrap: anywhere' });
+  const address = el('p', { class: 'muted small admin-address' });
   const status = el('p', { class: 'status', role: 'status' });
   const save = button(tr("Сохранить"), { class: 'btn btn-accent', disabled: true }, () => update(input.value.trim()));
   const clear = button(tr("Отключить общий прокси"), { disabled: true }, () => update(''));

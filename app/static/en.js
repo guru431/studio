@@ -1,5 +1,14 @@
 /* English interface catalog. Russian source strings are stable keys. */
 globalThis.StudioEnglish = Object.freeze({
+  "Ждут ответа": "Waiting for your reply",
+  "Отключить домен": "Disable domain",
+  "Отключить домен и удалить сертификат и ключ? Для входа используйте основной адрес.": "Disable the domain and delete its certificate and key? Use the primary address to sign in.",
+  "Домен отключён.": "Domain disabled.",
+  "Подключение изменилось — повторите запрос": "The connection changed. Try again.",
+  "Внешний MCP недоступен при обязательном Cleaner": "External MCP is unavailable when Cleaner is required",
+  "Раздел заблокирован": "Section locked",
+  "Синхронизация прервана": "Sync interrupted",
+  "Нельзя отправить защищённый файл внешней модели": "A protected file cannot be sent to an external model",
   "Открываем раздел…": "Opening section…",
   "Доступно сейчас": "Available now",
   "Реплик: {0}": "Transcript lines: {0}",

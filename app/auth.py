@@ -217,18 +217,8 @@ def end_sessions(user_id: int, keep_digest: str | None = None) -> list[str]:
 
 def forget_sessions(user_id: int, digests: list[str]) -> None:
     """Закрыть потоки и открытый PIN моста, забыть кэши и вызовы passkey."""
-    if not digests:
-        return
-    import bridge
-    import owui
-    import screenlock
-
-    for digest in digests:
-        bridge.forget(user_id, digest, close_computers=True)
-        owui.forget_session(user_id, digest)
-    removed = set(digests)
-    for key in [key for key in screenlock.CHALLENGES if key[0] in removed]:
-        del screenlock.CHALLENGES[key]
+    import lifecycle
+    lifecycle.forget_sessions(user_id, digests)
 
 
 def end_session(digest: str) -> int | None:

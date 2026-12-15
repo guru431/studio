@@ -23,6 +23,8 @@ import chat_projects
 import clock
 import forms
 import media
+import lock_policy
+from starlette.concurrency import iterate_in_threadpool
 import media_broker
 import media_library as library
 import media_progress
@@ -358,7 +360,7 @@ async def download_selection(request: Request, item: list[str] = Query(min_lengt
         fail(404, "not_found", "Файл не найден")
     files = [(row["path"].removeprefix(parent + "/" if parent else "") + ("/" if row["size"] is None else ""),
               None if row["size"] is None else library.file_path(root, uid, key), row["created"]) for key, row in batch.items()]
-    return StreamingResponse(media._zip(files, media.user_zone(uid), strict=True), media_type="application/zip",
+    return StreamingResponse(_archive(request, files), media_type="application/zip",
                              headers={"Cache-Control": "private, no-store",
                                       "Content-Disposition": media.disposition("media.zip")})
 
@@ -657,7 +659,7 @@ async def result(ident: str, request: Request, file: int | None = None, changed:
                 fail(404, "empty", "Файл не найден")
         if not await asyncio.to_thread(lambda: all(asset.is_file() for _, asset, _ in entries)):
             fail(409, "missing", "Файл результата уже недоступен")
-        return StreamingResponse(media._zip(entries, media.user_zone(request.state.user.id), strict=True),
+        return StreamingResponse(_archive(request, entries),
                                  media_type="application/zip",
                                  headers={**headers, "Content-Disposition": media.disposition("media.zip")})
     target, filename = result_asset(path, names, file)
@@ -752,3 +754,15 @@ async def transcribe(ident: str, file: int, request: Request):
     conn, model, _ = transcripts._source(request.state.user.id, None)
     return await transcripts.enqueue_stream(request, result_bytes(target), name, mime, conn, model, None,
                                             length=length)
+
+
+async def _archive(request, entries):
+    uid = request.state.user.id
+    chunks = media._zip(entries, media.user_zone(uid), strict=True)
+    try:
+        async for chunk in iterate_in_threadpool(chunks):
+            if not lock_policy.stream_live(request.state.digest, uid, {"media"}):
+                return
+            yield chunk
+    finally:
+        await asyncio.to_thread(chunks.close)

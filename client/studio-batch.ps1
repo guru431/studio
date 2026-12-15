@@ -131,7 +131,7 @@ if ($MakeLocal) {
         $source.Substring($slot[0].Index + $slot[0].Length)
     $what = 'ключ вписан'
     if ($GatewayUrl) {
-        if ($GatewayUrl -notmatch '^https?://[^\s''"`]+$') {
+        if ($GatewayUrl -notmatch '^https?://[^\s''"`?#]+\z') {
             throw "Адрес шлюза — http(s)://хост[:порт]/путь без пробелов и кавычек: $GatewayUrl"
         }
         $GatewayUrl = $GatewayUrl.TrimEnd('/')

@@ -722,6 +722,16 @@ def test_background_photo_series_appears_in_gallery_and_deletes_individual_files
     state.DB.execute("UPDATE mcp_servers SET protected = 1 WHERE id = ?", (sid,))
     assert studio.c.post("/share/unlock", json=credentials).status_code == 404
     assert studio.c.post(second + "/share", json={"pin": "0123"}).json()["detail"]["code"] == "protected"
+    state.DB.execute("DELETE FROM mcp_servers WHERE id=?", (sid,))
+    assert studio.c.post("/share/unlock", json=credentials).status_code == 404
+    assert studio.c.post(second + "/share", json={"pin": "0123"}).json()["detail"]["code"] == "protected"
+    import takeout
+    uid = row["user_id"]
+    assert mcp_sections.protected_policy.media_is_protected(uid, photos[0]["media_id"])
+    assert not state.DB.execute(takeout.MCP_PHOTOS).fetchall()
+    with pytest.raises(HTTPException) as refusal:
+        mcp_sections.protected_policy.require_media(uid, False, photos[1]["media_id"])
+    assert refusal.value.detail["code"] == "protected"
     assert studio.c.delete(first).status_code == 204
     assert studio.c.get(first).status_code == 404
     assert studio.c.get(second).json()["state"] == "done"
@@ -1151,3 +1161,34 @@ def test_chat_mcp_transcript_consent_belongs_to_the_model_and_connection(studio,
     denied = studio.c.post(path + "/turns", json={"text": "follow-up to another model"})
     assert denied.status_code == 409 and denied.json()["detail"]["code"] == "external"
     assert all(args["model"] == "chat-b" for name, args in calls if name == "llm_ask")
+
+
+def test_forced_cleaner_stops_external_media_and_transport(studio, monkeypatch):
+    sid = add(studio)
+    mcp = mcp_sections.mcp
+    monkeypatch.setattr(mcp.cleaner_route, "forced", lambda: True)
+    monkeypatch.setattr(mcp.cleaner_route, "is_external_url", lambda _: True)
+    for section, tools in mcp_sections.TOOLS.items():
+        if section == "chat":
+            continue
+        assert not studio.c.get(f"/api/mcp-tools/{section}").json()["items"]
+        response = studio.c.post(f"/api/mcp-tools/{section}/servers/{sid}/run", json={"tool": sorted(tools)[0]})
+        assert response.status_code == 409 and response.json()["detail"]["code"] == "cleaner_forced"
+    row = state.DB.execute("SELECT * FROM mcp_servers WHERE id=?", (sid,)).fetchone()
+    session = mcp.Session(row, uid=row["user_id"])
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(session.rpc("tools/call", {"name": "image_generate"}))
+    assert exc.value.detail["code"] == "cleaner_forced"
+
+
+def test_disabled_owner_stops_polling_remote_media(studio):
+    sid = add(studio)
+    service(studio.gw, photo_job=True)
+    reply = studio.c.post(f"/api/mcp-tools/photo/servers/{sid}/run", json={
+        "tool": "image_generate", "record": True, "arguments": {"prompt": "cup", "model": "photo-b", "n": 2}})
+    rid = reply.json()["history"]["id"]
+    row = state.DB.execute("SELECT * FROM mcp_section_jobs WHERE id=?", (rid,)).fetchone()
+    state.DB.execute("UPDATE users SET disabled=1 WHERE id=?", (row["user_id"],))
+    asyncio.run(mcp_sections.refresh_history(row))
+    assert tuple(state.DB.execute("SELECT status,remote_id FROM mcp_section_jobs WHERE id=?", (rid,)).fetchone()) == (
+        "cancelled", None)

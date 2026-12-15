@@ -506,3 +506,25 @@ async def test_catalog_rpc_survives_a_server_error_and_closes_on_transport_failu
     with pytest.raises(opencode_rpc.RpcError):
         await runner.chats(runner.project)
     assert runner.fake.clients[0].closed and runner._catalog_rpc.client is None
+
+
+async def test_shared_open_checks_native_scope_before_load(runner):
+    from unittest.mock import AsyncMock
+    rpc = type("RPC", (), {})()
+    rpc.request = AsyncMock(return_value={"sessions": [
+        {"sessionId": SESSION, "cwd": str(runner.project), "additionalDirectories": [str(runner.project.parent)]}
+    ]})
+    with pytest.raises(Refused) as exc:
+        await runner._open(rpc, runner.project, SESSION, [], shared=True)
+    assert exc.value.code == "closed" and rpc.request.await_count == 1
+    assert rpc.request.await_args.args[0] == "session/list"
+
+
+async def test_history_never_loads_project_mcp(runner, monkeypatch):
+    monkeypatch.setattr(opencode.mcp, "load", lambda *_: pytest.fail("metadata read project MCP"))
+    rpc = await runner._connect(runner.project)
+    try:
+        await runner._open(rpc, runner.project, SESSION)
+        assert runner.fake.calls[-1][1]["mcpServers"] == []
+    finally:
+        await rpc.disconnect()

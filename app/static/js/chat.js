@@ -14,10 +14,10 @@ import { statsDialog } from './chat-stats.js';
 import { compareModels } from './chat-compare.js';
 import { filesDialog } from './chat-dialog-files.js';
 import { chatTime, chatTitle } from './chat-title.js';
-import { MS_MAX, REJECTED, sessionTotal, usageBody, usageOf, usageRefused, withSpeed } from './chat-usage.js';
+import { MS_MAX, sessionTotal, withSpeed } from './chat-usage.js';
 import { placeSummary } from './chat-summary.js';
 import { chatSkills, humanText, skillMessage } from './chat-skills.js';
-import { noteParts, partNode, partsButton } from './chat-parts.js';
+import { partsButton } from './chat-parts.js';
 import { mcpStateWords, protectedSourceTag } from './mcp-sections.js';
 /* Раздел «Проекты» (#/chat?p=<проект> — последнее открытое, &history=1 — список, &new=1 — новый диалог,
  * #/chat/<id> — диалог): чип модели,
@@ -120,10 +120,11 @@ import { keep } from './feed.js';
 import { kick, openPanel as openJobs } from './jobs.js';
 import { renderMarkdown, renderMarkdownInto } from './markdown.js';
 import { saveMedia } from './save.js';
-import { CORS, directModelItems } from './settings.js';
+import { directModelItems } from './settings.js';
 import { modelLabel, orderModels, orderSourceGroups, sourceGroup } from './models.js';
 import { modelGroup, picker } from './picker.js';
-import { readSSE } from './sse.js';
+import { chatTransport } from './chat-stream.js';
+import { messageStatus, paintTodo, sourcesNode, stepNode } from './chat-messages.js';
 import { lazy } from './stale.js';
 import { chatList } from './chat-list.js';
 import { chooseProject, projectAccess, projectEditor, projectFilePicker, projectMemory, projectName, projectsPanel, PROJECTS_API } from './chat-projects.js';
@@ -131,14 +132,14 @@ import { closeProjectPopup, projectPopupTrigger } from './project-popover.js';
 import { projectPin } from './project-pin.js';
 import { chatTabs } from './chat-tabs.js';
 import { findView } from './code-find.js';
-import { button, copyMessageButton, el, field, focusDesktop, openDialog, plural, words } from './ui.js';
+import { button, copyMessageButton, el, field, focusDesktop, openDialog, words } from './ui.js';
 import { shareMenu } from './chat-share.js';
 import { roleChooser } from './roles.js';
 import { readAloud } from './speech-read.js';
 import { startConversation } from './chat-voice.js';
 import { dropPreviews, previewLinks } from './chat-preview.js';
 import { continueOffer, lengthError, lengthRefusal } from './chat-continue.js';
-import { knowledgeStep, sourceClicks } from './chat-knowledge-sources.js';
+import { sourceClicks } from './chat-knowledge-sources.js';
 import { imageThumb, resultImages } from './chat-result-images.js';
 import { samplingChooser, SAMPLING_FIELDS } from './chat-sampling.js';
 import { answerSignal } from './sound.js';
@@ -156,16 +157,10 @@ const PHOTO_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 const DOC_MAX = 20 * 1024 * 1024;   // как documents.DOC_MAX
 const PHOTO_MAX = 10 * 1024 * 1024; // как image_upload.MAX_UPLOAD
 const RENDER_MS = 100;           // markdown идущего ответа — не чаще
-const THINK_TAIL = 600;          // знаков свёрнутого бегущего рассуждения: в три строки помещается меньше
 const POLL_MS = 2000;
 const RECOVERY_DELAYS = [1000, 2000, 4000, 8000, 15000];
-const BEAT_MS = 15000;           // признак жизни ответа из браузера; сервер ждёт его 90 с (ALIVE_SEC)
 const STICK_PX = 48;             // ближе к низу — автопрокрутка не отпускает ленту
 const REVEAL_PX = 12;            // сообщение из поиска — на столько ниже верха ленты
-const CUT_LENGTH = '\n\n[ответ обрезан пределом длины модели]';   // как chat.CUT_LENGTH сервера
-const CUT_SIZE = '\n\n[ответ обрезан: слишком длинный для студии]';   // как chat.CUT_SIZE сервера
-const ANSWER_MAX = 2000000;      // как chat.ANSWER_MAX: длиннее PUT ответа не примет
-const ERROR_MAX = 400;           // как chat.ERROR_MAX: слова ошибки ответа в PUT
 const ASKS = {                   // вопрос в поле диалога из расшифровки — на языке интерфейса
   discuss: '',
   summary: tr("Составь краткие итоги этой записи: о чём говорили и к чему пришли."),
@@ -189,16 +184,8 @@ const PROTECTED_HINT = tr("В этом диалоге сработал защи�
 const CLEANER_WEB_HINT = tr("Администратор разрешил «Интернет» только в диалогах через Cleaner");
 // и «Поделиться», и экспорт такого диалога сервер отклонит (409 `protected`, chat.unprotected)
 const PROTECTED_SHARE = tr("В этом диалоге сработал защищённый источник — им нельзя поделиться и его нельзя скачать");
-const WEB_KINDS = ['search', 'page', 'youtube'];
 const WEB_TITLE = tr("Интернет: поиск DDGS, страницы и субтитры YouTube");
 const WEB_ASK = tr("Запросы, составленные из расшифровки, могут уйти во внешние сервисы — отправить?");
-const TOOL_WORDS = { search: tr("Ищу"), page: tr("Читаю"), youtube: tr("Субтитры"), mcp: 'MCP', part: tr("Часть"),
-  ask: tr("Вопрос модели"), todo: tr("План работы"), memory: tr("Память"), knowledge: tr("Знания"),
-  table: tr("Расчёт по таблице"), document: tr("Документ") };
-// встроенные инструменты (chat_tools.KIND_OF): подпись события — имя функции, на плашке — только слово вида
-const BUILTIN_KINDS = ['ask', 'todo', 'memory', 'knowledge', 'document'];
-// значок идущего инструмента; прочие — интернет 🌐
-const TOOL_MARKS = { youtube: '▶', mcp: '🧩', part: '📑', ask: '❓', todo: '📋', memory: '🧠', knowledge: '📚', document: '📄' };
 const THINK_TITLE = tr("Рассуждение: модель думает перед ответом, ход мысли виден");
 const THINK_NOTE = tr("С рассуждением модель реже ищет в интернете");   // замер 2026-10-22: 5 поисков из 10 против 10
 const TALK_TITLE = tr("Разговор: говорите — модель ответит голосом, текст останется в диалоге");
@@ -208,8 +195,8 @@ const TALK_WORDS = { listening: tr("Разговор: слушаю"), hearing: t
 
 const SAVE_DELAYS = [1000, 2000, 4000, 8000];   // повторы PUT ответа прямого подключения после обрыва связи
 
+const { readServer, readBrowser } = chatTransport({ append, notify, thinkEnd, finish, clip, wellFormed, numbersOf, saveAnswer });
 const jobs = new Map();          // id диалога → ответ, который читает эта вкладка
-const tokens = new Map();        // id подключения → { token, url } прямого подключения (память вкладки)
 /** Ответы прямого подключения, которые не удалось сохранить: id → { chatId, message, body, error } — только память
  * вкладки; у ответа «Сохранить ещё раз», пока сервер держит его `streaming`. */
 const unsaved = new Map();
@@ -319,125 +306,6 @@ function append(job, text) {
   notify(job, false);
 }
 
-/* плашка скана: сервер шлёт `page` — страниц с итогом, а показываем ту, что распознаётся сейчас */
-function scanLine({ page, pages }) {
-  return tr("📄 Распознаю скан · стр. {0} из {1}", Math.min(page + 1, pages), pages);
-}
-
-/* строка хода инструмента: «Ищу: запрос»; подпись YouTube сервер начинает словом «субтитры» */
-function toolLine({ kind, label }) {
-  const what = TOOL_WORDS[kind] || tr("Инструмент");
-  let text = BUILTIN_KINDS.includes(kind) ? '' : String(label || '');
-  if (kind === 'youtube') text = text.replace(/^субтитры\s+/, '');
-  return text ? `${what}: ${text}` : `${what}…`;
-}
-
-function adoptIds(job, data) {
-  if (job.user) job.user.id = data.user_message_id;
-  job.message.id = data.assistant_message_id;
-}
-
-async function readServer(job, response) {
-  job.message.via = 'server';
-  let cut = true;
-  try {
-    for await (const { event, data } of readSSE(response)) {
-      if (event === 'turn') adoptIds(job, data);
-      else if (event === 'delta' && data && typeof data.text === 'string') append(job, data.text);
-      else if (event === 'replace' && data && typeof data.text === 'string') {
-        job.message.content = data.text;
-        job.first = true;
-        notify(job, false, true);
-      } else if (event === 'cleaner' && data && typeof data.raw === 'string') job.message.cleaner_raw = data.raw;
-      else if (event === 'pending' && data && typeof data.id === 'string') {   // пауза: карточка — после `done`
-        job.message.pending = data;
-        notify(job, false);
-      }
-      else if (event === 'todo' && data && Array.isArray(data.items)) {   // план ответа (todo_write) — блок над ним
-        job.message.todo = data.items;
-        notify(job, false);
-      }
-      else if (event === 'ocr' && data && Number.isFinite(data.page) && Number.isFinite(data.pages)) {
-        job.scan = data;                           // ответ ждёт распознавания скана — плашка до первого текста
-        notify(job, false);
-      } else if (event === 'wait' && data) {       // {seconds} — ждём карту (503 шлюза), {} — шлюз принял запрос
-        job.scan = null;
-        job.wait = Number.isFinite(data.seconds) ? Date.now() - data.seconds * 1000 : null;
-        job.card = data.card || null;              // очередь карты (card.py): кто на ней и сколько примерно ждать
-        notify(job, false);
-      } else if (event === 'recovery' && data) {
-        thinkEnd(job);
-        job.tool = null;
-        job.message.recovery = data.stage;
-        notify(job, false);
-      } else if (event === 'part' && data) {       // часть ответа (run_part): запуск и итог — кнопке «Части»
-        noteParts(job.message, data);
-        notify(job, false);
-      } else if (event === 'usage' && Number.isSafeInteger(data?.tokens) && data.tokens >= 0) {
-        job.turnTokens = data.tokens;
-        notify(job, false);
-      } else if (event === 'closed') {             // сессия вышла или «Чат» заперт: перечитать через вход/блокировку
-        break;
-      } else if (event === 'tool' && data && typeof data.kind === 'string') {
-        if (!data.skipped) {                       // skipped — MCP не ответил: шаг-ошибка без вызова, не крутить
-          thinkEnd(job);                           // крутится одно: инструмент, а не «Думает…»
-          job.scan = null;
-          job.tool = data;
-        }
-        job.tooled = true;                         // по концу — перечитать: источники в ответе с сервера
-        // плашка до перечитывания — без итогов шагов; запрос согласия на файлы MCP — сразу блоком под ответом
-        (job.message.calls ||= []).push(data.consent ? { kind: data.kind, server: data.label, consent: data.consent }
-          : data.kind === 'part' ? { kind: 'part', label: data.label } : { kind: data.kind });   // часть — с названием
-        notify(job, false);
-      } else if (event === 'source' && data) {
-        (job.message.sources ||= []).push(data);
-        notify(job, false);
-      } else if (event === 'think' && data) {      // {text} — ход мысли виден, {} — модель только думает
-        job.tool = null;                           // модель снова думает — инструмент кончился
-        job.scan = null;
-        if (!job.thinking) job.thinkFrom = Date.now();
-        job.thinking = true;
-        if (typeof data.text === 'string') job.message.reasoning = (job.message.reasoning || '') + data.text;
-        notify(job, false);
-      } else if (event === 'done' || event === 'error') {
-        job.message.recovery = null;
-        job.message.status = event === 'done' ? data.status : 'error';
-        if (event === 'error') job.message.error = data.message;
-        if (event === 'done') {
-          if (Number.isFinite(data.reasoning_sec)) job.doneSec = data.reasoning_sec;
-          Object.assign(job.message, { applied_parameters: data.applied_parameters, usage: data.usage, gen_ms: data.gen_ms, total_ms: data.total_ms });
-        }
-        cut = false;
-        break;
-      }
-    }
-  } catch {
-    // связь оборвалась — ответ на сервере идёт дальше, диалог перечитается
-  }
-  if (cut) {
-    job.lost = true;
-    // A navigation can interrupt the stream just before pagehide. A genuine disconnect
-    // still rereads the saved chat after the same short grace period as a direct turn.
-    await new Promise(resolve => setTimeout(resolve, LEAVE_MS));
-  }
-  thinkEnd(job);
-  // секунды, что записал сервер, — а не часы страницы: иначе «1 с» до перечитывания и «2 с» после
-  if (job.doneSec !== undefined) job.thinkSum = job.message.reasoning_sec = job.doneSec;
-  finish(job);
-}
-
-/* Токен — только тому адресу, для которого сервер его выдал: подключение сменило адрес (здесь,
- * в другой вкладке или у администратора) — прежний токен новому адресу не уходит. */
-async function tokenFor(connId, url) {
-  const known = tokens.get(connId);
-  if (known && known.url === url) return known.token;
-  tokens.delete(connId);
-  const fresh = await api('GET', `/api/connections/${connId}/token`);
-  if (fresh.chat_url !== url) throw new Error(tr("Адрес подключения сменился — отправьте сообщение ещё раз"));
-  tokens.set(connId, { token: fresh.token, url });
-  return fresh.token;
-}
-
 /* замены Cleaner по типам строкой («Люди: 2 · Почта: 1») — предпросмотр прежнего вида и «Что получила модель» */
 function cleanerCounts(counts) {
   const typeNames = { PERSON: tr("Люди"), ORG: tr("Организации"), ADDRESS: tr("Адреса"), EMAIL: tr("Почта"), PHONE: tr("Телефоны"),
@@ -447,142 +315,10 @@ function cleanerCounts(counts) {
   return Object.entries(counts || {}).map(([type, count]) => `${typeNames[type] || type}: ${count}`).join(' · ');
 }
 
-/* 400 с именем отправленного параметра профиля подключения и признаком отказа — слова profiles.REFUSED, как у хода
-   через сервер (profiles.refusal): одного имени мало — ошибка длины контекста vLLM называет `max_tokens` */
-async function serviceRefusal(response, params, sampling = []) {
-  let text = '';
-  try {
-    text = await response.text();
-  } catch {
-    // тело не прочиталось — без подробностей
-  }
-  const lowered = text.toLowerCase();
-  const refused = response.status === 400 && REJECTED.some((marker) => lowered.includes(marker))
-    && Object.keys(params || {}).find((name) => lowered.includes(name));
-  // уровень рассуждения — выбор диалога, а не профиля (profiles.EFFORT_REFUSED)
-  if (['reasoning_effort', 'reasoning'].includes(refused)) return tr("модель не принимает настройку рассуждения");
-  if (sampling.includes(refused)) return tr("модель не принимает параметр «{0}» — сбросьте его в параметрах ответа", refused);
-  if (refused) return tr("подключение не принимает параметр «{0}» — уберите его в профиле подключения", refused);
-  let detail = '';
-  try {
-    const error = JSON.parse(text).error;
-    detail = String((error && error.message) || error || '').slice(0, 300);
-  } catch {
-    // не JSON — без подробностей
-  }
-  return tr("Сервис ответил ошибкой ({0}){1}", response.status, detail ? `: ${detail}` : '');
-}
-
-async function readBrowser(job, turn) {
-  job.message.via = 'browser';
-  adoptIds(job, turn);
-  // признак жизни; ответ уже не идёт (диалог удалили, историю стёрли) — читать его дальше незачем
-  const beat = setInterval(() => {
-    api('POST', `/api/chats/${job.chatId}/messages/${job.message.id}/alive`).catch((err) => {
-      if (err.code === 'gone' || err.code === 'state') job.controller.abort();
-    });
-  }, BEAT_MS);
-  let status = 'done';
-  let cut = false;                                  // запрос оборвала сеть — или уход страницы (`LEAVE_MS`)
-  try {
-    const token = await tokenFor(job.connId, turn.url);
-    let response;
-    // `usage` в потоке (chat-usage.js): сервис отверг параметр — один повтор без него, подключение запомнено
-    const ask = () => fetch(turn.url, { method: 'POST', signal: job.controller.signal,
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...(turn.params || {}), ...usageBody(job.connId), model: turn.model, messages: turn.messages,
-        stream: true }),
-      credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
-    try {
-      response = await ask();
-      if (response.status === 400 && usageRefused(job.connId, 400, await response.clone().text())) response = await ask();
-    } catch (err) {
-      cut = err instanceof TypeError;
-      throw cut ? new Error(CORS) : err;
-    }
-    if (response.status === 401 || response.status === 403) tokens.delete(job.connId);
-    if (!response.ok) throw new Error(await serviceRefusal(response, turn.params, turn.sampling));
-    // конец ответа — [DONE] или finish_reason; поток без них (обрыв, HTML вместо потока, пустой
-    // ответ) — ошибка, а не готовый ответ; `length` — обрезан пределом длины модели
-    let ending = null;
-    try {
-      for await (const { data } of readSSE(response)) {
-        if (data === '[DONE]') {
-          ending ||= 'stop';
-          break;
-        }
-        if (!data || typeof data !== 'object') continue;
-        if (data.error) throw new Error(tr("Модель прервала ответ: {0}", String(data.error.message || data.error).slice(0, 300)));
-        if (data.applied_parameters && typeof data.applied_parameters === 'object') {
-          const values = {};
-          for (const [k, v] of Object.entries(data.applied_parameters)) {
-            const probability = Number.isFinite(v) && v >= 0 && v <= 1;
-            if (k === 'temperature' && Number.isFinite(v) && v >= 0 && v <= 2
-              || k === 'min_p' && probability || k === 'top_p' && probability && v > 0
-              || k === 'top_k' && Number.isSafeInteger(v) && v >= -1
-              || k === 'thinking_token_budget' && Number.isSafeInteger(v) && v >= 0
-              || k === 'reasoning_effort' && ['low', 'medium', 'high', 'none', 'minimal', 'xhigh', 'max'].includes(v)) values[k] = v;
-          }
-          job.applied = { ...job.applied, ...values };
-        }
-        const usage = usageOf(data.usage);
-        if (usage) job.usage = { ...job.usage, ...usage };
-        for (const choice of data.choices || []) {
-          const text = choice && choice.delta && choice.delta.content;
-          if (typeof text === 'string' && text) append(job, text);
-          if (choice && typeof choice.finish_reason === 'string' && choice.finish_reason) ending = choice.finish_reason;
-        }
-        if (job.message.content.length > ANSWER_MAX) {     // как сервер: дальше не читать, прочитанное — ошибкой
-          job.message.content = clip(job.message.content, ANSWER_MAX) + CUT_SIZE;
-          throw new Error(tr("Ответ слишком длинный — обрезан"));
-        }
-      }
-    } catch (err) {
-      cut = err instanceof TypeError;
-      throw cut ? new Error(tr("Связь с сервисом оборвалась")) : err;
-    }
-    if (!ending) throw new Error(tr("Модель оборвала ответ: поток кончился без признака конца"));
-    if (ending === 'abort') throw new Error(tr("модель оборвала ответ"));
-    if (ending === 'length') {
-      job.message.content += CUT_LENGTH;
-      throw new Error(tr("Ответ обрезан пределом длины модели"));
-    }
-  } catch (err) {
-    if (err && err.name === 'AbortError') status = 'stopped';
-    else {
-      status = 'error';
-      job.message.error = words(err);
-    }
-  }
-  // Перезагрузка рвёт поток сетевой ошибкой за миг до `pagehide`: итог ошибки ждёт LEAVE_MS — успел `pagehide`,
-  // и ответ сохранён «остановлен» с прочитанным (`job.parted`), а не ошибкой, которую сервер уже не сменил бы.
-  if (cut) await new Promise((resolve) => { setTimeout(resolve, LEAVE_MS); });
-  if (job.parted) {               // вкладку закрывали: итог уже ушёл keepalive — тот же итог сервер примет повторно
-    status = 'stopped';
-    job.message.content = job.parted.content;
-  }
-  job.message.status = status;
-  job.message.content = wellFormed(job.message.content);
-  // признак жизни — до конца сохранения: пока идут повторы PUT, другие вкладки не считают ответ брошенным
-  // слова ошибки сервер хранит у ответа (`messages.error`): видны и после перечитывания диалога
-  const error = status === 'error' ? clip(wellFormed(job.message.error || ''), ERROR_MAX) : '';
-  // вкладку закрывали — итог тот же, что ушёл keepalive, с его числами: при закрытии дойдёт только он
-  job.numbers = numbersOf(job);
-  job.saving = job.parted || { content: job.message.content, status, ...(error ? { error } : {}), ...job.numbers };
-  Object.assign(job.message, { applied_parameters: job.saving.applied_parameters, usage: job.saving.usage || null, gen_ms: job.saving.gen_ms ?? null,
-    total_ms: job.saving.total_ms });
-  await saveAnswer(job.chatId, job.message, job.saving);
-  clearInterval(beat);
-  finish(job);
-}
-
 /* ---- закрытие вкладки посреди ответа прямого подключения ---------------------- */
 
 /* Тело fetch с keepalive — не больше 64 КиБ на все такие запросы страницы разом; запас — прочим (jobs.js). */
 const PART_BYTES = 60 * 1024;
-/* Сколько итог сетевого обрыва ждёт `pagehide`: Chromium рвёт поток уходящей страницы при смене документа, за
- * миллисекунду до `pagehide`, как бы долго ни шла сама перезагрузка. */
-const LEAVE_MS = 250;
 
 const bodyBytes = (body) => new TextEncoder().encode(JSON.stringify(body)).length;
 
@@ -639,147 +375,6 @@ window.addEventListener('pagehide', () => {
     job.controller.abort();
   }
 });
-
-/* ---- источники ответа («Интернет») --------------------------------------------- */
-
-function isWebLink(url) {
-  try {
-    return ['http:', 'https:'].includes(new URL(url).protocol);
-  } catch {
-    return false;                                       // не адрес — текстом
-  }
-}
-
-/* ссылка — только http(s) и в новую вкладку без Referer: сайты не узнают адрес студии */
-function sourceLink(url, text) {
-  const name = text || url || '';
-  return isWebLink(url) ? el('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, name)
-    : el('span', {}, name);
-}
-
-/* страница и ролик с ошибкой — адрес, который составила модель (и, может быть, отвергла студия), —
-   текстом, не ссылкой */
-function stepLink(s) {
-  return s.error ? el('span', {}, s.title || s.url || '') : sourceLink(s.url, s.title);
-}
-
-/* «Источники (N)» — число ссылок (найденное поиском, страница, ролик), а не шагов */
-function linkCount(steps) {
-  const urls = steps.flatMap((s) => {
-    if (s.kind === 'search') return (Array.isArray(s.results) ? s.results : []).map((x) => x && x.url);
-    return s.error ? [] : [s.url];
-  });
-  return urls.filter(isWebLink).length;
-}
-
-function duration(sec) {
-  const s = Math.max(0, Math.round(Number(sec) || 0));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const rest = String(s % 60).padStart(2, '0');
-  return h ? `${h}:${String(m).padStart(2, '0')}:${rest}` : `${m}:${rest}`;
-}
-
-function stepNode(s, { ended = false, sources = false } = {}) {
-  if (s.kind === 'part') return partNode(s, { ended });   // часть ответа (chat-parts.js)
-  const li = el('li', { class: `web-step web-${s.kind}` });
-  if (s.kind === 'search') {
-    li.append(s.query ? tr("Поиск: «{0}»", s.query) : tr("Поиск"));
-    const results = Array.isArray(s.results) ? s.results : [];
-    if (results.length) {
-      li.append(el('ul', {}, ...results.map((x) => el('li', {}, sourceLink(x.url, x.title),
-        x.published ? el('span', { class: 'muted' }, ` · ${x.published}`) : null))));
-    }
-  } else if (s.kind === 'page') li.append(tr("Страница: "), stepLink(s));
-  else if (s.kind === 'youtube') {
-    const about = [s.channel, s.duration ? duration(s.duration) : '', s.lang].filter(Boolean).join(' · ');
-    li.append(tr("Ролик: "), stepLink(s), about ? el('span', { class: 'muted' }, ` · ${about}`) : null);
-  } else if (s.kind === 'mcp') li.append(['MCP', s.server, s.tool].filter(Boolean).join(' · '));   // без tool — сервер не ответил
-  else if (s.kind === 'ask') li.append(s.question ? tr("Вопрос: «{0}»", s.question) : tr("Вопрос модели"));
-  else if (s.kind === 'knowledge') knowledgeStep(li, s, { buttons: sources });   // куски — кнопками под ответом
-  else if (s.kind === 'duplicate') li.append(tr("Повтор пропущен: {0}", s.tool));   // chat.DUPLICATE
-  else if (s.kind === 'todo') li.append(tr("План работы"));                        // chat_tools.TODO_WRITE
-  else if (s.kind === 'document') li.append(tr("Документ"));
-  else if (s.kind === 'table') li.append(tr("Расчёт по таблице"));
-  else if (s.kind === 'memory') li.append(s.refused || s.error || s.note ? tr("Память")
-    : s.action === 'forget' ? tr("Память: запись удалена") : tr("Память: запись добавлена"));
-  else li.append(tr("Инструмент"));
-  if (s.error) li.append(el('span', { class: 'error' }, ` — ${message(s.error)}`));
-  else if (s.note) li.append(el('span', { class: 'muted web-note-step' }, ` — ${message(s.note)}`));   // mcp_client.TRIMMED
-  else if (s.refused) li.append(el('span', { class: 'muted' }, ` — ${tr("Вызов отклонён")}`));
-  if (s.artifact_store_warning) li.append(el('span', { class: 'muted' }, ` — ${message(s.artifact_store_warning)}`));
-  return li;
-}
-
-const count = (n, forms) => `${n} ${plural(n, forms)}`;
-
-/* план ответа (`todo_write`, `messages.todo`): «План: N из M» и шаги с отметкой состояния; тот же план не
-   перерисовывается (`p.planKey`) — опрос и дельты текста его не пересоздают */
-const TODO_STATES = { done: tr("сделано"), in_progress: tr("в работе"), pending: tr("впереди") };
-
-function paintTodo(p, items) {
-  const list = Array.isArray(items) ? items.filter((i) => i && typeof i.text === 'string' && TODO_STATES[i.status]) : [];
-  const key = JSON.stringify(list);
-  if (key === p.planKey) return;
-  p.planKey = key;
-  if (!list.length) {
-    p.plan.replaceChildren();
-    return;
-  }
-  const done = list.filter((i) => i.status === 'done').length;
-  p.plan.replaceChildren(el('div', { class: 'chat-todo', role: 'group', 'aria-label': tr("План работы") },
-    el('p', { class: 'chat-todo-head' }, tr("План: {0} из {1}", done, list.length)),
-    el('ol', {}, ...list.map((i) => el('li', { class: `todo-${i.status}` },
-      el('span', { class: 'sr' }, `${TODO_STATES[i.status]}: `), i.text)))));
-}
-
-/* плашка над ответом: «🌐 Интернет (Exa): 2 поиска, 1 страница · ▶ YouTube: 1 ролик — 1 ошибка»; YouTube идёт
-   не через Exa — своей частью, вызов несуществующего инструмента — «неверный вызов» */
-function badgeText(steps) {
-  const of = (kind) => steps.filter((s) => s.kind === kind).length;
-  const searches = [tr("поиск"), tr("поиска"), tr("поисков")];
-  const ddgs = steps.filter((s) => s.kind === 'search' && s.provider === 'ddgs').length;
-  const exaSearch = of('search') - ddgs;
-  const exa = [];
-  if (exaSearch) exa.push(count(exaSearch, searches));
-  const pages = [tr("страница"), tr("страницы"), tr("страниц")];
-  const directPages = steps.filter((s) => s.kind === 'page' && s.provider === 'direct').length;
-  if (of('page') > directPages) exa.push(count(of('page') - directPages, pages));
-  const parts = [];
-  if (ddgs) parts.push(tr("🌐 Интернет (DDGS): {0}", count(ddgs, searches)));
-  if (directPages) parts.push(tr("🌐 Страницы: {0}", count(directPages, pages)));
-  if (exa.length) parts.push(tr("🌐 Интернет (Exa): {0}", exa.join(', ')));
-  if (of('youtube')) parts.push(`▶ YouTube: ${count(of('youtube'), [tr("ролик"), tr("ролика"), tr("роликов")])}`);
-  // заметка MCP (`note`: список урезан пределом) — не вызов и не ошибка
-  const notes = steps.filter((s) => s.kind === 'mcp' && s.note && !s.error).length;
-  if (of('mcp') > notes) parts.push(`MCP: ${of('mcp') - notes}`);
-  if (notes) parts.push(count(notes, [tr("заметка MCP"), tr("заметки MCP"), tr("заметок MCP")]));
-  if (of('ask')) parts.push(count(of('ask'), [tr("вопрос"), tr("вопроса"), tr("вопросов")]));   // ask_user (chat-pending.js)
-  if (of('knowledge')) parts.push(tr("Знания: {0}", count(of('knowledge'), [tr("поиск"), tr("поиска"), tr("поисков")])));
-  if (of('document')) parts.push(tr("Документы: {0}", of('document')));
-  if (of('duplicate')) parts.push(count(of('duplicate'), [tr("повтор пропущен"), tr("повтора пропущено"), tr("повторов пропущено")]));
-  if (of('todo')) parts.push(tr("план"));
-  if (of('memory')) parts.push(tr("память: {0}", of('memory')));
-  if (of('part')) parts.push(count(of('part'), [tr("часть"), tr("части"), tr("частей")]));   // run_part (chat-parts.js)
-  const wrong = steps.filter((s) => !WEB_KINDS.includes(s.kind) && !BUILTIN_KINDS.includes(s.kind)
-    && !['mcp', 'duplicate', 'part'].includes(s.kind)).length;
-  if (wrong) parts.push(count(wrong, [tr("неверный вызов"), tr("неверных вызова"), tr("неверных вызовов")]));
-  const errors = steps.filter((s) => s.error).length;
-  return parts.join(' · ') + (errors ? ` — ${count(errors, [tr("ошибка"), tr("ошибки"), tr("ошибок")])}` : '');
-}
-
-/* ссылок нет (одни вызовы MCP, ошибки) — заголовок считает вызовы, а не «Источники (0)»; шаг автоматического
-   блока «Знаний» (`auto`) — в списке, но не вызов: при одних таких шагах заголовок считает их куски */
-function sourcesNode(steps, ended) {
-  const links = linkCount(steps);
-  const calls = steps.filter((s) => !s.auto).length;
-  const pieces = steps.reduce((n, s) => n + (s.auto && Array.isArray(s.hits) ? s.hits.length : 0), 0);
-  return el('details', { class: 'web-steps' },
-    el('summary', {}, links ? tr("Источники ({0})", links) : calls ? tr("Вызовы инструментов ({0})", calls)
-      : tr("Источники ({0})", pieces)),
-    el('ul', { class: 'web-list' }, ...steps.map((s) => stepNode(s, { ended, sources: true }))));
-}
-
 /* ---- экран -------------------------------------------------------------------- */
 
 function newDialogRoute(pid = null) {
@@ -820,6 +415,8 @@ function build(view, ctx) {
   let notReady = null;         // повтор хода прямого подключения, пока скан распознаётся (409 `not_ready`)
   let paintTimer = null;
   let lastPaint = 0;
+  const lifetime = new AbortController();
+  const signal = lifetime.signal;
   let alive = true;
   let needsReload = false;
   let failures = 0;
@@ -860,7 +457,7 @@ function build(view, ctx) {
     el('span', { class: 'dot', 'aria-hidden': 'true' }), chipName, icon('down', 'ico caret'));
   // меню моделей — общий компонент menu.js: группы по подключениям, выбранная — menuitemradio с ✓
   const modelMenu = el('div', { id: 'model-menu', class: 'model-menu', role: 'menu', 'aria-label': tr("Модель") });
-  const models = popupMenu(chip, modelMenu, { fill: fillModels, side: 'above' });
+  const models = popupMenu(chip, modelMenu, { signal, fill: fillModels, side: 'above' });
   const connName = el('span', { class: 'chat-conn sr' });
   const modelWrap = el('div', { class: 'model-wrap' }, chip, connName, modelMenu);
   // диалог через шлюз Cleaner (`routed`, cleaner_route.routes): признак рядом с выбором модели
@@ -917,7 +514,7 @@ function build(view, ctx) {
     if (!project?.role) return;
     const confirm = button(tr("Покинуть проект"), { class: 'btn btn-danger solid' });
     const error = el('p', { class: 'error', role: 'alert' });
-    const dialog = openDialog(root, { id: 'chat-project-leave-dialog',
+    const dialog = openDialog(root, { signal, id: 'chat-project-leave-dialog',
       title: tr("Покинуть проект «{0}»?", project.name), actions: [confirm],
       body: [el('p', {}, tr("Ваши диалоги перейдут в «Без проекта». Загруженные в общий проект файлы останутся в нём.")), error] });
     confirm.addEventListener('click', async () => {
@@ -1154,7 +751,7 @@ function build(view, ctx) {
         apply.hidden = false;
       } catch (error) { if (mine === revision) output.textContent = words(error); }
     }
-    const dialog = openDialog(root, { id: 'check-table', title: tr("Проверить расчёт"),
+    const dialog = openDialog(root, { signal, id: 'check-table', title: tr("Проверить расчёт"),
       body: [pick, field(tr("Исходные строки CSV, TSV или JSONL"), source),
         button(tr("Прочитать столбцы"), { class: 'btn' }, check),
         ...[tr("Ключ строки"), tr("Количество"), tr("Группа")].map((label, i) => field(label, columns[i])),
@@ -1234,7 +831,7 @@ function build(view, ctx) {
   const branchLabel = tr("Ветки диалога");
   const branches = iconButton('fork', branchLabel, { id: 'chat-branches', hidden: true });
   const branchMenu = el('div', { id: 'chat-branches-menu', 'aria-label': branchLabel });
-  const branchPopup = popupMenu(branches, branchMenu, { align: 'end', side: 'above', fill: (close) => {
+  const branchPopup = popupMenu(branches, branchMenu, { signal, align: 'end', side: 'above', fill: (close) => {
     const lastUser = chat?.messages.findLast((message) => message.role === 'user' && message.id);
     const busy = summaryBusy();
     const entries = [
@@ -1534,7 +1131,7 @@ function build(view, ctx) {
 
   async function readProjectDialog(item, title) {
     const body = el('div', { class: 'shared-project-dialog' }, tr("Загружаю диалог…"));
-    const dialog = openDialog(root, { id: 'chat-project-dialog-reader', title, cancelText: tr("Закрыть"), body: [body] });
+    const dialog = openDialog(root, { signal, id: 'chat-project-dialog-reader', title, cancelText: tr("Закрыть"), body: [body] });
     try {
       const { messages } = await api('GET', `${PROJECTS_API}/${item.project_id}/chats/${item.id}`);
       if (!dialog.open || !alive) return;
@@ -1551,7 +1148,7 @@ function build(view, ctx) {
     const title = el('input', { class: 'input', name: 'title', maxlength: '200', value: item.title || '' });
     const fail = el('p', { class: 'error' });
     const save = button(tr("Сохранить"), { class: 'btn btn-accent', id: 'rename-save' });
-    const dialog = openDialog(root, { id: 'rename-dialog', title: tr("Переименовать диалог"),
+    const dialog = openDialog(root, { signal, id: 'rename-dialog', title: tr("Переименовать диалог"),
       body: [field(tr("Название"), title, 'title'), fail], actions: [save] });
     const submit = async () => {
       if (save.disabled) return;
@@ -1581,7 +1178,7 @@ function build(view, ctx) {
   function deleteDialog(item) {
     const fail = el('p', { class: 'error' });
     const confirm = button(tr("Удалить"), { class: 'btn btn-danger solid', id: 'chat-delete-confirm' });
-    const dialog = openDialog(root, { id: 'chat-delete-dialog', title: tr("Удалить чат?"),
+    const dialog = openDialog(root, { signal, id: 'chat-delete-dialog', title: tr("Удалить чат?"),
       body: [el('p', {}, tr("«{0}» уйдёт в корзину на 14 дней вместе с вложениями — оттуда его можно вернуть.", item.title || tr("Новый диалог"))), fail], actions: [confirm] });
     confirm.addEventListener('click', async () => {
       confirm.disabled = true;
@@ -1788,7 +1385,7 @@ function build(view, ctx) {
     const id = chatId;
     const fail = el('p', { class: 'error small', role: 'alert' });
     const confirm = button(tr("Удалить"), { class: 'btn btn-danger solid', id: 'chat-media-delete-confirm' });
-    const dialog = openDialog(root, { id: 'chat-media-delete-dialog', title: tr("Удалить файл?"),
+    const dialog = openDialog(root, { signal, id: 'chat-media-delete-dialog', title: tr("Удалить файл?"),
       body: [el('p', {}, item.name), el('p', {}, tr("Файл уйдёт в корзину на 14 дней — оттуда его можно вернуть.")), fail],
       actions: [confirm] });
     confirm.addEventListener('click', async () => {
@@ -1815,7 +1412,7 @@ function build(view, ctx) {
     const names = [...new Set([...(chat ? chat.messages : []).flatMap((m) => (m.attachments || []).map((a) => a.name)),
       ...(chat?.media || []).map((m) => m.name), ...files.map((f) => f.name)])];
     const allow = button(tr("Передать"), { class: 'btn btn-accent', id: 'media-consent-allow' });
-    const dialog = openDialog(root, { id: 'media-consent-dialog', title: tr("Файлы диалога для MCP"), cancelText: tr("Не передавать"),
+    const dialog = openDialog(root, { signal, id: 'media-consent-dialog', title: tr("Файлы диалога для MCP"), cancelText: tr("Не передавать"),
       actions: [allow], body: [el('p', {}, tr("Передать серверу «{0}» файлы диалога: {1}?", targets.map((t) => t.name).join(', '),
         names.join(', ')))] });
     return new Promise((resolve) => {
@@ -2296,7 +1893,7 @@ function build(view, ctx) {
     const name = links.find((l) => l.connection.id === id)?.connection.name
       || mcpModelServers.find(server => server.id === sid)?.name || tr("подключение диалога");
     const confirm = button(tr("Отправить"), { class: 'btn btn-accent', id: 'external-confirm' });
-    const dialog = openDialog(root, { id: 'external-dialog', title: tr("Отправить расшифровку?"), actions: [confirm],
+    const dialog = openDialog(root, { signal, id: 'external-dialog', title: tr("Отправить расшифровку?"), actions: [confirm],
       body: [el('p', {}, tr("Расшифровка уйдёт во внешний сервис «{0}» — отправить?", name))] });
     confirm.addEventListener('click', () => {
       dialog.close();
@@ -2306,7 +1903,7 @@ function build(view, ctx) {
 
   function askWeb(regenerate, externalOk) {
     const confirm = button(tr("Отправить"), { class: 'btn btn-accent', id: 'web-confirm' });
-    const dialog = openDialog(root, { id: 'web-dialog', title: tr("Расшифровка и интернет"), actions: [confirm],
+    const dialog = openDialog(root, { signal, id: 'web-dialog', title: tr("Расшифровка и интернет"), actions: [confirm],
       body: [el('p', {}, mcpCount()
         ? tr("Запросы из расшифровки могут уйти на выбранные MCP-серверы — отправить?") : WEB_ASK)] });
     confirm.addEventListener('click', () => {
@@ -2384,7 +1981,7 @@ function build(view, ctx) {
 
   function showText(a) {
     const tokens = (a.meta.tokens / 1000).toLocaleString(locale(), { maximumFractionDigits: 1 });
-    openDialog(root, { id: 'att-text-dialog', title: a.meta.name, cancelText: tr("Закрыть"),
+    openDialog(root, { signal, id: 'att-text-dialog', title: a.meta.name, cancelText: tr("Закрыть"),
       body: [el('p', { class: 'muted small' }, tr("{0} зн. · ~{1} тыс. токенов", a.meta.chars.toLocaleString(locale()), tokens)),
         el('pre', { class: 'att-text' }, a.meta.text)] });
   }
@@ -2508,7 +2105,7 @@ function build(view, ctx) {
   /* отправленное фото целиком — в окне студии (её сессией: PWA на iPhone не делит cookie с Safari), «Скачать» — saveMedia */
   function showPhoto(a) {
     const save = button(tr("Скачать"), { class: 'btn btn-accent', id: 'att-photo-save' }, () => saveMedia(a.media_id, root));
-    openDialog(root, { id: 'att-photo-dialog', title: a.name, cancelText: tr("Закрыть"), actions: [save],
+    openDialog(root, { signal, id: 'att-photo-dialog', title: a.name, cancelText: tr("Закрыть"), actions: [save],
       body: [el('img', { class: 'att-photo', src: `/api/media/${encodeURIComponent(a.media_id)}`, alt: a.name })] });
   }
 
@@ -2577,7 +2174,7 @@ function build(view, ctx) {
             copy.textContent = tr("Скопировано");
           } catch { copy.textContent = tr("Не вышло"); }
         });
-        openDialog(root, { id: 'cleaner-copy-dialog', title: tr("Очищенная копия"), body: [area,
+        openDialog(root, { signal, id: 'cleaner-copy-dialog', title: tr("Очищенная копия"), body: [area,
           el('p', { class: 'muted small' }, tr("Проверьте текст: распознавание может пропустить чувствительные данные."))],
         actions: [copy], cancelText: tr("Закрыть") });
       } catch (err) { notice.textContent = words(err); }
@@ -2614,7 +2211,7 @@ function build(view, ctx) {
         // отказ Cleaner до провайдера: в журнале запроса нет сообщений
         if (!items.length) items.push(el('p', { class: 'muted small' }, tr("До провайдера запрос не дошёл.")));
         const counts = cleanerCounts(sent.counts);
-        openDialog(root, { id: 'cleaner-sent-dialog', title: tr("Что получила модель"), cancelText: tr("Закрыть"), body: [
+        openDialog(root, { signal, id: 'cleaner-sent-dialog', title: tr("Что получила модель"), cancelText: tr("Закрыть"), body: [
           el('p', {}, counts ? tr("Замены: {0}", counts) : tr("Автоматических замен нет.")),
           sent.tools ? el('p', { class: 'muted small' }, tr("Описаний инструментов: {0}", sent.tools)) : null,
           el('div', { class: 'cleaner-preview-text cleaner-sent-text' }, ...items),
@@ -2686,7 +2283,7 @@ function build(view, ctx) {
     if (sending || jobs.has(chatId) || remoteStream() || otherTab()) return;
     const id = chatId;
     const remove = button(tr("Удалить ход"), { class: 'btn btn-danger msg-delete-confirm' });
-    const dialog = openDialog(root, { title: tr("Удалить ход?"), body: [
+    const dialog = openDialog(root, { signal, title: tr("Удалить ход?"), body: [
       el('p', {}, tr("Сообщение и ответ будут удалены. Следующие ходы останутся."))], actions: [remove] });
     remove.addEventListener('click', async () => {
       remove.disabled = true;
@@ -2850,88 +2447,7 @@ function build(view, ctx) {
     return data;
   }
 
-  /* плашка: идёт инструмент — он с крутилкой; есть шаги с сервера — итог зелёным или красным; вызовы этого хода
-     до перечитывания — итог без цвета (ошибок ещё не знаем); нет ничего — плашки нет (ответ по памяти) */
-  function paintBadge(p, m, job) {
-    const recorded = answerSteps(m);            // только авто-шаг «Знаний» в `tools` — живые `calls` хода
-    const tools = recorded.length && recorded === m.tools ? m.tools : null;
-    const steps = recorded.filter((step) => !m.pending || !step.waiting);
-    // скан: своя вкладка — событие `ocr`, ответ, который читает не она, — `ocr` сообщения с сервера
-    const scan = m.status === 'streaming' ? (job ? job.scan : m.ocr) : null;
-    const busy = m.status === 'streaming' && job && job.tool;
-    p.badge.hidden = !busy && !scan && !steps.length;
-    if (p.badge.hidden) return;
-    if (busy || scan) {
-      p.badge.className = 'web-badge busy';
-      p.badge.replaceChildren(el('span', { class: 'spin', 'aria-hidden': 'true' }), busy
-        ? `${TOOL_MARKS[job.tool.kind] || '🌐'} ${toolLine(job.tool)}` : scanLine(scan));
-    } else {
-      p.badge.className = `web-badge${tools ? (tools.some((s) => s.error) ? ' bad' : ' ok') : ''}`;
-      p.badge.replaceChildren(badgeText(steps));
-    }
-    p.badge.disabled = !p.steps;
-    p.badge.setAttribute('aria-label', p.steps ? tr("{0} — показать источники", p.badge.textContent) : p.badge.textContent);
-  }
-
-  /* строка рассуждения под плашкой: модель думает — «Думает… N с» с крутилкой и бегущим текстом (если он виден),
-     свёрнутым до нескольких строк — нажатие (с клавиатуры — Enter или пробел) раскрывает; ответ с рассуждением —
-     свёрнутое «💭 Рассуждала N с». Узел строится заново при смене вида (модель думает и после текста) и вместе с
-     лентой (конец ответа, опрос), а раскрытое человеком остаётся раскрытым (`unfolded`). Текст — textContent:
-     свёрнутому бегущему — хвост THINK_TAIL знаков, раскрытому — дописывается кусками (`p.said` — что уже в узле): не
-     раскладывать заново 60 тыс. знаков каждые RENDER_MS */
-  function paintThought(p, m, job) {
-    const text = m.reasoning || '';
-    const busy = m.status === 'streaming' && (job ? !!job.thinking : !m.content && !!text);
-    const mode = busy ? 'busy' : text ? 'done' : '';
-    const unfold = (on) => (on ? unfolded.add(m.id) : unfolded.delete(m.id));
-    if (mode !== p.thought) {
-      p.thought = mode;
-      p.said = '';
-      if (mode === 'busy') {
-        const run = el('div', { class: 'think-text', role: 'button', tabindex: '0' });
-        const fold = () => {
-          const on = unfolded.has(m.id);
-          run.classList.toggle('open', on);
-          run.setAttribute('aria-expanded', String(on));
-          run.title = on ? tr("Свернуть") : tr("Показать целиком");
-        };
-        const flip = () => {
-          unfold(!unfolded.has(m.id));
-          p.said = '';
-          fold();
-          paintThought(p, m, reading(m));
-        };
-        run.addEventListener('click', flip);
-        run.addEventListener('keydown', (e) => {
-          if (e.key !== 'Enter' && e.key !== ' ') return;
-          e.preventDefault();
-          flip();
-        });
-        fold();
-        p.think.replaceChildren(el('div', { class: 'think busy' }, el('p', { class: 'think-line' },
-          el('span', { class: 'spin', 'aria-hidden': 'true' }), el('span', { class: 'think-sec' })), run));
-      } else if (mode === 'done') {
-        const details = el('details', { class: 'think' }, el('summary', {}), el('div', { class: 'think-text' }));
-        details.open = unfolded.has(m.id);
-        details.addEventListener('toggle', () => unfold(details.open));
-        p.think.replaceChildren(details);
-      } else p.think.replaceChildren();
-    }
-    if (!mode) return;
-    const box = p.think.querySelector('.think-text');
-    const folded = busy && !unfolded.has(m.id);
-    const shown = folded ? text.slice(-THINK_TAIL) : text;
-    if (p.said !== shown) {
-      if (p.said && shown.startsWith(p.said) && box.lastChild) box.lastChild.appendData(shown.slice(p.said.length));
-      else box.textContent = shown;
-      p.said = shown;
-      if (folded) box.scrollTop = box.scrollHeight;     // свёрнутый — виден конец
-    }
-    if (busy) {
-      const sec = job ? thinkSec(job) : m.reasoning_sec;
-      p.think.querySelector('.think-sec').textContent = tr("Думает… {0} с", Math.max(0, Math.round(sec || 0)));
-    } else p.think.querySelector('summary').textContent = tr("💭 Рассуждала {0} с", Math.max(1, Math.round(m.reasoning_sec || 0)));
-  }
+  const { paintBadge, paintThought } = messageStatus({ unfolded, reading, thinkSec });
 
   function paint(m) {
     const p = parts.get(m);
@@ -3105,7 +2621,7 @@ function build(view, ctx) {
         return;
       }
       if (files.length > 1) {
-        const dialog = openDialog(root, { title: item.title, body: files.map(file =>
+        const dialog = openDialog(root, { signal, title: item.title, body: files.map(file =>
           button(file.name + ' · ' + byteSize(file.size), { class: 'btn' }, () => {
             dialog.close();
             ctx.navigate(route, file);
@@ -3830,7 +3346,7 @@ function build(view, ctx) {
             retry = true;
             dialog.close();
           });
-          const dialog = openDialog(root, { id: 'cleaner-preview-dialog', title: local ? tr("Оригиналы для локальной модели") : tr("Что получит модель"), body: [
+          const dialog = openDialog(root, { signal, id: 'cleaner-preview-dialog', title: local ? tr("Оригиналы для локальной модели") : tr("Что получит модель"), body: [
             local ? el('p', {}, tr("Оригиналы получит {0} ({1}). Проверьте состав перед подтверждением.", shown.destination.model, shown.destination.url))
               : el('p', {}, counts ? tr("Замены: {0}", counts) : tr("Автоматических замен нет.")), content, local ? null : edit,
             el('p', { class: 'muted small' }, tr("Проверьте текст: распознавание может что-то пропустить. Правки замен действуют только в этом диалоге. Изображения через Cleaner не передаются.")),
@@ -4054,24 +3570,26 @@ function build(view, ctx) {
   });
   stop.addEventListener('click', () => stopAnswer());
 
-  const sectionsReady = api('GET', '/api/sections').then(({ sections }) => {
+  const sectionsReady = api('GET', '/api/sections', undefined, { signal }).then(({ sections }) => {
+    if (!alive) return;
     const section = sections.find((s) => s.id === 'chat');
     links = section.links;
     chatDefault = section.default;
     paintChip();
-  }, (err) => { notice.textContent = words(err); });
+  }, (err) => { if (alive) notice.textContent = words(err); });
   const firstList = loadList();
   loadProjects();
   roles.reload().catch(() => {});
   Promise.resolve(kbs.refresh()).then(() => {
     if (alive) feed.querySelector('.chat-quick')?.setRestricted(restrictedTools());
   });
-  api('GET', '/api/mcp').then(({ items }) => {     // нет списка — у нового диалога чип без числа
+  api('GET', '/api/mcp', undefined, { signal }).then(({ items }) => {     // нет списка — у нового диалога чип без числа
+    if (!alive) return;
     mcpServers = items;
     paintWeb();
     // каталог — только если есть включённые серверы: из него `chat_files` (звук и видео в поле ввода)
     if (!items.some((s) => s.enabled)) return null;
-    api('GET', '/api/mcp-tools/chat').then(({ items: sources }) => {
+    api('GET', '/api/mcp-tools/chat', undefined, { signal }).then(({ items: sources }) => {
       if (!alive) return;
       mcpModelServers = sources.filter(server => server.models?.length);
       if (chatId === null && ctx.hint && mcpModelServers.length) {
@@ -4080,13 +3598,14 @@ function build(view, ctx) {
       }
       paintChip();
     }, () => {});
-    return api('GET', '/api/mcp/catalog').then((out) => {
+    return api('GET', '/api/mcp/catalog', undefined, { signal }).then((out) => {
+      if (!alive) return;
       catalog = out.items;
       paintWeb();                                  // и звук с видео: веб-инструменты MCP открывают «Интернет» без ключа
       // состояние — только если его объявил хоть один сервер (`contracts.status`)
-      return catalog.some((s) => s.contracts?.status) ? api('GET', '/api/mcp/status') : null;
+      return catalog.some((s) => s.contracts?.status) ? api('GET', '/api/mcp/status', undefined, { signal }) : null;
     }).then((out) => {
-      if (!out) return;
+      if (!alive || !out) return;
       mcpStatus = out;
       paintMcpState();
     });
@@ -4152,6 +3671,7 @@ function build(view, ctx) {
       projectsUI.close();
       deliveryPick.unmount();
       alive = false;
+      lifetime.abort();
       historyRead?.controller.abort();
       window.removeEventListener('online', resume);
       window.removeEventListener('focus', resume);

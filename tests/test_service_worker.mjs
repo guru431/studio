@@ -279,20 +279,21 @@ async function navigate(path, answer) {
   const handlers = new Map();
   const offline = '<html><body class="solo"><p>offline</p></body></html>';
   const caches = { async match(key) {
-    return key === '/offline.html' ? new Response(offline, { status: 200, headers: { 'content-type': 'text/html' } }) : undefined;
+    return key === '/offline.html' ? new Response(offline, { status: 200, headers: { 'content-type': 'text/html', 'content-length': String(offline.length) } }) : undefined;
   } };
   const fetch = async () => {
     if (answer === 'network') throw new TypeError('Failed to fetch');
     return new Response('proxy', { status: answer });
   };
   vm.runInNewContext(source, {
-    VERSION: 'test', URL, Response, fetch, caches,
+    VERSION: 'test', URL, Response, Headers, fetch, caches,
     self: { location: { origin }, addEventListener: (name, fn) => handlers.set(name, fn) },
   });
   let response;
   handlers.get('fetch')({ request: { method: 'GET', mode: 'navigate', url: `${origin}${path}` },
     respondWith(promise) { response = promise; } });
   const got = await response;
+  if (answer !== 'network' && !path.startsWith('/api/')) assert.equal(got.headers.get('content-length'), null);
   return [got.status, await got.text()];
 }
 
@@ -304,4 +305,28 @@ async function navigate(path, answer) {
   assert.deepEqual(await navigate('/api/media/1', 503), [503, 'proxy']);
   assert.deepEqual(await navigate('/', 500), [500, 'proxy']);
   assert.deepEqual(await navigate('/', 'network'), [200, '<html><body class="solo"><p>offline</p></body></html>']);
+}
+
+
+{
+  const handlers = new Map(), posted = [];
+  const key = new Uint8Array([5, 6, 7]);
+  const caches = memoryCaches({ 'studio-push': { '/vapid': new Response(key) } });
+  let subscribed = false;
+  vm.runInNewContext(source, {
+    VERSION: 'test', URL, Response, caches, JSON,
+    fetch: async url => { assert.equal(url, '/api/me'); return { ok: false, status: 423 }; },
+    self: { location: { origin }, addEventListener: (name, fn) => handlers.set(name, fn),
+      registration: { pushManager: { async subscribe(options) {
+        assert.deepEqual(new Uint8Array(options.applicationServerKey), key);
+        subscribed = true;
+        return {};
+      } } },
+      clients: { async matchAll() { return [{ postMessage: message => posted.push(message.push) }]; } } },
+  });
+  let finished;
+  handlers.get('pushsubscriptionchange')({ waitUntil(promise) { finished = promise; } });
+  await finished;
+  assert.equal(subscribed, true);
+  assert.deepEqual(posted, ['resync']);
 }

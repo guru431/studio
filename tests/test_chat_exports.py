@@ -206,7 +206,9 @@ def test_pdf_timeout_cleans_work_and_never_passes_data_key(studio, monkeypatch, 
     monkeypatch.setattr(chat_exports, 'converter', lambda: tool)
     socket_dirs = []
 
+    monkeypatch.setenv('STUDIO_PRIVATE_TEST', 'test')
     def timeout(argv, **kwargs):
+        assert 'STUDIO_PRIVATE_TEST' not in kwargs['env']
         assert 'STUDIO_DATA_KEY' not in kwargs['env']
         assert len(argv) == 4 and argv[2].endswith('chat.md')
         directory = Path(argv[2]).parent
@@ -220,7 +222,7 @@ def test_pdf_timeout_cleans_work_and_never_passes_data_key(studio, monkeypatch, 
         assert kwargs['stdout'] == kwargs['stderr'] == subprocess.DEVNULL
         raise subprocess.TimeoutExpired(argv, kwargs['timeout'])
 
-    monkeypatch.setattr(chat_exports.subprocess, 'run', timeout)
+    monkeypatch.setattr(chat_exports, '_run_converter', timeout)
     response = studio.c.post('/api/chats/chat/export', json={'format': 'pdf'})
     # a chat md2pdf cannot print within its budget: a retry would not help
     assert response.status_code == 503 and response.json()['detail']['code'] == 'pdf_timeout'
@@ -328,7 +330,7 @@ def test_render_pdf_refuses_before_starting_the_converter(studio, monkeypatch, t
     tool.write_text('# converter fixture\n', encoding='utf-8')
     monkeypatch.setattr(chat_exports, 'converter', lambda: tool)
     monkeypatch.setattr(chat_exports, '_html_block', lambda body: '<div>\n<img src="http://127.0.0.1:9/p"></div>\n')
-    monkeypatch.setattr(chat_exports.subprocess, 'run', lambda *a, **k: pytest.fail('converter started'))
+    monkeypatch.setattr(chat_exports, '_run_converter', lambda *a, **k: pytest.fail('converter started'))
     with pytest.raises(HTTPException) as refused:
         chat_exports.render_pdf('<p>x</p>', selection=True)
     assert refused.value.status_code == 503 and refused.value.detail['code'] == 'pdf_failed'
@@ -348,7 +350,7 @@ def test_server_chromium_gets_no_network(studio, monkeypatch, tmp_path, platform
         Path(argv[3]).write_bytes(b'%PDF-' + b'x' * 2048)
         return subprocess.CompletedProcess(argv, 0)
 
-    monkeypatch.setattr(chat_exports.subprocess, 'run', run)
+    monkeypatch.setattr(chat_exports, '_run_converter', run)
     monkeypatch.setattr(chat_exports.sys, 'platform', platform)
     assert chat_exports.render_pdf('<p>x</p>', selection=True).startswith(b'%PDF-')
     assert seen == [str(chat_exports.OFFLINE_BROWSER) if platform == 'linux' else None]
@@ -498,7 +500,7 @@ def test_locked_work_directory_never_fails_a_finished_pdf(studio, monkeypatch, t
             raise PermissionError(32, 'The process cannot access the file')
         real(path)
 
-    monkeypatch.setattr(chat_exports.subprocess, 'run', run)
+    monkeypatch.setattr(chat_exports, '_run_converter', run)
     monkeypatch.setattr(chat_exports.shutil, 'rmtree', rmtree)
     monkeypatch.setattr(chat_exports, 'PAUSE', pauses.append)
     assert chat_exports.render_pdf('<p>x</p>', selection=True).startswith(b'%PDF-')

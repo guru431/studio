@@ -105,7 +105,8 @@ async def renew(acc, *, force: bool = False, stale: str | None = None) -> str:
     отверг (401): обновлять, только если в памяти всё ещё он, — иначе его уже сменил параллельный вызов, и
     берётся новый (ротация и предел сессий Open WebUI не тратятся на каждый отказ)."""
     async with LOCKS.setdefault(acc.id, asyncio.Lock()):
-        if acc.state == "relogin":
+        row = state.DB.execute("SELECT state FROM owui_accounts WHERE id=?", (acc.id,)).fetchone()
+        if row is None or row["state"] == "relogin":
             raise Relogin
         if not force and (token := _fresh(acc.id)):
             return token

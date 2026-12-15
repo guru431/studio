@@ -52,6 +52,10 @@ if [ "$SECRET" != 0 ]; then
         fi
     fi
 fi
+if [ "$CREATE_ADMIN" = 1 ]; then
+    admin_lines=$(cat)
+fi
+exec </dev/null
 if [ "$SECRET" != 0 ]; then
     [[ $line =~ ^STUDIO_DATA_KEY=[A-Za-z0-9_-]{43}=$ ]] || {
         echo 'studio: invalid data key' >&2; exit 1;
@@ -131,11 +135,11 @@ switch_current() {
 }
 switch_current "$release"
 compose=(docker compose --env-file "$R/current/deploy/docker/host.conf" -f "$R/current/deploy/docker/compose.yaml")
-if ! "${compose[@]}" up -d --no-build --wait --wait-timeout 90; then
+if ! "${compose[@]}" up -d --no-build --remove-orphans --wait --wait-timeout 90; then
     echo 'studio: new release failed health checks' >&2
     if [ -n "$previous" ]; then
         switch_current "$previous"
-        "${compose[@]}" up -d --no-build --wait --wait-timeout 90
+        "${compose[@]}" up -d --no-build --remove-orphans --wait --wait-timeout 90
         for attempt in 1 2 3 4 5; do
             restored_web=$("${compose[@]}" ps --status running --quiet web) || {
                 echo 'studio: could not query the restored web container' >&2; exit 1;
@@ -154,7 +158,8 @@ if ! "${compose[@]}" up -d --no-build --wait --wait-timeout 90; then
         }
         echo 'studio: previous image restored; database retained' >&2
     else
-        "${compose[@]}" stop --timeout 20
+        "${compose[@]}" stop --timeout 20 || true
+        [ ! -L "$R/current" ] || unlink "$R/current"
     fi
     exit 1
 fi
@@ -170,10 +175,17 @@ systemctl enable --no-reload studio-docker-start.service studio-backup.timer
 if [ "$(systemctl is-enabled studio-docker.service || true)" = enabled ]; then
     systemctl disable --no-reload studio-docker.service
 fi
+install -m 0644 "$release/deploy/docker/studio-rehearsal."{service,timer} /etc/systemd/system/
 systemctl daemon-reload
+if grep -qx STUDIO_REHEARSAL=1 "$release/deploy/docker/host.conf"; then
+    systemctl enable --now studio-rehearsal.timer
+else
+    systemctl disable --now studio-rehearsal.timer
+fi
 systemctl start studio-docker-start.service studio-docker.service studio-backup.timer
 if [ "$CREATE_ADMIN" = 1 ]; then
-    "${compose[@]}" exec -T web python /opt/studio/app/manage.py create-admin
+    printf '%s\n' "$admin_lines" | "${compose[@]}" exec -T web python /opt/studio/app/manage.py create-admin
+    unset admin_lines
 fi
 
 prune_releases() {

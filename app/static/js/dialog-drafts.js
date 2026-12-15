@@ -1,6 +1,7 @@
 /* Черновики диалогов в sessionStorage: `{scope: me.csrf, items: {id: {text, receipt?, skill?}}}`.
  * Запись чужой сессии (другой `scope`) не читается и удаляется. Смена «есть / нет» — событие
  * `studio-dialog-draft` { store, id, draft } на document. Блокировка, выход и аварийный выход стирают черновики. */
+import { isSectionLocked, onSectionClear } from './section-clear.js';
 import { me } from './api.js';
 
 export const AGENT_DRAFTS = 'studio-agent-drafts';
@@ -11,14 +12,11 @@ export const owuiDraftKey = (aid, chat) => `${aid}/${chat ?? ''}`;
 const KEYS = { code: AGENT_DRAFTS, chat: CHAT_DRAFTS, owui: OWUI_DRAFTS };
 const stores = new Map();         // ключ → хранилище
 const clears = new Map();         // ключ → стереть хранилище
-export let draftsLocked = false;
-new MutationObserver(() => {
-  if (!document.documentElement.classList.contains('shrouded')) draftsLocked = false;
-}).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
 
 /** Одно хранилище на ключ. */
 export function draftStore(key) {
   if (stores.has(key)) return stores.get(key);
+  const section = key === CHAT_QUEUE ? 'chat' : Object.keys(KEYS).find(name => KEYS[name] === key);
   let scope;
   let items = {};
 
@@ -53,6 +51,7 @@ export function draftStore(key) {
     saved() { return current(); },
     has(id) { return Object.hasOwn(current(), id); },
     save(id, text, receipt, skill) {
+      if (isSectionLocked(section)) return;
       const active = current();
       const had = Object.hasOwn(active, id);
       if (text || skill) active[id] = { text, ...(receipt ? { receipt } : {}), ...(skill ? { skill } : {}) };
@@ -81,12 +80,7 @@ function clear(sections = Object.keys(KEYS)) {
   }
 }
 
-document.addEventListener('studio-locked', () => {
-  draftsLocked = true;
-  clear();
-});
-document.addEventListener('studio-sections-locked', ({ detail }) => clear(detail.sections));
-document.addEventListener('studio-signed-out', () => clear());     // api.js toLogin, аварийный выход; login.js — тоже
+for (const section of Object.keys(KEYS)) onSectionClear(section, () => clear([section]));
 document.addEventListener('submit', (event) => {
   if (event.target.matches('form[action="/logout"]')) clear();
 });

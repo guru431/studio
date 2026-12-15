@@ -17,7 +17,7 @@ import upstream
 from historical_schema import install_schema
 
 #: номер последнего шага схемы — точная проверка `db.VERSION`; перенумерация шага при слиянии меняет только его
-SCHEMA_VERSION = 110
+SCHEMA_VERSION = 111
 
 
 @pytest.fixture
@@ -1451,3 +1451,10 @@ def test_step_100_preserves_existing_mcp_access_and_removes_review_with_server(m
     conn.execute("INSERT INTO mcp_catalog_reviews(server_id) VALUES (?)", (sid,))
     conn.execute("DELETE FROM mcp_servers WHERE id = ?", (sid,))
     assert conn.execute("SELECT count(*) FROM mcp_catalog_reviews").fetchone()[0] == 0
+
+
+def test_styles_are_limited_to_self_and_native_select_hash():
+    import main
+    directives = {part.strip().split()[0]: part.strip().split()[1:] for part in main.CSP.split(";") if part.strip()}
+    assert directives["style-src"] == ["'self'"]
+    assert "'unsafe-inline'" not in main.CSP

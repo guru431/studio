@@ -36,9 +36,13 @@ class PdfToolError(ValueError):
 
 
 class _Output(io.BytesIO):
-    def write(self, data):
-        if self.tell() + len(data) > OUTPUT_MAX:
+    @staticmethod
+    def check_size(size):
+        if size > OUTPUT_MAX:
             raise PdfToolError("Результат PDF превышает 60 МиБ. Обработайте меньше страниц.", 413)
+
+    def write(self, data):
+        self.check_size(self.tell() + len(data))
         return super().write(data)
 
 
@@ -203,7 +207,8 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
                     archive.writestr(f"{stem}-{index + 1:02d}.png", ocr_render.render_page(data, index))
             return out.getvalue(), f"{stem}-png.zip"
     if operation == "spread":
-        data = ocr_pdf.build(None, _halves(reader, right_first))
+        with _Output() as output:
+            data = ocr_pdf.build(None, _halves(reader, right_first), output=output)
         if len(data) > OUTPUT_MAX:
             raise PdfToolError("Результат PDF превышает 60 МиБ. Обработайте меньше страниц.", 413)
         return data, f"{stem}-single-pages.pdf"
@@ -228,7 +233,10 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
 
 
 async def _process(operation: Operation, files: list[tuple[str, bytes]], pages: str, angle: int, right_first: bool, preview=False):
-    task = asyncio.create_task(asyncio.to_thread(apply, operation, files, pages, angle, right_first, preview))
+    import document_worker
+    args = (pages, angle, right_first, preview)
+    call = (document_worker.run, "pdf", files, operation) if document_worker.enabled() else (apply, operation, files)
+    task = asyncio.create_task(asyncio.to_thread(*call, *args))
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:

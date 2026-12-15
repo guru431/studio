@@ -37,7 +37,7 @@ PAGE = 100
 SELECTION_MAX = 100
 RESULTS_FOLDER = "Результаты чата"
 INDEXER: asyncio.Task | None = None
-INDEX_ERRORS = {}
+INDEX_DIRTY = False
 log = logging.getLogger("studio")
 _ID = re.compile(r"[0-9a-f]{32}")
 _MILLISECONDS = re.compile(r"-?[0-9]{1,16}")
@@ -280,36 +280,8 @@ def _children(pid, parent):
         " ORDER BY f.media_id IS NOT NULL, f.name_key, f.id", (pid, parent)).fetchall()
 
 
-ATTACHED_MEDIA = """
-    SELECT a.media_id, c.user_id, c.project_id, c.protected_used, c.deleted
-      FROM attachments a JOIN messages msg ON msg.id = a.message_id
-      JOIN chats c ON c.id = msg.chat_id AND a.user_id = c.user_id
-    UNION ALL
-    SELECT cm.media_id, c.user_id, c.project_id, c.protected_used, COALESCE(c.deleted, cm.deleted)
-      FROM chat_media cm JOIN chats c ON c.id = cm.chat_id AND cm.user_id = c.user_id
-"""
-
-
-# Источник MCP проверяется по текущему флагу, даже для файлов, добавленных раньше.
-PROTECTED_MEDIA = """
-    SELECT media_id, user_id FROM (
-""" + ATTACHED_MEDIA + """
-    ) WHERE protected_used = 1
-    UNION ALL
-    SELECT f.media_id, f.user_id FROM mcp_section_files f
-      JOIN mcp_section_jobs j ON j.id = f.job_id AND j.user_id = f.user_id
-      JOIN mcp_servers s ON s.id = j.server_id
-      WHERE s.protected = 1
-    UNION ALL
-    SELECT f.media_id, f.user_id FROM chat_project_files f
-      JOIN chat_project_mcp_sources source ON source.file_id = f.id
-      JOIN mcp_servers s ON s.id = source.server_id
-      WHERE s.protected = 1
-    UNION ALL
-SELECT f.media_id, f.user_id FROM project_file_trash f JOIN json_each(f.sources) source
-JOIN mcp_servers s ON s.id = source.value WHERE s.protected = 1
-UNION ALL
-""" + protected_policy.SECTION_MEDIA
+ATTACHED_MEDIA = protected_policy.ATTACHED_MEDIA
+PROTECTED_MEDIA = protected_policy.PROTECTED_MEDIA
 
 
 def _chat_files(uid, pid, *, after="", mid="", limit=PAGE, sort: my_files.FileSort = "created",
@@ -335,10 +307,7 @@ def _visible(uid, mid):
     return not closed or not (lock_policy.media_sections(uid, mid) & closed)
 
 
-def protected_media(author, mid):
-    return mid is not None and state.DB.execute(
-        "SELECT 1 FROM (" + PROTECTED_MEDIA + ") WHERE media_id = ? AND user_id = ? LIMIT 1",
-        (mid, author)).fetchone() is not None
+protected_media = protected_policy.media_is_protected
 
 
 def _readable(uid, author, mid):
@@ -458,7 +427,10 @@ PENDING_INDEX = (
     " JOIN chat_projects p ON p.id = f.project_id"
     " JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id"
     " LEFT JOIN project_file_fts idx ON idx.rowid = f.rowid"
+    " JOIN users author ON author.id = f.user_id AND author.disabled = 0"
+    " JOIN users owner ON owner.id = p.user_id AND owner.disabled = 0"
     " WHERE p.file_search = 1 AND idx.rowid IS NULL AND m.size BETWEEN 1 AND ?"
+    " AND NOT EXISTS (SELECT 1 FROM project_index_failures bad WHERE bad.file_id=f.id AND bad.media_id=f.media_id)"
 )
 
 
@@ -496,19 +468,26 @@ async def _index_file(row):
 
 
 async def _run_indexer():
+    global INDEX_DIRTY
+    while True:
+        INDEX_DIRTY = False
+        await _index_pass()
+        if not INDEX_DIRTY:
+            return
+
+
+async def _index_pass():
     after = 0
     while row := _pending_index(after=after):
         after = row["rowid"]
         text = await _index_file(row)
-        if text is None:
-            INDEX_ERRORS[row["id"]] = row["media_id"]
-            if len(INDEX_ERRORS) > 4096:
-                INDEX_ERRORS.pop(next(iter(INDEX_ERRORS)))
-            continue
-        INDEX_ERRORS.pop(row["id"], None)
         current = state.DB.execute(PENDING_INDEX + " AND f.id = ? AND f.media_id = ? LIMIT 1",
                                    (documents.DOC_MAX, row["id"], row["media_id"])).fetchone()
         if current is not None:
+            if text is None:
+                state.DB.execute("INSERT OR REPLACE INTO project_index_failures VALUES (?,?,?)",
+                                 (row["id"], row["media_id"], clock.NOW()))
+                continue
             if text and protected_media(current["user_id"], current["media_id"]):
                 text = ""
             state.DB.execute("INSERT INTO project_file_fts(rowid, text) VALUES (?, ?)", (current["rowid"], text))
@@ -516,8 +495,9 @@ async def _run_indexer():
 
 
 def index_project_files(pid=None):
-    global INDEXER
+    global INDEXER, INDEX_DIRTY
     if INDEXER is not None and not INDEXER.done():
+        INDEX_DIRTY = True
         return
     project = (" AND id = ?", (pid,)) if pid is not None else ("", ())
     if state.DB.execute("SELECT 1 FROM chat_projects WHERE file_search" + project[0] + " LIMIT 1", project[1]).fetchone():
@@ -526,7 +506,6 @@ def index_project_files(pid=None):
 
 async def stop_indexer():
     global INDEXER
-    INDEX_ERRORS.clear()
     if INDEXER is not None:
         INDEXER.cancel()
         await asyncio.gather(INDEXER, return_exceptions=True)
@@ -548,6 +527,8 @@ async def set_file_index(pid: str, body: FileSearchIn, request: Request):
     try:
         state.DB.execute("UPDATE chat_projects SET file_search = ? WHERE id = ?", (body.enabled, pid))
         if not body.enabled:
+            state.DB.execute("DELETE FROM project_index_failures WHERE file_id IN ("
+                             "SELECT id FROM chat_project_files WHERE project_id = ?)", (pid,))
             state.DB.execute("DELETE FROM project_file_fts WHERE rowid IN ("
                              "SELECT rowid FROM chat_project_files WHERE project_id = ?)", (pid,))
         state.DB.execute("COMMIT")
@@ -595,17 +576,18 @@ async def search(pid: str, body: SearchIn, request: Request):
     counters = dict(pending=0, failed=0, unsupported=0, empty=0)
     if project["file_search"]:
         for row in state.DB.execute(
-                "SELECT f.id,f.name,f.media_id,m.size,idx.rowid,idx.text='' FROM chat_project_files f"
+                "SELECT f.id,f.name,f.media_id,m.size,idx.rowid,idx.text='',bad.file_id FROM chat_project_files f"
+                " LEFT JOIN project_index_failures bad ON bad.file_id=f.id AND bad.media_id=f.media_id"
                 " JOIN media m ON m.id=f.media_id AND m.user_id=f.user_id"
                 " LEFT JOIN project_file_fts idx ON idx.rowid=f.rowid WHERE f.project_id=?", (pid,)):
             if row[3] > documents.DOC_MAX or PurePosixPath(row[1].lower()).suffix not in (
                     *documents.SUFFIXES, *office_preview.EXTENSIONS):
                 counters["unsupported"] += 1
             elif row[4] is None and row[3]:
-                counters["failed" if INDEX_ERRORS.get(row[0]) == row[2] else "pending"] += 1
+                counters["failed" if row[6] else "pending"] += 1
             elif row[5] or not row[3]:
                 counters["empty"] += 1
-    return {"items": items[:PAGE], "more": len(items) > PAGE, "complete": complete,
+    return {"items": items[:PAGE], "more": len(items) > PAGE, "complete": complete and not counters["failed"],
             **({"index": counters} if any(counters.values()) else {})}
 
 
@@ -1025,14 +1007,15 @@ async def download_zip(pid: str, request: Request, parent: str | None = None,
         chunks = media._zip_chunks(entries, media.user_zone(uid), strict=True)
         try:
             async for file, block in iterate_in_threadpool(chunks):
-                if auth.session_user(request.cookies.get(auth.COOKIE), renew=False) is None:
+                if not lock_policy.stream_live(request.state.digest, uid, {"chat"}):
                     raise media.StorageError("доступ к файлу архива изменился")
                 chat_projects.access(uid, pid)
-                if file is not None and protected_media(*assets[file]):
+                if file is not None and (protected_media(*assets[file]) or
+                        lock_policy.media_sections(*assets[file]) & lock_policy.hidden(request.state.digest)):
                     raise media.StorageError("доступ к файлу архива изменился")
                 yield block
         finally:
-            chunks.close()
+            await asyncio.to_thread(chunks.close)
 
     return StreamingResponse(stream(), media_type="application/zip",
                              headers={"Content-Disposition": media.disposition(_source_name(title) + ".zip"),

@@ -350,6 +350,37 @@ def _held(old, new, versions):
             and any(entry[:3] == tuple(old[:3]) for entry in versions))
 
 
+def _unsafe_links(tree):
+    for name, entry in tree.items():
+        if entry[0] != "link":
+            continue
+        if entry[1].startswith("/"):
+            yield name
+            continue
+        base = name.split("/")[:-1]
+        parts = entry[1].split("/")
+        hops = 0
+        while parts:
+            part = parts.pop(0)
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if not base:
+                    yield name
+                    break
+                base.pop()
+                continue
+            candidate = tree.get("/".join([*base, part]))
+            if candidate and candidate[0] == "link":
+                hops += 1
+                if hops > 40 or candidate[1].startswith("/"):
+                    yield name
+                    break
+                parts[:0] = candidate[1].split("/")
+            else:
+                base.append(part)
+
+
 def _plan(source, destination, baseline, *, windows=False, held=None, revised=()):
     """`held` — `{путь: {(вид, значение, размер, режим)}}`: что источник уже держал на момент своих синхронизаций
     (`mirror_groups.held`). Запись копии из этого набора — не локальное изменение (правило 3, `_held`)."""
@@ -364,8 +395,10 @@ def _plan(source, destination, baseline, *, windows=False, held=None, revised=()
     # Папка со специальным объектом не может быть удалена или заменена целиком.
     protected = set()
     ignored = {path for tree in (source, target) for path, entry in tree.items() if entry == SKIP}
+    merged = {**source, **{path: target[path] for path in ignored if path in target}}
+    ignored.update(_unsafe_links(merged))
     for path, entry in target.items():
-        if entry == SKIP:
+        if path in ignored:
             while "/" in path:
                 path = path.rsplit("/", 1)[0]
                 protected.add(path)
@@ -808,7 +841,7 @@ async def _sync(request, mine, other, selected, progress, comparison=None):
         except HTTPException:
             pass
         finally:
-            TRANSFERS.pop(destination, None)
+            _release(destination)
 
 
 @router.get("")
@@ -1139,6 +1172,16 @@ def _release(destination):
 
 
 async def _auto(request, mine, other, progress, place):
+    try:
+        await _auto_compare(request, mine, other, progress, place)
+    except BaseException:
+        progress.update(state="failed", error={"code": "mirror", "message": "Синхронизация прервана"})
+        raise
+    finally:
+        _release(other["agent"])
+
+
+async def _auto_compare(request, mine, other, progress, place):
     destination = other["agent"]
     agent = state.DB.execute("SELECT id, name, user_id, has_pin FROM agents WHERE id=?", (destination,)).fetchone()
     source = state.DB.execute("SELECT id, name, user_id, has_pin FROM agents WHERE id=?", (mine["agent"],)).fetchone()
@@ -1151,28 +1194,23 @@ async def _auto(request, mine, other, progress, place):
             while_locked=True)
     except HTTPException as error:
         progress.update(state="failed", error=error.detail)
-        _release(destination)
         return
     except (InvalidToken, ValueError, OSError, sqlite3.Error) as error:
         log.warning("зеркало %d→%d после хода: %s", mine["id"], other["id"], type(error).__name__)
         progress.update(state="failed", error={"code": "mirror", "message": "Не удалось синхронизировать зеркало"})
-        _release(destination)
         return
     plan = comparison.result
     source_copy = mirror_groups.get(mine["id"])
     if source_copy is None or not (source_copy["auto"] or source_copy["review_after_turn"]):
         progress.update(state="done")
-        _release(destination)
         return
     review = bool(mine["review_after_turn"] or source_copy["review_after_turn"])
     differs = comparison.updates or comparison.remove or not plan["exists"]
     if review and not differs:
         progress.update(state="reviewed")
-        _release(destination)
         return
     if review or plan["conflicts"] or plan["deletions"] or not plan["exists"]:
         progress.update(state="differs")
-        _release(destination)
         log.info("зеркало %d→%d: после хода есть различия", mine["id"], other["id"])
         push.notify_later(request.state.user.id,
                           {lang: words.format(place, agent["name"]) for lang, words in DIFFERS.items()},

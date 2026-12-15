@@ -24,7 +24,7 @@ const stamp = time => Number.isFinite(time) ? dateTime(time,
 
 export async function mediaSources(ids, signal) {
   const query = new URLSearchParams(ids.map(id => ['source', id]));
-  const { items } = await api('GET', BASE + '?' + query, undefined, { signal, unlock: false });
+  const { items } = await api('GET', BASE + '?' + query, undefined, { signal });
   return items;
 }
 
@@ -283,7 +283,7 @@ export function mediaLibrary(signal, edit = null, changed = null, { picker = fal
   async function load(id = parent) {
     const mine = ++revision;
     try {
-      const data = await api('GET', BASE + (id ? '?parent=' + id : ''), undefined, { signal, unlock: false });
+      const data = await api('GET', BASE + (id ? '?parent=' + id : ''), undefined, { signal });
       if (mine !== revision || signal.aborted) return;
       if (data.available === false) {
         note.textContent = tr("Обработчик медиа на сервере недоступен");

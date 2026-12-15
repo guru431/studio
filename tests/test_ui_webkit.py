@@ -1330,7 +1330,10 @@ def test_search_opens_a_long_chat_at_the_found_message_in_webkit(webkit, live, s
         page = context.new_page()
         page.set_default_timeout(10000)
         page.goto(live.url + "/#/search")
-        page.add_style_tag(content='#messages { overflow-anchor: none; }')
+        page.evaluate("""() => {
+            const css = [...document.styleSheets].find(sheet => sheet.href?.includes('app.css'));
+            css.insertRule('#messages { overflow-anchor: none; }', css.cssRules.length);
+        }""")
         page.locator('#search-q').fill('спальник')
         row = page.locator('#search-results .search-row[data-section=chat]')
         pw.expect(row.locator('.search-doc')).to_have_text('📄 снаряжение.txt')

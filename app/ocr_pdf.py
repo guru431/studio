@@ -146,11 +146,12 @@ def _jpeg(image: bytes) -> tuple[bytes, int, int]:
     return out.getvalue(), rgb.width, rgb.height
 
 
-def build(source: "bytes | None", pages: list) -> bytes:
+def build(source: "bytes | None", pages: list, *, output=None) -> bytes:
     """PDF со слоем: `source` — PDF-исходник документа (у документа из фото — None), `pages` — Page по порядку."""
     writer, fonts = PdfWriter(), _Fonts()
     reader = PdfReader(io.BytesIO(source)) if source is not None else None
     texts = []                                       # (страница writer, операторы) — шрифты известны в конце
+    compressed = 0
     for page in pages:
         if page.index is not None:
             out = writer.add_page(reader.pages[page.index])
@@ -181,6 +182,9 @@ def build(source: "bytes | None", pages: list) -> bytes:
                          **({} if page.size else {NameObject("/Filter"): NameObject("/DCTDecode")})})
         if page.size:
             picture = picture.flate_encode()
+        if output is not None:
+            compressed += len(picture._data)
+            output.check_size(compressed)
         draw = f"q {_num(width)} 0 0 {_num(height)} 0 0 cm /StudioPage Do Q\n"
         texts.append((out, draw + _text(page.lines, (0, 0, width, height), fonts), writer._add_object(picture)))
     refs = [writer._add_object(DictionaryObject()) for _ in range(fonts.count())]
@@ -202,6 +206,6 @@ def build(source: "bytes | None", pages: list) -> bytes:
         overlay[NameObject("/Resources")] = resources
         overlay[NameObject("/Contents")] = writer._add_object(stream)
         out.merge_page(overlay)
-    result = io.BytesIO()
+    result = io.BytesIO() if output is None else output
     writer.write(result)
     return result.getvalue()

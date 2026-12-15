@@ -9,10 +9,9 @@ import math
 import os
 import re
 import secrets
-import subprocess
 from urllib.parse import urlencode
 
-from . import jobs, limits
+from . import host, jobs, limits
 from .errors import Refused
 
 
@@ -31,7 +30,7 @@ class Client:
                 cwd=str(self.project), env={**os.environ, 'OPENCODE_PASSWORD': self.password,
                                           'OPENCODE_SERVER_PASSWORD': self.password},
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                creationflags=host.NO_WINDOW, **host.process_group())
             self.job = jobs.attach(self.process.pid)
             async with asyncio.timeout(15):
                 for _ in range(32):

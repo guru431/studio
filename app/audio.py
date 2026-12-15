@@ -12,6 +12,7 @@
   слова для человека, без имён и путей.
 """
 import asyncio
+from async_file import file_io
 import logging
 import os
 import uuid
@@ -192,20 +193,7 @@ async def join_mp3(parts: list[Path], dst: Path) -> None:
     await _operate("concat", parts, dst)
 
 
-async def file_io(fn, *args):
-    """При отмене дождаться закрытия файла в потоке, прежде чем продолжить уборку."""
-    task = asyncio.create_task(asyncio.to_thread(fn, *args))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        while not task.done():
-            try:
-                await asyncio.wait({task})
-            except asyncio.CancelledError:
-                pass
-        if not task.cancelled():
-            task.exception()
-        raise
+
 
 
 async def remove_temp(*paths: Path) -> None:

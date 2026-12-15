@@ -1087,3 +1087,13 @@ def test_all_mirrors_list_marks_a_vanished_project_and_unlinks_its_copy(studio, 
     make_user(studio, "other")
     signin(studio, "other")
     assert client.get("/api/code/mirrors").json() == {"items": []}
+
+
+def test_comparison_resolves_link_chains_independent_of_entry_order():
+    import project_mirrors as mirrors
+    tree = {"folder": mirrors.DIR, "folder/up": ["link", "..", 0, 1],
+            "indirect": ["link", "folder/up/../file", 0, 0], "inside": ["link", "folder/up/file", 0, 0]}
+    for source in (tree, dict(reversed(tree.items()))):
+        updates, _, changes, _, skipped = mirrors._plan(source, {}, {})
+        assert skipped == 1 and ["indirect", "skipped", False] in changes
+        assert "indirect" not in updates and "inside" in updates

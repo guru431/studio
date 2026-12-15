@@ -78,6 +78,7 @@ import project_links
 import file_tools
 import reference_tools
 import ldap_auth
+import lifecycle
 import media
 import media_workbench
 import ocr
@@ -113,7 +114,9 @@ import yandex_disk
 
 log = logging.getLogger("studio")
 
-CSP = (f"default-src 'self'; script-src 'self' 'sha256-{auth.MODULE_IMPORTS_HASH}'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; "
+CSP = (f"default-src 'self'; script-src 'self' 'sha256-{auth.MODULE_IMPORTS_HASH}'; style-src 'self'; "
+       # WebKit adds text-overflow:inherit to the internal element of every native select.
+       "style-src-attr 'unsafe-hashes' 'sha256-3oFxofzq3N//6J8H86e9ul4WT2OkJrtonB66gn/TLJw='; img-src 'self' blob: data:; "
        "media-src 'self' blob:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; "
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 VERSIONED = "public, max-age=31536000, immutable"
@@ -187,23 +190,11 @@ async def lifespan(_app):
         for loop in loops:
             loop.cancel()
         await asyncio.gather(*loops, return_exceptions=True)
-        await images.stop()
-        await transcripts.stop()
-        await translate.stop()                   # раньше ocr: перевод, ждущий скан, не начнёт следующее
-        await ocr.stop()
-        await speeches.stop()
-        await chat.stop_all()
-        await chat_project_files.stop_indexer()
-        await project_mirrors.stop()
-        await bridge.stop()
-        await owui_link.stop()
-        await push.stop()
+        await lifecycle.run(lifecycle.SHUTDOWN)
         cleaner.TICKETS.clear()
         cleaner.LOCKS.clear()
         if state.CLEANER_HTTP is not state.HTTP:
             await state.CLEANER_HTTP.aclose()
-        await state.close_pinned()
-        my_files.close_link_snapshots()
         await state.HTTP.aclose()
         state.DB.close()
 

@@ -259,3 +259,22 @@ def test_git_bash_preserves_remote_profile_paths_for_native_python(tmp_path):
     result = subprocess.run([bash, '-c', command, script.as_posix()], env=env,
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
+
+
+def test_local_socket_managed_without_alternate():
+    profile = {"STUDIO_RUNTIME": "docker", "STUDIO_MANAGED_HTTPS": "1", "STUDIO_LOCAL_SOCKET": "1",
+               "STUDIO_SSH": "local", "STUDIO_PROXY_SSH": "local", "STUDIO_URL": "https://192.0.2.14:8443",
+               "STUDIO_MANAGED_HTTPS_DOMAINS": "example.com"}
+    root = Path(__file__).parents[1]
+    source, destination = io.BytesIO(), io.BytesIO()
+    with tarfile.open(fileobj=source, mode="w") as archive:
+        for name in ("deploy/apache-vhost.conf", "deploy/docker/compose.yaml", PROFILE.HTTPS_POLICY):
+            archive.add(root / name, arcname=name)
+    source.seek(0)
+    PROFILE.render(source, destination, profile)
+    destination.seek(0)
+    with tarfile.open(fileobj=destination) as archive:
+        assert json.load(archive.extractfile(PROFILE.HTTPS_POLICY))["allowed_suffixes"] == ["example.com"]
+        apache = archive.extractfile("deploy/apache-vhost.conf").read().decode()
+        assert apache.count("ProxyPreserveHost On") == 2 and "unix:/run/studio-docker/web.sock" in apache
+        assert b"ports:" not in archive.extractfile("deploy/docker/compose.yaml").read()

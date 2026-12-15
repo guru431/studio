@@ -45,8 +45,8 @@ OVERSIZED = "Claude Code вернул слишком большое сообще
 STALLED = "Claude Code простаивает без ответа на уточнение — ход закрыт"
 # Чтение состояния — фоновое, без действия владельца в папке: хуки её `.claude/settings*.json` (SessionStart и др.)
 # не исполняются. `--settings` сильнее настроек проекта и local; остальные настройки читаются как прежде.
-# Серверы `.mcp.json` папки SDK поднимает без одобрения — чтение идёт с `strict_mcp=True` (только конфиг владельца).
-NO_HOOKS = json.dumps({"disableAllHooks": True})
+# Серверы `.mcp.json` папки SDK поднимает без одобрения — чтение идёт с `strict_mcp=True` и пустой конфигурацией.
+NO_HOOKS = cli.NO_HOOKS
 BRIDGE_STOPPED = "ход прерван: мост остановлен"
 CLOSING = "мост выходит"  # start() во время close(): ходы закрываются
 
@@ -95,11 +95,24 @@ class _Ask:
 
 
 @dataclass
+class TurnPolicy:
+    shared: bool = False
+    owner_only: bool = False
+
+    def check(self, access, directories):
+        if directories or access == "danger-full-access":
+            if self.shared:
+                raise Refused("closed", "Этот режим доступа может использовать владелец компьютера")
+            self.owner_only = True
+
+
+@dataclass
 class _Turn:
     project: Path
     pid: str
     chat: str
     turn: str
+    policy: TurnPolicy = field(default_factory=TurnPolicy)
     access: str | None = None
     context: dict | None = None
     settings: dict | None = None
@@ -179,7 +192,7 @@ class Runner:
 
     def start(self, project: Path, pid: str, chat: str, text: str, model: str | None, effort: str | None,
               *, images: list[dict] | None = None, attachments: list[dict] | None = None,
-              access: str | None = None, owner: str | None = None) -> str:
+              access: str | None = None, owner: str | None = None, policy: TurnPolicy | None = None) -> str:
         """Ход в чате: запись и задача; всё блокирующее — уже в задаче."""
         if chat in self._turns:
             raise Refused("running")
@@ -187,7 +200,9 @@ class Runner:
             raise Refused("busy", CLOSING)
         if len(self._turns) >= self.max_turns:
             raise Refused("busy")
-        t = _Turn(project, pid, chat, secrets.token_hex(8), access=access, owner=owner)
+        policy = policy or TurnPolicy()
+        policy.check(access, None)
+        t = _Turn(project, pid, chat, secrets.token_hex(8), access=access, owner=owner, policy=policy)
         t.started = self.monotonic()
         t.attachments = attachments or []
         self._turns[chat] = t
@@ -398,11 +413,10 @@ class Runner:
         async def deny(*_):
             return PermissionResultDeny(message="Чтение состояния")
 
-        config = await mcp.claude_config(project)
         client = None
         try:
             client = self.factory(options=options_for(project, path, chat, new,
-                model, effort, deny, access, mcp_servers=config.path, settings=NO_HOOKS, strict_mcp=True))
+                model, effort, deny, access, mcp_servers={}, settings=NO_HOOKS, strict_mcp=True))
             await asyncio.wait_for(client.connect(), cli.PROBE_SEC)
             info = await client.get_server_info() or {}
             raw = await client.get_context_usage()
@@ -413,12 +427,9 @@ class Runner:
                 context["cache"] = cache
             return {"settings": current, "context": context}
         finally:
-            try:
-                if client is not None:
-                    with contextlib.suppress(Exception):
-                        await asyncio.wait_for(client.disconnect(), DISCONNECT_SEC)
-            finally:
-                await asyncio.to_thread(config.cleanup)
+            if client is not None:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(client.disconnect(), DISCONNECT_SEC)
 
     def _turn(self, pid: str, chat: str) -> _Turn | None:
         """Ход чата — только того же проекта: `pid` просьбы не совпал — хода как будто нет."""
@@ -605,6 +616,7 @@ class Runner:
                 if isinstance(metrics, dict) and isinstance(metrics.get(key), dict):
                     row.update(task_metrics.numeric(metrics[key]))
             t.access = t.access or saved.get("access")
+            t.policy.check(t.access, None)
             t.context = saved.get("context")
             if t.access is not None:
                 await asyncio.to_thread(self.choices.update, t.chat, access=t.access)

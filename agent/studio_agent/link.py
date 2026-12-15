@@ -5,6 +5,7 @@
 их ответы уходят в очередь прежнего канала и пропадают."""
 
 import asyncio
+import itertools
 import contextlib
 import json
 import logging
@@ -61,6 +62,45 @@ def _parse(raw) -> dict | None:
         log.info("канал: кадр не объект")
         return None
     return frame
+
+
+class Outbox(asyncio.PriorityQueue):
+    """Prioritize RPC replies. Preserve event order within each turn, including terminal frames."""
+    LIMIT = 512
+
+    def __init__(self, socket):
+        super().__init__()
+        self.socket = socket
+        self.sequence = itertools.count()
+        self.pending = {}
+        self.closing = False
+
+    def put_nowait(self, frame):
+        if frame is None:
+            return super().put_nowait((2, next(self.sequence), frame))
+        stream = frame.get("t") == "ev"
+        turn = frame.get("turn") if stream else None
+        if self.qsize() >= self.LIMIT:
+            # Reconnect so watch replays a complete snapshot instead of silently losing deltas.
+            if not self.closing:
+                self.closing = True
+                asyncio.create_task(self.socket.close(code=1013))
+            if frame.get("e", {}).get("k") not in ("done", "ask", "asked"):
+                return
+        priority = 0
+        if stream and (turn in self.pending or frame["e"]["k"] not in ("ask", "asked", "done")):
+            priority = 1
+            self.pending[turn] = self.pending.get(turn, 0) + 1
+        super().put_nowait((priority, next(self.sequence), frame))
+
+    def get_nowait(self):
+        priority, _, frame = super().get_nowait()
+        if priority == 1:
+            turn = frame.get("turn")
+            self.pending[turn] -= 1
+            if not self.pending[turn]:
+                del self.pending[turn]
+        return frame
 
 
 class Link:
@@ -162,7 +202,7 @@ class Link:
         except (InvalidHandshake, InvalidURI, OSError, TimeoutError) as e:
             log.info("канал: подключение не удалось: %s", type(e).__name__)
             return None, False
-        queue: asyncio.Queue = asyncio.Queue()
+        queue = Outbox(ws)
         writer = None
         welcomed = False
         try:

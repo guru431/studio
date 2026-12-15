@@ -44,12 +44,14 @@ def _stage(path, sources):
 async def request(root, operation, sources, destination, options):
     try:
         async with asyncio.timeout(audio.TIMEOUT_SEC + 5), _slots:
-            with tempfile.TemporaryDirectory(dir=root / DIRECTORY, prefix="job-") as temporary:
-                path = Path(temporary)
+            path = Path(tempfile.mkdtemp(dir=root / DIRECTORY, prefix="job-"))
+            submitted = completed = False
+            try:
                 await audio.file_io(_stage, path, sources)
                 reader, writer = await asyncio.open_unix_connection(str(root / SOCKET), limit=RESULT_MAX + 1)
                 try:
                     writer.write(json.dumps([path.name, operation, len(sources), options]).encode("ascii") + b"\n")
+                    submitted = True
                     await writer.drain()
                     if await reader.readexactly(1) != b"+":
                         raise audio.AudioError()
@@ -60,9 +62,13 @@ async def request(root, operation, sources, destination, options):
                             raise audio.AudioError()
                     if destination is not None:
                         await audio.file_io(shutil.copyfile, path / ("result." + TYPES[operation]), destination)
+                    completed = True
                     return bytes(result)
                 finally:
                     writer.close()
+            finally:
+                if completed or not submitted:
+                    await audio.file_io(shutil.rmtree, path, True)
     except TimeoutError:
         raise audio.AudioError("запись обрабатывается слишком долго") from None
     except (OSError, EOFError, NotImplementedError):
@@ -119,6 +125,8 @@ async def _serve_job(root, binary, reader, writer):
         work.cancel()
         disconnected.cancel()
         await asyncio.gather(work, disconnected, return_exceptions=True)
+        if not disconnected.cancelled() or work.cancelled() or work.exception():
+            await audio.file_io(shutil.rmtree, folder, True)
 
 
 async def start(root):

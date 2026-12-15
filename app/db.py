@@ -7,7 +7,7 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 110
+VERSION = 111
 YANDEX_DISK_GROUP = "Яндекс диск"
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
@@ -1500,6 +1500,14 @@ CREATE INDEX project_file_trash_media ON project_file_trash(user_id, media_id);
 """
 SCHEMA += PROJECT_TRASH_110
 
+INDEX_FAILURES_111 = """
+CREATE TABLE project_index_failures(
+    file_id TEXT PRIMARY KEY REFERENCES chat_project_files ON DELETE CASCADE,
+    media_id TEXT NOT NULL REFERENCES media ON DELETE CASCADE, tried_at REAL NOT NULL
+);
+"""
+SCHEMA += INDEX_FAILURES_111
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1689,6 +1697,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     108: YANDEX_CONNECTIONS_108,
     109: MEDIA_PROXY_109,
     110: PROJECT_TRASH_110,
+    111: INDEX_FAILURES_111,
 }
 
 

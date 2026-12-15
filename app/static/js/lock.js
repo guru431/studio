@@ -1,3 +1,4 @@
+export { isSectionLocked, onSectionClear } from './section-clear.js';
 import { tr } from './i18n.js';
 /* Блокировка приложения или выбранных разделов: шторка, экран блокировки, отметки
  * «на экране» и помощники passkey.
@@ -164,7 +165,7 @@ function say(text, kind) {
 function shroud() {
   if (blocking()) {
     document.dispatchEvent(new Event('studio-code-clear'));
-    document.dispatchEvent(new Event('studio-locked'));        // черновики полей разделов (drafts.js)
+    document.dispatchEvent(new CustomEvent('studio-locked', { detail: { sections: currentPolicy().sections } }));        // черновики полей разделов (drafts.js)
   }
   document.documentElement.classList.toggle('shrouded', covering || blocking());
 }

@@ -162,15 +162,21 @@ export function agentDownload() {
 /** Окно поверх раздела: заголовок, содержимое, «Отмена» (`.dialog-close`) и кнопки действий.
  * Закрылось (Escape, «Отмена», close()) — убирается со страницы. `guard()` — false: «Отмена», Escape и «Назад»
  * Android окно не закрывают (guard сам спрашивает); close() кода закрывает всегда. */
-export function openDialog(host, { id, title, body = [], actions = [], cancelText = tr("Отмена"), guard = null }) {
+export function openDialog(host, { id, title, body = [], actions = [], cancelText = tr("Отмена"), guard = null, signal }) {
   const close = button(cancelText, { class: 'btn dialog-close' });
   const dialog = el('dialog', { class: 'dialog', id, 'aria-labelledby': `${id}-title` },
     el('h2', { id: `${id}-title` }, title), ...body, el('div', { class: 'actions' }, close, ...actions));
   close.addEventListener('click', () => { if (!guard || guard()) dialog.close(); });
   if (guard) dialog.addEventListener('cancel', (event) => { if (!guard()) event.preventDefault(); });
-  dialog.addEventListener('close', () => dialog.remove());
+  const abort = () => dialog.close();
+  dialog.addEventListener('close', () => {
+    signal?.removeEventListener('abort', abort);
+    dialog.remove();
+  });
+  signal?.addEventListener('abort', abort, { once: true });
   host.append(dialog);
   dialog.showModal();
+  if (signal?.aborted) abort();
   return dialog;
 }
 

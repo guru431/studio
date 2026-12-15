@@ -41,11 +41,10 @@ import clock
 import db
 import email_accounts
 import history
+import lifecycle
 import images
-import media_workbench
 import media
 import operations
-import owui
 import project_access
 import chat_projects
 import screenlock
@@ -91,9 +90,7 @@ def keep_active_admin(uid: int) -> None:
 
 
 async def stop_disabled_user(uid: int) -> None:
-    await asyncio.to_thread(media_workbench.stop_user, uid)
-    await bridge.drop_user(uid, disabled=True)
-    await owui.drop_user(uid, revoke=False)
+    await lifecycle.disconnect(uid, disabled=True)
     await history.stop_user(uid)
 
 
@@ -104,8 +101,7 @@ async def delete_user_data(uid: int, *, allow_disabled: bool = False) -> int:
         state.DB.execute("UPDATE users SET disabled = 1 WHERE id = ?", (uid,))
         auth.forget_sessions(uid, auth.end_sessions(uid))
         email_accounts.revoke_invited_by(uid)
-        await bridge.drop_user(uid)
-        await owui.drop_user(uid)
+        await lifecycle.disconnect(uid)
         await history.delete_all(uid)
         if not await images.settle_user(uid):
             log.warning("пользователь %d: задания картинок не кончились — карту освободит срок аренды", uid)

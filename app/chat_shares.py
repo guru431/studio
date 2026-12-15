@@ -597,8 +597,8 @@ def _shareable_row(kind, uid, item_id):
     if kind == "speech_chats":
         for entry in row:
             mcp_sections.require_media_share(entry)
-    if kind in GALLERY_FEEDS and "mcp_server_id" in row.keys() and state.DB.execute(
-        "SELECT 1 FROM mcp_servers WHERE id = ? AND protected = 1", (row["mcp_server_id"],)
+    if kind in GALLERY_FEEDS and "mcp_server_id" in row.keys() and not state.DB.execute(
+        "SELECT 1 FROM mcp_servers WHERE id = ? AND protected = 0", (row["mcp_server_id"],)
     ).fetchone():
         raise _refuse(409, "protected", "Файл защищённого источника нельзя открыть по ссылке")
     return row
@@ -718,7 +718,7 @@ _ALIVE = {**{t: (f"s.item_id IN (SELECT id FROM {t} WHERE deleted IS NULL AND us
              for t in ("transcripts", "scans", "translations", "speeches")},
           **{t: (f"(s.item_id IN (SELECT id FROM {t} WHERE deleted IS NULL AND user_id = s.user_id)"
                  f" OR EXISTS (SELECT 1 FROM ({feed}) v WHERE v.user_id = s.user_id AND v.media_id = s.item_id"
-                 " AND NOT EXISTS (SELECT 1 FROM mcp_servers p WHERE p.id = v.server_id AND p.protected = 1)))")
+                 " AND EXISTS (SELECT 1 FROM mcp_servers p WHERE p.id = v.server_id AND p.protected = 0)))")
              for t, feed in GALLERY_FEEDS.items()},
           "speech_chats": ("s.item_id IN (SELECT chat_id FROM speeches WHERE deleted IS NULL AND user_id = s.user_id)"
                            " AND NOT EXISTS (SELECT 1 FROM speeches WHERE chat_id = s.item_id AND user_id = s.user_id"

@@ -179,8 +179,34 @@ def healthy(policy, domain, authority, chain):
     return False
 
 
+def clear():
+    config = ROOT / "site.conf"
+    previous = config.read_bytes() if config.exists() else None
+    tested = False
+    try:
+        config.unlink(missing_ok=True)
+        command("/usr/sbin/apache2ctl", "-t")
+        tested = True
+        command("/usr/bin/systemctl", "reload", "apache2.service")
+        PUBLISHED.unlink(missing_ok=True)
+    except (OSError, subprocess.SubprocessError):
+        if previous is not None:
+            atomic_write(config, previous)
+        if tested:
+            command("/usr/bin/systemctl", "reload", "apache2.service")
+        raise Rejected("apply") from None
+    for slot in ("slot-a", "slot-b"):
+        for name in ("key.pem", "fullchain.pem"):
+            (ROOT / slot / name).unlink(missing_ok=True)
+
+
 def activate(payload, policy):
+    if payload == {"action": "clear"}:
+        return clear()
     domain = domain_name(payload.get("domain"))
+    suffixes = policy.get("allowed_suffixes")
+    if suffixes is not None and not any(domain == s or domain.endswith("." + s) for s in suffixes):
+        raise Rejected("domain")
     if domain in policy["existing_hosts"]:
         raise Rejected("domain")
     chain, key, expires = certificate_bundle(payload, domain, datetime.now(timezone.utc))

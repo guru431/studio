@@ -29,7 +29,6 @@ from webauthn.helpers.structs import (AttestationConveyancePreference, Authentic
                                       UserVerificationRequirement)
 
 import auth
-import bridge
 import clock
 import lock_policy
 import security
@@ -138,7 +137,8 @@ def _journal(request: Request, kind: str, detail: str | None = None) -> None:
 def _forget_code(request: Request) -> None:
     policy = lock_policy.session(request.state.digest)
     if policy and lock_policy.protected(policy, "code"):
-        bridge.forget(request.state.user.id, request.state.digest, close_computers=False)
+        import lifecycle
+        lifecycle.lock_screen(request.state.user.id, request.state.digest)
 
 
 def _rp(request: Request) -> tuple[str, str]:

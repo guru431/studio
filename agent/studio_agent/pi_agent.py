@@ -401,14 +401,14 @@ class PiRunner(acp.AcpRunner):
             raise Refused("outside")
         return directory
 
-    async def _connect(self, project, *, access=None):
+    async def _connect(self, project, *, access=acp.INSPECT):
         command = await asyncio.to_thread(self.find_acp)
         if not command:
             self.unavailable = "Установите Pi Coding Agent на этом компьютере"
             raise Refused("unsupported", self.unavailable)
         self.unavailable = None
         directory = await asyncio.to_thread(self._directory, project)
-        if access == "read-only":
+        if access is acp.INSPECT or access == "read-only":
             rpc = self.rpc_factory([*command, "--no-approve", "--no-extensions", "--no-mcp",
                                     "--tools", "read,grep,find,ls"], project, directory)
             await rpc.connect()

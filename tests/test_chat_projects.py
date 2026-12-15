@@ -669,3 +669,6 @@ def test_broken_document_is_not_a_complete_empty_index(studio):
     on_http(studio, finish)
     result = studio.c.post(url + "/search", json={"query": "hello"}).json()
     assert not result["complete"] and result["index"]["failed"] == 1
+    on_http(studio, lambda _: chat_project_files.stop_indexer())
+    assert studio.c.post(url + "/search", json={"query": "other"}).json()["index"]["failed"] == 1
+    assert chat_project_files.INDEXER is None

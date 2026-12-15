@@ -84,6 +84,8 @@ minor для возможностей, major для несовместимых �
   Поиск обращается к Exa или DDGS, получение страниц — к публичным HTTP(S)-адресам после проверки IP, YouTube —
   через yt-dlp. Web Push использует `push.HOSTS`. Отдельные адреса настраивает администратор для SMTP и LDAP,
   а также для брокера «Медиа» и фоновых медиа-сервисов — [выкладка Docker](docs/architecture/deploy-docker.md).
+  Справочные инструменты обращаются к `api.mts.ru`, `xmlcalendar.ru`, `www.cbr.ru`, `archive.org`, `gutendex.com`
+  и `www.gutenberg.org`. Проверка обновлений «Медиа» читает `api.github.com` и `ffmpeg.org`.
   Выгрузка «Медиа» на Яндекс Диск обращается к фиксированному `https://webdav.yandex.ru` — [Медиа](docs/architecture/media.md).
   Подключение через Cleaner (`cleaner_route.routes`: переключатель «Через Cleaner» или принудительный режим) — не
   исключение: сервер ходит только к Cleaner (его адрес — в списке), а данные доходят до провайдера, которого в списке
@@ -141,7 +143,7 @@ minor для возможностей, major для несовместимых �
 
 | Область | Модули | Подробно |
 |---|---|---|
-| Ядро | `main` (lifespan: `db.migrate`, `chat_shares.seal`, `sections.adopt`, `search.compose_once`, фоновые задачи), `db`, `config` (`config.REQUIRED`), `state`, `clock` (часы — `clock.NOW`, паузы — `clock.SLEEP`), `operations` (барьер создания истории), `security` (Fernet `STUDIO_DATA_KEY`), `static_assets`, `release` (версия Studio), `i18n_words` (слова сервера по-английски для выгрузок, как `StudioI18n.message`), `manage` (`create-admin`, `backup`, `verify-backup`) | [shell](docs/architecture/shell.md) |
+| Ядро | `chat_stream` (ход и SSE), `chat_summary` (контекст и пересказ), `chat_mcp_turn` (ход MCP), `lifecycle` (остановка фоновых задач), `async_file` (файлы при отмене), `document_worker` (лимиты обработки документов), `main` (lifespan: `db.migrate`, `chat_shares.seal`, `sections.adopt`, `search.compose_once`, фоновые задачи), `db`, `config` (`config.REQUIRED`), `state`, `clock` (часы — `clock.NOW`, паузы — `clock.SLEEP`), `operations` (барьер создания истории), `security` (Fernet `STUDIO_DATA_KEY`), `static_assets`, `release` (версия Studio), `i18n_words` (слова сервера по-английски для выгрузок, как `StudioI18n.message`), `manage` (`create-admin`, `backup`, `verify-backup`) | [shell](docs/architecture/shell.md) |
 | Проекты | `chat_projects` (проекты, настройки и память), `chat_project_files` (хранилище проекта и ZIP) | [chat](docs/architecture/chat.md#проекты) |
 | Вход и защита | `auth`, `ldap_auth` (Active Directory), `totp` (приложение-аутентификатор и резервные коды), `account_profile`, `screenlock`, `lock_policy`, `account`, `session_devices`, `security_log`, `admin`, `cleaner_oidc` (вход в Cleaner) | [security-lock](docs/architecture/security-lock.md), [ldap](docs/architecture/ldap.md), [Cleaner](docs/cleaner-integration.md#вход-в-cleaner-через-studio) |
 | Почта учётки | `email_accounts`, `account_mail`: обязательный email, приглашения, восстановление, коды входа | [email-accounts](docs/architecture/email-accounts.md) |
@@ -310,6 +312,7 @@ ffmpeg и yt-dlp внутри образа. `web` работает от uid/gid 
 | 108 | Несколько аккаунтов Яндекс Диска на учётку Studio. Старое подключение переносится в `yandex_disk_connections`. | Прежний код читает прежнюю таблицу, которая после переноса пуста. | Перенесённые аккаунты снова доступны после обновления. Подключение, введённое во время отката, добавляется в новом интерфейсе вручную. |
 | 109 | Столбец `media_download_proxy_enc` в таблице `users` для личного прокси. Общий прокси хранится в таблице `settings`. | Прежний код использует только прокси задания или сервера из окружения. | Сохранённые в базе прокси снова доступны после обновления. |
 | 110 | Корзина файлов проекта в отдельной таблице `project_file_trash`. | Прежний код не видит удалённые файлы и не учитывает ссылки корзины при уборке. | До отката восстановить нужные файлы и сохранить резервную копию базы и хранилища. |
+| 111 | Ошибки индексирования файлов проекта в `project_index_failures`. | Прежний код повторит попытки чтения. | Не нужен |
 
 Новый код строки незнакомых разделов не видит (`connections._from_row`, `search.KNOWN`) — откат со следующего нового
 раздела не даст 422 правки подключения и 500 поиска.

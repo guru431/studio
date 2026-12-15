@@ -1,3 +1,4 @@
+import { isSectionLocked, onSectionClear } from './section-clear.js';
 import { locale, message, tr } from './i18n.js';
 import { opencodeView } from './code-opencode.js';
 import { deepseekView } from './code-deepseek.js';
@@ -126,7 +127,7 @@ function announceDraft(key, had) {
 const agentDrafts = draftStore(AGENT_DRAFTS);
 const drafts = new class extends Drafts {
   set(key, value) {
-    if (document.documentElement.classList.contains('shrouded')) return this;
+    if (isSectionLocked('code')) return this;
     const receipt = sendIds.get(key);
     agentDrafts.save(key, value, receipt?.value === value.trim() && !receipt.images.length ? receipt.id : null);
     return super.set(key, value);
@@ -152,17 +153,16 @@ document.addEventListener('studio-before-auto-refresh', event => {
 /** Квитанции отправки (`${aid}/${chat}` → { id, value, images }): исход не известен (обрыв связи) — тот же текст и
  * те же картинки уходят с тем же `request_id`, и сервер второй раз ход не начнёт; правка — новый id. */
 const sendIds = new Map();
-// блокировка экрана стирает черновики, как у полей разделов (drafts.js); поле на экране остаётся как есть.
-// Квитанции `sendIds` остаются: без них повтор после обрыва связи начал бы ход второй раз.
+// Блокировка очищает текст, вложения и квитанции отправки.
 function clearDrafts() {
   for (const key of [...drafts.keys()]) drafts.delete(key);
   for (const key of [...imageDrafts.keys()]) imageDrafts.delete(key);
   draftTitles.clear();
+  pendingInputs.clear();
+  queuedInputs.clear();
+  sendIds.clear();
 }
-document.addEventListener('studio-locked', clearDrafts);
-document.addEventListener('studio-sections-locked', ({ detail }) => {
-  if (detail.sections.includes('code')) clearDrafts();
-});
+onSectionClear('code', clearDrafts);
 const queuedInputs = new Map(); // принятые OpenCode уточнения до передачи в CLI
 
 function attachmentBody(items) {
@@ -705,7 +705,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   }
 
   function keepImages() {
-    if (images.length) {
+    if (images.length && !isSectionLocked('code')) {
       imageDrafts.set(draftKey, images);
       if (title) draftTitles.set(draftKey, title);
     }
@@ -2194,7 +2194,22 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         ...(requestId ? { request_id: requestId } : {}),
         ...attachmentBody(sentImages) }, { signal: own.signal });
     } catch (err) {
-      if (!alive || own.signal.aborted) return;
+      if (own.signal.aborted) return;
+      if (!alive) {
+        const pending = pendingInputs.get(draftKey);
+        if (!pending || pending.mine !== mine) return;
+        pending.mine = null;
+        if (posted && requestId && unknownOutcome(err)) return;
+        pendingInputs.delete(draftKey);
+        if (sendIds.get(draftKey)?.id === requestId) sendIds.delete(draftKey);
+        if (!pending.quick && !isSectionLocked('code')) {
+          const next = drafts.get(draftKey);
+          drafts.set(draftKey, next && next !== typed ? [typed, next].filter(Boolean).join('\n\n') : typed);
+          const retained = [...new Set([...sentImages, ...(imageDrafts.get(draftKey) || [])])];
+          if (retained.length) imageDrafts.set(draftKey, retained);
+        }
+        return;
+      }
       if (controller === own) controller = null;
       // ответа нет, а ход мост, может быть, уже принял: не возвращать ввод вслепую — сверить с историей
       if (posted && requestId && unknownOutcome(err)) {

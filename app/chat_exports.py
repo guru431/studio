@@ -6,6 +6,7 @@ The chat archive (`POST /api/chats/{chat_id}/archive` → token, `GET /api/chats
 protected MCP source was used (`chats.protected_used`) is never exported: Markdown, PDF, selection and archive — 409
 `protected` (`chat.unprotected`). The log gets ids and numbers only, never file names or paths."""
 import asyncio
+import async_file
 import contextlib
 import html
 from html.parser import HTMLParser
@@ -20,6 +21,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import signal
+import threading
+from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Literal
 import weakref
@@ -41,6 +45,7 @@ import mcp_client
 import mcp_sections
 import mcp_sources
 import media
+import lock_policy
 import state
 import takeout
 
@@ -287,6 +292,27 @@ def _remove(root: Path) -> None:
     shutil.rmtree(root, ignore_errors=True)
 
 
+_CANCEL_PDF = ContextVar("cancel_pdf", default=None)
+
+
+def _run_converter(argv, *, timeout, **options):
+    cancel = _CANCEL_PDF.get()
+    with subprocess.Popen(argv, start_new_session=os.name == "posix", **options) as process:
+        deadline = time.monotonic() + timeout
+        while process.poll() is None:
+            left = deadline - time.monotonic()
+            if left <= 0 or cancel and cancel.is_set():
+                with contextlib.suppress(ProcessLookupError):
+                    if os.name == "posix":
+                        os.killpg(process.pid, signal.SIGKILL)
+                    else:
+                        process.kill()
+                raise subprocess.TimeoutExpired(argv, timeout)
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=min(0.25, left))
+        return subprocess.CompletedProcess(argv, process.returncode)
+
+
 def render_pdf(text: str, *, selection: bool = False) -> bytes:
     """`text` — the owner's selected HTML fragment (`selection`) or the whole chat already built by `pdf_html`."""
     tool = converter()
@@ -297,9 +323,8 @@ def render_pdf(text: str, *, selection: bool = False) -> bytes:
     try:
         source, target = root / "chat.md", root / "chat.pdf"
         document = _html_block(selection_html(text)) if selection else text
-        env = os.environ.copy()
-        env.pop("STUDIO_DATA_KEY", None)
-        env.pop("STUDIO_PDF_SOCKET_DIR", None)
+        env = {key: os.environ[key] for key in ("PATH", "LANG", "SYSTEMROOT", "LOCALAPPDATA", "MD2PDF_BROWSER")
+               if key in os.environ}
         env["MD2PDF_TIMEOUT"] = str(PDF_SECONDS)
         # Temporary HTML and the private browser profile stay in this local work directory.
         env["TMPDIR"] = env["TMP"] = env["TEMP"] = str(root)
@@ -321,7 +346,7 @@ def render_pdf(text: str, *, selection: bool = False) -> bytes:
             _printable(document)
             source.write_text(document, encoding="utf-8")
             source.chmod(0o600)
-            result = subprocess.run([sys.executable, str(tool), str(source), str(target)],
+            result = _run_converter([sys.executable, str(tool), str(source), str(target)],
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     env=env, timeout=PDF_SECONDS + 30)
             if result.returncode or not target.is_file() or not 1024 <= target.stat().st_size <= PDF_MAX_BYTES:
@@ -360,11 +385,16 @@ async def pdf_slot(uid: int):
 
 
 async def render_pdf_async(text: str, *, selection: bool = False) -> bytes:
-    task = asyncio.create_task(asyncio.to_thread(render_pdf, text, **({"selection": True} if selection else {})))
+    cancel = threading.Event()
+    token = _CANCEL_PDF.set(cancel)
+    try:
+        task = asyncio.create_task(asyncio.to_thread(render_pdf, text, **({"selection": True} if selection else {})))
+    finally:
+        _CANCEL_PDF.reset(token)
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
-        # The thread owns its temporary directory; let its bounded child finish cleanup.
+        cancel.set()
         try:
             await asyncio.shield(task)
         finally:
@@ -550,24 +580,24 @@ async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: li
     used, missing, total = set(), [], len(text) + sum(item[2] or 0 for item in local)
 
     def live() -> bool:        # the session closed or a protected source was used meanwhile — stop (the ZIP stays cut)
-        return state.DB.execute("SELECT 1 FROM sessions WHERE digest = ? AND user_id = ? AND NOT EXISTS"
-                                " (SELECT 1 FROM chats WHERE id = ? AND protected_used = 1)",
-                                (digest, uid, chat_id)).fetchone() is not None
+        return lock_policy.stream_live(digest, uid, {"chat"}, chat_id=chat_id)
 
     async def put(name: str, created: float, f, crc: int, size: int):
-        with f:
+        try:
             if not live():
                 return
             yield out.entry("files/" + _unique(name, used), created, crc, size)
             left = size
             while left > 0 and live():
-                block = await asyncio.to_thread(f.read, min(takeout.CHUNK, left))
+                block = await async_file.file_io(f.read, min(takeout.CHUNK, left))
                 if not live():
                     return
                 if not block:
                     raise OSError("file got shorter")
                 left -= len(block)
                 yield block
+        finally:
+            await async_file.file_io(f.close)
 
     try:
         if not live():
@@ -584,7 +614,8 @@ async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: li
             if not live():
                 return
             try:
-                f, crc, size, _ = await asyncio.to_thread(media.open_summed, state.CFG.media_dir / rel, takeout.CHUNK)
+                f, crc, size, _ = await async_file.file_io(media.open_summed, state.CFG.media_dir / rel, takeout.CHUNK,
+                                                         dispose=async_file.discard_summed)
             except FileNotFoundError:
                 await asyncio.to_thread(state.CFG.media_dir.stat)     # the share is gone — break off, not "missing"
                 missing.append(plain)

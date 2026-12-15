@@ -968,6 +968,10 @@ async function subscribePush() {
   const registration = await ready();
   const { key } = await api('GET', '/api/me/push');
   const options = { userVisibleOnly: true, applicationServerKey: keyBytes(key) };
+  if ('caches' in window) {
+    await caches.open('studio-push').then(cache => cache.put('/vapid', new Response(options.applicationServerKey)))
+      .catch(() => {});
+  }
   let sub;
   try {
     sub = await registration.pushManager.subscribe(options);

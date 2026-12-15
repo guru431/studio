@@ -23,7 +23,8 @@ import { api } from './api.js';
 import { shareMenu } from './chat-share.js';
 import { chatTitle } from './chat-title.js';
 import { findView } from './code-find.js';
-import { draftStore, draftsLocked, OWUI_DRAFTS, owuiDraftKey } from './dialog-drafts.js';
+import { isSectionLocked } from './section-clear.js';
+import { draftStore, OWUI_DRAFTS, owuiDraftKey } from './dialog-drafts.js';
 import { fileDrop } from './chat-drop.js';
 import { enterSends, fieldBox } from './field.js';
 import { icon, iconButton } from './icons.js';
@@ -93,7 +94,7 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
     maxlength: '200000' });
   if (!readOnly) input.value = drafts.saved()[draftKey()]?.text || '';
   input.addEventListener('input', () => {
-    if (!draftsLocked && !readOnly) drafts.save(draftKey(), input.value.trim() ? input.value : '');
+    if (!isSectionLocked('owui') && !readOnly) drafts.save(draftKey(), input.value.trim() ? input.value : '');
   });
   const file = el('input', { type: 'file', id: 'owui-attach', class: 'sr', multiple: true });
   const clip = el('label', { class: 'icon-btn attach', title: tr("Прикрепить файл") }, icon('clip'),

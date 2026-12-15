@@ -47,6 +47,7 @@ import clock
 import connections
 import db
 import forms
+import protected_policy
 import media
 import mcp_sections
 import model_options
@@ -417,6 +418,7 @@ async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: 
     задание по этому seed (`_resume`), а не оставляет ролик на карте без учёта. Seed пользователя ничего не
     доказывает (п. 1 шапки) — строка, как прежде, только после ответа."""
     _profile(conn, body)
+    protected_policy.require_media(uid, protected_policy.api_model_trusted(conn), source_id)
     chosen = body.seed is None                   # seed выбрала студия — по нему можно найти своё задание
     seed = secrets.randbelow(2**32) if chosen else body.seed
     model = body.model

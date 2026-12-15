@@ -696,7 +696,7 @@ function transferView(rows) {
 
 function tabPanel(kind, signal, library) {
   const download = kind === 'download';
-  const request = (method, part, body, options = {}) => api(method, BASE + part, body, { unlock: false, signal, ...options });
+  const request = (method, part, body, options = {}) => api(method, BASE + part, body, { signal, ...options });
   const form = el('form', { class: 'media-card' }, el('h2', { class: 'media-card-title' },
     icon(download ? 'save' : 'pencil'), download ? tr("Новая загрузка") : tr("Обработка файлов")));
   const fields = download ? downloadForm(form, request) : editForm(form,
@@ -1062,17 +1062,30 @@ function tabPanel(kind, signal, library) {
       note.textContent = words(error);
     }
   }
+  let pausedForLock = false;
+  function pausePolling() {
+    pausedForLock = true;
+    clearTimeout(poll);
+    clearTimeout(queueTimer);
+  }
+  document.addEventListener('studio-unlocked', () => {
+    if (!pausedForLock) return;
+    pausedForLock = false;
+    void history().catch(failure);
+    void refresh();
+  }, { signal });
   async function refresh() {
     if (!selected || signal.aborted) return;
     clearTimeout(poll);
     const mine = ++revision;
     try {
-      const job = await request('GET', `/jobs/${selected}`);
+      const job = await request('GET', `/jobs/${selected}`, undefined, { unlock: false });
       if (mine !== revision || signal.aborted) return;
       paint(job);
       if (ACTIVE.has(job.state)) poll = setTimeout(refresh, 1000);
     } catch (error) {
       if (mine !== revision || signal.aborted) return;
+      if (error.status === 423) return pausePolling();
       failure(error);
       if (error.status !== 404) poll = setTimeout(refresh, 4000);
     }
@@ -1080,7 +1093,12 @@ function tabPanel(kind, signal, library) {
   async function history() {
     const mine = ++historyVersion;
     clearTimeout(queueTimer);
-    const { items } = await request('GET', '/jobs');
+    const result = await request('GET', '/jobs', undefined, { unlock: false }).catch(error => {
+      if (error.status === 423) return pausePolling();
+      throw error;
+    });
+    if (!result) return;
+    const { items } = result;
     if (signal.aborted || mine !== historyVersion) return;
     const jobs = items.filter((item) => item.kind === kind || item.kind === `doctor-${kind}`);
     const active = jobs.filter(item => ACTIVE.has(item.state)).reverse();

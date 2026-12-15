@@ -7,6 +7,7 @@
  * «Продолжить очередь» повторит его тем же `request_id` (принятое сервер не задвоит, а вернёт `replayed`), поздняя
  * квитанция «принято» уберёт его (`done`), «не принято» — хозяин зовёт `unsure(id)`; прочее — пауза до «Продолжить
  * очередь». При закрытии страницы сообщения сохраняются со своими `request_id` отдельно от черновика. */
+import { isSectionLocked } from './section-clear.js';
 import { CHAT_QUEUE, draftStore } from './dialog-drafts.js';
 import { tr } from './i18n.js';
 import { queueView } from './code-queue.js';
@@ -14,14 +15,7 @@ import { queueView } from './code-queue.js';
 export const QUEUE_MAX = 5;
 const queues = new Map();        // id диалога → { items: [{ id, text, version, sending, uncertain }], paused }
 let current = null;              // вид на экране: { paint() }
-/* Блокировка стирает черновики (dialog-drafts.js): до отпирания (с <html> снят `shrouded`, lock.js) очередь в
- * хранилище не пишется — она остаётся в памяти и уходит после отпирания, а закрытие запертой страницы её не сохраняет,
- * как и текст поля на экране. */
-let locked = false;
-document.addEventListener('studio-locked', () => { locked = true; });
-new MutationObserver(() => {
-  if (!document.documentElement.classList.contains('shrouded')) locked = false;
-}).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+document.addEventListener('studio-signed-out', () => queues.clear());
 
 // автоматическая перезагрузка (refresh.js) не обрывает очередь: пока в ней есть сообщения — вето, как у drafts.js
 document.addEventListener('studio-before-auto-refresh', (event) => {
@@ -43,7 +37,7 @@ function forget(id) {
 
 const stored = draftStore(CHAT_QUEUE);
 window.addEventListener('pagehide', (event) => {
-  if (event.persisted || locked) return;
+  if (event.persisted || isSectionLocked('chat')) return;
   for (const [id, entry] of queues) {
     const items = entry.items.map(({ id, text, version, uncertain, attempted }) =>
       ({ id, text, version, uncertain: uncertain || !!attempted }));

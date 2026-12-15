@@ -71,7 +71,7 @@ if [ "$CREATE_ADMIN" = 1 ]; then
     done
 fi
 if [ "$RUNTIME" = docker ]; then
-    [ -n "${STUDIO_BACKEND_URL:-}" ] || die 'Docker requires STUDIO_BACKEND_URL'
+    [ "${STUDIO_LOCAL_SOCKET:-0}" = 1 ] || [ -n "${STUDIO_BACKEND_URL:-}" ] || die 'Docker requires STUDIO_BACKEND_URL'
     [ -n "${STUDIO_PROXY_SSH:-}" ] || die 'Docker requires STUDIO_PROXY_SSH'
     [ -n "${STUDIO_PROXY_VHOST:-}" ] || die 'Docker requires STUDIO_PROXY_VHOST'
 fi
@@ -194,6 +194,8 @@ if [ "$RUNTIME" = docker ]; then
         | "${PROXY_SSH[@]}" "sudo bash /etc/studio/install-proxy.sh $STUDIO_PROXY_VHOST"
     if [ "${STUDIO_MANAGED_HTTPS:-0}" = 1 ]; then
         "${PROXY_SSH[@]}" "sudo bash $R/current/deploy/managed-https/install.sh"
+    elif [ "$STUDIO_PROXY_SSH" = "$HOST" ] && [ "${STUDIO_PROXY_SSH_PORT:-$PORT}" = "$PORT" ]; then
+        "${PROXY_SSH[@]}" 'if systemctl cat studio-https.socket >/dev/null 2>&1; then sudo systemctl disable --now studio-https.socket; fi'
     fi
 fi
 

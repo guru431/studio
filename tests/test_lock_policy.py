@@ -555,6 +555,14 @@ def test_every_api_route_is_classified_for_partial_protection(studio):
             request = SimpleNamespace(url=SimpleNamespace(path=concrete), method=method)
             expected = {"closed": True, "open": False, "media-file": False, "path": True,
                         "media-to-chat": selected in {"media", "chat"}}.get(kind, kind == selected)
+            if path.startswith("/api/mcp/servers/") and "/jobs" in path:
+                expected = True
+            if path.startswith("/api/translate/scans/") and selected == "ocr":
+                expected = True
+            if path.startswith("/api/media-workbench/") and path.endswith("/transcribe") and selected == "transcribe":
+                expected = True
+            if path.startswith(("/api/transcripts/", "/api/ocr/")) and path.endswith("/attachments") and selected == "chat":
+                expected = True
             assert lock_policy.blocks(request, uid, digest) is expected, (selected, method, path)
 
 
@@ -629,3 +637,11 @@ def test_invalid_computer_timer_is_rejected(studio, value):
     owner(studio)
     assert studio.c.patch("/api/me", json={"computer_pin_timeout": value}).status_code == 422
     assert studio.c.get("/api/me").json()["computer_pin_timeout"] == 10800
+
+
+def test_partial_lock_closes_mcp_job_files_and_unclassified_paths(studio):
+    owner(studio)
+    enable(studio, ["photo"])
+    expire(studio)
+    for path in ("/api/mcp-tools/jobs/files/unknown", "/api/unknown"):
+        assert studio.c.get(path).status_code == 423

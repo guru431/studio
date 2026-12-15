@@ -2,10 +2,11 @@
 import asyncio
 import json
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field
 
 import auth
 import security
@@ -25,6 +26,11 @@ MESSAGES = {
     "busy": "HTTPS уже настраивается. Повторите через несколько секунд.",
     "unavailable": "Служба настройки HTTPS недоступна. Проверьте текущий адрес через несколько секунд.",
 }
+
+
+class Clear(BaseModel, extra="forbid"):
+    action: Literal["clear"]
+    password: str = Field(max_length=security.PASSWORD_MAX)
 
 
 class Upload(BaseModel):
@@ -81,8 +87,9 @@ async def apply(request: Request):
         raise HTTPException(413)
     admin = auth.require_admin(request)
     try:
-        body = Upload.model_validate_json(raw)
-    except ValidationError:
+        value = json.loads(raw)
+        body = (Clear if isinstance(value, dict) and "action" in value else Upload).model_validate(value)
+    except (ValueError, UnicodeError):
         raise HTTPException(422, {"code": "https", "message": MESSAGES["certificate"]}) from None
     await auth.confirm_password(admin.id, body.password, "настройка HTTPS", digest=request.state.digest)
     auth.recheck(request)

@@ -25,6 +25,8 @@ from fastapi import APIRouter, Request
 import bridge
 import card
 import chat
+import chat_pending
+import project_access
 import clock
 import lock_policy
 import images
@@ -357,5 +359,32 @@ async def list_jobs(request: Request, since: "float | None" = None, visible: "bo
     subscribed = state.DB.execute("SELECT 1 FROM push_subs WHERE digest = ? UNION ALL"
                                   " SELECT 1 FROM ntfy_devices WHERE user_id = ? AND digest = ? AND enabled = 1",
                                   (request.state.digest, uid, request.state.digest)).fetchone()
-    return {"now": now, "window_start": window_start, "running": running,
+    return {"now": now, "window_start": window_start, "running": running, "waiting": _waiting(uid, hidden, now),
             "finished": finished[:FINISHED_MAX], "push": subscribed is not None}
+
+
+def _waiting(uid, hidden, now):
+    found = []
+
+    def add(section, href, title, started):
+        found.append({"id": href, "section": section, "href": href, "title": title, "started": started})
+
+    if "chat" not in hidden:
+        for cid, title, started in state.DB.execute(
+                "SELECT c.id,c.title,min(p.created) FROM chat_pending p JOIN chats c ON c.id=p.chat_id"
+                " JOIN messages m ON m.id=p.message_id WHERE c.user_id=? AND c.deleted IS NULL"
+                " AND p.resolved IS NULL AND p.created>=? AND NOT m.unchosen GROUP BY c.id",
+                (uid, now - chat_pending.PENDING_TTL_SEC)):
+            add("chat", f"chat/{cid}", title or "", started)
+    if "code" not in hidden:
+        for (aid, cid), card in bridge.CARDS.items():
+            link, pid = bridge.LINKS.get(aid), card["project"]
+            if link and (link.user_id == uid or project_access.role(uid, aid, pid) == "editor"):
+                add("code", f"code/{aid}/{pid}/{cid}", link.name, card["at"])
+    for key, (owner, started) in list(owui_link.WAITING.items()):
+        aid, cid = key
+        if now - started > chat_pending.PENDING_TTL_SEC:
+            del owui_link.WAITING[key]
+        elif owner == uid and "owui" not in hidden:
+            add("owui", f"owui/{aid}/{cid}", "Open WebUI", started)
+    return sorted(found, key=lambda item: item["started"])

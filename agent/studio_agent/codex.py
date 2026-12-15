@@ -805,6 +805,7 @@ class CodexRunner(Runner):
             saved_model, saved_effort = await asyncio.to_thread(self.choices.get, t.chat)
             saved = await asyncio.to_thread(self.choices.details, t.chat)
             t.access = t.access or saved.get("access")
+            t.policy.check(t.access, None)
             t.context = saved.get("context")
             model = model or saved_model
             rpc = self.rpc_factory(path, t.project)

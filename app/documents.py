@@ -179,13 +179,28 @@ def _pdf(data: bytes) -> str:
     return text
 
 
+def zip_read_limited(archive, member, limit):
+    info = archive.getinfo(member) if isinstance(member, str) else member
+    if info.file_size > limit or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise DocumentError(BROKEN)
+    result = io.BytesIO()
+    with archive.open(info) as source:
+        while chunk := source.read(min(65536, limit - result.tell() + 1)):
+            if result.tell() + len(chunk) > limit:
+                raise DocumentError(BROKEN)
+            result.write(chunk)
+    if result.tell() != info.file_size:
+        raise DocumentError(BROKEN)
+    return result.getvalue()
+
+
 def _docx(data: bytes) -> str:
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             info = z.getinfo("word/document.xml")
             if info.file_size > XML_MAX:
                 raise DocumentError(BROKEN)
-            root = ElementTree.fromstring(z.read(info))
+            root = ElementTree.fromstring(zip_read_limited(z, info, XML_MAX))
     except (zipfile.BadZipFile, KeyError, ElementTree.ParseError, OSError, ValueError, EOFError) as e:
         if isinstance(e, DocumentError):
             raise
@@ -231,6 +246,10 @@ def extract(name: str, data: bytes) -> str:
     suffix = PurePosixPath(name.lower()).suffix
     if suffix not in SUFFIXES:
         raise DocumentError(UNSUPPORTED)
+    if suffix in (".pdf", ".docx", ".xlsx", ".pptx", ".epub", ".fb2", ".eml", ".msg"):
+        import document_worker
+        if document_worker.enabled():
+            return document_worker.run("text", [(name, data)])
     if suffix in (".xlsx", ".pptx", ".epub", ".fb2", ".eml", ".msg"):
         import office_tools
         try:

@@ -101,13 +101,14 @@ class AntigravityRunner(acp.AcpRunner):
                 features.append(feature)
         return features
 
-    async def _connect(self, project, *, access=None):
+    async def _connect(self, project, *, access=acp.INSPECT):
         path = await asyncio.to_thread(self.find_acp)
         if path is None:
             self.unavailable = "Установите Antigravity CLI (agy) на этом компьютере"
             raise Refused("unsupported", self.unavailable)
         self.unavailable = None
-        config = await asyncio.to_thread(mcp.load, store.home(), project, self.ENGINE)
+        config = ({"mcpServers": {}} if access is acp.INSPECT else
+                  await asyncio.to_thread(mcp.load, store.home(), project, self.ENGINE))
         options = ["--dangerously-skip-permissions"] if access == "danger-full-access" else []
         if any("url" in server and not server.get("disabled") for server in config["mcpServers"].values()):
             options.append("--process-per-session")

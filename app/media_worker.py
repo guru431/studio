@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 import media_spool as spool
 import media_library as library
 import media_progress
+import audio
 import audio_worker
 import office_preview
 from media_broker import exchange
@@ -549,6 +550,12 @@ class Job:
 
 def reap(root, *, startup=False):
     now = time.time()
+    for folder in (root / audio_worker.DIRECTORY).glob("job-*"):
+        try:
+            if now - folder.stat().st_mtime > audio.TIMEOUT_SEC + 60:
+                shutil.rmtree(folder, ignore_errors=True)
+        except FileNotFoundError:
+            pass
     snapshots = {}
     jobs = spool.jobs(root)
     if startup:

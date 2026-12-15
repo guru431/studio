@@ -36,6 +36,8 @@ class OpenCodeRunner(AcpRunner):
         return rpc
 
     async def _mcp(self, rpc, project):
+        if getattr(rpc, "studio_policy", None) is None:
+            return []
         return await asyncio.to_thread(lambda: mcp.opencode(mcp.load(store.home(), project, "opencode"), rpc.info))
 
     async def _discard(self, rpc, target):
@@ -52,9 +54,12 @@ class OpenCodeRunner(AcpRunner):
             raise Refused('invalid')
         return directories
 
-    async def _open(self, rpc, project, target, directories=None):
+    async def _open(self, rpc, project, target, directories=None, *, shared=False):
+        shared = shared or getattr(getattr(rpc, "studio_policy", None), "shared", False)
         try:
-            if directories is None:
+            if directories is None or shared:
+                if shared:
+                    directories = None
                 cursor, seen = None, set()
                 for _ in range(100):
                     page = await rpc.request('session/list', {'cwd': str(project), **({'cursor': cursor} if cursor else {})})
@@ -69,6 +74,8 @@ class OpenCodeRunner(AcpRunner):
                     seen.add(cursor)
                 else:
                     raise Refused('too_large')
+            if shared and directories != []:
+                raise Refused("closed")
             data = await rpc.request("session/load", {"sessionId": target, "cwd": str(project), "mcpServers": await self._mcp(rpc, project),
                 **({'additionalDirectories': directories} if directories is not None else {})})
             return {**data, '_studio_directories': directories}
@@ -111,7 +118,7 @@ class OpenCodeRunner(AcpRunner):
                                 for row in t.opencode_children.values()]
         self._send(t, {'k': 'progress', **t.progress})
 
-    async def fork_chat(self, project, chat, message_id=None):
+    async def fork_chat(self, project, chat, message_id=None, *, shared=False):
         target = await asyncio.to_thread(self.aliases.target, project, chat)
         if target is None:
             raise Refused('not_found')
@@ -121,7 +128,7 @@ class OpenCodeRunner(AcpRunner):
 
             rpc = await self._connect(project)
             try:
-                await self._open(rpc, project, target)
+                await self._open(rpc, project, target, shared=shared)
                 items = await asyncio.to_thread(normalize, self._updates(rpc, target))
             finally:
                 await rpc.disconnect()
@@ -133,7 +140,7 @@ class OpenCodeRunner(AcpRunner):
         else:
             rpc = await self._connect(project)
             try:
-                loaded = await self._open(rpc, project, target)
+                loaded = await self._open(rpc, project, target, shared=shared)
                 directories = loaded.get('_studio_directories')
                 data = await rpc.request('session/fork', {'sessionId': target, 'cwd': str(project), 'mcpServers': await self._mcp(rpc, project),
                     **({'additionalDirectories': directories} if directories is not None else {})})

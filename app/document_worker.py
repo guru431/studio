@@ -1,0 +1,78 @@
+"""One Linux process per document operation. Metadata and raw files travel over pipes only."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+
+SLOTS = threading.BoundedSemaphore(2)
+
+
+def enabled():
+    return sys.platform == "linux" and os.environ.get("STUDIO_DOCUMENT_CHILD") != "1"
+
+
+def run(kind, files, *args):
+    import documents
+    from starlette.responses import Response
+
+    meta = [kind, args, [(name, len(data)) for name, data in files]]
+    with SLOTS:
+        payload = b"".join([json.dumps(meta).encode(), b"\n", *(data for _, data in files)])
+        try:
+            result = subprocess.run([sys.executable, str(Path(__file__).resolve())], input=payload, timeout=35,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    env={"PATH": os.defpath, "STUDIO_DOCUMENT_CHILD": "1",
+                                         **{key: os.environ[key] for key in ("SYSTEMROOT", "TEMP", "TMP") if key in os.environ}},
+                                    check=True)
+            line, data = result.stdout.split(b"\n", 1)
+            mode, value = json.loads(line)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise documents.DocumentError(documents.BROKEN) from None
+    if mode == "error":
+        raise documents.DocumentError(*value)
+    if mode == "download":
+        return Response(data, headers=value)
+    if mode == "pdf":
+        return data, value
+    return value
+
+
+def main():
+    if sys.platform == "linux":
+        import resource
+        resource.setrlimit(resource.RLIMIT_AS, (768 << 20, 768 << 20))
+        resource.setrlimit(resource.RLIMIT_CPU, (25, 30))
+    import documents
+    from starlette.responses import Response
+
+    kind, args, lengths = json.loads(sys.stdin.buffer.readline())
+    files = [(name, sys.stdin.buffer.read(size)) for name, size in lengths]
+    data = b""
+    mode = "json"
+    try:
+        if kind == "text":
+            result = documents.extract(*files[0])
+        elif kind == "files":
+            import file_tools
+            result = file_tools.operation(args[0], files, args[1])
+            if isinstance(result, Response):
+                mode, data, result = "download", result.body, dict(result.headers)
+        elif kind == "pdf":
+            import pdf_tools
+            result = pdf_tools.apply(args[0], files, *args[1:])
+            if isinstance(result, tuple):
+                mode, (data, result) = "pdf", result
+        else:
+            raise ValueError()
+    except Exception as error:
+        if not hasattr(error, "status"):
+            raise
+        mode, result = "error", [str(error), error.status]
+    sys.stdout.buffer.write(json.dumps([mode, result]).encode() + b"\n")
+    sys.stdout.buffer.write(data)
+
+
+if __name__ == "__main__":
+    main()

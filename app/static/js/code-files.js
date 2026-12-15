@@ -987,9 +987,9 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     const badge = el('span', { class: 'code-file-git', 'aria-hidden': 'true' });
     const cells = Object.fromEntries(FILE_COLUMNS.slice(1).map(([key]) => [key,
       el('span', { class: `code-file-meta code-file-${key}`, 'data-column': key })]));
-    const row = el('button', { type: 'button', class: `code-file-item${item.dir ? ' dir' : ''}`,
-      style: `--tree-depth: ${path.split('/').length - 1}` }, el('span', { class: 'code-file-label' }, chevron,
+    const row = el('button', { type: 'button', class: `code-file-item${item.dir ? ' dir' : ''}` }, el('span', { class: 'code-file-label' }, chevron,
       fileIcon(item), el('span', { class: 'code-file-name' }, item.name), badge), ...Object.values(cells));
+    row.style.setProperty('--tree-depth', String(path.split('/').length - 1));
     const li = el('li', { 'data-name': item.name, 'data-path': path, role: 'treeitem',
       'aria-label': item.name, class: item.dir ? 'dir' : null }, row);
     const node = { path, item, row, badge, li, cells };

@@ -13,7 +13,7 @@ from . import attachments, branches, cli, computer_info, desktop, discovery, eve
 from .errors import Refused
 from .software import INSTALLATION, PROGRAMS, Software
 from .pin import OpenSessions, PinStore
-from .turns import REQUEST_ID, Runner
+from .turns import REQUEST_ID, Runner, TurnPolicy
 
 log = logging.getLogger(__name__)
 
@@ -859,12 +859,14 @@ class Agent:
         if key in self._forking or runner._turn(frame["project"], frame["chat"]) is not None:
             raise Refused("running", "Дождитесь завершения задания перед ветвлением")
         async def fork():
-            engine = frame.get("engine", "claude")
+            saved = await asyncio.to_thread(runner.choices.details, frame["chat"])
+            policy = TurnPolicy(shared=frame.get("shared_projects") is not None)
+            policy.check(saved.get("access"), saved.get("additional_directories"))
+            options = {"shared": True} if policy.shared and engine == "opencode" else {}
             if engine != "claude":
-                result = await runner.fork_chat(project, frame["chat"], frame.get("message_id"))
+                result = await runner.fork_chat(project, frame["chat"], frame.get("message_id"), **options)
             else:
                 result = await asyncio.to_thread(branches.claude, project, frame["chat"], frame.get("message_id"))
-            saved = await asyncio.to_thread(runner.choices.details, frame["chat"])
             copied = {key: value for key, value in saved.items() if key in ("model", "effort", "access", 'agent_mode', 'additional_directories')}
             if engine == "claude" and not copied.get("model"):
                 copied["model"] = await asyncio.to_thread(sessions.last_model, project, frame["chat"])
@@ -1137,10 +1139,13 @@ class Agent:
         project = await self._project(frame)
         runner = self._runner(frame)
         options = await self._agent_options(frame)
-        if frame.get("shared_projects") is not None and frame.get("engine") in ("antigravity", "pi"):
-            previous = await asyncio.to_thread(runner.choices.details, frame["chat"])
-            if previous.get("additional_directories") or (frame.get("access") is None and previous.get("access") == "danger-full-access"):
-                raise Refused("closed", "Этот режим доступа может использовать владелец компьютера")
+        policy = TurnPolicy(shared=frame.get("shared_projects") is not None)
+        previous = await asyncio.to_thread(runner.choices.details, frame["chat"])
+        policy.check(frame.get("access") or previous.get("access"),
+                     options.get("additional_directories", previous.get("additional_directories")))
+        # Until session/list confirms the scope, only the owner can control a resumed OpenCode turn.
+        if frame.get("engine") == "opencode" and not policy.shared:
+            policy.owner_only = True
         if self._link != link:
             raise Refused("closed")
         # Между проверками и start нет await: ветвление резервирует исходный чат на всё копирование.
@@ -1150,10 +1155,19 @@ class Agent:
                     if backend is not None)
         if frame["chat"] not in runner.live() and total >= self.cfg.max_turns:
             raise Refused("busy")
-        return {"turn": runner.start(project, frame["project"], frame["chat"], frame["text"],
-                                     frame.get("model"), frame.get("effort"), images=images,
-                                     **({"attachments": items} if items else {}),
-                                     access=frame.get("access"), owner=frame.get("window"), **options)}
+        turn = runner.start(project, frame["project"], frame["chat"], frame["text"],
+                            frame.get("model"), frame.get("effort"), images=images,
+                            **({"attachments": items} if items else {}),
+                            access=frame.get("access"), owner=frame.get("window"), policy=policy, **options)
+        return {"turn": turn}
+
+    def _controller(self, frame):
+        runner = self._runner(frame)
+        if frame.get("shared_projects") is not None:
+            active = runner._turn(frame["project"], frame["chat"])
+            if active is not None and active.policy.owner_only:
+                raise Refused("closed")
+        return runner
 
     async def _op_steer(self, frame, after):
         receipt = frame.get("receipt")
@@ -1196,7 +1210,7 @@ class Agent:
             place = self._queue_place(frame)
             if len(self._unsent) >= UNSENT_MAX or sum(key[:3] == place for key in self._unsent) >= 20:
                 raise Refused("busy", "Сначала восстановите оставшиеся уточнения из очереди")
-        return await self._runner(frame).steer(frame["project"], frame["chat"], frame["text"], images,
+        return await self._controller(frame).steer(frame["project"], frame["chat"], frame["text"], images,
                                                **({"attachments": items} if items else {}),
                                                **({"mode": frame["mode"]} if "mode" in frame else {}),
                                                **({"actor": frame["actor"]} if "actor" in frame else {}),
@@ -1207,21 +1221,21 @@ class Agent:
         if "text" not in frame or text is not None and (not isinstance(text, str) or len(text) > TURN_TEXT_MAX):
             raise Refused("invalid")
         await self._project(frame)
-        return await self._runner(frame).edit_queue(frame["project"], frame["chat"], frame["request_id"],
+        return await self._controller(frame).edit_queue(frame["project"], frame["chat"], frame["request_id"],
                                                      frame["version"], text, owner=frame.get("window"))
 
     async def _op_queue_pause(self, frame, after):
         if type(frame.get("paused")) is not bool:
             raise Refused("invalid")
         await self._project(frame)
-        return await self._runner(frame).pause_queue(frame["project"], frame["chat"], frame["paused"],
+        return await self._controller(frame).pause_queue(frame["project"], frame["chat"], frame["paused"],
                                                       owner=frame.get("window"))
 
     async def _op_claim(self, frame, after):
         if frame.get("window") is None or type(frame.get("fork", False)) is not bool:
             raise Refused("invalid")
         project = await self._project(frame)
-        runner = self._runner(frame)
+        runner = self._controller(frame)
         if frame.get("engine") == "codex":
             return await runner.takeover(project, frame["project"], frame["chat"], frame["window"],
                                          fork=frame.get("fork", False))
@@ -1261,7 +1275,7 @@ class Agent:
         if watched is not None and not (isinstance(watched, list) and len(watched) <= limits.WATCHED_MAX
                                         and all(isinstance(w, str) and SESSION.fullmatch(w) for w in watched)):
             raise Refused("invalid")
-        runner = self._runner(frame)
+        runner = self._controller(frame)
         takeover = runner.check_owner(frame["project"], frame["chat"], frame.get("window"), watched) is True
         runner.answer(frame["project"], frame["chat"], frame["request_id"], frame.get("decision"),
                       frame.get("message"), frame.get("answers"))
@@ -1270,7 +1284,7 @@ class Agent:
         return {}
 
     async def _op_stop(self, frame, after):
-        self._runner(frame).check_owner(frame["project"], frame["chat"], frame.get("window"))
+        self._controller(frame).check_owner(frame["project"], frame["chat"], frame.get("window"))
         await self._runner(frame).stop(frame["project"], frame["chat"])
         return {}
 

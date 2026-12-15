@@ -65,6 +65,7 @@ let panel;
 let runningList;
 let finishedList;
 let go = null;               // navigate оболочки
+let waiting = [];
 let running = [];
 let finished = [];           // готовые за час, новые сверху
 let since = null;            // now прошлого ответа сервера
@@ -121,6 +122,7 @@ function titleText(item) {
 }
 
 function detailText(item) {
+  if (item.state === 'waiting') return clock(serverNow() - item.started);
   if (item.section === 'code') {
     const remaining = item.queue_paused && Number.isFinite(item.queue_until)
       ? clock(Math.max(0, (item.queue_until - Date.now()) / 1000)) : '';
@@ -251,6 +253,13 @@ function renderPanel() {
       ...item, id: `code-${item.aid}-${item.chat}`, section: 'code', state: kind, title: item.title || tr("Сессия"),
       href: `code/${item.aid}/${item.project}/${item.chat}`,
     }));
+    if (kind === 'asking') {
+      for (const item of waiting) {
+        if (!items.some(other => other.href === item.href)) {
+          items.push({ ...item, title: item.title || tr("Сессия"), state: 'waiting' });
+        }
+      }
+    }
     group.hidden = !items.length;
     fill(group.querySelector('ul'), items, () => kind === 'unread', '');
   }
@@ -272,7 +281,7 @@ function appBadge(n) {
 
 function paint() {
   const agents = allCodeActivity();
-  const fresh = finished.some((f) => f.finished > readSeen()) || agents.some((item) => item.unread && !item.running);
+  const fresh = waiting.length > 0 || finished.some((f) => f.finished > readSeen()) || agents.some((item) => item.unread && !item.running);
   const total = running.length + agents.filter((item) => item.running).length;
   badge.dataset.running = String(total);
   if (fresh) badge.dataset.new = '1';
@@ -280,7 +289,7 @@ function paint() {
   count.textContent = total ? String(total) : '';
   count.hidden = !total;
   dot.hidden = !fresh;
-  const label = tr("В работе{0}{1}{2}", total ? `: ${total}` : '', agents.some((item) => codeActivityState(item) === 'asking') ? tr(", требуется ваше действие") : '', fresh ? tr(", есть готовое") : '');
+  const label = tr("В работе{0}{1}{2}", total ? `: ${total}` : '', waiting.length || agents.some((item) => codeActivityState(item) === 'asking') ? tr(", требуется ваше действие") : '', fresh ? tr(", есть готовое") : '');
   badge.setAttribute('aria-label', label);
   badge.title = label;
   if (!first) appBadge(finished.filter((f) => f.finished > readSeen()).length
@@ -327,6 +336,7 @@ function take(out, full = false) {
   finished = (full ? out.finished : [...fresh, ...finished])
     .filter((f) => f.finished >= floor && !taken.has(f.id) && taken.add(f.id))
     .sort((a, b) => b.finished - a.finished);
+  waiting = out.waiting || [];
   running = out.running;
   since = out.now;
   gotAt = Date.now();
@@ -487,6 +497,7 @@ export function setupJobs({ navigate }) {
   // их раздел знает только сервер) перечитываются без since, как при открытии страницы, без уведомлений о них
   document.addEventListener('studio-sections-locked', ({ detail }) => {
     visibilityRevision += 1;
+    waiting = waiting.filter(item => !detail.sections.includes(item.section));
     running = running.filter((item) => !detail.sections.includes(item.section));
     finished = [];
     since = null;

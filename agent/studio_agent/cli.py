@@ -23,6 +23,7 @@ PROBE_SEC = 60
 DISCONNECT_SEC = 10
 MODELS_MAX = 50
 LABEL_MAX = 100
+NO_HOOKS = json.dumps({"disableAllHooks": True})
 SETTINGS = ["user", "project", "local"]
 DEFAULTS: dict[str, dict] = {}
 DEFAULTS_MAX = 8
@@ -195,6 +196,7 @@ async def probe(root: str, cli_path: Path | None, factory=ClaudeSDKClient) -> tu
 
     try:
         client = factory(options=ClaudeAgentOptions(cwd=root, cli_path=cli_path, setting_sources=SETTINGS,
+                                                    settings=NO_HOOKS, strict_mcp_config=True, mcp_servers={},
                                                     env=dict(ENV), stderr=_drop, extra_args={"chrome": None}))
         info = await asyncio.wait_for(ask(), PROBE_SEC)
     except Exception as e:

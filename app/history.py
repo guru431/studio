@@ -3,18 +3,12 @@
 import asyncio
 import logging
 
-import chat
 import chat_project_files
-import images
+import lifecycle
 import media
 import media_workbench
-import ocr
 import operations
-import speeches
 import state
-import transcripts
-import translate
-import videos
 
 log = logging.getLogger("studio")
 
@@ -28,13 +22,7 @@ async def stop_user(user_id: int) -> None:
 
 
 async def _stop_user(user_id: int) -> None:
-    images.forget_user(user_id)
-    await chat.stop_user(user_id)
-    await videos.cancel_user(user_id)
-    await transcripts.stop_user(user_id)
-    await translate.stop_user(user_id)           # раньше ocr: перевод, ждущий скан, не начнёт следующее
-    await ocr.stop_user(user_id)
-    await speeches.stop_user(user_id)
+    await lifecycle.run(lifecycle.STOP_USER, user_id)
 
 
 async def delete_all(user_id: int, *, authorize=None) -> int:
