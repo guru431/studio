@@ -3557,6 +3557,7 @@ globalThis.StudioEnglish = Object.freeze({
   "Изменить папку зеркала": "Change mirror folder",
   "Новая папка проекта": "New project folder",
   "Найдена папка с тем же именем": "Found a folder with the same name",
+  "Не удалось проверить папку зеркала": "Could not check the mirror folder",
   "Для проверки нужен PIN": "PIN required to check",
   "Введите PIN компьютера, чтобы проверить папки зеркала.": "Enter the computer PIN to check the mirror folders.",
   "Часть папок проектов недоступна.": "Some project folders are unavailable.",

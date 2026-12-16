@@ -594,8 +594,9 @@ async def _locate(request, aid):
     """Копии компьютера без `pid` или адреса (перенос прежних зеркал) — по ответам его моста. Отказ по одной копии
     не прерывает остальные; адрес копии-источника умеет назвать только мост с `mirror_groups`."""
     groups = _groups(aid)
+    metadata = _can_discover(aid)
     for row in mirror_groups.unlocated(aid):
-        if row["root"] is None and not groups:
+        if row["root"] is None and not groups or row["root"] is not None and not metadata:
             continue
         try:
             await _fill(request, row, passive=True, timeout=25)
@@ -1321,15 +1322,24 @@ def _copy_state(row, place, inventory):
     if isinstance(inventory, str):
         return inventory
     items, complete = inventory
-    if row["project"] is None or place.get("reenter"):
+    if place.get("reenter"):
         return "unknown"
-    item = items.get(row["project"])
-    if item is not None:
-        name, folder, actual = place["name"], place["folder"], item.get("dir")
+    name, folder = place["name"], place["folder"]
+    project = row["project"]
+    current = items.get(project)
+    if name and folder:
         path = _path_api(row["agent"])
-        if not name or not folder or not isinstance(actual, str) or (
-                path.normcase(path.normpath(path.join(folder, name))) == path.normcase(path.normpath(actual))):
+        expected = path.normcase(path.normpath(path.join(folder, name)))
+        actual = current.get("dir") if current is not None else None
+        if current is not None and (not isinstance(actual, str) or path.normcase(path.normpath(actual)) == expected):
             return "present"
+        if any(isinstance(actual := item.get("dir"), str) and path.normcase(path.normpath(actual)) == expected
+               for item in items.values()):
+            return "present"
+    elif current is not None:
+        return "present"
+    elif project is None:
+        return "unknown"
     return "missing" if complete else "partial"
 
 

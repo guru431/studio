@@ -2379,6 +2379,8 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   gap: var(--space-3); margin-block: var(--space-3); overflow-wrap: anywhere; }
 :is(.project-mirror-candidates, .project-mirror-copies) .btn { flex-shrink: 0; }
 .project-mirror-copies li > div { min-width: 0; }
+.project-mirror-copies li.project-mirror-attention { flex-direction: column; }
+#code-project-mirrors .project-mirror-copy-actions { justify-content: flex-start; flex-wrap: wrap; }
 #code-project-mirrors .project-mirror-group { justify-content: flex-start; margin-top: var(--space-3); }
 #code-project-mirrors .project-mirror-auto { display: grid; gap: var(--space-1); margin-top: var(--space-3); }
 #code-project-mirrors .project-mirror-auto .check { display: inline-flex; }

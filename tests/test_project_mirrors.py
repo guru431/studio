@@ -1124,6 +1124,11 @@ def test_move_mirror_keeps_group_sync_history_and_refuses_stale_plan(studio, com
 
     moved = old.rename(new_root / source.name)
     project = mirror.projects.project_id(second.roots, new_root, moved.name)
+    first.requests.clear()
+    second.requests.clear()
+    peer, = client.post(f"{url}/locate").json()["items"]
+    assert peer["id"] == cid and peer["folder_state"] == "missing" and peer["suggested"] is True
+    assert not first.requests and [frame["op"] for frame in second.requests] == ["projects"]
     by_id = {i["id"]: i for i in client.get("/api/code/mirrors").json()["items"]}
     assert by_id[cid]["missing"] and by_id[cid]["suggested"]
     endpoint = f"/api/code/mirrors/{cid}/folder"

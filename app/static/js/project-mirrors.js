@@ -33,15 +33,15 @@ function progress(job) {
 export function mark(item) {
   if (item.reenter) return tr("настройка недоступна");
   if (item.job?.state === 'running') return progress(item.job);
+  if (!item.online) return tr("не на связи");
+  if (item.folder_state === 'missing') return tr("Папка не найдена");
+  if (item.folder_state === 'locked') return tr("Для проверки нужен PIN");
+  if (item.folder_state === 'partial') return tr("Часть папок проектов недоступна.");
+  if (item.folder_state === 'unknown' && !item.unknown) return tr("Не удалось проверить папку зеркала");
   if (item.job?.state === 'differs') return tr("после хода не отправлено: есть различия — откройте сравнение");
   if (item.job?.state === 'reviewed') return tr("после хода проверено: различий нет");
   if (item.job?.auto && item.job.state === 'failed') return tr("после хода не отправлено: {0}", words(item.job.error));
-  if (item.unknown) return item.online ? tr("адрес копии уточнится при сравнении")
-    : tr("адрес копии уточнится, когда компьютер будет на связи");
-  if (!item.online) return tr("не на связи");
-  if (item.suggested) return tr("Найдена папка с тем же именем");
-  if (item.folder_state === 'missing') return tr("Папка не найдена");
-  if (item.folder_state === 'partial') return tr("Часть папок проектов недоступна.");
+  if (item.unknown) return tr("адрес копии уточнится при сравнении");
   return item.synced ? tr("синхронизирована с этим компьютером · {0}", dateTime(item.synced)) : tr("ещё не синхронизировалась");
 }
 
@@ -307,12 +307,17 @@ export function projectMirrors(host, trigger, aid, project) {
     function paintCopies() {
       copies.replaceChildren(...listing.items.map((item) => {
         const note = notes.get(item.id);
-        const compare = button(tr("Сравнить"));
+        const missing = item.folder_state === 'missing';
+        const manage = item.job?.state !== 'running' && (item.reenter || item.folder_state && item.folder_state !== 'present');
+        const compare = button(tr("Сравнить"), { class: 'btn btn-sm mirror-copy-compare' });
         compare.addEventListener('click', () => work(() => selected(item.id)));
-        return el('li', { 'data-copy': String(item.id), 'aria-current': item.id === chosen ? 'true' : null },
-          el('div', {}, el('strong', {}, place(item)), el('br'), el('small', { class: 'muted' }, mark(item)),
-            ...(note ? [el('br'), el('small', { class: note.error ? 'error' : 'muted' }, note.text)] : [])),
-          compare);
+        const details = el('div', {}, el('strong', {}, place(item)), el('br'),
+          el('small', { class: missing ? 'error mirror-copy-alert' : 'muted', role: missing ? 'status' : null }, mark(item)),
+          item.suggested ? el('div', { class: 'muted small' }, tr("Найдена папка с тем же именем")) : null,
+          note ? el('div', { class: note.error ? 'error small' : 'muted small' }, note.text) : null);
+        return el('li', { 'data-copy': String(item.id), 'aria-current': item.id === chosen ? 'true' : null,
+          class: manage ? 'project-mirror-attention' : null }, details,
+          manage ? el('div', { class: 'actions project-mirror-copy-actions' }, ...management(item, true), compare) : compare);
       }));
     }
 
@@ -425,20 +430,32 @@ export function projectMirrors(host, trigger, aid, project) {
       return detail;
     }
 
-    function controls(item) {
-      const check = button(tr("Обновить сравнение"));
-      const remove = button(tr("Отвязать копию"), { class: 'btn mirror-copy-unlink' });
-      const move = button(tr("Изменить папку"), { class: 'btn mirror-folder-edit', disabled: !item.online });
-      move.addEventListener('click', () => mirrorFolder(popup.node, item, place(item), () => work(() => load(item.id, true)), signal));
-      check.addEventListener('click', () => work(() => inspect(item)));
+    function management(item, compact = false) {
+      const style = compact ? 'btn btn-sm' : 'btn';
+      const move = button(tr("Изменить папку"), { class: `${style} mirror-folder-edit`, disabled: !item.online });
+      const remove = button(tr("Отвязать копию"), { class: `${style} mirror-copy-unlink` });
+      move.addEventListener('click', () => mirrorFolder(popup.node, item, place(item), () => work(async () => {
+        chosen = null;
+        notes.delete(item.id);
+        await load();
+        tell(tr("Папка зеркала изменена."));
+      }), signal));
       remove.addEventListener('click', () => work(async () => {
+        if (compact && !window.confirm(tr("Отвязать копию?") + '\n' + place(item))) return;
         await request('DELETE', `${url}/${item.id}`);
         chosen = null;
         notes.delete(item.id);
         await load();
         tell(tr("Копия отвязана. Файлы остались на компьютере."));
       }));
-      return { check, remove, move };
+      return [move, remove];
+    }
+
+    function controls(item) {
+      const check = button(tr("Обновить сравнение"));
+      check.addEventListener('click', () => work(() => inspect(item)));
+      const [move, remove] = management(item);
+      return { check, move, remove };
     }
 
     function paint(item, data) {
@@ -620,10 +637,10 @@ export function projectMirrors(host, trigger, aid, project) {
       await load();
     }
 
-    async function load(prefer = null, first = false) {
-      tell(tr("Загружаю настройки зеркал…"));
+    async function load(prefer = null) {
+      tell(tr("Проверяю папки проектов…"));
       const [saved, agents] = await Promise.all([
-        first ? request('POST', `${url}/locate`) : request('GET', url), request('GET', '/api/agents')]);
+        request('POST', `${url}/locate`), request('GET', '/api/agents')]);
       listing = saved;
       devices = agents.items.filter((agent) => agent.id !== Number(aid) && !agent.shared);
       for (const id of notes.keys()) if (!listing.items.some((item) => item.id === id)) notes.delete(id);
@@ -682,7 +699,7 @@ export function projectMirrors(host, trigger, aid, project) {
         await attached(await attachFolder({ destination: Number(targets.value), root: roots.value, name: name.value.trim() }));
       });
     });
-    if (project.capable) work(() => load(null, true));
+    if (project.capable) work(() => load());
     else tell(tr("Обновите мост на компьютере исходного проекта."), true);
   };
   const detach = trigger && projectPopupTrigger(trigger, MIRROR_POPUP_ID, open);
