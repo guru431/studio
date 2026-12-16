@@ -161,7 +161,7 @@ def test_project_tree_opens_mirror_settings_for_the_clicked_project(browser, liv
             ("eval", "opened", f"[document.querySelector('{PANEL} h2').textContent, location.hash]"),
             ("click", f"{COPIES} li[data-copy] button"),
             ("wait", f"document.querySelector('{state_box}')?.textContent.includes('Отвязать копию') && {IDLE}"),
-            ("click", f"{state_box} .actions button:nth-child(2)"),
+            ("click", f"{state_box} .mirror-copy-unlink"),
             ("wait", f"document.querySelectorAll('{COPIES} li[data-copy]').length === 0 && {IDLE}"),
             ("click", f"{PANEL} .dialog-close"),
             ("wait", f"!document.querySelector('{visible}') && {order} === 'plain,{source.name}'")], width=320, touch=True)
@@ -427,6 +427,53 @@ def test_settings_list_all_mirrors_and_unlinks_a_vanished_project(browser, live,
     assert v["rows"][0][:3] == [str(former), "former", True] and v["rows"][1][:3] == [str(copy), "former", False]
     assert v["rows"][0][3].startswith("Destination · ") and v["rows"][1][3].startswith("Source · ")
     assert state.DB.execute("SELECT count(*) FROM mirror_copies WHERE id IN (?, ?)", (former, copy)).fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("settings", [True, False], ids=["settings-touch", "project-desktop"])
+def test_move_mirror_from_settings_and_project_popup(browser, live, computers, settings):
+    login = "mirror-move-settings" if settings else "mirror-move-project"
+    live.add_user(login)
+    source, first, second = computers
+    second.real_catalog = True
+    aid, left = code_online(live, login, first, "Source")
+    target, right = code_online(live, login, second, "Destination")
+    original = mirror.projects.list_roots(second.roots)[0]
+    moved = Path(second.roots[1]) / source.name
+    shutil.copytree(source, moved)
+    project = mirror.projects.project_id(second.roots, moved.parent, moved.name)
+    _, cid = group(aid, (aid, pid(source.name), mirror.projects.list_roots(first.roots)[0], source.name),
+                   (target, pid(source.name), original, source.name))
+    if settings:
+        row = f"#mirror-list li[data-copy='{cid}']"
+        steps = [*go("settings/code"), ("wait", f'!!document.querySelector("{row} .mirror-folder-edit")'),
+                 ("click", f"{row} .mirror-folder-edit")]
+        finished = ("wait", f'!document.querySelector("{row} .mirror-missing")')
+    else:
+        steps = [*go(f"code/{aid}/{pid(source.name)}"), ("wait", "document.querySelector('#code-project-mirror')?.hidden === false"),
+                 ("click", "#code-project-mirror"), ("wait", f"!!document.querySelector('{COPIES} li button')"),
+                 ("click", f"{COPIES} li button"), ("wait", f"!!document.querySelector('{PANEL} .mirror-folder-edit')"),
+                 ("click", f"{PANEL} .mirror-folder-edit")]
+        finished = ("wait", f"document.querySelector('{PANEL} .project-mirror-state')?.textContent.includes('файлы совпадают')")
+    dialog = "#mirror-folder-dialog"
+    try:
+        result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *steps,
+            ("wait", f"document.querySelector('{dialog} .computer-pin')?.closest('.row').hidden === false"),
+            ("type", f"{dialog} .computer-pin", "2468"),
+            ("click", f"{dialog} .row button"),
+            ("wait", f"document.querySelector('{dialog} select')?.disabled === false"),
+            ("eval", "choice", f"(() => {{ const s = document.querySelector('{dialog} select');"
+                               f" s.value = '{project}'; s.dispatchEvent(new Event('change'));"
+                               " return s.selectedOptions[0].parentElement.label; })()"),
+            ("eval", "fits", f"document.querySelector('{dialog}').scrollWidth <= innerWidth"),
+            ("click", "#mirror-folder-save"),
+            ("wait", f"!document.querySelector('{dialog}')"), finished],
+            width=320 if settings else 1280, touch=settings)
+    finally:
+        left.stop()
+        right.stop()
+    assert not result.get("failed"), result
+    assert result["values"]["choice"] == "Совпадает имя папки" and result["values"]["fits"] is True
+    assert mirror_groups.get(cid)["project"] == project
 
 
 def test_mirror_dialog_rejoins_the_group_of_the_project_under_its_former_name(browser, live, computers, monkeypatch):

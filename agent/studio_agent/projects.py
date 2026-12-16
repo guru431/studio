@@ -162,6 +162,7 @@ class Catalog:
         self.signature = None
         self.until = 0
         self.items = []
+        self.complete = False
 
     def _read(self, config, refresh=False):
         paths = roots(config)
@@ -173,11 +174,14 @@ class Catalog:
                 stamps.append((_key(root), None))
         signature = (tuple(stamps), getattr(config, "projects_legacy_root", ""))
         if refresh or signature != self.signature or self.until <= self.now():
-            self.items = catalog(config)
+            self.items, self.complete = scan_catalog(config)
             self.signature, self.until = signature, self.now() + self.ttl
         return self.items
 
     def list(self, config, *, refresh=False, sizes=None):
+        return self.snapshot(config, refresh=refresh, sizes=sizes)["items"]
+
+    def snapshot(self, config, *, refresh=False, sizes=None):
         with self.lock:
             items = []
             for row, path in self._read(config, refresh):
@@ -187,7 +191,7 @@ class Catalog:
                 if sizes and (size := sizes.get(code_size_key(path))) is not None:
                     item["last_code_bytes"] = size
                 items.append(item)
-            return items
+            return {"items": items, "complete": self.complete}
 
     def create(self, config, root_id, name):
         with self.lock:

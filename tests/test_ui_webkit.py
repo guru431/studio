@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import shutil
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -17,8 +18,10 @@ from browser import document_errors, run_playwright
 
 from fake_bridge import pid
 from test_codex import CATALOG
+from test_project_mirrors import computers
 from test_ui_browser import CODE_CHAT_A, CODE_CHAT_B, code_online, code_three, live, visibility_js, wait_for
 from test_ui_ocr_page import large_rotated_photo
+from test_ui_project_mirrors import group
 
 pw = pytest.importorskip("playwright.sync_api")
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
@@ -32,6 +35,47 @@ def webkit():
         browser = driver.webkit.launch()
         yield browser
         browser.close()
+
+
+def test_mirror_folder_dialog_stays_inside_the_project_popup_on_iphone(webkit, live, computers):
+    from agent.studio_agent import mirror
+
+    login = "webkit-mirror-folder"
+    live.add_user(login)
+    source, first, second = computers
+    second.pin = None
+    second.real_catalog = True
+    aid, left = code_online(live, login, first, "Source")
+    target, right = code_online(live, login, second, "Destination")
+    old_root, new_root = mirror.projects.list_roots(second.roots)
+    moved = Path(new_root["path"]) / source.name
+    shutil.copytree(source, moved)
+    project = mirror.projects.project_id(second.roots, moved.parent, moved.name)
+    origin = mirror.projects.list_roots(first.roots)[0]
+    group(aid, (aid, pid(source.name), origin, source.name), (target, pid(source.name), old_root, source.name))
+    try:
+        signed = httpx.post(live.url + "/login", data={"login": login, "password": "password-123"})
+        assert signed.status_code == 303
+        cookie = "; ".join(f"{key}={value}" for key, value in signed.cookies.items())
+        with webkit.new_context(viewport={"width": 320, "height": 680}, is_mobile=True, has_touch=True,
+                                extra_http_headers={"Cookie": cookie}) as context:
+            page = context.new_page()
+            errors = document_errors(page)
+            page.set_default_timeout(10000)
+            page.goto(f"{live.url}/#/code/{aid}/{pid(source.name)}")
+            page.locator('#code-project-mirror').tap()
+            page.locator('#code-mirror-copies li button').tap()
+            page.locator('#code-project-mirrors .mirror-folder-edit').tap()
+            dialog = page.locator('#mirror-folder-dialog')
+            dialog.locator('select').select_option(project)
+            fits(page)
+            assert dialog.evaluate('node => node.scrollWidth <= innerWidth')
+            dialog.get_by_role('button', name='Сохранить').tap()
+            pw.expect(page.locator('#code-project-mirrors .project-mirror-state')).to_contain_text('файлы совпадают')
+            assert not errors
+    finally:
+        left.stop()
+        right.stop()
 
 
 def test_media_resume_requests_fresh_cookies_on_iphone(webkit, live, tmp_path, monkeypatch):

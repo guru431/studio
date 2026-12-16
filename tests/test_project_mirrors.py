@@ -26,6 +26,7 @@ class MirrorMachine(FakeMachine):
         self.groups = True
         self.revisions = False
         self.patterns = False
+        self.real_catalog = False
 
     @property
     def hello(self):
@@ -45,6 +46,15 @@ class MirrorMachine(FakeMachine):
 
     def _op_project_roots(self, req, events):
         return {"items": mirror.projects.list_roots(self.roots)}
+
+    def _op_projects(self, req, events):
+        if self.real_catalog:
+            return mirror.projects.Catalog().snapshot(self.roots)
+        data = super()._op_projects(req, events)
+        for item in data["items"]:
+            if self.source and item["pid"] == pid(self.source.name):
+                item["dir"] = str(self.source)
+        return data
 
     def _op_mirror_identity(self, req, events):
         return mirror.identity(self.roots, self._project_path(req["project"]))
@@ -1087,6 +1097,83 @@ def test_all_mirrors_list_marks_a_vanished_project_and_unlinks_its_copy(studio, 
     make_user(studio, "other")
     signin(studio, "other")
     assert client.get("/api/code/mirrors").json() == {"items": []}
+
+
+def test_move_mirror_keeps_group_sync_history_and_refuses_stale_plan(studio, computers):
+    import mirror_groups
+
+    source, first, second = computers
+    second.real_catalog = True
+    a, b = signed_in(studio, first, second)
+    client = studio.c
+    first_root, new_root = map(Path, second.roots)
+    old = first_root / source.name
+    shutil.copytree(source, old)
+    url = mirrors(a, pid(source.name))
+    root = mirror.projects.list_roots(second.roots)[0]
+    cid = client.post(url, json={"destination": b, "root": root["id"], "name": source.name}).json()["id"]
+    mine = client.get(url).json()["copy"]
+    grp = mirror_groups.get(cid)["grp"]
+    client.put(f"{url}/exclude", json={"exclude": ["local.env"]}).raise_for_status()
+    client.put(f"/api/code/mirrors/{cid}/auto", json={"auto": False, "review": True}).raise_for_status()
+    client.post(f"{url}/{cid}/compare").raise_for_status()
+    previous = mirror_groups.pair(mine, cid)
+    assert previous.state_y is not None
+    (source / "notes.txt").write_bytes(b"new\n")
+    stale = client.post(f"{url}/{cid}/compare").json()["plan"]
+
+    moved = old.rename(new_root / source.name)
+    project = mirror.projects.project_id(second.roots, new_root, moved.name)
+    by_id = {i["id"]: i for i in client.get("/api/code/mirrors").json()["items"]}
+    assert by_id[cid]["missing"] and by_id[cid]["suggested"]
+    endpoint = f"/api/code/mirrors/{cid}/folder"
+    assert client.get(endpoint).json() == {"items": [{"project": project, "folder": str(moved), "match": "name"}],
+                                           "complete": True}
+    assert client.put(endpoint, json={"project": project}).json()["project"] == project
+    assert client.get(mirrors(b, project)).json()["copy"] == cid
+    assert client.get(mirrors(b, pid(source.name))).json()["copy"] is None
+    assert mirror_groups.get(cid)["grp"] == grp and mirror_groups.get(cid)["review_after_turn"] == 1
+    assert mirror_groups.pair(mine, cid) == previous and mirror_groups.exclusions(grp) == ["local.env"]
+    assert send(client, url, cid, b, stale)["error"]["code"] == "conflict"
+    assert (moved / "notes.txt").read_bytes() == b"original\n" and not old.exists()
+    fresh = client.post(f"{url}/{cid}/compare").json()
+    assert fresh["exists"] and fresh["conflicts"] == 0
+    assert send(client, url, cid, b, fresh["plan"])["state"] == "done"
+    assert (moved / "notes.txt").read_bytes() == b"new\n"
+
+
+def test_mirror_recovery_distinguishes_unavailable_roots_and_finds_renamed_repo(studio, computers, monkeypatch):
+    import mirror_groups
+
+    source, first, second = computers
+    second.real_catalog = True
+    a, b = signed_in(studio, first, second)
+    client = studio.c
+    origin, available = map(Path, second.roots)
+    root = mirror.projects.list_roots(second.roots)[0]
+    named = available / "renamed"
+    named.mkdir()
+    monkeypatch.setattr(mirror, "_repositories", lambda path: {"a" * 64} if path in (source, named) else set())
+    url = mirrors(a, pid(source.name))
+    cid = client.post(url, json={"destination": b, "root": root["id"], "name": source.name}).json()["id"]
+    endpoint = f"/api/code/mirrors/{cid}/folder"
+    project = mirror.projects.project_id(second.roots, available, named.name)
+    origin.rmdir()
+    item = next(i for i in client.get("/api/code/mirrors").json()["items"] if i["id"] == cid)
+    assert item["folder_state"] == "partial" and not item["missing"]
+    assert client.get(endpoint).json() == {"items": [{"project": project, "folder": str(named), "match": "repository"}],
+                                           "complete": False}
+
+    used = mirror.projects.list_roots(second.roots)[1]
+    with mirror_groups.transaction():
+        group = mirror_groups.create_group(state.DB.execute("SELECT user_id FROM agents WHERE id=?", (a,)).fetchone()[0])
+        mirror_groups.add(group, b, project, used["id"], named.name, used["path"])
+    assert client.get(endpoint).json()["items"] == []
+    assert client.put(endpoint, json={"project": project}).json()["detail"]["code"] == "exists"
+
+    make_user(studio, "other")
+    signin(studio, "other")
+    assert client.get(endpoint).status_code == client.put(endpoint, json={"project": project}).status_code == 404
 
 
 def test_comparison_resolves_link_chains_independent_of_entry_order():

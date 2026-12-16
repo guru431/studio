@@ -747,8 +747,8 @@ class Agent:
 
     async def _op_projects(self, frame, after):
         def listed():
-            return self._catalog.list(self.cfg, refresh=bool(frame.get("refresh")), sizes=store.read_code_sizes())
-        return {"items": await asyncio.to_thread(listed)}
+            return self._catalog.snapshot(self.cfg, refresh=bool(frame.get("refresh")), sizes=store.read_code_sizes())
+        return await asyncio.to_thread(listed)
 
     async def _op_project_roots(self, frame, after):
         return {"items": await asyncio.to_thread(projects.list_roots, self.cfg)}

@@ -995,7 +995,8 @@ async def test_a_crash_in_an_op_is_error_and_the_next_request_works(agent, monke
 
 async def test_oversized_answer_is_refused_too_large(agent, monkeypatch):
     monkeypatch.setattr(limits, "FRAME_MAX", 1024)
-    monkeypatch.setattr(agent._catalog, "list", lambda root, **kw: [{"pid": "0" * 16, "name": "x" * 2048}])
+    monkeypatch.setattr(agent._catalog, "snapshot", lambda root, **kw: {
+        "items": [{"pid": "0" * 16, "name": "x" * 2048}], "complete": True})
     await opened(agent)
     r = req("projects")
     res = (await agent.handle(r))[0]

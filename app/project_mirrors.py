@@ -8,6 +8,8 @@ import asyncio
 import hashlib
 import json
 import logging
+import ntpath
+import posixpath
 import re
 import secrets
 import sqlite3
@@ -90,6 +92,10 @@ class Auto(BaseModel):
     review: StrictBool | None = None
 
 
+class CopyFolder(BaseModel):
+    project: str = Field(pattern=r"^[0-9a-f]{16}$")
+
+
 def _json(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
 
@@ -128,6 +134,20 @@ def _at(agent, root, name, project=None):
         f"SELECT {mirror_groups.COPY_COLUMNS} FROM mirror_copies c"
         " WHERE agent=? AND (root=? AND name_key=? OR project=?) ORDER BY id LIMIT 1",
         (agent, root, mirror_groups.name_key(name), project)).fetchone()
+
+
+def _address_key(row):
+    return tuple(row[key] for key in ("grp", "project", "root", "name_key", "location")) if row is not None else None
+
+
+def _check_address(row):
+    if _address_key(mirror_groups.get(row["id"])) != _address_key(row):
+        raise code._refuse(409, "conflict", CHANGED)
+
+
+def _copy_busy(row):
+    return row["agent"] in TRANSFERS or any(row["id"] in key and job["state"] == "running"
+                                            for key, job in RESULTS.items())
 
 
 @contextmanager
@@ -564,7 +584,10 @@ async def _fill(request, row, **ask):
                             **flags, **ask)
         update = {"project": _pid(target)}
     with _transaction():
-        return mirror_groups.place(row["id"], **update) if mirror_groups.get(row["id"]) is not None else None
+        if mirror_groups.get(row["id"]) is None:
+            return None
+        _check_address(row)
+        return mirror_groups.place(row["id"], **update)
 
 
 async def _locate(request, aid):
@@ -714,7 +737,8 @@ async def _compare(request, mine, other, background=False, *, automatic=False):
                                                              held=mirror_groups.held_from(held) if held is not None else None,
                                                              revised=revised)
         marker = pair.mark if pair.state_y is not None and (updates or remove) else None
-        token = _digest([mine["id"], other["id"], pair.synced, marker, entries, current, revisions])
+        token = _digest([mine["id"], aid, pid, other["id"], to, project, pair.synced, marker,
+                         entries, current, revisions])
         result = {"plan": token, "exists": current is not None, "project": project,
                   "changes": changes, "conflicts": conflicts, "skipped": skipped, "deletions": len(remove),
                   "bytes": sum(info[2] for info in updates.values()), "reasons": reasons}
@@ -723,6 +747,8 @@ async def _compare(request, mine, other, background=False, *, automatic=False):
 
     comparison = await asyncio.to_thread(compare_trees)
     _owner(request, aid, pid, background)
+    _check_address(mine)
+    _check_address(other)
     if other["project"] != project:
         with _transaction():
             if mirror_groups.get(other["id"]) is not None:
@@ -761,7 +787,7 @@ def _states(comparison, updates, remove):
             _next_baseline(comparison.entries, comparison.current, comparison.pair.state_y, updates, remove))
 
 
-async def _record(x, y, state_x, state_y, synced, *, first=False, revisions=None):
+async def _record(x, y, state_x, state_y, synced, *, first=False, revisions=None, addresses=()):
     """Записать синхронизацию X → Y (`first` — первая сверка совпадающих копий, `mirror_groups.seal`). Блобы чтутся и
     пишутся на цикле событий, разбор и шифрование — в потоке; если за это время другая передача той же копии успела
     записать своё — посчитать заново (последняя попытка — целиком на цикле)."""
@@ -769,12 +795,16 @@ async def _record(x, y, state_x, state_y, synced, *, first=False, revisions=None
         snap = mirror_groups.snapshot(x, y)
         blobs = await asyncio.to_thread(mirror_groups.compute, snap, state_x, state_y)
         with _transaction():
+            for row in addresses:
+                _check_address(row)
             saved = mirror_groups.commit(x, y, snap, blobs, synced, only_new=first)
             if saved:
                 mirror_groups.save_file_revisions(y, revisions)
             if saved is not None:
                 return
     with _transaction():
+        for row in addresses:
+            _check_address(row)
         snap = mirror_groups.snapshot(x, y)
         if mirror_groups.commit(x, y, snap, mirror_groups.compute(snap, state_x, state_y), synced, only_new=first):
             mirror_groups.save_file_revisions(y, revisions)
@@ -852,12 +882,19 @@ async def list_mirrors(aid: int, pid: str, request: Request):
 
 @router.post("/locate")
 async def locate(aid: int, pid: str, request: Request):
-    """Дописать `pid` и адреса копий этого компьютера через его мост, затем — список."""
+    """Уточнить адреса прежних копий и проверить папки других компьютеров при открытии окна."""
     _owner(request, aid, pid)
     if aid in bridge.LINKS:
         await _locate(request, aid)
-        _owner(request, aid, pid)
-    return _listing(aid, pid)
+    listing = _listing(aid, pid)
+    agents = [_agent(agent) for agent in dict.fromkeys(item["destination"] for item in listing["items"])]
+    inventories = await _inventories(request, [agent for agent in agents if agent is not None])
+    _owner(request, aid, pid)
+    listing = _listing(aid, pid)
+    for item in listing["items"]:
+        row = _copy(item["id"])
+        item["folder_state"], item["suggested"] = _status(row, item, inventories)
+    return listing
 
 
 def _attach(uid, aid, pid, found, body, project, folder):
@@ -1053,10 +1090,11 @@ async def compare(aid: int, pid: str, cid: int, request: Request):
     if (comparison.pair.state_y is None and comparison.current is not None
             and not comparison.updates and not comparison.remove):
         # Первая сверка совпадающих копий фиксирует оба состояния пары.
+        addressed = _copy(comparison.copy)
         state_y = await asyncio.to_thread(_next_baseline, comparison.entries, comparison.current, None, {}, [])
         _owner(request, aid, pid)
         await _record(mine["id"], comparison.copy, comparison.raw, state_y, None, first=True,
-                      revisions=comparison.revisions)
+                      revisions=comparison.revisions, addresses=(mine, addressed))
     elif (comparison.revisions is not None and not comparison.updates and not comparison.remove
           and comparison.current == comparison.pair.state_y
           and mirror_groups.pair(mine["id"], comparison.copy).mark == comparison.pair.mark):
@@ -1120,7 +1158,7 @@ def _started(mine, other, **extra):
 async def unlink(aid: int, pid: str, cid: int, request: Request):
     """Только настройка: папка копии остаётся. Осталась одна копия — группа удаляется с ней и с исключениями."""
     _, other = _pair(request, aid, pid, cid)
-    if other["agent"] in TRANSFERS:
+    if _copy_busy(other):
         raise code._refuse(409, "busy", BUSY)
     with _transaction():
         mirror_groups.remove(other["id"])
@@ -1242,20 +1280,101 @@ def _place_of(row):
     return location if location is not None else {"name": None, "folder": None, "unknown": True}
 
 
-async def _present(request, agents):
-    """`{компьютер: {pid, …}}` проектов компьютеров на связи (фоновая просьба `projects`, без PIN — открыть для
-    сессии); не ответил, заперт PIN или не на связи — компьютера в ответе нет: «проекта больше нет» не ставится."""
+def _agent(aid):
+    return state.DB.execute("SELECT id, name, user_id, has_pin FROM agents WHERE id=?", (aid,)).fetchone()
+
+
+async def _catalog(request, agent):
+    aid = agent["id"]
+    data = await code.open_without_pin(request, agent, lambda: code.ask(
+        request, aid, "projects", refresh=True, quiet=True, passive=True, reply_timeout=10))
+    items = data.get("items")
+    if not isinstance(items, list) or any(not isinstance(i, dict) or not isinstance(i.get("pid"), str)
+                                          or not code.PID_RE.fullmatch(i["pid"]) for i in items):
+        raise code._refuse(502, "bridge", BAD_PROJECT)
+    # Прежние мосты не сообщают о частичном каталоге.
+    return {i["pid"]: i for i in items}, data.get("complete", True) is True
+
+
+async def _inventories(request, agents):
+    parallel = asyncio.Semaphore(4)
+
     async def one(agent):
-        if agent["id"] not in bridge.LINKS:
-            return None
+        async with parallel:
+            try:
+                return await _catalog(request, agent)
+            except HTTPException as error:
+                reason = error.detail.get("code")
+                return "locked" if reason in ("closed", "pin_needed", "pin_locked") else (
+                    "offline" if reason == "offline" else "unknown")
+
+    return dict(zip((agent["id"] for agent in agents), await asyncio.gather(*(one(agent) for agent in agents))))
+
+
+def _path_api(aid):
+    link = bridge.LINKS.get(aid)
+    return ntpath if link is not None and link.hello.get("platform") == "win32" else posixpath
+
+
+def _copy_state(row, place, inventory):
+    """Статус адреса, а не только pid: старый pid может указывать на папку в другом корне."""
+    if isinstance(inventory, str):
+        return inventory
+    items, complete = inventory
+    if row["project"] is None or place.get("reenter"):
+        return "unknown"
+    item = items.get(row["project"])
+    if item is not None:
+        name, folder, actual = place["name"], place["folder"], item.get("dir")
+        path = _path_api(row["agent"])
+        if not name or not folder or not isinstance(actual, str) or (
+                path.normcase(path.normpath(path.join(folder, name))) == path.normcase(path.normpath(actual))):
+            return "present"
+    return "missing" if complete else "partial"
+
+
+def _choices(row, place, items):
+    """Свободные проекты того же компьютера. Совпадение имени — подсказка, адрес выбирает владелец."""
+    aid = row["agent"]
+    reserved = {r[0] for r in state.DB.execute("SELECT project FROM mirror_copies WHERE agent=? AND id<>?"
+                                              " UNION SELECT project FROM project_members WHERE agent_id=?",
+                                              (aid, row["id"], aid))}
+    name = place.get("name")
+    path = _path_api(aid)
+    for project, item in items.items():
+        folder = item.get("dir")
+        if project in reserved or not isinstance(folder, str) or not 1 <= len(folder) <= 4096:
+            continue
+        actual = path.basename(folder)
+        if actual:
+            yield {"project": project, "folder": folder,
+                   "match": "name" if name and actual.casefold() == name.casefold() else None}
+
+
+def _status(row, place, inventories):
+    inventory = inventories.get(row["agent"], "unknown")
+    folder_state = _copy_state(row, place, inventory)
+    suggested = folder_state == "missing" and any(item["match"] == "name" for item in
+                                                   _choices(row, place, inventory[0]))
+    return folder_state, suggested
+
+
+async def _peer_repositories(request, row):
+    """Хеши remotes одной доступной копии группы. PIN другого компьютера не запрашивается."""
+    for peer in mirror_groups.members(row["grp"]):
+        aid = peer["agent"]
+        if aid == row["agent"] or peer["project"] is None or not _can_discover(aid):
+            continue
         try:
-            data = await code.open_without_pin(request, agent, lambda: code.ask(
-                request, agent["id"], "projects", quiet=True, passive=True, reply_timeout=10))
+            data = await code.open_without_pin(request, _agent(aid), lambda: _ask(
+                request, aid, "mirror_identity", project=peer["project"], passive=True, timeout=5))
         except HTTPException:
-            return None
-        items = data.get("items")
-        return agent["id"], {i.get("pid") for i in items if isinstance(i, dict)} if isinstance(items, list) else set()
-    return dict(found for found in await asyncio.gather(*(one(agent) for agent in agents)) if found is not None)
+            continue
+        repos = data.get("repositories")
+        if isinstance(repos, list) and 0 < len(repos) <= 16 and all(
+                isinstance(repo, str) and SHA256.fullmatch(repo) for repo in repos):
+            return repos
+    return []
 
 
 @all_router.get("")
@@ -1263,28 +1382,99 @@ async def all_mirrors(request: Request):
     """Все копии компьютеров учётки (компьютер → проект → остальные копии группы): адрес, флажок `auto`,
     «проекта больше нет» (`missing`) по ответу моста, у остальных копий — время синхронизации с этой и ход передачи."""
     uid = request.state.user.id
-    rows = state.DB.execute(
-        f"SELECT {mirror_groups.COPY_COLUMNS}, a.name AS computer FROM mirror_copies c JOIN agents a ON a.id=c.agent"
-        " JOIN mirror_groups g ON g.id=c.grp WHERE a.user_id=? AND g.user_id=? ORDER BY a.id, c.id", (uid, uid)).fetchall()
     agents = state.DB.execute(
         "SELECT id, name, user_id, has_pin FROM agents WHERE user_id=? AND id IN (SELECT agent FROM mirror_copies)"
         " ORDER BY id", (uid,)).fetchall()
-    present = await _present(request, agents)
+    inventories = await _inventories(request, agents)
+    if not code._session_open(request.state.digest):
+        raise code._refuse(409, "closed", "Сеанс Студии закрыт")
+    rows = state.DB.execute(
+        f"SELECT {mirror_groups.COPY_COLUMNS}, a.name AS computer FROM mirror_copies c JOIN agents a ON a.id=c.agent"
+        " JOIN mirror_groups g ON g.id=c.grp WHERE a.user_id=? AND g.user_id=? ORDER BY a.id, c.id", (uid, uid)).fetchall()
     groups = {}
     for row in rows:
         groups.setdefault(row["grp"], []).append(row)
     items = []
     for row in rows:
-        known = present.get(row["agent"])
+        place = _place_of(row)
+        folder_state, suggested = _status(row, place, inventories)
         peers = [{"id": peer["id"], "computer": peer["computer"], "online": peer["agent"] in bridge.LINKS,
                   **_place_of(peer), "synced": mirror_groups.synced(row["id"], peer["id"]),
                   "job": RESULTS.get((row["id"], peer["id"]))} for peer in groups[row["grp"]] if peer["id"] != row["id"]]
         items.append({"id": row["id"], "agent": row["agent"], "computer": row["computer"],
-                      "online": row["agent"] in bridge.LINKS, "project": row["project"], **_place_of(row),
+                      "online": row["agent"] in bridge.LINKS, "project": row["project"], **place,
                       "auto": bool(row["auto"]), "review": bool(row["review_after_turn"]),
-                      "missing": known is not None and row["project"] is not None and row["project"] not in known,
+                      "missing": folder_state == "missing", "folder_state": folder_state, "suggested": suggested,
                       "peers": peers})
     return {"items": items}
+
+
+@all_router.get("/{cid}/folder")
+async def copy_folders(cid: int, request: Request):
+    row = _own_copy(request, cid)
+    aid = row["agent"]
+    code.require_capability(aid, GROUPS_CAP)
+    inventory, complete = await _catalog(request, _agent(aid))
+    place = _place_of(row)
+    items = list(_choices(row, place, inventory))
+    if _can_discover(aid) and items:
+        repos = await _peer_repositories(request, row)
+        if repos:
+            try:
+                data = await _ask(request, aid, "mirror_candidates", name=place["name"] or "project", repositories=repos,
+                                  passive=True, timeout=25)
+            except HTTPException as error:
+                if error.detail.get("code") in ("closed", "pin_locked", "offline"):
+                    raise
+            else:
+                raw = data.get("items")
+                matches = {i["pid"] for i in (raw if isinstance(raw, list) else []) if isinstance(i, dict)
+                           and isinstance(i.get("pid"), str) and i.get("match") == "repository"}
+                for item in items:
+                    if item["project"] in matches:
+                        item["match"] = "repository"
+    _own_copy(request, cid)
+    if not code._session_open(request.state.digest):
+        raise code._refuse(409, "closed", "Сеанс Студии закрыт")
+    _check_address(row)
+    return {"items": items, "complete": complete}
+
+
+@all_router.put("/{cid}/folder")
+async def set_copy_folder(cid: int, request: Request):
+    body = await _body(request, CopyFolder)
+    row = _own_copy(request, cid)
+    aid = row["agent"]
+    code.require_capability(aid, GROUPS_CAP)
+    if _copy_busy(row):
+        raise code._refuse(409, "busy", BUSY)
+    found = _identity(await _ask(request, aid, "mirror_identity", project=body.project, timeout=10))
+    if found is None:
+        raise code._refuse(502, "bridge", BAD_PROJECT)
+    metadata_only = _can_discover(aid)
+    target = await _listed(request, aid, "mirror_destination", root=found["root"], name=found["name"], timeout=25,
+                           **({"metadata_only": True} if metadata_only else {}))
+    folder = target.get("folder")
+    if _pid(target) != body.project or folder != found["folder"]:
+        raise code._refuse(409, "conflict", CHANGED)
+    if not (target.get("exists") is True if metadata_only else target.get("entries") is not None):
+        raise code._refuse(404, "not_found", "найденная папка больше недоступна — обновите поиск")
+    _own_copy(request, cid)
+    with _transaction():
+        _check_address(row)
+        if _copy_busy(row):
+            raise code._refuse(409, "busy", BUSY)
+        _private_destination(aid, body.project)
+        if state.DB.execute("SELECT 1 FROM mirror_copies WHERE agent=? AND id<>? AND"
+                            " (project=? OR (root=? AND name_key=?))", (aid, cid, body.project, found["root"],
+                                                                        mirror_groups.name_key(found["name"]))).fetchone():
+            raise code._refuse(409, "exists", "эта папка уже назначена зеркалом")
+        mirror_groups.place(cid, project=body.project, **found)
+    for key in list(RESULTS):
+        if cid in key:
+            del RESULTS[key]
+    log.info("зеркало: изменён адрес копии %d", cid)
+    return {"id": cid, "project": body.project, "name": found["name"], "folder": folder}
 
 
 @all_router.put("/{cid}/auto")
@@ -1307,7 +1497,7 @@ async def unlink_copy(cid: int, request: Request):
     """Отвязать копию из общего списка — и копию проекта, которого больше нет (переименован или удалён): только
     настройка, папка остаётся. Идёт передача с её участием — 409 `busy`."""
     row = _own_copy(request, cid)
-    if row["agent"] in TRANSFERS or any(cid in key and job["state"] == "running" for key, job in RESULTS.items()):
+    if _copy_busy(row):
         raise code._refuse(409, "busy", BUSY)
     with _transaction():
         mirror_groups.remove(row["id"])

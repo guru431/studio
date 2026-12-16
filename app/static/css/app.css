@@ -1111,6 +1111,8 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .mirror-copy :is(b, .mirror-folder, .mirror-peers li) { overflow-wrap: anywhere; min-width: 0; }
 .mirror-peers li { color: var(--text-2); }
 .mirror-copy .row { flex-wrap: wrap; gap: var(--space-4); }
+#mirror-folder-dialog select { min-width: 0; width: 100%; }
+#mirror-folder-dialog .mirror-selected-folder { overflow-wrap: anywhere; }
 .lock-block > .pin-row, .lock-block > .pin-form { margin-bottom: var(--space-6); }
 .pin-form > p { margin: 0 0 var(--space-4); }
 /* PIN блокировки — не пароль: поля text с точками, менеджеры паролей не примут их за смену пароля учётки */

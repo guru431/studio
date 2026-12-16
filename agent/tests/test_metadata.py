@@ -52,8 +52,8 @@ def test_catalog_reuses_scan_but_rechecks_junction_and_configuration(tmp_path, m
     cfg = store.Config(projects_root=str(root))
     clock = [0]
     cache = projects.Catalog(now=lambda: clock[0])
-    scan = Mock(wraps=projects.catalog)
-    monkeypatch.setattr(projects, 'catalog', scan)
+    scan = Mock(wraps=projects.scan_catalog)
+    monkeypatch.setattr(projects, 'scan_catalog', scan)
     for _ in range(3):
         assert cache.find(cfg, projects.pid('demo')) == project
     assert scan.call_count == 1

@@ -4,6 +4,7 @@ import { dateTime } from './time.js';
 import { computerPin, el, words } from './ui.js';
 import { changeView } from './code-diff.js';
 import { openProjectPopup, projectPopupTrigger } from './project-popover.js';
+import { mirrorFolder } from './mirror-folder.js';
 
 /* Отказы сервера (`project_mirrors`) окно узнаёт по признакам, а не по словам (их переводит `ApiError`):
  * `gone` — копии с этим id больше нет (отвязана или её строка слита с другой строкой той же папки), `local` —
@@ -38,6 +39,9 @@ export function mark(item) {
   if (item.unknown) return item.online ? tr("адрес копии уточнится при сравнении")
     : tr("адрес копии уточнится, когда компьютер будет на связи");
   if (!item.online) return tr("не на связи");
+  if (item.suggested) return tr("Найдена папка с тем же именем");
+  if (item.folder_state === 'missing') return tr("Папка не найдена");
+  if (item.folder_state === 'partial') return tr("Часть папок проектов недоступна.");
   return item.synced ? tr("синхронизирована с этим компьютером · {0}", dateTime(item.synced)) : tr("ещё не синхронизировалась");
 }
 
@@ -422,7 +426,10 @@ export function projectMirrors(host, trigger, aid, project) {
     }
 
     function controls(item) {
-      const check = button(tr("Обновить сравнение")), remove = button(tr("Отвязать копию"));
+      const check = button(tr("Обновить сравнение"));
+      const remove = button(tr("Отвязать копию"), { class: 'btn mirror-copy-unlink' });
+      const move = button(tr("Изменить папку"), { class: 'btn mirror-folder-edit', disabled: !item.online });
+      move.addEventListener('click', () => mirrorFolder(popup.node, item, place(item), () => work(() => load(item.id, true)), signal));
       check.addEventListener('click', () => work(() => inspect(item)));
       remove.addEventListener('click', () => work(async () => {
         await request('DELETE', `${url}/${item.id}`);
@@ -431,11 +438,11 @@ export function projectMirrors(host, trigger, aid, project) {
         await load();
         tell(tr("Копия отвязана. Файлы остались на компьютере."));
       }));
-      return { check, remove };
+      return { check, remove, move };
     }
 
     function paint(item, data) {
-      const { check, remove } = controls(item);
+      const { check, remove, move } = controls(item);
       const updated = item.synced ? tr("Последняя синхронизация · {0}", dateTime(item.synced)) : '';
       const title = el('p', {}, el('strong', {}, place(item)));
       const summary = el('p', { 'aria-live': 'polite' });
@@ -486,15 +493,15 @@ export function projectMirrors(host, trigger, aid, project) {
       state.replaceChildren(title, summary, ...(updated ? [el('p', { class: 'muted' }, updated)] : []), warning,
         ...(data.skipped ? [el('p', { class: 'muted' }, tr("Пропущено исключений, ссылок, специальных объектов, баз SQLite, недопустимых имён и связанных папок: {0}", data.skipped))] : []),
         ...(data.changes.length ? [difference(item, data, keep, omits, changed)] : []),
-        el('div', { class: 'actions' }, check, remove, sync));
+        el('div', { class: 'actions' }, check, move, remove, sync));
     }
 
     async function inspect(item) {
       pinSlot.replaceChildren();
       chosen = item.id;
       paintCopies();
-      const { check, remove } = controls(item);
-      state.replaceChildren(el('p', {}, el('strong', {}, place(item))), el('div', { class: 'actions' }, check, remove));
+      const { check, remove, move } = controls(item);
+      state.replaceChildren(el('p', {}, el('strong', {}, place(item))), el('div', { class: 'actions' }, check, move, remove));
       tell(tr("Сравниваю файлы на двух компьютерах…"));
       await unlock(item.destination, async () => {
         const data = await request('POST', `${url}/${item.id}/compare`);
@@ -530,9 +537,10 @@ export function projectMirrors(host, trigger, aid, project) {
       chosen = item.id;
       paintCopies();
       if (item.reenter) {
+        const { remove, move } = controls(item);
         state.replaceChildren(el('p', { class: 'error' },
           tr("Настройка зеркала недоступна после смены ключа Студии — отвяжите зеркало и привяжите папку заново.")),
-        el('div', { class: 'actions' }, controls(item).remove));
+        el('div', { class: 'actions' }, remove, move));
         tell('');
       } else if (item.job?.state === 'running') await watch(item);
       else await inspect(item);
