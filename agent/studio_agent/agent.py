@@ -96,6 +96,7 @@ OPS = {
     "worktrees": ("project",),
     "worktree_create": ("project", "query"),
     "read": ("project", "path"),
+    "read_part": ("project", "path", "offset", "expected"),
     "raw": ("project", "path"),
     "visualization": ("project", "source"),
     "save": ("project", "path", "text", "version"),
@@ -113,7 +114,7 @@ RESTART_SAFE_OPS = frozenset({
     "usage", "models", "projects", "project_roots", "project_summary", "activity",
     "mcp_get", "chats", "history", "history_image", "state", "watch", "unsent_ack",
     "files", "file_stats", "file_suggestions", "file_search", "chat_search", "chat_search_all", "subagents", "subagent_history",
-    "worktrees", "read", "raw", "visualization", "git", "git_compare", "mirror_identity", "mirror_candidates",
+    "worktrees", "read", "read_part", "raw", "visualization", "git", "git_compare", "mirror_identity", "mirror_candidates",
     "mirror_scan", "mirror_destination", "mirror_read", "mirror_text", "skills", "skill",
 })
 
@@ -121,7 +122,7 @@ RESTART_SAFE_OPS = frozenset({
 SHARED_OPS = frozenset({"projects", "activity", "project_summary", "chats", "history", "history_image",
     "state", "turn", "steer", "queue_edit", "queue_pause", "claim", "watch", "unsent_ack", "answer", "stop",
     "files", "file_stats", "file_operation", "file_suggestions", "file_search", "file_upload", "chat_search", "chat_fork",
-    "subagents", "subagent_history", "read", "raw", "visualization", "save", "git", "skills", "skill"})
+    "subagents", "subagent_history", "read", "read_part", "raw", "visualization", "save", "git", "skills", "skill"})
 # Наблюдатель проекта (`shared_readonly`, 0.47.0): только чтение — без хода, ответов, правки и новых чатов.
 SHARED_READ_OPS = SHARED_OPS - {"turn", "steer", "queue_edit", "queue_pause", "claim", "answer", "stop",
                                 "file_operation", "file_upload", "chat_fork", "save"}
@@ -216,7 +217,7 @@ class Agent:
                  "file_suggestions": True, "chat_search": True, "chat_search_all": True, "queue_edit": True, "steer_receipts": True,
                  "unsent_recovery": True,
                  "chat_fork": True, "subagents": True, "worktrees": True, "project_create": True, "project_mirror": True, "pin_timeout": True,
-                 "git_compare": True, "file_upload": True, "file_upload_parts": True, "file_search": True,
+                 "git_compare": True, "file_upload": True, "file_upload_parts": True, "file_search": True, "file_read_parts": True,
                  "account_disabled": True,  # 4403 — учётка отключена: ходы прочь, переподключение с паузами (`link`)
                  "project_mirror_discovery": True, "mirror_exclude": True, "mirror_groups": True,
                  "mirror_file_revisions": True, "mirror_exclude_patterns": True,
@@ -638,7 +639,10 @@ class Agent:
         if name == "ticket":
             return isinstance(value, str) and SESSION.fullmatch(value) is not None
         if name == "expected":
-            return isinstance(value, str) and VERSION.fullmatch(value) is not None
+            return (value is None and op == "read_part"
+                    or isinstance(value, str) and VERSION.fullmatch(value) is not None)
+        if name == "offset" and op == "read_part":
+            return type(value) is int and 0 <= value <= limits.FILE_PREVIEW_MAX
         if name == "idempotency_key":
             return isinstance(value, str) and limits.CHAT_ID.fullmatch(value) is not None
         if name == 'software':
@@ -1302,6 +1306,10 @@ class Agent:
     async def _op_read(self, frame, after):
         project = await self._project(frame)
         return await asyncio.to_thread(files.read_text, project, frame["path"])
+
+    async def _op_read_part(self, frame, after):
+        project = await self._project(frame)
+        return await asyncio.to_thread(files.read_part, project, frame["path"], frame["offset"], frame.get("expected"))
 
     async def _op_visualization(self, frame, after):
         project = await self._project(frame)

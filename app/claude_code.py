@@ -25,6 +25,7 @@
 """
 import asyncio
 import base64
+import codecs
 import io
 import zipfile
 import hashlib
@@ -96,6 +97,8 @@ IMAGES_MAX = 30 * 1024 * 1024
 TURN_BODY_MAX = 44 * 1024 * 1024  # base64 30 МиБ + текст и JSON, в пределах кадра 48 МиБ
 FILE_MAX = 2 * 1024 * 1024
 FILE_BODY_MAX = 3 * 1024 * 1024
+FILE_PREVIEW_MAX = 50 * 1024 * 1024
+FILE_PREVIEW_CHUNK = 4 * 1024 * 1024
 RAW_MAX = 10 * 1024 * 1024
 PATH_MAX = 1024
 HISTORY_PAGE = 30
@@ -1770,6 +1773,10 @@ class PathBody(BaseModel):
     path: Any = None             # вид — check_path: свой 422 `path`, не общий FastAPI
 
 
+class TextReadBody(PathBody):
+    preview: bool = False
+
+
 class VisualizationBody(BaseModel):
     source: str = Field(min_length=1, max_length=PATH_MAX, pattern=r"^[^\x00-\x1f\x7f]+$")
 
@@ -2091,12 +2098,56 @@ async def file_archive(aid: int, pid: str, body: FileSelection, request: Request
 
 
 @router.post("/agents/{aid}/projects/{pid}/read")
-async def read(aid: int, pid: str, body: PathBody, request: Request):
+async def read(aid: int, pid: str, body: TextReadBody, request: Request):
     """Чтение — POST: путь только в теле (строку запроса пишет журнал Apache)."""
     own_agent(request, aid)
     check_pid(pid)
-    data = await ask(request, aid, "read", project=pid, path=check_path(body.path))
+    path = check_path(body.path)
+    link = bridge.LINKS.get(aid)
+    preview = body.preview and link is not None and link.hello.get("file_read_parts")
+    try:
+        data = await ask(request, aid, "read", project=pid, path=path, quiet=bool(preview))
+    except HTTPException as error:
+        if not preview or error.status_code != 413:
+            raise
+        return await _text_preview(request, aid, pid, path)
     return _strings(data, "text", "version")
+
+
+async def _text_preview(request: Request, aid: int, pid: str, path: str) -> Response:
+    """Собирает один снимок файла по частям, проверяет UTF-8 и отдаёт исходные байты без JSON."""
+    content = bytearray()
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    snapshot = None
+    size = None
+    while size is None or len(content) < size:
+        if await request.is_disconnected():
+            return Response(status_code=499)
+        part = await ask(request, aid, "read_part", project=pid, path=path, offset=len(content), expected=snapshot)
+        fields = _strings(part, "data", "snapshot")
+        if size is None:
+            size = part.get("size")
+            snapshot = fields["snapshot"]
+            if type(size) is not int or not 0 <= size <= FILE_PREVIEW_MAX or not re.fullmatch(r"[0-9a-f]{64}", snapshot):
+                raise _refuse(502, "bridge", ODD)
+        count = min(size - len(content), FILE_PREVIEW_CHUNK)
+        if part.get("size") != size or fields["snapshot"] != snapshot or len(fields["data"]) != ((count + 2) // 3) * 4:
+            raise _refuse(502, "bridge", ODD)
+        try:
+            chunk = base64.b64decode(fields["data"], validate=True)
+        except ValueError:
+            raise _refuse(502, "bridge", ODD) from None
+        if len(chunk) != count:
+            raise _refuse(502, "bridge", ODD)
+        if b"\0" in chunk:
+            raise _refuse(415, "binary", "двоичный файл")
+        try:
+            decoder.decode(chunk, final=len(content) + count == size)
+        except UnicodeDecodeError:
+            raise _refuse(415, "binary", "двоичный файл") from None
+        content.extend(chunk)
+    return Response(bytes(content), media_type="text/plain",
+                    headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @router.put("/agents/{aid}/projects/{pid}/file")

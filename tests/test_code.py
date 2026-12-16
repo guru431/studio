@@ -1257,12 +1257,38 @@ def test_bridge_refusals_map_to_statuses(studio, monkeypatch):
         r = studio.c.post(project_url(aid, "read"), json={"path": path})
         assert (r.status_code, detail(r)["code"]) == (status, code), path
 
+    r = studio.c.post(project_url(aid, "read"), json={"path": "big.txt", "preview": True})
+    assert (r.status_code, detail(r)["message"]) == (413, "файл больше 2 МиБ")
+
     def outside(req, events):
         raise Refused("outside", "путь вне проекта")
 
     monkeypatch.setattr(m, "_op_read", outside)
     r = studio.c.post(project_url(aid, "read"), json={"path": "link/secret"})
     assert (r.status_code, detail(r)) == (403, {"code": "outside", "message": "путь вне проекта"})
+
+
+@pytest.mark.integration
+def test_text_preview_reads_exactly_50_mib_across_bridge_chunks(studio):
+    m = FakeMachine(projects={"alpha": {"files": {}}})
+    m.file_read_parts = True
+    make_user(studio, "owner")
+    aid, _ = enroll(studio)
+    signin(studio, "owner")
+    connect(studio, aid, m)
+    assert studio.c.post(url(aid, "open"), json={"pin": None}).status_code == 204
+    content = "я,{[".encode()
+    limit = 50 * 1024 * 1024
+    data = content * (limit // len(content)) + b"x" * (limit % len(content))
+    m.projects["alpha"]["files"]["large.txt"] = data
+    read_url = project_url(aid, "read")
+    r = studio.c.post(read_url, json={"path": "large.txt", "preview": True})
+    assert r.status_code == 200 and r.headers["content-type"] == "text/plain; charset=utf-8"
+    assert r.headers["cache-control"] == "no-store" and r.content == data
+    assert [q["offset"] for q in sent(m, "read_part")] == list(range(0, limit, 4 * 1024 * 1024))
+    m.projects["alpha"]["files"]["large.txt"] = data + b"x"
+    r = studio.c.post(read_url, json={"path": "large.txt", "preview": True})
+    assert (r.status_code, detail(r)["message"]) == (413, "файл больше 50 МиБ")
 
 
 def test_read_only_file_save_is_409_with_the_bridge_words(studio):

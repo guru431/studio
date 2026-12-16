@@ -359,7 +359,8 @@ def test_hello(agent):
                              "file_suggestions": True, "chat_search": True, "chat_search_all": True, "queue_edit": True,
                              "steer_receipts": True, "unsent_recovery": True,
                              "chat_fork": True, "subagents": True, "worktrees": True, "project_create": True, "project_mirror": True, "pin_timeout": True,
-                             "account_disabled": True, "git_compare": True, "file_upload": True, "file_upload_parts": True, "file_search": True,
+                             "account_disabled": True, "git_compare": True, "file_upload": True, "file_upload_parts": True,
+                             "file_search": True, "file_read_parts": True,
                              "project_mirror_discovery": True, "mirror_exclude": True, "mirror_groups": True,
                              "mirror_file_revisions": True, "mirror_exclude_patterns": True,
                              "computer_info": True, "software_versions": True, "software_update_all": True,
@@ -977,6 +978,10 @@ async def test_files_read_and_unknown_project(agent, root):
     await opened(agent)
     pid = projects.pid("demo")
     assert (await agent.handle(req("read", project=pid, path="a.txt")))[0]["data"]["text"] == "hello"
+    part = req("read_part", project=pid, path="a.txt", offset=2, expected=None)
+    assert (await agent.handle(part))[0]["data"]["data"] == "bGxv"
+    assert (await agent.handle(part | {"expected": "0" * 64}))[0]["code"] == "conflict"
+    assert (await agent.handle(part | {"offset": -1}))[0]["code"] == "invalid"
     assert [i["name"] for i in (await agent.handle(req("files", project=pid, path="")))[0]["data"]["items"]] == ["a.txt"]
     res = (await agent.handle(req("chats", project="0" * 16)))[0]
     assert (res["code"], res["message"]) == ("not_found", "нет такого проекта")

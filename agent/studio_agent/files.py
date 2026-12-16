@@ -239,6 +239,42 @@ def read_text(project: Path, path: str) -> dict:
     return {"text": _text(data), "version": version(data)}
 
 
+def _snapshot(info: os.stat_result) -> str:
+    fields = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    return version(repr(fields).encode("ascii"))
+
+
+def read_part(project: Path, path: str, offset: int, expected: str | None) -> dict:
+    """Часть файла для просмотра. Метка снимка обнаруживает запись и замену файла между частями."""
+    p = resolve(project, path)
+    changed = "Файл изменился во время чтения. Откройте его снова"
+    try:
+        info = p.stat()
+        if not stat.S_ISREG(info.st_mode):
+            raise Refused("not_found", NO_FILE)
+        with p.open("rb") as source:
+            # На Windows stat и fstat могут по-разному заполнять st_ctime_ns.
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise Refused("not_found", NO_FILE)
+            snapshot = _snapshot(info)
+            if expected is not None and expected != snapshot:
+                raise Refused("conflict", changed)
+            size = info.st_size
+            if size > limits.FILE_PREVIEW_MAX:
+                raise Refused("too_large", "файл больше 50 МиБ")
+            if offset > size:
+                raise Refused("invalid")
+            count = min(size - offset, limits.FILE_PREVIEW_CHUNK)
+            source.seek(offset)
+            data = source.read(count)
+            if len(data) != count or _snapshot(os.fstat(source.fileno())) != snapshot:
+                raise Refused("conflict", changed)
+    except OSError:
+        raise Refused("not_found", NO_FILE) from None
+    return {"data": base64.b64encode(data).decode("ascii"), "size": size, "snapshot": snapshot}
+
+
 def read_raw(project: Path, path: str) -> dict:
     _, data = _read(project, path, limits.RAW_MAX, TOO_BIG_RAW)
     return {"data": base64.b64encode(data).decode("ascii"), "size": len(data), "version": version(data)}

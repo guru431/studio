@@ -51,6 +51,8 @@ import { button, el, field, openDialog, plural, words } from './ui.js';
 const SAVED = tr("Сохранено");
 const CONFLICT = tr("Файл изменился на компьютере — сравните версии и выберите, какую оставить");
 const TOO_LARGE = tr("Файл больше 2 МиБ — не открывается");
+const PREVIEW_TOO_LARGE = tr("Файл больше 50 МиБ — не открывается");
+const PREVIEW_PAGE = 64 * 1024;
 const BINARY = tr("Двоичный файл — не открывается");
 const OFFICE = /\.(?:docx?|odt|rtf|xlsx?|ods|pptx?|odp)$/i;
 const WEB_FILE = /\.(?:html?|svg)$/i;
@@ -100,6 +102,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   let listGen = 0;        // старый переход по пути не раскрывает папки после нового
   let fileGen = 0;        // так же — прежнего файла
   let blobUrl = null;
+  let reading = null;
   let editing = null;     // открытый текст: { editor, base — текст как прочитан или сохранён, reset() }
   let selected = null;
   let gitFiles = [];
@@ -1140,6 +1143,8 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
 
   function closeFile() {
     fileGen += 1;
+    reading?.abort();
+    reading = null;
     editing?.dispose();
     editing = null;
     selected = null;
@@ -1183,26 +1188,80 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     editor.scrollTop = Math.max(0, (line - 3) * (parseFloat(getComputedStyle(editor).lineHeight) || 20));
   }
 
+  function showTextPreview(bar, status, text, fileName, line) {
+    function start(page) {
+      const offset = (page - 1) * PREVIEW_PAGE;
+      const code = text.charCodeAt(offset);
+      // Граница страницы сохраняет пару суррогатов и перенос CRLF целиком.
+      if ((code >= 0xdc00 && code <= 0xdfff) || (code === 10 && text.charCodeAt(offset - 1) === 13)) return offset + 1;
+      return offset;
+    }
+
+    const last = Math.ceil(text.length / PREVIEW_PAGE);
+    const pages = Math.max(1, start(last) === text.length ? last - 1 : last);
+    const previous = button('‹', { type: 'button', class: 'btn btn-sm', 'aria-label': tr("Предыдущая страница") });
+    const next = button('›', { type: 'button', class: 'btn btn-sm', 'aria-label': tr("Следующая страница") });
+    const number = el('input', { type: 'number', class: 'input code-text-page', min: 1, max: pages,
+      'aria-label': tr("Номер страницы") });
+    const editor = el('textarea', { id: 'code-editor', class: 'input code-editor', readonly: true,
+      wrap: 'off', 'aria-label': fileName });
+    bar.append(el('div', { class: 'code-pdf-nav' }, previous, number, tr("из {0}", pages), next));
+    file.append(el('div', { class: 'code-editor-block code-text-preview' }, editor));
+    say(status, tr("Только чтение"), false);
+
+    let page = 1;
+    function show(target) {
+      page = Math.min(pages, Math.max(1, target));
+      number.value = page;
+      editor.value = text.slice(start(page), start(page + 1));
+      editor.scrollTop = 0;
+      editor.scrollLeft = 0;
+      previous.disabled = page === 1;
+      next.disabled = page === pages;
+    }
+    previous.addEventListener('click', () => show(page - 1));
+    next.addEventListener('click', () => show(page + 1));
+    number.addEventListener('change', () => show(Math.trunc(number.valueAsNumber) || page));
+    let offset = 0;
+    if (line > 1) {
+      const endings = /\r\n?|\n/g;
+      for (let n = 1; n < line && endings.exec(text); n += 1) offset = endings.lastIndex;
+    }
+    const target = Math.floor(offset / PREVIEW_PAGE) + 1;
+    show(offset < start(target) ? target - 1 : target);
+    if (line) goToLine(editor, text.slice(start(page), offset).split(/\r\n?|\n/).length);
+  }
+
   async function openText(path, line = null) {
     const { mine, bar, status } = fileFrame(path);
     const fileName = nodes.get(path)?.item.name || nameOf(path);
     const webFile = WEB_FILE.test(fileName);
     const studioPreview = studio ? nodes.get(path).item.preview : null;
+    const controller = reading = new AbortController();
     let got;
+    let preview;
     try {
       got = studio ? await studio.readText(studioPreview.url + (webFile ? '?source=1' : ''))
-        : await api('POST', `${url}/read`, { path });
+        : await api('POST', `${url}/read`, { path, preview: true }, { signal: controller.signal });
+      if (!studio && got instanceof Response) preview = await got.text();
     } catch (err) {
       if (!alive || mine !== fileGen) return;
       if (err.code === 'binary') say(status, BINARY, true);
-      else if (err.code === 'too_large' && !studio) say(status, TOO_LARGE, true);
-      else {
+      else if (err.code === 'too_large' && !studio) {
+        say(status, err.message === 'файл больше 50 МиБ' ? PREVIEW_TOO_LARGE : TOO_LARGE, true);
+      } else {
         say(status, '', true);
         refuse(err, status, path);
       }
       return;
+    } finally {
+      if (reading === controller) reading = null;
     }
     if (!alive || mine !== fileGen) return;
+    if (preview !== undefined) {
+      showTextPreview(bar, status, preview, fileName, line);
+      return;
+    }
     let version = got.version;
     let original = got.text;                          // textarea отдаст \n — при сохранении вернуть прежние концы строк
     const editor = el('textarea', { id: 'code-editor', class: 'input code-editor', spellcheck: 'false',

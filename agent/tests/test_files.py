@@ -146,6 +146,22 @@ def test_read_of_a_folder_or_nothing_is_no_such_file(tmp_path):
         assert (e.value.code, e.value.message) == ("not_found", "нет такого файла")
 
 
+def test_read_parts_respect_preview_size_and_reject_changed_file(tmp_path):
+    path = tmp_path / "large.txt"
+    limit = 50 * 1024 * 1024
+    with path.open("wb") as source:
+        source.truncate(limit)
+        source.seek(limit - 1)
+        source.write(b"a")
+    assert _code(files.read_text, tmp_path, path.name) == "too_large"
+    part = files.read_part(tmp_path, path.name, limit - 1, None)
+    assert (part["size"], part["data"]) == (limit, "YQ==")
+    with path.open("ab") as source:
+        source.write(b"b")
+    assert _code(files.read_part, tmp_path, path.name, 0, part["snapshot"]) == "conflict"
+    assert _code(files.read_part, tmp_path, path.name, 0, None) == "too_large"
+
+
 def test_save_keeps_bom_and_crlf_and_checks_the_version(tmp_path):
     f = tmp_path / "a.txt"; f.write_bytes(b"\xef\xbb\xbfone\r\ntwo")
     got = files.read_text(tmp_path, "a.txt")

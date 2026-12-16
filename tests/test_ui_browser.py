@@ -11525,6 +11525,33 @@ def test_code_markdown_and_pdf_view(browser, live):
     assert not known_refusals(problems(r), 413, 415), problems(r)
 
 
+def test_code_large_text_preview_pages_without_editing(browser, live):
+    login = "code-large-view"
+    live.add_user(login)
+    machine = code_files_machine()
+    machine.file_read_parts = True
+    # Символ занимает две единицы UTF-16 и пересекает границу первой страницы.
+    sample = "x" * (64 * 1024 - 1) + "😀" + "page two\n"
+    machine.projects["alpha"]["files"]["big.txt"] = sample.encode() + b"x" * (4 * 1024 * 1024) + b"END"
+    aid, sb = code_online(live, login, machine)
+    try:
+        r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_tab(aid, "files"),
+            code_root_names(5), ("click", code_item("big.txt")), ("wait", "document.querySelector('.code-text-page')"),
+            ("eval", "first", """(() => { const editor = document.querySelector('#code-editor');
+              return [editor.readOnly, editor.value.endsWith('😀'), !document.querySelector('#code-save')]; })()"""),
+            ("click", ".code-pdf-nav button:last-child"),
+            ("eval", "second", "document.querySelector('#code-editor').value.startsWith('page two')"),
+            ("eval", "last", """(() => { const page = document.querySelector('.code-text-page');
+              page.value = page.max; page.dispatchEvent(new Event('change'));
+              return document.querySelector('#code-editor').value.endsWith('END'); })()""")])
+    finally:
+        sb.stop()
+    assert not r.get("failed"), r
+    assert r["values"]["first"] == [True, True, True]
+    assert r["values"]["second"] and r["values"]["last"]
+    assert [q["offset"] for q in code_requests(machine, "read_part")] == [0, 4 * 1024 * 1024]
+
+
 def test_code_git_panel(browser, live):
     """«Git»: ветка, «впереди на N» / «позади на N» при upstream, изменённые файлы; чистый без upstream — «Изменений
     нет»; не репозиторий — «Не репозиторий git»."""

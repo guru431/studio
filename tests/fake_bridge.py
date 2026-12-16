@@ -38,6 +38,8 @@ def _shared_ops() -> tuple[frozenset, frozenset]:
 SHARED_OPS, SHARED_READ_OPS = _shared_ops()
 PIN_TRIES = 5                    # неверных PIN подряд — дальше pin_locked (§3)
 OPEN_MAX = 2 * 1024 * 1024       # текст до 2 МиБ (§6)
+FILE_PREVIEW_MAX = 50 * 1024 * 1024
+FILE_PREVIEW_CHUNK = 4 * 1024 * 1024
 RAW_MAX = 10 * 1024 * 1024
 T0 = 1_800_000_000               # часы машины: свои, не настоящие
 LEGACY_LIMITS = {"images": 4, "attachments": 8}  # вложения хода моста без `hello.limits` (до 0.48.0)
@@ -126,6 +128,7 @@ class FakeMachine:
         self.file_stats = False
         self.file_operations = False
         self.file_upload = False                 # «Загрузить файл» в папку проекта (мост 0.47.0)
+        self.file_read_parts = False             # просмотр большого текста (мост 0.64.0)
         self.file_search = False                 # поиск по содержимому файлов (мост 0.47.0)
         self.git_compare = False
         self.file_suggestions = False
@@ -177,7 +180,7 @@ class FakeMachine:
                                            "file_suggestions", "chat_search", "queue_edit", "chat_fork", "subagents", "worktrees", "history_images", "project_sharing",
                                            "completions", "visualization_scope", "visualization_images", "agent_update_cancel", "large_attachments", "project_create", "codex_models",
                                            "software_update_all", "software_installations", "git_compare", "deepseek_models", "deepseek_usage", "file_upload", "file_search",
-                                           "self_check", "agent_log", "answer_takeover", "chat_manage", "open_asks",
+                                           "self_check", "agent_log", "answer_takeover", "chat_manage", "open_asks", "file_read_parts",
                                            "claude_models", "antigravity_models", "pi_models", "antigravity_usage", "chat_search_all", "skills", "mcp")
                    if getattr(self, name)},
                 **({"limits": self.limits} if self.limits is not None else {}),
@@ -818,6 +821,17 @@ class FakeMachine:
     def _op_read(self, req, events):
         data = self._file(req)
         return {"text": self._text(data), "version": _version(data)}
+
+    def _op_read_part(self, req, events):
+        data = self._file(req)
+        snapshot = _version(data)
+        if req["expected"] is not None and req["expected"] != snapshot:
+            raise Refused("conflict", "Файл изменился во время чтения. Откройте его снова")
+        if len(data) > FILE_PREVIEW_MAX:
+            raise Refused("too_large", "файл больше 50 МиБ")
+        offset = req["offset"]
+        return {"data": base64.b64encode(data[offset:offset + FILE_PREVIEW_CHUNK]).decode("ascii"),
+                "size": len(data), "snapshot": snapshot}
 
     def _op_visualization(self, req, events):
         if req['source'].lower().endswith(('.png', '.jpg', '.jpeg', '.webp', '.gif')):

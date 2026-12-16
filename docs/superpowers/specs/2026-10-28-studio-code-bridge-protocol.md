@@ -326,6 +326,7 @@ app-server, ходы продолжают сессии Codex; авторизац
 | `stop` | `project`, `chat` | `{}` | `idle` (хода нет) |
 | `files` | `project`, `path` | `{"items": [{"name", "dir", "size", "modified"}]}` — папки сначала, затем файлы, по имени | `outside` |
 | `read` | `project`, `path` | `{"text", "version"}` | `outside`, `too_large` (больше 2 МиБ), `binary` |
+| `read_part` (0.64.0, `hello.file_read_parts`) | `project`, `path`, `offset` (байты), `expected` (`null` для первой части, затем `snapshot`) | `{"data": base64, "size", "snapshot"}`. До 4 МиБ в части и до 50 МиБ в файле. `snapshot` — 64 hex по метаданным снимка | `outside`, `not_found`, `invalid`, `too_large`, `conflict` (файл изменился при чтении) |
 | `raw` | `project`, `path` | `{"data": base64, "size", "version"}` | `outside`, `too_large` (больше 10 МиБ) |
 | `visualization` (0.16.0, `hello.visualizations`) | `project`, `source` | `{"text", "version"}` | `outside`, `invalid`, `not_found`, `too_large` (HTML до 10 МиБ с 0.23.1; ранее 2 МиБ), `binary`, `closed` |
 | `save` | `project`, `path`, `text`, `version` | `{"version"}` | `outside`, `conflict` (`"version"` — нынешний), `too_large`, `binary`, `read_only` (файл только для чтения; сервер — 409) |

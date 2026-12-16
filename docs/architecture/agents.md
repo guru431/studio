@@ -141,8 +141,12 @@
   409), строку не заводит. Ход — `turn` → SSE (`_Watch`; очередь — до просьбы), `live` — `snapshot` идущего хода;
   поток кончается `done`, `offline` (канал пропал или заменён) или `closed` (`forget`, а сам поток на тике
   `PING_SEC` и на событиях не чаще `CHECK_SEC` сверяет сессию `_session_open`: вышли, погасили, истекла, заперта
-  по сроку). Пределы — `TEXT_MAX` (100 000 знаков задания), `FILE_MAX` (2 МиБ текста, тело `FILE_BODY_MAX` 3
-  МиБ), `RAW_MAX` (10 МиБ PDF), `PATH_MAX`, `claude_code.HISTORY_PAGE` (30; первая страница — `claude_code.HISTORY_TAIL` (12)). Ответы `history`, `files`, `git` — готовым
+  по сроку). Пределы — `TEXT_MAX` (100 000 знаков задания), `FILE_MAX` (2 МиБ текста для правки, тело `FILE_BODY_MAX` 3
+  МиБ), `FILE_PREVIEW_MAX` (50 МиБ текста для просмотра), `RAW_MAX` (10 МиБ PDF), `PATH_MAX`,
+  `claude_code.HISTORY_PAGE` (30; первая страница — `claude_code.HISTORY_TAIL` (12)). При `preview: true` у `POST …/read`
+  после отказа по размеру сервер запрашивает `read_part` (мост 0.64.0), проверяет согласованность снимка и UTF-8 без NUL,
+  возвращает большой файл как `text/plain` с `no-store`. Страница показывает его только для чтения.
+  Ответы `history`, `files`, `git` — готовым
   `Response` в обход `jsonable_encoder` (глубокая вложенность — 502 `bridge`, не 500); отказ `read_only` моста (файл
   только для чтения) — 409. PDF — раскодирование и подсчёт страниц в одном `to_thread`, рендер `ocr_render` под
   `PDFIUM` не больше `PDF_RENDERS` (2) сразу (`RENDERS`), память `PDFS` одна на пользователя на `PDF_TTL_SEC`
