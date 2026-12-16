@@ -29,6 +29,10 @@ export function unknownOutcome(err) {
   return err?.name === 'TimeoutError' || err?.status === 0 || [502, 503, 504].includes(err?.status);
 }
 
+export function transientFailure(err) {
+  return ['network', 'timeout', 'busy'].includes(err?.code) || err?.name === 'TimeoutError' || err?.status >= 500;
+}
+
 /** Профиль вошедшего (GET /api/me); обновляет loadMe(). */
 export let me = null;
 

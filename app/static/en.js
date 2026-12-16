@@ -2988,7 +2988,7 @@ globalThis.StudioEnglish = Object.freeze({
   "Доступ к проекту · {0} · участников: {1}": "Project access · {0} · members: {1}",
   "Новая вкладка": "New tab",
   "Чат не загрузился": "Could not load chat",
-  "Не удалось проверить движок сессии. Обновите список и повторите открытие.": "Could not check the session engine. Refresh the list and open it again.",
+  "Не удалось проверить движок сессии.": "Could not check the session engine.",
   "Сведения о сессии изменились": "Session details changed",
   "Файлы не загрузились": "Could not load files",
   "Подготавливаю действие Git…": "Preparing Git action…",

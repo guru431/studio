@@ -312,7 +312,7 @@ class RefreshMachine(FakeMachine):
                 "start": 0, "total": 1}
 
 
-def test_automatic_refresh_retries_all_summaries_and_preserves_composer(browser, live):
+def test_summary_refresh_retries_in_place_and_preserves_composer(browser, live):
     login = "refresh-auto"
     live.add_user(login)
     machine = RefreshMachine({"alpha": {"chats": {CODE_CHAT_A: code_session("Current chat")}}, "beta": {}})
@@ -327,23 +327,28 @@ def test_automatic_refresh_retries_all_summaries_and_preserves_composer(browser,
             ("type", "#code-text", text),
             ("route", summary, 503, '{"detail":{"code":"busy","message":"Временная ошибка"}}'),
             ("click", "#refresh-app"),
-            ("wait", "document.querySelector('#code-feed')?.textContent.includes('history revision 3')"),
-            ("eval", "afterFirstRetry", "document.querySelector('#code-text').value"),
+            ("wait", "document.querySelector('#code-feed')?.textContent.includes('history revision 2')"),
+            ("wait", "document.querySelector('#code-panel-status').textContent.includes('Не удалось')"),
+            ("eval", "remember", "window.loadedComposer = document.querySelector('#code-text');"
+             "window.loadedProjects = document.querySelector('#code-projects');true"),
+            ("eval", "oldRetry", "window.dispatchEvent(new Event('online'));true"),
             ("unroute", summary),
-            ("wait", "document.querySelector('#code-feed')?.textContent.includes('history revision 4')"),
             ("wait", "document.querySelectorAll('.code-project-findings').length === 2"
                      " && [...document.querySelectorAll('.code-project-findings')].every(n => n.textContent.includes('9'))"),
-            ("eval", "afterRecovery", "document.querySelector('#code-text').value")],
+            ("eval", "afterRecovery", "document.querySelector('#code-text').value"),
+            ("eval", "sameNodes", "window.loadedComposer === document.querySelector('#code-text')"
+             " && window.loadedProjects === document.querySelector('#code-projects')")],
             init="""const delay = window.setTimeout;
                 window.setTimeout = (fn, ms, ...args) =>
-                  delay(fn, ms === 5000 || ms === 10000 ? 1200 : ms, ...args);""")
+                  delay(fn, ms === 30000 ? 250 : ms, ...args);""")
     finally:
         server.stop()
     assert not result.get("failed"), result
-    assert result["values"]["afterFirstRetry"] == result["values"]["afterRecovery"] == text
-    summaries = [q for q in code_requests(machine, "project_summary") if q.get("refresh")]
-    assert [q["project"] for q in summaries].count(pid("beta")) >= 3
-    assert len([q for q in code_requests(machine, "projects") if q.get("refresh")]) >= 3
+    assert result["values"]["afterRecovery"] == text
+    assert result["values"]["sameNodes"]
+    assert len([q for q in code_requests(machine, "projects") if q.get("refresh")]) == 1
+    assert sum(q["project"] == pid("beta") and q.get("refresh", False)
+               for q in code_requests(machine, "project_summary")) == 1
 
 
 @pytest.mark.parametrize("width", [320, 1280])
@@ -459,15 +464,13 @@ def test_automatic_refresh_keeps_its_window_and_takes_no_sessions_from_other_win
                                     "asks": {}, "owner": "a" * 32, "followups": [], "engine": "claude"}
     aid, server = code_online(live, login, machine)
     address = f"code/{aid}/{pid('alpha')}/{CODE_CHAT_A}"
-    summary = f"/api/code/agents/{aid}/projects/{pid('alpha')}/summary"
     try:
         result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go(address),
             ("wait", "document.querySelector('#code-feed')?.textContent.includes('history revision 1')"),
             ("eval", "before", WINDOW_ID),
-            ("route", summary, 503, '{"detail":{"code":"busy","message":"Временная ошибка"}}'),
-            ("click", "#refresh-app"), ("wait", READY),
-            ("wait", "document.querySelector('#code-feed')?.textContent.includes('history revision 3')"),
-            ("wait", READY), ("unroute", summary), ("eval", "after", WINDOW_ID),
+            ("eval", "fail", "import('/static/js/refresh.js').then(m => { m.refreshAfterFailure({code: 'module'}); return true; })"),
+            ("wait", "document.querySelector('#code-feed')?.textContent.includes('history revision 2')"),
+            ("wait", READY), ("eval", "after", WINDOW_ID),
             ("eval", "state", "'studioWindow' in history.state || 'studioRefresh' in history.state")],
             init=QUICK_RETRY)
     finally:

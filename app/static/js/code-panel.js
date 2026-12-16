@@ -7,8 +7,9 @@ import { refreshAfterFailure, refreshRequested } from './refresh.js';
  * - компьютеры — GET /api/agents (без моста): точка «на связи» (слова — для чтения с экрана), имя, версия моста,
  *   обновление, сведения и рабочий стол; версия Claude Code — подсказкой; agents() — последний прочитанный список,
  *   с опросом панели (обещание, пока показан раздел; ни разу не прочитался — null);
- * - показ компьютера (вход в раздел — selected, иначе первый; нажатие на имя): не на связи — p#code-offline, запросов
- *   нет; на связи — GET …/projects, только closed ведёт к POST …/open {pin: null}: 204 — его проекты,
+ * - показ компьютера (вход в раздел — selected, иначе первый; нажатие на имя): не на связи без открытого списка —
+ *   p#code-offline; при обрыве уже открытый список владельца сохраняется. На связи — GET …/projects,
+ *   при closed — проверка PIN или POST …/open {pin: null}: 204 — его проекты,
  *   409 pin_needed — поле PIN (#code-pin: не <form> и не password — менеджеры паролей не предложат
  *   сохранить PIN; Enter и «Открыть»);
  * - select(aid) — нажатие на имя: показ и act('panel'); уже выбранный и показанный (проекты, поле PIN, ждёт ответа) —
@@ -23,7 +24,7 @@ import { refreshAfterFailure, refreshRequested } from './refresh.js';
  *   chose() — нажат проект или его ссылка (телефон прячет панель); openJournal(path) — повторный переход
  *   к журналу по уже открытому адресу, через обычную защиту несохранённых правок «Файлов».
  * PIN живёт только в поле и переменной обработчика, после ответа поле очищается. Текст сервера — только textContent. */
-import { api, me } from './api.js';
+import { api, me, transientFailure } from './api.js';
 import { icon } from './icons.js';
 import { popupPanel } from './menu.js';
 import { calendarDay, dateTime, timeOnly } from './time.js';
@@ -257,7 +258,18 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       }
       if (alive) {
         paintAgents();
-        if (summaryError) visible();
+        const agent = items.find((a) => a.id === selected);
+        if (!agent && selected !== null) show(selected, 'open');
+        else if (agent && !agent.online && mode === 'projects') {
+          if (agent.shared) offline();
+          else {
+            retryProjectList = true;
+            summaryError = OFFLINE;
+            if (status.textContent !== OFFLINE) status.textContent = OFFLINE;
+          }
+        } else if (agent?.online && mode !== 'loading' && (retryProjectList || mode === 'offline')) {
+          await rereadProjects(agent, true);
+        } else if (agent?.online && summaryError) refreshSummaries(gen, agent, true);
       }
     } finally { updatePolling = false; scheduleUpdates(); }
   }
@@ -326,6 +338,8 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
   let codeSizes = new Map();
   let refreshing = null;
   let summariesBusy = false;
+  let retryProjectList = false;
+  const forcedSummaries = new Set();
   if (!snapshots.has(me.id)) snapshots.set(me.id, { summaries: new Map(), checked: new Map() });
   const { summaries, checked } = snapshots.get(me.id);
   while (snapshots.size > 4) snapshots.delete(snapshots.keys().next().value);
@@ -334,7 +348,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
   const observer = new IntersectionObserver(() => visible(), { root: body });
 
   function visible() {
-    if (summaryFrame || !alive || mode !== 'projects' || summariesBusy) return;
+    if (summaryFrame || !alive || mode !== 'projects' || summariesBusy || summaryError === OFFLINE || forcedSummaries.size) return;
     summaryFrame = requestAnimationFrame(() => {
       summaryFrame = null;
       if (summariesBusy || !alive || mode !== 'projects') return;
@@ -402,9 +416,9 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
   }
 
   function paintUpdated() {
-    const supported = items.find((a) => a.id === selected)?.project_summary;
-    updated.textContent = !supported ? tr("Для сведений обновите мост на компьютере")
-      : checked.has(selected) ? tr("Обновлено: {0}", dateText(checked.get(selected))) : tr("Ещё не обновлено");
+    const agent = items.find((a) => a.id === selected);
+    updated.textContent = checked.has(selected) ? tr("Обновлено: {0}", dateText(checked.get(selected)))
+      : agent?.online && !agent.project_summary ? tr("Для сведений обновите мост на компьютере") : tr("Ещё не обновлено");
   }
 
   function refreshBusy(busy) {
@@ -533,7 +547,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     focused?.focus({ preventScroll: true });
   }
 
-  async function refreshSummaries(mine, agent, force = false) {
+  async function refreshSummaries(mine, agent, passive = false) {
     if (refreshing) return;
     paintUpdated();
     if (!agent.project_summary || mode !== 'projects' || selected !== agent.id) return;
@@ -545,12 +559,14 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     const withSize = sort.value === 'code_bytes';
     const withMessage = sort.value === 'last_message';
     const sortBySummary = !['name', 'mirrors', 'open_sessions'].includes(sort.value);
+    const force = forcedSummaries.size > 0;
     const queue = projectItems.filter((project) => {
-      if (!force && !onScreen) return false;
+      if (force) return forcedSummaries.has(project.pid);
+      if (!onScreen) return false;
       const cached = results.get(project.pid);
-      if (!force && cached && performance.now() - cached.readAt < SUMMARY_MS
+      if (summaryError !== OFFLINE && cached && performance.now() - cached.readAt < SUMMARY_MS
         && (!withSize || 'code_bytes' in cached) && (!withMessage || 'last_message' in cached)) return false;
-      if (force || sortBySummary) return true;
+      if (sortBySummary) return true;
       const row = body.querySelector(`li[data-pid="${project.pid}"]`)?.getBoundingClientRect();
       return row && row.bottom >= bounds.top && row.top <= bounds.bottom;
     }).sort((a, b) => Number(b.pid === shown?.pid) - Number(a.pid === shown?.pid));
@@ -561,6 +577,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     if (withMessage) query.set('last_message', 'true');
     const suffix = query.size ? `?${query}` : '';
     const own = new AbortController();
+    const options = { signal: own.signal, ...(passive ? { headers: { 'x-studio-passive': '1' } } : {}) };
     requests.add(own);
     refreshing = own;
     refreshBusy(true);
@@ -584,26 +601,28 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
         const project = queue.shift();
         try {
           const url = `/api/code/agents/${agent.id}/projects/${project.pid}/summary`;
-          const data = await api('GET', url + suffix, undefined, { signal: own.signal });
+          const data = await api('GET', url + suffix, undefined, options);
           const snapshot = publish(project, data);
-          if (snapshot && data.github_pending) remoteJobs.push(api('GET', `${url}?remote=true`, undefined, { signal: own.signal })
+          if (snapshot) forcedSummaries.delete(project.pid);
+          if (snapshot && data.github_pending) remoteJobs.push(api('GET', `${url}?remote=true`, undefined, options)
             .then((remote) => {
               if (results.get(project.pid) === snapshot) {
                 publish(project, { ...remote, ...(withSize ? { code_bytes: snapshot.code_bytes } : {}),
                   ...(withMessage ? { last_message: snapshot.last_message } : {}) });
               }
-            }).catch((err) => { if (force && alive && mine === gen && !own.signal.aborted) refreshAfterFailure(err); }));
+            }).catch(() => { /* Следующая сводка повторит проверку удалённого репозитория. */ }));
         } catch (err) {
           if (own.signal.aborted || !alive || mine !== gen) return;
           failures += 1;
-          if (force && !['closed', 'offline'].includes(err.code)) refreshAfterFailure(err);
-          publish(project, { ...results.get(project.pid), stale: true });
           if (['closed', 'offline'].includes(err.code)) {
             blocked = true;
-            if (alive && mine === gen) {
-              if (err.code === 'closed') pin(agent.id);
-              else { footer.hidden = true; offline(); }
-            }
+            own.abort();
+            if (err.code === 'closed') pin(agent.id);
+            else if (agent.shared) offline();
+            else status.textContent = summaryError = OFFLINE;
+          } else {
+            if (!transientFailure(err)) forcedSummaries.delete(project.pid);
+            publish(project, { ...results.get(project.pid), stale: true });
           }
         }
       }
@@ -611,6 +630,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     try {
       await Promise.all(Array.from({ length: Math.min(4, queue.length) }, () => worker()));
       if (!alive || mine !== gen) return;
+      if (force && !forcedSummaries.size) refreshedAgents.add(agent.id);
       if (!failures) {
         checked.set(agent.id, Date.now() / 1000);
         if (status.textContent === summaryError) status.textContent = '';
@@ -619,7 +639,6 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
         summaryError = tr("Не удалось обновить сведения: {0}. Студия повторит обновление.", failures);
         status.textContent = summaryError;
       }
-      for (const li of body.querySelectorAll('#code-projects li[data-pid]')) paintSummary(li, results.get(li.dataset.pid));
       sortProjects();
       paintUpdated();
     } finally {
@@ -858,7 +877,11 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     selected = aid;
     paintSelected();
     status.textContent = '';
+    summaryError = '';
+    retryProjectList = false;
+    forcedSummaries.clear();
     footer.hidden = true;
+    refreshing?.abort();
     refreshing = null;
     refreshBusy(false);
     const agent = items.find((a) => a.id === aid);
@@ -878,18 +901,28 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
   }
 
   function offline() {
+    refreshing?.abort();
     summaries.delete(selected);
     checked.delete(selected);
+    footer.hidden = true;
     mode = 'offline';
     body.replaceChildren(el('p', { id: 'code-offline', class: 'muted code-offline' }, OFFLINE));
   }
 
   function refused(err) {
+    retryProjectList = transientFailure(err) || err?.code === 'offline';
+    const agent = items.find((a) => a.id === selected);
+    if (retryProjectList && !agent?.shared && body.querySelector('#code-projects')) {
+      mode = 'projects';
+      status.textContent = err.code === 'offline' ? OFFLINE : words(err);
+      return;
+    }
     mode = 'error';
-    if (err && err.code === 'offline') offline();
+    footer.hidden = true;
+    if (err?.code === 'offline') offline();
     else {
+      body.replaceChildren();
       status.textContent = words(err);
-      if (err) refreshAfterFailure(err);
     }
   }
 
@@ -928,24 +961,43 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     projects(mine, agent, found);
   }
 
-  async function projects(mine, agent, found = null) {
-    const force = refreshRequested && !refreshedAgents.has(agent.id);
+  async function projects(mine, agent, found = null, passive = false) {
+    const force = refreshRequested && !refreshedAgents.has(agent.id) && !forcedSummaries.size;
     if (force) found = null;
     try {
-      if (found === null) found = await list(agent.id, true, force);
+      if (found === null) found = await list(agent.id, true, force, passive);
     } catch (err) {
       if (err.code === 'closed' && alive && mine === gen) {
-        await openIt(mine, agent);
+        if (agent.has_pin) show(agent.id, 'pin');
+        else await openIt(mine, agent);
         return;
       }
       if (alive && mine === gen) {
-        footer.hidden = true;
         refused(err);
       }
       return;
     }
     if (!alive || mine !== gen) return;
     mode = 'projects';
+    if (retryProjectList) {
+      status.textContent = '';
+      if (summaryError === OFFLINE) summaryError = '';
+    }
+    retryProjectList = false;
+    if (force) {
+      if (agent.project_summary) for (const p of found) forcedSummaries.add(p.pid);
+    }
+    if (forcedSummaries.size) {
+      const available = new Set(found.map((p) => p.pid));
+      for (const pid of forcedSummaries) if (!available.has(pid)) forcedSummaries.delete(pid);
+    }
+    if (refreshRequested && !forcedSummaries.size) refreshedAgents.add(agent.id);
+    if (passive) opened(agent.id);
+    if (body.querySelector('#code-projects') && JSON.stringify(found) === JSON.stringify(projectItems)) {
+      showComputer();
+      await refreshSummaries(mine, agent, passive);
+      return;
+    }
     projectItems = found;
     codeSizes = new Map();
     for (const p of found) {
@@ -999,14 +1051,18 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     showComputer();
     sortProjects();
     refreshActivity();
-    await refreshSummaries(mine, agent, force);
-    if (alive && mine === gen) refreshedAgents.add(agent.id);
+    await refreshSummaries(mine, agent, passive);
   }
 
   function showPin(mine, agent) {
     createDialog?.close();
     summaries.delete(agent.id);
     checked.delete(agent.id);
+    forcedSummaries.clear();
+    retryProjectList = false;
+    summaryError = '';
+    status.textContent = '';
+    footer.hidden = true;
     mode = 'pin';
     footer.hidden = true;
     const input = computerPin({ id: 'code-pin-input', 'aria-label': tr("PIN компьютера") });   // вне <form>: ui.js
@@ -1068,16 +1124,20 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     if (input) input.focus();
   }
 
+  function rereadProjects(agent, passive = false) {
+    mode = 'loading';
+    refreshing?.abort();
+    refreshing = null;
+    refreshBusy(false);
+    return projects(++gen, agent, null, passive);
+  }
+
   async function select(aid) {
     if (!(await settled())) return;
     aid = Number(aid);
-    if (aid === selected && mode === 'projects') {
-      mode = 'loading';
-      // Как show(): отменяем обновление сводок прежнего показа, чтобы новое чтение могло завершиться.
-      refreshing?.abort();
-      refreshing = null;
-      refreshBusy(false);
-      projects(++gen, items.find((a) => a.id === aid));
+    const agent = items.find((a) => a.id === aid);
+    if (agent && aid === selected && mode === 'projects') {
+      rereadProjects(agent);
       return;
     }
     if (aid === selected && (mode === 'pin' || mode === 'loading')) {
@@ -1085,7 +1145,6 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       return;
     }
     if (get().panel !== aid) act('panel', { aid });
-    const agent = items.find((a) => a.id === aid);
     if (!agent || !agent.online) {        // не на связи по прежнему списку — вдруг уже на связи
       loaded = readAgents();
       await loaded;

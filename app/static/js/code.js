@@ -42,7 +42,7 @@ import { tr } from './i18n.js';
  * (history.replaceState новой записи; «Назад» и «Вперёд» на запись с меткой entry роутера — pushState после неё) и
  * спрашивает окно «Изменения не сохранены» «Файлов»; «Уйти без сохранения» — снова туда (hold — его зовёт роутер
  * app.js до смены адреса или раздела). */
-import { api, me } from './api.js';
+import { api, me, transientFailure } from './api.js';
 import { icon, svg } from './icons.js';
 import { projectGit, gitLevel, GIT_ACTIONS } from './code-git.js';
 import { projectMembers } from './project-members.js';
@@ -156,10 +156,11 @@ function base(aid, pid) {
   return `/api/code/agents/${aid}${pid ? `/projects/${pid}` : ''}`;
 }
 
-function projectsOf(aid, fresh = false, force = false) {
+function projectsOf(aid, fresh = false, force = false, passive = false) {
   const key = String(aid);
   if (fresh || !lists.has(key)) {
-    const promise = api('GET', `${base(aid)}/projects${force ? '?refresh=true' : ''}`).then((out) => out.items);
+    const promise = api('GET', `${base(aid)}/projects${force ? '?refresh=true' : ''}`, undefined,
+      { headers: passive ? { 'x-studio-passive': '1' } : {} }).then((out) => out.items);
     lists.set(key, promise);
     promise.catch(() => {
       if (lists.get(key) === promise) lists.delete(key);
@@ -348,7 +349,6 @@ function chatsOf(p, fresh = false, passive = false) {
             if (!p.complete) shownStatus.textContent = partial;
             else if (shownStatus.textContent === partial) shownStatus.textContent = '';
           }
-          if (!p.complete && !passive) refreshAfterFailure();
           const key = cacheKey(p);
           chatLists.delete(key);
           // При возвращении метки активности ждут свежего ответа компьютера.
@@ -361,9 +361,8 @@ function chatsOf(p, fresh = false, passive = false) {
       return p.items;
     });
     p.listing = promise;
-    promise.catch((err) => {
+    promise.catch(() => {
       if (p.listing === promise) p.listing = null;
-      if (proj === p && !passive) refreshAfterFailure(err);
     }).finally(() => { if (!p.listing || p.listing === promise) p.listingPending = false; });
   }
   return p.listing;
@@ -390,7 +389,7 @@ function paintTabs() {
 
 /** Опрос — фоновые просьбы (`X-Studio-Passive`): мост с `passive_requests` срок PIN не продлевает, старый мост
  * продлевает (протокол §3), поэтому опрос всё равно идёт только при видимой странице, не дольше IDLE_POLL_FOR_SEC
- * после действия и только у открытого проекта; список чатов нужен только при открытых вкладках, снимок Git — всегда. */
+ * после действия и только у открытого проекта; список чатов нужен для вкладок и повторной сверки неполного каталога. */
 function polling(p) {
   return !!p && proj === p && document.visibilityState !== 'hidden' && Date.now() - acted < IDLE_POLL_FOR_SEC * 1000
     && p.canStart;
@@ -408,7 +407,8 @@ function ensurePoll() {
     pollTimer = null;
     if (!polling(p)) return;
     try {
-      await Promise.all([p.repo.refresh(true, true), ...(tabsOf(p.aid, p.pid).tabs.length ? [chatsOf(p, true, true)] : [])]);
+      await Promise.all([p.repo.refresh(true, true),
+        ...(p.complete === false || tabsOf(p.aid, p.pid).tabs.length ? [chatsOf(p, true, true)] : [])]);
     } catch (err) {
       if (err.code === 'closed' || err.code === 'offline') return; // скажет о нём показанный чат
     }
@@ -611,7 +611,7 @@ function remember(aid, pid, key) {
  * из «Текстов», прочее — словами. Кэши раздела и метки активности сбрасывают только closed и 404 самого компьютера
  * (`computer: true`); «нет файла» или сессии моста — обычный отказ. */
 function failed(err, aid, status, file = null) {
-  if (err) refreshAfterFailure(err);
+  if (['module', 'updated'].includes(err?.code)) refreshAfterFailure(err);
   if (err?.code === 'closed' || (err?.code === 'not_found' && err.detail?.computer === true)) {
     document.dispatchEvent(new Event('studio-code-clear'));
   }
@@ -754,12 +754,16 @@ async function chat(mine, p, id, agent, section, status) {
       cached || listing.then((items) => items.find((c) => c.chat === id) || p.info.get(id) || null),
       lazy(() => import('./code-chat.js'), tr("Чат не загрузился"))]);
   } catch (err) {
-    if (mine === gen) failed(err, p.aid, status);
+    if (mine === gen) {
+      failed(err, p.aid, status);
+      if (err.code === 'offline' || transientFailure(err)) retryChat(status);
+    }
     return;
   }
   if (mine !== gen) return;
   if (!row && p.complete === false) {
-    failed({ message: tr("Не удалось проверить движок сессии. Обновите список и повторите открытие.") }, p.aid, status);
+    failed({ message: tr("Не удалось проверить движок сессии.") }, p.aid, status);
+    retryChat(status);
     return;
   }
   ui.statusBox.replaceChildren();            // у чата своя строка #code-status
@@ -787,6 +791,9 @@ async function chat(mine, p, id, agent, section, status) {
         }
         throw new DOMException(tr("Сведения о сессии изменились"), 'AbortError');
       }
+    }, (err) => {
+      // Проверка доступа уже прошла. История проверит доступ снова, а каталог сверит фоновый опрос.
+      if (err.code !== 'offline' && !transientFailure(err)) throw err;
     }) : null,
     taskDone: () => { p.repo.refresh(true, true); panel.updateSummary(p.aid, p.pid); },
     forked: (data) => {
@@ -805,6 +812,15 @@ async function chat(mine, p, id, agent, section, status) {
       wantFile = path;
       ctx.navigate(`code/${p.aid}/${p.pid}?tab=files`);
     } });
+}
+
+function retryChat(status) {
+  const retry = el('button', { type: 'button', class: 'btn btn-sm' }, tr("Повторить"));
+  retry.addEventListener('click', () => {
+    if (proj) proj.listing = null;
+    render();
+  });
+  status.append(' ', retry);
 }
 
 async function files(mine, p, path, status) {

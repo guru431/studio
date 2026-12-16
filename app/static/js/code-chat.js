@@ -36,7 +36,7 @@ import { deepseekView } from './code-deepseek.js';
  * принят — идущий запрос «Отправить» ни уход с экрана, ни уход с чата не обрывают, поток снимается после ответа. Текст поля —
  * в sessionStorage вкладки (dialog-drafts.js) до отправки, блокировки, выхода или страницы входа; ленты там нет. Текст машины —
  * только textContent и markdown.js. */
-import { api as request, me, unknownOutcome } from './api.js';
+import { api as request, me, transientFailure, unknownOutcome } from './api.js';
 import { icon, iconButton } from './icons.js';
 import { canDelete, canRename, deleteChat, renameChat } from './code-chat-manage.js';
 import { ACCESS, ENGINE_NAMES, NATIVE_ACCESS_ONLY, QUEUE_ONLY, USAGE_BY_MODEL, accessChoices, accessLabel, fillEfforts, engineHas } from './code-options.js';
@@ -87,7 +87,6 @@ const OWN_MAX = 2000;            // claude_code.ANSWER_MAX
 const DEFAULT = tr("Загрузка…");
 const RETRY_MS = 5000;           // повтор live, пока компьютера нет
 const AGAIN_MS = 1000;           // поток кончился без конца хода (предел прокси, сеть) — снова live
-const transient = (err) => ['network', 'timeout', 'busy'].includes(err.code) || err.name === 'TimeoutError' || err.status >= 500;
 const IDLE_POLL_SEC = 20;        // опрос live на простое (тесты подменяют паузу setTimeout)
 const IDLE_POLL_FOR_SEC = 1800;  // ... не дольше этого после действия владельца в чате
 const PAINT_MS = 80;             // текст хода перерисовывается не чаще
@@ -674,7 +673,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         if (!settingsReady) paintSettings({});
         stateError = words(err);
         showStatus(stateError);
-        if ((transient(err) || err.code === 'offline') && document.visibilityState === 'visible') {
+        if ((transientFailure(err) || err.code === 'offline') && document.visibilityState === 'visible') {
           stateRetry = setTimeout(() => loadState(true), RETRY_MS);
         }
       }
@@ -1864,7 +1863,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       if (err.code === 'closed') closed();
       else if (err.status === 404 && err.code === 'not_found') gone();
       else if (err.code === 'offline') waitForComputer();
-      else if (transient(err)) reconnectAfter(words(err), RETRY_MS);
+      else if (transientFailure(err)) reconnectAfter(words(err), RETRY_MS);
       else {
         reconnecting = true;
         liveError = words(err);
@@ -2028,7 +2027,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     showStatus(loadError);
     if (err.code === 'offline') paintActivity('offline');
     reloadButton.hidden = false;
-    if ((err.code === 'offline' || transient(err)) && document.visibilityState === 'visible') {
+    if ((err.code === 'offline' || transientFailure(err)) && document.visibilityState === 'visible') {
       historyRetry = setTimeout(retryHistory, RETRY_MS);
     }
   }
