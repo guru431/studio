@@ -20,6 +20,20 @@ import { el } from './ui.js';
 
 const FOLD_EM = 6;
 
+/** Основное действие формы: на узком поле виден значок, полная подпись остаётся доступной. */
+export function composerAction(id, label, glyph, attrs = {}) {
+  const caption = el('span', { class: 'go-label' });
+  const button = el('button', { type: 'submit', id, class: 'btn btn-accent composer-go', ...attrs },
+    icon(glyph, 'ico go-icon'), caption);
+  const setLabel = (text) => {
+    caption.textContent = text;
+    button.title = text;
+    button.setAttribute('aria-label', text);
+  };
+  setLabel(label);
+  return { button, setLabel };
+}
+
 /** После достижения предела высоты прокручиваются и поле, и форма с вложениями. */
 export function fitText(field) {
   const form = field.closest('.composer');

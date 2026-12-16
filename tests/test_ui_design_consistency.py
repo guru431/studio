@@ -9,7 +9,7 @@ import pytest
 
 from fake_bridge import pid
 from test_mcp import TOKEN, URL
-from test_ui_browser import (API, CODE_CHAT_A, add_gateway, add_translator, code_free_machine, code_online,
+from test_ui_browser import (API, CODE_CHAT_A, add_gateway, add_translator, add_voice, code_free_machine, code_online,
     code_session, live)  # noqa: F401
 from test_ui_design_tokens import cookie_for, engine, shell  # noqa: F401
 from test_ui_section_limits import GOOD, serve
@@ -234,6 +234,57 @@ def test_composer_controls_match_agents(measured, section, width, lang):
 def test_no_horizontal_scroll(measured, section, width, lang):
     scroll, inner = measured(width, lang)[section]["scroll"]
     assert scroll <= inner, (scroll, inner)
+
+
+@pytest.mark.parametrize("engine", ["chromium", "webkit"], indirect=True)
+@pytest.mark.parametrize("width,font,lang", [(320, 150, "en"), (375, 100, "ru")])
+def test_media_and_translate_keep_composer_controls_on_one_row(engine, live, studio, width, font, lang):
+    context, page = shell(engine, live, studio["cookie"], width=width, height=760, touch=True,
+                          init=f"localStorage.setItem('studio-font-size','{font}');"
+                               f"localStorage.setItem('studio-language','{lang}')")
+    with context:
+        if not studio["prepared"]:
+            prepare(page)
+            studio["prepared"] = True
+        issues = {}
+        if not studio.get("sample_voice"):
+            page.evaluate(add_voice()[2])
+            studio["sample_voice"] = True
+        for section, field in (("photo", None), ("video", None), ("speech", "#speech-text"), ("translate", "#tl-input")):
+            visit(page, section, studio["aid"])
+            if section == "speech":
+                page.locator("#chip-voice-pick").wait_for()
+            if field:
+                page.locator(field).evaluate("""field => {
+                  field.value = 'a'.repeat(199999);
+                  field.dispatchEvent(new Event('input', {bubbles: true}));
+                }""")
+            issues[section] = page.locator(".composer:visible .composer-bar").evaluate("""bar => {
+              const controls = [...bar.querySelectorAll('.pick-trigger, .ctl-chip, .composer-go, #speech-count, #tl-count')]
+                .filter(e => e.getClientRects().length);
+              const bounds = bar.getBoundingClientRect();
+              const submit = bar.querySelector('.composer-go').getBoundingClientRect();
+              return controls.flatMap(control => {
+                const r = control.getBoundingClientRect();
+                const name = control.id || control.className;
+                if (r.left < bounds.left - 1 || r.right > bounds.right + 1) return [name + ': overflow'];
+                if (Math.abs((r.top + r.bottom - submit.top - submit.bottom) / 2) > 2) return [name + ': row'];
+                if (control.matches('#speech-count, #tl-count')) {
+                  const range = document.createRange();
+                  range.selectNodeContents(control);
+                  if (range.getClientRects().length !== 1) return [name + ': wrap'];
+                }
+                return [];
+              });
+            }""")
+        assert not any(issues.values()), issues
+        visit(page, "photo", studio["aid"])
+        size = page.locator("#chip-size")
+        assert size.locator("svg:visible").count() == 1
+        assert size.get_attribute("aria-label")
+        size.tap()
+        page.locator('#chip-size-menu [data-value="landscape"]').tap()
+        assert "1216×832" in size.get_attribute("aria-label")
 
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"], indirect=True)

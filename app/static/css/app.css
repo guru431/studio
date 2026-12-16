@@ -610,6 +610,8 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .composer-bar:has(.composer-actions > .pick:not([hidden])) { flex-wrap: wrap; }
 .composer-bar:has(.composer-actions > .pick:not([hidden])) > .composer-opts { flex-basis: 160px; }
 .btn.composer-go { height: var(--h-icon); min-height: var(--h-icon); padding: 0 var(--space-7); font-size: var(--fs-md); }
+.composer-count { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.compact-icon { display: none; }
 .dialog-send { flex: none; white-space: nowrap; }
 @media (max-width: 760px) {
   :root { --composer-inset: var(--space-4); }
@@ -669,6 +671,14 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
   .go-label { display: none; }
   .go-icon { display: block; }
   .btn.composer-go:has(.go-icon) { padding: var(--space-3); min-width: var(--h-sm); }
+  .composer-compact { align-items: center; }
+  .composer-compact .composer-opts:not(:has(> .mcp-fields .chip)) { flex-wrap: nowrap; }
+  .composer-compact .composer-opts > .btn-sm:has(.go-icon) { flex: none; padding: 0 var(--space-2); }
+  .composer-compact .composer-go { flex: none; }
+  .composer-compact .compact-label { display: none; }
+  .composer-compact .compact-icon { display: inline-flex; }
+  .composer-compact .ctl-chip:has(.compact-icon) { min-width: var(--ctl-h); justify-content: center; }
+  .composer-compact .sp-voice-field input { width: min(12ch, 100%); }
 }
 
 /* лента картинок и роликов */
@@ -857,7 +867,8 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 #speech-over { margin: 0; }
 .sp-view-error:empty { display: none; }
 .speech > .composer { flex-shrink: 1; }
-.sp-voice { display: inline-flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.sp-voice { display: inline-flex; align-items: center; min-width: 0; }
+.sp-voice:empty { display: none; }
 #speech-count { display: flex; align-items: center; min-height: var(--h-icon); }
 .sp-voice-hint { margin: 0; }
 /* голос сервиса — поле в рамке чипа (.ctl-chip): высота поля задана, и 16 px на касании (iOS) не растят чип */
@@ -1412,6 +1423,13 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .msg-model { margin: 0; overflow-wrap: anywhere; }
 .msg-actions { display: flex; gap: var(--space-3); flex-wrap: wrap; }
 .msg-actions:empty { display: none; }
+.msg-user-actions { justify-content: flex-end; gap: var(--space-1); }
+.msg-user-actions .icon-btn { width: var(--h-sm); height: var(--h-sm); }
+.msg-user-actions .icon-btn:disabled { opacity: .5; cursor: default; }
+@media (pointer: coarse) {
+  .msg-user-actions .icon-btn { min-width: calc(var(--h-touch) / var(--ui-scale, 1)); }
+  .msg-user-actions .icon-btn::after { inset-inline: 0; }
+}
 .msg-actions .btn { min-height: 28px; padding: var(--space-1) 9px; border-color: transparent; background: none; color: var(--text-2);
   font-size:var(--fs-xs); max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 @media (hover: hover) { .msg-actions .btn:hover { background: var(--surface-2); color: var(--text-1); } }

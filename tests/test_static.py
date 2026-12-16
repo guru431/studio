@@ -178,7 +178,8 @@ def test_text_fields_carry_the_mic_through_field_js_and_have_no_seed():
         text = (js / name).read_text(encoding="utf-8")
         assert not re.search(r"photo-seed|video-seed|chip-seed|chip-vseed|preset-with-seed|SEED_MAX", text), name
     for name in ("chat.js", "photo.js", "video.js", "speech.js"):
-        assert "composer-bar" in (js / name).read_text(encoding="utf-8") and "composer-go" in (js / name).read_text(encoding="utf-8"), name
+        text = (js / name).read_text(encoding="utf-8")
+        assert "composer-bar" in text and ("composer-go" in text or "composerAction(" in text), name
 
 
 def test_service_worker_never_caches_api_or_media():

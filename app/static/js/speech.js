@@ -17,7 +17,7 @@ import { dropFiles } from './chat-drop.js';
 import { icon } from './icons.js';
 import { NAMES } from './sections-meta.js';
 import { busyBlock, createPicker, keep } from './feed.js';
-import { fieldBox } from './field.js';
+import { composerAction, fieldBox } from './field.js';
 import { sectionDraft } from './drafts.js';
 import { kick } from './jobs.js';
 import { mcpHeaders, protectedSourceTag, schemaLimits, sectionMcp } from './mcp-sections.js';
@@ -137,7 +137,7 @@ function build(view, ctx) {
   // без maxlength: вставка длинного текста не режется молча — сверх TEXT_MAX счётчик красный, «Озвучить» закрыта словами
   const text = el('textarea', { id: 'speech-text', rows: '1', 'aria-label': tr("Текст для озвучки"),
     placeholder: tr("Текст, который нужно озвучить") });
-  const count = el('span', { id: 'speech-count', class: 'muted small' }, `0 / ${grouped(LONG_MAX)}`);
+  const count = el('span', { id: 'speech-count', class: 'muted small composer-count' }, `0 / ${grouped(LONG_MAX)}`);
   const over = el('p', { class: 'error small', id: 'speech-over', 'aria-live': 'polite', hidden: true });
   const modelPick = el('select', { id: 'chip-model', hidden: true });
   const mcpModelPick = el('select', { class: 'chip', id: 'chip-mcp-model', 'aria-label': tr("Модель") });
@@ -149,13 +149,15 @@ function build(view, ctx) {
     el('option', { value: 'ru' }, 'Русский'), el('option', { value: 'en' }, 'English'));
   const langView = picker(view, tr("Язык озвучки"), langPick);
   const voiceBox = el('span', { class: 'sp-voice' });
-  const go = el('button', { type: 'submit', id: 'speech-go', class: 'btn btn-accent composer-go' }, tr("Озвучить"));
+  const { button: go, setLabel: labelGo } = composerAction('speech-go', tr("Озвучить"), 'speech');
+  const voiceLabel = tr("Добавить голос");
   const addVoice = el('button', { type: 'button', id: 'speech-add-voice', class: 'chip ctl-chip',
-    'aria-describedby': 'speech-voice-hint', hidden: true }, tr("Добавить голос"));
+    title: voiceLabel, 'aria-label': voiceLabel, 'aria-describedby': 'speech-voice-hint', hidden: true },
+    icon('plus', 'ico compact-icon'), el('span', { class: 'compact-label' }, voiceLabel));
   const hint = el('p', { id: 'speech-voice-hint', class: 'muted small sp-voice-hint', hidden: true });
   const editNote = el('p', { class: 'muted small', id: 'speech-edit-note', hidden: true }, tr("Изменение записи"));
-  const cancelEdit = el('button', { type: 'button', class: 'btn btn-sm', id: 'speech-edit-cancel', hidden: true },
-    tr("Отменить изменение"));
+  const { button: cancelEdit } = composerAction('speech-edit-cancel', tr("Отменить изменение"), 'x',
+    { type: 'button', class: 'btn btn-sm', hidden: true });
   const textFile = el('input', { type: 'file', id: 'speech-file', class: 'sr', accept: '.txt,.md,text/plain,text/markdown',
     tabindex: '-1', 'aria-hidden': 'true' });
   const fileLabel = tr("Загрузить текст из TXT или Markdown");
@@ -166,7 +168,7 @@ function build(view, ctx) {
   mcp.bindMcpModel(mcpModelPick);
   const textBox = fieldBox(text, { fit: true, attach });
   const form = el('form', { class: 'composer', id: 'speech-composer', hidden: !!ctx.hint }, editNote, textBox.box, textFile, textBox.error, over, hint,
-    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, mcp.control, mcp.operations, modelPick, mcpModelPick,
+    el('div', { class: 'composer-bar composer-compact' }, el('div', { class: 'composer-opts' }, mcp.control, mcp.operations, modelPick, mcpModelPick,
       voiceBox, addVoice, langView.wrap, mcp.fields, count, cancelEdit), go));
   const nativeHint = ctx.hint?.('hint-bar');
   const root = el('div', { class: 'speech' }, head, feed.node, error, mcp.output, nativeHint || form, selection.bar);
@@ -442,7 +444,7 @@ function build(view, ctx) {
     editing = null;
     editNote.hidden = true;
     cancelEdit.hidden = true;
-    go.textContent = tr("Озвучить");
+    labelGo(tr("Озвучить"));
     paintCount();
   }
 
@@ -472,7 +474,7 @@ function build(view, ctx) {
     setText(item.text);
     editNote.hidden = false;
     cancelEdit.hidden = false;
-    go.textContent = tr("Озвучить заново");
+    labelGo(tr("Озвучить заново"));
     closeViewer();
     text.focus();
   }

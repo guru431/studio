@@ -26,7 +26,7 @@ import { icon } from './icons.js';
 import { menuItem, popupMenu } from './menu.js';
 import { chainList } from './chain.js';
 import { createFeed, pageQuery } from './feed.js';
-import { enterSends, fieldBox, fitText, imagePaste } from './field.js';
+import { composerAction, enterSends, fieldBox, fitText, imagePaste } from './field.js';
 import { memoryDrafts, sectionDraft } from './drafts.js';
 import { kick } from './jobs.js';
 import { shareDialog } from './chat-share.js';
@@ -129,8 +129,9 @@ function build(view, ctx) {
     value: String(DEFAULT_SECONDS), 'aria-label': secondsWords, autocomplete: 'off' });
   const chipSeconds = el('label', { class: 'chip ctl-chip chip-num', id: 'chip-seconds', title: secondsWords }, seconds,
     el('span', {}, tr("с")));
-  const qualityName = el('span', { class: 'chip-name' });
-  const chipQuality = el('button', { type: 'button', class: 'chip ctl-chip', id: 'chip-quality' }, qualityName, icon('down', 'ico caret'));
+  const qualityName = el('span', { class: 'chip-name compact-label' });
+  const chipQuality = el('button', { type: 'button', class: 'chip ctl-chip', id: 'chip-quality' },
+    icon('sliders', 'ico compact-icon'), qualityName, icon('down', 'ico caret compact-label'));
   const qualityMenu = el('div', { class: 'chip-menu', id: 'chip-quality-menu', role: 'menu', 'aria-label': tr("Качество") },
     ...QUALITIES.map(([value, label]) => menuItem(label, { radio: true, attrs: { 'data-value': value }, onSelect: () => {
       quality = value;
@@ -139,7 +140,8 @@ function build(view, ctx) {
     } })));
   const qualityPopup = popupMenu(chipQuality, qualityMenu, { side: 'above' });
   const chipSmooth = el('button', { type: 'button', class: 'chip ctl-chip', id: 'chip-smooth', 'aria-pressed': 'true',
-    title: tr("Плавно: дорисовка кадров до 32 к/с; выключено — 16 к/с") }, tr("плавно"));
+    title: tr("Плавно: дорисовка кадров до 32 к/с; выключено — 16 к/с"), 'aria-label': tr("плавно") },
+    icon('media', 'ico compact-icon'), el('span', { class: 'compact-label' }, tr("плавно")));
   // модель — из отмеченных раздела «Видео»; выбор показывается, только если вариантов больше одного
   const modelPick = el('select', { id: 'video-model', hidden: true });
   // выбор «как у Агентов» (picker.js): select под кнопкой хранит значение и change
@@ -191,7 +193,7 @@ function build(view, ctx) {
     if (!/^\d+$/.test(value) || Number(value) < low || Number(value) > high) seconds.value = String(fallback);
   }
   modelPick.addEventListener('change', paintModel);
-  const go = el('button', { type: 'submit', id: 'video-go', class: 'btn btn-accent video-go composer-go' }, tr("Оживить"));
+  const { button: go, setLabel: labelGo } = composerAction('video-go', tr("Оживить"), 'video');
   const error = el('p', { id: 'video-error', class: 'error video-error', 'aria-live': 'polite' });
   const mcp = sectionMcp('video', { native: !ctx.hint, fields: ['prompt', 'seconds', 'quality', 'smooth'],
     onChange: paintModel, onBusy: paintGo, onVideo: (item) => {
@@ -201,7 +203,7 @@ function build(view, ctx) {
   const promptBox = fieldBox(prompt, { attach: pick });
   const qualityWrap = el('div', { class: 'chip-wrap' }, chipQuality, qualityMenu);
   const form = el('form', { class: 'composer', id: 'video-composer', hidden: !!ctx.hint }, sourceBox, photoContext, promptBox.box, promptBox.error,
-    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, mcp.control, mcp.operations, modelPick, chipSeconds,
+    el('div', { class: 'composer-bar composer-compact' }, el('div', { class: 'composer-opts' }, mcp.control, mcp.operations, modelPick, chipSeconds,
       qualityWrap, chipSmooth, mcp.fields), go));
   const nativeHint = ctx.hint?.('hint-bar');
   const root = el('div', { class: 'video' }, head, feedBox, error, mcp.output, nativeHint || form,
@@ -298,7 +300,7 @@ function build(view, ctx) {
   /* фото-источник */
   function paintGo() {
     go.disabled = submitting || loadingSource || mcp.busy;
-    go.textContent = loadingSource ? tr("Перенос фото…") : mcp.tool === 'video_estimate' ? tr("Оценить") : tr("Оживить");
+    labelGo(loadingSource ? tr("Перенос фото…") : mcp.tool === 'video_estimate' ? tr("Оценить") : tr("Оживить"));
   }
 
   function setSource(next) {

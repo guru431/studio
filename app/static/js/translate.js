@@ -51,7 +51,7 @@ import { icon } from './icons.js';
 import { actionMenu, menuItem, popupMenu } from './menu.js';
 import { timeOnly } from './time.js';
 import { createPicker, dayTitle, recordSelection } from './feed.js';
-import { fieldBox } from './field.js';
+import { composerAction, fieldBox } from './field.js';
 import { guardFiles, sectionDraft } from './drafts.js';
 import { kick } from './jobs.js';
 import { shareDialog } from './chat-share.js';
@@ -183,8 +183,9 @@ function build(view, ctx) {
   const quick = ctx.query?.get('action');
   const fileMode = quick === 'document' || quick === 'subtitles';
   const fileInput = el('input', { type: 'file', id: 'tl-file-input', class: 'sr', accept: FILE_ACCEPT });
-  const quickFile = el('button', { type: 'button', class: 'btn btn-sm', id: 'tl-quick-file', hidden: true },
-    quick === 'subtitles' ? tr("Выбрать субтитры SRT") : tr("Выбрать документ"));
+  const { button: quickFile } = composerAction('tl-quick-file',
+    quick === 'subtitles' ? tr("Выбрать субтитры SRT") : tr("Выбрать документ"), 'clip',
+    { type: 'button', class: 'btn btn-sm', hidden: true });
   quickFile.onclick = () => {
     fileInput.accept = quick === 'subtitles' ? '.srt' : FILE_ACCEPT;
     fileInput.click();
@@ -201,8 +202,8 @@ function build(view, ctx) {
   const preserveField = el('label', { class: 'check small', hidden: true }, preserve, tr("Сохранить макет документа"));
   const sourceContent = el('div', { class: 'tl-source-content', hidden: true }, chip, preserveField, sourceText);
   textBox.box.prepend(sourceContent);
-  const count = el('span', { id: 'tl-count', class: 'muted small tl-count' });
-  const goBtn = el('button', { type: 'button', id: 'tl-go', class: 'btn btn-accent composer-go', hidden: !!ctx.hint }, tr("Перевести"));
+  const count = el('span', { id: 'tl-count', class: 'muted small tl-count composer-count' });
+  const { button: goBtn } = composerAction('tl-go', tr("Перевести"), 'translate', { type: 'button', hidden: !!ctx.hint });
   const mcp = sectionMcp('translate', { native: !ctx.hint, fields: ['text', 'source_lang', 'target_lang', 'source_language', 'target_language'],
     onChange: paintMcp, onBusy: paintGo, onText(value) { loose = value; paintRight(); },
     async onHistory(item) {
@@ -215,7 +216,7 @@ function build(view, ctx) {
         await docs.select(tid);
       }
     } });
-  const bar = el('div', { class: 'composer-bar' },
+  const bar = el('div', { class: 'composer-bar composer-compact' },
     el('div', { class: 'composer-opts' }, mcp.control, mcp.fields, quickFile, count), ctx.hint ? null : goBtn);
   const left = el('div', { class: 'composer tl-left', id: 'tl-composer' }, langRow, textBox.box, textBox.error, bar,
     fileInput, photoInput, attachMenu);

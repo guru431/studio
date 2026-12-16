@@ -1021,11 +1021,11 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       const copy = requestCopyButton('code', text, source.images, source, png ?
         () => new Blob([Uint8Array.from(atob(png.data), c => c.charCodeAt(0))], { type: 'image/png' }) : null);
       const edit = !readonly && (text || source.images.length)
-        ? button(tr("Изменить"), { class: 'btn btn-sm msg-edit', disabled: running || sending,
+        ? button(icon('pencil'), { class: 'icon-btn msg-edit', 'aria-label': tr("Изменить"), disabled: running || sending,
           title: tr("Вернуть текст и вложения в поле. Изменённое задание уйдёт новым сообщением.") },
         () => editPrompt(text, source)) : null;
       const branch = !readonly && forkBeforeMessage && m.forkable !== false && (m.live || typeof m.id === 'string')
-        ? button(tr("Продолжить иначе"), { class: 'btn btn-sm code-fork', disabled: running || sending,
+        ? button(icon('fork'), { class: 'icon-btn code-fork', 'aria-label': tr("Продолжить иначе"), disabled: running || sending,
           title: tr("Открыть ветку до этого сообщения и перенести текст и вложения в поле ввода") }, () => forkAt(m, source)) : null;
       return el('div', { class: 'code-msg user' },
       ...(skill ? [el('span', { class: 'code-user-skill' }, tr("Навык: {0}", skill.name))] : []),
@@ -1035,7 +1035,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
           ? pictures.node(m.id, i) : el('span', { class: 'code-sent-file' }, i.name)),
       m.missing?.length ? el('span', { class: 'code-sent-file' }, tr("Приложите исходные файлы заново"), ': ', m.missing.join(', ')) : null,
       el('span', { class: 'code-user-text' }, skill ? skill.rest : text),
-      el('div', { class: 'msg-actions code-msg-actions' }, copy, edit, branch));
+      el('div', { class: 'msg-actions msg-user-actions code-msg-actions' }, copy, edit, branch));
     }
     const body = el('div', { class: 'code-steps code-timeline' });
     const progress = progressView({ onChanges: paintChangedFiles,

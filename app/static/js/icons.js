@@ -42,6 +42,10 @@ export const ICONS = {
   project: '<rect x="5" y="9" width="14" height="11" rx="2"/><path d="M7 5h10m-7 8h4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   check: '<path d="M6 12.5l4 4 8-9"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 4H6a2 2 0 0 0-2 2v10"/>',
+  portrait: '<rect x="6" y="3" width="12" height="18" rx="2"/>',
+  square: '<rect x="4" y="4" width="16" height="16" rx="2"/>',
+  landscape: '<rect x="3" y="6" width="18" height="12" rx="2"/>',
   pick: '<rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4'
     + 'M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',

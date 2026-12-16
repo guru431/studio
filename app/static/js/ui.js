@@ -1,5 +1,6 @@
 import { language, message, tr } from './i18n.js';
 import { api } from './api.js';
+import { icon } from './icons.js';
 /* Мелочи разметки для разделов: элемент, поле с местом под отказ, своё окно <dialog>.
  *
  * Текст сервера — только через textContent (el() добавляет строки текстовыми узлами), innerHTML
@@ -87,18 +88,26 @@ export function button(text, attrs = {}, onClick) {
   return node;
 }
 
-export function copyMessageButton(text, write = null) {
+export function copyMessageButton(text, write = null, { iconOnly = false } = {}) {
   let timer;
-  const copy = button(tr("Копировать"), { class: 'btn btn-sm msg-copy' }, async () => {
+  const label = tr("Копировать");
+  const status = el('span', iconOnly ? { class: 'sr', 'aria-live': 'polite' } : {}, label);
+  const copy = button(status, { class: iconOnly ? 'icon-btn msg-copy' : 'btn btn-sm msg-copy',
+    title: iconOnly ? label : null }, async () => {
     try {
       const result = write ? await write() : await navigator.clipboard.writeText(text);
-      copy.textContent = result || tr("Скопировано");
+      paint(result || tr("Скопировано"), result ? 'info' : 'check');
     } catch {
-      copy.textContent = tr("Не вышло");
+      paint(tr("Не вышло"), 'info');
     }
     clearTimeout(timer);
-    timer = setTimeout(() => { copy.textContent = tr("Копировать"); }, 1500);
+    timer = setTimeout(() => paint(label, 'copy'), 1500);
   });
+  if (iconOnly) copy.prepend(icon('copy'));
+  function paint(value, glyph) {
+    status.textContent = value;
+    if (iconOnly) copy.firstChild.replaceWith(icon(glyph));
+  }
   return copy;
 }
 

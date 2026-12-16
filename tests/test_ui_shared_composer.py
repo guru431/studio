@@ -16,6 +16,18 @@ UPLOADS = [{'name': 'shot.png', 'mimeType': 'image/png', 'buffer': PNG_REAL},
            {'name': 'notes.txt', 'mimeType': 'text/plain', 'buffer': b'notes for the model'}]
 
 
+def assert_message_action_icons(message, count):
+    row = message.locator('.msg-user-actions')
+    pw.expect(row.locator('button > svg')).to_have_count(count)
+    pw.expect(row.get_by_role('button', name='Копировать', exact=True)).to_be_visible()
+    pw.expect(row.get_by_role('button', name='Изменить', exact=True)).to_be_visible()
+    pw.expect(row.get_by_role('button', name='Продолжить иначе', exact=True)).to_be_visible()
+    assert row.evaluate("""row => {
+      const last = row.lastElementChild.getBoundingClientRect();
+      return Math.abs(last.right - row.getBoundingClientRect().right) <= 1;
+    }""")
+
+
 def copy_and_paste(page, message, field, *, menu=False):
     # ClipboardItem и paste настоящие, системный буфер компьютера тест не меняет.
     page.evaluate("""() => {
@@ -65,6 +77,7 @@ def test_stopped_agent_prompt_with_image_and_document(engine, live, cli):
             page.locator('#code-stop').tap()
             pw.expect(page.locator('#code-stop')).to_be_hidden()
             user = page.locator('#code-feed .code-msg.user').first
+            assert_message_action_icons(user, 3)
             user.locator('.msg-edit').tap()
             pw.expect(field).to_have_value('Проверь')
             pw.expect(files).to_have_count(2)
@@ -134,6 +147,7 @@ def test_project_stop_during_send_and_reuse_attachments(engine, live):
         finally:
             live.gw.chat_hold = False
         user = page.locator('#messages .msg.user')
+        assert_message_action_icons(user, 4)
         user.locator('.msg-edit').click()
         pw.expect(field).to_have_value('Проверь')
         pw.expect(files).to_have_count(2)

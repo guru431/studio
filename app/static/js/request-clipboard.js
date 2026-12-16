@@ -12,7 +12,7 @@ document.addEventListener('studio-sections-locked', ({ detail }) => {
 });
 
 export function requestCopyButton(section, text, files, payload, png = null) {
-  if (!files?.length) return text ? copyMessageButton(text) : null;
+  if (!files?.length) return text ? copyMessageButton(text, null, { iconOnly: true }) : null;
   const plain = [text, ...files.map(f => f.name)].filter(Boolean).join('\n');
   const copy = copyMessageButton(plain, async () => {
     if (!window.ClipboardItem || !navigator.clipboard?.write) {
@@ -34,7 +34,7 @@ export function requestCopyButton(section, text, files, payload, png = null) {
       if (copied === entry) copied = null;
       throw error;
     }
-  });
+  }, { iconOnly: true });
   copy.dataset.attachments = '1';
   copy.title = tr("Копировать с вложениями для вставки в этом разделе вкладки");
   return copy;

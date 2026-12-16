@@ -2163,7 +2163,11 @@ function build(view, ctx) {
   /* «Очищенная копия» диалога с Cleaner: текст сообщения с его документами (у ответа — восстановленный текст) после
      замен Cleaner — без обращения к модели */
   function cleanerCopy(m) {
-    return button(tr("Очищенная копия"), { class: 'btn btn-sm msg-cleaner-copy' }, async () => {
+    const label = tr("Очищенная копия");
+    const action = m.role === 'user'
+      ? iconButton('cleaner', label, { class: 'icon-btn msg-cleaner-copy' })
+      : button(label, { class: 'btn btn-sm msg-cleaner-copy' });
+    action.addEventListener('click', async () => {
       try {
         const result = await api('POST', `/api/chats/${chatId}/cleaner-copy`, { message_id: m.id });
         const area = el('textarea', { class: 'input cleaner-copy-text', readonly: true, rows: '12' });
@@ -2179,6 +2183,7 @@ function build(view, ctx) {
         actions: [copy], cancelText: tr("Закрыть") });
       } catch (err) { notice.textContent = words(err); }
     });
+    return action;
   }
 
   /* «Что получила модель» ответа через шлюз Cleaner: последний запрос хода со стороны провайдера — с заменами.
@@ -2376,13 +2381,16 @@ function build(view, ctx) {
       const copy = requestCopyButton('chat', m.content, m.attachments,
         { chat: chatId, message: m, ids: m.attachments?.map(a => a.id) },
         photo ? () => api('GET', `/api/media/${encodeURIComponent(photo.media_id)}`).then(r => r.blob()) : null);
-      const actions = el('div', { class: 'msg-actions' }, copy);
+      const actions = el('div', { class: 'msg-actions msg-user-actions' }, copy);
       if (m.id) {
+        const edit = tr("Изменить");
+        const fork = tr("Продолжить иначе");
+        const remove = tr("Удалить ход");
         actions.append(
-          button(tr("Изменить"), { class: 'btn btn-sm msg-edit' }, () => editTurn(m)),
-          button(tr("Продолжить иначе"), { class: 'btn btn-sm msg-fork',
+          button(icon('pencil'), { class: 'icon-btn msg-edit', 'aria-label': edit, title: edit }, () => editTurn(m)),
+          button(icon('fork'), { class: 'icon-btn msg-fork', 'aria-label': fork,
             title: tr("Открыть ветку до этого сообщения и перенести текст и вложения в поле ввода") }, () => forkAt(m)),
-          button(tr("Удалить ход"), { class: 'btn btn-sm msg-delete-turn' }, () => askDeleteTurn(m)));
+          button(icon('trash'), { class: 'icon-btn msg-delete-turn', 'aria-label': remove, title: remove }, () => askDeleteTurn(m)));
         if (chat?.chat.cleaner && (m.content || (m.attachments || []).some((a) => a.kind === 'document'))) {
           actions.append(cleanerCopy(m));
         }

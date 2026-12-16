@@ -47,7 +47,7 @@ import { chainList, paramParts, seedOf } from './chain.js';
 import { openCompare } from './compare.js';
 import { openEditor } from './editor.js';
 import { createFeed, pageQuery } from './feed.js';
-import { enterSends, fieldBox, fitText, imagePaste } from './field.js';
+import { composerAction, enterSends, fieldBox, fitText, imagePaste } from './field.js';
 import { memoryDrafts, sectionDraft } from './drafts.js';
 import { kick } from './jobs.js';
 import { shareDialog } from './chat-share.js';
@@ -168,14 +168,16 @@ function build(view, ctx) {
     placeholder: tr("Опишите картинку: кто, где, свет, ракурс, стиль") });
   const file = el('input', { type: 'file', id: 'photo-file', class: 'sr', accept: ACCEPT });
   let quickAction = ctx.query.get('action');
-  const quickPick = button('', { id: 'photo-quick-pick', class: 'ctl-primary', hidden: true }, () => {
+  const { button: quickPick, setLabel: labelQuickPick } = composerAction('photo-quick-pick', tr("Выбрать исходное фото"), 'photo',
+    { type: 'button', class: 'ctl-primary', hidden: true });
+  quickPick.addEventListener('click', () => {
     if (quickAction === 'upscale' && source?.file) { chooseUpscale({ file: source.original }); return; }
     (quickAction === 'upscale' ? upscaleFile : file).click();
   });
   const chipPhoto = el('label', { class: 'icon-btn attach', id: 'chip-photo', title: tr("Исходное фото") }, icon('clip'),
     el('span', { class: 'sr' }, tr("Исходное фото")), file);
   // в чипе — только имя формата («Портрет»), размеры — в меню
-  const chipSize = chipMenu('chip-size', SIZES, () => size, (value) => { size = value; }, (label) => label.split(' ')[0]);
+  const chipSize = sizeMenu();
   const seriesName = el('span', { class: 'chip-name' }, '×1');
   const chipSeries = el('button', { type: 'button', class: 'chip ctl-chip', id: 'chip-series',
     title: tr("Серия: несколько вариантов подряд") }, seriesName);
@@ -190,8 +192,9 @@ function build(view, ctx) {
   const presets = presetChip({ host: () => root, snapshot, apply: applyPreset, say });
   const chipTranslate = el('button', { type: 'button', class: 'chip', id: 'photo-translate', hidden: true }, 'EN');
   const chipUndo = el('button', { type: 'button', class: 'chip ctl-chip', id: 'photo-translate-undo', hidden: true,
-    title: tr("Вернуть промпт, каким он был до перевода") }, tr("Вернуть оригинал"));
-  const go =el('button', { type: 'submit', id: 'photo-go', class: 'btn btn-accent photo-go composer-go' }, tr("Создать"));
+    title: tr("Вернуть промпт, каким он был до перевода"), 'aria-label': tr("Вернуть оригинал") },
+    icon('refresh', 'ico compact-icon'), el('span', { class: 'compact-label' }, tr("Вернуть оригинал")));
+  const { button: go, setLabel: labelGo } = composerAction('photo-go', tr("Создать"), 'generation');
   const error = el('p', { id: 'photo-error', class: 'error photo-error', 'aria-live': 'polite' });
   const orphanLine = el('p', { id: 'photo-orphan', class: 'status photo-error', 'aria-live': 'polite' });
   mcp = sectionMcp('photo', { native: !ctx.hint, fields: ['prompt', 'size', 'strength', 'n'],
@@ -202,7 +205,7 @@ function build(view, ctx) {
   const upscaleAttach = el('span', { hidden: true });
   const seriesWrap = el('div', { class: 'chip-wrap' }, chipSeries, seriesMenu);
   const form = el('form', { class: 'composer', id: 'photo-composer', hidden: !!ctx.hint }, sourceBox, promptBox.box, promptBox.error,
-    el('div', { class: 'composer-bar' }, el('div', { class: 'composer-opts' }, quickPick, mcp.control, mcp.operations, upscaleAttach, chipSize.wrap, chipTranslate,
+    el('div', { class: 'composer-bar composer-compact' }, el('div', { class: 'composer-opts' }, quickPick, mcp.control, mcp.operations, upscaleAttach, chipSize.wrap, chipTranslate,
       chipUndo, seriesWrap, mcp.fields, presets.wrap), go));
   const nativeHint = ctx.hint?.('hint-bar');
   const root = el('div', { class: 'photo' }, head, status, feedBox, error, orphanLine, mcp.output, nativeHint || form,
@@ -271,27 +274,33 @@ function build(view, ctx) {
   follow(ctx.query.get('id'));
 
   /* меню чипов и раздела */
-  function chipMenu(id, initial, get, set, short = (label) => label) {
-    const name = el('span', { class: 'chip-name' });
-    const chip = el('button', { type: 'button', class: 'chip ctl-chip', id }, name, icon('down', 'ico caret'));
-    const list = el('div', { class: 'chip-menu', id: `${id}-menu`, role: 'menu' });
+  function sizeMenu() {
+    const name = el('span', { class: 'chip-name compact-label' });
+    const symbol = el('span', { class: 'compact-icon' });
+    const chip = el('button', { type: 'button', class: 'chip ctl-chip', id: 'chip-size' },
+      symbol, name, icon('down', 'ico caret compact-label'));
+    const list = el('div', { class: 'chip-menu', id: 'chip-size-menu', role: 'menu' });
     const chipPopup = popupMenu(chip, list, { side: 'above' });
     let options = [];
     const paint = () => {
-      name.textContent = short((options.find((o) => o[0] === get()) || options[0] || [null, tr("модель")])[1]);
-      for (const b of list.querySelectorAll('[data-value]')) b.setAttribute('aria-checked', String(b.dataset.value === get()));
+      const [format, label] = options.find(([value]) => value === size) || options[0] || [null, tr("Размер")];
+      name.textContent = label.split(' ')[0];
+      chip.title = label;
+      chip.setAttribute('aria-label', label);
+      symbol.replaceChildren(icon(SIZES.some(([value]) => value === format) ? format : 'maximize'));
+      for (const b of list.querySelectorAll('[data-value]')) b.setAttribute('aria-checked', String(b.dataset.value === size));
     };
     const fill = (next) => {
       options = next;
       list.replaceChildren(...options.map(([value, label]) =>
         menuItem(label, { radio: true, attrs: { 'data-value': value }, onSelect: () => {
-          set(value);
+          size = value;
           paint();
           chipPopup.close(true);
         } })));
       paint();
     };
-    fill(initial);
+    fill(SIZES);
     return { wrap: el('div', { class: 'chip-wrap' }, chip, list), fill, paint };
   }
 
@@ -352,7 +361,7 @@ function build(view, ctx) {
     const active = !!mcp.tool;
     describePick.hidden = !canDescribe;
     upscalePick.hidden = !upscaleModes.size && !mcp.fileSource(['upscale_image']);
-    quickPick.textContent = quickAction === 'upscale' ? (source?.file ? tr("Улучшить фото") : tr("Улучшить фото с устройства…")) : tr("Выбрать исходное фото");
+    labelQuickPick(quickAction === 'upscale' ? (source?.file ? tr("Улучшить фото") : tr("Улучшить фото с устройства…")) : tr("Выбрать исходное фото"));
     quickPick.hidden = quickAction === 'upscale' ? upscalePick.hidden : quickAction !== 'edit' || !!source;
     const describe = ['image_describe', 'describe_image'].includes(mcp.tool);
     const upscale = mcp.tool === 'upscale_image';
@@ -387,8 +396,8 @@ function build(view, ctx) {
     presets.wrap.hidden = upscale;
     chipTranslate.hidden = !translating && (!canTranslate || !prompt.value);
     chipUndo.hidden = upscale || !undo;
-    go.textContent = upscale ? tr("Улучшить фото") : describe ? tr("Описать фото")
-      : mcp.operation === 'edit' ? tr("Изменить фото") : tr("Создать");
+    labelGo(upscale ? tr("Улучшить фото") : describe ? tr("Описать фото")
+      : mcp.operation === 'edit' ? tr("Изменить фото") : tr("Создать"));
     paintSizes();
     series.refresh();
   }
