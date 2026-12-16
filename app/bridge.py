@@ -40,6 +40,8 @@ import release
 import security
 import state
 import code_attention
+import studio_cli
+import studio_cli_api
 
 log = logging.getLogger("studio")
 router = APIRouter()
@@ -123,6 +125,10 @@ class Link:
         self.agent_id, self.user_id, self.name, self.ip, self.key_hash = agent_id, user_id, name, ip, key_hash
         self.hello: dict = {}
         self.pending: dict[str, asyncio.Future] = {}
+        self.studio_api = studio_cli_api.Relay(self, _background)
+        self.studio_checking = False
+        self.studio_warning = None
+        self.studio_verified = None
 
     async def send(self, frame: dict) -> None:
         raise NotImplementedError
@@ -194,10 +200,11 @@ TASKS: set[asyncio.Task] = set()
 FORGET_HOOKS: list = []
 
 
-def _background(coro) -> None:
+def _background(coro) -> asyncio.Task:
     task = asyncio.get_running_loop().create_task(coro)
     TASKS.add(task)
     task.add_done_callback(TASKS.discard)
+    return task
 
 
 def _close_later(link: "Link", code: int) -> None:
@@ -281,6 +288,11 @@ def parse_hello(frame: dict) -> dict:
             if type(frame[capability]) is not bool:
                 raise ProtocolError("hello")
             result[capability] = frame[capability]
+    if "studio_install" in frame:
+        if frame["studio_install"] not in ("available", "outdated", "installing", "ready", "error"):
+            raise ProtocolError("hello")
+        result["studio_install"] = frame["studio_install"]
+        result["studio"] = frame["studio_install"] == "ready"
     if "limits" in frame:
         limits = frame["limits"]
         images, attachments = (limits.get("images"), limits.get("attachments")) if isinstance(limits, dict) else (None, None)
@@ -412,7 +424,8 @@ async def attach(link: Link) -> None:
         # карточек в нём, `open_asks` — и всех открытых карточек ходов (`known`); старый мост поля не читает.
         await link.send({"t": "welcome", "agent_id": link.agent_id, "name": link.name, "login": row["login"],
                          "studio_version": release.VERSION, "completions": True, "pending_asks": True,
-                         "open_asks": True, "completion_turn": True})
+                         "open_asks": True, "completion_turn": True,
+                         **({"studio_info": studio_cli.info(link.user_id)} if "studio_install" in hello else {})})
     except Exception:
         pass                             # канал уже рвётся: его конец сделает detach
     if old is None and LINKS.get(link.agent_id) is link:
@@ -429,6 +442,7 @@ def _online(agent_id: int) -> None:
 
 
 def _fail_pending(link: Link) -> None:
+    link.studio_api.close()
     for fut in link.pending.values():
         if not fut.done():
             fut.set_exception(Offline())
@@ -471,6 +485,20 @@ def deliver(link: Link, frame: dict) -> None:
         fut = link.pending.get(rid) if isinstance(rid, str) else None
         if fut is not None and not fut.done():
             fut.set_result(frame)
+    elif t == "studio_check" and "studio_install" in link.hello:
+        if LINKS.get(link.agent_id) is link and isinstance(rid := frame.get("id"), str) and REQUEST_ID.fullmatch(rid):
+            _background(_studio_check(link, rid, frame.get("probe") is True))
+    elif t == "studio_status" and "studio_install" in link.hello:
+        if frame.get("state") in ("installing", "ready", "error"):
+            link.hello["studio_install"] = frame["state"]
+            link.hello["studio"] = frame["state"] == "ready"
+            link.studio_verified = link.studio_warning = None
+    elif t == "studio_api" and link.hello.get("studio") is True:
+        if LINKS.get(link.agent_id) is link:
+            try:
+                link.studio_api.receive(frame)
+            except ValueError:
+                raise ProtocolError("studio_api") from None
     elif t == "ev":
         if LINKS.get(link.agent_id) is not link:
             return                       # канал заменён или снят (отзыв): между detach и close сокет ещё читается
@@ -489,6 +517,28 @@ def deliver(link: Link, frame: dict) -> None:
         _completions(link, frame)
     else:
         raise ProtocolError("t")
+
+
+async def _studio_check(link, rid, probe):
+    try:
+        if LINKS.get(link.agent_id) is link:
+            info = studio_cli.info(link.user_id)
+            if not info:
+                link.studio_warning = link.studio_verified = None
+            if probe and info and link.hello.get("studio") and not link.studio_checking:
+                link.studio_checking = True
+                try:
+                    async with asyncio.timeout(35):
+                        info = await studio_cli_api.probe(link.user_id)
+                except TimeoutError:
+                    info = {"warning": "network"}
+                finally:
+                    link.studio_checking = False
+                link.studio_warning = (info or {}).get("warning")
+                link.studio_verified = info if info and "model" in info else None
+            await link.send({"t": "studio_info", "id": rid, "info": info})
+    except Exception:
+        pass  # Канал уже закрылся.
 
 
 def _completions(link: Link, frame: dict) -> None:
@@ -609,6 +659,8 @@ def owner_turn(agent_id: int, chat: str, project: str, request: Request | None):
 
 
 def _after_turn(link: Link, frame: dict, *, recovered=False) -> None:
+    if link.hello.get("studio"):
+        studio_cli.finish(link.agent_id, frame.get("turn"))
     key = (link.agent_id, frame["chat"])
     intent = TURN_REQUESTS.get(key)
     if not isinstance(intent, _MirrorTurn) or intent.project != frame["project"]:

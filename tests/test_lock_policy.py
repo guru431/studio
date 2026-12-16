@@ -399,6 +399,7 @@ ROUTES = {
         ("PUT", "/api/admin/chat"), ("GET", "/api/admin/backup-check"),
         ("GET", "/api/admin/cleaner"), ("PUT", "/api/admin/cleaner"), ("POST", "/api/admin/cleaner/check"),
         ("GET", "/api/admin/media-download-proxy"), ("PUT", "/api/admin/media-download-proxy"),
+        ("GET", "/api/admin/studio-cli"), ("PUT", "/api/admin/studio-cli"),
         ("POST", "/api/admin/backup-check"), ("GET", "/api/admin/storage"), ("GET", "/api/admin/status"),
         ("GET", "/api/admin/users"),
         ("POST", "/api/admin/users"), ("DELETE", "/api/admin/users/{uid}"), ("PATCH", "/api/admin/users/{uid}"),

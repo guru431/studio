@@ -204,6 +204,7 @@ class Link:
             return None, False
         queue = Outbox(ws)
         writer = None
+        monitor = None
         welcomed = False
         try:
             await ws.send(_dumps(self.agent.hello()))
@@ -226,6 +227,10 @@ class Link:
             self._queue = queue
             self.agent.send = self.send
             writer = asyncio.create_task(self._write(ws, queue))
+            if getattr(self.agent, "studio", None) is not None:
+                self.agent.studio.welcome(frame.get("studio_info"))
+                if "studio_info" in frame:
+                    monitor = asyncio.create_task(self.agent.studio.monitor())
             log.info("канал: на связи")
             self.on_state("online")
             while True:
@@ -240,7 +245,14 @@ class Link:
             log.info("канал: нет welcome")
             return None, welcomed
         finally:
+            if monitor is not None:
+                monitor.cancel()
+                await asyncio.gather(monitor, return_exceptions=True)
             if welcomed:
+                if hasattr(self.agent, "studio_api"):
+                    self.agent.studio_api.disconnect()
+                if getattr(self.agent, "studio", None) is not None:
+                    self.agent.studio.disconnect()
                 self.agent.new_link(reconnect=True)
             if self._queue is queue:
                 self._queue = None
@@ -264,6 +276,10 @@ class Link:
             task = asyncio.create_task(self._answer(frame, queue))
             self._requests.add(task)
             task.add_done_callback(self._requests.discard)
+        elif t == "studio_info" and self.agent.studio is not None:
+            self.agent.studio.checked(frame)
+        elif t == "studio_api":
+            self.agent.studio_api.receive(frame)
         elif t in ("close", "desktop_close"):
             session = frame.get("session")
             if isinstance(session, str):

@@ -9,8 +9,10 @@ from claude_agent_sdk import ClaudeSDKClient as _SDKClient
 from claude_agent_sdk._internal import sessions as sdk_sessions
 from claude_agent_sdk._internal.transport import subprocess_cli
 
+from .studio_cli import CURRENT
 
-class _WindowsAnyIO:
+
+class _TransportAnyIO:
     """Локальный адаптер модуля транспорта; сам `anyio.open_process` не меняется.
 
     SDK 0.2.174 запускает через него и `claude -v`, и основной процесс. Остальные
@@ -21,7 +23,10 @@ class _WindowsAnyIO:
         return getattr(anyio, name)
 
     async def open_process(self, *args, **kwargs):
-        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+        if os.name == "nt":
+            kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
+        if profile := CURRENT.get():
+            kwargs["env"] = profile.environment(kwargs.get("env") or os.environ)
         return await anyio.open_process(*args, **kwargs)
 
 
@@ -60,6 +65,16 @@ class ClaudeSDKClient(_SDKClient):
         await super().query(stamped(), session_id)
 
 
+_personal_home = sdk_sessions._get_claude_config_home_dir
+
+
+def _session_home():
+    # В SDK 0.2.174 функции чтения, ветвления и изменения сессий обращаются сюда без options.env.
+    profile = CURRENT.get()
+    return profile.path if profile else _personal_home()
+
+
+sdk_sessions._get_claude_config_home_dir = _session_home
+subprocess_cli.anyio = _TransportAnyIO()
 if os.name == "nt":
-    subprocess_cli.anyio = _WindowsAnyIO()
     sdk_sessions.subprocess = _WindowsSubprocess()

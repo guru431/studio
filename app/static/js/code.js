@@ -997,6 +997,7 @@ async function project(mine, aid, pid, id, key, path, status) {
   p.deepseek = agent?.deepseek || null;
   p.antigravity = agent?.antigravity || null;
   p.pi = agent?.pi || null;
+  p.studio = agent?.studio || null;
   p.offline = !!agent && !agent.online;
   p.canStart = false;
   if (agent && id) {

@@ -103,7 +103,7 @@ export function softwareView({ locked }) {
     tr('Обновить все агенты'));
     all.addEventListener('click', () => load('POST', '/all/update'));
     host.replaceChildren(el('div', { class: 'code-software-heading' }, el('h3', {}, tr('Программы')),
-      agent.software_update_all ? all : null), ...rows);
+      agent.software_update_all ? all : null), ...(agent.studio_install ? [studioRow()] : []), ...rows);
     if (states[data.update.state]) {
       const selected = items.find((item) => item.installation && item.installation === data.update.installation);
       const title = data.update.tool === 'all' ? tr('Все агенты') : names[data.update.tool];
@@ -134,7 +134,41 @@ export function softwareView({ locked }) {
       cancel.addEventListener('click', () => load('POST', '/cancel'));
       host.append(cancel);
     }
-    if (busy) timer = setTimeout(() => load(), 2000);
+    if (busy || agent.studio_install === 'installing'
+      || (agent.studio_install === 'ready' && !agent.studio_verified && !agent.studio_warning)) {
+      timer = setTimeout(() => load(), 2000);
+    }
+  }
+
+  function studioRow() {
+    const state = agent.studio_install;
+    const action = state === 'ready' || state === 'installing' ? null :
+      el('button', { type: 'button', class: 'btn small', id: 'studio-cli-install' }, tr('Установить Studio CLI'));
+    const note = el('p', { class: 'muted small' }, tr('Отдельная установка агента и Python'));
+    if (state === 'installing') note.textContent = tr('Идёт установка…');
+    if (state === 'error') note.textContent = tr('Ошибка установки');
+    if (state === 'ready') {
+      const verified = agent.studio_verified;
+      note.textContent = agent.studio_warning ? tr('Не удалось подключиться к модели через Студию')
+        : verified ? tr('Модель {0} · Контекст {1} токенов', verified.model, verified.context.toLocaleString())
+          : tr('Проверяю связь с моделью…');
+    }
+    if (agent.studio_warning || state === 'error') note.className = 'error small';
+    action?.addEventListener('click', async () => {
+      action.disabled = true;
+      const current = agent;
+      try {
+        const result = await api('POST', '/api/code/agents/' + current.id + '/studio-cli/install');
+        if (agent !== current) return;
+        current.studio_install = result.state;
+        await load();
+      } catch (error) {
+        action.disabled = false;
+        note.textContent = words(error);
+      }
+    });
+    return el('div', { class: 'code-software-row' }, el('div', { class: 'code-software-heading' },
+      el('strong', {}, 'Studio CLI'), action), note);
   }
 
   async function load(method = 'GET', path = '') {
@@ -148,6 +182,15 @@ export function softwareView({ locked }) {
     host.querySelectorAll('button').forEach((button) => { button.disabled = true; });
     try {
       const query = path.includes('?') ? '&inventory=1' : '?inventory=1';
+      if (target.studio_install) {
+        const { items } = await api('GET', '/api/agents', undefined, { signal });
+        const updated = items.find(row => row.id === target.id);
+        if (mine !== generation || !agent) return;
+        target.studio_install = updated?.studio_install;
+        target.studio_warning = updated?.studio_warning;
+        target.studio_verified = updated?.studio_verified;
+        target.studio = updated?.studio;
+      }
       const data = await api(method, `/api/code/agents/${target.id}/software${path}${query}`, undefined, { signal });
       if (mine === generation && agent) paint(data);
     } catch (err) {

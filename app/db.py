@@ -7,7 +7,7 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 111
+VERSION = 112
 YANDEX_DISK_GROUP = "Яндекс диск"
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
@@ -1508,6 +1508,20 @@ CREATE TABLE project_index_failures(
 """
 SCHEMA += INDEX_FAILURES_111
 
+# Как на шаге 105, расширяем CHECK существующих чатов. Удаление группы оставляет доступ администраторам.
+STUDIO_CLI_112 = CODE_105.replace("code_chats_105", "code_chats_112").replace("'pi')", "'pi', 'studio')") + """
+CREATE TABLE studio_cli(
+    id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL,
+    group_id INTEGER REFERENCES access_groups ON DELETE SET NULL, settings TEXT NOT NULL, token_enc BLOB
+);
+CREATE TABLE studio_cli_turns(
+    agent_id INTEGER NOT NULL REFERENCES agents ON DELETE CASCADE,
+    turn TEXT NOT NULL, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    project TEXT NOT NULL, chat TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY(agent_id,turn)
+);
+"""
+SCHEMA += STUDIO_CLI_112
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1698,6 +1712,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     109: MEDIA_PROXY_109,
     110: PROJECT_TRASH_110,
     111: INDEX_FAILURES_111,
+    112: STUDIO_CLI_112,
 }
 
 

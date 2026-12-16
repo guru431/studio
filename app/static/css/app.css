@@ -1203,6 +1203,13 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); align-items: start;
 }
 .admin-area:has(> #admin-area-connections) > h2 { grid-column: 1 / -1; }
+#admin-studio-cli { grid-column: 1 / -1; min-width: 0; }
+.studio-cli-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--space-3) var(--space-5); margin-block: var(--space-4); }
+.studio-cli-fields .field { min-width: 0; margin: 0; }
+.studio-cli-fields .input { min-width: 0; width: 100%; }
+#admin-studio-cli summary { cursor: pointer; }
+#admin-studio-cli .check { display: flex; align-items: center; gap: var(--space-3); }
 #admin-shared-mcp [data-mcp-id] { padding: var(--space-5); margin-bottom: var(--space-4); background: var(--surface-0); }
 #admin-shared-mcp [data-mcp-id] > p { overflow-wrap: anywhere; }
 .mcp-model-picker { min-width: 0; }

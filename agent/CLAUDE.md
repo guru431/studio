@@ -30,6 +30,7 @@ remote у компонента нет. Версия — `studio_agent/__init__.p
 |---|---|
 | Канал и просьбы | `link` (WebSocket, знакомство, переподключение), `agent` (просьбы, проверка полей, открытость сессий), `events` (урезка событий), `errors` (`Refused`), `limits` (все числа протокола и моста) |
 | Безопасность на машине | `dpapi`, `pin` (`PinStore`, `OpenSessions`), `store` (`config.json`, `key.bin`, `choices.json`), `journal` (`agent.log`), `single` (мьютекс), `enroll`, `setup`, `autostart` |
+| Studio CLI | `studio_install` (отдельный Python и CLI по выбору владельца), `studio_cli` (профиль и локальный вход Messages через канал моста) |
 | Claude Code | `cli` (`claude.exe`, версия, модели, окружение), `claude_sdk` (клиент SDK без окон консоли), `sessions` (чаты, история, `fit`), `turns` (`Runner`: ход, карточки, остановка), `branches`, `subagents` |
 | Codex, OpenCode | `codex`, `codex_rpc`, `codex_progress`, `acp` (общая основа помощников ACP: процесс, сессии, ход, карточки), `opencode`, `opencode_rpc`, `opencode_events` (метки детей и статусы), `opencode_native` (ветки перед сообщением и дети через защищённый loopback API), `chrome` (Chrome DevTools MCP), `permissions`, `jobs` (Job Object) |
 | DeepSeek Harness | `deepseek` (`DeepSeekRunner` поверх `acp`: `session/resume`, права только у нового чата, пробные сессии во временном хранилище), `deepseek_rpc` (установки npm, Python-пакета и Desktop, запуск `--profile acp`), `deepseek_settings` (наложение профиля Web/Desktop `--patch`, `sweep`), `deepseek_history` (история из файлов сессий v4, `.jsonl[.zstd]`), `deepseek_usage` (баланс DeepSeek) |
@@ -87,6 +88,7 @@ remote у компонента нет. Версия — `studio_agent/__init__.p
   (внешний IP, без данных); `registry.npmjs.org`, `marketplace.visualstudio.com`, `formulae.brew.sh`, `pypi.org`,
   `downloads.claude.ai` (версии программ: имя пакета);
   `antigravity-cli-auto-updater-974169037036.us-central1.run.app` (версия Antigravity CLI по платформе);
+  `github.com` и `release-assets.githubusercontent.com` (архив Python), `https://files.pythonhosted.org` (колесо SDK с CLI) для Studio CLI,
   `api.anthropic.com` (лимиты Claude: OAuth-токен Claude Code);
   `https://opencode.ai` (лимиты OpenCode Go: ключ OpenCode); `api.deepseek.com` (баланс DeepSeek: ключ DeepSeek, только при официальном провайдере и без своего `DEEPSEEK_BASE_URL`); `github.com` (публичная копия: `owner/repo`, без учётных данных).
   Плюс шлюз OpenCode из конфига пользователя (`opencode_usage.connection`) и штатные установщики CLI. Новый адрес — в

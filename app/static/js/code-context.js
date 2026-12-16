@@ -16,7 +16,7 @@ export function contextView(host, { chat, engine, project, messages, onCache }) 
   let times = { turn: null, session: null };
   let speed = null;
   let startOutput;                   // usage.output при начале хода; undefined — ход начат не при этой странице
-  const hasCache = engine === 'codex' || engine === 'claude';
+  const hasCache = ['codex', 'claude', 'studio'].includes(engine);
   const { node: button, set: setMeter } = contextMeter('code-context');
   const content = el('dl', { class: 'code-usage-summary code-session-summary', 'aria-live': 'polite' });
   const close = el('button', { type: 'button', class: 'btn' }, tr("Закрыть"));
@@ -36,7 +36,7 @@ export function contextView(host, { chat, engine, project, messages, onCache }) 
     const model = /^gpt-(\d+)(?:\.(\d+))?(?:-|$)/.exec(settings.model || '');
     const modern = model && (+model[1] >= 6 || (+model[1] === 5 && +model[2] >= 6));
     const ttl = engine === 'codex' && modern ? 1800
-      : engine === 'claude' && [300, 3600].includes(cache?.ttl_seconds) ? cache.ttl_seconds : null;
+      : ['claude', 'studio'].includes(engine) && [300, 3600].includes(cache?.ttl_seconds) ? cache.ttl_seconds : null;
     const now = Date.now() / 1000;
     if (!ttl || cache?.model !== settings.model || !Number.isFinite(cache?.updated_at)
         || cache.updated_at <= 0 || cache.updated_at > now) {

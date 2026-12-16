@@ -10,7 +10,7 @@ import { api } from './api.js';
 import { ENGINE_NAMES, engineHas } from './code-options.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
-const NAMED = new Set(['claude', 'codex']);
+const NAMED = new Set(['claude', 'codex', 'studio']);
 const TITLE_MAX = 200;           // claude_code.TITLE_MAX
 
 export const canRename = (chat, agent) => !chat.empty && (NAMED.has(chat.engine || 'claude') || engineHas(agent, chat.engine, 'rename'));

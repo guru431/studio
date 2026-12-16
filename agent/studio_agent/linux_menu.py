@@ -14,6 +14,7 @@ from . import VERSION, app, cli, codex_rpc, deepseek_rpc, enroll, host, linux_au
 from .agent import NAMES
 from .errors import Refused
 from .i18n import EN, tr
+from . import studio_install
 
 LIMIT = 64 * 1024
 UNIX_PATH_MAX = 108  # sun_path с завершающим NUL
@@ -120,6 +121,8 @@ def invoke(h, op, value=None):
 
 
 def dispatch(ctrl, op, value):
+    if op == "studio-cli":
+        return ctrl.studio_check(install=value is True) if value is not None else ctrl.studio_status()
     if op == "status":
         cfg = ctrl.config()
         from .desktop_linux import diagnostic
@@ -274,6 +277,20 @@ def _action(h, choice):
     from .__main__ import _ask_folders, yes
     if choice == "1":
         status(h)
+    elif choice == "20":
+        info = invoke(h, "studio-cli")
+        print(tr("Агент студии") + " — Studio CLI")
+        print(studio_install.describe(info))
+        if info["state"] in ("available", "error", "outdated"):
+            if yes(input(tr("Установить Studio CLI и Python? [да/нет] "))):
+                print(studio_install.describe(invoke(h, "studio-cli", True)))
+        elif info["state"] in ("ready", "denied", "warning"):
+            if yes(input(tr("Повторить проверку? [да/нет] "))):
+                print(studio_install.describe(invoke(h, "studio-cli", False)))
+        print(tr("Агенты компьютера"))
+        for name, backend in invoke(h, "status")["backends"].items():
+            print(NAMES.get(name, "Claude Code"), "—", tr({"ready": "доступен", "checking": "проверка"}.get(
+                backend["status"], "недоступен")))
     elif choice == "2":
         enrollment(h)
     elif choice == "3":
@@ -340,7 +357,7 @@ def _action(h, choice):
         print(tr("Введите номер пункта."))
 
 
-MENU = ((1, "Состояние и проверка CLI"), (2, "Привязка к Студии"), (3, "Папки проектов"), (4, "Задать PIN"),
+MENU = ((1, "Состояние и проверка CLI"), (20, "Агенты"), (2, "Привязка к Студии"), (3, "Папки проектов"), (4, "Задать PIN"),
         (5, "Убрать PIN"), (6, "Сбросить блокировку PIN"), (7, "Лимит заданий"), (8, "Переключить автозапуск"),
         (9, "Запустить службу"), (10, "Запросить или отменить выход после заданий"),
         (11, "Разрешить рабочий стол / выбрать экраны"), (12, "Выключить рабочий стол"),

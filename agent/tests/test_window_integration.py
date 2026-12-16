@@ -43,7 +43,8 @@ def test_short_screen_keeps_all_controls_reachable(monkeypatch, request, scale, 
     root.tk.call("tk", "scaling", scale * 96 / 72)
     cfg = store.Config(projects_root="C:/work/projects", max_turns=8)
     ctrl = SimpleNamespace(state=state, studio_version="0.1.0", config=lambda: cfg, autostart_enabled=lambda: False,
-                           backend_status=lambda: {}, login="owner", pin_status=lambda: "set",
+                           backend_status=lambda: {}, studio_status=lambda: {"state": "offline"},
+                           login="owner", pin_status=lambda: "set",
                            activity_status=lambda: {"tasks": 0, "waiting": 0, "desktop_active": False,
                                                     "quit_when_idle": False},
                            stop_desktop_session=lambda: None, set_quit_when_idle=lambda enabled: None,
@@ -194,12 +195,31 @@ def test_tabs_keyboard_and_theme_keep_settings_and_live_status(home, monkeypatch
     main.refresh_connection_info()
     assert main.memory_value.cget("text") == "Доступно 0,0 из 16,0 ГБ"
     assert [main.sections.tab(tab, "text") for tab in main.sections.tabs()] == [
-        "Подключение", "Работа", "Настройки"]
+        "Подключение", "Агенты", "Работа", "Настройки"]
     main.sections.focus_force()
-    for page in (main.activity_page, main.settings_page):
+    for page in (main.agents_page, main.activity_page, main.settings_page):
         main.sections.event_generate("<Control-Tab>")
         root.update()
         assert main.sections.select() == str(page)
+        if page == main.agents_page:
+            ctrl.studio = SimpleNamespace(state="available", info={"allowed": True})
+            selected = []
+            monkeypatch.setattr(ctrl, "studio_check", lambda install: selected.append(install))
+            main.show_studio()
+            main.studio_action.invoke()
+            assert selected == [True] and main.studio_action.cget("text") == "Установить Studio CLI"
+            ctrl.studio.state = "ready"
+            ctrl.studio.info = {"warning": "network"}
+            main.show_studio()
+            assert "Предупреждение" in main.studio_note.cget("text")
+            main.studio_action.invoke()
+            assert selected == [True, False]
+            ctrl.studio.info = {"model": "demo", "context": 1048576}
+            main.show_studio()
+            root.update()
+            assert "demo" in main.studio_note.cget("text") and "1 048 576" in main.studio_note.cget("text")
+            assert main.studio_note.winfo_ismapped()
+            assert all(label.winfo_ismapped() for _, _, label in main.backend_widgets.values())
     limit = next(widget for widget in main.buttons if isinstance(widget, ttk.Entry))
     limit.delete(0, "end")
     limit.insert(0, "11")

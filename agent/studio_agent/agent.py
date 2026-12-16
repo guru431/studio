@@ -3,6 +3,7 @@
 Всё блокирующее — в потоке (`asyncio.to_thread`): цикл держит пинги канала."""
 
 import asyncio
+import contextlib
 import logging
 import re
 import time
@@ -10,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from . import attachments, branches, cli, computer_info, desktop, discovery, events, file_stats, files, github_status, gitinfo, history_images, host, journal, limits, mcp, metadata, mirror, permissions, project_summary, projects, selfcheck, sessions, skills, store, subagents, subscription, visualizations, worktrees
+from . import studio_cli
 from .errors import Refused
 from .software import INSTALLATION, PROGRAMS, Software
 from .pin import OpenSessions, PinStore
@@ -42,6 +44,7 @@ OPS = {
     "desktop_clipboard": (), "desktop_stop": (),
     "computer_info": (), "terminal_info": (), "self_check": (), "agent_log": (),
     "software_versions": ("refresh",),
+    "studio_install": (),
     "software_update": ("software", "installation"),
     "software_update_cancel": (),
     "agent_update": (),
@@ -155,6 +158,8 @@ class Agent:
         self.deepseek = deepseek
         self.antigravity = antigravity
         self.pi = pi
+        self.studio = None
+        self.studio_api = studio_cli.Relay(lambda frame: self.send is not None and self.send(frame))
         self.updater = None
         self._software_requests = 0
         self.restart_blocking_requests = 0
@@ -237,6 +242,8 @@ class Agent:
                  "limits": {"images": limits.IMAGE_COUNT, "attachments": limits.ATTACHMENT_COUNT}}  # 0.48.0 (§26)
         if host.platform_id() == "linux":
             hello["terminal"] = True
+        if self.studio is not None:
+            hello["studio_install"] = self.studio.state
         if defaults := cli.DEFAULTS.get(str(self.cfg.projects_root)):
             hello["defaults"] = defaults
         for name in NAMES:
@@ -468,7 +475,7 @@ class Agent:
             raise Refused('busy', 'Обновление программы — дождитесь завершения')
         if self.updater is not None and self.updater.busy and op in (
                 "turn", "save", "file_operation", "file_upload", "worktree_create", "project_create", "chat_fork", "desktop_start",
-                "mcp_save", "usage_reset", "mirror_begin"):
+                "mcp_save", "usage_reset", "mirror_begin", "studio_install"):
             raise Refused("busy", "Мост обновляется — дождитесь перезапуска")
         if frame.get("window") is not None and not (
                 isinstance(frame["window"], str) and SESSION.fullmatch(frame["window"])):
@@ -486,7 +493,9 @@ class Agent:
         if op == "models" and engine == "claude" and self.claude_probe is None:
             raise Refused("unsupported")
         backend = self._runner(frame)
-        if engine != "claude" and (backend is None or (backend.catalog is None and op != "models")):
+        if engine == "studio" and (backend.cli_path is None or op in ("models", "usage", "mcp_get", "mcp_save")):
+            raise Refused("unsupported", "Studio CLI не установлен или операция недоступна")
+        if engine not in ("claude", "studio") and (backend is None or (backend.catalog is None and op != "models")):
             raise Refused("unsupported", _unavailable(backend) or f"{NAMES[engine]} не найден на компьютере")
         if engine in ("antigravity", "pi"):
             features = (backend.catalog or {}).get("features", ())
@@ -499,6 +508,8 @@ class Agent:
         for name in OPS[op]:
             if name == "access" and not permissions.valid(engine, frame.get(name)):
                 raise Refused("invalid")
+            if name in ("model", "effort") and engine == "studio":
+                continue  # сверяются с полученным профилем при входе в scope
             if name in ("model", "effort") and engine != "claude":
                 value = frame.get(name)
                 allowed = {m["id"] for m in backend.models} if name == "model" else backend.efforts
@@ -520,12 +531,13 @@ class Agent:
             self._desktop_fields(op, frame)
         if op == "mcp_save":
             mcp.validate(frame.get("config"), engine)
-        # Продлевает только принятая просьба владельца: неизвестные и отклонённые по виду — нет.
-        if not passive and scope is None:
-            self.open.touch(session, idle_sec)
-        if op.startswith("desktop_"):
-            return await self._desktop_request(op, frame)
-        result = await getattr(self, "_op_" + op)(frame, after)
+        with studio_cli.scope(backend, self.studio_api, frame) if engine == "studio" else contextlib.nullcontext():
+            # Продлевает только принятая просьба владельца: неизвестные и отклонённые по виду — нет.
+            if not passive and scope is None:
+                self.open.touch(session, idle_sec)
+            if op.startswith("desktop_"):
+                return await self._desktop_request(op, frame)
+            result = await getattr(self, "_op_" + op)(frame, after)
         if scope is not None and op in ("projects", "activity"):
             key = "pid" if op == "projects" else "project"
             result = {**result, "items": [{k: v for k, v in i.items() if k != "dir"}
@@ -608,6 +620,11 @@ class Agent:
             return await asyncio.to_thread(linux_terminal.read, self.pins.path.parent)
         except (OSError, ValueError, RecursionError):
             raise Refused('invalid', 'Проверьте настройки SSH и веб-консоли в меню моста') from None
+
+    async def _op_studio_install(self, frame, after):
+        if self.studio is None or frame.get("studio_allowed") is not True:
+            raise Refused("unsupported")
+        return self.studio.start()
 
     async def _op_software_versions(self, frame, after):
         return await self.software.read(frame.get('refresh', False))
@@ -867,7 +884,7 @@ class Agent:
             policy = TurnPolicy(shared=frame.get("shared_projects") is not None)
             policy.check(saved.get("access"), saved.get("additional_directories"))
             options = {"shared": True} if policy.shared and engine == "opencode" else {}
-            if engine != "claude":
+            if engine not in ("claude", "studio"):
                 result = await runner.fork_chat(project, frame["chat"], frame.get("message_id"), **options)
             else:
                 result = await asyncio.to_thread(branches.claude, project, frame["chat"], frame.get("message_id"))
@@ -925,7 +942,7 @@ class Agent:
         project = await self._project(frame)
         if (engine, frame["chat"]) in self._forking or runner._turn(frame["project"], frame["chat"]) is not None:
             raise Refused("running", "Дождитесь завершения задания")
-        if engine != "claude":
+        if engine not in ("claude", "studio"):
             await getattr(runner, method)(project, frame["chat"], *args)
         else:
             await asyncio.to_thread(claude, project, frame["chat"], *args)
@@ -938,8 +955,9 @@ class Agent:
             return await self.codex.subagents(project, frame["chat"])
         if frame.get("engine") == "opencode":
             return await self.opencode.subagents(project, frame['chat'])
-        return await asyncio.to_thread(subagents.list_children, project, frame["chat"], choices=self.runner.choices,
-                                       live=self.runner.children(frame["project"], frame["chat"]))
+        runner = self._runner(frame)
+        return await asyncio.to_thread(subagents.list_children, project, frame["chat"], choices=runner.choices,
+                                       live=runner.children(frame["project"], frame["chat"]))
 
     async def _op_subagent_history(self, frame, after):
         if frame.get("engine") == "deepseek":
@@ -986,6 +1004,12 @@ class Agent:
                             rows += await asyncio.wait_for(asyncio.to_thread(sessions.chats, project, self.runner.live()),
                                                            min(4, max(.1, listing - time.monotonic())))
                             complete &= len(rows) < limits.CHATS_MAX
+                            if frame.get("include_studio") is True and (runner := self.backends.get("studio")):
+                                with studio_cli.scope(runner, self.studio_api):
+                                    more = await asyncio.wait_for(asyncio.to_thread(sessions.chats, project, runner.live()),
+                                                                  min(4, max(.1, listing - time.monotonic())))
+                                rows.extend({**item, "engine": "studio"} for item in more)
+                                complete &= len(more) < limits.CHATS_MAX
                         except Exception:
                             complete = False
                         for engine in NAMES:
@@ -1019,7 +1043,7 @@ class Agent:
     async def _op_activity(self, frame, after):
         items = []
         for engine, runner in self.backends.items():
-            if runner is not None:
+            if runner is not None and (engine != "studio" or frame.get("include_studio") is True):
                 items.extend({**item, "engine": engine} for item in runner.activity())
         return {"items": items}
 
@@ -1030,6 +1054,9 @@ class Agent:
                 async with asyncio.timeout(30):
                     if name == "claude":
                         rows = await asyncio.to_thread(sessions.chats, project, {})
+                    elif name == "studio":
+                        with studio_cli.scope(backend, self.studio_api):
+                            rows = await asyncio.to_thread(sessions.chats, project, {})
                     elif name == "codex":
                         rows = await backend.chats(project, **({"refresh": True} if frame.get("refresh") else {}))
                     else:
@@ -1050,14 +1077,15 @@ class Agent:
                 log.warning("%s: сессии: %s", name, type(e).__name__)
                 return [], False
         parts = await asyncio.gather(*(read(name, backend) for name, backend in self.backends.items()
-                                      if backend is not None and (name == 'claude' or backend.catalog is not None)))
+                                      if backend is not None and (name != "studio" or frame.get("include_studio") is True)
+                                      and (name in ("claude", "studio") or backend.catalog is not None)))
         return {"items": [item for rows, _ in parts for item in rows], "complete": all(ok for _, ok in parts)}
 
     async def _op_history_image(self, frame, after):
         project = await self._project(frame)
         data = self._runner(frame).live_image(project, frame["chat"], frame["message_id"], frame["index"])
         if data is None:
-            if frame.get("engine", "claude") == "claude":
+            if frame.get("engine", "claude") in ("claude", "studio"):
                 data = await asyncio.to_thread(sessions.history_image, project, frame["chat"], frame["message_id"], frame["index"])
             else:
                 data = await self._runner(frame).history_image(project, frame["chat"], frame["message_id"], frame["index"])
@@ -1067,6 +1095,9 @@ class Agent:
 
     async def _op_history(self, frame, after):
         project = await self._project(frame)
+        if frame.get("engine") == "studio":
+            with studio_cli.scope(self._runner(frame), self.studio_api):
+                return await asyncio.to_thread(sessions.history, project, frame["chat"], frame.get("before"), frame["limit"])
         if frame.get("engine", "claude") != "claude":
             return await self._runner(frame).history(project, frame["chat"], frame.get("before"), frame["limit"])
         return await asyncio.to_thread(sessions.history, project, frame["chat"], frame.get("before"), frame["limit"],
@@ -1077,7 +1108,10 @@ class Agent:
 
     @property
     def backends(self):
-        return {"claude": self.runner, **{name: getattr(self, name) for name in NAMES}}
+        runners = {"claude": self.runner, **{name: getattr(self, name) for name in NAMES}}
+        if self.studio is not None and self.studio.state == "ready":
+            runners["studio"] = self.studio.runner
+        return runners
 
     async def _op_usage(self, frame, after):
         return await self._usage.read(frame.get("engine", "claude"), self.cfg.projects_root,

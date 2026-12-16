@@ -23,6 +23,7 @@ from .link import Link
 from .i18n import tr
 from .pin import PinStore
 from .turns import Runner
+from .studio_install import Installation
 
 log = logging.getLogger(__name__)
 
@@ -113,6 +114,7 @@ class Controller:
         self.opencode = None
         self.deepseek = None
         self.antigravity = self.pi = None
+        self.studio = None
         self.state = "connecting" if _configured(store.migrate_config(h), store.load_key(h)) else "setup"
         self._subscribers = []
         self._login_subscribers = []
@@ -161,6 +163,25 @@ class Controller:
     def backend_status(self) -> dict:
         """Снимок последних проверок, без диска и сети: окно читает его из потока Tk."""
         return {name: dict(value) for name, value in self._backends.items()}
+
+    def studio_status(self):
+        if self.state != "online" or self.studio is None:
+            if self.studio and self.studio.state == "ready":
+                return {"state": "disconnected"}
+            return {"state": "offline"}
+        info = self.studio.info
+        if not info:
+            return {"state": "denied"}
+        state = self.studio.state
+        if state == "ready" and "model" not in info:
+            state = "warning" if "warning" in info else "checking"
+        return {**info, "state": state}
+
+    def studio_check(self, install=False):
+        """Из потока окна или локального меню. Требуется свежий ответ текущей Студии."""
+        if self.state == "online" and self.studio is not None:
+            asyncio.run_coroutine_threadsafe(self.studio.check(install), self._loop).result(45)
+        return self.studio_status()
 
     def on_activity(self, callback) -> None:
         """Локальные счётчики и состояние рабочего стола, без содержимого заданий или экрана."""
@@ -621,6 +642,9 @@ class Controller:
         agent = self.agent = Agent(store.load_config(self.h), pins, self.runner, cc_version=version,
                                    models=[], efforts=[], has_pin=has_pin, codex=self.codex, opencode=self.opencode,
                                    deepseek=self.deepseek, antigravity=self.antigravity, pi=self.pi)
+        studio = Runner(agent.emit, choices=store.Choices(self.h / "studio-cli"), cli_path=None,
+                        factory=self._sdk_factory, find_cli=lambda: None, max_turns=agent.cfg.max_turns)
+        self.studio = agent.studio = await asyncio.to_thread(Installation, self.h, studio, agent.emit)
         if host.LINUX and not host.MACOS:
             from . import desktop_linux
             agent.desktop.capable = await asyncio.to_thread(desktop_linux.available)
@@ -643,6 +667,8 @@ class Controller:
         first = asyncio.create_task(self._relink_task())
         await self._quit.wait()
         await agent.software.close()
+        if agent.studio.task is not None:
+            await agent.studio.task
         update_task = agent.updater.task if agent.updater is not None else None
         if update_task is not None and not update_task.done():
             update_task.cancel()
@@ -662,6 +688,7 @@ class Controller:
 
     def _update_active(self) -> bool:
         return (self.agent is not None and (self.agent.desktop.status()["active"] or self.agent.software.busy
+                                            or self.studio is not None and self.studio.state == "installing"
                                             or self.agent.mirror_active or self.agent.restart_blocking_requests > 0)
                 or any(backend is not None and backend.live() for backend in self._runners()))
 
@@ -882,7 +909,8 @@ class Controller:
         return changed
 
     def _runners(self):
-        return self.runner, self.codex, self.opencode, self.deepseek, self.antigravity, self.pi
+        studio = self.studio.runner if self.studio else None
+        return self.runner, self.codex, self.opencode, self.deepseek, self.antigravity, self.pi, studio
 
     async def _probe_loop(self) -> None:
         """Раз в час — путь `claude.exe` и модели; набор моделей или усилий сменился — канал заново: обновить

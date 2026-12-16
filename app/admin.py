@@ -53,6 +53,7 @@ import security_log
 import site_https
 import skills
 import state
+import studio_cli
 import upstream
 
 NAME_MAX = 64
@@ -61,6 +62,16 @@ PRESENT_SEC = 45                        # browser heartbeat every 15 seconds
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(auth.require_admin)])
+
+
+@router.get("/studio-cli")
+async def studio_cli_settings():
+    return studio_cli.settings()
+
+
+@router.put("/studio-cli")
+async def save_studio_cli(request: Request):
+    return await studio_cli.save(request)
 
 
 @router.get("/media-download-proxy")

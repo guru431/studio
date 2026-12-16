@@ -168,6 +168,7 @@ class FakeMachine:
     @property
     def hello(self) -> dict:
         return {"t": "hello", "v": 1, "cc_version": "2.3.1", "projects_root": "C:\\work\\projects",
+                **({"studio_install": self.studio_install} if getattr(self, "studio_install", None) else {}),
                 "has_pin": self.pin is not None,
                 "models": self.models,
                 "efforts": ["low", "high"], "images": self.images, "chat_state": self.chat_state,
@@ -240,6 +241,10 @@ class FakeMachine:
         if self.pin_fails >= PIN_TRIES:
             raise Refused("pin_locked", "PIN заблокирован")
         raise Refused("pin", "неверный PIN", left=PIN_TRIES - self.pin_fails)
+
+    def _op_studio_install(self, req, events):
+        assert req["studio_allowed"] is True
+        return {"state": "installing"}
 
     def _op_agent_update(self, req, events):
         self.update_state = 'preparing'
@@ -467,7 +472,7 @@ class FakeMachine:
         _, project = self._project(req)
         chat = project.get("chats", {}).get(req["chat"], {})
         engine = req.get("engine", "claude")
-        catalog = self.hello if engine == "claude" else getattr(self, engine) or {}
+        catalog = self.hello if engine == "claude" else getattr(self, engine, None) or {}
         saved = chat.get("settings", {})
         model = req.get("model") or (catalog.get("models") or [{"id": "codex-test"}])[0]["id"]
         return {"settings": {"model": req.get("model") or saved.get("model") or model,
@@ -541,7 +546,7 @@ class FakeMachine:
                                  "steps": [], "time": self.now})
         chat["modified"] = self.now
         self.turns += 1
-        turn = f"t-{self.turns}"
+        turn = req.get("studio_turn", f"t-{self.turns}")
         self.running[chat_id] = {"turn": turn, "project": req["project"], "rest": list(self.script),
                                  "text": "", "steps": [], "asks": {}, "owner": req.get("window"), "followups": [],
                                  "timeline": [], "progress": {}, "started": self.now}

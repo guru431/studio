@@ -1,0 +1,146 @@
+"""Studio CLI. Администратор задаёт профиль, право на запросы модели живёт только на время хода."""
+import json
+import re
+import secrets
+
+import httpx
+from fastapi import HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+import cleaner_route
+import clock
+import forms
+import sections
+import security
+import state
+import upstream
+
+MODELS = {"model": "ANTHROPIC_MODEL", "small": "ANTHROPIC_SMALL_FAST_MODEL", "ccr": "CCR_CLAUDE_CODE_MODEL",
+          "codexl": "CODEXL_CLAUDE_CODE_MODEL", **{k: f"ANTHROPIC_DEFAULT_{k.upper()}_MODEL"
+                                                 for k in ("fable", "opus", "sonnet", "haiku")}}
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]/@+-]{0,299}")
+FORBIDDEN = {"code": "studio_cli", "message": "Нет доступа к Studio CLI"}
+
+
+class Config(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    enabled: bool = False
+    group_id: int | None = Field(None, gt=0, lt=2**63)
+    api_url: str = Field("", max_length=2048)
+    api_key: str = Field("", max_length=512, pattern=r"^[!-~]*$", exclude=True, repr=False)
+    model: str = "qwen-flash-next"
+    aliases: dict[str, str] = Field(default_factory=dict)
+    context: int = Field(1048576, gt=0, le=999999999)
+    output: int = Field(32768, gt=0, le=999999999)
+    compact: int = Field(934000, gt=0, le=999999999)
+    effort: str = "high"
+    timeout_ms: int = Field(3000000, gt=0, le=999999999)
+    disable_traffic: bool = True
+    disable_telemetry: bool = True
+    disable_cost_warnings: bool = True
+
+    def profile(self):
+        env = {key: self.aliases.get(k) or self.model for k, key in MODELS.items()}
+        env.update(CLAUDE_CODE_MAX_CONTEXT_TOKENS=str(self.context), CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(self.output),
+                   CLAUDE_CODE_AUTO_COMPACT_WINDOW=str(self.compact), CLAUDE_CODE_EFFORT_LEVEL=self.effort,
+                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=str(int(self.disable_traffic)),
+                   DISABLE_TELEMETRY=str(self.disable_telemetry).lower(),
+                   DISABLE_COST_WARNINGS=str(self.disable_cost_warnings).lower(), API_TIMEOUT_MS=str(self.timeout_ms))
+        return {"env": env}
+
+
+def settings():
+    row = state.DB.execute("SELECT * FROM studio_cli").fetchone()
+    if row is None:
+        return {**Config().model_dump(), "token_set": False}
+    return {**json.loads(row["settings"]), "enabled": bool(row["enabled"]), "group_id": row["group_id"],
+            "token_set": bool(row["token_enc"])}
+
+
+def _bad(message):
+    raise HTTPException(422, {"code": "studio_cli", "message": message})
+
+
+def gateway(url):
+    return upstream.is_allowed(url) and not (cleaner_route.forced() and cleaner_route.is_external_url(url))
+
+
+async def save(request: Request):
+    try:
+        config = Config.model_validate_json(await forms.read_body(request, 16384))
+        url = config.api_url = config.api_url.rstrip("/")
+        target = httpx.URL(url)
+    except (ValueError, httpx.InvalidURL):
+        _bad("Проверьте параметры Studio CLI")
+    if url and (target.scheme not in ("http", "https") or not target.host or target.userinfo or "@" in url
+                or target.path != "/" or "?" in url or "#" in url or not re.fullmatch(r"[!-~]+", url)):
+        _bad("Укажите адрес шлюза без пути, логина и параметров")
+    if config.enabled and not gateway(url):
+        _bad("Проверьте адрес шлюза, список разрешённых адресов и правила Cleaner")
+    if config.group_id and not state.DB.execute("SELECT 1 FROM access_groups WHERE id=?", (config.group_id,)).fetchone():
+        _bad("Такой группы нет")
+    if (config.effort not in EFFORTS or not MODEL.fullmatch(config.model)
+            or set(config.aliases) - (MODELS.keys() - {"model"})
+            or any(v and not MODEL.fullmatch(v) for v in config.aliases.values())):
+        _bad("Проверьте модель и усилие Studio CLI")
+    if config.compact >= config.context or config.output > config.context:
+        _bad("Порог сжатия должен быть меньше контекста, а ответ должен помещаться в контекст")
+    previous = state.DB.execute("SELECT settings, token_enc FROM studio_cli").fetchone()
+    same = previous and json.loads(previous[0])["api_url"] == url
+    encrypted = security.encrypt(config.api_key) if config.api_key else previous[1] if same else None
+    if config.enabled and not encrypted:
+        _bad("Введите ключ при первом включении или смене адреса шлюза")
+    with sections.transaction():
+        state.DB.execute("INSERT OR REPLACE INTO studio_cli VALUES(1,?,?,?,?)",
+                         (config.enabled, config.group_id, config.model_dump_json(exclude={"enabled", "group_id"}), encrypted))
+        if not config.enabled or not same:
+            state.DB.execute("DELETE FROM studio_cli_turns")
+    return settings()
+
+
+def allowed(uid):
+    return state.DB.execute(
+        "SELECT 1 FROM users u JOIN studio_cli c ON c.enabled=1 WHERE u.id=? AND NOT u.disabled"
+        " AND (u.is_admin OR EXISTS (SELECT 1 FROM access_group_members m WHERE m.user_id=u.id AND m.group_id=c.group_id))",
+        (uid,)).fetchone() is not None
+
+
+def require(uid):
+    if not allowed(uid):
+        raise HTTPException(403, FORBIDDEN)
+
+
+def catalog():
+    data = settings()
+    model = data["model"]
+    return {"models": [{"id": model, "label": model}], "efforts": list(EFFORTS),
+            "defaults": {"model": model, "effort": data["effort"]}, "context": data["context"]}
+
+
+def info(uid):
+    return {"allowed": True} if allowed(uid) else None
+
+
+def configure(uid, aid, op, args):
+    require(uid)
+    data = settings()
+    data.pop("token_set")
+    config = Config(**data)
+    if not gateway(config.api_url):
+        raise HTTPException(409, {"code": "studio_cli", "message": "Шлюз Studio CLI недоступен по правилам сервера"})
+    if args.get("model") not in (None, config.model) or args.get("effort") not in (None, *EFFORTS):
+        _bad("Модель Studio CLI задаёт администратор")
+    args["model"] = config.model
+    args["studio_settings"] = config.profile()
+    if op == "turn":
+        turn = args["studio_turn"] = secrets.token_hex(16)
+        now = clock.NOW()
+        state.DB.execute("DELETE FROM studio_cli_turns WHERE created<?", (now - 86400,))
+        state.DB.execute("INSERT INTO studio_cli_turns VALUES(?,?,?,?,?,?)",
+                         (aid, turn, uid, args["project"], args["chat"], now))
+
+
+def finish(aid, turn):
+    if isinstance(turn, str) and len(turn) == 32:
+        state.DB.execute("DELETE FROM studio_cli_turns WHERE agent_id=? AND turn=?", (aid, turn))

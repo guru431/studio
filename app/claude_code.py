@@ -57,6 +57,7 @@ import ocr_render
 import operations
 import project_access
 import state
+import studio_cli
 
 log = logging.getLogger("studio")
 ODD = "мост ответил непонятно"
@@ -125,6 +126,7 @@ ACCESS = {"codex": ("read-only", "workspace-write", "danger-full-access"),
           "deepseek": ("default", "read-only", "workspace-write", "danger-full-access"),
           "antigravity": ("default", "danger-full-access"),
           "pi": ("default", "read-only", "danger-full-access")}
+ACCESS["studio"] = ACCESS["claude"]
 
 
 def require_engine_feature(aid, engine, feature):
@@ -469,8 +471,20 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
             args["passive"] = True
         if op in ("steer", "watch", "unsent_ack") and link.hello.get("unsent_recovery"):
             args["actor"] = request.state.user.id
-        data = await bridge.call(aid, op, bridge.tag(request.state.digest),
-                                 **({"timeout": reply_timeout} if reply_timeout is not None else {}), **args)
+        if args.get("engine") == "studio":
+            studio_cli.require(request.state.user.id)
+            if op in ("state", "turn"):
+                studio_cli.configure(request.state.user.id, aid, op, args)
+        catalog_read = op in ("chats", "activity", "chat_search", "chat_search_all")
+        if catalog_read and link.hello.get("studio") and studio_cli.allowed(request.state.user.id):
+            args["include_studio"] = True
+        try:
+            data = await bridge.call(aid, op, bridge.tag(request.state.digest),
+                                     **({"timeout": reply_timeout} if reply_timeout is not None else {}), **args)
+        except BaseException:
+            if "studio_turn" in args:
+                studio_cli.finish(aid, args["studio_turn"])
+            raise
         # The computer may finish its work after logout, expiry, disable or a screen lock.
         # Keeping that result on the computer does not authorize delivery to this request.
         try:
@@ -478,9 +492,13 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
                 raise _refuse(409, "closed", "Сеанс Студии закрыт")
             if scope is not None:
                 project_access.agent(request.state.user.id, aid, pid, shared=pid is None)
+            if args.get("engine") == "studio":
+                studio_cli.require(request.state.user.id)
         except HTTPException as error:
             error.accepted = data          # мост просьбу уже принял: отказ — только про ответ запросу (`_accepted`)
             raise
+        if catalog_read and isinstance(data.get("items"), list) and not studio_cli.allowed(request.state.user.id):
+            data = {**data, "items": [i for i in data["items"] if isinstance(i, dict) and i.get("engine") != "studio"]}
         if scope is not None:
             if op in ("projects", "activity"):
                 allowed = project_access.projects(request.state.user.id, aid)
@@ -518,12 +536,16 @@ def chat_engine(request: Request, aid: int, chat: str | None = None) -> str:
     if row is not None:
         if selected is not None and selected != row["engine"]:
             raise _refuse(409, "engine", "чат принадлежит другому помощнику")
-        return row["engine"]
+        selected = row["engine"]
+    if selected == "studio":
+        studio_cli.require(request.state.user.id)
     return selected or "claude"
 
 
 def require_engine(aid: int, engine: str) -> None:
     link = bridge.LINKS.get(aid)
+    if engine == "studio" and (link is None or link.hello.get("studio") is not True):
+        raise _refuse(409, "unsupported", "Для Studio CLI нужен подключённый мост версии 0.65.0 или новее")
     if link is not None and engine not in link.hello:
         name = {"codex": "Codex", "opencode": "OpenCode", "deepseek": "DeepSeek Harness",
                 "antigravity": "Antigravity", "pi": "Pi Coding Agent"}[engine]
@@ -758,6 +780,20 @@ async def terminal_info(aid: int, request: Request):
     except ValueError:
         raise _refuse(502, 'invalid', 'Проверьте адреса терминала в локальном меню моста') from None
     return _BridgeJSON(links, headers={'Cache-Control': 'no-store'})
+
+
+@router.post("/agents/{aid}/studio-cli/install")
+async def install_studio_cli(aid: int, request: Request):
+    project_access.owner(request, aid)
+    studio_cli.require(request.state.user.id)
+    if (link := bridge.LINKS.get(aid)) and "studio_install" not in link.hello:
+        raise _refuse(409, "unsupported", "Обновите мост для установки Studio CLI")
+    data = await ask(request, aid, "studio_install", studio_allowed=True)
+    if data.get("state") not in ("installing", "ready"):
+        raise _refuse(502, "invalid", ODD)
+    if (link := bridge.LINKS.get(aid)) and not link.hello.get("studio"):
+        link.hello["studio_install"] = data["state"]
+    return {"state": data["state"]}
 
 
 @router.get('/agents/{aid}/software')
@@ -1125,6 +1161,7 @@ async def chats(aid: int, pid: str, request: Request):
         "SELECT project, session_id, state, created, updated, engine, origin, new_draft FROM code_chats"
         " WHERE agent_id = ? AND user_id = ? AND project = ?",
         (aid, agent["user_id"], pid))}
+    include_studio = studio_cli.allowed(request.state.user.id)
     items, seen = [], set()
     for i in (found if isinstance(found, list) else []):
         # чат не UUID страница не откроет (422 на каждом маршруте), а кусок пути лёг бы в адрес её запроса
@@ -1134,7 +1171,7 @@ async def chats(aid: int, pid: str, request: Request):
         mark = marks.get(i["chat"])
         title = i.get("title")
         engine = i.get("engine", "claude")
-        if engine not in ACCESS:
+        if engine not in ACCESS or (mark is not None and mark["engine"] == "studio" and not include_studio):
             continue
         seen.add(i["chat"])
         if mark is not None and mark["new_draft"]:
@@ -1148,6 +1185,8 @@ async def chats(aid: int, pid: str, request: Request):
                       "asking": bool(i.get("asking")),
                       **({"queue_paused": True} if i.get("running") and i.get("queue_paused") is True else {})})
     for chat, mark in marks.items():
+        if mark["engine"] == "studio" and not include_studio:
+            continue
         if chat not in seen and mark["project"] == pid and mark["state"] == "open":
             empty = mark["new_draft"] and complete
             items.append({"chat": chat, "engine": mark["engine"], "title": None, "created": mark["created"], "modified": mark["updated"],
@@ -1388,14 +1427,15 @@ def _stream_open(digest: str, access: tuple[int, str] | None) -> bool:
 
 
 async def _events(q: bridge.Watch, first: tuple[str, dict] | None, live: bool, digest: str,
-                  access: tuple[int, str] | None = None):
+                  access: tuple[int, str] | None = None, *, studio=False):
     """События SSE из очереди наблюдателя: `event: <k>`, данные — событие без `k`; без событий `PING_SEC` —
     `: ping`. Конец — `done`, `offline` (канал пропал: ход на мосте, может, и жив, но вестей не будет), `online`
     (канал появился — поток, что ждал компьютер) или `closed` (сессия студии заперлась, отперлась, вышла или истекла). После отпирания доступ к компьютеру
     проверяется заново; оставшийся срок PIN сохраняется. Свою сессию поток сверяет на каждом тике пинга
     и на событиях не чаще `CHECK_SEC`.
     Поток `live` до первого `snapshot` пропускает прочие события: мост шлёт снимок после них, они в нём есть."""
-    if (access is not None or first and first[0] == "unsent") and not _stream_open(digest, access):
+    if (studio and not studio_cli.allowed(q.user_id)
+            or (access is not None or first and first[0] == "unsent") and not _stream_open(digest, access)):
         yield _sse("closed", {})
         return
     if first is not None:
@@ -1410,7 +1450,7 @@ async def _events(q: bridge.Watch, first: tuple[str, dict] | None, live: bool, d
         now = clock.NOW()
         if access is not None or kind == "ping" or (kind == "ev" and now - checked >= CHECK_SEC):
             checked = now
-            if not _stream_open(digest, access):
+            if not _stream_open(digest, access) or studio and not studio_cli.allowed(q.user_id):
                 kind = "closed"
         if kind == "ping":
             yield ": ping\n\n"
@@ -1445,7 +1485,9 @@ class _Watch(StreamingResponse):
         owner = state.DB.execute("SELECT a.user_id = s.user_id FROM agents a JOIN sessions s ON s.digest = ?"
                                  " WHERE a.id = ?", (digest, aid)).fetchone()
         access = (aid, pid) if pid and (owner is None or not owner[0]) else None
-        super().__init__(_events(q, first, live, digest, access),
+        studio = state.DB.execute("SELECT 1 FROM code_chats WHERE agent_id=? AND session_id=? AND engine='studio'",
+                                  (aid, chat)).fetchone() is not None
+        super().__init__(_events(q, first, live, digest, access, studio=studio),
                          media_type="text/event-stream", headers=SSE_HEADERS)
         self.aid, self.chat, self.q = aid, chat, q
 
@@ -1563,7 +1605,8 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
             sizes = [len(item["data"]) // 4 * 3 - item["data"][-2:].count("=") for item in [*images, *attachments]]
             if any(size > 5 * 1024 * 1024 for size in sizes) or sum(sizes) > 8 * 1024 * 1024:
                 raise _refuse(409, "unsupported", "Обновите мост на компьютере для вложений до 10 МиБ и 30 МиБ на сообщение")
-        catalog = link.hello if engine == "claude" else link.hello.get(engine, {})
+        catalog = (studio_cli.catalog() if engine == "studio" else
+                   link.hello if engine == "claude" else link.hello.get(engine, {}))
         efforts = catalog.get("efforts", ())
         if body.model is not None:
             model = next((m for m in catalog.get("models", ()) if m["id"] == body.model), None)

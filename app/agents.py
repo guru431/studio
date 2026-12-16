@@ -41,6 +41,7 @@ import security
 import project_access
 import security_log
 import state
+import studio_cli
 import totp
 
 log = logging.getLogger("studio")
@@ -255,6 +256,7 @@ async def list_agents(request: Request, refresh: bool = False):
         if not _session_open(request.state.digest):
             raise HTTPException(409, {"code": "closed", "message": "Сеанс Студии закрыт"})
     items = []
+    studio = studio_cli.catalog() if studio_cli.allowed(request.state.user.id) else None
     for r in rows:
         link = bridge.LINKS.get(r["id"])
         hello = link.hello if link is not None else {}
@@ -310,6 +312,14 @@ async def list_agents(request: Request, refresh: bool = False):
                       "limits": bridge.turn_limits(hello),
                       **{engine: hello[engine] for engine in ("codex", "deepseek", *bridge.ACP_CATALOGS) if engine in hello}})
         items[-1]["project_sharing"] = hello.get("project_sharing", False)
+        if studio and hello.get("studio") is True:
+            items[-1]["studio"] = studio
+        if studio and "studio_install" in hello and r["user_id"] == request.state.user.id:
+            items[-1]["studio_install"] = hello["studio_install"]
+            if link.studio_warning:
+                items[-1]["studio_warning"] = link.studio_warning
+            elif link.studio_verified:
+                items[-1]["studio_verified"] = link.studio_verified
         if r["user_id"] != request.state.user.id:
             items[-1].update(shared=True, projects_root="", has_pin=False, agent_update=False, agent_update_cancel=False,
                              computer_info=False, software_versions=False, self_check=False, agent_log=False, desktop=False, terminal=False, subscription_usage=False, usage_reset=False, claude_usage_reset=False, opencode_usage=False, deepseek_usage=False, worktrees=False, project_create=False, chat_manage=False)

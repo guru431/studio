@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 import bridge
 import code_attention
 import state
+import studio_cli
 import project_access
 from claude_code import ACCESS, ask, open_without_pin
 
@@ -32,7 +33,11 @@ async def session_activity(request: Request, aid: int, data: dict, *, passive: b
     since = None if allowed is None else {r[0]: r[1] for r in state.DB.execute(
         "SELECT project, created FROM project_members WHERE agent_id = ? AND user_id = ?",
         (aid, request.state.user.id)) if r[0] in allowed}
+    hidden = set() if studio_cli.allowed(request.state.user.id) else {r[0] for r in state.DB.execute(
+        "SELECT session_id FROM code_chats WHERE agent_id=? AND engine='studio'", (aid,))}
     for row in code_attention.unread(aid, request.state.user.id, since):
+        if row["chat"] in hidden:
+            continue
         item = items.setdefault(row["chat"], {"project": row["project"], "chat": row["chat"],
                                              "running": False, "asking": False, "engine": "claude", "title": None})
         item.update(unread=True, attention=row["revision"], finished=row["finished"])

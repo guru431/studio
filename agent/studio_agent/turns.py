@@ -24,6 +24,7 @@ from . import attachments as attachment_input
 from . import cli, events, history_images, image_input, limits, mcp, permissions, sessions, store, task_metrics, timeline
 from .claude_sdk import ClaudeSDKClient
 from .errors import Refused
+from . import studio_cli
 
 log = logging.getLogger(__name__)
 
@@ -61,7 +62,8 @@ def options_for(project: Path, cli_path: Path | None, chat: str, new: bool, mode
                 settings: str | None = None, strict_mcp: bool = False) -> ClaudeAgentOptions:
     """Опции клиента хода: новая сессия — `session_id=chat`, существующая — `resume=chat`. `strict_mcp` — только
     `mcp_servers` владельца, без `.mcp.json` папки (`--strict-mcp-config`)."""
-    subagent_limits = cli.subagent_limits(project)
+    profile = studio_cli.CURRENT.get()
+    subagent_limits = {} if profile else cli.subagent_limits(project)
     hooks = {"PreToolUse": [HookMatcher(matcher=None, hooks=[_keep_alive])]}
     if subagent_hook is not None:
         for name in ("SubagentStart", "SubagentStop"):
@@ -69,11 +71,13 @@ def options_for(project: Path, cli_path: Path | None, chat: str, new: bool, mode
     return ClaudeAgentOptions(
         cwd=project, cli_path=cli_path, session_id=chat if new else None, resume=None if new else chat,
         model=model, effort=effort, permission_mode=access, include_partial_messages=True, can_use_tool=can_use_tool,
-        hooks=hooks, mcp_servers=mcp_servers or {}, strict_mcp_config=strict_mcp,
-        setting_sources=list(cli.SETTINGS), settings=settings, system_prompt=cli.coding_prompt(subagent_limits),
-        env={**subagent_limits, **cli.ENV, "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS": "1"},
+        hooks=hooks, mcp_servers=mcp_servers or {}, strict_mcp_config=bool(profile) or strict_mcp,
+        setting_sources=["user"] if profile else list(cli.SETTINGS), settings=settings,
+        system_prompt=cli.coding_prompt(subagent_limits),
+        env={**subagent_limits, **cli.ENV, "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS": "1",
+             **(profile.launch if profile else {})},
         max_buffer_size=limits.CLAUDE_SDK_MESSAGE_MAX,
-        stderr=cli._drop, extra_args={"chrome": None, "replay-user-messages": None})
+        stderr=cli._drop, extra_args={"replay-user-messages": None, **({} if profile else {"chrome": None})})
 
 
 def _words(errors: list | None, result: str | None, subtype: str | None) -> str:
@@ -202,7 +206,9 @@ class Runner:
             raise Refused("busy")
         policy = policy or TurnPolicy()
         policy.check(access, None)
-        t = _Turn(project, pid, chat, secrets.token_hex(8), access=access, owner=owner, policy=policy)
+        profile = studio_cli.CURRENT.get()
+        t = _Turn(project, pid, chat, profile.turn if profile else secrets.token_hex(8),
+                  access=access, owner=owner, policy=policy)
         t.started = self.monotonic()
         t.attachments = attachments or []
         self._turns[chat] = t
@@ -403,6 +409,10 @@ class Runner:
     async def state(self, project, chat, model=None, effort=None, access=None):
         """Настройки и контекст без генерации: SDK продолжает сессию только для чтения состояния."""
         saved = await asyncio.to_thread(self.choices.details, chat)
+        if profile := studio_cli.CURRENT.get():
+            return {"settings": {"model": model, "effort": effort or saved.get("effort") or profile.env["CLAUDE_CODE_EFFORT_LEVEL"],
+                                 "access": access or saved.get("access") or "default"},
+                    "context": saved.get("context")}
         new = not await asyncio.to_thread(sessions.exists, project, chat)
         model, effort = model or saved.get("model"), effort or saved.get("effort")
         access = access or saved.get("access")
@@ -621,11 +631,14 @@ class Runner:
             if t.access is not None:
                 await asyncio.to_thread(self.choices.update, t.chat, access=t.access)
             if not (t.stopped or t.closing):
-                t.mcp_config = await mcp.claude_config(t.project)
+                if profile := studio_cli.CURRENT.get():
+                    await profile.start()
+                else:
+                    t.mcp_config = await mcp.claude_config(t.project)
                 options = await asyncio.to_thread(options_for, t.project, self.cli_path, t.chat, new, model, effort,
                                                   lambda tool, data, ctx: self._ask(t, tool, data, ctx), t.access,
                                                   subagent_hook=lambda data, _id, _ctx: self._child_hook(t, data),
-                                                  mcp_servers=t.mcp_config.path)
+                                                  mcp_servers=t.mcp_config.path if t.mcp_config else None)
                 t.client = self.factory(options=options)
                 await t.client.connect()
                 await self._usage(t, model, effort)
@@ -873,7 +886,11 @@ class Runner:
         try:
             raw = await asyncio.wait_for(t.client.get_context_usage(), 10)
             info = await t.client.get_server_info() or {}
-            t.settings = await asyncio.to_thread(cli.settings_from, info, t.project, raw, model=model, effort=effort, access=t.access)
+            if profile := studio_cli.CURRENT.get():
+                t.settings = {"model": model, "effort": effort or profile.env["CLAUDE_CODE_EFFORT_LEVEL"],
+                              "access": info.get("current_permission_mode") or t.access or "default"}
+            else:
+                t.settings = await asyncio.to_thread(cli.settings_from, info, t.project, raw, model=model, effort=effort, access=t.access)
             self._send(t, {"k": "settings", **t.settings})
             usage, cache = await asyncio.to_thread(sessions.context_stats, t.project, t.chat, (t.context or {}).get("cache"))
             current = permissions.context(raw.get("totalTokens"), raw.get("maxTokens"), usage)
@@ -945,6 +962,8 @@ class Runner:
             except OSError as e:
                 log.warning("ход %s: очистка вложений: %s", t.turn, type(e).__name__)
             finally:
+                if profile := studio_cli.CURRENT.get():
+                    profile.close()
                 if self._turns.get(t.chat) is t:
                     del self._turns[t.chat]
                 self._send(t, self._done(t, failure))

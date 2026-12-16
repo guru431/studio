@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from . import VERSION, computer_info, enroll, host, setup, software, theme
 from .i18n import language, tr
+from . import studio_install
 
 log = logging.getLogger(__name__)
 
@@ -424,6 +425,7 @@ class MainWindow:
                 self.refresh_pin()
         elif action == "card":
             self.show_card()
+            self.show_studio()
 
     def refresh_pin(self) -> None:
         """Строка PIN заново (DPAPI — в потоке); прочее окна не трогает: ошибки под ней остаются."""
@@ -474,9 +476,6 @@ class MainWindow:
             controls = ttk.Frame(top)
             controls.grid(row=0, column=2, sticky="e", padx=(self.px(12), 0))
             self.theme_controls(controls, row=0, card=False, span=1)
-        else:
-            self.programs_button = ttk.Button(top, text=tr("Программы"), command=self.show_programs)
-            self.programs_button.grid(row=0, column=2, sticky="e", padx=(self.px(12), 0))
 
     def theme_controls(self, host, *, row: int, card: bool, span: int = 2) -> None:
         """Два явных варианта темы; старый config до выбора следует Windows."""
@@ -662,9 +661,10 @@ class MainWindow:
         self.sections.grid(row=1, column=0, sticky="ew")
         self.sections.enable_traversal()
         connection = ttk.Frame(self.sections, padding=(0, self.px(6), 0, 0))
+        self.agents_page = ttk.Frame(self.sections, padding=(0, self.px(6), 0, 0))
         self.activity_page = ttk.Frame(self.sections, padding=(0, self.px(6), 0, 0))
         self.settings_page = ttk.Frame(self.sections, padding=(0, self.px(6), 0, 0))
-        for page, label in ((connection, "Подключение"), (self.activity_page, "Работа"),
+        for page, label in ((connection, "Подключение"), (self.agents_page, "Агенты"), (self.activity_page, "Работа"),
                             (self.settings_page, "Настройки")):
             page.columnconfigure(0, weight=1)
             self.sections.add(page, text=tr(label))
@@ -689,8 +689,21 @@ class MainWindow:
         words = ttk.Label(head, style="Card.Status.TLabel", wraplength=self.px(330), justify="left")
         words.grid(row=0, column=1, sticky="w")
         self.check_control(head, box)
-        helpers = ttk.Frame(box, style="Card.TFrame")
-        helpers.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, self.px(5)))
+        studio = self.card(0, host=self.agents_page)
+        ttk.Label(studio, text=tr("Агент студии"), style="Card.Head.TLabel").grid(row=0, column=0, sticky="w")
+        self.studio_action = ttk.Button(studio, command=self.check_studio)
+        self.studio_action.grid(row=0, column=1, rowspan=2, sticky="e")
+        ttk.Label(studio, text="Studio CLI", style="Card.TLabel").grid(row=1, column=0, sticky="w")
+        self.studio_note = ttk.Label(studio, style="Card.Muted.TLabel", wraplength=self.px(395), justify="left")
+        self.studio_note.grid(row=2, column=0, columnspan=2, sticky="w", pady=(self.px(4), 0))
+        self.studio_busy = False
+        self.show_studio()
+        local = self.card(1, host=self.agents_page)
+        ttk.Label(local, text=tr("Агенты компьютера"), style="Card.Head.TLabel").grid(row=0, column=0, sticky="w")
+        self.programs_button = ttk.Button(local, text=tr("Программы"), command=self.show_programs)
+        self.programs_button.grid(row=0, column=1, sticky="e", padx=(self.px(6), 0))
+        helpers = ttk.Frame(local, style="Card.TFrame")
+        helpers.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(self.px(5), 0))
         helpers.columnconfigure(1, weight=1)
         for row, (key, label) in enumerate(BACKENDS):
             ttk.Label(helpers, text=label, style="Card.TLabel").grid(row=row, column=0, sticky="w")
@@ -793,6 +806,7 @@ class MainWindow:
             return
         if self.enrolled:
             self.memory_value.configure(text=memory_row(computer_info.memory_status()))
+            self.show_studio()
         if host.MACOS:
             self.refresh_permissions()
         self.root.after(5000, self.refresh_connection_info)
@@ -816,6 +830,38 @@ class MainWindow:
     def show_login(self, login: str) -> None:
         if self.login_value is not None and self.login_value.winfo_exists():
             self.login_value.configure(text=login or DASH)
+
+    def show_studio(self) -> None:
+        if self.studio_busy:
+            return
+        data = self.ctrl.studio_status()
+        state = data["state"]
+        label = {"warning": "Повторить проверку", "ready": "Проверить связь", "denied": "Проверить доступ",
+                 "outdated": "Обновить", "error": "Повторить установку"}.get(state, "Установить Studio CLI")
+        self.studio_note.configure(text=studio_install.describe(data),
+                                   foreground=self.c["warn" if state in ("warning", "error", "disconnected") else
+                                                     "ok" if state == "ready" else "muted"])
+        if state in ("installing", "offline", "checking", "disconnected"):
+            self.studio_action.grid_remove()
+        else:
+            self.studio_action.configure(text=tr(label))
+            self.studio_action.grid()
+
+    def check_studio(self) -> None:
+        install = self.ctrl.studio_status()["state"] in ("available", "outdated", "error")
+        self.studio_busy = True
+        self.studio_action.state(["disabled"])
+        self.studio_note.configure(text=tr("Проверяю доступ…" if install else "Проверяю связь…"))
+
+        def done(_, failed):
+            self.studio_busy = False
+            if self.enrolled and self.studio_action.winfo_exists():
+                self.studio_action.state(["!disabled"])
+                self.show_studio()
+                if failed:
+                    self.studio_note.configure(text=tr("Не удалось проверить доступ"), foreground=self.c["warn"])
+
+        self.work(lambda: self.ctrl.studio_check(install), done, hold=False)
 
     def show_backends(self) -> None:
         status = self.ctrl.backend_status()

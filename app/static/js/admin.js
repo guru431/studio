@@ -682,6 +682,97 @@ function chatSettingsBlock() {
   };
 }
 
+function studioCliBlock() {
+  const path = '/api/admin/studio-cli';
+  const status = el('p', { class: 'status', role: 'status' });
+  const inputs = {}, aliases = {};
+  const enabled = el('input', { type: 'checkbox', id: 'studio-cli-enabled' });
+  const group = el('select', { class: 'input', id: 'studio-cli-group' });
+  const key = el('input', { class: 'input', id: 'studio-cli-key', type: 'password', autocomplete: 'new-password',
+    maxlength: 512 });
+  const input = (name, title, type = 'number') => {
+    const node = type === 'select' ? el('select', { class: 'input' },
+      ...['low', 'medium', 'high', 'xhigh', 'max'].map(value => el('option', { value }, value)))
+      : el('input', { class: 'input', type, autocomplete: 'off', ...(type === 'number' ? { min: 1, step: 1 } : {}) });
+    node.id = 'studio-cli-' + name;
+    inputs[name] = node;
+    return field(title, node, name);
+  };
+  const flag = (name, title) => {
+    inputs[name] = el('input', { type: 'checkbox', id: 'studio-cli-' + name });
+    return el('label', { class: 'check' }, inputs[name], title);
+  };
+  const alias = (name, title) => {
+    aliases[name] = el('input', { class: 'input', maxlength: 300, id: 'studio-cli-' + name, autocomplete: 'off',
+      placeholder: tr('Основная модель') });
+    return field(title, aliases[name], name);
+  };
+  let groups = null, config = null;
+  const save = button(tr('Сохранить'), { id: 'studio-cli-save', class: 'btn btn-accent', disabled: true }, async () => {
+    save.disabled = true;
+    status.textContent = '';
+    const data = { enabled: enabled.checked, group_id: Number(group.value) || null, api_key: key.value.trim(), aliases: {} };
+    for (const [k, node] of Object.entries(inputs)) {
+      data[k] = node.type === 'checkbox' ? node.checked : node.type === 'number' ? node.valueAsNumber : node.value.trim();
+    }
+    for (const [k, node] of Object.entries(aliases)) if (node.value.trim()) data.aliases[k] = node.value.trim();
+    try {
+      paint(await api('PUT', path, data));
+      status.textContent = tr('Настройки сохранены');
+    } catch (error) {
+      status.textContent = words(error);
+    } finally { save.disabled = false; }
+  });
+  const block = el('section', { class: 'block', id: 'admin-studio-cli' },
+    el('div', { class: 'block-head' }, el('h2', {}, 'Studio CLI'),
+      el('label', { class: 'check' }, enabled, tr('Включить Studio CLI'))),
+    el('p', { class: 'muted small' }, tr('Доступ есть у администраторов и выбранной группы. Каждый владелец сам устанавливает агент и Python через мост.')),
+    el('div', { class: 'studio-cli-fields' },
+      field(tr('Группа доступа'), group, 'group_id'), input('api_url', tr('Адрес API (Anthropic Messages)'), 'url'),
+      field(tr('Ключ API'), key, 'api_key'), input('model', tr('Основная модель'), 'text')),
+    el('p', { class: 'muted small' }, tr('Укажите адрес из разрешённого списка без /v1/messages. Ключ остаётся на сервере.')),
+    el('div', { class: 'studio-cli-fields' },
+      input('context', tr('Контекст, токенов')), input('output', tr('Максимальный ответ, токенов')),
+      input('compact', tr('Порог сжатия, токенов')), input('effort', tr('Усилие'), 'select'),
+      input('timeout_ms', tr('Таймаут API, мс'))),
+    el('details', {}, el('summary', {}, tr('Модели для отдельных режимов и трафик')),
+      el('div', { class: 'studio-cli-fields' }, alias('small', tr('Быстрая модель')), alias('ccr', 'CCR'),
+        alias('codexl', 'CodeXL'), alias('fable', 'Fable'), alias('opus', 'Opus'),
+        alias('sonnet', 'Sonnet'), alias('haiku', 'Haiku')),
+      flag('disable_traffic', tr('Отключить необязательный трафик')),
+      flag('disable_telemetry', tr('Отключить телеметрию')),
+      flag('disable_cost_warnings', tr('Скрыть предупреждения о стоимости'))),
+    el('p', { class: 'muted small' }, tr('Установленный агент проверяет модель раз в 15 минут. Для ответа на проверку выделен один токен.')),
+    el('div', { class: 'row' }, save, status));
+  function fillGroups(value) {
+    group.replaceChildren(el('option', { value: '' }, tr('Только администраторы')),
+      ...(groups || []).map(g => el('option', { value: g.id }, g.name)));
+    group.value = String(value || '');
+    if (group.selectedIndex < 0) group.selectedIndex = 0;
+    save.disabled = !config || !groups;
+  }
+  function paint(data) {
+    config = data;
+    enabled.checked = data.enabled;
+    key.value = '';
+    key.placeholder = data.token_set ? tr('Ключ сохранён') : '';
+    for (const [k, node] of Object.entries(inputs)) {
+      if (node.type === 'checkbox') node.checked = data[k];
+      else node.value = data[k];
+    }
+    for (const [k, node] of Object.entries(aliases)) node.value = data.aliases[k] || '';
+    fillGroups(data.group_id);
+  }
+  return { el: block, groups(items) {
+    const selected = groups ? group.value : config?.group_id;
+    groups = items;
+    fillGroups(selected);
+  }, async load() {
+    try { paint(await api('GET', path)); }
+    catch (error) { status.textContent = words(error); }
+  } };
+}
+
 function mediaProxyBlock() {
   const path = '/api/admin/media-download-proxy';
   const input = el('input', { class: 'input', type: 'password', maxlength: 1100, autocomplete: 'new-password' });
@@ -976,13 +1067,14 @@ function storageBlock() {
 
 /* «Группы» (access.py): группы учёток для доступа к общим API моделей, MCP и инструментам MCP. Правила задаёт
  * «Доступ» у общего подключения; удаление группы правило не открывает — без групп оно только администраторам. */
-function groupsBlock(host, reloadUsers) {
+function groupsBlock(host, reloadUsers, updateGroups) {
   const list = el('ul', { class: 'group-list', id: 'group-list' });
   const note = el('p', { class: 'status error', id: 'groups-status', 'aria-live': 'polite' });
 
   async function reload() {
     try {
       const { items } = await api('GET', '/api/admin/groups');
+      updateGroups(items);
       note.textContent = '';
       list.replaceChildren(...(items.length ? items.map(row) : [el('li', { class: 'muted' }, tr("Групп пока нет"))]));
     } catch (err) {
@@ -1192,10 +1284,11 @@ export function mount(view, ctx) {
   const storage = storageBlock();
   const status = serviceStatusBlock();
   const chatSettings = chatSettingsBlock();
-  const groups = groupsBlock(root, users.reload);
+  const studio = studioCliBlock();
+  const groups = groupsBlock(root, users.reload, studio.groups);
   const areas = [
     ['accounts', tr("Пользователи и доступ"), users.el, invitations.el, groups.el, !me.ldap ? ldapSettings(users.reload) : null],
-    ['connections', tr("Модели и подключения"), sharedModelsBlock(root), chatMcpBlock({ admin: true }), allow.el, cleaner.el, mediaProxy.el],
+    ['connections', tr("Модели и подключения"), sharedModelsBlock(root), chatMcpBlock({ admin: true }), allow.el, cleaner.el, mediaProxy.el, studio.el],
     ['chat', tr("Настройки чата"), chatSettings.el, roleDefaultsBlock(), skillDefaultsBlock(), knowledgeAdminBlock(root)],
     ['storage', tr("Хранилище и копии"), storage.el],
     ['status', tr("Состояние и безопасность"), status.el],
@@ -1214,6 +1307,7 @@ export function mount(view, ctx) {
   view.append(el('header', { class: 'head admin-head' }, el('h1', {}, NAMES.admin)), root);
   users.reload();
   groups.reload();
+  studio.load();
   invitations.reload();
   allow.load();
   mediaProxy.load();

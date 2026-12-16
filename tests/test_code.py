@@ -34,6 +34,7 @@ ALPHA, BETA = pid("alpha"), pid("beta")
 #: (тела: {"text": "x"}, {"request_id": "r1", "decision": "allow"}, {"path": ""},
 #: {"path": "a", "text": "", "version": "v"}, {"path": "a.pdf", "page": 1}).
 BODIES = {
+    ("POST", "/api/code/agents/1/studio-cli/install"): None,
     ("GET", "/api/code/agents/1/projects/1/mcp"): None,
     ("PUT", "/api/code/agents/1/projects/1/mcp"): {"config": {"mcpServers": {}}},
     ("GET", "/api/code/agents/1/project-roots"): None,

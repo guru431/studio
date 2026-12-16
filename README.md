@@ -135,6 +135,7 @@ The server runs on infrastructure you control. Connect local models through the 
 
 Use installed coding agents on your own Windows, macOS or Linux computers from a desktop browser or phone.
 
+- Administrators and one selected group can opt into [Studio CLI](agent/README.md#studio-cli). The bridge installs a private Claude Code CLI and Python on request. The server manages the model, context window and API key.
 - Connect multiple computers; browse projects under each bridge's configured root.
 - Inspect project summaries, findings/idea counts and Git state; sort projects and view connected-computer information.
 - Open existing CLI and VS Code sessions or create new chats. Model, reasoning effort and access settings are separate for each agent.

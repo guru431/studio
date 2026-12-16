@@ -9,7 +9,7 @@ PI = ("default", "read-only", "danger-full-access")
 
 
 def valid(engine, value):
-    allowed = {"claude": CLAUDE, "codex": CODEX, "opencode": OPENCODE, "deepseek": DEEPSEEK,
+    allowed = {"claude": CLAUDE, "studio": CLAUDE, "codex": CODEX, "opencode": OPENCODE, "deepseek": DEEPSEEK,
                "antigravity": ANTIGRAVITY, "pi": PI}.get(engine, ())
     return value is None or isinstance(value, str) and value in allowed
 

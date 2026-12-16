@@ -304,7 +304,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   function updateEfforts(value = effort.value) {
     fillEfforts(effort, [catalog], model.value || effectiveModel, effectiveEffort, { value });
   }
-  const canReadUsage = engine !== 'pi' && (engine !== 'antigravity' || agent?.antigravity_usage);
+  const canReadUsage = !['pi', 'studio'].includes(engine) && (engine !== 'antigravity' || agent?.antigravity_usage);
   const usage = usageView(host, { aid, engine, supported: agent?.subscription_usage && canReadUsage, shared: !!agent?.shared,
     canReset: engine === 'claude' ? agent?.claude_usage_reset : agent?.usage_reset,
     model: () => model.value || effectiveModel || catalog?.defaults?.model || '' });
@@ -985,7 +985,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
 
   /** The latest preview of the same file wins within one answer. Bytes use the history-image budget. */
   function paintResultImages(view, steps) {
-    if (engine !== 'claude' || !agent?.history_images) return;
+    if (!['claude', 'studio'].includes(engine) || !agent?.history_images) return;
     const previews = new Map();
     for (const step of Array.isArray(steps) ? steps : []) {
       if (step?.error || !Array.isArray(step?.images)) continue;
@@ -1008,7 +1008,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
 
   function messageNode(m) {
     if (m.role === 'user') {
-      if (engine === 'claude' && !m.images?.length) {
+      if (['claude', 'studio'].includes(engine) && !m.images?.length) {
         const notice = taskNotice(m.text);
         if (notice) return notice;
       }
@@ -1104,6 +1104,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     }
     paintQuickActions();
     model.disabled = effort.disabled = access.disabled = resolving || historyLoading || running;
+    model.disabled ||= engine === 'studio';
     access.disabled ||= accessFixed;
     openCode.busy(resolving || historyLoading || running);
     paintPicks();

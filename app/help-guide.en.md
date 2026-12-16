@@ -34,6 +34,8 @@ Open **Open WebUI** and connect your account. Choose a conversation to continue 
 
 Install the Studio bridge on the computer that holds your files. Sign in, select the computer under **Agents**, unlock it if prompted and open a project.
 
+If you have access to **Studio CLI**, choose **Agents → Studio agent → Install Studio CLI** in the bridge. A successful check shows the model and context window. If the check fails, choose **Retry check**. Your personal Claude Code stays under **Computer agents**.
+
 Choose a session to give the agent a task. Respond to approval requests in the conversation. Use **Files** to browse the project and **Git** to inspect changes. Closing the Studio page leaves the job running on the computer.
 
 # media
