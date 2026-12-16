@@ -294,6 +294,7 @@ def test_secret_value_is_never_an_argument():
     assert "grep -m1 '^STUDIO_DATA_KEY=' \"$VAULT\"" in DEPLOY_SH
     assert "args+=(--secret-stdin)" in DEPLOY_SH and '$installer ${args[*]:-}' in DEPLOY_SH
     assert "installer=install.sh" in DEPLOY_SH and "installer=install-docker.sh" in DEPLOY_SH
+    assert 'case "$key_state" in present) ;; absent) NEW_SECRET=init ;; *) die ' in DEPLOY_SH
     assert "IFS= read -r line" in INSTALL
     assert re.search(r"\^STUDIO_DATA_KEY=\[A-Za-z0-9_-\]\{43\}=\$", INSTALL)        # ключ Fernet, 44 знака
 
@@ -808,6 +809,7 @@ def test_pdf_chromium_wrapper_reaches_the_image_and_adds_the_offline_flags(tmp_p
                                      "--host-resolver-rules=MAP * ~NOTFOUND", "--headless", url]
 
 
+@pytest.mark.integration  # Запуск Git Bash под нагрузкой xdist на Windows превышает секунду.
 @pytest.mark.parametrize("script", ["install.sh", "deploy.sh", "install-docker.sh", "install-proxy.sh",
                                     "docker/entrypoint.sh", "chromium-offline.sh"])
 def test_scripts_parse(script):
@@ -1631,6 +1633,7 @@ def test_apache_lets_my_files_chunks_through_only_on_the_upload_route():
     assert general < my_files.CHUNK
 
 
+@pytest.mark.integration  # Git Bash под нагрузкой xdist на Windows превышает секунду.
 @pytest.mark.parametrize("reply,code,expected", [("present", 0, "0"), ("absent", 0, "init"),
                                                  ("absent", 255, None), ("", 1, None)])
 def test_initial_key_requires_an_affirmative_remote_probe(reply, code, expected):

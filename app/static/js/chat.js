@@ -2619,12 +2619,13 @@ function build(view, ctx) {
     if (restricted && (prompt || action === 'share' || action === 'computer')) return;
     if (route) {
       let accepts;
-      if (route.startsWith('translate?')) accepts = action === 'translate-srt' ? /\.srt$/i : /\.(docx|xlsx|pdf|pptx|epub|fb2|txt|md|csv|tsv|eml|msg)$/i;
+      const translating = route.startsWith('translate?');
+      if (translating) accepts = action === 'translate-srt' ? /\.srt$/i : /\.(docx|xlsx|pdf|pptx|epub|fb2|txt|md|csv|tsv|eml|msg)$/i;
       if (['animate', 'image-edit', 'upscale'].includes(action)) accepts = /\.(png|jpe?g|webp)$/i;
       if (route.startsWith('transcribe')) accepts = /\.(mp3|wav|m4a|aac|ogg|opus|flac|mp4|webm|mov|avi|mkv)$/i;
       if (route.startsWith('media/edit')) accepts = action === 'subtitles' ? /\.srt$/i : /./;
       const files = restricted || !accepts ? [] : atts.filter(a => a.file?.size && (!a.error || a.unfit) && accepts.test(a.file.name)).map(a => a.file);
-      if (accepts && atts.length && !files.length) {
+      if (accepts && !translating && atts.length && !files.length) {
         notice.textContent = tr("Для этого действия выберите подходящий файл с устройства.");
         return;
       }

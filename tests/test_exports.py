@@ -7,6 +7,8 @@ import zipfile
 from urllib.parse import quote
 from xml.etree import ElementTree
 
+import pytest
+
 import exports
 from conftest import APP, add_gateway, make_user, signin
 from test_transcripts import upload, wait_tr
@@ -149,6 +151,7 @@ def test_loose_table_tags_are_linear_on_long_whitespace():
     assert exports._loose("a  </td>b") == "a\tb"
 
 
+@pytest.mark.integration
 def test_unclosed_table_tags_are_linear():
     """FXg G1: ленивое тело `<table\\b[^>]*>(.*?)</table>` (и `tr`, `td`, `caption`) и открывающий тег `_loose`
     искали конец с каждого повторённого начала без закрывающего тега или без `>` — 4 000 повторов давали секунду,
@@ -159,6 +162,9 @@ def test_unclosed_table_tags_are_linear():
                  "<table>" + "<caption>" * n + "</table>"):
         assert len(exports.md_plain(text)) <= len(text)
         assert len(exports.blocks(text)) <= 1
+
+
+def test_unclosed_table_tags_preserve_partial_content():
     assert exports.md_plain("<table>" * 3) == ""
     assert exports._loose("x<td " * 3) == "x<td " * 3
     assert exports._loose("<tr>\n <td a<b>1</td><td>2") == "1\t2"

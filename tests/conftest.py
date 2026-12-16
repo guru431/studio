@@ -270,6 +270,15 @@ def studio_db():
         return conn.serialize()
 
 
+@pytest.fixture(scope="session")
+def studio_portal():
+    """One application thread per worker for the in-memory API tests."""
+    from anyio.from_thread import start_blocking_portal
+
+    with start_blocking_portal(backend_options={"loop_factory": new_event_loop}) as portal:
+        yield portal
+
+
 @pytest.fixture
 def studio(env, studio_db, monkeypatch, request):
     """main.app на свежей базе: часы — список `clock`, пауза двигает их и пишется в `sleeps`,
@@ -362,10 +371,12 @@ def studio(env, studio_db, monkeypatch, request):
     clear_owui_links()
     with ExitStack() as stack:
         startup = stack.enter_context(pytest.MonkeyPatch.context())
+        portal = None
         if not env.db_path.exists():
             if any(request.node.get_closest_marker(mark) for mark in ("file_db", "integration", "manual")):
                 env.db_path.write_bytes(studio_db)
             else:
+                portal = request.getfixturevalue("studio_portal")
                 connect = db.connect
                 conn = stack.enter_context(closing(connect(":memory:")))
                 conn.deserialize(studio_db)
@@ -394,8 +405,11 @@ def studio(env, studio_db, monkeypatch, request):
                     startup.setattr(module, "resume_queued", lambda: None)
         client_type = (TestClient if any(request.node.get_closest_marker(mark)
                                         for mark in ("integration", "manual")) else FastTestClient)
-        client = stack.enter_context(client_type(main.app, base_url="https://testserver",
-                                                backend_options={"loop_factory": new_event_loop}))
+        client = client_type(main.app, base_url="https://testserver", backend_options={"loop_factory": new_event_loop})
+        if portal is None:
+            stack.enter_context(client)
+        else:
+            stack.enter_context(client.on_portal(portal))
         startup.undo()
         yield SimpleNamespace(c=client, clock=now, sleeps=sleeps, gw=gw)
     auth.FAILS.clear()
@@ -557,11 +571,14 @@ def add_connection(s, kind="openai", base_url="https://cloud.test/v1", token="cl
         assert session is not None
         uid = session[0].id
     chosen = sections if sections is not None else connections.KINDS[kind] if kind == "srvllm" else ["chat"]
-    body = connections.ConnIn(name=name or kind, kind=kind, base_url=base_url, token=token, sections=sorted(chosen))
+    # Explicit section lists exercise the normal connection setup, including link validation.
+    seed_gateway = kind == "srvllm" and sections is None
+    body = connections.ConnIn(name=name or kind, kind=kind, base_url=base_url, token=token,
+                              sections=[] if seed_gateway else sorted(chosen))
     cid = connections.create(uid, body)["id"]
     if kind == "srvllm":
         from fakes import configure_fake_gateway
-        configure_fake_gateway(cid, uid, chosen)
+        configure_fake_gateway(cid, uid, sections_.SECTIONS if seed_gateway else chosen, create_links=seed_gateway)
     elif "chat" in chosen and chat_models:
         sections_.set_models(uid, "chat", cid, list(chat_models))
     return cid

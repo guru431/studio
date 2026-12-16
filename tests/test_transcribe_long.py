@@ -1,7 +1,7 @@
 """Длинные записи «Расшифровки» частями по живым пределам источника (`speech.limits`, `audio.cut`) и язык
 распознавания (`transcripts.language`, поле `language` по виду подключения)."""
-import asyncio
 import json
+from functools import partial
 
 import httpx
 import pytest
@@ -64,12 +64,12 @@ def test_long_recording_split_by_gateway_limits_and_times_shifted(studio, fake_a
 
 def test_no_limits_route_falls_back_to_duration_max(studio, fake_audio, monkeypatch):
     conn = conn_of(add_gateway(studio))
-    assert asyncio.run(speech.limits(conn, "whisperx")) == speech.Limits(transcripts.DURATION_MAX)
-    assert asyncio.run(speech.limits(conn, "whisperx")) == speech.Limits(transcripts.DURATION_MAX)
+    assert studio.c.portal.call(speech.limits, conn, "whisperx") == speech.Limits(transcripts.DURATION_MAX)
+    assert studio.c.portal.call(speech.limits, conn, "whisperx") == speech.Limits(transcripts.DURATION_MAX)
     assert [q.url.path for q in studio.gw.requests].count("/speech/limits") == 1
     external = conn_of(cloud(studio, monkeypatch))
     before = len(studio.gw.requests)
-    assert asyncio.run(speech.limits(external, "whisper-1")) == speech.Limits(transcripts.DURATION_MAX)
+    assert studio.c.portal.call(speech.limits, external, "whisper-1") == speech.Limits(transcripts.DURATION_MAX)
     assert len(studio.gw.requests) == before          # у внешнего сервиса маршрута пределов нет — не спрашиваем
     fake_audio.duration = 4000.0
     studio.gw.asr_replies = parts([(0.0, 1.0, None, "Начало.")], [(0.0, 1.0, None, "Конец.")])
@@ -168,18 +168,25 @@ def test_language_sent_per_connection_kind_and_omitted_for_auto(studio, fake_aud
     gateway = conn_of(add_gateway(studio))
     f = tmp_path / "a.mp3"
     f.write_bytes(b"ID3fake")
+
+    def transcribe(conn, model, language):
+        studio.c.portal.call(partial(speech.transcribe, conn, model, f, "audio/mpeg", language=language))
+
+    def dictate(conn, model, language):
+        studio.c.portal.call(partial(speech.dictate, conn, model, b"a", "audio/webm", "a.webm", language=language))
+
     for language in ("en", None):
-        asyncio.run(speech.transcribe(gateway, "whisperx", f, "audio/mpeg", language=language))
+        transcribe(gateway, "whisperx", language)
         assert studio.gw.asr_requests[-1].url.params.get("language") == language
-        asyncio.run(speech.dictate(gateway, "whisperx", b"a", "audio/webm", "a.webm", language=language))
+        dictate(gateway, "whisperx", language)
         assert (b'name="language"\r\n\r\nen' in studio.gw.asr_requests[-1].content) == (language == "en")
         assert (b'name="language"' in studio.gw.asr_requests[-1].content) == bool(language)
     s06 = conn_of(create_s06(studio).json()["id"])
     for language in ("ru", None):
-        asyncio.run(speech.transcribe(s06, "whisperx", f, "audio/mpeg", language=language))
+        transcribe(s06, "whisperx", language)
         body = studio.gw.asr_requests[-1].content
         assert (b'name="language"\r\n\r\nru' in body) == (language == "ru") and (b'name="language"' in body) == bool(language)
-        asyncio.run(speech.dictate(s06, "whisperx", b"a", "audio/webm", "a.webm", language=language))
+        dictate(s06, "whisperx", language)
         assert (b'name="language"' in studio.gw.asr_requests[-1].content) == bool(language)
     external = conn_of(cloud(studio, monkeypatch))
     seen = []
@@ -189,8 +196,8 @@ def test_language_sent_per_connection_kind_and_omitted_for_auto(studio, fake_aud
         return httpx.Response(200, json={"text": "целиком", "segments": [{"start": 0, "end": 1, "text": "целиком"}]})
     studio.gw.on["/v1/audio/transcriptions"] = transcriptions
     for language in ("en", None):
-        asyncio.run(speech.transcribe(external, "whisper-1", f, "audio/mpeg", language=language))
-        asyncio.run(speech.dictate(external, "whisper-1", b"a", "audio/webm", "a.webm", language=language))
+        transcribe(external, "whisper-1", language)
+        dictate(external, "whisper-1", language)
         for q in seen[-2:]:
             assert (b'name="language"\r\n\r\nen' in q.content) == (language == "en")
             assert (b'name="language"' in q.content) == bool(language)

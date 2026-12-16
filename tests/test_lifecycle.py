@@ -3,6 +3,7 @@ import asyncio
 import re
 import subprocess
 import sys
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -11,6 +12,34 @@ import lifecycle
 import main
 import state
 from conftest import APP
+
+
+def test_fast_client_cleans_up_after_failure_before_reusing_the_portal(studio_portal):
+    from fastapi import FastAPI
+    from fast_http import FastTestClient
+
+    events = []
+
+    @asynccontextmanager
+    async def lifespan(app):
+        events.append("start")
+        try:
+            yield {"job": asyncio.create_task(asyncio.Event().wait())}
+        finally:
+            events.append("stop")
+
+    app = FastAPI(lifespan=lifespan)
+    first = FastTestClient(app, base_url="https://testserver", backend_options={})
+    with pytest.raises(RuntimeError, match="deliberate"):
+        with first.on_portal(studio_portal):
+            job = first.app_state["job"]
+            raise RuntimeError("deliberate")
+    assert job.cancelled() and first.portal is None
+    second = FastTestClient(app, base_url="https://testserver", backend_options={})
+    with second.on_portal(studio_portal):
+        assert not second.app_state["job"].done()
+    assert second.app_state["job"].cancelled()
+    assert events == ["start", "stop", "start", "stop"]
 
 
 def test_task_owners_have_a_lifetime():

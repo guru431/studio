@@ -43,8 +43,9 @@ def allow_fake_gateway(conn):
     conn.execute("UPDATE settings SET value = ? WHERE key = 'allowlist'", (json.dumps([GATEWAY_AUTHORITY]),))
 
 
-def configure_fake_gateway(connection_id, user_id, section_ids):
+def configure_fake_gateway(connection_id, user_id, section_ids, *, create_links=False):
     """Роли и возможности тестового шлюза, как после настройки в веб-интерфейсе."""
+    import clock
     import sections
     import state
     from legacy_model_options import SLOT
@@ -54,6 +55,14 @@ def configure_fake_gateway(connection_id, user_id, section_ids):
                "video": ["wan", "h3"], "transcribe": ["whisperx", "whisper-small", "gigaam"],
                "ocr": ["hunyuan-ocr"], "speech": ["qwen3-tts", "f5-tts"],
                "dictation": ["gigaam", "whisperx", "whisper-small"]}
+    if create_links:
+        # A fresh fixture can set up all eight sections before settling defaults once.
+        state.DB.executemany("INSERT INTO section_links(user_id,section,connection_id,models,created)"
+                             " VALUES(?,?,?,?,?)",
+                             [(user_id, section, connection_id, json.dumps(choices[section]), clock.NOW())
+                              for section in section_ids])
+        sections.settle_all(user_id)
+        return
     for section in section_ids:
         if section in choices:
             sections.set_models(user_id, section, connection_id, choices[section])

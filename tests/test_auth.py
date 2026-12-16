@@ -512,7 +512,8 @@ def test_create_admin_reads_stdin_and_is_idempotent(env, monkeypatch, capsys):
     assert "eight123" not in out.out + out.err
 
 
-def test_first_admin_requires_email(env, monkeypatch):
+def test_first_admin_requires_email(env, monkeypatch, schema_db):
+    env.db_path.write_bytes(schema_db)
     monkeypatch.setattr(sys, "stdin", io.StringIO("STUDIO_ADMIN_LOGIN=owner\nSTUDIO_ADMIN_PASSWORD=very-long-pass\n"))
     assert manage.main(["create-admin"]) == 2
     conn = db.connect(env.db_path)
@@ -522,7 +523,8 @@ def test_first_admin_requires_email(env, monkeypatch):
         conn.close()
 
 
-def test_create_admin_new_password_ends_sessions(env, monkeypatch, capsys):
+def test_create_admin_new_password_ends_sessions(env, monkeypatch, capsys, schema_db):
+    env.db_path.write_bytes(schema_db)
     monkeypatch.setattr(security, "_N", 16)
     monkeypatch.setattr(sys, "stdin", io.StringIO("STUDIO_ADMIN_LOGIN=owner\nSTUDIO_ADMIN_PASSWORD=very-long-pass\nSTUDIO_ADMIN_EMAIL=owner@example.com\n"))
     assert manage.main(["create-admin"]) == 0

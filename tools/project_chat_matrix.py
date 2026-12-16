@@ -17,6 +17,7 @@ import threading
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+from time import sleep
 
 import httpx
 
@@ -271,7 +272,17 @@ def persist(directory, cells, run=None):
     ):
         tmp = directory / (name + ".tmp")
         tmp.write_text(body, encoding="utf-8")
-        tmp.replace(directory / name)
+        # A Windows reader can briefly deny replacement. Keep the previous report visible.
+        for delay in (0.01, 0.02, 0.04, 0.08, 0.16):
+            try:
+                tmp.replace(directory / name)
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32, 33):
+                    raise
+                sleep(delay)
+        else:
+            tmp.replace(directory / name)
 
 
 def page(cells):

@@ -15,6 +15,7 @@ import connections
 import db
 import manage
 import sections
+import security
 import state
 import upstream
 from conftest import add_connection, add_gateway, make_user, set_passport, signin, stored_passport
@@ -686,8 +687,10 @@ def test_admin_manages_a_users_connections(studio):
 
 # ---- первый администратор ------------------------------------------------------
 
-def test_create_admin_leaves_connections_to_the_web_interface(env, monkeypatch, capsys):
+def test_create_admin_leaves_connections_to_the_web_interface(env, monkeypatch, capsys, schema_db):
     """Старый файл stdin с ключом шлюза годится для восстановления учётки без изменения подключений."""
+    env.db_path.write_bytes(schema_db)
+    monkeypatch.setattr(security, "_N", 16)
     monkeypatch.setattr(state, "CFG", None)
     credentials = ("STUDIO_ADMIN_LOGIN=owner\nSTUDIO_ADMIN_PASSWORD=very-long-pass\n"
                    "STUDIO_ADMIN_EMAIL=owner@example.com\nGATEWAY_KEY_OWNER_IMAGES=legacy-bootstrap-key\n")

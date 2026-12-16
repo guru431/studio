@@ -218,7 +218,8 @@ def test_quick_media_actions_open_forms_with_presets_and_keep_draft(browser, liv
                "track": "form.elements.operation.value === 'replace'",
                "probe": "form.elements.operation.value === 'probe'",
                "subtitles": "form.querySelector('.media-extra select').value === 'subtitles'",
-               "merge": "form.elements.merge_files.checked", "frame": "form.elements.create_frame.checked",
+               "merge": "form.elements.merge_files.checked",
+               "frame": "form.elements.operation.value === 'frame' && !form.elements.create_frame.checked",
                "burn": "form.elements.subtitles.value === 'burn' && !form.elements.subtitles.disabled",
                "audio": "form.elements.audio_only.checked && form.elements.audio_codec.value === 'libmp3lame'",
                "compress": "form.elements.resolution.value === '1280x720' && !form.elements.resolution.disabled"}
@@ -234,7 +235,8 @@ def test_quick_media_actions_open_forms_with_presets_and_keep_draft(browser, liv
     assert v["layout"] == [2 if width == 320 else 5, 1, "Быстрые действия",
                            "Напишите сообщение или прикрепите документ — PDF, DOCX, TXT, MD или фото", True, "auto", 7]
     assert v["quickSizing"] == [True, True, True]
-    assert v["fits"] and all(v[action] for action in presets)
+    assert v["fits"]
+    assert [action for action in presets if not v[action]] == []
     assert all(v[action] for action in ("youtube", "video-info", "dub"))
     assert not [request for request in r["sent"] if request in {"POST /api/chats", "POST /api/media-workbench/jobs"}], r["sent"]
     assert not problems(r), problems(r)
@@ -307,8 +309,9 @@ def test_quick_catalog_opens_every_tool_and_hides_external_actions_when_restrict
     assert not problems(result), problems(result)
 
 
-def test_quick_actions_use_attachments_and_prepare_translation_without_sending(browser, live):
-    result = browser.drive(live.url + "/", [*signin(), ("wait", READY), *open_new_chat(True),
+@pytest.mark.parametrize("width", [320, 1280])
+def test_quick_actions_use_attachments_and_prepare_translation_without_sending(browser, live, width):
+    result = browser.drive(live.url + "/", [*signin(), ("wait", READY), *open_new_chat(width == 320),
         set_value("#chat-input", "Draft"), attach(files(["data.xlsx"])),
         ("wait", "document.querySelector('.quick-filter select').value === 'tables'"),
         quick_action("inspect"),
@@ -322,13 +325,16 @@ def test_quick_actions_use_attachments_and_prepare_translation_without_sending(b
         ("wait", "document.querySelector('#tl-chip')?.textContent.includes('movie.srt') && document.querySelector('#tl-target')?.value === 'ru'"),
         ("eval", "srt", "location.hash"), ("eval", "back", "history.back()"),
         ("wait", "document.querySelector('.chat-quick') && !document.getElementById('view').inert"),
+        ("eval", "restored", """[document.querySelector('#chat-input').value,
+          document.querySelector('#composer .att-name')?.textContent, document.querySelector('.quick-filter select').value]"""),
         quick_action("translate-document"),
         ("wait", "document.querySelector('#tl-quick-file:not([hidden])')"),
-        ("eval", "doc", "location.hash")], width=320, mobile=True)
+        ("eval", "doc", "location.hash")], width=width, mobile=width == 320)
     assert not result.get("failed"), result
     values = result["values"]
     assert values["prefill"] == "data.xlsx"
     assert values["prompt"][0].startswith("Draft\n\nПроанализируй таблицу") and values["prompt"][1] == 1
+    assert values["restored"] == [values["prompt"][0], "movie.srt", ""]
     assert values["srt"] == "#/translate?action=subtitles" and values["doc"] == "#/translate?action=document"
     assert not any(url.endswith(("/turns", "/translate/files")) for url in result["sent"])
     assert not problems(result), problems(result)

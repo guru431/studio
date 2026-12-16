@@ -1,4 +1,6 @@
 """Чаты озвучки: продолжение, снимок голоса и повторная генерация выбранной записи."""
+import pytest
+
 import db
 import speeches
 import state
@@ -164,6 +166,7 @@ def test_whole_chat_is_deleted_at_once_but_not_while_a_record_runs(studio, fake_
     assert [studio.c.get(f"/api/media/{i['media_id']}").status_code for i in (first, second, other)] == [404, 404, 200]
 
 
+@pytest.mark.integration
 def test_schema_52_refreshes_the_search_model_and_keeps_old_rows_queueable(env):
     from contextlib import closing
     with closing(db.connect(env.db_path)) as conn:
@@ -179,6 +182,7 @@ def test_schema_52_refreshes_the_search_model_and_keeps_old_rows_queueable(env):
         assert conn.execute("SELECT model FROM search_docs WHERE item='s'").fetchone()[0] == 'qwen3-tts'
 
 
+@pytest.mark.integration
 def test_migration_preserves_old_speeches_and_previous_writer(env):
     from contextlib import closing
     with closing(db.connect(env.db_path)) as conn:

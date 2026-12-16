@@ -1,5 +1,6 @@
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -281,6 +282,47 @@ def test_matrix_lock_survives_reopen_and_excludes_a_second_writer(tmp_path):
         assert (tmp_path / ".writer.lock").is_file()
 
 
+def test_matrix_retries_a_locked_report_without_removing_the_previous_page(tmp_path, monkeypatch):
+    report = tmp_path / "index.html"
+    report.write_text("previous", encoding="utf-8")
+    replace = Path.replace
+    waits = []
+
+    def locked_once(source, target):
+        if target == report and not waits:
+            error = PermissionError("locked")
+            error.winerror = 5
+            raise error
+        return replace(source, target)
+
+    monkeypatch.setattr(Path, "replace", locked_once)
+    monkeypatch.setattr(matrix, "sleep", lambda _: waits.append(report.read_text(encoding="utf-8")))
+    matrix.persist(tmp_path, [{"status": "pass"}])
+    assert waits == ["previous"]
+    assert "<td>pass</td>" in report.read_text(encoding="utf-8")
+    assert not (tmp_path / "index.html.tmp").exists()
+
+
+@pytest.mark.parametrize("winerror", [32, 112])
+def test_matrix_surfaces_persistent_locks_and_unrelated_io_errors(tmp_path, monkeypatch, winerror):
+    error = OSError("replace failed")
+    error.winerror = winerror
+    waits = []
+
+    def fail(source, target):
+        raise error
+
+    monkeypatch.setattr(Path, "replace", fail)
+    monkeypatch.setattr(matrix, "sleep", waits.append)
+    with pytest.raises(OSError) as exc:
+        matrix.persist(tmp_path, [])
+    assert exc.value is error
+    if winerror == 32:
+        assert 0 < sum(waits) < 1
+    else:
+        assert not waits
+
+
 def test_provider_preflight_and_repeated_http_refusal_preserve_pending_cells(tmp_path, monkeypatch):
     source = {
         "server": "local", "transport": "api", "endpoint": "gateway", "layer": "provider",
@@ -402,8 +444,6 @@ def test_resume_preserves_completed_cells_and_retries_only_requested_failures(tm
 
 
 def test_targeted_resume_keeps_provider_evidence_when_only_studio_changes(tmp_path, monkeypatch):
-    from pathlib import Path
-
     endpoint = dict(
         server="lab",
         transport="api",

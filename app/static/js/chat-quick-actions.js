@@ -203,13 +203,14 @@ export function quickActions({ run, unavailable, file = '', restricted = false }
     restricted = value;
     filter();
   };
-  let current;
+  // A restored draft keeps its file. Suggest a group only when the attachment changes.
+  let current = file;
   root.suggestFor = name => {
     if (name === current || search.value) return;
     current = name;
     group.value = groupFor(name);
     filter();
   };
-  root.suggestFor(file);
+  filter();
   return root;
 }

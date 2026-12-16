@@ -839,9 +839,11 @@ def test_operator_replaces_email_and_turns_codes_off_without_mailbox_access(stud
     assert not mail
 
 
-def test_migration_39_to_40_preserves_accounts_sessions_and_unique_email(env):
-    connection = db.connect(env.db_path)
-    connection.executescript(db.SCHEMA.split(db.SPEECH_45, 1)[0].removesuffix(db.MEDIA_44).removesuffix(db.MCP_43).removesuffix(db.VOICE_42).removesuffix(db.CODE_41).removesuffix(db.EMAIL_40) + "\nPRAGMA user_version=39;")
+def test_migration_39_to_40_preserves_accounts_sessions_and_unique_email():
+    from historical_schema import install_schema
+
+    connection = db.connect(":memory:")
+    install_schema(connection, 39)
     connection.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'old','Old','hash',0)")
     connection.execute("INSERT INTO sessions(digest,user_id,csrf,expires,renewed) VALUES('d',1,'c',100,0)")
     db.migrate(connection); db.migrate(connection)

@@ -723,6 +723,7 @@ def test_step_41_preserves_legacy_chats_and_accepts_previous_writer():
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+@pytest.mark.integration
 def test_step_38_keeps_owner_workspace_and_cascades_membership(migration_db):
     conn = migration_db
     install_schema(conn, 37)
@@ -741,6 +742,7 @@ def test_step_38_keeps_owner_workspace_and_cascades_membership(migration_db):
     assert conn.execute("SELECT count(*) FROM code_tabs").fetchone()[0] == 1
 
 
+@pytest.mark.integration
 def test_step_31_keeps_history_and_cascades_acknowledgements_with_chat(migration_db):
     conn = migration_db
     install_schema(conn, 30)
@@ -755,6 +757,7 @@ def test_step_31_keeps_history_and_cascades_acknowledgements_with_chat(migration
     conn.close()
 
 
+@pytest.mark.integration
 def test_step_34_keeps_sessions_and_cascades_security_events_with_the_account(migration_db):
     """Шаг 34: прежние сессии живы (новые столбцы — NULL), прежний код заводит сессии без них; журнал уходит с
     учёткой, а сессия — с push и ntfy устройства, как прежде."""
@@ -773,6 +776,7 @@ def test_step_34_keeps_sessions_and_cascades_security_events_with_the_account(mi
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+@pytest.mark.integration
 def test_step_35_adds_the_answer_error_and_keeps_messages(migration_db):
     """Шаг 35: причина отказа ответа — `messages.error`, у прежних строк NULL. Прежний код (вставка по именам
     столбцов, выборка `*` по именам) с новой базой работает."""
@@ -793,6 +797,7 @@ def test_step_35_adds_the_answer_error_and_keeps_messages(migration_db):
     conn.close()
 
 
+@pytest.mark.integration
 def test_step_25_keeps_profile_and_gives_existing_users_initial_quick_actions(migration_db):
     conn = migration_db
     install_schema(conn, 24)
@@ -805,6 +810,7 @@ def test_step_25_keeps_profile_and_gives_existing_users_initial_quick_actions(mi
     conn.close()
 
 
+@pytest.mark.integration
 def test_step_27_defaults_existing_users_to_moscow_without_changing_their_data(migration_db):
     conn = migration_db
     install_schema(conn, 26)
@@ -818,6 +824,7 @@ def test_step_27_defaults_existing_users_to_moscow_without_changing_their_data(m
     conn.close()
 
 
+@pytest.mark.integration
 def test_step_28_keeps_profile_and_cascades_attention_with_computer(migration_db):
     conn = migration_db
     install_schema(conn, 27)
@@ -834,9 +841,9 @@ def test_step_28_keeps_profile_and_cascades_attention_with_computer(migration_db
     conn.close()
 
 
-def test_migrate_brings_a_version_1_base_up_keeping_its_rows(env):
+def test_migrate_brings_a_version_1_base_up_keeping_its_rows(migration_db):
     """База прода — версии 1: шаг добавляет столбцы, строки и настройки остаются."""
-    conn = db.connect(env.db_path)
+    conn = migration_db
     install_schema(conn, 1)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO images(id, user_id, kind, model, prompt, size, seed, state, detail, created)"
@@ -847,6 +854,7 @@ def test_migrate_brings_a_version_1_base_up_keeping_its_rows(env):
     assert "alive_at" in [r[1] for r in conn.execute("PRAGMA table_info(messages)")]
 
 
+@pytest.mark.integration
 def test_migrate_brings_a_version_2_base_up_keeping_its_rows(migration_db):
     """База прода — версии 2: шаг добавляет столбцы цепочки, строки остаются без неё."""
     conn = migration_db
@@ -860,6 +868,7 @@ def test_migrate_brings_a_version_2_base_up_keeping_its_rows(migration_db):
     assert "chain" in [r[1] for r in conn.execute("PRAGMA table_info(videos)")]
 
 
+@pytest.mark.integration
 def test_migrate_links_a_version_3_base_to_every_section(migration_db):
     """Шаг 4: srvllm — во всех шести разделах с перечнем, чат — с моделью пользователя; openai — в чате.
     Шаг 16 добавляет srvllm в «Распознавание»."""
@@ -914,6 +923,7 @@ def test_token_encryption_needs_the_same_key(env, monkeypatch):
         security.decrypt(blob)
 
 
+@pytest.mark.integration
 def test_migrate_adds_the_speech_tables_to_a_version_4_base(migration_db):
     conn = migration_db
     install_schema(conn, 4)
@@ -925,6 +935,7 @@ def test_migrate_adds_the_speech_tables_to_a_version_4_base(migration_db):
     assert conn.execute("SELECT count(*) FROM users").fetchone()[0] == 1
 
 
+@pytest.mark.integration
 def test_migrate_gives_a_version_5_base_an_empty_view_choice(migration_db):
     """Шаг 6: вид ленты — в учётке; у прежних учёток выбора нет — разделы берут свой вид по умолчанию."""
     conn = migration_db
@@ -935,6 +946,7 @@ def test_migrate_gives_a_version_5_base_an_empty_view_choice(migration_db):
     assert conn.execute("SELECT views FROM users").fetchone()[0] == "{}"
 
 
+@pytest.mark.integration
 def test_migrate_adds_the_screen_lock_to_a_version_6_base(migration_db):
     """Шаг 7: блокировка на телефоне выключена у прежних учёток, прежние сессии — без отметок."""
     conn = migration_db
@@ -948,6 +960,7 @@ def test_migrate_adds_the_screen_lock_to_a_version_6_base(migration_db):
     assert conn.execute("SELECT count(*) FROM passkeys").fetchone()[0] == 0
 
 
+@pytest.mark.integration
 def test_migrate_adds_the_purge_queue_to_a_version_7_base(migration_db):
     """Шаг 8: очередь удаления файлов — пустая и без ссылки на учётку: удаление учётки путь не уносит."""
     conn = migration_db
@@ -960,6 +973,7 @@ def test_migrate_adds_the_purge_queue_to_a_version_7_base(migration_db):
     assert conn.execute("SELECT media_id, user_id, tries FROM purge").fetchone()[:] == ("m", 1, 0)
 
 
+@pytest.mark.integration
 def test_migrate_indexes_files_and_streaming_answers_in_a_version_8_base(migration_db):
     """Шаг 9: файлы учётки и идущие ответы — по индексу, а не полным просмотром media («Хранилище»,
     стирание истории) и всей переписки (предел ответов на каждом ходу)."""
@@ -975,6 +989,7 @@ def test_migrate_indexes_files_and_streaming_answers_in_a_version_8_base(migrati
                                         " WHERE c.user_id = 1 AND m.via = 'server' AND m.status = 'streaming'")
 
 
+@pytest.mark.integration
 def test_migrate_adds_the_passport_to_a_version_9_base(migration_db):
     """Шаг 10: паспорт подключения (checks.py) — у прежних подключений пуст: «не проверено»."""
     conn = migration_db
@@ -987,6 +1002,7 @@ def test_migrate_adds_the_passport_to_a_version_9_base(migration_db):
     assert conn.execute("SELECT passport FROM connections").fetchone()[0] is None
 
 
+@pytest.mark.integration
 def test_migrate_adds_transcript_edits_to_a_version_10_base(migration_db):
     """Шаг 11: правки расшифровки и ссылка вложения на расшифровку; прежние строки — без них."""
     conn = migration_db
@@ -1001,6 +1017,7 @@ def test_migrate_adds_transcript_edits_to_a_version_10_base(migration_db):
     assert conn.execute("SELECT source_transcript_id FROM attachments").fetchone()[0] is None
 
 
+@pytest.mark.integration
 def test_migrate_adds_presets_and_the_source_index_to_a_version_11_base(migration_db):
     """Шаг 12 (фото): пресеты учётки (каскад с ней) и индекс вариантов — картинки по исходнику."""
     conn = migration_db
@@ -1018,6 +1035,7 @@ def test_migrate_adds_presets_and_the_source_index_to_a_version_11_base(migratio
     assert conn.execute("SELECT COUNT(*) FROM presets").fetchone()[0] == 0
 
 
+@pytest.mark.integration
 def test_migrate_adds_the_search_index_to_a_version_12_base(migration_db):
     """Шаг 13: индекс поиска заполняется из таблиц истории — промпты, названия и сообщения диалогов,
     отправленные документы, расшифровки по имени, озвучки; идущий ответ и неотправленный документ — нет.
@@ -1055,6 +1073,7 @@ def test_migrate_adds_the_search_index_to_a_version_12_base(migration_db):
     assert conn.execute("SELECT text FROM transcripts").fetchone()[0] is None
 
 
+@pytest.mark.integration
 def test_migrate_adds_the_internet_columns_to_a_version_13_base(migration_db):
     """Шаг 14 (интернет в чате): у прежних диалогов «Интернет» выключен и подтверждения нет, у учёток
     нет ключа Exa, у сообщений — шагов инструментов; строки целы."""
@@ -1071,7 +1090,7 @@ def test_migrate_adds_the_internet_columns_to_a_version_13_base(migration_db):
     assert conn.execute("SELECT content, tools FROM messages").fetchone()[:] == ("Ответ", None)
 
 
-@pytest.mark.parametrize("stepped", [False, True], ids=["new", "stepped"])
+@pytest.mark.parametrize("stepped", [False, pytest.param(True, marks=pytest.mark.integration)], ids=["new", "stepped"])
 def test_previous_code_still_works_on_a_version_14_base(migration_db, stepped):
     """Откат install.sh на код схемы 13 (спека интернета, раздел 9): прежний код пишет строки без новых
     столбцов и читает `SELECT *` — у новой базы (SCHEMA) и у поднятой шагом 14."""
@@ -1095,6 +1114,7 @@ def test_previous_code_still_works_on_a_version_14_base(migration_db, stepped):
     assert conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
 
 
+@pytest.mark.integration
 def test_migrate_adds_the_reasoning_columns_to_a_version_14_base(migration_db):
     """Шаг 15 добавляет поля рассуждения, шаг 96 включает режим по умолчанию у диалога без настройки."""
     conn = migration_db
@@ -1111,7 +1131,7 @@ def test_migrate_adds_the_reasoning_columns_to_a_version_14_base(migration_db):
         "Ответ", "[]", None, None)
 
 
-@pytest.mark.parametrize("stepped", [False, True], ids=["new", "stepped"])
+@pytest.mark.parametrize("stepped", [False, pytest.param(True, marks=pytest.mark.integration)], ids=["new", "stepped"])
 def test_previous_code_still_works_on_a_version_15_base(migration_db, stepped):
     """Откат install.sh на код схемы 14: прежний код пишет строки без новых столбцов и читает `SELECT *` — у
     новой базы (SCHEMA) и у поднятой шагом 15."""
@@ -1136,6 +1156,7 @@ def test_previous_code_still_works_on_a_version_15_base(migration_db, stepped):
     assert conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
 
 
+@pytest.mark.integration
 def test_step_16_links_every_srvllm_connection_to_ocr(migration_db):
     """Шаг 16 (распознавание): каждое подключение srvllm — в разделе «Распознавание» с hunyuan-ocr, умолчание —
     наименьшее из них у пользователя; openai — нет. Прежние связи целы."""
@@ -1162,6 +1183,7 @@ def test_step_16_links_every_srvllm_connection_to_ocr(migration_db):
         ("photo", '["flux"]')]
 
 
+@pytest.mark.integration
 def test_step_17_adds_the_pin_to_users(migration_db):
     conn = migration_db
     install_schema(conn, 16)
@@ -1171,6 +1193,7 @@ def test_step_17_adds_the_pin_to_users(migration_db):
     assert tuple(conn.execute("SELECT login, screen_lock, pin_hash, pin_fails FROM users").fetchone()) == ("u", 1, None, 0)
 
 
+@pytest.mark.integration
 def test_step_18_adds_translations_with_search_and_keeps_rows(migration_db):
     """Шаг 18 (перевод): записи и куски, поиск триггерами — по исходнику и переводу (с «ё» = «е»); запись и
     куски уходят с учёткой, строка поиска — с ними."""
@@ -1221,6 +1244,7 @@ def test_step_105_preserves_existing_agent_chat_and_accepts_new_engines(migratio
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+@pytest.mark.integration
 def test_step_19_adds_code_tables_and_cascades(migration_db):
     """Шаг 19 (Claude Code): компьютеры, история подключений, чаты, подписки push. Подписка уходит с сессией,
     чаты — с компьютером (история подключений остаётся), всё — с учёткой."""
@@ -1263,6 +1287,7 @@ def test_step_19_adds_code_tables_and_cascades(migration_db):
     assert [count(t) for t in ("agents", "agent_events", "code_chats", "push_subs")] == [0, 0, 0, 0]
 
 
+@pytest.mark.integration
 def test_step_20_adds_the_code_workspace_and_cascades(migration_db):
     """Шаг 20 (рабочее место Claude Code): вкладки уходят с компьютером, место и панель с ним пустеют; всё — с
     учёткой; вид — только из перечня, у проекта компьютера — одна строка."""
@@ -1291,6 +1316,7 @@ def test_step_20_adds_the_code_workspace_and_cascades(migration_db):
     assert count("code_place") == 0
 
 
+@pytest.mark.integration
 def test_step_39_widens_agent_event_kinds_and_keeps_rows(migration_db):
     """Шаг 39: выдача и отзыв доступа к проекту — в истории подключений; прежние строки, id и каскад — на месте."""
     import sqlite3
@@ -1338,7 +1364,7 @@ def test_code_without_the_translate_section_ignores_its_rows(studio, monkeypatch
     assert r.status_code == 200 and r.json()["items"] == []
 
 
-@pytest.mark.parametrize("stepped", [False, True], ids=["new", "stepped"])
+@pytest.mark.parametrize("stepped", [False, pytest.param(True, marks=pytest.mark.integration)], ids=["new", "stepped"])
 def test_scans_and_their_pages_follow_the_user_and_the_constraints(migration_db, stepped):
     """Документы распознавания (шаг 16): индексы ленты, вложения и состояния; страницы уходят с документом,
     документ — с учёткой; происхождение и состояние страницы — только из перечня."""

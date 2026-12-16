@@ -87,11 +87,11 @@ def roomy_disk(monkeypatch):
     monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10 ** 12, 0, 10 ** 12))
 
 
-def test_pre_migration_backup_from_stopped_database_survives_daily_backup(env, monkeypatch):
+def test_pre_migration_backup_from_stopped_database_survives_daily_backup(env, monkeypatch, schema_db):
     cfg = config.load()
     monkeypatch.setattr(clock, "NOW", lambda: T0)
+    cfg.db_path.write_bytes(schema_db)
     with closing(db.connect(cfg.db_path)) as conn:
-        db.migrate(conn)
         conn.execute(f"PRAGMA user_version = {db.VERSION - 1}")
     assert manage.migration_backup(cfg) == 0
     snapshot, = (cfg.media_dir / "backup" / "migrations").glob("schema-*.db")
@@ -145,6 +145,7 @@ def test_verify_backup_of_a_whole_copy(base, env, monkeypatch):
     assert "secret-login" not in text and "u1/" not in text and "key-" not in text
 
 
+@pytest.mark.integration
 def test_verify_backup_of_an_old_schema_steps_it_up(base, env):
     """Копия прежней версии: шаги db.STEPS на временной копии проходят — «схема 8 → VERSION»."""
     folder = env.media_dir / "backup"
