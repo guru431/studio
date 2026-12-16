@@ -2,6 +2,7 @@
 хода, старый мост без `hello.skills`, «Положить набор в проект» и «Проверить другим помощником»."""
 import pytest
 
+import skills
 from fake_bridge import pid
 from test_codex import CATALOG
 from test_ui_browser import (API, CODE_CHAT_A, DONE_TEXT, NO_OVERFLOW, READY, TURN_DONE, browser, code_chat, code_free_machine,  # noqa: F401
@@ -203,6 +204,8 @@ def test_set_goes_into_the_project_once_and_review_opens_another_helper(browser,
     made = files[".agents/skills/acceptance/SKILL.md"]
     assert values["folder"] == ".agents/skills"
     assert values["states"]["spec"] == "exists" and values["states"]["acceptance"] == "written"
+    docs = next(b for b in skills.BUILTIN["ru"] if b.key == "update-project-docs")
+    assert files[f".agents/skills/{docs.key}/SKILL.md"].decode().endswith(f"\n\n{docs.text}\n")
     assert set(values["states"].values()) == {"exists", "written"}
     assert files[".agents/skills/spec/SKILL.md"] == "своё".encode()               # data-state="exists": не перезаписан
     assert made.startswith(b"---\nname: acceptance\ndescription: ") and b"disable-model-invocation: true" in made

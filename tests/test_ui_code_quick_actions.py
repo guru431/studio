@@ -66,12 +66,13 @@ def test_long_agent_draft_keeps_last_line_above_send_bar_with_attachments(browse
     assert not problems(result), problems(result)
 
 
-@pytest.mark.parametrize("width", [320, 1280])
-def test_empty_chat_composer_and_status_toolbar_stay_at_bottom(browser, live, width, tmp_path):
-    login = f"chat-bottom-{width}"
+@pytest.mark.parametrize("width, lang", [(320, "ru"), (1280, "ru"), (320, "en")])
+def test_empty_chat_composer_and_status_toolbar_stay_at_bottom(browser, live, width, lang, tmp_path):
+    login = f"chat-bottom-{width}-{lang}"
     uid = live.add_user(login)
-    if width == 320:
-        # Прежний редактор сохранял три действия в профиле. У нового чата должны быть все шесть кнопок.
+    buttons = [s for s in skills.BUILTIN[lang] if s.quick]
+    if width == 320 and lang == "ru":
+        # Прежний редактор сохранял три действия в профиле. У нового чата должны быть все семь кнопок.
         with closing(db.connect(live.db_path)) as conn:
             conn.execute("UPDATE users SET code_quick_actions = ? WHERE id = ?",
                          (json.dumps(code_actions.DEFAULTS[:3]), uid))
@@ -106,7 +107,7 @@ def test_empty_chat_composer_and_status_toolbar_stay_at_bottom(browser, live, wi
                 document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b];
             })"""),
             ("eval", "empty", shape), ("screenshot", str(tmp_path / f"empty-chat-{width}.png")),
-            set_value("#code-text", "Начать работу"), ("click", "#code-send"),
+            ("click", ".code-quick-row:last-child .code-quick-action"),
             ("wait", "document.querySelector('#code-chat').dataset.running === '1'"),
             ("eval", "delivery", """(() => {
               const delivery = document.querySelector('#code-delivery').closest('.pick').getBoundingClientRect();
@@ -126,12 +127,14 @@ def test_empty_chat_composer_and_status_toolbar_stay_at_bottom(browser, live, wi
             ("eval", "scrolled", shape),
             *code_tab_click(CODE_CHAT_A), *code_tab_click(CODE_CHAT_B),
             ("eval", "reopenedBottom", "(() => { const v = document.querySelector('#code-chat-scroll'); return v.scrollTop > 1000 && v.scrollHeight-v.clientHeight-v.scrollTop < 2; })()")],
-            width=width, mobile=width == 320)
+            width=width, mobile=width == 320, init=f"localStorage.setItem('studio-language', '{lang}')")
     finally:
         server.stop()
     assert not result.get("failed"), result
     values = result["values"]
-    assert values["buttons"] == [[a["title"], True, True] for a in code_actions.DEFAULTS]
+    assert values["buttons"] == [[s.name, True, True] for s in buttons]
+    assert buttons[-1].key == "update-project-docs"
+    assert [r["text"] for r in machine.requests if r["op"] == "turn"] == [buttons[-1].text]
     assert all(values["empty"].values()), str(values)
     assert all(values["working"].values()) and all(values["scrolled"].values()), values
     assert values["delivery"] and values["oldBottom"] and values["reopenedBottom"], values

@@ -4601,6 +4601,7 @@ globalThis.StudioEnglish = Object.freeze({
   "Найти негатив": "Find user frustrations",
   "Проверить функциональность": "Check functionality",
   "Предложить новые функции": "Suggest new features",
+  "Обновить README и правила": "Update README and agent rules",
   "Скачать ролик": "Download video",
   "Чат и файлы": "Chat and files",
   "Мои задания": "My jobs",

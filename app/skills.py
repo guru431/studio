@@ -8,8 +8,8 @@
 умолчания — «Добавить умолчания» (`add_defaults`, недостающие по `origin`).
 
 Быстрые действия «Агентов» стали навыками с отметкой `quick` («кнопкой в пустом чате»). Свой список учётки
-(`users.code_quick_actions` не NULL) посев переносит в библиотеку по порядку. К прежней тройке добавляются
-только три новых действия. Удалённые старые кнопки не возвращаются. Сам `users.code_quick_actions` не меняется:
+(`users.code_quick_actions` не NULL) посев переносит в библиотеку по порядку. Прежние наборы из трёх и шести
+кнопок дополняются новыми действиями. Удалённые старые кнопки не возвращаются. Сам `users.code_quick_actions` не меняется:
 его читает прежний код после отката.
 
 Навыки — настройки, а не история: «Удалить всю историю» их не трогает, удаление учётки уносит каскадом, выгрузка
@@ -45,8 +45,10 @@ SEEDED = "skill_defaults_seeded"
 BODY_MAX = 1536 * 1024
 #: ключи встроенных быстрых навыков — по порядку `code_actions.DEFAULTS`
 _ORIGINAL_QUICK = ("close-journals", "audit", "critics")
-_NEW_QUICK = ("find-frustrations", "check-functionality", "suggest-features")
-QUICK_KEYS = _ORIGINAL_QUICK + _NEW_QUICK
+_ADDED_V2 = ("find-frustrations", "check-functionality", "suggest-features")
+_ADDED_V4 = ("update-project-docs",)
+_V2_QUICK = _ORIGINAL_QUICK + _ADDED_V2
+QUICK_KEYS = _V2_QUICK + _ADDED_V4
 #: ключ встроенного навыка — имя папки и поле `name` файла `SKILL.md` в проекте («Агенты»)
 KEY = re.compile(r"[a-z][a-z0-9-]{0,39}")
 INPUT = {"code": "input",
@@ -216,6 +218,23 @@ Check the journals and their archives to avoid duplicates. Distinguish what you 
 2. Identify recurring needs and what matters most to me. If there is little or no direct evidence, say so. Label conclusions based solely on code changes as inferences.
 3. Suggest features that would help me in similar situations. Check the current product, IDEAS.md and its archive. Exclude features already implemented, proposed or rejected.
 4. Start with the most useful ideas. For each, show which request or need inspired it, how I handle the task today, how I would do it with the new feature and what I would gain."""),
+    ("Update README and agent rules",
+     """Update the agent instructions and Git repository overview for the current project. Edit the files directly. Check the existing rules, code, commands, tests and documentation first. Preserve other people's edits. Leave product behavior unchanged and keep the work local.
+
+## Agent instructions
+- Update the root AGENTS.md and CLAUDE.md, creating either if missing. Check nested instructions and the sources of generated files. Resolve duplication, conflicts and stale advice. Preserve owner decisions, access boundaries and approval requirements.
+- Keep the project purpose, key paths, exact run, build, lint and test commands, completion criteria, security and publication constraints, unusual conventions and recurring pitfalls. Move detailed module maps, history, examples, deployment and rollback procedures into topic guides without losing information. Use relative links and say when to read each guide.
+- Before moving sections, find links, scripts and tests that depend on them. Update paths and anchors while preserving coverage. Point to existing commands and hooks for mechanical checks.
+- Where project conventions allow, keep shared rules in AGENTS.md and use an `@AGENTS.md` import plus Claude Code specifics in CLAUDE.md. Avoid import cycles and importing entire reference guides. Keep nested files specific to their directories.
+- Aim for 20–60 lines in AGENTS.md, 50–150 in a standalone CLAUDE.md (preferably under 200) and 15–50 in nested files. Check the combined Codex project instruction limit (32 KiB by default). For global files aim for 80–150 lines and edit only on separate request. Avoid padding short files or losing rules to meet a target.
+
+## Repository overview in the style of Studio
+- Write the default README.md in English and a complete README.ru.md in Russian. At the top of both, link English · Русский to each other and highlight the current language. Preserve useful content and other translations.
+- Center the logo if available, title and short statement of user benefit. Add section navigation, only verified badges and a large screenshot of the main workflow. Follow with features grouped by use case, screenshots, requirements, getting started with a working example, architecture and documentation links. Use the project's own facts and branding. Replace private installation details in examples with safe sample values.
+- Screenshots are required. Run the project locally with fictional data. Check existing captures, take missing ones and replace stale ones. Show key tasks and results, including phone views for responsive interfaces or actual terminal examples for a CLI or API. Inspect every image for legibility, clipping, secrets, personal data and internal addresses. Avoid mockups and placeholders.
+- Save PNGs in docs/screenshots/. Embed a two-column gallery in both READMEs with relative links to full-size images, captions and alt text in each page's language. Document how to reproduce the captures in docs/screenshots/README.md. Use and update any existing capture script and manifest.
+
+Review both rendered pages. Verify content and command parity, links, anchors, images and that Git can include the files. Run the project's documentation checks. Report instruction sizes before and after, README and screenshot paths and check results. If capture is blocked, finish the other work and state the exact obstacle. The task is incomplete without real screenshots."""),
 )
 
 #: описания быстрых навыков (порядок — `QUICK_KEYS`): одна фраза, видна в меню «/»
@@ -225,13 +244,15 @@ _QUICK_DESCRIPTIONS = {
            "Прогнать проект через независимых критиков и записать находки в FINDINGS.md и IDEAS.md.",
            "Найти, что разочарует пользователя, и записать находки в FINDINGS.md и IDEAS.md.",
            "Проверить все функции на практике, записать проблемы в FINDINGS.md и улучшения в IDEAS.md.",
-           "Предложить новые функции на основе моих прежних запросов из истории Git."),
+           "Предложить новые функции на основе моих прежних запросов из истории Git.",
+           "Обновить AGENTS.md и CLAUDE.md, оформить README на английском и русском с реальными скриншотами."),
     "en": ("Resolve everything in FINDINGS.md and IDEAS.md and leave only the header.",
            "Audit the project for bugs and logic errors, record findings in FINDINGS.md and IDEAS.md.",
            "Run the project past independent critics and record findings in FINDINGS.md and IDEAS.md.",
            "Find what would frustrate users and record it in FINDINGS.md and IDEAS.md.",
            "Test each feature and record issues in FINDINGS.md and improvements in IDEAS.md.",
-           "Suggest new features based on my past requests in Git history."),
+           "Suggest new features based on my past requests in Git history.",
+           "Update AGENTS.md and CLAUDE.md and write English and Russian READMEs with real screenshots."),
 }
 
 #: встроенный набор по языкам: порядок — порядок в библиотеке; ключ — `skill_defaults.builtin` и `origin` навыка
@@ -360,14 +381,14 @@ def _seeded(uid: int) -> bool:
 
 # ---- умолчания -------------------------------------------------------------------
 
-def _new_buttons(lang: str, rows: list[Builtin]) -> list[Builtin]:
+def _new_buttons(lang: str, rows: list[Builtin], keys: tuple[str, ...]) -> list[Builtin]:
     names = {r.name for r in rows}
     return [b for b in _from_defaults(lang, {r.key for r in rows})
-            if b.key in _NEW_QUICK and b.quick and b.scope != "chat" and b.name not in names]
+            if b.key in keys and b.quick and b.scope != "chat" and b.name not in names]
 
 
-def _extend_original_buttons(retry: bool) -> None:
-    """Версия 2 пропустила перенесённые, отредактированные и переставленные тройки."""
+def _extend_buttons(version: str) -> None:
+    """Версии 1 и 2 могли оставить тройку, с версии 3 дополняем только набор из шести."""
     original = {tuple(b for b in items if b.key in _ORIGINAL_QUICK) for items in BUILTIN.values()}
     titles = {lang: {b.name for b in items} for lang, items in BUILTIN.items()}
     for uid, legacy in state.DB.execute("SELECT id, code_quick_actions IS NOT NULL FROM users"
@@ -375,26 +396,31 @@ def _extend_original_buttons(retry: bool) -> None:
         rows = [Builtin(*r) for r in state.DB.execute("SELECT origin, name, description, text, scope, quick, parts"
                                                        " FROM skills WHERE user_id = ? ORDER BY position, id", (uid,))]
         buttons = tuple(r for r in rows if r.quick and r.scope != "chat")
-        if len(buttons) != len(_ORIGINAL_QUICK):
-            continue
-        if retry and not legacy and buttons in original:
-            continue  # Версия 2 уже добавляла их. После ручного удаления не возвращаем.
-        if any(b.key in _NEW_QUICK for b in buttons):
+        if len(buttons) == len(_V2_QUICK) or set(_V2_QUICK).issubset(b.key for b in buttons):
+            keys = _ADDED_V4
+        elif version in ("1", "2") and len(buttons) == len(_ORIGINAL_QUICK):
+            if version == "2" and not legacy and buttons in original:
+                continue  # Версия 2 уже добавляла их. После ручного удаления не возвращаем.
+            keys = _ADDED_V2 + _ADDED_V4
+            if any(b.key in keys for b in buttons):
+                continue
+        else:
             continue
         # Язык посева не хранится. Учитываем и другие навыки, если кнопки переименованы.
         names = {r.name for r in rows}
         lang = max(LANGS, key=lambda lang: len(names & titles[lang]))
-        _insert(uid, _new_buttons(lang, rows))
+        _insert(uid, _new_buttons(lang, rows, keys))
 
 
-def _seed_builtin(lang: str, upgrade: bool) -> int:
+def _seed_builtin(lang: str, version: str | None) -> int:
     items = BUILTIN[lang]
     start = 0
-    if upgrade:
+    if version:
         existing = defaults(lang)
         start = max((s["position"] for s in existing), default=-1) + 1
         have = {s["builtin"] for s in existing}
-        new = [b for b in items if b.key in _NEW_QUICK and b.key not in have]
+        keys = _ADDED_V2 + _ADDED_V4 if version == "1" else _ADDED_V4
+        new = [b for b in items if b.key in keys and b.key not in have]
         items = new[:max(0, MAX_SKILLS - len(existing))]
     for position, b in enumerate(items, start):
         state.DB.execute("INSERT INTO skill_defaults(builtin, lang, name, description, text, scope, quick, parts,"
@@ -404,16 +430,16 @@ def _seed_builtin(lang: str, upgrade: bool) -> int:
 
 
 def seed_defaults() -> None:
-    """Новая база получает весь набор. После версии 2 исправляем только пропущенные библиотеки."""
+    """Новая база получает весь набор. При обновлении добавляем только новые для этой версии кнопки."""
     with sections.transaction():
         row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (SEEDED,)).fetchone()
         version = row[0] if row else None
-        if version not in (None, "1", "2"):
+        if version not in (None, "1", "2", "3"):
             return
-        added = 0 if version == "2" else sum(_seed_builtin(lang, upgrade=version == "1") for lang in LANGS)
+        added = sum(_seed_builtin(lang, version) for lang in LANGS)
         if version:
-            _extend_original_buttons(retry=version == "2")
-        state.DB.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, '3')", (SEEDED,))
+            _extend_buttons(version)
+        state.DB.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, '4')", (SEEDED,))
     log.info("навыки: добавлено умолчаний %d", added)
 
 
@@ -490,7 +516,9 @@ def _seed(uid: int, lang: str) -> None:
             rows.append(Builtin(origin, action["title"], "", action["text"], "agents", 1, 0))
     moved = len(rows)
     if moved == len(_ORIGINAL_QUICK):
-        rows += _new_buttons(lang, rows)
+        rows += _new_buttons(lang, rows, _ADDED_V2 + _ADDED_V4)
+    elif moved == len(_V2_QUICK):
+        rows += _new_buttons(lang, rows, _ADDED_V4)
     added = _insert(uid, rows + _from_defaults(lang, set(), quick=saved is None))
     state.DB.execute("UPDATE users SET skills_seeded = ? WHERE id = ?", (clock.NOW(), uid))
     log.info("навыки учётки %d: засеяно %d, из них быстрых действий %d", uid, added, min(moved, added))

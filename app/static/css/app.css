@@ -2710,6 +2710,9 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-quick-actions { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-4); min-width: 0;
   width: min(100%, 420px); margin: auto; }
 .code-quick-actions h2 { margin: 0 0 var(--space-2); font-size: var(--fs-lg); }
+@media (max-height: 780px) {
+  .code-chat-scroll:has(> .code-quick-actions:not([hidden])), .code-quick-actions { gap: var(--space-2); }
+}
 .code-quick-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-3); align-items: center; }
 .code-quick-action { display: block; padding-inline: var(--space-3); font-size: var(--fs-sm); min-width: 0; width: 100%; text-align: left; overflow: hidden;
   white-space: nowrap; text-overflow: ellipsis; }

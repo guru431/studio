@@ -143,6 +143,7 @@ Use installed coding agents on your own Windows, macOS or Linux computers from a
 - Watch streaming text, tool calls, commands, file edits and progress; answer questions and permission requests.
 - Send guidance during a task, queue follow-up work, pause/edit the queue and attach images or supported documents.
 - Save reusable quick actions and choose the preferred agent order and defaults for new chats.
+- **Update README and agent rules** asks the agent to edit `AGENTS.md` and `CLAUDE.md` and prepare an English README and a Russian version with screenshots from a local demo.
 - Search project files with **@file** suggestions and search local agent conversation content through the bridge.
 - Fork supported Claude/Codex conversations, inspect available subagent sessions and create **Git worktrees** as separate projects.
 - Launch a draft in a separate worktree from the agent chat's branch menu. [Agents workspace](docs/architecture/agents-workspace.md)

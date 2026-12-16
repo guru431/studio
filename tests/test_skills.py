@@ -14,9 +14,11 @@ import skills
 import state
 from conftest import erase_history, make_user, signin
 
-QUICK = ["close-journals", "audit", "critics", "find-frustrations", "check-functionality", "suggest-features"]
+QUICK = ["close-journals", "audit", "critics", "find-frustrations", "check-functionality", "suggest-features",
+         "update-project-docs"]
 KEYS = ["spec", "split", "queue", "acceptance", *QUICK, "parts", "minutes"]
 ANY = {"check-functionality": ["FINDINGS.md", "IDEAS.md"], "suggest-features": ["Git", "IDEAS.md"],
+       "update-project-docs": ["AGENTS.md", "CLAUDE.md", "README.md", "README.ru.md", "docs/screenshots/"],
        "spec": ["tasks/todo/", "tasks/index.md", "NeedInfo", "Todo"], "split": ["tasks/todo/"], "parts": ["todo_write",
        "ask_user", "run_part", "7"], "queue": ["tasks/index.md", "Todo", "NeedInfo", "Errors", "Done", "tasks/done/", "git add"]}
 RU = {"spec": ["финализируй", "вариант", "рекоменд"], "queue": ["подзадач", "коммит", "новый чат"], "split": ["Цель",
@@ -55,13 +57,14 @@ def test_builtin_set_has_required_skills_and_content():
         assert [(k, w) for k in KEYS for w in ANY.get(k, []) + words.get(k, []) if w not in items[k].text] == []
     ru = {b.key: b for b in skills.BUILTIN["ru"]}
     assert [(ru[k].name, ru[k].text) for k in skills.QUICK_KEYS] == [(a["title"], a["text"]) for a in code_actions.DEFAULTS]
-    assert [ru[k].name for k in QUICK[3:]] == ["Найти негатив", "Проверить функциональность", "Предложить новые функции"]
+    assert [ru[k].name for k in QUICK[3:]] == [
+        "Найти негатив", "Проверить функциональность", "Предложить новые функции", "Обновить README и правила"]
     assert ru["find-frustrations"].text == (
         "Найди вещи, которые точно разочаровали бы меня как пользователя или вызвали негатив если бы я начал использовать это прямо сейчас.\n"
         "Всё найденное занеси в соответствующие файлы - FINDINGS.md и IDEAS.md")
     assert [b.name for b in skills.BUILTIN["en"] if b.quick] == [
         "Resolve issues and ideas", "Deep project audit", "Independent critics",
-        "Find user frustrations", "Check functionality", "Suggest new features"]
+        "Find user frustrations", "Check functionality", "Suggest new features", "Update README and agent rules"]
     # описание — одна фраза одной строкой; тексты проходят те же проверки, что и навык из настроек
     for lang in skills.LANGS:
         for b in skills.BUILTIN[lang]:
@@ -104,7 +107,7 @@ def test_first_list_seeds_once_in_page_language(env, schema_db, request):
 def test_upgrade_adds_only_new_buttons_once_and_keeps_personal_choices(studio):
     # До обновления в обоих языках было три кнопки. Язык страницы может с тех пор измениться.
     state.DB.execute("UPDATE settings SET value = '1' WHERE key = ?", (skills.SEEDED,))
-    state.DB.execute("DELETE FROM skill_defaults WHERE builtin IN (?, ?, ?)", QUICK[3:])
+    state.DB.executemany("DELETE FROM skill_defaults WHERE builtin = ?", [(k,) for k in QUICK[3:]])
     ru, en, edited, empty = [make_user(studio, name) for name in ("russian", "english", "edited", "empty")]
     original = skills.list_for(ru, "ru")
     skills.list_for(en, "en")
@@ -157,12 +160,48 @@ def test_upgrade_repairs_triples_skipped_in_version_two(studio):
     assert skills.get(legacy, buttons[1]["id"])["text"] == "Мой аудит"
     english = [s for s in skills.list_for(edited, "ru") if s["quick"]]
     assert [s["origin"] for s in english] == QUICK[:3][::-1] + QUICK[3:]
-    assert english[-1]["name"] == "Suggest new features"
+    assert english[-1]["name"] == "Update README and agent rules"
     # У неизменённой тройки в версии 2 уже были новые кнопки, пользователь их удалил.
     assert [s["origin"] for s in skills.list_for(removed, "ru") if s["quick"]] == QUICK[:3]
     skills.delete(legacy, buttons[-1]["id"])
     skills.seed_defaults()
     assert [s for s in skills.list_for(legacy, "ru") if s["quick"]] == buttons[:-1]
+
+
+def test_upgrade_from_six_buttons_adds_only_project_docs_once(studio):
+    state.DB.execute("UPDATE settings SET value = '3' WHERE key = ?", (skills.SEEDED,))
+    state.DB.execute("DELETE FROM skill_defaults WHERE builtin = ?", (QUICK[-1],))
+    ru, en, reduced = [make_user(studio, name) for name in ("russian", "english", "reduced")]
+    original = skills.list_for(ru, "ru")
+    items = skills.list_for(en, "en")
+    audit = next(s for s in items if s["origin"] == "audit")
+    skills.replace(en, audit["id"], skills.SkillIn(name="My audit", text="Custom", scope="agents", quick=True))
+    custom = skills.reorder(en, [s["id"] for s in reversed(items)])
+    extra = make_user(studio, "extra")
+    skills.create(extra, skills.SkillIn(name="Моя кнопка", text="Задание", scope="agents", quick=True))
+    extended = skills.list_for(extra, "ru")
+    for s in skills.list_for(reduced, "ru"):
+        if s["origin"] in QUICK[3:]:
+            skills.delete(reduced, s["id"])
+    short = skills.list_for(reduced, "ru")
+    state.DB.execute("DELETE FROM skill_defaults WHERE lang = 'ru' AND builtin = 'suggest-features'")
+
+    skills.seed_defaults()
+    for uid, lang, before in ((ru, "ru", original), (en, "en", custom), (extra, "ru", extended)):
+        after = skills.list_for(uid, "ru")
+        assert after[:-1] == before
+        last = after[-1]
+        expected = next(b for b in skills.BUILTIN[lang] if b.key == QUICK[-1])
+        assert last["origin"] == QUICK[-1] and last["quick"] and last["scope"] == "agents"
+        assert skills.get(uid, last["id"])["text"] == expected.text
+        assert [s["builtin"] for s in skills.defaults(lang)].count(QUICK[-1]) == 1
+        skills.delete(uid, last["id"])
+    assert skills.get(en, audit["id"])["text"] == "Custom"
+    assert skills.list_for(reduced, "ru") == short
+    assert "suggest-features" not in {s["builtin"] for s in skills.defaults("ru")}
+    skills.seed_defaults()
+    assert skills.list_for(ru, "ru") == original and skills.list_for(en, "en") == custom
+    assert [s["origin"] for s in skills.add_defaults(en, "en") if s["quick"]] == QUICK[:-1][::-1] + QUICK[-1:]
 
 
 def test_scope_filter_and_text_only_by_id(studio):
@@ -205,6 +244,10 @@ def test_unseeded_and_empty_quick_actions(studio):
     make_user(studio, "owner"); signin(studio, "owner")
     quick = [s for s in listed(studio, "/api/skills?scope=agents") if s["quick"]]
     assert [s["name"] for s in quick] == [a["title"] for a in code_actions.DEFAULTS]
+    legacy = make_user(studio, "legacy")
+    state.DB.execute("UPDATE users SET code_quick_actions = ? WHERE id = ?",
+                     (json.dumps(code_actions.DEFAULTS[:6]), legacy))
+    assert [s["origin"] for s in skills.list_for(legacy, "ru") if s["quick"]] == QUICK
     empty = make_user(studio, "empty")
     state.DB.execute("UPDATE users SET code_quick_actions = '[]' WHERE id = ?", (empty,))
     signin(studio, "empty")

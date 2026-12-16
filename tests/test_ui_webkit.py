@@ -1039,7 +1039,8 @@ def test_code_phone_projects_fill_the_panel_and_accept_taps(iphone, tmp_path):
     fits(page)
 
 
-@pytest.mark.parametrize("iphone, action", [((320, 740), 3), ((393, 852), 4), ((852, 393), 5)], indirect=["iphone"])
+@pytest.mark.parametrize("iphone, action", [((320, 740), 6), ((360, 760), 3), ((393, 852), 4), ((852, 393), 5)],
+                         indirect=["iphone"])
 def test_new_chat_quick_actions_and_bottom_composer_accept_phone_taps(iphone, action, tmp_path):
     import code_actions
 
@@ -1063,6 +1064,8 @@ def test_new_chat_quick_actions_and_bottom_composer_accept_phone_taps(iphone, ac
     fits(page)
     page.screenshot(path=str(tmp_path / 'quick-actions-phone.png'))
     pw.expect(page.locator('#code-quick-actions h2')).to_be_in_viewport(ratio=1)
+    if page.viewport_size['height'] >= 740:
+        pw.expect(buttons.last).to_be_in_viewport(ratio=1)
     for button in buttons.all():
         button.tap(trial=True)
         assert button.evaluate("b => b.scrollWidth <= b.clientWidth")
