@@ -3797,7 +3797,7 @@ globalThis.StudioEnglish = Object.freeze({
   "Сохранить приоритет": "Save priority",
   "Приоритет агентов сохранён": "Agent priority saved",
   "Приоритет агентов": "Agent priority",
-  "Порядок кнопок нового чата. Для автоматического создания чата выбирается первый доступный агент. Сохраняется для всех ваших устройств.": "Order of new chat buttons. Automatic chat creation uses the first available agent. Saved across all your devices.",
+  "Когда Studio CLI доступен, он первый в списках выбора. Приоритет остальных агентов сохраняется для всех ваших устройств и действует при автоматическом создании чата.": "Studio CLI appears first when available. The priority of the other agents is saved across your devices and used for automatic chat creation.",
   "Помощники": "Agents",
   "Модель, усилие и права для новых чатов на всех ваших устройствах. Начатые чаты сохраняют свой выбор. Показаны текущие настройки подключённого компьютера; в проекте они уточняются при открытии чата.": "Model, effort and permissions for new chats across all your devices. Existing chats keep their choices. Shows the connected computer's current settings, refined when opening a project chat.",
   "{0} (сейчас недоступна)": "{0} (currently unavailable)",

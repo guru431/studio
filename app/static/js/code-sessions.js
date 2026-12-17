@@ -93,7 +93,7 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
   const startersRow = starts ? el('div', { class: 'code-chat-starters', role: 'group', 'aria-label': tr("Новый чат") }) : null;
   if (starts) {
     const offered = { claude, codex, opencode, deepseek, antigravity, pi, studio: !!agent?.studio };
-    const starters = engineOrder(me?.code_defaults).filter((engine) => offered[engine]).map((engine) => {
+    const starters = engineOrder(me?.code_defaults, { studioFirst: true }).filter((engine) => offered[engine]).map((engine) => {
       const id = engine === 'claude' ? 'code-new-chat' : `code-new-${engine}`;
       const label = tr("Новый чат {0}", ENGINE_NAMES[engine]);
       const add = el('button', { type: 'button', id, class: 'code-chat-link code-new-chat', title: label,

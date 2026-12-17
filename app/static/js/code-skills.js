@@ -259,7 +259,7 @@ export function agentSkills(host, { aid, pid, key, agent, engine, text, chipHost
         rows.push(menuItem(tr("Положить набор в проект"), { attrs: { id: 'code-skills-install-item' } }));
         rows.at(-1).addEventListener('click', install);
       }
-      for (const target of verifyWith ? engineOrder(me?.code_defaults) : []) {
+      for (const target of verifyWith ? engineOrder(me?.code_defaults, { studioFirst: true }) : []) {
         if (target === engine || (target !== 'claude' && !agent?.[target])) continue;
         const item = menuItem(tr("Проверить другим помощником: {0}", ENGINE_NAMES[target]),
           { attrs: { 'data-verify': target } });

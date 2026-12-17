@@ -127,7 +127,7 @@ function status(id) {
 }
 
 function enginePriorityBlock(defaults) {
-  const order = engineOrder(defaults);
+  const order = engineOrder(defaults).filter((engine) => engine !== 'studio');
   const rows = el('ol', { id: 'code-engine-order', class: 'code-engine-order' });
   const note = status('code-engine-order-status');
   function paint() {
@@ -165,7 +165,7 @@ function enginePriorityBlock(defaults) {
   });
   paint();
   return el('section', { class: 'block code-engine-priority' }, el('h3', {}, tr("Приоритет агентов")),
-    el('p', { class: 'muted small' }, tr("Порядок кнопок нового чата. Для автоматического создания чата выбирается первый доступный агент. Сохраняется для всех ваших устройств.")), rows, save, note);
+    el('p', { class: 'muted small' }, tr("Когда Studio CLI доступен, он первый в списках выбора. Приоритет остальных агентов сохраняется для всех ваших устройств и действует при автоматическом создании чата.")), rows, save, note);
 }
 
 function codeDefaultsBlock(agents = () => api('GET', '/api/agents')) {

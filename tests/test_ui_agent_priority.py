@@ -1,24 +1,35 @@
 """Приоритет помощников, компактное создание сессий и переключатель поиска."""
 import pytest
 
+import studio_cli
 from fake_bridge import pid
 from test_codex import CATALOG as CODEX
 from test_ui_opencode import CATALOG as OPENCODE
 from test_deepseek import CATALOG as DEEPSEEK
-from test_ui_browser import (CODE_CHAT_A, CODE_CHAT_B, DONE_TEXT, READY, TURN_DONE, browser, code_free_machine, code_online,
-                             code_requests, code_send, code_session, go, live, live_sql, problems, set_value, signin)
+from test_ui_browser import (CODE_CHAT_A, CODE_CHAT_B, DONE_TEXT, GATEWAY_URL, READY, TURN_DONE, browser, code_free_machine,
+                             code_online, code_requests, code_send, code_session, go, live, live_sql, problems, set_value,
+                             signin)
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
 
 
 @pytest.mark.parametrize('width', [320, 1280])
-def test_priority_saved_in_settings_orders_starters_and_selects_git_agent(browser, live, width, tmp_path):
-    login = f'agent-priority-{width}'
+@pytest.mark.parametrize('studio_available', [False, True])
+def test_priority_saved_in_settings_orders_starters_and_selects_git_agent(browser, live, width, tmp_path, studio_available):
+    login = f'agent-priority-{width}-{int(studio_available)}'
     live.add_user(login)
     machine = code_free_machine()
     machine.codex, machine.opencode, machine.deepseek = CODEX, OPENCODE, DEEPSEEK
+    machine.studio_install = 'ready'
+    settings = studio_cli.Config(api_url=GATEWAY_URL).model_dump_json(exclude={'enabled'})
+    live_sql(live, "INSERT OR REPLACE INTO studio_cli VALUES(1,1,"
+             " (SELECT id FROM access_groups WHERE system_key='studio_cli'),?,NULL)", (settings,))
+    if studio_available:
+        live_sql(live, "INSERT INTO access_group_members SELECT g.id, u.id FROM access_groups g, users u"
+                 " WHERE g.system_key='studio_cli' AND u.login=?", (login,))
     machine.script = [{'k': 'text', 'text': DONE_TEXT}, {'k': 'done', 'status': 'done'}]
     aid, server = code_online(live, login, machine)
+    drawer_closed = [('wait', "document.querySelector('.code-panel').getBoundingClientRect().right <= 0")] if width == 320 else []
     try:
         result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), *go('settings/code'),
             ('wait', "document.querySelector('#code-engine-order-save')"),
@@ -33,12 +44,17 @@ def test_priority_saved_in_settings_orders_starters_and_selects_git_agent(browse
             ('wait', "document.querySelector('#code-engine-order li')?.dataset.engine === 'codex'"),
             *go('code'), ('wait', "document.querySelector('#code-projects li[data-pid]')"),
             *go(f"code/{aid}/{pid('alpha')}"), ('wait', "document.querySelector('#code-new-opencode')"),
+            *drawer_closed,
             ('eval', 'order', "[...document.querySelectorAll('.code-new-chat')].map(b => b.id)"),
             ('eval', 'geometry', """(() => {
               const row = document.querySelector('.code-chat-starters'), r = row.getBoundingClientRect();
-              const buttons = [...row.children].map(b => b.getBoundingClientRect());
-              return buttons.every(b => Math.abs(b.top-buttons[0].top)<1 && b.left>=r.left && b.right<=r.right+1)
-                && row.scrollWidth<=row.clientWidth && document.documentElement.scrollWidth<=innerWidth;
+              const buttons = [...row.children];
+              return buttons.every((button, i) => {
+                const b = button.getBoundingClientRect(), previous = buttons[i-1]?.getBoundingClientRect();
+                const hit = document.elementFromPoint(b.left+b.width/2, b.top+b.height/2);
+                return b.left>=r.left && b.right<=r.right+1 && button.contains(hit)
+                  && (!previous || b.left>=previous.right-1 || (buttons.length>4 && b.top>=previous.bottom-1));
+              }) && row.scrollWidth<=row.clientWidth && document.documentElement.scrollWidth<=innerWidth;
             })()"""), ('screenshot', str(tmp_path / f'new-sessions-{width}.png')),
             ('wait', "document.querySelector('#code-repo-status')?.textContent"), ('click', '#code-repo-status'),
             ('wait', "document.querySelector('#code-git-commit') && !document.querySelector('#code-git-commit').disabled"),
@@ -48,12 +64,16 @@ def test_priority_saved_in_settings_orders_starters_and_selects_git_agent(browse
     finally:
         server.stop()
     assert not result.get('failed'), result
-    assert result['values']['order'] == ['code-new-codex', 'code-new-chat', 'code-new-opencode', 'code-new-deepseek']
+    expected_order = ['code-new-codex', 'code-new-chat', 'code-new-opencode', 'code-new-deepseek']
+    if studio_available:
+        expected_order.insert(0, 'code-new-studio')
+    assert result['values']['order'] == expected_order
     assert result['values']['forms'] == [f'code-defaults-{e}-model' for e in
                                          ('codex', 'claude', 'opencode', 'deepseek', 'antigravity', 'pi')]
     assert result['values']['native'] == 'DeepSeek Chat'
     assert result['values']['priorities'] == ['claude', 'codex', 'opencode', 'deepseek', 'antigravity', 'pi']
-    assert result['values']['geometry'] and result['values']['engine'] == 'codex'
+    assert result['values']['geometry'], result
+    assert result['values']['engine'] == 'codex', result
     [turn] = code_requests(machine, 'turn')
     assert turn['engine'] == 'codex' and turn['project'] == pid('alpha')
     assert not problems(result), problems(result)
