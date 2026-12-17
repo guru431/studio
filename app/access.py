@@ -1,4 +1,4 @@
-"""Группы доступа к общему (шаг схемы 56): общие API моделей, общие MCP и отдельные инструменты MCP.
+"""Группы доступа к общим API моделей, MCP и отдельным инструментам MCP (шаг схемы 56) и к Studio CLI.
 
 - Правило — на общее подключение (`kind = 'connection'`) или сервер MCP (`kind = 'mcp'`, `tool = ''`), либо на
   инструмент MCP (`tool` — имя). Нет правила — «все пользователи»; правило с группами — их участникам; правило без
@@ -130,7 +130,7 @@ def _taken(name: str, gid: int | None = None) -> str:
 
 
 def _group(gid: int):
-    row = state.DB.execute("SELECT id, name FROM access_groups WHERE id = ?", (gid,)).fetchone()
+    row = state.DB.execute("SELECT name, system_key FROM access_groups WHERE id = ?", (gid,)).fetchone()
     if row is None:
         raise _bad("gone", "такой группы нет", 404)
     return row
@@ -142,8 +142,14 @@ def _members(gid: int) -> list[int]:
 
 
 def groups() -> list[dict]:
-    return [{"id": r["id"], "name": r["name"], "members": _members(r["id"])}
-            for r in state.DB.execute("SELECT id, name FROM access_groups ORDER BY name COLLATE NOCASE, id").fetchall()]
+    groups = []
+    rows = state.DB.execute("SELECT id, name, system_key FROM access_groups ORDER BY name COLLATE NOCASE, id").fetchall()
+    for row in rows:
+        group = {"id": row["id"], "name": row["name"], "members": _members(row["id"])}
+        if row["system_key"] is not None:
+            group["fixed"] = True
+        groups.append(group)
+    return groups
 
 
 def user_groups(uid: int) -> list[int]:
@@ -169,7 +175,8 @@ def create_group(name: str) -> dict:
 def rename_group(gid: int, name: str) -> dict:
     clean = _group_name(name)
     with sections.transaction():
-        _group(gid)
+        if _group(gid)["system_key"] is not None:
+            raise _bad("group", "Название встроенной группы изменить нельзя", 409)
         key = _taken(clean, gid)
         state.DB.execute("UPDATE access_groups SET name = ?, name_key = ? WHERE id = ?", (clean, key, gid))
     log.info("группа доступа %d переименована", gid)
@@ -179,7 +186,8 @@ def rename_group(gid: int, name: str) -> dict:
 def delete_group(gid: int) -> None:
     """Правила с этой группой остаются — без неё; правило без групп — только администраторам."""
     with sections.transaction():
-        _group(gid)
+        if _group(gid)["system_key"] is not None:
+            raise _bad("group", "Встроенную группу удалить нельзя", 409)
         if state.DB.execute(
                 "SELECT 1 FROM kb_rules r WHERE r.group_id = ? AND NOT EXISTS"
                 " (SELECT 1 FROM kb_rules other WHERE other.kb_id = r.kb_id AND other.group_id <> ?) LIMIT 1",

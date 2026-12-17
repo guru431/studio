@@ -687,7 +687,6 @@ function studioCliBlock() {
   const status = el('p', { class: 'status', role: 'status' });
   const inputs = {}, aliases = {};
   const enabled = el('input', { type: 'checkbox', id: 'studio-cli-enabled' });
-  const group = el('select', { class: 'input', id: 'studio-cli-group' });
   const key = el('input', { class: 'input', id: 'studio-cli-key', type: 'password', autocomplete: 'new-password',
     maxlength: 512 });
   const input = (name, title, type = 'number') => {
@@ -707,11 +706,10 @@ function studioCliBlock() {
       placeholder: tr('Основная модель') });
     return field(title, aliases[name], name);
   };
-  let groups = null, config = null;
   const save = button(tr('Сохранить'), { id: 'studio-cli-save', class: 'btn btn-accent', disabled: true }, async () => {
     save.disabled = true;
     status.textContent = '';
-    const data = { enabled: enabled.checked, group_id: Number(group.value) || null, api_key: key.value.trim(), aliases: {} };
+    const data = { enabled: enabled.checked, api_key: key.value.trim(), aliases: {} };
     for (const [k, node] of Object.entries(inputs)) {
       data[k] = node.type === 'checkbox' ? node.checked : node.type === 'number' ? node.valueAsNumber : node.value.trim();
     }
@@ -726,9 +724,9 @@ function studioCliBlock() {
   const block = el('section', { class: 'block', id: 'admin-studio-cli' },
     el('div', { class: 'block-head' }, el('h2', {}, 'Studio CLI'),
       el('label', { class: 'check' }, enabled, tr('Включить Studio CLI'))),
-    el('p', { class: 'muted small' }, tr('Доступ есть у администраторов и выбранной группы. Каждый владелец сам устанавливает агент и Python через мост.')),
+    el('p', { class: 'muted small' }, tr('Доступ есть у администраторов и участников встроенной группы Studio CLI. Управляйте её составом в разделе «Группы».')),
     el('div', { class: 'studio-cli-fields' },
-      field(tr('Группа доступа'), group, 'group_id'), input('api_url', tr('Адрес API (Anthropic Messages)'), 'url'),
+      input('api_url', tr('Адрес API (Anthropic Messages)'), 'url'),
       field(tr('Ключ API'), key, 'api_key'), input('model', tr('Основная модель'), 'text')),
     el('p', { class: 'muted small' }, tr('Укажите адрес из разрешённого списка без /v1/messages. Ключ остаётся на сервере.')),
     el('div', { class: 'studio-cli-fields' },
@@ -744,15 +742,7 @@ function studioCliBlock() {
       flag('disable_cost_warnings', tr('Скрыть предупреждения о стоимости'))),
     el('p', { class: 'muted small' }, tr('Установленный агент проверяет модель раз в 15 минут. Для ответа на проверку выделен один токен.')),
     el('div', { class: 'row' }, save, status));
-  function fillGroups(value) {
-    group.replaceChildren(el('option', { value: '' }, tr('Только администраторы')),
-      ...(groups || []).map(g => el('option', { value: g.id }, g.name)));
-    group.value = String(value || '');
-    if (group.selectedIndex < 0) group.selectedIndex = 0;
-    save.disabled = !config || !groups;
-  }
   function paint(data) {
-    config = data;
     enabled.checked = data.enabled;
     key.value = '';
     key.placeholder = data.token_set ? tr('Ключ сохранён') : '';
@@ -761,14 +751,12 @@ function studioCliBlock() {
       else node.value = data[k];
     }
     for (const [k, node] of Object.entries(aliases)) node.value = data.aliases[k] || '';
-    fillGroups(data.group_id);
   }
-  return { el: block, groups(items) {
-    const selected = groups ? group.value : config?.group_id;
-    groups = items;
-    fillGroups(selected);
-  }, async load() {
-    try { paint(await api('GET', path)); }
+  return { el: block, async load() {
+    try {
+      paint(await api('GET', path));
+      save.disabled = false;
+    }
     catch (error) { status.textContent = words(error); }
   } };
 }
@@ -1065,16 +1053,15 @@ function storageBlock() {
   };
 }
 
-/* «Группы» (access.py): группы учёток для доступа к общим API моделей, MCP и инструментам MCP. Правила задаёт
+/* «Группы» (access.py): доступ к Studio CLI, общим API моделей, MCP и инструментам MCP. Правила общего задаёт
  * «Доступ» у общего подключения; удаление группы правило не открывает — без групп оно только администраторам. */
-function groupsBlock(host, reloadUsers, updateGroups) {
+function groupsBlock(host, reloadUsers) {
   const list = el('ul', { class: 'group-list', id: 'group-list' });
   const note = el('p', { class: 'status error', id: 'groups-status', 'aria-live': 'polite' });
 
   async function reload() {
     try {
       const { items } = await api('GET', '/api/admin/groups');
-      updateGroups(items);
       note.textContent = '';
       list.replaceChildren(...(items.length ? items.map(row) : [el('li', { class: 'muted' }, tr("Групп пока нет"))]));
     } catch (err) {
@@ -1158,13 +1145,16 @@ function groupsBlock(host, reloadUsers, updateGroups) {
   }
 
   function row(group) {
+    const actions = [button(tr("Участники"), { class: 'btn btn-sm group-members' }, () => members(group))];
+    if (!group.fixed) {
+      actions.push(button(tr("Переименовать"), { class: 'btn btn-sm group-rename' }, () => edit(group)),
+        button(tr("Удалить"), { class: 'btn btn-sm btn-danger group-delete' }, () => remove(group)));
+    }
     return el('li', { 'data-group-id': String(group.id) },
       el('span', { class: 'group-main' }, el('b', { class: 'group-name' }, group.name),
+        group.fixed ? el('span', { class: 'muted small' }, tr("Разрешает доступ к Studio CLI")) : null,
         el('span', { class: 'muted small group-count' }, tr("Участников: {0}", group.members.length))),
-      el('div', { class: 'acts' },
-        button(tr("Участники"), { class: 'btn btn-sm group-members' }, () => members(group)),
-        button(tr("Переименовать"), { class: 'btn btn-sm group-rename' }, () => edit(group)),
-        button(tr("Удалить"), { class: 'btn btn-sm btn-danger group-delete' }, () => remove(group))));
+      el('div', { class: 'acts' }, ...actions));
   }
 
   return {
@@ -1285,7 +1275,7 @@ export function mount(view, ctx) {
   const status = serviceStatusBlock();
   const chatSettings = chatSettingsBlock();
   const studio = studioCliBlock();
-  const groups = groupsBlock(root, users.reload, studio.groups);
+  const groups = groupsBlock(root, users.reload);
   const areas = [
     ['accounts', tr("Пользователи и доступ"), users.el, invitations.el, groups.el, !me.ldap ? ldapSettings(users.reload) : null],
     ['connections', tr("Модели и подключения"), sharedModelsBlock(root), chatMcpBlock({ admin: true }), allow.el, cleaner.el, mediaProxy.el, studio.el],

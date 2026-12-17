@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 import cleaner_route
 import clock
+import db
 import forms
 import sections
 import security
@@ -26,7 +27,6 @@ FORBIDDEN = {"code": "studio_cli", "message": "Нет доступа к Studio C
 class Config(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     enabled: bool = False
-    group_id: int | None = Field(None, gt=0, lt=2**63)
     api_url: str = Field("", max_length=2048)
     api_key: str = Field("", max_length=512, pattern=r"^[!-~]*$", exclude=True, repr=False)
     model: str = "qwen-flash-next"
@@ -51,10 +51,10 @@ class Config(BaseModel):
 
 
 def settings():
-    row = state.DB.execute("SELECT * FROM studio_cli").fetchone()
+    row = state.DB.execute("SELECT enabled, settings, token_enc FROM studio_cli").fetchone()
     if row is None:
         return {**Config().model_dump(), "token_set": False}
-    return {**json.loads(row["settings"]), "enabled": bool(row["enabled"]), "group_id": row["group_id"],
+    return {**json.loads(row["settings"]), "enabled": bool(row["enabled"]),
             "token_set": bool(row["token_enc"])}
 
 
@@ -78,8 +78,6 @@ async def save(request: Request):
         _bad("Укажите адрес шлюза без пути, логина и параметров")
     if config.enabled and not gateway(url):
         _bad("Проверьте адрес шлюза, список разрешённых адресов и правила Cleaner")
-    if config.group_id and not state.DB.execute("SELECT 1 FROM access_groups WHERE id=?", (config.group_id,)).fetchone():
-        _bad("Такой группы нет")
     if (config.effort not in EFFORTS or not MODEL.fullmatch(config.model)
             or set(config.aliases) - (MODELS.keys() - {"model"})
             or any(v and not MODEL.fullmatch(v) for v in config.aliases.values())):
@@ -92,8 +90,10 @@ async def save(request: Request):
     if config.enabled and not encrypted:
         _bad("Введите ключ при первом включении или смене адреса шлюза")
     with sections.transaction():
-        state.DB.execute("INSERT OR REPLACE INTO studio_cli VALUES(1,?,?,?,?)",
-                         (config.enabled, config.group_id, config.model_dump_json(exclude={"enabled", "group_id"}), encrypted))
+        # Прежняя версия Studio при откате читает group_id. Новый код определяет группу по system_key.
+        state.DB.execute("INSERT OR REPLACE INTO studio_cli(id, enabled, group_id, settings, token_enc)"
+                         " VALUES(1, ?, (SELECT id FROM access_groups WHERE system_key=?), ?, ?)",
+                         (config.enabled, db.STUDIO_CLI_GROUP_KEY, config.model_dump_json(exclude={"enabled"}), encrypted))
         if not config.enabled or not same:
             state.DB.execute("DELETE FROM studio_cli_turns")
     return settings()
@@ -102,8 +102,8 @@ async def save(request: Request):
 def allowed(uid):
     return state.DB.execute(
         "SELECT 1 FROM users u JOIN studio_cli c ON c.enabled=1 WHERE u.id=? AND NOT u.disabled"
-        " AND (u.is_admin OR EXISTS (SELECT 1 FROM access_group_members m WHERE m.user_id=u.id AND m.group_id=c.group_id))",
-        (uid,)).fetchone() is not None
+        " AND (u.is_admin OR EXISTS (SELECT 1 FROM access_groups g JOIN access_group_members m ON m.group_id=g.id"
+        " WHERE g.system_key=? AND m.user_id=u.id))", (uid, db.STUDIO_CLI_GROUP_KEY)).fetchone() is not None
 
 
 def require(uid):

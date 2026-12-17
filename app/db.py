@@ -7,8 +7,9 @@ from pathlib import Path
 
 from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 
-VERSION = 112
+VERSION = 113
 YANDEX_DISK_GROUP = "Яндекс диск"
+STUDIO_CLI_GROUP_KEY = "studio_cli"
 DEFAULT_THEME = "dark"
 MEDIA_44 = "ALTER TABLE videos ADD COLUMN model TEXT NOT NULL DEFAULT 'wan';"
 
@@ -1522,6 +1523,26 @@ CREATE TABLE studio_cli_turns(
 """
 SCHEMA += STUDIO_CLI_112
 
+# Чужая одноимённая группа не выдаёт доступ. Встроенная получает участников только из прежней настройки CLI.
+STUDIO_CLI_GROUP_113 = f"""
+ALTER TABLE access_groups ADD COLUMN system_key TEXT;
+CREATE UNIQUE INDEX access_groups_system_key ON access_groups(system_key) WHERE system_key IS NOT NULL;
+WITH RECURSIVE names(number, name) AS (
+    VALUES (2, 'Studio CLI')
+    UNION ALL
+    SELECT number + 1, 'Studio CLI (' || number || ')' FROM names
+    WHERE EXISTS (SELECT 1 FROM access_groups WHERE name_key = lower(names.name))
+)
+INSERT INTO access_groups(name, name_key, created, system_key)
+    SELECT name, lower(name), unixepoch(), '{STUDIO_CLI_GROUP_KEY}' FROM names
+    WHERE NOT EXISTS (SELECT 1 FROM access_groups WHERE name_key = lower(names.name));
+INSERT INTO access_group_members(group_id, user_id)
+    SELECT g.id, m.user_id FROM studio_cli c JOIN access_group_members m ON m.group_id = c.group_id
+    JOIN access_groups g ON g.system_key = '{STUDIO_CLI_GROUP_KEY}';
+UPDATE studio_cli SET group_id = (SELECT id FROM access_groups WHERE system_key = '{STUDIO_CLI_GROUP_KEY}');
+"""
+SCHEMA += STUDIO_CLI_GROUP_113
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1713,6 +1734,7 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     110: PROJECT_TRASH_110,
     111: INDEX_FAILURES_111,
     112: STUDIO_CLI_112,
+    113: STUDIO_CLI_GROUP_113,
 }
 
 

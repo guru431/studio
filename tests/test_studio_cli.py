@@ -2,15 +2,18 @@
 import asyncio
 import base64
 import json
+from contextlib import closing
 
 import httpx
 
 import access
 import bridge
+import db
 import state
 import studio_cli
 from conftest import make_user, signin
 from fake_bridge import connect, enroll, pid, settle
+from historical_schema import install_schema
 from test_code import machine
 
 ADMIN = "/api/admin/studio-cli"
@@ -18,27 +21,56 @@ CONFIG = {"enabled": True, "api_url": "http://192.0.2.50:4000", "api_key": "test
           "model": "qwen-flash-next", "aliases": {"small": "small-test"}}
 
 
+def test_migration_copies_only_members_of_the_selected_group(env, monkeypatch):
+    with closing(db.connect(env.db_path)) as conn:
+        install_schema(conn, 112)
+        conn.executemany("INSERT INTO users(id, login, name, pw_hash, created) VALUES (?, ?, ?, 'hash', 0)",
+                         [(1, "member", "Member"), (2, "unrelated", "Unrelated")])
+        monkeypatch.setattr(state, "DB", conn)
+        selected = access.create_group("Existing access")["id"]
+        unrelated = access.create_group("Studio CLI")["id"]
+        conn.executemany("INSERT INTO access_group_members(group_id, user_id) VALUES (?, ?)",
+                         [(selected, 1), (unrelated, 2)])
+        settings = json.dumps({"api_url": CONFIG["api_url"]})
+        conn.execute("INSERT INTO studio_cli VALUES (1, 1, ?, ?, ?)", (selected, settings, b"encrypted-key"))
+
+        db.migrate(conn)
+        group = next(group for group in access.groups() if group.get("fixed"))
+        gid = group["id"]
+        assert gid not in (selected, unrelated) and group["name"] == "Studio CLI (2)" and group["members"] == [1]
+        assert studio_cli.allowed(1) and not studio_cli.allowed(2)
+        assert access.user_groups(1) == [selected, gid] and access.user_groups(2) == [unrelated]
+        assert conn.execute("SELECT enabled, settings, token_enc FROM studio_cli").fetchone()[:] == (1, settings, b"encrypted-key")
+        assert conn.execute("SELECT group_id FROM studio_cli").fetchone()[0] == gid  # прежний сервер
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
 def configure(s):
     make_user(s, "admin", is_admin=True)
     uid = make_user(s, "owner")
     signin(s, "admin")
-    group = access.create_group("CLI")["id"]
+    group = next(item for item in s.c.get("/api/admin/groups").json()["items"] if item["name"] == "Studio CLI")
+    assert group["fixed"] and group["members"] == []
     state.DB.execute("UPDATE settings SET value=? WHERE key='allowlist'", (json.dumps(["192.0.2.50:4000"]),))
-    result = s.c.put(ADMIN, json={**CONFIG, "group_id": group})
+    result = s.c.put(ADMIN, json=CONFIG)
     assert result.status_code == 200, result.text
-    return uid, group
+    return uid, group["id"]
 
 
 def test_admin_settings_are_structured_and_key_is_bound_to_gateway(studio):
     _, group = configure(studio)
     c = studio.c
     saved = c.get(ADMIN).json()
-    assert saved.pop("token_set") and "api_key" not in saved and saved["group_id"] == group
+    assert saved.pop("token_set") and "api_key" not in saved and "group_id" not in saved
     assert CONFIG["api_key"] not in str(tuple(state.DB.execute("SELECT * FROM studio_cli").fetchone()))
     assert c.put(ADMIN, json={**saved, "context": 1}).status_code == 422
     assert c.put(ADMIN, json={**saved, "hooks": {"start": "unused"}}).status_code == 422
-    assert c.put(ADMIN, json={**saved, "group_id": 12345}).status_code == 422
+    assert c.put(ADMIN, json={**saved, "group_id": group}).status_code == 422
     assert c.put(ADMIN, json={**saved, "effort": "low", "timeout_ms": 4000}).json()["token_set"]
+    admin = state.DB.execute("SELECT id FROM users WHERE login='admin'").fetchone()[0]
+    assert access.user_groups(admin) == [] and studio_cli.allowed(admin)
+    path = f"/api/admin/groups/{group}"
+    assert c.patch(path, json={"name": "New name"}).status_code == c.delete(path).status_code == 409
     state.DB.execute("UPDATE settings SET value=? WHERE key='allowlist'", (json.dumps(["192.0.2.51:4000"]),))
     assert c.put(ADMIN, json={**saved, "api_url": "http://192.0.2.51:4000"}).status_code == 422
     signin(studio, "owner")
@@ -60,7 +92,13 @@ def test_install_and_chat_require_group_in_addition_to_open_computer(studio):
     assert link.sent[0]["studio_info"] is None
     assert "studio_install" not in c.get("/api/agents").json()["items"][0]
     assert c.post(install).status_code == c.post(chats + "?engine=studio").status_code == 403
-    access.set_members(group, [uid])
+    other_group = access.create_group("Other group")["id"]
+    access.set_members(other_group, [uid])
+    assert c.post(install).status_code == 403
+    path = f"/api/admin/groups/{group}/members"
+    signin(studio, "admin")
+    assert c.put(path, json={"user_ids": [uid]}).json()["members"] == [uid]
+    signin(studio, "owner")
     assert c.get("/api/agents").json()["items"][0]["studio_install"] == "available"
     assert c.post(chats + "?engine=studio").status_code == 409
     assert c.post(install).status_code != 200
@@ -85,7 +123,9 @@ def test_install_and_chat_require_group_in_addition_to_open_computer(studio):
     assert "OK" in c.post(url + "/turn", json={"text": "test"}).text
     assert not state.DB.execute("SELECT * FROM studio_cli_turns").fetchall()
     assert chat in c.get(chats).text
-    access.delete_group(group)
+    signin(studio, "admin")
+    assert c.put(path, json={"user_ids": []}).json()["members"] == []
+    signin(studio, "owner")
     assert c.post(url + "/state", json={}).status_code == c.get(url).status_code == 403
     assert chat not in c.get(chats).text
     assert "studio" not in c.get("/api/agents").json()["items"][0]

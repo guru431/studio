@@ -5,24 +5,48 @@ import httpx
 import pytest
 
 from browser import run_playwright
-from test_ui_browser import GATEWAY_URL, NO_OVERFLOW, READY, browser, code_online, go, live, problems, set_value, signin
+from live_app import start_live_app
+from test_ui_access_groups import ADMIN_LOADED, row
+from test_ui_browser import GATEWAY_URL, NO_OVERFLOW, READY, browser, code_online, go, problems, set_value, signin
 from test_ui_computer_info import computer
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
 
 
-def test_studio_cli_admin_and_chat_without_personal_claude(browser, live):
-    login = "cli-admin"
+@pytest.fixture
+def live(tmp_path):
+    app = start_live_app(tmp_path)
+    try:
+        yield app
+    finally:
+        app.stop()
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_studio_cli_admin_and_chat_without_personal_claude(browser, live, width):
+    login, member = f"cli-admin-{width}", f"cli-member-{width}"
     live.add_user(login, is_admin=True)
+    live.add_user(member)
     machine = computer()
     machine.studio_install = "ready"
     machine.claude_installed = False
     machine.chat_state = True
     machine.models = []
     aid, server = code_online(live, login, machine)
+    group = row("#group-list li", "Studio CLI")
+    member_box = f'#group-members-dialog input[data-login="{member}"]'
     try:
         steps = [*signin(login), ("wait", READY), *go("admin"),
+                 ("wait", f"{ADMIN_LOADED} && {group}"),
+                 ("eval", "fixed", f"!{group}.querySelector('.group-rename, .group-delete')"),
+                 ("click", "#group-list li:not(:has(.group-rename)) .group-members"),
+                 ("wait", f"document.querySelector({member_box!r})"),
+                 ("click", member_box),
+                 ("eval", "groupsFit", "document.querySelector('#group-members-dialog').scrollWidth <= innerWidth"),
+                 ("click", "#group-members-save"),
+                 ("wait", f"{group}.querySelector('.group-count').textContent.endsWith(': 1')"),
                  ("wait", "document.querySelector('#studio-cli-save')?.disabled === false"),
+                 ("eval", "noGroupField", "!document.querySelector('#studio-cli-group')"),
                  ("click", "#studio-cli-enabled"), set_value("#studio-cli-api_url", GATEWAY_URL),
                  set_value("#studio-cli-key", "test-key-not-a-secret"), set_value("#studio-cli-model", "demo-model"),
                  ("click", "#studio-cli-save"),
@@ -37,11 +61,11 @@ def test_studio_cli_admin_and_chat_without_personal_claude(browser, live):
                  ("wait", "document.querySelector('#code-model')?.title === 'demo-model'"),
                  ("eval", "locked", "document.querySelector('#code-model').disabled"),
                  ("eval", "fits", NO_OVERFLOW)]
-        result = browser.drive(live.url + "/", steps, width=320, mobile=True)
+        result = browser.drive(live.url + "/", steps, width=width, mobile=width == 320)
     finally:
         server.stop()
     assert not result.get("failed"), result
-    assert all(result["values"][k] for k in ("secret", "admin", "single", "locked", "fits"))
+    assert all(result["values"][k] for k in ("fixed", "groupsFit", "noGroupField", "secret", "admin", "single", "locked", "fits"))
     assert not problems(result)
     assert any(item.get("engine") == "studio" and item["op"] == "state" for item in machine.requests)
 
