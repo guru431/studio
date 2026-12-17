@@ -18,6 +18,7 @@
   --line: light-dark(#e3dfd6, #3b3833); --field-border: light-dark(#7f786c, #858079);
   /* --accent, --accent-soft и --primary (главное действие) — от акцента учётки, ниже у [data-accent] */
   --on-accent: light-dark(#ffffff, #111111); --focus: var(--accent); --on-primary: light-dark(#ffffff, #111111);
+  --studio-cli-action: light-dark(#166a55, #62d8b8);
   --danger: light-dark(#b42318, #f87171); --on-danger: light-dark(#ffffff, #111111);
   /* состояния: работает — success, ждёт — warn, не прочитано — accent; caution — «оранжевый» уровень (графика, 3:1) */
   --success: light-dark(#237348, #3ecf8e); --warn: light-dark(#785200, #d7ba7d); --caution: light-dark(#b45309, #f28c38);
@@ -2582,11 +2583,15 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-search-switch::after { content: ''; display: block; width: 8px; height: 8px; border-radius: 50%; background: var(--surface-1); }
 .code-search-scope[aria-checked=true] .code-search-switch { background: var(--accent); }
 .code-search-scope[aria-checked=true] .code-search-switch::after { transform: translateX(10px); }
-.code-chat-starters { display: flex; gap: var(--space-3); margin-bottom: var(--space-6); }
-.code-chat-starters .code-new-chat { flex: 1; justify-content: center; width: 0; padding: var(--space-5) var(--space-2);
-  font-size: var(--fs-sm); white-space: nowrap; }
-.code-chat-starters:has(> :nth-child(5)) { flex-wrap: wrap; }
-.code-chat-starters:has(> :nth-child(5)) .code-new-chat { flex-basis: 28%; }
+.code-chat-starters { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-bottom: var(--space-6); container-type: inline-size; }
+.code-chat-starters .code-new-chat { flex: 1; justify-content: center; padding: var(--space-5) var(--space-1);
+  font-size: var(--fs-sm); text-align: center; overflow-wrap: anywhere; }
+.code-chat-starters:has(> :nth-child(5)) .code-new-chat { flex-basis: calc((100% - 2 * var(--space-3)) / 3); }
+.code-chat-starters:has(> :nth-child(7)) .code-new-chat { flex-basis: calc((100% - 3 * var(--space-3)) / 4); }
+@container (max-width: 340px) {
+  .code-chat-starters .code-new-chat { font-size: var(--ctl-font-tight); }
+}
+#code-new-studio { --primary: var(--studio-cli-action); }
 .code-engine-order { display: grid; gap: var(--space-4); padding: 0; list-style: none; }
 .code-engine-order li { display: flex; align-items: center; gap: var(--space-4); }
 .code-engine-name { flex: 1; min-width: 0; }

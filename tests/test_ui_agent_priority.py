@@ -20,6 +20,8 @@ def test_priority_saved_in_settings_orders_starters_and_selects_git_agent(browse
     live.add_user(login)
     machine = code_free_machine()
     machine.codex, machine.opencode, machine.deepseek = CODEX, OPENCODE, DEEPSEEK
+    machine.antigravity = machine.pi = {"version": "1.0.0", "models": [{"id": "test", "label": "Test model"}],
+                                      "efforts": ["high"]}
     machine.studio_install = 'ready'
     settings = studio_cli.Config(api_url=GATEWAY_URL).model_dump_json(exclude={'enabled'})
     live_sql(live, "INSERT OR REPLACE INTO studio_cli VALUES(1,1,"
@@ -38,6 +40,8 @@ def test_priority_saved_in_settings_orders_starters_and_selects_git_agent(browse
             ('eval', 'native', "document.querySelector('#code-defaults-deepseek-model').options[0].textContent"),
             ('eval', 'priorities', "[...document.querySelectorAll('#code-engine-order li')].map(li => li.dataset.engine)"),
             ('click', "#code-engine-order [data-engine=codex] .code-engine-up"),
+            ('click', "#code-engine-order [data-engine=antigravity] .code-engine-up"),
+            ('click', "#code-engine-order [data-engine=antigravity] .code-engine-up"),
             ('click', '#code-engine-order-save'),
             ('wait', "document.querySelector('#code-engine-order-status').textContent.includes('сохранён')"),
             ('eval', 'reload', 'location.reload()'), ('wait', READY),
@@ -48,13 +52,29 @@ def test_priority_saved_in_settings_orders_starters_and_selects_git_agent(browse
             ('eval', 'order', "[...document.querySelectorAll('.code-new-chat')].map(b => b.id)"),
             ('eval', 'geometry', """(() => {
               const row = document.querySelector('.code-chat-starters'), r = row.getBoundingClientRect();
-              const buttons = [...row.children];
-              return buttons.every((button, i) => {
-                const b = button.getBoundingClientRect(), previous = buttons[i-1]?.getBoundingClientRect();
+              return [...row.children].every(button => {
+                const b = button.getBoundingClientRect();
                 const hit = document.elementFromPoint(b.left+b.width/2, b.top+b.height/2);
-                return b.left>=r.left && b.right<=r.right+1 && button.contains(hit)
-                  && (!previous || b.left>=previous.right-1 || (buttons.length>4 && b.top>=previous.bottom-1));
+                const label = document.createRange();
+                label.selectNodeContents(button);
+                const text = label.getBoundingClientRect();
+                return b.left>=r.left && b.right<=r.right+1 && button.contains(hit) && label.getClientRects().length===1
+                  && text.left>=b.left && text.right<=b.right && text.top>=b.top && text.bottom<=b.bottom;
               }) && row.scrollWidth<=row.clientWidth && document.documentElement.scrollWidth<=innerWidth;
+            })()"""),
+            ('eval', 'rows', """(() => {
+              const rows = new Map();
+              for (const button of document.querySelectorAll('.code-chat-starters button')) {
+                const top = button.getBoundingClientRect().top;
+                rows.set(top, (rows.get(top) || 0) + 1);
+              }
+              return [...rows.values()];
+            })()"""),
+            ('eval', 'studioColor', """(() => {
+              const studio = document.querySelector('#code-new-studio');
+              if (!studio) return null;
+              const other = document.querySelector('#code-new-codex');
+              return getComputedStyle(studio).backgroundColor !== getComputedStyle(other).backgroundColor;
             })()"""), ('screenshot', str(tmp_path / f'new-sessions-{width}.png')),
             ('wait', "document.querySelector('#code-repo-status')?.textContent"), ('click', '#code-repo-status'),
             ('wait', "document.querySelector('#code-git-commit') && !document.querySelector('#code-git-commit').disabled"),
@@ -64,7 +84,8 @@ def test_priority_saved_in_settings_orders_starters_and_selects_git_agent(browse
     finally:
         server.stop()
     assert not result.get('failed'), result
-    expected_order = ['code-new-codex', 'code-new-chat', 'code-new-opencode', 'code-new-deepseek']
+    expected_order = ['code-new-codex', 'code-new-chat', 'code-new-antigravity', 'code-new-opencode', 'code-new-deepseek',
+                      'code-new-pi']
     if studio_available:
         expected_order.insert(0, 'code-new-studio')
     assert result['values']['order'] == expected_order
@@ -72,6 +93,8 @@ def test_priority_saved_in_settings_orders_starters_and_selects_git_agent(browse
                                          ('codex', 'claude', 'opencode', 'deepseek', 'antigravity', 'pi')]
     assert result['values']['native'] == 'DeepSeek Chat'
     assert result['values']['priorities'] == ['claude', 'codex', 'opencode', 'deepseek', 'antigravity', 'pi']
+    assert result['values']['rows'] == ([4, 3] if studio_available else [3, 3]), result
+    assert result['values']['studioColor'] is (True if studio_available else None), result
     assert result['values']['geometry'], result
     assert result['values']['engine'] == 'codex', result
     [turn] = code_requests(machine, 'turn')
