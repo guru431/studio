@@ -1597,7 +1597,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         queue.clear();
         setRunning(false);
         context.turnLost();
-        if (!['done', 'stopped', 'error'].includes(activity.dataset.state)) paintActivity('idle');
+        // Повторное idle не должно вытеснять запрошенный снимок активности.
+        if (!['idle', 'done', 'stopped', 'error'].includes(activity.dataset.state)) paintActivity('idle');
         if (turn || reconnecting) { // ход мог кончиться, пока вкладка не получала события
           turn = null;
           syncHistory();
