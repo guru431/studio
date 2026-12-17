@@ -467,7 +467,11 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   };
   const deliveryPick = pick(tr("Когда передать сообщение"), delivery);
   deliveryPick.hidden = true;
-  delivery.addEventListener('change', paintPicks);
+  const shortDelivery = el('span', { class: 'code-delivery-short', 'aria-hidden': 'true' }, tr("Сейчас"));
+  picks.get(delivery).trigger.append(shortDelivery);
+  delivery.addEventListener('change', () => {
+    shortDelivery.textContent = delivery.value === 'queue' ? tr("Потом") : tr("Сейчас");
+  });
   const form = el('form', { class: 'composer code-composer', id: 'code-composer' }, attachments, picker, field.box, field.error,
     el('div', { class: 'composer-bar' },
       el('div', { class: 'composer-opts' },
@@ -1327,16 +1331,18 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     activityText.textContent = text;
     activity.title = text;
     const running = ['thinking', 'responding', 'tool', 'waiting'].includes(state);
+    publishActivity({ running, asking: state === 'waiting', ...(!running ? { queue_paused: false } : {}),
+      ...(completed ? { attention: completed, unread: true } : {}) });
+  }
+
+  function publishActivity(detail) {
     document.dispatchEvent(new CustomEvent('studio-code-activity', { detail: { aid: Number(aid), pid, chat,
-      engine, ...(title ? { title } : {}),
-      running, asking: state === 'waiting', ...(!running ? { queue_paused: false } : {}),
-      ...(completed ? { attention: completed, unread: true } : {}) } }));
+      engine, model: turn?.model || '', ...(title ? { title } : {}), ...detail } }));
   }
 
   function publishQueue(paused, count, remaining) {
-    document.dispatchEvent(new CustomEvent('studio-code-activity', { detail: { aid: Number(aid), pid, chat,
-      engine, ...(title ? { title } : {}), running: true, queue_paused: paused, queue_count: count,
-      ...(Number.isFinite(remaining) ? { queue_until: Date.now() + remaining * 1000 } : {}) } }));
+    publishActivity({ running: true, queue_paused: paused, queue_count: count,
+      ...(Number.isFinite(remaining) ? { queue_until: Date.now() + remaining * 1000 } : {}) });
   }
 
   function continueActivity() {
@@ -1606,7 +1612,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         activeTools.clear();
         context.turnLost();
         const t = current();
-        if (data.settings) acceptSettings(data.settings);
+        if (data.settings) {
+          acceptSettings(data.settings);
+          t.model = displayModel(effectiveModel);
+        }
         paintContext(data.context);
         metrics.start(data.text, turnUsage(data));
         openCode.progress(data.progress?.opencode);
@@ -1678,6 +1687,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         return false;
       case 'settings':
         acceptSettings(data);
+        if (turn) {
+          turn.model = displayModel(effectiveModel);
+          publishActivity({});
+        }
         return false;
       case 'context':
         paintContext(data);

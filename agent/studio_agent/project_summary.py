@@ -15,7 +15,13 @@ GIT_SEC = 5
 CODE_SCAN_SEC = 5
 CODE_SKIP_DIRS = discovery.IGNORED | {".tmp", ".tox", ".nox", ".worktrees", "vendor", "coverage", "obj",
                                       ".gradle", ".nuxt", ".svelte-kit", ".build", "pods", "references",
-                                      "third_party", "third-party", "generated", ".output", "output"}
+                                      "third_party", "third-party", "generated", ".output", "output",
+                                      "site-packages", "dist-packages", "bower_components", "__generated__",
+                                      ".yarn", ".pnpm-store", ".venvs", ".eggs", ".dart_tool", ".pub-cache",
+                                      ".angular", ".turbo", ".parcel-cache", ".vite", ".vs", ".idea", ".vscode"}
+CODE_OUTPUTS = (".min.js", ".min.mjs", ".min.cjs", ".min.css", ".bundle.js", ".bundle.css", ".chunk.js",
+                ".g.cs", ".g.i.cs", ".designer.cs", ".designer.vb", ".pb.go", ".pb.cc", ".pb.h", "_pb2.py",
+                "_pb2.pyi", "_pb2_grpc.py", ".g.dart", ".gen.go", "-render.html")
 CODE_SUFFIXES = frozenset("""
     .py .pyi .pyw .js .jsx .mjs .cjs .ts .tsx .mts .cts .css .scss .sass .less
     .c .h .cc .cpp .cxx .hh .hpp .hxx .cs .fs .fsx .vb .java .kt .kts .scala .groovy .swift .m .mm .rs .go
@@ -25,12 +31,33 @@ CODE_SUFFIXES = frozenset("""
 CODE_NAMES = {"makefile", "gnumakefile", "cmakelists.txt", "dockerfile", "containerfile", "rakefile", "jenkinsfile"}
 
 
+def _working_tree(project: Path) -> set[str] | None:
+    """Git выбирает отслеживаемые и новые файлы с учётом правил игнорирования. Читаем их с диска."""
+    git = project / ".git"
+    if not (git.is_file() or (git / "HEAD").is_file()):
+        return None
+    exclude = [f":(exclude,attr:linguist-{kind}{value})" for kind in ("generated", "vendored") for value in ("", "=true")]
+    result = gitinfo.run(project, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *exclude],
+                         timeout=CODE_SCAN_SEC)
+    if result.returncode:
+        raise ValueError("не удалось прочитать список файлов Git")
+    # Пути Git — только фильтр для scandir. Не открываем произвольные пути из индекса и не заходим в подмодули.
+    paths = set()
+    for raw in result.stdout.split(b"\0"):
+        path = os.path.normcase(raw.decode("utf-8", "surrogateescape"))
+        while path and path not in paths:
+            paths.add(path)
+            path = os.path.dirname(path)
+    return paths
+
+
 def code_bytes(project: Path, *, monotonic=time.monotonic) -> int | None:
     """Сумма размеров исходников рабочего дерева. При неполном обходе размер неизвестен."""
     deadline = monotonic() + CODE_SCAN_SEC
     pending = [""]
     total = 0
     try:
+        paths = _working_tree(project)
         while pending:
             if monotonic() >= deadline:
                 return None
@@ -40,19 +67,26 @@ def code_bytes(project: Path, *, monotonic=time.monotonic) -> int | None:
                     if monotonic() >= deadline:
                         return None
                     name = entry.name.casefold()
+                    child = f"{relative}/{entry.name}" if relative else entry.name
+                    if paths is not None and os.path.normcase(child) not in paths:
+                        continue
                     info = entry.stat(follow_symlinks=False)
                     if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                         continue
-                    child = f"{relative}/{entry.name}" if relative else entry.name
                     if stat.S_ISDIR(info.st_mode):
-                        if name not in CODE_SKIP_DIRS:
+                        if name in CODE_SKIP_DIRS or name.startswith((".venv-", ".venv_", ".venv.")):
+                            continue
+                        parent = relative.rpartition("/")[2].casefold()
+                        if parent == "bin" and name in ("debug", "release") or parent == "wwwroot" and name == "lib":
+                            continue
+                        if not (Path(entry.path) / ".git").exists():
                             pending.append(child)
-                    elif stat.S_ISREG(info.st_mode) and not name.endswith((".min.js", ".min.css", "-render.html")):
+                    elif stat.S_ISREG(info.st_mode) and not name.endswith(CODE_OUTPUTS) and ".generated." not in name:
                         suffix = os.path.splitext(name)[1]
                         if name in CODE_NAMES or suffix in CODE_SUFFIXES:
                             with files.resolve(project, child).open("rb") as stream:
-                                total += source_size.count(stream, suffix, deadline, monotonic)
-    except (OSError, Refused, ValueError, AssertionError):  # HTMLParser отклоняет неверные объявления на старых Python.
+                                total += source_size.count(stream, name if name in CODE_NAMES else suffix, deadline, monotonic)
+    except (OSError, Refused, ValueError, AssertionError, subprocess.TimeoutExpired):
         return None
     return total
 

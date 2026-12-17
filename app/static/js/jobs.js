@@ -28,9 +28,8 @@ import { api } from './api.js';
 import { svg } from './icons.js';
 import { timeOnly, transferText } from './time.js';
 import { button, el, openDialog, withCard, words } from './ui.js';
-import { allCodeActivity, codeActivityState, codeActivityLabel, refreshCodeActivity } from './code-activity.js';
+import { allCodeActivity, codeActivityState, codeActivityLabel, codeActivityEngine, refreshCodeActivity } from './code-activity.js';
 import { jobSignal } from './sound.js';
-import { ENGINE_NAMES } from './code-options.js';
 import { NAVIGATION } from './sections-meta.js';
 
 export const JOBS_POLL_MS = 5000;
@@ -126,7 +125,7 @@ function detailText(item) {
   if (item.section === 'code') {
     const remaining = item.queue_paused && Number.isFinite(item.queue_until)
       ? clock(Math.max(0, (item.queue_until - Date.now()) / 1000)) : '';
-    return [ENGINE_NAMES[item.engine], codeActivityLabel(item),
+    return [codeActivityEngine(item), codeActivityLabel(item),
       item.queue_paused && item.queue_count ? tr("В очереди: {0}", item.queue_count) : '', remaining].filter(Boolean).join(' · ');
   }
   if (item.transfer) return `${transferText(item.transfer)} · ${clock(serverNow() - item.started)}`;

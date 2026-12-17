@@ -583,8 +583,9 @@ class Runner:
         return self._live_images.get(project, chat, message_id, index)
 
     def activity(self) -> list[dict]:
-        """Только идентификаторы и статус; чтение не создаёт сессий CLI."""
+        """Идентификаторы, модель и статус текущих ходов без запуска CLI."""
         return [{"project": t.pid, "chat": t.chat, "running": True, "asking": bool(t.asks),
+                **({"model": model} if (model := (t.settings or {}).get("model")) else {}),
                 **({"queue_paused": True, "queue_count": len(t.queued),
                     **({"queue_remaining": max(0, t.pause_until - self.monotonic())} if t.pause_until else {})}
                    if t.queue_paused and t.queued else {})}

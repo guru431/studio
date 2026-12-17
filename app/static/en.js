@@ -2121,6 +2121,8 @@ globalThis.StudioEnglish = Object.freeze({
   "Права доступа": "Access permissions",
   "Когда передать сообщение": "When to send this message",
   "Уточнить сейчас": "Clarify now",
+  "Сейчас": "Now",
+  "Потом": "Later",
   "Уточнить сейчас (с остановкой ответа)": "Clarify now (stop the current reply)",
   "Дождитесь начала ответа, чтобы уточнить сейчас": "Wait for the reply to start before sending a clarification now",
   "После текущей задачи": "After the current task",

@@ -178,9 +178,13 @@ async def test_code_size_is_on_demand_and_refresh_remeasures(home, tmp_path, mon
     agent = make(home, root)
     await opened(agent)
     frame = req("project_summary", project=projects.pid("demo"))
+    listing = req("projects")
+    (home / "code-sizes-v2.json").write_text('{"%s": 999}' % projects.code_size_key(project))
+    assert "last_code_bytes" not in (await agent.handle(listing))[0]["data"]["items"][0]
     assert "code_bytes" not in (await agent.handle(frame))[0]["data"]
     frame["code_size"] = True
-    assert (await agent.handle(frame))[0]["data"]["code_bytes"] == 0
+    empty = (await agent.handle(frame))[0]["data"]
+    assert empty["code_size_version"] == 3 and empty["code_bytes"] == 0
     (project / "demo.py").write_bytes(b"print()")
     assert (await agent.handle(frame))[0]["data"]["code_bytes"] == 0
     assert (await agent.handle({**frame, "refresh": True}))[0]["data"]["code_bytes"] == 7
@@ -188,8 +192,8 @@ async def test_code_size_is_on_demand_and_refresh_remeasures(home, tmp_path, mon
     await opened(restarted)
     scan = Mock(return_value=None)
     monkeypatch.setattr(project_summary, "code_bytes", scan)
-    listing = req("projects")
-    assert (await restarted.handle(listing))[0]["data"]["items"][0]["last_code_bytes"] == 7
+    cached = (await restarted.handle(listing))[0]["data"]["items"][0]
+    assert cached["code_size_version"] == 3 and cached["last_code_bytes"] == 7
     scan.assert_not_called()
     assert (await restarted.handle(frame))[0]["data"]["code_bytes"] is None
     assert (await restarted.handle(listing))[0]["data"]["items"][0]["last_code_bytes"] == 7

@@ -147,7 +147,7 @@ def test_project_code_size_sort_requests_sizes_and_restores_order(browser, live,
     live.add_user(login)
     sizes = {"alpha-legacy": {}, "beta-empty": {"code_bytes": 0}, "gamma": {"code_bytes": 22},
              "project10": {"code_bytes": 100}, "project2": {"code_bytes": 100}}
-    machine = FakeMachine({name: {"summary": {"code_size_version": 2, **summary}} for name, summary in sizes.items()})
+    machine = FakeMachine({name: {"summary": {"code_size_version": 3, **summary}} for name, summary in sizes.items()})
     machine.project_summary = True
     _, server = code_online(live, login, machine)
     ready = "document.querySelector('#code-project-updated')?.textContent.startsWith('Обновлено:')"

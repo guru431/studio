@@ -16,7 +16,7 @@ CONFIG = "config.json"
 KEY = "key.bin"
 CHOICES = "choices.json"
 CHOICES_MAX = 500
-CODE_SIZES = "code-sizes-v2.json"
+CODE_SIZES = f"code-sizes-v{limits.CODE_SIZE_VERSION}.json"
 _CODE_SIZES_LOCK = threading.Lock()
 
 

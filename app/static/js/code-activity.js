@@ -5,6 +5,7 @@ import { tr } from './i18n.js';
  * и простой более 30 минут останавливают опрос, как у панели проектов. */
 import { me } from './api.js';
 import { NAMES } from './sections-meta.js';
+import { ENGINE_NAMES } from './code-options.js';
 
 const POLL_MS = 20000;
 const activity = new Map();
@@ -59,6 +60,12 @@ export function codeActivityState(item) {
 export const CODE_ACTIVITY_LABELS = { running: tr("Работает"), asking: tr("Требует вашего действия"), unread: tr("Завершена · не прочитана") };
 export function codeActivityLabel(item) {
   return !item.asking && item.running && item.queue_paused ? tr("Очередь на паузе") : CODE_ACTIVITY_LABELS[codeActivityState(item)];
+}
+export function codeActivityEngine(item) {
+  if (typeof item.engine !== 'string' || !Object.hasOwn(ENGINE_NAMES, item.engine)) return '';
+  const engine = ENGINE_NAMES[item.engine];
+  const model = typeof item.model === 'string' && item.model.trim();
+  return model && codeActivityState(item) === 'running' ? `${engine} (${model})` : engine;
 }
 export function refreshCodeActivity() { refresh(); }
 function clearActivity() {

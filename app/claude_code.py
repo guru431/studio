@@ -596,6 +596,11 @@ async def open_without_pin(request: Request, agent, call, *, while_locked: bool 
     return await call()
 
 
+def _code_size(data, key):
+    size = data.get(key)
+    return size if data.get("code_size_version") == 3 and type(size) is int and size >= 0 else None
+
+
 @router.get("/agents/{aid}/projects")
 async def projects(aid: int, request: Request):
     owner = own_agent(request, aid, shared=True)["user_id"] == request.state.user.id
@@ -615,7 +620,7 @@ async def projects(aid: int, request: Request):
                           if i["pid"] in grants else {}),
                        **({"dir": folder} if owner and isinstance(folder := i.get("dir"), str)
                           and 0 < len(folder) <= PATH_MAX and not re.search(r"[\x00-\x1f\x7f]", folder) else {}),
-                       **({"last_code_bytes": size} if type(size := i.get("last_code_bytes")) is int and size >= 0 else {})}
+                       **({"last_code_bytes": size} if (size := _code_size(i, "last_code_bytes")) is not None else {})}
                       for i in (items if isinstance(items, list) else [])
                       if isinstance(i, dict) and isinstance(i.get("pid"), str) and PID_RE.fullmatch(i["pid"])
                       and isinstance(i.get("name"), str)]}
@@ -684,8 +689,7 @@ async def project_summary(aid: int, pid: str, request: Request):
     result = {key: value if type(value := data.get(key)) is int and value >= 0 else None
               for key in ("findings", "ideas", "changed", "unpushed")}
     if code_size:
-        size = data.get("code_bytes") if data.get("code_size_version") == 2 else None
-        result["code_bytes"] = size if type(size) is int and size >= 0 else None
+        result["code_bytes"] = _code_size(data, "code_bytes")
     if "github" in data:
         result["github"] = _remote_status(data["github"])
     if 'github_checked_at' in data:

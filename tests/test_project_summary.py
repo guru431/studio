@@ -19,8 +19,9 @@ def test_project_summary_capability_pin_ownership_and_filtered_response(studio):
 
 
 @pytest.mark.parametrize("summary, expected", [({}, None), ({"code_bytes": 42}, None),
-    ({"code_bytes": 0, "code_size_version": 2}, 0), ({"code_bytes": 42, "code_size_version": 2}, 42),
-    ({"code_bytes": True, "code_size_version": 2}, None), ({"code_bytes": -1, "code_size_version": 2}, None)])
+    ({"code_bytes": 42, "code_size_version": 2}, None),
+    ({"code_bytes": 0, "code_size_version": 3}, 0), ({"code_bytes": 42, "code_size_version": 3}, 42),
+    ({"code_bytes": True, "code_size_version": 3}, None), ({"code_bytes": -1, "code_size_version": 3}, None)])
 def test_project_code_size_requested_and_filtered(studio, summary, expected):
     aid, machine, link = setup(studio)
     link.hello["project_summary"] = True
@@ -29,6 +30,15 @@ def test_project_code_size_requested_and_filtered(studio, summary, expected):
     assert "code_bytes" not in studio.c.get(path).json()
     assert studio.c.get(path + "?code_size=true").json()["code_bytes"] == expected
     assert machine.requests[-1]["code_size"] is True
+
+
+def test_project_list_filters_old_code_size_cache(studio):
+    aid, machine, link = setup(studio)
+    machine.projects["alpha"]["last_code_bytes"] = 9999
+    path = f"/api/code/agents/{aid}/projects"
+    assert "last_code_bytes" not in studio.c.get(path).json()["items"][0]
+    machine.projects["alpha"].update(last_code_bytes=0, code_size_version=3)
+    assert studio.c.get(path).json()["items"][0]["last_code_bytes"] == 0
 
 
 def test_project_summary_unknown_values_do_not_turn_into_zero(studio):

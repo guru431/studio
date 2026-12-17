@@ -7,6 +7,7 @@ import threading
 import time
 from pathlib import Path
 
+from . import limits
 from .errors import Refused
 from .files import _parts, inside
 
@@ -189,7 +190,7 @@ class Catalog:
                 # совместного проекта его убирает `Agent._dispatch`, в журнал он не идёт.
                 item = {**row, "dir": os.fspath(path)}
                 if sizes and (size := sizes.get(code_size_key(path))) is not None:
-                    item["last_code_bytes"] = size
+                    item.update(last_code_bytes=size, code_size_version=limits.CODE_SIZE_VERSION)
                 items.append(item)
             return {"items": items, "complete": self.complete}
 

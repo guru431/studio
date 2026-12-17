@@ -300,6 +300,7 @@ async def test_new_thread_mapping_resume_and_permission_snapshot(runner, home):
     assert running and snapshot[0]["e"]["text"] == "Ответ"
     assert snapshot[0]["e"]["asks"][0]["tool"] == "Shell"
     assert snapshot[0]["e"]["activity"] == {"state": "waiting"}
+    assert runner.activity() == [{"project": pid, "chat": CHAT, "running": True, "asking": True, "model": "model-test"}]
     now = 101.5
     runner.answer(pid, CHAT, rid, "always", None, None)
     await task

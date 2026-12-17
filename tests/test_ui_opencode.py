@@ -15,13 +15,14 @@ CATALOG = {"version": "2.2.4", "models": [{"id": MODEL, "label": "OpenCode model
            "defaults": {"model": MODEL, "effort": "default", "access": "default"}}
 
 
-@pytest.mark.parametrize("width", [320, 1160, 1280])
+@pytest.mark.parametrize("width", [320, 375, 590, 1160, 1280])
 def test_code_composer_icons_and_controls_stay_in_one_row(browser, live, tmp_path, width):
     login = f"ui-composer-{width}"
     live.add_user(login)
     live_sql(live, "UPDATE users SET theme = 'light', code_defaults = ? WHERE login = ?",
              ('{"codex":{"model":"gpt-6.1-sol","effort":"xhigh","access":"danger-full-access"}}', login))
     machine = code_machine()
+    machine.queue_edit = True
     machine.codex = {"version": "1", "models": [{"id": "gpt-6.1-sol", "label": "gpt-6.1-sol"}], "efforts": ["xhigh"]}
     machine.context = {"used": 36700, "limit": 100000, "percent": 36.7}
     machine.script = [{"k": "ask", "kind": "permission", "request_id": "p1", "tool": "Shell",
@@ -29,14 +30,22 @@ def test_code_composer_icons_and_controls_stay_in_one_row(browser, live, tmp_pat
     aid, sb = code_online(live, login, machine)
     geometry = """(() => {
       const rect = (s) => document.querySelector(s).getBoundingClientRect();
-      const selectors = ['#code-model-pick', '#code-effort-pick', '#code-access-pick', '#code-stop', '#code-send'];
-      const boxes = selectors.map(s => document.querySelector(s)).filter(e => e.getClientRects().length)
-        .map(e => e.getBoundingClientRect()), bar = rect('#code-composer .composer-bar');
+      const selectors = ['#code-model-pick', '#code-effort-pick', '#code-access-pick', '#code-delivery-pick', '#code-stop', '#code-send'];
+      const buttons = selectors.map(s => document.querySelector(s));
+      const boxes = selectors.map(rect), bar = rect('#code-composer .composer-bar');
       const attach = document.querySelector('#code-attach'), mic = document.querySelector('#code-composer .mic');
-      return { row: boxes.every(b => b.top >= bar.top - 1 && b.bottom <= bar.bottom + 1),
-        locked: [...document.querySelectorAll('.pick-trigger')].filter(b => b.getClientRects().length).every(b => b.disabled),
+      return { row: boxes.every((b,i) => Math.abs(b.top + b.bottom - bar.top - bar.bottom) < 2
+          && (!i || b.left >= boxes[i-1].right)),
+        locked: buttons.slice(0, 3).every(b => b.disabled) && !buttons[3].disabled,
+        hit: boxes.slice(3).every((b,i) => [2, b.width/2, b.width-2].every(x =>
+          buttons[i+3].contains(document.elementFromPoint(b.left + x, b.top + b.height/2)))),
         fits: boxes.every(b => b.left >= bar.left - 1 && b.right <= bar.right + 1),
         controls: boxes.every(b => b.width >= 24),
+        labels: buttons.slice(0, 4).every(b => {
+          const label = b.querySelector('.pick-value');
+          return b.scrollWidth <= b.clientWidth + 1 && (label.clientWidth >= 24 ||
+            label.scrollWidth <= label.clientWidth + 1 || b.querySelector('.code-delivery-short')?.clientWidth > 0);
+        }),
         adjacent: attach.nextElementSibling === mic && Math.abs(rect('#code-attach').left - rect('#code-composer .mic').left) < 1,
         icon: !!attach.querySelector('svg') && !attach.textContent.trim(),
         always: !attach.hidden && !!attach.getAttribute('aria-label'),
@@ -57,7 +66,7 @@ def test_code_composer_icons_and_controls_stay_in_one_row(browser, live, tmp_pat
             ("screenshot", str(tmp_path / f"composer-{width}.png"), "#code-composer"),
             ("click", ".code-ask-yes"), ("wait", "document.querySelector('#code-stop').hidden"),
             ("eval", "emptyAttach", "!document.querySelector('#code-attach').hidden && document.querySelector('#code-text').value === ''")],
-            width=width, mobile=width == 320)
+            width=width, mobile=width <= 590, init="localStorage.setItem('studio-font-size','150')" if width == 590 else "")
     finally:
         sb.stop()
     assert not r.get("failed"), r

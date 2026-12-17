@@ -348,20 +348,21 @@ class FakeMachine:
 
     def _op_projects(self, req, events):
         return {"items": [{"pid": pid(name), "name": name, "dir": p.get("dir", "C:\\work\\projects\\" + name),
-                           **({"last_code_bytes": p["last_code_bytes"]} if "last_code_bytes" in p else {})}
+                           **{key: p[key] for key in ("last_code_bytes", "code_size_version") if key in p}}
                           for name, p in sorted(self.projects.items())]}
 
     def _op_project_summary(self, req, events):
         _, project = self._project(req)
         summary = project.get("summary", {"findings": 0, "ideas": 0, "changed": 0, "unpushed": 0,
                                        "modified": self.now, "checked_at": self.now, "git": "ok"})
-        if req.get("code_size") and summary.get("code_size_version") == 2 and type(summary.get("code_bytes")) is int:
-            project["last_code_bytes"] = summary["code_bytes"]
+        if req.get("code_size") and summary.get("code_size_version") == 3 and type(summary.get("code_bytes")) is int:
+            project.update(last_code_bytes=summary["code_bytes"], code_size_version=3)
         return summary
 
     def _op_activity(self, req, events):
         return {"items": [{"project": turn["project"], "chat": chat, "running": True,
                            "asking": bool(turn.get("asks")), "engine": turn.get("engine", "claude"),
+                           **({"model": model} if (model := turn.get("settings", {}).get("model")) else {}),
                            **({"queue_paused": True} if turn.get("queue_paused") else {})}
                           for chat, turn in self.running.items()]}
 
@@ -548,6 +549,7 @@ class FakeMachine:
         self.turns += 1
         turn = req.get("studio_turn", f"t-{self.turns}")
         self.running[chat_id] = {"turn": turn, "project": req["project"], "rest": list(self.script),
+                                 "engine": chat.get("engine", "claude"),
                                  "text": "", "steps": [], "asks": {}, "owner": req.get("window"), "followups": [],
                                  "timeline": [], "progress": {}, "started": self.now}
         self.script = []
@@ -637,7 +639,7 @@ class FakeMachine:
                                                 if self.queue_edit else {}),
                                              **({"queue_paused": True} if run.get("queue_paused") else {}),
                                              **({"activity": run["activity"]} if run.get("activity") else {})}))
-            events[-1]["e"].update({key: run[key] for key in ("timeline", "progress")
+            events[-1]["e"].update({key: run[key] for key in ("timeline", "progress", "settings")
                                     if run.get(key) and (key != "timeline" or len(run[key]) > 1)})
         return {"running": run is not None}
 
@@ -910,9 +912,10 @@ class FakeMachine:
             elif e["k"] == "activity":
                 run["activity"] = {k: v for k, v in e.items() if k != "k"}
             elif e["k"] == "settings":
+                run["settings"] = {k: v for k, v in e.items() if k != "k"}
                 for project in self.projects.values():
                     if chat_id in project.get("chats", {}):
-                        project["chats"][chat_id]["settings"] = {k: v for k, v in e.items() if k != "k"}
+                        project["chats"][chat_id]["settings"] = run["settings"]
             elif e["k"] == "step":
                 run["steps"].append({**{k: v for k, v in e.items() if k != "k"}, "text": "", "error": False})
                 run["timeline"].append({"kind": "step", "id": e["id"]})

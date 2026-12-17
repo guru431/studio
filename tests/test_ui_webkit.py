@@ -509,7 +509,7 @@ def test_file_operations_accept_phone_taps(iphone, tmp_path):
     assert not any(path.startswith('phone/') for path in page.studio_machine.projects['alpha']['files'])
 
 
-@pytest.mark.parametrize("iphone", [(320, 740), (393, 852)], indirect=True)
+@pytest.mark.parametrize("iphone", [(320, 740), (375, 812), (393, 852)], indirect=True)
 def test_code_file_hints_and_held_queue_accept_phone_taps(iphone, tmp_path):
     import bridge
 
@@ -517,6 +517,11 @@ def test_code_file_hints_and_held_queue_accept_phone_taps(iphone, tmp_path):
     machine = page.studio_machine
     machine.file_suggestions = machine.queue_edit = True
     bridge.LINKS[aid].hello.update(file_suggestions=True, queue_edit=True)
+    if page.viewport_size["width"] == 375:
+        machine.codex = {"version": "1", "models": [{"id": "gpt-6.2-sol", "label": "gpt-6.2-sol"}], "efforts": ["xhigh"]}
+        bridge.LINKS[aid].hello["codex"] = machine.codex
+        machine.projects["alpha"]["chats"][CODE_CHAT_A].update(engine="codex", settings={
+            "model": "gpt-6.2-sol", "effort": "xhigh", "access": "danger-full-access"})
     machine.script = [{"k": "text", "text": "Работаю"}]
     page.reload()
     page.goto(page.url.split('/#')[0] + f'/#/code/{aid}/{pid("alpha")}/{CODE_CHAT_A}')
@@ -527,7 +532,26 @@ def test_code_file_hints_and_held_queue_accept_phone_taps(iphone, tmp_path):
     page.locator('#code-text').fill('Основная задача')
     page.locator('#code-send').tap()
     pw.expect(page.locator('#code-chat')).to_have_attribute('data-running', '1')
-    page.locator('#code-delivery').select_option('queue')
+    delivery = page.locator('#code-delivery-pick')
+    pw.expect(delivery).to_have_accessible_name('Когда передать сообщение: Уточнить сейчас')
+    pw.expect(delivery).to_have_text('Сейчас', use_inner_text=True)
+    page.locator('#code-composer').screenshot(path=str(tmp_path / 'active-composer.png'))
+    delivery.tap()
+    page.get_by_role('menuitemradio', name='После текущей задачи').tap()
+    pw.expect(delivery).to_have_accessible_name('Когда передать сообщение: После текущей задачи')
+    pw.expect(delivery).to_have_text('Потом', use_inner_text=True)
+    assert page.locator('#code-composer .composer-bar').evaluate("""bar => {
+      const style = document.documentElement.style;
+      const fits = [1, 1.5].every(scale => {
+        style.setProperty('--font-scale', scale);
+        const buttons = [...bar.querySelectorAll('button')].map(b => b.getBoundingClientRect());
+        const {top, bottom, right} = bar.getBoundingClientRect();
+        return buttons.length === 6 && buttons.every((b, i) => b.width >= 24 && b.right <= right + 1
+          && (!i || b.left >= buttons[i-1].right) && Math.abs(b.top + b.bottom - top - bottom) < 2);
+      });
+      style.removeProperty('--font-scale');
+      return fits;
+    }""")
     page.locator('#code-text').fill('После задачи')
     page.locator('#code-send').tap()
     page.locator('button[aria-label="Изменить ожидающее задание"]').tap()
@@ -698,7 +722,7 @@ def test_project_summary_footer_stays_visible_and_accepts_taps(iphone, tmp_path)
         "remotes": [{"name": "cld", "state": "behind", "behind": 3, "ahead": 0},
                     {"name": "upstream", "state": "behind", "behind": 10, "ahead": 0}]}
     page.studio_machine.projects['beta']['summary'] = {"git": "ok", "checked_at": T0, "github": None,
-                                                      "code_bytes": 12, "code_size_version": 2}
+                                                      "code_bytes": 12, "code_size_version": 3}
     page.reload()
     page.locator('#code-project-updated').filter(has_text='Обновлено:').wait_for()
     button = page.locator('#code-project-sort-open')

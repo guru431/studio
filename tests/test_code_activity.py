@@ -14,8 +14,9 @@ from test_code import A, ALPHA, B, BETA, setup
 def test_activity_summary_combines_own_computers_and_engines_without_history(studio):
     aid, machine, link = setup(studio, opened=False)
     link.hello["project_activity"] = True
-    machine.running = {A: {"project": ALPHA, "asks": {}, "engine": "codex", "queue_paused": True},
-                       B: {"project": BETA, "asks": {"r": {}}, "engine": "opencode"}}
+    machine.running = {A: {"project": ALPHA, "asks": {}, "engine": "codex", "queue_paused": True,
+                           "settings": {"model": "codex-test", "effort": "high"}},
+                       B: {"project": BETA, "asks": {"r": {}}, "engine": "opencode", "settings": {"model": 123}}}
     second, _ = enroll(studio, name="Второй ПК")
     other = FakeMachine()
     other.project_activity = True
@@ -27,7 +28,7 @@ def test_activity_summary_combines_own_computers_and_engines_without_history(stu
     assert result.json() == {"items": [
         {"aid": aid, "items": [
             {"project": ALPHA, "chat": A, "running": True, "asking": False, "engine": "codex", "title": "Чат студии",
-             "queue_paused": True},
+             "queue_paused": True, "model": "codex-test"},
             {"project": BETA, "chat": B, "running": True, "asking": True, "engine": "opencode", "title": None}]},
         {"aid": second, "items": [
             {"project": ALPHA, "chat": A, "running": True, "asking": False, "engine": "claude", "title": None}]}]}

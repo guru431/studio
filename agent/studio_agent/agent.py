@@ -831,7 +831,8 @@ class Agent:
             size_key = projects.code_size_key(project)
             key = (pid, "code_size", size_key)
             async def measure():
-                return {"code_bytes": await asyncio.to_thread(project_summary.code_bytes, project), "code_size_version": 2}
+                return {"code_bytes": await asyncio.to_thread(project_summary.code_bytes, project),
+                        "code_size_version": limits.CODE_SIZE_VERSION}
 
             measured = await self._metadata.get(key, measure, ttl=300, refresh=bool(frame.get("refresh")))
             if measured["code_bytes"] is not None:

@@ -33,8 +33,7 @@ import { attemptsLeft } from './lock.js';
 import { lazy } from './stale.js';
 import { agentDownload, agentInstallers, computerPin, el, openDialog, words } from './ui.js';
 import { gitLevel } from './code-git.js';
-import { codeActivity, codeActivityState, codeActivityLabel, refreshCodeActivity } from './code-activity.js';
-import { ENGINE_NAMES } from './code-options.js';
+import { codeActivity, codeActivityState, codeActivityLabel, codeActivityEngine, refreshCodeActivity } from './code-activity.js';
 import { MIRROR_POPUP_ID, projectMirrors } from './project-mirrors.js';
 import { projectPopupTrigger } from './project-popover.js';
 
@@ -831,8 +830,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
         link.dataset.state = kind;
         const title = item.title || tr("Сессия");
         const status = codeActivityLabel(item);
-        const engine = kind === 'running' && typeof item.engine === 'string' && Object.hasOwn(ENGINE_NAMES, item.engine)
-          ? ENGINE_NAMES[item.engine] : null;
+        const engine = kind === 'running' && codeActivityEngine(item);
         const label = engine ? `${status} · ${engine}` : status;
         link.title = `${title} · ${label}`;
         link.setAttribute('aria-label', link.title);

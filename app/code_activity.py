@@ -25,6 +25,14 @@ async def session_activity(request: Request, aid: int, data: dict, *, passive: b
                 and bridge.PID.fullmatch(item["project"]) and isinstance(item.get("chat"), str)
                 and bridge.UUID.fullmatch(item["chat"]) and (item.get("running") or item.get("asking"))):
             clean = {k: v for k, v in item.items() if k != "queue_paused" or v is True}
+            model = clean.pop("model", None)
+            engine = clean.get("engine")
+            pattern = bridge.DEEPSEEK_MODEL_ID if engine == "deepseek" else bridge.OPENCODE_MODEL_ID
+            if isinstance(model, str) and pattern.fullmatch(model):
+                if engine in ("deepseek", "antigravity", "pi") and (link := bridge.LINKS.get(aid)):
+                    models = link.hello.get(engine, {}).get("models", [])
+                    model = next((m["label"] for m in models if m["id"] == model), model)
+                clean["model"] = model
             if type(clean.get("queue_count")) is not int or not 1 <= clean["queue_count"] <= 20:
                 clean.pop("queue_count", None)
             if type(clean.get("queue_remaining")) not in (int, float) or not 0 <= clean["queue_remaining"] <= 3600:

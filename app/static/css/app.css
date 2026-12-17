@@ -167,7 +167,7 @@
 .code-project-sessions a[data-state="unread"] { border-color:var(--accent); background:var(--surface-2); }
 .code-session-name { color:var(--text-1); font-size:var(--fs-xs);
   overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
-.code-session-state { color:var(--text-2); font-size:var(--fs-2xs); }
+.code-session-state { color:var(--text-2); font-size:var(--fs-2xs); overflow-wrap:anywhere; }
 .code-project-sessions a[data-state="asking"] .code-session-state { color:var(--warn); }
 .code-project-sessions a[data-state="unread"] .code-session-state { color:var(--accent); }
 .code-project-state::before { content:''; width:7px; height:7px; border-radius:50%; background:currentColor; }
@@ -287,6 +287,7 @@ body.shell { display:flex; height:calc(100 * var(--dvh)); min-height:0; overflow
 .jobs-title, .jobs-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jobs-title { font-weight: 600; font-size:var(--fs-md); }
 .jobs-detail { color: var(--text-2); font-size:var(--fs-sm); }
+.jobs-row[data-section="code"][data-state="running"] .jobs-detail { white-space: normal; overflow-wrap: anywhere; }
 .jobs-detail.error { color: var(--danger); }
 .jobs-empty { padding: var(--space-2) var(--space-4); }
 .jobs-focus { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -607,8 +608,6 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .composer-opts { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 .composer-actions { display: flex; align-items: center; gap: inherit; margin-inline-start: auto; max-width: 100%; }
 .composer-actions > .composer-go { flex: none; white-space: nowrap; }
-.composer-bar:has(.composer-actions > .pick:not([hidden])) { flex-wrap: wrap; }
-.composer-bar:has(.composer-actions > .pick:not([hidden])) > .composer-opts { flex-basis: 160px; }
 .btn.composer-go { height: var(--h-icon); min-height: var(--h-icon); padding: 0 var(--space-7); font-size: var(--fs-md); }
 .composer-count { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .compact-icon { display: none; }
@@ -3015,6 +3014,24 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   margin: 0; min-width: 0; min-height: 0; max-height: none; width: 100%; overflow: auto; overscroll-behavior: contain; }
 .code-composer .composer-bar { align-items: center; }
 .code-composer .composer-opts { flex-wrap: nowrap; }
+.code-delivery-short { display: none; }
+/* Во время хода в ряд добавляются остановка и выбор времени отправки. Учитываем и крупный шрифт. */
+@container composer (max-width: 46em) {
+  .code-composer .composer-actions:has(.pick:not([hidden])) .go-label { display: none; }
+  .code-composer .composer-actions:has(.pick:not([hidden])) .go-icon { display: block; }
+  .code-composer .composer-actions:has(.pick:not([hidden])) .composer-go { padding-inline: var(--space-3); }
+}
+@container composer (max-width: 460px) or (max-width: 31em) {
+  .code-composer .composer-bar:has(.composer-actions .pick:not([hidden])),
+  .code-composer .composer-opts:has(#code-model:disabled) { gap: var(--space-1); }
+  #code-delivery-pick { padding-inline: var(--space-1); gap: var(--space-1); }
+  #code-delivery-pick .pick-value { display: none; }
+  .code-delivery-short { display: block; }
+  .code-composer .composer-opts .pick-trigger:disabled { justify-content: center; padding-inline: var(--space-1); }
+  .code-composer .composer-opts .pick-trigger:disabled::after { display: none; }
+  .code-composer .composer-opts .pick:has(#code-model:disabled) { flex-shrink: 0; max-width: 38%; }
+  .code-composer .composer-opts .pick:has(#code-effort:disabled) { flex-shrink: 0; max-width: 30%; }
+}
 .code-activity { display: flex; flex: 1; align-items: center; gap: var(--space-3); min-width: 0;
   margin: 0 var(--space-2); color: var(--text-2); font-size:var(--fs-xs); }
 .code-activity > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
