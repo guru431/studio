@@ -175,20 +175,31 @@ def busy_speech(s, fake_audio, monkeypatch) -> str:
     return s.c.post("/api/speeches", json={"text": "Привет.", "voice": vid}).json()["id"]
 
 
-def test_history_wipe_drops_the_jobs_from_memory(studio, fake_audio, monkeypatch):
+def test_history_wipe_drops_the_jobs_from_memory(studio, fake_audio):
     add_gateway(studio)
-    first = busy_speech(studio, fake_audio, monkeypatch)
-    wait_sp(studio, first, {"working"})
-    vid = state.DB.execute("SELECT voice FROM speeches").fetchone()[0]
+    vid = voice(studio, fake_audio)
+
+    async def hold_speech(_request):
+        await asyncio.Future()                 # запрос висит до отмены при очистке истории
+
+    studio.gw.on["/speech/tts-qwen"] = hold_speech
+    response = studio.c.post("/api/speeches", json={"text": "Привет.", "voice": vid})
+    assert response.status_code == 202, response.text
+    wait_sp(studio, response.json()["id"], {"working"})
     # QUEUE_MAX — чатов в очереди и работе: идущий чат занимает одно место
-    waiting = [studio.c.post("/api/speeches", json={"text": f"Фраза {n}.", "voice": vid}).json()
-               for n in range(speeches.QUEUE_MAX - 1)]
-    assert [(w["state"], w["detail"]) for w in waiting] == [
-        ("queued", f"в очереди · {n}") for n in range(1, speeches.QUEUE_MAX)]
+    waiting = []
+    for n in range(1, speeches.QUEUE_MAX):
+        studio.clock[0] += 1                   # исключаем одинаковое время постановки
+        response = studio.c.post("/api/speeches", json={"text": f"Фраза {n}.", "voice": vid})
+        assert response.status_code == 202, response.text
+        item = response.json()
+        position = (item["state"], item["detail"])
+        assert position == ("queued", f"в очереди · {n}"), position
+        waiting.append(item["id"])
     r = studio.c.post("/api/speeches", json={"text": "Лишняя.", "voice": vid})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "busy"
-    assert studio.c.post(f"/api/speeches/{waiting[0]['id']}/cancel").json() == {"state": "cancelled"}
-    assert studio.c.get(f"/api/speeches/{waiting[1]['id']}").json()["detail"] == "в очереди · 1"
+    assert studio.c.post(f"/api/speeches/{waiting[0]}/cancel").json() == {"state": "cancelled"}
+    assert studio.c.get(f"/api/speeches/{waiting[1]}").json()["detail"] == "в очереди · 1"
     assert erase_history(studio).status_code == 200
     assert state.DB.execute("SELECT count(*) FROM speeches").fetchone()[0] == 0 and speeches.JOBS == {}
     assert speeches.RUNNERS == {}

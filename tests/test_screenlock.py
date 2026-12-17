@@ -143,6 +143,7 @@ def second_session(s, login_name="owner"):
 
     import main
     other = TestClient(main.app, base_url="https://testserver")
+    other.portal = s.c.portal                 # свои cookie, общий цикл приложения
     assert other.post("/login", data={"login": login_name, "password": "password-123"},
                       follow_redirects=False).status_code == 303
     other.headers[auth.CSRF_HEADER] = other.get("/api/me").json()["csrf"]

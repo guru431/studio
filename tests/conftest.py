@@ -6,6 +6,8 @@ import os
 import sys
 from contextlib import ExitStack, closing
 from pathlib import Path
+from threading import Condition, Thread
+from time import monotonic
 from types import SimpleNamespace
 
 import pytest
@@ -163,6 +165,65 @@ def pytest_collection_modifyitems(config, items):
         # Avoid walking them on every full collection during the HTTP tests.
         gc.freeze()
     return result
+
+
+class WorkerTimeout:
+    """One timeout thread for the lifetime of a Windows pytest worker."""
+
+    def __init__(self):
+        self.condition = Condition()
+        self.current = None
+        self.closed = False
+        self.thread = Thread(target=self.run, name="pytest-timeout", daemon=True)
+        self.thread.start()
+
+    def schedule(self, current):
+        with self.condition:
+            self.current = current
+            self.condition.notify()
+
+    def cancel(self):
+        self.schedule(None)
+
+    def close(self):
+        with self.condition:
+            self.closed = True
+            self.condition.notify()
+        self.thread.join()
+
+    def run(self):
+        from pytest_timeout import timeout_timer
+
+        with self.condition:
+            while not self.closed:
+                if self.current is None:
+                    self.condition.wait()
+                    continue
+                deadline, item, settings = self.current
+                delay = deadline - monotonic()
+                if delay > 0:
+                    self.condition.wait(delay)
+                    continue
+                self.current = None
+                # Cancellation waits for a timeout handler that has already started.
+                timeout_timer(item, settings)
+
+
+_WORKER_TIMEOUT = pytest.StashKey[WorkerTimeout]()
+
+
+@pytest.hookimpl(tryfirst=True, optionalhook=True)
+def pytest_timeout_set_timer(item, settings):
+    config = item.config
+    if sys.platform != "win32" or settings.method != "thread" or not hasattr(config, "workerinput"):
+        return None
+    watchdog = config.stash.get(_WORKER_TIMEOUT, None)
+    if watchdog is None:
+        watchdog = config.stash[_WORKER_TIMEOUT] = WorkerTimeout()
+        config.add_cleanup(watchdog.close)
+    item.cancel_timeout = watchdog.cancel
+    watchdog.schedule((monotonic() + settings.timeout, item, settings))
+    return True
 
 
 def pytest_xdist_make_scheduler(config, log):
