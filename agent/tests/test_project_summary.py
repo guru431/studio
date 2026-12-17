@@ -26,6 +26,13 @@ def test_code_bytes_incomplete_scan_is_unknown(tmp_path):
     assert project_summary.code_bytes(tmp_path, monotonic=lambda: next(ticks)) is None
 
 
+def test_code_bytes_skips_markup_that_exceeds_the_parser_buffer(tmp_path, monkeypatch):
+    monkeypatch.setattr(project_summary.source_size, "PARSER_BUFFER_MAX", 64)
+    (tmp_path / "archive.html").write_bytes(b'<html><img src="' + b"x" * 128 + b'"></html>')
+    (tmp_path / "main.py").write_bytes(b"print(1)\n")
+    assert project_summary.code_bytes(tmp_path) == len(b"print(1)\n")
+
+
 def test_code_bytes_counts_embedded_source_and_skips_rendered_and_reference_data(tmp_path, monkeypatch):
     monkeypatch.setattr(source_size, "BLOCK", 37)
     uri = b"data:image/png;base64," + b"A" * 2000

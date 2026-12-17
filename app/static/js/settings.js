@@ -37,7 +37,7 @@ import { accessBlock, emergencyBlock, securityEventsBlock, sessionsBlock } from 
 import { accountLookBlock, deviceLookBlock } from './appearance.js';
 import { openMobileNavigationEditor } from './mobile-navigation.js';
 import { DEFAULT_TIMEZONE, dateOnly, dateTime } from './time.js';
-import { ENGINE_NAMES, accessChoices, accessLabel, fillEfforts, engineOrder } from './code-options.js';
+import { ENGINE_NAMES, STUDIO_DEFAULTS, accessChoices, accessLabel, fillEfforts, engineOrder } from './code-options.js';
 import { mirrorsBlock } from './mirror-list.js';
 import { ntfyBlock } from './ntfy-settings.js';
 import { notifyPrefsBlock } from './notify-prefs.js';
@@ -127,7 +127,7 @@ function status(id) {
 }
 
 function enginePriorityBlock(defaults) {
-  const order = engineOrder(defaults).filter((engine) => engine !== 'studio');
+  const order = engineOrder(defaults);
   const rows = el('ol', { id: 'code-engine-order', class: 'code-engine-order' });
   const note = status('code-engine-order-status');
   function paint() {
@@ -165,7 +165,7 @@ function enginePriorityBlock(defaults) {
   });
   paint();
   return el('section', { class: 'block code-engine-priority' }, el('h3', {}, tr("Приоритет агентов")),
-    el('p', { class: 'muted small' }, tr("Когда Studio CLI доступен, он первый в списках выбора. Приоритет остальных агентов сохраняется для всех ваших устройств и действует при автоматическом создании чата.")), rows, save, note);
+    el('p', { class: 'muted small' }, tr("Порядок доступных агентов действует во всех списках выбора и при автоматическом создании чата на ваших устройствах.")), rows, save, note);
 }
 
 function codeDefaultsBlock(agents = () => api('GET', '/api/agents')) {
@@ -177,18 +177,20 @@ function codeDefaultsBlock(agents = () => api('GET', '/api/agents')) {
 
   async function load() {
     try {
-      const [{ items }, profile] = await Promise.all([agents(), loadMe()]);
-      const forms = ['codex', 'claude', 'opencode', 'deepseek', 'antigravity', 'pi'].map((engine) => {
-        const catalogs = items.filter((a) => a.online).map((a) => engine === 'claude' ? a : a[engine]).filter(Boolean);
+      const [{ items, studio }, profile] = await Promise.all([agents(), loadMe()]);
+      const forms = [...(studio ? ['studio'] : []), 'codex', 'claude', 'opencode', 'deepseek', 'antigravity', 'pi'].map((engine) => {
+        const fixedModel = engine === 'studio';
+        const catalogs = fixedModel ? [studio]
+          : items.filter((a) => a.online).map((a) => engine === 'claude' ? a : a[engine]).filter(Boolean);
         const models = new Map();
-        const native = catalogs.find((c) => c.defaults)?.defaults || {};
+        const native = fixedModel ? { ...studio.defaults, ...STUDIO_DEFAULTS } : catalogs.find((c) => c.defaults)?.defaults || {};
         for (const catalog of catalogs) {
           for (const model of catalog.models || []) models.set(model.id, model.label || model.id);
         }
         const saved = profile.code_defaults?.[engine] || {};
         if (saved.model && !models.has(saved.model)) models.set(saved.model, tr("{0} (сейчас недоступна)", saved.model));
         const prefix = `code-defaults-${engine}`;
-        const model = el('select', { class: 'input', id: `${prefix}-model` },
+        const model = el('select', { class: 'input', id: `${prefix}-model`, disabled: fixedModel },
           el('option', { value: '' }, (engine === 'deepseek' && models.get(native.model)) || native.model || (catalogs.length ? tr("Не получено") : tr("Компьютер не на связи"))),
           ...[...models].map(([id, label]) => el('option', { value: id }, label)));
         const effort = el('select', { class: 'input', id: `${prefix}-effort` });

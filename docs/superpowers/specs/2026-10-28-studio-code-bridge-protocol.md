@@ -334,7 +334,7 @@ app-server, ходы продолжают сессии Codex; авторизац
 | `file_upload` (0.47.0, `hello.file_upload`) | `project`, `path`, `data` (base64 до 10 МиБ байтов), `replace` (bool) | `{"version"}` | `outside`, `invalid`, `not_found` (нет папки), `exists` (409), `read_only` (409), `busy` (409), `too_large` |
 | `file_search` (0.47.0, `hello.file_search`) | `project`, `path` (папка), `query` | `{"items": [{"path", "line", "text"}], "complete", "more"}` | `outside`, `not_found`, `busy` (поиск уже идёт) |
 | `git` | `project` | `{"branch", "upstream", "ahead", "behind", "files": [{"path", "status"}]}` | `not_git`; `git_unavailable` (0.42.0, сервер — 409: нет git, отказ `safe.directory`, сбой git при своём `.git`) |
-| `git_compare` (`hello.git_compare`, 0.43.0) | `project`, `path` | `{"before": str, "after": str, "exists": bool}` — HEAD и рабочий файл по одной строке статуса, UTF-8 до 128 КиБ с каждой стороны | `not_git`, `git_unavailable`, `not_found`, `outside`, `binary`, `too_large`; только владелец и открытая сессия |
+| `git_compare` (`hello.git_compare`, 0.43.0) | `project`, `path` | `{"before": str, "after": str, "exists": bool}` — HEAD и рабочий файл по одной строке статуса, UTF-8 до 2 МиБ с каждой стороны (до 0.66.1 — 128 КиБ) | `not_git`, `git_unavailable`, `not_found`, `outside`, `binary`, `too_large`; только владелец и открытая сессия |
 
 `visualization.source` — UTF-8 `.html` внутри выбранного проекта (относительный либо абсолютный
 путь) или абсолютный путь внутри `$CODEX_HOME/visualizations` (умолчание `~/.codex/visualizations`).
@@ -637,7 +637,7 @@ HTTP — `GET /api/code/agents/<aid>/projects/<pid>/summary`, владелец �
 При нём поле `code_bytes` содержит суммарный размер распознанных по имени или расширению исходных файлов
 рабочего дерева, включая локальные изменения и проекты без Git. Мост читает метаданные файлов,
 пропускает ссылки, junction и типовые каталоги зависимостей, сборки и кэша. При неполном обходе
-или истечении пяти секунд возвращает `null`, при отсутствии исходников — 0. Старый мост пропускает флаг,
+или истечении 15 секунд (до 0.66.1 — пяти секунд) возвращает `null`, при отсутствии исходников — 0. Старый мост пропускает флаг,
 сервер возвращает `null`. Мост кэширует размер на пять минут; `refresh` запрашивает новый замер.
 
 С 0.36.0 `code_size_version: 2` в сводке обозначает размер исходного текста. В разметке учитываются

@@ -1461,10 +1461,11 @@ def test_git_compare_negotiates_capability_and_keeps_the_path_in_the_body(studio
     assert studio.c.post(address, json={"path": path}).status_code == 409
     link.hello["git_compare"] = True
     m.projects["alpha"]["git"] = {"files": [{"path": path, "status": "M"}]}
-    m.projects["alpha"]["git_comparisons"] = {path: {"before": "a", "after": "b", "exists": True}}
+    comparison = {"before": "a" * (2 * 1024 * 1024), "after": "b", "exists": True}
+    m.projects["alpha"]["git_comparisons"] = {path: comparison}
     assert studio.c.get(project_url(aid, "git")).json()["compare"] is True
     r = studio.c.post(address, json={"path": path})
-    assert r.status_code == 200 and r.json() == {"before": "a", "after": "b", "exists": True}
+    assert r.status_code == 200 and r.json() == comparison
     assert m.requests[-1]["op"] == "git_compare" and m.requests[-1]["path"] == path
     requests = len(m.requests)
     assert studio.c.post(address, json={"path": "../outside"}).status_code == 422

@@ -39,7 +39,7 @@ import { deepseekView } from './code-deepseek.js';
 import { api as request, me, transientFailure, unknownOutcome } from './api.js';
 import { icon, iconButton } from './icons.js';
 import { canDelete, canRename, deleteChat, renameChat } from './code-chat-manage.js';
-import { ACCESS, ENGINE_NAMES, NATIVE_ACCESS_ONLY, QUEUE_ONLY, USAGE_BY_MODEL, accessChoices, accessLabel, fillEfforts, engineHas } from './code-options.js';
+import { ACCESS, ENGINE_NAMES, NATIVE_ACCESS_ONLY, QUEUE_ONLY, STUDIO_DEFAULTS, USAGE_BY_MODEL, accessChoices, accessLabel, fillEfforts, engineHas } from './code-options.js';
 import { picker as choice } from './picker.js';
 import { enterSends, fieldBox, fitText } from './field.js';
 import { renderMarkdown, renderMarkdownInto, renderNodesInto } from './markdown.js';
@@ -322,7 +322,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     hasGit = !!data;
   });
 
-  const savedDefaults = me?.code_defaults?.[engine] || {};
+  const profileDefaults = me?.code_defaults?.[engine] || {};
+  const savedDefaults = engine === 'studio' ? { ...profileDefaults,
+    effort: profileDefaults.effort ?? STUDIO_DEFAULTS.effort,
+    access: profileDefaults.access ?? STUDIO_DEFAULTS.access } : profileDefaults;
   let usingDefaults = false;
   /** Умолчания учётки — в новый чат, пока свой выбор не тронут. */
   function applyDefaults() {
@@ -340,6 +343,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     'aria-label': tr("Отправить"), title: tr("Отправить") }, el('span', { class: 'go-label' }, tr("Отправить")));
   const stop = el('button', { type: 'button', id: 'code-stop', class: 'btn composer-go composer-stop', hidden: true,
     'aria-label': tr("Остановить"), title: tr("Остановить") }, el('span', { class: 'go-label' }, tr("Остановить")));
+  let promptStop = null;
+  let stopping = false;
   send.prepend(icon('send', 'ico go-icon'));
   stop.prepend(icon('stop', 'ico go-icon'));
   const activityText = el('span', {}, tr("Нет активной задачи"));
@@ -1030,6 +1035,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       const branch = !readonly && forkBeforeMessage && m.forkable !== false && (m.live || typeof m.id === 'string')
         ? button(icon('fork'), { class: 'icon-btn code-fork', 'aria-label': tr("Продолжить иначе"), disabled: running || sending,
           title: tr("Открыть ветку до этого сообщения и перенести текст и вложения в поле ввода") }, () => forkAt(m, source)) : null;
+      const cancel = m.live && !readonly ? button(icon('stop'), { class: 'icon-btn code-prompt-stop',
+        'aria-label': tr("Отменить ход"), title: tr("Отменить ход"), hidden: true }, stopTurn) : null;
       return el('div', { class: 'code-msg user' },
       ...(skill ? [el('span', { class: 'code-user-skill' }, tr("Навык: {0}", skill.name))] : []),
       ...source.images.map((i) => IMAGE_TYPES.has(i.mime)
@@ -1038,7 +1045,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
           ? pictures.node(m.id, i) : el('span', { class: 'code-sent-file' }, i.name)),
       m.missing?.length ? el('span', { class: 'code-sent-file' }, tr("Приложите исходные файлы заново"), ': ', m.missing.join(', ')) : null,
       el('span', { class: 'code-user-text' }, skill ? skill.rest : text),
-      el('div', { class: 'msg-actions msg-user-actions code-msg-actions' }, copy, edit, branch));
+      el('div', { class: 'msg-actions msg-user-actions code-msg-actions' }, copy, edit, branch, cancel));
     }
     const body = el('div', { class: 'code-steps code-timeline' });
     const progress = progressView({ onChanges: paintChangedFiles,
@@ -1090,7 +1097,11 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
 
   function setRunning(value) {
     running = value;
-    if (!value) metrics.pause();
+    if (!value) {
+      metrics.pause();
+      if (promptStop) promptStop.hidden = true;
+      promptStop = null;
+    }
     stop.hidden = !value;
     host.dataset.running = value ? '1' : '0';
     updateControls();
@@ -1099,7 +1110,11 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   function updateControls() {
     sources.button.disabled = historyLoading;
     send.disabled = copying || sending || composing || adding || resolving || historyLoading || !settingsReady || foreign || external || queue.paused() || (running && !agent?.chat_control);
-    stop.disabled = foreign || external;
+    stop.disabled = foreign || external || stopping;
+    if (promptStop) {
+      promptStop.hidden = !running || foreign || external;
+      promptStop.disabled = stop.disabled;
+    }
     deliveryPick.hidden = !running || !agent?.queue_edit || queueOnly;
     delivery.disabled = foreign || sending;
     queue.ownership(foreign || external);
@@ -2207,6 +2222,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         ...(access.value ? { access: access.value } : {}),
         ...(requestId ? { request_id: requestId } : {}),
         ...attachmentBody(sentImages) }, { signal: own.signal });
+      if (response instanceof Response && !quick) promptStop = mine.querySelector('.code-prompt-stop');
     } catch (err) {
       if (own.signal.aborted) return;
       if (!alive) {
@@ -2318,17 +2334,21 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const feedObserver = new MutationObserver(() => { nav.paint(); paintQuickActions(); });
   feedObserver.observe(feed, { childList: true });
 
-  stop.addEventListener('click', async () => {
-    stop.disabled = true;
+  async function stopTurn() {
+    if (!running || stop.disabled) return;
+    stopping = true;
+    updateControls();
     try {
       await api('POST', endpoint('/stop'));
     } catch (err) {
       if (err.code === 'closed') closed();
       else if (err.code !== 'idle') showStatus(words(err));     // idle — ход уже кончился
     } finally {
-      updateControls();
+      stopping = false;
+      if (alive) updateControls();
     }
-  });
+  }
+  stop.addEventListener('click', stopTurn);
 
   waitSession.addEventListener('click', () => {
     waitingForRelease = true;

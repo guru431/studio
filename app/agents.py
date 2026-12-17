@@ -326,7 +326,7 @@ async def list_agents(request: Request, refresh: bool = False):
             items[-1].pop("antigravity_usage", None)
             if isinstance(items[-1].get("deepseek"), dict):  # сводка наложения — настройки компьютера владельца
                 items[-1]["deepseek"] = {k: v for k, v in items[-1]["deepseek"].items() if k != "settings"}
-    return {"items": items}
+    return {"items": items, **({"studio": studio} if studio else {})}
 
 
 async def _refresh_catalog(request: Request, link: bridge.Link, engine: str) -> None:

@@ -1612,14 +1612,16 @@ export function gitView(host, { id = 'code-git', git, compare, openFile, failed 
       current.close();
       openFile(path);
     });
-    const current = openDialog(host, { id: 'code-git-compare', title: tr("Изменения файла"), body: [preview],
+    const heading = el('span', { class: 'code-git-compare-summary' }, path);
+    const current = openDialog(host, { id: 'code-git-compare',
+      title: el('span', { class: 'code-git-compare-heading' }, el('span', {}, tr("Изменения файла")), heading), body: [preview],
       cancelText: tr("Закрыть"), actions: [file] });
     dialog = current;
     try {
       const data = await compare(path);
       if (!current.open) return;
       const content = data.before === data.after ? el('p', { class: 'muted' }, tr("Текст файла не изменился."))
-        : changeView([{ ...data, path, whole: true }]);
+        : changeView([{ ...data, path, whole: true }], { heading });
       preview.replaceChildren(content);
       file.hidden = !data.exists;
     } catch (error) {

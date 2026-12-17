@@ -3318,6 +3318,8 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-git-path { min-width: 0; font-family: var(--mono); font-size:var(--fs-sm); overflow-wrap: anywhere; }
 .code-git-files button.code-git-path { text-align: start; }
 #code-git-compare { width: min(1080px, calc(100 * var(--vw) - 32px)); }
+.code-git-compare-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; }
+.code-git-compare-summary { color: var(--muted); font-size: .75em; font-weight: normal; overflow-wrap: anywhere; min-width: 0; }
 .code-git-empty, .code-git-none { margin: 0; }
 .code-git-error:empty { display: none; }
 

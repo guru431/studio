@@ -12,7 +12,7 @@ from .errors import Refused
 
 JOURNAL_MAX = 2 * 1024 * 1024
 GIT_SEC = 5
-CODE_SCAN_SEC = 5
+CODE_SCAN_SEC = 15
 CODE_SKIP_DIRS = discovery.IGNORED | {".tmp", ".tox", ".nox", ".worktrees", "vendor", "coverage", "obj",
                                       ".gradle", ".nuxt", ".svelte-kit", ".build", "pods", "references",
                                       "third_party", "third-party", "generated", ".output", "output",
@@ -85,7 +85,10 @@ def code_bytes(project: Path, *, monotonic=time.monotonic) -> int | None:
                         suffix = os.path.splitext(name)[1]
                         if name in CODE_NAMES or suffix in CODE_SUFFIXES:
                             with files.resolve(project, child).open("rb") as stream:
-                                total += source_size.count(stream, name if name in CODE_NAMES else suffix, deadline, monotonic)
+                                try:
+                                    total += source_size.count(stream, name if name in CODE_NAMES else suffix, deadline, monotonic)
+                                except (source_size.SourceLimit, UnicodeError):
+                                    continue  # Один непригодный файл не сбрасывает размеры остальных.
     except (OSError, Refused, ValueError, AssertionError, subprocess.TimeoutExpired):
         return None
     return total

@@ -544,4 +544,3 @@ def test_pause_of_an_unchosen_variant_does_not_remind(studio, no_pings):
     assert tick(30) == 0
     assert studio.c.post(f"/api/chats/{cid}/messages/{a1['id']}/choose").status_code == 204
     assert tick(0) == 1
-

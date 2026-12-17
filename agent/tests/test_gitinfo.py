@@ -184,14 +184,20 @@ def test_compare_includes_untracked_and_deleted_files_and_refuses_binary_or_larg
     git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
     subprocess.run(git + ["init", "-q"], check=True)
     (tmp_path / "remove.txt").write_bytes(b"removed\n")
+    large = tmp_path / "large.txt"
+    before = b"a\n" * (limits.TEXT_MAX // 2)
+    large.write_bytes(before)
     subprocess.run(git + ["add", "-A"], check=True)
     subprocess.run(git + ["commit", "-qm", "initial"], check=True)
     (tmp_path / "remove.txt").unlink()
     (tmp_path / "новый.txt").write_bytes(b"new\n")
     (tmp_path / "binary.txt").write_bytes(b"\0\xff")
-    (tmp_path / "large.txt").write_bytes(b"a" * (gitinfo.COMPARE_MAX + 1))
+    after = b"b\n" + before[2:]
+    large.write_bytes(after)
     assert gitinfo.compare(tmp_path, "remove.txt") == {"before": "removed\n", "after": "", "exists": False}
     assert gitinfo.compare(tmp_path, "новый.txt") == {"before": "", "after": "new\n", "exists": True}
+    assert gitinfo.compare(tmp_path, "large.txt") == {"before": before.decode(), "after": after.decode(), "exists": True}
+    large.write_bytes(after + b"x")
     for path, code in [("binary.txt", "binary"), ("large.txt", "too_large"), ("../outside.txt", "invalid"),
                        (".git/config", "not_found")]:
         with pytest.raises(errors.Refused) as e:

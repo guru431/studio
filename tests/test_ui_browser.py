@@ -10452,10 +10452,12 @@ def test_code_stop_and_offline(browser, live):
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
             *code_send("Долгая задача"), ("wait", "document.querySelector('.code-ask')"),
-            ("click", "#code-stop"),
+            ("click", ".code-msg.user .code-prompt-stop:not([hidden])"),
             ("wait", "document.querySelector('.code-turn-end') && " + CODE_IDLE_AFTER.format(n=1)),
             ("eval", "end", "document.querySelector('.code-turn-end').textContent"),
-            ("eval", "stop", "document.querySelector('#code-stop').hidden")], width=320, mobile=True)
+            ("eval", "stop", "document.querySelector('#code-stop').hidden && "
+             "!document.querySelector('.code-prompt-stop:not([hidden])') && !document.querySelector('#code-send').disabled")],
+            width=320, mobile=True)
         assert not r.get("failed"), r
         assert r["values"]["end"] == "Ход прерван" and r["values"]["stop"] is True
         assert len(code_requests(machine, "stop")) == 1 and not machine.running
@@ -11595,10 +11597,11 @@ def test_code_git_panel(browser, live):
     assert not known_refusals(problems(r), 409), problems(r)
 
 
-def test_code_git_compares_the_selected_file_and_opens_it(browser, live):
+@pytest.mark.parametrize("width", [320, 1280])
+def test_code_git_compares_the_selected_file_and_opens_it(browser, live, width):
     from fake_bridge import FakeMachine
 
-    login, path = "code-git-compare", "src/app.py"
+    login, path = f"code-git-compare-{width}", "src/app.py"
     live.add_user(login)
     comparison = {"before": "print('before')\n", "after": "print('after')\n", "exists": True}
     machine = FakeMachine(projects={"alpha": {"files": {path: comparison["after"].encode()},
@@ -11611,14 +11614,17 @@ def test_code_git_compares_the_selected_file_and_opens_it(browser, live):
             ("click", "#code-repo-status"), ("wait", "document.querySelector('#code-git-dialog:popover-open')"),
             ("click", "#code-git button.code-git-path"),
             ("wait", "document.querySelector('#code-git-compare .code-change-line.removed')"),
+            ("eval", "heading", "document.querySelector('#code-git-compare-title .code-git-compare-summary').textContent"),
             ("eval", "diff", "['removed', 'added'].map(kind => document.querySelector("
                              "`#code-git-compare .code-change-line.${kind} .code-change-code`).textContent)"),
             ("click", "#code-git-open-file"),
-            ("wait", "!document.querySelector('#code-git-dialog') && document.querySelector('#code-editor')?.value === \"print('after')\\n\"")])
+            ("wait", "!document.querySelector('#code-git-dialog') && document.querySelector('#code-editor')?.value === \"print('after')\\n\"")],
+            width=width, mobile=width == 320)
     finally:
         sb.stop()
     assert not r.get("failed"), r
     assert r["values"]["diff"] == ["print('before')", "print('after')"]
+    assert r["values"]["heading"] == f"{path} · Изменённый фрагмент · +1 −1"
     assert [q["path"] for q in code_requests(machine, "git_compare")] == [path]
     assert not problems(r), problems(r)
 

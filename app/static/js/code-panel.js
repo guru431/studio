@@ -588,11 +588,13 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       const previous = results.get(project.pid);
       const snapshot = { ...(withSize ? { code_bytes: null } : {}),
         ...(withMessage ? { last_message: previous?.last_message ?? null } : {}), ...data, readAt: performance.now() };
-      if (Number.isSafeInteger(snapshot.code_bytes)) codeSizes.set(project.pid, snapshot.code_bytes);
+      const sizeChanged = Number.isSafeInteger(snapshot.code_bytes) && codeSizes.get(project.pid) !== snapshot.code_bytes;
+      if (sizeChanged) codeSizes.set(project.pid, snapshot.code_bytes);
       results.set(project.pid, snapshot);
       const row = body.querySelector(`li[data-pid="${project.pid}"]`);
       if (row) paintSummary(row, snapshot);
-      if (sort.value === 'public' || sort.value === 'private' || sort.value === 'last_message') sortProjects();
+      if (sort.value === 'public' || sort.value === 'private' || sort.value === 'last_message'
+        || (sort.value === 'code_bytes' && sizeChanged)) sortProjects();
       return snapshot;
     }
     async function worker() {
@@ -999,7 +1001,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     projectItems = found;
     codeSizes = new Map();
     for (const p of found) {
-      const bytes = p.last_code_bytes ?? summaries.get(agent.id)?.get(p.pid)?.code_bytes;
+      const bytes = summaries.get(agent.id)?.get(p.pid)?.code_bytes ?? p.last_code_bytes;
       if (Number.isSafeInteger(bytes)) codeSizes.set(p.pid, bytes);
     }
     const rows = found.map((p) => {

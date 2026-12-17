@@ -86,4 +86,3 @@ def test_assistant_file_links_open_images_and_text_without_http_paths(desktop_br
             assert len(context.pages) == 1
     finally:
         bridge.stop()
-

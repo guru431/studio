@@ -12,8 +12,7 @@ GIT_SEC = 25
 NO_GIT = "git не найден на компьютере"
 UNSAFE = "git отказал: владелец папки другой — проверьте safe.directory для этой папки"
 GIT_FAILED = "git не смог прочитать репозиторий"
-COMPARE_MAX = 128 * 1024
-COMPARE_SIZE = "для сравнения нужен текстовый файл до 128 КиБ"
+COMPARE_SIZE = "для сравнения нужен текстовый файл до 2 МиБ"
 
 
 def _path(raw: bytes) -> str:
@@ -158,7 +157,7 @@ def _head_text(project: Path, path: str) -> str:
     size = run(project, ["cat-file", "-s", object_id], timeout=3)
     if size.returncode or not size.stdout.strip().isdigit():
         raise Refused("git_unavailable", GIT_FAILED)
-    if int(size.stdout) > COMPARE_MAX:
+    if int(size.stdout) > limits.TEXT_MAX:
         raise Refused("too_large", COMPARE_SIZE)
     contents = run(project, ["cat-file", "blob", object_id], timeout=3)
     if contents.returncode:
@@ -181,7 +180,7 @@ def compare(project: Path, path: str) -> dict:
     if not exists and target.exists():
         raise Refused("binary")
     if exists:
-        _, after = files._read(project, path, COMPARE_MAX, COMPARE_SIZE)
+        _, after = files._read(project, path, limits.TEXT_MAX, COMPARE_SIZE)
     else:
         after = b""
     original = row.get("old_path", path)

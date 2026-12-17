@@ -10,8 +10,10 @@ export const engineHas = (agent, engine, feature) => !!agent?.[engine]?.features
 /** Лимиты (у DeepSeek Harness — баланс) зависят от провайдера выбранной модели: панель спрашивает с ?model=. */
 export const USAGE_BY_MODEL = new Set(['opencode', 'deepseek']);
 
-export function engineOrder(choices = {}, { studioFirst = false } = {}) {
-  const priority = (engine) => studioFirst && engine === 'studio' ? -Infinity : (choices[engine]?.priority ?? Infinity);
+export const STUDIO_DEFAULTS = { effort: 'high', access: 'auto' };
+
+export function engineOrder(choices = {}) {
+  const priority = (engine) => choices[engine]?.priority ?? (engine === 'studio' ? 0 : Infinity);
   return Object.keys(ENGINE_NAMES).sort((a, b) => priority(a) - priority(b));
 }
 

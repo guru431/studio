@@ -17,6 +17,10 @@ GENERATED = re.compile(
     rb".{0,120}\bgenerated\b.{0,100}\bdo not edit\b)", re.I)
 
 
+class SourceLimit(ValueError):
+    """Один файл превышает ограничение буфера разбора."""
+
+
 def _generated(prefix):
     """Проверяем только начальный комментарий, до первой строки программы."""
     for line in prefix.splitlines():
@@ -75,7 +79,7 @@ class _Code:
         lines = (self.tail + data).splitlines(keepends=True)
         self.tail = lines.pop() if lines and not lines[-1].endswith(b"\n") else b""
         if len(self.tail) > PARSER_BUFFER_MAX:
-            raise ValueError("превышен предел длины строки")
+            raise SourceLimit("превышен предел длины строки")
         for line in lines:
             self.size += self._line(line)
 
@@ -227,7 +231,7 @@ def count(stream, suffix, deadline, monotonic):
         # Latin-1 даёт ровно один символ на байт, в том числе для UTF-8 исходника.
         parser.feed(chunk.decode("latin-1"))
         if len(parser.rawdata) > PARSER_BUFFER_MAX:
-            raise ValueError("превышен предел разбора разметки")
+            raise SourceLimit("превышен предел разбора разметки")
     parser.close()
     if frontmatter:
         frontmatter.feed(tail)

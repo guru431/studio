@@ -77,8 +77,9 @@ function comparison(before, after) {
   while (tail < left.length - head && tail < right.length - head
     && left[left.length - tail - 1] === right[right.length - tail - 1]) tail++;
   const old = left.slice(head, left.length - tail), next = right.slice(head, right.length - tail);
-  let middle;
-  if (old.length * next.length <= 60000) {
+  let middle, added = 0, removed = 0;
+  const start = Math.max(0, head - 3);
+  if (old.length && next.length && old.length * next.length <= 60000) {
     const table = Array.from({ length: old.length + 1 }, () => new Uint16Array(next.length + 1));
     for (let i = old.length - 1; i >= 0; i--) for (let j = next.length - 1; j >= 0; j--) {
       table[i][j] = old[i] === next[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
@@ -87,27 +88,36 @@ function comparison(before, after) {
     let i = 0, j = 0;
     while (i < old.length || j < next.length) {
       if (i < old.length && j < next.length && old[i] === next[j]) middle.push(['context', old[i++]]), j++;
-      else if (i < old.length && (j === next.length || table[i + 1][j] >= table[i][j + 1])) middle.push(['removed', old[i++]]);
-      else middle.push(['added', next[j++]]);
+      else if (i < old.length && (j === next.length || table[i + 1][j] >= table[i][j + 1])) {
+        middle.push(['removed', old[i++]]);
+        removed++;
+      } else {
+        middle.push(['added', next[j++]]);
+        added++;
+      }
     }
   } else {
-    // Большие фрагменты показываем целиком заменёнными; квадратичную таблицу не строим.
-    middle = [...old.map((text) => ['removed', text]), ...next.map((text) => ['added', text])];
+    // В большой замене оставляем место для обеих сторон, сохраняя счётчики всего фрагмента.
+    const limit = MAX_LINES - (head - start);
+    const leftLimit = Math.min(old.length, Math.max(Math.floor(limit / 2), limit - next.length));
+    middle = [...old.slice(0, leftLimit).map((text) => ['removed', text]),
+      ...next.slice(0, limit - leftLimit).map((text) => ['added', text])];
+    removed = old.length;
+    added = next.length;
   }
-  const start = Math.max(0, head - 3);
-  return { start: start + 1, rows: [
+  return { start: start + 1, added, removed, partial: middle.length < added + removed, rows: [
     ...left.slice(start, head).map((text) => ['context', text]),
     ...middle,
     ...right.slice(right.length - tail, right.length - tail + 3).map((text) => ['context', text]),
   ] };
 }
 
-export function changeView(changes) {
+export function changeView(changes, { heading } = {}) {
   if (!Array.isArray(changes) || !changes.length) return null;
   const blocks = [];
   for (const change of changes.slice(0, 8)) {
     if (!change || typeof change.path !== 'string') continue;
-    let rows, caption, start = null;
+    let rows, caption, comparisonInfo, start = null;
     if (typeof change.patch === 'string') {
       let inHunk = false;
       rows = linesOf(change.patch).flatMap((text) => {
@@ -120,6 +130,7 @@ export function changeView(changes) {
     } else if (typeof change.before === 'string' && typeof change.after === 'string') {
       // `whole` — до и после целиком (конфликт сохранения, зеркало): номера строк файла; правка CLI — фрагмент без номеров
       const compared = comparison(change.before, change.after);
+      comparisonInfo = compared;
       rows = compared.rows;
       if (change.whole) start = compared.start;
       caption = tr("Изменённый фрагмент");
@@ -128,16 +139,18 @@ export function changeView(changes) {
       start = 1;
       caption = tr("Новое содержимое");
     } else continue;
-    const added = rows.filter(([kind]) => kind === 'added').length;
-    const removed = rows.filter(([kind]) => kind === 'removed').length;
+    const added = comparisonInfo?.added ?? rows.filter(([kind]) => kind === 'added').length;
+    const removed = comparisonInfo?.removed ?? rows.filter(([kind]) => kind === 'removed').length;
     const counts = added || removed ? ` · +${added} −${removed}` : '';
-    const partial = change.truncated || rows.length > MAX_LINES;
+    const partial = change.truncated || comparisonInfo?.partial || rows.length > MAX_LINES;
+    const title = `${change.path} · ${caption}${counts}${partial ? tr(" · показана часть") : ''}`;
+    if (heading) heading.textContent = title;
     const patch = typeof change.patch === 'string';
     const shown = numbered(rows.slice(0, MAX_LINES), patch, start);
     const content = (row) => row ? row.kind === 'header' ? el('span', { class: 'code-change-code' }, row.text)
       : codeCell(patch ? row.text.slice(1) : row.text, change.path) : el('span', {});
     blocks.push(el('div', { class: 'code-change' },
-      el('div', { class: 'code-change-title' }, `${change.path} · ${caption}${counts}${partial ? tr(" · показана часть") : ''}`),
+      heading ? null : el('div', { class: 'code-change-title' }, title),
       el('div', { class: 'code-change-lines', tabindex: '0', role: 'region', 'aria-label': `${caption}: ${change.path}` },
         el('div', { class: 'code-diff-unified' }, ...shown.map((row) => el('div', { class: `code-change-line ${row.kind}` },
           el('span', { class: 'code-change-number', 'aria-hidden': 'true' }, row.left ?? row.right ?? ''),

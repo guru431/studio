@@ -2380,6 +2380,6 @@ async def git_compare(aid: int, pid: str, body: PathBody, request: Request):
     require_capability(aid, "git_compare")
     result = await ask(request, aid, "git_compare", project=pid, path=path)
     texts = _strings(result, "before", "after")
-    if type(result.get("exists")) is not bool or any(len(value.encode("utf-8", "surrogatepass")) > 128 * 1024 for value in texts.values()):
+    if type(result.get("exists")) is not bool or any(len(value.encode("utf-8", "surrogatepass")) > 2 * 1024 * 1024 for value in texts.values()):
         raise _refuse(502, "bridge", ODD)
     return _relay({**texts, "exists": result["exists"]})

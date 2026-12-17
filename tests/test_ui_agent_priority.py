@@ -6,7 +6,7 @@ from fake_bridge import pid
 from test_codex import CATALOG as CODEX
 from test_ui_opencode import CATALOG as OPENCODE
 from test_deepseek import CATALOG as DEEPSEEK
-from test_ui_browser import (CODE_CHAT_A, CODE_CHAT_B, DONE_TEXT, GATEWAY_URL, READY, TURN_DONE, browser, code_free_machine,
+from test_ui_browser import (API, CODE_CHAT_A, CODE_CHAT_B, DONE_TEXT, GATEWAY_URL, READY, TURN_DONE, browser, code_free_machine,
                              code_online, code_requests, code_send, code_session, go, live, live_sql, problems, set_value,
                              signin)
 
@@ -32,6 +32,23 @@ def test_priority_saved_in_settings_orders_starters_and_selects_git_agent(browse
     machine.script = [{'k': 'text', 'text': DONE_TEXT}, {'k': 'done', 'status': 'done'}]
     aid, server = code_online(live, login, machine)
     drawer_closed = [('wait', "document.querySelector('.code-panel').getBoundingClientRect().right <= 0")] if width == 320 else []
+    studio_preferences = [
+        ('eval', 'studioDefaults', """['effort', 'access'].map(field => {
+          const select = document.querySelector('#code-defaults-studio-' + field);
+          return select.selectedOptions[0].textContent;
+        })"""),
+        set_value('#code-defaults-studio-effort', 'medium'), set_value('#code-defaults-studio-access', 'plan'),
+        ('click', '#code-defaults-save'),
+        ('wait', "document.querySelector('#code-defaults-status').textContent.includes('сохранены')"),
+    ] if studio_available else []
+    studio_turn = [
+        *go(f"code/{aid}/{pid('alpha')}?tab=new"), ('wait', "document.querySelector('#code-new-studio')"),
+        ('click', '#code-new-studio'),
+        ('wait', "document.querySelector('#code-chat')?.dataset.engine === 'studio' && "
+         "document.querySelector('#code-chat')?.dataset.loaded === '1'"),
+        *code_send("Проверь проект"), ('wait', "document.querySelector('#code-chat')?.dataset.running === '1'"),
+        ('click', '#code-stop'), ('wait', "document.querySelector('#code-chat')?.dataset.running === '0'"),
+    ] if studio_available else []
     try:
         result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), *go('settings/code'),
             ('wait', "document.querySelector('#code-engine-order-save')"),
@@ -40,10 +57,12 @@ def test_priority_saved_in_settings_orders_starters_and_selects_git_agent(browse
             ('eval', 'native', "document.querySelector('#code-defaults-deepseek-model').options[0].textContent"),
             ('eval', 'priorities', "[...document.querySelectorAll('#code-engine-order li')].map(li => li.dataset.engine)"),
             ('click', "#code-engine-order [data-engine=codex] .code-engine-up"),
+            ('click', "#code-engine-order [data-engine=codex] .code-engine-up"),
             ('click', "#code-engine-order [data-engine=antigravity] .code-engine-up"),
             ('click', "#code-engine-order [data-engine=antigravity] .code-engine-up"),
             ('click', '#code-engine-order-save'),
             ('wait', "document.querySelector('#code-engine-order-status').textContent.includes('сохранён')"),
+            *studio_preferences,
             ('eval', 'reload', 'location.reload()'), ('wait', READY),
             ('wait', "document.querySelector('#code-engine-order li')?.dataset.engine === 'codex'"),
             *go('code'), ('wait', "document.querySelector('#code-projects li[data-pid]')"),
@@ -80,25 +99,36 @@ def test_priority_saved_in_settings_orders_starters_and_selects_git_agent(browse
             ('wait', "document.querySelector('#code-git-commit') && !document.querySelector('#code-git-commit').disabled"),
             ('click', '#code-git-commit'),
             ('wait', TURN_DONE),
-            ('eval', 'engine', "document.querySelector('#code-chat').dataset.engine")], width=width, mobile=width == 320)
+            ('eval', 'engine', "document.querySelector('#code-chat').dataset.engine"),
+            ('eval', 'studioSaved', f"(async () => (await {API}.api('GET', '/api/me')).code_defaults.studio)()"),
+            *studio_turn],
+            width=width, mobile=width == 320)
     finally:
         server.stop()
     assert not result.get('failed'), result
     expected_order = ['code-new-codex', 'code-new-chat', 'code-new-antigravity', 'code-new-opencode', 'code-new-deepseek',
                       'code-new-pi']
     if studio_available:
-        expected_order.insert(0, 'code-new-studio')
+        expected_order.insert(1, 'code-new-studio')
+        assert result['values']['studioDefaults'] == ['high', 'Автоматически']
+        assert result['values']['studioSaved'] == {'priority': 2, 'model': None, 'effort': 'medium', 'access': 'plan'}
     assert result['values']['order'] == expected_order
     assert result['values']['forms'] == [f'code-defaults-{e}-model' for e in
-                                         ('codex', 'claude', 'opencode', 'deepseek', 'antigravity', 'pi')]
+                                         (*(['studio'] if studio_available else []),
+                                          'codex', 'claude', 'opencode', 'deepseek', 'antigravity', 'pi')]
     assert result['values']['native'] == 'DeepSeek Chat'
-    assert result['values']['priorities'] == ['claude', 'codex', 'opencode', 'deepseek', 'antigravity', 'pi']
+    assert result['values']['priorities'] == ['studio', 'claude', 'codex', 'opencode', 'deepseek', 'antigravity', 'pi']
     assert result['values']['rows'] == ([4, 3] if studio_available else [3, 3]), result
     assert result['values']['studioColor'] is (True if studio_available else None), result
     assert result['values']['geometry'], result
     assert result['values']['engine'] == 'codex', result
-    [turn] = code_requests(machine, 'turn')
+    turn, *following = code_requests(machine, 'turn')
     assert turn['engine'] == 'codex' and turn['project'] == pid('alpha')
+    if studio_available:
+        [turn] = following
+        assert (turn['engine'], turn['effort'], turn['access']) == ('studio', 'medium', 'plan')
+    else:
+        assert not following
     assert not problems(result), problems(result)
 
 
