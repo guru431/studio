@@ -29,10 +29,10 @@ A = "0f8e2a52-5d0e-4b8e-9a51-2f3c4d5e6f70"
 B = "11111111-2222-4333-8444-555555555555"
 ALPHA, BETA = pid("alpha"), pid("beta")
 
-#: тело каждого маршрута раздела — верное по виду; маршрут без строки здесь роняет
-#: test_someone_elses_agent_is_404_before_the_bridge. Задачи 5 и 6 дописывают свои маршруты
-#: (тела: {"text": "x"}, {"request_id": "r1", "decision": "allow"}, {"path": ""},
-#: {"path": "a", "text": "", "version": "v"}, {"path": "a.pdf", "page": 1}).
+# У рабочего места компьютер не в адресе — чужой проверяет test_workspace.py.
+AGENT_ROUTES = [(method, path) for method, path in guarded_routes() if path.startswith("/api/code/agents/")]
+
+#: тело каждого маршрута раздела — верное по виду; тест сверяет таблицу с маршрутами приложения.
 BODIES = {
     ("POST", "/api/code/agents/1/studio-cli/install"): None,
     ("GET", "/api/code/agents/1/projects/1/mcp"): None,
@@ -207,16 +207,22 @@ def events():
         "SELECT kind, agent_id, agent_name, device, ip FROM agent_events WHERE kind <> 'online' ORDER BY id")]
 
 
-def test_someone_elses_agent_is_404_before_the_bridge(studio):
-    aid, m, _ = setup(studio, opened=False)
+@pytest.mark.parametrize("method", sorted({method for method, _ in (*AGENT_ROUTES, *BODIES)}))
+def test_someone_elses_agent_is_404_before_the_bridge(studio, method):
+    paths = [path for verb, path in AGENT_ROUTES if verb == method]
+    expected = {path for verb, path in BODIES if verb == method}
+    missing, stale = set(paths) - expected, expected - set(paths)
+    assert not missing and not stale, f"{method}: нет тел для {sorted(missing)}, лишние строки {sorted(stale)}"
+
+    make_user(studio, "owner")
+    aid, _ = enroll(studio)
+    m = machine()
+    connect(studio, aid, m)
     make_user(studio, "friend")
     signin(studio, "friend")
-    # у рабочего места компьютер не в адресе — чужой проверяет test_workspace.py
-    routes = [(method, path) for method, path in guarded_routes() if path.startswith("/api/code/agents/")]
-    assert routes
+
     async def check(client):
-        for method, path in routes:
-            assert (method, path) in BODIES, f"нет тела для {method} {path} — допишите в BODIES"
+        for path in paths:
             parts = path.split("/")
             for i in range(1, len(parts)):
                 if parts[i] == "1":
@@ -224,11 +230,12 @@ def test_someone_elses_agent_is_404_before_the_bridge(studio):
                                 "visualization": "0" * 32, "members": "1", "mirrors": "1", "software": "codex"}[parts[i - 1]]
             body = BODIES[(method, path)]
             r = await client.request(method, "/".join(parts), **({} if body is None else {"json": body}))
-            assert (r.status_code, detail(r)["code"]) == (404, "not_found"), (method, path, r.text)
-            assert detail(r).get("computer") is True, (method, path)   # страница отличает его от «нет файла/сессии»
+            assert r.status_code == 404, (method, path, r.text)
+            error = detail(r)
+            assert error.get("code") == "not_found", (method, path, error)
+            assert error.get("computer") is True, (method, path, error)
 
     on_http(studio, check)
-    assert set(routes) == set(BODIES)           # и в таблице нет строк маршрутов, которых уже нет
     assert m.requests == []
     assert state.DB.execute("SELECT count(*) FROM code_chats").fetchone()[0] == 0
 
