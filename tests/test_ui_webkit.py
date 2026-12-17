@@ -617,7 +617,7 @@ def test_git_popup_fits_and_respects_busy_chat(iphone, tmp_path, monkeypatch):
     page.locator('#code-git .code-git-branch').wait_for()
     pw.expect(page.locator('.code-git-actions')).to_have_count(0)
     assert page.locator('.code-project-tools button').evaluate_all('buttons=>buttons.map(b=>b.id)') == [
-        'code-repo-status', 'code-project-mirror', 'code-project-access', 'code-tab-files', 'code-tab-chat']
+        'code-repo-status', 'code-project-readme', 'code-project-mirror', 'code-project-access', 'code-tab-files', 'code-tab-chat']
     if page.viewport_size['width'] <= 760:
         for control in page.locator('.code-views button, #code-repo-status').all():
             pw.expect(control).to_be_visible()

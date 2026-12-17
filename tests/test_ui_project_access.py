@@ -1,9 +1,12 @@
 """Выдать доступ, открыть общий проект другой учёткой, отозвать: три движка и два экрана."""
+import re
+
 import httpx
 import pytest
 from playwright.sync_api import expect
 
 from fake_bridge import FakeMachine, pid
+from fakes import PNG_REAL
 from test_ui_browser import CODE_CHAT_A, code_online, code_session, live
 from test_ui_desktop import desktop_browser
 
@@ -25,6 +28,70 @@ def context(browser, live, cookies, width):
         ctx.add_cookies([{'name': k, 'value': v, 'url': live.url, 'secure': True,
             'httpOnly': True, 'sameSite': 'Lax'} for k, v in cookies.items()])
     return ctx
+
+
+@pytest.mark.parametrize('width', [1280, 320])
+def test_project_description_renders_readme(desktop_browser, live, width):
+    engine = desktop_browser.browser_type.name
+    login = f'readme-{engine}-{width}'
+    live.add_user(login)
+    readme = (
+        '<h1 align="center" onclick="window.readmeClicked = true">Пример проекта</h1>\n\n'
+        '<p align="center"><img src="assets/logo.svg" alt="Логотип" width="48"></p>\n\n'
+        '[К разделу](#подробности) · [Руководство](docs/guide.md#настройка)\n\n'
+        '![Скриншот](assets/screen%20shot.png)\n\n'
+        '![Внешний значок](https://img.shields.io/badge/example-readme-blue)\n\n'
+        '<a href="javascript:void(0)">Недопустимый адрес</a>\n\n'
+        + ('Обычный текст для длинного README.\n\n' * 250)
+        + '## Подробности\n\n<details><summary>Примечание</summary>Строка</details>\n'
+    )
+    machine = FakeMachine({'alpha': {'files': {
+        'README.md': readme.encode(),
+        'assets/logo.svg': b'<svg xmlns="http://www.w3.org/2000/svg" width="88" height="88"><rect width="88" height="88"/></svg>',
+        'assets/screen shot.png': PNG_REAL,
+        'docs/guide.md': '# Руководство\n\n## Настройка\n\n![Встроенный скриншот](../assets/screen%20shot.png)'.encode(),
+    }, 'git': {'branch': 'main', 'files': []}}, 'empty': {}})
+    aid, channel = code_online(live, login, machine)
+    try:
+        with context(desktop_browser, live, signed(live, login), width) as session:
+            page = session.new_page()
+            page.goto(live.url + f'/#/code/{aid}/{pid("alpha")}?tab=new')
+            info = page.get_by_role('button', name='Описание проекта')
+            expect(page.locator('#code-repo-status')).to_have_text('main')
+            assert page.locator('.code-project-tools button').evaluate_all('(buttons) => buttons.slice(0, 3).map(b => b.id)') == [
+                'code-repo-status', 'code-project-readme', 'code-project-mirror']
+            assert info.evaluate('(button) => { const r = button.getBoundingClientRect();'
+                                 ' return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); }')
+            info.tap() if width == 320 and engine != 'firefox' else info.click()
+            rendered = page.locator('#code-md')
+            title = rendered.get_by_role('heading', name='Пример проекта')
+            expect(title).to_have_css('text-align', re.compile(r'^(?:-moz-|-webkit-)?center$'))
+            assert title.get_attribute('onclick') is None
+            assert rendered.get_by_text('Недопустимый адрес', exact=True).get_attribute('href') is None
+            expect(rendered.get_by_role('link', name='Внешний значок')).to_have_attribute('rel', 'noopener noreferrer')
+            expect(rendered.locator('img')).to_have_count(2)
+            page.wait_for_function('''() => ['Логотип', 'Скриншот'].every(alt => {
+                const image = document.querySelector(`#code-md img[alt="${alt}"]`);
+                return image?.complete && image.naturalWidth > 0;
+            })''')
+            jump = rendered.get_by_role('link', name='К разделу')
+            expect(rendered.locator('summary')).to_have_text('Примечание')
+            files_url = page.url
+            jump.click()
+            expect(rendered.get_by_role('heading', name='Подробности')).to_be_in_viewport()
+            assert page.url == files_url
+            rendered.get_by_role('link', name='Руководство').click()
+            expect(rendered.get_by_role('heading', name='Настройка')).to_be_in_viewport()
+            expect(rendered.get_by_role('img', name='Встроенный скриншот')).to_have_attribute('src', re.compile(r'^blob:'))
+            info.click()
+            expect(title).to_be_visible()
+            page.locator('#code-md-view [data-mode="text"]').click()
+            expect(page.locator('#code-editor')).to_have_value(readme)
+            page.goto(live.url + f'/#/code/{aid}/{pid("empty")}?tab=new')
+            info.click()
+            expect(page.locator('#code-status')).to_have_text('В корне проекта нет README')
+    finally:
+        channel.stop()
 
 
 @pytest.mark.parametrize('width', [1280, 320])
@@ -54,7 +121,7 @@ def test_project_membership_workflow(desktop_browser, live, width, tmp_path):
             button = page.locator('#code-project-access')
             access_count = button.locator('.code-access-count')
             button.wait_for()
-            assert page.locator('.code-views button').all_text_contents() == ['Зеркало', 'Доступ', 'Файлы', 'Чат']
+            assert page.locator('.code-views button').all_text_contents() == ['', 'Зеркало', 'Доступ', 'Файлы', 'Чат']
             files_tab = page.locator('#code-tab-files').bounding_box()
             chat_tab = page.locator('#code-tab-chat').bounding_box()
             assert chat_tab['x'] >= files_tab['x'] + files_tab['width'] and abs(chat_tab['y'] - files_tab['y']) < 2

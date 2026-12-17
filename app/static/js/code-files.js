@@ -12,7 +12,8 @@ import { locale, tr } from './i18n.js';
  *   затирается; файл читается заново, #code-conflict сравнивает версии и даёт взять версию компьютера, сохранить
  *   свою поверх (с прочитанным version) или скопировать свою; textarea приводит концы строк к \n — у файла с \r\n они возвращаются при сохранении;
  *   .md — «Разметка» / «Исходный» (#code-md-view, markdown.js), сначала разметка
- *   (renderMarkdownInto, как в чате: свыше 8000 знаков — Worker и кадры по 6 мс); binary и too_large — слова, файл не открывается;
+ *   (HTML разметки очищается, пути разрешаются внутри проекта, длинный текст — Worker и кадры по 6 мс);
+ *   binary и too_large — слова, файл не открывается;
  * - .pdf — страница картинкой (#code-pdf img из POST …/pdf, число страниц — X-Studio-Pages), «‹» «›» и
  *   «Страница N из M»; прежний blob URL освобождается при смене страницы, файла и уходе;
  * - open(path) — папка файла и сам файл (ссылка «Открыть файл» шага чата); { dir } — только папка после PIN;
@@ -45,7 +46,7 @@ import { changeView } from './code-diff.js';
 import { codeEditor } from './code-editor.js';
 import { fileExtension, fileFormat } from './file-types.js';
 import { restoreEndings } from './line-endings.js';
-import { renderMarkdownInto } from './markdown.js';
+import { renderProjectMarkdown } from './code-markdown.js';
 import { button, el, field, openDialog, plural, words } from './ui.js';
 
 const SAVED = tr("Сохранено");
@@ -57,6 +58,7 @@ const BINARY = tr("Двоичный файл — не открывается");
 const OFFICE = /\.(?:docx?|odt|rtf|xlsx?|ods|pptx?|odp)$/i;
 const WEB_FILE = /\.(?:html?|svg)$/i;
 const MARKDOWN = /\.(?:md|markdown|mdown)$/i;
+const RASTER_IMAGE = /\.(?:png|jpe?g|webp|gif)$/i;
 const workspaces = new Map();
 document.addEventListener('studio-code-clear', () => workspaces.clear());
 const NO_CHANGES = tr("Изменений нет");
@@ -103,6 +105,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   let fileGen = 0;        // так же — прежнего файла
   let blobUrl = null;
   let reading = null;
+  let markdown = null;
   let editing = null;     // открытый текст: { editor, base — текст как прочитан или сохранён, reset() }
   let selected = null;
   let gitFiles = [];
@@ -1145,6 +1148,8 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     fileGen += 1;
     reading?.abort();
     reading = null;
+    markdown?.abort();
+    markdown = null;
     editing?.dispose();
     editing = null;
     selected = null;
@@ -1232,7 +1237,34 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     if (line) goToLine(editor, text.slice(start(page), offset).split(/\r\n?|\n/).length);
   }
 
-  async function openText(path, line = null) {
+  async function studioDocumentPath(path, signal) {
+    let parent = '';
+    for (const part of path ? path.split('/') : []) {
+      if (!(await loadDir(parent)) || signal.aborted) return null;
+      const row = [...directories.get(parent).group.children].find(child => child.dataset.name === part);
+      if (!row) return null;
+      parent = row.dataset.path;
+    }
+    return parent;
+  }
+
+  async function markdownImage(path, signal) {
+    const vector = /\.svg$/i.test(path);
+    if (!vector && !RASTER_IMAGE.test(path)) return null;
+    const preview = studio && nodes.get(await studioDocumentPath(path, signal))?.item.preview;
+    if (signal.aborted || (studio && !preview)) return null;
+    if (vector) {
+      const { text } = studio ? await studio.readText(preview.url + '?source=1')
+        : await api('POST', `${url}/read`, { path }, { signal });
+      return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`;
+    }
+    const response = studio ? await api('GET', preview.url, undefined, { signal })
+      : await api('POST', `${url}/image`, { path }, { signal });
+    const blob = await response.blob();
+    return ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(blob.type) ? blob : null;
+  }
+
+  async function openText(path, line = null, heading = null) {
     const { mine, bar, status } = fileFrame(path);
     const fileName = nodes.get(path)?.item.name || nameOf(path);
     const webFile = WEB_FILE.test(fileName);
@@ -1298,7 +1330,21 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
         }
         return;
       }
-      renderMarkdownInto(target, editor.value, { valid: () => alive && mine === fileGen && !target.hidden && target.isConnected });
+      markdown?.abort();
+      const { signal } = markdown = new AbortController();
+      const valid = () => alive && mine === fileGen && !signal.aborted && !target.hidden && target.isConnected;
+      renderProjectMarkdown(target, editor.value, { source: labelPath(path), signal, valid, image: markdownImage, heading,
+        open: async (ref) => {
+          const next = studio ? await studioDocumentPath(ref.path, signal) : ref.path;
+          if (!valid()) return;
+          if (next === null) {
+            say(status, tr("Не удалось открыть файл"), true);
+            return;
+          }
+          const folder = !next || ref.directory || nodes.get(next)?.item.dir;
+          leave(() => open(folder ? { dir: next } : next, { heading: ref.heading }));
+        } });
+      heading = null;
     };
     const mark = { editor, base, dispose: source.dispose, keep() { edits.set(key, { text: editor.value, version }); }, reset() {
       edits.delete(key);
@@ -1409,7 +1455,10 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
           source.hide(mode === 'view');
           shown.hidden = mode !== 'view';
           if (mode === 'view') paintMarkdown();
-          else shown.replaceChildren();
+          else {
+            markdown?.abort();
+            shown.replaceChildren();
+          }
         });
         modes.append(b);
       }
@@ -1464,16 +1513,16 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     show(1);
   }
 
-  function openFile(path, line = null) {
+  function openFile(path, line = null, heading = null) {
     dir = parentOf(path);
     if (studio) {
       const item = nodes.get(path)?.item;
-      if (['text', 'html', 'svg'].includes(item?.preview?.kind)) openText(path, line);
+      if (['text', 'html', 'svg'].includes(item?.preview?.kind)) openText(path, line, heading);
       else if (['pdf', 'office'].includes(item?.preview?.kind)) openPdf(path, item.preview);
       else if (item) openStudioPreview(path, item);
     } else if (/\.pdf$/i.test(path) || OFFICE.test(path)) openPdf(path);
-    else if (/\.(?:png|jpe?g|webp|gif)$/i.test(path)) openImage(path);
-    else openText(path, line);
+    else if (RASTER_IMAGE.test(path)) openImage(path);
+    else openText(path, line, heading);
   }
 
   function openStudioPreview(path, { name, preview }) {
@@ -1512,7 +1561,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     }
   }
 
-  async function open(path, { refresh = false, line = null } = {}) {
+  async function open(path, { refresh = false, line = null, heading = null } = {}) {
     const mine = ++openGeneration;
     closeFile();
     if (typeof path === 'object') {
@@ -1522,11 +1571,11 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       return;
     }
     const listed = listDir(parentOf(path), refresh);
-    if (!studio) openFile(path, line);
+    if (!studio) openFile(path, line, heading);
     else {
       const ready = await listed;
       if (!alive || mine !== openGeneration) return;
-      if (ready && nodes.has(path)) { openFile(path, line); return; }
+      if (ready && nodes.has(path)) { openFile(path, line, heading); return; }
       workspace.tabs.delete(path);
       workspace.active = null;
       paintTabs();

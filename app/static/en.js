@@ -3524,6 +3524,8 @@ globalThis.StudioEnglish = Object.freeze({
   "Участники проекта": "Project members",
   "Доступ · {0}": "Access · {0}",
   "Зеркало": "Mirror",
+  "Описание проекта": "Project description",
+  "В корне проекта нет README": "There is no README in the project root",
   "Зеркало · {0}": "Mirror · {0}",
   "Копии на других компьютерах": "Copies on other computers",
   "Отправить во все копии": "Send to all copies",

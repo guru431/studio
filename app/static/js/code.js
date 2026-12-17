@@ -3,7 +3,8 @@ import { tr } from './i18n.js';
  * место) поверх 2026-10-28-studio-claude-code-design (мост, PIN, чат, файлы).
  *
  * Раскладка строится один раз на показ раздела (mount) и живёт до unmount: слева — панель компьютеров и проектов
- * (code-panel.js), справа — строка пути, «Зеркало · Доступ · Файлы · Чат» и статус Git, под ними тело; update(ctx) перерисовывает
+ * (code-panel.js), справа — строка пути, статус Git и «Описание проекта · Зеркало · Доступ · Файлы · Чат»;
+ * под ними тело; update(ctx) перерисовывает
  * только правую часть. Компьютеров нет — панели нет, справа «Компьютеров пока нет.» и «Скачать мост» (ui.js
  * agentDownload). Списки прокручиваются в #view, открытый чат и файлы — в собственных областях.
  * Телефон (≤ 760 px): панель выезжает по ☰ (#code-panel-toggle), прячется после выбора проекта,
@@ -322,6 +323,36 @@ function switchTo(key) {
   else if (key === 'chat') view?.focus?.();
 }
 
+async function openProjectReadme(p) {
+  if (proj !== p || p.readmeButton.disabled) return;
+  const mine = gen;
+  const status = shownStatus;
+  p.readmeButton.disabled = true;
+  status.textContent = '';
+  try {
+    const { items } = await api('POST', `${base(p.aid, p.pid)}/files`, { path: '' });
+    if (proj !== p || mine !== gen) return;
+    const files = items.filter(item => !item.dir);
+    const readme = files.find(item => item.name === 'README.md')
+      || files.find(item => /^readme\.md$/i.test(item.name))
+      || files.find(item => /^readme\.(?:markdown|mdown)$/i.test(item.name));
+    if (!readme) {
+      status.textContent = tr("В корне проекта нет README");
+      return;
+    }
+    if (shownKey === 'files' && p.files) p.files.leave(() => p.files.open(readme.name));
+    else {
+      wantFile = readme.name;
+      if (shownKey === 'files') render();
+      else ctx.navigate(`code/${p.aid}/${p.pid}?tab=files`);
+    }
+  } catch (err) {
+    if (proj === p && mine === gen) failed(err, p.aid, status);
+  } finally {
+    p.readmeButton.disabled = false;
+  }
+}
+
 function toChat(p, chat, focus = true) {
   const hash = `#/code/${p.aid}/${p.pid}/${chat}`;
   if (location.hash !== hash) location.replace(hash);
@@ -468,6 +499,8 @@ function enter(aid, pid) {
   const p = { key, aid, pid, naming: null, listing: null, loaded: false, items: [], info: new Map(), bar: null, files: null, git: null,
     repo: projectGit(aid, pid),
     chatBox: pane(false), filesBox: pane(true), gitBox: pane(true),
+    readmeButton: el('button', { type: 'button', id: 'code-project-readme', class: 'chip', hidden: true,
+      'aria-label': tr("Описание проекта"), title: tr("Описание проекта") }, icon('info')),
     mirrorButton: el('button', { type: 'button', id: 'code-project-mirror', class: 'chip', hidden: true }, tr("Зеркало"),
       el('span', { class: 'code-mirror-count', 'aria-hidden': 'true', hidden: true })),
     accessButton: el('button', { type: 'button', id: 'code-project-access', class: 'chip',
@@ -475,6 +508,8 @@ function enter(aid, pid) {
       el('span', { class: 'code-access-count', 'aria-hidden': 'true', hidden: true })) };
   ui.views.insertBefore(p.accessButton, ui.modeSwitch);
   ui.views.insertBefore(p.mirrorButton, p.accessButton);
+  ui.views.insertBefore(p.readmeButton, p.mirrorButton);
+  p.readmeButton.addEventListener('click', () => openProjectReadme(p));
   const cached = chatLists.get(cacheKey(p));
   if (cached) {
     p.items = cached;
@@ -543,6 +578,7 @@ function closeProject() {
   proj.accessButton.remove();
   proj.mirrors?.unmount();
   proj.mirrorButton.remove();
+  proj.readmeButton.remove();
   stopPoll();
   if (proj.bar) proj.bar.unmount();
   if (proj.files) proj.files.unmount();
@@ -571,6 +607,7 @@ async function plaque(p) {
     ui.placeProject.textContent = name || tr("Проект");
     paintProjectPin();
     ui.placeShared.hidden = !p.shared;
+    p.readmeButton.hidden = !name;
     if (name && !agent.shared && !p.members) {
       p.mirrors = projectMirrors(ui.root, p.mirrorButton, p.aid, { pid: p.pid, name, capable: agent.project_mirror });
       p.mirrors.refresh();

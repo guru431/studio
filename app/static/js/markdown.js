@@ -129,14 +129,15 @@ export async function typesetMath(root, { output = 'htmlAndMathml' } = {}) {
 
 const parsers = {};
 
-function markdownParser(html) {
-  if (parsers[html]) return parsers[html];
-  parsers[html] ||= new window.marked.Marked({
+function markdownParser(mode) {
+  if (parsers[mode]) return parsers[mode];
+  const document = mode === 'document';
+  parsers[mode] = new window.marked.Marked({
     gfm: true,
     async: false,
     renderer: {
       html({ text, block }) {
-        if (html) return text;                         // дальше — DOMPurify
+        if (mode) return text;                         // дальше — DOMPurify
         if (!block && BR.test(text)) return '<br>';   // модели так переносят строку в ячейке таблицы
         return block ? `<p>${escapeHtml(text)}</p>` : escapeHtml(text);
       },
@@ -149,22 +150,26 @@ function markdownParser(html) {
         return `<${tag}${align}>${this.parser.parseInline(token.tokens)}</${tag}>\n`;
       },
       link(token) {
+        if (document) return false;
         const href = localFileHref(token.href);
         // Prefix a drive letter before sanitizing: DOMPurify correctly rejects a raw C: URI.
         if (!href) return false;
         return `<a href="${escapeHtml(href)}">${this.parser.parseInline(token.tokens)}</a>`;
       },
       image(token) {
+        if (document) return false;
         const href = localFileHref(token.href);
         if (!href) return false;
         return `<a href="${escapeHtml(href)}">${escapeHtml(token.text || tr("Открыть изображение"))}</a>`;
       },
     },
   });
-  const extensions = [visualizationExtension, codexFileCitationExtension];
-  if (html) extensions.push(MATH);
-  parsers[html].use({ extensions });
-  return parsers[html];
+  if (!document) {
+    const extensions = [visualizationExtension, codexFileCitationExtension];
+    if (mode) extensions.push(MATH);
+    parsers[mode].use({ extensions });
+  }
+  return parsers[mode];
 }
 
 async function copy(pre, button) {
@@ -178,9 +183,12 @@ async function copy(pre, button) {
   setTimeout(() => { button.textContent = tr("Копировать"); }, COPIED_MS);
 }
 
-function fragmentOf(out, { html = false, highlight = true, fileLinks = null, math = html } = {}) {
-  const fragment = window.DOMPurify.sanitize(out, { RETURN_DOM_FRAGMENT: true, ALLOWED_TAGS: TAGS,
-    ALLOWED_ATTR: html ? [...ATTRS, 'colspan', 'rowspan'] : ATTRS, ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false });
+function fragmentOf(out, { html = false, highlight = true, fileLinks = null, documentLinks = null, math = html } = {}) {
+  const fragment = window.DOMPurify.sanitize(out, { RETURN_DOM_FRAGMENT: true,
+    ALLOWED_TAGS: documentLinks ? [...TAGS, 'div', 'details', 'summary', 'kbd', 'samp'] : TAGS,
+    ALLOWED_ATTR: documentLinks ? [...ATTRS, 'colspan', 'rowspan', 'width', 'height', 'open']
+      : html ? [...ATTRS, 'colspan', 'rowspan'] : ATTRS,
+    ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false });
   for (const node of fragment.querySelectorAll('[class]')) {
     if (node.tagName !== 'CODE' || !LANG.test(node.className)) node.removeAttribute('class');
   }
@@ -197,6 +205,10 @@ function fragmentOf(out, { html = false, highlight = true, fileLinks = null, mat
     button.textContent = tr("Копировать");
     button.addEventListener('click', () => copy(pre, button));
     pre.append(button);
+  }
+  if (documentLinks) {
+    documentLinks(fragment);
+    return fragment;
   }
   for (const link of fragment.querySelectorAll('a[href]')) {
     const href = link.getAttribute('href');
@@ -274,7 +286,7 @@ function stopParser() {
 }
 document.addEventListener('studio-code-clear', stopParser);
 
-function tokenize(text) {
+function tokenize(text, document) {
   try {
     if (!parserWorker) {
       parserWorker = new Worker(new URL('./markdown-worker.js', import.meta.url), { type: 'module' });
@@ -288,7 +300,7 @@ function tokenize(text) {
     return new Promise((done) => {
       const id = ++parseId;
       parses.set(id, { done, timer: setTimeout(stopParser, 10000) });
-      parserWorker.postMessage({ id, text });
+      parserWorker.postMessage({ id, text, document });
     });
   } catch {
     stopParser();
@@ -312,7 +324,8 @@ function drain() {
         else job.done(true);
         continue;
       }
-      job.tokens ||= markdownParser(false).lexer(job.text);
+      const parser = markdownParser(job.documentLinks ? 'document' : false);
+      job.tokens ||= parser.lexer(job.text);
       const part = [];
       let size = 0;
       while (job.index < job.tokens.length && part.length < 8 && size < 1500) {
@@ -321,7 +334,7 @@ function drain() {
         size += (token.raw || token.text || '').length;
       }
       part.links = job.tokens.links;
-      const fragment = fragmentOf(markdownParser(false).parser(part), { fileLinks: job.fileLinks });
+      const fragment = fragmentOf(parser.parser(part), job);
       if (job.text.length > 8000) {
         if (!job.group || job.groupSize >= 4000) {
           job.group = document.createElement('div');
@@ -346,14 +359,16 @@ function drain() {
 }
 
 /** Общий бюджет для всех сообщений: несколько историй не создают отдельные тяжёлые RAF. */
-export async function renderMarkdownInto(host, text, { valid = () => true, update = (change) => change(), fileLinks = null } = {}) {
+export async function renderMarkdownInto(host, text, {
+  valid = () => true, update = (change) => change(), fileLinks = null, documentLinks = null,
+} = {}) {
   host.replaceChildren();
   let done;
   const finished = new Promise((resolve) => { done = resolve; });
-  const job = { host, text: String(text ?? ''), valid, update, done, fileLinks, tokens: null, index: 0 };
+  const job = { host, text: String(text ?? ''), valid, update, done, fileLinks, documentLinks, tokens: null, index: 0 };
   renderVersions.set(host, job);
   if (job.text.length > 8000) {
-    job.tokens = await tokenize(job.text);
+    job.tokens = await tokenize(job.text, !!documentLinks);
     if (!valid() || renderVersions.get(host) !== job) return false;
     if (!job.tokens) { update(() => { host.textContent = job.text; }); return false; }
   }

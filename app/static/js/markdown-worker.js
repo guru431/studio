@@ -5,11 +5,12 @@ import { visualizationExtension } from './visualization-markup.js';
 
 const parser = new globalThis.marked.Marked({ gfm: true })
   .use({ extensions: [visualizationExtension, codexFileCitationExtension] });
+const documentParser = new globalThis.marked.Marked({ gfm: true });
 
-self.onmessage = ({ data }) => {
+self.onmessage = ({ data: { id, text, document } }) => {
   try {
-    self.postMessage({ id: data.id, tokens: parser.lexer(data.text) });
+    self.postMessage({ id, tokens: (document ? documentParser : parser).lexer(text) });
   } catch {
-    self.postMessage({ id: data.id, tokens: null });
+    self.postMessage({ id, tokens: null });
   }
 };
