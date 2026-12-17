@@ -504,7 +504,8 @@ function enter(aid, pid) {
     mirrorButton: el('button', { type: 'button', id: 'code-project-mirror', class: 'chip', hidden: true }, tr("Зеркало"),
       el('span', { class: 'code-mirror-count', 'aria-hidden': 'true', hidden: true })),
     accessButton: el('button', { type: 'button', id: 'code-project-access', class: 'chip',
-      title: tr("Совместная работа"), 'aria-label': tr("Доступ к проекту"), hidden: true }, tr("Доступ"),
+      title: tr("Совместная работа"), 'aria-label': tr("Доступ к проекту"), hidden: true },
+      el('span', { class: 'compact-label' }, tr("Доступ")), icon('person', 'ico compact-icon'),
       el('span', { class: 'code-access-count', 'aria-hidden': 'true', hidden: true })) };
   ui.views.insertBefore(p.accessButton, ui.modeSwitch);
   ui.views.insertBefore(p.mirrorButton, p.accessButton);

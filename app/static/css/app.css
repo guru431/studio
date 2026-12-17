@@ -2658,6 +2658,15 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   .code-views > .chip { font-size: var(--fs-2xs); padding-inline: var(--space-1); }
   .project-mode { min-width: var(--h-icon); }
 }
+@container project-head (max-width: 15em) {
+  .code-views { gap: var(--space-1); }
+  .code-views:has(.code-access-count:not([hidden])) .project-mode { min-width: 28px; }
+}
+@container project-head (max-width: 13.5em) {
+  #code-project-access .compact-label { display: none; }
+  #code-project-access .compact-icon { display: block; }
+  #code-project-access { min-inline-size: 28px; justify-content: center; }
+}
 @media (prefers-reduced-motion: reduce) { .code-panel { transition: none !important; } }
 
 /* «Проекты» используют панель, шапку, вкладки и карточки истории «Агентов». */
@@ -3694,6 +3703,10 @@ button.manual-cleaner-mark { cursor: pointer; }
   @media (width > 760px) {
     .code-head { flex-wrap: nowrap; gap: var(--space-2); padding: 0 var(--space-4); min-height: var(--h-icon); }
     .code-project-tools { flex: none; max-width: calc(100% - 78px); }
+    /* В общей строке часть ширины шапки занимает имя проекта. */
+    @container project-head (max-width: 34em) {
+      .code-project-tools { container: project-head / inline-size; width: 100%; justify-content: flex-end; }
+    }
     #code-place :is(.code-place-agent, .code-place-sep) { display: none; }
   }
   #composer, .code-compose-area { flex-shrink: 1; max-height: 40dvh; margin-block: 0; overflow-y: auto; }

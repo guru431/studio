@@ -289,7 +289,7 @@ def test_media_and_translate_keep_composer_controls_on_one_row(engine, live, stu
 
 @pytest.mark.parametrize("engine", ["chromium", "webkit"], indirect=True)
 @pytest.mark.parametrize("width,height,font", [(320, 640, 150), (393, 852, 100), (485, 940, 110),
-                                                (667, 375, 100), (768, 1024, 150), (844, 390, 100)])
+                                                (667, 375, 100), (768, 1024, 150), (768, 390, 150), (844, 390, 100)])
 def test_toolbar_content_fits(engine, live, studio, width, height, font):
     """Проверяем содержимое, не только общий scrollWidth. У сжатого списка оставалась одна стрелка."""
     context, page = shell(engine, live, studio["cookie"], width=width, height=height, touch=True,
