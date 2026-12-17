@@ -196,7 +196,7 @@ def disown() -> int:
 
 def _own_computer(request: Request, aid: int) -> None:
     """Ссылку на агентский чат создаёт и отзывает только владелец компьютера: участник проекта видит его чаты,
-    но публиковать их наружу от своего имени не может (CLAUDE.md «Пользователь видит своё и явно выданные…»)."""
+    но публиковать их наружу от своего имени не может (docs/architecture/access.md «Данные и журнал»)."""
     if claude_code.own_agent(request, aid)["user_id"] != request.state.user.id:
         raise _refuse(403, "owner_only", "ссылкой на чат проекта делится только владелец компьютера")
 

@@ -2,7 +2,7 @@
 
 Уточнение владельца 2026-10-30: выполненный мост перенесён в `studio/agent/`, Git-история объединена.
 Упоминания отдельного проекта, его регистрации и старых путей ниже описывают исходный план 2026-10-28.
-Текущие устройство, команды и установка — [agent/CLAUDE.md](../../../agent/CLAUDE.md).
+Текущие [устройство](../../architecture/agent-bridge.md), [команды](../../architecture/agent-testing.md) и [установка](../../../agent/README.md) описаны отдельно.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

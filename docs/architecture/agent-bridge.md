@@ -1,9 +1,100 @@
 # Мост Windows/macOS/Linux `agent/` (studio-agent)
 
-Правила и карта модулей — [agent/CLAUDE.md](../../agent/CLAUDE.md); установка и пользование —
-[agent/README.md](../../agent/README.md); контракт — протокол
-[2026-10-28-studio-code-bridge-protocol](../superpowers/specs/2026-10-28-studio-code-bridge-protocol.md); сервер —
-[agents.md](agents.md). Ссылки `` `модуль.символ` `` здесь — на `agent/studio_agent/` (сверяет `tests/test_docs.py`).
+Правила разработки — [agent/AGENTS.md](../../agent/AGENTS.md), команды — [проверки моста](agent-testing.md), установка и пользование — [agent/README.md](../../agent/README.md). До изменения кадров прочтите [протокол v1](../superpowers/specs/2026-10-28-studio-code-bridge-protocol.md) и [серверную часть](agents-server.md) (`app/bridge.py`, `app/claude_code.py`). Образец машины для сервера — `tests/fake_bridge.py` (`FakeMachine`).
+
+С 2026-10-30 `agent/` входит в репозиторий Studio с общей Git-историей. Для исходных решений по протоколу, окну и установке используйте следующие документы.
+
+- Спека: [2026-10-28-studio-claude-code-design](../superpowers/specs/2026-10-28-studio-claude-code-design.md)
+  (§2, §4, §6.3, §6.6, §6.10, §7, §8); окно, трей, отвязка и установка из архива студии —
+  [2026-10-28-studio-agent-download-and-window-design](../superpowers/specs/2026-10-28-studio-agent-download-and-window-design.md) (§5).
+- План: [2026-10-28-studio-agent-bridge](../superpowers/plans/2026-10-28-studio-agent-bridge.md).
+
+## Карта пакета
+
+Имена модулей `agent/studio_agent/` и ссылки вида `` `модуль.символ` `` сверяет `tests/test_docs.py`. За подробностями обратитесь к [описанию модулей](#модули-пакета).
+
+| Область | Модули |
+|---|---|
+| Канал и просьбы | `link` (WebSocket, знакомство, переподключение), `agent` (просьбы, проверка полей, открытость сессий), `events` (урезка событий), `errors` (`Refused`), `limits` (все числа протокола и моста) |
+| Безопасность на машине | `dpapi`, `pin` (`PinStore`, `OpenSessions`), `store` (`config.json`, `key.bin`, `choices.json`), `journal` (`agent.log`), `single` (мьютекс), `enroll`, `setup`, `autostart` |
+| Studio CLI | `studio_install` (отдельный Python и CLI по выбору владельца), `studio_cli` (профиль и локальный вход Messages через канал моста) |
+| Claude Code | `cli` (`claude.exe`, версия, модели, окружение), `claude_sdk` (клиент SDK без окон консоли), `sessions` (чаты, история, `fit`), `turns` (`Runner`: ход, карточки, остановка), `branches`, `subagents` |
+| Codex, OpenCode | `codex`, `codex_rpc`, `codex_progress`, `acp` (общая основа помощников ACP: процесс, сессии, ход, карточки), `opencode`, `opencode_rpc`, `opencode_events` (метки детей и статусы), `opencode_native` (ветки перед сообщением и дети через защищённый loopback API), `chrome` (Chrome DevTools MCP), `permissions`, `jobs` (Job Object) |
+| DeepSeek Harness | `deepseek` (`DeepSeekRunner` поверх `acp`: `session/resume`, права только у нового чата, пробные сессии во временном хранилище), `deepseek_rpc` (установки npm, Python-пакета и Desktop, запуск `--profile acp`), `deepseek_settings` (наложение профиля Web/Desktop `--patch`, `sweep`), `deepseek_history` (история из файлов сессий v4, `.jsonl[.zstd]`), `deepseek_usage` (баланс DeepSeek) |
+| Antigravity и Pi | `antigravity` (штатный ACP `agy acp`, включая разрешения и список сессий), `antigravity_usage` (остатки по группам из `agy usage --json`), `pi_agent` (штатный JSONL RPC `pi --mode rpc`, отдельное хранилище сессий Студии) |
+| Ход: ввод и вывод | `timeline`, `image_input`, `attachments`, `diffs`, `discovery` |
+| Проекты и файлы | `projects` (`Catalog`, `pid`), `files`, `skills` (навыки проекта `SKILL.md`), `file_stats`, `worktrees`, `gitinfo`, `github_status`, `remote_status`, `project_summary`, `metadata` (кэш и служебные процессы RPC), `subscription` и `opencode_usage` (лимиты), `visualizations` |
+| Компьютер | `computer_info`, `selfcheck` (самопроверка моста), `desktop`, `desktop_native` (Windows), `desktop_macos` (macOS) |
+| Обновление | `updater`, `update_helper` (stdlib-хелпер), `winacl` (ACL каталогов Windows), `shortcut` (ярлык меню «Пуск»), `install.ps1`, `install.cmd` |
+| Оболочка | `app` (`Controller` без Tk), `window`, `tray`, `theme`, `i18n` (язык окна, трея и консоли), `__main__` (консольные команды), `transfer` (перенос на новый компьютер: `export-chats`/`import-chats`), `studio_agent.pyw` |
+| Linux | `desktop_linux`, `desktop_portal`, `linux_autostart`, `linux_dispatch`, `linux_info`, `linux_menu`, `linux_register`, `linux_service`, `linux_terminal`, `linux_secrets` (Secret Service, резервный ключ Fernet с правами 0600) |
+| macOS | `macos_autostart`, `macos_info`, `macos_keychain`, `macos_launcher`, `macos_notifications`, `macos_signed` |
+| Интеграции и платформенные утилиты | `__init__`, `atomic`, `cli_paths`, `dpapi_windows`, `history_images`, `host`, `mcp`, `mirror`, `single_windows`, `software`, `source_size`, `task_metrics` |
+
+## Ограничения протокола
+
+Первый кадр — `hello` с `"v": 1`. На `welcome` отводится `limits.WELCOME_SEC` (10 с), на обычный ответ моста сервер отводит 30 с.
+Кадры не больше `limits.FRAME_MAX` (48 МиБ). Отправляйте `json.dumps(frame, ensure_ascii=True, allow_nan=False)` из-за одиночных суррогатов в именах файлов Windows.
+У `id` просьбы и `project` по 16 шестнадцатеричных знаков, у `session` — 32. Для `chat` нужен UUID строчными 8-4-4-4-12.
+Сообщение отказа `message` ограничено `limits.MESSAGE_MAX` (300 знаков).
+
+| Закрытие канала | Действие |
+|---|---|
+| 4401 (отзыв), 4409 (замена) | Не переподключаться |
+| 4400 (протокол) | Повторить через `limits.PROTOCOL_PAUSE_SEC` (60 с) |
+| 4403 (отключённая учётка) | С 0.42.0 завершить ходы, сбросить открытые сессии и переподключаться с паузами `limits.BACKOFF` |
+| 1012, 1001, обрыв, отказ рукопожатия | Между попытками ждать 1, 2, 4, 8, 16, 32, затем по 60 с |
+
+### PIN компьютера
+
+Мост проверяет PIN из 4–8 цифр ASCII. В `pin.bin` хранит хеш scrypt (`n=2**14, r=8, p=1`, соль 16 байт, `dklen=32`) и счётчик.
+Попытку сохраняет до scrypt. После `limits.PIN_TRIES` (5) неверных PIN подряд действует `pin_locked` до разблокировки на машине.
+
+- Открытые сессии живут в памяти. При `hello.pin_timeout: true` срок простоя задаёт `req.idle_sec` (60–604800 с), по умолчанию `limits.OPEN_IDLE_SEC` (10800 с).
+  Проверяйте срок и в `open`, и перед исполнением каждой просьбы. После проверки `op` и полей только принятая активная просьба владельца продлевает срок.
+  Для уже открытой сессии это относится и к `open` с `pin: null`. При `req.passive: true` срок не меняется (`hello.passive_requests`, протокол §16).
+- `close`, перезапуск моста и явная перенастройка через `restart_link` закрывают сессии. Переподключение (`Agent.new_link(reconnect=True)`) и обновление каталога моделей сохраняют отметки без продления.
+  Блокировка Studio закрывает потоки и кэши, блокирует запросы до отпирания и сохраняет срок PIN компьютера.
+- Консольные `set-pin` и `clear-pin` на Windows и macOS меняют `pin.bin` напрямую. Новые проверки сразу видят изменение, уже открытые сессии сохраняются до истечения срока или закрытия.
+  Studio получает `has_pin` в `hello`. При создании нового `Link` ядро вызывает `agent.Agent.refresh_pin`. Сам `Link` при переподключении использует значение из памяти.
+  Окно и консоль Linux (`linux_menu.invoke`) вызывают `Controller.set_pin`, который сам выполняет `restart_link`.
+
+### Пределы и журнал
+
+| Область | Предел |
+|---|---|
+| Редактор и просмотр | `limits.TEXT_MAX` (2 МиБ), просмотр до `limits.FILE_PREVIEW_MAX` (50 МиБ) через `read_part` частями по `limits.FILE_PREVIEW_CHUNK` (4 МиБ) |
+| HTML и `raw` | `limits.VISUALIZATION_MAX` (10 МиБ) и `limits.RAW_MAX` (10 МиБ) |
+| Вложения хода | `hello.limits` объявляет `limits.IMAGE_COUNT` (12) изображений и `limits.ATTACHMENT_COUNT` (12) вложений всего. До 0.48.0 — 4 и 8 |
+| Навыки проекта | `limits.SKILL_MAX` (65536 байт) на файл, `limits.SKILLS_MAX` (100) в списке |
+| История и события | `history.limit` 1–100, страница до 512 КиБ, снимок до `limits.HISTORY_BUDGET` (8 МиБ). Строки событий и шагов обрезаются до `limits.CLIP` (20 000 знаков) с `…` в конце |
+| Проект | Путь до `limits.PATH_MAX` (1024 знака), в списке до `limits.FILES_MAX` (5000) файлов, `limits.CHATS_MAX` (200) чатов, `limits.GIT_FILES_MAX` (2000) файлов Git |
+| Одновременные ходы | `Config.max_turns` по умолчанию `limits.MAX_TURNS` (12). С 0.26.1 `store.migrate_config` однократно меняет прежний предел по `Config.max_turns_revision`, последующие ручные настройки сохраняются |
+
+В `agent.log` (Windows — `%LOCALAPPDATA%\studio-agent\agent.log`) допустимы только id, коды, числа и типы исключений.
+Не записывайте ключи, PIN, пароли, названия проектов и файлов, пути, тексты и stderr Claude Code.
+
+## Внешние адреса моста
+
+Помимо Studio мост сам обращается к фиксированным HTTPS-адресам из `limits.HOSTS`. Не следуйте перенаправлениям за их пределы. При изменении списка обновите эту таблицу. [Тест документации](../../tests/test_docs.py) сверяет её с константой и проверяет литералы URL в коде.
+
+| Адрес | Назначение и передаваемые данные |
+|---|---|
+| `https://api64.ipify.org` | Внешний IP, без пользовательских данных |
+| `https://registry.npmjs.org` | Версии и обновление CLI по имени пакета |
+| `https://pypi.org` | Версия Python SDK DeepSeek Harness по имени пакета |
+| `https://marketplace.visualstudio.com` | Версии расширений VS Code |
+| `https://formulae.brew.sh` | Версии Homebrew на macOS |
+| `https://downloads.claude.ai` | Версия Claude Code на macOS |
+| `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app` | Версия Antigravity CLI по платформе |
+| `https://github.com` | Анонимная проверка публичной копии по `owner/repo` из `origin` или `github`, без учётных данных. Также архив Python для Studio CLI |
+| `https://release-assets.githubusercontent.com` | Архив Python для Studio CLI |
+| `https://files.pythonhosted.org` | Нативное колесо SDK для Studio CLI |
+| `https://api.anthropic.com` | Лимиты Claude, OAuth-токен Claude Code |
+| `https://opencode.ai` | Лимиты OpenCode Go, ключ OpenCode |
+| `https://api.deepseek.com` | Баланс DeepSeek, ключ DeepSeek только с официальным провайдером и без собственного `DEEPSEEK_BASE_URL` |
+
+Шлюз OpenCode берётся отдельно из настроек пользователя (`opencode_usage.connection`, HTTPS или HTTP частной сети, ключ пользователя). Другие CLI обновляют их штатные установщики.
 
 ## Capability и версии моста
 
@@ -129,7 +220,7 @@ OpenCode проверяет объявленные ACP-возможности т
 участнику совместного проекта настройки и ключи не выдаются. Серверные маршруты —
 GET/PUT `/api/code/agents/{aid}/projects/{pid}/mcp?engine=claude|codex|opencode|deepseek|antigravity|pi`.
 
-Файлы настроек — под DPAPI в каталоге моста, отдельно для настоящего пути проекта
+Файлы настроек защищены средствами платформы (на Windows — DPAPI) в каталоге моста, отдельно для настоящего пути проекта
 и движка. Проектные файлы и глобальные настройки CLI не меняются. Изменения вступают
 в силу на следующем ходе, работающие процессы продолжают прежний снимок. Claude SDK
 получает путь к временному конфигу (`<каталог моста>/mcp/runtime-*`) вместо секретов в argv; файл убирается после
@@ -282,6 +373,12 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
   уведомление pystray. Linux работает как служба systemd с консольным меню, без трея.
 
 ## DeepSeek Harness (0.46.0)
+
+- Файлы DeepSeek Harness (`$DSH_HOME/profiles`, `cordis.patch.yml`, `.credentials.yaml`, `sessions/`) мост только
+  читает; каталог моделей — пробной сессией с хранилищами во временном каталоге моста (у ACP DSH сессия
+  материализуется сразу; строки хранилищ — при любом исходе разбора профиля, без них проба не запускается);
+  наложение — временный JSON `<мост>/deepseek/overlay-*`, остатки стирает `deepseek_settings.sweep` при старте ядра;
+  процесс списка чатов (`session/list`) — без наложения. Сам DSH при запуске создаёт `profiles/acp/` и `.anonymous-user-id` в `DSH_HOME`.
 
 Четвёртый помощник `engine: deepseek` — DeepSeek Harness (DSH, npm `@deepseek-ai/dsh`, «developer preview»).
 Спека — [2026-11-22-studio-deepseek-harness-design](../superpowers/specs/2026-11-22-studio-deepseek-harness-design.md),
@@ -479,7 +576,7 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
   в своём Job Object, закрытие при `disconnect` или падении моста гасит MCP-серверы и шеллы. `claude.exe` намеренно
   не охвачен (job пришлось бы закрывать внутри SDK; фоновые задачи `run_in_background` Claude переживают ход).
 - Фоновые просьбы: `hello.passive_requests` и необязательное `req.passive: bool` (§16) — проверка срока PIN без
-  продления; продление — только после проверки `op` и полей (§3); `open` с `pin: null` тоже не продлевает.
+  продления. Срок продлевается только после проверки `op` и полей (§3). Для `open` с `pin: null` действует то же правило.
   `pin.OpenSessions.alive` (без продления), `agent.Agent._dispatch` продлевает после валидации,
   `agent.Agent._op_visualization` перепроверяет без продления.
 - Git: `gitinfo.SAFE` (`-c core.fsmonitor=false -c log.showSignature=false`) во всех `gitinfo.run` и
@@ -844,30 +941,29 @@ UUID нового чата задаёт студия, настоящий thread 
 Переключатель `window.theme_controls` есть до и после привязки; `apply_theme` перекрашивает виджеты на месте,
 не стирая введённые поля. Статус каталога не обещает доступность квоты генерации.
 
-## Модули пакета `studio_agent`
+## Модули пакета
 
 Пакет `studio_agent`:
 
 - `limits` — все числа протокола и моста (`FRAME_MAX`, `PIN_TRIES`, `OPEN_IDLE_SEC`, `TEXT_MAX`, `HISTORY_BUDGET`, …).
 - `errors` — `Refused(code, message="", **extra)`: отказ просьбы; без слов — `WORDS[code]` («Тексты» плана); у
   `not_found` и `too_large` слова разные по месту — их передаёт вызывающий.
-- `dpapi` — `protect`/`unprotect` (DPAPI области пользователя, `CRYPTPROTECT_UI_FORBIDDEN`, энтропия
-  `b"studio-agent\0v1"`); чужой или битый блоб — `OSError`.
-- `store` — каталог моста `home()` (`STUDIO_AGENT_HOME`, иначе `%LOCALAPPDATA%\studio-agent`), `Config` в
-  `config.json` (`login` — логин учётки студии для окна и трея: из ответа привязки и `welcome`; битый — не JSON, не
-  объект, поле не того вида — `Config()` и строка в журнале, файл не трогается до записи окном), ключ устройства в `key.bin` под DPAPI (не читается — `None`), `write_atomic`.
+- `dpapi` — общий интерфейс `protect` и `unprotect`. На Windows используется DPAPI пользователя (`dpapi_windows`, `CRYPTPROTECT_UI_FORBIDDEN`, энтропия `b"studio-agent\0v1"`). Чужой или повреждённый блок вызывает `OSError`.
+  На macOS работает `macos_keychain`, на Linux — `linux_secrets`.
+- `store` — каталог моста `home()` (`STUDIO_AGENT_HOME`, на Windows по умолчанию `%LOCALAPPDATA%\studio-agent`), запись через `write_atomic`.
+  В `config.json` хранится `Config`, включая `login` из привязки и `welcome` для окна и трея. Ошибки JSON, структуры или типа дают `Config()` и запись в журнале. Файл остаётся на месте до записи окном.
+  Ключ устройства защищён средствами платформы в `key.bin`. Если его не удалось прочитать, возвращается `None`.
 - `journal` — логгер `studio_agent` в `agent.log` (1 МиБ × 3, UTF-8).
-- `pin` — `PinStore` (`pin.bin` под DPAPI: scrypt-хеш и счёт неверных; попытка пишется на диск до scrypt, проверки
-  идут по одной — замок процесса; 5 подряд — `pin_locked` до `reset` на машине; нет файла — PIN не задан, блоб не
-  читается — `OSError`) и `OpenSessions` (открытые сессии студии в памяти, срок простоя `OPEN_IDLE_SEC`). Срок
+- `pin` — `PinStore` и `OpenSessions` ([проверка PIN и срок сессии](#pin-компьютера)). Замок процесса сериализует проверки.
+  Отсутствие `pin.bin` означает, что PIN не задан. Нечитаемый файл вызывает `OSError`. Срок
   простоя и аренда рабочего стола считаются по `host.awake_clock` — часам, которые идут и во сне компьютера
   (Linux `CLOCK_BOOTTIME`, macOS `CLOCK_MONOTONIC`; `time.monotonic` там во сне стоит, на Windows — нет).
 - `projects` — `pid`, `list_projects` (подпапки разрешённых корней без `.`-имён, скрытых, системных и reparse-point), `find_project`
   (настоящий путь или `not_found`).
-  `Config.projects_roots` хранит список; старый `projects_root` мигрирует в него и остаётся первой папкой для
-  протокола и проверки каталогов CLI. `projects_legacy_root` сохраняет исходное пространство pid имени папки:
-  у остальных корней pid = sha256(normalized_real_root + NUL + name)[:16]. Добавление, удаление и перестановка
-  корней не меняют id оставшихся проектов. Одинаковые имена различаются подписью без полного пути.
+  `Config.projects_roots` хранит список. Прежний `projects_root` мигрирует в него и остаётся первой папкой для протокола и проверки каталогов CLI.
+  В исходном корне `projects_legacy_root` значение `projects.pid` — первые 16 знаков hex SHA-256 имени папки (UTF-8 с `surrogatepass`).
+  В остальных корнях `projects.project_id` добавляет перед именем нормализованный реальный путь корня и NUL. При переносе учитывается сохранённое пространство имён `Config.project_namespaces`.
+  Перестановка, добавление и удаление корней не меняют id оставшихся проектов. Одинаковые имена различаются подписью без полного пути.
   Worktree создаётся рядом с исходным проектом в его разрешённом корне; список видит все разрешённые корни.
 - `skills` — навыки проекта (0.48.0): `list_skills`, `read_skill`, `head` ([выше](#навыки-пределы-вложений-и-время-хода-0480)).
 - `files` — `resolve` (вид пути проверяется **до диска**: имена устройств, ADS `:`, точка или пробел в конце части —
@@ -1061,8 +1157,6 @@ UUID нового чата задаёт студия, настоящий thread 
 
 ## Решения
 
-## Решения
-
 Сводка проектов (0.7.3): `hello.project_summary: true`, просьба `project_summary {project}` требует
 открытую PIN-сессию. `project_summary.py` читает только корневые `FINDINGS.md`/`IDEAS.md` (до 2 МиБ),
 считает записи `open`/`proposed` вне комментариев и блоков кода. Git — локальные команды без fetch,
@@ -1081,7 +1175,7 @@ UUID нового чата задаёт студия, настоящий thread 
 Проверки — `tests/test_github_status.py`, включая настоящий Git без сетевых запросов.
 
 (мост ≥ 0.10.1) `summary.remotes` (ответ `project_summary`) — необязательный список `{name, state, behind, ahead}` всех
-настроенных Git remote, кроме `upstream`, включая `cld`. `remote_status.py` читает только имена (`git remote`),
+настроенных Git remote, кроме `upstream`. Это поведение приложения. Для самого репозитория Studio сохраняется [запрет агентам проверять `cld`](../../AGENTS.md#полномочия-и-публикация). `remote_status.py` читает только имена (`git remote`),
 сравнивает `refs/remotes/<name>/<branch>` с текущим HEAD через `rev-list --left-right --count`.
 `behind/ahead` — отставание/опережение remote относительно HEAD, по локальным данным последнего
 fetch/push; сервер мог измениться. Нет сети, GCM, fetch или изменения refs. Общий бюджет 5 с,
@@ -1097,7 +1191,7 @@ fetch/push; сервер мог измениться. Нет сети, GCM, fetc
   существующей сессии CLI не примет.
 - `null` модели — `choices.json` чата, иначе модель последнего ответа сессии (без `<synthetic>`: продолжение сессии VS
   Code не меняет её модель), иначе умолчание Claude Code; `null` усилия — запомненное или умолчание.
-- **`setting_sources=["user", "project", "local"]`** явно; `permission_mode` задаётся только явным выбором access: правила разрешений, CLAUDE.md
+- **`setting_sources=["user", "project", "local"]`** явно для обычного Claude Code. `permission_mode` задаётся только явным выбором access. Правила разрешений, CLAUDE.md
   и `env` проекта действуют, как в VS Code. Окружение `claude.exe` — окружение моста: при старте из него убраны только
   переменные сессии того, кто запустил мост (`cli.SESSION_ENV`, `CLAUDE_CODE_MESSAGING_*`, `VSCODE_*`,
   `CODEX_COMPANION_*`, `TERM_PROGRAM=vscode`, `GIT_ASKPASS`/`GIT_EDITOR` из папки VS Code; `install.ps1` запускают и из
@@ -1113,7 +1207,7 @@ fetch/push; сервер мог измениться. Нет сети, GCM, fetc
 - Текст хода — по `text_delta` (`include_partial_messages=True`), без дельт — блоками `AssistantMessage`; шаги и итоги —
   только главного агента, карточки подагентов — показываются. Метка `studio` — новой сессии после `disconnect` (файл
   сессии не пишут двое) и только если запрос ушёл к CLI. Время сообщений истории — `null`.
-- `open` — порядок Ruling 4 (как `FakeMachine`): PIN не задан — открыть; `null` открытой сессии — `{}` и продление;
+- `open` — порядок Ruling 4 (как `FakeMachine`). Без PIN открываем, для `null` открытой сессии возвращаем `{}` с продлением только у активной просьбы,
   блок — `pin_locked` (раньше `pin_needed`: иначе страница покажет панель PIN вместо «заблокирован»); `null` —
   `pin_needed`; иначе проверка.
 - `Runner` получает `emit` поздним связыванием `lambda f: agent.emit(f)` (Ruling 5) — сборка в `app.Controller` и в
@@ -1122,6 +1216,29 @@ fetch/push; сервер мог измениться. Нет сети, GCM, fetc
   строкой «… начало не показано» (Ruling 7, 10; элемент бывает и вопросом).
 - `run --console` собирает ядро тем же `app.Controller`, что и трей (Ruling 11): сборка Agent/Runner/Link одна.
 - Логгер `websockets` — не ниже INFO и в консоли (Ruling 13, `journal.setup`).
+
+### Фоновая проверка и ход Claude Code
+
+Явные `setting_sources` загружают правила разрешений, проектный `CLAUDE.md` и окружение `claude-switch`. Например, `defaultMode: "auto"` и `allow: ["Bash", …]` у владельца могут убрать карточку. В живом тесте проектные `defaultMode: "default"` и `ask` имеют приоритет. Карточка нужна там, где разрешение запрашивает сам Claude Code.
+
+- В фоне `turns.Runner.state` и `cli.probe` используют `turns.NO_HOOKS` (`--settings {"disableAllHooks": true}`), `strict_mcp_config=True` и пустой `mcp_servers`. Даже открытие или продолжение сессии может вызвать SessionStart, а запуск stdio из `.mcp.json` исполняет команду проекта. Настройки CLI имеют приоритет над project/local. Управляемые хуки могут сохраниться. Живой проверки после остановки подписки не было. Фоновый счёт контекста не включает инструменты проекта.
+- Решение владельца от 2026-11-19 сохраняет хуки и `.mcp.json` для явного хода Claude Code в своём проекте. SDK может поднять серверы папки без дополнительного одобрения. Конфигурация владельца `mcp.claude_config` передаётся только для хода. Для [Studio CLI](../../agent/README.md#studio-cli) действует отдельный профиль с `setting_sources=["user"]` и строгим MCP. Состояние читается из сохранённых данных без запуска SDK.
+- Потоковый ввод и холостой `PreToolUse` (`turns._keep_alive`) удерживают stdin открытым, пока `can_use_tool` ждёт ответа на карточку. Клиент на ход не оставляет `claude.exe` у каждого открытого чата.
+- `cli._drop` отбрасывает stderr с путями и текстами. Сессии Claude Code, включая живые тесты, записываются в настоящий `~/.claude/projects` по пути проекта.
+
+### Каталоги и автозапуск
+
+- Автозапуск Windows — значение `StudioAgent` в `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; Task Scheduler не трогать.
+  Ярлык «Studio Agent» меню «Пуск» (`%APPDATA%`) — та же команда; тесты пишут его во временную `APPDATA` (conftest).
+  Команда — `Studio Agent.exe` копии только после пробы (`update_helper.launcher`), иначе `pythonw.exe`; откат на
+  `pythonw.exe` при пропаже exe — `autostart.repair` (поток `autostart.watch`; у моста от exe ещё
+  `autostart.follow_launcher` — exe без Job Object, мост переживает его завершение антивирусом). Тесты реестра — тестовый ключ или
+  подставной `winreg`, настоящий `Run` не трогают.
+  macOS — `~/Library/LaunchAgents/com.studio.agent.plist`, без принудительного перезапуска.
+- Каталоги, которые читает обычный сеанс, — `host.private_dir`, `host.new_dir`, `host.temporary_dir`, не `mode=0o700` и
+  не `tempfile.mkdtemp`/`TemporaryDirectory`: на Windows режим 0o700 даёт DACL «по владельцу», и после запуска с
+  повышением обычный сеанс теряет доступ (`winacl`; сторож — `tests/test_private_acl.py`). Файлы так не страдают.
+
 ## Терминал Linux
 
 Linux сообщает `hello.terminal`. Только владельцу открытой сессии компьютера

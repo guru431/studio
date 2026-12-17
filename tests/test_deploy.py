@@ -1219,7 +1219,7 @@ def test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sourc
             assert descriptor not in names
         assert b'"https://studio.example.com"' in archive.read("studio-agent/studio_agent/store.py")
         assert b'"https://studio.example.net"' not in archive.read("studio-agent/studio_agent/store.py")
-        assert not any(n.startswith("studio-agent/tests/") or n.endswith("CLAUDE.md") for n in names)
+        assert not any(n.startswith("studio-agent/tests/") or n.endswith(("CLAUDE.md", "AGENTS.md")) for n in names)
         assert all(n.startswith("studio-agent/") for n in names)
         cmd = archive.read("studio-agent/install.cmd")
         assert cmd.count(b"\r\n") == cmd.count(b"\n") > 0

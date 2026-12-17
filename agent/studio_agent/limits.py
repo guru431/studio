@@ -47,7 +47,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 MODEL_ID = re.compile(r"[A-Za-z0-9._:\[\]-]{1,100}")
 CHAT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")  # UUID строчными
 # Внешние HTTPS-адреса, к которым мост ходит сам, помимо студии из `config.json` и шлюза OpenCode из конфига
-# пользователя. Перечень в CLAUDE.md и agent/CLAUDE.md и литералы адресов в коде моста сверяет tests/test_docs.py.
+# пользователя. Таблицу в docs/architecture/agent-bridge.md и литералы адресов сверяет tests/test_docs.py.
 HOSTS = {
     "ipify": "api64.ipify.org",                    # внешний IP компьютера
     "npm": "registry.npmjs.org",                   # версии и обновление CLI

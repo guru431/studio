@@ -1,0 +1,74 @@
+# Проверки Studio Agent
+
+Читайте перед изменением моста и перед ручными прогонами. Для общих параметров, `STUDIO_TESTS_STRICT=1` и изоляции процессов см. [проверки Studio](testing.md).
+
+## Локальные команды
+
+Контракт — `local-config/cron/project-registry.json::studio.tests` (набор `agent`, `cwd: agent` относительно корня
+studio). Команды ниже — из `agent/`, с отдельной средой для моста; среда сервера в корне не меняется.
+
+    py -3.14 -m venv .venv
+    .venv/Scripts/python -m pip install -r requirements-dev.txt
+    .venv/Scripts/python -m pytest -q                       # быстрый набор, ≤ 60 с
+    .venv/Scripts/python -m pytest -q -m integration        # настоящий git, реестр, PowerShell, установка
+    .venv/Scripts/python -m pytest -q -m manual             # все живые пробы, тратят квоты
+
+Быстрый набор ранее занимал 14–18 с. Команда с `-m manual` запускает в том числе Claude Code. До сообщения владельца о восстановлении подписки не запускайте её целиком. Для разрешённой проверки другого CLI укажите его файл.
+
+## Изоляция и интеграции
+
+`timeout = 30`, `asyncio_mode = auto`; pytest-xdist нет — набор идёт одним процессом.
+Временный корень — `.tmp/.pytest_cache/agent` внутри корня Studio (вне синхронизации), успешные временные каталоги удаляются; явные `--basetemp`
+и `PYTEST_DEBUG_TEMPROOT` сохраняются. Изоляция и два одновременных прогона — `tests/test_tmp_isolation.py`.
+Хук `pytest_asyncio_loop_factories` (pytest-asyncio ≥ 1.4) выбирает общий тестовый Proactor из
+`../tools/pytest_support.py`: при WinError 995 действующего внутреннего чтения IOCP чтение возобновляется.
+Отмена, остальные ошибки и общий таймаут сохраняются; регрессия и условие удаления обхода —
+[проверки Studio](testing.md).
+`verbosity_test_cases = 1` сохраняет имя теста перед сбоем, `faulthandler_timeout = 20` выводит стеки напрямую в stderr
+до завершения процесса по таймауту, в том числе при закрытии asyncio Runner. Регрессия — `tests/test_suite_timeout.py`
+(`integration`, отдельный процесс с намеренно незавершаемой задачей).
+Реального времени в быстрых тестах нет: часы — параметр `now`, паузы — параметр `sleep`.
+Каталог моста в тестах — фикстура `home` (`tests/conftest.py`,
+`STUDIO_AGENT_HOME` во временной папке). Студия в быстрых тестах — подставная (`tests/fake_studio.py`, `websockets` на
+`127.0.0.1:0`), SDK — `tests/fake_sdk.py`. Окно и трей — без Tk: чистые функции `window`, `tray`, `theme`
+(`test_window_logic.py`, `test_tray.py`, `test_theme.py`); снимки вида — вручную. `test_pin.py` проверяет счёт и
+сохранение с уменьшенным N scrypt; отдельный `integration`-сценарий сверяет рабочие параметры и настоящий PIN после
+повторного чтения. Tk-сценарии используют один корень на модуль, как приложение, очищают окна и восстанавливают DPI
+после каждого случая: повторное создание интерпретаторов в одном процессе давало перемежающиеся ошибки чтения Tcl.
+Геометрия окна при 100/150/200% DPI и смене темы — `tests/test_window_integration.py` (`integration`).
+Установка — `tests/test_install.py` (`integration`): «архив» — рабочее дерево без `export-ignore` в папке без `.git`,
+`LOCALAPPDATA` временная, `-NoVenv -NoStart` (сети нет), `-RunKey` — тестовый ключ (настоящий `Run` тесты не трогают);
+работающий мост подменяет `python.exe` с путём копии. Недоверенный конфиг Git — `tests/test_git_untrusted_config.py`
+(`integration`), Job Object — `tests/test_jobs.py`.
+
+## Живые пробы
+
+`tests/test_codex_live.py` — отдельная ручная проверка настоящего Codex (два коротких ответа квоты): временный проект
+только для чтения, ход → чтение состояния → продолжение того же чата. Проверяет реальную блокировку writer app-server;
+созданный диагностический thread затем архивируется.
+
+`tests/test_opencode_live.py` — один короткий ответ установленного OpenCode, затем история и состояние:
+`.venv/Scripts/python -m pytest tests/test_opencode_live.py -q -m manual --durations=5`. Временный проект, без
+инструментов; после проверки удаляется только созданная ею сессия. `tests/test_opencode.py` и `test_opencode_rpc.py`
+проверяют ACP без CLI и квоты.
+
+`tests/test_deepseek_live.py` — один короткий ответ настоящего DeepSeek Harness, затем история из файлов сессий, чаты и
+состояние: `.venv/Scripts/python -m pytest tests/test_deepseek_live.py -q -m manual --durations=5`. Временные проект и
+`DSH_HOME`; провайдер — сторонний OpenAI-совместимый из окружения теста: `DSH_LIVE_BASE_URL`, `DSH_LIVE_MODEL`,
+`DSH_LIVE_API_KEY` (ключ только окружением, DSH читает его по `apiKeyEnv`). `DSH_LIVE_PROFILE` выбирает установку
+`web` или `desktop`, по умолчанию проверяется профиль найденной установки. `DSH_LIVE_SHELL=1` дополнительно проверяет
+вызов `bash` на macOS/Linux без записи файлов. `DSH_TEST_PACKAGE` — каталог пакета
+`@deepseek-ai/dsh`, если DSH не установлен глобально. Без настроек провайдера — пропуск. Node DSH не принимает
+самоподписанный сертификат без имени адреса — такому шлюзу нужен его HTTP-порт частной сети.
+
+### Claude Code и сервер
+
+Сквозная проверка — `tests/test_live_studio.py` (`manual`, **четыре коротких хода квоты** — не гонять по кругу):
+`tests/live_studio_server.py` поднимает живую студию её средой (`<STUDIO_REPO>/.venv`, по умолчанию корень studio над
+`agent/`; `start_live_app`, `READY <адрес>`, гаснет по закрытию stdin), мост — настоящие `Agent`, `Runner` (SDK и
+`claude.exe`) и `Link` в цикле теста, браузер — `urllib` в потоке. Сценарий: привязка, «на связи», `open`, проекты,
+новый чат, ход «Ответь одним словом: готово», ход с Bash — карточка `permission`, `allow`, итог шага; чаты (`origin:
+"studio"`), история из 4 сообщений, файлы, чтение, git; ход с Bash — карточка, «Остановить» (настоящий `interrupt()`) —
+`done` `stopped`; следующий ход того же чата (не `running`) — вопрос `AskUserQuestion`, `answers`, в ответе выбранный
+вариант; PIN на машине и новый канал — `pin_needed`, с PIN — 204. Окружение моста — как у `app.prepare_env` (тест идёт
+и из Claude Code). Файл сессии пробы тест убирает из `~/.claude/projects`. Перед ним — отладить всё без хода.

@@ -740,7 +740,7 @@ def test_archive_with_the_share_down_is_503_in_words(studio, env, monkeypatch):
 
 
 def test_archive_with_the_share_unmounted_is_503_not_an_empty_zip(studio, env, monkeypatch):
-    """Шара не смонтирована — каталога нет (CLAUDE.md): это 503, а не «файла нет» и пустой архив."""
+    """Если шара не смонтирована, нужен 503 (docs/architecture/media.md). Нельзя отдавать пустой архив."""
     uid = make_user(studio, "owner"); signin(studio, "owner")
     mid = media.save(uid, DATA, "video/mp4", "m.mp4")
     monkeypatch.setattr(state, "CFG", dataclasses.replace(state.CFG, media_dir=env.media_dir / "not-mounted"))

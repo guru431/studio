@@ -97,7 +97,7 @@
   устройства в «Фото» и «Описать» — в пределах картинки ролика (`image_upload.VIDEO_UPLOAD`, `image_upload.VIDEO_PIXELS`:
   снимок телефона 24–48 Мп) передаются параметрами: шлюз получает фото уже уменьшенным до ≤2 Мп. Тело — прежнее
   `MAX_BODY + MAX_UPLOAD` (предел Apache): маску страница шлёт только с фото истории; файл больше 20 МиБ страница
-  отклоняет до отправки. `image_upload.py` — копия модуля переводчика (CLAUDE.md), не меняется.
+  отклоняет до отправки. `image_upload.py` — [копия модуля переводчика](modules.md#граница-со-шлюзом), сохраняйте его пределы.
 - Бомбы распаковки: `images._picture` и `claude_code._image_bytes` принимают `DecompressionBombWarning` за превышение
   (`too_big` / 413 `too_large`); фильтр предупреждений процесса не меняется (`ocr_render` без `warnings.catch_warnings`).
 - Видео с seed студии: `videos._send` ставит строку `queued` без `gateway_id` (`detail = videos.SENDING`) **до**

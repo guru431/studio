@@ -125,7 +125,7 @@ SHA-256 обоих runtime из `deploy/macos-runtime.json`, скачивает 
 PKG содержит скрипт общего установщика, не запускается от root и не меняет системный Python.
 Без Developer ID Installer пакет не подписан; macOS может потребовать «Всё равно открыть».
 
-Windows: команды наборов `main` и `agent` из корневого `CLAUDE.md` и `agent/CLAUDE.md`.
+В Windows запустите наборы [main](testing.md) и [agent](agent-testing.md#локальные-команды) в отдельных средах.
 На macOS команды выполняются из `agent/`; временные каталоги и кэш задаются внутри `.tmp/<task>/`.
 
 Быстрый переносимый набор (Python на Mac):

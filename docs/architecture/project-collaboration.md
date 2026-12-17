@@ -77,4 +77,4 @@ Push карточек и конца хода адресуется начавше
 мост обновляется после завершения заданий штатным механизмом обновления.
 
 Проверки: `tests/test_project_access.py`, `tests/test_ui_project_access.py`, `tests/test_ui_account_security.py`,
-`agent/tests/test_agent.py`. Общие правила — [agents](agents.md), [agents-workspace](agents-workspace.md).
+`agent/tests/test_agent.py`. Общие правила — [сервер](agents-server.md), [рабочее место](agents-workspace.md).

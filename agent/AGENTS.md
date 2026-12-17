@@ -1,34 +1,46 @@
-# AGENTS.md — компонент agent проекта studio
+# Studio Agent
 
-Мост Windows/macOS/Linux: отдаёт студии `studio.example.com` локальные Claude Code, Codex, OpenCode, DeepSeek Harness, Antigravity и Pi по протоколу v1. Часть репозитория studio.
-Общие правила — [../CLAUDE.md](../CLAUDE.md), устройство моста — [CLAUDE.md](CLAUDE.md), установка — [README.md](README.md).
+Мост Windows, macOS и Linux держит исходящий WebSocket к Studio. Поддерживает Claude Code, Codex, OpenCode, DeepSeek Harness, Antigravity, Pi и Studio CLI. Отдельного репозитория и remote у моста нет.
 
-## Ключевые файлы
+- Для установки и переноса откройте [README](README.md), для выбора модуля — [карту пакета](../docs/architecture/agent-bridge.md#карта-пакета).
+  В `studio_agent/` находятся `app.py` (Controller), `link.py` (канал), `agent.py` (просьбы и PIN), `turns.py` (SDK).
+- Перед изменением канала сопоставьте [протокол v1](../docs/superpowers/specs/2026-10-28-studio-code-bridge-protocol.md), [пределы](../docs/architecture/agent-bridge.md#ограничения-протокола), [сервер](../docs/architecture/agents-server.md) и [FakeMachine](../tests/fake_bridge.py).
+  Внесите новое поле `hello` в [таблицу возможностей](../docs/architecture/agent-bridge.md#capability-и-версии-моста). Версия моста — `studio_agent/__init__.py::VERSION`.
 
-- Протокол (контракт): `../docs/superpowers/specs/2026-10-28-studio-code-bridge-protocol.md`
-- Спека: `../docs/superpowers/specs/2026-10-28-studio-claude-code-design.md`
-- Эталон машины для сервера: `../tests/fake_bridge.py` (`FakeMachine`)
-- Ядро: `studio_agent/link.py` (канал), `agent.py` (просьбы, PIN), `turns.py` (ход через Agent SDK), `app.py` (`Controller`)
-- Codex: `codex.py` (каталог, чаты, ходы), `codex_rpc.py` (локальный app-server по stdio); соответствие UUID — `codex-chats.json`.
-- OpenCode: `opencode.py`, `opencode_rpc.py` (ACP по stdio); соответствие UUID — `opencode-chats.json`, настройки — `opencode/choices.json`.
-- DeepSeek Harness: `deepseek.py` поверх общей основы ACP `acp.py`, установки — `deepseek_rpc.py`, наложение профиля Web/Desktop — `deepseek_settings.py`, история из файлов сессий — `deepseek_history.py`, баланс — `deepseek_usage.py`; соответствие UUID — `deepseek-chats.json`, настройки — `deepseek/choices.json`. Файлы DSH человека мост только читает. Живая проба — `tests/test_deepseek_live.py` (`manual`, провайдер из окружения).
-- Пределы — `studio_agent/limits.py`, слова отказов — `studio_agent/errors.py`
-- Сквозная проверка с живой студией — `tests/test_live_studio.py` (`manual`, тратит квоту)
+## Доступ к машине
 
-## Ловушки
+- Ключ устройства передавайте только в `Authorization: Bearer`. Пароль вводится в окне или через `getpass`, без argv и сохранения.
+  Для ключа и PIN используйте DPAPI пользователя Windows, Fernet с Keychain на macOS, Secret Service или резервный ключ 0600 на Linux.
+- [PIN проверяет мост](../docs/architecture/agent-bridge.md#pin-компьютера). Записывайте попытку до scrypt. После пяти неверных PIN разблокировка только на машине.
+  Сессии живут в памяти. Проверяйте `req.idle_sec` на каждой просьбе. Срок продлевают только принятые активные просьбы. Переподключение его сохраняет, `restart_link` сбрасывает доступ.
+- Проверяйте [права участника](../docs/architecture/project-collaboration.md) на каждую просьбу. Не открывайте ему компьютер и не выдавайте PIN или ключи. Реальный путь файла должен оставаться в проекте.
+- Режим разрешений и sandbox меняйте только по явному выбору в Studio. Сохраняйте карточки подтверждения.
+  Обычному ходу Claude Code нужен отдельный клиент с `setting_sources=["user", "project", "local"]`. Различайте [ход, фоновое чтение и Studio CLI](../docs/architecture/agent-bridge.md#фоновая-проверка-и-ход-claude-code).
+- Сохраняйте соответствия UUID чатов и настройки при обновлении. Файлы DeepSeek Harness пользователя мост только читает. Пробные сессии и наложения храните отдельно.
+- Git проекта недоверенный. Используйте `gitinfo.SAFE` и `gitinfo.OFFLINE`, отключайте фильтры, хуки и дозагрузку объектов. Исключение — явное действие владельца `worktree add`.
+- Сверяйте [внешние адреса моста](../docs/architecture/agent-bridge.md#внешние-адреса-моста) с `limits.HOSTS`, исключите посторонние перенаправления.
+- В `agent.log` допустимы только id, коды, числа и типы исключений. Отбрасывайте stderr Claude Code. Логгер `websockets` на DEBUG раскрывает заголовки, оставляйте уровень не ниже INFO.
 
-- Секреты: Windows DPAPI; macOS — ключ Fernet в Keychain (`macos_keychain.py`), без ключей в argv и открытых файлах.
-- macOS: один автономный `studio-agent-setup.pkg`; сборка — `../deploy/build-agent-macos.py`, системные различия — `host.py`, автозапуск — LaunchAgent пользователя; [подробности](../docs/architecture/agent-macos.md).
-- Linux: один `studio-agent-setup.sh`, пользовательская служба systemd, консольное меню и XDG-портал для рабочего стола. Сборка — `../deploy/build-agent-linux.py`; [установка](README.md#linux).
-- Ключ устройства — только заголовком `Authorization`; логгер `websockets` не ниже INFO (на DEBUG пишет ключ).
-- PIN проверяет мост; счёт неверных пишется на диск **до** scrypt. Открытые сессии — в памяти; срок простоя — `req.idle_sec` (настраивается в студии, по умолчанию `OPEN_IDLE_SEC`, 3 часа), продлевают только принятые не фоновые просьбы (`passive`); переподключение сохраняет отметки без продления; явная настройка сбрасывает доступ.
-- Журнал `agent.log` — только id, коды, числа, имена типов исключений. Ни ключа, ни PIN, ни путей, ни текстов.
-- Кадры — `json.dumps(..., ensure_ascii=True, allow_nan=False)`: имена файлов Windows бывают с одинокими суррогатами.
-- Ход: клиент SDK на ход, `setting_sources=["user", "project", "local"]`; `permission_mode` и sandbox меняются только явным выбором прав в студии.
-- Блокирующее — `asyncio.to_thread`, иначе встают пинги канала.
-- Закрытие/фон/блокировка Студии снимают только наблюдателя, задания продолжаются. Выкладка сервера не требует перезапуска моста.
-- Не завершать мост из его задания (Stop-Process/kill). Ручная установка — после завершения заданий и выхода в трее; `updater.py` сам дожидается всех Runner и просит штатный выход GUI перед переключением копий.
-- Тесты без реального времени: часы и паузы — параметрами (`now`, `sleep`).
-- `.ps1` — UTF-8 с BOM и CRLF; `.py` — UTF-8 без BOM и LF.
-- Пароль студии — не в argv и не на диске. Находки — в `../FINDINGS.md`, идеи — в `../IDEAS.md` (вне Git: след закрытия — сообщение коммита с заголовком записи).
-- Устройство моста подробно — [../docs/architecture/agent-bridge.md](../docs/architecture/agent-bridge.md).
+## Реализация и сборка
+
+- Отправляйте `json.dumps(frame, ensure_ascii=True, allow_nan=False)` из-за одиночных суррогатов в именах Windows. Файлы, scrypt, SDK и Git выносите в `asyncio.to_thread`, чтобы не задерживать пинги.
+- Используйте `host.private_dir`, `host.new_dir`, `host.temporary_dir`. На Windows режим 0700 после повышения прав может лишить обычный сеанс доступа.
+- Автозапуск Windows — HKCU Run и ярлык, планировщик задач не трогайте. В тестах только временная APPDATA и тестовый ключ реестра.
+- На macOS используйте [LaunchAgent и автономный PKG](../docs/architecture/agent-macos.md), на Linux — [пользовательский systemd и XDG-портал](README.md#linux).
+  Автообновление через `updater.py` дожидается всех Runner и просит штатный выход GUI до переключения копий.
+- Комментарии, докстринги и исходные тексты пишите по-русски. Сохраняйте формулировки [плана](../docs/superpowers/plans/2026-10-28-studio-agent-bridge.md) и `errors.py`.
+  Подписи окна, трея и консоли переводите через `i18n.tr` и `i18n.EN`. Отказы `Refused` и журнал не переводите.
+- `.py` — UTF-8 без BOM, LF. `.ps1` — UTF-8 с BOM, CRLF. В [.gitattributes](.gitattributes) сохраняйте `export-ignore` и последнее правило CRLF для `.cmd`.
+  [Сборщик](../docs/architecture/deploy-docker.md#сборка-комплекта-моста) получает ZIP из `HEAD:agent`.
+
+## Проверка
+
+Команды выполняйте из `agent/` в своей среде. Зависимости моста не ставьте в корневую `.venv`.
+
+- Подготовка — `py -3.14 -m venv .venv`, затем `.venv/Scripts/python -m pip install -r requirements-dev.txt`.
+- Уже привязанный мост без трея — `.venv/Scripts/python -m studio_agent run --console`.
+- Быстрый набор — `.venv/Scripts/python -m pytest -q` (один процесс, 60 с). Точечно — `.venv/Scripts/python -m pytest -q tests/test_agent.py`.
+  Используйте фикстуру `home`, `fake_studio.py`, `fake_sdk.py`, подставные `now` и `sleep`.
+- Интеграции — `.venv/Scripts/python -m pytest -q -m integration` (Git, реестр, PowerShell, установка, окно). После изменений протокола и модулей проверьте также `tests/test_docs.py` из корня Studio.
+- [Живые пробы](../docs/architecture/agent-testing.md#живые-пробы) расходуют квоту. Выбирайте разрешённый файл, например `.venv/Scripts/python -m pytest tests/test_deepseek_live.py -q -m manual --durations=5`.
+  Общий запуск `-m manual` включает Claude Code и сейчас приостановлен.

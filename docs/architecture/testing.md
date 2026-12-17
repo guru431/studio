@@ -1,9 +1,58 @@
 # Тесты
 
-Короткая сводка и правила — [CLAUDE.md](../../CLAUDE.md#тесты); здесь — полный текст.
+Критерии готовности — в [правилах Studio](../../AGENTS.md#запуск-и-проверка). Ниже приведены команды для Git Bash на Windows из корня репозитория.
 
-Длинные проектные чаты, испытания API и MCP на разных серверах, пользовательские адаптеры и разбор по ходам —
-[матрица и команды запуска](../project-chat-matrix.md), [контрольные задания](../project-chat-eval.md).
+## Локальный запуск
+
+Создайте среду один раз через `py -3.14 -m venv .venv` (в образе и в примере README — Python 3.13).
+Установите зависимости командой `.venv/Scripts/python -m pip install -r requirements-dev.txt`.
+Для проверки запуска и `GET /health` используйте отдельную оболочку со свежей базой и тестовым ключом.
+При старте служба применяет миграции и возобновляет задания. Не подключайте к пробе рабочую базу или хранилище.
+
+```bash
+mkdir -p .tmp
+(
+  set -e
+  state_dir=$(mktemp -d .tmp/local-XXXXXXXX)
+  mkdir "$state_dir/media"
+  export STUDIO_DB="$state_dir/studio.db" STUDIO_MEDIA_DIR="$state_dir/media"
+  export STUDIO_ORIGIN=http://127.0.0.1:8000
+  STUDIO_DATA_KEY=$(.venv/Scripts/python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')
+  export STUDIO_DATA_KEY
+  .venv/Scripts/python -m uvicorn main:app --app-dir app --host 127.0.0.1 --port 8000 --no-access-log --no-proxy-headers --ws-max-size 50332672
+)
+```
+
+Это временный процесс на loopback. После остановки ключ исчезнет, папка пробы останется в `.tmp/`.
+Для проверок с сессией используйте `tests/live_app.py` через браузерные тесты. Для установки с HTTPS и Unix-сокетом см. [Docker](deploy-docker.md).
+
+## Документация
+
+После изменения инструкций, контрактов или ссылок запустите
+`.venv/Scripts/python -m pytest -q -n0 --assert=rewrite tests/test_docs.py` и `git diff --check`.
+Отдельного линтера и обязательного репозиторного Git-хука здесь нет.
+[test_docs.py](../../tests/test_docs.py) проверяет относительные ссылки и заголовки, импорты инструкций,
+ссылки вида `` `модуль.символ` `` по AST и ссылки на столбцы базы. Числа пишите с именем модуля,
+например `chat_shares.FAILS_MAX` (50). Без модуля указывайте только имя константы.
+
+| При изменении | Что обновить в том же изменении |
+|---|---|
+| Модуль Python | [Карта сервера](modules.md#карта-модулей) или [карта моста](agent-bridge.md#карта-пакета) |
+| Шаг схемы | [Совместимость и SQL-обходы](rollback.md#откат-по-шагам-схемы), четыре поля, номера в первой колонке |
+| Исключение из проверки сессии, публичная ссылка, OIDC | [Входы и исключения](access.md#входы-и-исключения) |
+| `hello` или `limits.HOSTS` моста | [Таблица возможностей](agent-bridge.md#capability-и-версии-моста) или [внешние адреса](agent-bridge.md#внешние-адреса-моста) |
+| Новый документ в `docs/architecture/` | [Указатель](README.md) и нужные ссылки из правил. На Windows имя `agents.md` совпадает с `AGENTS.md` |
+
+Названия разделов и CSS проверяют `tests/test_sections_meta.py`, `tests/test_css_tokens.py` и `tests/test_i18n.py`,
+паритет пакетных клиентов — `tests/test_client_parity.py`, `tests/test_studio_batch_client.py` и `tests/test_studio_video_client.py`.
+Перед публикацией JSON из `docs/audits/` выполните `.venv/Scripts/python tools/public_audits.py` и
+[проверку исходящего диапазона](../publication.md).
+
+## Наборы тестов
+
+Для приёмки чат-модели пройдите [матрицу проектных чатов](../project-chat-matrix.md) для каждого подключения API и MCP.
+Сопоставьте одни и те же исходные данные, нагрузку и параметры запроса, отдельно проверьте srvllm, s06 и Spark на локальной установке.
+Контрольные задания, адаптеры и разбор по ходам описаны в [методике приёмки](../project-chat-eval.md).
 
 s06: `.venv/Scripts/python -m pytest -q -n0 tests/test_s06.py tests/test_foundation.py tests/test_connections.py tests/test_sections.py tests/test_speech.py tests/test_ocr.py`;
 настройки 320/1280: `.venv/Scripts/python -m pytest -q -n0 -m integration tests/test_ui_s06.py`.
@@ -13,7 +62,7 @@ Cleaner: `.venv/Scripts/python -m pytest -q -n0 tests/test_cleaner.py tests/test
 Нужен соседний `cleaner/.venv` или `CLEANER_TEST_REPO`; провайдер синтетический, внешней сети нет.
 
 Контракт — `local-config/cron/project-registry.json::studio.tests`: `main` (корень, среда `.venv`) и `agent`
-(`agent/`, своя `.venv`, [подробности](../../agent/CLAUDE.md#тесты)). Быстрый и полный уровни запускают оба набора;
+(`agent/`, своя `.venv`, [подробности](agent-testing.md#локальные-команды)). Быстрый и полный уровни запускают оба набора,
 нижеследующие команды относятся к `main`. Windows-зависимости моста не ставятся в среду сервера.
 Файлы `tests/test_ui_*.py` целиком относятся к `integration`. Быстрый уровень пропускает их при сборе,
 чтобы каждый процесс `xdist` не загружал браузерные сценарии и Playwright.
@@ -37,12 +86,20 @@ Chrome уже подключён через расширение; дополни
 
     .venv/Scripts/python -m pytest -q                                   # быстрый набор: бюджет 60 с, 8 процессов
     .venv/Scripts/python -m pytest -q -m integration                    # браузер (Edge/Chrome + node 22), PowerShell
+
+### Живая приёмка
+
+Весь набор `.venv/Scripts/python -m pytest -q -m manual` может дополнительно задействовать [Open WebUI](open-webui.md#проверки)
+и [живую модель проектных чатов](../project-chat-eval.md).
+Для приёмки Studio укажите файл явно. Задайте `STUDIO_LIVE_URL` нужного экземпляра и при проверке шлюза `STUDIO_LIVE_GATEWAY`.
+В примере `STUDIO_VAULT` — путь к локальному vault в формате Git Bash. Не включайте трассировку команд.
+
     # В отдельной оболочке введите разрешённые для приёмки рабочие реквизиты.
     read -r -p 'Логин для приёмки: ' STUDIO_ADMIN_LOGIN
     read -rs -p 'Рабочий пароль для приёмки: ' STUDIO_ADMIN_PASSWORD
-    v() { grep "^$1=" C:/work/projects/local-config/secrets/vault.env | cut -d= -f2-; }
     STUDIO_ADMIN_LOGIN="$STUDIO_ADMIN_LOGIN" STUDIO_ADMIN_PASSWORD="$STUDIO_ADMIN_PASSWORD" \
-      GATEWAY_KEY_OWNER_IMAGES="$(v GATEWAY_KEY_OWNER_IMAGES)" .venv/Scripts/python -m pytest -q -m manual
+      GATEWAY_KEY_OWNER_IMAGES="$(grep -m1 '^GATEWAY_KEY_OWNER_IMAGES=' "$STUDIO_VAULT" | cut -d= -f2-)" \
+      .venv/Scripts/python -m pytest -q -m manual tests/test_studio_upload_live.py
     unset STUDIO_ADMIN_LOGIN STUDIO_ADMIN_PASSWORD
 
 Живая приёмка (`tests/test_studio_upload_live.py`, генерирует на карте, до ~1,5 ч) — после
@@ -52,7 +109,7 @@ Chrome уже подключён через расширение; дополни
 «Сканы» и вложением в чате (затем `/pages/ocr-release` — 200 и ответ gemma-abl без ожидания
 аренды), «Перевод» на `local-gemma-abl` — текст, одностраничный PDF со слоем и снимок вывески (блоки с рамками,
 перевод gemma-abl без ожидания аренды `ocr`, затем `/pages/ocr-release` — 200); удаляет только своё и освобождает карту. Без `STUDIO_ADMIN_*` эта часть пропускается; с `GATEWAY_KEY_OWNER_IMAGES` — ещё шлюз
-напрямую (`STUDIO_LIVE_GATEWAY`) и `client/studio-batch.local.ps1`.
+напрямую (`STUDIO_LIVE_GATEWAY`) и `client/studio-batch.local.ps1`. В файле есть и сценарий голоса, озвучки, диктовки и расшифровки.
 Субтитры YouTube живая приёмка не трогает: их проверяет отдельная команда внутри контейнера `web`
 ([deploy-docker](deploy-docker.md#выкладка), после списка команд compose).
 
@@ -62,8 +119,9 @@ Chrome уже подключён через расширение; дополни
 парой «example-user + 10.77.1.1», и пятая за 15 минут запрёт владельцу вход из дома. Для живой приёмки
 используйте рабочие реквизиты администратора, разрешённые владельцем для этой проверки.
 
-Среда: `"/c/Program Files/Python314/python" -m venv .venv`, затем
-`.venv/Scripts/python -m pip install -r requirements-dev.txt`. Приложение в быстрых тестах —
+### Среда и браузеры
+
+Серверный мост заменяет `tests/fake_bridge.py` (`FakeMachine`, `InProcessBridge`, `SocketBridge`). Приложение в быстрых тестах —
 фикстура `studio` (`tests/conftest.py`): шлюз подменён `httpx.MockTransport` (`tests/fakes.py`),
 часы — `clock.NOW`, паузы — `clock.SLEEP`. Браузерные сценарии — `tests/test_ui_browser.py`
 (живая служба `tests/live_app.py`, драйвер `tests/browser.py` + `cdp_driver.mjs`).
@@ -94,8 +152,15 @@ WAV до сохранения и после перезагрузки стран�
 Без установленного движка эти проверки пропускаются. В мобильной `.code-panel` обязательно
 `align-self: stretch`: WebKit при настольном `flex-start` и `height: auto` сжимает фиксированную
 панель до высоты компьютеров, обрезая проекты, несмотря на заданные `top` и `bottom`.
-Договорённость юнитов, vhost и скриптов выкладки сверяет `tests/test_deploy.py`, в том числе ограничения
-обоих сервисов `deploy/docker/compose.yaml` (быстро, по тексту) и возврат прежнего vhost в `install-proxy.sh`
+
+### Выкладка, хуки pytest и изоляция
+
+Для проверки сборки из HEAD и исключений `export-ignore` без выкладки выполните
+`.venv/Scripts/python -m pytest -q -n0 -m integration tests/test_deploy.py::test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sources`.
+Сценарий использует временный Git-репозиторий, штатную сборку EXE и подставные Mac и SSH.
+
+Договорённость юнитов, vhost и скриптов выкладки сверяют `tests/test_deploy.py` и `tests/test_docker_deploy.py`, в том числе ограничения
+сервисов `deploy/docker/compose.yaml` (быстро, по тексту) и возврат прежнего vhost в `install-proxy.sh`
 при отказе configtest или reload (`integration`, Bash на заглушках). Число процессов задаёт `pytest.ini`
 (`-n 8 --dist loadgroup`, pytest-xdist): состояние заданий — модульное, процессы
 его не делят. Планировщик `tests/conftest.py` выдаёт обычный файл целиком одному процессу вместо

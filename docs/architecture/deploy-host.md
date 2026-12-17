@@ -33,12 +33,9 @@
   студии под это не меняется. Проверка маршрута: с debian `curl -s -X POST https://api.exa.ai/search -H
   'Content-Type: application/json' -d '{}'` — JSON 402 `X402_PAYMENT_REQUIRED`, а не HTML.
 - Секрет — `/etc/studio/studio.env` (0600 root: строка `STUDIO_DATA_KEY=` (vault
-  `STUDIO_DATA_KEY`) и необязательная `STUDIO_CLEANER_CA=/путь` — сертификат Cleaner, docs/cleaner-integration.md): его читает systemd, а не служба. Смена ключа делает
-  нерасшифровываемым всё, что лежит в базе шифром (полный список — «Ловушки» [CLAUDE.md](../../CLAUDE.md#ловушки)):
-  ключ VAPID создаётся новый, все `push_subs` стёрты — уведомления включают на устройствах заново; ссылки
-  «Поделиться» — «недоступна»; токены подключений вводят заново; настройки SMTP из панели — снова переменные
-  окружения, их вводят заново (признак `reenter`); зеркала проектов — «настройка недоступна» (`reenter`), их
-  отвязывают и привязывают заново.
+  `STUDIO_DATA_KEY`) и необязательная `STUDIO_CLEANER_CA=/путь` — сертификат [Cleaner](../cleaner-integration.md)).
+  Файл читает systemd. Простая подмена ключа оставляет [шифрованные данные нечитаемыми](access.md#потеря-ключа-данных).
+  При смене ключа нужна [ротация с перешифровкой](deploy-docker.md#ротация-ключа-данных).
 - Копия базы — `studio-backup.timer` (04:30, `Persistent=true`) → `studio-backup.service` →
   `manage.py backup`, после удачной копии — `manage.py verify-backup` (раздельные итоги в `settings`, провалы —
   push администраторам; [deploy-docker](deploy-docker.md#данные-и-запуск-после-перезагрузки)): `sqlite3` backup во временный файл рядом с базой, затем на шару
@@ -75,7 +72,7 @@
 
 - PDF экспорта чата — Chromium: `chromium` и `fonts-dejavu-core` ставит `install.sh`, если их нет; `deploy/md2pdf.py`
   выкладки сверяется с `deploy/md2pdf.sha256` до подмены кода (sharing-export.md).
-- Путь к службе один — Apache debian (CLAUDE.md, «Инварианты»):
+- Путь к службе один — Apache debian ([границы доступа](access.md#входы-и-исключения)).
 
 - **Путь к службе один — Apache debian.** Служба слушает только unix-сокет `/run/studio/web.sock`
   (каталог `0750 studio:www-data`) и потому верит последнему элементу `X-Forwarded-For`. Порт TCP
@@ -90,16 +87,11 @@
     bash deploy/deploy.sh --new-secret       # заново положить STUDIO_DATA_KEY из vault
     bash deploy/deploy.sh --create-admin     # первый администратор из vault
 
-Выкладывается закоммиченный HEAD (`git archive` частей `app deploy requirements.txt constraints.txt`); грязное
-дерево выкладываемых частей и `agent/` — отказ. С ним едут установщик EXE и ZIP обновления моста:
-`git archive --format=zip --prefix=studio-agent/ <ревизия>:agent` → `.incoming-…/agent/studio-agent.zip`, строка
-`==> мост <хеш>` того же коммита студии. До первого SSH `deploy/build-agent-launcher.ps1` собирает запускатель
-`Studio Agent.exe` (`deploy/agent-launcher.cs`), `deploy/build-agent-bundle.py` кладёт его в ZIP, затем
-`deploy/build-agent-installer.ps1` собирает `studio-agent-setup.exe` из этого ZIP и `deploy/agent-installer.cs` того же
-HEAD (штатный csc .NET Framework Windows, значок студии из ZIP).
-`GET /api/agent/download` отдаёт EXE браузеру, `/api/agent/package` — ZIP действующему мосту.
-Нет моста в HEAD или он грязный — отказ до копирования кода. `install.sh` без ZIP или EXE —
-отказ до подмены; `agent` переезжает в `SWAP` с кодом, и откат `.previous` возвращает оба файла.
+Выкладывается закоммиченный HEAD (`git archive` частей `app deploy requirements.txt constraints.txt docs/guide.ru.md`).
+Грязное дерево выкладываемых частей или моста и отсутствие моста в HEAD прерывают доставку до копирования кода.
+[Комплект моста](deploy-docker.md#сборка-комплекта-моста) из того же коммита идёт в `.incoming-…/agent/` (строка `==> мост <хеш>`).
+`GET /api/agent/download` отдаёт установщик по платформе (EXE по умолчанию), `/api/agent/package` — ZIP действующему мосту.
+`install.sh` проверяет ZIP, EXE, PKG и SH до подмены. Каталог `agent` переезжает в `SWAP` с кодом, откат `.previous` возвращает комплект целиком.
 Ключ данных при первой установке (в `studio.env` нет `STUDIO_DATA_KEY=`) едет сам.
 `--create-admin` берёт из vault `STUDIO_ADMIN_LOGIN`, `STUDIO_ADMIN_PASSWORD` и для новой учётки
 `STUDIO_ADMIN_EMAIL` (можно задать в профиле). Установщик передаёт их через stdin в `manage.py create-admin`
@@ -130,7 +122,7 @@ Windows-мост после выкладки сервера перезапуск
 
 ## Откат по шагам схемы — подробности
 
-Сводная таблица всех шагов с 16 — в [CLAUDE.md](../../CLAUDE.md#откат-по-шагам-схемы). Ниже — развёрнутые описания и
+Сводная таблица всех шагов с 16 — в [справочнике отката](rollback.md#откат-по-шагам-схемы). Ниже — развёрнутые описания и
 SQL для шагов, где их больше строки. SQL — служба остановлена, от `studio`:
 `sudo -u studio sqlite3 /var/lib/studio/studio.db "…"`; каскады — только с `PRAGMA foreign_keys=ON;`. На Docker-хосте
 те же инструкции — функцией `sql` ([deploy-docker](deploy-docker.md#восстановление-и-sql-обходы)).
@@ -200,7 +192,7 @@ SQL — как у шага 16 ниже.
 и модели поиска) — у отката со следующего нового раздела на него не будет первых двух бед (422 правки
 подключения и 500 поиска); стирание истории и вложения без текста зависят от устройства того раздела.
 
-**Шаги 21–36** (сводка — в таблице CLAUDE.md):
+**Шаги 21–36** (см. [таблицу отката](rollback.md#откат-по-шагам-схемы))
 
 - **33 `chat_shares`**: прежний код маршрутов `/share*` и `…/share` не знает (ссылки не открываются). Его «Удалить всю
   историю» удаляет `chats` — ссылки обычных чатов уходят каскадом по `chat_id`, а агентские (`chat_id IS NULL`)

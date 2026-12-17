@@ -18,12 +18,14 @@ ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "app"
 AGENT = ROOT / "agent" / "studio_agent"
 ARCH = ROOT / "docs" / "architecture"
-CLAUDE = ROOT / "CLAUDE.md"
-AGENT_DOCS = {ROOT / "agent" / "CLAUDE.md", ARCH / "agent-bridge.md"}
-SYMBOL_DOCS = sorted({*ARCH.glob("*.md"), *AGENT_DOCS})
-LINK_DOCS = sorted({CLAUDE, *SYMBOL_DOCS, ROOT / "AGENTS.md", *ROOT.glob("README*.md"),
-                    ROOT / "docs" / "guide.ru.md", ROOT / "docs" / "screenshots" / "README.md", ROOT / "agent" / "README.md",
-                    ROOT / "agent" / "AGENTS.md", ROOT / "docs" / "glossary.md"})
+BRIDGE_RULES = ROOT / "agent" / "AGENTS.md"
+RULES = (ROOT / "AGENTS.md", BRIDGE_RULES)
+BRIDGE = ARCH / "agent-bridge.md"
+AGENT_DOCS = {BRIDGE_RULES, BRIDGE_RULES.with_name("CLAUDE.md"), BRIDGE, ARCH / "agent-testing.md", ARCH / "agent-macos.md"}
+SYMBOL_DOCS = sorted({*ARCH.glob("*.md"), *AGENT_DOCS, *RULES, ROOT / "CLAUDE.md"})
+LINK_DOCS = sorted({*SYMBOL_DOCS, *ROOT.glob("README*.md"), ROOT / "agent" / "README.md",
+                    *(ROOT / "docs").glob("*.md"), ROOT / "docs" / "screenshots" / "README.md",
+                    *(ROOT / "docs" / "audits").glob("*.md")})
 
 #: `имя.расширение` — файл, а не модуль с символом
 EXT = {"js", "mjs", "css", "py", "pyw", "md", "json", "html", "ps1", "sh", "cmd", "txt", "zip", "exe", "db", "svg",
@@ -274,14 +276,14 @@ def _link_problems(doc: Path) -> list[str]:
     return problems
 
 
+@pytest.mark.parametrize("rules", RULES, ids=lambda p: p.relative_to(ROOT).as_posix())
+def test_claude_imports_only_local_rules_without_cycles(rules):
+    imports = re.compile(r"^\s*@(\S+)", re.M)
+    assert imports.findall(_text(rules.with_name("CLAUDE.md"))) == [rules.name]
+    assert not imports.findall(_text(rules))
+
+
 @pytest.mark.xdist_group("docs")  # общий AST-кэш, без повторного разбора пакета в каждом worker
-@pytest.mark.parametrize("text", re.split(r"(?=^## )", _text(CLAUDE), flags=re.M),
-                         ids=lambda text: text.splitlines()[0].lstrip("# "))
-def test_code_references_in_claude_section_exist(text):
-    assert _symbol_problems(CLAUDE, text) == []
-
-
-@pytest.mark.xdist_group("docs")
 @pytest.mark.parametrize("doc", SYMBOL_DOCS, ids=lambda p: p.relative_to(ROOT).as_posix())
 def test_code_references_in_docs_exist(doc):
     assert _symbol_problems(doc) == []
@@ -320,13 +322,23 @@ def _bridge_hosts() -> set:
     return set(ast.literal_eval(node).values())
 
 
-def test_bridge_hosts_are_listed_in_both_claude_md_and_cover_the_code():
-    """Внешние адреса моста — `limits.HOSTS`: перечни инварианта называют каждый, литерала мимо константы нет."""
+def _section(doc: Path, title: str) -> str:
+    text = _text(doc)
+    start = text.index(f"\n## {title}\n")
+    end = text.find("\n## ", start + 1)
+    return text[start:end if end != -1 else None]
+
+
+def test_bridge_hosts_match_the_shared_list_and_cover_the_code():
+    """Обе инструкции ведут к одному перечню. В нём ровно limits.HOSTS, литералов мимо константы нет."""
+    title = "Внешние адреса моста"
+    for doc in RULES:
+        links = (link.partition("#") for link in LINK.findall(_text(doc)))
+        assert any(anchor == _slug(title) and (doc.parent / path).resolve() == BRIDGE
+                   for path, _, anchor in links), doc
     hosts = _bridge_hosts()
-    for doc in (ROOT / "CLAUDE.md", ROOT / "agent" / "CLAUDE.md"):
-        text = _text(doc)
-        assert [host for host in sorted(hosts)
-                if not re.search(rf"(?<![\w.-]){re.escape(host)}(?![\w-])", text)] == [], doc.name
+    listed = re.findall(r"^\| `https://([^`]+)` \|", _section(BRIDGE, title), re.M)
+    assert sorted(listed) == sorted(hosts)
     literal = set()  # имена с доменом верхнего уровня: `http://127\.0\.0\.1` (loopback OpenCode) и `https://h` — не адреса
     for path in AGENT.glob("*.py"):
         literal.update(re.findall(r"\bhttps?://((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})", path.read_text(encoding="utf-8")))
@@ -353,48 +365,44 @@ def _hello_keys() -> set:
 
 def test_capability_table_names_every_hello_field():
     """Каждое необязательное поле `hello` моста — в таблице «Capability и версии моста» `agent-bridge.md`."""
-    text = _text(ARCH / "agent-bridge.md")
-    start = text.index("\n## Capability и версии моста")
-    table = "\n".join(line for line in text[start:text.index("\n## ", start + 1)].splitlines()
-                      if line.startswith("|"))
+    section = _section(BRIDGE, "Capability и версии моста")
+    table = "\n".join(line for line in section.splitlines() if line.startswith("|"))
     listed = set(re.findall(r"`(?:hello\.)?([a-z_]+)", table))
     assert sorted(_hello_keys() - HELLO_BASE - listed) == []
-
-
-def _claude_section(title: str) -> str:
-    text = _text(ROOT / "CLAUDE.md")
-    start = text.index(f"\n## {title}")
-    end = text.find("\n## ", start + 1)
-    return text[start:end if end != -1 else None]
 
 
 def test_rollback_table_covers_every_schema_step_from_16():
     """Каждый шаг `db.STEPS` от 16 — строка «Откат по шагам схемы» (первый столбец — номера через запятую)."""
     steps = {key.value for key in _module(APP, "db")[2]["STEPS"].keys if key.value >= 16}
-    block = _claude_section("Откат по шагам схемы")
+    block = _section(ARCH / "rollback.md", "Откат по шагам схемы")
     matches = list(re.finditer(r"^\|\s*(\d+(?:\s*,\s*\d+)*)\s*\|", block, re.M))
     rows = block[matches[0].start():].splitlines()[:len(matches)]
     assert all(re.fullmatch(r"\|(?:[^|]|\\\|)+\|(?:[^|]|\\\|)+\|(?:[^|]|\\\|)+\|(?:[^|]|\\\|)+\|", row)
                for row in rows)
-    listed = {int(n) for row in matches for n in row[1].split(",")}
-    assert sorted(steps - listed) == [] and sorted(listed - steps) == []
+    listed = [int(n) for row in matches for n in row[1].split(",")]
+    assert sorted(listed) == sorted(steps)
 
 
 def test_module_map_lists_every_app_module():
-    listed = set(re.findall(r"`(\w+)`", _claude_section("Карта модулей")))
+    listed = set(re.findall(r"`(\w+)`", _section(ARCH / "modules.md", "Карта модулей")))
     assert sorted(_modules(APP) - listed) == []
 
 
 def test_bridge_module_map_lists_every_agent_module():
-    content = _text(ROOT / "agent" / "CLAUDE.md")
-    section = content.split("\n## Карта пакета", 1)[1].split("\n## ", 1)[0]
+    section = _section(BRIDGE, "Карта пакета")
     assert _modules(AGENT) <= set(re.findall(r"`(\w+)`", section))
 
 
 def test_architecture_index_covers_all_topics():
     index = _text(ARCH / "README.md")
-    assert {path.name for path in ARCH.glob("*.md") if path.name != "README.md"} == set(
-        re.findall(r"^\| \[.+?\]\(([\w-]+\.md)\)", index, re.M))
+    topics = {path.name for path in ARCH.glob("*.md") if path.name != "README.md"}
+    assert topics == set(re.findall(r"^\| \[.+?\]\(([\w-]+\.md)\)", index, re.M))
+    # На Windows agents.md в каталоге справочников становится инструкцией AGENTS.md.
+    assert not {name.casefold() for name in topics} & {"agents.md", "claude.md"}
+
+
+def _documented_paths() -> set[str]:
+    return set(re.findall(r"`(/[^` ]+)`", _section(ARCH / "access.md", "Входы и исключения")))
 
 
 def test_public_api_routes_are_documented():
@@ -402,7 +410,23 @@ def test_public_api_routes_are_documented():
     import cleaner_oidc
 
     routes = auth.OPEN_API | {route.path for route in cleaner_oidc.router.routes}
-    assert routes <= set(re.findall(r"`(/[^` ]+)`", _claude_section("Инварианты")))
+    assert routes <= _documented_paths()
+
+
+@pytest.mark.xdist_group("docs")
+def test_public_link_routes_match_docs():
+    """Пути /share и /f берём из декораторов, не загружая обработчики документов и медиа."""
+    routes = set()
+    for module, router in (("chat_shares", "router"), ("my_files", "public")):
+        for node in _module(APP, module)[0].values():
+            for dec in getattr(node, "decorator_list", ()):
+                if not (isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute)
+                        and ast.unparse(dec.func.value) == router):
+                    continue
+                path = _evaluate(APP, module, dec.args[0])
+                if not path.startswith("/api/"):
+                    routes.add(path)
+    assert routes == {path for path in _documented_paths() if path.split("/")[1] in {"f", "share"}}
 
 
 GUIDE = ROOT / "docs" / "guide.ru.md"

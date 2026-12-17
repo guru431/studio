@@ -31,7 +31,7 @@ API картинок и роликов LLM-шлюза srvllm (`http://10.77.1.15
 | Служба | [app/](../app/) — FastAPI `main.py` и модули разделов (`auth`, `chat`, `images`, `videos`, `media`, `connections`, `admin`); фронтенд без сборки — [app/static/](../app/static/) |
 | Скрипты | [client/studio-batch.ps1](../client/studio-batch.ps1) — картинки, [client/studio-video.ps1](../client/studio-video.ps1) — ролики; для Linux — те же на Python: [studio-batch.py](../client/studio-batch.py), [studio-video.py](../client/studio-video.py) |
 | Выкладка | [Docker Compose](../docs/architecture/deploy-docker.md) — `deploy.sh` с workstation, образ приложения и nginx, внешние данные, копия базы, вход через Apache |
-| Правила для агентов | [CLAUDE.md](../CLAUDE.md), [AGENTS.md](../AGENTS.md) |
+| Правила для агентов | [Общие инструкции](../AGENTS.md), [разработка моста](../agent/AGENTS.md), [устройство по областям](architecture/README.md) |
 
 ## Учётки и вход
 

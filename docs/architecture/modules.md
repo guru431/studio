@@ -1,0 +1,88 @@
+# Модули Studio и граница со шлюзом
+
+Перед изменением раздела найдите его серверные модули и код страницы в таблице. Для нового модуля `app/` добавьте имя в обратных кавычках. Полноту карты сверяет [test_docs.py](../../tests/test_docs.py).
+
+## Карта модулей
+
+Инструменты файлов и справочные запросы — `file_tools`, `office_tools`, `reference_tools`.
+Сохранение макетов и субтитров — `document_layout`, выдача полных документов и сроки — `knowledge_records`,
+ссылки на файлы и папки проектов — `project_links`.
+
+`protected_policy` определяет защиту источника MCP, историю происхождения файла и допустимость внешних получателей.
+`mcp_catalog_policy` ведёт одобрение контрактов общих MCP и проверяет дрейф инструментов перед вызовом.
+
+Встроенные документы ответа собирает `chat_documents`, текстовые файлы ответа выделяет `chat_artifacts`.
+Форматированный показ офисных файлов через изолированный медиаконтейнер обеспечивает `office_preview`.
+Публичные страницы без ключа Exa читает `web_page`.
+
+| Область | Модули | Подробно |
+|---|---|---|
+| Ядро | `chat_stream` (ход и SSE), `chat_summary` (контекст и пересказ), `chat_mcp_turn` (ход MCP), `lifecycle` (остановка фоновых задач), `async_file` (файлы при отмене), `document_worker` (лимиты обработки документов), `main` (lifespan: `db.migrate`, `chat_shares.seal`, `sections.adopt`, `search.compose_once`, фоновые задачи), `db`, `config` (`config.REQUIRED`), `state`, `clock` (часы — `clock.NOW`, паузы — `clock.SLEEP`), `operations` (барьер создания истории), `security` (Fernet `STUDIO_DATA_KEY`), `static_assets`, `release` (версия Studio), `i18n_words` (слова сервера по-английски для выгрузок, как `StudioI18n.message`), `manage` (`create-admin`, `backup`, `verify-backup`) | [shell](shell.md) |
+| Проекты | `chat_projects` (проекты, настройки и память), `chat_project_files` (хранилище проекта и ZIP) | [chat](chat.md#проекты) |
+| Вход и защита | `auth`, `ldap_auth` (Active Directory), `totp` (приложение-аутентификатор и резервные коды), `account_profile`, `screenlock`, `lock_policy`, `account`, `session_devices`, `security_log`, `admin`, `cleaner_oidc` (вход в Cleaner) | [security-lock](security-lock.md), [ldap](ldap.md), [Cleaner](../cleaner-integration.md#вход-в-cleaner-через-studio) |
+| Почта учётки | `email_accounts`, `account_mail`: обязательный email, приглашения, восстановление, коды входа | [email-accounts](email-accounts.md) |
+| Домен и HTTPS | `site_https`: настройки для администратора, применение сертификата через Unix-сокет хоста, адрес в письмах | [deploy-docker](deploy-docker.md) |
+| Подключения | `connections`, `sections`, `upstream`, `checks`, `capabilities`, `model_options` (подписи, ID API и параметры модели), `legacy_model_options` (данные миграции), `access` (группы доступа к общему), `cleaner_route` (внешние модели через шлюз Cleaner: настройки администратора, служебный ключ шифром), `profiles` (профиль подключения: системный текст, параметры запроса, подсказки) | [connections](connections.md) |
+| Очистка | `cleaner_manual` (ручной перенос, личный доступ и ссылки на диалоги Cleaner) | [Ручная очистка](../cleaner-integration.md#ручная-очистка) |
+| Чат | `chat`, `chat_sampling` (температура и `top_p` диалога), `chat_info` («Статистика» учётки и «Файлы диалога»), `chat_pending` (пауза хода: подтверждение инструмента, вопрос `ask_user`; push и напоминание о ней), `chat_fork` («Продолжить иначе»: ветка от своего сообщения), `chat_continue` («Новый диалог с итогом»: итог диалога — в поле наследника), `chat_list` (метки списка диалогов, взгляд на диалог), `chat_tools` (встроенные инструменты хода), `chat_system` (системное сообщение: дата, профиль, роль, правила MCP), `roles` (роли диалога и их умолчания), `chat_skills` (навык в начале сообщения хода: текст, отметка `messages.skill`, имя для ссылки и экспорта), `chat_parts` (инструмент `run_part`: часть ответа отдельным запросом с чистым контекстом, свой счёт и срок), `skills` (навыки учётки и их умолчания, быстрые действия «Агентов» — навыки с отметкой), `web`, `documents`, `cleaner_client`, `mcp_client` (подключения MCP, инструменты хода), `mcp_sources` (кэш каталогов MCP, пометки и политика инструментов, MCP диалога по умолчанию), `mcp_sections` (инструменты MCP разделов), `mcp_files` (файлы диалога на MCP с согласием, медиа диалога, файлы результатов), `mcp_contracts` (контракты Studio для любых MCP: возможности из `experimental`, файлы пользователя, состояние источника), `help` («Справка»: руководство Studio и руководства MCP), `memory` (личная память, шифром), `knowledge` (большие вложения и базы знаний: куски, BM25, эмбеддинги, переранжирование), `chat_preview` (окно HTML и SVG ответа: документ в памяти, своя CSP без сети), `chat_sources` (текст куска — источника «Знаний» под ответом) | [chat](chat.md), [mcp-contracts](mcp-contracts.md) |
+| История и файлы чата | `chat_handoff` (исходные фрагменты при сжатии), `chat_tables` (суммы по видимым таблицам), `chat_file_labels` (имена файлов из ответа модели) | [chat](chat.md) |
+| Ссылки и экспорт | `chat_shares`, `chat_exports`, `chat_export_selection`, `my_files` («Мои файлы» на серверах MCP, личная ссылка на файл на сутки и анонимный `/f`) | [sharing-export](sharing-export.md), [mcp-contracts](mcp-contracts.md) |
+| Фото, видео, файлы | `images`, `image_upload`, `videos`, `forms`, `chains`, `presets`, `media`, `takeout`, `history`, `trash` (корзина истории) | [media](media.md) |
+| Медиа | `media_workbench` (HTTP), `media_options` (параметры форм), `media_spool` (очередь), `media_library` (папки и квота), `media_progress` (проценты по файлам), `media_worker` (запуск утилит), `media_sandbox` (доступ к файлам), `media_broker` (исходящая сеть), `media_proxy` (общий и личный прокси загрузок), `public_address` (проверка IP для посредника и подключений), `yandex_disk` (личные настройки и выгрузка). Страница — `media-workbench.js` и `media-library.js` | [media](media.md), [deploy-docker](deploy-docker.md#обработка-медиа) |
+| «Аудио», «Звук», голосовой ввод | `speech`, `audio`, `audio_worker`, `dictation`, `transcripts`, `voices`, `speeches`, `exports` | [speech](speech.md) |
+| Сканы и перевод | `ocr`, `ocr_render`, `ocr_quality` (проверки текста и сверка страниц), `ocr_pdf` («PDF со слоем»), `pdf_tools` («Инструменты PDF»), `translate`, `translate_text`, `translate_spot` | [ocr-translate](ocr-translate.md) |
+| Поиск, задания, уведомления | `search`, `jobs`, `card` (очередь карты шлюза), `push`, `ntfy` | [search](search.md), [notifications](notifications.md) |
+| «Агенты» | `agents`, `agent_release`, `bridge`, `claude_code`, `studio_cli` (права, настройки и выдача хода), `studio_cli_api` (поток Messages), `workspace`, `code_activity`, `code_attention`, `code_usage`, `code_visualizations`, `code_actions`, `computer_info`, `desktop`, `terminal_links`, `project_access` (участники), `project_mirrors` (зеркала), `mirror_groups` (группы копий зеркал) | [agents-server](agents-server.md), [agents-workspace](agents-workspace.md), [project-collaboration](project-collaboration.md) |
+| Open WebUI | `owui` (учётки Open WebUI), `owui_tokens` (постоянная сессия: долгий токен шифром, рабочий в памяти, обновление с ротацией), `owui_view` (ответы Open WebUI → вид Студии: ветка чата, элементы, пауза, события сокета), `owui_link` (соединение socket.io на учётку: события → SSE, отказ обратным вызовам, переподключение, закрытие по простою), `owui_share` («Поделиться» перепиской — снимок шифром, свой вид ссылки `chat_shares.OWUI`; экспорт PDF/Markdown); страница — `owui.js`, `owui-panel.js` (учётки и дерево), `owui-chat.js` (лента и поле), `owui-pending.js` (карточка паузы) | [open-webui](open-webui.md) |
+| Мост `agent/` | `studio_agent/*`, правила — [agent/AGENTS.md](../../agent/AGENTS.md) | [agent-bridge](agent-bridge.md) |
+| Страница: общее | `app/static/js/`: `app.js` (роутер, рельс `buildRail`, `announce`), `sections-meta.js` (реестр разделов), `icons.js` (значки), `menu.js` (меню и панели), `appearance.js` (тема, акцент, плотность, шрифт, масштаб), `settings.js`, `skills.js` («Настройки → Навыки» и умолчания навыков в панели), `account-security.js` (сессии, аварийный выход, журнал), `mobile-navigation.js`, `trash.js` («Корзина»), `my-files.js` («Мои файлы»), `help.js` («Справка»), `recorder.js` («Записать» встречу), `speech-read.js` («Прочитать»), `share-target.js` (принятое листом «Поделиться»), общие «Агентов» и «Проектов» — `status-bar.js` (строка состояния), `message-nav.js` (стрелки ленты), `dialog-drafts.js` (черновики вкладки), `slash.js` (меню «/» и чип навыка); `sound.js` (звуковые сигналы), `quote.js` («Цитировать»: чип над полем, кнопка у выделения), `message-menu.js` (меню сообщения ленты: правая кнопка, долгое нажатие); `file-link.js` — страница `/f`; `app/static/theme.js` — до модулей | [shell](shell.md), [security-lock](security-lock.md) |
+| Страница «Проекты» | `chat.js`, `chat-projects.js`, `chat-project-files.js`, `chat-stream.js`, `chat-history.js`, `chat-messages.js`, `chat-quick-actions.js`, `chat-selection.js`, `chat-compare.js`, `chat-sampling.js`, `chat-pending.js` (карточка паузы хода), `chat-mcp.js`, `chat-files.js`, `chat-suggest.js` (подсказки), `chat-context.js` (кольцо контекста), `chat-skills.js` (меню «/», чип навыка, «Навык: имя» в ленте), `chat-parts.js` (части ответа `run_part`: шаг и кнопка «Части»), `chat-status.js` (строка состояния), `chat-context-window.js` («Диалог и контекст»), `chat-stats.js` («Статистика»), `chat-dialog-files.js` («Файлы диалога»), `chat-title.js` (название в шапке), `chat-usage.js` (числа ответа прямого подключения), `chat-voice.js` («Разговор»), `chat-drafts.js` (черновик на диалог), `chat-queue.js` («После ответа»), `chat-drop.js` (вставка и перетаскивание файлов), `knowledge.js` (чип «Знания»), `chat-share.js`, `chat-list.js` (метки, звезда, поиск списка), `chat-tabs.js` (вкладки диалогов), `chat-preview.js` (окно HTML и SVG), `chat-continue.js` («Новый диалог с итогом» у отказа по длине), `chat-summary.js` (отметка хранимого пересказа в ленте и «Показать»), `chat-knowledge-sources.js` (куски «Знаний» под ответом), `chat-result-images.js` (картинки результата MCP); `share-view.js` — страница `/share` | [chat](chat.md), [sharing-export](sharing-export.md) |
+| Страница: «Агенты» | `code.js`, `code-panel.js`, `code-tabs.js`, `code-chat.js`, `code-workspace.js`, `code-files.js`, `code-markdown.js` (README), `code-file-links.js`, `code-git.js`, `code-worktrees.js`, `code-editor.js`, `code-desktop.js`, `code-terminal.js`, `code-queue.js`, `code-subagents.js`, `code-visualizations.js`, `code-opencode.js` и `code-deepseek.js` (настройки OpenCode и DeepSeek Harness в чате), `code-skills.js` (меню «/», чип навыка, кнопки пустого чата, набор в проект, «Проверить другим помощником»), `code-attach-limits.js` (пределы вложений по мосту), `code-find.js` (поиск по чату), `code-answer-tools.js` («Копировать» и модель под ответом) и др.; общий выбор-кнопка разделов — `picker.js` | [agents-workspace](agents-workspace.md) |
+
+Фронтенд без сборки — `app/static/` (модули ES, библиотеки копией в `static/vendor/`, без CDN; importmap с SHA-CSP,
+снимок статики в памяти — после правки статики служба и тестовый процесс требуют перезапуска). Протокол моста —
+[2026-10-28-studio-code-bridge-protocol](../superpowers/specs/2026-10-28-studio-code-bridge-protocol.md).
+SQLite `/var/lib/studio/studio.db` находится на локальном диске Docker-хоста, файлы в `/media` берутся из [хранилища установки](deploy-docker.md#данные-и-запуск-после-перезагрузки). Токены и ключи шифруются `STUDIO_DATA_KEY`, пароли и PIN хешируются scrypt.
+
+Языки интерфейса — русский и английский: `static/en.js` (словарь), `static/i18n.js` (ранний запуск),
+`static/js/i18n.js` (`tr`, `message`, `locale`). Новые подписи — через `tr`, HTML — `data-i18n`;
+пользовательский текст не переводить. Выбор языка — на устройстве (`studio-language`), подробнее — [shell](shell.md#язык-интерфейса).
+
+## Исходники и производные файлы
+
+- Инструкции Studio правятся в [AGENTS.md](../../AGENTS.md) и [agent/AGENTS.md](../../agent/AGENTS.md). Соседние `CLAUDE.md` импортируют только местные правила. Файлы хранятся в Git и не генерируются.
+  Если меняется само [быстрое действие](agents-workspace.md#встроенные-быстрые-действия) «Обновить README и правила», его русский шаблон берётся из `code_actions.DEFAULTS`, английский — из [skills.py](../../app/skills.py). `skills.seed_defaults` заполняет библиотеку, не переписывая файлы проекта.
+- В [оболочке](shell.md#статика-и-загрузка) версия и карта импортов создаются при запуске из `app/static/` (`auth.STATIC_VERSION`, `auth.MODULE_IMPORTS`). Для значков PWA в `app/static/icons/` правьте [make_icons.py](../../tools/make_icons.py) и запустите `.venv/Scripts/python tools/make_icons.py`. Значки кнопок живут в `js/icons.js`.
+- [Руководство](../guide.ru.md) входит в поставку. `help.studio_text` отбрасывает вступление до первого `##` и убирает локальные ссылки. Темы справки лежат в `app/help-guide.ru.md` и `app/help-guide.en.md`. Для иллюстраций README используйте [сценарий съёмки](../screenshots/README.md).
+- Пример установки хранится в Git. [Профиль](../publication.md#профиль-собственной-установки) подставляет `deploy/render-profile.py` при упаковке. Источники установщиков и файлы из `HEAD:agent` перечислены в [описании сборки](deploy-docker.md#сборка-комплекта-моста).
+
+## Версии выпусков
+
+Версия самой Studio — `app/release.py::VERSION`, начинается с 0.1.0; версия моста Windows/macOS/Linux независима.
+При выпуске изменений сервера или интерфейса повышать версию Studio: patch для исправлений,
+minor для возможностей, major для несовместимых изменений. `/health` и `/api/me` сообщают версию
+работающего процесса, версия видна в меню пользователя и в настройках под навигацией. При знакомстве канал передаёт
+`welcome.studio_version`: мост показывает её только для текущего соединения, без записи в конфиг.
+
+## Граница со шлюзом
+
+- Выделен из `llm_routers` 2026-10-19: страница — бывший `srvllm/deploy/services/studio/` (служба
+  `srvllm-studio-web` на srvllm, :8151), скрипты — `srvllm/client/`, тесты — `srvllm/tests/test_studio*.py`; история
+  до выделения и спеки (`docs/superpowers/specs/2026-10-16-srvllm-studio-design.md`, `2026-10-19-images-api-lustify-design.md`,
+  `2026-10-19-srvllm-studio-video-design.md`) — там же; вики — `local-config/wiki/projects/llm_routers/architecture-srvllm-studio.md`.
+- 2026-10-20 страница `llm.example.com/studio/` (`app/server.py`, вход ключом шлюза, история в памяти) заменена
+  приложением на `studio.example.com`; старая — в `git log`; перенаправление `/studio/` — vhost `llm_routers`.
+- Studio использует шлюз как клиент. ComfyUI, переводчик `srvllm-lustify-api`, слот `comfy`, маршруты шлюза `/slot/images/*`,
+  `/slot/videos`, `/pages/ocr`, `/pages/ocr-release` (слот `ocr`) и потребитель `owner-images` находятся в `llm_routers`.
+  Изменения контракта API (поля, модели, размеры, пределы) вносите сначала там, затем в Studio. Имена моделей и размеры сверяют тесты скриптов.
+- `app/image_upload.py` скопирован из переводчика 2026-10-19. Сохраняйте его пределы. На системах без изоляции фильтров `warnings.catch_warnings` может оставить `error` на весь процесс. Защита при чтении в Studio стоит в `images._picture` и `claude_code._image_bytes` ([проверки фото](media.md)). Оригинал исправляют в `llm_routers`.
+- Пакетные клиенты `client/studio-batch` и `client/studio-video` обращаются к шлюзу напрямую (`STUDIO_GATEWAY_URL`, пример `http://10.77.1.15:4000/slot`, потребитель `owner-images`). Синхронно меняйте ключи параметров PowerShell и Python, например `-PromptsFile` и `--prompts-file`.
+
+## Частые ошибки
+
+- При отмене не обрывайте запрос к единственной карте. В разделе [о фото и видео](media.md#ловушки) описаны аренда 600 с, release другой модели, `release_after_cancel` с токеном учётки и ожидание `images.settle_user` перед её удалением. Для EN по умолчанию используется `/slot/images/descriptions` с отдельным release модели описания (например, gemma-abl).
+- Список роликов шлюза общий. В `videos._adopt` допустим только seed, выданный Studio. Указанный пользователем seed оставляет `LOST_MANUAL`. `videos.WATCHING` ведётся по подключениям, общий клиент `state.make_http` не хранит cookie.
+- `asr` и `tts-qwen` без release требуют `speech.free_card` и повтора при 503. Для слота `ocr` (6656 МиБ) нужен `ocr._settle` после документа. Перед чатом и переводом дождитесь `ocr.idle` ([OCR](ocr-translate.md#ловушки)).
+- При изменении импортов [уведомлений](notifications.md) проверьте `import main` на Python 3.13. Ранний импорт `upstream` из `ntfy` замыкает цепочку `main → bridge → push → ntfy`. Имя `claude_code.py` оставляет свободным стандартный `code` для `pdb` и pytest.
+- Для интерфейса проверьте [навигацию и меню](shell.md#навигация-тема-масштаб), [мобильную панель](agents-workspace.md#ловушки) и [проверки в браузерах](ui-layout.md#как-проверять-изменения). Для экспорта PDF дочернему Chromium задавайте временные `HOME` и `XDG_*` ([экспорт](sharing-export.md#экспорт)).
+- Микрофон общий для Studio. На смене раздела, при открытии шторки и блокировке вызывайте `cancelRecording()` из `mic.js` с учётом [особого режима записи встречи](speech.md).
