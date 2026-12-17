@@ -14,126 +14,209 @@ import sys
 import tempfile
 import time
 from unittest.mock import patch
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "app"), str(ROOT / "tests"), str(ROOT)]
 
 import db
+import release
 from browser import find_browser
 from fake_bridge import FakeMachine, pid
 from live_app import PASSWORD, start_live_app
 from playwright.sync_api import sync_playwright
+from test_deepseek import CATALOG as DEEPSEEK
 from test_ui_browser import code_online
 
 CHAT = "11111111-1111-4111-8111-111111111111"
 AGENT_CHAT = "22222222-2222-4222-8222-222222222222"
 TRANSLATION = "33333333-3333-4333-8333-333333333333"
 SCAN = "44444444-4444-4444-8444-444444444444"
-PROJECT = "demo-workspace"
-CHAT_PROJECT = "demo-library"
+PROJECT = "coast"
+CHAT_PROJECT = "demo-coast"
 READY = "() => document.documentElement.dataset.ready === '1'"
-LANGUAGE = "en"
 THEME = "dark"
-BRIEF = (
-    "Project brief",
-    "Home Library",
-    "Keep books and reading notes in one place.",
-    (("01", "Book catalog"), ("02", "Search and filters"), ("03", "Notes and collections")),
-    "Add a book, find it and save a note.",
-)
 
 
-def seed(live, document: bytes) -> None:
+def guide(ru):
+    if ru:
+        return ("Янтарная бухта", "Прогулки от причала", "Маршрут", "Длина", "Время",
+                [("Маяк", "2 км", "30 мин"), ("Дюны", "4 км", "1 ч"), ("Белый мыс", "8 км", "2 ч")],
+                "Все три маршрута начинаются у старого причала и заканчиваются у кофейни.")
+    return ("Amber Bay", "Walks from the pier", "Trail", "Length", "Time",
+            [("Lighthouse", "2 km", "30 min"), ("Dunes", "4 km", "1 h"), ("White Cape", "8 km", "2 h")],
+            "All three walks start at the old pier and end at the coffee shop.")
+
+
+def demo_scan(doc, ru):
+    bay, title, trail, length, duration, routes, note = guide(ru)
+    rows = "".join(f"<tr><td>{name}</td><td>{km}</td><td>{t}</td></tr>" for name, km, t in routes)
+    doc.set_content(f"""<!doctype html><meta charset="utf-8">
+        <style>body{{margin:60px;color:#153f4a;font:24px/1.5 Georgia;border-top:8px solid #e8804f}}
+        h1{{font-size:44px}}h2{{font-size:30px;color:#bd4d21}}table{{width:100%;border-collapse:collapse}}
+        td,th{{text-align:left;padding:14px 0;border-bottom:1px solid #aec4c1}}</style>
+        <h1>{bay}</h1><h2>{title}</h2><p>{note}</p>
+        <table><tr><th>{trail}</th><th>{length}</th><th>{duration}</th></tr>{rows}</table>""")
+    return doc.screenshot()
+
+
+def demo_covers(doc, ru):
+    """Original travel poster fixtures for the Photos feed. No inference calls."""
+    doc.set_viewport_size({"width": 640, "height": 960})
+    for i, (sky, sun, sea, rock) in enumerate((
+        ("#f0ab77", "#ffe4a3", "#267a84", "#163849"),
+        ("#80c9cf", "#fff1bd", "#33719b", "#193556"),
+        ("#e87759", "#ffcb75", "#685274", "#312e51"),
+        ("#274065", "#fff1c8", "#327d96", "#142238"),
+    )):
+        caption = ("Береговая серия" if ru else "Coastal walks").upper()
+        doc.set_content(f"""<!doctype html><meta charset="utf-8"><style>body{{margin:0}}</style>
+            <svg viewBox="0 0 640 960" xmlns="http://www.w3.org/2000/svg">
+            <rect width="640" height="960" fill="{sky}"/>
+            <circle cx="{440 if i % 2 == 0 else 168}" cy="{415 - 18*i}" r="{145 - i*20}" fill="{sun}"/>
+            <path fill="{sea}" d="M0 520L180 460 310 520 520 479 640 490V960H0Z"/>
+            <path fill="{sun}" opacity=".68" d="M50 540h540l-220 9z M80 598h420l-175 9z M255 670h362l-86 7z
+                M100 751h289l-145 8z M82 847h320l-210 12z"/>
+            <g transform="{'translate(640 0) scale(-1 1)' if i % 2 else ''}">
+            <path fill="{rock}" d="M0 374L159 478 200 470 305 539 401 574 319 589 365 620 0 678Z"/>
+            <path fill="#fff6dc" d="M175 329H204L218 493H161Z"/>
+            <path fill="{rock}" d="M155 335H225L190 302Z M166 338H213V371H166Z M158 375H221V386H158Z"/>
+            <path fill="{sun}" d="M174 342H205V365H174Z"/>
+            <path fill="#c14a36" d="M171 398H210L213 430H168Z"/>
+            <path d="M344 298q24 -2 39 15q8 -20 36 -20 M426 254q17 -2 30 9q6 -13 26 -18"
+                stroke="{rock}" fill="none" stroke-width="6"/>
+            <path fill="{rock}" d="M0 816L158 782 116 830 330 889 471 827 640 694V960H0Z"/></g>
+            <g fill="{'#fff6dc' if i == 3 else rock}" text-anchor="middle">
+            <text x="320" y="80" font-family="Arial" letter-spacing="6" font-size="21">{caption} / 0{i + 1}</text>
+            <text x="320" y="190" font-family="Georgia" font-size="{65 if ru else 92}">{guide(ru)[0]}</text>
+            </g></svg>""")
+        yield doc.screenshot()
+
+
+def seed(live, doc, ru) -> None:
     """Populate only the temporary database owned by this invocation."""
     now = time.time()
+    bay, title, trail, length, duration, routes, note = guide(ru)
+    rows = "\n".join(f"| {name} | {km} | {t} |" for name, km, t in routes)
+    table = f"| {trail} | {length} | {duration} |\n| --- | --- | --- |\n{rows}"
+    document = demo_scan(doc, ru)
+    covers = list(demo_covers(doc, ru))
     with closing(db.connect(live.db_path)) as conn:
         uid = conn.execute("SELECT id FROM users WHERE login='owner'").fetchone()[0]
         cid = conn.execute("SELECT id FROM connections WHERE user_id=?", (uid,)).fetchone()[0]
         conn.execute("UPDATE users SET name='Demo', theme=? WHERE id=?", (THEME, uid))
         conn.execute("UPDATE connections SET name='Local AI' WHERE id=?", (cid,))
-        conn.execute("INSERT INTO chat_projects(id,user_id,name,created) VALUES (?,?,?,?)",
-                     (CHAT_PROJECT, uid, "Home Library", now))
+        for i, name in enumerate(["Бухта" if ru else bay, "Полевые записи" if ru else "Field notes",
+                                  "Фотоальбом" if ru else "Photo book"]):
+            conn.execute("INSERT INTO chat_projects(id,user_id,name,created) VALUES (?,?,?,?)",
+                         (CHAT_PROJECT if not i else f"demo-{i}", uid, name, now - 86400 * i))
         conn.execute("INSERT INTO chats(id,user_id,title,connection_id,model,created,updated,project_id)"
                      " VALUES (?,?,?,?,?,?,?,?)",
-                     (CHAT, uid, "Plan a home library app", cid, "local-gemma-abl", now, now, CHAT_PROJECT))
+                     (CHAT, uid, "Маршруты" if ru else "Trail guide", cid, "local-gemma-abl", now, now, CHAT_PROJECT))
+        tip = ("**На закате** идите к маяку. Оттуда видно, как солнце садится за мыс." if ru else
+               "**At sunset**, walk to the lighthouse to see the sun dip behind the cape.")
         messages = [
-            ("user", "Help me plan a small home library app. I want to catalog my books, "
-             "track what I have read and find any title quickly."),
-            ("assistant", "## Home Library\n\nStart with three screens.\n\n"
-             "| Screen | What it shows |\n| --- | --- |\n"
-             "| Books | Cover, author, title and reading status |\n"
-             "| Search | Filters for authors, genres and notes |\n"
-             "| My shelf | Reading, finished and to read |\n\n"
-             "**First release** — Add a book, search the catalog and save a reading note. "
-             "Barcode scanning and shared shelves can follow.\n\n"
-             "```python\nclass Book:\n    title: str\n    author: str\n    status: str = 'to_read'\n```"),
+            ("user", "Сравни маршруты. Куда пойти на закате?" if ru else
+             "Compare the walks. Which one is best at sunset?"),
+            ("assistant", f"## {title}\n\n{table}\n\n{tip}"),
         ]
         for i, (role, content) in enumerate(messages):
             conn.execute("INSERT INTO messages(id,chat_id,role,content,status,via,model,created)"
                          " VALUES (?,?,?,?,'done','server',?,?)",
                          (f"demo-message-{i}", CHAT, role, content, "local-gemma-abl", now + i))
-        source = ("Une bibliothèque à portée de main.\n\nRetrouvez vos livres et vos notes au même endroit. "
-                  "Commencez sur votre ordinateur et reprenez là où vous en étiez sur votre téléphone.")
-        translated = ("Your library at your fingertips.\n\nFind your books and notes in one place. "
-                      "Start on your computer and pick up where you left off on your phone.")
+        pairs = [
+            ("Trois balades au départ de la jetée", title),
+            ("Les trois balades commencent à la vieille jetée et se terminent au café.", note),
+            ("Le sentier du phare longe la mer sur deux kilomètres.",
+             "Тропа к маяку идёт вдоль моря два километра." if ru else
+             "The lighthouse trail follows the shore for two kilometres."),
+            ("Au coucher du soleil, les falaises prennent une couleur ambrée.",
+             "На закате скалы приобретают янтарный оттенок." if ru else
+             "At sunset, the cliffs turn amber."),
+        ]
+        source, translated = ("\n\n".join(column) for column in zip(*pairs))
+        target = "ru" if ru else "en"
         conn.execute("INSERT INTO translations(id,user_id,kind,connection_id,model,source_lang,"
                      "target_lang,detected_lang,result_lang,name,source,text,parts,done_parts,"
-                     "state,detail,created,finished) VALUES (?,?,'text',?,?,'fr','en','fr','en',"
-                     "'Library introduction',?,?,1,1,'done','',?,?)",
-                     (TRANSLATION, uid, cid, "local-gemma-abl", source, translated, now, now))
-        conn.execute("INSERT INTO translation_parts(translation_id,n,source,text,state)"
-                     " VALUES (?,1,?,?,'done')", (TRANSLATION, source, translated))
+                     "state,detail,created,finished) VALUES (?,?,'text',?,?,'fr',?,'fr',?,"
+                     "?,?,?,?,?,'done','',?,?)",
+                     (TRANSLATION, uid, cid, "local-gemma-abl", target, target, bay,
+                      source, translated, len(pairs), len(pairs), now, now))
+        conn.executemany("INSERT INTO translation_parts(translation_id,n,source,text,state)"
+                         " VALUES (?,?,?,?,'done')",
+                         [(TRANSLATION, n, a, b) for n, (a, b) in enumerate(pairs, 1)])
         media_dir = live.db_path.parent / "media"
-        (media_dir / "demo-document.png").write_bytes(document)
-        conn.execute("INSERT INTO media(id,user_id,rel_path,mime,size,has_thumb,download_name,created)"
-                     " VALUES ('demo-scan-media',?,'demo-document.png','image/png',?,0,'Project brief.png',?)",
-                     (uid, len(document), now))
-        title, subtitle, goal, milestones, first_release = BRIEF
-        rows = "\n".join(f"| {step} | {result} |" for step, result in milestones)
-        text = (f"# {title}\n\n## {subtitle}\n\n{goal}\n\n"
-                f"| Milestone | Result |\n| --- | --- |\n{rows}\n\n"
-                f"**First release** — {first_release}")
+        for i, data in enumerate([document, *covers]):
+            mid = f"cover-{i}" if i else "demo-scan-media"
+            filename = f"{mid}.png" if i else f"{title}.png"
+            (media_dir / f"{mid}.png").write_bytes(data)
+            conn.execute("INSERT INTO media(id,user_id,rel_path,mime,size,has_thumb,download_name,created)"
+                         " VALUES (?,?,?,'image/png',?,0,?,?)",
+                         (mid, uid, f"{mid}.png", len(data), filename, now))
+            if i:
+                light = (["рассвет", "полдень", "закат", "лунная ночь"] if ru else
+                         ["sunrise", "midday", "sunset", "moonlight"])[i - 1]
+                prompt = f"Плакат с маяком, {light}" if ru else f"Lighthouse poster, {light}"
+                conn.execute("INSERT INTO images(id,user_id,kind,model,prompt,size,seed,media_id,state,detail,created,finished)"
+                             " VALUES (?,?,'generation','snofs',?,'640x960',?,?,'done','',?,?)",
+                             (f"demo-{i}", uid, prompt, 420 + i, mid, now - 60 * i, now - 60 * i + 10))
+        conn.execute("INSERT INTO attachments(id,user_id,message_id,kind,name,media_id,created)"
+                     " VALUES ('demo-attachment',?,'demo-message-0','image',?,'demo-scan-media',?)",
+                     (uid, f"{title}.png", now))
+        text = f"# {bay}\n\n## {title}\n\n{note}\n\n{table}"
         conn.execute("INSERT INTO scans(id,user_id,connection_id,model,name,source_media_id,origin,"
                      "pages,done_pages,state,detail,text,created,finished)"
-                     " VALUES (?,?,?,'hunyuan-ocr','Project brief.png','demo-scan-media','section',"
-                     "1,1,'done','',?,?,?)", (SCAN, uid, cid, text, now, now))
+                     " VALUES (?,?,?,'hunyuan-ocr',?,'demo-scan-media','section',"
+                     "1,1,'done','',?,?,?)", (SCAN, uid, cid, f"{title}.png", text, now, now))
         conn.execute("INSERT INTO scan_pages(scan_id,user_id,n,media_id,state,text)"
                      " VALUES (?,?,1,'demo-scan-media','done',?)", (SCAN, uid, text))
+    return text, routes
 
 
-def demo_machine() -> FakeMachine:
+def demo_machine(ru, guide_text) -> FakeMachine:
     now = time.time()
+    code = ("def short_walks(trails):\n"
+            "    return [t for t in trails\n"
+            "            if t.km <= 4]")
+    task = ("Добавь фильтр прогулок до 4 км включительно. Проверь границу в тестах." if ru else
+            "Add a filter for walks up to 4 km. Test the exact cutoff too.")
+    answer = ("В список попали **Маяк** и **Дюны**. Маршрут до Белого мыса длиннее 4 км." if ru else
+              "**Lighthouse** and **Dunes** match. The White Cape walk is longer than 4 km.")
+    tests = ("Все 12 тестов прошли. Проверил длину ровно 4 км и пустой список." if ru else
+             "All 12 tests passed, including the 4 km boundary and an empty trail list.")
     messages = [
-        {"id": "a1", "role": "user", "time": now, "steps": [],
-         "text": "Add book search by title and author. Show the changes and run the tests."},
-        {"id": "a2", "role": "assistant", "time": now + 1,
-         "text": "The catalog now searches both titles and authors. "
-                 "Search ignores case and trims whitespace.\n\n"
-                 "```python\ndef find_books(books, query):\n    query = query.strip().casefold()\n"
-                 "    return [book for book in books\n"
-                 "            if query in f'{book.title} {book.author}'.casefold()]\n```\n\n"
-                 "**Tests** — All 12 passed, including the new cases for an empty query, "
-                 "a title and an author's name. The changes are ready for Git review.",
-         "steps": [{"id": "s1", "tool": "Read", "input": {"file_path": "src/library.py"},
-                    "text": "Read the catalog module.", "error": False},
-                   {"id": "s2", "tool": "Edit", "input": {"file_path": "src/library.py"},
-                    "text": "Added title and author search.", "error": False},
+        {"id": "a1", "role": "user", "time": now - 60, "steps": [], "text": task},
+        {"id": "a2", "role": "assistant", "time": now,
+         "text": f"{answer}\n\n```python\n{code}\n```\n\n{tests}",
+         "steps": [{"id": "s1", "tool": "Read", "input": {"file_path": "src/trails.py"},
+                    "text": "Read trail distances.", "error": False},
+                   {"id": "s2", "tool": "Edit", "input": {"file_path": "src/trails.py"},
+                    "text": "Added a distance filter.", "error": False},
                    {"id": "s3", "tool": "Bash", "input": {"command": "python -m pytest -q"},
                     "text": "12 passed in 0.18s", "error": False}]},
     ]
+    chats = {AGENT_CHAT: {"title": "До 4 км" if ru else "≤ 4 km", "created": now - 60, "modified": now,
+                          "messages": messages, "tag": "studio"}}
+    for i, (engine, title) in enumerate((
+        ("codex", "Экспорт путеводителя в PDF" if ru else "Export the guide to PDF"),
+        ("opencode", "Поиск по названию" if ru else "Search trails by name"),
+        ("pi", "Импорт треков GPX" if ru else "Import GPX tracks"),
+        ("antigravity", "Режим карты на телефоне" if ru else "Mobile map view"),
+        ("deepseek", "Группировка по длине" if ru else "Group walks by distance"),
+    ), 1):
+        chats[f"55555555-5555-4555-8555-{i:012}"] = {
+            "engine": engine, "title": title, "created": now - 3600 * i, "modified": now - 3600 * i,
+            "messages": [], "tag": "studio"}
     machine = FakeMachine({PROJECT: {
-        "chats": {AGENT_CHAT: {"title": "Add catalog search", "created": now, "modified": now,
-                                "messages": messages, "tag": "studio"}},
-        "files": {"README.md": b"# Home Library\n\nA small, searchable personal library.\n\n"
-                  b"## Features\n\n- Book catalog\n- Search by title and author\n- Reading notes\n",
-                  "src/library.py": b"def find_books(books, query):\n    query = query.strip().casefold()\n"
-                  b"    return [b for b in books if query in f'{b.title} {b.author}'.casefold()]\n",
-                  "tests/test_library.py": b"from src.library import find_books\n\n"
-                  b"def test_empty_catalog():\n    assert find_books([], 'Dune') == []\n"},
+        "chats": chats,
+        "files": {"README.md": (guide_text + "\n\n" + "```python\n" + code + "\n```\n").encode(),
+                  "src/trails.py": code.encode(),
+                  "tests/test_trails.py": b"from src.trails import short_walks\n\n"
+                  b"def test_empty():\n    assert short_walks([]) == []\n"},
         "git": {"branch": "main", "upstream": "origin/main", "ahead": 0, "behind": 0,
-                "files": [{"path": "src/library.py", "status": " M"},
-                          {"path": "tests/test_library.py", "status": " M"}]},
-    }})
+                "files": [{"path": "src/trails.py", "status": " M"},
+                          {"path": "tests/test_trails.py", "status": " M"}]},
+    }, "field-notes": {}, "photo-book": {}})
     machine.project_summary = True
     machine.project_activity = True
     machine.passive_requests = True
@@ -146,27 +229,40 @@ def demo_machine() -> FakeMachine:
                      "efforts": ["low", "high"]}
     machine.opencode = {"version": "1.0", "models": [{"id": "demo", "label": "Demo model"}],
                         "efforts": ["low", "high"]}
+    machine.deepseek = DEEPSEEK
+    machine.antigravity = machine.pi = machine.opencode
     return machine
 
 
-def demo_media_job(page, base_url: str) -> None:
+def demo_media_job(page, base_url: str, ru: bool) -> None:
     """Show a completed demo conversion while leaving the worker offline."""
     media_url = base_url + "/api/media-workbench"
     job = {"id": "demo-video", "kind": "edit", "created": time.time(),
-           "destination": "Library tour", "state": "done"}
+           "destination": guide(ru)[0], "state": "done"}
     responses = {
         media_url: {"ready": True, "gpu": []},
         f"{media_url}/jobs": {"items": [job]},
-        f"{media_url}/jobs/{job['id']}": {**job, "progress": 100, "files": ["library-tour.mp4"], "archive": True},
+        f"{media_url}/jobs/{job['id']}": {**job, "progress": 100, "files": ["coast.mp4", "dunes.mp4"], "archive": True},
     }
     page.route(lambda url: url in responses, lambda route: route.fulfill(json=responses[route.request.url]))
 
 
 def capture(output: Path, *, compare=None) -> None:
+    if compare:
+        return capture_language(output, "en", [], compare)
+    manifest = []
+    for language in ("en", "ru"):
+        capture_language(output, language, manifest)
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+def capture_language(output: Path, language: str, manifest: list, compare=None) -> None:
+    ru = language == "ru"
+    folder_name = "ru/" if ru else ""
+    (output / folder_name).mkdir(parents=True, exist_ok=True)
     executable = find_browser()
     if not executable:
         raise RuntimeError("Install Edge or Chromium before capturing screenshots.")
-    output.mkdir(parents=True, exist_ok=True)
     scratch = ROOT / ".tmp"
     scratch.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="studio-screenshots-", dir=scratch) as folder, ExitStack() as stack:
@@ -177,31 +273,23 @@ def capture(output: Path, *, compare=None) -> None:
         browser = pw.chromium.launch(executable_path=executable, headless=True,
                                      args=["--no-proxy-server", "--disable-background-networking"])
         stack.callback(browser.close)
-        # Render an original demonstration document.
         doc = browser.new_page(viewport={"width": 700, "height": 840}, device_scale_factor=1)
-        title, subtitle, goal, milestones, first_release = BRIEF
-        rows = "".join(f"<tr><td>{step}</td><td>{result}</td></tr>" for step, result in milestones)
-        doc.set_content(f"""<!doctype html><html lang="en"><meta charset="utf-8">
-            <style>body{{padding:65px;color:#253239;font:22px/1.6 Georgia;background:#fff}}
-            h1{{font-size:40px}}h2{{font-size:28px;color:#c45100}}table{{width:100%;border-collapse:collapse}}
-            td,th{{text-align:left;padding:14px 0;border-bottom:1px solid #ddd}}</style>
-            <h1>{title}</h1><h2>{subtitle}</h2><p>{goal}</p>
-            <table><tr><th>Milestone</th><th>Result</th></tr>{rows}</table>
-            <p><b>First release</b> — {first_release}</p></html>""")
-        seed(live, doc.screenshot())
+        guide_text, routes = seed(live, doc, ru)
         doc.close()
         if compare:
             return compare(browser, live)
-        aid, bridge = code_online(live, "owner", demo_machine(), name="Demo PC")
+        aid, bridge = code_online(live, "owner", demo_machine(ru, guide_text), name="Demo PC")
         stack.callback(bridge.stop)
-        manifest = []
+        guide_name = "Путеводитель.md" if ru else "Guide.md"
+        csv_name = "Маршруты.csv" if ru else "Trails.csv"
+        trail_csv = "\n".join(",".join(row) for row in (guide(ru)[2:5], *routes))
         for mobile in (False, True):
-            width, height = (390, 844) if mobile else (1440, 1000)
+            width, height = (390, 916) if mobile else (1440, 1000)
             context = browser.new_context(viewport={"width": width, "height": height},
                                           device_scale_factor=1, is_mobile=mobile, has_touch=mobile,
-                                          service_workers="block", color_scheme=THEME, locale="en-US")
+                                          service_workers="block", color_scheme=THEME, locale="ru-RU" if ru else "en-US")
             stack.callback(context.close)
-            context.add_init_script(f"localStorage.setItem('studio-language', '{LANGUAGE}')")
+            context.add_init_script(f"localStorage.setItem('studio-language', '{language}')")
             # All web traffic stays on the local test stand, including accidental external links.
             context.route("**/*", lambda route: route.continue_()
                           if route.request.url.startswith((live.url + "/", "data:", "blob:"))
@@ -213,26 +301,32 @@ def capture(output: Path, *, compare=None) -> None:
             if not mobile:
                 profile = context.request.get(live.url + "/api/me", fail_on_status_code=True).json()
                 for filename, content in (
-                    ("Project brief.md", b"# Home Library\n\nCatalog books and keep reading notes in one place.\n\n"
-                     b"## First release\n\n- Add books with title and author.\n- Search the catalog.\n- Save a reading note.\n"),
-                    ("Catalog.csv", b"Title,Author,Status\nThe Time Machine,H. G. Wells,To read\n"),
+                    (guide_name, guide_text.encode()), (csv_name, trail_csv.encode()),
+                    ("cover.png", (live.db_path.parent / "media" / "cover-1.png").read_bytes()),
                 ):
                     context.request.post(
                         f"{live.url}/api/chat-projects/{CHAT_PROJECT}/files/upload", data=content,
-                        headers={"x-studio-name": filename, "x-studio-csrf": profile["csrf"]},
+                        headers={"x-studio-name": quote(filename), "x-studio-csrf": profile["csrf"]},
                         fail_on_status_code=True,
                     )
             page = context.new_page()
+            page.set_default_timeout(10000)
             if not mobile:
-                demo_media_job(page, live.url)
+                demo_media_job(page, live.url, ru)
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
-            agent_route = f"code/{aid}/{pid(PROJECT)}/{AGENT_CHAT}"
+            project = f"code/{aid}/{pid(PROJECT)}"
+            agent_route = f"{project}/{AGENT_CHAT}"
             shots = [("chat", f"chat/{CHAT}", ".msg"),
                      ("agents", agent_route, "#code-chat[data-loaded='1']")]
-            if not mobile:
-                shots += [("project-files", f"chat/{CHAT}", '[aria-controls="chat-project-files"]'),
-                          ("files", f"code/{aid}/{pid(PROJECT)}?tab=files", "#code-files"),
+            if mobile:
+                shots.append(("images", "photo", "#photo-prompt"))
+            else:
+                shots += [("sessions", f"{project}?tab=new", "#code-new-pi"),
+                          ("skills", f"{project}?tab=new", "#code-new-codex"),
+                          ("files", f"{project}?tab=files", "#code-files"),
+                          ("actions", f"chat?p={CHAT_PROJECT}&new=1", ".chat-quick-action"),
+                          ("project-files", f"chat/{CHAT}", '[aria-controls="chat-project-files"]'),
                           ("images", "photo", "#view textarea"),
                           ("media", "media/edit", '#media-tab-edit[aria-selected="true"]'),
                           ("translation", f"translate?id={TRANSLATION}", "#tl-output"),
@@ -240,32 +334,49 @@ def capture(output: Path, *, compare=None) -> None:
                           ("appearance", "settings/appearance", "#view h1"),
                           ("directory", "admin", "#ldap-settings summary")]
             for name, route, selector in shots:
+                shot_height = 820 if name == "images" and not mobile else height
+                page.set_viewport_size({"width": width, "height": shot_height})
                 page.goto(live.url + "/#/" + route)
                 page.wait_for_function(READY)
                 page.wait_for_function(
                     "({theme, language}) => document.documentElement.dataset.theme === theme"
                     " && document.documentElement.lang === language",
-                    arg={"theme": THEME, "language": LANGUAGE},
+                    arg={"theme": THEME, "language": language},
                 )
                 page.locator(selector).first.wait_for(state="visible")
+                if name == "sessions":
+                    page.locator("#code-chats .code-engine").nth(4).wait_for()
+                if name == "skills":
+                    page.locator(selector).click()
+                    page.locator(".code-quick-action").nth(6).wait_for()
+                if name == "chat":
+                    page.wait_for_function("() => document.querySelector('#messages .att-thumb img')?.naturalWidth > 0")
                 if name == "translation":
-                    page.locator("#tl-output").get_by_text(
-                        "Your library at your fingertips.", exact=False
-                    ).wait_for(state="visible")
+                    page.locator("#tl-pairs").click()
+                    page.locator("#tl-pairs-view tbody tr").nth(3).wait_for()
                 if name == "ocr":
                     page.wait_for_function("() => document.querySelector('img.ocr-scan')?.naturalWidth > 0")
                 if name == "images":
-                    prompt = page.locator("#photo-prompt")
-                    prompt.fill("A cozy home library with oak shelves, soft window light and watercolor textures")
-                    prompt.blur()
+                    page.locator("#photo-view").click()
+                    layout = "tiles" if mobile else "preview"
+                    page.locator(f"#photo-view-{layout}").click()
+                    page.wait_for_function("""layout => {
+                        const imgs = [...document.querySelectorAll('#photo-feed[data-view=' + layout + '] img')];
+                        return imgs.length === 4 && imgs.every(img => img.naturalWidth > 0);
+                    }""", arg=layout)
+                    if not mobile:
+                        prompt = page.locator("#photo-prompt")
+                        prompt.fill("Плакат для путеводителя по бухте. Маяк на скалах, первые лучи солнца." if ru else
+                                    "A travel poster for Amber Bay. A lighthouse on the cliffs in the first light of dawn.")
+                        prompt.blur()
                 if name == "project-files":
                     page.locator(selector).click()
                     project_files = page.locator("#chat-project-files")
-                    project_files.get_by_text("Catalog.csv", exact=True).click()
-                    project_files.get_by_text("Project brief.md", exact=True).click()
-                    project_files.locator("#code-md").get_by_role("heading", name="Home Library").wait_for()
+                    project_files.get_by_text(csv_name, exact=True).click()
+                    project_files.get_by_text(guide_name, exact=True).click()
+                    project_files.locator("#code-md table").wait_for()
                 if name == "media":
-                    page.locator("#media-edit").get_by_role("link", name="library-tour.mp4").wait_for(timeout=8000)
+                    page.locator("#media-edit").get_by_role("link", name="coast.mp4").wait_for()
                 if name == "files":
                     page.get_by_text("README.md", exact=True).click()
                     page.locator("#code-file h1").wait_for(state="visible")
@@ -279,23 +390,23 @@ def capture(output: Path, *, compare=None) -> None:
                     bind_dn.fill("CN=Directory Reader,OU=Services,DC=example,DC=com")
                     bind_dn.blur()
                     page.locator("#ldap-settings").evaluate("node => node.scrollIntoView({block: 'start'})")
-                if mobile and name == "chat":
+                if name in ("chat", "actions"):
                     page.locator("#messages").evaluate("node => { node.scrollTop = 0; }")
+                page.mouse.move(0, 0)
                 page.evaluate("() => document.fonts.ready")
                 page.wait_for_timeout(400)
                 if mobile and name == "agents":
-                    page.locator("#code-chat-scroll").evaluate("node => { node.scrollTop = 0; }")
+                    page.locator("#code-chat-scroll").evaluate("node => { node.scrollTop = node.scrollHeight; }")
                 if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
                     raise RuntimeError(f"Horizontal overflow: {name}, {width}px")
                 if errors:
                     raise RuntimeError(f"Browser errors in {name}: {errors}")
-                filename = f"{name}{'-mobile' if mobile else ''}.png"
+                filename = f"{folder_name}{name}{'-mobile' if mobile else ''}.png"
                 page.screenshot(path=str(output / filename), animations="disabled")
-                manifest.append({"file": filename, "viewport": [width, height],
-                                 "theme": THEME, "language": LANGUAGE})
+                manifest.append({"file": filename, "viewport": [width, shot_height],
+                                 "theme": THEME, "language": language, "studio": release.VERSION})
                 print(f"Captured {filename}", flush=True)
             context.close()
-        (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

@@ -6,7 +6,8 @@
       1000
     ],
     "theme": "dark",
-    "language": "en"
+    "language": "en",
+    "studio": "0.131.0"
   },
   {
     "file": "agents.png",
@@ -15,16 +16,28 @@
       1000
     ],
     "theme": "dark",
-    "language": "en"
+    "language": "en",
+    "studio": "0.131.0"
   },
   {
-    "file": "project-files.png",
+    "file": "sessions.png",
     "viewport": [
       1440,
       1000
     ],
     "theme": "dark",
-    "language": "en"
+    "language": "en",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "skills.png",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "theme": "dark",
+    "language": "en",
+    "studio": "0.131.0"
   },
   {
     "file": "files.png",
@@ -33,16 +46,38 @@
       1000
     ],
     "theme": "dark",
-    "language": "en"
+    "language": "en",
+    "studio": "0.131.0"
   },
   {
-    "file": "images.png",
+    "file": "actions.png",
     "viewport": [
       1440,
       1000
     ],
     "theme": "dark",
-    "language": "en"
+    "language": "en",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "project-files.png",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "theme": "dark",
+    "language": "en",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "images.png",
+    "viewport": [
+      1440,
+      820
+    ],
+    "theme": "dark",
+    "language": "en",
+    "studio": "0.131.0"
   },
   {
     "file": "media.png",
@@ -51,7 +86,8 @@
       1000
     ],
     "theme": "dark",
-    "language": "en"
+    "language": "en",
+    "studio": "0.131.0"
   },
   {
     "file": "translation.png",
@@ -60,7 +96,8 @@
       1000
     ],
     "theme": "dark",
-    "language": "en"
+    "language": "en",
+    "studio": "0.131.0"
   },
   {
     "file": "ocr.png",
@@ -69,7 +106,8 @@
       1000
     ],
     "theme": "dark",
-    "language": "en"
+    "language": "en",
+    "studio": "0.131.0"
   },
   {
     "file": "appearance.png",
@@ -78,7 +116,8 @@
       1000
     ],
     "theme": "dark",
-    "language": "en"
+    "language": "en",
+    "studio": "0.131.0"
   },
   {
     "file": "directory.png",
@@ -87,24 +126,197 @@
       1000
     ],
     "theme": "dark",
-    "language": "en"
+    "language": "en",
+    "studio": "0.131.0"
   },
   {
     "file": "chat-mobile.png",
     "viewport": [
       390,
-      844
+      916
     ],
     "theme": "dark",
-    "language": "en"
+    "language": "en",
+    "studio": "0.131.0"
   },
   {
     "file": "agents-mobile.png",
     "viewport": [
       390,
-      844
+      916
     ],
     "theme": "dark",
-    "language": "en"
+    "language": "en",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "images-mobile.png",
+    "viewport": [
+      390,
+      916
+    ],
+    "theme": "dark",
+    "language": "en",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "ru/chat.png",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "theme": "dark",
+    "language": "ru",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "ru/agents.png",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "theme": "dark",
+    "language": "ru",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "ru/sessions.png",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "theme": "dark",
+    "language": "ru",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "ru/skills.png",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "theme": "dark",
+    "language": "ru",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "ru/files.png",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "theme": "dark",
+    "language": "ru",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "ru/actions.png",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "theme": "dark",
+    "language": "ru",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "ru/project-files.png",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "theme": "dark",
+    "language": "ru",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "ru/images.png",
+    "viewport": [
+      1440,
+      820
+    ],
+    "theme": "dark",
+    "language": "ru",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "ru/media.png",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "theme": "dark",
+    "language": "ru",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "ru/translation.png",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "theme": "dark",
+    "language": "ru",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "ru/ocr.png",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "theme": "dark",
+    "language": "ru",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "ru/appearance.png",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "theme": "dark",
+    "language": "ru",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "ru/directory.png",
+    "viewport": [
+      1440,
+      1000
+    ],
+    "theme": "dark",
+    "language": "ru",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "ru/chat-mobile.png",
+    "viewport": [
+      390,
+      916
+    ],
+    "theme": "dark",
+    "language": "ru",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "ru/agents-mobile.png",
+    "viewport": [
+      390,
+      916
+    ],
+    "theme": "dark",
+    "language": "ru",
+    "studio": "0.131.0"
+  },
+  {
+    "file": "ru/images-mobile.png",
+    "viewport": [
+      390,
+      916
+    ],
+    "theme": "dark",
+    "language": "ru",
+    "studio": "0.131.0"
   }
 ]
