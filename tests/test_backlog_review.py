@@ -5,6 +5,7 @@ from fastapi import HTTPException
 import bridge
 import chat
 import claude_code
+import code_transport
 import connections
 import state
 import upstream
@@ -46,15 +47,15 @@ def test_failed_fork_releases_its_rate_limit_reservation(studio, monkeypatch):
     aid, _, link = setup(studio)
     link.hello["chat_fork"] = True
     path = f"/api/code/agents/{aid}/projects/{ALPHA}/chats/{A}/fork"
-    original = claude_code.ask
+    original = code_transport.ask
 
     async def refused(*args, **kwargs):
         raise HTTPException(503, {"code": "offline", "message": "offline"})
 
-    monkeypatch.setattr(claude_code, "ask", refused)
+    monkeypatch.setattr(code_transport, "ask", refused)
     for _ in range(claude_code.NEW_CHATS_PER_MIN + 1):
         assert studio.c.post(path, json={"message_id": "m2"}).status_code == 503
-    monkeypatch.setattr(claude_code, "ask", original)
+    monkeypatch.setattr(code_transport, "ask", original)
     assert studio.c.post(path, json={"message_id": "m2"}).status_code == 200
     assert len(claude_code.NEW_CHATS[aid]) == 1
 

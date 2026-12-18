@@ -30,17 +30,6 @@ class _TransportAnyIO:
         return await anyio.open_process(*args, **kwargs)
 
 
-class _WindowsSubprocess:
-    """Скрытый Git при поиске сессий и worktree; общий subprocess не меняется."""
-
-    def __getattr__(self, name):
-        return getattr(subprocess, name)
-
-    def run(self, *args, **kwargs):
-        kwargs["creationflags"] = kwargs.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
-        return subprocess.run(*args, **kwargs)
-
-
 class ClaudeSDKClient(_SDKClient):
     """`query(..., uuid=)` — ввод со своим uuid: CLI с `--replay-user-messages` повторяет его в потоке, когда ввод
     принят в работу, в том числе поглощённый идущим ответом без отдельного `ResultMessage`."""
@@ -74,14 +63,12 @@ def _session_home():
     return profile.path if profile else _personal_home()
 
 
-sdk_sessions._get_claude_config_home_dir = _session_home
-# Каждый worktree в Studio имеет свой проект. SDK не должен искать сессию за его пределами.
 def _no_other_worktrees(_cwd):
+    """Каждый worktree в Studio имеет свой проект и свои сессии."""
     return []
 
 
+sdk_sessions._get_claude_config_home_dir = _session_home
 sdk_sessions._get_worktree_paths = _no_other_worktrees
 session_mutations._get_worktree_paths = _no_other_worktrees
 subprocess_cli.anyio = _TransportAnyIO()
-if os.name == "nt":
-    sdk_sessions.subprocess = _WindowsSubprocess()

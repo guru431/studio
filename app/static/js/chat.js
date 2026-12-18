@@ -116,7 +116,7 @@ import { messageNav } from './message-nav.js';
 import { QUEUE_MAX, chatQueue } from './chat-queue.js';
 import { fileDrop } from './chat-drop.js';
 import { requestCopyButton, requestPaste } from './request-clipboard.js';
-import { keep } from './feed.js';
+import { distanceFromEnd, keep } from './feed.js';
 import { kick, openPanel as openJobs } from './jobs.js';
 import { renderMarkdown, renderMarkdownInto } from './markdown.js';
 import { saveMedia } from './save.js';
@@ -3559,7 +3559,7 @@ function build(view, ctx) {
   thinkToggle.addEventListener('click', switchThink);
   talkToggle.addEventListener('click', switchTalk);
   scroller.addEventListener('scroll', () => {
-    stick = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - STICK_PX;
+    stick = distanceFromEnd(scroller) <= STICK_PX;
   }, { passive: true });
   for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {   // человек тронул ленту — она его
     scroller.addEventListener(type, () => { found = null; }, { passive: true });

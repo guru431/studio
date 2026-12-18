@@ -5,6 +5,45 @@ import pytest
 
 from studio_agent import mirror
 from studio_agent.errors import Refused
+from platform_fs import create_directory_link
+
+
+def test_mirror_keeps_existing_directory_links_and_their_contents(tmp_path):
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    folder = dest / "folder"
+    folder.mkdir()
+    (folder / "note.txt").write_text("kept", encoding="utf-8")
+    create_directory_link(folder, dest / "linked")
+    before = mirror.scan(dest)["entries"]
+    assert before["linked"] == mirror.SKIPPED
+    transfer = mirror.Transfer(dest, "test", "ticket")
+    try:
+        with pytest.raises(Refused):
+            transfer.apply(mirror.fingerprint(before), {"linked": mirror.DIRECTORY}, [])
+        assert (dest / "linked" / "note.txt").read_text(encoding="utf-8") == "kept"
+    finally:
+        transfer.close()
+
+
+def test_relative_link_in_a_new_mirrored_folder_resolves_inside_the_project(tmp_path):
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    (dest / "note.txt").write_text("kept", encoding="utf-8")
+    before = mirror.scan(dest)["entries"]
+    transfer = mirror.Transfer(dest, "test", "ticket")
+    target = os.path.join("..", "note.txt")
+    try:
+        try:
+            transfer.apply(mirror.fingerprint(before), {"docs/link": ["link", target, 0, 0],
+                                                        "docs": mirror.DIRECTORY}, [])
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:
+                pytest.skip("Создание символьной ссылки требует разрешения Windows")
+            raise
+        assert (dest / "docs" / "link").resolve(strict=True) == dest / "note.txt"
+    finally:
+        transfer.close()
 
 
 def test_open_sqlite_database_and_its_journals_are_skipped_with_reasons(tmp_path):

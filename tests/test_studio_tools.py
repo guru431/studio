@@ -165,6 +165,57 @@ def test_project_links_are_revoked_by_revoke_all_and_expiry(studio):
         assert studio.c.post("/f/check", json=token).status_code == studio.c.get("/f/file").status_code == 404
 
 
+def test_project_link_audience_protected_child_and_active_limit(studio, monkeypatch):
+    import my_files
+    uid = signin_as(studio)
+    project = f"inbox-{uid}"
+    folder = chat_project_files._insert(uid, project, None, "docs")["id"]
+    for name in ("public.txt", "restricted.txt"):
+        mid = media.save(uid, name.encode(), "text/plain", name)
+        chat_project_files._insert(uid, project, folder, name, mid)
+    state.DB.execute("INSERT INTO protected_chat_media(user_id,media_id) VALUES(?,?)", (uid, mid))
+    path = "/api/my-files/project-links"
+    assert studio.c.post(path, json={"item": folder, "audience": "selected", "logins": ["missing"]}).status_code == 422
+    monkeypatch.setattr(my_files, "LINKS_MAX", 1)
+    link = studio.c.post(path, json={"item": folder, "audience": "users"}).json()
+    assert studio.c.post(path, json={"item": folder}).status_code == 409
+    token = {"token": link["url"].split("#")[1]}
+    reader = make_user(studio, "reader")
+    signin(studio, "reader")
+    assert [i["name"] for i in studio.c.post("/f/check", json=token).json()["items"]] == ["public.txt"]
+    state.DB.execute("UPDATE users SET email=NULL WHERE id=?", (reader,))
+    assert studio.c.post("/f/check", json=token).status_code == 404
+
+
+def test_two_authorized_downloads_share_the_final_use(studio, monkeypatch):
+    import asyncio
+    from fastapi import HTTPException, Request, Response
+    import project_links
+
+    uid = signin_as(studio)
+    mid = media.save(uid, b"example", "text/plain", "notes.txt")
+    fid = chat_project_files._insert(uid, f"inbox-{uid}", None, "notes.txt", mid)["id"]
+    link = studio.c.post("/api/my-files/project-links", json={"item": fid, "audience": "public", "limit": 1}).json()
+    async def download_both():
+        entered = 0
+        ready = asyncio.Event()
+        async def open_media(*args, **kwargs):
+            nonlocal entered
+            entered += 1
+            if entered == 2:
+                ready.set()
+            await ready.wait()
+            return Response(b"example")
+        monkeypatch.setattr(media, "serve", open_media)
+        request = Request({"type": "http", "headers": []})
+        return await asyncio.gather(*(project_links.download(request, link["id"], fid) for _ in range(2)),
+                                    return_exceptions=True)
+    results = studio.c.portal.call(download_both)
+    assert sorted(result.status_code for result in results) == [200, 404]
+    assert sum(isinstance(result, HTTPException) for result in results) == 1
+    assert state.DB.execute("SELECT remaining FROM project_links WHERE id=?", (link["id"],)).fetchone()[0] == 0
+
+
 def test_folder_link_resolves_current_entries_and_enforces_every_download(studio):
     uid = signin_as(studio)
     pid = f"inbox-{uid}"

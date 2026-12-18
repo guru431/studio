@@ -22,6 +22,9 @@ MAX_BODY = 48 * 1024 * 1024
 PATHS = ("/v1/messages", "/v1/messages/count_tokens")
 ID = re.compile("[0-9a-f]{32}")
 PART_CHARS = 4 << 20
+PARTS_MAX = 16
+JSON_VALUES_MAX = 2_000_000
+PENDING_MAX = 24
 LINK_BUDGET = 96 << 20
 PROCESS_BUDGET = 192 << 20
 DECODE_SLOTS = asyncio.Semaphore(2)
@@ -92,7 +95,7 @@ def authorize(link, turn):
 
 def _payload(chunks):
     raw = b"".join(base64.b64decode(chunk, validate=True) for chunk in chunks)
-    if len(raw) > MAX_BODY or raw.count(b",") + raw.count(b"[") + raw.count(b"{") > 2_000_000:
+    if len(raw) > MAX_BODY or raw.count(b",") + raw.count(b"[") + raw.count(b"{") > JSON_VALUES_MAX:
         raise ValueError
     body = json.loads(raw)
     if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
@@ -136,18 +139,18 @@ class Relay:
         size = len(chunk)
         request = self.pending.get(rid)
         if (self.size + size > LINK_BUDGET or buffered + size > PROCESS_BUDGET
-                or request is None and (len(self.pending) >= 24 or sum(r.turn == turn for r in self.pending.values()) >= 4)):
+                or request is None and (len(self.pending) >= PENDING_MAX or sum(r.turn == turn for r in self.pending.values()) >= 4)):
             refusals += 1
             raise ValueError
         if request is None:
             path, beta = frame.get("path"), frame.get("beta", "")
             if not isinstance(path, str) or len(path) > 64 or not isinstance(beta, str) or len(beta) > 2048:
                 raise ValueError
-            queue = asyncio.Queue(16)
+            queue = asyncio.Queue(PARTS_MAX)
             task = self.background(self._request(rid, {"path": path, "turn": turn, "beta": beta}, queue))
             request = self.pending[rid] = Incoming(turn, queue, task)
             task.add_done_callback(lambda _: self._finished(rid))
-        if request.complete or request.turn != turn or request.parts >= 16:
+        if request.complete or request.turn != turn or request.parts >= PARTS_MAX:
             refusals += 1
             raise ValueError
         request.parts += 1

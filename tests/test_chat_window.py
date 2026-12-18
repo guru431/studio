@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 import chat
+import chat_context
 import state
 from conftest import add_gateway
 from fakes import GATEWAY_CONTEXT_WINDOW
@@ -179,12 +180,12 @@ def test_turn_without_a_known_window_skips_tool_descriptions(studio, monkeypatch
     gw = add_gateway(studio)
     studio.c.put(f"/api/sections/chat/links/{gw}", json={"models": ["local-gemma-abl", "gemma4-abl"]})
     cid = new_chat(studio, connection_id=gw, model="gemma4-abl")
-    asked, real = [], chat._turn_specs
+    asked, real = [], chat_context._turn_specs
 
     async def spy(uid, row, conn, model, user_text="", attachments=()):
         asked.append(model)
         return await real(uid, row, conn, model, user_text, attachments)
-    monkeypatch.setattr(chat, "_turn_specs", spy)
+    monkeypatch.setattr(chat_context, "_turn_specs", spy)
     assert limit_of(studio, cid) is None
     asked.clear()                                                          # оценка (`/estimate`) зовёт всегда
     assert sse(turn(studio, cid, "Привет"))[-1] == ("done", {"status": "done"})

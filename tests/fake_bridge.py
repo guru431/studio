@@ -255,6 +255,21 @@ class FakeMachine:
                     **e.extra}, []
         return {"t": "res", "id": req.get("id"), "ok": True, "data": data}, events
 
+    def close_session(self, session):
+        self.open_sessions.discard(session)
+        self.touched.pop(session, None)
+        for key in list(self.uploads):
+            if key[0] == session:
+                del self.uploads[key]
+
+    def new_link(self, reconnect):
+        if not reconnect:
+            self.open_sessions.clear()
+            self.touched.clear()
+            self.uploads.clear()
+            self.unsent.clear()
+            self.receipts.clear()
+
     def _open(self, req):
         if self.pin is None:
             self.open_sessions.add(req["session"])
@@ -735,8 +750,9 @@ class FakeMachine:
 
     def _op_watch(self, req, events):
         chat_id = req.get("chat")
-        self._chat(req)
         run = self.running.get(chat_id)
+        if run and run["project"] != req["project"]:
+            run = None
         if run is not None:
             asks = [{k: v for k, v in a.items() if k != "k"} for a in run["asks"].values()]
             events.append(self._ev(chat_id, {"k": "snapshot", "text": run["text"],
@@ -749,7 +765,9 @@ class FakeMachine:
                                              **({"activity": run["activity"]} if run.get("activity") else {})}))
             events[-1]["e"].update({key: run[key] for key in ("timeline", "progress", "settings")
                                     if run.get(key) and (key != "timeline" or len(run[key]) > 1)})
-        return {"running": run is not None}
+        place = (req["project"], chat_id, req.get("actor"))
+        unsent = [{"id": key[-1], **data} for key, data in self.unsent.items() if key[:3] == place]
+        return {"running": run is not None, **({"unsent": unsent} if unsent else {})}
 
     def _op_answer(self, req, events):
         chat_id = req.get("chat")
@@ -1049,8 +1067,12 @@ class FakeMachine:
 
     def _finish(self, chat_id: str, events: list, done: dict) -> None:
         run = self.running[chat_id]
-        chat = next((project["chats"][chat_id] for project in self.projects.values()
-                     if chat_id in project.get("chats", {})), None)
+        _, project = self._project(run)
+        chat = project.get("chats", {}).get(chat_id)
+        for item in done.get("unsent", ()):
+            if (actor := item.get("actor")) is not None:
+                self.unsent[(run["project"], chat_id, actor, item["id"])] = {
+                    key: item[key] for key in ("text", "input_text", "version", "uncertain", "attachments") if key in item}
         if self.timing and chat is not None and "started" in run:
             # Время хода — часами машины: от принятия просьбы до ответа (его время — следующая секунда).
             turn_ms = (self.now + 1 - run["started"]) * 1000
@@ -1099,7 +1121,7 @@ class InProcessBridge(bridge.Link):
         elif frame["t"] == "studio_api":
             self.machine.studio_frames.append(frame)
         elif frame["t"] == "close":
-            self.machine.open_sessions.discard(frame["session"])
+            self.machine.close_session(frame["session"])
             if self.machine.desktop_owner == frame["session"]:
                 self.machine.desktop_active = self.machine.desktop_owner = None
         elif frame["t"] == "desktop_close":
@@ -1114,9 +1136,7 @@ def connect(s, agent_id: int, machine: FakeMachine, *, reconnect=False) -> InPro
     """Мост на связи: новый канал — открытые сессии машины пропадают (§3)."""
     row = state.DB.execute("SELECT user_id, name FROM agents WHERE id = ?", (agent_id,)).fetchone()
     link = InProcessBridge(agent_id, row["user_id"], row["name"], machine)
-    if not reconnect:
-        machine.open_sessions.clear()
-        machine.touched.clear()
+    machine.new_link(reconnect)
     s.c.portal.call(bridge.attach, link)
     return link
 
@@ -1163,9 +1183,7 @@ class SocketBridge:
         from websockets.sync.client import connect as ws_connect
         self._ws = ws_connect(self.ws_url, additional_headers={"Authorization": f"Bearer {self.key}"},
                               open_timeout=5, legacy=True, max_size=bridge.FRAME_MAX)
-        if not reconnect:
-            self.machine.open_sessions.clear()
-            self.machine.touched.clear()
+        self.machine.new_link(reconnect)
         self._send(self.machine.hello)
         self.welcome = json.loads(self._ws.recv(timeout=5))
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -1190,7 +1208,7 @@ class SocketBridge:
                 elif frame.get("t") == "studio_api":
                     self.machine.studio_frames.append(frame)
                 elif frame.get("t") == "close":
-                    self.machine.open_sessions.discard(frame.get("session"))
+                    self.machine.close_session(frame.get("session"))
                     if self.machine.desktop_owner == frame.get("session"):
                         self.machine.desktop_active = self.machine.desktop_owner = None
                 elif frame.get("t") == "desktop_close":

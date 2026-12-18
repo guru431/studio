@@ -45,6 +45,20 @@ def test_text_fragments_preserve_formatting_and_named_artifacts():
         ("example.txt", "text/plain", b"Example\n")]
 
 
+def test_artifact_collection_keeps_prose_with_emphasis_in_a_bounded_working_set():
+    import time
+    import tracemalloc
+    answer = ("*A small note* about a project. " * 256) + "\n\n```text file=example.txt\nExample\n```"
+    tracemalloc.start()
+    start = time.process_time()
+    try:
+        assert chat_artifacts.collect(answer) == [("example.txt", "text/plain", b"Example\n")]
+        assert tracemalloc.get_traced_memory()[1] < 4 << 20
+        assert time.process_time() - start < 1
+    finally:
+        tracemalloc.stop()
+
+
 def test_media_proxy_override_and_unreadable_token(studio, monkeypatch):
     monkeypatch.setenv("STUDIO_MEDIA_DOWNLOAD_PROXY", "https://proxy.example.net:443")
     assert media_proxy.server().configured

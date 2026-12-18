@@ -98,7 +98,7 @@
   снимок телефона 24–48 Мп) передаются параметрами: шлюз получает фото уже уменьшенным до ≤2 Мп. Тело — прежнее
   `MAX_BODY + MAX_UPLOAD` (предел Apache): маску страница шлёт только с фото истории; файл больше 20 МиБ страница
   отклоняет до отправки. `image_upload.py` — [копия модуля переводчика](modules.md#граница-со-шлюзом), сохраняйте его пределы.
-- Бомбы распаковки: `images._picture` и `claude_code._image_bytes` принимают `DecompressionBombWarning` за превышение
+- Бомбы распаковки: `images._picture` и `code_files._image_bytes` принимают `DecompressionBombWarning` за превышение
   (`too_big` / 413 `too_large`); фильтр предупреждений процесса не меняется (`ocr_render` без `warnings.catch_warnings`).
 - Видео с seed студии: `videos._send` ставит строку `queued` без `gateway_id` (`detail = videos.SENDING`) **до**
   `POST /slot/videos`; id шлюза пишет `videos._attach`. После перезапуска (`videos.recover` ставит `BOOT`) или старше
@@ -200,7 +200,7 @@
 - Реестр ссылок на файлы — `media.REFERENCES` / `media.NOT_REFERENCES`: единственный источник для `media.referenced`
   (с `chat_share_files`). Новый столбец `*media_id` требует строки в реестре, иначе падает `tests/test_media_orphans.py`.
   Медиа диалога для MCP (`chat_media.media_id`, шаг 57; [chat](chat.md#файлы-между-чатом-и-mcp)) — в реестре
-  и в разделе «Чат» `lock_policy.MEDIA_SOURCES`: пока строка есть, файл не сирота; окончательное удаление диалога (`chat.purge`) уносит строку
+  и в разделе «Чат» `lock_policy.MEDIA_SOURCES`: пока строка есть, файл не сирота; окончательное удаление диалога (`chat_dialogs.purge`) уносит строку
   каскадом, а файл — сразу, если на него больше ничего не ссылается, иначе позже `media.sweep_orphans`.
   `mcp_media_uploads.chat_media_id` ссылается на строку, а не на файл — в `media.NOT_REFERENCES`. Прежний код после
   отката столбца не знает: чистка сирот пропускается (`found: null`), файлы не теряются.

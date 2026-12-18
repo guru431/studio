@@ -149,25 +149,15 @@ def test_playlist_tracks_are_independent_and_merge_uses_ffmpeg_time(tmp_path):
 
 
 def test_media_worker_publishes_failure_for_an_invalid_job(tmp_path, monkeypatch):
-    class Broker:
-        closed = False
-        sockets = [SimpleNamespace(getsockname=lambda: ("127.0.0.1", 1))]
+    opened = []
 
-        def close(self):
-            self.closed = True
-
-        async def wait_closed(self):
-            pass
-
-    broker = Broker()
-
-    async def proxy(_):
-        return broker
+    async def proxy(path):
+        opened.append(path)
 
     monkeypatch.setattr(media_worker, "proxy_socket", proxy)
     media_spool.write(tmp_path / "job.json", {})
     asyncio.run(media_worker.Job(tmp_path).process())
-    assert broker.closed
+    assert not opened
     status = media_spool.status(tmp_path)
     assert (status["state"], status["reason"]) == ("failed", "worker")
     assert status["finished"] > 0

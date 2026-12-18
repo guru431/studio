@@ -65,7 +65,6 @@ def test_import_cycles_do_not_expand():
     paths = {name: reachable(name) for name in graph}
     existing = [set(group.split()) for group in (
         "access cleaner_route connections sections upstream",
-        "chat chat_info chat_list chat_parts chat_pending chat_stream chat_summary chat_tools mcp_files ocr",
         "mcp_client mcp_sources", "owui owui_link")]
     for name, reachable_modules in paths.items():
         cycle = {m for m in reachable_modules if name in paths[m]}

@@ -142,7 +142,7 @@ POST, ход не «воскрешает» (`owui_link.rekey`).
 
 ## Поток на страницу и push
 
-`GET …/events` — SSE учётки (`claude_code.SSE_HEADERS`): события выше, `queued` и `link {state}`; без событий
+`GET …/events` — SSE учётки (`code_transport.SSE_HEADERS`): события выше, `queued` и `link {state}`; без событий
 `owui.PING_SEC` (20) — `: ping`. Сессию поток сверяет на каждом пинге и на событиях не чаще `owui.CHECK_SEC` (5):
 сессия кончилась, заперта для раздела (`lock_policy.locked`), учётку удалили — `closed` и конец; после `link relogin`
 поток кончается. Страница держит не больше двух потоков: учётки панели и учётки открытого чата.

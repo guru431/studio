@@ -35,7 +35,7 @@ SINK_NAMES = SINK_KEYS | {'stage', 'why', 'hint'}
 
 #: строковые константы модулей с кириллицей, которые страница не показывает: `модуль.ИМЯ` → причина
 EXEMPT_CONSTANTS = {
-    'chat.WEB_NOTE': 'подсказка модели',
+    'chat_limits.WEB_NOTE': 'подсказка модели',
     'chat_system.MCP_NOTE': 'подсказка модели',
     'chat_system.MCP_FRAME': 'рамка правил MCP для модели',
     'chat_system.ROLE_HEAD': 'заголовок роли для модели',
@@ -51,7 +51,7 @@ EXEMPT_CONSTANTS = {
     'manage.USAGE': 'командная строка администратора',
     'takeout.README': 'файл внутри выгрузки',
     'upstream.KEY_PLACE': 'часть отказа gateway_error, сверяется целым отказом',
-    'chat.REFUSED': 'пометка в контексте модели',
+    'chat_limits.REFUSED': 'пометка в контексте модели',
     'mcp_files.NOT_SENT': 'заметка модели о файлах диалога',
     'mcp_files.ON_SERVER': 'заметка модели о файлах диалога',
     'mcp_files.TOO_BIG': 'заметка модели о файлах диалога',
@@ -63,12 +63,12 @@ EXEMPT_CONSTANTS = {
     'mcp_files.BLOCKED_CONFIRM': 'заметка модели о файлах диалога',
     'mcp_files.BLOCKED_CLEANER': 'заметка модели о файлах диалога',
     'chat_pending.REFUSED': 'результат инструмента для модели',
-    'chat_tools.NO_ANSWER': 'результат инструмента для модели',
+    'chat_pending.NO_ANSWER': 'результат инструмента для модели',
     'knowledge.NOTHING': 'результат инструмента для модели',
-    'chat.DUPLICATE': 'результат инструмента для модели',
-    'chat.HISTORY_CUT': 'пометка выжимки результата инструмента для модели',
-    'chat.TOOL_CONTEXT_CUT': 'пометка сокращения результата инструмента внутри хода для модели',
-    'chat.RESULT_IMAGES_NOTE': 'пометка картинок результата инструмента для модели',
+    'chat_limits.DUPLICATE': 'результат инструмента для модели',
+    'chat_limits.HISTORY_CUT': 'пометка выжимки результата инструмента для модели',
+    'chat_limits.TOOL_CONTEXT_CUT': 'пометка сокращения результата инструмента внутри хода для модели',
+    'chat_limits.RESULT_IMAGES_NOTE': 'пометка картинок результата инструмента для модели',
     'chat_system.MEMORY_HEAD': 'заголовок памяти для модели',
     'chat_tools.TODO_SAVED': 'результат инструмента для модели',
     'chat_tools.MEMORY_SAVED': 'результат инструмента для модели',
@@ -85,7 +85,7 @@ WORD_FUNCTIONS = {
     ('images', 'release_after_cancel'), ('videos', '_unreachable'),
     ('videos', '_failure_words'), ('web', '_exa_error'), ('web', '_yt_words'), ('translate', '_unread'),
     ('translate', '_failed'), ('transcripts', '_busy'), ('mcp_client', '_list'), ('ocr', 'release_now'),
-    ('chat', '_read_model'), ('chat', '_round'), ('chat', '_too_big'), ('admin', 'get_storage'),
+    ('chat_stream', '_read_model'), ('chat_stream', '_round'), ('chat_context', '_too_big'), ('admin', 'get_storage'),
     ('admin', '_taken'), ('sections', 'unlisted'), ('connections', '_gone'), ('chat_shares', 'public_guard'),
     ('cleaner_route', 'words'), ('cleaner_route', 'forced_refusal'),
 }
@@ -120,7 +120,8 @@ AGENT_LOCAL = {
     'enroll': 'привязка из окна или консоли моста',
     'setup': 'первичная настройка в консоли моста',
     'tray': 'подсказка значка в трее',
-    'window': 'окно моста',
+    'window': 'окно моста', 'window_fields': 'подписи окна моста', 'window_connection': 'вкладка подключения',
+    'window_settings': 'вкладка настроек', 'window_dialogs': 'диалоги окна моста',
 }
 
 #: константы моста с кириллицей, которых страница не показывает словами: `модуль.ИМЯ` → причина

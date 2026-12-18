@@ -4,7 +4,6 @@ import base64
 import contextlib
 import contextvars
 import hmac
-import json
 import os
 import re
 import secrets

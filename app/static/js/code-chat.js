@@ -56,6 +56,7 @@ import { changesView } from './code-changes.js';
 import { withFollowups } from './code-followups.js';
 import { fileHints } from './code-autocomplete.js';
 import { queueView } from './code-queue.js';
+import { distanceFromEnd } from './feed.js';
 import { subagentView } from './code-subagents.js';
 import { taskNotice } from './code-task-notice.js';
 import { projectFilePath } from './code-file-links.js';
@@ -796,7 +797,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   let followFrame = null;
 
   function stuck() {
-    return !scroller || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - STICK_PX;
+    return !scroller || distanceFromEnd(scroller) <= STICK_PX;
   }
 
   /** Правка ленты: была внизу — остаётся внизу. */
@@ -815,7 +816,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       followTail = false;
       return;
     }
-    const gap = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+    const gap = distanceFromEnd(scroller);
     const tolerance = Math.max(160, Math.min(320, scroller.clientHeight / 2));
     if (gap <= tolerance && !nav.target()) followTail = true;
     else if (scroller.scrollTop < lastScrollTop - 2) followTail = false;

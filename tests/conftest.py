@@ -364,6 +364,7 @@ def studio(env, studio_db, dummy_hash, monkeypatch, request):
     import auth
     import card
     import chat
+    import chat_limits
     import claude_code
     import clock
     import db
@@ -400,7 +401,7 @@ def studio(env, studio_db, dummy_hash, monkeypatch, request):
     monkeypatch.setattr(clock, "SLEEP", fast_sleep)
     # пинги чата двигают часы на PING_SEC за миллисекунду: удержанный шлюз (chat_hold) «шёл» бы
     # дольше срока ответа; срок сверяет test_server_answer_is_capped_by_time
-    monkeypatch.setattr(chat, "STREAM_TOTAL_SEC", math.inf)
+    monkeypatch.setattr(chat_limits, "STREAM_TOTAL_SEC", math.inf)
     monkeypatch.setattr(state, "make_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(gw.handler)))
     monkeypatch.setattr(state, "WATCHER", False)
     reset_studio()

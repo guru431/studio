@@ -7,6 +7,7 @@ import asyncio
 import pytest
 
 import chat
+import chat_limits
 import connections
 import ocr
 import ocr_render
@@ -450,7 +451,7 @@ def test_restart_keeps_only_the_queued_scans_of_unsent_attachments(studio):
 
 
 def test_wait_does_not_eat_the_answer_deadline(studio, monkeypatch):
-    monkeypatch.setattr(chat, "STREAM_TOTAL_SEC", 3000)
+    monkeypatch.setattr(chat_limits, "STREAM_TOTAL_SEC", 3000)
     add_gateway(studio); cid = new_chat(studio)
     studio.gw.ocr_hold = True
     att = upload(studio, scan_pdf("ink"))

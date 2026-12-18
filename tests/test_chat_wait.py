@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 import chat
+import chat_limits
 import ocr
 import ocr_render
 import state
@@ -109,7 +110,7 @@ def test_explicit_slot_busy_takes_precedence_over_a_generic_error_type():
 
 
 def test_busy_card_too_long_is_an_error_kept_after_reload(studio, monkeypatch):
-    monkeypatch.setattr(chat, "WAIT_MAX_SEC", 30)
+    monkeypatch.setattr(chat_limits, "WAIT_MAX_SEC", 30)
     add_gateway(studio); cid = new_chat(studio)
     busy_gateway(studio, None)
     events = sse(turn(studio, cid, "Привет"))
@@ -124,7 +125,7 @@ def test_own_recognition_holding_the_card_does_not_eat_the_wait(studio, monkeypa
     """Пока идёт своё распознавание пользователя (его скан в «Сканах»), срок ожидания карты не идёт: карту
     освободит его конец, а не «попробуйте позже» (ревью: чат со сканом не ждал другие распознавания)."""
     from test_ocr import pdf_scan
-    monkeypatch.setattr(chat, "WAIT_MAX_SEC", 30)
+    monkeypatch.setattr(chat_limits, "WAIT_MAX_SEC", 30)
     gw = add_gateway(studio); cid = new_chat(studio)
     uid = state.DB.execute("SELECT user_id FROM connections WHERE id = ?", (gw,)).fetchone()[0]
     import connections

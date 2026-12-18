@@ -149,12 +149,15 @@ def configure(uid, aid, op, args):
                          (aid, turn, uid, args["project"], args["chat"], now))
 
 
-def finish(aid, turn, *, completed=False):
+def finish(aid, turn, *, completed: tuple[str, str] | None = None):
     if isinstance(turn, str) and len(turn) == 32:
         if completed:
             now = clock.NOW()
             state.DB.execute("INSERT INTO code_chats(user_id,agent_id,project,session_id,state,created,updated,engine)"
                              " SELECT a.user_id,t.agent_id,t.project,t.chat,'open',?,?,'studio' FROM studio_cli_turns t"
-                             " JOIN agents a ON a.id=t.agent_id WHERE t.agent_id=? AND t.turn=?"
-                             " ON CONFLICT(agent_id,session_id) DO NOTHING", (now, now, aid, turn))
+                             " JOIN agents a ON a.id=t.agent_id WHERE t.agent_id=? AND t.turn=? AND t.project=? AND t.chat=?"
+                             " ON CONFLICT(agent_id,session_id) DO NOTHING", (now, now, aid, turn, *completed))
+            state.DB.execute("DELETE FROM studio_cli_turns WHERE agent_id=? AND turn=? AND project=? AND chat=?",
+                             (aid, turn, *completed))
+            return
         state.DB.execute("DELETE FROM studio_cli_turns WHERE agent_id=? AND turn=?", (aid, turn))

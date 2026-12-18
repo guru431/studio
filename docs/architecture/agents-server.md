@@ -34,21 +34,21 @@
 
 ## Каналы, отказы, фоновые просьбы
 
-- `claude_code.ask` повторно проверяет живую незапертую сессию после ожидания любого ответа моста, включая отказ:
+- `code_transport.ask` повторно проверяет живую незапертую сессию после ожидания любого ответа моста, включая отказ:
   `409 closed` без приватного результата. PDF повторяет проверку после рендера.
-- Фоновые просьбы: заголовок страницы `X-Studio-Passive: 1` → `claude_code.ask(passive=True)` → `req.passive: true`
+- Фоновые просьбы: заголовок страницы `X-Studio-Passive: 1` → `code_transport.ask(passive=True)` → `req.passive: true`
   (только мосту с `hello.passive_requests`; заголовок может лишь отказаться от продления PIN). `code_activity.all_activity`
-  всегда фоновый; компьютер без PIN он и поиск копий зеркала открывают сами (`claude_code.open_without_pin`) —
+  всегда фоновый; компьютер без PIN он и поиск копий зеркала открывают сами (`code_transport.open_without_pin`) —
   со строкой `open` истории подключений, как `POST …/open`. Фоновые — опрос меток вкладок и Git в `code.js`, повторы `live` по таймеру и `#code-reload` в
   `code-chat.js`, Git/сводка/лимиты после `done`.
 - Компьютер без канала — `409 offline` раньше проверки поддержки нестандартного таймера PIN.
-- `claude_code.live` без канала моста — не 409 `offline`, а SSE ожидания: `offline {wait: true}`, пинги, затем
+- `code_chats.live` без канала моста — не 409 `offline`, а SSE ожидания: `offline {wait: true}`, пинги, затем
   `online` или `closed` (прежняя страница видит `offline` как конец потока и опрашивает как раньше). `bridge.attach` →
   `bridge._online`: `("online", None)` наблюдателям компьютера, только при подключении без прежнего канала;
-  `claude_code._events` завершает им поток; страница по `online` сразу грузит историю и live.
-- `claude_code.own_agent`: 404 несёт `computer: true` — страница отличает пропавший компьютер от `not_found` файла.
+  `code_transport._events` завершает им поток; страница по `online` сразу грузит историю и live.
+- `code_transport.own_agent`: 404 несёт `computer: true` — страница отличает пропавший компьютер от `not_found` файла.
 - `POST /api/code/agents/{aid}/projects/{pid}/seen {items: [{chat, attention}]}` (1–200 элементов;
-  `claude_code.project_seen`, модели `claude_code.ProjectSeen` / `claude_code.ChatMark`) — «Отметить прочитанными»
+  `code_chats.project_seen`, модели `code_chats.ProjectSeen` / `code_chats.ChatMark`) — «Отметить прочитанными»
   проекта: проверки как у `chat_seen` (свой компьютер, живой PIN, CSRF), снимаются только переданные ревизии этого
   проекта.
 - Вопрос/разрешение субагента: в `ask` и `snapshot.asks` необязательное `subtask` (≤ 200 знаков); сервер поле
@@ -99,7 +99,7 @@
   `agent_events` без FK, память службы и адреса push), `agent_events` (история подключений, только добавляется —
   `bridge.record`: `enroll`, `revoke`, `online`, `offline`, `open`, `pin_ok`, `pin_fail`, `session_start`; id и имя
   компьютера без FK, `device` — `bridge.device`; новый чат участника — ещё строка владельцу с `device`
-  `claude_code.MEMBER`, без IP; `device` хранится по-русски, страница (`settings.js` `agentDevice`) переводит известные
+  `code_transport.MEMBER`, без IP; `device` хранится по-русски, страница (`settings.js` `agentDevice`) переводит известные
   слова — «браузер|телефон <признак>», «мост», «аварийный выход», «участник» — через словарь, прочее — как есть), `code_chats` (отметки студии поверх сессий машины: какие чаты
   завела и `open`/`closed`; текста нет). При создании и ветвлении чата `code_chats.origin` сразу получает `studio`:
   первый незавершённый ход не зависит от запаздывающей метки моста. Закрытие внешней сессии эту отметку не ставит;
@@ -167,7 +167,7 @@
   `PING_SEC` и на событиях не чаще `CHECK_SEC` сверяет сессию `_session_open`: вышли, погасили, истекла, заперта
   по сроку). Пределы — `TEXT_MAX` (100 000 знаков задания), `FILE_MAX` (2 МиБ текста для правки, тело `FILE_BODY_MAX` 3
   МиБ), `FILE_PREVIEW_MAX` (50 МиБ текста для просмотра), `RAW_MAX` (10 МиБ PDF), `PATH_MAX`,
-  `claude_code.HISTORY_PAGE` (30; первая страница — `claude_code.HISTORY_TAIL` (12)). При `preview: true` у `POST …/read`
+  `code_chats.HISTORY_PAGE` (30; первая страница — `code_chats.HISTORY_TAIL` (12)). При `preview: true` у `POST …/read`
   после отказа по размеру сервер запрашивает `read_part` (мост 0.64.0), проверяет согласованность снимка и UTF-8 без NUL,
   возвращает большой файл как `text/plain` с `no-store`. Страница показывает его только для чтения.
   Ответы `history`, `files`, `git` — готовым

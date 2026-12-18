@@ -1010,7 +1010,8 @@ def test_mcp_chat_reports_response_speed_for_a_single_result(studio, no_pings):
     assert messages(studio, chat_id)[-1]["usage"] == {"in": 100, "out": 25}
 
 
-def test_chat_mcp_runs_studio_tools_and_forwards_reasoning(studio):
+def test_chat_mcp_runs_studio_tools_and_forwards_reasoning(studio, monkeypatch):
+    import chat_stream
     sid = add(studio)
     calls = service(studio.gw, catalogs=True,
                     chat_sampling={"tools": {"type": "array"},
@@ -1055,12 +1056,24 @@ def test_chat_mcp_runs_studio_tools_and_forwards_reasoning(studio):
     sent = studio.c.post(path + "/turns", json={"text": "Use the tool"})
     assert sent.status_code == 200 and "event: pending" in sent.text, sent.text
     pending = studio.c.get(path).json()["messages"][-1]["pending"]
+    assert studio.c.patch(path, json={"sampling": {"reasoning_effort": "low"}}).status_code == 200
+    async def current_window(uid, server, model):
+        assert server == sid and model == "chat-b"
+        return 65536
+    observed = []
+    original_run = chat_stream.StreamTask.run
+    async def resumed_run(task):
+        observed.append((task.limit, task.sampling["reasoning_effort"]))
+        await original_run(task)
+    monkeypatch.setattr(mcp_sections, "chat_model_window", current_window)
+    monkeypatch.setattr(chat_stream.StreamTask, "run", resumed_run)
     resumed = studio.c.post(f"{path}/pending/{pending['id']}",
                             json={"action": "answer", "answer": "First", "request_id": "answer-for-mcp-chat"})
     assert resumed.status_code == 200 and "Answer using the tool" in resumed.text, resumed.text
     assert ("internal_action", {}) in calls
     rounds = [args for name, args in calls if name == "llm_ask"]
-    assert [args["reasoning_effort"] for args in rounds] == ["high"] * 3
+    assert observed == [(65536, "low")]
+    assert [args["reasoning_effort"] for args in rounds] == ["high", "high", "low"]
     assert not studio.gw.chat_requests
 
 

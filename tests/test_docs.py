@@ -297,7 +297,7 @@ def test_relative_links_in_docs_resolve(doc):
 @pytest.mark.xdist_group("docs")  # тот же AST-кэш, что у проверок ссылок на символы
 def test_the_checker_catches_a_wrong_constant_and_a_missing_symbol(tmp_path, monkeypatch):
     doc = tmp_path / "doc.md"
-    doc.write_text("`chat.RETRY_SEC` (16) с, `chat.NO_SUCH_THING`, `users.no_such_column`, `chat.WAIT_MAX_SEC` (30 мин),"
+    doc.write_text("`chat_limits.RETRY_SEC` (16) с, `chat.NO_SUCH_THING`, `users.no_such_column`, `chat_limits.WAIT_MAX_SEC` (30 мин),"
                    " `FAILS_MAX` (51), `NOT_IN_CODE_MAX` (7), [x](missing.md), [y](doc.md#нет)\n\n# Есть\n",
                    encoding="utf-8")
     problems = _symbol_problems(doc)
@@ -353,7 +353,8 @@ def _hello_keys() -> set:
     """Ключи `Agent.hello`: словарь-литерал и присваивания `hello["…"]` (AST, без импорта)."""
     tree = ast.parse((AGENT / "agent.py").read_text(encoding="utf-8"))
     method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "hello")
-    engines = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+    fields = ast.parse((AGENT / "request_fields.py").read_text(encoding="utf-8"))
+    engines = next(ast.literal_eval(n.value) for n in fields.body if isinstance(n, ast.Assign)
                    and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "NAMES")
     keys = set()
     for node in ast.walk(method):

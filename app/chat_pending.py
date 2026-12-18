@@ -7,7 +7,7 @@
 2. Ответ (`POST /api/chats/{chat_id}/pending/{pending_id}`): одна смена `resolved` (`WHERE resolved IS NULL`) — второй
    ответ, ответ позже PENDING_TTL_SEC и ответ невыбранному варианту (`messages.unchosen`, пауза ждёт его выбора)
    получают 409 `pending_gone`; подключение диалога заново — сменилось — 409
-   `connection_changed`. То же сообщение снова `streaming`, `chat.StreamTask` с `resume` продолжает цикл, ответ — поток
+   `connection_changed`. То же сообщение снова `streaming`, `chat_stream.StreamTask` с `resume` продолжает цикл, ответ — поток
    SSE, как у хода. Доступ, политика и «Интернет» перепроверяют каталог хода и `mcp_client.Tools.call`. Квитанция
    `request_id` — в `chat_turn_requests` той же транзакцией, что смена `resolved`: повтор того же ответа (ответ потерян
    в сети) — ответ повтора хода `{replayed: true, ...}`, страница перечитывает диалог и подхватывает идущее сообщение;
@@ -29,8 +29,11 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import auth
-import chat
-import chat_tools
+import chat_context
+import chat_core
+import chat_limits
+import chat_records
+import chat_stream
 import cleaner_route
 import clock
 import connections
@@ -53,6 +56,7 @@ PENDING_TTL_SEC = 86400
 ARGS_MAX = 8                       # строк аргументов в карточке подтверждения
 ARG_CHARS = 200                    # знаков ключа и значения
 ANSWER_MAX = 4000
+NO_ANSWER = "пользователь не ответил"
 REFUSED = "Пользователь отказался запускать этот инструмент."
 MEMORY_REFUSED = "Пользователь не подтвердил запись в память."
 GONE = "инструмент больше недоступен в этом диалоге — не вызван"
@@ -93,7 +97,7 @@ def _receipt(chat_id: str, pending_id: str, body: PendingIn) -> "dict | None":
         return None
     if row["fingerprint"] != _fingerprint(pending_id, body):
         raise HTTPException(409, {"code": "request_conflict", "message": "Эта отправка уже содержит другой ответ"})
-    return {"replayed": True, **chat._turn_receipt(chat_id, body.request_id)}
+    return {"replayed": True, **chat_records._turn_receipt(chat_id, body.request_id)}
 
 
 def arguments_view(arguments: str) -> list:
@@ -113,20 +117,20 @@ def _target(task, name: str) -> "list | None":
 
 
 async def pause(task, kind: str, call, view: dict) -> str:
-    """Пауза хода `task` (`chat.StreamTask`) на вызове `call`: строка `chat_pending`, событие `pending {id, kind,
-    ...view}`; `task.paused` — её id, ход кончается статусом `done` (`chat.StreamTask._calls`)."""
+    """Пауза хода `task` (`chat_stream.StreamTask`) на вызове `call`: строка `chat_pending`, событие `pending {id, kind,
+    ...view}`; `task.paused` — её id, ход кончается статусом `done` (`chat_stream.StreamTask._calls`)."""
     pid = uuid.uuid4().hex
     rest = [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in task.rest]
     targets = {c.name: t for c in [call, *task.rest] if (t := _target(task, c.name)) is not None}
     # картинки — ссылкой на media, не base64 (фото телефона — десятки мегабайт): продолжение прочитает файлы заново
-    payload = {"messages": chat.photo_refs(task.messages, task.photos),
+    payload = {"messages": chat_core.photo_refs(task.messages, task.photos),
                "call": {"id": call.id, "name": call.name, "arguments": call.arguments},
                "rounds": task.rounds, "seen": sorted(task.seen), "steps": task.steps, "rest": rest, "index": task.index,
                "targets": targets, "view": view, "conn_id": task.conn.id if task.conn else None, "model": task.model}
     if task.mcp_model_sid is not None:
         payload.update(mcp_model_sid=task.mcp_model_sid, mcp_model_target=task.mcp_model_target)
     payload["parts"], payload["part_round"] = task.parts, task.part_round   # счёт частей ответа (chat_parts)
-    payload["images"] = task.round_images            # id media картинок результатов круга (chat._flush_images)
+    payload["images"] = task.round_images            # id media картинок результатов круга (chat_stream.StreamTask._flush_images)
     payload["history_end"], payload["compacted"] = task.history_end, task.compacted
     payload["forced"] = task.forced
     sealed = security.encrypt(json.dumps(payload, ensure_ascii=False)).decode("ascii")
@@ -159,7 +163,7 @@ def waiting_step(kind: str, view: dict) -> dict:
 
 def _unanswer(message_id: str) -> None:
     """Пауза снята без ответа (новое сообщение, срок): шаг `waiting` ответа больше не ждёт, вызов MCP — `refused`
-    (не запускался); следующий ход отдаёт его текст модели (chat.compose) — вопрос не теряется."""
+    (не запускался); следующий ход отдаёт его текст модели (chat_core.compose) — вопрос не теряется."""
     row = state.DB.execute("SELECT tools FROM messages WHERE id = ?", (message_id,)).fetchone()
     steps = json.loads(row["tools"] or "[]") if row is not None else []
     if not any(s.get("waiting") for s in steps):
@@ -222,7 +226,7 @@ def _changed() -> HTTPException:
 @router.post("/chats/{chat_id}/pending/{pending_id}")
 async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request: Request):
     uid = request.state.user.id
-    row = chat._chat_row(uid, chat_id)
+    row = chat_core._chat_row(uid, chat_id)
     if (receipt := _receipt(chat_id, pending_id, body)) is not None:
         return receipt
     pending = state.DB.execute("SELECT * FROM chat_pending WHERE id = ? AND chat_id = ?", (pending_id, chat_id)).fetchone()
@@ -243,15 +247,15 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
         answer = (body.answer or "").strip()
         if not answer or (not view["allow_text"] and answer not in view["options"]):
             raise HTTPException(422, {"code": "invalid", "message": "выберите один из вариантов"})
-    chat._busy(chat_id)
-    conn = chat._chat_connection(uid, row["connection_id"])
+    chat_core._busy(chat_id)
+    conn = chat_records._chat_connection(uid, row["connection_id"])
     model = row["model"]
     sid = row["mcp_model_sid"]
     if model != payload["model"] or sid != payload.get("mcp_model_sid"):
         raise _changed()
     if sid is not None:
         item, model_tool = await mcp_sections.check_chat_model(uid, sid, model)
-        target = chat._mcp_chat_endpoint(item)[2:]
+        target = chat_records._mcp_chat_endpoint(item)[2:]
         if target != tuple(payload.get("mcp_model_target") or ()) or not mcp_sections.chat_controls(model_tool)["mcp_ok"]:
             raise _changed()
         limit = await mcp_sections.chat_model_window(uid, sid, model)
@@ -260,8 +264,8 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
             raise _changed()
         cleaner_route.refuse_forced(conn, "chat", model)
         if conn.shared:
-            chat._chat_pair(uid, conn.id, model)
-        limit = await chat.model_window(conn, model, sending=True)
+            chat_records._chat_pair(uid, conn.id, model)
+        limit = await chat_context.model_window(conn, model, sending=True)
         model_tool = target = None
     auth.recheck(request)
     operations.check(uid)
@@ -273,12 +277,12 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     # без await до COMMIT: второй ответ и новый ход не вклинятся
     state.DB.execute("BEGIN")
     try:
-        fresh = chat._chat_row(uid, chat_id)
+        fresh = chat_core._chat_row(uid, chat_id)
         if any(fresh[key] != row[key] for key in ("connection_id", "model", "mcp_model_sid")):
             raise _changed()
         if conn is not None:
             if conn.shared:
-                chat._chat_pair(uid, conn.id, model)
+                chat_records._chat_pair(uid, conn.id, model)
             try:
                 connections.token(conn)
             except upstream.ConnectionChanged:
@@ -288,12 +292,12 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
         if state.DB.execute(f"UPDATE chat_pending SET {RESOLVE}, outcome = ? WHERE id = ? AND resolved IS NULL",
                             (clock.NOW(), body.action, pending_id)).rowcount != 1:
             raise _gone()
-        chat._busy(chat_id)
+        chat_core._busy(chat_id)
         if state.DB.execute(
                 "SELECT COUNT(*) FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.user_id = ?"
-                " AND m.via = 'server' AND m.status = 'streaming'", (uid,)).fetchone()[0] >= chat.USER_STREAMS:
+                " AND m.via = 'server' AND m.status = 'streaming'", (uid,)).fetchone()[0] >= chat_limits.USER_STREAMS:
             raise HTTPException(429, {"code": "streams", "message": (
-                f"Сразу идёт не больше {chat.USER_STREAMS} ответов в разных диалогах — дождитесь одного из них"
+                f"Сразу идёт не больше {chat_limits.USER_STREAMS} ответов в разных диалогах — дождитесь одного из них"
                 " или остановите")})
         mid = pending["message_id"]
         # невыбранный вариант не продолжается (карточка в другой вкладке): пауза ждёт, пока его не выберут снова
@@ -315,15 +319,15 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
         raise
     log.info("чат %s: ответ %s — продолжение после паузы %s (%s)", chat_id[:8], mid[:8], pending_id[:8], body.action)
     sampling = json.loads(fresh["sampling"] or "{}")
-    thinking, reasoning = chat.reasoning_options(conn, model, fresh, model_tool)
+    thinking, reasoning = chat_records.reasoning_options(conn, model, fresh, model_tool)
     params = profiles.request_params(conn, model) if conn is not None else {}
     params.update({k: v for k, v in sampling.items() if k != "reasoning_effort"})
     params.update({k: v for k, v in reasoning.items() if v is not None})
-    st = chat.StreamTask(user_id=uid, chat_id=chat_id, message_id=mid, conn=conn, model=model,
+    st = chat_stream.StreamTask(user_id=uid, chat_id=chat_id, message_id=mid, conn=conn, model=model,
                          messages=payload["messages"], content=message["content"], tools=kinds,
                          mcp_model_sid=sid, mcp_model_target=target, mcp_model_tool=model_tool, limit=limit,
-                         ratio=chat.ratio(conn, model) if conn is not None else chat.DEFAULT_RATIO,
-                         known=chat._known_links(chat_id) if kinds else {},
+                         ratio=chat_core.ratio(conn, model) if conn is not None else chat_limits.DEFAULT_RATIO,
+                         known=chat_context._known_links(chat_id) if kinds else {},
                          mcp_ids=mcp_ids,
                          mcp_explicit=mcp_client.present(uid, fresh["mcp_ids"]), sampling=sampling,
                          params=params, thinking=thinking,
@@ -334,15 +338,15 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
                          gen_sec=None if message["gen_ms"] is None else message["gen_ms"] / 1000,
                          spent_ms=message["total_ms"] or 0,
                          resume={"kind": pending["kind"], "action": body.action, "answer": answer, **payload})
-    chat.STREAMS[mid] = st
+    chat_limits.STREAMS[mid] = st
     st.task = asyncio.create_task(st.run())
-    return chat._EventStream(st, st.user_message_id or "", getattr(request.state, "digest", None))
+    return chat_stream._EventStream(st, st.user_message_id or "", getattr(request.state, "digest", None))
 
 
 def resume_step(kind: str, action: str, answer: "str | None", view: dict) -> dict:
     """Шаг вызова, на котором стояла пауза, когда его не запускают: отказ подтверждению или ответ на вопрос."""
     if kind == "ask":
-        return chat_tools.answer_step(view, action, answer)
+        return answer_step(view, action, answer)
     if "memory_text" in view:
         return {"kind": "memory", "action": "save", "refused": True, "text": MEMORY_REFUSED}
     return {"kind": "mcp", "server": view["server"], "tool": view["tool"], "refused": True, "text": REFUSED}
@@ -411,3 +415,11 @@ def start_reminders() -> asyncio.Task:
     global STARTED
     STARTED = clock.NOW()
     return asyncio.create_task(_reminders())
+
+
+def answer_step(view: dict, action: str, answer: "str | None") -> dict:
+    """Шаг ответа на вопрос: модели — JSON `{"question", "answer": текст}`, отказ — `{"question", "answer": null,
+    "note": NO_ANSWER}`: вопрос — в результате, следующие ходы видят его в истории (chat_core.compose)."""
+    result = {"question": view["question"]} | (
+        {"answer": answer} if action == "answer" else {"answer": None, "note": NO_ANSWER})
+    return {"kind": "ask", "question": view["question"], "text": json.dumps(result, ensure_ascii=False)}

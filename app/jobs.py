@@ -88,7 +88,7 @@ def active_users(now: float) -> set[int]:
                                                 + " UNION ALL ".join(queries) + ")", args)}
     users.update(job.user_id for job in images.JOBS.values() if job.kind in images.TEXT_KINDS and job.finished_at is None)
     users.update(link.acc.user_id for link in owui_link.LINKS.values() if link.turns)
-    for (aid, _), turn in bridge.INITIATORS.items():
+    for (aid, _, _chat), turn in bridge.INITIATORS.items():
         if (link := bridge.LINKS.get(aid)) is not None:
             users.add(link.user_id if turn.user_id is None else turn.user_id)
     users.update(job["owner"] for _, job, status in _workbench_jobs() if status["state"] in media_spool.ACTIVE)
@@ -383,8 +383,8 @@ def _waiting(uid, hidden, now):
                 (uid, now - chat_pending.PENDING_TTL_SEC)):
             add("chat", f"chat/{cid}", title or "", started)
     if "code" not in hidden:
-        for (aid, cid), card in bridge.CARDS.items():
-            link, pid = bridge.LINKS.get(aid), card["project"]
+        for (aid, pid, cid), card in bridge.CARDS.items():
+            link = bridge.LINKS.get(aid)
             if link and (link.user_id == uid or project_access.role(uid, aid, pid) == "editor"):
                 add("code", f"code/{aid}/{pid}/{cid}", link.name, card["at"])
     for key, (owner, started) in list(owui_link.WAITING.items()):

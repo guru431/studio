@@ -921,12 +921,24 @@ def settle_later() -> None:
     task.add_done_callback(SETTLING.discard)
 
 
-async def settle_user(uid):
-    """Дождаться начатых release личных подключений до удаления их ключей."""
-    if any(conn.owner_id == uid for conn in LEASED.values()):
-        tasks = [task for task in SETTLING if not task.done()]
-        if tasks:
-            await asyncio.wait(tasks, timeout=RELEASE_TIMEOUT_SEC)
+async def settle_user(uid: int) -> bool:
+    """Дать release личного подключения завершить запрос и повторы 409 до удаления ключа."""
+    def held():
+        return any(conn.owner_id == uid for conn in LEASED.values())
+    if not held():
+        return True
+    tasks = {task for task in SETTLING if not task.done()}
+    if not tasks:
+        settle_later()
+        tasks = set(SETTLING)
+    budget = (RELEASE_RETRIES + 1) * RELEASE_TIMEOUT_SEC + RELEASE_RETRIES * RETRY_SEC
+    try:
+        async with asyncio.timeout(budget):
+            while tasks and held():
+                _, tasks = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    except TimeoutError:
+        pass
+    return not held()
 
 
 async def run(job: Job) -> None:

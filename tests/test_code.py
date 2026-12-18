@@ -13,6 +13,9 @@ import pytest
 import auth
 import bridge
 import claude_code
+import code_chats
+import code_transport
+import code_files
 import code_attention
 import fake_bridge
 import ocr_render
@@ -379,7 +382,7 @@ def test_failed_new_chat_does_not_spend_the_rate_limit(studio, monkeypatch):
     import sqlite3
 
     aid, _, _ = setup(studio)
-    monkeypatch.setattr(claude_code, "NEW_CHATS_PER_MIN", 1)
+    monkeypatch.setattr(code_chats, "NEW_CHATS_PER_MIN", 1)
     state.DB.execute("CREATE TEMP TRIGGER reject_chat BEFORE INSERT ON code_chats"
                      " BEGIN SELECT RAISE(ABORT, 'test insert failure'); END")
     try:
@@ -395,7 +398,7 @@ def test_new_chats_per_computer_are_limited(studio):
     """«Новый чат» моста не зовёт — открытость компьютера его не сдерживает; поэтому строк `code_chats` и
     событий `session_start` в неудаляемой истории — не больше NEW_CHATS_PER_MIN на компьютер в минуту."""
     aid, _, _ = setup(studio)
-    limit = claude_code.NEW_CHATS_PER_MIN
+    limit = code_chats.NEW_CHATS_PER_MIN
     assert limit == 10
     for _ in range(limit):
         assert studio.c.post(url(aid, "projects", ALPHA, "chats")).status_code == 201
@@ -708,7 +711,7 @@ RID = "r" * 16
 def test_repeated_turn_with_the_same_request_id_reaches_the_bridge_once(studio, monkeypatch):
     """Обрыв связи после того, как мост принял ход: страница шлёт ту же отправку снова — второго хода нет,
     ответ — `repeat` с ходом первого; новая отправка (другой id) — новый ход."""
-    monkeypatch.setattr(claude_code, "RECEIPTS", {})
+    monkeypatch.setattr(code_transport, "RECEIPTS", {})
     aid, m, _ = setup(studio)
     m.script = [text("Готово"), DONE]
     with studio.c.stream("POST", chat_url(aid, "turn"), json={"text": "Сделай", "request_id": RID}) as r:
@@ -725,7 +728,7 @@ def test_repeated_turn_with_the_same_request_id_reaches_the_bridge_once(studio, 
 
 
 def test_refused_turn_frees_its_request_id_and_steer_repeats_once(studio, monkeypatch):
-    monkeypatch.setattr(claude_code, "RECEIPTS", {})
+    monkeypatch.setattr(code_transport, "RECEIPTS", {})
     aid, m, _ = setup(studio)
     m.running[A] = {"turn": "t-0", "project": ALPHA, "followups": []}
     r = studio.c.post(chat_url(aid, "turn"), json={"text": "Сделай", "request_id": RID})
@@ -747,7 +750,7 @@ def test_refused_turn_frees_its_request_id_and_steer_repeats_once(studio, monkey
 
 
 def test_steer_retry_forwards_same_receipt_after_lost_bridge_reply(studio, monkeypatch):
-    monkeypatch.setattr(claude_code, "RECEIPTS", {})
+    monkeypatch.setattr(code_transport, "RECEIPTS", {})
     aid, _, _ = setup(studio)
     bridge.LINKS[aid].hello.update(steer_receipts=True, unsent_recovery=True)
     receipts = []
@@ -788,7 +791,7 @@ def test_live_returns_unsent_text_before_idle_and_forwards_its_ack(studio, monke
 def test_receipt_repeat_waits_for_the_first_request_even_if_it_was_cut(monkeypatch):
     """Повтор, пока первая просьба ждёт мост, ждёт её исхода; обрыв первого запроса просьбу не отменяет;
     отказ снимает квитанцию; принятые живут RECEIPT_SEC и не сверх RECEIPTS_MAX."""
-    monkeypatch.setattr(claude_code, "RECEIPTS", {})
+    monkeypatch.setattr(code_transport, "RECEIPTS", {})
     now = [1000.0]
     monkeypatch.setattr(claude_code.clock, "NOW", lambda: now[0])
     key = (1, 2, A, RID)
@@ -815,18 +818,18 @@ def test_receipt_repeat_waits_for_the_first_request_even_if_it_was_cut(monkeypat
         with pytest.raises(RuntimeError):
             await claude_code._first(other, "turn", refused())
         await asyncio.sleep(0)
-        assert other not in claude_code.RECEIPTS and await claude_code._prior(other) is None
+        assert other not in code_transport.RECEIPTS and await claude_code._prior(other) is None
         now[0] += claude_code.RECEIPT_SEC + 1
         assert await claude_code._prior(key) is None
 
     asyncio.run(scenario())
-    monkeypatch.setattr(claude_code, "RECEIPTS_MAX", 2)
+    monkeypatch.setattr(code_transport, "RECEIPTS_MAX", 2)
 
     async def crowd():
         for n in range(4):
             await claude_code._first((1, 2, A, f"{n:016}"), "turn", asyncio.sleep(0, {"turn": str(n)}))
         claude_code._expire_receipts()
-        return [k[3] for k in claude_code.RECEIPTS]
+        return [k[3] for k in code_transport.RECEIPTS]
 
     assert asyncio.run(crowd()) == [f"{2:016}", f"{3:016}"]
 
@@ -835,7 +838,7 @@ def test_receipt_repeat_waits_for_the_first_request_even_if_it_was_cut(monkeypat
 def test_cut_member_turn_keeps_the_member_as_push_addressee_until_the_bridge_answers(monkeypatch, accepted):
     """Ход участника под квитанцией, запрос оборвался, а просьба мосту идёт: push хода — по-прежнему участнику,
     если мост ход принял; отказ моста возвращает прежнего адресата (владельца)."""
-    monkeypatch.setattr(claude_code, "RECEIPTS", {})
+    monkeypatch.setattr(code_transport, "RECEIPTS", {})
     monkeypatch.setattr(bridge, "INITIATORS", {})
     member, key = 7, (7, 2, A, RID)
 
@@ -845,14 +848,14 @@ def test_cut_member_turn_keeps_the_member_as_push_addressee_until_the_bridge_ans
         async def call():
             return await gate
 
-        back = bridge.initiated(2, A, member)
+        back = bridge.initiated(2, A, member, ALPHA)
         first = asyncio.ensure_future(claude_code._first(key, "turn", call()))
         await asyncio.sleep(0)
         first.cancel()                                 # обрыв запроса участника
         with pytest.raises(asyncio.CancelledError):
             await first
         claude_code._turn_back(key, back)
-        assert {k: v.user_id for k, v in bridge.INITIATORS.items()} == {(2, A): member}
+        assert {k: v.user_id for k, v in bridge.INITIATORS.items()} == {(2, ALPHA, A): member}
         if accepted:
             gate.set_result({"turn": "t-1"})
         else:
@@ -861,7 +864,7 @@ def test_cut_member_turn_keeps_the_member_as_push_addressee_until_the_bridge_ans
         await asyncio.sleep(0)
         return {k: v.user_id for k, v in bridge.INITIATORS.items()}
 
-    assert asyncio.run(scenario()) == ({(2, A): member} if accepted else {})
+    assert asyncio.run(scenario()) == ({(2, ALPHA, A): member} if accepted else {})
 
 
 def test_permission_card_round_trip(studio):
@@ -954,7 +957,7 @@ def test_live_of_an_idle_chat_says_idle(studio):
     assert (req["project"], req["chat"]) == (ALPHA, A)
     no_watchers(studio)
     r = studio.c.get(url(aid, "projects", ALPHA, "chats", "22222222-2222-4222-8222-222222222222", "live"))
-    assert (r.status_code, detail(r)["code"]) == (404, "not_found")
+    assert r.status_code == 200 and list(events_of(r.iter_lines())) == [("idle", {})]
     assert not bridge.WATCHERS
 
 
@@ -1055,7 +1058,7 @@ def test_streams_end_closed_when_the_session_ends_or_locks_by_time(studio, monke
         fake_bridge.emit(studio, link, ALPHA, A, text("тайна"))
         assert list(events) == [("closed", {})]
     no_watchers(studio)
-    monkeypatch.setattr(claude_code, "PING_SEC", 0.01)
+    monkeypatch.setattr(code_transport, "PING_SEC", 0.01)
     signin(studio, "owner")
     assert studio.c.post(url(aid, "open"), json={"pin": None}).status_code == 204
     state.DB.execute("UPDATE users SET screen_lock = 1")
@@ -1102,7 +1105,7 @@ def test_lost_link_ends_streams_with_offline(studio):
 def test_live_waits_for_the_computer_and_ends_online_when_it_returns(studio, monkeypatch):
     """`live` без канала — поток ожидания: `offline {wait: true}`, пинги и `online`, как только мост вернулся;
     просьб мосту при этом нет. Сессия кончилась во время ожидания — `closed`."""
-    monkeypatch.setattr(claude_code, "PING_SEC", 0.01)
+    monkeypatch.setattr(code_transport, "PING_SEC", 0.01)
     aid, m, link = setup(studio)
     fake_bridge.drop(studio, link)
     before = len(m.requests)
@@ -1140,7 +1143,7 @@ def test_answer_needs_no_memory_of_the_card(studio):
 
 
 def test_idle_stream_pings(studio, monkeypatch):
-    monkeypatch.setattr(claude_code, "PING_SEC", 0.01)
+    monkeypatch.setattr(code_transport, "PING_SEC", 0.01)
     aid, m, _ = setup(studio)
     m.script = [ASK, DONE]
     with studio.c.stream("POST", chat_url(aid, "turn"), json={"text": "Убери a.txt"}) as r:
@@ -1434,7 +1437,7 @@ def test_pdf_cache_dropped_on_forget(studio, monkeypatch):
 def test_pdf_over_the_raw_limit_is_413(studio, monkeypatch):
     aid, m, _ = with_files(studio)
     for limit in (len(PDF) - 1, 10):                 # байтом меньше файла и далеко меньше
-        monkeypatch.setattr(claude_code, "RAW_MAX", limit)
+        monkeypatch.setattr(code_files, "RAW_MAX", limit)
         r = studio.c.post(project_url(aid, "pdf"), json={"path": "docs/a.pdf", "page": 1})
         assert (r.status_code, detail(r)) == (413, {"code": "too_large", "message": "файл больше 10 МиБ"}), limit
     assert claude_code.PDFS == {} and len(sent(m, "raw")) == 2

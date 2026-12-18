@@ -5,6 +5,7 @@ try { acorn = require('acorn'); } catch { acorn = require('internal/deps/acorn/a
 const fail = [];
 const root = path.resolve(process.argv[2]);
 const shellDialogs = new Set(['password-reset-dialog', 'refresh-confirm']);
+const modules = new Map();
 function check(file) {
   const source = fs.readFileSync(file, 'utf8');
   function report(node, reason) { fail.push(path.relative(root,file) + ':' + node.loc.start.line + ' ' + reason); }
@@ -35,9 +36,28 @@ function check(file) {
       else if (child?.type) visit(child,guarded,node);
     }
   }
-  visit(acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true }));
+  const tree = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module', locations: true });
+  modules.set(file, tree.body);
+  visit(tree);
 }
 for (const dir of [root, path.join(root,'js')]) {
   for (const name of fs.readdirSync(dir)) if (name.endsWith('.js') && name !== 'en.js') check(path.join(dir,name));
+}
+for (const [file, body] of modules) {
+  for (const statement of body.filter(n => n.source?.value.startsWith('.'))) {
+    const target = modules.get(path.resolve(path.dirname(file), statement.source.value));
+    if (!target) continue;  // Vendor modules export independently of the Studio source tree.
+    const names = new Set();
+    for (const node of target) {
+      if (node.type !== 'ExportNamedDeclaration') continue;
+      if (node.declaration?.id) names.add(node.declaration.id.name);
+      for (const variable of node.declaration?.declarations || []) names.add(variable.id.name);
+      for (const spec of node.specifiers) names.add(spec.exported.name);
+    }
+    for (const spec of statement.specifiers || []) {
+      const imported = spec.imported?.name || (spec.type === 'ExportSpecifier' ? spec.local.name : null);
+      if (imported && !names.has(imported)) fail.push(path.relative(root, file) + ': ' + statement.source.value + ' ' + imported);
+    }
+  }
 }
 if (fail.length) { process.stderr.write(fail.join('\n')+'\n'); process.exitCode = 1; }

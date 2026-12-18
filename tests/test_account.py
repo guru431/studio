@@ -35,6 +35,29 @@ def agent(uid, name="PC") -> int:
                             (uid, name, security.new_token())).lastrowid
 
 
+def test_delete_account_keeps_the_private_ocr_key_through_a_busy_retry(studio):
+    import connections
+    import httpx
+    import ocr
+    from conftest import add_gateway
+    from fakes import FakeGateway
+
+    uid = owner(studio)
+    cid = add_gateway(studio)
+    conn = connections.get(uid, cid)
+    calls = []
+    async def release(request):
+        assert state.DB.execute("SELECT 1 FROM connections WHERE id=?", (cid,)).fetchone()
+        assert request.headers["authorization"] == "Bearer " + FakeGateway.TOKEN
+        calls.append(True)
+        return httpx.Response(409 if len(calls) == 1 else 200)
+    studio.gw.on["/pages/ocr-release"] = release
+    ocr.LEASED[conn.base_url] = conn
+    studio.c.portal.call(account.delete_user_data, uid)
+    assert len(calls) >= 2 and conn.base_url not in ocr.LEASED
+    assert state.DB.execute("SELECT 1 FROM users WHERE id=?", (uid,)).fetchone() is None
+
+
 def device_subs(digest, uid):
     """push и ntfy устройства сессии — прямо в базу."""
     state.DB.execute("INSERT INTO push_subs(endpoint, user_id, digest, p256dh, auth, created)"

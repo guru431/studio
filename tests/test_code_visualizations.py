@@ -5,6 +5,7 @@ import pytest
 
 import bridge
 import claude_code
+import code_transport
 import code_visualizations
 from test_media import png
 from test_code import ALPHA, detail, setup, url
@@ -148,7 +149,7 @@ def test_old_bridge_and_oversized_or_revoked_results_are_rejected(studio, monkey
 
     def revoke(req, events):
         result = original(req, events)
-        monkeypatch.setattr(claude_code, '_session_open', lambda *a: False)
+        monkeypatch.setattr(code_transport, '_session_open', lambda *a: False)
         return result
 
     monkeypatch.setattr(machine, '_op_visualization', revoke)

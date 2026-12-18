@@ -12,6 +12,10 @@ import pytest
 from PIL import Image
 
 import chat
+import chat_limits
+import chat_core
+import chat_records
+import chat_context
 import chat_system
 import documents
 import profiles
@@ -67,7 +71,7 @@ def messages(s, chat_id):
 
 
 def window(s, tokens, model="local-gemma-abl"):
-    """Окно модели из списка шлюза (`chat.model_window`): запись модели в `s.gw.models` с `context_length = tokens`
+    """Окно модели из списка шлюза (`chat_context.model_window`): запись модели в `s.gw.models` с `context_length = tokens`
     и сброс запомненных списков `chat.LIMITS`."""
     entry = next((m for m in s.gw.models if m["id"] == model), None)
     if entry is None:
@@ -295,7 +299,7 @@ def test_context_is_summarized_before_request_and_original_history_is_kept(studi
 def test_server_answer_is_capped_by_size(studio, monkeypatch):
     """Ответ через сервер — не больше ANSWER_MAX знаков (как PUT ответа браузера): дальше модель не
     читается, прочитанное — ошибкой с пометкой (аудит)."""
-    monkeypatch.setattr(chat, "ANSWER_MAX", 25)
+    monkeypatch.setattr(chat_limits, "ANSWER_MAX", 25)
     add_gateway(studio); cid = new_chat(studio)
     studio.gw.chat_reply = ["0123456789"] * 50
     events = sse(turn(studio, cid))
@@ -312,10 +316,10 @@ def test_browser_cuts_a_direct_answer_like_the_server():
     import re
     js = (Path(chat.__file__).parent / "static" / "js" / "chat-stream.js").read_text(encoding="utf-8")
     consts = {name: value for name, value in re.findall(r"^const (CUT_\w+|ANSWER_MAX) = (.+?);", js, re.M)}
-    assert int(consts["ANSWER_MAX"]) == chat.ANSWER_MAX
+    assert int(consts["ANSWER_MAX"]) == chat_limits.ANSWER_MAX
     for name in ("CUT_SIZE", "CUT_LENGTH"):
         assert json.loads(consts[name].replace("'", '"')) == getattr(chat, name)
-    longest = chat.ANSWER_MAX + max(len(chat.CUT_SIZE), len(chat.CUT_LENGTH))
+    longest = chat_limits.ANSWER_MAX + max(len(chat.CUT_SIZE), len(chat.CUT_LENGTH))
     chat.AnswerIn(content="x" * longest, status="error")
 
 
@@ -891,13 +895,13 @@ def _during_photo_read(studio, monkeypatch, action):
     """Ход с фото, а пока он читает фото в потоке (поток ответа ещё не запущен) — action(cid)."""
     add_gateway(studio); cid = new_chat(studio)
     pic = attach(studio, "photo.jpg", png(), "image/jpeg")
-    real, answers = chat._read_photos, []
+    real, answers = chat_core._read_photos, []
 
     def racing(paths):                               # поток чтения фото: цикл свободен
         answers.append(action(cid).status_code)
         return real(paths)
 
-    monkeypatch.setattr(chat, "_read_photos", racing)
+    monkeypatch.setattr(chat_core, "_read_photos", racing)
     return cid, turn(studio, cid, "Что на фото?", attachment_ids=[pic["id"]]), answers
 
 
@@ -1209,7 +1213,7 @@ def test_one_failing_answer_does_not_stop_the_others_on_shutdown(studio, monkeyp
     add_gateway(studio)
     first, second = new_chat(studio), new_chat(studio)
     studio.gw.chat_hold = True
-    real = chat._finish
+    real = chat_records._finish
 
     def broken(message_id, chat_id, *args, **kwargs):
         if chat_id == first:
@@ -1220,7 +1224,7 @@ def test_one_failing_answer_does_not_stop_the_others_on_shutdown(studio, monkeyp
             with studio.c.stream("POST", f"/api/chats/{cid}/turns", json={"text": "Привет"}) as r:
                 events = events_of(r.iter_lines())
                 assert next(d for e, d in events if e == "delta") == {"text": "Здрав"}
-        monkeypatch.setattr(chat, "_finish", broken)
+        monkeypatch.setattr(chat_records, "_finish", broken)
         studio.c.portal.call(chat.stop_all)
     finally:
         studio.gw.chat_hold = False
@@ -1486,7 +1490,7 @@ def test_turn_revalidates_while_waiting_for_model_window(studio, monkeypatch, ch
             state.DB.execute("UPDATE chats SET model='different' WHERE id=?", (cid,))
         return None
 
-    monkeypatch.setattr(chat, "model_window", switch)
+    monkeypatch.setattr(chat_context, "model_window", switch)
     response = turn(studio, cid)
     assert response.status_code == (401 if change == "logout" else 409)
     assert not state.DB.execute("SELECT id FROM messages WHERE chat_id=?", (cid,)).fetchall()

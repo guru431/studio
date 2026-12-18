@@ -532,6 +532,36 @@ def test_code_save_on_a_closed_computer_keeps_the_edit_through_the_pin(browser, 
     assert not known_refusals(problems(r), 409, 423), problems(r)
 
 
+def test_project_markdown_resolves_headings_and_loads_only_local_images(browser, live):
+    result = browser.drive(live.url + "/", [*signin(), ("wait", READY), ("eval", "render", r"""(async () => {
+      const {renderProjectMarkdown} = await import('/static/js/code-markdown.js');
+      const host = document.createElement('section');
+      document.body.append(host);
+      const controller = new AbortController();
+      const loaded = [], revoked = [];
+      const revoke = URL.revokeObjectURL.bind(URL);
+      URL.revokeObjectURL = url => { revoked.push(url); revoke(url); };
+      try {
+        const source = '# Intro\n\n# Intro\n\n[Outside](../../elsewhere.txt)\n\n'
+          + '![Local](logo.svg)\n\n![External](https://img.example.net/logo.svg)';
+        const svg = new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'], {type:'image/svg+xml'});
+        await renderProjectMarkdown(host, source, {source:'docs/readme.md', signal:controller.signal,
+          valid:() => !controller.signal.aborted, open:() => {}, image:async path => { loaded.push(path); return svg; }});
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        const blob = host.querySelector('img')?.src;
+        const data = {headings:[...host.querySelectorAll('h1')].map(h=>h.dataset.heading),
+          outside:host.querySelector('a')?.hasAttribute('href'), external:host.querySelector('.code-md-external-image')?.href,
+          images:host.querySelectorAll('img').length, loaded};
+        controller.abort();
+        return {...data, released:!!blob && revoked.includes(blob)};
+      } finally { controller.abort(); URL.revokeObjectURL = revoke; host.remove(); }
+    })()""")])
+    assert not result.get("failed"), result
+    assert result["values"]["render"] == {"headings": ["intro", "intro-1"], "outside": False,
+        "external": "https://img.example.net/logo.svg", "images": 1, "loaded": ["docs/logo.svg"], "released": True}
+    assert not problems(result), problems(result)
+
+
 def test_code_markdown_and_pdf_view(browser, live):
     """README.md: сначала «Разметка» с h1, затем «Исходный»; a.pdf — страница картинкой, «›» — «Страница 2 из 2»,
     прежний blob URL освобождён (и при уходе со страницы файла); двоичный и больше 2 МиБ — слова. Широкий экран:

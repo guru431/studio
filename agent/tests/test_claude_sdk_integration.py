@@ -58,7 +58,7 @@ async def check():
     finally:
         await transport.close()
     assert not transport.is_ready()
-    assert sessions._get_worktree_paths(str(Path(sys.argv[1]).parent)) == [str(Path(sys.argv[1]).parent)]
+    assert sessions._get_worktree_paths(str(Path(sys.argv[1]).parent)) == []
 
 report = {}
 try:
@@ -92,4 +92,4 @@ def test_sdk_transport_and_session_git_have_no_console_when_started_from_pythonw
     assert result.returncode == 0
     assert report.is_file(), "pythonw не создал отчёт"
     assert json.loads(report.read_text("utf-8")) == {"ok": True}
-    assert consoles.read_text("utf-8").splitlines() == ["version:0", "turn:0", "git:0"]
+    assert consoles.read_text("utf-8").splitlines() == ["version:0", "turn:0"]

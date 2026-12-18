@@ -11,7 +11,7 @@ SHUTDOWN = ("images.stop", "transcripts.stop", "translate.stop", "ocr.stop", "sp
 STOP_USER = ("images.forget_user", "mcp_sections.stop_user", "chat.stop_user",
              "videos.cancel_user", "transcripts.stop_user", "translate.stop_user", "ocr.stop_user", "speeches.stop_user",
              "knowledge.stop_user")
-LOOPS = {"admin", "chat_pending", "main", "trash", "videos", "cleaner", "ldap_auth", "media_workbench"}
+LOOPS = {"admin", "chat_uploads", "chat_pending", "main", "trash", "videos", "cleaner", "ldap_auth", "media_workbench"}
 REQUESTS = {"account_profile", "audio", "chat_exports", "chat_preview", "chat_stream", "chat_mcp_turn", "async_file",
             "code_usage", "code_visualizations",
             "pdf_tools", "speech", "yandex_disk"}
@@ -20,11 +20,12 @@ WORKERS = {"audio_worker", "office_preview", "media_broker", "media_worker"}
 
 CACHE_NAMES = {
     "card": "TYPICAL",
-    "chat": "COMPACTING LIMITS NO_TOOLS NO_USAGE STREAMS ANSWERED",
+    "chat_limits": "COMPACTING LIMITS NO_TOOLS NO_USAGE STREAMS ANSWERED",
     "chat_exports": "RUNNING ARCHIVES",
     "chat_pending": "SENT",
     "chat_preview": "VIEWS",
-    "claude_code": "NEW_CHATS RECEIPTS PDFS",
+    "code_chats": "NEW_CHATS",
+    "code_transport": "RECEIPTS PDFS",
     "cleaner_client": "TICKETS LOCKS",
     "cleaner_route": "_WARNED LOCKS",
     "code_visualizations": "VIEWS",

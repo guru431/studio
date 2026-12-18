@@ -306,6 +306,25 @@ async def test_result_chunks_are_ordered_exclusive_and_bound_to_the_project(agen
     assert (root / "demo/movie.mp4").read_bytes() == b"abcd"
 
 
+@pytest.mark.parametrize("interrupt", ["close", "restart"])
+async def test_interrupted_upload_drops_sibling_staging_and_keeps_project_unmodified(agent, root, interrupt):
+    project = root / "demo"
+    project.mkdir(exist_ok=True)
+    await opened(agent)
+    frame = req("file_upload", project=projects.pid("demo"), path="example.bin", data=_b64(b"ab"),
+                transfer="a" * 32, offset=0, total=4, replace=False)
+    assert (await agent.handle(frame))[0]["data"] == {"complete": False}
+    [(incoming, _)] = agent._incoming.values()
+    assert incoming.folder.parent == project.parent and incoming.folder.is_dir()
+    if interrupt == "close":
+        agent.close_session(frame["session"])
+    else:
+        agent.new_link(reconnect=False)
+    assert not incoming.folder.exists() and not agent._incoming and not list(project.iterdir())
+    await opened(agent)
+    assert (await agent.handle(frame | {"offset": 2}))[0]["code"] == "invalid"
+
+
 async def test_upload_and_search_through_agent(agent, root):
     (root / "demo/src").mkdir(parents=True, exist_ok=True)
     (root / "demo/src/main.py").write_text("print('hello')\n# Привет, мир\n", encoding="utf-8")

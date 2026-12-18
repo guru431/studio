@@ -5,6 +5,7 @@ import auth
 import bridge
 import chat_shares
 import claude_code
+import code_files
 import mirror_groups
 import security
 import state
@@ -143,24 +144,43 @@ def test_push_of_a_member_turn_goes_to_the_member_while_access_lasts(studio, mon
     machine.script = [DONE]
     assert studio.c.post(url(aid, "projects", ALPHA, "chats", chat, "turn"), json={"text": "x"}).status_code == 200
     assert pushed == [member] and not bridge.INITIATORS
-    bridge.initiated(aid, chat, member)                                 # карточка хода участника
+    bridge.initiated(aid, chat, member, ALPHA)                                 # карточка хода участника
     emit(studio, link, ALPHA, chat, ASK)
     assert pushed == [member, member] and bridge.INITIATORS
-    bridge.initiated(aid, chat, None)
+    bridge.initiated(aid, chat, None, ALPHA)
     signin(studio, "owner")
     studio.c.post(url(aid, "open"), json={"pin": "2468"})
     machine.script = [DONE]
     assert studio.c.post(url(aid, "projects", ALPHA, "chats", chat, "turn"), json={"text": "x"}).status_code == 200
     assert pushed[2:] == [owner]
-    bridge.initiated(aid, chat, member)                                 # ход участника идёт, канал оборвался
+    bridge.initiated(aid, chat, member, ALPHA)                                 # ход участника идёт, канал оборвался
     link.hello["completions"] = True
     studio.c.portal.call(bridge.deliver, link, {"t": "completions", "items": [
         {"project": ALPHA, "chat": chat, "status": "done", "ago": 0}]})
     assert pushed[3:] == [member] and not bridge.INITIATORS
-    bridge.initiated(aid, chat, member)
+    bridge.initiated(aid, chat, member, ALPHA)
     assert studio.c.delete(base + f"/{member}").status_code == 204
     emit(studio, link, ALPHA, chat, ASK, DONE)
     assert pushed[4:] == [] and not bridge.INITIATORS
+
+
+def test_projects_with_the_same_chat_id_keep_independent_turns_and_watchers(studio):
+    from fake_bridge import emit
+    aid, _, link, member, _ = share(studio)
+    other = BETA
+    bridge.initiated(aid, A, member, ALPHA)
+    bridge.initiated(aid, A, None, other)
+    mine = bridge.watch(aid, A, "first", member, project=ALPHA)
+    theirs = bridge.watch(aid, A, "second", link.user_id, project=other)
+    try:
+        emit(studio, link, other, A, {"k": "text", "text": "sample"})
+        assert mine.empty() and theirs.get_nowait() == ("ev", {"k": "text", "text": "sample"})
+        emit(studio, link, other, A, {"k": "done", "status": "done"})
+        assert bridge.INITIATORS[(aid, ALPHA, A)].user_id == member
+        assert (aid, other, A) not in bridge.INITIATORS
+    finally:
+        bridge.unwatch(aid, A, mine)
+        bridge.unwatch(aid, A, theirs)
 
 
 def test_push_skips_only_when_the_addressee_watches_not_another_user(studio, monkeypatch):
@@ -181,7 +201,7 @@ def test_push_skips_only_when_the_addressee_watches_not_another_user(studio, mon
     assert studio.c.post(url(aid, "projects", ALPHA, "chats", chat, "turn"), json={"text": "x"}).status_code == 200
     assert queues and queues[-1].user_id == member
     pushed.clear()
-    bridge.initiated(aid, chat, None)                                   # идёт ход владельца
+    bridge.initiated(aid, chat, None, ALPHA)                                   # идёт ход владельца
     theirs = bridge.watch(aid, chat, "member-tab", member)
     emit(studio, link, ALPHA, chat, ASK)
     assert pushed == [owner]
@@ -314,7 +334,7 @@ def test_refused_turn_neither_drops_nor_installs_the_owner_turn_request(studio):
     assert studio.c.post(base, json={"login": "viewer", "role": "viewer"}).status_code == 201
     turn = url(aid, "projects", ALPHA, "chats", A, "turn")
     owner_request = object()
-    bridge.TURN_REQUESTS[(aid, A)] = owner_request                      # идёт ход владельца
+    bridge.TURN_REQUESTS[(aid, ALPHA, A)] = owner_request                      # идёт ход владельца
     machine.running[A] = {"turn": "t-0", "project": ALPHA, "text": "", "steps": [], "asks": {}, "followups": []}
     signin(studio, "viewer")
     response = studio.c.post(turn, json={"text": "x"})
@@ -322,14 +342,14 @@ def test_refused_turn_neither_drops_nor_installs_the_owner_turn_request(studio):
     signin(studio, "friend")
     response = studio.c.post(turn, json={"text": "x"})
     assert response.status_code == 409 and response.json()["detail"]["code"] == "running", response.text
-    assert bridge.TURN_REQUESTS[(aid, A)] is owner_request
+    assert bridge.TURN_REQUESTS[(aid, ALPHA, A)] is owner_request
     bridge.owner_turn(aid, A, ALPHA, None)                              # идёт ход соавтора
-    marker = bridge.TURN_REQUESTS[(aid, A)]
+    marker = bridge.TURN_REQUESTS[(aid, ALPHA, A)]
     signin(studio, "owner")
     assert studio.c.post(url(aid, "open"), json={"pin": "2468"}).status_code == 204
     response = studio.c.post(turn, json={"text": "x"})                 # страница владельца устарела
     assert response.status_code == 409 and response.json()["detail"]["code"] == "running", response.text
-    assert bridge.TURN_REQUESTS[(aid, A)] is marker
+    assert bridge.TURN_REQUESTS[(aid, ALPHA, A)] is marker
 
 
 def test_turn_accepted_before_the_session_closed_is_not_rolled_back(studio, monkeypatch):
@@ -355,7 +375,7 @@ def test_turn_accepted_before_the_session_closed_is_not_rolled_back(studio, monk
     turn, body = url(aid, "projects", ALPHA, "chats", chat, "turn"), {"text": "x", "request_id": "r" * 16}
     response = studio.c.post(turn, json=body)
     assert response.status_code == 409 and response.json()["detail"]["code"] == "closed"
-    assert isinstance(bridge.TURN_REQUESTS[(aid, chat)], bridge._MemberTurn)
+    assert isinstance(bridge.TURN_REQUESTS[(aid, ALPHA, chat)], bridge._MemberTurn)
     emit(studio, link, ALPHA, chat, ASK)
     assert pushed == [member]                                           # не владельцу: ход участника идёт
     machine._op_turn = original
@@ -370,17 +390,17 @@ def test_turn_request_back_restores_only_while_the_record_is_its_own(monkeypatch
     old, owner, other = object(), object(), object()
     for first, second, accepted in ((owner, None, "second"), (None, None, "second"), (None, owner, "second"),
                                     (owner, other, "first"), (owner, None, "first")):
-        monkeypatch.setattr(bridge, "TURN_REQUESTS", {(1, A): old})
+        monkeypatch.setattr(bridge, "TURN_REQUESTS", {(1, ALPHA, A): old})
         back_first, _ = bridge.owner_turn(1, A, ALPHA, first)
-        record_first = bridge.TURN_REQUESTS[(1, A)]
+        record_first = bridge.TURN_REQUESTS[(1, ALPHA, A)]
         back_second, _ = bridge.owner_turn(1, A, ALPHA, second)
-        record_second = bridge.TURN_REQUESTS[(1, A)]
+        record_second = bridge.TURN_REQUESTS[(1, ALPHA, A)]
         (back_first if accepted == "second" else back_second)()        # отказ одного из двух
-        assert bridge.TURN_REQUESTS[(1, A)] is (record_second if accepted == "second" else record_first)
-    monkeypatch.setattr(bridge, "TURN_REQUESTS", {(1, A): old})
+        assert bridge.TURN_REQUESTS[(1, ALPHA, A)] is (record_second if accepted == "second" else record_first)
+    monkeypatch.setattr(bridge, "TURN_REQUESTS", {(1, ALPHA, A): old})
     back, _ = bridge.owner_turn(1, A, ALPHA, None)
     back()                                                            # единственный ход отказан
-    assert bridge.TURN_REQUESTS == {(1, A): old}
+    assert bridge.TURN_REQUESTS == {(1, ALPHA, A): old}
     monkeypatch.setattr(bridge, "TURN_REQUESTS", {})
     back, _ = bridge.owner_turn(1, A, ALPHA, owner)
     back()
@@ -391,25 +411,25 @@ def test_push_addressee_back_restores_only_while_the_record_is_its_own(monkeypat
     """E2: два хода одного чата ждут ответа моста, один принят, другой отказан: возврат отказанного прежнего
     адресата push не ставит поверх адресата принятого — ни участника на ход владельца, ни владельца на ход участника."""
     def addressee():
-        started = bridge.INITIATORS.get((1, A))
+        started = bridge.INITIATORS.get((1, ALPHA, A))
         return "none" if started is None else started.user_id
 
     for first, second, accepted in ((None, 7, "second"), (7, None, "second"), (7, 8, "second"),
                                     (None, 7, "first"), (7, None, "first"), (None, None, "second")):
         monkeypatch.setattr(bridge, "INITIATORS", {})
-        bridge.initiated(1, A, 9)                                       # идёт ход участника 9
-        back_first = bridge.initiated(1, A, first)
-        mark_first = bridge.INITIATORS[(1, A)]
-        back_second = bridge.initiated(1, A, second)
-        mark_second = bridge.INITIATORS[(1, A)]
+        bridge.initiated(1, A, 9, ALPHA)                                       # идёт ход участника 9
+        back_first = bridge.initiated(1, A, first, ALPHA)
+        mark_first = bridge.INITIATORS[(1, ALPHA, A)]
+        back_second = bridge.initiated(1, A, second, ALPHA)
+        mark_second = bridge.INITIATORS[(1, ALPHA, A)]
         (back_first if accepted == "second" else back_second)()        # отказ одного из двух
-        assert bridge.INITIATORS[(1, A)] is (mark_second if accepted == "second" else mark_first)
+        assert bridge.INITIATORS[(1, ALPHA, A)] is (mark_second if accepted == "second" else mark_first)
     monkeypatch.setattr(bridge, "INITIATORS", {})
-    bridge.initiated(1, A, 9)
-    bridge.initiated(1, A, None)()                                      # единственный ход отказан
+    bridge.initiated(1, A, 9, ALPHA)
+    bridge.initiated(1, A, None, ALPHA)()                                      # единственный ход отказан
     assert addressee() == 9
     monkeypatch.setattr(bridge, "INITIATORS", {})
-    bridge.initiated(1, A, 7)()
+    bridge.initiated(1, A, 7, ALPHA)()
     assert addressee() == "none"
 
 
@@ -725,12 +745,12 @@ def test_member_leaves_shared_projects_of_a_foreign_computer_without_the_bridge(
 def test_image_decode_rechecks_membership_before_sending_bytes(studio, monkeypatch):
     aid, machine, _, member, _ = share(studio)
     machine.projects["alpha"]["files"]["a.png"] = PNG_REAL
-    original = claude_code._image_bytes
+    original = code_files._image_bytes
     def decode(data):
         result = original(data)
         state.DB.execute("DELETE FROM project_members WHERE user_id = ?", (member,))
         return result
-    monkeypatch.setattr(claude_code, "_image_bytes", decode)
+    monkeypatch.setattr(code_files, "_image_bytes", decode)
     signin(studio, "friend")
     response = studio.c.post(url(aid, "projects", ALPHA, "image"), json={"path": "a.png"})
     assert response.status_code == 404 and response.content != PNG_REAL

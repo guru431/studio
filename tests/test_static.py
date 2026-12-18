@@ -213,7 +213,7 @@ def test_service_worker_shows_a_push_and_opens_it_like_a_job():
     assert "push здесь нет" not in sw
     # тот же tag (чат) — снова звук; без tag renotify бросил бы TypeError — только условно
     assert "...(tag ? { renotify: true } : {})" in sw and sw.count("renotify: true") == 1
-    settings = (STATIC / "js" / "settings.js").read_text(encoding="utf-8")
+    settings = (STATIC / "js" / "settings-notifications.js").read_text(encoding="utf-8")
     sync = (STATIC / "js" / "push-sync.js").read_text(encoding="utf-8")
     # в localStorage — только флаг устройства по учётке ('1'), ни ключей, ни адреса подписки
     assert "localStorage.setItem" not in settings and "import { pushFlag } from './push-sync.js';" in settings
@@ -239,7 +239,7 @@ def test_service_worker_resubscribes_when_the_browser_changes_the_push_subscript
     sync = (STATIC / "js" / "push-sync.js").read_text(encoding="utf-8")
     assert "data.push === 'resync'" in sync and "api('POST', '/api/me/push', { ...sub.toJSON(), lang: language() })" in sync
     assert "setupPushSync()" in (STATIC / "js" / "app.js").read_text(encoding="utf-8")
-    settings = (STATIC / "js" / "settings.js").read_text(encoding="utf-8")
+    settings = (STATIC / "js" / "settings-notifications.js").read_text(encoding="utf-8")
     assert "r.pushManager.getSubscription()" in settings and "PUSH_READY_SEC = 10" in settings
 
 

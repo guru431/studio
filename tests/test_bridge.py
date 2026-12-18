@@ -555,7 +555,7 @@ def test_pending_asks_after_an_outage_push_without_marking_unread(studio, monkey
     machine.completions = True
     link = connect(studio, aid, machine)
     assert link.sent[0]["pending_asks"] is True
-    bridge.initiated(aid, other, None)
+    bridge.initiated(aid, other, None, pid("studio"))
     q = studio.c.portal.call(bridge.watch, aid, other, None, link.user_id)
     items = [{"project": pid("studio"), "chat": CHAT, "status": "permission", "project_name": "studio", "ago": 3},
              {"project": pid("studio"), "chat": other, "status": "question", "ago": 1}]
@@ -584,16 +584,16 @@ def test_known_open_asks_after_a_restart_do_not_push_again(studio, monkeypatch):
         studio.c.portal.call(bridge.deliver, link, {"t": "completions", "items": bad})
     studio.c.portal.call(bridge.deliver, link, {"t": "completions", "items": [known]})
     assert pushed == []
-    card = bridge.CARDS[(aid, CHAT)]                    # знакомая карточка ждёт напоминаний и после перезапуска
+    card = bridge.CARDS[(aid, pid("studio"), CHAT)]                    # знакомая карточка ждёт напоминаний и после перезапуска
     assert card["request_id"] == "toolu_1" and card["sent"] == {}
     card["sent"]["d"] = (1, 0.0)
     studio.c.portal.call(bridge.deliver, link, {"t": "completions", "items": [known]})
-    assert bridge.CARDS[(aid, CHAT)] is card            # новый канал: счёт напоминаний не сбрасывается
+    assert bridge.CARDS[(aid, pid("studio"), CHAT)] is card            # новый канал: счёт напоминаний не сбрасывается
     studio.c.portal.call(bridge.deliver, link, {"t": "completions", "items": [{**known, "known": False}]})
     assert len(pushed) == 1
     studio.c.portal.call(bridge.deliver, link, {"t": "ev", "project": pid("studio"), "chat": CHAT,
                                                 "e": {"k": "asked", "request_id": "toolu_1"}})
-    assert (aid, CHAT) not in bridge.CARDS
+    assert (aid, pid("studio"), CHAT) not in bridge.CARDS
 
 
 def test_stop_and_drop_user_close_links(studio):

@@ -1,4 +1,9 @@
 """Выполнение хода и события SSE."""
+import chat_context
+import chat_core
+import chat_limits
+import chat_records
+import chat_summary_plan
 from chat_sampling import reported as reported_parameters
 from connections import Connection
 from dataclasses import dataclass
@@ -81,7 +86,7 @@ class StreamTask:
     mcp_explicit: list[int] = field(default_factory=list)   # его явно включённые
     mcp_rules: str = field(default="", repr=False)          # кусок 5 (chat_system.mcp_block) — во всех кругах
     limit: int | None = None     # предел контекста модели (chat.model_window); None — без обрезки результатов
-    ratio: float = field(default_factory=lambda: core.DEFAULT_RATIO)     # знаков на токен пары (chat.ratio) — снимок на начало хода
+    ratio: float = field(default_factory=lambda: chat_limits.DEFAULT_RATIO)     # знаков на токен пары (chat.ratio) — снимок на начало хода
     spec_size: int = 0               # токенов описаний инструментов идущего круга (spec_tokens)
     forced: bool = False             # шлюз уже отказал по длине: сжато принудительно, второй отказ — слова
     steps: list[dict] = field(default_factory=list)
@@ -127,7 +132,7 @@ class StreamTask:
     index: int = 0               # номер идущего вызова в круге (CALLS_PER_ROUND)
     #: вызов, которому «Запустить» дано этой паузой, — сам объект первого вызова продолжения (`is`, не id: id даёт
     #: шлюз или модель, и вызов следующего круга с тем же id подтверждения не получает)
-    confirmed: "core.ToolCall | None" = field(default=None, repr=False)
+    confirmed: "chat_context.ToolCall | None" = field(default=None, repr=False)
     confirmed_contract: str | None = field(default=None, repr=False)
     #: вызовы продолжения, чьих инструментов больше нет: [(объект вызова, (сервер, инструмент))] — тоже по `is`
     gone: list = field(default_factory=list, repr=False)
@@ -190,20 +195,21 @@ class StreamTask:
         """503 шлюза: событие `wait {seconds}` и пауза RETRY_SEC; итог — слова ошибки (ждём дольше WAIT_MAX_SEC)
         или None — повторить запрос. Срок не идёт, пока карту держит своё распознавание пользователя
         (`ocr.holding`: его скан, снимок перевода) — её освободит его конец; срок ответа пауза не съедает."""
+        import ocr
         now = clock.NOW()
         shown, counted = self.card_wait or (now, now)
         if ocr.holding(self.user_id):
             counted = now
-        if now - counted >= core.WAIT_MAX_SEC:
-            core.log.info("чат %s: ответ %s — карта занята дольше срока", self.chat_id[:8], self.message_id[:8])
+        if now - counted >= chat_limits.WAIT_MAX_SEC:
+            chat_limits.log.info("чат %s: ответ %s — карта занята дольше срока", self.chat_id[:8], self.message_id[:8])
             self.card_wait = None
-            return core.CARD_BUSY.format(core.WAIT_MAX_SEC // 60)
+            return chat_limits.CARD_BUSY.format(chat_limits.WAIT_MAX_SEC // 60)
         if self.card_wait is None:
-            core.log.info("чат %s: ответ %s — жду карту", self.chat_id[:8], self.message_id[:8])
+            chat_limits.log.info("чат %s: ответ %s — жду карту", self.chat_id[:8], self.message_id[:8])
         self.card_wait = (shown, counted)
         self.fresh = True
         self.put("wait", {"seconds": round(now - shown), "card": card.info("chat", self.message_id)})
-        await clock.SLEEP(core.RETRY_SEC)
+        await clock.SLEEP(chat_limits.RETRY_SEC)
         self.deadline += clock.NOW() - now
         self.part_deadline += clock.NOW() - now      # и срок идущей части
         return None
@@ -213,7 +219,7 @@ class StreamTask:
         после генерации), как перед переводом и озвучкой, — но только когда карта занята, а не перед каждым
         ходом: тёплый Lustify без нужды не выгружается. Итог не важен: идущую генерацию release не оборвёт (409),
         её дождётся `_wait_card`."""
-        core.log.info("чат %s: ответ %s — освобождаю модели картинок", self.chat_id[:8], self.message_id[:8])
+        chat_limits.log.info("чат %s: ответ %s — освобождаю модели картинок", self.chat_id[:8], self.message_id[:8])
         await images.free_models(self.conn)
 
     def put(self, kind: str, data) -> None:
@@ -223,14 +229,14 @@ class StreamTask:
     async def _pings(self) -> None:
         while True:
             self.fresh = False
-            await clock.SLEEP(core.PING_SEC)
+            await clock.SLEEP(chat_limits.PING_SEC)
             if not self.fresh:
                 self.put("ping", None)
 
     def _save(self) -> None:
         """Идущий ответ — в базу не чаще SAVE_SEC: текст, рассуждение и его секунды."""
         now = clock.NOW()
-        if now - self.saved >= core.SAVE_SEC:
+        if now - self.saved >= chat_limits.SAVE_SEC:
             self.saved = now
             state.DB.execute("UPDATE messages SET content = ?, reasoning = ?, reasoning_sec = ?"
                              " WHERE id = ? AND status = 'streaming'", (self.content, *self.thought_out(), self.message_id))
@@ -255,7 +261,7 @@ class StreamTask:
             self.think_from = None
 
     def _over(self, words: str) -> str:
-        core.log.info("чат %s: ответ %s — рассуждение сверх предела", self.chat_id[:8], self.message_id[:8])
+        chat_limits.log.info("чат %s: ответ %s — рассуждение сверх предела", self.chat_id[:8], self.message_id[:8])
         return words
 
     def _think(self, piece: str) -> "str | None":
@@ -267,9 +273,9 @@ class StreamTask:
         now = clock.NOW()
         if self.thinking is False:
             self.stray += len(piece)
-            if self.stray > core.STRAY_MAX:
-                return self._over(core.LOOPED)
-            if now - self.thought >= core.THINK_EVERY_SEC:
+            if self.stray > chat_limits.STRAY_MAX:
+                return self._over(chat_limits.LOOPED)
+            if now - self.thought >= chat_limits.THINK_EVERY_SEC:
                 self.thought, self.fresh = now, True
                 self.put("think", None)
             return None
@@ -279,18 +285,18 @@ class StreamTask:
                 piece = "\n\n" + piece
         if self.reasoning_cut:
             return None
-        shown = piece[:core.REASONING_MAX - len(self.reasoning)]
+        shown = piece[:chat_limits.REASONING_MAX - len(self.reasoning)]
         over = len(shown) < len(piece)
         if over and (self.conn is None or not sections.is_local(self.conn, self.model)):
             self.reasoning_cut = True
-            shown += core.REASONING_CUT
-            core.log.info("чат %s: ответ %s — рассуждение обрезано", self.chat_id[:8], self.message_id[:8])
+            shown += chat_limits.REASONING_CUT
+            chat_limits.log.info("чат %s: ответ %s — рассуждение обрезано", self.chat_id[:8], self.message_id[:8])
         if shown:
             self.reasoning += shown
             self.fresh = True
             self.put("think", shown)
         if over and not self.reasoning_cut:
-            return self._over(core.THINK_LONG)
+            return self._over(chat_limits.THINK_LONG)
         self._save()
         return None
 
@@ -304,10 +310,10 @@ class StreamTask:
         notes = []
         if offer:
             names = ", ".join(spec["function"]["name"] for spec in web.specs(self.tools))
-            notes = [core.WEB_NOTE.format(tools=names)] if self.tools else []
+            notes = [chat_limits.WEB_NOTE.format(tools=names)] if self.tools else []
             if self.mcp and self.mcp.specs:
                 if not self.tools:
-                    notes.append(core.WEB_UNAVAILABLE_NOTE)
+                    notes.append(chat_limits.WEB_UNAVAILABLE_NOTE)
                 notes.append(chat_system.MCP_NOTE)
         if self.mcp_rules:
             notes.append(self.mcp_rules)
@@ -320,33 +326,33 @@ class StreamTask:
         мало, обрезать новый результат с CUT_CONTEXT; при остатке меньше 500 знаков — ошибка NO_ROOM."""
         if self.limit is None or "error" in step:
             return step
-        budget = self.limit - core.RESERVE_TOKENS
+        budget = self.limit - chat_limits.RESERVE_TOKENS
         cost = math.ceil(len(step["text"]) / self.ratio)
         used = self._compact_tool_results(budget - cost, offer=True)
         if used + cost <= budget:
             return step
-        room = int((budget - used) * self.ratio) - len(core.CUT_CONTEXT)
+        room = int((budget - used) * self.ratio) - len(chat_limits.CUT_CONTEXT)
         if room < 500:
-            return {**{k: v for k, v in step.items() if k != "text"}, "error": core.NO_ROOM}
-        return {**step, "text": step["text"][:room] + core.CUT_CONTEXT}
+            return {**{k: v for k, v in step.items() if k != "text"}, "error": chat_limits.NO_ROOM}
+        return {**step, "text": step["text"][:room] + chat_limits.CUT_CONTEXT}
 
     def _compact_tool_results(self, budget: int, *, offer: bool) -> int:
         """Сократить только текст сообщений tool, от старых к новым. Сохранённые шаги и пары вызовов не меняются.
         У завершённых ходов результаты уже свёрнуты в обычные сообщения `compose`. Итог — токены запроса."""
-        used = core.estimate_tokens(self._request(offer), self.ratio) + self.spec_size
+        used = chat_core.estimate_tokens(self._request(offer), self.ratio) + self.spec_size
         for i, message in enumerate(self.messages):
             if used <= budget:
                 break
             if message["role"] != "tool":
                 continue
-            text = core._tool_excerpt(message["content"])
+            text = chat_core._tool_excerpt(message["content"])
             if text != message["content"]:
                 self.messages[i] = {**message, "content": text}
-                used = core.estimate_tokens(self._request(offer), self.ratio) + self.spec_size
+                used = chat_core.estimate_tokens(self._request(offer), self.ratio) + self.spec_size
         return used
 
     async def _round(self, payload: dict, offer: bool, builtin_only: bool = False, *,
-                     silent: bool = False, part: bool = False) -> "tuple[str | None, str | None, list[core.ToolCall], str]":
+                     silent: bool = False, part: bool = False) -> "tuple[str | None, str | None, list[chat_context.ToolCall], str]":
         """Один запрос к модели потоком: (слова ошибки или None, finish_reason, вызовы инструментов по
         `index`, текст круга). Текст идёт пользователю дельтами (`_delta`). Отказ 400 о tools, когда запрос
         впервые несёт tools (`offer`), — модель или шлюз их не умеют: NO_WEB_TOOLS (vLLM: «"auto" tool choice
@@ -364,23 +370,24 @@ class StreamTask:
         ответа не пишутся, но предел текста — ANSWER_MAX, а `usage` и время входят в ответ; срок части — `part_deadline`;
         рассуждение круга части сверх STRAY_MAX (кнопка выключена) или REASONING_MAX — ошибка части (chat_parts.LOOPED,
         chat_parts.THINK_LONG), ход идёт дальше."""
+        import chat_parts
         if self.mcp_model_sid is not None:
             return await self._mcp_round(payload, silent=silent, part=part)
         if protected_policy.dialog(self.user_id, self.chat_id) and not protected_policy.api_model_trusted(self.conn):
-            return core.PROTECTED_OUT, None, [], ""
+            return chat_limits.PROTECTED_OUT, None, [], ""
         ending, calls, text = None, {}, ""
         usage, started = {}, None
         thought_chars = 0                            # знаки рассуждения круга части (`part`)
         routed = self.conn.routed
         recipient = connections.chat_recipient(self.conn, self.model)
-        send_usage = core.NO_USAGE.get(self.conn.id) != recipient
+        send_usage = chat_limits.NO_USAGE.get(self.conn.id) != recipient
         sent = {**payload, "stream_options": {"include_usage": True}} if send_usage else payload
-        timeout = httpx.Timeout(core.STREAM_READ_SEC, connect=30)
+        timeout = httpx.Timeout(chat_limits.STREAM_READ_SEC, connect=30)
         try:
             if routed:
                 if self.cleaner_chat is None:
                     self.cleaner_chat = await cleaner_route.context(self.conn, "chat", self.chat_id)
-                core._mark_routed(self.conn, self.chat_id)    # подготовка завершена, далее отправка истории в Cleaner
+                chat_records._mark_routed(self.conn, self.chat_id)    # подготовка завершена, далее отправка истории в Cleaner
                 opened = cleaner_route.stream(self.conn, "/chat/completions", remote=self.cleaner_chat,
                                               hold=self._held(), json=sent, timeout=timeout)
             else:
@@ -395,31 +402,31 @@ class StreamTask:
                     if routed and own is None and not (silent or part):    # ошибка провайдера: запрос до него дошёл
                         self._cleaner_request(r)
                     if own is not None:                         # отказ самого Cleaner: провайдер запроса не получил
-                        core.log.info("чат %s: ответ %s — ход через Cleaner: код %d", self.chat_id[:8], self.message_id[:8],
+                        chat_limits.log.info("чат %s: ответ %s — ход через Cleaner: код %d", self.chat_id[:8], self.message_id[:8],
                                  r.status_code)
                         if r.status_code == 404 and own[0] == "chat":       # контекст удалили в Cleaner
                             cleaner_route.forget(self.conn, "chat", self.chat_id)
                             self.cleaner_chat = None
                         return cleaner_route.words(r), None, [], text
                     if r.status_code == 503 and self._card_gateway() and not upstream.deployment_failure(r):
-                        return None, core.BUSY, [], text
+                        return None, chat_limits.BUSY, [], text
                     lowered = r.text.lower()
-                    if send_usage and core._usage_refused(r):
-                        if self.conn.id not in core.NO_USAGE and len(core.NO_USAGE) >= core.CONTEXT_KEEP:
-                            del core.NO_USAGE[next(iter(core.NO_USAGE))]
-                        core.NO_USAGE[self.conn.id] = recipient     # до перезапуска службы — без параметра
-                        core.log.info("чат %s: ответ %s — подключение %d не приняло stream_options", self.chat_id[:8],
+                    if send_usage and chat_context._usage_refused(r):
+                        if self.conn.id not in chat_limits.NO_USAGE and len(chat_limits.NO_USAGE) >= chat_limits.CONTEXT_KEEP:
+                            del chat_limits.NO_USAGE[next(iter(chat_limits.NO_USAGE))]
+                        chat_limits.NO_USAGE[self.conn.id] = recipient     # до перезапуска службы — без параметра
+                        chat_limits.log.info("чат %s: ответ %s — подключение %d не приняло stream_options", self.chat_id[:8],
                                  self.message_id[:8], self.conn.id)
                         return await self._round(payload, offer, builtin_only, silent=silent, part=part)
-                    if r.status_code == 400 and core.CONTEXT_REFUSED.search(r.text):   # vLLM называет и max_tokens
-                        core.log.info("чат %s: ответ %s — шлюз отказал по длине контекста", self.chat_id[:8],
+                    if r.status_code == 400 and chat_limits.CONTEXT_REFUSED.search(r.text):   # vLLM называет и max_tokens
+                        chat_limits.log.info("чат %s: ответ %s — шлюз отказал по длине контекста", self.chat_id[:8],
                                  self.message_id[:8])
-                        return None, core.TOO_LONG, [], text
+                        return None, chat_limits.TOO_LONG, [], text
                     # отвергнут уровень рассуждения диалога — его словами, а не повтором без встроенных инструментов
                     effort = profiles.refusal(r.text, {k: v for k, v in self.params.items()
                                                        if k in profiles.EFFORT_PARAMS}) if r.status_code == 400 else None
                     if effort is not None:
-                        core.log.info("чат %s: ответ %s — подключение не приняло уровень рассуждения", self.chat_id[:8],
+                        chat_limits.log.info("чат %s: ответ %s — подключение не приняло уровень рассуждения", self.chat_id[:8],
                                  self.message_id[:8])
                         return effort, None, [], text
                     refused = profiles.refusal(r.text, self.sampling, sampling=self.sampling) if r.status_code == 400 else None
@@ -427,16 +434,16 @@ class StreamTask:
                         return refused, None, [], text
                     if offer and builtin_only and r.status_code == 400 and (
                             "tool" in lowered or any(marker in lowered for marker in profiles.REJECTED)):
-                        return None, core.TOOLS_REFUSED, [], text
+                        return None, chat_limits.TOOLS_REFUSED, [], text
                     no_tools = offer and r.status_code == 400 and re.search(
                         r"(?:tools?|tool[_ ]choice).{0,40}(?:not supported|unsupported|not enabled|requires)"
                         r"|(?:does not|doesn't|cannot) support (?:tools?|function calling)"
                         r"|(?:not supported|unsupported).{0,20}(?:tools?|tool[_ ]choice)", r.text.lower())
                     if no_tools:
-                        return core.NO_MCP if self.mcp and self.mcp.specs else core.NO_WEB_TOOLS, None, [], text
+                        return chat_limits.NO_MCP if self.mcp and self.mcp.specs else chat_limits.NO_WEB_TOOLS, None, [], text
                     refused = profiles.refusal(r.text, self.params) if r.status_code == 400 else None
                     if refused is not None:
-                        core.log.info("чат %s: ответ %s — подключение не приняло параметр профиля", self.chat_id[:8],
+                        chat_limits.log.info("чат %s: ответ %s — подключение не приняло параметр профиля", self.chat_id[:8],
                                  self.message_id[:8])
                     return refused or upstream.gateway_error(r, self.conn), None, [], text
                 self._card_free()
@@ -453,7 +460,7 @@ class StreamTask:
                         ending = ending or "stop"
                         break
                     try:
-                        chunk = json.loads(data, object_hook=core._sane_strings)
+                        chunk = json.loads(data, object_hook=chat_records._sane_strings)
                     except ValueError:
                         continue
                     if not isinstance(chunk, dict):
@@ -467,7 +474,7 @@ class StreamTask:
                     if not silent and "applied_parameters" in chunk:
                         self.applied_parameters.update(reported_parameters(chunk["applied_parameters"]))
                     if isinstance(chunk.get("usage"), dict):    # vLLM — отдельным куском, иные шлюзы — в каждом
-                        usage = {**usage, **core._usage_of(chunk["usage"])}
+                        usage = {**usage, **chat_context._usage_of(chunk["usage"])}
                         if not silent:
                             self._report_tokens(usage)
                     for choice in chunk.get("choices") or []:
@@ -485,15 +492,15 @@ class StreamTask:
                             return error, None, [], text
                         if part and isinstance(thought, str) and thought:   # рассуждение части не хранится и не идёт,
                             thought_chars += len(thought)                    # но петля держала бы карту — предел круга
-                            if thought_chars > (core.STRAY_MAX if self.thinking is False else core.REASONING_MAX):
+                            if thought_chars > (chat_limits.STRAY_MAX if self.thinking is False else chat_limits.REASONING_MAX):
                                 return (chat_parts.LOOPED if self.thinking is False else chat_parts.THINK_LONG,
                                         None, [], text)
                         piece = delta.get("content")
                         if isinstance(piece, str) and piece:
                             text += piece
                             if silent or part:
-                                if len(text) > (core.ANSWER_MAX if part else core.SUMMARY_TOKENS * 6):
-                                    return core.NO_ANSWER, None, [], ""
+                                if len(text) > (chat_limits.ANSWER_MAX if part else chat_limits.SUMMARY_TOKENS * 6):
+                                    return chat_limits.NO_ANSWER, None, [], ""
                             else:
                                 self._think_end()
                                 self._delta(piece)
@@ -502,8 +509,8 @@ class StreamTask:
                                 self._collect(calls, tc)
                         if isinstance(choice.get("finish_reason"), str) and choice["finish_reason"]:
                             ending = choice["finish_reason"]
-                    if len(self.content) > core.ANSWER_MAX:
-                        self.content = self.content[:core.ANSWER_MAX] + core.CUT_SIZE
+                    if len(self.content) > chat_limits.ANSWER_MAX:
+                        self.content = self.content[:chat_limits.ANSWER_MAX] + chat_limits.CUT_SIZE
                         return "ответ слишком длинный — обрезан", None, [], text
         except HTTPException as exc:                 # контекст Cleaner не получен (cleaner_route.context)
             return exc.detail["message"], None, [], text
@@ -513,8 +520,8 @@ class StreamTask:
             return upstream.refused_words(e, self.conn), None, [], text
         except httpx.TimeoutException:
             if routed:
-                return f"Cleaner не ответил за {core.STREAM_READ_SEC} с", None, [], text
-            return f"шлюз не ответил за {core.STREAM_READ_SEC} с", None, [], text
+                return f"Cleaner не ответил за {chat_limits.STREAM_READ_SEC} с", None, [], text
+            return f"шлюз не ответил за {chat_limits.STREAM_READ_SEC} с", None, [], text
         except httpx.HTTPError as e:
             if routed and isinstance(e, httpx.ConnectError):
                 return cleaner_route.DOWN, None, [], text
@@ -529,10 +536,10 @@ class StreamTask:
             if not silent:                               # расход ответа: сумма по кругам
                 for key, value in usage.items():
                     self.usage[key] = self.usage.get(key, 0) + value
-            if (chars := core.request_chars(sent)) is not None:
-                core.note_usage(self.conn, self.model, chars, usage)
+            if (chars := chat_context.request_chars(sent)) is not None:
+                chat_context.note_usage(self.conn, self.model, chars, usage)
         if ending == "abort":
-            return core.MODEL_ABORTED, None, [], text
+            return chat_limits.MODEL_ABORTED, None, [], text
         return None, ending, [calls[i] for i in sorted(calls)], text
 
     def _short_reasoning(self, payload):
@@ -547,74 +554,74 @@ class StreamTask:
 
     def _answer_limit_too_big(self) -> bool:
         limit = max(self.params.get("max_tokens", 0), self.params.get("max_completion_tokens", 0))
-        return self.limit is not None and limit >= self.limit - core.RESERVE_TOKENS
+        return self.limit is not None and limit >= self.limit - chat_limits.RESERVE_TOKENS
 
     async def _compact(self, specs, force: bool = False):
         """Сжать только завершённые старые ходы, оставив запрос и вызовы текущего хода целиком. `force` — шлюз
         отказал по длине (`TOO_LONG`): сжать всё до сообщения хода (`history_end`) без проверки «и так помещается»;
         сжимать нечего — TOO_LONG_WORDS."""
         if self.limit is None or self.history_end < 2:
-            return core.TOO_LONG_WORDS if force else None
+            return chat_limits.TOO_LONG_WORDS if force else None
         if self.compacted and not force:
             return None
         request = self._request(bool(specs))
         if self.mcp_model_sid is not None and len(request) > mcp_sections.chat_message_limit(self.mcp_model_tool):
             force = True
-        budget = self.limit - max(core.RESERVE_TOKENS, self.params.get("max_tokens", 0),
+        budget = self.limit - max(chat_limits.RESERVE_TOKENS, self.params.get("max_tokens", 0),
                                   self.params.get("max_completion_tokens", 0))
-        target = int(budget * core.SUMMARY_THRESHOLD)
-        overhead = core.estimate_tokens(request[:1], self.ratio) + core.spec_tokens(specs, self.ratio)
-        used = core.estimate_tokens(request[1:], self.ratio) + overhead
+        target = int(budget * chat_limits.SUMMARY_THRESHOLD)
+        overhead = chat_core.estimate_tokens(request[:1], self.ratio) + chat_context.spec_tokens(specs, self.ratio)
+        used = chat_core.estimate_tokens(request[1:], self.ratio) + overhead
         if used <= target and not force:
             return None
         ids = []
         if self.user_message_id is not None:
-            core.compose(self.chat_id, self.user_message_id, self.model, ids=ids)
+            chat_core.compose(self.chat_id, self.user_message_id, self.model, ids=ids)
         if len(ids) != self.history_end:       # история уже изменилась: границу в базе установить нельзя
-            return core.TOO_LONG_WORDS if force else None
+            return chat_limits.TOO_LONG_WORDS if force else None
         boundary = self.history_end if force else None     # принудительно — всё до сообщения хода
-        remaining = core.estimate_tokens(request[self.history_end:], self.ratio)
+        remaining = chat_core.estimate_tokens(request[self.history_end:], self.ratio)
         for i in range(self.history_end, 1, -1) if not force else ():
-            cost = remaining + overhead + core.SUMMARY_TOKENS
+            cost = remaining + overhead + chat_limits.SUMMARY_TOKENS
             if cost > target:
                 break
             if request[i]["role"] == "user":
-                skill = core._last_skill(self.chat_id, ids[i - 2][-1])
-                skill_cost = core.estimate_tokens([{"content": skill[1]}], self.ratio) if skill is not None else 0
+                skill = chat_core._last_skill(self.chat_id, ids[i - 2][-1])
+                skill_cost = chat_core.estimate_tokens([{"content": skill[1]}], self.ratio) if skill is not None else 0
                 if cost + skill_cost <= target:
                     boundary = i
-            remaining += core.estimate_tokens([request[i - 1]], self.ratio)
+            remaining += chat_core.estimate_tokens([request[i - 1]], self.ratio)
         if boundary is None:
             return None
         # A proactive cut is based on an estimate. A real length refusal can still leave many
         # completed turns. Fold that remainder once, in smaller batches, carrying the stored handoff.
-        rate = min(self.ratio, core.RATIO_RANGE[0]) if force and self.compacted else self.ratio
+        rate = min(self.ratio, chat_limits.RATIO_RANGE[0]) if force and self.compacted else self.ratio
         self.compacted = True
         # Сообщение запроса j ↔ ids[j - 1] (нулевое сообщение системное).
-        turns, seed, kept = core._for_summary(self.chat_id, self.user_message_id, request[1:boundary], ids[:boundary - 1])
-        plan = core._summary_plan(turns, self.limit, rate, mcp_tool=self.mcp_model_tool, seed=seed)
+        turns, seed, kept = chat_core._for_summary(self.chat_id, self.user_message_id, request[1:boundary], ids[:boundary - 1])
+        plan = chat_summary_plan._summary_plan(turns, self.limit, rate, mcp_tool=self.mcp_model_tool, seed=seed)
         summary, words = await self._summarize(*plan, seed) if plan is not None else (None, None)
         if summary is None:
             self._recovery(None)
             if force:
-                return words or core.TOO_LONG_WORDS
-            return (words or core._too_big(used, self.limit).detail["message"]) if used > budget else None
+                return words or chat_limits.TOO_LONG_WORDS
+            return (words or chat_context._too_big(used, self.limit).detail["message"]) if used > budget else None
         summary = self._retain_summary(summary, seed, turns)
         rest = self.messages[boundary:]
-        head = core._summary_head(summary, kept)
-        self.messages = [self.messages[0], {**rest[0], "content": core._prefix(head, rest[0]["content"])}, *rest[1:]]
+        head = chat_core._summary_head(summary, kept)
+        self.messages = [self.messages[0], {**rest[0], "content": chat_core._prefix(head, rest[0]["content"])}, *rest[1:]]
         self.history_end -= boundary - 1
         upto = ids[boundary - 2][-1]
         state.DB.execute("UPDATE chats SET summary = ?, summary_upto = ?, summary_at = ? WHERE id = ?",
                          (summary, upto, clock.NOW(), self.chat_id))
-        core.log.info("чат %s: ответ %s — пересказ сохранён до %s", self.chat_id[:8], self.message_id[:8], upto[:8])
+        chat_limits.log.info("чат %s: ответ %s — пересказ сохранён до %s", self.chat_id[:8], self.message_id[:8], upto[:8])
         self._recovery(None)
         return None
 
     def _retain_summary(self, summary, seed, turns):
         if self.protected or self.conn and self.conn.routed:
             return summary
-        limit = int(core.SUMMARY_TOKENS * self.ratio)
+        limit = int(chat_limits.SUMMARY_TOKENS * self.ratio)
         if self.mcp_model_tool:
             plain, part, count = mcp_sections.chat_text_layout(self.mcp_model_tool)
             if plain is not None and plain < limit and (not count or part is not None and part * count < limit):
@@ -628,7 +635,7 @@ class StreamTask:
             "WHERE m.chat_id=? AND a.user_id=? AND m.role='user' AND m.unchosen=0 AND m.status IN ('done','stopped') "
             "AND a.kind='document' AND a.source_transcript_id IS NULL AND a.cleaner_used=0 "
             "AND a.chars BETWEEN 1 AND 1024 AND length(a.text) BETWEEN 1 AND 1024", (self.chat_id, self.user_id))
-        documents = {core._document(f, None).rstrip("\n") for f in files}
+        documents = {chat_core._document(f, None).rstrip("\n") for f in files}
         first_user = state.DB.execute(
             "SELECT content, skill FROM messages WHERE chat_id=? AND role='user' AND unchosen=0 "
             "AND status IN ('done','stopped') ORDER BY created, rowid LIMIT 1", (self.chat_id,)
@@ -648,24 +655,24 @@ class StreamTask:
             chunk = transcript[offset:offset + batch]
             prompt = f"Summary so far:\n{summary}\n\nTranscript:\n{chunk}"
             params = {"max_completion_tokens" if self.conn is not None and capabilities.profile(self.conn) == "openai"
-                      else "max_tokens": core.SUMMARY_TOKENS}
+                      else "max_tokens": chat_limits.SUMMARY_TOKENS}
             if self.mcp_model_sid is not None and mcp_sections.chat_controls(self.mcp_model_tool)["thinking_ok"]:
                 params["thinking"] = False
-            for footer in (core.SUMMARY_END, core.SUMMARY_REPAIR):
+            for footer in (chat_limits.SUMMARY_END, chat_limits.SUMMARY_REPAIR):
                 payload = self._short_reasoning({**params, "model": model_options.api_id(self.conn, "chat", self.model),
-                    "stream": True, "messages": chat_system.wrap(core.SUMMARY_NOTE, [{"role": "user", "content": prompt + footer}])})
+                    "stream": True, "messages": chat_system.wrap(chat_limits.SUMMARY_NOTE, [{"role": "user", "content": prompt + footer}])})
                 error, ending, _, text = await self._round(payload, False, silent=True)
-                if ending is core.BUSY:
-                    return None, core.SUMMARY_BUSY
+                if ending is chat_limits.BUSY:
+                    return None, chat_limits.SUMMARY_BUSY
                 candidate = text.strip()
                 if error or ending not in ("stop", "length") or not candidate:
                     return None, error
                 # A long prior handoff can collapse to the transcript's final acknowledgement.
                 if len(candidate) >= len(summary) or not chunk.rstrip().endswith("\n\nassistant: " + candidate):
-                    summary = candidate[:int(core.SUMMARY_TOKENS * self.ratio)]
+                    summary = candidate[:int(chat_limits.SUMMARY_TOKENS * self.ratio)]
                     break
                 if retried_echo:
-                    return None, core.SUMMARY_FAILED
+                    return None, chat_limits.SUMMARY_FAILED
                 retried_echo = True
         return summary, None
 
@@ -676,9 +683,9 @@ class StreamTask:
             self.messages.append({"role": "assistant", "content": partial})
         if self.messages[-1]["role"] == "user":
             last = self.messages[-1]
-            self.messages[-1] = {**last, "content": core._merge(last["content"], core.CONTINUE_NOTE)}
+            self.messages[-1] = {**last, "content": chat_core._merge(last["content"], chat_limits.CONTINUE_NOTE)}
         else:
-            self.messages.append({"role": "user", "content": core.CONTINUE_NOTE})
+            self.messages.append({"role": "user", "content": chat_limits.CONTINUE_NOTE})
         self._recovery("continue")
 
     def _held(self) -> list[str]:
@@ -701,7 +708,7 @@ class StreamTask:
         fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
         if not 0 <= index < 64 or len(str(tc.get("id", ""))) > 256 or len(str(fn.get("name", ""))) > 256:
             raise mcp_client.refused("Слишком много данных в вызовах инструментов")
-        call = calls.setdefault(index, core.ToolCall(id="", name="", arguments=""))
+        call = calls.setdefault(index, chat_context.ToolCall(id="", name="", arguments=""))
         if not call.id and isinstance(tc.get("id"), str):
             call.id = tc["id"]
         if not call.name and isinstance(fn.get("name"), str):
@@ -713,8 +720,8 @@ class StreamTask:
 
     def _cut_time(self) -> str:
         """Срок ответа (STREAM_TOTAL_SEC, у ответа по частям — PARTS_TOTAL_SEC) вышел: пометка в текст, слова ошибки."""
-        self.content += core.CUT_TIME_PARTS if self.long else core.CUT_TIME
-        return core.TIME_WORDS
+        self.content += chat_limits.CUT_TIME_PARTS if self.long else chat_limits.CUT_TIME
+        return chat_limits.TIME_WORDS
 
     def _web_on(self) -> bool:
         """«Интернет» диалога ещё включён (кнопку могли нажать посреди ответа, диалог — удалить), защищённый
@@ -729,9 +736,9 @@ class StreamTask:
         state.DB.execute("UPDATE chats SET protected_used = 1, web = 0 WHERE id = ?", (self.chat_id,))
         self.protected, self.tools = True, []
         self.mcp.lock()
-        core.log.info("чат %s: ответ %s — защищённый источник, «Интернет» выключен", self.chat_id[:8], self.message_id[:8])
+        chat_limits.log.info("чат %s: ответ %s — защищённый источник, «Интернет» выключен", self.chat_id[:8], self.message_id[:8])
 
-    async def _tools(self, calls: "list[core.ToolCall]", text: str) -> "str | object | None":
+    async def _tools(self, calls: "list[chat_context.ToolCall]", text: str) -> "str | object | None":
         """Вызовы круга: в историю — сообщение модели с ними, затем исполнение (`_calls`)."""
         for n, c in enumerate(calls):
             c.id = c.id or f"call_{len(self.steps)}_{n}"
@@ -742,7 +749,7 @@ class StreamTask:
             for c in calls]})
         return await self._calls(calls, 0)
 
-    async def _calls(self, calls: "list[core.ToolCall]", start: int) -> "str | object | None":
+    async def _calls(self, calls: "list[chat_context.ToolCall]", start: int) -> "str | object | None":
         """Вызовы круга по порядку, `start` — номер первого в круге: событие `tool`, шаг в `steps` и в базу, ответ
         модели `role: tool` (и вызову без исполнения: id пар должны сойтись). Сверх CALLS_PER_ROUND — шаг TOO_MANY;
         «Интернет» выключили — шаг WEB_OFF, и tools дальше не идут. Инструмент MCP, чей вызов требует подтверждения
@@ -752,6 +759,10 @@ class StreamTask:
         После защищённого источника (`protected`) вызов любого инструмента со ссылкой в аргументах — шаг
         mcp_client.URL_REFUSED без вызова; вызов, дошедший до него, выключает «Интернет» (`_protect`).
         Итог — слова ошибки ответа (срок вышел), PAUSED или None."""
+        import chat_parts
+        import chat_pending
+        import chat_tools
+        import mcp_files
         for i, c in enumerate(calls):
             if not self.protected and protected_policy.dialog(self.user_id, self.chat_id):
                 self._protect()
@@ -782,19 +793,19 @@ class StreamTask:
             elif self.mcp and c.name in self.mcp.calls:
                 _, tool, server, _ = self.mcp.calls[c.name]
                 hint = self.mcp.confirm_hint(c.name)
-                if (n < core.CALLS_PER_ROUND and c is not self.confirmed
+                if (n < chat_limits.CALLS_PER_ROUND and c is not self.confirmed
                         and mcp_sources.confirm_needed(hint, web.args_of(c.arguments))):
                     await chat_pending.pause(self, "confirm", c, {
                         "server": server, "tool": tool, "arguments": chat_pending.arguments_view(c.arguments),
                         "question": hint["confirm"]["message"], "options": [], "allow_text": False})
-                    return core.PAUSED
+                    return chat_limits.PAUSED
                 self.put("tool", {"kind": "mcp", "label": f"{server} · {tool}"})
                 try:
-                    if n >= core.CALLS_PER_ROUND:
-                        step = {"kind": "mcp", "server": server, "tool": tool, "error": core.TOO_MANY}
+                    if n >= chat_limits.CALLS_PER_ROUND:
+                        step = {"kind": "mcp", "server": server, "tool": tool, "error": chat_limits.TOO_MANY}
                     else:
                         contract = self.confirmed_contract if c is self.confirmed else None
-                        step = core._sane_strings(await self.mcp.call(c.name, c.arguments, confirmed_contract=contract))
+                        step = chat_records._sane_strings(await self.mcp.call(c.name, c.arguments, confirmed_contract=contract))
                         if "error" not in step:
                             self.seen.add(key)          # вызов уже состоялся, даже если его результат не помещается
                         step = self._fit(step)
@@ -810,24 +821,24 @@ class StreamTask:
             elif c.name in chat_tools.NAMES and not self.builtin_off:
                 # событие на каждый шаг встроенного, как у MCP: счётчик вызовов строки состояния «Чата» (п. 16)
                 self.put("tool", {"kind": chat_tools.KIND_OF[c.name], "label": c.name})
-                if n >= core.CALLS_PER_ROUND:
-                    step = {"kind": chat_tools.KIND_OF[c.name], "error": core.TOO_MANY}
+                if n >= chat_limits.CALLS_PER_ROUND:
+                    step = {"kind": chat_tools.KIND_OF[c.name], "error": chat_limits.TOO_MANY}
                 else:
                     step = await chat_tools.call(self, c)
                     if self.paused:
-                        return core.PAUSED
+                        return chat_limits.PAUSED
                     if step["kind"] in ("knowledge", "table"):
                         fitted = self._fit(step)
                         if step["kind"] == "table" and fitted.get("text") != step.get("text") and "error" not in fitted:
                             fitted = {"kind": "table", "error": "Сводка не помещается в контекст. Сузьте фильтр или число групп."}
                         step = fitted
-            elif n >= core.CALLS_PER_ROUND:
-                step = {"kind": kind, **web.asked(kind, c.arguments), "error": core.TOO_MANY}
+            elif n >= chat_limits.CALLS_PER_ROUND:
+                step = {"kind": kind, **web.asked(kind, c.arguments), "error": chat_limits.TOO_MANY}
             elif kind == "unknown":                  # не инструмент «Интернета» и не MCP — не «Интернет выключен»
                 step = {"kind": kind, "error": web.NOT_OFFERED}
             elif not self.tools or not self._web_on():
                 self.tools = []
-                step = {"kind": kind, **web.asked(kind, c.arguments), "error": core.WEB_OFF}
+                step = {"kind": kind, **web.asked(kind, c.arguments), "error": chat_limits.WEB_OFF}
             else:
                 self.put("tool", {"kind": kind, "label": web.label(kind, web.args_of(c.arguments) or {})})
                 primary = self.mcp.search if self.mcp and self.mcp.web_search_name is not None else None
@@ -841,7 +852,7 @@ class StreamTask:
             if images:
                 await self._result_images(step, images)
             self._step(step)
-            self.messages.append({"role": "tool", "tool_call_id": c.id, "content": core._for_model(step)})
+            self.messages.append({"role": "tool", "tool_call_id": c.id, "content": chat_core._for_model(step)})
         await self._flush_images()
         return None
 
@@ -850,13 +861,14 @@ class StreamTask:
         `<инструмент>-<n>.png`), не больше RESULT_IMAGES_MAX на ответ; негодная — мимо. `step["pictures"]` — сколько
         сохранено. Модели, что видит картинки (`_sees_images`), id файлов копятся в `round_images` — кроме шага,
         ставшего ошибкой (`_fit`: NO_ROOM): результата модель не получила, картинки остаются только под ответом."""
+        import mcp_files
         saved = []
         stem = re.sub(r"[^\w.-]", "_", str(step.get("tool") or "mcp"))[:60]
-        sees = core._sees_images(self.conn, self.model) and "error" not in step
+        sees = chat_core._sees_images(self.conn, self.model) and "error" not in step
         for data, _ in images:
             have = state.DB.execute("SELECT count(*) FROM attachments WHERE message_id = ?",
                                     (self.message_id,)).fetchone()[0]
-            if have >= core.RESULT_IMAGES_MAX:
+            if have >= chat_limits.RESULT_IMAGES_MAX:
                 break
             try:
                 picture = await asyncio.to_thread(normalize_image, base64.b64decode(data, validate=True))
@@ -866,7 +878,7 @@ class StreamTask:
             try:
                 media_id = await media.save_async(self.user_id, picture, "image/png", name, thumb=True)
             except (OSError, media.StorageError) as e:
-                core.log.warning("чат %s: картинка результата не сохранена (%s)", self.chat_id[:8], type(e).__name__)
+                chat_limits.log.warning("чат %s: картинка результата не сохранена (%s)", self.chat_id[:8], type(e).__name__)
                 break
             state.DB.execute("INSERT INTO attachments(id, user_id, message_id, kind, name, media_id, chars, created)"
                              " VALUES (?, ?, ?, 'image', ?, ?, 0, ?)",
@@ -885,7 +897,7 @@ class StreamTask:
                 state.DB.execute("ROLLBACK")
                 step["artifact_store_warning"] = mcp_files.RESULT_COPY_FAILED
         step["pictures"] = len(saved)
-        core.log.info("чат %s: ответ %s — картинок результата %d", self.chat_id[:8], self.message_id[:8], len(saved))
+        chat_limits.log.info("чат %s: ответ %s — картинок результата %d", self.chat_id[:8], self.message_id[:8], len(saved))
 
     async def _flush_images(self) -> None:
         """Картинки результатов круга (`round_images`) — модели одним сообщением user после всех `tool` круга, в
@@ -893,30 +905,31 @@ class StreamTask:
         if not self.round_images:
             return
         ids, self.round_images = self.round_images, []
-        self.messages.append({"role": "user", "content": [{"type": "text", "text": core.RESULT_IMAGES_NOTE},
+        self.messages.append({"role": "user", "content": [{"type": "text", "text": chat_limits.RESULT_IMAGES_NOTE},
                                                           *({"type": "image_url", "media_id": i} for i in ids)]})
         try:
-            self.messages = await core.fill_photos(self.chat_id, self.user_id, self.messages, self.photos)
+            self.messages = await chat_core.fill_photos(self.chat_id, self.user_id, self.messages, self.photos)
         except OSError as e:
             self.messages.pop()
-            core.log.warning("чат %s: картинки результата не прочитались (%s)", self.chat_id[:8], type(e).__name__)
+            chat_limits.log.warning("чат %s: картинки результата не прочитались (%s)", self.chat_id[:8], type(e).__name__)
             return
-        core._cap_images(self.messages, core._max_images(self.conn, self.model))
+        chat_core._cap_images(self.messages, chat_core._max_images(self.conn, self.model))
 
-    def _url_refused(self, c: "core.ToolCall", kind: str) -> dict:
+    def _url_refused(self, c: "chat_context.ToolCall", kind: str) -> dict:
         """Шаг-отказ mcp_client.URL_REFUSED вызову со ссылкой в аргументах после защищённого источника."""
+        import chat_tools
         if self.mcp and c.name in self.mcp.calls:
             _, tool, server, _ = self.mcp.calls[c.name]
             return {"kind": "mcp", "server": server, "tool": tool, "error": mcp_client.URL_REFUSED}
         return {"kind": chat_tools.KIND_OF.get(c.name, kind), "error": mcp_client.URL_REFUSED}
 
-    def _polls(self, c: "core.ToolCall") -> bool:
+    def _polls(self, c: "chat_context.ToolCall") -> bool:
         """Инструмент MCP с пометкой опроса (`_meta["studio/poll"]`, `mcp_sources.hints`): статус долгого задания —
         законный повтор, его тот же вызов исполняется снова."""
         hint = self.mcp.confirm_hint(c.name) if self.mcp else None
         return bool(hint and hint["poll"])
 
-    def _seen_key(self, c: "core.ToolCall") -> str:
+    def _seen_key(self, c: "chat_context.ToolCall") -> str:
         """Ключ вызова для `seen`: sha256 имени и аргументов (JSON с сортировкой ключей). Инструмент MCP — по
         серверу и имени инструмента: продолжение после паузы может назвать функцию иначе (`mcp_client.tool_name`
         нумерует совпадения по порядку набора)."""
@@ -938,6 +951,8 @@ class StreamTask:
         круга. Инструменты MCP — по серверу и имени (`targets` паузы): каталог продолжения мог пронумеровать иначе,
         а доступ, «Интернет» и выключение — убрать инструмент из набора: тогда шаг chat_pending.GONE без вызова.
         Картинки payload хранит ссылкой (photo_refs): файлы читаются заново, пропавший — пометкой (fill_photos)."""
+        import chat_parts
+        import chat_pending
         r = self.resume
         self.rounds, self.seen = r["rounds"], set(r["seen"])
         self.parts, self.part_round = r.get("parts", 0), r.get("part_round", False)
@@ -945,14 +960,14 @@ class StreamTask:
         if self.parts > 0:
             chat_parts.extend(self)
         try:
-            self.messages = await core.fill_photos(self.chat_id, self.user_id, self.messages, self.photos)
+            self.messages = await chat_core.fill_photos(self.chat_id, self.user_id, self.messages, self.photos)
         except OSError as e:
-            core.log.warning("чат %s: вложение не прочиталось (%s)", self.chat_id[:8], type(e).__name__)
-            return core.STORAGE
+            chat_limits.log.warning("чат %s: вложение не прочиталось (%s)", self.chat_id[:8], type(e).__name__)
+            return chat_limits.STORAGE
         names = {(session.sid, tool): name for name, (session, tool, _, _) in (self.mcp.calls.items() if self.mcp else ())}
         calls = []
         for raw in [r["call"], *r["rest"]]:
-            c = core.ToolCall(**raw)
+            c = chat_context.ToolCall(**raw)
             target = r["targets"].get(c.name)
             if target is not None:
                 found = names.get((target[0], target[1]))
@@ -969,7 +984,7 @@ class StreamTask:
         step = chat_pending.resume_step(r["kind"], r["action"], r["answer"], r["view"])
         self.seen.add(self._seen_key(calls[0]))      # отказ и ответ — тоже результат: повтор не спросит снова
         self._step(step)
-        self.messages.append({"role": "tool", "tool_call_id": calls[0].id, "content": core._for_model(step)})
+        self.messages.append({"role": "tool", "tool_call_id": calls[0].id, "content": chat_core._for_model(step)})
         return await self._calls(calls[1:], r["index"] + 1)
 
     def _step(self, step: dict) -> None:
@@ -990,17 +1005,18 @@ class StreamTask:
                 key in step for key in ("error", "refused", "waiting")):
             self.put("source", {key: step[key] for key in ("kind", "query", "url", "title", "server", "tool", "sources")
                                 if key in step})
-        core.log.info("чат %s: ответ %s — шаг %s: %s", self.chat_id[:8], self.message_id[:8], step["kind"],
+        chat_limits.log.info("чат %s: ответ %s — шаг %s: %s", self.chat_id[:8], self.message_id[:8], step["kind"],
                  "ошибка" if "error" in step else "заметка" if "note" in step else "ok")
 
     async def _mcp_round(self, payload, *, silent, part):
+        import chat_parts
         deadline = min(self.deadline, self.part_deadline) if part else self.deadline
         try:
             async with asyncio.timeout(max(0, deadline - clock.NOW())):
-                messages = await core.fill_photos(self.chat_id, self.user_id, payload["messages"], self.photos)
+                messages = await chat_core.fill_photos(self.chat_id, self.user_id, payload["messages"], self.photos)
                 if (protected_policy.dialog(self.user_id, self.chat_id)
                         and not protected_policy.mcp_model_trusted(mcp_client.row(self.user_id, self.mcp_model_sid))):
-                    return core.PROTECTED_OUT, None, [], ""
+                    return chat_limits.PROTECTED_OUT, None, [], ""
                 started = clock.NOW()
                 text, ending, usage, reply = await mcp_sections.ask_chat(
                     self.user_id, self.mcp_model_sid, self.model, messages,
@@ -1008,49 +1024,49 @@ class StreamTask:
                     options=payload, continuing=self.recovery == "continue", accepted=self._card_free)
         except HTTPException as exc:
             if exc.detail.get("code") == "queue_full":
-                return None, core.BUSY, [], ""
+                return None, chat_limits.BUSY, [], ""
             return exc.detail["message"], None, [], ""
         except TimeoutError:
             return (chat_parts.TIME if part else self._cut_time()), None, [], ""
         except OSError as exc:
-            core.log.warning("чат %s: вложение не прочиталось (%s)", self.chat_id[:8], type(exc).__name__)
-            return core.STORAGE, None, [], ""
-        text = core._sane(text)
+            chat_limits.log.warning("чат %s: вложение не прочиталось (%s)", self.chat_id[:8], type(exc).__name__)
+            return chat_limits.STORAGE, None, [], ""
+        text = chat_records._sane(text)
         if not silent:
             self.gen_sec = (self.gen_sec or 0.0) + max(0.0, clock.NOW() - started)
             self.applied_parameters.update(reported_parameters(reply.get("applied_parameters")))
-            spent = core._usage_of(usage)
+            spent = chat_context._usage_of(usage)
             self._report_tokens(spent)
             for key, value in spent.items():
                 self.usage[key] = self.usage.get(key, 0) + value
         thought = reply.get("reasoning_content") or reply.get("reasoning")
         if isinstance(thought, str):
-            if part and len(thought) > core.REASONING_MAX:
+            if part and len(thought) > chat_limits.REASONING_MAX:
                 return chat_parts.THINK_LONG, None, [], ""
             if not (silent or part):
-                error = self._think(mcp_sections.clean_text(thought, core.REASONING_MAX + 1))
+                error = self._think(mcp_sections.clean_text(thought, chat_limits.REASONING_MAX + 1))
                 self._think_end()
                 if error is not None:
                     return error, None, [], ""
         if silent or part:
-            if len(text) > (core.ANSWER_MAX if part else core.SUMMARY_TOKENS * 6):
-                return core.NO_ANSWER, None, [], ""
+            if len(text) > (chat_limits.ANSWER_MAX if part else chat_limits.SUMMARY_TOKENS * 6):
+                return chat_limits.NO_ANSWER, None, [], ""
         else:
-            remaining = core.ANSWER_MAX - len(self.content)
+            remaining = chat_limits.ANSWER_MAX - len(self.content)
             if len(text) > remaining:
-                self._delta(text[:remaining] + core.CUT_SIZE)
+                self._delta(text[:remaining] + chat_limits.CUT_SIZE)
                 return "Ответ слишком длинный", None, [], ""
             if text:
                 self._delta(text)
         if ending == "abort":
-            return core.MODEL_ABORTED, None, [], text
+            return chat_limits.MODEL_ABORTED, None, [], text
         calls = {}
         tool_calls = reply.get("tool_calls")
         for i, call in enumerate(tool_calls if isinstance(tool_calls, list) else ()):
             if isinstance(call, dict):
-                cleaned = core._sane_strings(call)
+                cleaned = chat_records._sane_strings(call)
                 if isinstance(cleaned.get("function"), dict):
-                    cleaned["function"] = core._sane_strings(cleaned["function"])
+                    cleaned["function"] = chat_records._sane_strings(cleaned["function"])
                 self._collect(calls, {**cleaned, "index": i})
         # Older servers return a complete text block without a finish_reason.
         return None, ending or ("stop" if text.strip() or self.recovery == "continue" else None), list(calls.values()), text
@@ -1059,11 +1075,12 @@ class StreamTask:
         """Инструменты выбранных MCP (mcp_client.Tools.discover), затем ответ модели. Сервер, что не ответил, —
         шаг-ошибка с его именем (событие `tool` с `skipped`: страница перечитает ответ, не крутя плашку); ответ
         идёт с остальными инструментами."""
+        import mcp_files
         self.mcp = mcp_client.Tools(self.user_id, self.chat_id, self.mcp_ids, explicit=self.mcp_explicit,
                                     conn=self.conn, model=self.model)
         self.protected = protected_policy.dialog(self.user_id, self.chat_id)
         if self.protected and self.conn is not None and not protected_policy.api_model_trusted(self.conn):
-            return core.PROTECTED_OUT
+            return chat_limits.PROTECTED_OUT
         if self.protected:
             self.tools = []
         try:
@@ -1103,22 +1120,23 @@ class StreamTask:
         tool_rounds кругов запрос без tools. Срок — один на весь ответ: проверяется и перед каждым кругом и вызовом.
         Последний круг кончился вызовами, которые уже не исполнялись, или `finish_reason: tool_calls` без вызовов —
         и без текста: ошибка NO_ANSWER, а не пустой ответ."""
+        import chat_tools
         if self.conn is not None and self.conn.cleaner:
             try:
-                async with asyncio.timeout(core.STREAM_TOTAL_SEC):
+                async with asyncio.timeout(chat_limits.STREAM_TOTAL_SEC):
                     async for kind, data in cleaner.events(self.cleaner_preview):
-                        data = core._sane_strings(data)
+                        data = chat_records._sane_strings(data)
                         if isinstance(data.get("text"), str):
                             self.content = data["text"]
-                            if len(self.content) > core.ANSWER_MAX:
-                                self.content = self.content[:core.ANSWER_MAX] + core.CUT_SIZE
+                            if len(self.content) > chat_limits.ANSWER_MAX:
+                                self.content = self.content[:chat_limits.ANSWER_MAX] + chat_limits.CUT_SIZE
                                 return "Ответ слишком длинный"
                             self.fresh = True
                             self.put("replace", {"text": self.content})
                             self._save()
                         if kind == "done":
                             raw = data.get("raw")
-                            if isinstance(raw, str) and len(raw) <= core.ANSWER_MAX:
+                            if isinstance(raw, str) and len(raw) <= chat_limits.ANSWER_MAX:
                                 state.DB.execute("UPDATE messages SET cleaner_raw = ? WHERE id = ?",
                                                  (raw, self.message_id))
                                 self.put("cleaner", {"raw": raw})
@@ -1131,22 +1149,22 @@ class StreamTask:
                 return "Связь с Cleaner оборвалась: сохранена полученная часть"
             except TimeoutError:
                 return self._cut_time()
-        self.deadline = clock.NOW() + core.STREAM_TOTAL_SEC
+        self.deadline = clock.NOW() + chat_limits.STREAM_TOTAL_SEC
         key = (self.conn.id, self.model) if self.conn is not None else None
         if key is None:
             self.builtin_off = not mcp_sections.chat_controls(self.mcp_model_tool)["mcp_ok"]
-        elif clock.NOW() - core.NO_TOOLS.get(key, -math.inf) < core.NO_TOOLS_SEC:
+        elif clock.NOW() - chat_limits.NO_TOOLS.get(key, -math.inf) < chat_limits.NO_TOOLS_SEC:
             self.builtin_off = True
-        retried, max_rounds = False, core.tool_rounds()
+        retried, max_rounds = False, chat_context.tool_rounds()
         retries = 0
         if self.resume is None:
-            self.history_end = core._history_end(self.messages)
+            self.history_end = chat_summary_plan._history_end(self.messages)
         else:
             self.history_end = self.resume.get("history_end", 0)   # старая пауза: граница не сохранена, сжатие небезопасно
             self.compacted = self.resume.get("compacted", False)
             self.forced = self.resume.get("forced", False)
             error = await self._resume()
-            if error is core.PAUSED:
+            if error is chat_limits.PAUSED:
                 return None
             if error is not None:
                 return error
@@ -1161,19 +1179,19 @@ class StreamTask:
             builtin = [] if self.builtin_off else chat_tools.specs(self)
             specs = extra + builtin
             offer = bool(specs) and self.rounds < max_rounds
-            self.spec_size = core.spec_tokens(specs if offer else [], self.ratio)
+            self.spec_size = chat_context.spec_tokens(specs if offer else [], self.ratio)
             if error := await self._compact(specs if offer else []):
                 return error
             if self.limit is not None and self.rounds:
-                self._compact_tool_results(self.limit - core.RESERVE_TOKENS, offer=offer)
+                self._compact_tool_results(self.limit - chat_limits.RESERVE_TOKENS, offer=offer)
             payload = {**self.params, "model": model_options.api_id(self.conn, "chat", self.model),
                        "messages": self._request(offer), "stream": True}
             if offer:
                 payload |= {"tools": specs, "tool_choice": "auto"}
             if self.mcp_model_sid is not None and self.limit is not None:
-                available = self.limit - self.spec_size - core.estimate_tokens(payload["messages"], self.ratio)
+                available = self.limit - self.spec_size - chat_core.estimate_tokens(payload["messages"], self.ratio)
                 if available < 1:
-                    return core.TOO_LONG_WORDS
+                    return chat_limits.TOO_LONG_WORDS
                 payload["max_tokens"] = min(available, mcp_sections.CHAT_MAX_OUTPUT)
             if self.conn is not None and self.thinking is not None and sections.is_local(self.conn, self.model):
                 payload["chat_template_kwargs"] = {"enable_thinking": self.thinking}
@@ -1184,19 +1202,19 @@ class StreamTask:
             error, ending, calls, text = await self._round(payload, first, builtin_only=first and not extra)
             if error is not None:
                 return error
-            if ending is core.TOOLS_REFUSED:                  # шлюз не принял встроенные инструменты: один повтор без них
+            if ending is chat_limits.TOOLS_REFUSED:                  # шлюз не принял встроенные инструменты: один повтор без них
                 self.builtin_off = retried = True
                 continue
-            if ending is core.TOO_LONG:                       # отказ по длине: один повтор со сжатием, второй — слова
+            if ending is chat_limits.TOO_LONG:                       # отказ по длине: один повтор со сжатием, второй — слова
                 if self._answer_limit_too_big():
-                    return core.PARAM_TOO_BIG                 # предел ответа профиля занял окно — сжатие не поможет
+                    return chat_limits.PARAM_TOO_BIG                 # предел ответа профиля занял окно — сжатие не поможет
                 if self.forced or self.limit is None:
-                    return core.TOO_LONG_WORDS
+                    return chat_limits.TOO_LONG_WORDS
                 self.forced = True
                 if error := await self._compact(specs if offer else [], force=True):
                     return error
                 continue
-            if ending == core.BUSY:                           # 503: тот же круг заново после паузы
+            if ending == chat_limits.BUSY:                           # 503: тот же круг заново после паузы
                 if self.conn is not None and not self.freed and self.conn.kind == "srvllm" and sections.is_local(self.conn, self.model):
                     self.freed = True                    # первый раз — отпустить модели картинок и сразу повторить
                     await self._free_images()
@@ -1208,14 +1226,14 @@ class StreamTask:
             if retried and key is not None:               # повтор без встроенных инструментов прошёл — метка на пару
                 retried = False
                 now = clock.NOW()
-                for expired in [k for k, at in core.NO_TOOLS.items() if now - at >= core.NO_TOOLS_SEC]:
-                    del core.NO_TOOLS[expired]
-                if key not in core.NO_TOOLS and len(core.NO_TOOLS) >= core.CONTEXT_KEEP:
-                    del core.NO_TOOLS[next(iter(core.NO_TOOLS))]
-                core.NO_TOOLS[key] = now
-                core.log.info("чат %s: ответ %s — шлюз не принял встроенные инструменты", self.chat_id[:8],
+                for expired in [k for k, at in chat_limits.NO_TOOLS.items() if now - at >= chat_limits.NO_TOOLS_SEC]:
+                    del chat_limits.NO_TOOLS[expired]
+                if key not in chat_limits.NO_TOOLS and len(chat_limits.NO_TOOLS) >= chat_limits.CONTEXT_KEEP:
+                    del chat_limits.NO_TOOLS[next(iter(chat_limits.NO_TOOLS))]
+                chat_limits.NO_TOOLS[key] = now
+                chat_limits.log.info("чат %s: ответ %s — шлюз не принял встроенные инструменты", self.chat_id[:8],
                          self.message_id[:8])
-            if ending == "length" and retries < core.LENGTH_RETRIES:
+            if ending == "length" and retries < chat_limits.LENGTH_RETRIES:
                 retries += 1
                 self._continue(text)
                 continue
@@ -1237,39 +1255,40 @@ class StreamTask:
             error = await self._tools(calls, text)
             if self.parts > before and all(c.name == "run_part" for c in calls):
                 self.rounds -= 1                         # круг частей не в счёт кругов хода (решение 15)
-            if error is core.PAUSED:
+            if error is chat_limits.PAUSED:
                 return None
             if error is not None:
                 return error
             if text and not text[-1].isspace():          # текст до вызовов и ответ — не слитно
                 self._delta("\n\n")
         if self.mcp_model_sid is not None and not self.content.strip() and not text.strip() and ending != "length":
-            return core.NO_ANSWER
+            return chat_limits.NO_ANSWER
         if ending is None:
-            return core.CUT_OFF
+            return chat_limits.CUT_OFF
         if (calls or ending == "tool_calls") and ending != "length" and not text.strip():
-            return core.NO_ANSWER
+            return chat_limits.NO_ANSWER
         if ending == "stop" and continuing and not text.strip():
             if not self.content.strip():
-                return core.NO_ANSWER
+                return chat_limits.NO_ANSWER
             ending = "length"
         if ending == "length":
-            self.content += core.CUT_LENGTH
-            return core.CUT_LENGTH_REASON
+            self.content += chat_limits.CUT_LENGTH
+            return chat_limits.CUT_LENGTH_REASON
         return None
 
-    def _fallback_calls(self, text: str, ending) -> "tuple[str, list[core.ToolCall]]":
+    def _fallback_calls(self, text: str, ending) -> "tuple[str, list[chat_context.ToolCall]]":
         if (ending in (None, "length") or "<tool_call>" not in text or self.conn is None
                 or not sections.is_local(self.conn, self.model) or self.conn.cleaner or self.conn.routed):
             return text, []
-        return core._text_calls(text)
+        return chat_context._text_calls(text)
 
     async def _await_scans(self) -> str | None:
         """Ход со сканом: ждать документы раз в SCAN_POLL_SEC (событие `ocr` — при смене страниц без слоя),
         затем — пока раннер распознавания освобождает карту (ocr.idle), и только тогда контекст (compose,
         фото, дата) и предел модели. Итог — слова ошибки (документ не распознан, не помещается) или None.
         Отмена хода (не остановка службы) отменяет ждущие в очереди документы, идущий дорабатывает."""
-        core.log.info("чат %s: ответ %s — жду скан (%d док.)", self.chat_id[:8], self.message_id[:8], len(self.scans))
+        import ocr
+        chat_limits.log.info("чат %s: ответ %s — жду скан (%d док.)", self.chat_id[:8], self.message_id[:8], len(self.scans))
         marks = ", ".join("?" * len(self.scans))
         try:
             while True:
@@ -1277,9 +1296,9 @@ class StreamTask:
                                         tuple(self.scans)).fetchall()
                 failed = next((r for r in rows if r["state"] in ("error", "cancelled")), None)
                 if len(rows) < len(self.scans) or failed is not None:
-                    core.log.info("чат %s: ответ %s — скан не распознан", self.chat_id[:8], self.message_id[:8])
+                    chat_limits.log.info("чат %s: ответ %s — скан не распознан", self.chat_id[:8], self.message_id[:8])
                     # слова — и в ответ: человек ушёл, пока скан распознаётся (compose ответ-ошибку не берёт)
-                    self.content = f"{core.SCAN_FAILED}: {'документ удалён' if failed is None else failed['detail']}"
+                    self.content = f"{chat_limits.SCAN_FAILED}: {'документ удалён' if failed is None else failed['detail']}"
                     return self.content
                 page, pages = ocr.progress(self.scans)
                 if self.scan_state != {"page": page, "pages": pages}:
@@ -1288,7 +1307,7 @@ class StreamTask:
                     self.put("ocr", self.scan_state)
                 if all(r["state"] == "done" for r in rows) and ocr.idle(self.user_id):
                     break
-                await clock.SLEEP(core.SCAN_POLL_SEC)
+                await clock.SLEEP(chat_limits.SCAN_POLL_SEC)
         except asyncio.CancelledError:
             # «Остановить» ответа отменяет только ждущие в очереди документы; идущий дорабатывает — распознанное
             # уже стоило минут карты, и «Ответить заново» возьмёт его текст. Остановка службы: документы прервёт
@@ -1301,13 +1320,13 @@ class StreamTask:
             raise
         finally:
             self.scan_state = None
-        self.cut, _ = core._excerpt_plan(self.user_id, self.chat_id, self.user_message_id, self.model,
-                                    core._max_images(self.conn, self.model), self.system, self.limit,
+        self.cut, _ = chat_context._excerpt_plan(self.user_id, self.chat_id, self.user_message_id, self.model,
+                                    chat_core._max_images(self.conn, self.model), self.system, self.limit,
                                     bool(knowledge.chat_kbs(self.user_id, self.chat_id)),
                                     vectors=knowledge.vectors_for(self.conn, protected=protected_policy.dialog(
                                         self.user_id, self.chat_id)), ratio=self.ratio, extra=self.spec_size)
         if self.tools:
-            self.known = core._known_links(self.chat_id)
+            self.known = chat_context._known_links(self.chat_id)
         return await self._context()
 
     async def _context(self) -> str | None:
@@ -1315,16 +1334,16 @@ class StreamTask:
         хранилище) или None."""
         found = []
         try:
-            self.messages = await core._turn_context(self.user_id, self.chat_id, self.user_message_id, self.model,
+            self.messages = await chat_context._turn_context(self.user_id, self.chat_id, self.user_message_id, self.model,
                                                 self.conn, self.system, self.limit, self.cut, self.knowledge_cache,
                                                 self.photos, ratio=self.ratio, extra=self.spec_size, found=found,
                                                 mcp_model=self.mcp_model_sid is not None)
         except HTTPException as exc:
             return exc.detail["message"]
         except OSError as e:
-            core.log.warning("чат %s: вложение не прочиталось (%s)", self.chat_id[:8], type(e).__name__)
-            return core.STORAGE
-        step = core._knowledge_step(found)
+            chat_limits.log.warning("чат %s: вложение не прочиталось (%s)", self.chat_id[:8], type(e).__name__)
+            return chat_limits.STORAGE
+        step = chat_context._knowledge_step(found)
         if step is not None:                         # события нет: шаг придёт с перечитанным диалогом
             self._step(step)
         return None
@@ -1343,7 +1362,7 @@ class StreamTask:
         except asyncio.CancelledError:               # кнопка «стоп», «Не ждать» или остановка службы
             status = "error" if self.shutdown or self.gave_up else "stopped"
             if self.gave_up and not self.shutdown:
-                error = core.GAVE_UP
+                error = chat_limits.GAVE_UP
         except Exception as e:                       # noqa: BLE001 — ответ не должен висеть
             status, error = "error", f"сбой службы: {type(e).__name__}"
         finally:
@@ -1353,23 +1372,23 @@ class StreamTask:
         metrics = self.metrics()
         try:
             try:
-                finished = await core._finish_answer(self.user_id, self.message_id, self.chat_id,
-                                                self.content + (core.INTERRUPTED if self.shutdown else ""), status,
+                finished = await chat_records._finish_answer(self.user_id, self.message_id, self.chat_id,
+                                                self.content + (chat_limits.INTERRUPTED if self.shutdown else ""), status,
                                                 *thought, error=error if status == "error" else None, **metrics)
             except HTTPException as e:
-                status, error = "error", e.detail.get("message", core.STORAGE) if isinstance(e.detail, dict) else core.STORAGE
-                finished = core._finish(self.message_id, self.chat_id, self.content, status, *thought, error=error, **metrics)
+                status, error = "error", e.detail.get("message", chat_limits.STORAGE) if isinstance(e.detail, dict) else chat_limits.STORAGE
+                finished = chat_records._finish(self.message_id, self.chat_id, self.content, status, *thought, error=error, **metrics)
             if finished and status != "stopped" and not self.shutdown and not self.paused:
-                core._answered(self, status)
+                chat_context._answered(self, status)
         except Exception as e:                       # noqa: BLE001 — ответ не должен остаться в STREAMS
             status, error = "error", f"сбой службы: {type(e).__name__}"
-            core.log.warning("чат %s: ответ %s — итог не записан (%s)", self.chat_id[:8], self.message_id[:8],
+            chat_limits.log.warning("чат %s: ответ %s — итог не записан (%s)", self.chat_id[:8], self.message_id[:8],
                         type(e).__name__)
         finally:
-            if core.STREAMS.get(self.message_id) is self:
-                del core.STREAMS[self.message_id]
-        core.log.info("чат %s: ответ %s — %s", self.chat_id[:8], self.message_id[:8], status)
-        self.put(*(("error", error) if error is not None else ("done", core._ended_with(status, thought[1], metrics))))
+            if chat_limits.STREAMS.get(self.message_id) is self:
+                del chat_limits.STREAMS[self.message_id]
+        chat_limits.log.info("чат %s: ответ %s — %s", self.chat_id[:8], self.message_id[:8], status)
+        self.put(*(("error", error) if error is not None else ("done", chat_context._ended_with(status, thought[1], metrics))))
 
 
 def _sse(event: str, data: dict) -> str:
@@ -1394,10 +1413,10 @@ async def _events(st: StreamTask, user_message_id: str, digest: "str | None" = N
     while True:
         kind, data = await st.queue.get()
         now = clock.NOW()
-        if digest is not None and kind not in ("done", "error") and (kind == "ping" or now - checked >= core.CHECK_SEC):
+        if digest is not None and kind not in ("done", "error") and (kind == "ping" or now - checked >= chat_limits.CHECK_SEC):
             checked = now
             if not _session_open(digest):
-                core.log.info("чат %s: поток ответа %s закрыт — сессия", st.chat_id[:8], st.message_id[:8])
+                chat_limits.log.info("чат %s: поток ответа %s закрыт — сессия", st.chat_id[:8], st.message_id[:8])
                 yield _sse("closed", {})
                 return
         if kind == "ping":
@@ -1430,7 +1449,7 @@ class _EventStream(StreamingResponse):
     стоял бы на yield до сборщика мусора) или ещё до первого куска (тела генератора не было вовсе)."""
 
     def __init__(self, st: StreamTask, user_message_id: str, digest: "str | None" = None):
-        super().__init__(core._events(st, user_message_id, digest), media_type="text/event-stream",
+        super().__init__(_events(st, user_message_id, digest), media_type="text/event-stream",
                          headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
         self.st = st
 
@@ -1447,12 +1466,3 @@ async def _ended(user_message_id: str, answer_id: str, status: str):
     """Поток SSE хода, чей ответ кончился до запроса к модели (остановлен, пока ход читал фото)."""
     yield _sse("turn", {"user_message_id": user_message_id, "assistant_message_id": answer_id})
     yield _sse("done", {"status": status, "usage": None, "gen_ms": None, "total_ms": None})
-
-
-# The route module also exposes these definitions to chat consumers. Load it after defining them.
-import chat as core
-import chat_parts
-import chat_pending
-import chat_tools
-import mcp_files
-import ocr

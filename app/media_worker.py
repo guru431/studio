@@ -469,18 +469,20 @@ class Job:
         failed = False
         archives = {}
         try:
-            broker = await proxy_socket(path)
-            proxy = "http://127.0.0.1:" + str(broker.sockets[0].getsockname()[1])
+            kind = data["kind"]
+            options = data.get("edit") or {}
+            needs_service = kind.endswith("edit") and (options.get("asr") or options.get("remote"))
             (self.data / "output").mkdir(mode=0o700)
             home = self.data / "home"
             home.mkdir(mode=0o700)
-            env = {**BASE_ENV, "HOME": str(home), "TMPDIR": str(home), "http_proxy": proxy, "https_proxy": proxy,
-                   "HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "ALL_PROXY": proxy,
-                    "NODE_USE_ENV_PROXY": "1", "DENO_DIR": str(home / "deno"), "NO_PROXY": "127.0.0.1",
-                    "no_proxy": "127.0.0.1"}
+            env = {**BASE_ENV, "HOME": str(home), "TMPDIR": str(home), "DENO_DIR": str(home / "deno")}
+            if kind == "download" or needs_service:
+                broker = await proxy_socket(path)
+                proxy = "http://127.0.0.1:" + str(broker.sockets[0].getsockname()[1])
+                env.update(http_proxy=proxy, https_proxy=proxy, HTTP_PROXY=proxy, HTTPS_PROXY=proxy, ALL_PROXY=proxy,
+                           NODE_USE_ENV_PROXY="1", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
             if self.data != path:
                 env["STUDIO_MEDIA_DATA"] = str(spool.storage(path.parent))
-            kind = data["kind"]
             if kind in {"edit", "download"}:
                 entries = await asyncio.to_thread(library.read, path.parent, data["owner"])
                 self.available = library.usage(entries)["free"]
@@ -493,7 +495,7 @@ class Job:
                 archives = await asyncio.to_thread(download_archives, path, data, entries)
             elif kind.endswith("edit"):
                 opts = data["edit"]
-                services = await job_services(path, proxy, broker.service_key) if opts and (opts["asr"] or opts["remote"]) else {}
+                services = await job_services(path, proxy, broker.service_key) if needs_service else {}
                 self.secrets = [value for key, value in services.items() if key.endswith("_key") and value]
                 commands, extra = edit_plan(path, opts, services)
                 if opts and opts.get("operation"):

@@ -699,7 +699,7 @@ def test_waiting_card_is_reminded_per_device_until_closed(studio):
     assert {phone.decrypt(r.content)["body"] for r in studio.gw.push_requests if str(r.url) == phone.endpoint} == {
         "Рабочий ПК: ждёт подтверждения"}
     emit(studio, link, ALPHA, A, {"k": "asked", "request_id": "other"})
-    assert (aid, A) in bridge.CARDS
+    assert (aid, ALPHA, A) in bridge.CARDS
     emit(studio, link, ALPHA, A, {"k": "asked", "request_id": "r1"})
     assert bridge.CARDS == {}
 
@@ -748,7 +748,7 @@ def test_reminder_waits_out_quiet_hours_and_follows_the_device_choice(studio):
     ask = {"k": "ask", "request_id": "r2", "kind": "question", "questions": []}
     emit(studio, link, ALPHA, A, ask, {"k": "done", "status": "stopped"})
     emit(studio, link, ALPHA, A, ask)
-    assert (aid, A) in bridge.CARDS
+    assert (aid, ALPHA, A) in bridge.CARDS
     emit(studio, link, ALPHA, A, {"k": "snapshot", "text": "", "steps": [], "asks": []})
     assert bridge.CARDS == {}
 
@@ -768,18 +768,18 @@ def test_card_closed_without_a_link_is_forgotten_by_the_next_link(studio):
     b = "1f8e2a52-5d0e-4b8e-9a51-2f3c4d5e6f71"
     for chat, rid in ((A, "r1"), (b, "r2")):
         emit(studio, link, ALPHA, chat, {"k": "ask", "request_id": rid, "kind": "question", "questions": []})
-    bridge.CARDS[(aid, A)]["sent"]["d"] = (1, T0)
+    bridge.CARDS[(aid, ALPHA, A)]["sent"]["d"] = (1, T0)
     drop(studio, link)
     link = connect(studio, aid, machine)
     studio.c.portal.call(bridge.deliver, link, {"t": "completions", "items": [
         {"project": ALPHA, "chat": A, "status": "question", "request_id": "r1", "known": True, "ago": 0}]})
-    assert list(bridge.CARDS) == [(aid, A)] and bridge.CARDS[(aid, A)]["sent"] == {"d": (1, T0)}
+    assert list(bridge.CARDS) == [(aid, ALPHA, A)] and bridge.CARDS[(aid, ALPHA, A)]["sent"] == {"d": (1, T0)}
     drop(studio, link)
     link = connect(studio, aid, machine)                 # и эта закрылась: кадра досылки нет
     sent = len(studio.gw.push_requests)
     studio.clock[0] += 59
     studio.c.portal.call(bridge.remind)
-    assert (aid, A) in bridge.CARDS
+    assert (aid, ALPHA, A) in bridge.CARDS
     studio.clock[0] += 1
     studio.c.portal.call(bridge.remind)
     assert bridge.CARDS == {} and len(studio.gw.push_requests) == sent

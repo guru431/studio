@@ -6,6 +6,8 @@ import pytest
 
 import bridge
 import claude_code
+import code_transport
+import code_files
 from test_code import A, chat_url, detail, sent, setup
 from test_codex import CATALOG
 from test_media import png
@@ -65,19 +67,19 @@ def test_invalid_history_image_reference_never_reaches_bridge(studio, body):
 def test_history_image_size_format_and_revocation_during_decode(studio, monkeypatch):
     machine, _, _, payload, endpoint = prepare(studio)
     body = {"message_id": "message", "index": 0}
-    monkeypatch.setattr(claude_code, "IMAGE_MAX", 4)
+    monkeypatch.setattr(code_transport, "IMAGE_MAX", 4)
     assert studio.c.post(endpoint, json=body).status_code == 413
-    monkeypatch.setattr(claude_code, "IMAGE_MAX", 5 * 1024 * 1024)
+    monkeypatch.setattr(code_transport, "IMAGE_MAX", 5 * 1024 * 1024)
     payload["data"] = base64.b64encode(b"<svg onload='private' />").decode("ascii")
     assert studio.c.post(endpoint, json=body).status_code == 415
     payload["data"] = base64.b64encode(png(2, 2)).decode("ascii")
-    original = claude_code._image_bytes
+    original = code_files._image_bytes
 
     def revoked(data):
         result = original(data)
-        monkeypatch.setattr(claude_code, "_session_open", lambda *a: False)
+        monkeypatch.setattr(code_transport, "_session_open", lambda *a: False)
         return result
 
-    monkeypatch.setattr(claude_code, "_image_bytes", revoked)
+    monkeypatch.setattr(code_files, "_image_bytes", revoked)
     response = studio.c.post(endpoint, json=body)
     assert response.status_code == 409 and detail(response)["code"] == "closed"

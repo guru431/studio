@@ -6,6 +6,7 @@ import pytest
 
 import bridge
 import claude_code
+import code_chats
 from test_code import A, DONE, chat_url, sent, setup
 from test_codex import CATALOG
 
@@ -50,10 +51,10 @@ def test_bad_images_never_reach_the_bridge(studio, images):
 
 def test_image_and_request_limits(studio, monkeypatch):
     aid, machine, _ = setup(studio)
-    monkeypatch.setattr(claude_code, "IMAGES_MAX", 20)
+    monkeypatch.setattr(code_chats, "IMAGES_MAX", 20)
     r = studio.c.post(chat_url(aid, "turn"), json={"text": "Вопрос", "images": [PNG, PNG]})
     assert r.status_code == 413
-    monkeypatch.setattr(claude_code, "TURN_BODY_MAX", 30)
+    monkeypatch.setattr(code_chats, "TURN_BODY_MAX", 30)
     r = studio.c.post(chat_url(aid, "turn"), json={"text": "Вопрос", "images": [PNG]})
     assert r.status_code == 413 and not sent(machine, "turn")
 

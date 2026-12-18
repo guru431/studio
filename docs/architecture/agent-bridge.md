@@ -15,7 +15,7 @@
 
 | Область | Модули |
 |---|---|
-| Канал и просьбы | `link` (WebSocket, знакомство, переподключение), `agent` (просьбы, проверка полей, открытость сессий), `events` (урезка событий), `errors` (`Refused`), `limits` (все числа протокола и моста) |
+| Канал и просьбы | `link` (WebSocket, знакомство, переподключение), `agent` (диспетчер и открытость сессий), `request_fields` (форматы), `request_files`, `request_projects`, `request_chats` (обработчики просьб), `events` (урезка событий), `errors` (`Refused`), `limits` (все числа протокола и моста) |
 | Безопасность на машине | `dpapi`, `pin` (`PinStore`, `OpenSessions`), `store` (`config.json`, `key.bin`, `choices.json`), `journal` (`agent.log`), `single` (мьютекс), `enroll`, `setup`, `autostart` |
 | Studio CLI | `studio_install` (отдельный Python и CLI по выбору владельца), `studio_cli` (профиль и локальный вход Messages через канал моста) |
 | Claude Code | `cli` (`claude.exe`, версия, модели, окружение), `claude_sdk` (клиент SDK без окон консоли), `sessions` (чаты, история, `fit`), `turns` (`Runner`: ход, карточки, остановка), `branches`, `subagents` |
@@ -26,7 +26,7 @@
 | Проекты и файлы | `projects` (`Catalog`, `pid`), `files`, `skills` (навыки проекта `SKILL.md`), `file_stats`, `worktrees`, `gitinfo`, `github_status`, `remote_status`, `project_summary`, `metadata` (кэш и служебные процессы RPC), `subscription` и `opencode_usage` (лимиты), `visualizations` |
 | Компьютер | `computer_info`, `selfcheck` (самопроверка моста), `desktop`, `desktop_native` (Windows), `desktop_macos` (macOS) |
 | Обновление | `updater`, `update_helper` (stdlib-хелпер), `winacl` (ACL каталогов Windows), `shortcut` (ярлык меню «Пуск»), `install.ps1`, `install.cmd` |
-| Оболочка | `app` (`Controller` без Tk), `window`, `tray`, `theme`, `i18n` (язык окна, трея и консоли), `__main__` (консольные команды), `transfer` (перенос на новый компьютер: `export-chats`/`import-chats`), `studio_agent.pyw` |
+| Оболочка | `app` (`Controller` без Tk), `window` (окно), `window_connection`, `window_settings` (вкладки), `window_fields`, `window_dialogs`, `tray`, `theme`, `i18n` (язык окна, трея и консоли), `__main__` (консольные команды), `transfer` (перенос на новый компьютер: `export-chats`/`import-chats`), `studio_agent.pyw` |
 | Linux | `desktop_linux`, `desktop_portal`, `linux_autostart`, `linux_dispatch`, `linux_info`, `linux_menu`, `linux_register`, `linux_service`, `linux_terminal`, `linux_secrets` (Secret Service, резервный ключ Fernet с правами 0600) |
 | macOS | `macos_autostart`, `macos_info`, `macos_keychain`, `macos_launcher`, `macos_notifications`, `macos_signed` |
 | Интеграции и платформенные утилиты | `__init__`, `atomic`, `cli_paths`, `dpapi_windows`, `history_images`, `host`, `mcp`, `mirror`, `single_windows`, `software`, `source_size`, `task_metrics` |
@@ -593,14 +593,14 @@ data URI с base64, пустые строки и комментарии по с�
   моста и передаёт ли ACP разрешения дочерних сессий.
 - `codex.CodexRunner.chats(project, refresh=False)`: при `refresh` — фоновый полный обход отдельным app-server, не чаще
   `codex.SCAN_EVERY_SEC` (600) с на проект; результат только в памяти, сбрасывается при `close`; найденные вне индекса
-  сессии добавляются к следующим спискам (кэш 20 с). `agent.Agent._op_chats` передаёт `refresh` только Codex.
+  сессии добавляются к следующим спискам (кэш 20 с). `request_chats.ChatRequests._op_chats` передаёт `refresh` только Codex.
 - `jobs.attach(pid)` / `jobs.Job.close()`: `KILL_ON_JOB_CLOSE | BREAKAWAY_OK`; `codex app-server`, `opencode acp` и `dsh --profile acp` —
   в своём Job Object, закрытие при `disconnect` или падении моста гасит MCP-серверы и шеллы. `claude.exe` намеренно
   не охвачен (job пришлось бы закрывать внутри SDK; фоновые задачи `run_in_background` Claude переживают ход).
 - Фоновые просьбы: `hello.passive_requests` и необязательное `req.passive: bool` (§16) — проверка срока PIN без
   продления. Срок продлевается только после проверки `op` и полей (§3). Для `open` с `pin: null` действует то же правило.
   `pin.OpenSessions.alive` (без продления), `agent.Agent._dispatch` продлевает после валидации,
-  `agent.Agent._op_visualization` перепроверяет без продления.
+  `request_files.FileRequests._op_visualization` перепроверяет без продления.
 - Git: `gitinfo.SAFE` (`-c core.fsmonitor=false -c log.showSignature=false`) во всех `gitinfo.run` и
   `worktrees._git`; `gitinfo._filters` выключает драйверы фильтров clean/smudge/process из конфига самого репозитория
   (local/worktree, include; через `git config --show-scope`), системные и пользовательские (git-lfs) остаются;

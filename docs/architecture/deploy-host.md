@@ -112,7 +112,7 @@
 копии базы, который не включился, — ошибка с кодом не 0 (служба уже обновлена). Перенесённая среда — с чужим shebang в
 `bin/`: всё запускается `.venv/bin/python` (`-m uvicorn`, `-m pip`, `manage.py`), не `bin/<скрипт>`. Перезапуск ждёт
 открытые потоки чата не дольше 10 с (`--timeout-graceful-shutdown`, `TimeoutStopSec=30`);
-недописанное помечают `chat.recover()` / `images.recover()` / `ocr.recover()` / `translate.recover()` при старте. Каналы мостов Claude Code остановка закрывает 1012 (`bridge.stop`): мосты
+недописанное помечают `chat_records.recover()` / `images.recover()` / `ocr.recover()` / `translate.recover()` при старте. Каналы мостов Claude Code остановка закрывает 1012 (`bridge.stop`): мосты
 переподключаются сами, ходы на машинах идут дальше; мост ≥ 0.7.1 сохраняет оставшийся срок PIN компьютеров. Смоук —
 `https://studio.example.com/health`; живая приёмка — `tests/test_studio_upload_live.py` (ниже).
 

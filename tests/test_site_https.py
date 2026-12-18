@@ -42,6 +42,29 @@ def encoded(data):
     return base64.b64encode(data).decode("ascii")
 
 
+def test_socket_command_is_bounded_and_takes_the_host_lock(tmp_path, monkeypatch):
+    from io import BytesIO
+    import sys
+    from types import SimpleNamespace
+
+    locked, calls = [], []
+    def lock(stream, mode):
+        assert stream.name == str(tmp_path / "lock")
+        locked.append(mode)
+    monkeypatch.setitem(sys.modules, "fcntl", SimpleNamespace(LOCK_EX=2, LOCK_NB=4, flock=lock))
+    monkeypatch.setattr(HOST, "ROOT", tmp_path)
+    monkeypatch.setattr(HOST, "LOCK", tmp_path / "lock")
+    monkeypatch.setattr(HOST, "LIMIT", 24)
+    monkeypatch.setattr(HOST, "activate", lambda payload, policy: calls.append((payload, policy)))
+    (tmp_path / "policy.json").write_text('{"port":443}', encoding="utf-8")
+    for data in (b"{}", b"[]\n", b" " * 25 + b"\n"):
+        with pytest.raises(HOST.Rejected):
+            HOST.run(BytesIO(data))
+    assert not calls and not locked
+    assert HOST.run(BytesIO(b'{"action":"clear"}\n')) == {"ok": True}
+    assert locked == [6] and calls == [({"action": "clear"}, {"port": 443})]
+
+
 @pytest.fixture
 def files():
     ca, ca_key = issue("Root CA")

@@ -806,6 +806,37 @@ def test_quit_closes_runner_and_link(make, configured):
     assert not ctrl._thread.is_alive()
 
 
+async def test_quit_closes_the_link_before_waiting_for_a_cancelled_install(make, configured, monkeypatch):
+    ctrl = make()
+    ctrl._built, ctrl._quit = asyncio.Event(), asyncio.Event()
+    ctrl._relink_lock = asyncio.Lock()
+    main = asyncio.create_task(ctrl._main())
+    await ctrl._built.wait()
+    started, release = asyncio.Event(), asyncio.Event()
+    async def installing():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release.wait()
+    worker = ctrl.agent.studio.task = asyncio.create_task(installing())
+    await started.wait()
+    real_wait = asyncio.wait
+    async def capped(tasks, **kwargs):
+        if worker in tasks:
+            assert 0 < kwargs["timeout"] <= 2 and ctrl.agent.studio.stopping.is_set()
+            return set(), {worker}
+        return await real_wait(tasks, **kwargs)
+    monkeypatch.setattr(asyncio, "wait", capped)
+    ctrl._quit.set()
+    try:
+        await main
+        assert not worker.done() and ctrl._link is None
+    finally:
+        release.set()
+        await worker
+
+
 async def test_quit_waits_for_welcome_write(make, monkeypatch):
     """Запись welcome держится до выхода ядра; паузу потока задают события, а не часы."""
     ctrl = make()

@@ -25,6 +25,10 @@ import { button, el as make, withCard, words } from './ui.js';
 
 const NEAR_PX = 600;             // ближе к низу — подгрузить следующую страницу
 
+export function distanceFromEnd(scroller) {
+  return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+}
+
 export function dayKey(created) {
   const d = calendarDay(created);
   return `${d.year}-${d.month - 1}-${d.day}`;

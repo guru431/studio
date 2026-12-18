@@ -29,7 +29,6 @@ import web
 QUESTION_MAX = 500
 OPTIONS_MAX = 6
 OPTION_MAX = 80
-NO_ANSWER = "пользователь не ответил"
 BAD_ARGS = "неверные аргументы ask_user — нужен вопрос до 500 знаков и не больше 6 вариантов до 80 знаков"
 
 ASK_USER = {"type": "function", "function": {
@@ -324,11 +323,3 @@ async def call(task, call) -> dict:
         return {"kind": "ask", "error": BAD_ARGS}
     await chat_pending.pause(task, "ask", call, view)
     return {"kind": "ask", "question": view["question"]}
-
-
-def answer_step(view: dict, action: str, answer: "str | None") -> dict:
-    """Шаг ответа на вопрос: модели — JSON `{"question", "answer": текст}`, отказ — `{"question", "answer": null,
-    "note": NO_ANSWER}`: вопрос — в результате, следующие ходы видят его в истории (chat.compose)."""
-    result = {"question": view["question"]} | (
-        {"answer": answer} if action == "answer" else {"answer": None, "note": NO_ANSWER})
-    return {"kind": "ask", "question": view["question"], "text": json.dumps(result, ensure_ascii=False)}

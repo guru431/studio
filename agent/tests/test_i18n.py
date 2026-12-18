@@ -11,7 +11,7 @@ from studio_agent import i18n
 PACKAGE = Path(i18n.__file__).parent
 # Окно, трей, меню и консоль, их слова в `app`, `enroll`, `setup`; отказы `Refused` (их переводит страница студии) и
 # журнал (`log.*`) — не сюда.
-SHOWN = ("window.py", "tray.py", "linux_menu.py", "__main__.py", "app.py", "enroll.py", "setup.py")
+SHOWN = (*(p.name for p in PACKAGE.glob("window*.py")), "tray.py", "linux_menu.py", "__main__.py", "app.py", "enroll.py", "setup.py")
 CYRILLIC = re.compile("[А-Яа-яЁё]")
 
 

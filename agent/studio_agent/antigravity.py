@@ -134,10 +134,21 @@ class AntigravityRunner(acp.AcpRunner):
             raise
 
     async def _new(self, rpc, project, directories=None):
-        if getattr(getattr(rpc, "studio_policy", None), "shared", False):
+        shared = getattr(getattr(rpc, "studio_policy", None), "shared", False)
+        if shared:
             directories = []
-        return await self._session(rpc, "session/new", {"cwd": str(project), "mcpServers": await self._mcp(rpc, project),
+        data = await self._session(rpc, "session/new", {"cwd": str(project), "mcpServers": await self._mcp(rpc, project),
             **({"additionalDirectories": directories} if directories is not None else {})})
+        if shared:
+            await self._check_shared_directories(project, data)
+        return data
+
+    async def _check_shared_directories(self, project, data):
+        details = data
+        if "additionalDirectories" not in data and isinstance(data.get("sessionId"), str):
+            details = await self._row(project, data["sessionId"])
+        if not details or details.get("additionalDirectories") != []:
+            raise Refused("closed")
 
     async def _open(self, rpc, project, target, directories=None):
         policy = getattr(rpc, "studio_policy", None)
@@ -179,6 +190,8 @@ class AntigravityRunner(acp.AcpRunner):
             child = data.get("sessionId")
             if not isinstance(child, str) or child == target or not self.SESSION_ID.fullmatch(child):
                 raise Refused("invalid")
+            if shared:
+                await self._check_shared_directories(project, data)
             alias = str(uuid.uuid4())
             await asyncio.to_thread(self.aliases.put, project, alias, child)
             return {"chat": alias}

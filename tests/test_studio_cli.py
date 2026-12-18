@@ -9,6 +9,7 @@ import pytest
 
 import access
 import bridge
+import code_transport
 import db
 import state
 import studio_cli
@@ -165,6 +166,7 @@ def test_ws_messages_proxy_enforces_turn_owner_model_and_revocation(studio, monk
                 return link.sent[-1]
 
             assert (await submit({**frame, "path": "/v1/other"}))["status"] == 400
+            assert (await submit({**frame, "beta": "unsupported/format"}))["status"] == 400
             assert (await submit({**frame, "turn": "a" * 32}))["status"] == 403
             assert (await submit(frame))["end"]
             assert base64.b64decode(link.sent[-2]["data"]) == b"data: ok\n\n"
@@ -182,6 +184,10 @@ def test_ws_messages_proxy_enforces_turn_owner_model_and_revocation(studio, monk
             assert link.sent[-1]["info"] == {"model": CONFIG["model"], "context": 1048576}
             assert link.studio_warning is None
             assert json.loads(calls[-1].content)["max_tokens"] == 1
+            token = state.DB.execute("SELECT token_enc FROM studio_cli").fetchone()[0]
+            state.DB.execute("UPDATE studio_cli SET token_enc=?", (b"unreadable",))
+            assert (await submit(frame))["status"] == 403
+            state.DB.execute("UPDATE studio_cli SET token_enc=?", (token,))
             access.set_members(group, [])
             assert (await submit(frame))["status"] == 403
             bridge.deliver(link, {"t": "studio_check", "id": "revoked", "probe": True})
@@ -190,6 +196,80 @@ def test_ws_messages_proxy_enforces_turn_owner_model_and_revocation(studio, monk
             assert len(calls) == 3 and CONFIG["api_key"] not in str(link.sent)
 
     studio.c.portal.call(run)
+
+
+def test_studio_turn_authorization_expires_and_follows_the_current_project_role(studio):
+    uid, group = configure(studio)
+    member = make_user(studio, "member")
+    access.set_members(group, [uid, member])
+    aid, _ = enroll(studio)
+    link = connect(studio, aid, machine())
+    project = pid("alpha")
+    state.DB.execute("INSERT INTO project_members(agent_id,project,user_id,created,role) VALUES(?,?,?,?,'editor')",
+                     (aid, project, member, studio.clock[0]))
+    args = {"project": project, "chat": "example"}
+    studio_cli.configure(member, aid, "turn", args)
+    assert studio_cli_api.authorize(link, args["studio_turn"])[0].model == CONFIG["model"]
+    state.DB.execute("UPDATE project_members SET role='viewer' WHERE agent_id=? AND user_id=?", (aid, member))
+    with pytest.raises(PermissionError):
+        studio_cli_api.authorize(link, args["studio_turn"])
+    state.DB.execute("UPDATE project_members SET role='editor' WHERE agent_id=? AND user_id=?", (aid, member))
+    studio.clock[0] += 86400
+    with pytest.raises(PermissionError):
+        studio_cli_api.authorize(link, args["studio_turn"])
+
+
+def test_studio_watch_rechecks_membership_before_the_next_event_without_history(studio):
+    uid, group = configure(studio)
+    access.set_members(group, [uid])
+    signin(studio, "owner")
+    digest = state.DB.execute("SELECT digest FROM sessions WHERE user_id=?", (uid,)).fetchone()[0]
+
+    async def watch():
+        queue = bridge.Watch("test", uid, project=pid("alpha"))
+        events = code_transport._events(queue, ("snapshot", {}), False, digest, studio=True)
+        assert "event: snapshot" in await anext(events)
+        assert state.DB.execute("SELECT count(*) FROM code_chats").fetchone()[0] == 0
+        access.set_members(group, [])
+        queue.put_nowait(("ev", {"k": "text", "text": "sample"}))
+        assert "event: closed" in await anext(events)
+        assert await anext(events, None) is None
+
+    studio.c.portal.call(watch)
+
+
+def test_studio_relay_enforces_part_and_request_limits_before_decoding(studio, monkeypatch):
+    uid, group = configure(studio)
+    access.set_members(group, [uid])
+    aid, _ = enroll(studio)
+    link = connect(studio, aid, machine())
+    args = {"project": pid("alpha"), "chat": "example"}
+    studio_cli.configure(uid, aid, "turn", args)
+    frame = {"id": "a" * 32, "turn": args["studio_turn"], "path": "/v1/messages", "body": "e30=", "more": True}
+    monkeypatch.setattr(studio_cli_api, "PART_CHARS", 4)
+    monkeypatch.setattr(studio_cli_api, "PARTS_MAX", 1)
+    monkeypatch.setattr(studio_cli_api, "PENDING_MAX", 1)
+
+    async def check():
+        relay = link.studio_api
+        with pytest.raises(ValueError):
+            relay.receive(frame | {"body": "longer"})
+        relay.receive(frame)
+        for extra in ({}, {"id": "b" * 32}):
+            with pytest.raises(ValueError):
+                relay.receive(frame | extra)
+        pending = list(relay.pending.values())
+        relay.close()
+        await asyncio.gather(*(r.task for r in pending), return_exceptions=True)
+        assert not relay.pending and relay.size == 0
+
+    studio.c.portal.call(check)
+    sample = base64.b64encode(b'{"messages":[]}')
+    monkeypatch.setattr(studio_cli_api, "JSON_VALUES_MAX", 2)
+    assert studio_cli_api._payload([sample]) == {"messages": []}
+    monkeypatch.setattr(studio_cli_api, "JSON_VALUES_MAX", 1)
+    with pytest.raises(ValueError):
+        studio_cli_api._payload([sample])
 
 
 def test_multipart_messages_and_cancellation_release_the_shared_budget(studio, monkeypatch):

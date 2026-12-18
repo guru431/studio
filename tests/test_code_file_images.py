@@ -2,6 +2,8 @@
 import pytest
 
 import claude_code
+import code_files
+import code_transport
 from test_code import ALPHA, detail, setup, url
 from test_media import png
 
@@ -34,16 +36,16 @@ def test_project_image_limits_and_revocation_during_decode(studio, monkeypatch):
     aid, machine, _ = setup(studio)
     endpoint = url(aid, 'projects', ALPHA, 'image')
     machine.projects['alpha']['files']['image.png'] = png(2, 2)
-    monkeypatch.setattr(claude_code, 'RAW_MAX', 2)
+    monkeypatch.setattr(code_files, 'RAW_MAX', 2)
     assert studio.c.post(endpoint, json={'path': 'image.png'}).status_code == 413
-    monkeypatch.setattr(claude_code, 'RAW_MAX', 10 * 1024 * 1024)
-    original = claude_code._image_bytes
+    monkeypatch.setattr(code_files, 'RAW_MAX', 10 * 1024 * 1024)
+    original = code_files._image_bytes
 
     def decode(data):
         result = original(data)
-        monkeypatch.setattr(claude_code, '_session_open', lambda *a: False)
+        monkeypatch.setattr(code_transport, '_session_open', lambda *a: False)
         return result
 
-    monkeypatch.setattr(claude_code, '_image_bytes', decode)
+    monkeypatch.setattr(code_files, '_image_bytes', decode)
     response = studio.c.post(endpoint, json={'path': 'image.png'})
     assert response.status_code == 409 and detail(response)['code'] == 'closed'

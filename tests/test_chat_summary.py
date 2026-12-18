@@ -8,6 +8,8 @@ import httpx
 import pytest
 
 import chat
+import chat_context
+import chat_summary_plan
 import chat_shares
 import cleaner_route
 import sections
@@ -314,7 +316,7 @@ def test_compact_rechecks_transcript_consent_after_waiting_for_the_window(studio
         state.DB.execute("UPDATE messages SET model = 'local-gemma-abl' WHERE chat_id = ? AND role = 'assistant'", (cid,))
         return 131072
 
-    monkeypatch.setattr(chat, "model_window", window_after_the_history_changed)
+    monkeypatch.setattr(chat_context, "model_window", window_after_the_history_changed)
     assert code(compact(studio, cid)) == (409, "external")
     assert len(studio.gw.chat_requests) == sent and stored(cid)["summary"] is None
 
@@ -387,7 +389,7 @@ def test_compact_rejected_before_request_does_not_mark_cleaner_use(cleaner_gw, m
     sse(turn(s, cid, "Один", attachment_ids=[doc["id"]])); sse(turn(s, cid, "Два"))
     state.DB.execute("UPDATE attachments SET cleaner_used = 0")
     sent = len(gw.turns)
-    monkeypatch.setattr(chat, "_summary_plan", lambda *args, **kwargs: None)
+    monkeypatch.setattr(chat_summary_plan, "_summary_plan", lambda *args, **kwargs: None)
     assert code(compact(s, cid)) == (413, "context")
     assert used(doc["id"]) == 0 and len(gw.turns) == sent
 

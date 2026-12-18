@@ -212,7 +212,9 @@ async def lookup(body: Lookup, request: Request):
 
 
 def _lookup(conn, uid, bases, body, today):
-    done = set(map(tuple, conn.execute("SELECT doc_id,item FROM kb_completed WHERE user_id=?", (uid,)))) if body.mode == "deadlines" else set()
+    done = set()
+    if body.mode == "deadlines":
+        done.update(map(tuple, conn.execute("SELECT doc_id,item FROM kb_completed WHERE user_id=?", (uid,))))
     total = 0
 
     def matches():

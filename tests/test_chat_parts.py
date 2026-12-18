@@ -11,6 +11,7 @@ import httpx
 import pytest
 
 import chat
+import chat_limits
 from fakes import GATEWAY_CONTEXT_WINDOW
 import chat_parts
 import chat_tools
@@ -244,7 +245,7 @@ def test_part_result_is_cut_to_the_context(studio):
 
 
 def test_answer_with_parts_outlives_1800_seconds_and_a_part_has_its_own_limit(studio, monkeypatch, no_pings):
-    monkeypatch.setattr(chat, "STREAM_TOTAL_SEC", 1800)
+    monkeypatch.setattr(chat_limits, "STREAM_TOTAL_SEC", 1800)
     assert chat.PARTS_TOTAL_SEC == 7200
     cid, sid = parts_chat(studio)
     step = [1700]
@@ -299,7 +300,7 @@ def test_looping_reasoning_stops_the_part_and_the_answer_goes_on(studio):
 def test_part_time_runs_out_between_calls_and_rounds(studio, monkeypatch, no_pings):
     """Ревью, п. 3: срок части проверяется не только при чтении потока — после вызова, съевшего срок, ни следующий
     вызов круга, ни следующий запрос части не идут."""
-    monkeypatch.setattr(chat, "STREAM_TOTAL_SEC", 1800)
+    monkeypatch.setattr(chat_limits, "STREAM_TOTAL_SEC", 1800)
     add_gateway(studio)
     assert studio.c.put("/api/me/exa-key", json={"key": EXA_KEY}).status_code == 204
     cid = new_chat(studio)
@@ -498,7 +499,7 @@ def test_pause_keeps_the_part_of_its_round(studio):
 
 def test_card_wait_inside_a_part_moves_its_deadline(studio, monkeypatch, no_pings):
     """Ревью, п. 6, решение 15: ожидание карты в срок части не входит — `_wait_card` сдвигает `part_deadline`."""
-    monkeypatch.setattr(chat, "STREAM_TOTAL_SEC", 20)
+    monkeypatch.setattr(chat_limits, "STREAM_TOTAL_SEC", 20)
     cid, sid = parts_chat(studio)
     left = [4]                                       # первый 503 — release картинок, затем три паузы по RETRY_SEC
 
@@ -511,7 +512,7 @@ def test_card_wait_inside_a_part_moves_its_deadline(studio, monkeypatch, no_ping
     studio.gw.on["/v1/chat/completions"] = busy_part
     studio.gw.chat_script = [{"tool_calls": [part()]}, ["Итог"], ["Готово"]]
     events = sse(turn(studio, cid, "Задача", skill_id=sid))
-    assert len([e for e, d in events if e == "wait" and d]) == 3 and 3 * chat.RETRY_SEC > chat.STREAM_TOTAL_SEC
+    assert len([e for e, d in events if e == "wait" and d]) == 3 and 3 * chat.RETRY_SEC > chat_limits.STREAM_TOTAL_SEC
     (only,) = parts_of(messages(studio, cid)[-1])
     assert (only["state"], only["text"]) == ("done", "Итог")
 

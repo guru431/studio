@@ -51,6 +51,7 @@ def test_project_chat_workload(tmp_path, monkeypatch, name, mode):
     )
     from project_chat_challenges import VERSION as challenge_version
     import chat
+    import chat_stream
     import connections
     import mcp_client
     import release
@@ -187,7 +188,7 @@ def test_project_chat_workload(tmp_path, monkeypatch, name, mode):
         if os.environ.get("STUDIO_EVAL_PDF_IMAGE"):
             monkeypatch.setenv("STUDIO_MD2PDF", str(root / "tools/project_chat_pdf_container.py"))
             report.settings["pdf_renderer"] = "offline-studio-container"
-        monkeypatch.setattr(chat, "_events", report.observe_sse(chat._events))
+        monkeypatch.setattr(chat_stream, "_events", report.observe_sse(chat_stream._events))
         monkeypatch.setattr(chat.StreamTask, "_round", report.observe_round(chat.StreamTask._round))
         live = start_live_app(
             tmp_path,

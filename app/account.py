@@ -104,7 +104,8 @@ async def delete_user_data(uid: int, *, allow_disabled: bool = False) -> int:
         await lifecycle.disconnect(uid)
         await history.delete_all(uid)
         import ocr
-        await ocr.settle_user(uid)
+        if not await ocr.settle_user(uid):
+            log.warning("пользователь %d: слот OCR занят — карту освободит срок аренды", uid)
         if not await images.settle_user(uid):
             log.warning("пользователь %d: задания картинок не кончились — карту освободит срок аренды", uid)
         pending = media.pending(uid)

@@ -365,7 +365,7 @@ def test_waiting_lists_only_navigation_and_filters_locked_sections(studio, monke
     link = SimpleNamespace(user_id=uid, name="Desktop")
     with monkeypatch.context() as patch:
         patch.setitem(jobs.bridge.LINKS, 42, link)
-        patch.setitem(jobs.bridge.CARDS, (42, "agent"), {"project": "demo", "at": T0, "body": "secret"})
+        patch.setitem(jobs.bridge.CARDS, (42, "demo", "agent"), {"project": "demo", "at": T0, "body": "secret"})
         patch.setitem(jobs.owui_link.WAITING, (8, "ow"), (uid, T0))
         waiting = get(studio)["waiting"]
         assert {row["href"] for row in waiting} == {"chat/dialog", "code/42/demo/agent", "owui/8/ow"}

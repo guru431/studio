@@ -30,6 +30,30 @@ async def test_antigravity_session_new_reports_missing_login(tmp_path):
     assert failure.value.code == "unsupported" and "agy acp --login" in failure.value.message
 
 
+@pytest.mark.parametrize("record,reported,allowed", [
+    ({}, [], False), ({"additionalDirectories": ["other"]}, [], False),
+    ({"additionalDirectories": []}, ["other"], False), ({"additionalDirectories": []}, [], True),
+])
+async def test_shared_antigravity_uses_only_confirmed_project_directories(tmp_path, record, reported, allowed):
+    runner = antigravity.AntigravityRunner(lambda _: None, home=tmp_path)
+    async def row(project, target):
+        return record
+    runner._row = row
+
+    class Rpc:
+        studio_policy = SimpleNamespace(shared=True)
+        async def request(self, method, params):
+            assert method == "session/load" and params["additionalDirectories"] == []
+            return {"sessionId": "session", "additionalDirectories": reported}
+
+    if allowed:
+        assert (await runner._open(Rpc(), tmp_path, "session"))["_studio_directories"] == []
+    else:
+        with pytest.raises(Refused) as failure:
+            await runner._open(Rpc(), tmp_path, "session")
+        assert failure.value.code == "closed"
+
+
 async def test_antigravity_active_state_and_history_do_not_reload_the_trajectory(tmp_path):
     project = tmp_path / "workspace"
     project.mkdir()

@@ -180,19 +180,19 @@ class Watch(asyncio.Queue):
 LINKS: dict[int, Link] = {}
 #: (agent_id, chat) → очереди наблюдателей чата
 WATCHERS: dict[tuple[int, str], set[Watch]] = {}
-#: (agent_id, chat) → кто начал идущий ход (`initiated`, `_Started`): участнику совместного проекта — push хода ему
-INITIATORS: dict[tuple[int, str], "_Started"] = {}
+#: (agent_id, project, chat) → кто начал идущий ход (`initiated`, `_Started`): участнику совместного проекта — push хода ему
+INITIATORS: dict[tuple[int, str, str], "_Started"] = {}
 INITIATORS_MAX = 10_000
-#: (agent_id, chat) → запрос последнего хода владельца в чате (`owner_turn`; ход участника — отметка `_MemberTurn`):
+#: (agent_id, project, chat) → запрос последнего хода владельца в чате (`owner_turn`; ход участника — отметка `_MemberTurn`):
 #: после успешного `done` той же сессией идёт синхронизация зеркала (`project_mirrors.after_turn`). Очередь моста —
 #: часть того же хода: решает тот, кто ход начал. Только память
-TURN_REQUESTS: dict[tuple[int, str], "_MirrorTurn | _MemberTurn"] = {}
+TURN_REQUESTS: dict[tuple[int, str, str], "_MirrorTurn | _MemberTurn"] = {}
 TURN_REQUESTS_MAX = 256
 MIRROR_RECONNECT_SEC = 300
-#: (agent_id, chat) → ждущая карточка для напоминаний (`_card`, `remind`): проект, `request_id`, текст push, время
+#: (agent_id, project, chat) → ждущая карточка для напоминаний (`_card`, `remind`): проект, `request_id`, текст push, время
 #: карточки и последнего взгляда на чат, по сессиям — (повторов, время последнего). Только память: после перезапуска
 #: службы карточки, возникшие без канала, снова заводит досылка моста (`welcome.pending_asks`), прочие — забыты
-CARDS: dict[tuple[int, str], dict] = {}
+CARDS: dict[tuple[int, str, str], dict] = {}
 CARDS_MAX = 1000
 REMIND_TIMES = 3                  # повторов на карточку каждому устройству
 REMIND_TICK_SEC = 60
@@ -579,7 +579,7 @@ def _completions(link: Link, frame: dict) -> None:
         if item["status"] in ASK_WORDS:
             card = {"project": item["project"], "chat": item["chat"], "project_name": item.get("project_name"),
                     "e": {"k": "ask", "kind": item["status"], "request_id": item.get("request_id")}}
-            held = CARDS.get((link.agent_id, item["chat"]))
+            held = CARDS.get((link.agent_id, item["project"], item["chat"]))
             if held is not None:
                 held.pop("check", None)          # мост её прислал: открыта (другую `request_id` заменит `_push`)
             if item.get("known") is not True:
@@ -609,22 +609,21 @@ DONE_WORDS = {"done": {"ru": "ход окончен", "en": "turn completed"},
 class _Started:
     """Запись `INITIATORS` одного хода: `user_id` участника или None (ход владельца). Своя на каждый ход — возврат
     при отказе (`initiated`) узнаёт, что место всё ещё за этим ходом."""
-    __slots__ = ("user_id", "project")
+    __slots__ = ("user_id",)
 
-    def __init__(self, user_id: int | None, project):
+    def __init__(self, user_id: int | None):
         self.user_id = user_id
-        self.project = project
 
 
-def initiated(agent_id: int, chat: str, user_id: int | None, project=None) -> Callable[[], None]:
+def initiated(agent_id: int, chat: str, user_id: int | None, project: str) -> Callable[[], None]:
     """Ход чата начинает участник `user_id`: ему — push карточек и конца этого хода; `None` — ход владельца
     (push по умолчанию — ему). Ставится до просьбы `turn`: быстрый `done` приходит раньше, чем зовущий получит
     ответ. Возвращает возврат для хода, которого мост не принял: прежняя запись — только пока место за этим ходом,
     как у `owner_turn` (адресата хода, принятого тем временем из другого запроса, отказ не подменяет). Только
     память: перезапуск службы возвращает push владельцу."""
-    key = (agent_id, chat)
+    key = (agent_id, project, chat)
     previous = INITIATORS.pop(key, None)
-    mine = INITIATORS[key] = _Started(user_id, project)
+    mine = INITIATORS[key] = _Started(user_id)
     while len(INITIATORS) > INITIATORS_MAX:
         del INITIATORS[next(iter(INITIATORS))]
 
@@ -654,7 +653,7 @@ def owner_turn(agent_id: int, chat: str, project: str, request: Request | None):
     участника (`None`) ставит свою отметку на место запроса владельца. Ставится до просьбы `turn`, как `initiated`;
     возвращает возврат для хода, которого мост не принял: прежняя запись — только пока место за этим ходом (запись
     хода, принятого тем временем из другого запроса, отказ не снимает и не подменяет)."""
-    key = (agent_id, chat)
+    key = (agent_id, project, chat)
     previous = TURN_REQUESTS.pop(key, None)
     mine = _MirrorTurn(request, project) if request is not None else _MemberTurn()
     TURN_REQUESTS[key] = mine
@@ -675,8 +674,8 @@ def owner_turn(agent_id: int, chat: str, project: str, request: Request | None):
 
 
 def _after_turn(link: Link, frame: dict, *, recovered=False) -> None:
-    studio_cli.finish(link.agent_id, frame.get("turn"), completed=True)
-    key = (link.agent_id, frame["chat"])
+    studio_cli.finish(link.agent_id, frame.get("turn"), completed=(frame["project"], frame["chat"]))
+    key = (link.agent_id, frame["project"], frame["chat"])
     intent = TURN_REQUESTS.get(key)
     if not isinstance(intent, _MirrorTurn) or intent.project != frame["project"]:
         return
@@ -696,9 +695,7 @@ def _after_turn(link: Link, frame: dict, *, recovered=False) -> None:
 def _addressee(link: Link, frame: dict) -> int | None:
     """Кому push хода: начавшему его участнику, пока проект ему выдан (отозван — никому: владельцу о чужих ходах
     не шлём); нет записи — владельцу компьютера."""
-    started = INITIATORS.get((link.agent_id, frame["chat"]))
-    if started and started.project not in (None, frame["project"]):
-        return None
+    started = INITIATORS.get((link.agent_id, frame["project"], frame["chat"]))
     member = started.user_id if started is not None else None
     if member is None:
         return link.user_id
@@ -725,9 +722,8 @@ def _push(link: Link, frame: dict, *, notify: bool = True) -> None:
     if e["k"] == "queue" and e.get("paused") is True and e.get("waiting") is True:
         text = {"ru": "очередь ждёт вас", "en": "the queue is waiting for you"}
     user_id = _addressee(link, frame) if text is not None else None
-    started = INITIATORS.get((link.agent_id, frame["chat"]))
-    if e["k"] == "done" and started and started.project in (None, frame["project"]):
-        INITIATORS.pop((link.agent_id, frame["chat"]), None)   # ход кончился: следующий — со своей записью
+    if e["k"] == "done":
+        INITIATORS.pop((link.agent_id, frame["project"], frame["chat"]), None)   # ход кончился: следующий — со своей записью
     body = {lang: f"{_place(link, frame)}: {words}" for lang, words in text.items()} if text else None
     _card(link, frame, body)
     if not notify or text is None or user_id is None or watching(link.agent_id, frame["chat"], user_id, frame["project"]):
@@ -739,7 +735,7 @@ def _push(link: Link, frame: dict, *, notify: bool = True) -> None:
 def _card(link: Link, frame: dict, body: dict | None) -> None:
     """Ждущая карточка чата для напоминаний: `ask` её заводит (одна на чат — последняя), закрывает `asked` с её
     `request_id` (досланная мостом карточка его не знает — любой `asked`), конец хода и снимок без открытых карточек."""
-    key, e = (link.agent_id, frame["chat"]), frame["e"]
+    key, e = (link.agent_id, frame["project"], frame["chat"]), frame["e"]
     if e["k"] == "ask" and e.get("kind") in ASK_WORDS:
         CARDS.pop(key, None)
         CARDS[key] = {"project": frame["project"], "request_id": e.get("request_id"), "body": body,
@@ -757,7 +753,7 @@ def _check_cards(link: Link) -> None:
     за `REMIND_TICK_SEC` (60) `remind` забывает (кадр досылки мост шлёт первым и только если есть что слать). Мост
     без поля — как раньше: карточка ждёт закрытия."""
     now, checks = clock.NOW(), link.hello.get("open_asks") is True
-    for (agent_id, _chat), card in CARDS.items():
+    for (agent_id, _, _chat), card in CARDS.items():
         if agent_id == link.agent_id:
             if checks:
                 card["check"] = now
@@ -772,7 +768,7 @@ def remind() -> None:
     взгляда на чат; не больше `REMIND_TIMES` на устройство. Тихие часы откладывают повтор, а не съедают его."""
     now = clock.NOW()
     for key, card in list(CARDS.items()):
-        agent_id, chat = key
+        agent_id, project, chat = key
         link = LINKS.get(agent_id)
         if link is None:
             continue                     # без связи ответить нельзя; вернётся — карточка та же
@@ -784,7 +780,7 @@ def remind() -> None:
         if user_id is None:
             del CARDS[key]
             continue
-        if watching(agent_id, chat, user_id):
+        if watching(agent_id, chat, user_id, project):
             card["seen"] = now
             continue
         intervals, muted = push.reminders(user_id), push.muted(user_id, "ask")

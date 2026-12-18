@@ -316,12 +316,16 @@ def _overwrite(p: Path, new: bytes) -> None:
 
 
 class Incoming:
-    """Stage chunks outside the project. Create the destination only after receiving the final chunk."""
+    """Части хранятся рядом с проектом. Итоговое имя появляется только после последней части."""
 
     def __init__(self, project):
         self.folder = host.new_dir(project.parent, ".studio-upload-")
         self.file = self.folder / "content"
-        self.stream = self.file.open("xb")
+        try:
+            self.stream = self.file.open("xb")
+        except OSError:
+            self.folder.rmdir()
+            raise
         self.total = 0
 
     def close(self):
