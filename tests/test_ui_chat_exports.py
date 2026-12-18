@@ -91,9 +91,6 @@ def test_share_menu_location_keyboard_and_exported_files(focus_browser, live, mo
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 page.evaluate("document.documentElement.style.removeProperty('--font-scale')")
                 page.evaluate(settle)
-                # крупный шрифт уносит «Поделиться» в «…» строки статуса, и меню скрытой кнопки закрывается
-                if not menu.is_visible():
-                    open_share()
                 pw.expect(menu).to_be_visible()
             page.screenshot(path=str(tmp_path / f'share-menu-{focus_browser.browser_type.name}-{width}.png'))
             with page.expect_download() as saved:
@@ -254,6 +251,13 @@ if True:
             selected = menu.locator('[data-action="selection"]')
             pw.expect(menu).to_be_visible()
             pw.expect(selected).to_be_enabled()
+            if mobile and width == 852:
+                # Пересчёт строки действий во время выбора не должен прятать открытое меню.
+                for size in (320, width):
+                    page.set_viewport_size({'width': size, 'height': 900})
+                    page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+                    pw.expect(menu).to_be_visible()
+                    pw.expect(selected).to_be_enabled()
             bounds = menu.bounding_box()
             assert 0 <= bounds['x'] and bounds['x'] + bounds['width'] <= width + 1
             if not mobile:

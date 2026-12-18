@@ -63,6 +63,8 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
   const fit = () => {
     frame = null;
     if (!bar.isConnected || !bar.clientWidth) return;
+    // Перенос открытого popover в другой узел закрывает его, в том числе между двумя касаниями.
+    if (items.some(item => item.menu?.matches(':popover-open'))) return;
     // data-keep («Повторить» при сбое загрузки) в «⋯» не уходит: такие кнопки — последними, показаны всегда
     const available = [...items.filter(item => !item.button.hidden && !item.keep),
       ...items.filter(item => !item.button.hidden && item.keep)];
@@ -155,6 +157,8 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
     if (!hidden && !empty.length) popup.close();
   };
   const schedule = () => { if (frame === null) frame = requestAnimationFrame(fit); };
+  const menuToggled = event => { if (event.newState === 'closed') schedule(); };
+  for (const { menu } of items) menu?.addEventListener('toggle', menuToggled);
   const resize = new ResizeObserver(schedule);
   resize.observe(bar);
   const mutation = new MutationObserver(schedule);
@@ -165,6 +169,7 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
   return { unmount() {
     if (frame !== null) cancelAnimationFrame(frame);
     resize.disconnect(); mutation.disconnect();
+    for (const { menu } of items) menu?.removeEventListener('toggle', menuToggled);
     window.removeEventListener('resize', schedule);
     popup.close(); panel.remove();
   } };

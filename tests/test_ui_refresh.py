@@ -252,7 +252,7 @@ def test_explicit_claim_transfers_active_sessions_across_projects_and_computers(
                 page.locator(".settings-panel").wait_for()
                 address = f"#/{section}"
             page.locator("#refresh-app").click()
-            page.wait_for_function(f"() => {READY}")
+            page.wait_for_function(f"() => performance.getEntriesByType('navigation')[0]?.type === 'reload' && {READY}")
             assert not any(code_requests(machine, "claim") for machine in (first, second))
             page.locator("#jobs").click()
             page.locator("#jobs-claim").click()
