@@ -106,7 +106,9 @@ param(
 # Строка-заглушка ключа: в репозитории пусто, -MakeLocal вписывает ключ в локальную копию.
 $EmbeddedKey = ''
 $ErrorActionPreference = 'Stop'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+if ([int][Net.ServicePointManager]::SecurityProtocol -ne 0) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+}
 $Sizes = @{ portrait = '832x1216'; square = '1024x1024'; landscape = '1216x832' }
 $Mime = @{ '.jpg' = 'image/jpeg'; '.jpeg' = 'image/jpeg'; '.png' = 'image/png'; '.webp' = 'image/webp' }
 $SendTries = 3                         # попыток запроса, на которые шлюз отвечает 429 или 503
@@ -142,7 +144,54 @@ if ($MakeLocal) {
         $what = "ключ и адрес шлюза $GatewayUrl вписаны"
     }
     $target = Join-Path $PSScriptRoot 'studio-batch.local.ps1'
-    [IO.File]::WriteAllText($target, $text, (New-Object Text.UTF8Encoding $true))
+    $existing = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+    if ($existing -and ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Локальная копия не должна быть ссылкой'
+    }
+    $temp = Join-Path $PSScriptRoot (([Guid]::NewGuid().ToString('N')) + '.local.ps1')
+    $windowsHost = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+    $created = $false
+    try {
+        if ($windowsHost) {
+            $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+            $acl = New-Object Security.AccessControl.FileSecurity
+            $acl.SetAccessRuleProtection($true, $false)
+            $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'Allow')))
+            if ($PSVersionTable.PSEdition -eq 'Core') {
+                $stream = [IO.FileSystemAclExtensions]::Create([IO.FileInfo]::new($temp), 'CreateNew', 'Write', 'None', 4096, 'None', $acl)
+            } else {
+                $stream = [IO.FileStream]::new($temp, 'CreateNew', [Security.AccessControl.FileSystemRights]::Write, 'None', 4096, 'None', $acl)
+            }
+        } else {
+            $stream = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
+        }
+        $created = $true
+        try {
+            if (-not $windowsHost) {
+                chmod 600 -- $temp
+                if ($LASTEXITCODE -ne 0) { throw 'Не удалось ограничить права файла' }
+            }
+            $encoding = New-Object Text.UTF8Encoding $true
+            $prefix = $encoding.GetPreamble()
+            $bytes = $encoding.GetBytes($text)
+            $stream.Write($prefix, 0, $prefix.Length)
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+        if ($windowsHost) {
+            if (-not ('StudioClient.StudioLocalFile' -as [type])) {
+                Add-Type -Name StudioLocalFile -Namespace StudioClient -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode, SetLastError=true)]
+public static extern bool MoveFileEx(string source, string destination, uint flags);
+'@
+            }
+            if (-not [StudioClient.StudioLocalFile]::MoveFileEx($temp, $target, 9)) {
+                throw (New-Object ComponentModel.Win32Exception([Runtime.InteropServices.Marshal]::GetLastWin32Error()))
+            }
+        } else {
+            [IO.File]::Move($temp, $target, $true)
+        }
+    } finally { if ($created -and [IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
     Write-Host "Готово: $target — $what (файл в .gitignore). Дальше запускайте его."
     return
 }

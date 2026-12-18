@@ -22,3 +22,5 @@
 **/*.local.*
 **/host.conf
 **/local-profile.sh
+**/.env
+**/.env.*
