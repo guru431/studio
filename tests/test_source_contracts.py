@@ -1,5 +1,6 @@
 """Compatibility and access contracts that can be checked without running a user workload."""
 import ast
+from graphlib import TopologicalSorter
 from pathlib import Path
 import re
 import shutil
@@ -41,7 +42,7 @@ def test_live_sql_inserts_name_the_columns():
             assert not positional.search(path.read_text(encoding="utf-8")), path.name
 
 
-def test_import_cycles_do_not_expand():
+def test_server_modules_have_no_top_level_import_cycles():
     modules = {file.stem: file for file in APP.glob("*.py")}
     graph = {}
     for name, file in modules.items():
@@ -53,22 +54,7 @@ def test_import_cycles_do_not_expand():
                 imports.add(node.module)
         graph[name] = imports & modules.keys()
 
-    def reachable(name):
-        reached, pending = set(), list(graph[name])
-        while pending:
-            other = pending.pop()
-            if other not in reached:
-                reached.add(other)
-                pending.extend(graph[other] - reached)
-        return reached
-
-    paths = {name: reachable(name) for name in graph}
-    existing = [set(group.split()) for group in (
-        "access cleaner_route connections sections upstream",
-        "mcp_client mcp_sources", "owui owui_link")]
-    for name, reachable_modules in paths.items():
-        cycle = {m for m in reachable_modules if name in paths[m]}
-        assert not cycle or any(cycle <= group for group in existing), sorted(cycle)
+    TopologicalSorter(graph).prepare()
 
 
 def test_browser_storage_dialogs_and_errors_follow_their_contracts():

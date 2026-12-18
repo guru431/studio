@@ -26,7 +26,6 @@ from dataclasses import dataclass
 
 import httpx
 
-import connections
 import state
 from public_address import public_ip
 
@@ -182,6 +181,7 @@ async def _prepare(conn, url, kw: dict, keyless: bool = False, auth: str | None 
     parsed = _listed(conn, url)
     headers = dict(kw.pop("headers", None) or {})
     if not keyless:
+        import connections
         headers["Authorization"] = auth if auth is not None else f"Bearer {connections.token(conn)}"
     kw.pop("follow_redirects", None)
     if named(parsed):

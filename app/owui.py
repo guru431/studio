@@ -54,6 +54,7 @@ import documents
 import lock_policy
 import operations
 import owui_link
+from owui_link import CLOSED_WATCH as _CLOSED_WATCH, OFFLINE, RELOGIN
 import owui_tokens
 import owui_view
 import screenlock
@@ -109,8 +110,6 @@ FILE_LOCKS: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
 CHAT_LOCKS: WeakValueDictionary[tuple[int, str], asyncio.Lock] = WeakValueDictionary()
 
 NOT_FOUND = {"code": "not_found", "message": "такой учётки Open WebUI нет"}
-OFFLINE = {"code": "owui_offline", "message": "Open WebUI не отвечает"}
-RELOGIN = {"code": "relogin", "message": "войдите в учётку Open WebUI заново"}
 LOGIN = {"code": "owui_login", "message": "неверный email или пароль Open WebUI"}
 PENDING = {"code": "pending", "message": "учётка Open WebUI ждёт одобрения администратора Open WebUI"}
 MFA = {"code": "mfa", "message": "вход со вторым кодом не поддерживается"}
@@ -1191,7 +1190,6 @@ async def _events(q: asyncio.Queue, digest: str, uid: int, aid: int):
             return
 
 
-_CLOSED_WATCH = object()
 _WATCHES: dict[tuple[int, str], set["_Watch"]] = {}
 
 

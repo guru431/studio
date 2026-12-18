@@ -44,7 +44,6 @@ import cleaner_route
 import clock
 import chat_sampling
 import model_options
-import sections
 import security
 import state
 import upstream
@@ -86,8 +85,9 @@ class Connection:
 
 
 def _few_sections(wanted: list[str] | None) -> list[str] | None:
-    # предел тела — число разделов этого кода; читается при запросе, а не при импорте: sections импортирует
-    # этот модуль, и при обратном порядке импорта sections.SECTIONS ещё не было бы
+    # Модуль разделов использует Connection. Его реестр нужен только при работе с данными.
+    import sections
+
     if wanted is not None and len(wanted) > len(sections.SECTIONS):
         raise ValueError("разделов больше, чем их есть")
     return wanted
@@ -130,6 +130,8 @@ def admin_controls(user_id: int | None) -> bool:
 
 
 def _from_row(row, user_id: int | None) -> Connection:
+    import sections
+
     # раздел новее этого кода (откат после шага схемы с новым разделом) — не виден: PATCH без `sections`
     # иначе отказал бы 422 «разделы — …», а set_sections такие строки не трогает
     linked = frozenset(json.loads(row["linked"])) & frozenset(sections.SECTIONS)
@@ -297,6 +299,8 @@ def save_passport(snap: tuple, passport: dict) -> bool:
 
 def out(conn: Connection, passport: bool = True) -> dict:
     """passport=False — зеркала панели администратора: паспорт чужого подключения туда не идёт."""
+    import sections
+
     inherited = conn.shared and conn.user_id is not None
     hint = ""
     if not inherited:
@@ -380,6 +384,8 @@ def check_base_url(kind: str, text: str) -> str:
 
 
 def check_sections(kind: str, wanted: list[str], s06: bool = False) -> list[str]:
+    import sections
+
     if kind not in KINDS:
         raise _bad("kind", "вид подключения — openai или srvllm")
     supported = NATIVE_SECTIONS if s06 else KINDS[kind]
@@ -396,6 +402,8 @@ def _check_shared(user_id: int | None, base_url: str, cleaner: bool) -> None:
 
 
 def create(user_id: int | None, body: ConnIn) -> dict:
+    import sections
+
     name, secret = check_name(body.name), check_token(body.token)
     if body.local_models and not admin_controls(user_id):
         raise _bad("local_models", "только администратор может объявить подключение локальным", status=403)
@@ -408,7 +416,7 @@ def create(user_id: int | None, body: ConnIn) -> dict:
         _check_cleaner(body.kind, base_url, wanted)
     if body.via_cleaner:
         _check_via_cleaner(body.kind, base_url, body.cleaner, body.s06, wanted)
-    with sections.transaction():               # подключение — вместе со связями или никак
+    with state.transaction():               # подключение — вместе со связями или никак
         cid = state.DB.execute(
             "INSERT INTO connections(user_id, name, kind, base_url, token_enc, sections, created, server_only, cleaner, s06,"
             " via_cleaner, local_models) VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)",
@@ -427,6 +435,8 @@ def _address(base_url: str) -> tuple:
 
 
 def _check_cleaner(kind: str, base_url: str, wanted: list[str]) -> None:
+    import sections
+
     if kind != "openai" or set(wanted) - set(sections.CLEANER):
         raise _bad("cleaner", "Cleaner поддерживает чат и перевод")
     if not upstream.is_allowed(base_url):
@@ -437,6 +447,8 @@ def _check_cleaner(kind: str, base_url: str, wanted: list[str]) -> None:
 
 def _check_via_cleaner(kind: str, base_url: str, cleaner: bool, s06: bool, wanted: list[str]) -> None:
     """Переключатель «Через Cleaner»: только внешнее подключение вида openai и только чат и перевод."""
+    import sections
+
     probe = Connection(0, None, "", kind, base_url, frozenset(), False, cleaner=cleaner, s06=s06)
     if kind != "openai" or cleaner or s06 or not cleaner_route.is_external(probe):
         raise _bad("via_cleaner", "«Через Cleaner» — только для внешних подключений вида openai;"
@@ -455,6 +467,8 @@ def _check_s06(kind: str, base_url: str, cleaner: bool) -> None:
 
 
 def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
+    import sections
+
     conn = get(user_id, conn_id, own=True)
     sent = body.model_fields_set
     changes = {}
@@ -521,7 +535,7 @@ def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
             or via != conn.via_cleaner or changes["base_url"] != conn.base_url):
         changes["passport"] = None               # проверяли другой адрес, вид или ключ
     cols = ", ".join(f"{k} = ?" for k in changes)                    # имена — из кода выше, не из запроса
-    with sections.transaction():
+    with state.transaction():
         state.DB.execute(f"UPDATE connections SET {cols} WHERE id = ? AND user_id IS ?",
                          (*changes.values(), conn_id, user_id))
         sections.set_sections(user_id, conn_id, chosen)
@@ -532,8 +546,10 @@ def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
 
 
 def delete(user_id: int | None, conn_id: int) -> None:
+    import sections
+
     get(user_id, conn_id, own=True)
-    with sections.transaction():               # связи и умолчания — каскадом, затем порядок в разделах
+    with state.transaction():               # связи и умолчания — каскадом, затем порядок в разделах
         state.DB.execute("DELETE FROM connections WHERE id = ? AND user_id IS ?", (conn_id, user_id))
         # диалог без подключения просит выбрать новое; ждущие задания разделов отказывают сами (id не повторяется)
         state.DB.execute("UPDATE chats SET connection_id = NULL WHERE connection_id = ? AND (? IS NULL OR user_id = ?)",

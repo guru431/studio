@@ -17,7 +17,6 @@ import logging
 from fastapi import HTTPException
 
 import clock
-import sections
 import security
 import state
 
@@ -165,7 +164,7 @@ def in_system_group(uid: int, key: str) -> bool:
 
 def create_group(name: str) -> dict:
     clean = _group_name(name)
-    with sections.transaction():
+    with state.transaction():
         key = _taken(clean)
         gid = state.DB.execute("INSERT INTO access_groups(name, name_key, created) VALUES (?, ?, ?)",
                                (clean, key, clock.NOW())).lastrowid
@@ -175,7 +174,7 @@ def create_group(name: str) -> dict:
 
 def rename_group(gid: int, name: str) -> dict:
     clean = _group_name(name)
-    with sections.transaction():
+    with state.transaction():
         if _group(gid)["system_key"] is not None:
             raise _bad("group", "Название встроенной группы изменить нельзя", 409)
         key = _taken(clean, gid)
@@ -186,7 +185,7 @@ def rename_group(gid: int, name: str) -> dict:
 
 def delete_group(gid: int) -> None:
     """Правила с этой группой остаются — без неё; правило без групп — только администраторам."""
-    with sections.transaction():
+    with state.transaction():
         if _group(gid)["system_key"] is not None:
             raise _bad("group", "Встроенную группу удалить нельзя", 409)
         if state.DB.execute(
@@ -200,7 +199,7 @@ def delete_group(gid: int) -> None:
 
 def set_members(gid: int, user_ids: list[int]) -> dict:
     wanted = sorted(set(user_ids))
-    with sections.transaction():
+    with state.transaction():
         _group(gid)
         if wanted:
             known = {r[0] for r in state.DB.execute(
@@ -256,7 +255,7 @@ def _write_rule(kind: str, item_id: int, groups: list[int] | None, tool: str) ->
 
 def set_rule(kind: str, item_id: int, groups: list[int] | None, tool: str = "") -> None:
     """None — снять правило («все пользователи»); список — только этим группам (пустой — администраторам)."""
-    with sections.transaction():
+    with state.transaction():
         _shared_item(kind, item_id)
         clean = None if groups is None else _check_groups(groups)
         _write_rule(kind, item_id, clean, tool)
@@ -275,7 +274,7 @@ def tool_rules(sid: int) -> dict[str, list[int]]:
 
 def set_tool_rules(sid: int, rules: dict[str, list[int]]) -> None:
     """Полная замена правил инструментов сервера: имени нет в `rules` — правило снято."""
-    with sections.transaction():
+    with state.transaction():
         _shared_item("mcp", sid)
         clean = {tool: _check_groups(groups) for tool, groups in rules.items()}
         state.DB.execute("DELETE FROM access_rules WHERE kind = 'mcp' AND item_id = ? AND tool != ''", (sid,))

@@ -23,7 +23,6 @@ from fastapi import HTTPException
 
 import access
 import clock
-import mcp_client
 import security
 import state
 
@@ -209,6 +208,8 @@ def dialog_servers(uid, row, conn) -> list:
     умолчанию» (`dialog_default`), кроме `mcp_off`, по id; не больше `mcp_client.MAX_SERVERS`. Личные и общие без
     отметки — только явно. Прямое подключение, Cleaner или диалог без подключения — общие по умолчанию молча не
     действуют (явные проверяет 409 хода и PATCH)."""
+    import mcp_client
+
     explicit = mcp_client.present(uid, row["mcp_ids"])
     if row["mcp_model_sid"] is None and (conn is None or not conn.proxied or conn.cleaner):
         return explicit

@@ -17,7 +17,6 @@
 import json
 import logging
 from collections.abc import Iterable
-from contextlib import contextmanager
 from dataclasses import dataclass
 
 from fastapi import APIRouter, HTTPException, Request
@@ -30,6 +29,7 @@ import clock
 import connections
 import model_options
 import state
+from state import transaction
 
 SECTIONS = ("chat", "photo", "video", "speech", "transcribe", "ocr", "translate", "dictation")   # порядок вкладок
 NAMES = {"chat": "Проекты", "photo": "Фото", "video": "Видео", "speech": "Аудио", "transcribe": "Звук", "ocr": "Сканы",
@@ -60,22 +60,6 @@ def _bad(code: str, message: str, status: int = 422) -> HTTPException:
 def check_section(section: str) -> None:
     if section not in SECTIONS:
         raise _bad("section", "такого раздела нет", 404)
-
-
-@contextmanager
-def transaction(*, immediate=False):
-    """Транзакция правки; внутри уже открытой (подключение создаётся вместе со связями) — та же."""
-    db = state.DB
-    if db.in_transaction:
-        yield
-        return
-    db.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
-    try:
-        yield
-        db.execute("COMMIT")
-    except BaseException:
-        db.execute("ROLLBACK")
-        raise
 
 
 # ---- чтение ------------------------------------------------------------------------

@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import sqlite3
 import ssl
+from contextlib import contextmanager
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 
 import httpx
@@ -15,6 +16,23 @@ DB: sqlite3.Connection | None = None
 HTTP: httpx.AsyncClient | None = None
 CLEANER_HTTP: httpx.AsyncClient | None = None
 WATCHER: bool = True      # быстрые тесты ставят False и зовут проход наблюдателя роликов сами
+
+
+@contextmanager
+def transaction(*, immediate=False):
+    """Группы доступа, подключения и их связи меняются в одной транзакции."""
+    db = DB
+    if db.in_transaction:
+        yield
+        return
+    db.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+    try:
+        yield
+        db.execute("COMMIT")
+    except BaseException:
+        if db.in_transaction:
+            db.execute("ROLLBACK")
+        raise
 
 
 def make_http() -> httpx.AsyncClient:

@@ -220,7 +220,9 @@ def test_settings_root_has_agent_installer(browser, live, tmp_path):
     login = "agents-download"
     live.add_user(login)
     agents_loaded = "document.querySelector('#agents li')"
+    installer_visible = "document.querySelector('.settings > .agent-download:not([hidden]) #agent-download')"
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("settings"),
+        ("wait", installer_visible),
         ("eval", "link", AGENTS_DOWNLOAD),
         ("eval", "origin", "document.getElementById('agent-install-origin').textContent"),
         ("eval", "notice", "document.querySelector('.settings .agent-install-note').textContent"),
@@ -230,7 +232,7 @@ def test_settings_root_has_agent_installer(browser, live, tmp_path):
         ("eval", "nested", "document.querySelector('.settings > .agent-download').hidden && !document.querySelector('.agents-block .agent-download')"),
         *go("settings/security"), ("wait", "document.querySelector('#password-save')"),
         ("eval", "other", "document.querySelector('.settings > .agent-download').hidden"),
-        *go("settings"), ("eval", "returned", AGENTS_DOWNLOAD)], width=320, mobile=True)
+        *go("settings"), ("wait", installer_visible), ("eval", "returned", AGENTS_DOWNLOAD)], width=320, mobile=True)
     assert not r.get("failed"), r
     v = r["values"]
     assert v["link"] == v["returned"] == [True, "/api/agent/download", "studio-agent-setup.exe", "Скачать для Windows (.exe)", 1]
@@ -242,7 +244,7 @@ def test_settings_root_has_agent_installer(browser, live, tmp_path):
 
     enroll_live(live, login, "Рабочий ПК")
     r = browser.drive(live.url + "/#/settings", [("wait", READY),
-        ("wait", "document.querySelector('.settings > .agent-download')"),
+        ("wait", installer_visible),
         ("eval", "link", AGENTS_DOWNLOAD), ("eval", "fits", NO_OVERFLOW),
         ("screenshot", str(tmp_path / "installer-settings-1280.png"))], width=1280)
     assert not r.get("failed"), r

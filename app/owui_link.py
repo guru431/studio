@@ -33,7 +33,6 @@ from fastapi import HTTPException
 from websockets.asyncio.client import connect as _ws_connect
 
 import clock
-import owui
 import owui_tokens
 import owui_view
 import push
@@ -59,6 +58,9 @@ FRAME_MAX = 16 * 2**20
 #: предел очереди наблюдателя: отстающий наблюдатель теряет события, а не память службы
 WATCH_MAX = 2000
 USER_AGENT = "Studio"
+OFFLINE = {"code": "owui_offline", "message": "Open WebUI не отвечает"}
+RELOGIN = {"code": "relogin", "message": "войдите в учётку Open WebUI заново"}
+CLOSED_WATCH = object()
 
 
 class Transport(Protocol):
@@ -107,7 +109,7 @@ class Link:
         self.state = "connecting"              # connecting | up | down | unsupported | relogin | closed
         self.shown: str | None = None          # последнее `link`, отправленное наблюдателям
         self.sid: str | None = None
-        self.refusal: tuple[int, dict] = (503, owui.OFFLINE)
+        self.refusal: tuple[int, dict] = (503, OFFLINE)
         self.transport: Transport | None = None
         self.sent_token: str | None = None
         self.silence = SILENCE_SEC
@@ -170,7 +172,7 @@ class Link:
                         for watcher in self.watchers:
                             while not watcher.empty():
                                 watcher.get_nowait()
-                            watcher.put_nowait(owui._CLOSED_WATCH)
+                            watcher.put_nowait(CLOSED_WATCH)
                         return
                     if code == "relogin":
                         self._set("relogin")
@@ -179,12 +181,12 @@ class Link:
                     self._set("unsupported" if code == "unsupported" else "down")
                     log.info("owui %d: нет соединения (%s)", self.acc.id, code)
                 except owui_tokens.Relogin:
-                    self.refusal = (409, owui.RELOGIN)
+                    self.refusal = (409, RELOGIN)
                     self._set("relogin")
                     log.info("owui %d: соединение закрыто — нужен вход заново", self.acc.id)
                     return
                 except Exception as e:                 # обрыв, отказ рукопожатия, нарушение протокола
-                    self.refusal = (503, owui.OFFLINE)
+                    self.refusal = (503, OFFLINE)
                     self._set("down")
                     log.info("owui %d: соединение оборвано (%s)", self.acc.id, type(e).__name__)
                 finally:
@@ -233,6 +235,8 @@ class Link:
 
     async def _open(self) -> None:
         """Проверить сервер и токен, открыть сокет и войти в пространство `/`."""
+        import owui
+
         self.acc = acc = owui.load(self.acc.user_id, self.acc.id)
         async with owui._errors(acc):
             version = await owui._config(acc)
@@ -244,7 +248,7 @@ class Link:
                 raise owui_tokens.relogin(acc.id, "токен после обновления отвергнут")
             if check.status_code != 200:
                 log.info("owui %d: проверка токена — код %d", acc.id, check.status_code)
-                raise HTTPException(503, owui.OFFLINE)
+                raise HTTPException(503, OFFLINE)
             token = await owui_tokens.access(acc)
             target = await upstream.ws_target(acc, acc.base_url + SOCKET_PATH)
             self.transport = await CONNECT(target, {"User-Agent": USER_AGENT})
@@ -417,7 +421,7 @@ async def ensure(acc) -> str:
             await asyncio.wait_for(settled.wait(), CONNECT_WAIT_SEC)
         except TimeoutError:
             log.info("owui %d: соединение не поднялось за %d с", acc.id, CONNECT_WAIT_SEC)
-            raise HTTPException(503, owui.OFFLINE) from None
+            raise HTTPException(503, OFFLINE) from None
     if link.state == "up" and link.sid:
         return link.sid
     raise HTTPException(*link.refusal)

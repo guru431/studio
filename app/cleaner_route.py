@@ -28,6 +28,7 @@ import re
 import uuid
 from collections.abc import Iterable
 from contextlib import asynccontextmanager
+from typing import TYPE_CHECKING
 
 import httpx
 from cryptography.fernet import InvalidToken
@@ -36,10 +37,12 @@ from pydantic import BaseModel, Field
 
 import clock
 import model_options
-import connections
 import security
 import state
 import upstream
+
+if TYPE_CHECKING:
+    import connections
 
 log = logging.getLogger("studio")
 
@@ -262,6 +265,8 @@ def chat_connection(user_id: int, chat_id: str) -> "int | None":
 
 
 def dialog_routed(user_id: int, connection_id: "int | None") -> bool:
+    import connections
+
     if connection_id is None:
         return False
     try:
@@ -326,8 +331,10 @@ def _address(text: str) -> str:
 
 
 def _key(text: str) -> str:
+    from connections import TOKEN_RE
+
     secret = text.strip()
-    if not re.fullmatch(connections.TOKEN_RE, secret):
+    if not re.fullmatch(TOKEN_RE, secret):
         raise _bad("key", "служебный ключ — 1–512 печатных знаков ASCII")
     return secret
 
@@ -419,8 +426,10 @@ def _gateway(base_url: str) -> "connections.Connection":
     """Синтетическое подключение к самому Cleaner: список адресов, сертификат `STUDIO_CLEANER_CA` и проверка имени —
     как у прежнего вида; оно не `routed`, поэтому предохранитель `upstream._cleaner_only` его не держит, а настоящее
     подключение провайдера в `upstream` не попадает вовсе."""
-    return connections.Connection(0, None, "Cleaner", "openai", base_url, frozenset(), True,
-                                  server_only=True, cleaner=True)
+    from connections import Connection
+
+    return Connection(0, None, "Cleaner", "openai", base_url, frozenset(), True,
+                      server_only=True, cleaner=True)
 
 
 def _config() -> dict:
@@ -432,6 +441,8 @@ def _config() -> dict:
 
 
 def _headers(config: dict, conn: "connections.Connection", remote: "str | None", hold: Iterable[str]) -> dict[str, str]:
+    import connections
+
     out = {KEY_HEADER: config["key"], "Authorization": f"Bearer {connections.token(conn)}",
            UPSTREAM_HEADER: str(httpx.URL(conn.base_url))}
     if remote is not None:
@@ -544,7 +555,9 @@ async def models(conn: "connections.Connection") -> list[dict]:
     if not response.is_success:
         log.info("cleaner models: connection %d code %d", conn.id, response.status_code)
         raise HTTPException(502, {"code": "upstream", "message": failure(response, conn)})
-    return connections.model_items(upstream.json_body(response).get("data"))
+    from connections import model_items
+
+    return model_items(upstream.json_body(response).get("data"))
 
 
 def _owner(resource: str, item_id: str) -> "int | None":
