@@ -38,7 +38,6 @@ import { setupMobileNavigation } from './mobile-navigation.js';
 import { passwordResetNotice } from './account-security.js';
 import { setupPushSync } from './push-sync.js';
 import { offerReceived } from './share-target.js';
-import { timezoneOffer } from './timezone-offer.js';
 import { GROUPS, NAVIGATION, SECTIONS as SECTION_LIST, lockSection, navigationId, parseRoute as parse, sectionName } from './sections-meta.js';
 import { groupHeader, sectionTabs } from './section-tabs.js';
 import { icon as svgIcon } from './icons.js';
@@ -537,8 +536,6 @@ async function enter(worker) {
   });
   await render();
   offerReceived();           // принятое листом «Поделиться» (sw.js) — окно выбора раздела
-  const offer = timezoneOffer();   // пояс устройства не совпал с учёткой — предложить свой
-  if (offer) view.prepend(offer);
   setupCodeActivity();
   await worker;
   setupPushSync();           // подписка push, которую служебный работник не смог отправить запертым (sw.js)

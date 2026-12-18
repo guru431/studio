@@ -51,7 +51,6 @@ import { icon } from './icons.js';
 import { pageVersion } from './stale.js';
 import { modelLabel, orderModels, orderSourceGroups, sourceGroup } from './models.js';
 import { editModelOptions } from './model-options.js';
-import { deviceZone, offsetOf } from './timezone-offer.js';
 import { chatMcpBlock, agentMcpBlock } from './mcp-settings.js';
 import { rolesBlock } from './roles.js';
 import { skillsBlock } from './skills.js';
@@ -124,6 +123,24 @@ function mobileNavBlock() {
   return el('section', { class: 'block appearance-mobile-nav' }, el('h2', {}, tr("Нижняя панель")),
     el('p', { class: 'muted small scope-note' }, tr("Это устройство — этот браузер и учётка.")),
     el('p', { class: 'muted small' }, tr("На телефоне: все разделы в один ряд или 3–4 основных и «Ещё». Та же настройка — в листе «Ещё».")), open);
+}
+
+function deviceZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
+  }
+}
+
+function offsetOf(zone) {
+  try {
+    const name = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'longOffset' })
+      .formatToParts(Date.now()).find((part) => part.type === 'timeZoneName')?.value || '';
+    return name === 'GMT' ? 'UTC+00:00' : name.replace('GMT', 'UTC');
+  } catch {
+    return '';
+  }
 }
 
 function timezoneBlock(refreshTimes) {
