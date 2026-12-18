@@ -336,6 +336,9 @@ app-server, ходы продолжают сессии Codex; авторизац
 | `git` | `project` | `{"branch", "upstream", "ahead", "behind", "files": [{"path", "status"}]}` | `not_git`; `git_unavailable` (0.42.0, сервер — 409: нет git, отказ `safe.directory`, сбой git при своём `.git`) |
 | `git_compare` (`hello.git_compare`, 0.43.0) | `project`, `path` | `{"before": str, "after": str, "exists": bool}` — HEAD и рабочий файл по одной строке статуса, UTF-8 до 2 МиБ с каждой стороны (до 0.66.1 — 128 КиБ) | `not_git`, `git_unavailable`, `not_found`, `outside`, `binary`, `too_large`; только владелец и открытая сессия |
 
+С 0.66.4 `read`, `read_part`, `raw` и чтение исходного файла при `save` возвращают `file_access`
+при отказе ОС в чтении файла. Сервер отвечает 403.
+
 `visualization.source` — UTF-8 `.html` внутри выбранного проекта (относительный либо абсолютный
 путь) или абсолютный путь внутри `$CODEX_HOME/visualizations` (умолчание `~/.codex/visualizations`).
 Windows `\\` принимается как разделитель только здесь. `..`, ADS и выход из корней запрещены;

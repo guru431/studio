@@ -159,34 +159,34 @@ export function quickActions({ run, unavailable, file = '', restricted = false }
       const terms = normalize([title, label, keywords, id, toolTitles.get(start), toolTitles.get(alternative)].join(' '));
       const node = button(el('span', { class: 'chat-quick-label' }, title),
         { class: 'chip chat-quick-action', 'data-quick-action': id, title }, () => run(action));
-      const note = el('a', { class: 'small', hidden: true });
-      const tile = el('div', { class: 'quick-tile' }, node, note);
-      return { node, action, terms, tile, note };
+      return { node, action, terms };
     });
+    const notes = el('div', { class: 'chat-quick-notes', hidden: true });
     const section = el('section', { class: 'chat-quick-group' },
-      el('h3', {}, label), el('div', { class: 'chat-quick-grid' }, ...controls.map(c => c.tile)));
-    return { key, option, section, controls };
+      el('div', { class: 'chat-quick-heading' }, el('h3', {}, label), notes),
+      el('div', { class: 'chat-quick-grid' }, ...controls.map(c => c.node)));
+    return { key, option, section, controls, notes };
   });
   const none = el('p', { class: 'muted small', hidden: true, role: 'status' }, tr("Действий не найдено"));
   function filter() {
     const words = normalize(search.value).trim().split(/\s+/);
     let count = 0, matches = 0;
-    for (const { option, controls } of groups) {
+    for (const { option, controls, notes } of groups) {
       let enabled = 0;
-      for (const { node, action, terms, tile, note } of controls) {
+      const links = new Map();
+      for (const { node, action, terms } of controls) {
         const allowed = action.start ? toolAllowed(action.start, restricted)
           : !restricted || (!action.prompt && !['computer', 'share'].includes(action.id));
         const needed = unavailable(action);
-        note.hidden = !needed;
-        if (needed) {
-          note.href = '#/settings/' + needed.section;
-          note.textContent = needed.reason;
-          node.title = action.title + ' · ' + needed.reason;
-        } else node.title = action.title;
+        node.title = needed ? action.title + ' · ' + needed.reason : action.title;
         const show = allowed && (!ready.checked || !needed);
         if (show) enabled++;
-        tile.hidden = node.hidden = !show || !words.every(word => terms.includes(word));
+        node.hidden = !show || !words.every(word => terms.includes(word));
+        if (!node.hidden && needed) links.set(`${needed.section}/${needed.reason}`, needed);
       }
+      notes.replaceChildren(...Array.from(links.values(), ({ section, reason }) =>
+        el('a', { class: 'small', href: '#/settings/' + section }, reason)));
+      notes.hidden = !links.size;
       count += enabled;
       option.hidden = !enabled;
     }

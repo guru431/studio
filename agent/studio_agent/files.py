@@ -35,6 +35,7 @@ NO_FILE = "нет такого файла"
 NO_DIR = "нет такой папки"
 READ_ONLY = "файл только для чтения"
 NO_ACCESS = "нет прав на изменение файла или папки"
+NO_READ_ACCESS = "нет доступа к файлу для чтения — проверьте права и не занят ли файл"
 FILE_BUSY = "файл занят другой программой — закройте его и повторите операцию"
 # Атрибуты, что `SetFileAttributesW` умеет ставить (без READONLY: такой файл не правится).
 KEEP_ATTRIBUTES = (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM | stat.FILE_ATTRIBUTE_ARCHIVE
@@ -215,14 +216,21 @@ def _read(project: Path, path: str, limit: int, words: str) -> tuple[Path, bytes
     p = resolve(project, path)
     try:
         st = os.stat(p)
+    except PermissionError:
+        raise Refused("file_access", NO_READ_ACCESS) from None
     except OSError:
         raise Refused("not_found", NO_FILE) from None
     if not stat.S_ISREG(st.st_mode):
         raise Refused("not_found", NO_FILE)
     if st.st_size > limit:
         raise Refused("too_large", words)
-    with open(p, "rb") as f:
-        data = f.read(limit + 1)  # файл мог вырасти после stat
+    try:
+        with p.open("rb") as f:
+            data = f.read(limit + 1)  # файл мог вырасти после stat
+    except PermissionError:
+        raise Refused("file_access", NO_READ_ACCESS) from None
+    except (FileNotFoundError, IsADirectoryError):
+        raise Refused("not_found", NO_FILE) from None
     if len(data) > limit:
         raise Refused("too_large", words)
     return p, data
@@ -274,6 +282,8 @@ def read_part(project: Path, path: str, offset: int, expected: str | None) -> di
             data = source.read(count)
             if len(data) != count or _snapshot(os.fstat(source.fileno())) != snapshot:
                 raise Refused("conflict", changed)
+    except PermissionError:
+        raise Refused("file_access", NO_READ_ACCESS) from None
     except OSError:
         raise Refused("not_found", NO_FILE) from None
     return {"data": base64.b64encode(data).decode("ascii"), "size": size, "snapshot": snapshot}

@@ -546,6 +546,18 @@ def test_odd_bridge_answers_are_502_and_long_words_are_cut(studio, monkeypatch):
     assert (r.status_code, detail(r)["code"]) == (502, "bridge")
 
 
+@pytest.mark.parametrize("code,message,status", [
+    ("file_access", "нет доступа к файлу для чтения — проверьте права и не занят ли файл", 403),
+    ("error", "ошибка моста", 502),
+])
+def test_file_read_reports_known_bridge_refusals(studio, monkeypatch, code, message, status):
+    aid, m, _ = setup(studio)
+    monkeypatch.setattr(m, "handle", lambda req: (
+        {"t": "res", "id": req["id"], "ok": False, "code": code, "message": message}, []))
+    r = studio.c.post(url(aid, "projects", ALPHA, "read"), json={"path": "note.md", "preview": True})
+    assert (r.status_code, detail(r)) == (status, {"code": code, "message": message})
+
+
 def test_deeply_nested_bridge_answer_is_relayed_not_500(studio, monkeypatch):
     """Ответ моста идёт браузеру мимо `jsonable_encoder` FastAPI: его рекурсия (предел ~1000) на вложенности,
     которую пропускает разбор кадра, давала 500. Теперь — как есть или 502 `bridge`."""

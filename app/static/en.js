@@ -1420,6 +1420,7 @@ globalThis.StudioEnglish = Object.freeze({
   "подготовленный образец недоступен — загрузите запись ещё раз": "prepared sample is unavailable. Upload the recording again",
   "нет прав на изменение файла или папки": "permission denied when modifying the file or folder",
   "файл занят другой программой — закройте его и повторите операцию": "the file is in use by another program — close it and try again",
+  "нет доступа к файлу для чтения — проверьте права и не занят ли файл": "cannot read the file — check its permissions and whether another program is using it",
   "Основной агент": "Primary agent",
   "По настройкам OpenCode": "Use OpenCode settings",
   "Дополнительные каталоги": "Additional directories",

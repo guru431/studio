@@ -181,6 +181,16 @@ def test_quick_media_actions_open_forms_with_presets_and_keep_draft(browser, liv
                 ".filter(e => !e.closest('dialog,[hidden]') && e.getClientRects().length).map(e => e.dataset.quickAction)"),
                ("eval", "fits", f"({NO_OVERFLOW}) && [...document.querySelectorAll('.chat-quick, .chat-quick-grid')]"
                 ".every(e => e.scrollWidth <= e.clientWidth)"),
+               ("eval", "knowledgeLayout", """(() => {
+                 const action = document.querySelector('[data-quick-action=knowledge]');
+                 const group = action.closest('.chat-quick-group');
+                 const grid = group.querySelector('.chat-quick-grid');
+                 const note = group.querySelector('a[href="#/settings/chat"]');
+                 const buttons = [...grid.querySelectorAll('button')];
+                 const rows = [...new Set(buttons.map(b => b.getBoundingClientRect().top))];
+                 return [note?.textContent, note?.getBoundingClientRect().bottom <= grid.getBoundingClientRect().top,
+                   rows.length > 1 && rows.slice(2).every((y, i) => Math.abs(y - rows[i + 1] - (rows[1] - rows[0])) < 1)];
+               })()"""),
                ("eval", "layout", """(() => {
                  const grid = document.querySelector('.chat-quick-grid');
                  const dimensions = [...document.querySelectorAll('.chat-quick-action')].map(button => {
@@ -235,6 +245,7 @@ def test_quick_media_actions_open_forms_with_presets_and_keep_draft(browser, liv
     assert v["layout"] == [2 if width == 320 else 5, 1, "Быстрые действия",
                            "Напишите сообщение или прикрепите документ — PDF, DOCX, TXT, MD или фото", True, "auto", 7]
     assert v["quickSizing"] == [True, True, True]
+    assert v["knowledgeLayout"] == ["Добавьте базу знаний", True, True]
     assert v["fits"]
     assert [action for action in presets if not v[action]] == []
     assert all(v[action] for action in ("youtube", "video-info", "dub"))

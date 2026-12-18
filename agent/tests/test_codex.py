@@ -447,6 +447,35 @@ async def test_temporary_state_writer_is_released_after_catalog_failure(runner, 
         await runner.close(final=True)
 
 
+async def test_state_uses_ephemeral_start_when_codex_cannot_fork_rollout(runner, monkeypatch):
+    runner.fake.exists = True
+    await asyncio.to_thread(runner.aliases.put, runner.project, CHAT, THREAD)
+    runner.choices.update(CHAT, model="codex-test", effort="high", access="read-only", context={"used": 42})
+    external = runner.fake(Path("codex.exe"), runner.project)
+    await external.request("thread/resume", {"threadId": THREAD})
+    previous = runner._metadata
+
+    async def metadata(project, method, params):
+        if method == "thread/fork":
+            raise codex_rpc.RpcError(method=method, code=-32603)
+        return await previous(project, method, params)
+
+    monkeypatch.setattr(runner, "_metadata", metadata)
+    try:
+        state = await runner.state(runner.project, CHAT)
+        assert state["settings"]["model"] == "codex-test"
+        assert state["settings"]["effort"] == "high"
+        assert state["settings"]["access"] == "read-only"
+        assert state["context"] == {"used": 42}
+        assert runner.fake.writers == {THREAD: external}
+        assert runner.fake.calls.count(("thread/start", {"cwd": str(runner.project), "ephemeral": True,
+            "model": "codex-test", "sandbox": "read-only", "approvalPolicy": "on-request"})) == 1
+        assert not any(method == "turn/start" for method, _ in runner.fake.calls)
+    finally:
+        await runner.close(final=True)
+        await external.disconnect()
+
+
 @pytest.mark.parametrize("data", [{}, {"thread": None}, {"thread": []}])
 async def test_state_refuses_invalid_thread_metadata_without_opening_a_writer(runner, monkeypatch, data):
     previous = runner._metadata

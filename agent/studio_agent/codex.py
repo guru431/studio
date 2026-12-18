@@ -758,19 +758,25 @@ class CodexRunner(Runner):
             if not e.not_found:
                 raise
             thread = None
-        params = {"cwd": str(project)}
+        params = {"cwd": str(project), "ephemeral": True}
         if model:
             params["model"] = model
         params.update(permissions.codex_start(access))
+        data = None
         if thread is not None:
             if not same_project(thread.get("cwd"), project):
                 raise Refused("not_found")
             # resume захватывает writer исходной сессии. Для чтения настроек нужен только
             # временный снимок; он работает и пока настоящий ход пишет исходную сессию.
-            data = await self._metadata(project, "thread/fork", {
-                "threadId": target, "ephemeral": True, "excludeTurns": True, **params})
-        else:
-            data = await self._metadata(project, "thread/start", {"ephemeral": True, **params})
+            try:
+                data = await self._metadata(project, "thread/fork", {"threadId": target, "excludeTurns": True, **params})
+            except codex_rpc.RpcError as error:
+                if error.code != -32603:
+                    raise
+                # Codex может прочитать метаданные чата, даже если не может скопировать его журнал.
+                # Настройки узнаём из пустой временной сессии, контекст — по-прежнему из исходной.
+        if data is None:
+            data = await self._metadata(project, "thread/start", params)
         temporary = data.get("thread")
         tid = temporary.get("id") if isinstance(temporary, dict) else None
         if not isinstance(tid, str) or tid == target or temporary.get("ephemeral") is not True:

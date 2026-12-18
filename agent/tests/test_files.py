@@ -146,6 +146,20 @@ def test_read_of_a_folder_or_nothing_is_no_such_file(tmp_path):
         assert (e.value.code, e.value.message) == ("not_found", "нет такого файла")
 
 
+def test_file_read_denied_after_stat_reports_access_error(tmp_path, monkeypatch):
+    (tmp_path / "note.md").write_text("Note", encoding="utf-8")
+
+    def denied(*args, **kwargs):
+        raise PermissionError(13, "private filesystem details")
+
+    monkeypatch.setattr(type(tmp_path), "open", denied)
+    for call, extra in ((files.read_text, ()), (files.read_raw, ()), (files.read_part, (0, None))):
+        with pytest.raises(errors.Refused) as error:
+            call(tmp_path, "note.md", *extra)
+        assert error.value.code == "file_access"
+        assert "private" not in error.value.message
+
+
 def test_read_parts_respect_preview_size_and_reject_changed_file(tmp_path):
     path = tmp_path / "large.txt"
     limit = 50 * 1024 * 1024
