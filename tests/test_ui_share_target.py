@@ -143,7 +143,7 @@ def test_shared_photo_and_text_land_in_the_chosen_section(chromium, live, mobile
             page.locator("#received-upload" if upload else "#received-confirm .dialog-close").click()
             pw.expect(page.locator("#received-confirm")).to_have_count(0)
             if upload:
-                page.wait_for_function("window.ocrPosts === 1")
+                until(page, "window.ocrPosts === 1")
                 pw.expect(page.locator("#received-busy")).to_be_visible()
                 assert page.evaluate(HAS_RECEIVED)
                 page.locator("#received-busy .dialog-close").click()
@@ -296,7 +296,7 @@ def test_app_badge_counts_unseen_finished_and_clears_with_the_panel(chromium, li
             assert page.evaluate("window.badges") == [1]
             assert page.evaluate("caches.open('studio-badge').then((c) => c.match('/badge')).then((r) => r.text())") == "1"
             page.click("#jobs")
-            page.wait_for_function("window.badges.at(-1) === 0")
+            until(page, "window.badges.at(-1) === 0")
     finally:
         conn = db.connect(live.db_path)
         conn.execute("DELETE FROM images WHERE id = 'ui-badge'")
