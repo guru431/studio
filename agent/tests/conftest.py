@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 # Слова окна, трея и консоли тесты сверяют по-русски на любом языке системы; английский — `tests/test_i18n.py`.
 os.environ.update(STUDIO_AGENT_LANG="ru")
-from tools.pytest_support import new_event_loop, strict_skip
+from tools.pytest_support import check_pytest_paths, new_event_loop, strict_skip
 
 # Осознанные пропуски: при STUDIO_TESTS_STRICT=1 остаются пропусками (`strict_skip`), остальные — отказ.
 DELIBERATE_SKIPS = (
@@ -35,6 +35,7 @@ def pytest_make_collect_report(collector):
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config):
     """Очистка pytest моста не затрагивает временные каталоги других проектов."""
+    check_pytest_paths(config)
     if config.option.basetemp is not None or os.environ.get("PYTEST_DEBUG_TEMPROOT"):
         return
     root = ROOT / ".tmp" / ".pytest_cache" / "agent"

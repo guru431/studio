@@ -247,6 +247,17 @@ DevTools за `browser.DEVTOOLS_TIMEOUT` (30), ни таймаута Bash в `te
 внешний индексатор не должен следить за временными базами и файлами тестов. Явные `--basetemp` и `PYTEST_DEBUG_TEMPROOT` сохраняются;
 этот контракт проверяет `tests/test_tmp_isolation.py`. Каталоги внутри корня по-прежнему создаёт и
 чистит pytest с обычной политикой хранения неудачных тестов.
+
+В обоих наборах сохраняйте унаследованный `PYTEST_ADDOPTS`. Если в нём уже есть `-p no:cacheprovider`,
+кэш результатов отключён и `cache_dir` не нужен. Передавайте `--basetemp` отдельным аргументом с путём
+к новой подпапке текущей задачи, например `--basetemp=C:/project/.tmp/run-123/main`. Для моста выбирайте
+другую подпапку. Перед запуском pytest может очистить содержимое `--basetemp`.
+
+pytest разбирает строку `PYTEST_ADDOPTS` через `shlex.split`. В пути без кавычек обратные слеши пропадают,
+и `C:\project\cache` превращается в `C:projectcache` относительно текущего каталога диска.
+При таком значении `--basetemp` или активного `cache_dir` оба набора завершаются с подсказкой до работы с каталогом.
+Для путей Windows в параметрах используйте прямые слеши, в Python их даёт `Path.as_posix()`.
+
 На Windows каждый процесс pytest набора `main` (и каждый процесс xdist) в `pytest_configure` входит в свой
 Job Object с `KILL_ON_JOB_CLOSE` (`bind_children` в `tools/pytest_support.py`): дети — headless Edge фикстуры
 `cdp_process`, драйверы Playwright и их браузеры, `node` драйвера CDP, PowerShell и Bash — наследуют job.

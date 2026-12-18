@@ -16,7 +16,8 @@ def test_agent_tmp_root_preserves_explicit_selection(tmp_path, monkeypatch, over
     selected = str(tmp_path / "selected")
     project = tmp_path / "project"
     monkeypatch.setattr(conftest, "ROOT", project)
-    config = SimpleNamespace(option=SimpleNamespace(basetemp=selected if override == "basetemp" else None))
+    config = SimpleNamespace(option=SimpleNamespace(basetemp=selected if override == "basetemp" else None),
+                             pluginmanager=SimpleNamespace(hasplugin=lambda name: False))
     if override == "environment":
         monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", selected)
     conftest.pytest_configure(config)

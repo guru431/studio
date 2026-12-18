@@ -44,6 +44,7 @@
 
 Команды из корня в Git Bash на Windows. У наборов `main` и `agent` отдельные `.venv` и `pytest.ini`. Подробности и хуки pytest — в [описании проверок](docs/architecture/testing.md).
 
+- Сохраняйте унаследованный `PYTEST_ADDOPTS`. Для отдельного запуска передавайте `--basetemp` аргументом pytest с прямыми слешами в пути. При отключённом кэше не задавайте `cache_dir`.
 - Среда — `py -3.14 -m venv .venv`, затем `.venv/Scripts/python -m pip install -r requirements-dev.txt`. В образе Python 3.13.
 - Для [локального запуска](docs/architecture/testing.md#локальный-запуск) задайте тестовые `STUDIO_DATA_KEY`, `STUDIO_DB`, `STUDIO_MEDIA_DIR`, `STUDIO_ORIGIN`.
   `.venv/Scripts/python -m uvicorn main:app --app-dir app --host 127.0.0.1 --port 8000 --no-access-log --no-proxy-headers --ws-max-size 50332672`

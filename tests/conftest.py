@@ -14,7 +14,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from tools.pytest_support import bind_children, new_event_loop, strict_skip
+from tools.pytest_support import bind_children, check_pytest_paths, new_event_loop, strict_skip
 
 APP = ROOT / "app"
 CLIENT = ROOT / "client"
@@ -73,6 +73,7 @@ def elevated_pdf_browser(root: Path) -> None:
 def pytest_configure(config):
     """Каталоги/очистка pytest Studio не пересекаются с остальными проектами; дети процесса (браузеры,
     драйверы) не переживают его аварийное завершение (`bind_children`)."""
+    check_pytest_paths(config)
     bind_children()
     if config.option.basetemp is None and not os.environ.get("PYTEST_DEBUG_TEMPROOT"):
         root = ROOT / ".tmp" / ".pytest_cache" / "main"

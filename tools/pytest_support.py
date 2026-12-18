@@ -2,8 +2,27 @@
 import asyncio
 import os
 import sys
+from pathlib import PureWindowsPath
+
+import pytest
 
 STRICT = "STUDIO_TESTS_STRICT"
+
+
+def check_pytest_paths(config):
+    """Проверить пути до записи кэша и очистки --basetemp в обоих наборах."""
+    paths = {"--basetemp": config.option.basetemp}
+    if config.pluginmanager.hasplugin("cacheprovider"):
+        paths["cache_dir"] = config.getini("cache_dir")
+    for option, value in paths.items():
+        if not value:
+            continue
+        path = PureWindowsPath(value)
+        if path.drive and not path.root:
+            raise pytest.UsageError(
+                f"{option} задан относительно текущего каталога диска {path.drive}. "
+                "Проверьте PYTEST_ADDOPTS, передавайте путь с прямыми слешами, например C:/project/.tmp/run."
+            )
 
 
 def strict_skip(report, deliberate, item=None):
