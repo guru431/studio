@@ -79,6 +79,35 @@ def test_xlsx_merge_report_and_slide_text(studio):
     assert documents.extract("data.xlsx", office_tools.spreadsheet([["=A1"]])).endswith("=A1")
 
 
+def test_native_documents_and_local_slide_images(studio, monkeypatch):
+    import chat_exports
+    from PIL import Image
+    from pptx import Presentation
+    signin_as(studio)
+    sample = ("note.txt", b"# Heading\n\n**Text**")
+    word = run(studio, "document", sample, format="docx")
+    assert "Heading" in documents.extract("note.docx", word.content)
+    def render(html):
+        assert "<h1>" in html and "<strong>Text</strong>" in html
+        chat_exports._printable(html)
+        return b"%PDF-"
+    monkeypatch.setattr(chat_exports, "render_pdf", render)
+    assert run(studio, "document", sample, format="pdf").content == b"%PDF-"
+    assert run(studio, "write", sample, ("text.txt", b"\nNext")).content == sample[1] + b"\nNext"
+    with ZipFile(BytesIO(run(studio, "pack", sample, ("a.txt", b"body")).content)) as z:
+        assert z.read("a.txt") == b"body"
+    template = ("note.docx", docx(["Hello {{Name}}"]))
+    data = ("names.csv", b"Name;Code\nAda;0123")
+    with ZipFile(BytesIO(run(studio, "merge", template, data, pattern="{{Name}} {{Code}}").content)) as z:
+        assert documents.extract("result.docx", z.read("Ada 0123.docx")) == "Hello Ada"
+    photo = BytesIO()
+    Image.new("RGB", (20, 10), "green").save(photo, format="PNG")
+    source = ("input.txt", b"# First\n- Ready\n![Photo](plot.png)\n# Second")
+    assert run(studio, "slides", source).status_code == 422
+    deck = Presentation(BytesIO(run(studio, "slides", source, ("plot.png", photo.getvalue())).content))
+    assert len(deck.slides) == 2 and deck.slides[0].shapes[-1].image.size == (20, 10)
+
+
 def signin_as(studio):
     uid = make_user(studio, "tools")
     signin(studio, "tools")
@@ -258,6 +287,8 @@ def test_srt_reflow_and_export_translation_preserve_times(studio):
     assert wait_row(studio, tid)["state"] == "done"
     response = studio.c.get(f"/api/translate/{tid}/export?format=layout")
     assert response.content.decode() == source.replace("Hello", "Привет")
+    dual = studio.c.get(f"/api/translate/{tid}/export?format=bilingual_srt")
+    assert dual.content.decode() == source + "<i>Привет</i>\n"
     inline = source.replace("<i>Hello</i>", "A <i>Hello</i> there!").encode()
     translated = document_layout.layout(".srt", inline, [("A", "А"), ("Hello", "привет"), ("there!", "мир!")])
     assert "А <i>привет</i> мир!" in translated.decode()
@@ -290,6 +321,11 @@ def test_youtube_offers_both_tracks_and_video_info_without_downloading_video(stu
     assert "Давайте" in tracks["text"] and tracks["srt"].count("Давайте") == 1
     assert tracks["srt"].count(" --> ") == 3
     assert "--skip-download" in runner.calls[-1][0]
+    assert "en" in info["automatic"]
+    english = studio.c.post(url + "youtube", json={"query": CANON, "language": "en"}).json()
+    assert english["language"] == "en" and english["automatic"]
+    assert studio.c.post(url + "youtube", json={"query": CANON, "language": "es"}).status_code == 422
+    assert studio.c.post(url + "youtube", json={"query": CANON, "language": "en/ru"}).status_code == 422
 
 
 def test_books_are_read_in_spine_order_and_fb2_ignores_binary_data():
@@ -303,7 +339,29 @@ def test_books_are_read_in_spine_order_and_fb2_ignores_binary_data():
     assert documents.extract("book.fb2", b"<book><body><p>A</p><p>B</p></body><binary>skip</binary></book>") == "A\nB"
 
 
+def test_compressed_fb2_and_office_read_fallback(studio, monkeypatch):
+    import office_preview
+
+    signin_as(studio)
+    book = ("title.fb2", b"<book><body><p>Hello</p></body></book>")
+    packed = ("book.fb2.zip", office_tools.packed([book]))
+    assert run(studio, "extract", packed).json()["text"] == "Hello"
+    duplicate = office_tools.packed([book, ("copy.fb2", book[1])])
+    assert run(studio, "extract", ("two.fb2.zip", duplicate)).status_code == 422
+    async def convert(raw, src, dest):
+        assert (src, dest) in office_preview.PAIRS
+        if src == ".odt":
+            assert dest == ".docx"
+            return docx(["Office"])
+        assert raw == book[1] and (src, dest) == (".fb2", ".epub")
+        return b"ebook"
+    monkeypatch.setattr(office_preview, "convert", convert)
+    assert run(studio, "extract", ("note.odt", b"office")).json()["text"] == "Office"
+    assert run(studio, "convert", packed, target="epub").content == b"ebook"
+
+
 def test_library_download_uses_a_fixed_origin_and_numeric_id(studio, monkeypatch):
+    import office_preview
     signin_as(studio)
     calls = []
 
@@ -320,8 +378,15 @@ def test_library_download_uses_a_fixed_origin_and_numeric_id(studio, monkeypatch
     book = studio.c.post(url + "books", json={"query": "Title"}).json()["results"][0]
     assert studio.c.post(url + "book", json={"number": str(book["id"])}).content == b"PK-book"
     assert calls[-1].url.host == "www.gutenberg.org"
-    entry = studio.c.post(url + "torrents", json={"query": "Film"}).json()["results"][0]
+    async def convert(raw, src, dest):
+        assert raw == b"PK-book" and (src, dest) == (".epub", ".fb2")
+        return b"book-fb2"
+    monkeypatch.setattr(office_preview, "convert", convert)
+    assert studio.c.post(url + "book", json={"number": "10", "book_format": "fb2"}).content == b"book-fb2"
+    assert studio.c.post(url + "book", json={"number": "10", "book_format": "html"}).status_code == 422
+    entry = studio.c.post(url + "torrents", json={"query": "Film", "category": "movies", "limit": 4}).json()["results"][0]
     assert entry["torrent"].endswith("/film_archive.torrent")
+    assert "mediatype:movies" in calls[-1].url.params["q"] and calls[-1].url.params["rows"] == "4"
 
 
 def test_reference_endpoints_use_fixed_methods_and_export_statements(studio, monkeypatch):
@@ -331,8 +396,13 @@ def test_reference_endpoints_use_fixed_methods_and_export_statements(studio, mon
 
     def serve(request):
         requests.append(request)
+        if request.url.path.endswith("XML_dynamic.asp"):
+            assert request.url.params["VAL_NM_RQ"] == "R01"
+            return httpx.Response(200, content=b'<ValCurs><Record Date="01.01.2026"><Nominal>1</Nominal>'
+                                  b'<Value>80,1</Value></Record><Record Date="03.01.2026"><Nominal>10</Nominal>'
+                                  b'<Value>810</Value></Record></ValCurs>')
         if request.url.host == "www.cbr.ru":
-            return httpx.Response(200, content=b'<ValCurs Date="01.01.2026"><Valute><CharCode>USD</CharCode>'
+            return httpx.Response(200, content=b'<ValCurs Date="01.01.2026"><Valute ID="R01"><CharCode>USD</CharCode>'
                                   b'<Nominal>1</Nominal><Value>81,2345</Value></Valute></ValCurs>')
         if request.url.host == "xmlcalendar.ru":
             return httpx.Response(200, json={"year": 2026, "months": [{"month": i, "days": "1+,2*,3,4"}
@@ -342,7 +412,11 @@ def test_reference_endpoints_use_fixed_methods_and_export_statements(studio, mon
     url = TOOLS + "/reference/"
     dates = {"start": "2026-01-01", "end": "2026-01-05"}
     assert studio.c.post(url + "calendar", json=dates).json()["hours"] == 15
+    year = studio.c.post(url + "calendar", json={**dates, "end": "2026-12-31"}).json()
+    assert len(year["months"]) == 12 and sum(m["hours"] for m in year["months"]) == year["hours"]
     assert studio.c.post(url + "rates", json={}).json()["rates"]["USD"]["rub"] == "81,2345"
+    dynamic = studio.c.post(url + "rates", json=dict(dates, query="доллар, USD")).json()["series"]
+    assert dynamic["USD"]["change"] == "0.9" and len(dynamic["USD"]["rows"]) == 2
     q = dict(dates, number="70000000000", token="test-token")
     assert studio.c.post(url + "mts-balance", json=q).status_code == 403
     monkeypatch.setattr(upstream, "allowlist", lambda: {"api.mts.ru:443"})
@@ -394,14 +468,38 @@ def test_actual_video_track_operations(tmp_path):
         return subprocess.run(cmd, check=True, capture_output=True, timeout=10)
 
     run(binary, "-f", "lavfi", "-i", "testsrc2=s=160x90:d=2", "-f", "lavfi", "-i", "sine=d=2", video)
+    for accurate in (True, False):
+        opts = {"operation": "cut", "ranges": "0:01-1.6; 0-0.4", "accurate": accurate}
+        commands, _ = media_worker.track_plan(tmp_path, opts, binary)
+        assert len(commands) == 3 and commands[0][commands[0].index("-ss") + 1] == "1.000"
+        for cmd in commands:
+            run(*cmd)
+        result = tmp_path / "output" / ("clips.mp4" if accurate else "clips.mkv")
+        info = run(binary, "-i", result, "-map", "0", "-c", "copy", "-f", "null", "-").stderr
+        assert b"160x90" in info and b"Audio:" in info
+        if accurate:
+            assert b"Duration: 00:00:01.0" in info
     for mode in ("clip", "replace", "add", "mix"):
         if mode == "replace":
             run(binary, "-f", "lavfi", "-i", "sine=f=110:d=3", audio)
-        opts = {"operation": mode, "track_speed": 1.5}
+        opts = {"operation": mode, "track_speed": 1.5, "original_volume": 0.1, "track_language": "eng"}
         if mode == "clip":
             opts.update(start="00-00-01", length="00-00-01")
         commands, _ = media_worker.track_plan(tmp_path, opts, binary)
+        if mode == "mix":
+            assert "weights=0.1 1" in " ".join(commands[0])
         run(*commands[0])
         info = run(binary, "-i", out, "-map", "0", "-c", "copy", "-f", "null", "-").stderr
         assert info.count(b"Audio:") == (4 if mode == "add" else 2)
         assert b"160x90" in info
+        if mode != "clip":
+            assert b"(eng)" in info
+
+
+def test_cut_ranges_keep_order_and_validate_before_queueing():
+    import media_options
+
+    assert media_options.cut_ranges("1:00:02.03-; 0-00:01.5") == [(3602030, None), (0, 1500)]
+    for ranges in ("", "1:60-2:00", "2-1", "1.1-1.100", "1-foo", "0-1;" * 50 + "0-1"):
+        with pytest.raises(ValueError):
+            media_options.Edit(operation="cut", ranges=ranges)

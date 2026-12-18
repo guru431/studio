@@ -1425,7 +1425,7 @@ def _scan_done(user_id: int, sid: "str | None") -> bool:
 
 @router.get("/{tid}/export")
 async def export(tid: str, request: Request,
-                 format: str = Query(..., pattern="^(txt|md|docx|bilingual|layout)$"),  # noqa: A002
+                 format: str = Query(..., pattern="^(txt|md|docx|bilingual|layout|bilingual_srt)$"),  # noqa: A002
                  lang: exports.Lang = "ru"):
     """Перевод файлом — у кончившейся записи с переведённым: «<имя без расширения>.<язык перевода>.<формат>»,
     у текста — «Перевод.ru.txt» (по-английски, `lang` — «Translation.ru.txt»). md — перевод как есть.
@@ -1440,18 +1440,23 @@ async def export(tid: str, request: Request,
     markdown = row["scan_id"] is not None
     target = row["result_lang"] or row["target_lang"]
     name = f"{stem}.{target}.{format}"
-    if format == "layout":
+    if format in ("layout", "bilingual_srt"):
         if not _layout(tid) or row["state"] != "done" or not row["source_media_id"]:
             raise HTTPException(409, {"code": "layout", "message": "нет готового перевода с макетом"})
         suffix = PurePosixPath(row["name"].lower()).suffix
+        bilingual = format == "bilingual_srt"
+        if bilingual and suffix != ".srt":
+            raise HTTPException(422, {"code": "layout", "message": "ожидаются субтитры SRT"})
         data = await _read_media(request.state.user.id, row["source_media_id"])
         pairs = state.DB.execute("SELECT source, text FROM translation_parts WHERE translation_id=? ORDER BY n",
                                  (tid,)).fetchall()
         try:
-            body = await asyncio.to_thread(document_layout.layout, suffix, data, pairs)
+            body = await asyncio.to_thread(document_layout.layout, suffix, data, pairs, bilingual=bilingual)
         except Exception:
             raise HTTPException(422, {"code": "layout", "message": "не удалось восстановить макет"}) from None
         auth.recheck(request)
+        if bilingual:
+            target = f"dual-{target}"
         return Response(body, media_type=chat.DOC_MIME[suffix],
                         headers={"Content-Disposition": media.disposition(f"{stem}.{target}{suffix}"), "Cache-Control": "no-store"})
     if format == "bilingual":

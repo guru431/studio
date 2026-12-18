@@ -75,7 +75,8 @@ const RUNNING = new Set(['queued', 'working', 'cancelling']);
 const FILE_ACCEPT = '.pdf,.docx,.xlsx,.pptx,.epub,.fb2,.srt,.eml,.msg,.txt,.md,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.ini,.log,.py,.js,.ts,.html,.css,.sql,.sh,.ps1';
 const PHOTO_ACCEPT = 'image/png,image/jpeg,image/webp';
 const FORMATS = [['txt', tr("Текст .txt")], ['md', 'Markdown .md'], ['docx', 'Word .docx'],
-  ['bilingual', tr("Двуязычный .docx")], ['layout', tr("В исходном формате")]];
+  ['bilingual', tr("Двуязычный .docx")], ['layout', tr("В исходном формате")],
+  ['bilingual_srt', tr("Двуязычные субтитры .srt")]];
 const FILE_KINDS = { pdf: 'PDF', docx: 'Word', xlsx: 'Excel', pptx: 'PowerPoint', srt: 'SRT', txt: 'TXT', md: 'MD' };
 
 let screen = null;
@@ -475,6 +476,7 @@ function build(view, ctx) {
     }
     const formatMd = formats.querySelector('[data-format=md]');
     formats.querySelector('[data-format=layout]').hidden = !rec?.layout || rec.state !== 'done';
+    formats.querySelector('[data-format=bilingual_srt]').hidden = !rec?.layout || rec.state !== 'done' || !/\.srt$/i.test(rec.name);
     formatMd.hidden = !(rec && (rec.scan_id || /\.md$/i.test(rec.name || '')));
     if (!rec) setStatus('', '');
     else if (running) setStatus('', withCard(serverMessage(rec.detail) || '', rec.card), true);

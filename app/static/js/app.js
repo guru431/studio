@@ -149,7 +149,7 @@ function revealView() {
   view.inert = false;
   // WebKit сохраняет hidden у потомков, созданных под шторкой. Явно обновляем наследование.
   // inherit оставляет их скрытыми, если lock.js всё ещё держит шторку.
-  if (current?.section === 'settings') {
+  if (current?.section === 'settings' || current?.section === 'ocr') {
     getComputedStyle(view).visibility;
     for (const child of view.children) child.style.visibility = 'inherit';
   }

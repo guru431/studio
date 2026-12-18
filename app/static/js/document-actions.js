@@ -1,3 +1,4 @@
+import { indexedWorkbook } from './table-analysis.js';
 import { api } from './api.js';
 import { tr } from './i18n.js';
 import { button, computerPin, el, field, openDialog, words } from './ui.js';
@@ -120,6 +121,7 @@ export function documentButton(id, label = tr("Весь документ"), mode
       if (result.original) box.append(el('a', { class: 'btn', href: path + '/original', download: '' }, tr("Скачать")));
       if (mode === 'kb-password' && !result.masked) box.append(el('p', {}, tr("Скрытых полей в документе нет.")));
       if (result.masked) box.append(el('p', {}, tr("Значения скрыты. Нажмите на плашку, чтобы увидеть на 120 секунд.")));
+      if (result.name.toLowerCase().endsWith('.xlsx') && !['kb-file', 'kb-password'].includes(mode)) indexedWorkbook(box, path);
       if (mode === 'kb-source') {
         const find = el('input', { type: 'search', class: 'input' });
         const excerpt = el('div');
@@ -161,7 +163,8 @@ export function records(host, mode, params) {
         continue;
       }
       const row = el('div', { class: 'block' },
-        el('div', { class: 'row' }, item.date || '', item.base, documentButton(item.id, item.name)),
+        el('div', { class: 'row' }, item.date || '', item.base, documentButton(item.id, item.name),
+          item.location ? ' · ' + tr("Строка") + ' ' + item.location : ''),
         el('p', {}, item.text));
       if (item.count != null) row.append(tr("Совпадений") + ' · ' + item.count);
       for (const [label, entries] of [[tr("Люди"), item.people],

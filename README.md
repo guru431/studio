@@ -33,7 +33,7 @@ Studio runs on your server. Use the **srvllm gateway**, **OpenAI-compatible APIs
 
 ### Quick actions and document tools
 
-A new chat offers **92 actions in 16 groups**. Search by task or file type, attach a file to see matching actions or filter by **Available now**. In an existing chat, open **+ → Built-in tools**.
+A new chat offers **97 actions in 16 groups**. Search by task or file type, attach a file to see matching actions or filter by **Available now**. In an existing chat, open **+ → Built-in tools**.
 
 | Start with | What you can do |
 | --- | --- |

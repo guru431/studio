@@ -170,7 +170,7 @@ def pdf(data, translate):
     return out.getvalue()
 
 
-def layout(suffix, data, translations=None):
+def layout(suffix, data, translations=None, *, bilingual=False):
     """Read or replay identical units. Fail closed on missing, reordered or incomplete translations."""
     blocks = []
     pending = iter(translations or ())
@@ -195,6 +195,8 @@ def layout(suffix, data, translations=None):
             # Keep markup, cue positions and line breaks out of the model's output.
             body = "".join(
                 p if not p.strip() or p.startswith("<") else unit(p) for p in re.split(r"(<[^>]*>|\n)", text))
+            if bilingual:
+                body = text + "\n" + body
             lines.append(f"{n}\n{a} --> {b}{extra}\n{body}\n")
         result = "\n".join(lines).encode()
     elif suffix == ".pdf":

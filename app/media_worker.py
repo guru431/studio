@@ -139,10 +139,11 @@ def optional(value):
 
 
 def track_plan(path, opts, ffmpeg):
+    run = path / "run"
     path = spool.work(path)
     inputs = sorted(spool.files(path / "inputs"))
     mode = opts["operation"]
-    if len(inputs) != (1 if mode in {"probe", "clip"} else 2):
+    if len(inputs) != (1 if mode in {"probe", "clip", "cut"} else 2):
         raise ValueError("input count")
     video = ["-protocol_whitelist", "file,pipe", "-i", str(inputs[0])]
     if mode == "probe":
@@ -150,6 +151,27 @@ def track_plan(path, opts, ffmpeg):
                  "format=format_name,duration,size,bit_rate:stream=codec_name,codec_type,width,height,sample_rate,channels",
                  "-of", "json", "-o", str(path / "output" / "info.json")]], {}
     cmd = [ffmpeg, "-nostdin", "-hide_banner", "-nostats", "-progress", "pipe:1", "-y"]
+    if mode == "cut":
+        from media_options import cut_ranges
+        segments = cut_ranges(opts["ranges"])
+        run.mkdir(exist_ok=True, mode=0o700)
+        commands, playlist = [], []
+        exact = opts.get("accurate", True)
+        codecs = ["-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac"] if exact else ["-c", "copy"]
+        result = path / "output" / ("clips.mp4" if exact else "clips.mkv")
+        for i, (start, end) in enumerate(segments):
+            part = run / f"clip{i}.mkv"
+            target = result if len(segments) == 1 else part
+            limit = [] if end is None else ["-t", f"{(end-start)/1000:.3f}"]
+            commands.append([*cmd, "-ss", f"{start/1000:.3f}", *video, *limit, "-map", "0:V:0?", "-map", "0:a:0?",
+                             *codecs, str(target)])
+            playlist.append("file " + part.name)
+        if len(segments) > 1:
+            manifest = run / "clips.ffconcat"
+            manifest.write_text("\n".join(playlist) + "\n", encoding="ascii", newline="\n")
+            commands.append([*cmd, "-protocol_whitelist", "file,pipe", "-f", "concat", "-safe", "1",
+                             "-i", str(manifest), "-c", "copy", str(result)])
+        return commands, {}
     if opts.get("start"):
         cmd += ["-ss", opts["start"].replace("-", ":")]
     cmd += video
@@ -159,12 +181,15 @@ def track_plan(path, opts, ffmpeg):
         cmd += ["-protocol_whitelist", "file,pipe", "-i", str(inputs[1]), "-map", "0:v:0", "-c:v", "copy"]
         effect = f"atempo={opts.get('track_speed', 1)}"
         if mode == "mix":
-            cmd += ["-filter_complex", f"[1:a:0]{effect}[dub];[0:a:0][dub]amix=inputs=2:duration=first:weights=0.3 1[out]",
+            volume = opts.get("original_volume", 0.3)
+            cmd += ["-filter_complex", f"[1:a:0]{effect}[dub];[0:a:0][dub]amix=inputs=2:duration=first:weights={volume} 1[out]",
                     "-map", "[out]"]
         else:
             if mode == "add":
                 cmd += ["-map", "0:a:0?"]
             cmd += ["-filter_complex", f"[1:a:0]{effect}[dub]", "-map", "[dub]"]
+        if opts.get("track_language"):
+            cmd += ["-metadata:s:a:1" if mode == "add" else "-metadata:s:a:0", "language=" + opts["track_language"]]
     if opts.get("length"):
         cmd += ["-t", opts["length"].replace("-", ":")]
     cmd += ["-c:a", "aac", str(path / "output" / "video.mp4")]
@@ -516,7 +541,7 @@ class Job:
                         command_env["STUDIO_DOWNLOAD_ARCHIVE"] = archives[index]
                     code, reason = await self.run(command, command_env, stream, index, len(commands))
                     failed |= code != 0
-                    if reason:
+                    if reason or (failed and kind == "edit"):
                         break
                     self.status["progress"] = round((index + 1) * 100 / len(commands), 1)
                     self.save()

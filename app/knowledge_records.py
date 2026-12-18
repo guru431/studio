@@ -1,9 +1,10 @@
 """Full documents, private deadline marks and evidence from visible knowledge bases."""
 import asyncio
 import base64
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import hashlib
 import heapq
+import html
 import json
 import re
 from typing import Literal
@@ -20,6 +21,7 @@ import operations
 import media
 import security
 import state
+import table_analysis
 
 router = APIRouter(prefix="/api/knowledge")
 SEARCH_SLOTS = asyncio.Semaphore(2)
@@ -107,9 +109,48 @@ async def reveal(doc_id: str, number: int, request: Request):
     raise HTTPException(404, knowledge.DOC_GONE)
 
 
+class ExcelQuery(BaseModel):
+    sheet: int = Field(1, ge=1)
+    header_row: int = Field(0, ge=0)
+    page: int = Field(1, ge=1)
+    filters: list[dict] = Field(default_factory=list, max_length=20)
+    schema_only: bool = False
+    checks_columns: str = Field("", max_length=7)
+
+
+@router.post("/documents/{doc_id}/excel")
+async def excel(doc_id: str, body: ExcelQuery, request: Request):
+    uid = request.state.user.id
+    if not document(uid, doc_id)["name"].lower().endswith(".xlsx"):
+        raise HTTPException(422, {"code": "format", "message": "выберите книгу XLSX"})
+    # Use only the indexed, masked text. The encrypted original can contain private fields.
+    async with SEARCH_SLOTS:
+        auth.recheck(request)
+        document(uid, doc_id)
+        try:
+            result = await asyncio.to_thread(table_analysis.indexed, contents(doc_id), SHEET_ROW, body)
+        except table_analysis.Error as e:
+            raise HTTPException(422, {"code": "document", "message": str(e)}) from None
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(422, {"code": "format", "message": "проверьте условия отбора"}) from None
+        auth.recheck(request)
+        document(uid, doc_id)
+        return result
+
+
 class Lookup(BaseModel):
-    mode: Literal["person", "connections", "meetings", "deadlines"]
+    mode: Literal["person", "connections", "meetings", "deadlines", "mentions"]
     query: str = Field("", max_length=120)
+    source: str = Field("", max_length=120)
+    kind: str = Field("", max_length=15)
+    subject: str = Field("", max_length=120)
+    who: str = Field("", max_length=120)
+    days: int | None = Field(None, ge=0, le=3660)
+    status: Literal["all", "open", "done", "overdue"] = "all"
+    recent: bool = False
+    limit: int = Field(100, ge=1, le=100)
+    export: Literal["", "xlsx", "pdf"] = ""
+    lang: Literal["ru", "en"] = "ru"
     line_only: bool = False
     stable_order: bool = False
     start: date | None = None
@@ -146,9 +187,18 @@ def relations(lines, term):
 
 def records(doc, text, body):
     term = body.query.strip().casefold()
-    if term and term not in (doc["name"] + "\n" + text).casefold():
+    if any(v.strip().casefold() not in (doc["name"] + "\n" + text).casefold()
+           for v in (term, body.subject) if v.strip()):
         return
     lines = text.splitlines()
+    if body.mode == "mentions":
+        for i, line in enumerate(lines, 1):
+            at = line.casefold().find(term)
+            if at >= 0:
+                sheet = SHEET_ROW.match(line) if doc["name"].lower().endswith(".xlsx") else None
+                location = f"{sheet[1]} [{sheet[2]}]" if sheet else str(i)
+                yield {"text": line[max(0, at-300):at+500], "location": location, "key": i}
+        return
     if body.mode == "person":
         hits = [line for line in lines if term in line.casefold()]
         yield {"count": len(hits), "text": "\n".join(line[:300] for line in hits[:3]) or doc["name"]}
@@ -158,6 +208,9 @@ def records(doc, text, body):
         return
     meeting = MEETING.search(doc["name"])
     columns = {}
+    who = body.who.strip().casefold()
+    if body.mode == "meetings" and who and who not in text.casefold():
+        return
     for i, line in enumerate(lines):
         date_source = line
         sheet = SHEET_ROW.match(line) if doc["name"].lower().endswith(".xlsx") else None
@@ -172,6 +225,8 @@ def records(doc, text, body):
                 if body.mode == "meetings" and not dated(date_source):
                     date_source = line
         if body.mode == "deadlines":
+            if who and who not in line.casefold():
+                continue
             if body.line_only and term not in line.casefold():
                 continue
             if not MARK.search(line) and date_source == line:
@@ -191,24 +246,67 @@ def records(doc, text, body):
 @router.post("/records")
 async def lookup(body: Lookup, request: Request):
     uid = request.state.user.id
+    if body.mode == "mentions" and not body.query.strip():
+        raise HTTPException(422, {"code": "name", "message": "укажите слово или фразу"})
     if body.mode in {"person", "connections"} and not body.query.strip():
         raise HTTPException(422, {"code": "name", "message": "укажите фамилию"})
-    today = datetime.fromtimestamp(clock.NOW(), media.user_zone(uid)).date().isoformat()
+    zone = media.user_zone(uid)
+    today = datetime.fromtimestamp(clock.NOW(), zone).date()
+    if body.mode == "deadlines" and body.days is not None and not body.start and not body.end:
+        body.start = today - timedelta(days=30)
+        body.end = today + timedelta(days=body.days)
+    if body.start and body.end and body.start > body.end:
+        raise HTTPException(422, {"code": "period", "message": "проверьте начало и конец периода"})
     bases = knowledge.bases(uid)
+    for base in bases:
+        for doc in base["documents"]:
+            doc["uploaded"] = datetime.fromtimestamp(doc["created"], zone).date()
     reader = db.reader(state.DB)
     def search():
         with reader() as conn:
-            return _lookup(conn, uid, bases, body, today)
+            return _lookup(conn, uid, bases, body, today.isoformat())
     if SEARCH_SLOTS.locked():
         raise HTTPException(429, {"code": "busy", "message": "Дождитесь завершения поиска по базе знаний"})
     async with SEARCH_SLOTS:
         from async_file import file_io
         result = await file_io(search)
+        if body.export and body.mode in {"meetings", "deadlines"}:
+            result = await _export(uid, body, result["items"])
     auth.recheck(request)
     ids = [base["id"] for base in bases]
     if ids != knowledge.visible_ids(uid, ids):
         raise HTTPException(409, {"code": "changed", "message": "Доступ к базе знаний изменился"})
     return result
+
+
+async def _export(uid, body, items):
+    import chat_exports
+    import file_tools
+    import office_tools
+
+    if not items:
+        raise HTTPException(422, {"code": "empty", "message": "нет строк для выгрузки"})
+    english = body.lang == "en"
+    rows = [["Date", "Knowledge base", "Source", "Text"] if english else ["Дата", "База знаний", "Источник", "Текст"]]
+    if body.mode == "deadlines":
+        rows[0].append("Status" if english else "Статус")
+    for item in items:
+        row = [item.get("date", ""), item["base"], item["name"], item["text"]]
+        if body.mode == "deadlines":
+            states = ("Done", "Overdue", "Open") if english else ("Выполнено", "Просрочено", "В работе")
+            row.append(states[0] if item["done"] else states[1] if item["overdue"] else states[2])
+        rows.append(row)
+    if body.export == "xlsx":
+        raw = await asyncio.to_thread(office_tools.spreadsheet, rows)
+    else:
+        async with chat_exports.pdf_slot(uid):
+            parts = ["<table>"]
+            for i, row in enumerate(rows):
+                tag = "th" if not i else "td"
+                parts.append("<tr>" + "".join(f"<{tag}>{html.escape(v)}</{tag}>" for v in row) + "</tr>")
+            parts.append("</table>")
+            raw = await chat_exports.render_pdf_async(chat_exports._html_block("".join(parts)))
+    return file_tools.download(f"{body.mode}.{body.export}", raw)
 
 
 def _lookup(conn, uid, bases, body, today):
@@ -220,19 +318,34 @@ def _lookup(conn, uid, bases, body, today):
     def matches():
         nonlocal total
         for base in bases:
+            if body.source.strip().casefold() not in base["name"].casefold():
+                continue
             for doc in base["documents"]:
+                if body.kind and not doc["name"].casefold().endswith("." + body.kind.lower().lstrip(".")):
+                    continue
                 if doc["state"] == "error" and not knowledge.complete_text(doc["id"], conn):
                     continue
-                for item in records(doc, contents(doc["id"], conn), body):
+                text = contents(doc["id"], conn)
+                if body.mode == "mentions":
+                    day = dated(doc["name"]) or dated(text[:500]) or doc["uploaded"]
+                    if (body.start and body.start > day) or (body.end and body.end < day):
+                        continue
+                for item in records(doc, text, body):
+                    if body.mode == "mentions":
+                        item["date"] = day.isoformat()
                     if total >= 100_000:
                         raise HTTPException(413, {"code": "too_large", "message": "Слишком много совпадений, уточните запрос"})
                     if body.mode == "deadlines":
                         item.update(done=(doc["id"], item["key"]) in done, overdue=item["date"] < today)
+                        if ((body.status == "done" and not item["done"])
+                                or (body.status in ("open", "overdue") and item["done"])
+                                or (body.status == "overdue" and not item["overdue"])):
+                            continue
                     total += 1
                     yield dict(item, id=doc["id"], name=doc["name"], base=base["name"])
 
-    select = heapq.nlargest if body.mode == "meetings" else heapq.nsmallest
-    result = select(body.offset + 100, matches(), key=lambda i: (
+    select = heapq.nlargest if body.mode == "meetings" or body.recent else heapq.nsmallest
+    result = select(body.offset + body.limit, matches(), key=lambda i: (
         not body.stable_order and i.get("done", False), i.get("date", ""), i["name"], i["id"], i.get("key", "")))
     return {"items": result[body.offset:], "total": total}
 

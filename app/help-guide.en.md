@@ -20,6 +20,10 @@ In an empty chat, use **Quick actions**. Pick a group or search by task or file 
 
 In an existing conversation, select **+ → Built-in tools** or open **My files**. Choose **What Studio can do** for a list of actions. Upload XLSX, PPTX, EPUB, FB2, EML and MSG to chat for summaries. For SRT, DOCX, XLSX and text PDFs use **Translate → Download → Original format** after translation. Review line lengths and formatting.
 
+Save plain text, turn Markdown into Word or PDF, or pack files into a ZIP. Use spreadsheet values in file names when filling Word templates. In Excel reports, choose groups, measures, filters and sorting. Open an indexed workbook and expand **Excel filters and check marks** to check the original row numbers. Search for mentions in your knowledge bases or export meetings and deadlines to Excel or PDF.
+
+Use **Scans → PDF tools** to extract embedded text and save selected pages as PNG. Split wide spreads while keeping single pages intact. For YouTube, enter an available caption language code in **Media**. After translating subtitles, choose **Download → Bilingual subtitles .srt** for both languages in each cue.
+
 ## internet Internet, MCP and knowledge
 
 Enable **Internet** in a chat to allow web searches. Turn it off to stop further searches. Earlier results stay in the conversation. Connect an MCP server in Settings and select the tools you want this chat to use.

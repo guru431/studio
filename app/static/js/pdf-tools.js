@@ -5,6 +5,7 @@ import { button, el, field, words } from './ui.js';
 
 export const PDF_ACTIONS = new Map([
   ['info', tr("Сведения о PDF")],
+  ['text', tr("Извлечь текстовый слой PDF")],
   ['merge', tr("Склеить PDF")],
   ['split', tr("Разделить PDF")],
   ['rotate', tr("Повернуть страницы PDF")],
@@ -15,6 +16,9 @@ export const PDF_ACTIONS = new Map([
 ]);
 
 const PAGE_HELP = {
+  png: tr("Введите номера и диапазоны через запятую. Пустое поле — все страницы."),
+  text: tr("Введите номера и диапазоны через запятую. Пустое поле — все страницы."),
+  spread: tr("Укажите номера разворотов или оставьте поле пустым. Страницы, у которых ширина не превышает высоту более чем на 15%, останутся целыми."),
   split: tr("Введите диапазоны через запятую. Точка с запятой разделяет файлы. Пустое поле — отдельный PDF на каждую страницу."),
   rotate: tr("Введите номера и диапазоны через запятую. Пустое поле — все страницы."),
   delete: tr("Введите номера и диапазоны страниц, которые нужно удалить."),
@@ -39,13 +43,20 @@ export function pdfWorkbench() {
   const angle = el('select', { id: 'pdf-angle', class: 'input' },
     ...[90, 180, 270].map(value => el('option', { value }, `${value}°`)));
   const angleField = field(tr("Поворот по часовой стрелке"), angle);
+  const dpi = el('input', { id: 'pdf-dpi', class: 'input', type: 'number', min: 36, max: 600, value: 300 });
+  const resolution = field(tr("Разрешение PNG (DPI, до 2200 пикселей по длинной стороне)"), dpi);
+  const quality = el('select', { class: 'input', id: 'pdf-quality' },
+    ...[['lossless', tr("Без потерь")], ['screen', tr("Экран")], ['ebook', tr("Электронная книга")],
+      ['printer', tr("Печать")], ['prepress', tr("Допечатная подготовка")]]
+      .map(([value, name]) => el('option', { value }, name)));
+  const compression = field(tr("Качество изображений"), quality);
   const rightFirst = el('input', { id: 'pdf-right-first', type: 'checkbox' });
   const order = el('label', { class: 'check' }, rightFirst, tr("Правая половина первой"));
   const notice = el('p', { class: 'muted small', id: 'pdf-tools-status', role: 'status' });
   const output = el('div', { class: 'pdf-tools-result', id: 'pdf-tools-result' });
   const submit = button(tr("Обработать PDF"), { type: 'submit', class: 'btn btn-accent', id: 'pdf-run' });
   const controls = el('fieldset', { class: 'pdf-tool-fields' }, field(tr("Действие"), operation), field('PDF', input),
-    filesList, pageField, help, angleField, order);
+    filesList, pageField, help, angleField, order, resolution, compression);
   const preview = button(tr("Состав PDF"), { type: 'submit', class: 'btn', id: 'pdf-preview' });
   const form = el('form', { class: 'pdf-tool-form' }, controls, el('div', { class: 'row' }, submit, preview));
   const node = el('section', { id: 'pdf-tools', class: 'pdf-tools', hidden: true },
@@ -88,6 +99,8 @@ export function pdfWorkbench() {
     pages.required = operation.value === 'delete';
     angleField.hidden = operation.value !== 'rotate';
     order.hidden = operation.value !== 'spread';
+    resolution.hidden = dpi.disabled = operation.value !== 'png';
+    compression.hidden = operation.value !== 'compress';
     paintFiles();
   }
 
@@ -101,7 +114,7 @@ export function pdfWorkbench() {
     clearResult();
     paintFiles();
   });
-  for (const control of [pages, angle, rightFirst]) {
+  for (const control of [pages, angle, rightFirst, dpi, quality]) {
     control.addEventListener('input', clearResult);
     control.addEventListener('change', clearResult);
   }
@@ -122,6 +135,9 @@ export function pdfWorkbench() {
     const params = new URLSearchParams();
     if (Object.hasOwn(PAGE_HELP, action)) params.set('pages', pages.value.trim());
     if (action === 'rotate') params.set('angle', angle.value);
+    if (action === 'png') params.set('dpi', dpi.value || '300');
+    if (action === 'info') params.set('details', 'true');
+    if (action === 'compress') params.set('quality', quality.value);
     if (action === 'spread' && rightFirst.checked) params.set('right_first', 'true');
     const controller = request = new AbortController();
     const inspecting = event.submitter === preview;
@@ -139,7 +155,10 @@ export function pdfWorkbench() {
           tr("Поворот на {0}°", result.angle) + ' · ' + result.rotated.join(', ')));
         if (action === 'spread') output.append(el('p', {}, result.right_first ? tr("Правая половина первой") : tr("Левая половина первой")));
         for (const part of result.parts) {
-          if (action === 'spread') output.append(el('p', {}, tr("Разворотов: {0} → страниц: {1}", part.pages.length, part.pages.length * 2)));
+          if (action === 'spread') {
+            output.append(el('p', {}, tr("Разворотов: {0} → страниц: {1}", part.pages.length, part.pages.length * 2 + result.kept.length)));
+            if (result.kept.length) output.append(el('p', {}, tr("Останутся целыми") + ' · ' + result.kept.join(', ')));
+          }
           output.append(el('p', {}, part.name + ' · ' + part.pages.join(', ')),
             ...part.images.map(image => el('span', { class: 'pdf-preview' },
               el('img', { alt: part.name, src: 'data:image/png;base64,' + image }))));
@@ -151,6 +170,8 @@ export function pdfWorkbench() {
           [tr("Без текста и изображений"), result.other_pages]];
         output.append(el('dl', { class: 'pdf-info' }, ...info.flatMap(([label, value]) =>
           [el('dt', {}, label), el('dd', {}, count.format(value))])));
+        output.append(el('p', {}, tr("Первая страница, мм") + ' · ' + result.width_mm + ' × ' + result.height_mm));
+        for (const [name, value] of Object.entries(result.metadata)) output.append(el('p', {}, name + ' · ' + value));
         notice.textContent = '';
       } else {
         const data = await result.blob();
@@ -158,7 +179,7 @@ export function pdfWorkbench() {
         const file = new File([data], resultName(result), { type: data.type });
         output.append(el('span', {}, file.name), button(tr("Скачать"), { class: 'btn btn-accent', id: 'pdf-download' }, () => saveFile(file, node)));
         notice.textContent = action === 'compress' && file.size === files[0].size
-          ? tr("Сжатие без потерь не уменьшило размер файла.") : tr("Файл готов");
+          ? tr("Размер не уменьшился. Сохранён исходный файл.") : tr("Файл готов");
       }
     } catch (error) {
       if (!controller.signal.aborted) notice.textContent = words(error);

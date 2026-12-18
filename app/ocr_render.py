@@ -119,8 +119,8 @@ def pdf_page_count(data: bytes) -> int:
             pdf.close()
 
 
-def render_page(data: bytes, index: int) -> bytes:
-    """PNG страницы `index` (с 0): 300 DPI, длинная сторона не больше MAX_SIDE."""
+def render_page(data: bytes, index: int, dpi: int = RENDER_DPI) -> bytes:
+    """PNG страницы (с 0), длинная сторона не больше MAX_SIDE."""
     with PDFIUM:
         pdf = _open(data)
         try:
@@ -129,7 +129,7 @@ def render_page(data: bytes, index: int) -> bytes:
             page = pdf[index]
             try:
                 width, height = page.get_size()
-                scale = min(RENDER_DPI / 72, MAX_SIDE / max(width, height, 1))
+                scale = min(dpi / 72, MAX_SIDE / max(width, height, 1))
                 bitmap = page.render(scale=scale, draw_annots=True, force_halftone=True)
                 try:
                     image = bitmap.to_pil().convert("RGB")    # копия из буфера PDFium

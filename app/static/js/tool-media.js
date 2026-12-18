@@ -64,7 +64,10 @@ export async function mediaTask(action, files, opts, signal, status) {
     files = [new File([await (await get(clip)).blob()], 'clip.mp4'), new File([await audio.blob()], 'ru.mp3')];
   }
   if (files.length !== 2) throw new Error(tr("Выберите видео и звук"));
-  return get(await job({ kind: 'edit', edit: { operation: opts.mix, track_speed: speed } }, files, tr("Монтаж")));
+  const edit = { operation: opts.mix, track_speed: speed };
+  if (opts.mix === 'mix' && opts.original_volume != null) edit.original_volume = opts.original_volume;
+  if (opts.track_language) edit.track_language = opts.track_language;
+  return get(await job({ kind: 'edit', edit }, files, tr("Монтаж")));
 }
 
 // Three corresponding landmarks control position, scale and rotation. Pixels stay on the device.

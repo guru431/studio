@@ -95,9 +95,35 @@ def _seconds(value):
     return hours * 3600 + minutes * 60 + seconds
 
 
+def cut_ranges(spec):
+    """Return pairs of millisecond positions in the user's order."""
+    def position(text):
+        if not re.fullmatch(r"(?:[0-9]{1,3}:)?[0-9]{1,3}:[0-5][0-9](?:\.[0-9]{1,3})?|[0-9]{1,7}(?:\.[0-9]{1,3})?", text):
+            raise ValueError("time")
+        base, _, fraction = text.partition(".")
+        parts = list(map(int, base.split(":")))
+        if len(parts) == 3 and parts[1] > 59:
+            raise ValueError("minutes")
+        return sum(n * 60**i for i, n in enumerate(reversed(parts))) * 1000 + int(fraction.ljust(3, "0"))
+
+    intervals = []
+    for pair in spec.split(";"):
+        start, sep, end = pair.strip().replace("–", "-").partition("-")
+        a = position(start.strip())
+        b = position(end.strip()) if end.strip() else None
+        if not sep or (b is not None and b <= a) or len(intervals) >= 50:
+            raise ValueError("cut")
+        intervals.append((a, b))
+    return intervals
+
+
 class Edit(Options):
-    operation: Literal["probe", "clip", "mix", "replace", "add"] | None = None
+    operation: Literal["probe", "clip", "cut", "mix", "replace", "add"] | None = None
+    ranges: str = Field("", max_length=2000)
+    accurate: bool = True
     track_speed: float = Field(1, ge=0.5, le=10, allow_inf_nan=False)
+    original_volume: float = Field(0.3, ge=0, le=1, allow_inf_nan=False)
+    track_language: str = Field("", pattern=r"^([a-z]{3})?$")
     audio_only: bool = False
     merge_files: bool = False
     create_frame: bool = False
@@ -153,6 +179,8 @@ class Edit(Options):
 
     @model_validator(mode="after")
     def check_modes(self):
+        if self.operation == "cut":
+            cut_ranges(self.ranges)
         if sum((self.audio_only, self.create_frame, self.extract_audio_copy, self.copy_codecs)) > 1:
             raise ValueError("edit mode")
         if self.length and not _seconds(self.length):

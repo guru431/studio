@@ -158,6 +158,35 @@ def fits(page):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
+@pytest.mark.parametrize("iphone", [(320, 740), (1280, 800)], indirect=True)
+def test_native_tool_forms_accept_taps_and_show_results(iphone):
+    page, _ = iphone
+    page.goto(page.url.split('/#')[0] + "/#/myfiles")
+    page.locator("#myfiles-tools").tap()
+    panel = page.locator("#studio-tools")
+    panel.locator("#tool-operation").select_option("report")
+    panel.locator("input[type=file]").set_input_files({
+        "name": "table.csv", "mimeType": "text/csv", "buffer": b"Team,Cost\nRed,1\nBlue,2"})
+    panel.locator("select[multiple]").last.select_option("Cost")
+    panel.get_by_role("button", name="Добавить условие").tap()
+    panel.locator(".table-filter input").fill("Blue")
+    panel.get_by_role("button", name="Предпросмотр").tap()
+    pw.expect(panel.locator(".tool-table tbody")).to_have_text("Blue2")
+    assert panel.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    panel.locator("#tool-operation").select_option("document")
+    panel.locator("textarea").fill("# Notes")
+    panel.locator("#tool-run").tap()
+    pw.expect(panel.locator("a[download]")).to_have_text("document.docx")
+    panel.locator(".dialog-close").tap()
+    page.goto(page.url.split('/#')[0] + "/#/ocr?pdf=png")
+    page.locator("#pdf-dpi").fill("150")
+    page.locator("#pdf-pages").fill("2")
+    pw.expect(page.locator("#pdf-operation")).to_be_visible()
+    page.locator("#pdf-operation").select_option("compress")
+    page.locator("#pdf-quality").select_option("screen")
+    fits(page)
+
+
 #: куда пришлись касания: цели touchstart/touchend/click в фазе захвата (журнал — с последнего tap_state)
 TAP_LOG = """() => {
   window.__taps = [];

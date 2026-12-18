@@ -1,7 +1,6 @@
 """Document readers and exports. All archive processing is in memory."""
 import csv
 import difflib
-from decimal import Decimal, InvalidOperation
 from email import policy
 from email.parser import BytesParser
 from io import BytesIO, StringIO
@@ -48,6 +47,14 @@ def package(data):
             or len({f.filename for f in entries}) != len(entries)):
         raise documents.DocumentError("слишком большой объём распакованных данных")
     return archive
+
+
+def fb2_book(data):
+    with package(data) as archive:
+        books = [entry for entry in archive.infolist() if entry.filename.lower().endswith(".fb2")]
+        if len(books) != 1 or books[0].file_size > documents.DOC_MAX:
+            raise documents.DocumentError("ожидается один файл FB2 до 20 МиБ")
+        return archive.read(books[0])
 
 
 def packed(files):
@@ -132,14 +139,21 @@ def table(data, sheet=""):
     header = [s.strip() for s in rows[0]]
     if not all(header) or len(set(header)) != len(header):
         raise documents.DocumentError("в первой строке нужны уникальные имена столбцов")
+    if len(header) * len(rows) > MAX_CELLS:
+        raise documents.DocumentError("слишком большая таблица")
     return header, [dict(zip(header, row + [""] * max(0, len(header) - len(row)))) for row in rows[1:]]
 
 
-def spreadsheet(rows, *, chart=False):
+def spreadsheet(rows, *, chart=False, first_value=2, title="", settings=None):
     from openpyxl import Workbook
-    from openpyxl.chart import BarChart, Reference
+    from openpyxl.chart import BarChart, LineChart, PieChart, Reference
+    from openpyxl.utils import get_column_letter
     book = Workbook()
     tab = book.active
+    if title:
+        if len(title) > 31 or re.search(r"[\\/?*:\[\]]", title):
+            raise documents.DocumentError("проверьте имя листа Excel")
+        tab.title = title
     count = 0
     for i, row in enumerate(rows, 1):
         count += len(row)
@@ -156,12 +170,20 @@ def spreadsheet(rows, *, chart=False):
                 col.width = min(60, max(col.width, len(str(value)) + 3))
     tab.freeze_panes = "A2"
     tab.auto_filter.ref = tab.dimensions
-    if chart and tab.max_row > 1:
-        graph = BarChart()
-        graph.title = str(tab["B1"].value)
-        graph.add_data(Reference(tab, min_col=2, min_row=1, max_row=min(21, tab.max_row)), titles_from_data=True)
-        graph.set_categories(Reference(tab, min_col=1, min_row=2, max_row=min(21, tab.max_row)))
-        tab.add_chart(graph, "D2")
+    if chart and tab.max_row > 1 and tab.max_column >= first_value:
+        graph = {"pie": PieChart, "line": LineChart}.get(chart, BarChart)()
+        graph.title = str(tab.cell(1, first_value).value)
+        last = first_value if chart == "pie" else min(tab.max_column, first_value + 19)
+        graph.add_data(Reference(tab, min_col=first_value, max_col=last, min_row=1,
+                                 max_row=min(501, tab.max_row)), titles_from_data=True)
+        graph.set_categories(Reference(tab, min_col=1, min_row=2, max_row=min(501, tab.max_row)))
+        tab.add_chart(graph, get_column_letter(min(16384, tab.max_column + 2)) + "2")
+    if settings:
+        info = book.create_sheet("Условия")
+        for key, value in settings:
+            info.append([key, value])
+        info.column_dimensions["A"].width = 20
+        info.column_dimensions["B"].width = 64
     out = BytesIO()
     book.save(out)
     return out.getvalue()
@@ -193,39 +215,42 @@ def text_rows(text, delimiter=""):
     return rows
 
 
-def summary(data, sheet, group, metric, limit, *, preview=False):
-    header, rows = table(data, sheet)
-    if group not in header or (metric and metric not in header):
-        raise documents.DocumentError("проверьте заголовки столбцов")
-    totals = {}
-    for row in rows:
-        key = row[group] or "—"
-        try:
-            number = Decimal(row[metric].replace(" ", "").replace("\xa0", "").replace(",", ".") or "0") if metric else 1
-            if metric and (not number.is_finite() or abs(number.adjusted()) > 300):
-                raise InvalidOperation
-        except InvalidOperation:
-            raise documents.DocumentError("в суммируемом столбце есть нечисловое значение") from None
-        totals[key] = totals.get(key, 0) + number
-    top = sorted(totals.items(), key=lambda x: x[1], reverse=True)[:max(1, min(5000, int(limit)))]
-    if preview:
-        return {"columns": [group, metric or "Количество"], "rows": len(rows),
-                "preview": [[key, str(value)] for key, value in top[:10]]}
-    return spreadsheet([(group, metric or "Количество"), *top], chart=True)
-
-
-def slides(text):
+def slides(text, heading="", images=()):
     from pptx import Presentation
-    from pptx.util import Pt
+    from pptx.util import Inches, Pt
+    from PIL import Image, ImageOps
     deck = Presentation()
-    title = ""
+    available = dict(images)
+    if len(available) != len(images):
+        raise documents.DocumentError("укажите разные имена иллюстраций")
+    title = heading[:90]
     lines = []
+    picture = None
+    picture_sizes = {}
 
     def flush():
+        nonlocal picture
         slide = deck.slides.add_slide(deck.slide_layouts[1])
         slide.shapes.title.text = title or str(len(deck.slides))
-        frame = slide.placeholders[1].text_frame
-        frame.text = "\n".join(lines)
+        area = slide.placeholders[1]
+        frame = area.text_frame
+        frame.text = "\n".join(re.sub(r"^[-*]\s+", "• ", part) for part in lines)
+        if picture:
+            area.width = Inches(4.3)
+            with Image.open(BytesIO(available[picture]), formats=("PNG", "JPEG", "WEBP")) as img:
+                if img.width * img.height > 20_000_000:
+                    raise documents.DocumentError("уменьшите иллюстрацию до 20 мегапикселей")
+                img.thumbnail((1600, 1600))
+                bitmap = ImageOps.exif_transpose(img)
+                out = BytesIO()
+                bitmap.save(out, format="PNG")
+                picture_sizes[picture] = out.tell()
+                if sum(picture_sizes.values()) > MAX_EXPANDED:
+                    raise documents.DocumentError("слишком большой объём распакованных данных")
+                scale = min(4.4 / bitmap.width, 4.8 / bitmap.height)
+                w, h = bitmap.width * scale, bitmap.height * scale
+                slide.shapes.add_picture(out, Inches(7.25 - w/2), Inches(4.15 - h/2), Inches(w), Inches(h))
+            picture = None
         for p in frame.paragraphs:
             p.font.size = Pt(19)
         if len(deck.slides) > 120:
@@ -233,6 +258,21 @@ def slides(text):
 
     for line in text.splitlines():
         if not line.strip():
+            continue
+        image = re.fullmatch(r"!\[[^\]]*]\(([^)]+)\)", line.strip())
+        if image:
+            if image[1] not in available:
+                raise documents.DocumentError("добавьте иллюстрацию с указанным именем")
+            if picture:
+                flush()
+                lines = []
+            picture = image[1]
+            title = title or image[1][:90]
+            continue
+        if line.strip() == "---":
+            if title:
+                flush()
+                title, lines = "", []
             continue
         if not title or line.startswith("#"):
             if title:
@@ -295,7 +335,7 @@ def mail(name, data):
                         raw = msg.openstream(key).read()
                         return raw.decode(enc, "replace").rstrip("\x00") if enc else raw
                 return ""
-            text = "\n".join(str(prop(k)) for k in ("0C1A", "0E04", "0037", "1000"))
+            text = "\n".join(str(prop(k)) for k in ("0C1A", "0E04", "0E03", "0037", "1000"))
             folders = sorted({p[0] + "/" for p in msg.listdir() if p[0].startswith("__attach_version1.0_")})
             files = [(prop("3707", f) or prop("3704", f), prop("3701", f)) for f in folders]
     else:
@@ -305,7 +345,7 @@ def mail(name, data):
         if body and body.get_content_type() == "text/html":
             from lxml.html import fromstring as html
             content = html(content).text_content()
-        text = "\n".join([*(f"{k}: {msg.get(k, '')}" for k in ("From", "To", "Date", "Subject")), "", content])
+        text = "\n".join([*(f"{k}: {msg.get(k, '')}" for k in ("From", "To", "Cc", "Date", "Subject")), "", content])
         files = [(p.get_filename(), raw if (raw := p.get_payload(decode=True)) is not None else p.as_bytes())
                  for p in msg.walk() if p.get_filename() or p.is_attachment()]
     return text, [(f"{i}-{documents.clean_name(str(n or 'file'))}", raw)

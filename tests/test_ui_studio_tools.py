@@ -1,4 +1,6 @@
 """Drive actual file processing from chat, including the phone layout."""
+import base64
+
 import pytest
 from fake_bridge import FakeMachine
 from test_ui_browser import (API, READY, add_gateway, browser, code_online, live, open_new_chat, problems, set_value, signin)  # noqa: F401
@@ -41,10 +43,36 @@ def test_create_table_from_chat(browser, live, width):
           if (!a) return d.innerText;
           const raw = window.createdToolFile;
           return [a.download, await raw.slice(0, 2).text()];
-        })()""")], width=width, mobile=width == 320, init=f"localStorage.setItem('studio-language', '{lang}')")
+        })()"""),
+        set_value("#tool-operation", "report"),
+        ("eval", "setup", """(() => {
+          const d = document.querySelector('#studio-tools');
+          const picker = d.querySelector('input[type=file]'), dt = new DataTransfer();
+          dt.items.add(new File([window.createdToolFile], 'source.xlsx'));
+          picker.files = dt.files;
+          picker.dispatchEvent(new Event('change'));
+        })()"""),
+        ("wait", "document.querySelectorAll('#studio-tools select[multiple] option').length === 6"),
+        ("eval", "layout", """(() => {
+          const d = document.querySelector('#studio-tools'), metric = d.querySelectorAll('select[multiple]')[1];
+          metric.value = 'Quantity';
+          metric.onchange();
+          const add = [...d.querySelectorAll('button')].find(b => /Добавить условие|Add condition/.test(b.innerText));
+          add.scrollIntoView({block:'center'});
+          const rect = add.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2);
+          add.click();
+          d.querySelector('.table-filter input').value = 'Tea';
+          return [d.scrollWidth <= d.clientWidth + 1, add.contains(hit), add.scrollWidth <= add.clientWidth + 1];
+        })()"""),
+        ("click", "#tool-run"), ("wait", "document.querySelector('#studio-tools a[download]')"),
+        ("eval", "report", "document.querySelector('#studio-tools a[download]').download")],
+        width=width, mobile=width == 320, init=f"localStorage.setItem('studio-language', '{lang}')")
     assert not result.get("failed"), result
     assert result["values"]["help"] == ["Что умеет Studio" if lang == "ru" else "What Studio can do", False]
     assert result["values"]["file"] == ["table.xlsx", "PK"]
+    assert result["values"]["report"] == "report.xlsx"
+    assert result["values"]["layout"] == [True, True, True]
     assert not result["values"]["panels"]
     assert not problems(result), result.get("log")
 
@@ -100,6 +128,36 @@ def test_meeting_table_opens_source_and_temporarily_reveals_a_field(browser, liv
     data = result["values"]
     assert data["initial"] == data["hidden"] and "example-value" not in data["initial"]
     assert data["revealed"] == "example-value"
+
+
+def test_indexed_workbook_uses_original_row_numbers_in_filtered_results(browser, live):
+    import office_tools
+
+    login = "indexed-table"
+    live.add_user(login)
+    data = office_tools.spreadsheet([["Team", "Password", "May", "June"],
+                                     ["Blue", "example-field", "", "+"], ["Red", "other-field", "+", "+"]])
+    seed = """(async () => {
+      const {api} = API_MODULE;
+      const kb = await api('POST', '/api/knowledge', {name:'Events'});
+      const raw = new Blob([Uint8Array.from(atob('DATA'), c => c.charCodeAt(0))]);
+      return (await api('POST', '/api/knowledge/'+kb.id+'/documents', raw,
+          {headers:{'x-studio-name':'team.xlsx'}})).id;
+    })()""".replace("DATA", base64.b64encode(data).decode()).replace("API_MODULE", API)
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), ("eval", "seed", seed),
+        ("click", "#myfiles-open"), ("click", "#myfiles-tools"), set_value("#tool-operation", "mentions"),
+        set_value("#studio-tools input[type=text]", "red"), ("click", "#tool-run"),
+        ("click", ".tool-records button"), ("click", "#kb-record details summary"),
+        ("wait", "document.querySelector('#kb-record details select')?.value === 'Sheet'"),
+        ("click", "#kb-record details button"), set_value("#kb-record .table-filter input", "Red"),
+        set_value("#kb-record [placeholder='C:N']", "C:D"),
+        ("click", "#kb-record details > button:last-of-type"), ("wait", "document.querySelector('#kb-record tbody')"),
+        ("eval", "cells", "[...document.querySelectorAll('#kb-record td')].map(td => td.textContent)"),
+        ("eval", "fits", "document.querySelector('#kb-record').scrollWidth <= innerWidth")], width=320, mobile=True)
+    assert not result.get("failed"), result
+    assert result["values"]["cells"][:3] == ["3", "2", "Red"]
+    assert "other-field" not in result["values"]["cells"] and result["values"]["fits"]
+    assert not problems(result), result.get("log")
 
 
 def test_dubbing_transcribes_the_clip_and_muxes_the_russian_reading(browser, live):

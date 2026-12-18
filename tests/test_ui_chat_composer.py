@@ -231,7 +231,7 @@ def test_quick_media_actions_open_forms_with_presets_and_keep_draft(browser, liv
     assert not r.get("failed"), r
     v = r["values"]
     assert v["download"] == ["#/media/download?action=download", ""]
-    assert v["catalog"][0] == "download" and len(set(v["catalog"])) == len(v["catalog"]) == 92
+    assert v["catalog"][0] == "download" and len(set(v["catalog"])) == len(v["catalog"]) == 97
     assert v["layout"] == [2 if width == 320 else 5, 1, "Быстрые действия",
                            "Напишите сообщение или прикрепите документ — PDF, DOCX, TXT, MD или фото", True, "auto", 7]
     assert v["quickSizing"] == [True, True, True]
@@ -264,7 +264,7 @@ def test_quick_catalog_opens_every_tool_and_hides_external_actions_when_restrict
         dialog.close();
         await new Promise(resolve => dialog.addEventListener('close', resolve, {once:true}));
       };
-      for (const id of ('help fill extract compare slides word-merge '
+      for (const id of ('help fill extract compare slides word-merge markdown-file write pack mentions '
         + 'convert mail print table inspect report unpack convert-book djvu books get-book torrents rates calendar face '
         + 'person connections meetings deadlines mark-deadline mts-balance mts-packages mts-charges mts-payments '
         + 'mts-statement mts-plan mts-structure mts-delivery mts-status mts-codes').split(' ')) await open(id);
@@ -293,11 +293,11 @@ def test_quick_catalog_opens_every_tool_and_hides_external_actions_when_restrict
         ("eval", "draft", "document.getElementById('chat-input').value")])
     assert not result.get("failed"), result
     data = result["values"]["check"]
-    assert data["groups"] == [7, 7, 4, 3, 3, 7, 8, 2, 3, 2, 12, 5, 4, 5, 10, 10]
+    assert data["groups"] == [7, 7, 4, 3, 3, 7, 10, 2, 3, 3, 13, 5, 4, 5, 11, 10]
     assert set(data["missing"]) == {"youtube", "video-info", "dub", "subtitles", "track", "probe"}
-    assert len(data["operations"]) == 36
+    assert len(data["operations"]) == 40
     for action, (operation, target) in data["operations"].items():
-        assert operation == {"word-merge": "merge", "convert-book": "convert", "djvu": "convert",
+        assert operation == {"word-merge": "merge", "markdown-file": "document", "convert-book": "convert", "djvu": "convert",
                              "get-book": "books", "mark-deadline": "deadlines"}.get(action, action)
         if operation == "convert":
             assert target == ("epub" if action == "convert-book" else "pdf")

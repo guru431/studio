@@ -15,6 +15,7 @@ import auth
 import documents
 import file_tools
 import office_tools
+import office_preview
 import state
 import upstream
 import web
@@ -38,6 +39,10 @@ class Query(BaseModel):
     token: SecretStr | None = Field(default=None, max_length=8192)
     hours: int = Field(40, ge=5, le=40)
     excel: bool = False
+    language: str = Field("", pattern=r"^([a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8}){0,3})?$")
+    limit: int = Field(25, ge=1, le=25)
+    category: str = Field("all", pattern="^(all|books|movies|series)$")
+    book_format: str = Field("epub", pattern="^(epub|fb2|mobi|azw3|pdf|txt|docx|rtf)$")
 
 
 def error(message, status=422):
@@ -80,19 +85,55 @@ async def calendar(q):
     dates = [q.start + timedelta(days=i) for i in range((q.end-q.start).days + 1)]
     work = [d for d in dates if days.get(d) != 1]
     short = [str(d) for d in work if days.get(d) == 2]
-    return {"working_days": len(work), "hours": float(Decimal(q.hours) * len(work) / 5 - len(short)),
+    months = []
+    for key in dict.fromkeys(d.strftime("%Y-%m") for d in dates):
+        marked = [days.get(d) for d in dates if d.strftime("%Y-%m") == key]
+        count = len(marked) - marked.count(1)
+        months.append({"month": key, "work": count, "off": marked.count(1), "short": marked.count(2),
+                       "hours": float(Decimal(q.hours) * count / 5 - marked.count(2))})
+    return {"working_days": len(work), "hours": float(Decimal(q.hours) * len(work) / 5 - len(short)), "months": months,
             "short_days": short, "days_off": [str(d) for d in dates if days.get(d) == 1]}
 
 
 async def rates(q):
+    if q.end:
+        period(q)
+    when = q.end or q.start
     raw = await fetch("https://www.cbr.ru/scripts/XML_daily.asp",
-                      {"date_req": q.start.strftime("%d/%m/%Y")} if q.start else None, raw=True)
+                      {"date_req": when.strftime("%d/%m/%Y")} if when else None, raw=True)
     root = fromstring(raw)
-    rates = {item.findtext("CharCode"): {"nominal": int(item.findtext("Nominal")), "rub": item.findtext("Value")}
-             for item in root.findall("Valute") if not q.query or item.findtext("CharCode") == q.query.strip().upper()}
-    if not rates:
+    items = {v.findtext("CharCode"): v for v in root.findall("Valute")}
+    aliases = {"доллар": "USD", "доллары": "USD", "евро": "EUR", "юань": "CNY", "юани": "CNY",
+               "фунт": "GBP", "иена": "JPY", "иены": "JPY", "йена": "JPY", "тенге": "KZT",
+               "лира": "TRY", "франк": "CHF", "дирхам": "AED", "рупия": "INR", "белорусский рубль": "BYN"}
+    aliases.update({v.findtext("Name").casefold(): code for code, v in items.items() if v.findtext("Name")})
+    query = q.query.strip().casefold()
+    if query in ("*", "все", "all") or (not query and not q.end):
+        codes = list(items)
+    elif not query:
+        codes = [c for c in ("USD", "EUR", "CNY") if c in items]
+    else:
+        codes = list(dict.fromkeys(aliases.get(s, s.upper()) for s in re.split(r"\s*[,;]\s*", query)))
+    if not codes or any(c not in items for c in codes):
         error("Курс не опубликован")
-    return {"date": root.get("Date"), "rates": rates}
+    def price(item):
+        return {"nominal": int(item.findtext("Nominal")), "rub": item.findtext("Value")}
+
+    if not q.end:
+        return {"date": root.get("Date"), "rates": {c: price(items[c]) for c in codes}}
+    if len(codes) > 10:
+        error("За период выберите до 10 валют")
+    series = {}
+    for code in codes:
+        raw = await fetch("https://www.cbr.ru/scripts/XML_dynamic.asp",
+                          {"date_req1": q.start.strftime("%d/%m/%Y"), "date_req2": q.end.strftime("%d/%m/%Y"),
+                           "VAL_NM_RQ": items[code].attrib["ID"]}, raw=True)
+        rows = [dict(date=item.get("Date"), **price(item)) for item in fromstring(raw).findall("Record")]
+        series[code] = {"rows": rows}
+        if rows:
+            values = [Decimal(r["rub"].replace(",", ".")) / r["nominal"] for r in rows]
+            series[code].update(min=str(min(values)), max=str(max(values)), change=str(values[-1] - values[0]))
+    return {"series": series}
 
 
 async def library(q, torrents):
@@ -100,9 +141,12 @@ async def library(q, torrents):
     if not words:
         error("Укажите название или автора")
     if torrents:
+        category = {"books": "mediatype:texts", "movies": "mediatype:movies",
+                    "series": "(mediatype:movies AND collection:television)",
+                    "all": "(mediatype:movies OR mediatype:texts)"}[q.category]
         found = await fetch("https://archive.org/advancedsearch.php", [
-            ("q", f'({words}) AND (mediatype:movies OR mediatype:texts) AND format:"Archive BitTorrent"'),
-            ("fl[]", "identifier"), ("fl[]", "title"), ("rows", "25"), ("output", "json")])
+            ("q", f'({words}) AND {category} AND format:"Archive BitTorrent"'),
+            ("fl[]", "identifier"), ("fl[]", "title"), ("rows", str(q.limit)), ("output", "json")])
         return {"results": [{"title": item.get("title", item["identifier"]),
                              "url": "https://archive.org/details/" + item["identifier"],
                              "torrent": "https://archive.org/download/{0}/{0}_archive.torrent".format(item["identifier"])}
@@ -110,7 +154,7 @@ async def library(q, torrents):
     found = await fetch("https://gutendex.com/books/", {"search": words, "copyright": "false"})
     return {"results": [{"title": item["title"], "authors": [a["name"] for a in item["authors"]],
                          "url": "https://www.gutenberg.org/ebooks/" + str(int(item["id"])), "id": int(item["id"])}
-                        for item in found["results"] if "application/epub+zip" in item["formats"]]}
+                        for item in found["results"] if "application/epub+zip" in item["formats"]][:q.limit]}
 
 
 def mts_method(action, q):
@@ -210,15 +254,22 @@ async def lookup(action: str, q: Query, request: Request):
             if action == "calendar":
                 return await calendar(q)
             if action in ("youtube", "video-info"):
-                return await web.youtube(q.query, timed=action == "youtube", info_only=action == "video-info")
+                return await web.youtube(q.query, timed=action == "youtube", info_only=action == "video-info",
+                                         language=q.language)
             if action in ("books", "torrents"):
                 return await library(q, action == "torrents")
             if action == "book" and re.fullmatch("[0-9]{1,8}", q.number):
                 data = await fetch(f"https://www.gutenberg.org/cache/epub/{q.number}/pg{q.number}-images.epub",
                                    raw=True, limit=documents.DOC_MAX)
                 if data.startswith(b"PK"):
-                    return file_tools.download("book.epub", data)
+                    auth.recheck(request)
+                    if q.book_format != "epub":
+                        data = await office_preview.convert(data, ".epub", "." + q.book_format)
+                        auth.recheck(request)
+                    return file_tools.download("book." + q.book_format, data)
             error("Проверьте запрос")
+    except office_preview.PreviewError:
+        error("конвертер недоступен или файл не удалось обработать")
     except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError, AttributeError, ArithmeticError):
         error("Сервис не ответил или вернул данные в неизвестном формате", 502)
     except (web.ToolError, documents.DocumentError) as exc:

@@ -128,3 +128,42 @@ def test_spread_separates_text_and_previews_parts(studio):
     plan = run(studio, "delete", result.content, pages="1", preview=True).json()
     assert plan["excluded"] == [1] and plan["parts"][0]["pages"] == ["2"]
     assert plan["parts"][0]["images"]
+
+
+def test_selected_pdf_pages_and_resolution(studio):
+    import ocr_pdf
+
+    make_user(studio, "owner")
+    signin(studio, "owner")
+    original = ocr_pdf.build(pdf(100, 200, 202), [
+        ocr_pdf.Page(index=i, lines=[(title, (50, 100, 400, 200))])
+        for i, title in enumerate(("Cover", "Body", "End"))])
+    result = run(studio, "text", original, pages="3,1")
+    assert result.headers["content-type"].startswith("text/plain")
+    assert result.text.split() == ["End", "Cover"]
+    plan = run(studio, "spread", original, pages="2", preview=True).json()
+    assert plan["parts"][0]["pages"] == ["2"] and plan["kept"] == [1, 3]
+    split = run(studio, "spread", original, pages="2")
+    assert [p.cropbox.width for p in pages(split)] == [100, 100, 100, 202]
+    with zipfile.ZipFile(io.BytesIO(run(studio, "png", original, pages="2", dpi=72).content)) as z:
+        assert len(z.namelist()) == 1
+        assert Image.open(io.BytesIO(z.read(z.namelist()[0]))).size == (200, 100)
+    assert run(studio, "png", original, dpi=0).status_code == 422
+    assert run(studio, "text", original, pages="6").status_code == 422
+    assert run(studio, "info", original, details=True).json()["width_mm"] == 35.3
+
+
+def test_screen_compression_reduces_large_images_without_losing_text(studio):
+    import hashlib
+    import ocr_pdf
+
+    make_user(studio, "owner")
+    signin(studio, "owner")
+    sample = io.BytesIO()
+    Image.frombytes("RGB", (1100, 100), hashlib.shake_128(b"rgb").digest(330000)).save(sample, "PNG")
+    original = ocr_pdf.build(None, [ocr_pdf.Page(image=sample.getvalue(), size=(550, 50),
+                                                 lines=[("Title", (10, 10, 100, 100))])])
+    compressed = run(studio, "compress", original, quality="screen")
+    page, = pages(compressed)
+    assert len(compressed.content) < len(original)
+    assert page.images[0].image.width == 1024 and page.extract_text().strip() == "Title"

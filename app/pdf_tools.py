@@ -20,7 +20,8 @@ import media
 import ocr_render
 
 router = APIRouter(prefix="/api/ocr/pdf-tools")
-Operation = Literal["info", "merge", "split", "rotate", "delete", "compress", "png", "spread"]
+Operation = Literal["info", "merge", "split", "rotate", "delete", "compress", "png", "spread", "text"]
+Quality = Literal["lossless", "screen", "ebook", "printer", "prepress"]
 PAGES_MAX = ocr_render.PAGES_MAX
 OUTPUT_MAX = 3 * documents.DOC_MAX
 WORK = asyncio.Lock()
@@ -105,10 +106,13 @@ def _split(reader: PdfReader, spec: str, stem: str) -> tuple[bytes, str]:
         return out.getvalue(), f"{stem}-parts.zip"
 
 
-def _halves(reader, right_first):
+def _halves(reader, right_first, cuts):
     # Crop the pixels and extract each half independently. A PDF crop box alone
     # retains the other half's text and embedded resources.
-    for source in reader.pages:
+    for i, source in enumerate(reader.pages):
+        if i not in cuts:
+            yield ocr_pdf.Page(index=i)
+            continue
         upright = PdfWriter()
         page = upright.add_page(source)
         if page.rotation:
@@ -132,11 +136,16 @@ def _halves(reader, right_first):
                                    lines=ocr_pdf.flow(texts[index]))
 
 
-def _preview(operation, files, readers, pages, right_first, rotated, angle):
+def _preview(operation, files, readers, pages, right_first, rotated, angle, picks):
     counts = [len(reader.pages) for reader in readers]
     stem = PurePosixPath(files[0][0]).stem.rstrip(". ") or "document"
     selected = list(range(counts[0]))
     excluded = []
+    kept = []
+    if operation in ("spread", "png", "text"):
+        if operation == "spread":
+            kept = [i + 1 for i in selected if i not in picks]
+        selected = picks
     if operation == "merge":
         parts = [("merged.pdf", [(i, n) for i, count in enumerate(counts) for n in range(count)])]
     elif operation == "split":
@@ -150,7 +159,7 @@ def _preview(operation, files, readers, pages, right_first, rotated, angle):
             if not selected:
                 raise PdfToolError("Оставьте хотя бы одну страницу PDF")
         suffix = {"delete": "edited.pdf", "spread": "single-pages.pdf", "rotate": "rotated.pdf",
-                  "compress": "compressed.pdf", "png": "png.zip"}.get(operation, "info")
+                  "compress": "compressed.pdf", "png": "png.zip", "text": "text.txt"}.get(operation, "info")
         parts = [(f"{stem}-{suffix}", [(0, n) for n in selected])]
     if sum(len(refs) for _, refs in parts) > PAGES_MAX:
         raise PdfToolError(TOO_MANY)
@@ -163,7 +172,7 @@ def _preview(operation, files, readers, pages, right_first, rotated, angle):
             image.thumbnail((180, 180))
             return base64.b64encode(ocr_render._png(image)).decode("ascii")
 
-    return {"excluded": [n + 1 for n in excluded], "right_first": right_first,
+    return {"excluded": [n + 1 for n in excluded], "right_first": right_first, "kept": kept,
             **({"rotated": [n + 1 for n in rotated], "angle": angle} if operation == "rotate" else {}), "parts": [
         {"name": name, "pages": [f"{i + 1} · {n + 1}" if operation == "merge" else str(n + 1) for i, n in refs],
          "images": [thumbnail(refs[0], side) for side in (right_first, not right_first)]
@@ -171,7 +180,7 @@ def _preview(operation, files, readers, pages, right_first, rotated, angle):
 
 
 def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angle: int,
-          right_first: bool, preview=False) -> dict | tuple[bytes, str]:
+          right_first: bool, preview=False, dpi=300, details=False, quality="lossless") -> dict | tuple[bytes, str]:
     if operation == "merge" and len(files) < 2:
         raise PdfToolError("Для объединения выберите два или больше PDF")
     if operation != "merge" and len(files) != 1:
@@ -183,8 +192,18 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
     rotated = ()
     if operation == "rotate":
         rotated = _page_indices(pages, count) if pages.strip() else range(count)
+    picks = list(range(count))
+    if operation in ("png", "text", "spread") and pages.strip():
+        picks = _page_indices(pages, count)
+    if operation == "spread":
+        def wide(page):
+            w, h = page.cropbox.width, page.cropbox.height
+            return (h > 1.15 * w) if page.rotation % 180 else (w > 1.15 * h)
+        picks = sorted(i for i in picks if wide(readers[0].pages[i]))
+        if not picks:
+            raise PdfToolError("Среди выбранных страниц нет широких разворотов")
     if preview:
-        return _preview(operation, files, readers, pages, right_first, rotated, angle)
+        return _preview(operation, files, readers, pages, right_first, rotated, angle, picks)
     if operation == "merge":
         writer = PdfWriter()
         for index, reader in enumerate(readers, 1):
@@ -197,18 +216,30 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
     stem = PurePosixPath(name).stem.rstrip(". ") or "document"
     reader = readers[0]
     if operation == "info":
-        return _info(data)
+        result = _info(data)
+        if details:
+            box = reader.pages[0].cropbox
+            result.update(width_mm=round(float(box.width) * 25.4 / 72, 1),
+                          height_mm=round(float(box.height) * 25.4 / 72, 1),
+                          metadata={k: v[:500] for k, v in (reader.metadata or {}).items() if isinstance(v, str)})
+        return result
+    if operation == "text":
+        layer = ocr_render.pdf_layer_pages(data)
+        text = "\n\n".join(layer[i][0] for i in picks)
+        if not text.strip():
+            raise PdfToolError("Нет текстового слоя. Распознайте страницы в «Сканах».")
+        return text.encode("utf-8"), f"{stem}-text.txt"
     if operation == "split":
         return _split(reader, pages, stem)
     if operation == "png":
         with _Output() as out:
             with ZipFile(out, "w") as archive:
-                for index in range(count):
-                    archive.writestr(f"{stem}-{index + 1:02d}.png", ocr_render.render_page(data, index))
+                for index in picks:
+                    archive.writestr(f"{stem}-{index + 1:02d}.png", ocr_render.render_page(data, index, dpi))
             return out.getvalue(), f"{stem}-png.zip"
     if operation == "spread":
         with _Output() as output:
-            data = ocr_pdf.build(None, _halves(reader, right_first), output=output)
+            data = ocr_pdf.build(data if len(picks) < count else None, _halves(reader, right_first, picks), output=output)
         if len(data) > OUTPUT_MAX:
             raise PdfToolError("Результат PDF превышает 60 МиБ. Обработайте меньше страниц.", 413)
         return data, f"{stem}-single-pages.pdf"
@@ -225,16 +256,28 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
         return _write(writer), f"{stem}-rotated.pdf"
 
     writer = PdfWriter(clone_from=reader)
+    seen = set()
     for page in writer.pages:
         page.compress_content_streams()
+        if quality != "lossless":
+            side, jpeg = {"screen": (1024, 55), "ebook": (1600, 72), "printer": (2400, 85),
+                          "prepress": (3600, 93)}[quality]
+            for picture in page.images:
+                ref = picture.indirect_reference
+                if not ref or ref.idnum in seen or "/SMask" in ref.get_object() or "/Mask" in ref.get_object():
+                    continue
+                seen.add(ref.idnum)
+                if picture.image and picture.image.mode in ("RGB", "L") and len(picture.data) > 32768:
+                    image = picture.image.copy()
+                    image.thumbnail((side, side), Image.Resampling.LANCZOS)
+                    picture.replace(image, quality=jpeg)
     writer.compress_identical_objects()
     packed = _write(writer)
     return min(data, packed, key=len), f"{stem}-compressed.pdf"
 
 
-async def _process(operation: Operation, files: list[tuple[str, bytes]], pages: str, angle: int, right_first: bool, preview=False):
+async def _process(operation: Operation, files: list[tuple[str, bytes]], *args):
     import document_worker
-    args = (pages, angle, right_first, preview)
     call = (document_worker.run, "pdf", files, operation) if document_worker.enabled() else (apply, operation, files)
     task = asyncio.create_task(asyncio.to_thread(*call, *args))
     try:
@@ -247,7 +290,8 @@ async def _process(operation: Operation, files: list[tuple[str, bytes]], pages: 
 
 @router.post("/{operation}")
 async def run(operation: Operation, request: Request, pages: str = Query("", max_length=400),
-              angle: int = Query(90, ge=90, le=270, multiple_of=90), right_first: bool = False, preview: bool = False):
+              angle: int = Query(90, ge=90, le=270, multiple_of=90), right_first: bool = False, preview: bool = False,
+              dpi: int = Query(300, ge=36, le=600), details: bool = False, quality: Quality = "lossless"):
     try:
         files = await documents.read_uploads(request, PAGES_MAX if operation == "merge" else 1)
     except documents.DocumentError as err:
@@ -256,7 +300,7 @@ async def run(operation: Operation, request: Request, pages: str = Query("", max
         raise HTTPException(409, {"code": "busy", "message": "Подождите, пока завершится обработка PDF"})
     async with WORK:
         try:
-            result = await _process(operation, files, pages, angle, right_first, preview)
+            result = await _process(operation, files, pages, angle, right_first, preview, dpi, details, quality)
         except (PdfToolError, documents.DocumentError, ocr_render.ScanError) as err:
             raise HTTPException(err.status, {"code": "pdf", "message": str(err)}) from None
         except Exception:  # noqa: BLE001 — парсеры PDF могут выбрасывать разные исключения, включая текст файла
@@ -265,5 +309,6 @@ async def run(operation: Operation, request: Request, pages: str = Query("", max
     if isinstance(result, dict):
         return result
     data, name = result
-    return Response(data, media_type="application/zip" if name.endswith(".zip") else "application/pdf",
+    types = {".zip": "application/zip", ".pdf": "application/pdf", ".txt": "text/plain"}
+    return Response(data, media_type=types[PurePosixPath(name).suffix],
                     headers={"Content-Disposition": media.disposition(name), "Cache-Control": "no-store"})

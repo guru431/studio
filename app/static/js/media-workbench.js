@@ -485,8 +485,13 @@ function editForm(form, pickStored) {
     f.value('destination', tr("Папка для результатов"), ''),
     box(tr("Операция"), f.choice('operation', tr("Обработка"), [
       ['', tr("Конвертация")], ['frame', tr("Кадр из видео")], ['probe', tr("Сведения о медиафайле")], ['clip', tr("Фрагмент видео")],
+      ['cut', tr("Оставить и склеить фрагменты")],
       ['replace', tr("Заменить звук")], ['mix', tr("Смешать звук")], ['add', tr("Добавить дорожку")],
     ], ''), f.value('track_speed', tr("Скорость дорожки"), 1, 'number', [0.5, 10, 'any']),
+    f.value('original_volume', tr("Громкость оригинала (0–1)"), 0.3, 'number', [0, 1, 'any']),
+    f.value('track_language', tr("Язык дорожки (rus, eng)"), ''),
+    f.value('ranges', tr("Интервалы по порядку (0:10-0:20; 1:00-1:30; 5:00-)"), ''),
+    f.check('accurate', tr("Точно по кадрам (без отметки — по ключевым кадрам)"), true),
     el('small', { class: 'media-track-hint' }, tr("Выберите сначала видео, затем новую звуковую дорожку."))),
     box(tr("Сервер конвертации"), f.check('remote', tr("Использовать сервер конвертации")),
       grid(f.choice('remote_prefer', tr("Считать"), ['auto', 'gpu', 'cpu'], 'auto'),
@@ -529,9 +534,14 @@ function editForm(form, pickStored) {
     const op = by('operation').value;
     const track = ['mix', 'replace', 'add'].includes(op);
     by('track_speed').closest('label').hidden = by('track_speed').disabled = !track;
+    by('original_volume').closest('label').hidden = by('original_volume').disabled = op !== 'mix';
+    by('track_language').closest('label').hidden = by('track_language').disabled = !track;
+    by('track_language').pattern = '[a-z]{3}';
+    for (const key of ['ranges', 'accurate']) by(key).closest('label').hidden = by(key).disabled = op !== 'cut';
+    by('ranges').required = op === 'cut';
     advanced.querySelector('.media-track-hint').hidden = !track;
     encoding.hidden = output.hidden = processing.parentElement.hidden = !!op;
-    trim.hidden = ['probe', 'frame'].includes(op);
+    trim.hidden = ['probe', 'frame', 'cut'].includes(op);
     for (const group of trim.querySelectorAll('fieldset')) group.disabled = trim.hidden;
     for (const field of advanced.querySelectorAll('fieldset:not(.media-regular)'))
       field.hidden = field.disabled = !!op && !field.contains(by('operation'));
@@ -561,8 +571,10 @@ function editForm(form, pickStored) {
     const { destination, ...edit } = f.read();
     edit.operation ||= null;
     if (edit.operation === 'probe') return { destination, edit: { operation: 'probe' } };
+    if (edit.operation === 'cut') return { destination, edit: { operation: 'cut', ranges: edit.ranges, accurate: edit.accurate } };
     if (edit.operation === 'frame') throw new Error(tr("Кадр сохраняется на устройстве"));
     if (edit.operation) return { destination, edit: { operation: edit.operation, track_speed: edit.track_speed,
+      original_volume: edit.original_volume ?? 0.3, track_language: edit.track_language,
       start: edit.start, length: edit.length } };
     edit.rotation = edit.rotation === null ? null : Number(edit.rotation);
     return { destination, edit };
@@ -598,8 +610,9 @@ function editForm(form, pickStored) {
       if (!count) throw new Error(tr("Загрузите исходные файлы"));
       const body = { kind: 'edit', ...options(), sources: sources.map(f => f.id) };
       const op = body.edit.operation;
-      if (op && count !== (['probe', 'clip'].includes(op) ? 1 : 2))
-        throw new Error(['probe', 'clip'].includes(op) ? tr("Выберите один файл") : tr("Выберите видео и звук"));
+      const single = ['probe', 'clip', 'cut'].includes(op);
+      if (op && count !== (single ? 1 : 2))
+        throw new Error(single ? tr("Выберите один файл") : tr("Выберите видео и звук"));
       const ordered = ['mix', 'add', 'replace'].includes(op);
       if (ordered && sources.length === 1 && selected[1].id) body.library_audio = true;
       return { body, inputs: ordered ? inputs.map(file =>

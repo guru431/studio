@@ -263,12 +263,18 @@ def youtube_id(url: str) -> "str | None":
     return m.group(1) if m else None
 
 
-def pick_track(info: dict) -> "tuple[str, bool] | None":
+def pick_track(info: dict, requested="") -> "tuple[str, bool] | None":
     """(ключ дорожки, автоматическая): своя на языке ролика, затем автоматическая оригинала, затем любая
     своя; автопереводы (`en` у русского ролика) — нет."""
     lang = info.get("language")
     subs = {k: v for k, v in (info.get("subtitles") or {}).items() if k != "live_chat"}
     auto = info.get("automatic_captions") or {}
+    if requested:
+        for tracks, generated in ((subs, False), (auto, True)):
+            for name in (requested + "-orig", requested):
+                if name in tracks:
+                    return name, generated
+        return None
     if lang and lang in subs:
         return lang, False
     if lang and f"{lang}-orig" in auto:
@@ -336,7 +342,7 @@ async def _yt(argv: list[str]) -> "tuple[int, bytes, bytes]":
         raise ToolError(f"YouTube не ответил за {YTDLP_TIMEOUT_SEC} с") from None
 
 
-async def youtube(url: str, *, info_only=False, timed=False) -> dict:
+async def youtube(url: str, *, info_only=False, timed=False, language="") -> dict:
     vid = youtube_id(url)
     if vid is None:
         raise ToolError("это не адрес ролика YouTube")
@@ -356,12 +362,18 @@ async def youtube(url: str, *, info_only=False, timed=False) -> dict:
                 raise ToolError("субтитры не получены")
             if info_only:
                 return {"title": info.get("title"), "channel": info.get("channel") or info.get("uploader"),
+                        "subtitles": sorted(k for k in (info.get("subtitles") or {}) if k != "live_chat"),
+                        "automatic": sorted(info.get("automatic_captions") or {}),
                         "duration": info.get("duration"), "quality": sorted({f["height"] for f in info.get("formats", [])
                                                                           if isinstance(f.get("height"), int)})}
-            track = pick_track(info)
+            track = pick_track(info, language)
             if track is None:
+                if language:
+                    raise ToolError("Нет дорожки на выбранном языке")
                 raise ToolError("у ролика нет субтитров")
             key, auto = track
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,40}", key):
+                raise ToolError("субтитры не получены")
             code, _out, err = await _yt([*base, "--skip-download", "--write-auto-subs" if auto else "--write-subs",
                                          "--sub-langs", key, "--sub-format", "vtt",
                                          "-o", f"{folder}/{name}.%(ext)s", canon])
@@ -373,7 +385,8 @@ async def youtube(url: str, *, info_only=False, timed=False) -> dict:
                 if path.stat().st_size > 8 << 20:
                     raise ToolError("слишком большая дорожка субтитров")
                 vtt = await asyncio.to_thread(path.read_text, encoding="utf-8", errors="replace")
-                return {"text": vtt_text(vtt), "srt": document_layout.subtitles(vtt, vtt=True)}
+                return {"text": vtt_text(vtt), "srt": document_layout.subtitles(vtt, vtt=True),
+                        "language": key.removesuffix("-orig"), "automatic": auto}
             body = await asyncio.to_thread(lambda: vtt_text(path.read_text(encoding="utf-8", errors="replace")))
         finally:
             for f in folder.glob(f"{name}.*"):

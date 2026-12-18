@@ -42,6 +42,8 @@ def run(kind, files, *args):
         return Response(data, headers=value)
     if mode == "pdf":
         return data, value
+    if mode == "bytes":
+        return data
     return value
 
 
@@ -62,6 +64,9 @@ def main():
     try:
         if kind == "text":
             result = documents.extract(*files[0])
+        elif kind == "fb2":
+            import office_tools
+            mode, data, result = "bytes", office_tools.fb2_book(files[0][1]), None
         elif kind in ("pdf_scan_pages", "pdf_layer_pages"):
             import ocr_render
             reader = ocr_render.pdf_scan_pages if kind == "pdf_scan_pages" else ocr_render.pdf_layer_pages
