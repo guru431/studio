@@ -101,6 +101,19 @@ def test_hidden_chat_and_unseen_end_of_history_do_not_mark_result_read(browser, 
       document.dispatchEvent(new Event('visibilitychange')); true"""
     visible = """Object.defineProperty(document, 'visibilityState', {configurable:true, value:'visible'});
       document.dispatchEvent(new Event('visibilitychange')); true"""
+    hold_activity = """(() => {
+      const fetch = window.fetch;
+      const pending = [];
+      window.fetch = async (...args) => {
+        const reply = await fetch(...args);
+        if (String(args[0]) === '/api/code/activity') await new Promise(resolve => pending.push(resolve));
+        return reply;
+      };
+      window.firstActivity = () => pending.shift()?.();
+      window.hasActivity = () => pending.length > 0;
+      window.restoreActivity = () => { window.fetch = fetch; for (const resolve of pending) resolve(); };
+      return true;
+    })()"""
     try:
         result = browser.drive(live.url + '/', [*signin(login), ('wait', READY),
             *go(f'code/{aid}/{pid("alpha")}/{CODE_CHAT_A}'),
@@ -112,12 +125,15 @@ def test_hidden_chat_and_unseen_end_of_history_do_not_mark_result_read(browser, 
             ('eval', 'hidden', hidden),
             ('eval', 'stop', f"import('/static/js/api.js').then(m=>m.api('POST','{endpoint}/stop'))"),
             ('eval', 'unreadWhileHidden', "fetch('/api/code/activity').then(r=>r.json()).then(r=>r.items[0].items[0].unread)"),
+            ('eval', 'holdSnapshot', hold_activity),
             ('eval', 'visible', visible),
+            ('wait', "window.hasActivity() && document.querySelector('#code-stop').hidden && !document.querySelector('#code-feed .code-asks')"),
+            ('eval', 'firstSnapshot', "window.firstActivity(); true"),
             ('wait', "!!document.querySelector('.code-project-sessions a[data-state=unread]')"),
-            ('wait', "document.querySelector('#code-stop').hidden && !document.querySelector('#code-feed .code-asks')"),
             ('eval', 'keptPosition', "document.querySelector('#code-chat-scroll').scrollTop < 10"),
             ('eval', 'bottom', "document.querySelector('#code-chat-scroll').scrollTop=document.querySelector('#code-chat-scroll').scrollHeight; true"),
             ('wait', "!document.querySelector('.code-project-sessions a[data-state=unread]')"),
+            ('eval', 'restore', "window.restoreActivity(); true"),
             ('eval', 'read', "fetch('/api/code/activity').then(r=>r.json()).then(r=>r.items[0].items.length===0)")])
     finally:
         server.stop()

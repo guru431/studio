@@ -70,7 +70,7 @@ import { commandsView } from './code-commands.js';
 import { agentSources, sourcesView } from './session-sources.js';
 import { WINDOW } from './code-window.js';
 import { AGENT_DRAFTS, draftStore } from './dialog-drafts.js';
-import { codeActivity } from './code-activity.js';
+import { codeActivity, refreshCodeActivity } from './code-activity.js';
 import { attachCounts, countRefusal, IMAGE_TYPES } from './code-attach-limits.js';
 import { findView } from './code-find.js';
 import { answerTools } from './code-answer-tools.js';
@@ -1346,6 +1346,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     activity.dataset.state = state;
     activityText.textContent = text;
     activity.title = text;
+    // После возврата idle означает лишь конец потока. Метку непрочитанного несёт снимок сервера.
+    if (state === 'idle' && (turn || reconnecting)) return;
     const running = ['thinking', 'responding', 'tool', 'waiting'].includes(state);
     publishActivity({ running, asking: state === 'waiting', ...(!running ? { queue_paused: false } : {}),
       ...(completed ? { attention: completed, unread: true } : {}) });
@@ -1840,6 +1842,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     if (liveError && status.textContent === liveError) showStatus('');
     liveError = null;
     loadHistory(false, true, true);
+    refreshCodeActivity();
   }
 
   /** Хода нет: live снова через IDLE_POLL_SEC — пока владелец недавно что-то делал в чате. */
@@ -2000,6 +2003,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     paintQuickActions();
     if (!tail) followups.clear();
     if (!tail) turn = null;
+    const scrollAtPaint = scroller?.scrollTop;
     if (thenLive) {
       if (settings) await settings;
       if (!settings || page.total === 0) await loadState();
@@ -2015,7 +2019,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     onReady?.();
     // Навигация вкладок с клавиатуры сохраняет фокус в ряду вкладок.
     if (thenLive && !interactions && !document.activeElement?.matches('[role="tab"]:focus-visible')) focusDesktop(text);
-    if (scroller && action === interactions && (!preserveScroll || !unchanged)) {
+    if (scroller && action === interactions && (!preserveScroll ||
+        (!unchanged && Math.abs(scroller.scrollTop - scrollAtPaint) <= 2))) {
       // В коротком окне список навыков начинается с заголовка, история сообщений — с конца.
       scroller.scrollTop = followed && quickActions.hidden ? scroller.scrollHeight : previousScroll;
     }

@@ -122,15 +122,16 @@ def test_engine_is_chosen_for_upload_and_for_recognizing_again(browser, live, wi
                               " [...s.options].findIndex(o => o.textContent.includes('HunyuanOCR')); return true; })()"),
             ("click", "#ocr-retry-confirm"),
             ("wait", f"!document.querySelector('#ocr-retry-dialog') && {meta}?.endsWith('HunyuanOCR')"
-                     " && document.querySelectorAll('.ocr-item[data-state=done]').length === 2"),
-            ("eval", "text", "document.querySelector('.ocr-text.md').textContent")],
+                     " && document.querySelectorAll('.ocr-item[data-state=done]').length === 2"
+                     " && [...document.querySelectorAll('.ocr-text.md')].some(node =>"
+                     " node.textContent.trim() && !node.textContent.includes('Текст s06'))")],
             width=width, mobile=width == 320)
     finally:
         live.gw.ocr_reply = before
     assert not r.get("failed"), r
     v = r["values"]
     assert sorted(v["options"]) == sorted(["HunyuanOCR", "PaddleOCR-VL 1.6"]) and v["fits"] is True
-    assert v["chosen"] == "PaddleOCR-VL 1.6" and "Текст s06" not in v["text"]
+    assert v["chosen"] == "PaddleOCR-VL 1.6"
     assert [json.loads(q.content)["model"] for q in live.gw.ocr_requests[first:]] == ["ocr-ru", "tencent/HunyuanOCR"]
     assert not problems(r), problems(r)
 

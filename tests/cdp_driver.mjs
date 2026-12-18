@@ -194,10 +194,16 @@ async function run(job) {
   try {
     // Запросы в полёте (id → «МЕТОД путь»). Поток событий не кончается никогда и «тишине» не мешает.
     const flying = new Map();
+    const origin = new URL(job.url);
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname);
+    const interruptedModules = new Set();
+    const documentMethods = new Map();
+    let retriedModules;
     let quietSince = Date.now();
     const landed = ({ requestId }) => { flying.delete(requestId); quietSince = Date.now(); };
-    tab.on('Network.requestWillBeSent', ({ requestId, type, request }) => {
+    tab.on('Network.requestWillBeSent', ({ requestId, frameId, type, request }) => {
       const path = `${request.method} ${new URL(request.url).pathname}`;
+      if (type === 'Document') documentMethods.set(frameId, request.method);
       if (type !== 'EventSource') flying.set(requestId, path);
       if (request.method !== 'GET') out.sent.push(path);
     });
@@ -226,7 +232,14 @@ async function run(job) {
     tab.on('Network.loadingFinished', landed);
     tab.on('Network.loadingFailed', landed);
     tab.on('Log.entryAdded', ({ entry }) => {
-      if (entry.level === 'error') out.log.push(`${entry.source}: ${entry.text}${entry.url ? ` (${entry.url})` : ''}`);
+      if (entry.level !== 'error') return;
+      if (local && entry.source === 'network' && entry.text.includes('net::ERR_NETWORK_CHANGED') && entry.url) {
+        const resource = new URL(entry.url, job.url);
+        if (resource.origin === origin.origin && /^\/static\/v\/[^/]+\/js\/.+\.js$/.test(resource.pathname)) {
+          interruptedModules.add(out.log.length);
+        }
+      }
+      out.log.push(`${entry.source}: ${entry.text}${entry.url ? ` (${entry.url})` : ''}`);
     });
     tab.on('Runtime.exceptionThrown', ({ exceptionDetails: details }) => {
       out.log.push(`исключение: ${(details.exception && details.exception.description) || details.text}`);
@@ -257,7 +270,23 @@ async function run(job) {
       if (opened.errorText) throw new Error(`адрес не открылся: ${opened.errorText}`);
       for (const [kind, ...args] of job.steps || []) {
         if (kind === 'idle') await until(idle, timeout, 'страница не затихла');
-        else if (kind === 'wait') await until(() => holds(args[0]), timeout, args[0]);
+        else if (kind === 'wait') {
+          const shell = args[0] === "document.documentElement.dataset.ready === '1'";
+          await until(async () => {
+            if (await holds(args[0])) return true;
+            // После смены интерфейса Chromium помнит отказ импорта до конца документа.
+            if (shell && !retriedModules && interruptedModules.size && documentMethods.get(opened.frameId) === 'GET'
+                && await holds(`location.origin === ${JSON.stringify(origin.origin)} && location.pathname === '/' && document.readyState === 'complete'`)) {
+              retriedModules = new Set(interruptedModules);
+              await tab.send('Page.reload', { ignoreCache: true });
+            }
+            return false;
+          }, timeout, args[0]);
+          if (shell && retriedModules && !out.bootstrapRetry) {
+            out.bootstrapRetry = out.log.filter((_, n) => retriedModules.has(n));
+            out.log = out.log.filter((_, n) => !retriedModules.has(n));
+          }
+        }
         else if (kind === 'eval') out.values[args[0]] = await tab.evaluate(args[1]);
         else if (kind === 'click') await click(tab, args[0], timeout);
         else if (kind === 'type') {

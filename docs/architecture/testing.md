@@ -125,6 +125,8 @@ Chrome уже подключён через расширение; дополни
 фикстура `studio` (`tests/conftest.py`): шлюз подменён `httpx.MockTransport` (`tests/fakes.py`),
 часы — `clock.NOW`, паузы — `clock.SLEEP`. Общие браузерные фикстуры — `tests/test_ui_browser.py`, сценарии — `tests/test_ui_browser_*.py`
 (живая служба `tests/live_app.py`, драйвер `tests/browser.py` + `cdp_driver.mjs`).
+При `net::ERR_NETWORK_CHANGED` во время первоначальной загрузки модуля с loopback драйвер один раз
+повторяет открытие страницы GET. Диагностика успешного восстановления попадает в `bootstrapRetry`.
 Движок Safari проверяется отдельно в `tests/test_ui_webkit.py` (Playwright WebKit, касания, 393×852 и
 852×393, также 320 px). Установка движка: `.venv/Scripts/python -m playwright install webkit`;
 точечно — `.venv/Scripts/python -m pytest tests/test_ui_webkit.py -q -m integration -n0`.
