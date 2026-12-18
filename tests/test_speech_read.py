@@ -64,6 +64,23 @@ def test_read_of_a_new_account_uses_the_first_service_voice(studio, fake_audio, 
     assert row["voice"] == "nova"
 
 
+def test_read_does_not_restore_history_cleared_during_markdown_conversion(studio, monkeypatch):
+    import operations
+    add_gateway(studio)
+    uid = studio.c.get("/api/me").json()["id"]
+    original = speeches.asyncio.to_thread
+    async def convert(fn, *args, **kwargs):
+        result = await original(fn, *args, **kwargs)
+        if fn is speeches.exports.md_plain:
+            with operations.barrier(uid):
+                pass
+        return result
+    monkeypatch.setattr(speeches.asyncio, "to_thread", convert)
+    response = read(studio, "Text from a previous operation")
+    assert response.status_code == 409 and response.json()["detail"]["code"] == "history_changed"
+    assert not state.DB.execute("SELECT 1 FROM speeches WHERE user_id=?", (uid,)).fetchone()
+
+
 def test_read_without_voices_says_where_to_add_one(studio, fake_audio):
     add_gateway(studio)
     r = read(studio, "Текст")

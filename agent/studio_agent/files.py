@@ -2,6 +2,7 @@
 
 import base64
 import ctypes
+import errno
 import hashlib
 import logging
 import os
@@ -26,6 +27,7 @@ WINDOWS = os.name == "nt"
 DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³]) *(?:\..*)?", re.IGNORECASE)
 # Знаки, которых не бывает в имени Windows: разделитель, поток (ADS), подстановки, кавычка, труба.
 BAD_CHARS = set('\\:*?"<>|')
+_upload_folders = set()
 
 TOO_BIG_TEXT = "файл больше 2 МиБ"
 TOO_BIG_RAW = "файл больше 10 МиБ"
@@ -53,7 +55,7 @@ def _parts(path: str) -> list[str]:
             raise Refused("invalid")
     parts = path.split("/")
     for p in parts:
-        if p in ("", ".", "..") or WINDOWS and (p[-1] in ". " or DEVICE.fullmatch(p)):
+        if p in ("", ".", "..") or p.casefold() in _upload_folders or WINDOWS and (p[-1] in ". " or DEVICE.fullmatch(p)):
             raise Refused("invalid")
     return parts
 
@@ -188,6 +190,8 @@ def list_dir(project: Path, path: str) -> dict:
     items = []
     with os.scandir(target) as it:
         for e in it:
+            if e.name.casefold() in _upload_folders:
+                continue
             try:
                 real = os.path.realpath(e.path)
                 if not inside(root, real):
@@ -316,22 +320,45 @@ def _overwrite(p: Path, new: bytes) -> None:
 
 
 class Incoming:
-    """Части хранятся рядом с проектом. Итоговое имя появляется только после последней части."""
+    """Временная папка на томе назначения. Итоговое имя появляется только после последней части."""
 
-    def __init__(self, project):
-        self.folder = host.new_dir(project.parent, ".studio-upload-")
+    def __init__(self, project, path):
+        target = _mutation_path(project, path)
+        # Пробуем вынести пустую папку за пределы проекта до приёма данных. Отдельная точка
+        # монтирования или закрытый родитель оставляют её рядом с файлом на нужном томе.
+        self.folder = host.new_dir(target.parent, ".studio-upload-")
+        sibling = project.parent / self.folder.name
+        try:
+            host.rename(self.folder, sibling)
+        except OSError:
+            pass
+        else:
+            self.folder = sibling
         self.file = self.folder / "content"
         try:
+            self.identity = self.folder.lstat()
             self.stream = self.file.open("xb")
         except OSError:
             self.folder.rmdir()
             raise
+        self.original = self.file.lstat()
+        _upload_folders.add(self.folder.name.casefold())
         self.total = 0
 
     def close(self):
-        self.stream.close()
-        self.file.unlink(missing_ok=True)
-        self.folder.rmdir()
+        try:
+            self.stream.close()
+            if self._same_folder():
+                if self.file.exists() and os.path.samestat(self.original, self.file.lstat()):
+                    self.file.unlink()
+                self.folder.rmdir()
+        except OSError as error:
+            log.warning("загрузка: очистка временной папки: %s", type(error).__name__)
+        finally:
+            _upload_folders.discard(self.folder.name.casefold())
+
+    def _same_folder(self):
+        return self.folder.resolve() == self.folder and os.path.samestat(self.identity, self.folder.lstat())
 
     def write(self, project: Path, path: str, data: str, offset: int, total: int) -> bool:
         target = _mutation_path(project, path)
@@ -353,9 +380,13 @@ class Incoming:
     def publish(self, project, path):
         self.stream.close()
         target = _mutation_path(project, path)
-        if os.name == "nt":
-            os.rename(self.file, target)  # На Windows занятое имя вызывает FileExistsError.
-        else:
+        if not self._same_folder() or not os.path.samestat(self.original, self.file.lstat()):
+            raise Refused("outside")
+        try:
+            host.rename(self.file, target)
+        except OSError as exc:
+            if WINDOWS or exc.errno not in (errno.ENOTSUP, errno.ENOSYS, errno.EINVAL):
+                raise
             os.link(self.file, target)
 
 

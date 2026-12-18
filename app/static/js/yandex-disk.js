@@ -508,16 +508,36 @@ export function diskPanel(signal) {
     selectItems();
   };
   const chosen = () => [...selected.values()].map(item => ({ path: item.name, folder: item.kind === 'folder' }));
+  async function watchDownload(url, key, note) {
+    while (!signal.aborted && connection === key && note.isConnected) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      if (signal.aborted || connection !== key || !note.isConnected) return;
+      try {
+        const result = await api('GET', url + '/status', undefined, { signal, unlock: false });
+        if (result.state === 'ready' || result.state === 'streaming') continue;
+        if (result.message) note.textContent = words(result.message);
+        else note.remove();
+      } catch (err) {
+        if (!signal.aborted && connection === key) note.textContent = words(err);
+      }
+      return;
+    }
+  }
   async function downloadSelected() {
     busy = true;
     controls();
+    const note = el('p', { role: 'status' }, tr("Подготовка скачивания…"));
+    report.replaceChildren(note);
     try {
       const { id } = await request('POST', '/downloads', { path, items: chosen() });
-      const link = el('a', { href: MEDIA + '/downloads/' + encodeURIComponent(id), download: '', hidden: true });
+      const url = MEDIA + '/downloads/' + encodeURIComponent(id);
+      const link = el('a', { href: url, download: '', hidden: true });
       panel.append(link);
       link.click();
       link.remove();
-    } catch (e) { report.textContent = words(e); }
+      note.textContent = tr("Скачивание началось");
+      void watchDownload(url, connection, note);
+    } catch (e) { note.textContent = words(e); }
     finally { busy = false; controls(); }
   }
 

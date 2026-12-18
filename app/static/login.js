@@ -12,6 +12,7 @@
     sessionStorage.removeItem('studio-owui-drafts');
   } catch (e) { /* хранилище закрыто — черновиков нет */ }
   try { localStorage.removeItem('studio-chat-tabs'); } catch (e) { /* хранилище закрыто — вкладок нет */ }
+  try { localStorage.removeItem('studio-owui-place'); } catch (e) { /* хранилище закрыто */ }
   // страница входа — только без сессии (с ней GET /login уводит в студию): вкладки студии этого браузера — на вход
   try { new BroadcastChannel('studio-session').postMessage('signed-out'); } catch (e) { /* канала нет — уйдут опросом */ }
   // без сессии число на значке приложения (js/jobs.js, sw.js) — чужое для следующего входа

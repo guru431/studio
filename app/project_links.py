@@ -154,25 +154,49 @@ async def verified(body, request):
     return row, items
 
 
+def _choice(row, item):
+    """Проверить только выбранный файл и его предков до корня ссылки, как в entries."""
+    uid, pid = row["user_id"], row["project_id"]
+    def entry(key):
+        node = state.DB.execute("SELECT id,parent_id,name,media_id FROM chat_project_files"
+                                " WHERE project_id=? AND user_id=? AND id=?", (pid, uid, key)).fetchone()
+        if not node:
+            raise my_files._gone()
+        return node
+
+    node = entry(item)
+    mid = node["media_id"]
+    if not mid or files.protected_media(uid, mid) or not files._readable(uid, uid, mid):
+        raise my_files._gone()
+    parts = [node["name"]]
+    while node["id"] != row["item_id"]:
+        if not node["parent_id"] or len(parts) > files.DEPTH_MAX:
+            raise my_files._gone()
+        node = entry(node["parent_id"])
+        if node["media_id"] is not None:
+            raise my_files._gone()
+        if node["id"] != row["item_id"]:
+            parts.append(node["name"])
+    return "/".join(reversed(parts)), mid
+
+
 async def download(request, lid, item, session_digest=None):
     row = live(request, lid=lid)
     if row["audience"] != "public" and session_digest != security.digest(request.cookies.get(auth.COOKIE, "")):
         raise my_files._gone()
-    choice = entries(row).get(item)
-    if not choice:
-        raise my_files._gone()
+    choice = _choice(row, item)
     name, mid = choice
     def still_available():
         try:
             current = live(request, lid=lid, streaming=True)
-            return entries(current).get(item) == choice
+            return _choice(current, item) == choice
         except HTTPException:
             return False
 
     response = await media.serve(row["user_id"], mid, request, filename=name.split("/")[-1], cache="no-store",
                                  live=still_available, attachment=True)
     row = live(request, lid=lid)
-    if entries(row).get(item) != choice:
+    if _choice(row, item) != choice:
         raise my_files._gone()
     if response.status_code in {200, 206} and row["remaining"] is not None:
         if not state.DB.execute("UPDATE project_links SET remaining=remaining-1 WHERE id=? AND remaining>0", (lid,)).rowcount:

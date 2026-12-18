@@ -52,7 +52,8 @@ async def list_chats(request: Request):
         " FROM accessible c ORDER BY c.updated DESC, c.sort_id DESC", {"uid": uid, "now": now}).fetchall()
     marks = chat_list.marks(uid, [row for row in rows if row["writable"]])
     return {"items": [(_chat_out(row) | marks[row["id"]] if row["id"] in marks else
-                       {key: row[key] for key in ("id", "title", "updated", "project_id")} | {"readonly": True})
+                       {key: row[key] for key in ("id", "title", "updated", "project_id")} | {"readonly": True}
+                       | ({"can_reclaim": True} if row["user_id"] == uid else {}))
                       | {"last_message_at": row["last_message_at"]} for row in rows]}
 
 
@@ -275,17 +276,22 @@ def _patch_mcp(uid: int, row, body: ChatPatch, changes: dict) -> None:
 
 
 @router.patch("/chats/{chat_id}")
-async def patch_chat(chat_id: str, body: ChatPatch, request: Request):
+async def patch_chat(chat_id: str, body: ChatPatch, request: Request, cancel_pending: bool = False):
     import chat_pending
     uid = request.state.user.id
     if body.model_fields_set == {"project_id"} and body.project_id in (None, chat_projects.inbox(uid)):
         row = _chat_row(uid, chat_id, write=False)
         if row["project_id"] != chat_projects.inbox(uid):
             _busy(chat_id)
-            if chat_pending.open_views(chat_id):
-                raise HTTPException(409, {"code": "busy", "message": "сначала ответьте на вопрос или снимите паузу диалога"})
             operations.check(uid)
-            state.DB.execute("UPDATE chats SET project_id=? WHERE id=? AND user_id=?", (chat_projects.inbox(uid), chat_id, uid))
+            with state.transaction():
+                if chat_pending.open_views(chat_id):
+                    if not cancel_pending:
+                        raise HTTPException(409, {"code": "busy", "can_cancel_pending": True,
+                                                  "message": "сначала ответьте на вопрос или снимите паузу диалога"})
+                    chat_pending.supersede(chat_id)
+                state.DB.execute("UPDATE chats SET project_id=? WHERE id=? AND user_id=?",
+                                 (chat_projects.inbox(uid), chat_id, uid))
         return await _chat_view(uid, _chat_row(uid, chat_id))
     _chat_row(uid, chat_id)
     sent, changes = body.model_fields_set, {}

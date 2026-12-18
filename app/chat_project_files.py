@@ -463,6 +463,8 @@ async def _index_file(row):
             data, name = await office_preview.convert(data, suffix), "preview.pdf"
         return await asyncio.to_thread(documents.extract, name, data)
     except documents.DocumentError as error:
+        if error.status == 429:
+            raise
         if str(error) == documents.SCAN:
             return ""
         log.info("поиск проекта: файл не проиндексирован")
@@ -475,17 +477,21 @@ async def _run_indexer():
     global INDEX_DIRTY
     while True:
         INDEX_DIRTY = False
-        await _index_pass()
-        if not INDEX_DIRTY:
+        if await _index_pass():
+            await clock.SLEEP(1)
+        elif not INDEX_DIRTY:
             return
 
 
-async def _index_pass():
+async def _index_pass() -> bool:
+    """Вернуть True при временной занятости обработчиков. Файл остаётся в очереди."""
     after = 0
     while row := _pending_index(after=after):
         after = row["seq"]
         try:
             text = await _index_file(row)
+        except documents.DocumentError:
+            return True
         except Exception as exc:
             log.warning("поиск проекта: ошибка индексирования (%s)", type(exc).__name__)
             text = None
@@ -500,6 +506,7 @@ async def _index_pass():
                 text = ""
             state.DB.execute("INSERT INTO project_file_fts(rowid, text) VALUES (?, ?)", (current["seq"], text))
         await asyncio.sleep(0)
+    return False
 
 
 def index_project_files(pid=None):

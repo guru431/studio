@@ -271,12 +271,11 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
         if op in ("steer", "watch", "unsent_ack") and link.hello.get("unsent_recovery"):
             args["actor"] = request.state.user.id
         if args.get("engine") == "studio":
-            studio_cli.require(request.state.user.id)
-            studio_cli.require(agent["user_id"])
+            studio_cli.require(request.state.user.id, agent["user_id"])
             if op in ("state", "turn"):
                 studio_cli.configure(request.state.user.id, aid, op, args)
         catalog_read = op in ("chats", "activity", "chat_search", "chat_search_all")
-        if catalog_read and link.hello.get("studio") and studio_cli.allowed(request.state.user.id):
+        if catalog_read and link.hello.get("studio") and studio_cli.available(request.state.user.id, agent["user_id"]):
             args["include_studio"] = True
         metadata_read = op in ("state", "subagents")
         if metadata_read and link.metadata_reads >= 4:
@@ -301,11 +300,12 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
             if scope is not None:
                 project_access.agent(request.state.user.id, aid, pid, shared=pid is None)
             if args.get("engine") == "studio":
-                studio_cli.require(request.state.user.id)
+                studio_cli.require(request.state.user.id, agent["user_id"])
         except HTTPException as error:
             error.accepted = data          # мост просьбу уже принял: отказ — только про ответ запросу (`_accepted`)
             raise
-        if catalog_read and isinstance(data.get("items"), list) and not studio_cli.allowed(request.state.user.id):
+        if (catalog_read and isinstance(data.get("items"), list)
+                and not studio_cli.available(request.state.user.id, agent["user_id"])):
             data = {**data, "items": [i for i in data["items"] if isinstance(i, dict) and i.get("engine") != "studio"]}
         if scope is not None:
             if op in ("projects", "activity"):
@@ -348,7 +348,7 @@ def chat_engine(request: Request, aid: int, chat: str | None = None) -> str:
             raise _refuse(409, "engine", "чат принадлежит другому помощнику")
         selected = row["engine"]
     if selected == "studio":
-        studio_cli.require(request.state.user.id)
+        studio_cli.require(request.state.user.id, agent["user_id"])
     return selected or "claude"
 
 
@@ -440,15 +440,15 @@ def _session_open(digest: str, while_locked: bool = False) -> bool:
             and (while_locked or not lock_policy.locked(digest, "code")))
 
 
-def _stream_open(digest: str, access: tuple[int, str] | None) -> bool:
+def _stream_open(digest: str, access: tuple[int, str] | None, *, studio=False) -> bool:
     if not _session_open(digest):
         return False
-    if access is None:
+    if access is None and not studio:
         return True
-    row = state.DB.execute("SELECT user_id FROM sessions WHERE digest = ?", (digest,)).fetchone()
+    uid = state.DB.execute("SELECT user_id FROM sessions WHERE digest = ?", (digest,)).fetchone()[0]
     try:
-        project_access.agent(row[0], *access)
-        return True
+        owner = project_access.agent(uid, *access)["user_id"] if access is not None else uid
+        return not studio or studio_cli.available(uid, owner)
     except HTTPException:
         return False
 
@@ -461,8 +461,7 @@ async def _events(q: bridge.Watch, first: tuple[str, dict] | None, live: bool, d
     проверяется заново; оставшийся срок PIN сохраняется. Свою сессию поток сверяет на каждом тике пинга
     и на событиях не чаще `CHECK_SEC`.
     Поток `live` до первого `snapshot` пропускает прочие события: мост шлёт снимок после них, они в нём есть."""
-    if (studio and not studio_cli.allowed(q.user_id)
-            or (access is not None or first and first[0] == "unsent") and not _stream_open(digest, access)):
+    if (studio or access is not None or first and first[0] == "unsent") and not _stream_open(digest, access, studio=studio):
         yield _sse("closed", {})
         return
     if first is not None:
@@ -477,7 +476,7 @@ async def _events(q: bridge.Watch, first: tuple[str, dict] | None, live: bool, d
         now = clock.NOW()
         if studio or access is not None or kind == "ping" or (kind == "ev" and now - checked >= CHECK_SEC):
             checked = now
-            if not _stream_open(digest, access) or studio and not studio_cli.allowed(q.user_id):
+            if not _stream_open(digest, access, studio=studio):
                 kind = "closed"
         if kind == "ping":
             yield ": ping\n\n"
@@ -541,14 +540,11 @@ def _unsent(items, user_id):
             and isinstance(item.get("text"), str) and not bridge.SURROGATE.search(item["text"])]
 
 
-async def _idle(unsent, digest, access, studio_user=None):
-    if studio_user is not None and not studio_cli.allowed(studio_user):
+async def _idle(unsent, digest, access, studio=False):
+    if (studio or unsent) and not _stream_open(digest, access, studio=studio):
         yield _sse("closed", {})
         return
     if unsent:
-        if not _stream_open(digest, access):
-            yield _sse("closed", {})
-            return
         yield _sse("unsent", {"unsent": unsent})
     yield _sse("idle", {})
 

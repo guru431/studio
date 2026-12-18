@@ -64,7 +64,9 @@ const workspaces = new Map();
 onSectionClear('chat', () => {
   for (const key of workspaces.keys()) if (key.startsWith('project/')) workspaces.delete(key);
 });
-document.addEventListener('studio-code-clear', () => workspaces.clear());
+document.addEventListener('studio-code-clear', () => {
+  for (const key of workspaces.keys()) if (!key.startsWith('project/')) workspaces.delete(key);
+});
 const NO_CHANGES = tr("Изменений нет");
 const NOT_GIT = tr("Не репозиторий git");
 const UPLOAD_MAX = 10 * 1024 * 1024;   // предел `raw` моста: файл больше 10 МиБ не загружается и не скачивается

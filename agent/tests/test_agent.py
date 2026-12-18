@@ -1060,9 +1060,25 @@ async def test_shared_control_cannot_take_privileged_turn(agent, root):
         del agent.runner._turns[CHAT]
 
 
+async def test_shared_legacy_choices_only_bind_after_project_confirmation(agent, root, monkeypatch):
+    pid = projects.pid("demo")
+    agent.runner.choices.update(CHAT, model="opus", effort="high")
+    agent.runner.state = AsyncMock(return_value={"settings": {}})
+    frame = req("state", project=pid, chat=CHAT, shared_projects=[pid])
+    monkeypatch.setattr(sessions, "get_session_info", lambda *a, **kw: SimpleNamespace(cwd=str(root / "other")))
+    assert not (await agent.handle(frame))[0]["ok"]
+    assert agent.runner.choices.needs_binding(CHAT)
+    agent.runner.state.assert_not_awaited()
+    monkeypatch.setattr(sessions, "get_session_info", lambda *a, **kw: SimpleNamespace(cwd=str(root / "demo")))
+    assert (await agent.handle(frame))[0]["ok"]
+    assert agent.runner.choices.details(CHAT) == {"model": "opus", "effort": "high", "project": pid}
+    with store.choice_project(projects.pid("other"), True), pytest.raises(turns.Refused):
+        agent.runner.choices.details(CHAT)
+
+
 async def test_shared_fork_checks_saved_directories_before_copying(agent, root):
     pid = projects.pid("demo")
-    agent.runner.choices.update(CHAT, additional_directories=[str(root)])
+    agent.runner.choices.update(CHAT, project=pid, additional_directories=[str(root)])
     with pytest.raises(turns.Refused) as exc:
         await agent._op_chat_fork({"chat": CHAT, "project": pid, "shared_projects": [pid]}, [])
     assert exc.value.code == "closed"

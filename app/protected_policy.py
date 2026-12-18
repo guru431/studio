@@ -1,4 +1,6 @@
 """MCP provenance checks for model calls, stored records and file exports."""
+import json
+
 import cleaner_route
 import state
 
@@ -120,7 +122,15 @@ def media_is_protected(author, mid):
         (mid, author)).fetchone() is not None
 
 
+def any_protected_media(uid, ids):
+    if len(ids) == 1:
+        return media_is_protected(uid, ids[0])
+    return bool(ids) and state.DB.execute(
+        "SELECT 1 FROM (" + PROTECTED_MEDIA + ") WHERE user_id=?"
+        " AND media_id IN (SELECT value FROM json_each(?)) LIMIT 1", (uid, json.dumps(ids))).fetchone() is not None
+
+
 def require_media(uid, trusted, *ids):
-    if not trusted and any(media_is_protected(uid, mid) for mid in ids if mid):
+    if not trusted and any_protected_media(uid, ids):
         from fastapi import HTTPException
         raise HTTPException(409, {"code": "protected", "message": "Нельзя отправить защищённый файл внешней модели"})

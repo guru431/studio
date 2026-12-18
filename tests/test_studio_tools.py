@@ -216,7 +216,7 @@ def test_two_authorized_downloads_share_the_final_use(studio, monkeypatch):
     assert state.DB.execute("SELECT remaining FROM project_links WHERE id=?", (link["id"],)).fetchone()[0] == 0
 
 
-def test_folder_link_resolves_current_entries_and_enforces_every_download(studio):
+def test_folder_link_resolves_current_entries_and_enforces_every_download(studio, monkeypatch):
     uid = signin_as(studio)
     pid = f"inbox-{uid}"
     folder = chat_project_files._insert(uid, pid, None, "docs")["id"]
@@ -233,7 +233,9 @@ def test_folder_link_resolves_current_entries_and_enforces_every_download(studio
     fid = chat_project_files._insert(uid, pid, folder, "new.txt", mid)["id"]
     assert studio.c.post("/f/check", json=token).json()["items"] == [{"name": "new.txt", "id": fid}]
     assert studio.c.post("/f/open", json=token | {"item": fid}).status_code == 204
-    assert studio.c.get("/f/file").content == b"file"
+    with monkeypatch.context() as patch:
+        patch.setattr(chat_project_files, "_children", lambda *a: pytest.fail("download traversed the folder"))
+        assert studio.c.get("/f/file").content == b"file"
     assert studio.c.get("/f/file").status_code == 404
     make_user(studio, "reader")
     shared = studio.c.post(path, json={"item": fid, "audience": "selected", "logins": ["reader"]}).json()
@@ -357,6 +359,11 @@ def test_reference_endpoints_use_fixed_methods_and_export_statements(studio, mon
         assert studio.c.post(url + "mts-" + action, json=q | extra).status_code == 200
     data = studio.c.post(url + "mts-statement", json=q | {"excel": True}).content
     assert "income" in documents.extract("statement.xlsx", data)
+    async def refused(host, port):
+        return []
+    monkeypatch.setattr(upstream, "RESOLVE", refused)
+    blocked = studio.c.post(url + "mts-balance", json=q)
+    assert blocked.status_code == 403 and blocked.json()["detail"]["code"] == "reference"
 
 
 @pytest.mark.integration

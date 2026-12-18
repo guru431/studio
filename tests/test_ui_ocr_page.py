@@ -68,6 +68,38 @@ def test_failed_pages_of_a_done_document_are_shown_and_recognized_again(browser,
     assert not problems(r), problems(r)
 
 
+@pytest.mark.parametrize("width", [320, 1280])
+def test_failed_lock_check_preserves_unsaved_scan_until_retry(browser, live, width):
+    from scans import photo
+    from test_ui_browser import set_value
+
+    login = f"ocrretry{width}"
+    live.add_user(login)
+    configure = f"""(async () => {{ const m = {API};
+      await m.api('PUT', '/api/me/pin', {{password:'password-123', pin:'2580'}});
+      await m.api('POST', '/api/me/screen-lock', {{enabled:true, sections:['ocr'], timeout:60}});
+      await m.loadMe(); document.dispatchEvent(new Event('studio-me')); return true; }})()"""
+    once = """(() => { const send = window.fetch;
+      window.fetch = (url, opts) => {
+        if (String(url).includes('/api/lock?section=ocr')) {
+          window.fetch = send;
+          return Promise.reject(new TypeError('offline'));
+        }
+        return send(url, opts);
+      }; return true; })()"""
+    result = browser.drive(live.url + "/", [*recognized(login, [("page.png", photo("PNG"))]),
+        ("eval", "pin", configure), ("wait", "document.querySelector('#ocr-edit')"), ("click", "#ocr-edit"),
+        set_value("#ocr-edit-text", "Правка страницы"), ("eval", "offline", once), *go("photo"),
+        ("wait", "document.querySelector('#section-unlock-retry')"),
+        ("eval", "hidden", "document.querySelector('#view').inert && !!document.querySelector('#ocr-edit-text')"),
+        ("click", "#section-unlock-retry"), ("wait", "document.querySelector('#ocr-unsaved[open]')"),
+        ("click", "#ocr-unsaved .dialog-close"), ("eval", "text", "document.querySelector('#ocr-edit-text').value")],
+        width=width, mobile=width == 320)
+    assert not result.get("failed"), result
+    assert result["values"]["hidden"] and result["values"]["text"] == "Правка страницы"
+    assert not problems(result), problems(result)
+
+
 def test_scan_shows_a_quality_warning_next_to_the_text(browser, live):
     from scans import photo
 

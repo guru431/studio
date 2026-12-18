@@ -201,6 +201,20 @@ class Choices:
         with self._lock:
             return dict(self._scoped(self._load(), chat))
 
+    def needs_binding(self, chat: str) -> bool:
+        with self._lock:
+            item = self._load().get(chat)
+            return isinstance(item, dict) and item.get("project") is None
+
+    def bind_legacy(self, chat: str, project: str) -> None:
+        """После сверки сессии обновить только старую запись, не затирая параллельный выбор."""
+        with self._lock:
+            data = self._load(writing=True)
+            item = data.get(chat)
+            if isinstance(item, dict) and item.get("project") is None:
+                item["project"] = project
+                write_atomic(self.path, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
     @staticmethod
     def _scoped(data, chat):
         project, shared = _CHOICE_PROJECT.get()

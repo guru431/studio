@@ -11,6 +11,7 @@ import pytest
 
 import access
 import db
+import media
 import media_library
 import security
 import state
@@ -318,6 +319,37 @@ def test_send_media_tree_to_disk_streams_only_owned_assets_and_skips_overwrites(
     assert not disk.UPLOADS and media_library.asset(root, member, clip)[0].read_bytes() == b"movie"
 
 
+def test_archive_preflight_rejects_known_limits_before_fetching_data(studio, member, monkeypatch):
+    async def webdav(request):
+        assert request.method == "PROPFIND"
+        return multistatus([("/A/", True), ("/A/a.txt", False), ("/A/b.txt", False)])
+    studio.gw.hosts["webdav.yandex.ru:443"] = webdav
+    selection = {"path": "", "items": [{"path": "A", "folder": True}]}
+    for name, value in (("ARCHIVE_BYTES", 5), ("ARCHIVE_ITEMS", 2), ("ARCHIVE_DEPTH", 1)):
+        with monkeypatch.context() as patch:
+            patch.setattr(disk, name, value)
+            response = studio.c.post(disk.MEDIA + "/downloads", json=selection)
+            assert response.status_code == 413 and response.json()["detail"]["code"] == "yandex_disk_size"
+    assert not disk.DOWNLOADS
+
+
+def test_archive_status_reports_growth_after_preparation(studio, member, monkeypatch):
+    async def webdav(request):
+        if request.method == "PROPFIND":
+            return multistatus([("/A/", True), ("/A/a.txt", False)])
+        return httpx.Response(200, content=b"larger than listed")
+    studio.gw.hosts["webdav.yandex.ru:443"] = webdav
+    monkeypatch.setattr(disk, "ARCHIVE_BYTES", 3)
+    selection = {"path": "", "items": [{"path": "A", "folder": True}]}
+    base = disk.MEDIA + "/downloads"
+    url = base + "/" + studio.c.post(base, json=selection).json()["id"]
+    assert studio.c.get(url + "/status").json()["state"] == "ready"
+    with pytest.raises(media.StorageError):
+        studio.c.get(url)
+    status = studio.c.get(url + "/status").json()
+    assert status["state"] == "error" and "2 ГиБ" in status["message"]
+
+
 def test_disk_actions_and_streaming_selection_keep_folder_structure_and_account(studio, member):
     seen = []
 
@@ -353,6 +385,7 @@ def test_disk_actions_and_streaming_selection_keep_folder_structure_and_account(
     with zipfile.ZipFile(io.BytesIO(c.get(url).content)) as archive:
         assert set(archive.namelist()) == {"A/", "A/empty/", "A/part.mp4", "item.txt"}
         assert archive.read("A/part.mp4") == b"/A/part.mp4"
+    assert c.get(url + "/status").json()["state"] == "done"
     studio.gw.hosts["webdav.yandex.ru:443"] = available_root
     assert c.put(disk.SETTINGS, json={**LOGIN, "password": "other"}).status_code == 200
     assert c.get(url).status_code == 409

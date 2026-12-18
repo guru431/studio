@@ -169,6 +169,10 @@ async def test_agent_validates_opencode_directories_and_mode_before_rpc(agent, r
     assert response['ok']
     assert runner.state.call_args.kwargs == {'agent_mode': 'plan', 'additional_directories': [str(root.resolve())]}
     runner.state.reset_mock()
+    for fields in ({}, {'additional_directories': []}, {'additional_directories': []}):
+        assert (await agent.handle(req('state', **extra, **fields)))[0]['ok']
+    assert [call.kwargs for call in runner.state.await_args_list] == [{}, {'additional_directories': []}]
+    runner.state.reset_mock()
     for bad in ({'agent_mode': 'bad\nmode'}, {'additional_directories': ['../escape']},
                 {'additional_directories': ['C:\\*']}, {'additional_directories': [str(root)] * 9},
                 {'additional_directories': [str(root)], 'shared_projects': [pid]}):

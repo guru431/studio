@@ -1012,6 +1012,9 @@ async def link_socket(ws: WebSocket):
             frame = _frame(await ws.receive(), link)
             if frame is not None:
                 deliver(link, frame)
+                # Если отправка отказов отстаёт, дождаться места, сохранив канал остальных заданий.
+                if len(link.studio_api.replies) >= studio_cli_api.PENDING_MAX:
+                    await asyncio.wait(link.studio_api.replies, return_when=asyncio.FIRST_COMPLETED)
     except ProtocolError:
         log.warning("агент %d: нарушение протокола", link.agent_id)
         await link.close(CLOSE_PROTOCOL)

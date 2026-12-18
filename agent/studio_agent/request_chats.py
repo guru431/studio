@@ -16,13 +16,33 @@ log = logging.getLogger(__name__)
 
 
 class ChatRequests:
+    async def _chat_project(self, frame):
+        project = await self._project(frame)
+        if frame.get("shared_projects") is None:
+            return project
+        runner, chat = self._runner(frame), frame["chat"]
+        if not await asyncio.to_thread(runner.choices.needs_binding, chat):
+            return project
+        # В старых choices.json нет проекта. UUID из просьбы сам по себе не подтверждает связь.
+        engine = frame.get("engine", "claude")
+        if engine in ("claude", "studio"):
+            confirmed = await asyncio.to_thread(sessions.belongs_to, project, chat)
+        elif engine == "codex":
+            confirmed = await runner._own_thread(project, chat)
+        else:
+            confirmed = await asyncio.to_thread(runner.aliases.target, project, chat)
+        if not confirmed:
+            raise Refused("unsupported", "Попросите владельца выполнить ход в этом чате для привязки настроек к проекту")
+        await asyncio.to_thread(runner.choices.bind_legacy, chat, frame["project"])
+        return project
+
     async def _op_chat_fork(self, frame, after):
         engine = frame.get("engine", "claude")
         runner = self._runner(frame)
         if engine == "deepseek" or (engine in ("antigravity", "pi") and
                 ("fork_point" if frame.get("message_id") else "fork") not in (runner.catalog or {}).get("features", ())):
             raise Refused("unsupported")
-        project = await self._project(frame)
+        project = await self._chat_project(frame)
         key = (frame.get("engine", "claude"), frame["chat"])
         if key in self._forking or runner._turn(frame["project"], frame["chat"]) is not None:
             raise Refused("running", "Дождитесь завершения задания перед ветвлением")
@@ -97,7 +117,7 @@ class ChatRequests:
     async def _op_subagents(self, frame, after):
         if frame.get("engine") == "deepseek":
             raise Refused("unsupported")
-        project = await self._project(frame)
+        project = await self._chat_project(frame)
         if frame.get("engine") == "codex":
             return await self.codex.subagents(project, frame["chat"])
         if frame.get("engine") == "opencode":
@@ -280,7 +300,7 @@ class ChatRequests:
             self._usage.pending.pop((engine, None), None)
 
     async def _op_state(self, frame, after):
-        project = await self._project(frame)
+        project = await self._chat_project(frame)
         result = await self._runner(frame).state(project, frame["chat"], frame.get("model"), frame.get("effort"),
                                                 frame.get("access"), **await self._agent_options(frame))
         if frame.get('shared_projects') is not None:
@@ -317,7 +337,7 @@ class ChatRequests:
         await asyncio.to_thread(attachments.validate, items, images)
         if not frame["text"].strip() and not images and not items:
             raise Refused("invalid", "задание пустое")
-        project = await self._project(frame)
+        project = await self._chat_project(frame)
         runner = self._runner(frame)
         options = await self._agent_options(frame)
         policy = TurnPolicy(shared=frame.get("shared_projects") is not None)

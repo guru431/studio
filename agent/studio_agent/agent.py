@@ -550,7 +550,7 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
                 # Состояние и список подагентов могут поднимать процесс CLI. Повторный опрос делит результат.
                 key = (frame["project"], op, engine, frame["chat"], session, bool(scope),
                        frame.get("model"), frame.get("effort"), frame.get("access"), frame.get("agent_mode"),
-                       tuple(frame.get("additional_directories") or ()))
+                       None if frame.get("additional_directories") is None else tuple(frame["additional_directories"]))
                 async def load():
                     if self._state_slots.locked():
                         raise Refused("busy")

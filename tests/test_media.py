@@ -618,6 +618,21 @@ def test_archive_streams_the_chosen_files_in_order(studio, caplog):
         assert secret not in caplog.text
 
 
+def test_archive_checks_the_current_file_per_block_and_all_names_at_the_end(studio, monkeypatch):
+    uid = make_user(studio, "owner")
+    signin(studio, "owner")
+    ids = [media.save(uid, b"x", "text/plain", f"{i}.txt") for i in range(3)]
+    token = archive(studio, ids).json()["id"]
+    checked = []
+    original = media.protected_policy.any_protected_media
+    def check(user, selected):
+        checked.append(list(selected))
+        return original(user, selected)
+    monkeypatch.setattr(media.protected_policy, "any_protected_media", check)
+    assert studio.c.get(f"/api/media/archives/{token}").status_code == 200
+    assert checked == [ids, *([mid] for mid in ids for _ in range(2)), ids]
+
+
 def test_archive_name_and_entry_times_follow_the_account_time_zone(studio):
     """Пояс процесса в контейнере — UTC: имя архива и время записей — по `users.timezone`, как в ленте."""
     uid = make_user(studio, "owner"); signin(studio, "owner")

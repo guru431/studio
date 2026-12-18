@@ -179,6 +179,19 @@ def test_chat_view_is_normalized(setup):
     assert s.c.get(f"{BASE}/{aid}/tree").status_code == 404
 
 
+def test_file_proxy_survives_renaming_the_account(setup, monkeypatch):
+    import state
+    s, fake, aid = setup
+    fake.add_file("pic1", b"picture", "image/png")
+    original = owui._open
+    async def renamed(*args):
+        response = await original(*args)
+        state.DB.execute("UPDATE owui_accounts SET label='Renamed' WHERE id=?", (aid,))
+        return response
+    monkeypatch.setattr(owui, "_open", renamed)
+    assert s.c.get(f"{BASE}/{aid}/files/pic1").content == b"picture"
+
+
 def test_file_proxy_is_no_store(setup):
     s, fake, aid = setup
     fake.add_file("pic1", b"\x89PNG-bytes", "image/png")

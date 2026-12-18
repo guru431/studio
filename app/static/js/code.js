@@ -58,6 +58,7 @@ import { act, get, load, reset, subscribe, tabs as tabsOf } from './code-workspa
 import { lazy } from './stale.js';
 import { refreshAfterFailure, refreshRequested } from './refresh.js';
 import { AGENT_DRAFTS, draftStore } from './dialog-drafts.js';
+import { onSectionClear } from './section-clear.js';
 import { agentDownload, el, words } from './ui.js';
 
 const OFFLINE = tr("Компьютер не на связи — включите его и запустите мост");
@@ -103,10 +104,7 @@ document.addEventListener('studio-code-clear', () => { lists.clear(); chatLists.
 /** Чаты с неотправленным черновиком: ✎ вкладки. */
 const draftKeys = new Set();
 function clearDraftTabs() { draftKeys.clear(); paintTabs(); }
-document.addEventListener('studio-locked', clearDraftTabs);
-document.addEventListener('studio-sections-locked', ({ detail }) => {
-  if (detail.sections.includes('code')) clearDraftTabs();
-});
+onSectionClear('code', clearDraftTabs);
 document.addEventListener('studio-before-auto-refresh', (event) => {
   if (proj?.files?.dirty() || view?.refreshBlocked?.()) event.preventDefault();
 });

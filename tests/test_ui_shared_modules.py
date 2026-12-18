@@ -128,6 +128,8 @@ def test_dialog_drafts_are_scoped_announced_and_cleared(browser, live):
       const out = { csrf: me.csrf, stored, foreign, dropped, has, events: [...events],
         same: m.draftStore(m.CHAT_DRAFTS) === store && m.draftStore(m.AGENT_DRAFTS) !== store };
       store.save('c2', 'ещё'); m.draftStore(m.AGENT_DRAFTS).save('1/a/b', 'задание');
+      document.dispatchEvent(new CustomEvent('studio-locked', { detail: { sections: ['ocr'] } }));
+      out.partial = [store.has('c2'), m.draftStore(m.AGENT_DRAFTS).has('1/a/b')];
       document.dispatchEvent(new Event('studio-locked'));
       out.locked = [sessionStorage.getItem(m.CHAT_DRAFTS), sessionStorage.getItem(m.AGENT_DRAFTS)];
       return out; })()""")
@@ -135,4 +137,5 @@ def test_dialog_drafts_are_scoped_announced_and_cleared(browser, live):
     assert v["has"] is True and v["dropped"] is None, v
     assert v["events"] == [["studio-chat-drafts", "c1", True], ["studio-chat-drafts", "c1", False]], v
     assert v["same"] is True and v["foreign"] == {}, v
+    assert v["partial"] == [True, True], v
     assert v["locked"] == [None, None], v

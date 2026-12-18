@@ -57,6 +57,9 @@ export function toLogin() {
  * сообщает об этом каналом `studio-session`: остальные вкладки уходят на вход сразу, а не при следующем опросе —
  * иначе после выхода и чужого входа фоновая вкладка показывала бы данные прежней учётки, а спрашивала новую. */
 export function watchSession() {
+  const forgetPlace = () => { try { localStorage.removeItem('studio-owui-place'); } catch { /* Хранилище недоступно. */ } };
+  document.addEventListener('studio-signed-out', forgetPlace);
+  document.addEventListener('submit', event => { if (event.target.matches('form[action="/logout"]')) forgetPlace(); });
   if (!('BroadcastChannel' in globalThis)) return;
   new BroadcastChannel('studio-session').addEventListener('message', (event) => {
     if (event.data === 'signed-out') toLogin();

@@ -58,6 +58,7 @@ class Profile:
         self.binaries = binaries
         self.relay = relay
         self.turn = frame.get("studio_turn")
+        self.slots = asyncio.Semaphore(4)  # Общий предел обоих маршрутов одного хода на сервере.
         self.env = validate(frame) if frame.get("op") in ("state", "turn") else {}
         self.server = None
         self.clients = set()
@@ -99,7 +100,7 @@ class Profile:
             headers = dict(request.headers)
             path = request.target.partition(b"?")[0].decode("ascii")
             beta = headers.get(b"anthropic-beta", b"").decode("ascii")
-            async with asyncio.timeout(int(self.env["API_TIMEOUT_MS"]) / 1000), self.relay.slots[path]:
+            async with asyncio.timeout(int(self.env["API_TIMEOUT_MS"]) / 1000), self.slots, self.relay.slots[path]:
                 await self.relay.forward(self.turn, path, beta, body, conn, writer)
         except (OSError, ValueError, TimeoutError, h11.ProtocolError, asyncio.IncompleteReadError):
             if conn.our_state is h11.SEND_RESPONSE:

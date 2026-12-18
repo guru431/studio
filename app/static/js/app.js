@@ -161,20 +161,34 @@ async function render() {
   const file = routeFile?.hash === location.hash ? routeFile.file : null;
   routeFile = null;
   const mine = ++renders;
-  if (current?.module.hold && !view.inert && !document.documentElement.classList.contains('shrouded')
-      && await sectionCanHold(current.guardedSection) && mine === renders && current.module.hold()) {
-    // Несохранённый файл вернул прежний адрес. Его диалог и сохранённые узлы тоже защищены PIN.
-    view.style.visibility = 'hidden';
-    view.inert = true;
+  if (current?.module.hold && (!view.inert || current.retryHold) && !document.documentElement.classList.contains('shrouded')) {
+    let canHold;
     try {
-      await ensureSectionOpen(lockSection(parse(location.hash)));
-    } catch {
-      return;                // данные остаются скрыты; следующая попытка перехода повторит проверку
+      canHold = await sectionCanHold(current.guardedSection, current.retryHold);
+    } catch (err) {
+      if (mine !== renders) return;
+      // Не уничтожать редактор при сбое сети. Повтор доступен и поверх модального редактора голоса.
+      view.style.visibility = 'hidden';
+      view.inert = true;
+      current.retryHold = true;
+      if (file) routeFile = { hash: location.hash, file };
+      const retry = el('button', { type: 'button', class: 'btn', id: 'section-unlock-retry' }, tr("Повторить"));
+      const dialog = el('dialog', { class: 'dialog', 'aria-label': tr("Проверка блокировки") },
+        el('p', { role: 'alert' }, err.message), retry);
+      dialog.addEventListener('cancel', event => event.preventDefault());
+      retry.addEventListener('click', render);
+      view.before(dialog);
+      dialog.showModal();
+      opening = () => { dialog.close(); dialog.remove(); };
+      return;
     }
-    if (mine === renders) {
+    if (mine !== renders) return;
+    current.retryHold = false;
+    if (canHold && current.module.hold()) {
+      // hold вернул прежний адрес. Доступ к этому разделу проверен до вызова hold.
       revealView();
+      return;
     }
-    return;
   }
   if (mine !== renders) return;
   let route = parse(location.hash);

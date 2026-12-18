@@ -164,8 +164,9 @@ function say(text, kind) {
  * закрытием окна силой и его открытием снова. */
 function shroud() {
   if (blocking()) {
-    document.dispatchEvent(new Event('studio-code-clear'));
-    document.dispatchEvent(new CustomEvent('studio-locked', { detail: { sections: currentPolicy().sections } }));        // черновики полей разделов (drafts.js)
+    const { sections } = currentPolicy();
+    if (sections.includes('*') || sections.includes('code')) document.dispatchEvent(new Event('studio-code-clear'));
+    document.dispatchEvent(new CustomEvent('studio-locked', { detail: { sections } }));
   }
   document.documentElement.classList.toggle('shrouded', covering || blocking());
 }
@@ -305,11 +306,19 @@ async function onShared({ data }) {
 }
 
 /** До mount/update: защищённый раздел, включая сохранённые в памяти узлы, ждёт проверки сервера. */
-export async function sectionCanHold(section) {
+export async function sectionCanHold(section, retry = false) {
   if (!guarded(section)) return true;
   const { timeout } = currentPolicy();
-  if (waiting || covering || timeout > 0 && Date.now() - (activityAt || checkedAt) >= timeout * 1000) return false;
-  try { return !(await lockState(section)).locked; } catch { return false; }
+  if (waiting || covering) return false;
+  const expired = timeout > 0 && Date.now() - (activityAt || checkedAt) >= timeout * 1000;
+  const state = expired ? null : await lockState(section);
+  if (waiting || covering) return false;
+  if (expired || state.locked) {
+    if (!retry) return false;
+    // Пока не было связи, таймер мог истечь. Адрес уже указывает на другой, возможно открытый раздел.
+    await waitOpen(expired ? requestLock() : null, state, true);
+  }
+  return !waiting && !covering;
 }
 
 export async function ensureSectionOpen(section) {
@@ -756,9 +765,11 @@ export function installLock() {
     view.style.visibility = 'hidden';
     view.inert = true;
     const next = ['chat', 'photo', 'video', 'media', 'transcribe', 'speech', 'ocr', 'translate', 'cleaner', 'owui', 'code'].find((s) => !guarded(s)) || 'settings';
+    const same = location.hash === `#/${next}`;
     location.hash = `#/${next}`;
     screen.close();
     cover(false);
+    if (same) window.dispatchEvent(new HashChangeEvent('hashchange'));
   });
   hooks.locked = () => waitOpen(null, null, true);
   for (const dialog of [curtain, screen]) dialog.addEventListener('cancel', (event) => event.preventDefault());

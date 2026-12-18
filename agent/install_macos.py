@@ -168,6 +168,8 @@ def main(argv=None):
     if sys.platform != "darwin" or sys.version_info < (3, 11):
         parser.error("Нужны macOS и Python 3.11+ с Tk")
     import tkinter  # понятная ошибка до копирования, если Python собран без Tk
+    # postinstall запускает Python с -I. Импортируем пакет из этого же дистрибутива.
+    sys.path.insert(0, str(SOURCE))
     from studio_agent.macos_autostart import APP_NAME, application_directory
 
     home = Path(os.environ.get("STUDIO_AGENT_HOME") or Path.home() / "Library/Application Support/Studio Agent")

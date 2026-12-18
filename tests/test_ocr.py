@@ -891,6 +891,18 @@ def test_queued_scans_survive_a_restart(studio):
     assert (row["state"], row["detail"]) == ("error", ocr.NO_CONNECTION) and len(studio.gw.ocr_requests) == sent
 
 
+def test_restart_cancels_unrunnable_scans_before_releasing_the_slot(studio):
+    uid, conn = gateway_user(studio)
+    sid = pdf_scan(studio, uid, conn, "ink", kick=False)
+    def restart():
+        ocr.JOBS.pop(sid)
+        state.DB.execute("UPDATE users SET disabled=1 WHERE id=?", (uid,))
+        ocr.resume_queued()
+        assert not ocr._scanning() and sid not in ocr.JOBS
+    on_loop(studio, restart)
+    assert scan_row(studio, sid)["state"] == "cancelled"
+
+
 def test_restart_mid_page_releases_the_slot(studio):
     """05:F3: перезапуск посреди страницы — `LEASED` прежнего процесса потерян; `recover` берёт подключения
     прерванных документов, а после старта release идёт фоном (`resume_queued`). Ждущий документ продолжен —

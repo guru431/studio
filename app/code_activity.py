@@ -41,7 +41,7 @@ async def session_activity(request: Request, aid: int, data: dict, *, passive: b
     since = None if allowed is None else {r[0]: r[1] for r in state.DB.execute(
         "SELECT project, created FROM project_members WHERE agent_id = ? AND user_id = ?",
         (aid, request.state.user.id)) if r[0] in allowed}
-    hidden = set() if studio_cli.allowed(request.state.user.id) else {r[0] for r in state.DB.execute(
+    hidden = set() if studio_cli.available(request.state.user.id, agent["user_id"]) else {r[0] for r in state.DB.execute(
         "SELECT session_id FROM code_chats WHERE agent_id=? AND engine='studio'", (aid,))}
     for row in code_attention.unread(aid, request.state.user.id, since):
         if row["chat"] in hidden:

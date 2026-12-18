@@ -313,7 +313,7 @@ async def list_agents(request: Request, refresh: bool = False):
                       "limits": bridge.turn_limits(hello),
                       **{engine: hello[engine] for engine in ("codex", "deepseek", *bridge.ACP_CATALOGS) if engine in hello}})
         items[-1]["project_sharing"] = hello.get("project_sharing", False)
-        if studio and hello.get("studio") is True:
+        if studio and hello.get("studio") is True and studio_cli.allowed(r["user_id"]):
             items[-1]["studio"] = studio
         if studio and "studio_install" in hello and r["user_id"] == request.state.user.id:
             items[-1]["studio_install"] = hello["studio_install"]

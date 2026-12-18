@@ -112,8 +112,12 @@ def allowed(uid):
         " WHERE g.system_key=? AND m.user_id=u.id))", (uid, db.STUDIO_CLI_GROUP_KEY)).fetchone() is not None
 
 
-def require(uid):
-    if not allowed(uid):
+def available(uid, owner_id):
+    return allowed(uid) and (uid == owner_id or allowed(owner_id))
+
+
+def require(uid, owner_id=None):
+    if not available(uid, uid if owner_id is None else owner_id):
         raise HTTPException(403, FORBIDDEN)
 
 

@@ -204,6 +204,14 @@ def history_image(project, chat, message_id, index):
     raise Refused("not_found", "Сообщение отсутствует в этом чате")
 
 
+def belongs_to(project: Path, chat: str) -> bool:
+    """До привязки старых настроек сверяем каталог SDK и рабочую папку самой сессии."""
+    info = get_session_info(chat, directory=str(project))
+    if info is None:
+        return bool(get_session_messages(chat, directory=str(project), limit=1))
+    return not info.cwd or os.path.normcase(os.path.realpath(info.cwd)) == os.path.normcase(os.path.realpath(project))
+
+
 def exists(project: Path, chat: str) -> bool:
     """Есть ли сессия: у сессии без извлекаемого названия SDK отдаёт `None` — тогда по первой записи."""
     if get_session_info(chat, directory=str(project)) is not None:

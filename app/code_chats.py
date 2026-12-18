@@ -338,7 +338,7 @@ async def chats(aid: int, pid: str, request: Request):
         "SELECT project, session_id, state, created, updated, engine, origin, new_draft FROM code_chats"
         " WHERE agent_id = ? AND user_id = ? AND project = ?",
         (aid, agent["user_id"], pid))}
-    include_studio = studio_cli.allowed(request.state.user.id)
+    include_studio = studio_cli.available(request.state.user.id, agent["user_id"])
     items, seen = [], set()
     for i in (found if isinstance(found, list) else []):
         # чат не UUID страница не откроет (422 на каждом маршруте), а кусок пути лёг бы в адрес её запроса
@@ -775,7 +775,7 @@ async def live(aid: int, pid: str, chat: str, request: Request):
     if data.get("running") is not True:
         if q is not None:
             bridge.unwatch(aid, chat, q)
-        return StreamingResponse(_idle(unsent, request.state.digest, (aid, pid), request.state.user.id if studio else None), media_type="text/event-stream",
+        return StreamingResponse(_idle(unsent, request.state.digest, (aid, pid), studio=studio), media_type="text/event-stream",
                                  headers=SSE_HEADERS)
     first = ("unsent", {"unsent": unsent}) if unsent else None
     return _Watch(aid, chat, q, request.state.digest, first=first, live=True, pid=pid, studio=studio)

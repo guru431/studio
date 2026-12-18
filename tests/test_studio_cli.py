@@ -198,6 +198,35 @@ def test_ws_messages_proxy_enforces_turn_owner_model_and_revocation(studio, monk
     studio.c.portal.call(run)
 
 
+def test_shared_studio_chat_requires_both_accounts_before_creating_a_draft(studio):
+    uid, group = configure(studio)
+    member = make_user(studio, "member")
+    access.set_members(group, [uid, member])
+    aid, _ = enroll(studio)
+    m = machine()
+    m.studio_install = "ready"
+    connect(studio, aid, m)
+    project = pid("alpha")
+    state.DB.execute("INSERT INTO project_members(agent_id,project,user_id,created,role) VALUES(?,?,?,?,'editor')",
+                     (aid, project, member, studio.clock[0]))
+    signin(studio, "member")
+    assert "studio" in studio.c.get("/api/agents").json()["items"][0]
+    digest = state.DB.execute("SELECT digest FROM sessions WHERE user_id=?", (member,)).fetchone()[0]
+    async def revoke_owner():
+        queue = bridge.Watch("test", member, project=project)
+        events = code_transport._events(queue, ("snapshot", {}), False, digest, (aid, project), studio=True)
+        assert "event: snapshot" in await anext(events)
+        access.set_members(group, [member])
+        queue.put_nowait(("ev", {"k": "text", "text": "after revocation"}))
+        assert "event: closed" in await anext(events)
+        await events.aclose()
+    studio.c.portal.call(revoke_owner)
+    assert "studio" not in studio.c.get("/api/agents").json()["items"][0]
+    url = f"/api/code/agents/{aid}/projects/{project}/chats?engine=studio"
+    assert studio.c.post(url).status_code == 403
+    assert not state.DB.execute("SELECT 1 FROM code_chats WHERE agent_id=?", (aid,)).fetchone()
+
+
 def test_studio_turn_authorization_expires_and_follows_the_current_project_role(studio):
     uid, group = configure(studio)
     member = make_user(studio, "member")
@@ -255,9 +284,11 @@ def test_studio_relay_enforces_part_and_request_limits_before_decoding(studio, m
         with pytest.raises(ValueError):
             relay.receive(frame | {"body": "longer"})
         relay.receive(frame)
-        for extra in ({}, {"id": "b" * 32}):
-            with pytest.raises(ValueError):
-                relay.receive(frame | extra)
+        with pytest.raises(ValueError):
+            relay.receive(frame)
+        relay.receive(frame | {"id": "b" * 32, "more": False})
+        await asyncio.gather(*relay.replies)
+        assert link.sent[-1] == {"t": "studio_api", "id": "b" * 32, "status": 429, "end": True}
         pending = list(relay.pending.values())
         relay.close()
         await asyncio.gather(*(r.task for r in pending), return_exceptions=True)
@@ -301,8 +332,12 @@ def test_multipart_messages_and_cancellation_release_the_shared_budget(studio, m
             assert relay.size == studio_cli_api.buffered == 0
             monkeypatch.setattr(studio_cli_api, "PROCESS_BUDGET", len(first))
             relay.receive(frame | {"body": first, "more": True})
-            with pytest.raises(ValueError):
-                relay.receive(frame | {"body": last})
+            task = relay.pending[rid].task
+            relay.receive(frame | {"body": last})
+            await asyncio.gather(task, *relay.replies, return_exceptions=True)
+            assert task.cancelled() and link.sent[-1]["status"] == 429
+            assert not relay.pending and studio_cli_api.buffered == 0
+            relay.receive(frame | {"body": first, "more": True})
             task = relay.pending[rid].task
             relay.receive({"id": rid, "cancel": True})
             await asyncio.gather(task, return_exceptions=True)
@@ -310,3 +345,29 @@ def test_multipart_messages_and_cancellation_release_the_shared_budget(studio, m
 
     studio.c.portal.call(run)
     settle(studio)
+
+
+def test_fifth_studio_request_discards_only_its_own_remaining_chunks(studio):
+    uid, group = configure(studio)
+    access.set_members(group, [uid])
+    aid, _ = enroll(studio)
+    m = machine()
+    m.studio_install = "ready"
+    link = connect(studio, aid, m)
+    args = {"project": pid("alpha"), "chat": "example"}
+    studio_cli.configure(uid, aid, "turn", args)
+
+    async def run():
+        frame = {"t": "studio_api", "turn": args["studio_turn"], "path": "/v1/messages", "body": "e30=", "more": True}
+        relay = link.studio_api
+        for i in range(5):
+            bridge.deliver(link, frame | {"id": str(i) * 32})
+        rejected = "4" * 32
+        bridge.deliver(link, frame | {"id": rejected, "more": False})
+        await asyncio.gather(*relay.replies)
+        assert m.studio_frames == [{"t": "studio_api", "id": rejected, "status": 429, "end": True}]
+        assert not relay.discarding and len(relay.pending) == 4 and rejected not in relay.pending
+        relay.close()
+        await asyncio.gather(*(r.task for r in relay.pending.values()), return_exceptions=True)
+        assert studio_cli_api.buffered == 0
+    studio.c.portal.call(run)

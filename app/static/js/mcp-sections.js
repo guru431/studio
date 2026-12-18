@@ -8,14 +8,15 @@ import { dateTime } from './time.js';
 import { canonicalModel, modelLabel, orderModels, orderSourceGroups, sourceGroup, sourceOptions, sourceTitle } from './models.js';
 
 const records = new Map();
-function forgetRecords(sections) {
-  for (const section of sections) {
-    const record = records.get(section);
-    if (record && !record.job && !record.starting) records.delete(section);
+function forgetRecords(event) {
+  const sections = event.detail?.sections || ['*'];
+  for (const [place, record] of records) {
+    if (!record.job && !record.starting && (sections.includes('*') || sections.includes(record.section))) records.delete(place);
   }
 }
-document.addEventListener('studio-locked', () => forgetRecords(records.keys()));
-document.addEventListener('studio-sections-locked', ({ detail }) => forgetRecords(detail.sections));
+document.addEventListener('studio-locked', forgetRecords);
+document.addEventListener('studio-sections-locked', forgetRecords);
+document.addEventListener('studio-signed-out', () => records.clear());
 const mediaOperations = {
   photo: {
     create: [tr("Создать фото"), ['image_generate', 'generate_image']],
@@ -370,7 +371,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     past.hidden = !list.childElementCount;
     const active = !before && (page.active || page.items.find(item => item.active));
     if (!historyLoaded && active && !record()) {
-      records.set(place, { id: active.id, job: active.id, state: active.status, gallery: galleryTools?.has(active.tool),
+      records.set(place, { section, id: active.id, job: active.id, state: active.status, gallery: galleryTools?.has(active.tool),
         inGallery: inGallery(active), key: active.server_id + ':' + active.tool });
       if (options.has(record().key)) {
         select.value = record().key;
@@ -564,7 +565,7 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
     const choice = source ? options.get(source) : picked();
     if (!choice || busy()) return false;
     const { server, tool } = choice;
-    const current = { starting: true, key: source || select.value, gallery: galleryTools?.has(tool.name) };
+    const current = { section, starting: true, key: source || select.value, gallery: galleryTools?.has(tool.name) };
     records.set(place, current);
     paint();
     try {

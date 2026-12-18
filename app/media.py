@@ -45,6 +45,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from PIL import Image
 from pydantic import BaseModel
+from starlette.concurrency import iterate_in_threadpool
 
 import clock
 import db
@@ -887,11 +888,24 @@ async def get_archive(token: str, request: Request):
                for name, row in zip(_entry_names(rows), rows)]
     zone = user_zone(uid)
     day = datetime.fromtimestamp(clock.NOW(), zone).strftime("%Y-%m-%d")
-    def live():
-        return lock_policy.stream_live(request.state.digest, uid) and not any(
-            protected_policy.media_is_protected(uid, mid) for mid in held[1])
+    assets = {}
+    for (_, path, _), row in zip(entries, rows, strict=True):
+        assets.setdefault(path, []).append(row["id"])
 
-    return StreamingResponse(checked_chunks(_zip(entries, zone), live), media_type="application/zip",
+    async def stream():
+        chunks = _zip_chunks(entries, zone)
+        try:
+            async for path, block in iterate_in_threadpool(chunks):
+                # У центрального каталога общий блок с именами всех файлов.
+                ids = held[1] if path is None else assets[path]
+                if (not lock_policy.stream_live(request.state.digest, uid)
+                        or protected_policy.any_protected_media(uid, ids)):
+                    raise StorageError("доступ к файлу архива изменился")
+                yield block
+        finally:
+            await asyncio.to_thread(chunks.close)
+
+    return StreamingResponse(stream(), media_type="application/zip",
                              headers={"Content-Disposition": disposition(f"studio-{day}.zip"),
                                       "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 

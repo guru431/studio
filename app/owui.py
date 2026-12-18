@@ -777,8 +777,11 @@ async def file_content(aid: int, fid: str, request: Request):
             headers["Content-Disposition"] = "attachment"
         async def chunks():
             async for chunk in response.aiter_bytes():
-                if not lock_policy.stream_live(request.state.digest, acc.user_id, {"owui"}) or load(acc.user_id, aid) != acc:
-                    return
+                current = state.DB.execute("SELECT base_url,cert_pem,state FROM owui_accounts WHERE id=? AND user_id=?",
+                                           (aid, acc.user_id)).fetchone()
+                if (not lock_policy.stream_live(request.state.digest, acc.user_id, {"owui"})
+                        or current is None or tuple(current) != (acc.base_url, acc.cert_pem, acc.state)):
+                    raise ConnectionError("Open WebUI file transfer interrupted")
                 yield chunk
         return _Relay(stack.pop_all(), chunks(), media_type=mime, headers=headers)
 

@@ -795,6 +795,7 @@ async def read(body: ReadIn, request: Request):
     operations.check(uid)
     text = _text_of(await asyncio.to_thread(exports.md_plain, body.text), LONG_MAX)
     auth.recheck(request)
+    operations.check(uid)
     restriction = read_restriction(uid, body.origin)
     conn, model = _default_source(uid, "read_mcp", "озвучка — инструментом MCP раздела «Аудио»",
                                   restriction=restriction)

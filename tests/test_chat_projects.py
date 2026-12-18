@@ -406,6 +406,30 @@ def test_project_grant_roles_protect_private_data_and_revoke_access(studio):
     assert studio.c.get(f"/api/chats/{own_chat}").json()["chat"]["project_id"] == f"inbox-{member}"
 
 
+def test_demoted_author_can_explicitly_end_a_pause_and_reclaim_their_chat(studio):
+    add_gateway(studio)
+    member = make_user(studio, "author")
+    pid = project(studio, "Shared")
+    members = f"{BASE}/{pid}/members"
+    assert studio.c.post(members, json={"login": "author", "role": "editor"}).status_code == 201
+    signin(studio, "author")
+    add_gateway(studio)
+    cid = new_chat(studio, project_id=pid)
+    studio.gw.chat_script = [{"tool_calls": [call("ask_user", question="Choose", options=["A", "B"])]}]
+    pending = pending_of(sse(turn(studio, cid, "Question")))
+    signin(studio, "owner")
+    assert studio.c.patch(f"{members}/{member}", json={"role": "viewer"}).status_code == 204
+    signin(studio, "author")
+    item = next(i for i in studio.c.get("/api/chats").json()["items"] if i["id"] == cid)
+    assert item["readonly"] and item["can_reclaim"]
+    url = f"/api/chats/{cid}"
+    assert studio.c.patch(url, json={"project_id": None}).json()["detail"]["can_cancel_pending"]
+    moved = studio.c.patch(url + "?cancel_pending=true", json={"project_id": None})
+    assert moved.json()["project_id"] == f"inbox-{member}"
+    assert state.DB.execute("SELECT outcome FROM chat_pending WHERE id=?", (pending["id"],)).fetchone()[0] == "superseded"
+    assert len(studio.gw.chat_requests) == 1
+
+
 def test_shared_project_hides_protected_chat_and_its_file_aliases(studio):
     add_gateway(studio)
     make_user(studio, "project-viewer")
@@ -579,6 +603,28 @@ def test_project_content_index_follows_grants_and_deletes_excerpts(studio):
     assert c.post(files + "/delete-selection", json={"ids": [file_id]}).status_code == 204
     assert state.DB.execute("SELECT count(*) FROM project_file_fts").fetchone()[0] == 0
     assert c.post(files + "/search", json=query).json()["items"] == []
+
+
+def test_project_index_retries_when_document_slots_are_full(studio, monkeypatch):
+    import chat_project_files
+    import documents
+    add_gateway(studio)
+    files = f"{BASE}/{project(studio, 'Retry')}/files"
+    assert studio.c.post(files + "/upload", headers={"x-studio-name": "memo.txt"}, content=b"sample").status_code == 201
+    calls = []
+    def extract(name, data):
+        calls.append(name)
+        if len(calls) == 1:
+            raise documents.DocumentError("busy", 429)
+        return "sample"
+    monkeypatch.setattr(documents, "extract", extract)
+    assert studio.c.put(files + "/index", json={"enabled": True}).status_code == 200
+    async def finish(_client):
+        await chat_project_files.INDEXER
+    on_http(studio, finish)
+    assert calls == ["memo.txt", "memo.txt"]
+    assert not state.DB.execute("SELECT 1 FROM project_index_failures").fetchone()
+    assert studio.c.post(files + "/search", json={"query": "sample"}).json()["items"][0]["label"] == "memo.txt"
 
 
 def test_project_dates_preserve_source_mtime_and_track_folder_changes(studio):

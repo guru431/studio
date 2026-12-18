@@ -30,9 +30,6 @@ import { readSSE } from './sse.js';
 import { el } from './ui.js';
 
 const PLACE = 'studio-owui-place';
-const forgetPlace = () => { try { localStorage.removeItem(PLACE); } catch { /* Хранилище недоступно. */ } };
-document.addEventListener('studio-signed-out', forgetPlace);
-document.addEventListener('submit', event => { if (event.target.matches('form[action="/logout"]')) forgetPlace(); });
 const RETRY_MS = [1000, 2000, 5000, 10000, 30000];
 
 let ui = null;

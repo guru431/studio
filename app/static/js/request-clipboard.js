@@ -5,11 +5,14 @@ import { tr } from './i18n.js';
 import { copyMessageButton, el } from './ui.js';
 
 let copied = null;
-document.addEventListener('studio-locked', () => { copied = null; });
+function forgetCopied(event) {
+  const sections = event.detail?.sections || ['*'];
+  if (copied && (sections.includes('*') || sections.includes(copied.section))) copied = null;
+}
+document.addEventListener('studio-locked', forgetCopied);
+document.addEventListener('studio-sections-locked', forgetCopied);
+document.addEventListener('studio-signed-out', forgetCopied);
 document.addEventListener('studio-code-clear', () => { if (copied?.section === 'code') copied = null; });
-document.addEventListener('studio-sections-locked', ({ detail }) => {
-  if (copied && detail.sections.includes(copied.section)) copied = null;
-});
 
 export function requestCopyButton(section, text, files, payload, png = null) {
   if (!files?.length) return text ? copyMessageButton(text, null, { iconOnly: true }) : null;

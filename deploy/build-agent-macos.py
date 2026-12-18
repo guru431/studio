@@ -312,7 +312,7 @@ exec "$PAYLOAD/runtime/$ARCH/bin/python3" -I -B "$PAYLOAD/source/studio-agent/in
     acceptance.mkdir()
     probe_env = dict(env, HOME=str(acceptance), STUDIO_AGENT_HOME=str(acceptance / "settings"),
                      PIP_NO_INDEX="1")
-    run([native, source / "install_macos.py", "--no-start", "--no-autostart",
+    run([native, "-I", "-B", source / "install_macos.py", "--no-start", "--no-autostart",
          "--runtime-source", runtimes / platform.machine(),
          "--wheelhouse", scripts / "wheels" / platform.machine()], env=probe_env,
         stdout=subprocess.DEVNULL)

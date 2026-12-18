@@ -116,6 +116,7 @@ import { messageNav } from './message-nav.js';
 import { QUEUE_MAX, chatQueue } from './chat-queue.js';
 import { fileDrop } from './chat-drop.js';
 import { requestCopyButton, requestPaste } from './request-clipboard.js';
+import { onSectionClear } from './section-clear.js';
 import { distanceFromEnd, keep } from './feed.js';
 import { kick, openPanel as openJobs } from './jobs.js';
 import { renderMarkdown, renderMarkdownInto } from './markdown.js';
@@ -1131,10 +1132,33 @@ function build(view, ctx) {
 
   async function readProjectDialog(item, title) {
     const body = el('div', { class: 'shared-project-dialog' }, tr("Загружаю диалог…"));
-    const dialog = openDialog(root, { signal, id: 'chat-project-dialog-reader', title, cancelText: tr("Закрыть"), body: [body] });
+    const error = el('p', { class: 'error', role: 'alert' });
+    const reclaim = button(tr("Забрать в «Без проекта»"), { class: 'btn btn-accent', disabled: true }, async () => {
+      reclaim.disabled = true;
+      error.textContent = '';
+      const move = (suffix = '') => api('PATCH', `/api/chats/${item.id}${suffix}`, { project_id: null });
+      try {
+        try { await move(); }
+        catch (err) {
+          if (!err.detail?.can_cancel_pending) throw err;
+          if (!dialog.open || !window.confirm(tr("Снять паузу без выполнения действия и забрать диалог в «Без проекта»?"))) return;
+          await move('?cancel_pending=true');
+        }
+        if (!alive) return;
+        loadList();
+        if (!dialog.open) return;
+        dialog.close();
+        panel(false);
+        ctx.navigate(`chat/${item.id}`);
+      } catch (err) { error.textContent = words(err); }
+      finally { reclaim.disabled = false; }
+    });
+    const dialog = openDialog(root, { signal, id: 'chat-project-dialog-reader', title, cancelText: tr("Закрыть"),
+      body: [body, error], actions: item.can_reclaim ? [reclaim] : [] });
     try {
       const { messages } = await api('GET', `${PROJECTS_API}/${item.project_id}/chats/${item.id}`);
       if (!dialog.open || !alive) return;
+      reclaim.disabled = false;
       body.replaceChildren(...messages.map((message) => el('article', { class: 'block' },
         el('h3', {}, message.role === 'user' ? tr("Пользователь") : tr("Ассистент")),
         message.skill ? el('strong', {}, message.skill) : null,
@@ -3525,7 +3549,12 @@ function build(view, ctx) {
     panel(false);
   };
   document.addEventListener('keydown', onKey);
-  document.addEventListener('studio-locked', clearProjectFiles);
+  const stopClearing = onSectionClear('chat', () => {
+    clearProjectFiles();
+    closeEdit();
+    atts = [];
+    paintAtts();
+  });
   document.addEventListener('studio-me', paintWeb);     // профиль перечитан: ключ Exa могли задать или убрать
   /* вкладка снова на виду или в фокусе, связь вернулась: диалог могли продолжить на другом устройстве — перечитать;
      ход, который отправляет или читает сама вкладка, перечитывание не трогает */
@@ -3628,7 +3657,6 @@ function build(view, ctx) {
     open,
     refresh,
     hasDraft: () => editing || atts.length,
-    clearFiles() { closeEdit(); atts = []; paintAtts(); },
     hold() {
       const importing = projectFiles?.importRoute?.();
       if (!importing || location.hash === importing.hash) return false;
@@ -3664,7 +3692,7 @@ function build(view, ctx) {
       stashComposer();
       for (const url of attachmentPreviews.values()) URL.revokeObjectURL(url);
       attachmentPreviews.clear();
-      document.removeEventListener('studio-locked', clearProjectFiles);
+      stopClearing();
       if (talking) talking();
       queue.unmount();
       nav.unmount();
@@ -3706,8 +3734,6 @@ function build(view, ctx) {
 
 export function mount(view, ctx) {
   screen = build(view, ctx);
-  document.addEventListener('studio-locked', screen.clearFiles);
-  document.addEventListener('studio-sections-locked', clearLockedFiles);
   const restore = !ctx.id && !ctx.query?.size && lastChat !== null;
   if (restore) history.replaceState(history.state, '', `#/chat/${encodeURIComponent(lastChat)}`);
   const opening = screen.open(restore ? lastChat : ctx.id, restore, ctx.query);
@@ -3726,11 +3752,5 @@ export function hold() {
 
 export function unmount() {
   if (screen) screen.destroy();
-  if (screen) document.removeEventListener('studio-locked', screen.clearFiles);
-  document.removeEventListener('studio-sections-locked', clearLockedFiles);
   screen = null;
-}
-
-function clearLockedFiles({ detail }) {
-  if (detail.sections.includes('chat')) screen?.clearFiles();
 }

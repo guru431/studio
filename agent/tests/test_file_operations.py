@@ -306,6 +306,28 @@ async def test_result_chunks_are_ordered_exclusive_and_bound_to_the_project(agen
     assert (root / "demo/movie.mp4").read_bytes() == b"abcd"
 
 
+async def test_upload_to_separate_volume_keeps_staging_private_and_renames_without_links(agent, root, monkeypatch):
+    import errno
+    project = root / "demo"
+    await opened(agent)
+    rename = host.rename
+    def same_volume(source, target):
+        if target.parent == project.parent:
+            raise OSError(errno.EXDEV, "separate mount")
+        rename(source, target)
+    monkeypatch.setattr(host, "rename", same_volume)
+    monkeypatch.setattr(files.os, "link", lambda *args: pytest.fail("no hard links"))
+    frame = req("file_upload", project=projects.pid("demo"), path="movie.mp4", data=_b64(b"ab"),
+                transfer="a" * 32, offset=0, total=4, replace=False)
+    assert (await agent.handle(frame))[0]["data"] == {"complete": False}
+    [(incoming, _)] = agent._incoming.values()
+    assert incoming.folder.parent == project and not files.list_dir(project, "")["items"]
+    with pytest.raises(Refused):
+        files.read_raw(project, incoming.folder.name + "/content")
+    assert (await agent.handle(frame | {"offset": 2, "data": _b64(b"cd")}))[0]["data"] == {"complete": True}
+    assert not incoming.folder.exists() and (project / "movie.mp4").read_bytes() == b"abcd"
+
+
 @pytest.mark.parametrize("interrupt", ["close", "restart"])
 async def test_interrupted_upload_drops_sibling_staging_and_keeps_project_unmodified(agent, root, interrupt):
     project = root / "demo"

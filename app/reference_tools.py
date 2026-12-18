@@ -189,7 +189,10 @@ async def mts(action, q):
     token = q.token.get_secret_value().strip() if q.token else ""
     if not token or not re.fullmatch(r"[!-~]+", token):
         error("Нужен токен МТС Бизнес API")
-    result = await fetch(MTS + route, params, body=body, auth="Bearer " + token)
+    try:
+        result = await fetch(MTS + route, params, body=body, auth="Bearer " + token)
+    except upstream.UpstreamRefused:
+        error("Адрес МТС отклонён сетевой политикой Studio", 403)
     if action == "statement" and q.excel:
         return file_tools.download("statement.xlsx", await asyncio.to_thread(statement, result))
     return {"result": result}

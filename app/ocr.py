@@ -1059,9 +1059,14 @@ def resume_queued() -> None:
     """Старт службы (после recover и state.HTTP): ждущие документы — снова в очередь своего пользователя с
     подключением документа (его нет — ошибка словами), раннер — с поколением истории старта
     (`operations.snapshot`): очистка истории после него их сохранение запрещает."""
-    rows = state.DB.execute("SELECT id, user_id, connection_id, mcp_source FROM scans WHERE state = 'queued' AND deleted IS NULL"
-                            " AND user_id IN (SELECT id FROM users WHERE disabled=0) ORDER BY created, rowid").fetchall()
+    rows = state.DB.execute("SELECT s.id, s.user_id, s.connection_id, s.mcp_source, s.deleted, u.disabled"
+                            " FROM scans s JOIN users u ON u.id=s.user_id WHERE s.state='queued'"
+                            " ORDER BY s.created, s.rowid").fetchall()
     for row in rows:
+        if row["disabled"] or row["deleted"] is not None:
+            # У такой строки не будет раннера. Не оставляем её держать слот в _scanning().
+            _finish(row["id"], "cancelled", CANCELLED)
+            continue
         try:
             # документ принят до смены правил доступа — доделывается и без доступа к общему подключению
             conn, source = _saved_source(row["user_id"], row, gate=False)

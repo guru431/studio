@@ -67,7 +67,7 @@ class FileRequests:
         elif len(self._incoming) >= 3:
             raise Refused("busy")
         else:
-            acquire = asyncio.create_task(asyncio.to_thread(files.Incoming, project))
+            acquire = asyncio.create_task(asyncio.to_thread(files.Incoming, project, frame["path"]))
             try:
                 incoming = await asyncio.shield(acquire)
             except asyncio.CancelledError:
@@ -92,7 +92,11 @@ class FileRequests:
             if self._link != generation or not self.open.alive(frame["session"], frame.get("idle_sec", limits.OPEN_IDLE_SEC)):
                 raise Refused("closed")
             if done:
-                incoming.publish(project, frame["path"])
+                publishing = asyncio.create_task(asyncio.to_thread(incoming.publish, project, frame["path"]))
+                try:
+                    await asyncio.shield(publishing)
+                finally:
+                    await asyncio.gather(publishing, return_exceptions=True)
             else:
                 self._incoming[key] = (incoming, asyncio.get_running_loop().call_later(180, expire))
                 keep = True
