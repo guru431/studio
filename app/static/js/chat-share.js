@@ -93,7 +93,7 @@ export function shareMenu(host, { id, content = null, request = api, failed = ()
   document.addEventListener('pointerdown', pointer, true);
   document.addEventListener('visibilitychange', clear);
   document.addEventListener('studio-code-clear', clear);
-  const popup = popupMenu(trigger, menu, { align: 'end', blocked: () => !context || busy || !!context.blocked });
+  const popup = popupMenu(trigger, menu, { align: 'end', followViewport: true, blocked: () => !context || busy || !!context.blocked });
   return { button: trigger, set(value) {
     if (context?.share === value?.share && context?.export === value?.export && context?.title === value?.title
       && context?.archive === value?.archive && context?.blocked === value?.blocked) return;

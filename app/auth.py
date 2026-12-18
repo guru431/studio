@@ -110,7 +110,6 @@ _PAGES = {name: (STATIC / name).read_text(encoding='utf-8')
           for name in ('index.html', 'login.html', 'offline.html', 'share.html', 'account.html', 'file.html')}
 
 #: ("pair", логин, адрес), ("ip", адрес) и ("pw", uid, digest сессии) → моменты неудач за последние LOCK_SEC.
-FAILS: dict[tuple, list[float]] = {}
 router = APIRouter()
 
 
@@ -127,7 +126,8 @@ class User:
 
 def client_ip(request: Request) -> str:
     """Последний элемент X-Forwarded-For — его дописал Apache; начало мог прислать сам клиент."""
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[-1].strip()
+    values = request.headers.getlist("x-forwarded-for")
+    forwarded = values[-1].rsplit(",", 1)[-1].strip() if values else ""
     return forwarded or (request.client.host if request.client else "?")
 
 
@@ -135,6 +135,10 @@ def client_ip(request: Request) -> str:
 
 def _set_cookie(response: Response, value: str) -> None:
     response.set_cookie(COOKIE, value, max_age=SESSION_SEC, path="/", secure=True, httponly=True, samesite="lax")
+
+
+def clear_file_cookie(response):
+    response.delete_cookie("studio_file", path="/f/file", secure=True, httponly=True, samesite="strict")
 
 
 #: User-Agent телефона и планшета — только для грубого вида устройства в списке сессий; сама строка не хранится
@@ -234,6 +238,7 @@ def require_admin(request: Request) -> User:
     user = getattr(request.state, "user", None)
     if user is None or not user.is_admin:
         raise HTTPException(403, {"code": "admin", "message": "только для администратора"})
+    request.state.admin_required = True
     return user
 
 
@@ -266,11 +271,13 @@ async def guard(request: Request, call_next):
         request.state.user, request.state.csrf = user, csrf
         request.state.locked, request.state.digest = screen, digest
         restriction = lock_policy.RESTRICTED.set(frozenset(lock_policy.hidden(digest)))
+        viewer = lock_policy.RESTRICTED_UID.set(user.id)
         try:
             with operations.bind(user.id):
                 response = await call_next(request)
         finally:
             lock_policy.RESTRICTED.reset(restriction)
+            lock_policy.RESTRICTED_UID.reset(viewer)
     if renewed:                      # срок в браузере догоняет продлённый на сервере
         _set_cookie(response, request.cookies[COOKIE])
     # ответы API (токен прямого подключения, csrf в /api/me, чаты) — не в дисковый кеш браузера;
@@ -301,6 +308,8 @@ def recheck(request: HTTPConnection) -> None:
         raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"},
                             headers={"Cache-Control": "no-store"})
     request.state.user, request.state.locked = user, screen
+    if getattr(request.state, "admin_required", False):
+        require_admin(request)
     lock_policy.RESTRICTED.set(frozenset(lock_policy.hidden(digest)) if screen else frozenset())
 
 
@@ -323,14 +332,17 @@ def locked(login: str, ip: str) -> bool:
 
 
 def locked_key(key: tuple) -> bool:
-    """LOCK_FAILS неудач по ключу за LOCK_SEC. Заодно забывает неудачи старше LOCK_SEC: иначе
-    каждый, кто хоть раз ошибся, оставался бы в FAILS навсегда."""
-    now = clock.NOW()
-    for k in list(FAILS):
-        FAILS[k] = [t for t in FAILS[k] if now - t < LOCK_SEC]
-        if not FAILS[k]:
-            del FAILS[k]
-    return len(FAILS.get(key, [])) >= LOCK_FAILS
+    state.DB.execute("DELETE FROM auth_attempts WHERE created<=?", (clock.NOW() - LOCK_SEC,))
+    return state.DB.execute("SELECT count(*) FROM auth_attempts WHERE bucket=?", (_bucket(key),)).fetchone()[0] >= LOCK_FAILS
+
+
+def _bucket(key):
+    return security.digest(json.dumps(key, separators=(",", ":")))
+
+
+def _reserve(key):
+    return state.DB.execute("INSERT INTO auth_attempts(bucket,actor,created) VALUES(?,?,?)",
+                            (_bucket(key), _bucket(key[:2]), clock.NOW())).lastrowid
 
 
 def validate_new_password(password: str) -> None:
@@ -348,7 +360,7 @@ def still_valid(uid: int, pw_hash: str) -> bool:
 
 
 def _password_fails(uid: int) -> int:
-    return sum(len(times) for key, times in FAILS.items() if key[0] == "pw" and key[1] == uid)
+    return state.DB.execute("SELECT count(*) FROM auth_attempts WHERE actor=?", (_bucket(("pw", uid)),)).fetchone()[0]
 
 
 async def confirm_password(uid: int, password: str, what: str, message: str = "пароль неверен", *,
@@ -365,24 +377,23 @@ async def confirm_password(uid: int, password: str, what: str, message: str = "�
     if locked_key(key) or _password_fails(uid) >= PASSWORD_ACCOUNT_FAILS:
         log.warning("пользователь %d: %s — пауза", uid, what)
         raise HTTPException(429, {"code": "locked", "message": "слишком много попыток — подождите 15 минут"})
-    attempt = clock.NOW()
-    FAILS.setdefault(key, []).append(attempt)       # до хеша: параллельная пачка не пройдёт разом
+    attempt = _reserve(key)
     row = state.DB.execute("SELECT pw_hash, ldap_guid FROM users WHERE id = ? AND disabled=0", (uid,)).fetchone()
     # учётку удалили после проверки сессии — отказ, как неверному паролю (still_valid её не найдёт)
     stored = row["pw_hash"] if row else security.DUMMY_HASH
     try:
         ok = await _verify_password(row, password)
     except ldap_auth.Unavailable:
-        _forget(key, attempt)
+        _forget(attempt)
         raise HTTPException(503, {"code": "ldap_unavailable", "message": "Каталог LDAP временно недоступен"}) from None
     if not ok or not still_valid(uid, stored):
         log.warning("пользователь %d: %s — неверный пароль", uid, what)
         raise HTTPException(403, {"code": "password", "message": message})
     if state.DB.execute("SELECT 1 FROM sessions WHERE digest = ? AND user_id = ? AND expires > ?",
                         (digest, uid, clock.NOW())).fetchone() is None:
-        _forget(key, attempt)
+        _forget(attempt)
         raise HTTPException(401, {"code": "login", "message": "нужен вход"})
-    FAILS.pop(key, None)
+    state.DB.execute("DELETE FROM auth_attempts WHERE bucket=?", (_bucket(key),))
     return stored
 
 
@@ -393,15 +404,11 @@ async def _verify_password(row, password: str) -> bool:
 
 
 def _login_fails(login: str) -> int:
-    return sum(len(times) for key, times in FAILS.items() if key[0] == "pair" and key[1] == login)
+    return state.DB.execute("SELECT count(*) FROM auth_attempts WHERE actor=?", (_bucket(("pair", login)),)).fetchone()[0]
 
 
-def _forget(key: tuple, attempt: float) -> None:
-    times = FAILS.get(key)
-    if times and attempt in times:
-        times.remove(attempt)
-        if not times:
-            del FAILS[key]
+def _forget(attempt):
+    state.DB.execute("DELETE FROM auth_attempts WHERE id=?", (attempt,))
 
 
 # ---- страницы --------------------------------------------------------------
@@ -555,6 +562,7 @@ def finish_login(uid: int, request: Request, next_: str = "", *, as_json: bool =
     response = (JSONResponse({"next": target}, headers={"Cache-Control": "no-store"}) if as_json
                 else RedirectResponse(target, status_code=303, headers={"Cache-Control": "no-store"}))
     _set_cookie(response, value)
+    clear_file_cookie(response)
     if notice:                       # письмо — после ответа: вход его не ждёт
         response.background = BackgroundTask(email_accounts.login_notice, uid, clock.NOW(), device, browser, system, ip)
     return response
@@ -568,21 +576,25 @@ async def check_password(name: str, password: str, ip: str, source: str = "login
     (`login_fail`, подробность — `source`: login | bridge)."""
     # неудача записывается ДО проверки пароля и снимается при успехе: пачка параллельных попыток
     # не проходит проверку паузы разом, пока считается хеш
-    attempt = clock.NOW()
-    for key in _keys(name, ip):
-        FAILS.setdefault(key, []).append(attempt)
+    attempts = {key: _reserve(key) for key in _keys(name, ip)}
     row = None
     if re.fullmatch(LOGIN_RE, name):
         row = state.DB.execute("SELECT id, pw_hash, ldap_guid FROM users WHERE login = ? AND disabled = 0", (name,)).fetchone()
     try:
         ok = await _verify_password(row, password)
     except ldap_auth.Unavailable:
-        for key in _keys(name, ip):
-            _forget(key, attempt)
+        for attempt in attempts.values():
+            _forget(attempt)
         raise HTTPException(503, {"code": "ldap_unavailable", "message": "Каталог LDAP временно недоступен"}) from None
+    if ok and row and not row["ldap_guid"] and security.needs_rehash(row["pw_hash"]):
+        updated = await asyncio.to_thread(security.hash_password, password)
+        if state.DB.execute("UPDATE users SET pw_hash=? WHERE id=? AND pw_hash=? AND disabled=0",
+                            (updated, row["id"], row["pw_hash"])).rowcount:
+            row = {**row, "pw_hash": updated}
     if ok and row and still_valid(row["id"], row["pw_hash"]):
-        FAILS.pop(("pair", name, ip), None)
-        _forget(("ip", ip), attempt)  # только эту попытку: свой вход не обнуляет счёт адреса
+        state.DB.execute("DELETE FROM auth_attempts WHERE bucket=?", (_bucket(("pair", name, ip)),))
+        if ("ip", ip) in attempts:
+            _forget(attempts[("ip", ip)])  # только эта попытка, остальные ошибки адреса сохраняются
         return row["id"]
     if row is not None and not ok:    # верный пароль, сменённый за время scrypt (`still_valid`), — не неудача
         security_log.record(row["id"], "login_fail", detail=source, ip=ip)
@@ -604,5 +616,6 @@ async def logout(request: Request):
             security_log.record(user_id, "logout", digest=digest, ip=client_ip(request))
     response = RedirectResponse("/login", status_code=303)
     response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+    clear_file_cookie(response)
     response.headers["Clear-Site-Data"] = CLEAR_CACHE
     return response

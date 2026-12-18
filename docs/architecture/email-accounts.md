@@ -155,7 +155,7 @@ GET `/api/admin/smtp/status` сообщает, настроена ли отпр�
 
 ## Миграция и защита
 
-Шаг 40 (`db.EMAIL_40`) добавляет поля `users.email`, `users.email_codes`, таблицы `invitations`,
+Шаг 40 (`db_migrations.EMAIL_40`) добавляет поля `users.email`, `users.email_codes`, таблицы `invitations`,
 `email_tokens`, `email_limits`. Существующие учётки получают NULL email и выключенные коды. После входа
 они должны подтвердить почту на `/account/email`; `/` перенаправляет туда, API отвечает 428
 `email_required`, кроме получения профиля и действий подтверждения. История, пароли и работающие

@@ -18,6 +18,7 @@
 модулей (`detail` идущих — те же слова, что у раздела). Ни одного запроса к шлюзу. Журнал — ничего:
 названия записей, имена файлов и тексты не пишутся.
 """
+import asyncio
 from math import isfinite
 
 from fastapi import APIRouter, Request
@@ -316,6 +317,29 @@ def _chat(uid: int) -> list:
     return out
 
 
+def _workbench_items(uid, after):
+    for folder, job, info in _workbench_jobs(uid):
+        finished_at = info.get("finished")
+        if info.get("state") in TERMINAL:
+            if finished_at is None:
+                try:
+                    finished_at = (folder / "status.json").stat().st_mtime
+                except FileNotFoundError:
+                    continue
+            if finished_at < after:
+                continue
+        kind = job["kind"].removeprefix("doctor-")
+        item = {"section": "media", "id": folder.name, "state": STATES.get(info["state"], "running"),
+                "title": "Медиа", "detail": "Загрузка" if kind == "download" else "Обработка",
+                "started": job["created"], "finished": finished_at, "href": f"media/{kind}?id={folder.name}",
+                "progress": info.get("progress")}
+        if finished_at:
+            item["expires"] = finished_at + media_spool.TTL
+        else:
+            item["cancel"] = f"/api/media-workbench/jobs/{folder.name}"
+        yield item
+
+
 @router.get("")
 async def list_jobs(request: Request, since: "float | None" = None, visible: "bool | None" = None,
                     seen: "float | None" = None):
@@ -333,26 +357,8 @@ async def list_jobs(request: Request, since: "float | None" = None, visible: "bo
              + _transcribe(uid, after) + _ocr(uid, after, hidden)
              + _translate(uid, after) + _speech(uid, after) + ([] if "chat" in hidden else _chat_done(uid, after)))
     if "media" not in hidden:
-        for folder, job, info in _workbench_jobs(uid):
-            finished_at = info.get("finished")
-            if info.get("state") in TERMINAL:
-                if finished_at is None:
-                    try:
-                        finished_at = (folder / "status.json").stat().st_mtime
-                    except FileNotFoundError:
-                        continue
-                if finished_at < after:
-                    continue
-            kind = job["kind"].removeprefix("doctor-")
-            item = {"section": "media", "id": folder.name, "state": STATES.get(info["state"], "running"),
-                    "title": "Медиа", "detail": "Загрузка" if kind == "download" else "Обработка",
-                    "started": job["created"], "finished": finished_at, "href": f"media/{kind}?id={folder.name}",
-                    "progress": info.get("progress")}
-            if finished_at:
-                item["expires"] = finished_at + media_spool.TTL
-            else:
-                item["cancel"] = f"/api/media-workbench/jobs/{folder.name}"
-            items.append(item)
+        items.extend(await asyncio.to_thread(lambda: list(_workbench_items(uid, after))))
+        hidden = lock_policy.hidden(request.state.digest)
     items = [i for i in items if i["section"] not in hidden]
     running = sorted([i for i in items if i["finished"] is None] + ([] if "chat" in hidden else _chat(uid)), key=lambda i: i["started"], reverse=True)
     finished = sorted((i for i in items if i["finished"] is not None), key=lambda i: i["finished"], reverse=True)

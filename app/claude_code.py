@@ -100,6 +100,7 @@ FILE_MAX = 2 * 1024 * 1024
 FILE_BODY_MAX = 3 * 1024 * 1024
 FILE_PREVIEW_MAX = 50 * 1024 * 1024
 FILE_PREVIEW_CHUNK = 4 * 1024 * 1024
+PREVIEW_SLOTS = asyncio.Semaphore(2)
 RAW_MAX = 10 * 1024 * 1024
 PATH_MAX = 1024
 HISTORY_PAGE = 30
@@ -473,11 +474,17 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
             args["actor"] = request.state.user.id
         if args.get("engine") == "studio":
             studio_cli.require(request.state.user.id)
+            studio_cli.require(agent["user_id"])
             if op in ("state", "turn"):
                 studio_cli.configure(request.state.user.id, aid, op, args)
         catalog_read = op in ("chats", "activity", "chat_search", "chat_search_all")
         if catalog_read and link.hello.get("studio") and studio_cli.allowed(request.state.user.id):
             args["include_studio"] = True
+        metadata_read = op in ("state", "subagents")
+        if metadata_read and link.metadata_reads >= 4:
+            raise _refuse(429, "busy", "Дождитесь завершения чтения настроек")
+        if metadata_read:
+            link.metadata_reads += 1
         try:
             data = await bridge.call(aid, op, bridge.tag(request.state.digest),
                                      **({"timeout": reply_timeout} if reply_timeout is not None else {}), **args)
@@ -485,6 +492,9 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
             if "studio_turn" in args:
                 studio_cli.finish(aid, args["studio_turn"])
             raise
+        finally:
+            if metadata_read:
+                link.metadata_reads -= 1
         # The computer may finish its work after logout, expiry, disable or a screen lock.
         # Keeping that result on the computer does not authorize delivery to this request.
         try:
@@ -531,9 +541,11 @@ def chat_engine(request: Request, aid: int, chat: str | None = None) -> str:
     if selected is not None and selected not in ACCESS:
         raise _refuse(422, "engine", "неверный помощник")
     agent = own_agent(request, aid)
-    row = state.DB.execute("SELECT engine FROM code_chats WHERE user_id = ? AND agent_id = ? AND session_id = ?",
+    row = state.DB.execute("SELECT engine, project FROM code_chats WHERE user_id = ? AND agent_id = ? AND session_id = ?",
                            (agent["user_id"], aid, chat)).fetchone() if chat is not None else None
     if row is not None:
+        if request.path_params.get("pid") not in (None, row["project"]):
+            raise _refuse(404, "not_found", "чат не найден")
         if selected is not None and selected != row["engine"]:
             raise _refuse(409, "engine", "чат принадлежит другому помощнику")
         selected = row["engine"]
@@ -1247,10 +1259,11 @@ async def set_chat_state(aid: int, pid: str, chat: str, body: ChatState, request
         await ask(request, aid, "history", project=pid, chat=chat, before=None, limit=1)
         operations.check(uid)
         now = clock.NOW()
-        state.DB.execute("INSERT INTO code_chats(user_id, agent_id, project, session_id, state, created, updated, engine)"
-                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(agent_id, session_id)"
-                         " DO UPDATE SET state = excluded.state, updated = excluded.updated",
-                         (uid, aid, pid, chat, body.state, now, now, engine))
+        if not state.DB.execute("INSERT INTO code_chats(user_id, agent_id, project, session_id, state, created, updated, engine)"
+                                " VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(agent_id, session_id)"
+                                " DO UPDATE SET state=excluded.state, updated=excluded.updated WHERE project=excluded.project",
+                                (uid, aid, pid, chat, body.state, now, now, engine)).rowcount:
+            raise _refuse(404, "not_found", "чат не найден")
     return {"state": body.state}
 
 
@@ -1359,13 +1372,13 @@ async def chat_state(aid: int, pid: str, chat: str, body: ChatSettings, request:
     check_chat(chat)
     if body.additional_directories:                 # в `ask` наблюдателю — 403; раньше возможностей моста
         project_access.editable(request, aid, pid)
+    if body.access == "danger-full-access":
+        project_access.owner(request, aid)
     engine = chat_engine(request, aid, chat)
     if body.access is not None and body.access not in ACCESS[engine]:
         raise _refuse(422, "access", "такого режима доступа нет у помощника")
     if engine in bridge.ENGINE_FEATURES and body.access not in (None, "default"):
         require_engine_feature(aid, engine, "rights")
-        if body.access == "danger-full-access":
-            project_access.owner(request, aid)
     link = bridge.LINKS.get(aid)
     if link is not None and not link.hello.get("chat_state"):
         raise _refuse(409, "unsupported", "обновите мост для чтения настроек и контекста")
@@ -1485,12 +1498,12 @@ class _Watch(StreamingResponse):
     застать ответ в `send` или ещё до первого куска (тела генератора не было вовсе) — как `chat._EventStream`."""
 
     def __init__(self, aid: int, chat: str, q: bridge.Watch, digest: str, first: tuple[str, dict] | None = None,
-                 live: bool = False, pid: str | None = None):
+                 live: bool = False, pid: str | None = None, studio=False):
         owner = state.DB.execute("SELECT a.user_id = s.user_id FROM agents a JOIN sessions s ON s.digest = ?"
                                  " WHERE a.id = ?", (digest, aid)).fetchone()
         access = (aid, pid) if pid and (owner is None or not owner[0]) else None
-        studio = state.DB.execute("SELECT 1 FROM code_chats WHERE agent_id=? AND session_id=? AND engine='studio'",
-                                  (aid, chat)).fetchone() is not None
+        studio = studio or state.DB.execute("SELECT 1 FROM code_chats WHERE agent_id=? AND project=? AND session_id=? AND engine='studio'",
+                                            (aid, pid, chat)).fetchone() is not None
         super().__init__(_events(q, first, live, digest, access, studio=studio),
                          media_type="text/event-stream", headers=SSE_HEADERS)
         self.aid, self.chat, self.q = aid, chat, q
@@ -1537,7 +1550,7 @@ async def _watched(request: Request, aid: int, chat: str, op: str, *, quiet: boo
                    **args) -> tuple[bridge.Watch, dict]:
     """Очередь наблюдателя (с признаком сессии запроса) — до просьбы: события хода идут сразу за ответом моста
     и не должны пройти мимо. Отказ — очередь прочь."""
-    q = bridge.watch(aid, chat, bridge.tag(request.state.digest), request.state.user.id, _window(request))
+    q = bridge.watch(aid, chat, bridge.tag(request.state.digest), request.state.user.id, _window(request), args["project"])
     try:
         return q, await ask(request, aid, op, quiet=quiet, chat=chat, **args)
     except BaseException:
@@ -1633,12 +1646,12 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
                      (aid, pid, chat))
     # Push хода — начавшему его участнику; не принят — прежний адресат идущего хода.
     member = request.state.user.id if agent["user_id"] != request.state.user.id else None
-    initiator_back = bridge.initiated(aid, chat, member)
+    initiator_back = bridge.initiated(aid, chat, member, pid)
     # до просьбы, как `initiated`: зеркало после хода — той же сессией; ход участника зеркала не трогает;
     # не принят — запись идущего хода остаётся какой была
     owner_back, owner_accepted = bridge.owner_turn(aid, chat, pid, request if member is None else None)
     # до просьбы, как `_watched`; окно, начавшее ход, читает этот поток — оно смотрит чат (`bridge.windows`)
-    q = bridge.watch(aid, chat, bridge.tag(request.state.digest), request.state.user.id, _window(request))
+    q = bridge.watch(aid, chat, bridge.tag(request.state.digest), request.state.user.id, _window(request), pid)
     try:
         data = await _first(key, op, ask(request, aid, "turn", chat=chat, project=pid, text=body.text,
                                          model=body.model, effort=body.effort,
@@ -1657,8 +1670,13 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
     log.info("пользователь %d: компьютер %d — ход", request.state.user.id, aid)
     turn_id = data.get("turn")
     owner_accepted(turn_id)
+    if engine == "studio":
+        now = clock.NOW()
+        state.DB.execute("INSERT INTO code_chats(user_id,agent_id,project,session_id,state,created,updated,engine)"
+                         " VALUES(?,?,?,?,'open',?,?,'studio') ON CONFLICT(agent_id,session_id) DO NOTHING",
+                         (agent["user_id"], aid, pid, chat, now, now))
     return _Watch(aid, chat, q, request.state.digest,
-                  first=("turn", {"turn": turn_id if isinstance(turn_id, str) else None}), pid=pid)
+                  first=("turn", {"turn": turn_id if isinstance(turn_id, str) else None}), pid=pid, studio=engine == "studio")
 
 
 class Claim(BaseModel):
@@ -1736,13 +1754,14 @@ async def live(aid: int, pid: str, chat: str, request: Request):
     check_pid(pid)
     check_chat(chat)
     try:
+        studio = chat_engine(request, aid, chat) == "studio"
         q, data = await _watched(request, aid, chat, "watch", quiet=True, project=pid)
     except HTTPException as e:
         if e.detail["code"] == "offline":
-            q = bridge.watch(aid, chat, bridge.tag(request.state.digest), request.state.user.id, _window(request))
+            q = bridge.watch(aid, chat, bridge.tag(request.state.digest), request.state.user.id, _window(request), pid)
             if aid in bridge.LINKS:                  # вернулся, пока шёл отказ: ждать нечего
                 q.put_nowait(("online", None))
-            return _Watch(aid, chat, q, request.state.digest, first=("offline", {"wait": True}), live=True, pid=pid)
+            return _Watch(aid, chat, q, request.state.digest, first=("offline", {"wait": True}), live=True, pid=pid, studio=studio)
         if not _new_chat(request, aid, pid, chat, e):
             _warn(request, aid, "watch", e)
             raise
@@ -1754,7 +1773,7 @@ async def live(aid: int, pid: str, chat: str, request: Request):
         return StreamingResponse(_idle(unsent, request.state.digest, (aid, pid)), media_type="text/event-stream",
                                  headers=SSE_HEADERS)
     first = ("unsent", {"unsent": unsent}) if unsent else None
-    return _Watch(aid, chat, q, request.state.digest, first=first, live=True, pid=pid)
+    return _Watch(aid, chat, q, request.state.digest, first=first, live=True, pid=pid, studio=studio)
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/answer", status_code=204)
@@ -1767,7 +1786,7 @@ async def answer(aid: int, pid: str, chat: str, body: Answer, request: Request):
     check_pid(pid)
     check_chat(chat)
     link = bridge.LINKS.get(aid)
-    watched = {"watched": bridge.windows(aid, chat)} if link is not None and link.hello.get("answer_takeover") else {}
+    watched = {"watched": bridge.windows(aid, chat, pid)} if link is not None and link.hello.get("answer_takeover") else {}
     await ask(request, aid, "answer", project=pid, chat=chat, request_id=body.request_id, decision=body.decision,
               message=body.message, answers=body.answers, **watched)
     return Response(status_code=204)
@@ -1826,6 +1845,7 @@ class TextReadBody(PathBody):
 
 class VisualizationBody(BaseModel):
     source: str = Field(min_length=1, max_length=PATH_MAX, pattern=r"^[^\x00-\x1f\x7f]+$")
+    external_libraries: bool = False
 
 
 @router.post("/agents/{aid}/projects/{pid}/visualization")
@@ -1863,7 +1883,7 @@ async def visualization(aid: int, pid: str, body: VisualizationBody, request: Re
         if size > code_visualizations.MAX_BYTES:
             raise _refuse(413, "too_large", "Визуализация больше 10 МиБ")
     token = code_visualizations.keep(request.state.user.id, bridge.tag(request.state.digest), aid, pid, text,
-                                     source='' if raster else body.source)
+                                     source='' if raster else body.source, external=body.external_libraries and not raster)
     return {"token": token}
 
 
@@ -1914,7 +1934,7 @@ async def visualization_frame(aid: int, pid: str, token: str, request: Request):
     if code_visualizations.VIEWS.get(request.state.user.id) is not kept:
         raise _refuse(404, 'not_found', 'Визуализация закрыта — откройте её заново')
     return Response(document, media_type="text/html", headers={
-        "Content-Security-Policy": code_visualizations.CSP, "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": code_visualizations.frame_policy(kept[6]), "Referrer-Policy": "no-referrer",
         "Cache-Control": "no-store"})
 
 
@@ -2059,7 +2079,8 @@ async def file_upload(aid: int, pid: str, request: Request):
             raise _refuse(422, "invalid", BAD_BODY)
         parts = {"transfer": token, "offset": offset, "total": total}
     await ask(request, aid, "file_upload", project=pid, path=path, data=base64.b64encode(raw).decode("ascii"),
-              replace=request.headers.get("x-studio-replace") == "1", **parts)
+              replace=request.headers.get("x-studio-replace") == "1",
+              reply_timeout=60 if parts and end + 1 == total else None, **parts)
     _forget_pdf(request.state.user.id, bridge.tag(request.state.digest))
     return Response(status_code=204)
 
@@ -2157,7 +2178,17 @@ async def read(aid: int, pid: str, body: TextReadBody, request: Request):
     except HTTPException as error:
         if not preview or error.status_code != 413:
             raise
-        return await _text_preview(request, aid, pid, path)
+        if PREVIEW_SLOTS.locked():
+            raise _refuse(429, "busy", "Дождитесь завершения предпросмотра")
+        try:
+            async with PREVIEW_SLOTS, asyncio.timeout(90):
+                return await _text_preview(request, aid, pid, path)
+        except TimeoutError:
+            raise _refuse(504, "timeout", "Подготовка предпросмотра заняла слишком много времени") from None
+        except HTTPException as exc:
+            if exc.status_code == 413 and isinstance(exc.detail, dict):
+                exc.detail["max_bytes"] = FILE_PREVIEW_MAX
+            raise
     return _strings(data, "text", "version")
 
 
@@ -2167,6 +2198,22 @@ async def _text_preview(request: Request, aid: int, pid: str, path: str) -> Resp
     decoder = codecs.getincrementaldecoder("utf-8")()
     snapshot = None
     size = None
+
+    def append(encoded, count):
+        try:
+            chunk = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            raise _refuse(502, "bridge", ODD) from None
+        if len(chunk) != count:
+            raise _refuse(502, "bridge", ODD)
+        if b"\0" in chunk:
+            raise _refuse(415, "binary", "двоичный файл")
+        try:
+            decoder.decode(chunk, final=len(content) + count == size)
+        except UnicodeDecodeError:
+            raise _refuse(415, "binary", "двоичный файл") from None
+        content.extend(chunk)
+
     while size is None or len(content) < size:
         if await request.is_disconnected():
             return Response(status_code=499)
@@ -2180,20 +2227,8 @@ async def _text_preview(request: Request, aid: int, pid: str, path: str) -> Resp
         count = min(size - len(content), FILE_PREVIEW_CHUNK)
         if part.get("size") != size or fields["snapshot"] != snapshot or len(fields["data"]) != ((count + 2) // 3) * 4:
             raise _refuse(502, "bridge", ODD)
-        try:
-            chunk = base64.b64decode(fields["data"], validate=True)
-        except ValueError:
-            raise _refuse(502, "bridge", ODD) from None
-        if len(chunk) != count:
-            raise _refuse(502, "bridge", ODD)
-        if b"\0" in chunk:
-            raise _refuse(415, "binary", "двоичный файл")
-        try:
-            decoder.decode(chunk, final=len(content) + count == size)
-        except UnicodeDecodeError:
-            raise _refuse(415, "binary", "двоичный файл") from None
-        content.extend(chunk)
-    return Response(bytes(content), media_type="text/plain",
+        await asyncio.to_thread(append, fields["data"], count)
+    return Response(memoryview(content), media_type="text/plain",
                     headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 

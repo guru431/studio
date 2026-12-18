@@ -127,6 +127,9 @@ class Link:
         self.pending: dict[str, asyncio.Future] = {}
         self.studio_api = studio_cli_api.Relay(self, _background)
         self.studio_checking = False
+        self.studio_checks = 0
+        self.metadata_reads = 0
+        self.last_studio_probe = float("-inf")
         self.studio_warning = None
         self.studio_verified = None
 
@@ -165,11 +168,12 @@ class Watch(asyncio.Queue):
     Событий в ней — не больше `WATCH_MAX`: застрявший поток SSE (TCP жив, страница не читает) получает `offline` и
     снимается (`_put_event`)."""
 
-    def __init__(self, session: str | None, user_id: int | None = None, window: str | None = None):
+    def __init__(self, session: str | None, user_id: int | None = None, window: str | None = None, project=None):
         super().__init__()
         self.session = session
         self.user_id = user_id
         self.window = window
+        self.project = project
 
 
 #: agent_id → канал на связи
@@ -487,7 +491,13 @@ def deliver(link: Link, frame: dict) -> None:
             fut.set_result(frame)
     elif t == "studio_check" and "studio_install" in link.hello:
         if LINKS.get(link.agent_id) is link and isinstance(rid := frame.get("id"), str) and REQUEST_ID.fullmatch(rid):
-            _background(_studio_check(link, rid, frame.get("probe") is True))
+            if link.studio_checks >= 4:
+                raise ProtocolError("studio_check")
+            link.studio_checks += 1
+            task = _background(_studio_check(link, rid, frame.get("probe") is True))
+            def finished(_):
+                link.studio_checks -= 1
+            task.add_done_callback(finished)
     elif t == "studio_status" and "studio_install" in link.hello:
         if frame.get("state") in ("installing", "ready", "error"):
             link.hello["studio_install"] = frame["state"]
@@ -509,7 +519,8 @@ def deliver(link: Link, frame: dict) -> None:
             frame = {**frame, "e": {**frame["e"], "attention": code_attention.completed(
                 link.agent_id, frame["project"], frame["chat"])}}
         for q in list(WATCHERS.get((link.agent_id, frame["chat"]), ())):
-            _put_event(link.agent_id, frame["chat"], q, frame["e"])
+            if q.project in (None, frame["project"]):
+                _put_event(link.agent_id, frame["chat"], q, frame["e"])
         _push(link, frame)
         if frame["e"]["k"] == "done" and frame["e"].get("status") in ("done", "stopped", "error"):
             _after_turn(link, frame)
@@ -525,8 +536,10 @@ async def _studio_check(link, rid, probe):
             info = studio_cli.info(link.user_id)
             if not info:
                 link.studio_warning = link.studio_verified = None
-            if probe and info and link.hello.get("studio") and not link.studio_checking:
+            if (probe and info and link.hello.get("studio") and not link.studio_checking
+                    and clock.NOW() - link.last_studio_probe >= 30):
                 link.studio_checking = True
+                link.last_studio_probe = clock.NOW()
                 try:
                     async with asyncio.timeout(35):
                         info = await studio_cli_api.probe(link.user_id)
@@ -536,6 +549,8 @@ async def _studio_check(link, rid, probe):
                     link.studio_checking = False
                 link.studio_warning = (info or {}).get("warning")
                 link.studio_verified = info if info and "model" in info else None
+            elif probe and info:
+                info = link.studio_verified or ({"warning": link.studio_warning} if link.studio_warning else info)
             await link.send({"t": "studio_info", "id": rid, "info": info})
     except Exception:
         pass  # Канал уже закрылся.
@@ -594,13 +609,14 @@ DONE_WORDS = {"done": {"ru": "ход окончен", "en": "turn completed"},
 class _Started:
     """Запись `INITIATORS` одного хода: `user_id` участника или None (ход владельца). Своя на каждый ход — возврат
     при отказе (`initiated`) узнаёт, что место всё ещё за этим ходом."""
-    __slots__ = ("user_id",)
+    __slots__ = ("user_id", "project")
 
-    def __init__(self, user_id: int | None):
+    def __init__(self, user_id: int | None, project):
         self.user_id = user_id
+        self.project = project
 
 
-def initiated(agent_id: int, chat: str, user_id: int | None) -> Callable[[], None]:
+def initiated(agent_id: int, chat: str, user_id: int | None, project=None) -> Callable[[], None]:
     """Ход чата начинает участник `user_id`: ему — push карточек и конца этого хода; `None` — ход владельца
     (push по умолчанию — ему). Ставится до просьбы `turn`: быстрый `done` приходит раньше, чем зовущий получит
     ответ. Возвращает возврат для хода, которого мост не принял: прежняя запись — только пока место за этим ходом,
@@ -608,7 +624,7 @@ def initiated(agent_id: int, chat: str, user_id: int | None) -> Callable[[], Non
     память: перезапуск службы возвращает push владельцу."""
     key = (agent_id, chat)
     previous = INITIATORS.pop(key, None)
-    mine = INITIATORS[key] = _Started(user_id)
+    mine = INITIATORS[key] = _Started(user_id, project)
     while len(INITIATORS) > INITIATORS_MAX:
         del INITIATORS[next(iter(INITIATORS))]
 
@@ -659,8 +675,7 @@ def owner_turn(agent_id: int, chat: str, project: str, request: Request | None):
 
 
 def _after_turn(link: Link, frame: dict, *, recovered=False) -> None:
-    if link.hello.get("studio"):
-        studio_cli.finish(link.agent_id, frame.get("turn"))
+    studio_cli.finish(link.agent_id, frame.get("turn"), completed=True)
     key = (link.agent_id, frame["chat"])
     intent = TURN_REQUESTS.get(key)
     if not isinstance(intent, _MirrorTurn) or intent.project != frame["project"]:
@@ -682,6 +697,8 @@ def _addressee(link: Link, frame: dict) -> int | None:
     """Кому push хода: начавшему его участнику, пока проект ему выдан (отозван — никому: владельцу о чужих ходах
     не шлём); нет записи — владельцу компьютера."""
     started = INITIATORS.get((link.agent_id, frame["chat"]))
+    if started and started.project not in (None, frame["project"]):
+        return None
     member = started.user_id if started is not None else None
     if member is None:
         return link.user_id
@@ -708,11 +725,12 @@ def _push(link: Link, frame: dict, *, notify: bool = True) -> None:
     if e["k"] == "queue" and e.get("paused") is True and e.get("waiting") is True:
         text = {"ru": "очередь ждёт вас", "en": "the queue is waiting for you"}
     user_id = _addressee(link, frame) if text is not None else None
-    if e["k"] == "done":
+    started = INITIATORS.get((link.agent_id, frame["chat"]))
+    if e["k"] == "done" and started and started.project in (None, frame["project"]):
         INITIATORS.pop((link.agent_id, frame["chat"]), None)   # ход кончился: следующий — со своей записью
     body = {lang: f"{_place(link, frame)}: {words}" for lang, words in text.items()} if text else None
     _card(link, frame, body)
-    if not notify or text is None or user_id is None or watching(link.agent_id, frame["chat"], user_id):
+    if not notify or text is None or user_id is None or watching(link.agent_id, frame["chat"], user_id, frame["project"]):
         return
     push.notify_later(user_id, body, f"code/{link.agent_id}/{frame['project']}/{frame['chat']}",
                       f"code-{frame['chat']}", kind=kind)
@@ -843,8 +861,8 @@ async def call(agent_id: int, op: str, session: str, timeout: float | None = Non
 # ---- наблюдатели ---------------------------------------------------------------
 
 def watch(agent_id: int, chat: str, session: str | None = None, user_id: int | None = None,
-          window: str | None = None) -> Watch:
-    q = Watch(session, user_id, window)
+          window: str | None = None, project=None) -> Watch:
+    q = Watch(session, user_id, window, project)
     WATCHERS.setdefault((agent_id, chat), set()).add(q)
     return q
 
@@ -857,16 +875,16 @@ def unwatch(agent_id: int, chat: str, q: Watch) -> None:
             del WATCHERS[(agent_id, chat)]
 
 
-def watching(agent_id: int, chat: str, user_id: int | None = None) -> bool:
+def watching(agent_id: int, chat: str, user_id: int | None = None, project=None) -> bool:
     """Чат кто-то смотрит; с `user_id` — именно эта учётка (чужой взгляд участника не глушит push владельцу)."""
     queues = WATCHERS.get((agent_id, chat), ())
-    return any(user_id is None or q.user_id == user_id for q in queues)
+    return any((user_id is None or q.user_id == user_id) and (project is None or q.project in (None, project)) for q in queues)
 
 
-def windows(agent_id: int, chat: str) -> list[str]:
+def windows(agent_id: int, chat: str, project: str) -> list[str]:
     """Окна страниц, что сейчас смотрят чат (не больше `WATCHED_MAX`): ответ на карточку из другого окна мост
     примет без «Продолжить здесь», если окна-владельца хода среди них нет (`hello.answer_takeover`)."""
-    return sorted({q.window for q in WATCHERS.get((agent_id, chat), ()) if q.window})[:WATCHED_MAX]
+    return sorted({q.window for q in WATCHERS.get((agent_id, chat), ()) if q.window and q.project == project})[:WATCHED_MAX]
 
 
 def _put_event(agent_id: int, chat: str, q: Watch, e: dict) -> None:

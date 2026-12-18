@@ -754,7 +754,15 @@ def test_broker_scopes_local_endpoints_to_the_configured_editor_job(studio, work
     media_spool.write(folder / "job.json", {"owner": uid, "kind": "download", "download": {"proxy": "default"}})
     assert media_workbench._policy(folder.name) == (None, "", {})
     media_spool.write(folder / "job.json", {"owner": uid, "kind": "edit", "edit": {}})
+    assert media_workbench._policy(folder.name) == (None, "", {})
+    folder = worker / ("b" * 32)
+    folder.mkdir()
+    media_spool.write(folder / "job.json", {"owner": uid, "kind": "edit", "edit": {}})
+    media_spool.write(folder / "status.json", {"state": "running"})
     assert media_workbench._policy(folder.name) == (set(), "", {})
+    folder = worker / ("c" * 32)
+    folder.mkdir()
+    media_spool.write(folder / "status.json", {"state": "running"})
     media_spool.write(folder / "job.json", {"owner": uid, "kind": "edit", "edit": {"asr": True}})
     allowed, proxy, service = media_workbench._policy(folder.name)
     assert allowed == {("asr.example.com", 8040)} and not proxy
@@ -771,6 +779,9 @@ def test_only_the_host_configured_proxy_can_use_a_lan_address(studio, worker, mo
     job = {"owner": uid, "kind": "download", "download": {"proxy": "configured"}}
     media_spool.write(folder / "job.json", job)
     assert media_workbench._policy(folder.name) == (None, media_broker.Proxy(proxy_url, configured=True), {})
+    folder = worker / ("b" * 32)
+    folder.mkdir()
+    media_spool.write(folder / "status.json", {"state": "running"})
     job["download"]["proxy"] = "custom"
     job["proxy_sealed"] = security.encrypt(proxy_url).decode("ascii")
     media_spool.write(folder / "job.json", job)

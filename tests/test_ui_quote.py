@@ -129,7 +129,8 @@ ZOOMED = "(async () => {" + FRAMES + """
   const { el } = await import('/static/js/ui.js');
   document.documentElement.style.zoom = '0.8';                  // «Масштаб интерфейса» 80 %
   const text = el('div', { class: 'md' }, 'выделенный текст ответа');
-  const msg = el('div', { class: 'msg assistant', style: 'margin:200px 0 0 300px; width:400px' }, text);
+  const msg = el('div', { class: 'msg assistant' }, text);
+  Object.assign(msg.style, { margin: '200px 0 0 300px', width: '400px' });
   const scroller = el('div', {}, msg);
   document.body.append(scroller);
   const sel = q.selectionQuote(scroller, { texts: '.md', quote: () => {} });

@@ -74,6 +74,7 @@ def test_apache_health_failure_restores_previous_vhost_and_mail_origin(tmp_path,
         HOST.private_key(HOST.decode(body["key"], "key")), NOW + timedelta(days=1)))
     commands = []
     monkeypatch.setattr(HOST, "command", lambda *args: commands.append(args))
+    monkeypatch.setattr(HOST, "domain_is_unique", lambda *_: True)
     monkeypatch.setattr(HOST, "healthy", lambda *args: True)
     policy = {"probe_ip": "192.0.2.14", "port": 8443, "existing_hosts": ["192.0.2.14"]}
     HOST.activate(payload, policy)

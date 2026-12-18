@@ -132,7 +132,7 @@ function popover(trigger, node, { side, align, blocked = () => false, before = (
 
 /** Меню у кнопки. fill(close) → [узлы, пункты по порядку] — пересобирать при каждом открытии (выбор, ✓); без fill
  * пункты — [role^=menuitem] внутри меню. Ответ — { open(last), close(focus), isOpen(), unmount() }. */
-export function popupMenu(trigger, menu, { blocked, signal, fill = null, side = 'below', align = 'start' } = {}) {
+export function popupMenu(trigger, menu, { blocked, signal, fill = null, side = 'below', align = 'start', followViewport = false } = {}) {
   let items = [];
   if (!menu.getAttribute('role')) menu.setAttribute('role', 'menu');
   const live = () => items.filter((item) => !item.disabled && !item.hidden && item.isConnected);
@@ -144,7 +144,7 @@ export function popupMenu(trigger, menu, { blocked, signal, fill = null, side = 
       menu.scrollTop = item.offsetTop + item.offsetHeight - menu.clientHeight;
     }
   };
-  const box = popover(trigger, menu, { side, align, blocked, signal, kind: 'menu',
+  const box = popover(trigger, menu, { side, align, blocked, signal, kind: 'menu', followViewport,
     before: () => {
       if (fill) {
         const [nodes, list] = fill(close);

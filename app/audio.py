@@ -123,6 +123,9 @@ async def transcode(operation, sources, destination, *, start=None, length=None,
         argv += ["-filter_complex", joined, "-map", "[a]", "-ac", "1", "-c:a", "libmp3lame", "-q:a", "4"]
     elif operation == "wav":
         argv += [*WAV, "-t", f"{length:.3f}"]
+    elif operation == "cut":
+        # Исходник уже CBR MP3. Второе кодирование добавляет задержку ещё одного кодировщика.
+        argv += ["-vn", "-c:a", "copy"]
     else:
         argv += COMPRESS
     return await runner([*argv, str(destination)])

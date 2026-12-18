@@ -548,7 +548,8 @@ def import_mcp_history(rid: "str | None" = None) -> None:
 def resume() -> None:
     """Старт службы (после recover и state.HTTP): очереди с ждущими записями — снова в работу, каждая — с
     эпохой старта (очистка истории после него их сохранение запрещает, как у принятых запросом)."""
-    rows = state.DB.execute("SELECT id, user_id FROM transcripts WHERE state = 'queued'").fetchall()
+    rows = state.DB.execute("SELECT id,user_id FROM transcripts WHERE state='queued' AND deleted IS NULL"
+                            " AND user_id IN (SELECT id FROM users WHERE disabled=0)").fetchall()
     for row in rows:
         EPOCHS[row["id"]] = operations.snapshot(row["user_id"])
     for uid in {row["user_id"] for row in rows}:
@@ -756,6 +757,7 @@ async def retry(tid: str, body: RetryIn, request: Request):
         conn, model, mcp_source = _source(uid, body.mcp, body.connection_id, body.model)
     language = (_mcp_language(body.language if "language" in body.model_fields_set else row["language"])
                 if mcp_source else _language(body.language))
+    mcp_sections.require_repeat_target(uid, "transcripts", tid, mcp_source, source, listen)
     if _full_queue(uid):
         raise _busy()
     if not media.alive(uid, listen or source):

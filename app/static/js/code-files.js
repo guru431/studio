@@ -37,6 +37,7 @@ import { locale, tr } from './i18n.js';
  * этому файлу, с { dir } — к папке; offline — слова).
  * Пути — только в теле запросов (поэтому чтения — POST): ни в адрес, ни в хранилище браузера; текст машины —
  * только textContent и markdown.js. */
+import { onSectionClear } from './section-clear.js';
 import { api } from './api.js';
 import { dropFiles } from './chat-drop.js';
 import { icon as svgIcon } from './icons.js';
@@ -60,6 +61,9 @@ const WEB_FILE = /\.(?:html?|svg)$/i;
 const MARKDOWN = /\.(?:md|markdown|mdown)$/i;
 const RASTER_IMAGE = /\.(?:png|jpe?g|webp|gif)$/i;
 const workspaces = new Map();
+onSectionClear('chat', () => {
+  for (const key of workspaces.keys()) if (key.startsWith('project/')) workspaces.delete(key);
+});
 document.addEventListener('studio-code-clear', () => workspaces.clear());
 const NO_CHANGES = tr("Изменений нет");
 const NOT_GIT = tr("Не репозиторий git");
@@ -95,6 +99,7 @@ const FILE_COLUMNS = [
 
 /** Правки, чьё сохранение застал 409 closed: `<aid>/<pid>/<путь>` → { text, version }; только память страницы. */
 const edits = new Map();
+onSectionClear('code', () => edits.clear());
 
 export function filesView(host, { aid, pid, name, failed, path: start = null, git, operations = false, readonly = false,
   upload = false, search = false, studio = null, workspaceKey }) {
@@ -1280,7 +1285,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       if (!alive || mine !== fileGen) return;
       if (err.code === 'binary') say(status, BINARY, true);
       else if (err.code === 'too_large' && !studio) {
-        say(status, err.message === 'файл больше 50 МиБ' ? PREVIEW_TOO_LARGE : TOO_LARGE, true);
+        say(status, err.detail?.max_bytes === 50 * 1024 * 1024 ? PREVIEW_TOO_LARGE : TOO_LARGE, true);
       } else {
         say(status, '', true);
         refuse(err, status, path);

@@ -54,6 +54,12 @@ def writing(root, uid):
             fcntl.flock(lock, fcntl.LOCK_EX)
         entries = read(root, uid)
         previous = {key for key, row in entries.items() if row["size"] is not None}
+        # После аварии файлы могли быть переименованы до атомарной записи index.json.
+        intent = folder / ".publishing.json"
+        for key in spool.read(intent, []):
+            if isinstance(key, str) and spool.IDENT.fullmatch(key) and key not in entries:
+                file_path(root, uid, key).unlink(missing_ok=True)
+        intent.unlink(missing_ok=True)
         try:
             yield folder, entries
             spool.write(folder / "index.json", entries)
@@ -62,6 +68,8 @@ def writing(root, uid):
                 if key not in previous and row["size"] is not None:
                     file_path(root, uid, key).unlink(missing_ok=True)
             raise
+        with contextlib.suppress(OSError):
+            intent.unlink(missing_ok=True)
         for key in previous - entries.keys():
             file_path(root, uid, key).unlink(missing_ok=True)
 
@@ -217,6 +225,7 @@ def publish(path, job, names, *, snapshots=None, downloads=None):
                 spool.write(path / "downloaded.json", [[*downloads[name], key] for name, key in zip(names, ids)
                                                         if name in downloads])
             spool.write(path / "assets.json", ids)
+            spool.write(directory(path.parent, uid) / ".publishing.json", [target.name for _, target in links])
             for source, target in links:
                 os.replace(source, target)
     if legacy:

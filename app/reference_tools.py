@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 import json
 import re
+from types import SimpleNamespace
 
 from defusedxml.ElementTree import fromstring
 from fastapi import APIRouter, HTTPException, Request
@@ -43,10 +44,15 @@ def error(message, status=422):
     raise HTTPException(status, {"code": "reference", "message": message})
 
 
-async def fetch(url, params=None, *, body=None, headers=None, raw=False, limit=4 << 20):
+async def fetch(url, params=None, *, body=None, auth=None, raw=False, limit=4 << 20):
     data = bytearray()
-    async with state.HTTP.stream("GET" if body is None else "POST", url, params=params, json=body,
-                                 headers=headers, follow_redirects=False, timeout=25) as response:
+    method = "GET" if body is None else "POST"
+    if auth is None:
+        outgoing = state.HTTP.stream(method, url, params=params, json=body, follow_redirects=False, timeout=25)
+    else:
+        outgoing = upstream.stream(SimpleNamespace(id="mts"), method, url, params=params, json=body, auth=auth,
+                                   headers={"Accept": "application/json", "Content-Type": "application/json"}, timeout=25)
+    async with outgoing as response:
         if not response.is_success:
             error(f"Сервис вернул HTTP {response.status_code}", 502)
         async for part in response.aiter_bytes():
@@ -183,8 +189,7 @@ async def mts(action, q):
     token = q.token.get_secret_value().strip() if q.token else ""
     if not token or not re.fullmatch(r"[!-~]+", token):
         error("Нужен токен МТС Бизнес API")
-    result = await fetch(MTS + route, params, body=body, headers={"Authorization": "Bearer " + token,
-                         "Content-Type": "application/json", "Accept": "application/json"})
+    result = await fetch(MTS + route, params, body=body, auth="Bearer " + token)
     if action == "statement" and q.excel:
         return file_tools.download("statement.xlsx", await asyncio.to_thread(statement, result))
     return {"result": result}

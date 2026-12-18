@@ -5,12 +5,14 @@ import json
 from contextlib import closing
 
 import httpx
+import pytest
 
 import access
 import bridge
 import db
 import state
 import studio_cli
+import studio_cli_api
 from conftest import make_user, signin
 from fake_bridge import connect, enroll, pid, settle
 from historical_schema import install_schema
@@ -159,7 +161,7 @@ def test_ws_messages_proxy_enforces_turn_owner_model_and_revocation(studio, monk
 
             async def submit(payload):
                 bridge.deliver(link, payload)
-                await asyncio.gather(*(task for task, _ in link.studio_api.pending.values()))
+                await asyncio.gather(*(request.task for request in link.studio_api.pending.values()))
                 return link.sent[-1]
 
             assert (await submit({**frame, "path": "/v1/other"}))["status"] == 400
@@ -174,6 +176,7 @@ def test_ws_messages_proxy_enforces_turn_owner_model_and_revocation(studio, monk
             await asyncio.gather(*bridge.TASKS)
             assert link.sent[-1]["info"] == {"warning": "auth"}
             assert link.studio_verified is None
+            studio.clock[0] += 31
             bridge.deliver(link, {"t": "studio_check", "id": "retry", "probe": True})
             await asyncio.gather(*bridge.TASKS)
             assert link.sent[-1]["info"] == {"model": CONFIG["model"], "context": 1048576}
@@ -185,6 +188,45 @@ def test_ws_messages_proxy_enforces_turn_owner_model_and_revocation(studio, monk
             await asyncio.gather(*bridge.TASKS)
             assert link.sent[-1]["info"] is None
             assert len(calls) == 3 and CONFIG["api_key"] not in str(link.sent)
+
+    studio.c.portal.call(run)
+
+
+def test_multipart_messages_and_cancellation_release_the_shared_budget(studio, monkeypatch):
+    uid, group = configure(studio)
+    access.set_members(group, [uid])
+    aid, _ = enroll(studio)
+    link = connect(studio, aid, machine())
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"type": "message", "content": []})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            monkeypatch.setattr(state, "HTTP", client)
+            args = {"project": pid("alpha"), "chat": "example"}
+            studio_cli.configure(uid, aid, "turn", args)
+            rid = "a" * 32
+            frame = {"id": rid, "turn": args["studio_turn"], "path": "/v1/messages"}
+            first = base64.b64encode(b'{"model":"small-test",').decode()
+            last = base64.b64encode(b'"max_tokens":90000,"messages":[]}').decode()
+            relay = link.studio_api
+            relay.receive(frame | {"body": first, "more": True})
+            relay.receive(frame | {"body": last})
+            await relay.pending[rid].task
+            await asyncio.sleep(0)
+            assert sent == [{"model": "small-test", "max_tokens": studio_cli.Config().output, "messages": []}]
+            assert relay.size == studio_cli_api.buffered == 0
+            monkeypatch.setattr(studio_cli_api, "PROCESS_BUDGET", len(first))
+            relay.receive(frame | {"body": first, "more": True})
+            with pytest.raises(ValueError):
+                relay.receive(frame | {"body": last})
+            task = relay.pending[rid].task
+            relay.receive({"id": rid, "cancel": True})
+            await asyncio.gather(task, return_exceptions=True)
+            assert not relay.pending and studio_cli_api.buffered == 0
 
     studio.c.portal.call(run)
     settle(studio)

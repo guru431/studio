@@ -6,7 +6,7 @@ import subprocess
 import anyio
 from claude_agent_sdk import CLINotFoundError
 from claude_agent_sdk import ClaudeSDKClient as _SDKClient
-from claude_agent_sdk._internal import sessions as sdk_sessions
+from claude_agent_sdk._internal import session_mutations, sessions as sdk_sessions
 from claude_agent_sdk._internal.transport import subprocess_cli
 
 from .studio_cli import CURRENT
@@ -75,6 +75,13 @@ def _session_home():
 
 
 sdk_sessions._get_claude_config_home_dir = _session_home
+# Каждый worktree в Studio имеет свой проект. SDK не должен искать сессию за его пределами.
+def _no_other_worktrees(_cwd):
+    return []
+
+
+sdk_sessions._get_worktree_paths = _no_other_worktrees
+session_mutations._get_worktree_paths = _no_other_worktrees
 subprocess_cli.anyio = _TransportAnyIO()
 if os.name == "nt":
     sdk_sessions.subprocess = _WindowsSubprocess()

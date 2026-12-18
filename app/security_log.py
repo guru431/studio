@@ -29,7 +29,7 @@ KINDS = frozenset({
     "share_create", "share_revoke", "share_refresh",  # ссылка «Поделиться»: создана, отозвана, снимок обновлён
                                                       # (detail — chat | code | раздел записи, chat_shares.SECTIONS)
     "share_pin_fail", "share_locked",                 # неверный PIN ссылки; пауза (pause) или отзыв (revoked) ссылки
-    "file_link_create", "file_link_revoke",           # ссылка на файл «Моих файлов» (my_files; отзыв всех — all)
+    "file_link_create", "file_link_revoke", "file_link_password_fail",
     "pin_set", "pin_delete",                          # PIN приложения задан или сменён, убран
     "passkey_add", "passkey_delete",                  # ключ passkey добавлен, удалён
     "password_reset",                                 # пароль учётки сбросил администратор
@@ -37,7 +37,7 @@ KINDS = frozenset({
     "admin_grant", "admin_revoke",                    # права администратора выданы, сняты (панель)
     "project_member_add", "project_member_change", "project_member_remove",  # доступ к проекту
     "project_leave",                                  # участник покинул совместные проекты чужого компьютера
-    "agent_replace",                                  # «Заменить компьютер»: ключ нового перешёл к прежнему (agents)
+    "agent_replace", "agent_key_rotate",
     "totp_on", "totp_off", "totp_reset",              # приложение-аутентификатор подключено, отключено, сброшено (operator)
     "totp_fail", "totp_backup_used",                  # неверный код приложения (detail — login | bridge); резервный код
     "invite_link",                                    # администратор показал ссылку приглашения (без адреса и ссылки)
@@ -51,7 +51,7 @@ KEEP_MAX = 1000
 #: время последней, `first` — первой). Разные
 #: адреса — разные строки, поэтому ещё и квота: строк этих видов не больше NOISY_MAX, лишние уходят старшими, и подбор
 #: с тысяч адресов не вытеснит за KEEP_MAX входы, отпирания и прочие события
-NOISY = frozenset({"login_fail", "login_code_fail", "share_pin_fail", "totp_fail"})
+NOISY = frozenset({"login_fail", "login_code_fail", "share_pin_fail", "file_link_password_fail", "totp_fail"})
 COLLAPSE_SEC = 3600
 NOISY_MAX = 200
 

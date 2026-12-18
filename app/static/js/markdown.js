@@ -86,15 +86,20 @@ let katexLoad = null;
 function loadKatex() {
   if (window.katex) return Promise.resolve();
   katexLoad ||= new Promise((resolve, reject) => {
-    const css = document.createElement('link');
-    css.rel = 'stylesheet';
-    css.href = new URL('../vendor/katex/katex.min.css', import.meta.url).href;
-    document.head.append(css);
+    if (!document.getElementById('katex-style')) {
+      const css = document.createElement('link');
+      css.id = 'katex-style';
+      css.rel = 'stylesheet';
+      css.href = new URL('../vendor/katex/katex.min.css', import.meta.url).href;
+      document.head.append(css);
+    }
     const script = document.createElement('script');
     script.src = new URL('../vendor/katex/katex.min.js', import.meta.url).href;
     script.crossOrigin = 'anonymous';
-    script.onload = () => (window.katex ? resolve() : reject(new Error('KaTeX unavailable')));
-    script.onerror = () => { katexLoad = null; reject(new Error('KaTeX unavailable')); };
+    const failed = () => { clearTimeout(timer); script.remove(); katexLoad = null; reject(new Error('KaTeX unavailable')); };
+    const timer = setTimeout(failed, 10000);
+    script.onload = () => { clearTimeout(timer); if (window.katex) resolve(); else failed(); };
+    script.onerror = failed;
     document.head.append(script);
   });
   return katexLoad;
@@ -103,7 +108,8 @@ function loadKatex() {
 /** Формулы `code.language-math[-display]` внутри root — KaTeX (`output`: 'htmlAndMathml' на странице, 'mathml'
  *  для буфера обмена). Ошибка разбора или нет библиотеки — текст формулы с разделителями. */
 export async function typesetMath(root, { output = 'htmlAndMathml' } = {}) {
-  const nodes = [...root.querySelectorAll('code.language-math, code.language-math-display')];
+  const selector = 'code.language-math, code.language-math-display';
+  const nodes = root.matches?.(selector) ? [root] : [...root.querySelectorAll(selector)];
   if (!nodes.length) return;
   let ready = true;
   try {
@@ -184,9 +190,19 @@ async function copy(pre, button) {
 }
 
 function fragmentOf(out, { html = false, highlight = true, fileLinks = null, documentLinks = null, math = html } = {}) {
+  if (documentLinks) {
+    const template = document.createElement('template');
+    template.innerHTML = out;
+    for (const img of template.content.querySelectorAll('img')) {
+      img.setAttribute('data-document-src', img.getAttribute('src') || '');
+      img.removeAttribute('src');
+      img.removeAttribute('srcset');
+    }
+    out = template.content;
+  }
   const fragment = window.DOMPurify.sanitize(out, { RETURN_DOM_FRAGMENT: true,
     ALLOWED_TAGS: documentLinks ? [...TAGS, 'div', 'details', 'summary', 'kbd', 'samp'] : TAGS,
-    ALLOWED_ATTR: documentLinks ? [...ATTRS, 'colspan', 'rowspan', 'width', 'height', 'open']
+    ALLOWED_ATTR: documentLinks ? [...ATTRS, 'colspan', 'rowspan', 'width', 'height', 'open', 'data-document-src']
       : html ? [...ATTRS, 'colspan', 'rowspan'] : ATTRS,
     ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false });
   for (const node of fragment.querySelectorAll('[class]')) {
@@ -276,36 +292,49 @@ const renderVersions = new WeakMap();
 let renderFrame = null;
 let parserWorker = null;
 let parseId = 0;
-const parses = new Map();
+const parses = [];
+let parsing = null;
+let parseTimer = null;
 
-function stopParser() {
-  parserWorker?.terminate();
-  parserWorker = null;
-  for (const { done, timer } of parses.values()) { clearTimeout(timer); done(null); }
-  parses.clear();
+function finishParse(tokens, restart = false) {
+  clearTimeout(parseTimer);
+  if (restart) { parserWorker?.terminate(); parserWorker = null; }
+  const task = parsing;
+  parsing = null;
+  task?.done(tokens);
+  if (parses.length) queueMicrotask(nextParse);
 }
-document.addEventListener('studio-code-clear', stopParser);
 
-function tokenize(text, document) {
+function nextParse() {
+  if (parsing || !parses.length) return;
+  parsing = parses.shift();
   try {
     if (!parserWorker) {
       parserWorker = new Worker(new URL('./markdown-worker.js', import.meta.url), { type: 'module' });
       parserWorker.onmessage = ({ data }) => {
-        const pending = parses.get(data.id);
-        if (pending) { clearTimeout(pending.timer); pending.done(data.tokens); }
-        parses.delete(data.id);
+        if (parsing?.id === data.id) finishParse(data.tokens);
       };
-      parserWorker.onerror = (event) => { event.preventDefault(); stopParser(); };
+      parserWorker.onerror = (event) => {
+        event.preventDefault();
+        if (event.currentTarget === parserWorker) finishParse(null, true);
+      };
     }
-    return new Promise((done) => {
-      const id = ++parseId;
-      parses.set(id, { done, timer: setTimeout(stopParser, 10000) });
-      parserWorker.postMessage({ id, text, document });
-    });
-  } catch {
-    stopParser();
-    return Promise.resolve(null);
-  }
+    const { id, text, document } = parsing;
+    parseTimer = setTimeout(() => finishParse(null, true), 10000);
+    parserWorker.postMessage({ id, text, document });
+  } catch { finishParse(null, true); }
+}
+
+document.addEventListener('studio-code-clear', () => {
+  for (const task of parses.splice(0)) task.done(null);
+  finishParse(null, true);
+});
+
+function tokenize(text, document) {
+  return new Promise(done => {
+    parses.push({ id: ++parseId, text, document, done });
+    nextParse();
+  });
 }
 
 function drain() {

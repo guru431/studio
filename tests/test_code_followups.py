@@ -50,7 +50,7 @@ def test_answer_from_another_window_takes_over_only_when_the_owner_window_is_not
     owner, other = 'a' * 32, 'b' * 32
     machine.running[A] = {'turn': 't1', 'project': ALPHA, 'text': '', 'steps': [], 'owner': owner, 'followups': [],
                           'asks': {f'r{i}': {'request_id': f'r{i}', 'kind': 'permission'} for i in (1, 2)}}
-    q = studio.c.portal.call(bridge.watch, aid, A, None, link.user_id, owner)
+    q = studio.c.portal.call(bridge.watch, aid, A, None, link.user_id, owner, ALPHA)
 
     def answer(rid):
         return studio.c.post(chat_url(aid, 'answer'), json={'request_id': rid, 'decision': 'allow'},

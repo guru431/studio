@@ -9,13 +9,14 @@
  * очередь». При закрытии страницы сообщения сохраняются со своими `request_id` отдельно от черновика. */
 import { isSectionLocked } from './section-clear.js';
 import { CHAT_QUEUE, draftStore } from './dialog-drafts.js';
+import { onSectionClear } from './section-clear.js';
 import { tr } from './i18n.js';
 import { queueView } from './code-queue.js';
 
 export const QUEUE_MAX = 5;
 const queues = new Map();        // id диалога → { items: [{ id, text, version, sending, uncertain }], paused }
 let current = null;              // вид на экране: { paint() }
-document.addEventListener('studio-signed-out', () => queues.clear());
+onSectionClear('chat', () => { queues.clear(); current?.paint(); });
 
 // автоматическая перезагрузка (refresh.js) не обрывает очередь: пока в ней есть сообщения — вето, как у drafts.js
 document.addEventListener('studio-before-auto-refresh', (event) => {

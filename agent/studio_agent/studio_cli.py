@@ -12,7 +12,6 @@ import secrets
 import h11
 
 from . import host, limits
-from .atomic import write_atomic
 from .errors import Refused
 
 CURRENT = contextvars.ContextVar("studio_cli", default=None)
@@ -64,13 +63,8 @@ class Profile:
         self.server = None
         self.clients = set()
 
-    def save(self):
-        host.private_dir(self.path, parents=True, exist_ok=True)
-        content = json.dumps({"env": self.env}, indent=2).encode("utf-8")
-        write_atomic(self.path / "settings.json", content, mode=0o600)
-
     async def start(self):
-        await asyncio.to_thread(self.save)
+        await asyncio.to_thread(host.private_dir, self.path, parents=True, exist_ok=True)
         self.token = secrets.token_urlsafe(32)
         self.server = await asyncio.start_server(self._client, "127.0.0.1", 0)
         url = f"http://127.0.0.1:{self.server.sockets[0].getsockname()[1]}"
@@ -169,7 +163,9 @@ class Relay:
         if queue is not None:
             if queue.full():
                 self.pending.pop(rid)
-                queue.get_nowait()
+                self.send({"t": "studio_api", "id": rid, "cancel": True})
+                while not queue.empty():
+                    queue.get_nowait()
                 queue.put_nowait(None)
             else:
                 queue.put_nowait(frame)

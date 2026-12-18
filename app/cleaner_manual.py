@@ -8,6 +8,7 @@ from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Path, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+import auth
 import cleaner_client
 import cleaner_oidc
 import clock
@@ -210,6 +211,7 @@ async def save_access(body: AccessIn, request: Request):
     else:
         key = _secret(current)
     result = await _call(uid, address, key, "GET", "/access")
+    auth.recheck(request)
     owner = result.get("owner")
     if not isinstance(owner, str) or not 0 < len(owner) <= 128:
         raise cleaner_client.refused("Cleaner вернул неверные данные учётки", 502)

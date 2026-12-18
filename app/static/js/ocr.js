@@ -881,7 +881,7 @@ function build(view, ctx) {
   return {
     follow,
     shortcut,
-    dirty, leave, home: location.hash, entry: history.state?.entry,
+    dirty, leave, home: location.hash, history: history.state,
     destroy() {
       document.removeEventListener('studio-before-auto-refresh', preventLoss);
       pdfTools.destroy();
@@ -907,8 +907,8 @@ export function hold() {
   if (!screen?.dirty() || location.hash === screen.home) return false;
   const target = location.hash;
   const back = !!history.state?.entry;
-  if (back) history.pushState({ entry: screen.entry }, '', screen.home);
-  else history.replaceState({ entry: screen.entry }, '', screen.home);
+  if (back) history.pushState(screen.history, '', screen.home);
+  else history.replaceState(screen.history, '', screen.home);
   screen.leave(() => back ? history.back() : location.replace(target));
   return true;
 }

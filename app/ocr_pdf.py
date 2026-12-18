@@ -140,7 +140,13 @@ def _text(lines: list, box: tuple, fonts: _Fonts) -> str:
 
 def _jpeg(image: bytes) -> tuple[bytes, int, int]:
     with Image.open(io.BytesIO(image)) as img:
-        rgb = ImageOps.exif_transpose(img).convert("RGB")     # как ocr_render.photo_png: рамки — по повёрнутой
+        image = ImageOps.exif_transpose(img)
+        if "A" in image.getbands() or "transparency" in image.info:
+            rgba = image.convert("RGBA")
+            rgb = Image.new("RGB", rgba.size, "white")
+            rgb.paste(rgba, mask=rgba.getchannel("A"))
+        else:
+            rgb = image.convert("RGB")
     out = io.BytesIO()
     rgb.save(out, format="JPEG", quality=JPEG_QUALITY)
     return out.getvalue(), rgb.width, rgb.height

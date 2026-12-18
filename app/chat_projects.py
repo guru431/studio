@@ -183,6 +183,8 @@ async def grant(pid: str, body: MemberIn, request: Request):
     _member_owner(request, pid)
     uid = request.state.user.id
     operations.check(uid)
+    import email_accounts
+    email_accounts.limit_recipients(request)
     member_id = _recipient(uid, body.login)
     expires = clock.NOW() + TERMS[body.term] if body.term else None
     if not state.DB.execute("INSERT INTO chat_project_members(project_id, user_id, role, expires) VALUES (?, ?, ?, ?)"
@@ -202,12 +204,14 @@ def _recipient(uid, login):
 
 
 DIALOG_WRITABLE = "(c.user_id = :uid AND (p.user_id = :uid OR p.role = 'editor'))"
-DIALOG_VISIBLE = "c.deleted IS NULL AND (writable OR c.protected_used = 0)"
+DIALOG_VISIBLE = "c.deleted IS NULL AND (c.user_id = :uid OR c.protected_used = 0)"
 
 
 @router.post("/{pid}/members/preview")
 async def member_preview(pid: str, body: MemberPreview, request: Request):
     _member_owner(request, pid)
+    import email_accounts
+    email_accounts.limit_recipients(request)
     member = _recipient(request.state.user.id, body.login)
     params = {"pid": pid, "uid": member, "role": body.role, "size": PREVIEW_PAGE, "offset": body.offset}
     visible = ("WITH p AS (SELECT id, user_id, :role AS role FROM chat_projects WHERE id = :pid),"
@@ -265,7 +269,7 @@ async def leave(pid: str, request: Request):
 async def read_dialog(pid: str, chat_id: str, request: Request):
     access(request.state.user.id, pid)
     row = state.DB.execute("SELECT title FROM chats WHERE id = ? AND project_id = ? AND deleted IS NULL"
-                           " AND protected_used = 0", (chat_id, pid)).fetchone()
+                           " AND (protected_used = 0 OR user_id = ?)", (chat_id, pid, request.state.user.id)).fetchone()
     if row is None:
         raise HTTPException(404, {"code": "gone", "message": "такого диалога нет"})
     messages = state.DB.execute("SELECT role, content, skill FROM messages WHERE chat_id = ? AND unchosen = 0"

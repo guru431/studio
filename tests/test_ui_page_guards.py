@@ -12,7 +12,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 HOLD_CHAT = """(() => { const real = window.fetch; let release; const gate = new Promise(r => { release = r; });
   window.releaseChat = () => { release(); return true; };
   window.fetch = (url, options = {}) => String(url) === '/api/chats' && options.method === 'POST'
-    ? gate.then(() => real(url, options)) : real(url, options);
+    ? gate.then(() => real(url, options)).then(response => { window.createdAfterLeave = response.ok; return response; }) : real(url, options);
   return true; })()"""
 
 
@@ -22,7 +22,7 @@ def test_chat_created_after_leaving_keeps_the_address_of_the_open_section(browse
         ("eval", "hold", HOLD_CHAT), ("type", "#chat-input", "Ответ дочитает «В работе»"), ("press", "Enter"),
         *go("photo"), ("wait", "document.querySelector('#rail [data-section=generation][aria-current=page]')"),
         ("eval", "release", "window.releaseChat()"),
-        ("wait", "fetch('/api/chats').then(r => r.json()).then(j => j.items.length > 0)"),
+        ("wait", "window.createdAfterLeave === true"),
         ("eval", "settled", "new Promise(r => setTimeout(() => r(location.hash), 500))")])
     assert not r.get("failed"), r
     assert r["values"]["settled"] == "#/photo"

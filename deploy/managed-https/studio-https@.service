@@ -12,5 +12,5 @@ UMask=0077
 LimitCORE=0
 NoNewPrivileges=yes
 ProtectHome=yes
-ProtectSystem=full
+ProtectSystem=strict
 ReadWritePaths=/etc/studio/managed-https /etc/studio/.proxy.lock /var/lib/studio-https

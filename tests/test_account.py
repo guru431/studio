@@ -312,11 +312,11 @@ def test_repeated_failures_collapse_into_one_counted_row(studio):
     uid = owner(studio)
     for _ in range(3):
         assert login(studio, "owner", "wrong-password", ip="203.0.113.5").status_code == 401
-    auth.FAILS.clear()
+    state.DB.execute("DELETE FROM auth_attempts")
     assert login(studio, "owner", "wrong-password", ip="203.0.113.6").status_code == 401
     security_log.record(uid, "logout")
     studio.clock[0] += security_log.COLLAPSE_SEC + 1
-    auth.FAILS.clear()
+    state.DB.execute("DELETE FROM auth_attempts")
     assert login(studio, "owner", "wrong-password", ip="203.0.113.5").status_code == 401
     rows = state.DB.execute("SELECT kind, ip, count, first, created FROM security_events WHERE user_id = ? ORDER BY id",
                             (uid,)).fetchall()

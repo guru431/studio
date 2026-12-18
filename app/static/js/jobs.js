@@ -216,7 +216,7 @@ async function chooseSessions() {
   const status = el('p', { role: 'status' }, tr("Загрузка…"));
   const all = button(tr("Выбрать все"), { class: 'btn', disabled: true });
   const take = button(tr("Продолжить здесь"), { class: 'btn btn-accent', disabled: true });
-  const dialog = openDialog(document.body, { id: 'jobs-claim-dialog', title: tr("Продолжить здесь"), body: [list, status], actions: [all, take] });
+  const dialog = openDialog(document.body, { id: 'jobs-claim-dialog', lockSection: 'code', title: tr("Продолжить здесь"), body: [list, status], actions: [all, take] });
   try {
     const items = await activeSessions();
     if (!dialog.open) return;

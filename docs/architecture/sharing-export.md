@@ -24,7 +24,7 @@ read-токен живёт только в памяти страницы, не �
 возврат Back/Forward тоже стирает текст и просит PIN. Тесты — `test_chat_shares.py`,
 `test_ui_chat_shares.py` (Firefox/Chromium/WebKit, 320/1280).
 
-Хранение и пределы (шаг схемы 36, `db.SHARES_36`):
+Хранение и пределы (шаг схемы 36, `db_migrations.SHARES_36`):
 
 - Снимок — только шифром `STUDIO_DATA_KEY`: `chat_shares.sealed` (как токены подключений). В прежнем столбце
   `chat_shares.snapshot` — заглушка `chat_shares.PLACEHOLDER` («Ссылка недоступна» / «попросите прислать ссылку
@@ -65,7 +65,7 @@ read-токен живёт только в памяти страницы, не �
 
 ## Записи разделов
 
-Шаг 69 (`db.SHARES_69`): `chat_shares.item_kind` (таблица записи) и `item_id` — ссылка на расшифровку, перевод, скан,
+Шаг 69 (`db_migrations.SHARES_69`): `chat_shares.item_kind` (таблица записи) и `item_id` — ссылка на расшифровку, перевод, скан,
 картинку или ролик (`chat_shares.ITEMS`: таблица → раздел и префикс маршрутов). `GET/POST/PUT/DELETE
 <префикс раздела>/<id>/share` (`/api/transcripts`, `/api/translate`, `/api/ocr`, `/api/images`, `/api/videos`) — под
 сессией, CSRF и блокировкой раздела записи (`lock_policy.blocks` по голове пути; скан чата или перевода — и их

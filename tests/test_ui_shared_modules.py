@@ -21,7 +21,8 @@ def test_status_bar_takes_ids_from_options_and_overflows(browser, live):
       const { statusActions } = await import('/static/js/status-bar.js');
       const { el } = await import('/static/js/ui.js');
       const { icon } = await import('/static/js/icons.js');
-      const host = el('div', { style: 'width:300px' });
+      const host = el('div');
+      host.style.width = '200px';
       const bar = el('div', { class: 'code-status-bar' });
       const activity = el('p', { class: 'code-activity' }, 'Готов');
       const actions = el('div', { class: 'code-chat-actions' });
@@ -65,17 +66,20 @@ def test_message_nav_walks_own_messages_and_toggles_steps(browser, live, width):
     v = probe(browser, live, "(async () => {" + FRAMES + """
       const { messageNav } = await import('/static/js/message-nav.js');
       const { el } = await import('/static/js/ui.js');
-      const scroller = el('div', { style: 'height:300px; overflow:auto' });
+      const scroller = el('div');
+      Object.assign(scroller.style, { height: '300px', overflow: 'auto' });
       const feed = el('div');
       for (let n = 1; n <= 6; n++) feed.append(el('div', { class: 'msg user' }, `Вопрос ${n}`),
-        el('div', { class: 'msg assistant', style: 'height:400px' },
+        el('div', { class: 'msg assistant' },
           el('details', { class: 'web-steps' }, el('summary', {}, 'Шаги'), el('p', {}, 'шаг'))));
       scroller.append(feed);
+      for (const msg of feed.querySelectorAll('.assistant')) msg.style.height = '400px';
       const calls = { act: 0, follow: [] };
       const stuck = () => scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 80;
       const nav = messageNav({ scroller, feed, prefix: 'chat', own: '.msg.user', steps: 'details.web-steps', stuck,
         act: () => { calls.act += 1; }, follow: (on) => calls.follow.push(on) });
-      const history = el('div', { style: 'position:relative' }, scroller, nav.node);
+      const history = el('div', {}, scroller, nav.node);
+      history.style.position = 'relative';
       document.querySelector('#view').prepend(history);
       scroller.scrollTop = scroller.scrollHeight;
       nav.paint();

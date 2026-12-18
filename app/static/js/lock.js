@@ -305,6 +305,13 @@ async function onShared({ data }) {
 }
 
 /** До mount/update: защищённый раздел, включая сохранённые в памяти узлы, ждёт проверки сервера. */
+export async function sectionCanHold(section) {
+  if (!guarded(section)) return true;
+  const { timeout } = currentPolicy();
+  if (waiting || covering || timeout > 0 && Date.now() - (activityAt || checkedAt) >= timeout * 1000) return false;
+  try { return !(await lockState(section)).locked; } catch { return false; }
+}
+
 export async function ensureSectionOpen(section) {
   if (!screen) installLock();
   if (waiting && !waiting.forced && !guarded(section)) {
@@ -544,6 +551,7 @@ function reloadMedia() {
 
 /** Отперто; `shared` — отпирание пришло из другой вкладки (`onShared`), остальным его не пересылать. */
 async function opened(shared = false) {
+  forgotten = false;
   const done = waiting;
   waiting = null;                      // до loadMe: его 423 начнёт новое ожидание, а не будет ждать это
   checkedAt = activityAt = Date.now();  // успешное отпирание — явное действие владельца

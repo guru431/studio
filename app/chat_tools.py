@@ -227,7 +227,7 @@ async def _memory(task, call) -> dict:
         return {"kind": "memory", "action": action, "error": MEMORY_OFF}
     args = _args(call.arguments) or {}
     if action == "save":
-        if task.protected:
+        if task.protected or protected_policy.dialog(task.user_id, task.chat_id):
             return {"kind": "memory", "action": action, "error": MEMORY_PROTECTED}
         text = args.get("text")
         if not isinstance(text, str) or not 0 < len(text.strip()) <= memory.ITEM_MAX:

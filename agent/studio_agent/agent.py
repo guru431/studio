@@ -182,6 +182,7 @@ class Agent:
         self._usage = subscription.UsageCache(now=now)
         self._claude_reset_lock = asyncio.Lock()
         self._file_stats_lock = asyncio.Lock()
+        self._state_slots = asyncio.Semaphore(2)
         self._files_lock = asyncio.Lock()
         self._incoming = {}
         self._mirrors = mirror.Transfers()
@@ -267,6 +268,14 @@ class Agent:
     def close_session(self, session: str) -> None:
         self.open.close(session)
         self.desktop.revoke(session)
+        self.cancel_uploads(session)
+
+    def cancel_uploads(self, session=None):
+        for key in list(self._incoming):
+            if session is None or key[0] == session:
+                incoming, timer = self._incoming.pop(key)
+                timer.cancel()
+                incoming.close()
 
     def new_link(self, *, reconnect: bool = False) -> None:
         """Сменить поколение канала; переподключение сохраняет отметки PIN без продления срока.
@@ -276,6 +285,7 @@ class Agent:
             self.desktop.disconnect()
         else:
             self.desktop.revoke()
+            self.cancel_uploads()
             self.open.clear()
             self._metadata.invalidate()
             self._histories.clear()
@@ -483,6 +493,8 @@ class Agent:
         if (actor := frame.get("actor")) is not None and (type(actor) is not int or actor <= 0):
             raise Refused("invalid")
         engine = frame.get("engine", "claude")
+        if scope is not None and op in ("state", "turn") and frame.get("access") == "danger-full-access":
+            raise Refused("closed")
         if not isinstance(engine, str) or engine not in self.backends:
             raise Refused("invalid")
         if (engine in ("antigravity", "pi") and op in ("subagents", "subagent_history")
@@ -531,13 +543,30 @@ class Agent:
             self._desktop_fields(op, frame)
         if op == "mcp_save":
             mcp.validate(frame.get("config"), engine)
-        with studio_cli.scope(backend, self.studio_api, frame) if engine == "studio" else contextlib.nullcontext():
+        with (store.choice_project(frame.get("project"), scope is not None),
+              studio_cli.scope(backend, self.studio_api, frame) if engine == "studio" else contextlib.nullcontext()):
             # Продлевает только принятая просьба владельца: неизвестные и отклонённые по виду — нет.
+            if op.startswith("desktop_"):
+                result = await self._desktop_request(op, frame)
+            elif op == "state" or (op == "subagents" and engine == "opencode"):
+                # Состояние и список подагентов могут поднимать процесс CLI. Повторный опрос делит результат.
+                key = (frame["project"], op, engine, frame["chat"], session, bool(scope),
+                       frame.get("model"), frame.get("effort"), frame.get("access"), frame.get("agent_mode"),
+                       tuple(frame.get("additional_directories") or ()))
+                async def load():
+                    if self._state_slots.locked():
+                        raise Refused("busy")
+                    async with self._state_slots:
+                        return await getattr(self, "_op_" + op)(frame, after)
+                result = await self._metadata.get(key, load, ttl=3, refresh=engine == "studio" or bool(frame.get("refresh")))
+                if op == "state":
+                    saved = await asyncio.to_thread(backend.choices.details, frame["chat"])
+                    result = {**result, **{k: saved[k] for k in ("turn_ms", "session_ms")
+                                         if type(saved.get(k)) is int and saved[k] >= 0}}
+            else:
+                result = await getattr(self, "_op_" + op)(frame, after)
             if not passive and scope is None:
                 self.open.touch(session, idle_sec)
-            if op.startswith("desktop_"):
-                return await self._desktop_request(op, frame)
-            result = await getattr(self, "_op_" + op)(frame, after)
         if scope is not None and op in ("projects", "activity"):
             key = "pid" if op == "projects" else "project"
             result = {**result, "items": [{k: v for k, v in i.items() if k != "dir"}
@@ -884,7 +913,7 @@ class Agent:
             saved = await asyncio.to_thread(runner.choices.details, frame["chat"])
             policy = TurnPolicy(shared=frame.get("shared_projects") is not None)
             policy.check(saved.get("access"), saved.get("additional_directories"))
-            options = {"shared": True} if policy.shared and engine == "opencode" else {}
+            options = {"shared": True} if policy.shared and engine in ("opencode", "antigravity") else {}
             if engine not in ("claude", "studio"):
                 result = await runner.fork_chat(project, frame["chat"], frame.get("message_id"), **options)
             else:
@@ -1139,10 +1168,6 @@ class Agent:
                                                 frame.get("access"), **await self._agent_options(frame))
         if frame.get('shared_projects') is not None:
             result.get('settings', {}).pop('additional_directories', None)
-        saved = await asyncio.to_thread(self._runner(frame).choices.details, frame["chat"])
-        for key in ("turn_ms", "session_ms"):  # время хода (протокол §26): только целые неотрицательные
-            if type(saved.get(key)) is int and saved[key] >= 0:
-                result[key] = saved[key]
         return result
 
     async def _agent_options(self, frame):
@@ -1183,7 +1208,7 @@ class Agent:
         policy.check(frame.get("access") or previous.get("access"),
                      options.get("additional_directories", previous.get("additional_directories")))
         # Until session/list confirms the scope, only the owner can control a resumed OpenCode turn.
-        if frame.get("engine") == "opencode" and not policy.shared:
+        if frame.get("engine") in ("opencode", "antigravity") and not policy.shared:
             policy.owner_only = True
         if self._link != link:
             raise Refused("closed")
@@ -1384,22 +1409,36 @@ class Agent:
         elif len(self._incoming) >= 3:
             raise Refused("busy")
         else:
-            incoming = await asyncio.to_thread(files.Incoming)
+            try:
+                incoming = await asyncio.to_thread(files.Incoming, project)
+            except OSError:
+                raise Refused("busy", files.NO_ACCESS) from None
 
         def expire():
             self._incoming.pop(key, None)
-            incoming.stream.close()
+            incoming.close()
 
+        generation = self._link
+        writing = asyncio.create_task(asyncio.to_thread(incoming.write, project, frame["path"], frame["data"], offset, total))
+        keep = False
         try:
-            done = await asyncio.to_thread(incoming.write, project, frame["path"], frame["data"], offset, total)
-        except BaseException:
-            incoming.stream.close()
-            raise
-        if done:
-            incoming.stream.close()
-        else:
-            self._incoming[key] = (incoming, asyncio.get_running_loop().call_later(180, expire))
-        return {"complete": done}
+            done = await asyncio.shield(writing)
+            if self._link != generation or not self.open.alive(frame["session"], frame.get("idle_sec", limits.OPEN_IDLE_SEC)):
+                raise Refused("closed")
+            if done:
+                incoming.publish(project, frame["path"])
+            else:
+                self._incoming[key] = (incoming, asyncio.get_running_loop().call_later(180, expire))
+                keep = True
+            return {"complete": done}
+        except FileExistsError:
+            raise Refused("exists", "файл или папка с таким именем уже существует") from None
+        except OSError:
+            raise Refused("busy", files.NO_ACCESS) from None
+        finally:
+            if not keep:
+                await asyncio.gather(writing, return_exceptions=True)
+                await asyncio.to_thread(incoming.close)
 
     async def _op_file_search(self, frame, after):
         project = await self._project(frame)

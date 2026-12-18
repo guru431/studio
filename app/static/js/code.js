@@ -92,7 +92,7 @@ let freshChat = null;   // чат, заведённый «Новым чатом�
 let copyStart = null;   // { aid, pid, chat, text, skill? } — задание чата отдельной копии (separateCopy) или проверки
                         // другим помощником (verifyWith: текст и навык — в поле, без отправки) до его показа
 let shownHash = null;   // адрес отрисованной правой части: сюда возвращает несохранённая правка
-let shownEntry = null;  // метка записи отрисованного адреса ({ entry: n } в history.state — ставит роутер app.js)
+let shownState = null;  // метка записи отрисованного адреса ({ entry: n } в history.state — ставит роутер app.js)
 /** Проекты компьютеров (GET …/projects): aid → обещание списка, пока показан раздел; отказ не запоминается. */
 const lists = new Map();
 // Только метаданные списков, в памяти этой страницы; ключ включает учётку, компьютер и проект.
@@ -144,10 +144,10 @@ export function hold() {
   if (!files || !files.dirty() || !shownHash || location.hash === shownHash) return false;
   const target = location.hash;
   if (history.state && history.state.entry) {
-    history.pushState({ entry: shownEntry }, '', shownHash);
+    history.pushState(shownState, '', shownHash);
     files.leave(() => history.back());
   } else {
-    history.replaceState({ entry: shownEntry }, '', shownHash);
+    history.replaceState(shownState, '', shownHash);
     files.leave(() => location.replace(target));
   }
   return true;
@@ -1076,7 +1076,7 @@ function render() {
   if (view) view.unmount();
   view = null;
   shownHash = location.hash;
-  shownEntry = history.state && history.state.entry;
+  shownState = history.state;
   const journal = ctx.query && ctx.query.get('journal');
   const path = wantFile ?? (journal === 'findings' ? 'FINDINGS.md' : journal === 'ideas' ? 'IDEAS.md' : null);
   wantFile = null;

@@ -122,16 +122,25 @@ def unpack(archive: Path, target: Path, version: str) -> None:
         init = source.getinfo(prefix + 'studio_agent/__init__.py')
         if init.file_size > 4096:
             raise ValueError('version')
-        match = re.search(rb'^VERSION = "([0-9.]+)"\r?$', source.read(init), re.MULTILINE)
+        with source.open(init) as member:
+            data = member.read(4097)
+        if len(data) > 4096:
+            raise ValueError('version')
+        match = re.search(rb'^VERSION = "([0-9.]+)"\r?$', data, re.MULTILINE)
         if match is None or match[1].decode('ascii') != version:
             raise ValueError('version')
+        remaining = UNPACKED_MAX
         for info, destination in members:
             if info.is_dir():
                 destination.mkdir(parents=True, exist_ok=True)
             else:
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 with source.open(info) as contents, destination.open('xb') as output:
-                    shutil.copyfileobj(contents, output)
+                    while block := contents.read(min(128 * 1024, remaining + 1)):
+                        if len(block) > remaining:
+                            raise ValueError('size')
+                        output.write(block)
+                        remaining -= len(block)
 
 
 def _download(url, key, archive, size, digest):
@@ -156,7 +165,11 @@ def _prepare_signed(app, stage, archive, url, key, release):
         member = source.getinfo('studio-agent/macos/signed-package.json')
         if member.file_size > 256:
             raise ValueError('signed package metadata')
-        data = json.loads(source.read(member))
+        with source.open(member) as stream:
+            raw = stream.read(257)
+        if len(raw) > 256:
+            raise ValueError('signed package metadata')
+        data = json.loads(raw)
     size, digest = data['size'], data['sha256']
     if type(size) is not int or not 0 < size <= macos_signed.MAX_PKG or not re.fullmatch('[0-9a-f]{64}', digest):
         raise ValueError('signed package metadata')

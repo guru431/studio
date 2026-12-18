@@ -299,6 +299,7 @@ async def probe(conn, model: str) -> dict:
         raise HTTPException(409, {"code": "direct", "message": "пробный ответ прямого подключения отправляет браузер"})
     if sections.is_local(conn, model):
         raise HTTPException(409, {"code": "srvllm", "message": "пробный ответ локальной модели занял бы карту"})
+    cleaner_route.refuse_forced(conn, "chat", model)
     _checked_model(conn, model)
     snap = connections.snapshot(conn)
     # параметры профиля — кроме предела ответа: проба короткая всегда

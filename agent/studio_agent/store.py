@@ -5,10 +5,13 @@ import json
 import logging
 import os
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from . import dpapi, host, limits
 from .atomic import write_atomic
+from .errors import Refused
 
 log = logging.getLogger(__name__)
 
@@ -155,6 +158,18 @@ def save_key(h: Path, key: str) -> None:
     write_atomic(h / KEY, dpapi.protect(key.encode("utf-8")))
 
 
+_CHOICE_PROJECT = ContextVar("choice_project", default=(None, False))
+
+
+@contextmanager
+def choice_project(project, shared):
+    token = _CHOICE_PROJECT.set((project, shared))
+    try:
+        yield
+    finally:
+        _CHOICE_PROJECT.reset(token)
+
+
 class Choices:
     """Выбор модели и усилия по чатам (`choices.json`): не больше `CHOICES_MAX` чатов, старые прочь.
 
@@ -178,22 +193,33 @@ class Choices:
             return {}
 
     def get(self, chat: str) -> tuple[str | None, str | None]:
-        with self._lock:
-            item = self._load().get(chat)
-        if not isinstance(item, dict):
-            return None, None
+        item = self.details(chat)
         model, effort = item.get("model"), item.get("effort")
         return (model if isinstance(model, str) else None), (effort if isinstance(effort, str) else None)
 
     def details(self, chat: str) -> dict:
         with self._lock:
-            item = self._load().get(chat)
-        return dict(item) if isinstance(item, dict) else {}
+            return dict(self._scoped(self._load(), chat))
+
+    @staticmethod
+    def _scoped(data, chat):
+        project, shared = _CHOICE_PROJECT.get()
+        item = data.get(chat)
+        if not isinstance(item, dict):
+            return {}
+        if project is not None:
+            if item.get("project") not in (None, project):
+                raise Refused("not_found")
+            if shared and not item.get("project"):
+                raise Refused("closed")
+        return item
 
     def _update(self, data: dict, chat: str, values: dict) -> None:
         """Обновление уже прочитанного файла под замком."""
-        item = data.pop(chat, {})  # свежий — в конец
-        data[chat] = {**(item if isinstance(item, dict) else {}), **values}
+        item = self._scoped(data, chat)
+        data.pop(chat, None)  # свежий — в конец
+        project, _ = _CHOICE_PROJECT.get()
+        data[chat] = {**item, **values, **({"project": project} if project else {})}
         for old in list(data)[:max(0, len(data) - CHOICES_MAX)]:
             del data[old]
         write_atomic(self.path, json.dumps(data, ensure_ascii=False).encode("utf-8"))

@@ -31,7 +31,7 @@ import { api, loadMe, me, watchSession } from './api.js';
 import { isFileDrag } from './chat-drop.js';
 import { setupJobs } from './jobs.js';
 import { setupCodeActivity } from './code-activity.js';
-import { ensureSectionOpen, installLock, lockImmediately } from './lock.js';
+import { ensureSectionOpen, installLock, lockImmediately, sectionCanHold } from './lock.js';
 import { cancelRecording } from './mic.js';
 import { choose, current as look, deviceSizeControls, follow, paintSave, retrySave, setupAppearance } from './appearance.js';
 import { setupMobileNavigation } from './mobile-navigation.js';
@@ -160,21 +160,23 @@ async function render() {
   opening?.();
   const file = routeFile?.hash === location.hash ? routeFile.file : null;
   routeFile = null;
-  if (current && current.module.hold && current.module.hold()) {
+  const mine = ++renders;
+  if (current?.module.hold && !view.inert && !document.documentElement.classList.contains('shrouded')
+      && await sectionCanHold(current.guardedSection) && mine === renders && current.module.hold()) {
     // Несохранённый файл вернул прежний адрес. Его диалог и сохранённые узлы тоже защищены PIN.
-    const held = ++renders;
     view.style.visibility = 'hidden';
     view.inert = true;
     try {
-      await ensureSectionOpen(current.section);
+      await ensureSectionOpen(lockSection(parse(location.hash)));
     } catch {
       return;                // данные остаются скрыты; следующая попытка перехода повторит проверку
     }
-    if (held === renders) {
+    if (mine === renders) {
       revealView();
     }
     return;
   }
+  if (mine !== renders) return;
   let route = parse(location.hash);
   if (route.section === 'profile') {            // прежний адрес профиля — настройки
     route = { section: 'settings', id: null, query: new URLSearchParams() };
@@ -192,7 +194,6 @@ async function render() {
     route = { section: 'chat', id: null, query: new URLSearchParams() };
     history.replaceState(history.state, '', '#/chat');
   }
-  const mine = ++renders;
   preloadSection(route.section);
   // Проверка идёт до update/mount: старые узлы и кэш защищённого раздела не мелькают при переходе.
   openingSection();
@@ -225,6 +226,7 @@ async function render() {
   activateRail(route);
   const ctx = { me, navigate, id: route.id, query: route.query, hint: hintOf(route.section), file };
   if (current && current.section === route.section && current.module.update) {
+    current.guardedSection = guardedSection;
     try { await current.module.update(ctx); } finally { if (mine === renders) opening(); }
     if (mine !== renders) return;
     revealView();
@@ -242,7 +244,7 @@ async function render() {
   cancelRecording({ section: true });           // запись голоса прежнего раздела не переживает его (встреча — переживает)
   if (current) current.module.unmount();
   view.replaceChildren();
-  current = { section: route.section, module };
+  current = { section: route.section, module, guardedSection };
   module.mount(view, ctx);
   showTabs(route.section);
   revealView();

@@ -150,8 +150,8 @@ def _constant(package: Path, module: str, name: str, depth=0):
 
 @cache
 def _columns() -> dict:
-    """Таблица → столбцы по SQL в app/db.py (CREATE TABLE и ALTER TABLE … ADD COLUMN)."""
-    text = (APP / "db.py").read_text(encoding="utf-8")
+    """Таблица → столбцы по SQL миграций (CREATE TABLE и ALTER TABLE … ADD COLUMN)."""
+    text = (APP / "db_migrations.py").read_text(encoding="utf-8")
     tables: dict[str, set] = {}
     for name, body in re.findall(r"CREATE TABLE (\w+)\s*\((.*?)\);", text, re.S):
         cols = re.findall(r"(?:^|,|\()\s*(\w+)\s+(?:TEXT|INTEGER|REAL|BLOB)", body, re.M)
@@ -353,6 +353,8 @@ def _hello_keys() -> set:
     """Ключи `Agent.hello`: словарь-литерал и присваивания `hello["…"]` (AST, без импорта)."""
     tree = ast.parse((AGENT / "agent.py").read_text(encoding="utf-8"))
     method = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "hello")
+    engines = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
+                   and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "NAMES")
     keys = set()
     for node in ast.walk(method):
         if isinstance(node, ast.Dict) and any(isinstance(k, ast.Constant) and k.value == "t" for k in node.keys):
@@ -360,6 +362,11 @@ def _hello_keys() -> set:
         elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store) \
                 and isinstance(node.slice, ast.Constant):
             keys.add(node.slice.value)
+        elif isinstance(node, ast.For) and isinstance(node.iter, ast.Name) and node.iter.id == "NAMES":
+            keys.update(engines)
+            for branch in ast.walk(node):
+                if isinstance(branch, ast.If) and isinstance(branch.test, ast.Compare) and isinstance(branch.test.ops[0], ast.In):
+                    keys.update(name + "_models" for name in ast.literal_eval(branch.test.comparators[0]))
     return keys
 
 
@@ -367,13 +374,32 @@ def test_capability_table_names_every_hello_field():
     """Каждое необязательное поле `hello` моста — в таблице «Capability и версии моста» `agent-bridge.md`."""
     section = _section(BRIDGE, "Capability и версии моста")
     table = "\n".join(line for line in section.splitlines() if line.startswith("|"))
-    listed = set(re.findall(r"`(?:hello\.)?([a-z_]+)", table))
-    assert sorted(_hello_keys() - HELLO_BASE - listed) == []
+    listed = set(re.findall(r"`hello\.([a-z_]+)`", table))
+    assert _hello_keys() - HELLO_BASE == listed - HELLO_BASE
+
+
+def test_server_parses_each_optional_bridge_field():
+    import bridge
+    from fake_bridge import FakeMachine
+    machine = FakeMachine()
+    machine.studio_install = "available"
+    machine.agent_version = "0.66.2"
+    machine.platform = "linux"
+    machine.limits = {"images": 1, "attachments": 1}
+    for engine in ("codex", "deepseek", *bridge.ACP_CATALOGS):
+        setattr(machine, engine, {"version": "1", "models": [], "efforts": []})
+    machine.deepseek["settings"] = {"profile": None, "applied": [], "skipped": []}
+    for key in _hello_keys() - HELLO_BASE - {"agent_version", "platform", "defaults", "limits", "studio_install",
+                                              "codex", "deepseek", *bridge.ACP_CATALOGS}:
+        setattr(machine, key, True)
+    frame = machine.hello
+    assert _hello_keys() <= frame.keys()
+    assert frame.keys() - {"t", "v"} <= bridge.parse_hello(frame).keys()
 
 
 def test_rollback_table_covers_every_schema_step_from_16():
     """Каждый шаг `db.STEPS` от 16 — строка «Откат по шагам схемы» (первый столбец — номера через запятую)."""
-    steps = {key.value for key in _module(APP, "db")[2]["STEPS"].keys if key.value >= 16}
+    steps = {key.value for key in _module(APP, "db_migrations")[2]["STEPS"].keys if key.value >= 16}
     block = _section(ARCH / "rollback.md", "Откат по шагам схемы")
     matches = list(re.finditer(r"^\|\s*(\d+(?:\s*,\s*\d+)*)\s*\|", block, re.M))
     rows = block[matches[0].start():].splitlines()[:len(matches)]
@@ -384,13 +410,18 @@ def test_rollback_table_covers_every_schema_step_from_16():
 
 
 def test_module_map_lists_every_app_module():
-    listed = set(re.findall(r"`(\w+)`", _section(ARCH / "modules.md", "Карта модулей")))
-    assert sorted(_modules(APP) - listed) == []
+    section = _section(ARCH / "modules.md", "Карта модулей")
+    listed = set(re.findall(r"`(\w+)`", section))
+    other_terms = set("STUDIO_DATA_KEY backup top_p ask_user run_part experimental buildRail announce tr message locale".split())
+    assert _modules(APP) == listed - other_terms
+    javascript = {path.name for path in (APP / "static/js").glob("*.js")}
+    assert javascript == set(re.findall(r"`([a-z][\w-]*\.js)`", section))
 
 
 def test_bridge_module_map_lists_every_agent_module():
     section = _section(BRIDGE, "Карта пакета")
-    assert _modules(AGENT) <= set(re.findall(r"`(\w+)`", section))
+    terms = set("Refused PinStore OpenSessions fit Runner DeepSeekRunner sweep Catalog pid Controller".split())
+    assert _modules(AGENT) == set(re.findall(r"`(\w+)`", section)) - terms
 
 
 def test_architecture_index_covers_all_topics():
@@ -410,7 +441,8 @@ def test_public_api_routes_are_documented():
     import cleaner_oidc
 
     routes = auth.OPEN_API | {route.path for route in cleaner_oidc.router.routes}
-    assert routes <= _documented_paths()
+    documented = {p for p in _documented_paths() if p.startswith(("/oidc/", "/api/", "/.well-known/"))}
+    assert routes == documented - {"/api/*", "/api/agent/link"}
 
 
 @pytest.mark.xdist_group("docs")
@@ -498,8 +530,10 @@ def test_guide_and_architecture_do_not_use_retired_section_names():
     retired = re.findall(r"«([^«»]+)»(?: как имя раздела)? \(стало", glossary)
     assert {"Речь", "Разговоры", "Озвучка", "Расшифровка"} <= set(retired)
     found = []
-    for path in [GUIDE, *sorted((ROOT / "docs" / "architecture").glob("*.md"))]:
+    for path in [GUIDE, ROOT / "docs/glossary.md", *APP.glob("help-guide.*.md"), *sorted((ROOT / "docs" / "architecture").glob("*.md"))]:
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if path.name == "glossary.md" and ("(стало" in line or "Прежние названия" in line):
+                continue
             for name in retired:
                 if re.search(rf"«{name}»|^#+ {name}\s*$", line):
                     found.append(f"{path.name}:{number}: {name}")

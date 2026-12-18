@@ -17,7 +17,7 @@ import upstream
 from historical_schema import install_schema
 
 #: номер последнего шага схемы — точная проверка `db.VERSION`; перенумерация шага при слиянии меняет только его
-SCHEMA_VERSION = 113
+SCHEMA_VERSION = 116
 
 
 @pytest.fixture
@@ -907,7 +907,7 @@ def test_deleting_a_user_cascades(migration_db):
 
 def test_password_hash_roundtrip_and_salt():
     a, b = security.hash_password("correct horse"), security.hash_password("correct horse")
-    assert a != b and a.startswith("scrypt$16384$8$1$")
+    assert a != b and a.startswith("scrypt$32768$8$1$")
     assert security.verify_password("correct horse", a) and not security.verify_password("wrong", a)
     assert not security.verify_password("x", security.DUMMY_HASH)
 

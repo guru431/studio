@@ -56,34 +56,9 @@ class MirrorMachine(FakeMachine):
                 item["dir"] = str(self.source)
         return data
 
-    def _op_mirror_identity(self, req, events):
-        return mirror.identity(self.roots, self._project_path(req["project"]))
-
-    def _op_mirror_candidates(self, req, events):
-        return mirror.candidates(self.roots, req["name"], req["repositories"])
-
-    def _op_mirror_scan(self, req, events):
-        return mirror.scan(self._project_path(req["project"]), req.get("exclude") or (), req.get("reasons") is True,
-                           patterns=req.get("patterns") or ())
-
-    def _op_mirror_destination(self, req, events):
-        return mirror.destination(self.roots, req["root"], req["name"], metadata_only=req.get("metadata_only"),
-                                  exclude=req.get("exclude") or (), reasons=req.get("reasons") is True,
-                                  patterns=req.get("patterns") or (), revisions=req.get("revisions") is True)
-
-    def _op_mirror_read(self, req, events):
-        return mirror.read(self._project_path(req["project"]), req["reads"])
-
     def _op_read(self, req, events):
         return files.read_text(self._project_path(req["project"]), req["path"])
 
-    def _op_mirror_text(self, req, events):
-        return files.read_text(mirror.target(self.roots, req["root"], req["name"]), req["path"])
-
-    def _receive(self, req, events):
-        return self.incoming.run(req["op"], req, self.roots)
-
-    _op_mirror_begin = _op_mirror_chunk = _op_mirror_apply = _op_mirror_abort = _receive
 
 
 @pytest.fixture

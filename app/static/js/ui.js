@@ -171,10 +171,25 @@ export function agentDownload() {
 /** Окно поверх раздела: заголовок, содержимое, «Отмена» (`.dialog-close`) и кнопки действий.
  * Закрылось (Escape, «Отмена», close()) — убирается со страницы. `guard()` — false: «Отмена», Escape и «Назад»
  * Android окно не закрывают (guard сам спрашивает); close() кода закрывает всегда. */
-export function openDialog(host, { id, title, body = [], actions = [], cancelText = tr("Отмена"), guard = null, signal }) {
+let dialogNumber = 0;
+
+function closeProtectedDialogs(event) {
+  for (const dialog of document.querySelectorAll('dialog[open][data-lock-section]')) {
+    const sections = event.detail?.sections || (event.type === 'studio-code-clear' ? ['code'] : ['*']);
+    if (dialog.dataset.lockSection === '*' || sections.includes('*') || sections.includes(dialog.dataset.lockSection)) dialog.close();
+  }
+}
+for (const name of ['studio-locked', 'studio-sections-locked', 'studio-code-clear']) {
+  document.addEventListener(name, closeProtectedDialogs);
+}
+window.addEventListener('hashchange', closeProtectedDialogs);
+
+export function openDialog(host, { id, title, body = [], actions = [], cancelText = tr("Отмена"), guard = null, signal,
+                                  lockSection = null }) {
   const close = button(cancelText, { class: 'btn dialog-close' });
-  const dialog = el('dialog', { class: 'dialog', id, 'aria-labelledby': `${id}-title` },
-    el('h2', { id: `${id}-title` }, title), ...body, el('div', { class: 'actions' }, close, ...actions));
+  const label = id ? `${id}-title` : `studio-dialog-title-${++dialogNumber}`;
+  const dialog = el('dialog', { class: 'dialog', id, 'aria-labelledby': label, 'data-lock-section': lockSection },
+    el('h2', { id: label }, title), ...body, el('div', { class: 'actions' }, close, ...actions));
   close.addEventListener('click', () => { if (!guard || guard()) dialog.close(); });
   if (guard) dialog.addEventListener('cancel', (event) => { if (!guard()) event.preventDefault(); });
   const abort = () => dialog.close();
@@ -185,7 +200,7 @@ export function openDialog(host, { id, title, body = [], actions = [], cancelTex
   signal?.addEventListener('abort', abort, { once: true });
   host.append(dialog);
   dialog.showModal();
-  if (signal?.aborted) abort();
+  if (signal?.aborted || lockSection && document.documentElement.classList.contains('shrouded')) abort();
   return dialog;
 }
 

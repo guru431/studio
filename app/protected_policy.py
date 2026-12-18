@@ -91,6 +91,8 @@ ATTACHED_MEDIA = """
 
 # Источник MCP проверяется по текущему флагу, даже для файлов, добавленных раньше.
 PROTECTED_MEDIA = """
+    SELECT media_id, user_id FROM protected_chat_media
+    UNION ALL
     SELECT media_id, user_id FROM (
 """ + ATTACHED_MEDIA + """
     ) WHERE protected_used = 1

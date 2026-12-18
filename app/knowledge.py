@@ -27,6 +27,7 @@
 """
 import asyncio
 import hashlib
+import heapq
 import json
 import logging
 import math
@@ -200,18 +201,25 @@ def vectors_for(conn, *, protected=False) -> bool:
 
 
 def _private_attachment(doc_id: str) -> bool:
-    row = state.DB.execute("SELECT d.attachment_id, c.protected_used FROM kb_documents d"
+    row = state.DB.execute("SELECT d.attachment_id, c.protected_used, a.user_id, a.media_id FROM kb_documents d"
                            " LEFT JOIN attachments a ON a.id = d.attachment_id"
                            " LEFT JOIN messages m ON m.id = a.message_id LEFT JOIN chats c ON c.id = m.chat_id"
                            " WHERE d.id = ?", (doc_id,)).fetchone()
-    return bool(row and (row["protected_used"] or row["attachment_id"] and cleaner_route.attachment_routed(row["attachment_id"])))
+    return bool(row and row["attachment_id"] and
+                (row["protected_used"] or cleaner_route.attachment_routed(row["attachment_id"])
+                 or protected_policy.media_is_protected(row["user_id"], row["media_id"])))
 
 
 def _pack(values) -> bytes:
     """Вектор → float32 единичной длины."""
-    if not isinstance(values, list) or not values or not all(isinstance(v, (int, float)) for v in values):
+    if not isinstance(values, list) or not values or not all(type(v) in (int, float) for v in values):
         raise SourceError("shape")
-    norm = math.sqrt(sum(v * v for v in values)) or 1.0
+    try:
+        norm = math.hypot(*values) or 1.0
+    except OverflowError:
+        raise SourceError("shape") from None
+    if not math.isfinite(norm) or not all(math.isfinite(v) for v in values):
+        raise SourceError("shape")
     return array("f", (v / norm for v in values)).tobytes()
 
 
@@ -316,12 +324,15 @@ async def _drain() -> None:
         ACTIVE_USER = row["user_id"]
         try:
             await _vectors(row["id"])
+        except Exception as exc:
+            state.DB.execute("UPDATE kb_documents SET state='error' WHERE id=?", (row["id"],))
+            log.warning("знания: ошибка индексирования (%s)", type(exc).__name__)
         finally:
             ACTIVE_USER = None
 
 
-def complete_text(doc_id: str) -> bool:
-    row = state.DB.execute("SELECT d.chars, count(c.id), min(c.n), max(c.n) FROM kb_documents d"
+def complete_text(doc_id: str, conn=None) -> bool:
+    row = (conn or state.DB).execute("SELECT d.chars, count(c.id), min(c.n), max(c.n) FROM kb_documents d"
                            " LEFT JOIN kb_chunks c ON c.doc_id = d.id WHERE d.id = ? GROUP BY d.id", (doc_id,)).fetchone()
     if row is None:
         return False
@@ -493,18 +504,17 @@ def _bm25(query: str, docs: dict) -> list[int]:
         (match, json.dumps(list(docs)), CANDIDATES))]
 
 
-def _nearest(query: bytes, rows: list) -> list[int]:
-    """id кусков по убыванию близости (скалярное произведение единичных векторов); без базы — для to_thread."""
+def _nearest(query: bytes, rows) -> list[int]:
+    """Держим в памяти только запрошенное число лучших совпадений."""
     q = array("f")
     q.frombytes(query)
-    scored = []
-    for chunk_id, raw in rows:
-        v = array("f")
-        v.frombytes(raw)
-        if len(v) == len(q):
-            scored.append((sum(map(operator.mul, q, v)), chunk_id))
-    scored.sort(reverse=True)
-    return [chunk_id for _, chunk_id in scored[:CANDIDATES]]
+    def scores():
+        for chunk_id, raw in rows:
+            v = array("f")
+            v.frombytes(raw)
+            if len(v) == len(q):
+                yield sum(map(operator.mul, q, v)), chunk_id
+    return [chunk_id for _, chunk_id in heapq.nlargest(CANDIDATES, scores())]
 
 
 async def _vector(query: str, docs: dict, cache: dict, *, internal=False) -> list[int]:
@@ -512,9 +522,9 @@ async def _vector(query: str, docs: dict, cache: dict, *, internal=False) -> lis
     тексту запроса); источник в этом ходе уже отказал (`cache["down"]`) — не спрашивается."""
     if _source_conn(internal=internal) is None or cache.get("down"):
         return []
-    rows = state.DB.execute("SELECT id, vector FROM kb_chunks WHERE vector IS NOT NULL"
-                            " AND doc_id IN (SELECT value FROM json_each(?))", (json.dumps(list(docs)),)).fetchall()
-    if not rows:
+    where = " FROM kb_chunks WHERE vector IS NOT NULL AND doc_id IN (SELECT value FROM json_each(?))"
+    args = (json.dumps(list(docs)),)
+    if not state.DB.execute("SELECT 1" + where + " LIMIT 1", args).fetchone():
         return []
     key = ("vector", query, internal)
     if key not in cache:
@@ -524,7 +534,12 @@ async def _vector(query: str, docs: dict, cache: dict, *, internal=False) -> lis
             cache["down"] = True
             log.warning("знания: вектор запроса не получен (%s)", e.code)
             return []
-    return await asyncio.to_thread(_nearest, cache[key], [(r[0], r[1]) for r in rows])
+    import db
+    reader = db.reader(state.DB)
+    def nearest():
+        with reader() as conn:
+            return _nearest(cache[key], conn.execute("SELECT id,vector" + where, args))
+    return await asyncio.to_thread(nearest)
 
 
 async def _search(uid: int, query: str, docs: dict, k: int, cache: dict, vectors: bool = True, *, internal=False) -> list[Hit]:
@@ -787,15 +802,18 @@ async def add_document(owner: "int | None", kb_id: str, request: Request) -> dic
         count, chars = state.DB.execute(
             "SELECT count(*), coalesce(sum(chars), 0) FROM kb_documents WHERE user_id = ? AND kb_id IS NOT NULL",
             (owner,)).fetchone()
-        size = state.DB.execute("SELECT coalesce(sum(o.size),0) FROM kb_originals o JOIN kb_documents d"
+        size = state.DB.execute("SELECT coalesce(sum(length(o.original) + coalesce(length(o.secrets),0)),0)"
+                                " FROM kb_originals o JOIN kb_documents d"
                                 " ON o.doc_id=d.id WHERE d.user_id=?", (owner,)).fetchone()[0]
-        if count >= PERSONAL_DOCS_MAX or chars + len(text) > PERSONAL_CHARS_MAX or size + len(data) > PERSONAL_ORIGINALS_MAX:
+        if (count >= PERSONAL_DOCS_MAX or chars + len(text) > PERSONAL_CHARS_MAX
+                or size + len(original) + len(secrets or b"") > PERSONAL_ORIGINALS_MAX):
             raise HTTPException(409, QUOTA)
     doc_id = uuid.uuid4().hex
     with sections.transaction():
         state.DB.execute("INSERT INTO kb_documents(id, kb_id, user_id, name, chars, state, created)"
                          " VALUES (?, ?, ?, ?, ?, 'queued', ?)", (doc_id, kb_id, owner, name, len(text), clock.NOW()))
-        state.DB.execute("INSERT INTO kb_originals VALUES (?,?,?,?)", (doc_id, original, secrets, len(data)))
+        state.DB.execute("INSERT INTO kb_originals(doc_id,original,secrets,size) VALUES (?,?,?,?)",
+                         (doc_id, original, secrets, len(data)))
         queued = index(doc_id, text)
     if queued:
         kick()

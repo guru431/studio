@@ -99,7 +99,13 @@ self.addEventListener('push', (event) => {
 /** Число на значке приложения при закрытой студии: к числу, которое последним поставила страница (jobs.js кладёт его
  * в кэш BADGE), — единица за новое уведомление; тот же tag (тот же чат или задание) уже на экране — не новое.
  * Открытая студия ставит точное число сама. Нет API значка или кэш закрыт — ничего: уведомление важнее. */
-async function raiseBadge(tag) {
+let badgeWrites = Promise.resolve();
+function raiseBadge(tag) {
+  badgeWrites = badgeWrites.then(() => updateBadge(tag));
+  return badgeWrites;
+}
+
+async function updateBadge(tag) {
   try {
     if (!self.navigator || typeof self.navigator.setAppBadge !== 'function') return;
     const shown = tag ? await self.registration.getNotifications({ tag }) : [];
@@ -172,6 +178,7 @@ async function receive(request) {
     const value = (name) => (typeof form.get(name) === 'string' ? form.get(name) : '');
     const incoming = form.getAll('files').filter((f) => typeof f === 'object' && f && f.size > 0);
     const files = incoming.slice(0, RECEIVED_FILES);
+    if (files.reduce((sum, file) => sum + file.size, 0) > 256 * 1024 * 1024) throw new RangeError();
     const description = { title: value('title'), text: value('text'), url: value('url'), total: incoming.length };
     if (files.length || [description.title, description.text, description.url].some((text) => text.trim())) {
       const saved = receiving.then(() => saveReceived(files, description));

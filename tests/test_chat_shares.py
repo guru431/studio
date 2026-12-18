@@ -135,7 +135,7 @@ def test_pin_limit_is_shared_across_addresses_persistent_and_expires(studio):
     _, token = create(studio, endpoint)
     for n in range(chat_shares.PIN_FAILS):
         assert unlock(studio, token, '9999', **{'X-Forwarded-For': f'198.51.100.{n}'}).status_code == 403
-    auth.FAILS.clear()
+    state.DB.execute("DELETE FROM auth_attempts")
     assert unlock(studio, token).status_code == 429
     studio.clock[0] += chat_shares.LOCK_SEC + 1
     assert unlock(studio, token).status_code == 200

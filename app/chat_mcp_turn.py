@@ -44,11 +44,9 @@ async def create_mcp_turn(uid, row, body, request):
     mcp_ok = controls["mcp_ok"]
     mcp_ids = mcp_sources.dialog_servers(uid, row, None) if mcp_ok else []
     kinds = web.tools_for(None, mcp_model=True) if mcp_ok and row["web"] and not protected else []
-    atts = [] if body.regenerate else core._free_attachments(uid, body.attachment_ids)
+    atts = [] if body.regenerate else core._free_attachments(uid, body.attachment_ids, protected=protected)
     saved = history.get(edit["id"], []) if edit is not None else []
     core._validate_turn(body, atts, saved)
-    if any(a["cleaner_used"] for a in atts):
-        raise mcp_client.refused("Вложения, защищённые Cleaner, нельзя передавать через MCP", "cleaner_forced")
     if state.DB.execute("SELECT COUNT(*) FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.user_id = ?"
                         " AND m.via = 'server' AND m.status = 'streaming'", (uid,)).fetchone()[0] >= core.USER_STREAMS:
         raise HTTPException(429, {"code": "streams", "message": "Дождитесь завершения ответов в других диалогах"})
@@ -87,9 +85,15 @@ async def create_mcp_turn(uid, row, body, request):
         cut, search, messages = set(), False, []
         if not scans:
             kbs = bool(knowledge.chat_kbs(uid, chat_id))
-            cut, context = core._excerpt_plan(uid, chat_id, user_mid, model, core._max_images(None, model), system, limit, kbs)
+            cut, context = core._excerpt_plan(uid, chat_id, user_mid, model, core._max_images(None, model), system, limit,
+                                              kbs, vectors=knowledge.vectors_for(None, protected=protected))
+            wrapped = chat_system.wrap(system, context)
+            tokens = core.estimate_tokens(wrapped)
+            if (limit is not None and tokens > limit - core.RESERVE_TOKENS
+                    and not core._can_summarize(None, wrapped, limit, core.DEFAULT_RATIO, 0, mcp_model=True)):
+                raise core._too_big(tokens, limit)
             search = bool(cut) or kbs
-            messages = [] if search else chat_system.wrap(system, context)
+            messages = [] if search else wrapped
         state.DB.execute("INSERT INTO messages(id, chat_id, role, content, status, via, model, created, alive_at,"
                          " transcript_consent) VALUES (?, ?, 'assistant', '', 'streaming', 'server', ?, ?, ?, ?)",
                          (answer_id, chat_id, model, now, now, consent))
@@ -100,7 +104,8 @@ async def create_mcp_turn(uid, row, body, request):
         raise
     sampling = json.loads(row["sampling"] or "{}")
     thinking, reasoning = core.reasoning_options(None, model, row, model_tool)
-    params = {**sampling, **{key: value for key, value in reasoning.items() if value is not None}}
+    params = {key: value for key, value in sampling.items() if key != "reasoning_effort"}
+    params.update({key: value for key, value in reasoning.items() if value is not None})
     task = core.StreamTask(user_id=uid, chat_id=chat_id, message_id=answer_id, conn=None, model=model, messages=messages,
                       mcp_model_sid=sid, mcp_model_target=endpoint[2:], mcp_model_tool=model_tool, user_message_id=user_mid,
                       limit=limit,

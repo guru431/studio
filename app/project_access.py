@@ -226,6 +226,8 @@ async def add_member(aid: int, pid: str, body: Member, request: Request):
     if link is None or not link.hello.get("project_sharing"):
         raise HTTPException(409, {"code": "unsupported", "message": "обновите мост на компьютере до 0.19.0 для совместной работы"})
     identity = body.login.strip().lower()
+    import email_accounts
+    email_accounts.limit_recipients(request)
     user = state.DB.execute("SELECT id FROM users WHERE (login = ? OR email = ?) AND disabled = 0",
                             (identity, identity)).fetchone()
     if user is None or user["id"] == request.state.user.id:

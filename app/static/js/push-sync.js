@@ -90,7 +90,7 @@ async function sync() {
     return;
   }
   if (answer.endpoint === await mark(sub.endpoint)) return;
-  await api('POST', '/api/me/push', { ...sub.toJSON(), lang: language() });
+  await api('POST', '/api/me/push', { ...sub.toJSON(), lang: language() }, { unlock: false });
 }
 
 /** Сверить один раз (одновременные вызовы — один запрос); сбой — молча, следующий запуск попробует снова. */
@@ -103,7 +103,7 @@ export function syncPush() {
 function syncLanguage() {
   const langs = me && Array.isArray(me.notify_langs) ? me.notify_langs : [];
   if (!langs.some((lang) => lang !== language())) return;
-  api('PATCH', '/api/me', { notify_lang: language() })
+  api('PATCH', '/api/me', { notify_lang: language() }, { unlock: false })
     .then((answer) => { if (answer && me) me.notify_langs = answer.notify_langs; })
     .catch(() => null);
 }
@@ -117,6 +117,7 @@ document.addEventListener('submit', (event) => {
 export function setupPushSync() {
   syncLanguage();
   document.addEventListener('studio-unlocked', syncPush);
+  document.addEventListener('studio-unlocked', syncLanguage);
   if (!('serviceWorker' in navigator)) return;
   navigator.serviceWorker.addEventListener('message', (event) => {
     if (event.data && event.data.push === 'resync') syncPush();

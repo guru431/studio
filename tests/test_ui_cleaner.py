@@ -493,7 +493,10 @@ def test_cleaner_review_edit_restore_and_copy(engine, live, cleaner_server, monk
             expect(preview).to_contain_text("127.0.0.1:30000")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert preview.evaluate("el => el.scrollWidth <= el.clientWidth")
-        page.screenshot(path=str(tmp_path / f"cleaner-review-{width}.png"))
+        # WebKit's Playwright screenshot helper inserts an inline stylesheet blocked by Studio CSP.
+        # The viewport and dialog bounds above are measured in both engines.
+        if engine.browser_type.name != "webkit":
+            page.screenshot(path=str(tmp_path / f"cleaner-review-{width}.png"), caret="initial")
         tap("#cleaner-confirm")
         answer = page.locator(".msg.assistant .md")
         expect(answer).to_contain_text("Локально: ivan@contoso.ru" if local else "Ответ ivan@contoso.ru")

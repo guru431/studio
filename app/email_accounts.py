@@ -101,7 +101,7 @@ def has_email(uid: int) -> bool:
 LIMITS_PRUNED_AT = float("-inf")
 
 
-def throttle(scope: str, value: str, maximum: int, seconds: int) -> None:
+def throttle(scope: str, value: str, maximum: int, seconds: int, cost: int = 1) -> None:
     """Попытка резервируется до await; паузы переживают перезапуск службы."""
     global LIMITS_PRUNED_AT
     now = clock.NOW()
@@ -111,10 +111,10 @@ def throttle(scope: str, value: str, maximum: int, seconds: int) -> None:
     key = security.digest(scope + ":" + value)
     cutoff = now - seconds
     if not state.DB.execute(
-        "INSERT INTO email_limits VALUES (?, ?, 1) ON CONFLICT(key) DO UPDATE SET"
+        "INSERT INTO email_limits(key,started,count) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET"
         " started = CASE WHEN started <= ? THEN excluded.started ELSE started END,"
-        " count = CASE WHEN started <= ? THEN 1 ELSE count + 1 END"
-        " WHERE started <= ? OR count < ?", (key, now, cutoff, cutoff, cutoff, maximum)
+        " count = CASE WHEN started <= ? THEN excluded.count ELSE count + excluded.count END"
+        " WHERE started <= ? OR count + excluded.count <= ?", (key, now, cost, cutoff, cutoff, cutoff, maximum)
     ).rowcount:
         raise HTTPException(429, {"code": "locked", "message": "Слишком много запросов. Попробуйте позже."})
 
@@ -123,6 +123,11 @@ def refund(scope: str, value: str) -> None:
     """Вернуть попытку `throttle`: письмо не ушло (отказ SMTP) — пауза не копится, пока почта лежит."""
     state.DB.execute("UPDATE email_limits SET count=count-1 WHERE key = ? AND count > 0",
                      (security.digest(scope + ":" + value),))
+
+
+def limit_recipients(request, count=1):
+    throttle("recipient-user", str(request.state.user.id), 100, 900, count)
+    throttle("recipient-ip", auth.client_ip(request), 300, 900, count)
 
 
 def mail_ready() -> None:
@@ -288,6 +293,7 @@ async def invite(body: InviteIn, request: Request, admin: auth.User = Depends(au
     manual = body.password is not None   # без письма: ссылку показать администратору (как `show_link`)
     if manual:
         await auth.confirm_password(admin.id, body.password, "ссылка приглашения", digest=request.state.digest)
+        auth.recheck(request)
     elif not account_mail.configured(account_mail.settings()):
         raise account_mail.unset()          # до паузы и строки: не тратить попытку и не оставлять неотправленное
     throttle("invite-admin", str(admin.id), 30, 900)
@@ -311,9 +317,7 @@ async def invite(body: InviteIn, request: Request, admin: auth.User = Depends(au
                                       "You are invited to Studio. Choose a login and password with this one-time link,"
                                       " valid for 48 hours.\n\n" + "\n\nДругой адрес / Alternate address\n".join(links))
     # После SMTP (или пароля) снова проверить права пригласившего и состояние приглашения.
-    inviter = state.DB.execute("SELECT is_admin,disabled FROM users WHERE id=?", (admin.id,)).fetchone()
-    if inviter is None or not inviter["is_admin"] or inviter["disabled"]:
-        raise HTTPException(403)
+    auth.recheck(request)
     changed = state.DB.execute("UPDATE invitations SET comment=?,is_admin=?,invited_by=?,created=?,expires=?,"
                                "token_hash=?,revoked=NULL,sent=1,manual=? WHERE id=? AND accepted IS NULL AND token_hash IS ? AND revoked IS ?",
                                (body.comment, int(body.is_admin), admin.id, now, now + INVITE_SEC,
@@ -383,9 +387,7 @@ async def show_link(iid: str, body: PasswordIn, request: Request, admin: auth.Us
     учётки, принявшей такую ссылку, подтвердил не ящик, а администратор: `invitations.manual` → `invite_accept` admin."""
     await auth.confirm_password(admin.id, body.password, "ссылка приглашения", digest=request.state.digest)
     # после scrypt снова проверить права: разжалование отзывает приглашения (`revoke_invited_by`) — не оживить их
-    inviter = state.DB.execute("SELECT is_admin,disabled FROM users WHERE id=?", (admin.id,)).fetchone()
-    if inviter is None or not inviter["is_admin"] or inviter["disabled"]:
-        raise HTTPException(403)
+    auth.recheck(request)
     token, now = security.new_token(), clock.NOW()
     if not state.DB.execute("UPDATE invitations SET invited_by=?,created=?,expires=?,token_hash=?,sent=1,manual=1"
                             " WHERE id=? AND accepted IS NULL AND revoked IS NULL",

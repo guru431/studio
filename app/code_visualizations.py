@@ -32,9 +32,12 @@ LUCIDE = '/static/vendor/lucide.min.js'
 IMAGE_SCRIPT = '/static/js/code-visualization-images.js'
 USES_LUCIDE = re.compile(r'lucide', re.IGNORECASE)
 # 'self' allows the Studio static scripts in the sandboxed frame.
-CSP = (f"default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'self' {CDNS}; "
-       f"style-src 'unsafe-inline' {CDNS} {FONTS}; img-src data: blob: {CDNS}; "
-       f"font-src data: {CDNS} {FONTS}; media-src data: blob:; connect-src data: blob:; "
+def frame_policy(external=False):
+    libraries = " " + CDNS if external else ""
+    styles = libraries + " " + FONTS if external else ""
+    return (f"default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'self'{libraries}; "
+       f"style-src 'unsafe-inline'{styles}; img-src data: blob:; "
+       f"font-src data:{styles}; media-src data: blob:; connect-src data: blob:; "
        "worker-src blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; "
        "form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts")
 
@@ -52,10 +55,10 @@ def expire() -> None:
             del VIEWS[user_id]
 
 
-def keep(user_id: int, session: str, aid: int, pid: str, text: str, source: str | None = '') -> str:
+def keep(user_id: int, session: str, aid: int, pid: str, text: str, source: str | None = '', *, external=False) -> str:
     expire()
     token = secrets.token_hex(16)
-    VIEWS[user_id] = (token, session, aid, pid, text, source, clock.NOW() + TTL)
+    VIEWS[user_id] = (token, session, aid, pid, text, source, external, clock.NOW() + TTL)
     return token
 
 

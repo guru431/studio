@@ -2538,11 +2538,15 @@ function build(view, ctx) {
       const again = button(tr("Сохранить ещё раз"), { class: 'btn btn-sm msg-save' }, async () => {
         again.disabled = true;
         const saved = await saveAnswer(kept.chatId, m, kept.body);
+        if (saved && chatId === kept.chatId) {
+          const stored = chat?.messages.find(item => item.id === m.id);
+          if (stored) Object.assign(stored, { status: m.status, content: m.content, error: m.error, live: false });
+        }
         paint(m);
         loadList();
         // перечитанная после сбоя лента держит строку сервера `streaming` с признаком жизни: без `unsaved` она — «ответ
         // в другой вкладке» (`otherTab`), пока ленту не перечитать
-        if (saved) reload();
+        if (saved) reload(true);
       });
       p.actions.append(again);
     }
@@ -3632,7 +3636,8 @@ function build(view, ctx) {
         clearProjectFiles();
         return false;
       }
-      history.replaceState(importing.state, '', importing.hash);
+      if (history.state?.entry) history.pushState(importing.state, '', importing.hash);
+      else history.replaceState(importing.state, '', importing.hash);
       return true;
     },
     query(query, opening) {                                 // #/chat?transcript=<id>&ask=… или ?ocr=<id>&ask=…

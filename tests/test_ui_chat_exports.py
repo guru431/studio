@@ -252,6 +252,7 @@ if True:
             trigger.tap() if mobile else trigger.click()
             menu = page.locator('#' + trigger_id + '-menu')
             selected = menu.locator('[data-action="selection"]')
+            pw.expect(menu).to_be_visible()
             pw.expect(selected).to_be_enabled()
             bounds = menu.bounding_box()
             assert 0 <= bounds['x'] and bounds['x'] + bounds['width'] <= width + 1

@@ -83,6 +83,9 @@ def pdf_scan_pages(data: bytes) -> list[tuple[str, bool]]:
     «Scanned with CamScanner») и страницу без текста; короткая страница без картинки (строка, подписи) — из слоя.
     Страница без текста и без картинки (чистый оборот) требует распознавания, только если в PDF нет ни текста,
     ни страниц-сканов (текст кривыми): иначе она пустая сразу, и текстовый PDF не становится документом «Сканов»."""
+    import document_worker
+    if document_worker.enabled():
+        return [tuple(page) for page in document_worker.run("pdf_scan_pages", [("source.pdf", data)])]
     pages = documents.pdf_pages(data, lambda page, text: (text, is_scan(page, text)))
     if any(text for text, _ in pages) and not any(scan for _, scan in pages):
         return [(text, False) for text, _ in pages]
@@ -92,6 +95,9 @@ def pdf_scan_pages(data: bytes) -> list[tuple[str, bool]]:
 def pdf_layer_pages(data: bytes) -> list[tuple[str, bool]]:
     """(текст слоя, похожа ли на скан — `is_scan`) каждой страницы PDF — без распознавания: пустую страницу
     рендером не отличить, она не скан. Отказы — как у pdf_scan_pages."""
+    import document_worker
+    if document_worker.enabled():
+        return [tuple(page) for page in document_worker.run("pdf_layer_pages", [("source.pdf", data)])]
     return documents.pdf_pages(data, lambda page, text: (text, is_scan(page, text)))
 
 

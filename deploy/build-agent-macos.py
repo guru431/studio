@@ -1,5 +1,7 @@
 """Один автономный PKG для Intel/Apple Silicon. Сборка на Mac локально или через SSH."""
 import argparse
+import errno
+import inspect
 from contextlib import contextmanager
 import hashlib
 import json
@@ -301,7 +303,7 @@ fi
 PAYLOAD=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ARCH=$(/usr/bin/uname -m)
 case "$ARCH" in arm64|x86_64) ;; *) exit 1 ;; esac
-exec "$PAYLOAD/runtime/$ARCH/bin/python3" "$PAYLOAD/source/studio-agent/install_macos.py" \\
+exec "$PAYLOAD/runtime/$ARCH/bin/python3" -I -B "$PAYLOAD/source/studio-agent/install_macos.py" \\
     --runtime-source "$PAYLOAD/runtime/$ARCH" --wheelhouse "$PAYLOAD/wheels/$ARCH"
 ''', encoding="utf-8")
     postinstall.chmod(0o755)
@@ -378,7 +380,33 @@ exec "$app/Contents/Resources/runtime/$arch/bin/python3" -I -B \\
         expanded = work / 'expanded'
         run(['/usr/sbin/pkgutil', '--expand-full', built, expanded])
         verifier(expanded / 'bridge.pkg/Scripts/Studio Agent.app', team, match[1], capture=bool(grants))
-    os.replace(built, output)
+    publish(built, output)
+
+
+def validate_cleanup(target):
+    if (target.parent.name != ".tmp" or not target.name.startswith("studio-agent-pkg-")
+            or target.resolve() != target):
+        raise ValueError("неверная папка уборки")
+    pending = [target]
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                if not Path(entry.path).resolve().is_relative_to(target):
+                    raise ValueError("ссылка за пределы папки сборки")
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(Path(entry.path))
+
+
+def publish(staged, output):
+    try:
+        os.replace(staged, output)
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        with tempfile.TemporaryDirectory(dir=output.parent) as temp:
+            local = Path(temp) / output.name
+            shutil.copy2(staged, local)
+            os.replace(local, output)
 
 
 def remote(args, work):
@@ -411,31 +439,28 @@ def remote(args, work):
         staged = work / "studio-agent-setup.pkg"
         run([*scp, args.host + ":" + folder + "/studio-agent-setup.pkg", staged])
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(staged, args.output)
+        publish(staged, args.output)
         if getattr(args, 'launcher_output', None) is not None:
             staged_launcher = work / 'studio-agent-macos'
             run([*scp, args.host + ':' + folder + '/studio-agent-macos', staged_launcher])
             args.launcher_output.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(staged_launcher, args.launcher_output)
+            publish(staged_launcher, args.launcher_output)
     finally:
-        run([*ssh, shlex.join(["/usr/bin/python3", folder + "/build-agent-macos.py", "--validate-cleanup", folder])])
-        run([*ssh, "rm -rf -- " + shlex.quote(folder)])
+        failed = sys.exc_info()[0] is not None
+        clean = ("import os, shutil, sys\nfrom pathlib import Path\n" + inspect.getsource(validate_cleanup) +
+                 "\ntarget = Path(sys.argv[1])\nvalidate_cleanup(target)\nshutil.rmtree(target)")
+        try:
+            run([*ssh, shlex.join(["/usr/bin/python3", "-I", "-c", clean, folder])])
+        except (OSError, subprocess.SubprocessError) as exc:
+            if not failed:
+                raise
+            print("Не удалось убрать папку сборки:", type(exc).__name__, file=sys.stderr)
 
 
 def main():
     if sys.argv[1:2] == ["--validate-cleanup"]:
         target = Path(sys.argv[2])
-        if (target.parent.name != ".tmp" or not target.name.startswith("studio-agent-pkg-")
-                or target.resolve() != target):
-            raise ValueError("неверная папка уборки")
-        pending = [target]
-        while pending:
-            with os.scandir(pending.pop()) as entries:
-                for entry in entries:
-                    if not Path(entry.path).resolve().is_relative_to(target):
-                        raise ValueError("ссылка за пределы папки сборки")
-                    if entry.is_dir(follow_symlinks=False):
-                        pending.append(Path(entry.path))
+        validate_cleanup(target)
         return
     if sys.argv[1:2] == ["--filter-requirements"]:
         filter_requirements(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])

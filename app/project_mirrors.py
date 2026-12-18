@@ -1282,7 +1282,10 @@ def _place_of(row):
 
 
 def _agent(aid):
-    return state.DB.execute("SELECT id, name, user_id, has_pin FROM agents WHERE id=?", (aid,)).fetchone()
+    row = state.DB.execute("SELECT id, name, user_id, has_pin FROM agents WHERE id=?", (aid,)).fetchone()
+    if row is None:
+        raise HTTPException(404, {"code": "not_found", "message": "компьютер не найден"})
+    return row
 
 
 async def _catalog(request, agent):

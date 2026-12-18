@@ -74,24 +74,32 @@ class Outbox(asyncio.PriorityQueue):
         self.sequence = itertools.count()
         self.pending = {}
         self.closing = False
+        self.close_task = None
+
+    async def _close_full(self):
+        try:
+            await self.socket.close(code=1013)
+        except Exception as exc:
+            log.warning("канал: закрытие очереди: %s", type(exc).__name__)
 
     def put_nowait(self, frame):
         if frame is None:
             return super().put_nowait((2, next(self.sequence), frame))
         stream = frame.get("t") == "ev"
         turn = frame.get("turn") if stream else None
-        if self.qsize() >= self.LIMIT:
+        if self.closing or self.qsize() >= self.LIMIT:
             # Reconnect so watch replays a complete snapshot instead of silently losing deltas.
             if not self.closing:
                 self.closing = True
-                asyncio.create_task(self.socket.close(code=1013))
-            if frame.get("e", {}).get("k") not in ("done", "ask", "asked"):
-                return
+                self.close_task = asyncio.create_task(self._close_full())
+            if frame.get("e", {}).get("k") not in ("done", "ask", "asked") or self.qsize() >= self.LIMIT + 32:
+                return False
         priority = 0
         if stream and (turn in self.pending or frame["e"]["k"] not in ("ask", "asked", "done")):
             priority = 1
             self.pending[turn] = self.pending.get(turn, 0) + 1
         super().put_nowait((priority, next(self.sequence), frame))
+        return True
 
     def get_nowait(self):
         priority, _, frame = super().get_nowait()
@@ -127,8 +135,7 @@ class Link:
         """Кадр в текущий канал; канала нет — `False` (конец хода `Agent.missed` дошлёт после `welcome`)."""
         if self._queue is None:
             return False
-        self._queue.put_nowait(frame)
-        return True
+        return self._queue.put_nowait(frame) is not False
 
     async def stop(self) -> None:
         """Закрыть канал и выйти из `run()` со `stopped`."""

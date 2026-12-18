@@ -17,6 +17,9 @@ import threading
 import uuid
 from pathlib import Path
 
+from agent.studio_agent import files as bridge_files, mirror
+from agent.studio_agent.errors import Refused as AgentRefused
+
 import bridge
 import state
 from claude_code import SKILL_FOLDERS, SKILL_NAME
@@ -75,9 +78,19 @@ class FakeMachine:
     `project`, `chat`), `requests` — все просьбы по порядку. Навыки проекта (мост 0.48.0) —
     `projects[имя]["skills"] = {(папка, имя): {"description", "text"}}`."""
 
-    def __init__(self, projects: dict | None = None, pin: str | None = None):
+    def __init__(self, projects: dict | None = None, pin: str | None = None, *, roots=()):
         self.projects = projects if projects is not None else {}
         self.pin = pin
+        self.studio_install = None
+        self.studio_info = None
+        self.studio_frames = []
+        self.roots = list(map(str, roots))
+        self.incoming = mirror.Transfers()
+        self.unsent = {}
+        self.receipts = {}
+        self.uploads = {}
+        self.touched = {}
+        self.terminal_data = {}
         self.pin_fails = 0
         self.read_only: set[str] = set()         # пути файлов «только для чтения»: `save` — отказ read_only
         self.open_sessions: set[str] = set()
@@ -97,6 +110,19 @@ class FakeMachine:
         self.antigravity = self.pi = None
         self.antigravity_models = self.pi_models = False
         self.antigravity_usage = False
+        self.account_disabled = False
+        self.file_upload_parts = False
+        self.metadata_cache = False
+        self.mirror_exclude = False
+        self.mirror_exclude_patterns = False
+        self.mirror_file_revisions = False
+        self.mirror_groups = False
+        self.opencode_models = False
+        self.pin_timeout = False
+        self.project_mirror = False
+        self.project_mirror_discovery = False
+        self.steer_receipts = False
+        self.unsent_recovery = False
         self.images = True
         self.history_images = False
         self.chat_state = True
@@ -177,7 +203,8 @@ class FakeMachine:
                 **({'platform': self.platform} if self.platform else {}),
                 **({'agent_version': self.agent_version} if self.agent_version else {}),
                 **({'agent_update': True} if self.agent_update else {}),
-                **{name: True for name in ("attachments", "project_activity", "subscription_usage", "usage_reset", "claude_usage_reset", "opencode_usage", "opencode_features", "project_summary", "computer_info", "software_versions", "visualizations", "desktop", "terminal", "file_stats", "file_operations", "passive_requests",
+                **{name: True for name in ("account_disabled", "file_upload_parts", "metadata_cache", "mirror_exclude", "mirror_exclude_patterns", "mirror_file_revisions", "mirror_groups", "opencode_models", "pin_timeout", "project_mirror", "project_mirror_discovery", "steer_receipts", "unsent_recovery",
+                                           "attachments", "project_activity", "subscription_usage", "usage_reset", "claude_usage_reset", "opencode_usage", "opencode_features", "project_summary", "computer_info", "software_versions", "visualizations", "desktop", "terminal", "file_stats", "file_operations", "passive_requests",
                                            "file_suggestions", "chat_search", "queue_edit", "chat_fork", "subagents", "worktrees", "history_images", "project_sharing",
                                            "completions", "visualization_scope", "visualization_images", "agent_update_cancel", "large_attachments", "project_create", "codex_models",
                                            "software_update_all", "software_installations", "git_compare", "deepseek_models", "deepseek_usage", "file_upload", "file_search",
@@ -198,10 +225,13 @@ class FakeMachine:
         events: list[dict] = []
         try:
             op = req.get("op")
+            session = req.get("session")
+            if self.pin_timeout and session in self.touched and self.now - self.touched[session] >= req.get("idle_sec", 10800):
+                self.open_sessions.discard(session)
+            scope = req.get("shared_projects")
             if op == "open":
                 data = self._open(req)
             else:
-                scope = req.get("shared_projects")
                 # Участник и наблюдатель — по спискам самого моста (`agent.SHARED_OPS`, `SHARED_READ_OPS`).
                 if scope is not None and (op not in SHARED_OPS or op not in ("projects", "activity")
                                           and req.get("project") not in scope):
@@ -218,7 +248,9 @@ class FakeMachine:
                     key = "pid" if op == "projects" else "project"
                     data["items"] = [{k: v for k, v in i.items() if k != "dir"}  # путь владельца участнику не уходит
                                      for i in data.get("items", []) if i.get(key) in scope]
-        except Refused as e:
+            if scope is None and not req.get("passive"):
+                self.touched[session] = self.now
+        except (Refused, AgentRefused) as e:
             return {"t": "res", "id": req.get("id"), "ok": False, "code": e.code, "message": e.message,
                     **e.extra}, []
         return {"t": "res", "id": req.get("id"), "ok": True, "data": data}, events
@@ -366,6 +398,72 @@ class FakeMachine:
                            **({"queue_paused": True} if turn.get("queue_paused") else {})}
                           for chat, turn in self.running.items()]}
 
+    def _mirror_path(self, project):
+        if not self.roots:
+            raise Refused("unsupported")
+        return mirror.projects.find_project(self.roots, project)
+
+    def _op_project_roots(self, req, events):
+        return {"items": mirror.projects.list_roots(self.roots)}
+
+    def _op_project_create(self, req, events):
+        if not self.project_create or not self.roots:
+            raise Refused("unsupported")
+        return mirror.projects.Catalog().create(self.roots, req["root"], req["name"])
+
+    def _op_mirror_identity(self, req, events):
+        return mirror.identity(self.roots, self._mirror_path(req["project"]))
+
+    def _op_mirror_candidates(self, req, events):
+        return mirror.candidates(self.roots, req["name"], req["repositories"])
+
+    def _op_mirror_scan(self, req, events):
+        return mirror.scan(self._mirror_path(req["project"]), req.get("exclude") or (), req.get("reasons") is True,
+                           patterns=req.get("patterns") or ())
+
+    def _op_mirror_destination(self, req, events):
+        return mirror.destination(self.roots, req["root"], req["name"], metadata_only=req.get("metadata_only"),
+                                  exclude=req.get("exclude") or (), reasons=req.get("reasons") is True,
+                                  patterns=req.get("patterns") or (), revisions=req.get("revisions") is True)
+
+    def _op_mirror_read(self, req, events):
+        return mirror.read(self._mirror_path(req["project"]), req["reads"])
+
+    def _op_mirror_text(self, req, events):
+        return bridge_files.read_text(mirror.target(self.roots, req["root"], req["name"]), req["path"])
+
+    def _receive(self, req, events):
+        return self.incoming.run(req["op"], req, self.roots)
+
+    _op_mirror_begin = _op_mirror_chunk = _op_mirror_apply = _op_mirror_abort = _receive
+
+    def _op_terminal_info(self, req, events):
+        if not self.terminal:
+            raise Refused("unsupported")
+        return dict(self.terminal_data)
+
+    def _op_mcp_get(self, req, events):
+        _, project = self._project(req)
+        return project.setdefault("mcp", {}).get(req.get("engine", "claude"), {"mcpServers": {}})
+
+    def _op_mcp_save(self, req, events):
+        _, project = self._project(req)
+        project.setdefault("mcp", {})[req.get("engine", "claude")] = req["config"]
+        return {}
+
+    def _op_usage_reset(self, req, events):
+        if not self.usage_reset:
+            raise Refused("unsupported")
+        return dict(self.usage_data or {})
+
+    def _op_unsent_ack(self, req, events):
+        for item in req["items"]:
+            key = (req["project"], req["chat"], req.get("actor"), item)
+            version = self.unsent.get(key, {}).get("version")
+            if version is None or req.get("versions", {}).get(item) == version:
+                self.unsent.pop(key, None)
+        return {}
+
     def _op_usage(self, req, events):
         return self.usage_data
 
@@ -416,9 +514,13 @@ class FakeMachine:
         project["chats"][child] = {**source, "title": "Ветка чата", "messages": json.loads(json.dumps(messages)), "tag": "studio"}
         return {"chat": child, "engine": req.get("engine", "claude"), "draft": draft}
 
-    @staticmethod
-    def _forkable(req):
-        if req.get('engine') == 'deepseek':      # у DSH нет ветки чата и подагентов (мост 0.46.0)
+    def _forkable(self, req):
+        engine = req.get("engine")
+        if engine in ("antigravity", "pi") and req["op"] == "chat_fork":
+            feature = "fork_point" if req.get("message_id") else "fork"
+            if feature not in (getattr(self, engine) or {}).get("features", ()):
+                raise Refused("unsupported")
+        if engine == 'deepseek':
             raise Refused('unsupported')
 
     def _op_subagents(self, req, events):
@@ -559,6 +661,9 @@ class FakeMachine:
         return {"turn": turn}
 
     def _op_steer(self, req, events):
+        key = (req.get("engine", "claude"), req["project"], req["chat"], req.get("receipt"))
+        if req.get("receipt") and key in self.receipts:
+            return self.receipts[key]
         self._chat(req)
         run = self.running.get(req["chat"])
         if run is None:
@@ -580,7 +685,10 @@ class FakeMachine:
                 {(message, index): image for index, image in enumerate(req["images"])})
         run["followups"].append(item)
         events.append(self._ev(req["chat"], {"k": "followup", **item}))
-        return {"mode": mode, "id": item['id']}
+        result = {"mode": mode, "id": item['id']}
+        if req.get("receipt"):
+            self.receipts[key] = result
+        return result
 
     def _op_queue_edit(self, req, events):
         self._chat(req)
@@ -768,6 +876,16 @@ class FakeMachine:
             raise Refused("not_found", "нет такой папки")
         if path in files and path in self.read_only:
             raise Refused("read_only", "файл только для чтения")
+        if "transfer" in req:
+            key = (req["session"], req["project"], path, req["transfer"])
+            staged = self.uploads.setdefault(key, bytearray())
+            if req["offset"] != len(staged) or len(staged) + len(data) > req["total"]:
+                raise Refused("invalid")
+            staged.extend(data)
+            if len(staged) < req["total"]:
+                return {"complete": False}
+            files[path] = bytes(self.uploads.pop(key))
+            return {"complete": True}
         files[path] = data
         return {"version": _version(data)}
 
@@ -976,6 +1094,10 @@ class InProcessBridge(bridge.Link):
             loop = asyncio.get_running_loop()
             for f in (res, *evs):
                 loop.call_soon(bridge.deliver, self, f)
+        elif frame["t"] == "studio_info":
+            self.machine.studio_info = frame.get("info")
+        elif frame["t"] == "studio_api":
+            self.machine.studio_frames.append(frame)
         elif frame["t"] == "close":
             self.machine.open_sessions.discard(frame["session"])
             if self.machine.desktop_owner == frame["session"]:
@@ -988,11 +1110,13 @@ class InProcessBridge(bridge.Link):
         self.closed_with = code
 
 
-def connect(s, agent_id: int, machine: FakeMachine) -> InProcessBridge:
+def connect(s, agent_id: int, machine: FakeMachine, *, reconnect=False) -> InProcessBridge:
     """Мост на связи: новый канал — открытые сессии машины пропадают (§3)."""
     row = state.DB.execute("SELECT user_id, name FROM agents WHERE id = ?", (agent_id,)).fetchone()
     link = InProcessBridge(agent_id, row["user_id"], row["name"], machine)
-    machine.open_sessions.clear()
+    if not reconnect:
+        machine.open_sessions.clear()
+        machine.touched.clear()
     s.c.portal.call(bridge.attach, link)
     return link
 
@@ -1035,11 +1159,13 @@ class SocketBridge:
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
 
-    def start(self) -> "SocketBridge":
+    def start(self, *, reconnect=False) -> "SocketBridge":
         from websockets.sync.client import connect as ws_connect
         self._ws = ws_connect(self.ws_url, additional_headers={"Authorization": f"Bearer {self.key}"},
                               open_timeout=5, legacy=True, max_size=bridge.FRAME_MAX)
-        self.machine.open_sessions.clear()
+        if not reconnect:
+            self.machine.open_sessions.clear()
+            self.machine.touched.clear()
         self._send(self.machine.hello)
         self.welcome = json.loads(self._ws.recv(timeout=5))
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -1048,7 +1174,7 @@ class SocketBridge:
 
     def _send(self, frame: dict) -> None:
         with self._lock:
-            self._ws.send(json.dumps(frame, ensure_ascii=False))
+            self._ws.send(json.dumps(frame, ensure_ascii=True, allow_nan=False))
 
     def _run(self) -> None:
         from websockets.exceptions import ConnectionClosed
@@ -1059,6 +1185,10 @@ class SocketBridge:
                     res, evs = self.machine.handle(frame)
                     for f in (res, *evs):
                         self._send(f)
+                elif frame.get("t") == "studio_info":
+                    self.machine.studio_info = frame.get("info")
+                elif frame.get("t") == "studio_api":
+                    self.machine.studio_frames.append(frame)
                 elif frame.get("t") == "close":
                     self.machine.open_sessions.discard(frame.get("session"))
                     if self.machine.desktop_owner == frame.get("session"):

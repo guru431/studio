@@ -67,6 +67,7 @@ VERIFY_FILES_SEC = 600                      # verify_backup: дольше фай
 VERIFY_RESERVE = 256 << 20
 CHECK_KEY = "backup_check"                  # settings: итог последней проверки новейшей копии (check_summary)
 _ENCRYPTED_COLUMNS = (
+    ("studio_cli", "ключ Studio CLI", (("studio_cli", "token_enc"),)),
     ("tokens", "токены подключений", (("connections", "token_enc"),)),
     ("exa_keys", "ключи Exa", (("users", "exa_key"),)),
     ("shares", "ссылки «Поделиться»", (("chat_shares", "token_enc"), ("chat_shares", "sealed"),
@@ -566,10 +567,10 @@ def rotate_data_key(target: Path, values: dict[str, str]) -> int:
         if same_key or not cfg.db_path.is_file() or target.exists() or backup.exists():
             raise ValueError("source or target unavailable")
         spool = media_spool.root()
-        if spool is not None and any(media_spool.status(path).get("state") in media_spool.ACTIVE
+        if spool is not None and any(media_spool.status(path).get("state") in (media_spool.ACTIVE | media_spool.INTERRUPTED)
                                      and media_spool.read(path / "job.json", {}).get("proxy_sealed")
                                      for path in media_spool.jobs(spool)):
-            print("Дождитесь завершения заданий «Медиа» с пользовательским прокси", file=sys.stderr)
+            print("Завершите или удалите прерванные задания «Медиа» с разовым прокси перед ротацией", file=sys.stderr)
             return 2
     except (ValueError, RuntimeError, OSError):
         print("Проверьте исходную базу, новый ключ STUDIO_NEW_DATA_KEY и свободный путь для копий", file=sys.stderr)
@@ -765,6 +766,10 @@ def rehearsal(source: Path, record: Path | None = None) -> int:
         meta["stage"] = "copy"
         with tempfile.TemporaryDirectory(prefix="studio-rehearsal-") as directory:
             root = Path(directory)
+            size = source.stat().st_size
+            if shutil.disk_usage(root).free < size + max(VERIFY_RESERVE, size // 10):
+                meta["stage"] = "space"
+                return 1
             copy, media_dir, sock = root / "studio.db", root / "media", root / "web.sock"
             media_dir.mkdir()
             (root / "tmp").mkdir()
@@ -792,7 +797,8 @@ def rehearsal(source: Path, record: Path | None = None) -> int:
                              " VALUES (?, ?, 'rehearsal.txt', 'text/plain', ?, 0, 'rehearsal.txt', ?)",
                              (file_id, uid, len(payload), clock.NOW()))
             env = {name: value for name, value in os.environ.items() if not name.startswith("STUDIO_")}
-            env.update(STUDIO_DATA_KEY=key, STUDIO_DB=str(copy), STUDIO_MEDIA_DIR=str(media_dir), STUDIO_ORIGIN=origin)
+            env.update(STUDIO_DATA_KEY=key, STUDIO_DB=str(copy), STUDIO_MEDIA_DIR=str(media_dir), STUDIO_ORIGIN=origin,
+                       STUDIO_REHEARSAL_CHILD="1")
             args = [sys.executable, "-m", "uvicorn", "main:app", "--app-dir", str(Path(__file__).parent),
                     "--uds", str(sock), "--no-access-log"]
             meta["stage"] = "startup"
@@ -854,7 +860,14 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["verify-backup"] and len(argv) <= 2:
         return verify_command(argv[1:])
     if argv[:1] == ["rehearse-restore"] and len(argv) == 2:
+        if argv[1] == "newest":
+            source = _newest_backup(Path(os.environ["STUDIO_MEDIA_DIR"]) / "backup")
+            return rehearsal(source) if source is not None else 1
         return rehearsal(Path(argv[1]))
+    if len(argv) == 2 and argv[0] == "record-rehearsal" and argv[1] in {"ok", "failed"}:
+        with closing(db.connect(config.load().db_path)) as conn:
+            _record_result(conn, "restore_rehearsal", {"ok": argv[1] == "ok", "at": clock.NOW()})
+        return 0
     if argv[:1] == ["rehearse-restore"] and len(argv) == 3 and argv[2] == "--record":
         cfg = config.load()
         source = _newest_backup(cfg.media_dir / "backup") if argv[1] == "newest" else Path(argv[1])

@@ -200,7 +200,7 @@ def _results_folder_id(pid: str) -> str:
     return uuid.uuid5(uuid.NAMESPACE_URL, f"studio:chat-results:{pid}").hex
 
 
-def save_chat_results(uid, chat_id, files):
+def save_chat_results(uid, chat_id, files, *, server_id=None):
     """Keep local chat results in a project folder and return their stored names in input order."""
     row = state.DB.execute("SELECT project_id, protected_used FROM chats"
                            " WHERE id=? AND user_id=? AND deleted IS NULL", (chat_id, uid)).fetchone()
@@ -217,13 +217,17 @@ def save_chat_results(uid, chat_id, files):
         _add(folder_id, uid, pid, None, _available_name(pid, None, RESULTS_FOLDER), now)
     names = []
     for name, mid in files:
-        existing = state.DB.execute("SELECT name FROM chat_project_files WHERE project_id=? AND parent_id=? AND media_id=?",
+        existing = state.DB.execute("SELECT id,name FROM chat_project_files WHERE project_id=? AND parent_id=? AND media_id=?",
                                     (pid, folder_id, mid)).fetchone()
         if existing is None:
             name = _available_name(pid, folder_id, name)
-            _add(uuid.uuid4().hex, uid, pid, folder_id, name, now, mid, "chat", now)
+            file_id = uuid.uuid4().hex
+            _add(file_id, uid, pid, folder_id, name, now, mid, "chat", now)
         else:
-            name = existing["name"]
+            file_id, name = existing
+        if server_id is not None:
+            state.DB.execute("INSERT OR IGNORE INTO chat_project_mcp_sources(file_id,server_id) VALUES(?,?)",
+                             (file_id, server_id))
         names.append(name)
     return names
 
@@ -303,7 +307,7 @@ def _chat_files(uid, pid, *, after="", mid="", limit=PAGE, sort: my_files.FileSo
 
 
 def _visible(uid, mid):
-    closed = lock_policy.RESTRICTED.get()
+    closed = lock_policy.RESTRICTED.get() if lock_policy.RESTRICTED_UID.get() in (None, uid) else ()
     return not closed or not (lock_policy.media_sections(uid, mid) & closed)
 
 
@@ -311,7 +315,7 @@ protected_media = protected_policy.media_is_protected
 
 
 def _readable(uid, author, mid):
-    return _visible(author, mid) and (uid == author or not protected_media(author, mid))
+    return _visible(uid, mid) if uid == author else not protected_media(author, mid)
 
 
 def member_preview(uid, pid):
@@ -423,10 +427,10 @@ async def locate(pid: str, mid: str, request: Request):
 
 
 PENDING_INDEX = (
-    "SELECT f.rowid, f.id, f.name, f.media_id, f.user_id FROM chat_project_files f"
+    "SELECT f.seq, f.id, f.name, f.media_id, f.user_id FROM chat_project_files f"
     " JOIN chat_projects p ON p.id = f.project_id"
     " JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id"
-    " LEFT JOIN project_file_fts idx ON idx.rowid = f.rowid"
+    " LEFT JOIN project_file_fts idx ON idx.rowid = f.seq"
     " JOIN users author ON author.id = f.user_id AND author.disabled = 0"
     " JOIN users owner ON owner.id = p.user_id AND owner.disabled = 0"
     " WHERE p.file_search = 1 AND idx.rowid IS NULL AND m.size BETWEEN 1 AND ?"
@@ -436,7 +440,7 @@ PENDING_INDEX = (
 
 def _pending_index(pid=None, *, after=0):
     if pid is None:
-        return state.DB.execute(PENDING_INDEX + " AND f.rowid > ? ORDER BY f.rowid LIMIT 1",
+        return state.DB.execute(PENDING_INDEX + " AND f.seq > ? ORDER BY f.seq LIMIT 1",
                                 (documents.DOC_MAX, after)).fetchone()
     return state.DB.execute(PENDING_INDEX + " AND p.id = ? LIMIT 1", (documents.DOC_MAX, pid)).fetchone()
 
@@ -479,18 +483,22 @@ async def _run_indexer():
 async def _index_pass():
     after = 0
     while row := _pending_index(after=after):
-        after = row["rowid"]
-        text = await _index_file(row)
+        after = row["seq"]
+        try:
+            text = await _index_file(row)
+        except Exception as exc:
+            log.warning("поиск проекта: ошибка индексирования (%s)", type(exc).__name__)
+            text = None
         current = state.DB.execute(PENDING_INDEX + " AND f.id = ? AND f.media_id = ? LIMIT 1",
                                    (documents.DOC_MAX, row["id"], row["media_id"])).fetchone()
         if current is not None:
             if text is None:
-                state.DB.execute("INSERT OR REPLACE INTO project_index_failures VALUES (?,?,?)",
+                state.DB.execute("INSERT OR REPLACE INTO project_index_failures(file_id,media_id,tried_at) VALUES (?,?,?)",
                                  (row["id"], row["media_id"], clock.NOW()))
                 continue
             if text and protected_media(current["user_id"], current["media_id"]):
                 text = ""
-            state.DB.execute("INSERT INTO project_file_fts(rowid, text) VALUES (?, ?)", (current["rowid"], text))
+            state.DB.execute("INSERT INTO project_file_fts(rowid, text) VALUES (?, ?)", (current["seq"], text))
         await asyncio.sleep(0)
 
 
@@ -530,7 +538,7 @@ async def set_file_index(pid: str, body: FileSearchIn, request: Request):
             state.DB.execute("DELETE FROM project_index_failures WHERE file_id IN ("
                              "SELECT id FROM chat_project_files WHERE project_id = ?)", (pid,))
             state.DB.execute("DELETE FROM project_file_fts WHERE rowid IN ("
-                             "SELECT rowid FROM chat_project_files WHERE project_id = ?)", (pid,))
+                             "SELECT seq FROM chat_project_files WHERE project_id = ?)", (pid,))
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")
@@ -551,7 +559,7 @@ async def search(pid: str, body: SearchIn, request: Request):
     if project["file_search"] and (match := knowledge._match(query)):
         for row in state.DB.execute(
                 "SELECT f.*, snippet(project_file_fts, 0, '', '', ' … ', 28) AS excerpt"
-                " FROM project_file_fts JOIN chat_project_files f ON f.rowid = project_file_fts.rowid"
+                " FROM project_file_fts JOIN chat_project_files f ON f.seq = project_file_fts.rowid"
                 " WHERE f.project_id = ? AND project_file_fts MATCH ? ORDER BY rank, f.id", (pid, match)):
             if _visible(row["user_id"], row["media_id"]) and not protected_media(row["user_id"], row["media_id"]):
                 matches[row["id"]] = row
@@ -570,16 +578,15 @@ async def search(pid: str, body: SearchIn, request: Request):
                 items.append({"path": f"{CHAT_FILES}/chat-{row['id']}", "label": row["download_name"]})
             if len(items) > PAGE:
                 break
-    complete = not project["file_search"] or _pending_index(pid) is None
-    if not complete:
-        index_project_files(pid)
     counters = dict(pending=0, failed=0, unsupported=0, empty=0)
     if project["file_search"]:
         for row in state.DB.execute(
-                "SELECT f.id,f.name,f.media_id,m.size,idx.rowid,idx.text='',bad.file_id FROM chat_project_files f"
+                "SELECT f.id,f.name,f.media_id,m.size,idx.rowid,idx.text='',bad.file_id,f.user_id FROM chat_project_files f"
                 " LEFT JOIN project_index_failures bad ON bad.file_id=f.id AND bad.media_id=f.media_id"
                 " JOIN media m ON m.id=f.media_id AND m.user_id=f.user_id"
-                " LEFT JOIN project_file_fts idx ON idx.rowid=f.rowid WHERE f.project_id=?", (pid,)):
+                " LEFT JOIN project_file_fts idx ON idx.rowid=f.seq WHERE f.project_id=?", (pid,)):
+            if not _readable(uid, row["user_id"], row["media_id"]) or protected_media(row["user_id"], row["media_id"]):
+                continue
             if row[3] > documents.DOC_MAX or PurePosixPath(row[1].lower()).suffix not in (
                     *documents.SUFFIXES, *office_preview.EXTENSIONS):
                 counters["unsupported"] += 1
@@ -587,7 +594,9 @@ async def search(pid: str, body: SearchIn, request: Request):
                 counters["failed" if row[6] else "pending"] += 1
             elif row[5] or not row[3]:
                 counters["empty"] += 1
-    return {"items": items[:PAGE], "more": len(items) > PAGE, "complete": complete and not counters["failed"],
+    if counters["pending"]:
+        index_project_files(pid)
+    return {"items": items[:PAGE], "more": len(items) > PAGE, "complete": not (counters["pending"] or counters["failed"]),
             **({"index": counters} if any(counters.values()) else {})}
 
 

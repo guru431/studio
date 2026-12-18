@@ -41,13 +41,18 @@ Choose a session to give the agent a task. Respond to approval requests in the c
 # media
 ## visual Photos and videos
 
-Open **Generation** and select **Photo** or **Video**. Choose a model, enter a prompt and attach a source image if required. Start the job and follow it under **In progress**. Open the finished item in its section to download it.
+Open **Generation** and select **Photos** or **Video**. Choose a model, enter a prompt and attach a source image if required. Start the job and follow it under **In progress**. Open the finished item in its section to download it.
 
 ## audio Transcription and speech
 
-To transcribe a meeting, open **Recognition**, select the audio section and upload a recording or record it with the microphone. Pause as needed, then stop and transcribe. Review the speakers and text before exporting.
+To transcribe a meeting, open **Recognition**, select **Sound** and upload a recording or record it with the microphone. Pause as needed, then stop and transcribe. Review the speakers and text before exporting.
 
-To have text read aloud, open the speech section under **Generation**. Choose a model and voice, enter the text and generate the audio.
+To have text read aloud, open **Audio** under **Generation**. Choose a model and voice, enter the text and generate the audio.
+
+## media Media
+
+Open **Media** to download a video from a link or edit files. Select a destination folder before starting the job.
+When the job finishes, open its result to download the files or send them to a project.
 
 ## documents Scans and translation
 

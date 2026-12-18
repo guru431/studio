@@ -393,7 +393,7 @@ def test_compose_keeps_the_container_restrictions_of_both_services():
     common = _keys(_compose_block("x-common: &common", "services:"), 2)
     assert common["user"] == '"10001:10001"' and common["read_only"] == "true"
     assert common["cap_drop"] == "[ALL]" and common["security_opt"] == "[no-new-privileges:true]"
-    for name, end in (("  web:", "  ingress:"), ("  ingress:", None)):
+    for name, end in (("  web:", "  media-worker:"), ("  media-worker:", "  ingress:"), ("  ingress:", None)):
         block = _compose_block(name, end)
         keys = _keys(block, 4)
         assert keys["<<"] == "*common", name
@@ -401,7 +401,9 @@ def test_compose_keeps_the_container_restrictions_of_both_services():
         if "security_opt" in keys:              # список сервиса заменяет список якоря целиком
             options = re.search(r"^    security_opt:\n((?:      - .*\n)+)", block, re.M).group(1)
             assert "      - no-new-privileges:true\n" in options, name
-    web = _compose_block("  web:", "  ingress:")
+    worker = _keys(_compose_block("  media-worker:", "  ingress:"), 4)
+    assert worker["network_mode"].strip('"') == "none" and "cap_add" not in worker
+    web = _compose_block("  web:", "  media-worker:")
     assert "ports" not in _keys(web, 4) and "expose" not in _keys(web, 4)     # TCP-входа в приложение нет
     assert "      - seccomp:./chromium-seccomp.json\n" in web
     assert _keys(web, 4)["cap_add"] == "[SYS_CHROOT]"

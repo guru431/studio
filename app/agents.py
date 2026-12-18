@@ -149,6 +149,7 @@ async def enroll(request: Request):
                                (next_hash, aid, device["key_hash"], uid, uid, next_hash)).fetchone()
         if row is None:
             raise _refuse(ip, 409, "changed", "ключ изменился. Проверьте привязку и повторите", "замена ключа")
+        security_log.record(uid, "agent_key_rotate", device="мост", ip=ip)
         log.info("компьютер %d: ключ заменён", aid)
         return JSONResponse({"agent_id": aid}, headers={"Cache-Control": "no-store"})
     # без await после сверки учётки: ключ получает проверенная живая учётка

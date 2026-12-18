@@ -508,7 +508,7 @@ def test_closed_page_preserves_the_queue_and_the_separate_draft(browser, live):
 
 
 def test_locked_page_keeps_the_queue_out_of_the_drafts(browser, live):
-    """Запертая страница оставляет очередь в памяти при возврате из bfcache и не пишет её в хранилище при закрытии."""
+    """Запирание удаляет очередь и не позволяет возврату из bfcache записать её в черновики."""
     live.add_user("queue-lock")
     live.gw.chat_hold = held_until("go-lock")
     hide = ("eval", "hide", "window.dispatchEvent(new Event('pagehide')); true")
@@ -523,8 +523,8 @@ def test_locked_page_keeps_the_queue_out_of_the_drafts(browser, live):
                              f" [{QUEUED}, {draft_of(CHAT)}]"),
             hide, pause(100),
             ("eval", "locked", f"[{draft_of(CHAT)}, sessionStorage.getItem('studio-chat-queue')]"),
-            ("eval", "unlock", "document.documentElement.classList.remove('shrouded'); true"), pause(100),
-            ("type", "#chat-input", "Открытое"), ("press", "Enter"), ("wait", f"{QUEUED}.length === 2"),
+            ("eval", "unlock", "document.documentElement.classList.remove('shrouded'); document.dispatchEvent(new Event('studio-unlocked')); true"), pause(100),
+            ("type", "#chat-input", "Открытое"), ("press", "Enter"), ("wait", f"{QUEUED}.length === 1"),
             hide,
             ("eval", "opened", f"JSON.parse(JSON.parse(sessionStorage.getItem('studio-chat-queue')).items[{CHAT}].text).items.map(i => i.text)"),
             release("go-lock"), ("wait", ANSWERED)])
@@ -532,8 +532,8 @@ def test_locked_page_keeps_the_queue_out_of_the_drafts(browser, live):
         live.gw.chat_hold = False
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["back"] == [["Тайное"], None]
-    assert v["locked"] == [None, None] and v["opened"] == ["Тайное", "Открытое"]
+    assert v["back"] == [[], None]
+    assert v["locked"] == [None, None] and v["opened"] == ["Открытое"]
     assert not problems(r), problems(r)
 
 
@@ -552,7 +552,7 @@ def test_locked_page_keeps_the_field_out_of_the_drafts(browser, live):
         ("eval", "typed", typed), ("eval", "afterTyped", f"[{draft_of(CHAT)}, {FIELD}]"),
         ("eval", "leave", "location.hash = '#/chat'"), ("wait", "!document.querySelector('#messages .msg')"),
         ("eval", "afterLeave", f"[{draft_of('window.a')}, sessionStorage.getItem('studio-chat-drafts')]"),
-        ("eval", "unlock", "document.documentElement.classList.remove('shrouded'); true"), pause(100),
+        ("eval", "unlock", "document.documentElement.classList.remove('shrouded'); document.dispatchEvent(new Event('studio-unlocked')); true"), pause(100),
         ("eval", "back", "location.hash = '#/chat/' + window.a"),
         ("wait", "document.querySelector('#messages .msg.user .bubble')?.textContent === 'Первый'"),
         ("type", "#chat-input", "Открытое"), ("eval", "opened", draft_of("window.a"))])

@@ -191,7 +191,7 @@ def test_hairpin_address_is_locked_only_per_pair(studio, monkeypatch):
         assert login(studio, "a", "nope", ip="10.77.1.1").status_code == 401
     assert login(studio, "a", "nope", ip="10.77.1.1").status_code == 429
     assert login(studio, "owner", "password-123", ip="10.77.1.1").status_code == 303
-    assert ("ip", "10.77.1.1") not in auth.FAILS
+    assert not state.DB.execute("SELECT 1 FROM auth_attempts WHERE bucket=?", (auth._bucket(("ip", "10.77.1.1")),)).fetchone()
 
 
 def test_spoofed_forwarded_prefix_does_not_reset_the_lock(studio):
@@ -209,7 +209,7 @@ def test_lock_expires_after_fifteen_minutes(studio):
     assert login(studio, "owner", "password-123").status_code == 429
     studio.clock[0] += 901
     assert login(studio, "owner", "password-123").status_code == 303
-    assert auth.FAILS == {}
+    assert state.DB.execute("SELECT count(*) FROM auth_attempts").fetchone()[0] == 0
 
 
 def test_login_failures_add_a_growing_delay(studio):
@@ -495,6 +495,20 @@ def test_streamed_bodies_check_the_session_again(studio, change):
     r = send_slowly(studio, "POST", "/api/images/presets", b'{"name": "p", ', b'"params": {}}', sql, uid)
     assert r.status_code == status and r.json()["detail"]["code"] == code
     assert state.DB.execute("SELECT count(*) FROM presets").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("method,path", [("PUT", "studio-cli"), ("PUT", "media-download-proxy"),
+    ("POST", "roles"), ("PATCH", "roles/1"), ("POST", "skills"), ("PUT", "skills/1"),
+    ("POST", "knowledge/bases/{base}/documents")])
+def test_admin_streamed_settings_recheck_role(studio, method, path):
+    uid = make_user(studio, "admin", is_admin=True)
+    signin(studio, "admin")
+    if "{base}" in path:
+        base = studio.c.post("/api/admin/knowledge/bases", json={"name": "Example"}).json()["id"]
+        path = path.format(base=base)
+    sql, status, code = MIDWAY["demote"]
+    response = send_slowly(studio, method, "/api/admin/" + path, b"{", b"}", sql, uid)
+    assert response.status_code == status and response.json()["detail"]["code"] == code
 
 
 def test_create_admin_reads_stdin_and_is_idempotent(env, monkeypatch, capsys):

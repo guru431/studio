@@ -15,7 +15,7 @@ let generation = 0;
 
 async function request(path, body) {
   const response = await fetch(path, { method: 'POST', credentials: 'omit', cache: 'no-store',
-    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: path === '/share/file' ? undefined : AbortSignal.timeout(30000) });
   if (!response.ok) {
     let detail;
     try { detail = (await response.json()).detail; } catch { /* generic HTTP error below */ }

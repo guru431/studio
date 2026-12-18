@@ -25,10 +25,10 @@ export function holdVoiceEditor() {
   if (!shown || !shown.dialog.isConnected || !shown.dirty() || location.hash === shown.home) return false;
   const target = location.hash;
   if (history.state && history.state.entry) {
-    history.pushState({ entry: shown.entry }, '', shown.home);
+    history.pushState(shown.state, '', shown.home);
     shown.ask(() => history.back());
   } else {
-    history.replaceState({ entry: shown.entry }, '', shown.home);
+    history.replaceState(shown.state, '', shown.home);
     shown.ask(() => location.replace(target));
   }
   return true;
@@ -354,7 +354,7 @@ export async function editVoice(host, voice, onSaved) {
       if (uploads.length) discard(uploads);
     }
   });
-  const mine = { dialog, home: location.hash, entry: history.state?.entry ?? null, dirty, ask: askClose };
+  const mine = { dialog, home: location.hash, state: history.state, dirty, ask: askClose };
   shown = mine;
   dialog.addEventListener('close', () => {
     if (shown === mine) shown = null;

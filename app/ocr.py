@@ -483,6 +483,7 @@ def again(user_id: int, scan_id: str, conn, model: str, *, mcp_source=None) -> s
                                        " WHERE scan_id = ? ORDER BY n", (scan_id,))]
     source = row["source_media_id"]
     files = [source] if source else [p["media_id"] for p in pages if p["state"] == "waiting"]
+    mcp_sections.require_repeat_target(user_id, "scans", scan_id, mcp_source, source, *(p["media_id"] for p in pages))
     if not all(f is not None and media.alive(user_id, f) for f in files):
         raise HTTPException(404, media.GONE)
     if mcp_source is None:
@@ -920,6 +921,14 @@ def settle_later() -> None:
     task.add_done_callback(SETTLING.discard)
 
 
+async def settle_user(uid):
+    """Дождаться начатых release личных подключений до удаления их ключей."""
+    if any(conn.owner_id == uid for conn in LEASED.values()):
+        tasks = [task for task in SETTLING if not task.done()]
+        if tasks:
+            await asyncio.wait(tasks, timeout=RELEASE_TIMEOUT_SEC)
+
+
 async def run(job: Job) -> None:
     """Один документ. Итог — в строку последним; затем — `_settle` (release, если в студии больше нечего
     распознавать), звал этот документ шлюз или нет. Оборванный сам карту не освобождает: после stop_user —
@@ -1038,8 +1047,8 @@ def resume_queued() -> None:
     """Старт службы (после recover и state.HTTP): ждущие документы — снова в очередь своего пользователя с
     подключением документа (его нет — ошибка словами), раннер — с поколением истории старта
     (`operations.snapshot`): очистка истории после него их сохранение запрещает."""
-    rows = state.DB.execute("SELECT id, user_id, connection_id, mcp_source FROM scans WHERE state = 'queued'"
-                            " ORDER BY created, rowid").fetchall()
+    rows = state.DB.execute("SELECT id, user_id, connection_id, mcp_source FROM scans WHERE state = 'queued' AND deleted IS NULL"
+                            " AND user_id IN (SELECT id FROM users WHERE disabled=0) ORDER BY created, rowid").fetchall()
     for row in rows:
         try:
             # документ принят до смены правил доступа — доделывается и без доступа к общему подключению
@@ -1490,7 +1499,7 @@ async def _layer_pdf(user_id: int, row) -> bytes:
     plan = []
     for p in state.DB.execute("SELECT n, state, text, recognized, boxes, media_id FROM scan_pages WHERE scan_id = ?"
                               " ORDER BY n", (row["id"],)).fetchall():
-        lines = _layer_lines(p)
+        lines = await asyncio.to_thread(_layer_lines, p)
         if source is not None:
             plan.append(ocr_pdf.Page(index=p["n"] - 1, lines=lines))
         elif p["media_id"] is None and p["state"] in ("failed", "blank"):
@@ -1518,19 +1527,20 @@ async def export(sid: str, request: Request,
         return Response(await _layer_pdf(request.state.user.id, row), media_type="application/pdf",
                         headers={"Content-Disposition": media.disposition(name), "Cache-Control": "no-store"})
     if format in ("xlsx", "csv"):
-        catalog = exports.table_catalog(pages)
+        catalog = await asyncio.to_thread(exports.table_catalog, pages)
         if not catalog:
             raise HTTPException(409, {"code": "no_tables", "message": "в документе нет таблиц"})
         grids = [grid for grid, _, _ in catalog]
         index = [(page, caption) for _, page, caption in catalog]
         if format == "xlsx":
-            body = exports.xlsx(grids, lang, index=index)
+            body = await asyncio.to_thread(exports.xlsx, grids, lang, index=index)
         else:
-            body, name = exports.tables_csv(grids, stem, index=index, lang=lang)
+            body, name = await asyncio.to_thread(exports.tables_csv, grids, stem, index=index, lang=lang)
     elif format == "docx":
-        body = exports.pages_docx(pages, stem, lang)
+        body = await asyncio.to_thread(exports.pages_docx, pages, stem, lang)
     else:
-        body = (exports.pages_txt(pages, lang) if format == "txt" else exports.pages_md(pages, lang)).encode("utf-8")
+        document = exports.pages_txt if format == "txt" else exports.pages_md
+        body = (await asyncio.to_thread(document, pages, lang)).encode("utf-8")
     return Response(body, media_type=exports.TYPES[name.rsplit(".", 1)[1]],
                     headers={"Content-Disposition": media.disposition(name), "Cache-Control": "no-store"})
 

@@ -15,12 +15,12 @@ function markNode(chatId) {
     fail.textContent = '';
     try {
       const { text } = await api('GET', `/api/chats/${chatId}/summary`);
-      openDialog(document.body, { id: 'chat-summary-dialog', title: tr("Пересказ ранней части"), cancelText: tr("Закрыть"),
+      if (!show.isConnected || show.closest('[inert]') || document.documentElement.classList.contains('shrouded')) return;
+      openDialog(show.parentElement, { id: 'chat-summary-dialog', lockSection: 'chat', title: tr("Пересказ ранней части"), cancelText: tr("Закрыть"),
         body: [el('pre', { class: 'att-text summary-text' }, text)] });
     } catch (err) {
       fail.textContent = words(err);
-    }
-    show.disabled = false;
+    } finally { show.disabled = false; }
   });
   return el('div', { class: 'msg-summary' }, el('span', {}, tr("Ранняя часть свёрнута в пересказ")), show, fail);
 }

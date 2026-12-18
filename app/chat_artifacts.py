@@ -8,7 +8,7 @@ from media import WEB_PREVIEW_MAX
 
 
 MAX_FILES = 16
-PARSER = MarkdownIt("commonmark")
+PARSER = MarkdownIt("commonmark").disable(["emphasis", "balance_pairs", "fragments_join"])
 WEB_FILENAME = re.compile(r"\.(?:html?|svg)(?=$|[)\s`])", re.IGNORECASE)
 HTML = re.compile(r"\s*(?:<!doctype\s+html\b[^>]*>\s*|<html\b[^>]*>).*?</html\s*>\s*\Z", re.I | re.S)
 SVG = re.compile(r"\s*(?:<\?xml[^?]*\?>\s*)?<svg\b[^>]*(?:/>|>.*?</svg\s*>)\s*\Z", re.I | re.S)

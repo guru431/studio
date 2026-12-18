@@ -23,7 +23,8 @@ import state
 router = APIRouter(prefix="/api/my-files")
 SELECT = ("SELECT l.*, f.name, f.project_id, f.media_id FROM project_links l JOIN users u ON u.id=l.user_id"
           " JOIN chat_project_files f ON f.id=l.item_id JOIN chat_projects p ON p.id=f.project_id"
-          " WHERE p.user_id=u.id AND f.user_id=u.id AND u.disabled=0 AND l.expires>? AND coalesce(l.remaining,1)>0")
+           " WHERE p.user_id=u.id AND f.user_id=u.id AND u.disabled=0 AND l.expires>?")
+AVAILABLE = " AND coalesce(l.remaining,1)>0"
 
 
 class Link(BaseModel):
@@ -72,6 +73,10 @@ def entries(row):
 @router.post("/project-links")
 async def create(body: Link, request: Request):
     uid = request.state.user.id
+    if body.password and len(body.password) < security.PASSWORD_MIN:
+        raise HTTPException(422, {"code": "password", "message": "Пароль ссылки должен содержать не менее 8 символов"})
+    if body.audience == "selected":
+        email_accounts.limit_recipients(request, max(1, len(set(body.logins))))
     password = await asyncio.to_thread(security.hash_password, body.password) if body.password else None
     auth.recheck(request)
     row = state.DB.execute("SELECT f.*, f.id AS item_id FROM chat_project_files f JOIN chat_projects p ON p.id=f.project_id"
@@ -80,11 +85,12 @@ async def create(body: Link, request: Request):
         raise my_files._gone()
     entries(row)
     now = clock.NOW()
-    state.DB.execute("DELETE FROM project_links WHERE expires<=? OR remaining=0", (now,))
-    if state.DB.execute("SELECT count(*) FROM project_links WHERE user_id=?", (uid,)).fetchone()[0] >= my_files.LINKS_MAX:
+    state.DB.execute("DELETE FROM project_links WHERE expires<=?", (now,))
+    if state.DB.execute("SELECT count(*) FROM project_links WHERE user_id=? AND coalesce(remaining,1)>0", (uid,)).fetchone()[0] >= my_files.LINKS_MAX:
         raise HTTPException(409, {"code": "links", "message": "слишком много ссылок"})
     token, lid, expires = secrets.token_urlsafe(32), uuid.uuid4().hex, now + 3600 * body.hours
-    state.DB.execute("INSERT INTO project_links VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+    state.DB.execute("INSERT INTO project_links(id,token_hash,token_enc,user_id,item_id,audience,recipients,password_hash,"
+                     " remaining,created,expires) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                      (lid, security.digest(token), security.encrypt(token), uid, body.item, body.audience,
                       json.dumps(recipients(body)), password, body.limit, now, expires))
     security_log.record(uid, "file_link_create", digest=request.state.digest, ip=auth.client_ip(request))
@@ -92,7 +98,7 @@ async def create(body: Link, request: Request):
 
 
 def links(request):
-    for row in state.DB.execute(SELECT + " AND l.user_id=? ORDER BY l.created DESC", (clock.NOW(), request.state.user.id)):
+    for row in state.DB.execute(SELECT + AVAILABLE + " AND l.user_id=? ORDER BY l.created DESC", (clock.NOW(), request.state.user.id)):
         try:
             address = url(request, security.decrypt(row["token_enc"]))
         except InvalidToken:
@@ -101,8 +107,8 @@ def links(request):
                "remaining": row["remaining"], "audience": row["audience"], "created": row["created"]}
 
 
-def live(request, *, token=None, lid=None):
-    row = state.DB.execute(SELECT + (" AND l.token_hash=?" if token is not None else " AND l.id=?"),
+def live(request, *, token=None, lid=None, streaming=False):
+    row = state.DB.execute(SELECT + ("" if streaming else AVAILABLE) + (" AND l.token_hash=?" if token is not None else " AND l.id=?"),
                            (clock.NOW(), security.digest(token) if token is not None else lid)).fetchone()
     if not row:
         raise my_files._gone()
@@ -125,21 +131,46 @@ async def verified(body, request):
         if not body.password:
             email_accounts.refund("file_link", my_files._ip(request))
             raise HTTPException(403, {"code": "password", "message": "Нужен пароль ссылки"}, headers=chat_shares.PUBLIC_HEADERS)
+        lid = row["id"]
+        email_accounts.throttle("project-link-password", lid, chat_shares.PIN_FAILS, chat_shares.LOCK_SEC)
         if not await asyncio.to_thread(security.verify_password, body.password, row["password_hash"]):
+            live(request, token=body.token)
+            failures = state.DB.execute(
+                "INSERT INTO project_link_failures(link_id,failures) VALUES(?,1) ON CONFLICT(link_id) DO UPDATE"
+                " SET failures=failures+1 RETURNING failures", (lid,)).fetchone()[0]
+            security_log.record(row["user_id"], "file_link_password_fail", ip=auth.client_ip(request))
+            if failures >= chat_shares.FAILS_MAX:
+                import push
+                state.DB.execute("DELETE FROM project_links WHERE id=?", (lid,))
+                security_log.record(row["user_id"], "file_link_revoke", ip=auth.client_ip(request))
+                push.notify_later(row["user_id"], {"ru": "Файловая ссылка отозвана после неверных паролей",
+                                                  "en": "File link revoked after incorrect passwords"},
+                                  "settings/security", "file-" + lid, title=push.STUDIO)
             raise my_files._gone()
+        email_accounts.refund("project-link-password", lid)
         row = live(request, token=body.token)
     items = entries(row)
     email_accounts.refund("file_link", my_files._ip(request))
     return row, items
 
 
-async def download(request, lid, item):
+async def download(request, lid, item, session_digest=None):
     row = live(request, lid=lid)
+    if row["audience"] != "public" and session_digest != security.digest(request.cookies.get(auth.COOKIE, "")):
+        raise my_files._gone()
     choice = entries(row).get(item)
     if not choice:
         raise my_files._gone()
     name, mid = choice
-    response = await media.serve(row["user_id"], mid, request, filename=name.split("/")[-1], cache="no-store")
+    def still_available():
+        try:
+            current = live(request, lid=lid, streaming=True)
+            return entries(current).get(item) == choice
+        except HTTPException:
+            return False
+
+    response = await media.serve(row["user_id"], mid, request, filename=name.split("/")[-1], cache="no-store",
+                                 live=still_available, attachment=True)
     row = live(request, lid=lid)
     if entries(row).get(item) != choice:
         raise my_files._gone()
@@ -147,4 +178,5 @@ async def download(request, lid, item):
         if not state.DB.execute("UPDATE project_links SET remaining=remaining-1 WHERE id=? AND remaining>0", (lid,)).rowcount:
             raise my_files._gone()
     response.headers.update(chat_shares.PUBLIC_HEADERS)
+    response.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
     return response

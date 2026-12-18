@@ -456,7 +456,7 @@ function build(view, ctx) {
     let source;
     try { source = mcp.selection(); }
     catch (err) { dialog.querySelector('.sp-view-error').textContent = words(err); return; }
-    if (!editing) editing = { draft: text.value, model: modelPick.value,
+    if (!editing) editing = { draft: text.value, model: modelPick.value, state: history.state, hash: location.hash,
       source, mcpModel: mcpModelPick.value, voice: voiceBox.querySelector('#chip-voice')?.value, language: langPick.value };
     if (item.mcp) {
       const { server_id, tool, arguments: args } = item.mcp;
@@ -741,7 +741,8 @@ function build(view, ctx) {
     holdEdit() {
       if (!editing || location.hash.startsWith('#/speech')) return false;
       if (window.confirm(tr("Отменить правку озвучки?"))) return false;
-      history.replaceState(history.state, '', '#/speech');
+      if (history.state?.entry) history.pushState(editing.state, '', editing.hash);
+      else history.replaceState(editing.state, '', editing.hash);
       return true;
     },
     destroy() {

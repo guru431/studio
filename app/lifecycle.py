@@ -1,6 +1,8 @@
 """Ordered hooks. Per-request tasks end with their caller, service tasks with their worker."""
 import asyncio
 import importlib
+import logging
+import sys
 
 SHUTDOWN = ("images.stop", "transcripts.stop", "translate.stop", "ocr.stop", "speeches.stop",
             "chat.stop_all", "chat_project_files.stop_indexer", "knowledge.stop", "project_mirrors.stop",
@@ -16,12 +18,62 @@ REQUESTS = {"account_profile", "audio", "chat_exports", "chat_preview", "chat_st
 WORKERS = {"audio_worker", "office_preview", "media_broker", "media_worker"}
 
 
+CACHE_NAMES = {
+    "card": "TYPICAL",
+    "chat": "COMPACTING LIMITS NO_TOOLS NO_USAGE STREAMS ANSWERED",
+    "chat_exports": "RUNNING ARCHIVES",
+    "chat_pending": "SENT",
+    "chat_preview": "VIEWS",
+    "claude_code": "NEW_CHATS RECEIPTS PDFS",
+    "cleaner_client": "TICKETS LOCKS",
+    "cleaner_route": "_WARNED LOCKS",
+    "code_visualizations": "VIEWS",
+    "images": "JOBS",
+    "mcp_contracts": "STATUS",
+    "mcp_sections": "HISTORY_ACTIVE",
+    "mcp_sources": "CACHE",
+    "media": "ARCHIVES SAVING REMOVING WRITERS",
+    "media_library": "WRITERS",
+    "media_workbench": "STAGED RELEASES JOB_POLICIES",
+    "my_files": "LINK_OPEN_IDS LINK_OPEN_IPS OFFICE_CACHE",
+    "ocr": "JOBS RUNNERS LEASED SETTLING EXTERNAL RELEASING LINES_FAILED",
+    "operations": "_EPOCHS",
+    "owui": "FAILS FILE_LOCKS CHAT_LOCKS _WATCHES",
+    "owui_link": "WAITING",
+    "owui_tokens": "TOKENS LOCKS",
+    "project_mirrors": "TRANSFERS RESULTS",
+    "screenlock": "CHALLENGES",
+    "speech": "LIMITS",
+    "speeches": "SAYING GLUING JOBS RUNNERS EPOCHS FAILED",
+    "takeout": "EXPORTS RUNNING",
+    "transcripts": "JOBS RUNNERS EPOCHS",
+    "translate": "JOBS RUNNERS",
+    "videos": "TRANSFERS WATCHING PAUSED",
+    "voices": "PROBING",
+    "yandex_disk": "UPLOADS DOWNLOADS",
+}
+
+
+def reset_caches():
+    """Очистка данных прежней базы после остановки задач процесса."""
+    for module, names in CACHE_NAMES.items():
+        owner = sys.modules.get(module)
+        if owner is not None:
+            for name in names.split():
+                getattr(owner, name).clear()
+
+
 async def run(hooks, *args):
     for hook in hooks:
         module, name = hook.split(".")
-        result = getattr(importlib.import_module(module), name)(*args)
-        if asyncio.iscoroutine(result):
-            await result
+        try:
+            result = getattr(importlib.import_module(module), name)(*args)
+            if asyncio.iscoroutine(result):
+                await result
+        except Exception as exc:
+            if hooks is not SHUTDOWN:
+                raise
+            logging.getLogger("studio").warning("остановка %s: %s", hook, type(exc).__name__)
 
 
 async def disconnect(uid, *, disabled=False):

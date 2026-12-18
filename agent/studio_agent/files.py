@@ -318,9 +318,16 @@ def _overwrite(p: Path, new: bytes) -> None:
 class Incoming:
     """Stage chunks outside the project. Create the destination only after receiving the final chunk."""
 
-    def __init__(self):
-        self.stream = tempfile.TemporaryFile()
+    def __init__(self, project):
+        self.folder = host.new_dir(project.parent, ".studio-upload-")
+        self.file = self.folder / "content"
+        self.stream = self.file.open("xb")
         self.total = 0
+
+    def close(self):
+        self.stream.close()
+        self.file.unlink(missing_ok=True)
+        self.folder.rmdir()
 
     def write(self, project: Path, path: str, data: str, offset: int, total: int) -> bool:
         target = _mutation_path(project, path)
@@ -337,18 +344,15 @@ class Incoming:
         self.stream.write(part)
         if self.stream.tell() < total:
             return False
-        self.stream.seek(0)
-        try:
-            output = target.open("xb")
-        except FileExistsError:
-            raise Refused("exists", "файл или папка с таким именем уже существует") from None
-        try:
-            with output:
-                shutil.copyfileobj(self.stream, output, length=1 << 20)
-        except BaseException:
-            target.unlink(missing_ok=True)
-            raise
         return True
+
+    def publish(self, project, path):
+        self.stream.close()
+        target = _mutation_path(project, path)
+        if os.name == "nt":
+            os.rename(self.file, target)  # На Windows занятое имя вызывает FileExistsError.
+        else:
+            os.link(self.file, target)
 
 
 def upload(project: Path, path: str, data: str, replace: bool) -> dict:

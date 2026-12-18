@@ -1,8 +1,11 @@
 """Per-item yt-dlp and FFmpeg progress. No parsing of localized file names or size units."""
 import json
+import os
 import re
 from collections import deque
 from pathlib import Path
+
+import media_spool
 
 START = "studio:begin "
 STEP = "studio:step "
@@ -103,10 +106,10 @@ class Tracker:
         if not self.current or "merge" not in self.current or not self.duration:
             return
         try:
-            with self.path.open("rb") as stream:
-                stream.seek(max(0, self.path.stat().st_size - 2048))
-                lines = deque(stream, maxlen=40)
-        except FileNotFoundError:
+            with media_spool.open_regular(self.path) as stream:
+                stream.seek(max(0, os.fstat(stream.fileno()).st_size - 2048))
+                lines = deque(stream.read(2048).splitlines(), maxlen=40)
+        except OSError:
             return
         for line in reversed(lines):
             if match := re.fullmatch(rb"out_time_us=(\d+)\s*", line):

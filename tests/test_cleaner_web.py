@@ -104,7 +104,7 @@ def test_flag_off_keeps_web_of_internal_dialogs(flagged):
 
 def test_dialog_files_do_not_go_to_a_web_server_even_through_cleaner(flagged):
     """Файлы диалога Studio грузит на MCP сама, мимо Cleaner: при флажке веб-`artifact_upload` закрыт и в диалоге
-    через Cleaner — ни вложений, ни приёма медиа; без флажка — как раньше."""
+    через Cleaner — ни вложений, ни приёма медиа при любом состоянии флажка."""
     s, gw = flagged
     calls = files_server(s, "/files")
     sid = s.c.post("/api/admin/shared/mcp", json={"name": "Files", "url": MCP_URL.replace("/mcp", "/files"),
@@ -113,17 +113,17 @@ def test_dialog_files_do_not_go_to_a_web_server_even_through_cleaner(flagged):
                    json={"tools": {"artifact_upload": {"open_world": True}}}).status_code == 200
     chat_id = new_chat(s, connection_id=gw.conn_id, model="gpt-x")
     assert s.c.patch(f"/api/chats/{chat_id}", json={"web": True}).json()["web"] is True
-    consent(s, chat_id, sid)
+    refused = s.c.post(f"/api/chats/{chat_id}/mcp-consent", json={"server_id": sid, "allow": True})
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "cleaner_forced"
     note = attach(s, "notes.txt", b"secret notes")
     assert sse(turn(s, chat_id, "Посмотри", attachment_ids=[note["id"]]))[-1][0] == "done"
     assert uploads(calls) == []
-    assert mcp_files.BLOCKED_CLEANER.format("Files") in gw.bodies[-1]["messages"][0]["content"]
     refused = post_media(s, chat_id, b"v" * 10)
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "mcp_files"
     settings(s, web=False)
-    assert post_media(s, chat_id, b"v" * 10).status_code == 201
+    assert post_media(s, chat_id, b"v" * 10).status_code == 409
     assert sse(turn(s, chat_id, "Ещё"))[-1][0] == "done"
-    assert len(uploads(calls)) == 2
+    assert uploads(calls) == []
 
 
 def flag_on():

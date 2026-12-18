@@ -496,7 +496,7 @@ def _attempt(uid: int):
 async def _revoke(acc) -> None:
     """Отозвать сессию учётки в Open WebUI — по возможности: недоступный сервер или `relogin` удалению не мешают."""
     try:
-        session_id = owui_tokens.load(acc.id).session_id
+        session_id = _owui_id(owui_tokens.load(acc.id).session_id, NO_CHAT)
         response = await asyncio.wait_for(
             call(acc, "DELETE", f"/api/v1/auths/sessions/{session_id}", timeout=REVOKE_SEC), REVOKE_SEC)
         log.info("owui %d: отзыв сессии — код %d", acc.id, response.status_code)
@@ -506,6 +506,8 @@ async def _revoke(acc) -> None:
 
 
 async def _revoke_issued(acc, session_id: str, token: str) -> None:
+    if not isinstance(session_id, str) or not OWUI_ID.fullmatch(session_id) or not session_id.strip("."):
+        return
     try:
         response = await upstream.request(acc, "DELETE", f"{acc.base_url}/api/v1/auths/sessions/{session_id}",
                                           auth=f"Bearer {token}", timeout=REVOKE_SEC)
@@ -534,7 +536,7 @@ OWUI_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 
 
 def _owui_id(value: str, missing: dict) -> str:
-    if not OWUI_ID.fullmatch(value) or not value.strip("."):
+    if not isinstance(value, str) or not OWUI_ID.fullmatch(value) or not value.strip("."):
         raise HTTPException(404, missing)
     return value
 
@@ -719,6 +721,7 @@ async def delete_chat(aid: int, chat: str, request: Request):
         _cut_status(acc, response, NO_CHAT)
         if not _ok(acc, response, bool):
             raise HTTPException(422, REFUSED)
+        owui_link.forget_chat(aid, chat)
         state.DB.execute("DELETE FROM chat_shares WHERE user_id = ? AND item_kind = ? AND item_id = ?",
                          (acc.user_id, OWUI, f"{aid}:{chat}"))
 
@@ -771,9 +774,14 @@ async def file_content(aid: int, fid: str, request: Request):
         mime = response.headers.get("content-type", "application/octet-stream")
         headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
                    "Content-Security-Policy": "sandbox; default-src 'none'"}
-        if not mime.lower().startswith(("image/", "audio/", "video/")):       # страницу Студии файл не исполняет
+        if not mime.lower().startswith(("image/", "audio/", "video/")) or mime.partition(";")[0].strip().lower() == "image/svg+xml":       # страницу Студии файл не исполняет
             headers["Content-Disposition"] = "attachment"
-        return _Relay(stack.pop_all(), response.aiter_bytes(), media_type=mime, headers=headers)
+        async def chunks():
+            async for chunk in response.aiter_bytes():
+                if not lock_policy.stream_live(request.state.digest, acc.user_id, {"owui"}) or load(acc.user_id, aid) != acc:
+                    return
+                yield chunk
+        return _Relay(stack.pop_all(), chunks(), media_type=mime, headers=headers)
 
 
 # ---- отправка ------------------------------------------------------------------------------------------------------
@@ -1345,11 +1353,27 @@ async def accept_certificate(aid: int, body: CertificateIn, request: Request):
 @router.delete("/accounts/{aid}", status_code=204)
 async def delete_account(aid: int, request: Request):
     uid = request.state.user.id
-    acc = load(uid, aid)
-    await owui_link.drop_account(aid)
-    await _revoke(acc)
     async with owui_tokens.LOCKS.setdefault(aid, asyncio.Lock()):
+        auth.recheck(request)
+        acc = load(uid, aid)
+        try:
+            secret = owui_tokens.load(aid)
+        except owui_tokens.Relogin:
+            secret = None
+        token = owui_tokens._fresh(aid)
         owui_tokens.forget(aid)
         state.DB.execute("DELETE FROM owui_accounts WHERE id = ? AND user_id = ?", (aid, uid))
+    await owui_link.drop_account(aid)
+    if secret is not None:
+        if token is None:
+            try:
+                refreshed = await upstream.request(acc, "POST", acc.base_url + "/api/v1/auths/sessions/refresh",
+                    keyless=True, timeout=REVOKE_SEC, json={"refresh_token": secret.refresh_token,
+                    "request_id": secret.pending_request_id or uuid.uuid4().hex})
+                token = upstream.json_body(refreshed).get("token") if refreshed.status_code == 200 else None
+            except (httpx.HTTPError, upstream.UpstreamRefused):
+                token = None
+        if isinstance(token, str) and token:
+            await _revoke_issued(acc, secret.session_id, token)
     log.info("owui %d: удалена", aid)
     return Response(status_code=204)

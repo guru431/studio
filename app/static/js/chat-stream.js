@@ -153,7 +153,7 @@ export function chatTransport({ append, notify, thinkEnd, finish, clip, wellForm
     adoptIds(job, turn);
     // признак жизни; ответ уже не идёт (диалог удалили, историю стёрли) — читать его дальше незачем
     const beat = setInterval(() => {
-      api('POST', `/api/chats/${job.chatId}/messages/${job.message.id}/alive`).catch((err) => {
+      api('POST', `/api/chats/${job.chatId}/messages/${job.message.id}/alive`, undefined, { unlock: false }).catch((err) => {
         if (err.code === 'gone' || err.code === 'state') job.controller.abort();
       });
     }, BEAT_MS);

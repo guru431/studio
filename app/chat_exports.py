@@ -31,11 +31,12 @@ import zlib
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
-from markdown_it import MarkdownIt
+import markdown_parser
 from pydantic import BaseModel, Field, model_validator
 
 import chat
 import chat_shares
+import protected_policy
 import clock
 from chat_export_selection import CSS, TAGS, selection_html
 import claude_code
@@ -195,7 +196,7 @@ def markdown(snapshot: dict, lang: exports.Lang = "ru") -> str:
 
 
 def _render(markdown_text: str) -> str:
-    parser = MarkdownIt("commonmark", {"html": False}).enable("table").enable("strikethrough")
+    parser = markdown_parser.parser(html=False).enable("table").enable("strikethrough")
     # Images in model Markdown must never read local files or contact an external host.
     parser.renderer.rules["image"] = lambda tokens, idx, options, env: html.escape(tokens[idx].content)
     body = parser.render(markdown_text)
@@ -210,7 +211,7 @@ def pdf_html(snapshot: dict, lang: exports.Lang = "ru") -> str:
     """The whole conversation for md2pdf: model text as Markdown, a user's message line by line and never as
     Markdown — the same pre-wrap block as in a selected fragment (`chat-export-plain`)."""
     body = "".join(_render(text) if kind == "md" else
-                   '<div class="chat-export-plain">' + html.escape(_lines(text), quote=False).replace("\n", "&#10;") + "</div>\n"
+                   '<div class="chat-export-plain">' + html.escape(_lines(text)).replace("\n", "&#10;") + "</div>\n"
                    for kind, text in _parts(snapshot, lang))
     return _html_block("<style>" + CSS + "</style>" + body)
 
@@ -227,7 +228,7 @@ def _html_block(body: str) -> str:
     return '<div>\n' + body + '</div>\n'
 
 
-MD2PDF = MarkdownIt("commonmark", {"html": True, "typographer": False}).enable("table").enable("strikethrough")
+MD2PDF = markdown_parser.parser(html=True, typographer=False).enable("table").enable("strikethrough")
 PRINTED_ATTRS = {"href", "title", "alt", "class", "align", "start", "value", "colspan", "rowspan", "style"}
 PRINTED_STYLES = {"white-space:pre-wrap;overflow-wrap:anywhere", "text-align:left", "text-align:center",
                   "text-align:right"}
@@ -503,6 +504,9 @@ def _plan(uid: int, chat_id: str, lang: str) -> tuple[str, bytes, list, list]:
     with _export_size():
         snapshot, _ = chat_shares.regular_snapshot(uid, chat_id)
     text = markdown(snapshot, lang).encode("utf-8")
+    protected_policy.require_media(uid, False, *(r[0] for r in state.DB.execute(
+        "SELECT a.media_id FROM attachments a JOIN messages m ON m.id=a.message_id WHERE m.chat_id=? AND a.user_id=?"
+        " UNION SELECT media_id FROM chat_media WHERE chat_id=? AND user_id=? AND deleted IS NULL", (chat_id, uid, chat_id, uid))))
     local = [tuple(row) for row in state.DB.execute(
         "SELECT a.name, m.rel_path, m.size, a.created FROM attachments a JOIN messages g ON g.id = a.message_id"
         " LEFT JOIN media m ON m.id = a.media_id AND m.user_id = a.user_id"
@@ -528,6 +532,7 @@ def _plan(uid: int, chat_id: str, lang: str) -> tuple[str, bytes, list, list]:
                 local_file = state.DB.execute("SELECT download_name,rel_path,size,created FROM media WHERE id=? AND user_id=?",
                                               (mid, uid)).fetchone() if mid else None
                 if local_file is not None:
+                    protected_policy.require_media(uid, False, mid)
                     local.append(tuple(local_file))
                     copied.add(mid)
                 else:

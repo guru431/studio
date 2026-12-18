@@ -260,7 +260,7 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
 | 0.7.4 | `context.usage`; `git.unpushed` без upstream | §2.2 |
 | 0.7.5 | `files.items[].created` | §4 |
 | 0.7.6 | `hello.file_stats` (`file_stats`); `project_name` в `ask`/`done` | §4 |
-| 0.8.0 | `hello.file_suggestions`, `chat_search`, `queue_edit`, `chat_fork`, `subagents`, `worktrees` | §11 |
+| 0.8.0 | `hello.file_suggestions`, `hello.chat_search`, `hello.queue_edit`, `hello.chat_fork`, `hello.subagents`, `hello.worktrees` | §11 |
 | 0.8.1 | `hello.file_operations` (`file_operation`) | §4 |
 | 0.9.0 | `hello.pin_timeout` (`req.idle_sec`), несколько корней проектов | §12 |
 | 0.9.1 | общий предел заданий `Config.max_turns` (локально, без capability) | §2.2 |
@@ -302,7 +302,7 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
 | 0.53.0 | `hello.steer_receipts` — `steer.receipt` повторяет результат принятого уточнения после потери подтверждения. `hello.unsent_recovery` — `watch.unsent` отдаёт отправителю тексты незавершённых уточнений. Мост держит их в памяти до `unsent_ack`. | §4 |
 | 0.53.4 | `hello.claude_installed` — найден отдельный CLI Claude Code. Значение `false` скрывает создание нового чата Claude Code и позволяет предложить установку. | §2.1, §21 |
 | 0.54.0 | `hello.mirror_file_revisions` — ревизии файлов в манифесте назначения и квитанции записи. `hello.mirror_exclude_patterns` — шаблоны исключений в запросах сверки и применения. | [Зеркала](agents-workspace.md) |
-| 0.55.0 | `hello.antigravity`, `hello.pi` — каталоги моделей и усилий. `antigravity_models`, `pi_models` — обновление каталогов через просьбу `models`. Antigravity использует `agy acp`, Pi — `pi --mode rpc`. | [Установка помощников](../../agent/README.md) |
+| 0.55.0 | `hello.antigravity`, `hello.pi` — каталоги моделей и усилий. `hello.antigravity_models`, `hello.pi_models` — обновление каталогов через просьбу `models`. Antigravity использует `agy acp`, Pi — `pi --mode rpc`. | [Установка помощников](../../agent/README.md) |
 | 0.56.0 | `software_versions` и `software_update` поддерживают Antigravity и Pi. IDE отмечена как отдельная установка Antigravity. Штатное обновление CLI и Pi использует выбранную установку. | §21 |
 | 0.57.0 | `hello.antigravity_usage` и просьба `usage` с `engine: antigravity` передают остатки и сроки сброса по группам моделей из `agy usage --json`. Лимиты доступны владельцу с открытой PIN-сессией. | §9 |
 | 0.58.0 | `hello.antigravity.features` и `hello.pi.features` объявляют права, MCP, ветвление и управление сессией, которыми располагает данный мост. Дополнительные поля чата Antigravity передаются штатному ACP. Pi передаёт команды, контекст, токены и интерактивные запросы расширений. | §2.2, §4, §25 |
@@ -363,7 +363,7 @@ data URI с base64, пустые строки и комментарии по с�
   Сервер принимает `hello.limits` только целыми `1 <= images <= attachments <= 100` и режет до
   `bridge.LIMITS_MAX`; моста без поля — `bridge.LEGACY_LIMITS`.
 - **Время хода** — `turns.Runner` меряет своими часами `monotonic` (параметр, в тестах — подставной): начало —
-  `Runner.start`, конец — `Runner._time` в начале `_finish`, для всех шести помощников. Ход, не дошедший до
+  `Runner.start`, конец — `Runner._time` в начале `_finish`, для всех помощников, включая Studio CLI. Ход, не дошедший до
   помощника, не считается. `store.Choices.add_turn` под замком пишет в `choices.json` `turn_ms` и сумму
   `session_ms` чата (только числа); `Agent._op_state` отдаёт их, если целые и неотрицательные.
 - **Модель ответа** — `sessions.normalize` (Claude Code: последняя запись ответа с моделью вида `limits.MODEL_ID`,

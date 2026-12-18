@@ -20,7 +20,7 @@ MANIFEST = "manifest.json"
 #: соответствия UUID студии → сессия (`codex.Aliases`, `acp.Aliases`): в записи — настоящий путь проекта
 ALIASES = ("codex-chats.json", "opencode-chats.json", "deepseek-chats.json", "antigravity-chats.json", "pi-chats.json")
 #: выбор модели, усилия и доступа по чатам (`store.Choices`)
-CHOICES = (store.CHOICES, *(f"{engine}/{store.CHOICES}" for engine in ("opencode", "deepseek", "antigravity", "pi")))
+CHOICES = (store.CHOICES, *(f"{engine}/{store.CHOICES}" for engine in ("opencode", "deepseek", "antigravity", "pi", "studio-cli")))
 FILES = ALIASES + CHOICES
 FILE_MAX = 8 * 1024 * 1024
 MANIFEST_MAX = 1024 * 1024  # формат, платформа и корни — заявленный размер больше значит чужой архив (zip-бомба)
@@ -76,7 +76,11 @@ def _json(archive: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int):
     if info.file_size > limit:
         raise TransferError(info.filename)
     try:
-        return json.loads(archive.read(info))
+        with archive.open(info) as source:
+            data = source.read(limit + 1)
+        if len(data) > limit:
+            raise TransferError(info.filename)
+        return json.loads(data)
     except (ValueError, RuntimeError, zlib.error, EOFError):
         raise TransferError(info.filename) from None
 

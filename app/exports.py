@@ -289,7 +289,7 @@ def _script(m: "re.Match") -> str:
 
 def _span(attrs: str, name: str) -> int:
     found = re.search(rf"\b{name}\s*=\s*[\"']?(\d+)", attrs, re.I)
-    return max(1, min(SPAN_MAX, int(found.group(1)))) if found else 1
+    return max(1, min(SPAN_MAX, int(found.group(1).lstrip("0")[:6] or "0"))) if found else 1
 
 
 def _flat(cell: str) -> str:
@@ -314,6 +314,7 @@ def _grid(rows: list[list[Cell]]) -> list[list[tuple]]:
     Ячейки ниже и правее объединённой не съезжают; все строки — одной ширины. Ячейка, чей `colspan` налезает на
     столбец, занятый `rowspan` сверху (кривой HTML модели), укорачивается до него."""
     grid: list[list[tuple]] = []
+    width_limit = min(16_384, 200_000 // max(1, len(rows)))
     below: dict[int, list] = {}      # столбец → [сколько ещё строк занимает ячейка сверху, ячейка, первый ли столбец]
     for row in rows:
         out: list = []
@@ -329,6 +330,8 @@ def _grid(rows: list[list[Cell]]) -> list[list[tuple]]:
 
         for cell in row:
             fill_spanned()
+            if len(out) + cell[1] > width_limit:
+                return [[("cell", ("\t".join(c[0] for c in r), 1, 1, False))] for r in rows]
             span = 1                 # colspan до столбца, занятого сверху: объединения не пересекаются
             while span < cell[1] and not below.get(len(out) + span):
                 span += 1
@@ -337,7 +340,8 @@ def _grid(rows: list[list[Cell]]) -> list[list[tuple]]:
                 if cell[2] > 1:
                     below[len(out)] = [cell[2] - 1, cell, k == 0]
                 out.append(("cell", cell) if k == 0 else ("covered",))
-        while any(c >= len(out) for c in below):
+        last = max(below, default=-1)
+        while len(out) <= last:
             if below.get(len(out)):
                 fill_spanned()
             else:

@@ -41,6 +41,16 @@ def _stage(path, sources):
                 remaining -= len(chunk)
 
 
+def _copy_result(path, destination):
+    with media_spool.open_regular(path) as source, destination.open("wb") as target:
+        remaining = media_spool.OUTPUT_MAX
+        while chunk := source.read(min(1 << 20, remaining + 1)):
+            if len(chunk) > remaining:
+                raise audio.AudioError()
+            target.write(chunk)
+            remaining -= len(chunk)
+
+
 async def request(root, operation, sources, destination, options):
     try:
         async with asyncio.timeout(audio.TIMEOUT_SEC + 5), _slots:
@@ -61,7 +71,7 @@ async def request(root, operation, sources, destination, options):
                         if len(result) > RESULT_MAX:
                             raise audio.AudioError()
                     if destination is not None:
-                        await audio.file_io(shutil.copyfile, path / ("result." + TYPES[operation]), destination)
+                        await audio.file_io(_copy_result, path / ("result." + TYPES[operation]), destination)
                     completed = True
                     return bytes(result)
                 finally:

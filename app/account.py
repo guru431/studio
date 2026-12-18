@@ -103,6 +103,8 @@ async def delete_user_data(uid: int, *, allow_disabled: bool = False) -> int:
         email_accounts.revoke_invited_by(uid)
         await lifecycle.disconnect(uid)
         await history.delete_all(uid)
+        import ocr
+        await ocr.settle_user(uid)
         if not await images.settle_user(uid):
             log.warning("пользователь %d: задания картинок не кончились — карту освободит срок аренды", uid)
         pending = media.pending(uid)
@@ -121,6 +123,7 @@ async def delete_own_account(body: DeleteAccount, request: Request):
     pending = await delete_user_data(uid)
     log.info("пользователь %d: учётка удалена, файлов в очереди %d", uid, pending)
     response = JSONResponse({"pending_files": pending}, headers={"Clear-Site-Data": auth.CLEAR_CACHE})
+    auth.clear_file_cookie(response)
     response.delete_cookie(auth.COOKIE, path="/", secure=True, httponly=True, samesite="lax")
     return response
 
@@ -197,7 +200,8 @@ async def emergency(body: Emergency, request: Request):
         chat_projects.revoke_all(uid)
         # и почтовые ссылки и коды (смена почты, восстановление, код входа): чужой, знающий пароль, мог их запросить;
         # и ссылки на файлы «Моих файлов» — уже открытый по ним файл закрывает проверка строки на каждом запросе
-        for table in ("chat_shares", "file_links", "project_links", "push_subs", "ntfy_devices", "ntfy_settings", "email_tokens"):
+        for table in ("chat_shares", "file_links", "project_links", "push_subs", "ntfy_devices", "ntfy_settings",
+                      "email_tokens", "studio_cli_turns"):
             state.DB.execute(f"DELETE FROM {table} WHERE user_id = ?", (uid,))   # имена — из кода
         digests = auth.end_sessions(uid)
         state.DB.execute("DELETE FROM chat_shares WHERE agent_id IN (SELECT id FROM agents WHERE user_id = ?)", (uid,))
@@ -218,6 +222,7 @@ async def emergency(body: Emergency, request: Request):
     log.info("пользователь %d: аварийный выход, сессий %d, компьютеров %d, выдач проектов %d",
              uid, len(digests), len(revoked), len(grants))
     response = Response(status_code=204, headers={"Clear-Site-Data": auth.CLEAR_CACHE})
+    auth.clear_file_cookie(response)
     response.delete_cookie(auth.COOKIE, path="/", secure=True, httponly=True, samesite="lax")
     return response
 

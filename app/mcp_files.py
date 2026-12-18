@@ -47,6 +47,7 @@ import mcp_sections
 import mcp_sources
 import media
 import operations
+import protected_policy
 import state
 
 log = logging.getLogger("studio")
@@ -142,7 +143,7 @@ def _candidates(task) -> list[dict]:
     for r in state.DB.execute(
             "SELECT a.id, a.name, a.media_id, a.message_id, m.mime, m.size FROM attachments a"
             " JOIN messages g ON g.id = a.message_id JOIN media m ON m.id = a.media_id AND m.user_id = a.user_id"
-            " WHERE g.chat_id = ? AND a.user_id = ?"
+            " WHERE g.chat_id = ? AND a.user_id = ? AND a.cleaner_used = 0"
             " AND g.role = 'user'"           # картинки результатов MCP (вложения ответа) серверам не уходят
             " ORDER BY a.created DESC, a.rowid DESC",
             (task.chat_id, task.user_id)):
@@ -187,7 +188,7 @@ def _blocked(item, tool, row) -> "str | None":
     return refusal
 
 
-def _allowed(task, sid: int, stamp: str, *tools) -> bool:
+def _allowed(task, sid: int, stamp: str, *tools, file=None) -> bool:
     """Перед загрузкой — заново: сервер открыт учётке и включён, его адрес и ключ прежние, он в действующем наборе
     диалога, инструменты загрузки не выключены и предлагаются при нынешних «Интернете» и подтверждении
     (`_blocked`), согласие на тот же stamp."""
@@ -199,9 +200,19 @@ def _allowed(task, sid: int, stamp: str, *tools) -> bool:
                            (task.chat_id, task.user_id)).fetchone()
     if row is None or not item["enabled"] or mcp_sources.stamp(item["secret_enc"]) != stamp:
         return False
+    if cleaner_route.dialog_routed(task.user_id, row["connection_id"]):
+        return False
+    if (row["protected_used"] or file and protected_policy.media_is_protected(task.user_id, file["media_id"])) and not protected_policy.mcp_model_trusted(item):
+        return False
+    if file and file["key"] == "attachment_id" and cleaner_route.attachment_routed(file["id"]):
+        return False
+    if file and state.DB.execute("SELECT 1 FROM attachments WHERE user_id=? AND media_id=? AND cleaner_used=1 LIMIT 1",
+                                 (task.user_id, file["media_id"])).fetchone():
+        return False
     off, _ = mcp_sources.tool_state(row["mcp_tools_off"])
     return (sid in mcp_sources.dialog_servers(task.user_id, row, task.conn) and _consent(row).get(str(sid)) == stamp
-            and all(tool["name"] not in off.get(sid, ()) and _blocked(item, tool, row) is None for tool in tools))
+            and all(access.tool_allowed(task.user_id, sid, tool["name"]) and tool["name"] not in off.get(sid, ())
+                    and _blocked(item, tool, row) is None for tool in tools))
 
 
 def _line(name: str, path: str, aid: str) -> str:
@@ -224,7 +235,7 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
         return [], []
     row = state.DB.execute("SELECT * FROM chats WHERE id = ? AND user_id = ? AND deleted IS NULL",
                            (task.chat_id, task.user_id)).fetchone()
-    files = _candidates(task) if row is not None else []
+    files = _candidates(task) if row is not None and not cleaner_route.dialog_routed(task.user_id, row["connection_id"]) else []
     if not files:
         return [], []
     consent, notes, steps = _consent(row), [], []
@@ -232,8 +243,14 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
     for item, session, found, limit in targets:
         sid, server, stamp = item["id"], item["name"], mcp_sources.stamp(item["secret_enc"])
         upload = upload_tool(found)
+        if not access.tool_allowed(task.user_id, sid, upload["name"]):
+            continue
+        trusted = protected_policy.mcp_model_trusted(item)
+        eligible = [f for f in files if trusted or not (row["protected_used"] or protected_policy.media_is_protected(task.user_id, f["media_id"]))]
+        if not eligible:
+            continue
         transfer = mcp_sections.artifact_transfer(found.tools)
-        names = [f["name"] for f in files]
+        names = [f["name"] for f in eligible]
         blocked = _blocked(item, upload, row)
         if blocked is not None:                  # «Интернет» выключен, флажок Cleaner или «с подтверждением»
             notes.append({mcp_client.WEB_OFF: BLOCKED_WEB, CLEANER: BLOCKED_CLEANER}.get(blocked, BLOCKED_CONFIRM)
@@ -249,7 +266,7 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
         # имя файла — только серверу, чья схема `artifact_upload` его принимает
         named = mcp_sections.accepts_name([upload])
         lines, broken, given = [], False, 0
-        for f in files:
+        for f in eligible:
             if f["size"] > limit:
                 lines.append("- " + TOO_BIG.format(chat_system.clean(f["name"], 200), _mib(limit)))
                 continue
@@ -264,7 +281,7 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
             if sent + f["size"] > SYNC_BYTES or clock.NOW() - started > SYNC_SEC:
                 lines.append("- " + LEFT.format(chat_system.clean(f["name"], 200)))
                 continue
-            if not _allowed(task, sid, stamp, upload):
+            if not _allowed(task, sid, stamp, upload, file=f):
                 lines.append("- " + CHANGED.format(chat_system.clean(f["name"], 200)))
                 continue
             try:
@@ -279,10 +296,13 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
                 continue
             try:
                 await session.ensure()
+                if not _allowed(task, sid, stamp, upload, file=f):
+                    lines.append("- " + CHANGED.format(chat_system.clean(f["name"], 200)))
+                    continue
                 done = await mcp_sections.upload_artifact(
                     session, data, f["mime"], f["name"] if named else None, transfer=transfer,
-                    allow_transfer=lambda: (access.tool_allowed(task.user_id, sid, transfer["name"])
-                                            and _allowed(task, sid, stamp, upload, transfer)))
+                    allow_upload=lambda: _allowed(task, sid, stamp, upload, file=f),
+                    allow_transfer=lambda: _allowed(task, sid, stamp, upload, transfer, file=f))
             except HTTPException as exc:
                 steps.append({"kind": "mcp", "server": server, "tool": UPLOAD, "error": exc.detail["message"]})
                 broken = True
@@ -440,7 +460,8 @@ async def _keep_one(task, server, step, entry):
             raise ConnectionError("MCP access changed")
         state.DB.execute("BEGIN")
         try:
-            save_chat_results(task.user_id, task.chat_id, [(name, saved)])
+            save_chat_results(task.user_id, task.chat_id, [(name, saved)], server_id=step["sid"])
+            state.DB.execute("INSERT OR IGNORE INTO chat_result_media(chat_id,media_id) VALUES(?,?)", (task.chat_id, saved))
             state.DB.execute("COMMIT")
         except BaseException:
             state.DB.execute("ROLLBACK")
@@ -502,6 +523,10 @@ async def set_consent(chat_id: str, body: ConsentIn, request: Request):
     item = mcp_client.row(uid, body.server_id)
     if not item["enabled"]:
         raise mcp_client.refused("Подключение MCP не найдено", "not_found", 404)
+    if body.allow and cleaner_route.dialog_routed(uid, row["connection_id"]):
+        raise mcp_client.refused("Вложения, защищённые Cleaner, нельзя передавать через MCP", "cleaner_forced")
+    if body.allow and not access.tool_allowed(uid, body.server_id, UPLOAD):
+        raise mcp_client.refused("Нет доступа к инструменту MCP")
     stamp = mcp_sources.stamp(item["secret_enc"])
     data = _consent(row)
     data[str(body.server_id)] = stamp if body.allow else REFUSED + stamp
@@ -515,7 +540,7 @@ async def media_limit(uid: int, row) -> "int | None":
     пометкой `studio/chat-files`, согласием и `artifact_upload`, который предлагается при нынешних «Интернете» и
     подтверждении (`_blocked`); каталог — из кэша `mcp_sources`, не ответивший сервер пропускается; таких нет — None."""
     conn = chat._chat_connection(uid, row["connection_id"])
-    if conn is None or not conn.proxied or conn.cleaner:
+    if conn is None or not conn.proxied or conn.cleaner or conn.routed:
         return None
     consent, (off, _) = _consent(row), mcp_sources.tool_state(row["mcp_tools_off"])
     items = []
@@ -525,7 +550,7 @@ async def media_limit(uid: int, row) -> "int | None":
         except HTTPException:
             continue
         if (item["enabled"] and consent.get(str(sid)) == mcp_sources.stamp(item["secret_enc"])
-                and UPLOAD not in off.get(sid, ())):
+                and UPLOAD not in off.get(sid, ()) and access.tool_allowed(uid, sid, UPLOAD)):
             items.append(item)
 
     async def one(item):

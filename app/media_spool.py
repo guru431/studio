@@ -4,8 +4,9 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 IDENT = re.compile(r"[0-9a-f]{32}")
 ACTIVE = {"uploading", "queued", "running"}
@@ -53,9 +54,43 @@ def remove_job(path):
     shutil.rmtree(path)
 
 
+def relative_name(name):
+    if not isinstance(name, str) or not name or "\\" in name or PureWindowsPath(name).drive:
+        raise ValueError("invalid result name")
+    if any(part in {"", ".", ".."} for part in name.split("/")) or "\x00" in name:
+        raise ValueError("invalid result name")
+    return Path(name)
+
+
+def open_regular(path):
+    """Open each component without following links and keep the verified file descriptor."""
+    path = path.absolute()
+    if os.name == "posix":
+        directory = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+        parent = os.open(path.anchor, directory)
+        try:
+            for part in path.parts[1:-1]:
+                child = os.open(part, directory, dir_fd=parent)
+                os.close(parent)
+                parent = child
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        finally:
+            os.close(parent)
+    else:
+        if any(node.is_symlink() or node.is_junction() for node in (path, *path.parents)):
+            raise OSError("invalid file")
+        fd = os.open(path, os.O_RDONLY | os.O_BINARY)
+    stream = os.fdopen(fd, "rb")
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        stream.close()
+        raise OSError("invalid file")
+    return stream
+
+
 def read(path, default=None):
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        with open_regular(path) as stream:
+            return json.load(stream)
     except FileNotFoundError:
         return default
 

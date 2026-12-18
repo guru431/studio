@@ -102,8 +102,8 @@ export async function renderProjectMarkdown(host, text, { source, signal, valid,
       });
     }
     for (const img of fragment.querySelectorAll('img')) {
-      const src = img.getAttribute('src');
-      img.removeAttribute('src');
+      const src = img.getAttribute('data-document-src');
+      img.removeAttribute('data-document-src');
       const label = img.alt || tr("Открыть изображение");
       const remote = externalLink(src, true);
       const ref = projectReference(source, src);

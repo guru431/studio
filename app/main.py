@@ -20,7 +20,8 @@ import html
 import json
 import logging
 import mimetypes
-from contextlib import asynccontextmanager
+import os
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -154,49 +155,54 @@ async def lifespan(_app):
     logging.getLogger("httpx").setLevel(logging.WARNING)
     state.CFG = config.load()
     state.DB = db.connect(state.CFG.db_path)
-    prepare_database()
-    chat_exports.clean_tmp()
-    audio.clean_tmp()
-    images.recover()
-    chat.recover()
-    transcripts.recover()
-    ocr.recover()
-    translate.recover()
-    speeches.recover()
-    videos.recover()
-    state.HTTP = state.make_http()
-    state.CLEANER_HTTP = state.make_cleaner_http()
-    images.resume()                              # картинки, прерванные перезапуском, — повтор
-    transcripts.resume()                         # ждущие в очереди — дальше (после recover и HTTP)
-    speeches.resume()
-    ocr.resume_queued()
-    translate.resume_queued()
-    knowledge.resume()                           # векторы документов, прерванные перезапуском
-    chat_project_files.index_project_files()     # поиск по содержимому включённых проектов
-    loops =([videos.start_watcher(), chat.start_sweeper(), media.start_purger(), transcripts.start_backfill(),
-              asyncio.create_task(cleaner.sweep()), asyncio.create_task(mcp_sections.watch_history()),
-              admin.start_check_watch(), trash.start_purger(), bridge.start_reminders()]
-             if state.WATCHER else [])
-    if state.WATCHER:
-        loops.append(chat_pending.start_reminders())   # напоминания о ждущей карточке «Чата»
-    if state.WATCHER:
-        loops.append(asyncio.create_task(ldap_auth.watch()))
-    broker = await media_workbench.start_broker()
-    try:
-        yield
-    finally:
-        if broker is not None:
-            await broker.close()
-        for loop in loops:
-            loop.cancel()
-        await asyncio.gather(*loops, return_exceptions=True)
-        await lifecycle.run(lifecycle.SHUTDOWN)
-        cleaner.TICKETS.clear()
-        cleaner.LOCKS.clear()
+    async with AsyncExitStack() as cleanup:
+        cleanup.callback(state.DB.close)
+        prepare_database()
+        if os.environ.get("STUDIO_REHEARSAL_CHILD") == "1":
+            yield
+            return
+        chat_exports.clean_tmp()
+        audio.clean_tmp()
+        images.recover()
+        chat.recover()
+        transcripts.recover()
+        ocr.recover()
+        translate.recover()
+        speeches.recover()
+        videos.recover()
+        state.HTTP = state.make_http()
+        cleanup.push_async_callback(state.HTTP.aclose)
+        state.CLEANER_HTTP = state.make_cleaner_http()
         if state.CLEANER_HTTP is not state.HTTP:
-            await state.CLEANER_HTTP.aclose()
-        await state.HTTP.aclose()
-        state.DB.close()
+            cleanup.push_async_callback(state.CLEANER_HTTP.aclose)
+        cleanup.callback(cleaner.TICKETS.clear)
+        cleanup.callback(cleaner.LOCKS.clear)
+        cleanup.push_async_callback(lifecycle.run, lifecycle.SHUTDOWN)
+        images.resume()                              # картинки, прерванные перезапуском, — повтор
+        transcripts.resume()                         # ждущие в очереди — дальше (после recover и HTTP)
+        speeches.resume()
+        ocr.resume_queued()
+        translate.resume_queued()
+        knowledge.resume()                           # векторы документов, прерванные перезапуском
+        chat_project_files.index_project_files()     # поиск по содержимому включённых проектов
+        loops =([videos.start_watcher(), chat.start_sweeper(), media.start_purger(), transcripts.start_backfill(),
+                  asyncio.create_task(cleaner.sweep()), asyncio.create_task(mcp_sections.watch_history()),
+                  admin.start_check_watch(), trash.start_purger(), bridge.start_reminders()]
+                 if state.WATCHER else [])
+        if state.WATCHER:
+            loops.append(chat_pending.start_reminders())   # напоминания о ждущей карточке «Чата»
+        if state.WATCHER:
+            loops.append(asyncio.create_task(ldap_auth.watch()))
+        async def stop_loops():
+            for task in loops:
+                task.cancel()
+            await asyncio.gather(*loops, return_exceptions=True)
+
+        cleanup.push_async_callback(stop_loops)
+        broker = await media_workbench.start_broker()
+        if broker is not None:
+            cleanup.push_async_callback(broker.close)
+        yield
 
 
 async def headers(request: Request, call_next):

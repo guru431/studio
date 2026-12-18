@@ -61,7 +61,7 @@ ROLLBACK_MCP_KEY = "rollback_58_protected_mcp"
 _ROLLBACK_ALLOWED = "EXISTS (SELECT 1 FROM temp.rollback_58_guard)"
 ROLLBACK_58 = f"""BEGIN;
 CREATE TEMP TABLE rollback_58_guard (no_protected_chats INTEGER CHECK (no_protected_chats = 1));
-INSERT OR ROLLBACK INTO rollback_58_guard SELECT NOT EXISTS (
+INSERT OR ROLLBACK INTO rollback_58_guard(no_protected_chats) SELECT NOT EXISTS (
     SELECT 1 FROM chats WHERE protected_used = 1 AND deleted IS NULL
 );
 INSERT OR IGNORE INTO settings(key, value)

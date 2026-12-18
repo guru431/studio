@@ -32,7 +32,7 @@ const FAILED = () => tr("Не удалось принять передачу. П
 const isFresh = (at) => Date.now() - at < RECEIVED_MS;
 
 function showReceiveError(message) {
-  openDialog(document.body, { id: 'received-error', title: tr("Системная передача"),
+  openDialog(document.body, { id: 'received-error', lockSection: '*', title: tr("Системная передача"),
     body: [el('p', { role: 'alert' }, message)] });
 }
 
@@ -133,7 +133,7 @@ function confirmUpload(section, files) {
   return new Promise((resolve) => {
     let yes = false;
     const go = button(UPLOAD[section](), { class: 'btn btn-accent', id: 'received-upload' });
-    const dialog = openDialog(document.body, { id: 'received-confirm', title: sectionName(section), actions: [go],
+    const dialog = openDialog(document.body, { id: 'received-confirm', lockSection: section, title: sectionName(section), actions: [go],
       cancelText: tr("Не отправлять"), body: [el('p', { class: 'received-what' }, files.map((f) => f.name).join(', ')),
         el('p', { class: 'muted small' }, UNTRUSTED())] });
     go.addEventListener('click', () => {
@@ -159,15 +159,21 @@ async function forgetReceived(onlyOffered) {
 
 // явный выход — всё, до POST /logout; аварийный выход и конец сессии (api.js toLogin) — только показанное: конец
 // сессии в другой вкладке не должен съесть то, что лист только что принёс без сессии (login.js — то же правило)
-document.addEventListener('submit', (event) => {
-  if (event.target.matches('form[action="/logout"]')) forgetReceived(false);
+document.addEventListener('submit', async (event) => {
+  const form = event.target;
+  if (!form.matches('form[action="/logout"]')) return;
+  event.preventDefault();
+  if (form.dataset.signingOut) return;
+  form.dataset.signingOut = '1';
+  await forgetReceived(false);
+  HTMLFormElement.prototype.submit.call(form);
 });
 document.addEventListener('studio-signed-out', () => forgetReceived(true));
 
 /** В поле раздела: файлы — как выбор файла (change), текст — как набор (input), к уже набранному. */
 function retryTransfer(section, message, retry, discard) {
   const again = button(tr("Повторить"), { class: 'btn btn-accent' });
-  const busy = openDialog(document.body, { id: 'received-busy', title: sectionName(section), actions: [again], cancelText: tr("Не отправлять"),
+  const busy = openDialog(document.body, { id: 'received-busy', lockSection: section, title: sectionName(section), actions: [again], cancelText: tr("Не отправлять"),
     body: [el('p', {}, message)] });
   let retrying = false;
   again.onclick = () => { retrying = true; busy.close(); retry(); };
@@ -244,7 +250,7 @@ export async function offerReceived(again = null) {
   body.push(hint);
   const choices = el('div', { class: 'row' });
   let chosen = null;
-  const dialog = openDialog(document.body, { id: 'received', title: tr("Куда отправить?"), body, actions: [choices],
+  const dialog = openDialog(document.body, { id: 'received', lockSection: '*', title: tr("Куда отправить?"), body, actions: [choices],
     cancelText: tr("Не отправлять") });
   function update() {
     const files = checks.length ? got.files.filter((_, i) => checks[i].checked) : got.files;

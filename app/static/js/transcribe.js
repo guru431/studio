@@ -75,7 +75,7 @@ const METADATA_MS = 5000;
 const ASKS = [['discuss', tr("Обсудить в чате")], ['summary', tr("Составить итоги")], ['tasks', tr("Выделить решения и задачи")]];
 
 let screen = null;
-let shownEntry = null;     // метка записи истории раздела ({ entry: n } — роутер app.js): сюда возвращает hold()
+let shownState = null;     // метка записи истории раздела ({ entry: n } — роутер app.js): сюда возвращает hold()
 const HOME = '#/transcribe';
 /* Загрузка записей — состояние модуля, а не экрана: уход из раздела XHR не обрывает, новый экран раздела
  * подхватывает ход, «Отменить загрузку» и итог. busy — идёт пачка, text — ход словами, abort — отменить идущий
@@ -1376,7 +1376,7 @@ async function sendAll(files, language, source, selected, accepted) {
 }
 
 export function mount(view, ctx) {
-  shownEntry = history.state?.entry ?? null;
+  shownState = history.state;
   screen = build(view, ctx);
 }
 
@@ -1388,10 +1388,10 @@ export function hold() {
   if (!screen || !screen.dirty() || location.hash === HOME) return false;
   const target = location.hash;
   if (history.state && history.state.entry) {
-    history.pushState({ entry: shownEntry }, '', HOME);
+    history.pushState(shownState, '', HOME);
     screen.leave(() => history.back());
   } else {
-    history.replaceState({ entry: shownEntry }, '', HOME);
+    history.replaceState(shownState, '', HOME);
     screen.leave(() => location.replace(target));
   }
   return true;

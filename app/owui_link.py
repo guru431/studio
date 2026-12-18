@@ -101,6 +101,8 @@ class Link:
         self.acc = acc
         self.watchers: list[asyncio.Queue] = []
         self.turns: dict[str, str] = {}        # id ответа → id чата: ответ из Студии идёт
+        self.started = {}
+        self.inactive = {}
         self.since = clock.NOW()               # с какого момента нет причин держать соединение
         self.state = "connecting"              # connecting | up | down | unsupported | relogin | closed
         self.shown: str | None = None          # последнее `link`, отправленное наблюдателям
@@ -116,6 +118,10 @@ class Link:
     # ---- причины ----
 
     def _idle(self) -> bool:
+        for mid, start in list(self.started.items()):
+            if clock.NOW() - start >= 24 * 3600:
+                self.turns.pop(mid, None)
+                self.started.pop(mid, None)
         return not self.watchers and not self.turns and clock.NOW() - self.since >= IDLE_CLOSE_SEC
 
     def _released(self) -> None:
@@ -160,6 +166,12 @@ class Link:
                 except HTTPException as e:
                     code = e.detail.get("code") if isinstance(e.detail, dict) else None
                     self.refusal = (e.status_code, e.detail)
+                    if e.status_code == 404 or code == "not_found":
+                        for watcher in self.watchers:
+                            while not watcher.empty():
+                                watcher.get_nowait()
+                            watcher.put_nowait(owui._CLOSED_WATCH)
+                        return
                     if code == "relogin":
                         self._set("relogin")
                         log.info("owui %d: соединение закрыто — нужен вход заново", self.acc.id)
@@ -260,6 +272,15 @@ class Link:
         if not isinstance(sid, str) or not sid:
             raise _Dropped("sid")
         self.sid, self.sent_token = sid, token
+        if self.turns:
+            for chat in set(self.turns.values()) - {""}:
+                pending = {mid for mid, cid in self.turns.items() if cid == chat}
+                tasks = await owui.call(acc, "GET", f"/api/tasks/chat/{chat}")
+                if tasks.status_code == 404 or tasks.status_code == 200 and upstream.json_body(tasks).get("task_ids") == []:
+                    for mid in pending:
+                        self.turns.pop(mid, None)
+                        self.started.pop(mid, None)
+            self._released()
         self._set("up")
         log.info("owui %d: соединение установлено", acc.id)
         settled, self.settled = self.settled, asyncio.Event()
@@ -323,12 +344,18 @@ class Link:
         if kind in ("done", "pending") and event.get("message_id") in self.turns:
             message_id = event["message_id"]
             del self.turns[message_id]
+            self.started.pop(message_id, None)
             words = push.DECISION_NOTICE if kind == "pending" else push.CHAT_NOTICES[0 if event["error"] is None else 1]
             push.notify_later(self.acc.user_id, words, f"owui/{self.acc.id}/{event['chat_id']}", message_id,
                               title=push.OWUI_TITLE, quiet=True, kind="ask" if kind == "pending" else "done")
         elif kind == "active" and not event["active"]:
+            if "" in self.turns.values():
+                self.inactive[event["chat_id"]] = clock.NOW()
+                if len(self.inactive) > 128:
+                    self.inactive.pop(next(iter(self.inactive)))
             for message_id in [m for m, chat_id in self.turns.items() if chat_id == event["chat_id"]]:
                 del self.turns[message_id]
+                self.started.pop(message_id, None)
         else:
             return
         self._released()
@@ -398,7 +425,9 @@ async def ensure(acc) -> str:
 
 def track(acc, chat_id: str, message_id: str) -> None:
     """Ответ на сообщение из Студии идёт: держать соединение до его итога, ошибки или паузы."""
-    _link(acc).turns[message_id] = chat_id
+    link = _link(acc)
+    link.turns[message_id] = chat_id
+    link.started[message_id] = clock.NOW()
 
 
 def rekey(aid: int, message_id: str, chat_id: str) -> None:
@@ -406,14 +435,27 @@ def rekey(aid: int, message_id: str, chat_id: str) -> None:
     ответа POST, уже снят `_release` — его не возвращать: иначе он держал бы соединение до следующего ответа в чате."""
     link = LINKS.get(aid)
     if link is not None and message_id in link.turns:
-        link.turns[message_id] = chat_id
+        if link.inactive.pop(chat_id, float("-inf")) >= link.started[message_id]:
+            untrack(aid, message_id)
+        else:
+            link.turns[message_id] = chat_id
 
 
 def untrack(aid: int, message_id: str) -> None:
     """Ответа не будет (отправку отвергли, сообщение в очереди, решение не принято) — он не держит соединение."""
     link = LINKS.get(aid)
     if link is not None and link.turns.pop(message_id, None) is not None:
+        link.started.pop(message_id, None)
         link._released()
+
+
+def forget_chat(aid, chat_id):
+    WAITING.pop((aid, chat_id), None)
+    link = LINKS.get(aid)
+    if link:
+        link.inactive.pop(chat_id, None)
+        for mid in [mid for mid, cid in link.turns.items() if cid == chat_id]:
+            untrack(aid, mid)
 
 
 async def drop_account(aid: int) -> None:

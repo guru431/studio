@@ -270,8 +270,10 @@ async def open_with_pin(body: Pin, request: Request):
                                   "message": "PIN не принимается после 10 ошибок — откройте паролем учётки"})
     fails, stored = rows[0]["pin_fails"], rows[0]["pin_hash"]
     right = bool(PIN_RE.fullmatch(body.pin)) and await asyncio.to_thread(security.verify_password, body.pin, stored)
-    if right and state.DB.execute("UPDATE users SET pin_fails = 0 WHERE id = ? AND pin_hash = ? AND disabled = 0",
-                                  (uid, stored)).rowcount == 1:
+    if right:
+        updated = await asyncio.to_thread(security.hash_password, body.pin) if security.needs_rehash(stored) else stored
+    if right and state.DB.execute("UPDATE users SET pin_fails=0, pin_hash=? WHERE id=? AND pin_hash=? AND disabled=0",
+                                  (updated, uid, stored)).rowcount == 1:
         _unlocked(request, clock.NOW())
         _forget_code(request)
         _journal(request, "unlock", "pin")
@@ -320,9 +322,12 @@ async def set_pin(body: NewPin, request: Request):
     uid = request.state.user.id
     if not PIN_RE.fullmatch(body.pin):
         raise HTTPException(422, {"code": "pin_format", "message": "PIN — от 4 до 8 цифр"})
-    await auth.confirm_password(uid, body.password or "", "PIN", digest=request.state.digest)
+    confirmed = await auth.confirm_password(uid, body.password or "", "PIN", digest=request.state.digest)
     pin_hash = await asyncio.to_thread(security.hash_password, body.pin)
-    state.DB.execute("UPDATE users SET pin_hash = ? WHERE id = ?", (pin_hash, uid))
+    auth.recheck(request)
+    if not state.DB.execute("UPDATE users SET pin_hash=? WHERE id=? AND pw_hash=? AND disabled=0",
+                            (pin_hash, uid, confirmed)).rowcount:
+        raise HTTPException(403, {"code": "password", "message": "пароль неверен"})
     _journal(request, "pin_set")
     log.info("пользователь %d: PIN задан", uid)
     return {"pin": True}

@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import tempfile
 
 SLOTS = threading.BoundedSemaphore(2)
 
@@ -18,18 +19,23 @@ def run(kind, files, *args):
     from starlette.responses import Response
 
     meta = [kind, args, [(name, len(data)) for name, data in files]]
-    with SLOTS:
+    if not SLOTS.acquire(blocking=False):
+        raise documents.DocumentError("Подождите, пока завершится обработка документа", 429)
+    try:
         payload = b"".join([json.dumps(meta).encode(), b"\n", *(data for _, data in files)])
         try:
-            result = subprocess.run([sys.executable, str(Path(__file__).resolve())], input=payload, timeout=35,
-                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                    env={"PATH": os.defpath, "STUDIO_DOCUMENT_CHILD": "1",
-                                         **{key: os.environ[key] for key in ("SYSTEMROOT", "TEMP", "TMP") if key in os.environ}},
-                                    check=True)
+            with tempfile.TemporaryDirectory(prefix="studio-document-") as work:
+                result = subprocess.run([sys.executable, str(Path(__file__).resolve())], input=payload, timeout=35,
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=work,
+                                        env={"PATH": os.defpath, "HOME": work, "TMPDIR": work, "STUDIO_DOCUMENT_CHILD": "1",
+                                             **{key: os.environ[key] for key in ("SYSTEMROOT", "TEMP", "TMP") if key in os.environ}},
+                                        check=True)
             line, data = result.stdout.split(b"\n", 1)
             mode, value = json.loads(line)
         except (OSError, ValueError, subprocess.SubprocessError):
             raise documents.DocumentError(documents.BROKEN) from None
+    finally:
+        SLOTS.release()
     if mode == "error":
         raise documents.DocumentError(*value)
     if mode == "download":
@@ -42,6 +48,8 @@ def run(kind, files, *args):
 def main():
     if sys.platform == "linux":
         import resource
+        import media_sandbox
+        media_sandbox.restrict(Path.cwd(), media_tools=False, office=False, document_code=Path(__file__).parent)
         resource.setrlimit(resource.RLIMIT_AS, (768 << 20, 768 << 20))
         resource.setrlimit(resource.RLIMIT_CPU, (25, 30))
     import documents
@@ -54,6 +62,10 @@ def main():
     try:
         if kind == "text":
             result = documents.extract(*files[0])
+        elif kind in ("pdf_scan_pages", "pdf_layer_pages"):
+            import ocr_render
+            reader = ocr_render.pdf_scan_pages if kind == "pdf_scan_pages" else ocr_render.pdf_layer_pages
+            result = reader(files[0][1])
         elif kind == "files":
             import file_tools
             result = file_tools.operation(args[0], files, args[1])

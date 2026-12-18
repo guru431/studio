@@ -14,12 +14,13 @@ HEARTBEAT_GRACE = 30
 DEFAULT_TIMEOUT = 60
 COMPUTER_TIMEOUT = 10800
 RESTRICTED = ContextVar("studio_locked_sections", default=frozenset())
+RESTRICTED_UID = ContextVar("studio_locked_user", default=None)
 
 
 def require_media(uid: int, media_id: str) -> None:
     """Проверяется и при передаче файла источником в другой, незапертый раздел."""
     selected = RESTRICTED.get()
-    if selected and media_sections(uid, media_id) & selected:
+    if selected and RESTRICTED_UID.get() in (None, uid) and media_sections(uid, media_id) & selected:
         raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"})
 
 
@@ -135,6 +136,9 @@ def media_sections(uid: int, media_id: str) -> set[str]:
 def restricted_media(assets) -> set[tuple[int, str]]:
     """Protected references for a batch of (owner, media ID) pairs in a project preview."""
     closed = RESTRICTED.get()
+    viewer = RESTRICTED_UID.get()
+    if closed and viewer is not None:
+        assets = [(uid, mid) for uid, mid in assets if uid == viewer]
     if not closed or not assets:
         return set()
     item_kinds = {table for section in closed for table, _ in MEDIA_SOURCES.get(section, ())}

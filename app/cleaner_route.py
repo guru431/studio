@@ -35,6 +35,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 import clock
+import model_options
 import connections
 import security
 import state
@@ -233,7 +234,11 @@ def forced_refusal(conn: "connections.Connection", section: str, model: str) -> 
         return None
     import sections                           # цикл: sections → connections → cleaner_route
     if section not in sections.CLEANER:
-        return FORCED_SECTION if is_external(conn) else None
+        if is_external(conn):
+            return FORCED_SECTION
+        if (conn.kind == "srvllm" or conn.s06) and model_options.get(conn, section, model).get("local") is False:
+            return FORCED_SRVLLM
+        return None
     if is_external(conn) and not routes(conn):
         return FORCED_GATEWAY
     if (conn.kind == "srvllm" or conn.s06) and not sections.is_local(conn, model, section):

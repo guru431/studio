@@ -16,6 +16,7 @@ import clock
 import lock_policy
 import media
 import my_files
+import protected_policy
 import state
 
 PREVIEW_MAX = media.WEB_PREVIEW_MAX
@@ -86,7 +87,8 @@ async def preview_attachment(chat_id: str, attachment_id: str, request: Request)
         raise HTTPException(404, media.GONE)
     lock_policy.require_media(uid, row["media_id"])
     kind = my_files.stored_preview_kind(row["name"], row["mime"])
-    if kind in ("html", "svg") and chat_row["protected_used"]:
+    if kind in ("html", "svg") and (chat_row["protected_used"] or
+                                    protected_policy.media_is_protected(uid, row["media_id"])):
         raise HTTPException(409, {"code": "protected", "message": chat.PROTECTED_PREVIEW})
     if kind in ("html", "svg", "pdf", "text"):
         return await my_files.local_preview(uid, row["media_id"], row["name"], kind=kind)

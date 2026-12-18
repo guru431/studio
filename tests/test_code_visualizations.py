@@ -60,6 +60,11 @@ def test_lucide_comes_from_the_studio_and_only_when_the_fragment_uses_it(studio)
     frame = studio.c.get(endpoint + '/' + token)
     assert f'<script src="{code_visualizations.LUCIDE}"></script>' in frame.text and 'unpkg' not in frame.text
     assert "'self'" in frame.headers['content-security-policy'].split('script-src')[1].split(';')[0]
+    assert "https://" not in frame.headers["content-security-policy"]
+    token = studio.c.post(endpoint, json={"source": "icons.html", "external_libraries": True}).json()["token"]
+    policy = studio.c.get(endpoint + "/" + token).headers["content-security-policy"]
+    assert "https://cdn.jsdelivr.net" in policy.split("script-src")[1].split(";")[0]
+    assert "https://" not in policy.split("img-src")[1].split(";")[0]
     studio.c.post('/logout')
     script = studio.c.get(code_visualizations.LUCIDE)            # статика открыта и фрейму без cookie
     assert script.status_code == 200 and b'lucide 1.17.0' in script.content[:100]

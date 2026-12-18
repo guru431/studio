@@ -1,17 +1,16 @@
 import { api } from './api.js';
-import { language, tr } from './i18n.js';
+import { tr } from './i18n.js';
 import { button, computerPin, el, field, openDialog, words } from './ui.js';
 
-export const local = (ru, en) => language() === 'en' ? en : ru;
 const action = (label, run) => button(label, { class: 'btn btn-sm', type: 'button' }, run);
 
 export function shareProjectItem(host, entry, refresh) {
   const audience = el('select', { class: 'input' },
-    el('option', { value: 'users' }, local('Пользователи Studio', 'Studio users')),
-    el('option', { value: 'selected' }, local('Указанные коллеги', 'Selected users')),
-    el('option', { value: 'public' }, local('Любой по ссылке', 'Anyone with the link')));
+    el('option', { value: 'users' }, tr("Пользователи Studio")),
+    el('option', { value: 'selected' }, tr("Указанные коллеги")),
+    el('option', { value: 'public' }, tr("Любой по ссылке")));
   const logins = el('input', { class: 'input', autocomplete: 'off' });
-  const people = field(local('Логины через запятую', 'Logins separated by commas'), logins);
+  const people = field(tr("Логины через запятую"), logins);
   audience.onchange = () => { people.hidden = audience.value !== 'selected'; };
   audience.onchange();
   const hours = el('input', { class: 'input', type: 'number', min: 1, max: 2160, value: 24 });
@@ -19,7 +18,7 @@ export function shareProjectItem(host, entry, refresh) {
   const password = el('input', { class: 'input', type: 'password', autocomplete: 'new-password', maxlength: 128 });
   const url = el('input', { class: 'input', readonly: true, hidden: true });
   const note = el('div', { role: 'status' });
-  const make = action(local('Создать ссылку', 'Create link'), async () => {
+  const make = action(tr("Создать ссылку"), async () => {
     make.disabled = true;
     try {
       if (!url.value) {
@@ -39,13 +38,12 @@ export function shareProjectItem(host, entry, refresh) {
     } catch (e) { note.textContent = words(e); }
     finally { make.disabled = false; }
   });
-  const controls = el('div', {}, field(local('Кому доступно', 'Audience'), audience), people,
-    field(local('Срок в часах', 'Hours until expiry'), hours),
-    field(local('Лимит скачиваний (необязательно)', 'Download limit (optional)'), limit),
-    field(local('Пароль ссылки (необязательно)', 'Link password (optional)'), password));
+  const controls = el('div', {}, field(tr("Кому доступно"), audience), people,
+    field(tr("Срок в часах"), hours),
+    field(tr("Лимит скачиваний (необязательно)"), limit),
+    field(tr("Пароль ссылки (необязательно)"), password));
   openDialog(host, { id: 'project-link', title: entry.name, cancelText: tr("Закрыть"), actions: [make],
-    body: [entry.dir ? el('p', {}, local('Новые файлы в папке тоже будут доступны. Видны только ваши файлы без защиты.',
-      'Future files will also be shared. Only your own unprotected files are eligible.')) : null, controls, url, note] });
+    body: [entry.dir ? el('p', {}, tr("Новые файлы в папке тоже будут доступны. Видны только ваши файлы без защиты.")) : null, controls, url, note] });
 }
 
 export function evidence(text, id) {
@@ -53,28 +51,35 @@ export function evidence(text, id) {
   const parts = text.split(/⟦•••• (\d+)⟧/g);
   parts.forEach((value, i) => {
     if (!(i % 2)) return node.append(value);
+    let listeners, observer, timer;
     const hide = () => {
       clearTimeout(timer);
+      listeners?.abort();
+      observer?.disconnect();
       control.textContent = '••••';
       control.setAttribute('aria-pressed', 'false');
-      document.removeEventListener('visibilitychange', hide);
     };
-    let timer;
     const control = action('••••', async () => {
       if (control.getAttribute('aria-pressed') === 'true') return hide();
       control.disabled = true;
+      listeners = new AbortController();
+      const { signal } = listeners;
+      for (const name of ['visibilitychange', 'studio-locked', 'studio-sections-locked']) {
+        document.addEventListener(name, hide, { signal });
+      }
+      control.closest('dialog')?.addEventListener('close', hide, { signal });
+      observer = new MutationObserver(() => { if (!control.isConnected) hide(); });
+      observer.observe(document.body, { childList: true, subtree: true });
       try {
         const result = await api('POST', `/api/knowledge/documents/${encodeURIComponent(id)}/show/${value}`);
-        if (!control.isConnected || document.hidden) return;
+        if (signal.aborted || !control.isConnected || document.hidden) return hide();
         control.textContent = result.value;
         control.setAttribute('aria-pressed', 'true');
         timer = setTimeout(hide, result.seconds * 1000);
-        document.addEventListener('visibilitychange', hide);
-        control.closest('dialog')?.addEventListener('close', hide, { once: true });
-      } catch (err) { control.textContent = words(err); }
+      } catch (err) { hide(); if (control.isConnected) control.title = words(err); }
       finally { control.disabled = false; }
     });
-    control.title = local('Показать на 120 секунд или скрыть', 'Show for 120 seconds or hide');
+    control.title = tr("Показать на 120 секунд или скрыть");
     node.append(control);
   });
   return node;
@@ -102,27 +107,26 @@ export function knowledgeDocuments(host, { id, title }) {
   }).catch(e => { list.textContent = words(e); });
 }
 
-export function documentButton(id, label = local('Весь документ', 'Full document'), mode = '') {
-  return action(label, async () => {
+export function documentButton(id, label = tr("Весь документ"), mode = '') {
+  return action(label, async (event) => {
     const box = el('div', { role: 'status' }, '…');
-    const dialog = openDialog(document.body, { id: 'kb-record', title: label, body: [box], cancelText: tr("Закрыть") });
+    const dialog = openDialog(event.currentTarget.parentElement, { id: 'kb-record', lockSection: 'chat', title: label, body: [box], cancelText: tr("Закрыть") });
     const path = `/api/knowledge/documents/${encodeURIComponent(id)}`;
     try {
       const result = await api('GET', path);
-      if (!dialog.open) return;
+      if (!dialog.isConnected || !dialog.open) return;
       box.replaceChildren(el('b', {}, result.name));
       if (mode === 'kb-file' && !result.original) box.append(el('p', {}, tr("Оригинал этого документа недоступен.")));
       if (result.original) box.append(el('a', { class: 'btn', href: path + '/original', download: '' }, tr("Скачать")));
       if (mode === 'kb-password' && !result.masked) box.append(el('p', {}, tr("Скрытых полей в документе нет.")));
-      if (result.masked) box.append(el('p', {}, local('Значения скрыты. Нажмите на плашку, чтобы увидеть на 120 секунд.',
-        'Values are masked. Click to reveal for 120 seconds.')));
+      if (result.masked) box.append(el('p', {}, tr("Значения скрыты. Нажмите на плашку, чтобы увидеть на 120 секунд.")));
       if (mode === 'kb-source') {
         const find = el('input', { type: 'search', class: 'input' });
         const excerpt = el('div');
         find.oninput = () => {
           const term = find.value.trim().toLowerCase();
           const text = term ? result.text.split('\n').filter(line => line.toLowerCase().includes(term)).join('\n') : result.text;
-          excerpt.replaceChildren(evidence(text || local('Совпадений нет', 'No matches'), id));
+          excerpt.replaceChildren(evidence(text || tr("Совпадений нет"), id));
         };
         box.append(field(tr("Найти строки в источнике"), find), excerpt);
         find.oninput();
@@ -139,7 +143,7 @@ export function records(host, mode, params) {
   let list = box;
   if (mode === 'meetings') {
     list = el('tbody');
-    const header = [local('Дата', 'Date'), local('Встреча', 'Meeting'), local('Источник', 'Source')];
+    const header = [tr("Дата"), tr("Встреча"), tr("Источник")];
     box.append(el('div', { class: 'tool-table', tabindex: 0 }, el('table', {},
       el('thead', {}, el('tr', {}, ...header.map(name => el('th', {}, name)))), list)));
   }
@@ -159,16 +163,16 @@ export function records(host, mode, params) {
       const row = el('div', { class: 'block' },
         el('div', { class: 'row' }, item.date || '', item.base, documentButton(item.id, item.name)),
         el('p', {}, item.text));
-      if (item.count != null) row.append(local('Совпадений', 'Matches') + ' · ' + item.count);
-      for (const [label, entries] of [[local('Люди', 'People'), item.people],
-        [local('Объекты', 'Sites'), item.objects], [local('Встречи', 'Meetings'), item.meetings]]) {
+      if (item.count != null) row.append(tr("Совпадений") + ' · ' + item.count);
+      for (const [label, entries] of [[tr("Люди"), item.people],
+        [tr("Объекты"), item.objects], [tr("Встречи"), item.meetings]]) {
         if (entries?.length) row.append(el('div', {}, el('b', {}, label), ' · ', entries.join(', ')));
       }
       if (mode === 'deadlines') {
         const check = el('input', { type: 'checkbox', checked: item.done });
         const status = el('span');
-        const paint = () => { status.textContent = check.checked ? local('Выполнено', 'Done')
-          : item.overdue ? local('Просрочено', 'Overdue') : local('В работе', 'Pending'); };
+        const paint = () => { status.textContent = check.checked ? tr("Выполнено")
+          : item.overdue ? tr("Просрочено") : tr("В работе"); };
         paint();
         check.onchange = async () => {
           check.disabled = true;
@@ -184,7 +188,7 @@ export function records(host, mode, params) {
     }
     more.hidden = list.childElementCount >= data.total;
     more.disabled = false;
-    if (!data.total) box.textContent = local('Совпадений нет', 'No matches');
+    if (!data.total) box.textContent = tr("Совпадений нет");
   }
   host.append(box, more);
   return load(0);
@@ -192,7 +196,7 @@ export function records(host, mode, params) {
 
 export function printText(text) {
   const win = window.open('', '_blank');
-  if (!win) throw new Error(local('Разрешите всплывающие окна', 'Allow pop-ups'));
+  if (!win) throw new Error(tr("Разрешите всплывающие окна"));
   win.opener = null;
   const pre = win.document.createElement('pre');
   pre.style.whiteSpace = 'pre-wrap';
@@ -206,7 +210,7 @@ export function printText(text) {
 export function printFile(file) {
   if (/\.txt$/i.test(file.name)) return file.text().then(printText);
   const win = window.open('', '_blank');
-  if (!win) throw new Error(local('Разрешите всплывающие окна', 'Allow pop-ups'));
+  if (!win) throw new Error(tr("Разрешите всплывающие окна"));
   win.opener = null;
   const pdf = /\.pdf$/i.test(file.name);
   const type = pdf ? 'application/pdf' : /\.png$/i.test(file.name) ? 'image/png' : 'image/jpeg';
@@ -246,15 +250,15 @@ export function computer(host, files, folder = '') {
   const note = el('p', { role: 'status' }, '…');
   const controller = new AbortController();
   const { signal } = controller;
-  const send = action(local('Отправить', 'Send'), async () => {
+  const send = action(tr("Отправить"), async () => {
     const base = `/api/code/agents/${machine.value}/projects/${encodeURIComponent(project.value)}/files`;
     const dir = target.value.trim();
     if (/[\\/:]/.test(dir) || dir === '.' || dir === '..') {
-      note.textContent = local('Нужно имя папки без пути', 'Enter a single folder name');
+      note.textContent = tr("Нужно имя папки без пути");
       return;
     }
     let sent = 0, skipped = 0;
-    const summary = () => local(`Отправлено ${sent}, пропущено ${skipped}`, `Sent ${sent}, skipped ${skipped}`);
+    const summary = () => tr("Отправлено {0}, пропущено {1}", sent, skipped);
     machine.disabled = project.disabled = target.disabled = send.disabled = true;
     try {
       if (dir) {
@@ -290,10 +294,10 @@ export function computer(host, files, folder = '') {
   send.disabled = true;
   const pin = computerPin({ 'aria-label': tr("PIN компьютера") });
   const unlock = el('div', { class: 'row', hidden: true }, pin, action(tr("Открыть"), () => load(pin.value)));
-  const dialog = openDialog(host, { id: 'send-computer', title: local('На рабочий ПК', 'Send to computer'),
-    body: [el('p', {}, files.length === 1 ? files[0].name : local('Файлов', 'Files') + ' · ' + files.length),
-      field(local('Компьютер', 'Computer'), machine), unlock, field(local('Проект', 'Project'), project),
-      field(local('Подпапка (совпадения пропускаются)', 'Subfolder (existing files skipped)'), target), note], actions: [send] });
+  const dialog = openDialog(host, { id: 'send-computer', title: tr("На рабочий ПК"),
+    body: [el('p', {}, files.length === 1 ? files[0].name : tr("Файлов") + ' · ' + files.length),
+      field(tr("Компьютер"), machine), unlock, field(tr("Проект"), project),
+      field(tr("Подпапка (совпадения пропускаются)"), target), note], actions: [send] });
   dialog.addEventListener('close', () => controller.abort());
   machine.onchange = () => load(null);
   async function load(value) {
@@ -308,7 +312,7 @@ export function computer(host, files, folder = '') {
       if (machine.value !== id) return;
       for (const p of list.items) project.append(el('option', { value: p.pid }, p.name));
       send.disabled = !project.value;
-      note.textContent = project.value ? '' : local('Нет доступных проектов', 'No available projects');
+      note.textContent = project.value ? '' : tr("Нет доступных проектов");
     } catch (e) {
       if (machine.value === id) {
         note.textContent = words(e);
@@ -319,6 +323,6 @@ export function computer(host, files, folder = '') {
   api('GET', '/api/agents', undefined, { signal }).then(({ items }) => {
     for (const pc of items) if (pc.online && pc.file_upload && !pc.shared) machine.append(el('option', { value: pc.id }, pc.name));
     if (machine.value) machine.onchange();
-    else note.textContent = local('Нет подключённых компьютеров с загрузкой файлов', 'No connected computers with upload access');
+    else note.textContent = tr("Нет подключённых компьютеров с загрузкой файлов");
   }).catch(e => { note.textContent = words(e); });
 }

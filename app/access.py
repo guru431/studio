@@ -148,6 +148,7 @@ def groups() -> list[dict]:
         group = {"id": row["id"], "name": row["name"], "members": _members(row["id"])}
         if row["system_key"] is not None:
             group["fixed"] = True
+            group["system_key"] = row["system_key"]
         groups.append(group)
     return groups
 
@@ -157,9 +158,9 @@ def user_groups(uid: int) -> list[int]:
         "SELECT group_id FROM access_group_members WHERE user_id = ? ORDER BY group_id", (uid,))]
 
 
-def in_group(uid: int, name: str) -> bool:
+def in_system_group(uid: int, key: str) -> bool:
     return state.DB.execute("SELECT 1 FROM access_group_members m JOIN access_groups g ON g.id = m.group_id"
-                            " WHERE m.user_id = ? AND g.name_key = ?", (uid, name.casefold())).fetchone() is not None
+                            " WHERE m.user_id = ? AND g.system_key = ?", (uid, key)).fetchone() is not None
 
 
 def create_group(name: str) -> dict:

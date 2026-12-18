@@ -38,9 +38,14 @@ STUDIO_MEDIA_FSTYPE=$(sed -n 's/^STUDIO_MEDIA_FSTYPE=//p' "$NEW/deploy/docker/ho
 [ "$(findmnt -n -o FSTYPE -T "$STUDIO_MEDIA_DIR")" = "${STUDIO_MEDIA_FSTYPE:-cifs}" ] || {
     echo 'studio: media filesystem does not match the deployment profile' >&2; exit 1;
 }
-case "$(findmnt -n -o FSTYPE -T /var/lib)" in
-    cifs|nfs|nfs4) echo 'studio: SQLite requires local storage' >&2; exit 1 ;;
-esac
+check_database_fs() {
+    local fstype
+    fstype=$(findmnt -n -o FSTYPE -T "$1") || return 1
+    case "$fstype" in
+        cifs|smb3|nfs|nfs4|'') echo 'studio: SQLite requires local storage' >&2; return 1 ;;
+    esac
+}
+if [ -d /var/lib/studio ]; then check_database_fs /var/lib/studio; else check_database_fs /var/lib; fi
 install -d -m 0700 /etc/studio
 if [ "$SECRET" != 0 ]; then
     IFS= read -r line || true
@@ -76,6 +81,7 @@ if [ "$SECRET" != 0 ]; then
 fi
 grep -qE '^STUDIO_DATA_KEY=[A-Za-z0-9_-]{43}=$' /etc/studio/studio.env
 install -d -o 10001 -g 10001 -m 0700 /var/lib/studio
+check_database_fs /var/lib/studio
 install -d -o 10001 -g 10001 -m 0750 /run/studio-docker
 install -d -m 0755 /usr/local/share/studio "$R/releases"
 install -d -m 0755 /var/lib/studio-https
@@ -103,6 +109,9 @@ case "$build_network" in
 esac
 if [ "$REFRESH_BASE" = 1 ]; then build+=(--no-cache); fi
 "${build[@]}" -t "$image" -f "$NEW/deploy/docker/Dockerfile" "$NEW"
+if grep -q '^  ingress:$' "$NEW/deploy/docker/compose.yaml"; then
+    "${build[@]}" --target ingress -t "$image-ingress" -f "$NEW/deploy/docker/Dockerfile" "$NEW"
+fi
 printf '\nSTUDIO_IMAGE=%s\n' "$image" >> "$NEW/deploy/docker/host.conf"
 incoming=(docker compose --env-file "$NEW/deploy/docker/host.conf" -f "$NEW/deploy/docker/compose.yaml")
 "${incoming[@]}" config --quiet
@@ -197,7 +206,7 @@ prune_releases() {
         if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then continue; fi
         image=$(sed -n 's/^STUDIO_IMAGE=//p' "$dir/deploy/docker/host.conf") || return 1
         [[ $image =~ ^(arcane\.local/)?studio:([0-9]+\.[0-9]+\.[0-9]+-)?[a-f0-9]{40}(-[0-9]{8}T[0-9]{6}-[a-f0-9]{12})?$ ]] || return 1
-        kept+=("$image")
+        kept+=("$image" "$image-ingress")
     done
     [ "${#kept[@]}" -gt 0 ] || return 1
     images=$(docker image ls --filter 'reference=arcane.local/studio:*' --filter 'reference=studio:*' \

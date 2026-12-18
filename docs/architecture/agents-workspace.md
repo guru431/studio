@@ -708,7 +708,7 @@ Textarea отдаёт строки только с `\n`; при сохранен
   Первый `snapshot` или `idle` запускает сверку хвоста истории в фоне. Лента остаётся видимой, совпавший хвост
   сохраняет узлы, идущий ответ остаётся в конце. Результат сверки, начатой до `done`, не затирает
   уже полученный из потока ответ. История остаётся в памяти вкладки до её выгрузки. Проверки —
-  `test_ui_agent_reload.py` и `test_ui_browser.py::test_code_return_to_tab_keeps_running_turn_text`.
+  `test_ui_agent_reload.py` и `test_ui_browser_agent_sessions.py::test_code_return_to_tab_keeps_running_turn_text`.
 - Повтор «Отправить» после обрыва связи: задание и уточнение несут `request_id` (`Turn.request_id`), он живёт вместе с
   вводом — тот же текст и те же картинки уходят с тем же id, правка даёт новый. Сервер держит квитанцию в памяти
   процесса (`claude_code.RECEIPTS`, `claude_code.RECEIPT_SEC` (600) с, не больше `claude_code.RECEIPTS_MAX` (1000)

@@ -121,6 +121,11 @@ def test_person_meeting_and_deadline_keep_hidden_values_out_of_search(studio):
     for value in (True, False):
         assert studio.c.put(url + "/deadline", json={"key": mark, "done": value}).status_code == 200
         assert studio.c.post("/api/knowledge/records", json={"mode": "deadlines"}).json()["items"][0]["done"] == value
+    import operations
+    uid = studio.c.get("/api/me").json()["id"]
+    with operations.barrier(uid):
+        assert studio.c.put(url + "/deadline", json={"key": mark, "done": True}).status_code == 409
+        assert studio.c.post("/api/memory", json={"text": "example"}).status_code == 409
     plain = upload(studio, kb, "all.txt", "a" * 8000)["id"]
     assert studio.c.get(f"/api/knowledge/documents/{plain}/original").content == b"a" * 8000
     assert studio.c.get(f"/api/knowledge/documents/{plain}").json()["text"] == "a" * 8000
@@ -165,13 +170,13 @@ def test_folder_link_resolves_current_entries_and_enforces_every_download(studio
     pid = f"inbox-{uid}"
     folder = chat_project_files._insert(uid, pid, None, "docs")["id"]
     path = "/api/my-files/project-links"
-    response = studio.c.post(path, json={"item": folder, "limit": 1, "password": "test", "audience": "public"})
+    response = studio.c.post(path, json={"item": folder, "limit": 1, "password": "sample-password", "audience": "public"})
     assert response.status_code == 200, response.text
     link = response.json()
     assert studio.c.get("/api/my-files/links").json()[0]["url"] == link["url"]
     token = {"token": link["url"].split("#")[1]}
     assert studio.c.post("/f/check", json=token).status_code == 403
-    token["password"] = "test"
+    token["password"] = "sample-password"
     assert studio.c.post("/f/check", json=token).json()["items"] == []
     mid = media.save(uid, b"file", "text/plain", "new.txt")
     fid = chat_project_files._insert(uid, pid, folder, "new.txt", mid)["id"]
@@ -287,7 +292,11 @@ def test_reference_endpoints_use_fixed_methods_and_export_statements(studio, mon
     assert studio.c.post(url + "rates", json={}).json()["rates"]["USD"]["rub"] == "81,2345"
     q = dict(dates, number="70000000000", token="test-token")
     assert studio.c.post(url + "mts-balance", json=q).status_code == 403
-    monkeypatch.setattr(upstream, "is_allowed", lambda url: url.startswith("https://api.mts.ru/"))
+    monkeypatch.setattr(upstream, "allowlist", lambda: {"api.mts.ru:443"})
+    async def resolve(host, port):
+        assert (host, port) == ("api.mts.ru", 443)
+        return ["8.8.8.8"]
+    monkeypatch.setattr(upstream, "RESOLVE", resolve)
     for action in ("balance", "packages", "plan", "services", "payments", "charges", "structure", "blocks"):
         assert studio.c.post(url + "mts-" + action, json=q).status_code == 200
         assert requests[-1].headers["authorization"] == "Bearer test-token"

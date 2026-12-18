@@ -70,9 +70,12 @@ def decode(encoded, error):
 
 
 def private_key(data):
-    load = serialization.load_pem_private_key if data.startswith(b"-----BEGIN ") else serialization.load_der_private_key
     try:
-        return load(data, password=None)
+        return serialization.load_pem_private_key(data.removeprefix(b"\xef\xbb\xbf").lstrip(), password=None)
+    except (ValueError, TypeError, UnsupportedAlgorithm):
+        pass
+    try:
+        return serialization.load_der_private_key(data, password=None)
     except (ValueError, TypeError, UnsupportedAlgorithm):
         raise Rejected("key") from None
 
@@ -151,6 +154,30 @@ def command(*args):
                    check=True, timeout=8)
 
 
+def domain_is_unique(domain, port):
+    """Проверяется конфигурация-кандидат до reload, включая другие vhost и ServerAlias."""
+    import fnmatch
+    result = subprocess.run(["/usr/sbin/apache2ctl", "-S"], stdin=subprocess.DEVNULL, capture_output=True,
+                            text=True, check=True, timeout=8)
+    current = None
+    owners = set()
+    for line in result.stdout.splitlines():
+        if match := re.search(r"\bport (\d+) namevhost (\S+) \((.+)\)$", line):
+            current = match[3] if int(match[1]) == port else None
+            candidate = match[2]
+        elif match := re.match(r"^\S+:(\d+)\s+(\S+)\s+\((.+)\)$", line):
+            current = match[3] if int(match[1]) == port else None
+            candidate = match[2]
+        elif match := re.match(r"^\s+(?:wild )?alias (\S+)\s*$", line):
+            candidate = match[1]
+        else:
+            current = None
+            continue
+        if current and fnmatch.fnmatchcase(domain, candidate.lower().rstrip(".")):
+            owners.add(current)
+    return len(owners) == 1
+
+
 def healthy(policy, domain, authority, chain):
     """Probe the installed route by SNI on Apache's configured local listener."""
     context = ssl.create_default_context()
@@ -215,12 +242,14 @@ def activate(payload, policy):
     previous = config.read_bytes() if config.exists() else b""
     slot = ROOT / ("slot-b" if b"/slot-a\n" in previous else "slot-a")
     slot.mkdir(mode=0o700, exist_ok=True)
-    atomic_write(slot / "fullchain.pem", b"".join(cert.public_bytes(PEM) for cert in chain))
-    atomic_write(slot / "key.pem", key.private_bytes(PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-    atomic_write(config, f"Define STUDIO_HTTPS_DOMAIN {domain}\nDefine STUDIO_HTTPS_SLOT {slot}\n".encode("ascii"))
     tested = False
     try:
+        atomic_write(slot / "fullchain.pem", b"".join(cert.public_bytes(PEM) for cert in chain))
+        atomic_write(slot / "key.pem", key.private_bytes(PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        atomic_write(config, f"Define STUDIO_HTTPS_DOMAIN {domain}\nDefine STUDIO_HTTPS_SLOT {slot}\n".encode("ascii"))
         command("/usr/sbin/apache2ctl", "-t")
+        if not domain_is_unique(domain, policy["port"]):
+            raise Rejected("domain")
         tested = True
         command("/usr/bin/systemctl", "reload", "apache2.service")
         if not healthy(policy, domain, authority, chain):
@@ -234,6 +263,8 @@ def activate(payload, policy):
             config.unlink(missing_ok=True)
         if tested:
             command("/usr/bin/systemctl", "reload", "apache2.service")
+        for name in ("key.pem", "fullchain.pem"):
+            (slot / name).unlink(missing_ok=True)
         raise Rejected("apply") from None
 
 

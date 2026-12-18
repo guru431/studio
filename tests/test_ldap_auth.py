@@ -167,9 +167,9 @@ def test_directory_outage_does_not_count_as_a_failed_login(directory, monkeypatc
         raise ldap_auth.Unavailable()
 
     monkeypatch.setattr(ldap_auth, "verify", unavailable)
-    attempts = dict(auth.FAILS)
+    attempts = state.DB.execute("SELECT * FROM auth_attempts ORDER BY id").fetchall()
     assert login(studio, "employee", PASSWORD).status_code == 503
-    assert auth.COOKIE not in studio.c.cookies and auth.FAILS == attempts
+    assert auth.COOKIE not in studio.c.cookies and state.DB.execute("SELECT * FROM auth_attempts ORDER BY id").fetchall() == attempts
 
 
 def test_confirmed_directory_revocation_ends_live_access(directory, monkeypatch):

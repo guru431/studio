@@ -165,7 +165,7 @@ async def _api_summary_task(uid, row):
         raise core._external(current)
     return core.StreamTask(user_id=uid, chat_id=chat_id, message_id="", conn=current, model=model, messages=[],
                       limit=limit, ratio=core.ratio(current, model), thinking=False if sections.is_local(current, model) else None,
-                      listening=False)
+                      listening=False, deadline=clock.NOW() + core.STREAM_TOTAL_SEC)
 
 
 async def summarize_dialog(uid: int, row, upto: str, *, keep_skill: bool = False, request=None) -> str:

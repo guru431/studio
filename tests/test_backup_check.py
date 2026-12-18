@@ -28,6 +28,15 @@ import state
 from conftest import T0, make_user, signin
 
 
+def test_encrypted_schema_columns_are_checked_and_rotated(base):
+    registered = {(table, column) for _, _, fields in manage._ENCRYPTED_COLUMNS for table, column, *_ in fields}
+    columns = base.execute("SELECT m.name,p.name FROM sqlite_master m, pragma_table_info(m.name) p"
+                           " WHERE m.type='table' AND p.name GLOB '*_enc'")
+    # Таблицы отката хранят прежнюю схему подключений, которыми работающая версия не пользуется.
+    rollback = {("cleaner_rollback", "token_enc"), ("access_rollback", "token_enc")}
+    assert {tuple(row) for row in columns} - rollback <= registered
+
+
 def add_rows(conn, users=1, tokens=3, files=(("a.png", True), ("b.png", True), ("gone.png", False))):
     for n in range(users):
         conn.execute("INSERT INTO users(login, name, pw_hash, created) VALUES (?, ?, 'x', ?)",
@@ -50,6 +59,8 @@ def add_rows(conn, users=1, tokens=3, files=(("a.png", True), ("b.png", True), (
 def test_admin_status_only_exposes_aggregate_operational_data(studio, monkeypatch):
     import media_workbench
     import security_log
+    import studio_cli_api
+    monkeypatch.setattr(studio_cli_api, "refusals", 0)
 
     make_user(studio, "owner", is_admin=True)
     user = make_user(studio, "another")
@@ -74,6 +85,7 @@ def test_admin_status_only_exposes_aggregate_operational_data(studio, monkeypatc
     result = studio.c.get("/api/admin/status")
     assert result.status_code == 200 and result.json() == {
         "share": "ok", "media_worker": True, "media_pending": {"files": 0, "since": None},
+        "studio_cli": {"buffered_bytes": 0, "refusals": 0},
         "cleaner_pending": {"total": 1, "oldest": T0}, "access_expiring": 0,
         "failures_hour": {"login": 1, "pin": 1, "ldap": 0},
         "backup_check": {"ok": True, "at": T0, "skipped": False}, "rehearsal": {"ok": True, "at": T0},
@@ -614,6 +626,7 @@ def test_overlapping_backups_do_not_share_a_part_file(base, env, monkeypatch):
     ("smtp", "INSERT INTO settings(key,value) VALUES('smtp',?)"),
     ("cleaner_gateway", "INSERT INTO settings(key,value) VALUES('cleaner_gateway',?)"),
     ("mcp", "INSERT INTO mcp_servers(user_id,name,url,secret_enc) VALUES(1,'test','https://mcp.test',?)"),
+    ("studio_cli", "INSERT INTO studio_cli(id,enabled,settings,token_enc) VALUES(1,1,'{}',?)"),
     ("mirrors", "INSERT INTO project_mirrors(source,project,destination,root,name_key,location)"
                 " VALUES(1,'project',1,'root','copy',?)"),
     ("mirrors", "INSERT INTO mirror_groups(user_id, exclude) VALUES(1, ?)"),
@@ -678,6 +691,7 @@ def test_data_key_rotation_preserves_totp_and_mcp_identity_and_keeps_the_source(
                        (shared,)).lastrowid
     setup = base64.b32encode(b"a-synthetic-totp-key").decode("ascii")
     base.execute("UPDATE users SET totp_secret = ? WHERE id = 1", (security.encrypt(setup),))
+    base.execute("INSERT INTO studio_cli(id,enabled,settings,token_enc) VALUES(1,1,'{}',?)", (shared,))
     base.execute("INSERT INTO totp_backup VALUES(1, ?)", (totp._backup_digest(1, "bbccddeeff"),))
     base.execute("INSERT INTO settings(key, value) VALUES(?, ?)",
                  (cleaner_route.SETTINGS_KEY, security.encrypt(json.dumps({"forced": True, "web": True}))))
@@ -701,6 +715,8 @@ def test_data_key_rotation_preserves_totp_and_mcp_identity_and_keeps_the_source(
         assert mg.file_revisions(copy) == {"one": "a" * 32}
         ciphertext = conn.execute("SELECT secret_enc FROM mcp_servers WHERE id = ?", (sid,)).fetchone()[0]
         assert ciphertext != shared and security.decrypt(ciphertext) == "{}"
+        rotated = conn.execute("SELECT token_enc FROM studio_cli").fetchone()[0]
+        assert rotated != shared and security.decrypt(rotated) == "{}"
         assert mcp_sources.stamp(ciphertext) == stamp and access.studio_user(1, sid) == identity
         assert totp.enabled(1) and totp._accept(1, "bbccd-deeff", None)
         assert cleaner_route.settings()["web"] and cleaner_route.settings()["forced"]

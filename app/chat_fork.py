@@ -68,7 +68,9 @@ def _draft_attachments(uid: int, message_id: str, expected: list[str] | None = N
 async def copy_attachments(chat_id: str, body: CopyIn, request: Request):
     """Вставка скопированного запроса. Для каждой вставки нужны свои ещё не отправленные вложения."""
     uid = request.state.user.id
-    chat._chat_row(uid, chat_id)
+    row = chat.unprotected(chat._chat_row(uid, chat_id))
+    if _through_cleaner(uid, row["connection_id"]):
+        raise cleaner_client.refused(CLEANER)
     target = chat._user_turn(chat_id, body.message_id)
     if target["unchosen"]:
         raise chat._gone("такого сообщения нет")

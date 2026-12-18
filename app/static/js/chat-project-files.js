@@ -5,7 +5,10 @@ import { tr } from './i18n.js';
 import { createProjectFolder, uploadFileTree, uploadProjectFile } from './project-file-uploads.js';
 import { button, el, openDialog, words } from './ui.js';
 
+import { onSectionClear } from './section-clear.js';
+
 const reports = new Map();
+onSectionClear('chat', () => reports.clear());
 const reasons = { exists: "Файл или папка с таким именем уже есть",
   invalid: "Недопустимый путь или превышен предел вложенности", too_large: "Файл больше 1 ГиБ" };
 

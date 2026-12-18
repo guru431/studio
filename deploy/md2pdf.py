@@ -158,8 +158,6 @@ CONTENT_POLICY = ("default-src 'none'; img-src file: data: http: https:; "
 # is removed here; Markdown syntax cannot produce one (markdown-it refuses file:
 # links), raw HTML and the python-markdown fallback can. Web, mailto and in-page
 # links are untouched.
-_FILE_HREF_RE = re.compile(r"""\s+href\s*=\s*(?:"\s*file:[^"]*"|'\s*file:[^']*'|file:[^\s>]*)""",
-                           re.I)
 
 
 # Country zones that are also extensions of the files a Markdown document
@@ -175,6 +173,61 @@ def _is_file_name(match) -> bool:
         return False
     host = re.split(r"[/:?#]", match.raw, maxsplit=1)[0]
     return host.rsplit(".", 1)[-1].lower() in FILE_ZONES
+
+
+def _print_links(body: str, md_dir: Path) -> str:
+    """Rewrite only real attributes, keeping text, code samples and comments byte-for-byte."""
+    from html.parser import HTMLParser
+    from urllib.parse import unquote, urlsplit
+
+    starts = [0, *(m.end() for m in re.finditer("\\n", body))]
+    edits = []
+
+    class Links(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            original = self.get_starttag_text()
+            clean = []
+            changed = False
+            for name, value in attrs:
+                if value is not None and name in ("src", "href"):
+                    stripped = value.strip()
+                    if stripped.lower().startswith("file:"):
+                        changed = True
+                        continue
+                    if name == "src" and not re.match(r"^(?:https?:|data:)", stripped, re.I):
+                        try:
+                            local = Path(unquote(urlsplit(stripped).path))
+                            if local.is_absolute() or local.drive or stripped.startswith(("/", "\\")):
+                                changed = True
+                                continue
+                            target = (md_dir / local).resolve()
+                            if not target.is_relative_to(md_dir):
+                                changed = True
+                                continue
+                            if target.is_file():
+                                value = target.as_uri()
+                                changed = True
+                        except (OSError, ValueError, RuntimeError):
+                            changed = True
+                            continue
+                if re.fullmatch(r"[\w.:-]+", name):
+                    clean.append(name if value is None else f'{name}="{html.escape(value, quote=True)}"')
+            if changed:
+                line, column = self.getpos()
+                at = starts[line - 1] + column
+                suffix = "/>" if original.rstrip().endswith("/>") else ">"
+                edits.append((at, at + len(original), "<" + " ".join([tag, *clean]) + suffix))
+
+        handle_startendtag = handle_starttag
+
+    parser = Links(convert_charrefs=False)
+    parser.feed(body)
+    parser.close()
+    chunks, at = [], 0
+    for start, end, new in edits:
+        chunks.extend((body[at:start], new))
+        at = end
+    return "".join([*chunks, body[at:]])
 
 
 def md_to_html(md_path: Path) -> str:
@@ -217,26 +270,7 @@ def md_to_html(md_path: Path) -> str:
             extensions=["tables", "sane_lists", "fenced_code"],
         )
 
-    # resolve relative image paths to absolute file:// URIs so headless Chrome
-    # finds them when rendering the HTML from a temp file — `src` only, the
-    # resources the print needs. `href` went through the same rewrite, which is
-    # how a relative link turned into a file:///C:/Users/<name>/… link target in
-    # the PDF (see _FILE_HREF_RE).
-    md_dir = md_path.resolve().parent
-
-    def fix_src(match: "re.Match[str]") -> str:
-        attr, src_val = match.group(1), match.group(2)
-        if re.match(r"^(https?:|file:|data:|/|\\)", src_val):
-            return match.group(0)
-        candidate = (md_dir / src_val).resolve()
-        if candidate.is_file():
-            # as_uri(), not a hand-built "file:///" + path: on POSIX the manual
-            # form yields `file:////home/...` and never percent-encodes a space.
-            return f'{attr}="{candidate.as_uri()}"'
-        return match.group(0)
-
-    body = re.sub(r'(src)="([^"]+)"', fix_src, body)
-    body = _FILE_HREF_RE.sub("", body)
+    body = _print_links(body, md_path.resolve().parent)
 
     # ESCAPED: a filename can carry `<`, `&` or a quote, and an unescaped one
     # breaks out of the <title> element and corrupts the document.

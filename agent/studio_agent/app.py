@@ -540,6 +540,7 @@ class Controller:
             await self.agent.software.close()
             await self._close_runners(hold=True)  # просьба turn в пути хода не начнёт: держится до `_relink`
             await self._drop_link()
+            self.agent.cancel_uploads()
             self.agent.open.clear()
             try:
                 result = await self._forget(ask_studio)
@@ -644,7 +645,8 @@ class Controller:
                                    deepseek=self.deepseek, antigravity=self.antigravity, pi=self.pi)
         studio = Runner(agent.emit, choices=store.Choices(self.h / "studio-cli"), cli_path=None,
                         factory=self._sdk_factory, find_cli=lambda: None, max_turns=agent.cfg.max_turns)
-        self.studio = agent.studio = await asyncio.to_thread(Installation, self.h, studio, agent.emit)
+        self.studio = agent.studio = await asyncio.to_thread(Installation, self.h, studio,
+                                                            lambda frame: agent.send is not None and agent.send(frame))
         if host.LINUX and not host.MACOS:
             from . import desktop_linux
             agent.desktop.capable = await asyncio.to_thread(desktop_linux.available)
@@ -667,8 +669,9 @@ class Controller:
         first = asyncio.create_task(self._relink_task())
         await self._quit.wait()
         await agent.software.close()
-        if agent.studio.task is not None:
-            await agent.studio.task
+        agent.studio.stopping.set()
+        if agent.studio.task is not None and not agent.studio.task.done():
+            agent.studio.task.cancel()
         update_task = agent.updater.task if agent.updater is not None else None
         if update_task is not None and not update_task.done():
             update_task.cancel()
@@ -683,6 +686,8 @@ class Controller:
         await self._drop_link()
         await agent.cancel_reads_for_exit()
         await agent.desktop.close()
+        if agent.studio.task is not None:
+            await asyncio.wait({agent.studio.task}, timeout=2)
         await asyncio.gather(*self._background, return_exceptions=True)  # welcome: потоки — до закрытия цикла
         log.info("мост: выход")
 

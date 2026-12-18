@@ -7,6 +7,8 @@ import secrets
 import shutil
 import subprocess
 import tarfile
+import threading
+import time
 import urllib.parse
 import urllib.request
 import zipfile
@@ -71,10 +73,12 @@ class Redirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def download(url, target, expected):
+def download(url, target, expected, stop):
     digest = hashlib.sha256()
-    with urllib.request.build_opener(Redirect()).open(url, timeout=120) as source, target.open("xb") as output:
+    with urllib.request.build_opener(Redirect()).open(url, timeout=15) as source, target.open("xb") as output:
         while chunk := source.read(1024 * 1024):
+            if stop.is_set():
+                raise InterruptedError()
             if output.tell() + len(chunk) > 200 * 1024 * 1024:
                 raise ValueError("size")
             digest.update(chunk)
@@ -90,14 +94,14 @@ def binaries(folder):
     return base / "bin/claude", base / "bin/python3"
 
 
-def build(stage, arch):
+def build(stage, arch, stop):
     triple, checksum, platform, path, wheel_hash = PACKAGES[arch]
     archive, wheel = stage / "python.tar.gz", stage / "sdk.whl"
     name = f"cpython-{PYTHON}+{RELEASE}-{triple}-install_only_stripped.tar.gz"
     download(f"https://{limits.HOSTS['github']}/astral-sh/python-build-standalone/releases/download/{RELEASE}/{name}",
-             archive, checksum)
+             archive, checksum, stop)
     download(f"https://{limits.HOSTS['wheels']}/packages/{path}/claude_agent_sdk-{SDK}-py3-none-{platform}.whl",
-             wheel, wheel_hash)
+             wheel, wheel_hash, stop)
     with tarfile.open(archive, "r:gz") as package:
         # Извлекается только закреплённый архив после сверки SHA-256.
         package.extractall(stage, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
@@ -111,10 +115,25 @@ def build(stage, arch):
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("CLAUDE", "ANTHROPIC_", "PYTHON"))}
     env.update(CLAUDE_CONFIG_DIR=str(stage / ".check"), DISABLE_AUTOUPDATER="1", DISABLE_TELEMETRY="1")
     for exe, version in ((cli, CLI), (python, PYTHON)):
-        result = subprocess.run([str(exe), "--version"], env=env, cwd=stage, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True,
-                                creationflags=host.NO_WINDOW, timeout=60)
-        if version.encode() not in result.stdout.split():
+        if stop.is_set():
+            raise InterruptedError()
+        with subprocess.Popen([str(exe), "--version"], env=env, cwd=stage, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=host.NO_WINDOW) as child:
+            deadline = time.monotonic() + 60
+            try:
+                while True:
+                    if stop.is_set() or time.monotonic() >= deadline:
+                        raise InterruptedError()
+                    try:
+                        stdout, _ = child.communicate(timeout=0.25)
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.communicate()
+        if child.returncode or version.encode() not in stdout.split():
             raise ValueError("version")
 
 
@@ -126,6 +145,8 @@ class Installation:
         self.marker = self.home / "installed"
         self.runner, self.send = runner, send
         self.task = None
+        self.stopping = threading.Event()
+        self.install_requested = False
         self.info = None
         self.checks = {}
         self.state = "available"
@@ -157,18 +178,21 @@ class Installation:
                 await self.check()
 
     async def check(self, install=False):
+        self.install_requested |= install
         if self.checks:
             return
         rid = secrets.token_hex(8)
         pending = self.checks[rid] = asyncio.get_running_loop().create_future()
         try:
-            self.send({"t": "studio_check", "id": rid, "probe": self.state == "ready"})
+            if self.send({"t": "studio_check", "id": rid, "probe": self.state == "ready"}) is False:
+                return
             self.info = await asyncio.wait_for(pending, 40)
-            if self.info and self.info.get("allowed") is True and (install or self.state == "outdated" and self.arch in PACKAGES):
+            if self.info and self.info.get("allowed") is True and (self.install_requested or self.state == "outdated" and self.arch in PACKAGES):
                 self.start()
         except TimeoutError:
             self.info = {"warning": "network"} if self.state == "ready" else None
         finally:
+            self.install_requested = False
             self.checks.pop(rid, None)
 
     def checked(self, frame):
@@ -198,13 +222,17 @@ class Installation:
             with host.temporary_dir(self.home, "install-") as work:
                 stage = Path(work) / "bundle"
                 stage.mkdir()
-                build(stage, self.arch)
+                build(stage, self.arch, self.stopping)
+                if self.stopping.is_set():
+                    raise InterruptedError()
                 if target.exists():
                     target.rename(Path(work) / "incomplete")
                 stage.rename(target)
         write_atomic(self.marker, self.version.encode("ascii"))
 
     def start(self):
+        if self.stopping.is_set():
+            raise Refused("closed")
         if self.arch not in PACKAGES:
             raise Refused("unsupported", "Для этой платформы нет Studio CLI")
         if self.state not in ("ready", "installing"):

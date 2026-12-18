@@ -392,7 +392,7 @@ def _gone(what: str = "такого диалога нет") -> HTTPException:
     return HTTPException(404, {"code": "gone", "message": what})
 
 
-def _chat_row(user_id: int, chat_id: str):
+def _chat_row(user_id: int, chat_id: str, *, write=True):
     """Свой диалог не из корзины (`deleted`), иначе 404."""
     chat_projects.expire(clock.NOW())
     row = state.DB.execute("SELECT * FROM chats WHERE id = ? AND user_id = ? AND deleted IS NULL",
@@ -400,7 +400,7 @@ def _chat_row(user_id: int, chat_id: str):
     if row is None:
         raise _gone()
     if row["project_id"]:
-        chat_projects.access(user_id, row["project_id"], write=True)
+        chat_projects.access(user_id, row["project_id"], write=write)
     return row
 
 
@@ -750,7 +750,12 @@ async def _finish_answer(uid, message_id, chat_id, content, status, *thought, gu
 
     if status != "done":
         return finish()
-    row = _chat_row(uid, chat_id)
+    try:
+        row = _chat_row(uid, chat_id)
+    except HTTPException as exc:
+        if exc.status_code in (403, 404):
+            return finish()
+        raise
     if row["protected_used"] or row["project_id"] is None:
         return finish()
     request_text = ""
@@ -760,7 +765,7 @@ async def _finish_answer(uid, message_id, chat_id, content, status, *thought, gu
             "(SELECT created, rowid FROM messages WHERE chat_id=? AND id=?) ORDER BY created DESC, rowid DESC LIMIT 1",
             (chat_id, chat_id, message_id)).fetchone()
         request_text = source[0] if source else ""
-    rendered = chat_artifacts.collect(content, request_text)
+    rendered = await asyncio.to_thread(chat_artifacts.collect, content, request_text)
     if not rendered:
         return finish()
     try:
@@ -1683,6 +1688,15 @@ def _patch_mcp(uid: int, row, body: ChatPatch, changes: dict) -> None:
 @router.patch("/chats/{chat_id}")
 async def patch_chat(chat_id: str, body: ChatPatch, request: Request):
     uid = request.state.user.id
+    if body.model_fields_set == {"project_id"} and body.project_id in (None, chat_projects.inbox(uid)):
+        row = _chat_row(uid, chat_id, write=False)
+        if row["project_id"] != chat_projects.inbox(uid):
+            _busy(chat_id)
+            if chat_pending.open_views(chat_id):
+                raise HTTPException(409, {"code": "busy", "message": "сначала ответьте на вопрос или снимите паузу диалога"})
+            operations.check(uid)
+            state.DB.execute("UPDATE chats SET project_id=? WHERE id=? AND user_id=?", (chat_projects.inbox(uid), chat_id, uid))
+        return await _chat_view(uid, _chat_row(uid, chat_id))
     _chat_row(uid, chat_id)
     sent, changes = body.model_fields_set, {}
     if "title" in sent:
@@ -1987,6 +2001,7 @@ async def sweep_attachments() -> None:
     """Неотправленные вложения старше ORPHAN_SEC (вкладку закрыли с прикреплённым файлом) — прочь. Так же —
     диалоги без сообщений и без названия старше ORPHAN_SEC: первый ход не прошёл, а страница не успела убрать
     созданный под него диалог (вкладку закрыли, окно подтверждения отменили)."""
+    state.DB.execute("DELETE FROM chat_daily_usage WHERE created < ?", (clock.NOW() - 7 * 86400,))
     rows = state.DB.execute("SELECT * FROM attachments WHERE message_id IS NULL AND created < ?",
                             (clock.NOW() - ORPHAN_SEC,)).fetchall()
     if rows and (count := await _drop_attachments(rows)):
@@ -2014,13 +2029,16 @@ def start_sweeper() -> asyncio.Task:
 
 # ---- API: ход ------------------------------------------------------------------
 
-def _free_attachments(user_id: int, ids: list[str]) -> list:
+def _free_attachments(user_id: int, ids: list[str], *, protected=False, through_cleaner=False) -> list:
     rows = []
     for att_id in dict.fromkeys(ids):
         row = state.DB.execute("SELECT * FROM attachments WHERE id = ? AND user_id = ? AND message_id IS NULL",
                                (att_id, user_id)).fetchone()
         if row is None:
             raise _gone("вложения нет или оно уже отправлено")
+        protected_policy.require_media(user_id, protected, row["media_id"])
+        if row["cleaner_used"] and not through_cleaner:
+            raise mcp_client.refused("Вложения, защищённые Cleaner, требуют подключения через Cleaner", "cleaner_forced")
         rows.append(row)
     return rows
 
@@ -2294,14 +2312,14 @@ def _cleaner_messages(uid, chat_id, body, atts, model, conn):
 @router.post("/chats/{chat_id}/cleaner-preview")
 async def cleaner_preview(chat_id: str, body: TurnIn, request: Request):
     uid = request.state.user.id
-    row = _chat_row(uid, chat_id)
+    row = unprotected(_chat_row(uid, chat_id))
     _busy(chat_id)
     conn = _chat_connection(uid, row["connection_id"])
     if conn is None:
         raise cleaner.refused("Выберите подключение Cleaner")
     if mcp_client.present(uid, row["mcp_ids"]) and (not conn.proxied or conn.cleaner):
         raise mcp_client.refused("MCP доступен для моделей через сервер, кроме Cleaner")
-    atts = [] if body.regenerate else _free_attachments(uid, body.attachment_ids)
+    atts = [] if body.regenerate else _free_attachments(uid, body.attachment_ids, through_cleaner=True)
     edit = _edit_target(chat_id, body)
     saved = _edit_files(body.edit, _attachments(chat_id)) if edit is not None else []
     _validate_turn(body, atts, saved)
@@ -2311,14 +2329,14 @@ async def cleaner_preview(chat_id: str, body: TurnIn, request: Request):
     preview, shown = await cleaner.prepare(conn, "chat", chat_id, row["model"], messages,
                                           [rule.model_dump() for rule in body.cleaner_rules], local=body.cleaner_local)
     operations.check(uid)
-    _chat_row(uid, chat_id)                        # deleted while Cleaner was preparing: no send ticket
+    unprotected(_chat_row(uid, chat_id))
     return {"ticket": cleaner.remember(preview), **shown}
 
 
 @router.post("/chats/{chat_id}/cleaner-copy")
 async def cleaner_copy(chat_id: str, body: CleanerCopyIn, request: Request):
     uid = request.state.user.id
-    row = _chat_row(uid, chat_id)
+    row = unprotected(_chat_row(uid, chat_id))
     conn = _chat_connection(uid, row["connection_id"])
     if conn is None or not conn.cleaner:
         raise cleaner.refused("Выберите подключение Cleaner")
@@ -2332,7 +2350,7 @@ async def cleaner_copy(chat_id: str, body: CleanerCopyIn, request: Request):
     text = _content(message["content"], [a for a in atts if a["kind"] == "document"])
     result = await cleaner.redact(conn, "chat", chat_id, text)
     operations.check(uid)
-    _chat_row(uid, chat_id)
+    unprotected(_chat_row(uid, chat_id))
     return {"text": result}
 
 
@@ -2509,11 +2527,11 @@ def _validate_turn(body, atts, saved):
 
 def _record_turn(row, body, mark, user_mid, answer_id, now, protected):
     title = row["title"] or (None if body.regenerate else _title(body.text) or chat_skills.title(mark))
-    state.DB.execute("UPDATE chats SET title = ?, updated = ?, protected_used = ?,"
-                     " web = CASE WHEN ? THEN 0 ELSE web END WHERE id = ?",
+    state.DB.execute("UPDATE chats SET title = ?, updated = ?, protected_used = max(protected_used, ?),"
+                     " web = CASE WHEN protected_used OR ? THEN 0 ELSE web END WHERE id = ?",
                      (title, now, protected, protected, row["id"]))
     if body.request_id is not None:
-        state.DB.execute("INSERT INTO chat_turn_requests VALUES (?, ?, ?, ?, ?)",
+        state.DB.execute("INSERT INTO chat_turn_requests(chat_id,request_id,fingerprint,user_message_id,assistant_message_id) VALUES (?, ?, ?, ?, ?)",
                          (row["id"], body.request_id, _turn_fingerprint(body), user_mid, answer_id))
 
 
@@ -2547,7 +2565,8 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         raise HTTPException(409, {"code": "no_model", "message": "выберите модель диалога"})
     _admit(uid, conn, model, row["mcp_ids"])          # те же допуски у «Сжать сейчас» — до записи хода
     edit = _edit_target(chat_id, body)
-    atts = [] if body.regenerate else _free_attachments(uid, body.attachment_ids)
+    atts = [] if body.regenerate else _free_attachments(uid, body.attachment_ids, protected=row["protected_used"],
+                                                        through_cleaner=conn.cleaner or conn.routed)
     saved = _edit_files(body.edit, _attachments(chat_id)) if edit is not None else []
     _validate_turn(body, atts, saved)
     if conn.routed and any(a["kind"] == "image" for a in [*atts, *saved]):
@@ -2601,6 +2620,9 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         _admit(uid, conn, fresh["model"], fresh["mcp_ids"])
         if fresh["protected_used"] and not protected_policy.api_model_trusted(conn):
             raise mcp_client.refused(PROTECTED_OUT, "protected")
+        if atts:
+            atts = _free_attachments(uid, body.attachment_ids, protected=fresh["protected_used"],
+                                     through_cleaner=conn.cleaner or conn.routed)
         edit = _edit_target(chat_id, body)
         if edit is not None and (fresh["connection_id"] != row["connection_id"] or fresh["model"] != row["model"]):
             raise HTTPException(409, {"code": "edit_stale", "message": "диалог изменился — откройте сообщение заново"})
@@ -2830,7 +2852,7 @@ async def stop_waiting(chat_id: str, request: Request):
 
 @router.post("/chats/{chat_id}/stop", status_code=204)
 async def stop_turn(chat_id: str, request: Request, message_id: str | None = None):
-    _chat_row(request.state.user.id, chat_id)
+    _chat_row(request.state.user.id, chat_id, write=False)
     _stop_unstarted({chat_id}, message_id)
     await _cancel([st for st in _chat_streams(chat_id) if message_id is None or st.message_id == message_id])
     return Response(status_code=204)

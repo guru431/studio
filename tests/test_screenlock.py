@@ -548,7 +548,7 @@ def test_pin_format_is_four_to_eight_ascii_digits(studio):
     for pin in ("123", "123456789", "12a4", "１２３４", "١٢٣٤", " 1234", "", "12 34"):
         r = studio.c.put("/api/me/pin", json={"password": "password-123", "pin": pin})
         assert r.status_code == 422 and code(r) == "pin_format", pin
-        assert not any(key[:2] == ("pw", uid) for key in auth.FAILS)
+        assert auth._password_fails(uid) == 0
     assert pin_hash(uid) is None
     for pin in ("1234", "12345678"):
         assert studio.c.put("/api/me/pin", json={"password": "password-123", "pin": pin}).status_code == 200, pin
@@ -760,7 +760,7 @@ def test_pin_and_password_pauses_are_apart(studio):
     set_pin(uid, "0007")
     for _ in range(PIN_FAILS):
         pin(studio, "1111")
-    assert not any(key[:2] == ("pw", uid) for key in auth.FAILS)
+    assert auth._password_fails(uid) == 0
     assert studio.c.post("/api/lock/password", json={"password": "password-123"}).status_code == 204
     studio.c.post("/api/lock/now")
     for _ in range(5):

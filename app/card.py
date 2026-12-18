@@ -98,8 +98,11 @@ def _entries() -> list[Entry]:
     for job_id, job in list(translate.JOBS.items()):
         if job.stage in (translate.QUEUED, "готовлю") or job.stage.startswith(translate.SCANNING):
             continue                                 # ждёт свой скан: карту держит запись ocr.JOBS
-        add("translate", job_id, job.conn, "translate", None, "wait" if job.stage == "жду карту" else "busy",
-            job.stage_at, None if job.stage == "распознаю снимок" else job.model)
+        if job.stage == "распознаю снимок":
+            add("translate", job_id, job.ocr_conn, "scan", None, "busy", job.stage_at)
+        else:
+            add("translate", job_id, job.conn, "translate", None, "wait" if job.stage == "жду карту" else "busy",
+                job.stage_at, job.model)
     now = clock.NOW()
     for message_id, stream in list(chat.STREAMS.items()):
         wait = stream.card_wait

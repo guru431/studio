@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 import clock
 import security
+import operations
 import state
 
 log = logging.getLogger("studio")
@@ -110,6 +111,7 @@ async def get_memory(request: Request):
 
 @router.post("", status_code=201)
 async def post_memory(body: MemoryIn, request: Request):
+    operations.check(request.state.user.id)
     item_id = save(request.state.user.id, body.text)
     return next(item for item in list_for(request.state.user.id) if item["id"] == item_id)
 

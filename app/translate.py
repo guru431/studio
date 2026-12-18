@@ -831,7 +831,8 @@ def resume_queued() -> None:
     моделью записи (`sections.resolve`, как у «Продолжить»), снимок без исходника — ещё с подключением «Сканов»;
     отказ — ошибка записи его словами. Раннер — с поколением истории старта (`operations.snapshot`)."""
     rows = state.DB.execute("SELECT id, user_id, kind, connection_id, model, mcp_source, source IS NOT NULL AS has_source"
-                            " FROM translations WHERE state = 'queued' ORDER BY created, rowid").fetchall()
+                            " FROM translations WHERE state='queued' AND deleted IS NULL"
+                            " AND user_id IN (SELECT id FROM users WHERE disabled=0) ORDER BY created,rowid").fetchall()
     lanes = set()
     for row in rows:
         uid = row["user_id"]
@@ -1092,6 +1093,7 @@ async def translate_scan(sid: str, body: RepeatIn, request: Request):
         raise HTTPException(409, {"code": "scan", "message": "сначала завершите распознавание"})
     _langs(body.source_lang, body.target_lang)
     conn, model, mcp_source = _source(uid, request, body.connection_id, body.model)
+    _require_scan_route(uid, sid, conn, mcp_source)
     source = _scan_source(sid)
     if len(source) > translate_text.TEXT_MAX:
         raise HTTPException(422, {"code": "too_long", "message": TOO_LONG})
@@ -1099,6 +1101,16 @@ async def translate_scan(sid: str, body: RepeatIn, request: Request):
                  target_lang=body.target_lang, source=source, scan_id=sid, mcp_source=mcp_source)
     kick(uid, "file")
     return _out(_row(uid, tid))
+
+
+def _require_scan_route(uid, sid, conn, mcp_source):
+    if sid and ocr._private_scan(sid):
+        if mcp_source:
+            external = cleaner_route.is_external_url(mcp_sections.media_source_item(uid, "translate", mcp_source)["url"])
+        else:
+            external = cleaner_route.is_external(conn) and not (conn.cleaner or conn.routed)
+        if external:
+            raise HTTPException(409, {"code": "cleaner_ocr", "message": cleaner_route.OCR_PRIVATE})
 
 
 def _int_header(request: Request, key: str) -> "int | None":
@@ -1358,6 +1370,8 @@ async def repeat(tid: str, body: RepeatIn, request: Request):
     conn, model, mcp_source = _source(uid, request, body.connection_id, body.model)
     langs = {"source_lang": body.source_lang, "target_lang": body.target_lang}
     media_id = row["source_media_id"]
+    mcp_sections.require_repeat_target(uid, "translations", tid, mcp_source, media_id)
+    _require_scan_route(uid, row["scan_id"], conn, mcp_source)
     if _scan_done(uid, row["scan_id"]):
         # скан готов — его текст сейчас, без распознавания: страницы могли дораспознать («Повторить страницу»), а
         # перевод — не дойти до кусков
@@ -1382,9 +1396,16 @@ async def repeat(tid: str, body: RepeatIn, request: Request):
         else:
             data = await _read_media(uid, media_id)
             text, pages, reader = await _read_file(uid, row["name"], data)
+            auth.recheck(request)
+            mcp_sections.require_repeat_target(uid, "translations", tid, mcp_source, media_id)
+            _require_scan_route(uid, row["scan_id"], conn, mcp_source)
             if not media.alive(uid, media_id):       # удалён, пока читали
                 raise HTTPException(409, {"code": "gone", "message": FILE_GONE})
         if pages is not None or row["kind"] == "photo":
+            trusted_reader = protected_policy.api_model_trusted(reader[0])
+            if not trusted_reader and protected_policy.record("translations", uid, tid):
+                raise HTTPException(409, {"code": "protected", "message": "Защищённый источник MCP"})
+            protected_policy.require_media(uid, trusted_reader, media_id)
             routed = conn is not None and (conn.routed or cleaner_route.dialog_routed(uid, conn.id))
             cleaner_route.refuse_ocr(reader[0], bool(row["cleaner_used"]) or routed)
         new = _start_file(uid, conn, model, name=row["name"], media_id=media_id, text=text, pages=pages,
@@ -1441,13 +1462,13 @@ async def export(tid: str, request: Request,
                 break
             pairs.append((p["source"] or "", p["text"] or ""))
         origin = row["detected_lang"] or row["source_lang"]
-        body = exports.pairs_docx(pairs, stem, (exports.word("Исходник", lang), exports.word("Перевод", lang)),
+        body = await asyncio.to_thread(exports.pairs_docx, pairs, stem, (exports.word("Исходник", lang), exports.word("Перевод", lang)),
                                   markdown=markdown, rtl=(origin in translate_text.RTL, target in translate_text.RTL))
         format, name = "docx", f"{stem}.{origin}-{target}.docx"
     elif format == "docx":
-        body = exports.text_docx(text, stem, markdown=markdown, rtl=target in translate_text.RTL)
+        body = await asyncio.to_thread(exports.text_docx, text, stem, markdown=markdown, rtl=target in translate_text.RTL)
     else:
-        body = (exports.md_plain(text) if markdown and format == "txt" else text).encode("utf-8")
+        body = ((await asyncio.to_thread(exports.md_plain, text)) if markdown and format == "txt" else text).encode("utf-8")
     return Response(body, media_type=exports.TYPES[format],
                     headers={"Content-Disposition": media.disposition(name), "Cache-Control": "no-store"})
 

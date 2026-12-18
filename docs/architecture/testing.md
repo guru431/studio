@@ -123,7 +123,7 @@ Chrome уже подключён через расширение; дополни
 
 Серверный мост заменяет `tests/fake_bridge.py` (`FakeMachine`, `InProcessBridge`, `SocketBridge`). Приложение в быстрых тестах —
 фикстура `studio` (`tests/conftest.py`): шлюз подменён `httpx.MockTransport` (`tests/fakes.py`),
-часы — `clock.NOW`, паузы — `clock.SLEEP`. Браузерные сценарии — `tests/test_ui_browser.py`
+часы — `clock.NOW`, паузы — `clock.SLEEP`. Общие браузерные фикстуры — `tests/test_ui_browser.py`, сценарии — `tests/test_ui_browser_*.py`
 (живая служба `tests/live_app.py`, драйвер `tests/browser.py` + `cdp_driver.mjs`).
 Движок Safari проверяется отдельно в `tests/test_ui_webkit.py` (Playwright WebKit, касания, 393×852 и
 852×393, также 320 px). Установка движка: `.venv/Scripts/python -m playwright install webkit`;
@@ -210,7 +210,7 @@ DevTools за `browser.DEVTOOLS_TIMEOUT` (30), ни таймаута Bash в `te
 закончили примерно тогда же. Затраты — сценарии драйвера: на `test_ui_page_guards.py` вызовы `drive` заняли
 46,9 с из 54 (запуск Edge 1,4 с, живой службы 2,6 с, остановка 0,4 с); настоящих пауз (`time.sleep`,
 `wait_for_timeout`) во всём integration — около 20 с. Десять процессов сразу удваивали стоимость каждого
-сценария (соперничество шести ядер), три — нет; дальше сокращать — дробить `test_ui_browser.py` на файлы. Срок теста (`timeout = 30`, на Windows метод `thread`)
+сценария (соперничество шести ядер), три — нет; с декабря 2026 года сценарии этого файла разделены по шести модулям, общие фикстуры сохранены. Срок теста (`timeout = 30`, на Windows метод `thread`)
 по истечении печатает стеки и роняет процесс (`os._exit`): под xdist — «crashed while running <тест>», а
 `pytest_xdist_make_scheduler` (`tests/conftest.py`) не даёт loadgroup повторять упавший тест до предела
 перезапусков; под `-n0` итога нет — имя теста в стеках. `faulthandler_timeout = 20` заранее печатает стеки

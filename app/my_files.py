@@ -54,6 +54,7 @@ import mcp_contracts
 import mcp_sections
 import mcp_sources
 import media
+import lock_policy
 import office_preview
 import ocr_render
 import protected_policy
@@ -307,6 +308,12 @@ async def _stream(session, route, extra, request, name, missing, *, inline=None)
         async def chunks():
             try:
                 async for chunk in response.aiter_bytes():
+                    digest = getattr(getattr(request, "state", None), "digest", None)
+                    if digest and not lock_policy.stream_live(digest, session.uid):
+                        return
+                    item = mcp.row(session.uid, session.sid)
+                    if not item["enabled"] or item["secret_enc"] != session.stamp:
+                        return
                     yield chunk
             except httpx.HTTPError:
                 raise ConnectionError("MCP file transfer was interrupted") from None
@@ -536,7 +543,8 @@ async def preview_file(session, path, request):
     if kind not in ("pdf", "text"):
         return await _stream(session, "/files/content", headers, request, name, _not_found, inline=kind)
     # Render PDF and extract other documents on Studio. The original document is only served as an attachment.
-    stream = await _stream(session, "/files/content", headers, SimpleNamespace(headers={}), name, _not_found)
+    stream = await _stream(session, "/files/content", headers, SimpleNamespace(headers={}, state=getattr(request, "state", None)),
+                           name, _not_found)
     if not isinstance(stream, mcp_sections.ArtifactStream):
         raise _not_found()
     content = bytearray()
@@ -1027,7 +1035,7 @@ async def open_link(body: TokenIn, request: Request):
     if isinstance(entries, dict):
         if body.item not in entries:
             raise _gone()
-        ticket.append(body.item)
+        ticket.extend((body.item, security.digest(request.cookies[auth.COOKIE]) if row["audience"] != "public" else None))
     opened = security.encrypt(json.dumps(ticket)).decode("ascii")
     log.info("ссылка на файл %s открыта", row["id"][:8])
     response = Response(status_code=204, headers=chat_shares.PUBLIC_HEADERS)
@@ -1049,7 +1057,7 @@ async def link_file(request: Request):
         raise _gone() from None
     if selection:
         import project_links
-        return await project_links.download(request, lid, selection[0])
+        return await project_links.download(request, lid, selection[0], selection[1] if len(selection) == 2 else None)
     row = _live("l.id", lid)
     session, path, name = _resolve(row)
     async with AsyncExitStack() as stack:

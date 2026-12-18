@@ -366,6 +366,7 @@ def regular_snapshot(user_id: int, chat_id: str, reasoning: bool = True) -> tupl
                                 if isinstance(hit, dict) and isinstance(hit.get("doc"), str) and type(hit.get("n")) is int]
         attachments = []
         for a in atts.get(message["id"], []):
+            protected_policy.require_media(user_id, False, a["media_id"])
             # Missing/deleted source files are never turned into broader media access.
             if state.DB.execute("SELECT 1 FROM media WHERE id = ? AND user_id = ?",
                                 (a["media_id"], user_id)).fetchone():
@@ -779,7 +780,7 @@ async def unlock(body: UnlockIn, request: Request):
     # истёкший просмотр помнится ещё VIEW_SEC: его страница услышит «введите PIN снова» (`_visitor`)
     state.DB.execute("DELETE FROM chat_share_visitors WHERE expires <= ?", (now - VIEW_SEC,))
     ip_hash = security.digest(auth.client_ip(request))
-    state.DB.execute("INSERT INTO chat_share_attempts VALUES(?,1,?) ON CONFLICT(ip_hash)"
+    state.DB.execute("INSERT INTO chat_share_attempts(ip_hash,attempts,until) VALUES(?,1,?) ON CONFLICT(ip_hash)"
                      " DO UPDATE SET attempts = attempts + 1", (ip_hash, now + LOCK_SEC))
     ip = state.DB.execute("SELECT attempts FROM chat_share_attempts WHERE ip_hash = ?", (ip_hash,)).fetchone()
     if ip[0] > IP_ATTEMPTS:
@@ -813,7 +814,7 @@ async def unlock(body: UnlockIn, request: Request):
     # Bound successful visitor sessions, retaining the newest 100 per link.
     state.DB.execute("DELETE FROM chat_share_visitors WHERE digest IN (SELECT digest FROM chat_share_visitors"
                      " WHERE share_id = ? ORDER BY expires DESC LIMIT -1 OFFSET 99)", (row["id"],))
-    state.DB.execute("INSERT INTO chat_share_visitors VALUES(?,?,?)",
+    state.DB.execute("INSERT INTO chat_share_visitors(digest,share_id,expires) VALUES(?,?,?)",
                      (security.digest(access), row["id"], now + VIEW_SEC))
     return JSONResponse({"access": access, **snapshot}, headers=PUBLIC_HEADERS)
 
@@ -853,6 +854,8 @@ async def shared_file(body: FileIn, request: Request):
     if row is None:
         raise _refuse()
     path = media._file(row, False)
+    if protected_policy.media_is_protected(visitor["user_id"], body.file):
+        raise _refuse()
     try:
         size = (await asyncio.to_thread(path.stat)).st_size
     except FileNotFoundError:
@@ -867,6 +870,8 @@ async def shared_file(body: FileIn, request: Request):
             while True:
                 block = await asyncio.to_thread(next, reader, b"")
                 _visitor(body.access)
+                if protected_policy.media_is_protected(visitor["user_id"], body.file):
+                    raise _refuse()
                 if not block:
                     break
                 yield block

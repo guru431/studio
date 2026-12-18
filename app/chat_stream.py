@@ -699,12 +699,16 @@ class StreamTask:
         """Кусок `delta.tool_calls`: первый кусок вызова несёт `index`, `id` и имя, следующие — части аргументов."""
         index = tc.get("index") if isinstance(tc.get("index"), int) else 0
         fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        if not 0 <= index < 64 or len(str(tc.get("id", ""))) > 256 or len(str(fn.get("name", ""))) > 256:
+            raise mcp_client.refused("Слишком много данных в вызовах инструментов")
         call = calls.setdefault(index, core.ToolCall(id="", name="", arguments=""))
         if not call.id and isinstance(tc.get("id"), str):
             call.id = tc["id"]
         if not call.name and isinstance(fn.get("name"), str):
             call.name = fn["name"]
         if isinstance(fn.get("arguments"), str):
+            if len(fn["arguments"]) + sum(len(item.arguments) for item in calls.values()) > 256 * 1024:
+                raise mcp_client.refused("Слишком много данных в вызовах инструментов")
             call.arguments += fn["arguments"]
 
     def _cut_time(self) -> str:
@@ -749,6 +753,8 @@ class StreamTask:
         mcp_client.URL_REFUSED без вызова; вызов, дошедший до него, выключает «Интернет» (`_protect`).
         Итог — слова ошибки ответа (срок вышел), PAUSED или None."""
         for i, c in enumerate(calls):
+            if not self.protected and protected_policy.dialog(self.user_id, self.chat_id):
+                self._protect()
             n = start + i
             n -= sum(d.name == "run_part" for d in calls[:i])   # run_part не занимает место среди CALLS_PER_ROUND
             if self.part is not None and clock.NOW() > min(self.deadline, self.part_deadline):   # внутри части — её
@@ -873,7 +879,7 @@ class StreamTask:
 
             state.DB.execute("BEGIN")
             try:
-                save_chat_results(self.user_id, self.chat_id, saved)
+                save_chat_results(self.user_id, self.chat_id, saved, server_id=step.get("sid"))
                 state.DB.execute("COMMIT")
             except (HTTPException, sqlite3.Error):
                 state.DB.execute("ROLLBACK")
@@ -1073,7 +1079,7 @@ class StreamTask:
                     self.put("tool", {"kind": "mcp", "label": server, "skipped": True})
                     self._step({"kind": "mcp", "server": server, "note": words})
                 # файлы диалога на серверы с пометкой `studio/chat-files` и согласием (mcp_files.sync)
-                notes, steps = await mcp_files.sync(self, self.mcp.found)
+                notes, steps = ([], []) if self.conn is not None and self.conn.routed else await mcp_files.sync(self, self.mcp.found)
                 for step in steps if self.resume is None else ():
                     self.put("tool", {"kind": "mcp", "label": step["server"], "skipped": True}
                              | ({"consent": step["consent"]} if "consent" in step else {}))
@@ -1201,7 +1207,12 @@ class StreamTask:
                 continue
             if retried and key is not None:               # повтор без встроенных инструментов прошёл — метка на пару
                 retried = False
-                core.NO_TOOLS[key] = clock.NOW()
+                now = clock.NOW()
+                for expired in [k for k, at in core.NO_TOOLS.items() if now - at >= core.NO_TOOLS_SEC]:
+                    del core.NO_TOOLS[expired]
+                if key not in core.NO_TOOLS and len(core.NO_TOOLS) >= core.CONTEXT_KEEP:
+                    del core.NO_TOOLS[next(iter(core.NO_TOOLS))]
+                core.NO_TOOLS[key] = now
                 core.log.info("чат %s: ответ %s — шлюз не принял встроенные инструменты", self.chat_id[:8],
                          self.message_id[:8])
             if ending == "length" and retries < core.LENGTH_RETRIES:

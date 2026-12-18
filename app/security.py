@@ -12,17 +12,22 @@ DERIVATION_SEED_KEY = "data_derivation_seed"
 
 PASSWORD_MIN = 8
 PASSWORD_MAX = 1024
-_N, _R, _P, _DKLEN = 16384, 8, 1, 32
+_N, _R, _P, _DKLEN = 32768, 8, 1, 32
 
 
 def _scrypt(pw: str, salt: bytes, n: int, r: int, p: int) -> bytes:
-    return hashlib.scrypt(pw.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=_DKLEN)
+    return hashlib.scrypt(pw.encode("utf-8"), salt=salt, n=n, r=r, p=p, dklen=_DKLEN, maxmem=128 << 20)
 
 
 def hash_password(pw: str) -> str:
     salt = secrets.token_bytes(16)
     b64 = base64.b64encode
     return f"scrypt${_N}${_R}${_P}${b64(salt).decode()}${b64(_scrypt(pw, salt, _N, _R, _P)).decode()}"
+
+
+def needs_rehash(stored: str) -> bool:
+    algo, n, *_ = stored.split("$")
+    return algo == "scrypt" and int(n) < _N
 
 
 def verify_password(pw: str, stored: str) -> bool:

@@ -22,6 +22,8 @@ const EVENTS = { email_change: tr("почта изменена"), email_codes_on
   emergency: tr("аварийный выход"), share_create: tr("ссылка создана"), share_revoke: tr("ссылка отозвана"),
   share_refresh: tr("снимок ссылки обновлён"),
   file_link_create: tr("ссылка на файл создана"), file_link_revoke: tr("ссылка на файл отозвана"),
+  file_link_password_fail: tr("неверный пароль файловой ссылки"),
+  agent_key_rotate: tr("ключ компьютера заменён"),
   share_pin_fail: tr("неверный PIN ссылки"), share_locked: tr("ссылка остановлена"), pin_set: tr("PIN задан"),
   pin_delete: tr("PIN убран"), passkey_add: tr("ключ добавлен"), passkey_delete: tr("ключ удалён"),
   password_reset: tr("пароль сброшен администратором"), admin_grant: tr("права администратора выданы"),

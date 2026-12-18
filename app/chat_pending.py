@@ -254,7 +254,7 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
         target = chat._mcp_chat_endpoint(item)[2:]
         if target != tuple(payload.get("mcp_model_target") or ()) or not mcp_sections.chat_controls(model_tool)["mcp_ok"]:
             raise _changed()
-        limit = None
+        limit = await mcp_sections.chat_model_window(uid, sid, model)
     else:
         if conn is None or conn.id != payload["conn_id"] or not conn.proxied or conn.cleaner:
             raise _changed()
@@ -307,7 +307,7 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
         kinds = (web.tools_for(conn, mcp_model=sid is not None)
                  if fresh["web"] and not fresh["protected_used"] else [])
         mcp_ids = mcp_sources.dialog_servers(uid, fresh, conn)
-        state.DB.execute("INSERT INTO chat_turn_requests VALUES (?, ?, ?, ?, ?)",
+        state.DB.execute("INSERT INTO chat_turn_requests(chat_id,request_id,fingerprint,user_message_id,assistant_message_id) VALUES (?, ?, ?, ?, ?)",
                          (chat_id, body.request_id, _fingerprint(pending_id, body), user["id"] if user else "", mid))
         state.DB.execute("COMMIT")
     except BaseException:
@@ -316,7 +316,9 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     log.info("чат %s: ответ %s — продолжение после паузы %s (%s)", chat_id[:8], mid[:8], pending_id[:8], body.action)
     sampling = json.loads(fresh["sampling"] or "{}")
     thinking, reasoning = chat.reasoning_options(conn, model, fresh, model_tool)
-    params = (profiles.request_params(conn, model) if conn is not None else {}) | sampling | reasoning
+    params = profiles.request_params(conn, model) if conn is not None else {}
+    params.update({k: v for k, v in sampling.items() if k != "reasoning_effort"})
+    params.update({k: v for k, v in reasoning.items() if v is not None})
     st = chat.StreamTask(user_id=uid, chat_id=chat_id, message_id=mid, conn=conn, model=model,
                          messages=payload["messages"], content=message["content"], tools=kinds,
                          mcp_model_sid=sid, mcp_model_target=target, mcp_model_tool=model_tool, limit=limit,
@@ -366,6 +368,10 @@ def remind() -> None:
     Пауза невыбранного варианта ответа (`messages.unchosen`: карточки не видно) не напоминает. Счёт — в памяти
     (SENT): перезапуск службы начинает его заново, отсчёт — не раньше STARTED."""
     now = clock.NOW()
+    with sections.transaction():
+        for stale in state.DB.execute("SELECT id,message_id FROM chat_pending WHERE resolved IS NULL AND created<?",
+                                      (now - PENDING_TTL_SEC,)).fetchall():
+            _expire(stale)
     rows = state.DB.execute(
         "SELECT p.id, p.chat_id, p.created, c.user_id, c.seen FROM chat_pending p JOIN chats c ON c.id = p.chat_id"
         " JOIN messages m ON m.id = p.message_id AND m.unchosen = 0"

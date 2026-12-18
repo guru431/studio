@@ -91,12 +91,6 @@ def localhost_tls(root: Path):
     return certfile, keyfile
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None,
                    chat_connection=None, chat_model=None, password=PASSWORD, http_hooks=None,
                    mcp_server=None, reference_mcp=False, mcp_shared=False, ca_file=None) -> LiveApp:
@@ -119,7 +113,9 @@ def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None,
     if _server_thread is not None and _server_thread.is_alive():
         raise RuntimeError("предыдущий тестовый сервер ещё использует общую базу")
 
-    port = _free_port()
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
     url = f"{'https' if tls else 'http'}://localhost:{port}"
     db_path, media_dir = tmp_path / "studio.db", tmp_path / "media"
     media_dir.mkdir(exist_ok=True)
@@ -130,6 +126,7 @@ def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None,
     fake = chat_connection is None and (mcp_server is None or reference_mcp)
     gw, cloud = (FakeGateway(), FakeCloud()) if fake else (None, None)
     live = LiveApp(url=url, gw=gw, cloud=cloud, db_path=db_path)
+    live._stop.append(listener.close)
 
     def restore():
         state.make_http, state.WATCHER, videos.POLL_SEC = saved
@@ -138,7 +135,6 @@ def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None,
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
-        auth.FAILS.clear()
 
     live._stop.append(restore)
     if cloud is not None:
@@ -155,7 +151,6 @@ def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None,
         state.make_http = observed_http
     state.WATCHER = True
     videos.POLL_SEC = POLL_SEC
-    auth.FAILS.clear()
     speech.LIMITS.clear()            # пределы речи другой живой студии (ключ — id подключения её базы)
     try:
         assert manage.create_admin({"STUDIO_ADMIN_LOGIN": "owner", "STUDIO_ADMIN_PASSWORD": password,
@@ -203,7 +198,7 @@ def start_live_app(tmp_path: Path, *, tls: tuple[Path, Path] | None = None,
                                            loop="tools.pytest_support:new_event_loop",
                                            timeout_graceful_shutdown=3,
                                            access_log=False, lifespan="on", **ssl_options))
-    thread = threading.Thread(target=server.run, daemon=True)
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
     _server_thread = thread
     thread.start()
 

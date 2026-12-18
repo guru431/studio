@@ -1,5 +1,7 @@
 """Run the pinned video tools in the Studio media container, which has no external network interface."""
 import asyncio
+import hmac
+import secrets
 import configparser
 import contextlib
 import json
@@ -73,6 +75,8 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
     subtitle_only = quality.startswith("subs_")
     run_dir = path / "run"
     run_dir.mkdir(mode=0o700)
+    if opts["cookies"]:
+        shutil.copyfile(path / "cookies.txt", run_dir / "cookies.txt")
     runner = run_dir / YTDLP
     shutil.copyfile(TOOLS / "yt-dlp" / YTDLP, runner)
     command = ["/bin/bash", str(runner), "--config", str(path / "config.ini")]
@@ -89,7 +93,7 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
                      "format_preset": opts["format_preset"], "audio_format": opts["audio_format"],
                      "sponsorblock": opts["sponsorblock"], "use_archive": "false"},
         "subtitles": {"lang": "en" if quality == "subs_en" else "ru", "download_with_video": opts["subtitles"]},
-        "cookies": {"method": "file" if opts["cookies"] else "none", "file": path / "cookies.txt"},
+        "cookies": {"method": "file" if opts["cookies"] else "none", "file": run_dir / "cookies.txt"},
         "translation": {"enabled": str(opts["translate"] and not subtitle_only).lower(),
                         "target_lang": opts["target_lang"], "voice_style": opts["voice"],
                         "mode": opts["translation_mode"]},
@@ -98,7 +102,7 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
                  "force_keyframes": str(opts["exact"]).lower()},
     })
     flags = ["--ignore-config", "--proxy", proxy, "--http-chunk-size", "8M",
-             "--max-filesize", str(available), *media_progress.arguments(path)]
+             "--max-filesize", str(available), *media_progress.arguments(run_dir)]
     if opts["format_preset"] == "auto" and not subtitle_only:
         flags.append("--check-formats")
     if opts["playlist_start"] is not None:
@@ -178,7 +182,7 @@ def edit_plan(path, opts, services, *, ffmpeg_bin="/usr/bin/ffmpeg"):
                       '  if [[ "$arg" == -progress || "$arg" == -y ]]; then record=true; fi\n'
                       '  args+=("$arg")\ndone\n' +
                       'if $record; then printf "%q " ffmpeg "${args[@]}" > ' +
-                      shlex.quote(str(path / ".ffmpeg-command")) + '; fi\n'
+                      shlex.quote(str(run_dir / ".ffmpeg-command")) + '; fi\n'
                       'exec ' + shlex.quote(ffmpeg_bin) + ' "${args[@]}"\n', encoding="utf-8")
     ffmpeg.chmod(0o700)
     env = {}
@@ -223,17 +227,26 @@ def edit_plan(path, opts, services, *, ffmpeg_bin="/usr/bin/ffmpeg"):
 
 async def proxy_socket(path):
     clients = set()
+    service_key = secrets.token_urlsafe(32)
 
     async def accept(reader, writer):
         task = asyncio.current_task()
         clients.add(task)
         other = None
         try:
+            header = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 15)
+            lines = header.split(b"\r\n")
+            request_line = lines[0].split()
+            service = len(request_line) == 3 and request_line[1].startswith(b"/studio-")
+            if service:
+                auth = [line.partition(b":")[2].strip() for line in lines[1:] if line.partition(b":")[0].lower() == b"authorization"]
+                if len(auth) != 1 or not hmac.compare_digest(auth[0], b"Bearer " + service_key.encode("ascii")):
+                    return
             remote, other = await asyncio.open_unix_connection(path.parent / "egress.sock")
-            other.write(b"P" + path.name.encode("ascii"))
+            other.write((b"S" if service else b"P") + path.name.encode("ascii") + header)
             await other.drain()
             await exchange(reader, writer, remote, other)
-        except OSError:
+        except (OSError, EOFError, TimeoutError, asyncio.LimitOverrunError):
             pass
         finally:
             clients.discard(task)
@@ -243,15 +256,26 @@ async def proxy_socket(path):
 
     server = await asyncio.start_server(accept, "127.0.0.1", 0)
     server.tunnels = clients
+    server.service_key = service_key
     return server
 
 
-async def job_services(path):
+async def job_services(path, proxy, service_key):
     reader, writer = await asyncio.open_unix_connection(path.parent / "egress.sock")
     try:
         writer.write(b"C" + path.name.encode("ascii"))
         await writer.drain()
-        return json.loads(await asyncio.wait_for(reader.read(), 5))
+        counts = json.loads(await asyncio.wait_for(reader.read(4096), 5))
+        services = {}
+        for kind in ("asr", "remote"):
+            count = counts.get(kind, 0)
+            if type(count) is not int or not 0 <= count <= 100:
+                raise ValueError("service count")
+            if count:
+                suffix = "/v1" if kind == "remote" else ""
+                services[kind] = " ".join(f"{proxy}/studio-{kind}/{n}{suffix}" for n in range(count))
+                services[kind + "_key"] = service_key
+        return services
     finally:
         writer.close()
 
@@ -275,8 +299,9 @@ async def job_allowed(path):
 
 def output_paths(path):
     output = spool.work(path) / "output"
+    root = output.resolve()
     return sorted((file for file in spool.files(output)
-                   if file.resolve().is_relative_to(output) and not any(
+                   if file.resolve().is_relative_to(root) and not any(
                        part.startswith(".") for part in file.relative_to(output).parts)
                    and not file.name.endswith((".part", ".ytdl", ".tmp", ".part-frag"))), key=str)
 
@@ -313,7 +338,7 @@ class Job:
         self.path = path
         self.data = spool.work(path)
         self.status = {"state": "running", "progress": 0}
-        self.tracker = media_progress.Tracker(path, self.status)
+        self.tracker = media_progress.Tracker(path / "run", self.status)
         self.available = spool.LIBRARY_MAX
         self.start = time.monotonic()
         self.last_save = 0
@@ -322,12 +347,13 @@ class Job:
         self.youtube_login = False
 
     def save(self):
-        command = self.path / ".ffmpeg-command"
-        if command.exists():
-            with command.open(encoding="utf-8", errors="replace") as stream:
-                line = stream.read(3000).strip()
+        try:
+            with spool.open_regular(self.path / "run" / ".ffmpeg-command") as stream:
+                line = stream.read(3000).decode("utf-8", "replace").strip()
             if line:
                 self.status["command"] = line.replace(str(self.path) + "/", "").replace(str(self.data) + "/", "")
+        except OSError:
+            pass
         spool.write(self.path / "status.json", self.status)
 
     def output(self, line, stream, index, total):
@@ -370,7 +396,7 @@ class Job:
     async def run(self, command, env, stream, index, count):
         sandbox = str(Path(__file__).with_name("media_sandbox.py"))
         process = await asyncio.create_subprocess_exec(
-            sys.executable, sandbox, str(self.path), *command, cwd=self.path, env=env,
+            sys.executable, sandbox, str(self.path), *command, cwd=self.path / "run", env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         reader = asyncio.create_task(self.drain(process.stdout, stream, index, count))
         reason = ""
@@ -450,7 +476,8 @@ class Job:
             home.mkdir(mode=0o700)
             env = {**BASE_ENV, "HOME": str(home), "TMPDIR": str(home), "http_proxy": proxy, "https_proxy": proxy,
                    "HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "ALL_PROXY": proxy,
-                   "NODE_USE_ENV_PROXY": "1", "DENO_DIR": str(home / "deno")}
+                    "NODE_USE_ENV_PROXY": "1", "DENO_DIR": str(home / "deno"), "NO_PROXY": "127.0.0.1",
+                    "no_proxy": "127.0.0.1"}
             if self.data != path:
                 env["STUDIO_MEDIA_DATA"] = str(spool.storage(path.parent))
             kind = data["kind"]
@@ -466,7 +493,7 @@ class Job:
                 archives = await asyncio.to_thread(download_archives, path, data, entries)
             elif kind.endswith("edit"):
                 opts = data["edit"]
-                services = await job_services(path) if opts and (opts["asr"] or opts["remote"]) else {}
+                services = await job_services(path, proxy, broker.service_key) if opts and (opts["asr"] or opts["remote"]) else {}
                 self.secrets = [value for key, value in services.items() if key.endswith("_key") and value]
                 commands, extra = edit_plan(path, opts, services)
                 if opts and opts.get("operation"):
@@ -475,7 +502,8 @@ class Job:
                         self.tracker.track = opts
             else:
                 commands, extra = [["/bin/bash", str(TOOLS / "yt-dlp" / YTDLP), "--doctor"]], {}
-            with (path / "log.txt").open("w", encoding="utf-8") as stream:
+            (path / "run").mkdir(mode=0o700, exist_ok=True)
+            with (path / "log.txt").open("x", encoding="utf-8") as stream:
                 for index, command in enumerate(commands):
                     self.status["item"] = index
                     if (path / "cancel").exists():

@@ -44,6 +44,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 import audio
+import auth
 import cleaner_route
 import card
 import clock
@@ -507,7 +508,8 @@ def recover() -> None:
 def resume() -> None:
     """Старт службы (после recover и state.HTTP): очереди с ждущими озвучками — снова в работу, каждая — с
     эпохой старта (очистка истории после него их сохранение запрещает, как у принятых запросом)."""
-    rows = state.DB.execute("SELECT id, user_id FROM speeches WHERE state = 'queued'").fetchall()
+    rows = state.DB.execute("SELECT id,user_id FROM speeches WHERE state='queued' AND deleted IS NULL"
+                            " AND user_id IN (SELECT id FROM users WHERE disabled=0)").fetchall()
     for row in rows:
         EPOCHS[row["id"]] = operations.snapshot(row["user_id"])
     for uid in {row["user_id"] for row in rows}:
@@ -776,6 +778,10 @@ def read_restriction(uid: int, origin: Origin) -> dict | None:
         table = "translations" if origin.kind == "translate" else "scans"
         if protected_policy.record(table, uid, origin.id):
             raise HTTPException(409, {"code": "protected", "message": "Защищённый источник MCP"})
+        if origin.kind == "ocr":
+            import ocr
+            if state.DB.execute("SELECT 1 FROM scans WHERE id=? AND user_id=?", (origin.id, uid)).fetchone() and ocr._private_scan(origin.id):
+                return {"code": "cleaner_ocr", "message": cleaner_route.OCR_PRIVATE}
     if origin.kind == "translate" and _translation_used_cleaner(uid, origin.id):
         return {"code": "cleaner_translate", "message":
                 "перевод сделан через Cleaner, а модель речи внешняя — выберите внутреннюю модель речи"}
@@ -787,7 +793,8 @@ async def read(body: ReadIn, request: Request):
     """«Прочитать» ответ чата, перевод или скан (п. 6 шапки) — новым чатом озвучки → `{chat_id}`."""
     uid = request.state.user.id
     operations.check(uid)
-    text = _text_of(exports.md_plain(body.text), LONG_MAX)
+    text = _text_of(await asyncio.to_thread(exports.md_plain, body.text), LONG_MAX)
+    auth.recheck(request)
     restriction = read_restriction(uid, body.origin)
     conn, model = _default_source(uid, "read_mcp", "озвучка — инструментом MCP раздела «Аудио»",
                                   restriction=restriction)
@@ -805,7 +812,8 @@ async def say(body: SayIn, request: Request):
     """Фраза «Разговора» (п. 8 шапки) — звук в ответе, ничего не сохраняется. Карта занята — сразу 503 словами:
     страница скажет и продолжит разговор."""
     uid = request.state.user.id
-    text = _text_of(exports.md_plain(body.text), SAY_MAX)
+    text = _text_of(await asyncio.to_thread(exports.md_plain, body.text), SAY_MAX)
+    auth.recheck(request)
     conn, model = _default_source(uid, "say_mcp", "для «Разговора» нужен источник озвучки через API")
     if body.chat_id is not None and not protected_policy.api_model_trusted(conn):
         _unprotected_dialog(uid, body.chat_id)

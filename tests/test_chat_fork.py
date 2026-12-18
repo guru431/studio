@@ -4,6 +4,8 @@
 через Cleaner не ветвится — отказ словами."""
 import json
 import logging
+import pytest
+from fastapi import HTTPException
 
 import chat
 import chat_fork
@@ -38,6 +40,24 @@ def fork(s, cid, message_id) -> dict:
 
 def count_chats() -> int:
     return state.DB.execute("SELECT count(*) FROM chats").fetchone()[0]
+
+
+def test_draft_keeps_its_file_policy_after_source_removal(studio):
+    import protected_policy
+    add_gateway(studio)
+    uid = studio.c.get("/api/me").json()["id"]
+    cid = new_chat(studio)
+    doc = attach(studio, "example.txt", b"sample", "text/plain")
+    sse(turn(studio, cid, "Пример", attachment_ids=[doc["id"]]))
+    message = messages(studio, cid)[0]["id"]
+    draft = chat_fork._draft_attachments(uid, message)[0]
+    state.DB.execute("UPDATE chats SET protected_used=1 WHERE id=?", (cid,))
+    state.DB.execute("DELETE FROM chats WHERE id=?", (cid,))
+    assert protected_policy.media_is_protected(uid, doc["media_id"])
+    with pytest.raises(HTTPException) as denied:
+        chat._free_attachments(uid, [draft["id"]])
+    assert denied.value.detail["code"] == "protected"
+    assert chat._free_attachments(uid, [draft["id"]], protected=True)[0]["id"] == draft["id"]
 
 
 def row_of(cid):

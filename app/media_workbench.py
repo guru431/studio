@@ -43,6 +43,7 @@ FILE_MAX = 256
 STAGED = set()
 BROKER = None
 RELEASES = {}
+JOB_POLICIES = {}
 PRESET_SECTION = "media"
 TRANSCRIBE_EXTRA = {".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".ts": "video/mp2t",
                     ".mpeg": "video/mpeg", ".mpg": "video/mpeg", ".wma": "audio/x-ms-wma"}
@@ -73,11 +74,27 @@ def config():
             "asr": setting("ASR_URL"), "asr_key": setting("ASR_KEY"), "asr_pin": setting("ASR_PIN")}
 
 
+def _job_metadata(path, job=None):
+    if job is None:
+        if path in JOB_POLICIES:
+            return JOB_POLICIES[path]
+        job = spool.read(path / "job.json", {})
+    if not job:
+        return {}
+    metadata = {k: job[k] for k in ("owner", "kind", "proxy_sealed") if k in job}
+    metadata["edit"] = {k: bool((job.get("edit") or {}).get(k)) for k in ("asr", "remote")}
+    metadata["download"] = {"proxy": (job.get("download") or {}).get("proxy")}
+    if len(JOB_POLICIES) >= 256 and path not in JOB_POLICIES:
+        del JOB_POLICIES[next(iter(JOB_POLICIES))]
+    JOB_POLICIES[path] = metadata
+    return metadata
+
+
 def _job_allowed(token):
     if not spool.IDENT.fullmatch(token):
         return False
     path = spool.root() / token
-    job = spool.read(path / "job.json", {})
+    job = _job_metadata(path)
     return not (path / "cancel").exists() and state.DB.execute(
         "SELECT 1 FROM users WHERE id = ? AND disabled = 0", (job.get("owner"),)).fetchone() is not None
 
@@ -88,7 +105,7 @@ def _policy(token):
     path = spool.root() / token
     if spool.status(path).get("state") != "running":
         raise ValueError("inactive job")
-    job = spool.read(path / "job.json")
+    job = _job_metadata(path)
     if job.get("kind") == "download":
         mode = job["download"]["proxy"]
         if mode == "configured":
@@ -96,8 +113,9 @@ def _policy(token):
             if proxy is None:
                 raise ValueError("proxy settings")
             return None, proxy, {}
-        if mode == "custom":
-            proxy = media_proxy.unseal(job.get("proxy_sealed", "").encode("ascii"))
+        if mode in {"custom", "personal"}:
+            sealed = media_proxy.personal_sealed(job["owner"]) if mode == "personal" else job.get("proxy_sealed", "").encode("ascii")
+            proxy = media_proxy.unseal(sealed) if sealed else None
             if not proxy:
                 raise ValueError("proxy settings")
             return None, media_broker.Proxy(proxy), {}
@@ -147,7 +165,7 @@ def owned(request, ident):
     if root is not None and spool.IDENT.fullmatch(ident):
         path = root / ident
         job = spool.read(path / "job.json", {})
-        if job.get("owner") == request.state.user.id and not (path / "purge").exists():
+        if job.get("owner") == _job_metadata(path).get("owner") == request.state.user.id and not (path / "purge").exists():
             return path, job
     fail(404, "not_found", "Задание не найдено")
 
@@ -161,6 +179,8 @@ def stop_user(uid, *, purge=False):
             if (spool.read(folder / "job.json", {}).get("owner") == uid
                     and (purge or spool.status(folder).get("state") in spool.ACTIVE)):
                 (folder / "cancel").touch()
+                if BROKER is not None:
+                    BROKER.loop.call_soon_threadsafe(BROKER.cancel, folder.name)
                 if purge:
                     (folder / "purge").touch()
         except FileNotFoundError:
@@ -218,10 +238,10 @@ def describe(path, job, *, details=False, offset=0):
             if (next_path / "status.json").is_file() and not (next_path / "purge").exists():
                 result["resume"]["job_id"] = next_path.name
         try:
-            with (path / "log.txt").open("rb") as stream:
+            with spool.open_regular(path / "log.txt") as stream:
                 stream.seek(max(0, os.fstat(stream.fileno()).st_size - 32768))
                 result["log"] = stream.read(32768).decode("utf-8", "replace")
-        except FileNotFoundError:
+        except OSError:
             result["log"] = ""
         if (job["kind"] == "download" and result.get("reason") == "empty"
                 and media_progress.YOUTUBE_LOGIN.search(result["log"])):
@@ -399,7 +419,7 @@ async def updates(kind: Literal["download", "edit"]):
     _, worker = root()
     tool = "yt-dlp" if kind == "download" else "ffmpeg"
     previous = RELEASES.get(tool)
-    if previous and time.monotonic() - previous[0] < 300:
+    if previous and clock.NOW() - previous[0] < 300:
         return {"installed": worker["versions"][tool], "latest": previous[1]}
     try:
         if tool == "yt-dlp":
@@ -416,7 +436,7 @@ async def updates(kind: Literal["download", "edit"]):
             raise ValueError("version")
     except (httpx.HTTPError, KeyError, TypeError, ValueError):
         fail(502, "media_updates", "Не удалось проверить обновления")
-    RELEASES[tool] = (time.monotonic(), latest)
+    RELEASES[tool] = (clock.NOW(), latest)
     return {"installed": worker["versions"][tool], "latest": latest}
 
 
@@ -463,6 +483,7 @@ def stage(folder, job, *, phase="uploading"):
         if isinstance(error, OSError) and error.errno in spool.SPACE_ERRORS:
             fail(507, "media_space", "Недостаточно места для обработки медиа")
         raise
+    _job_metadata(folder, job)
     return describe(folder, job)
 
 
@@ -483,7 +504,7 @@ async def new_job(body: NewJob, request: Request):
         relative(body.destination)
     if body.kind in {"download", "edit"}:
         await check_library(request, path, body.sources)
-    check_queue(path, uid, 2 * spool.UPLOAD_MAX if body.edit and not body.sources else 0)
+    check_queue(path, uid, 2 * spool.UPLOAD_MAX if body.edit and (not body.sources or body.library_audio) else 0)
     job = {**body.model_dump(mode="json"), "owner": uid, "created": time.time()}
     if download := job["download"]:
         proxy_url = download.pop("proxy_url")
@@ -491,8 +512,7 @@ async def new_job(body: NewJob, request: Request):
         if proxy == "default":
             personal = media_proxy.personal_sealed(uid)
             if personal:
-                download["proxy"] = "custom"
-                job["proxy_sealed"] = personal.decode("ascii")
+                download["proxy"] = "personal"
             else:
                 download["proxy"] = "configured" if media_proxy.server() else "direct"
         elif proxy == "configured" and media_proxy.server() is None:
@@ -649,7 +669,7 @@ async def result(ident: str, request: Request, file: int | None = None, changed:
                 fail(404, "empty", "Нет новых файлов")
         assets = spool.read(path / "assets.json")
         if assets is None:
-            entries = [(name, spool.work(path) / "output" / name, job["created"]) for name in names]
+            entries = [(name, _output_file(path, name), job["created"]) for name in names]
         else:
             indexed = library.read(path.parent, job["owner"])
             chosen = set(names)
@@ -662,9 +682,13 @@ async def result(ident: str, request: Request, file: int | None = None, changed:
         return StreamingResponse(_archive(request, entries),
                                  media_type="application/zip",
                                  headers={**headers, "Content-Disposition": media.disposition("media.zip")})
-    target, filename = result_asset(path, names, file)
-    return FileResponse(target, media_type="application/octet-stream",
-                        headers={**headers, "Content-Disposition": media.disposition(filename)})
+    target, filename = await asyncio.to_thread(result_asset, path, names, file)
+    with spool.open_regular(target) as stream:
+        size = os.fstat(stream.fileno()).st_size
+    headers.update({"Accept-Ranges": "bytes", "Content-Disposition": media.disposition(filename)})
+    return media.ranged_file(target, size, "application/octet-stream", request, headers,
+                             lambda: lock_policy.stream_live(request.state.digest, job["owner"], {"media"}),
+                             opener=spool.open_regular)
 
 
 def result_asset(path, names, file):
@@ -677,11 +701,17 @@ def result_asset(path, names, file):
             return library.asset(path.parent, spool.read(path / "job.json")["owner"], assets[file])
         except (IndexError, KeyError):
             fail(404, "not_found", "Файл не найден")
-    output = spool.work(path) / "output"
-    target = output / names[file]
-    if not target.is_file() or target.is_symlink() or not target.resolve().is_relative_to(output):
+    return _output_file(path, names[file]), filename
+
+
+def _output_file(path, name):
+    try:
+        output = spool.work(path).resolve() / "output"
+        target = output / spool.relative_name(name)
+        with spool.open_regular(target):
+            return target
+    except (OSError, ValueError):
         fail(404, "not_found", "Файл не найден")
-    return target, filename
 
 
 def transcribe_type(filename):
@@ -690,7 +720,7 @@ def transcribe_type(filename):
 
 
 async def result_bytes(path):
-    with path.open("rb") as stream:
+    with spool.open_regular(path) as stream:
         while chunk := await audio.file_io(stream.read, 1 << 20):
             yield chunk
 
@@ -758,7 +788,7 @@ async def transcribe(ident: str, file: int, request: Request):
 
 async def _archive(request, entries):
     uid = request.state.user.id
-    chunks = media._zip(entries, media.user_zone(uid), strict=True)
+    chunks = media._zip(entries, media.user_zone(uid), strict=True, opener=spool.open_regular)
     try:
         async for chunk in iterate_in_threadpool(chunks):
             if not lock_policy.stream_live(request.state.digest, uid, {"media"}):

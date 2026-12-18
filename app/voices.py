@@ -312,7 +312,7 @@ def _retire_samples(uid: int, media_ids) -> None:
 def _archive_recording(sample, now: float) -> None:
     """Сохранить заменяемую запись отдельным образцом в корзине, оставив id живого образца на месте."""
     archived = uuid.uuid4().hex
-    state.DB.execute("INSERT INTO voice_samples VALUES (?, ?, ?, ?, ?, ?, ?)",
+    state.DB.execute("INSERT INTO voice_samples(id,voice_id,user_id,ref_text,media_id,duration,created) VALUES (?, ?, ?, ?, ?, ?, ?)",
                      (archived, sample["voice_id"], sample["user_id"], sample["ref_text"], sample["media_id"],
                       sample["duration"], now))
     state.DB.execute("INSERT INTO voice_sample_trash(id, deleted) VALUES (?, ?)", (archived, now))
@@ -380,7 +380,7 @@ async def save_batch(body: BatchIn, request: Request, voice_id: str = Path(patte
                 state.DB.execute("UPDATE voice_samples SET ref_text = ?, media_id = ?, duration = ? WHERE id = ?",
                                  (text, mid, duration, sid))
             elif not creating or sid != voice_id:
-                state.DB.execute("INSERT INTO voice_samples VALUES (?, ?, ?, ?, ?, ?, ?)",
+                state.DB.execute("INSERT INTO voice_samples(id,voice_id,user_id,ref_text,media_id,duration,created) VALUES (?, ?, ?, ?, ?, ?, ?)",
                                  (sid, voice_id, uid, text, mid, duration, created))
         if not creating or body.selected != 0:
             state.DB.execute("UPDATE voices SET name = ?, ref_text = ?, media_id = ?, duration = ? WHERE id = ?",
@@ -446,7 +446,7 @@ async def _save_sample(voice_id: str, request: Request, sample_id: str | None = 
                 if current["sample_count"] >= SAMPLES_MAX:
                     raise _bad("samples", f"у голоса не больше {SAMPLES_MAX} образцов")
                 sample_id = uuid.uuid4().hex
-                state.DB.execute("INSERT INTO voice_samples VALUES (?, ?, ?, ?, ?, ?, ?)",
+                state.DB.execute("INSERT INTO voice_samples(id,voice_id,user_id,ref_text,media_id,duration,created) VALUES (?, ?, ?, ?, ?, ?, ?)",
                                  (sample_id, voice_id, uid, text, mid, duration, clock.NOW()))
     except BaseException:
         await media.delete_async(uid, mid)

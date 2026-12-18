@@ -50,6 +50,7 @@ import clock
 import db
 import lock_policy
 import operations
+import protected_policy
 import state
 
 THUMB_SIDE = 384
@@ -483,7 +484,8 @@ REFERENCES = {
 }
 #: `*media_id`, которые не ссылки: очередь удаления держит путь файла, чьей строки уже нет; загрузка на MCP
 #: ссылается на строку `chat_media`, а не на файл
-NOT_REFERENCES = {("project_index_failures", "media_id"), ("purge", "media_id"), ("mcp_media_uploads", "chat_media_id")}
+NOT_REFERENCES = {("project_index_failures", "media_id"), ("purge", "media_id"), ("mcp_media_uploads", "chat_media_id"),
+                  ("protected_chat_media", "media_id"), ("chat_result_media", "media_id")}  # отметки происхождения не удерживают файл на диске
 
 
 def _owned(table: str, columns: tuple) -> str:
@@ -652,9 +654,9 @@ def disposition(name: str) -> str:
     return header
 
 
-def _read(file: Path, start: int, length: int):
+def _read(file: Path, start: int, length: int, opener=None):
     """Кусок файла блоками CHUNK; Starlette крутит обычный генератор в пуле потоков."""
-    with open(file, "rb") as f:
+    with (opener(file) if opener else open(file, "rb")) as f:
         f.seek(start)
         while length > 0:
             block = f.read(min(CHUNK, length))
@@ -662,6 +664,16 @@ def _read(file: Path, start: int, length: int):
                 return
             length -= len(block)
             yield block
+
+
+async def checked_chunks(reader, live):
+    try:
+        while block := await asyncio.to_thread(next, reader, b""):
+            if not live():
+                return
+            yield block
+    finally:
+        await asyncio.to_thread(reader.close)
 
 
 # ---- архив выделенного ---------------------------------------------------------
@@ -685,6 +697,7 @@ async def _archive_ready(user_id: int, ids: list[str]) -> list:
     rows = _archive_rows(user_id, ids)
     if not rows:
         raise HTTPException(404, GONE)
+    protected_policy.require_media(user_id, False, *(r["id"] for r in rows))
     try:
         try:
             await asyncio.to_thread((state.CFG.media_dir / rows[0]["rel_path"]).stat)
@@ -721,7 +734,7 @@ def _entry_names(rows) -> list[str]:
     return names
 
 
-def open_summed(file: Path, chunk: int = CHUNK, sha: bool = False):
+def open_summed(file: Path, chunk: int = CHUNK, sha: bool = False, *, opener=None):
     """Файл открытым, CRC-32, размер и sha256 (`sha`, иначе None) — первым проходом: заголовок записи ZIP
     уходит раньше её данных. Данные вызывающий читает с того же дескриптора (он уже в начале) и сам
     закрывает: второе открытие файла, удалённого между проходами, оборвало бы весь архив, а удалённый
@@ -729,7 +742,7 @@ def open_summed(file: Path, chunk: int = CHUNK, sha: bool = False):
     crc = size = 0
     digest = hashlib.sha256() if sha else None
     with contextlib.ExitStack() as stack:
-        f = stack.enter_context(open(file, "rb"))
+        f = stack.enter_context(opener(file) if opener else open(file, "rb"))
         while block := f.read(chunk):
             crc = zlib.crc32(block, crc)
             if digest is not None:
@@ -809,12 +822,12 @@ class ZipWriter:
         return table + _zip_end(len(self.central), self.offset, len(table))
 
 
-def _zip(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *, strict=False):
-    for _, block in _zip_chunks(entries, zone, strict=strict):
+def _zip(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *, strict=False, opener=None):
+    for _, block in _zip_chunks(entries, zone, strict=strict, opener=opener):
         yield block
 
 
-def _zip_chunks(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *, strict=False):
+def _zip_chunks(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *, strict=False, opener=None):
     """ZIP_STORED на лету; Starlette крутит обычный генератор в пуле потоков. Файла уже нет —
     пропускается; шара оборвала чтение — исключение без пути: ответ рвётся, браузер покажет сбой."""
     out = ZipWriter(zone)
@@ -824,7 +837,7 @@ def _zip_chunks(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *
                 yield None, out.entry(name, created, 0, 0)
                 continue
             try:
-                f, crc, size, _ = open_summed(file)
+                f, crc, size, _ = open_summed(file, opener=opener) if opener else open_summed(file)
             except FileNotFoundError:
                 if strict:
                     raise
@@ -874,7 +887,11 @@ async def get_archive(token: str, request: Request):
                for name, row in zip(_entry_names(rows), rows)]
     zone = user_zone(uid)
     day = datetime.fromtimestamp(clock.NOW(), zone).strftime("%Y-%m-%d")
-    return StreamingResponse(_zip(entries, zone), media_type="application/zip",
+    def live():
+        return lock_policy.stream_live(request.state.digest, uid) and not any(
+            protected_policy.media_is_protected(uid, mid) for mid in held[1])
+
+    return StreamingResponse(checked_chunks(_zip(entries, zone), live), media_type="application/zip",
                              headers={"Content-Disposition": disposition(f"studio-{day}.zip"),
                                       "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
@@ -885,7 +902,7 @@ async def get_media(media_id: str, request: Request, thumb: str = "", download: 
 
 
 async def serve(uid: int, media_id: str, request: Request, *, thumb: str = "", download: str = "",
-                filename: str | None = None, cache: str = "private, max-age=86400"):
+                filename: str | None = None, cache: str = "private, max-age=86400", live=None, attachment=False):
     row = _row(uid, media_id)
     file = _file(row, thumb == "1")
     try:
@@ -896,18 +913,29 @@ async def serve(uid: int, media_id: str, request: Request, *, thumb: str = "", d
         log.warning("media %s: хранилище недоступно", row["id"])
         raise HTTPException(503, {"code": "storage", "message": "хранилище недоступно"}) from None
     mime = "image/webp" if file.name.endswith(".thumb.webp") else row["mime"]
+    if attachment:
+        mime = "application/octet-stream"
+    if live is None:
+        viewer = request.state.user.id
+        sections = lock_policy.media_sections(uid, media_id) if uid == viewer else {"chat"}
+        def live():
+            return lock_policy.stream_live(request.state.digest, viewer, sections)
     headers = {"Accept-Ranges": "bytes", "Cache-Control": cache,
                "X-Content-Type-Options": "nosniff"}
     if download == "1" or filename is not None:
         headers["Content-Disposition"] = disposition(filename or row["download_name"])
+    return ranged_file(file, size, mime, request, headers, live)
+
+
+def ranged_file(file, size, mime, request, headers, live, *, opener=None):
     spec = request.headers.get("range")
     span = None if spec is None else byte_range(spec, size)
     if span is None:
-        return StreamingResponse(_read(file, 0, size), media_type=mime,
+        return StreamingResponse(checked_chunks(_read(file, 0, size, opener), live), media_type=mime,
                                  headers=headers | {"Content-Length": str(size)})
     if span == UNSATISFIABLE:
         return Response(status_code=416, headers=headers | {"Content-Range": f"bytes */{size}"})
     start, end = span
-    return StreamingResponse(_read(file, start, end - start + 1), status_code=206, media_type=mime,
+    return StreamingResponse(checked_chunks(_read(file, start, end - start + 1, opener), live), status_code=206, media_type=mime,
                              headers=headers | {"Content-Range": f"bytes {start}-{end}/{size}",
                                                 "Content-Length": str(end - start + 1)})

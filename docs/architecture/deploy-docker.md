@@ -1,7 +1,6 @@
 # Docker Compose: установка, перенос и восстановление
 
-Основной запуск описан в [Compose](../../deploy/docker/compose.yaml). Из одного образа работают `web` (FastAPI, Unix-сокет), `ingress` (nginx, если Apache на другом хосте)
-и `media-worker` (задания раздела «Медиа» и рендеринг офисных документов). Образ включает Python 3.13, зависимости из `requirements.txt` с закреплёнными
+Основной запуск описан в [Compose](../../deploy/docker/compose.yaml). В основном образе работают `web` (FastAPI, Unix-сокет) и `media-worker` (задания раздела «Медиа» и рендеринг документов). Если Apache находится на другом хосте, `ingress` работает из отдельного образа с nginx и curl, собранного из той же ревизии. Образ включает Python 3.13, зависимости из `requirements.txt` с закреплёнными
 транзитивными пакетами `constraints.txt` (`pip install -r requirements.txt -c constraints.txt`), ffmpeg, Chromium,
 закреплённый yt-dlp, общий `md2pdf.py` с проверкой SHA-256, обёртку Chromium экспорта без сети
 `deploy/chromium-offline.sh` ([sharing-export](sharing-export.md)) и ZIP, EXE, PKG и SH моста из того же HEAD.
@@ -103,7 +102,8 @@ core dumps, ограничениями памяти и процессов. Дл�
 настроить `STUDIO_MEDIA_DOWNLOAD_PROXY`, `STUDIO_MEDIA_TRANSCODE_URL` (с `/v1`) и
 `STUDIO_MEDIA_TRANSCODE_KEY`, `STUDIO_MEDIA_ASR_URL`, `STUDIO_MEDIA_ASR_KEY` и
 `STUDIO_MEDIA_ASR_PIN` (публичный ключ TLS в формате `sha256//…` для HTTPS). Настройки
-службы передаются запущенному заданию через сокет. Общие версии исполняемых файлов
+службы остаются у веб-процесса. Утилита получает локальный адрес и ключ на время задания.
+Посредник подставляет ключ службы после проверки адреса и закреплённого ключа TLS, если он задан. Общие версии исполняемых файлов
 обновляются сборкой образа. Кнопка «Проверить обновления» сравнивает их с выпусками upstream.
 Пресеты редактора хранятся в базе Studio под учёткой владельца в разделе `media` таблицы `presets`.
 Передача готового результата в «Звук» проверяет доступ к обоим разделам и отправляет
@@ -433,8 +433,7 @@ Compose с `up -d --no-build --wait`. До возврата проверьте [
 
 На Docker-хосте нет пользователя `studio`, CLI `sqlite3` нет и в образе: база принадлежит 10001:10001, а SQL
 выполняет Python образа текущего релиза отдельным контейнером без сети, от того же uid. Служба при этом
-остановлена — и таймер копии тоже: `studio-backup.service` требует `studio-docker.service` и поднял бы
-приложение посреди работы. Из каталога установки:
+остановлена вместе с таймерами резервной копии и репетиции. Их службы требуют `studio-docker.service` и могут поднять приложение во время обслуживания. Выполните команды из каталога установки.
 
 ```bash
 cd /opt/services/studio
@@ -455,12 +454,14 @@ for line in sys.stdin:
         s = ""
 '
 }
-sudo systemctl stop studio-backup.timer studio-docker.service
+sudo systemctl stop studio-backup.timer studio-rehearsal.timer studio-docker.service
 sql <<'SQL'
 DELETE FROM section_links WHERE section = 'ocr';
 SELECT count(*) FROM section_links;
 SQL
 sudo systemctl start studio-docker.service studio-backup.timer
+# Если профиль включает ежемесячную репетицию:
+if grep -qx STUDIO_REHEARSAL=1 current/deploy/docker/host.conf; then sudo systemctl start studio-rehearsal.timer; fi
 ```
 
 Автокоммит — каждая инструкция отдельно; несколько связанных — между `BEGIN;` и `COMMIT;`.
@@ -507,6 +508,8 @@ sudo docker run --rm --network none --read-only --tmpfs /tmp:mode=1777,size=2g \
 содержит этап, версии схемы и результат. Ошибки `key` и `schema` означают отказ до запуска приложения.
 Изолированная команда выше оставляет результат в stdout. При запуске с отдельной копией и доступной для записи
 рабочей базой `STUDIO_DB` флаг `--record` сохраняет два поля, дату и итог, для раздела «Состояние и безопасность».
+Ежемесячный таймер запускает тот же образ в отдельном контейнере с `--network none` и копиями только для чтения.
+Приложение на копии не поднимает очереди и периодические задания. После проверки отдельная команда сохраняет в рабочую базу дату и итог.
 Проверяемая копия остаётся неизменной.
 
 ### Восстановление базы из ночной копии
@@ -517,7 +520,7 @@ sudo docker run --rm --network none --read-only --tmpfs /tmp:mode=1777,size=2g \
    /media/backup/studio-YYYYMMDD.db` (путь внутри контейнера; без пути — новейшая). До остановки службы
    убедиться, что в JSON `ok=true` и `skipped=false`. После миграции проверяются внешние ключи SQLite. Число нарушений указывается в `foreign_key_violations`. При `skipped=true` взять образ Studio с поддержкой
    версии схемы копии и повторить проверку. Ночной юнит при таком пропуске завершается с кодом 0.
-2. `sudo systemctl stop studio-backup.timer studio-docker.service`.
+2. `sudo systemctl stop studio-backup.timer studio-rehearsal.timer studio-docker.service`.
 3. Сохранить рабочую базу вместе с журналом: `sudo mkdir -m 0700 /var/lib/studio/before-restore-$(date +%Y%m%d)`
    и перенести туда `studio.db`, `studio.db-wal`, `studio.db-shm` (какие есть). На месте `-wal`/`-shm`
    не должно остаться: чужой журнал SQLite применил бы к копии.
@@ -538,14 +541,14 @@ sudo docker run --rm --network none --read-only --tmpfs /tmp:mode=1777,size=2g \
    `--list` после пути добавляет относительные пути в локальный вывод. Отложить лишние файлы в отдельный
    каталог `before-restore-…`, сохранив подкаталоги. При отказе от восстановления вернуть их на прежние
    места вместе с базой из шага 3.
-6. `sudo systemctl start studio-docker.service studio-backup.timer`, проверить `/health` и вход. Файлов,
+6. `sudo systemctl start studio-docker.service studio-backup.timer`, при включённой репетиции также `sudo systemctl start studio-rehearsal.timer`. Проверить `/health` и вход. Файлов,
    удалённых после даты копии, на шаре уже нет — их строки `media` отвечают 404. Токены подключений
    расшифровываются только тем `STUDIO_DATA_KEY`, что был при копии (запасной — vault).
 7. Сохранённые папки `before-restore-…` — базы и файлов шары — удалить, когда восстановление подтверждено.
 
 Для возвращения **на прежний хост** нельзя просто запустить оставленную старую базу:
 после переключения в Docker могли появиться новые записи. Отключить автозапуск
-`studio-docker-start.service` и `studio-backup.timer` через `systemctl disable --now`,
+`studio-docker-start.service`, `studio-backup.timer` и `studio-rehearsal.timer` через `systemctl disable --now`,
 затем остановить `studio-docker.service`,
 снять согласованную копию актуальной базы и перенести её через SSH на прежний локальный диск, сохранив
 оба исходных файла и назначив владельца прежней службы. Проверить её текущим ключом, затем запустить

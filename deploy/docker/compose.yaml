@@ -120,6 +120,11 @@ services:
       start_period: 15s
   ingress:
     <<: *common
+    image: ${STUDIO_IMAGE:-arcane.local/studio:local}-ingress
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+      target: ingress
     entrypoint: [nginx, -c, /etc/nginx/studio.conf, -g, "daemon off;"]
     depends_on:
       web:
@@ -142,7 +147,7 @@ services:
         bind:
           create_host_path: false
     healthcheck:
-      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health',timeout=3).read()"]
+      test: [CMD, curl, --silent, --fail, --max-time, "3", "http://127.0.0.1:8081/health"]
       interval: 15s
       timeout: 5s
       retries: 4

@@ -11,6 +11,7 @@ const error = document.getElementById('file-error');
 const download = document.getElementById('file-download');
 const status = document.getElementById('file-status');
 let token = '';
+let generation = 0;
 const password = document.createElement('input');
 password.type = 'password';
 password.className = 'input';
@@ -33,11 +34,8 @@ async function request(path) {
   if (!response.ok) {
     let detail;
     try { detail = (await response.json()).detail; } catch { /* общая ошибка ниже */ }
-    if (detail?.code === 'password') {
-      password.hidden = retry.hidden = false;
-      password.focus();
-    }
-    throw new Error(serverMessage(detail?.message) || tr("Ошибка сервера ({0})", response.status));
+    throw Object.assign(new Error(serverMessage(detail?.message) || tr("Ошибка сервера ({0})", response.status)),
+      { code: detail?.code });
   }
   return response.status === 204 ? null : response.json();
 }
@@ -62,11 +60,13 @@ function fail(text) {
 }
 
 async function check() {
+  const mine = ++generation;
   if (token !== location.hash.slice(1)) {
     password.value = '';
     password.hidden = retry.hidden = true;
   }
-  items.replaceChildren();
+  info.hidden = download.hidden = true;
+  document.title = tr("Студия");
   items.hidden = true;
   token = location.hash.slice(1);
   error.textContent = '';
@@ -75,10 +75,11 @@ async function check() {
     return;
   }
   try {
-    const current = token;
+    retry.disabled = true;
     const found = await request('/f/check');
-    if (current !== token) return;
+    if (mine !== generation) return;
     password.hidden = retry.hidden = true;
+    items.replaceChildren();
     for (const file of found.items || []) items.append(new Option(file.name, file.id));
     items.hidden = !found.items?.length || (found.items.length === 1 && found.items[0].name === found.name);
     name.textContent = found.name;
@@ -90,15 +91,22 @@ async function check() {
     info.hidden = false;
     download.hidden = found.items?.length === 0;
   } catch (err) {
+    if (mine !== generation) return;
     fail(err.message);
-  }
+    if (err.code === 'password') {
+      password.hidden = retry.hidden = false;
+      password.focus();
+    }
+  } finally { if (mine === generation) retry.disabled = false; }
 }
 
 download.addEventListener('click', async () => {
+  const mine = generation;
   download.disabled = true;
   status.textContent = '';
   try {
     await request('/f/open');
+    if (mine !== generation) return;
     const link = document.createElement('a');
     link.href = '/f/file';
     link.download = items.selectedOptions[0]?.textContent.split('/').pop() || name.textContent;
@@ -108,7 +116,7 @@ download.addEventListener('click', async () => {
     link.remove();
     status.textContent = tr("Скачивание началось");
   } catch (err) {
-    fail(err.message);
+    if (mine === generation) fail(err.message);
   } finally {
     download.disabled = false;
   }

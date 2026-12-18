@@ -192,17 +192,12 @@ def _standalone_git(root):
         raise Refused("conflict", "Папка использует внешний каталог Git. Выберите основной репозиторий или отдельный клон.")
 
 
-def _verify_links(root):
-    folders = [root]
-    while folders:
-        with os.scandir(folders.pop()) as children:
-            for child in children:
-                path = Path(child.path)
-                if child.is_symlink() or _reparse(child.stat(follow_symlinks=False)):
-                    if not _safe_link(root, path, os.readlink(path)):
-                        raise Refused("outside")
-                elif child.is_dir(follow_symlinks=False):
-                    folders.append(path)
+def _verify_links(root, entries):
+    for relative, entry in entries.items():
+        if entry[0] == "link":
+            path = root.joinpath(*files._parts(relative))
+            if not path.is_symlink() or os.readlink(path) != entry[1] or not _safe_link(root, path, entry[1]):
+                raise Refused("outside")
 
 
 def _safe_link(root, path, link):
@@ -474,7 +469,10 @@ class Transfer:
         staged = {}
         for path, entry in updates.items():
             parts = files._parts(path)
-            if not parts:
+            if not parts or before.get(path) == SKIPPED or any(
+                    "/".join(parts[:end]) in exclude or before.get("/".join(parts[:end])) == SKIPPED
+                    or any(_match_pattern("/".join(parts[:end]), pat) for pat in patterns)
+                    for end in range(1, len(parts) + 1)):
                 raise Refused("invalid")
             if entry[0] == "file":
                 candidate = self.incoming / hashlib.sha256(path.encode()).hexdigest()
@@ -489,10 +487,7 @@ class Transfer:
                         mode = old.lstat().st_mode & 0o777
                     candidate.chmod(mode)
                 staged[path] = candidate
-            elif entry[0] == "link":
-                if not _safe_link(dest, dest.joinpath(*parts), entry[1]):
-                    raise Refused("outside", "ссылка ведёт за пределы проекта")
-            elif entry != DIRECTORY:
+            elif entry[0] != "link" and entry != DIRECTORY:
                 raise Refused("invalid")
         for path in remove:
             if not files._parts(path) or path not in before or before[path] == SKIPPED:
@@ -510,7 +505,7 @@ class Transfer:
             for path in sorted(remove, key=lambda p: p.count("/"), reverse=True):
                 self._same_root(dest, root_info)
                 self._save(dest, backup, before, path, undo)
-            for path, entry in sorted(updates.items(), key=lambda item: item[0].count("/")):
+            for path, entry in sorted(updates.items(), key=lambda item: (item[1] != DIRECTORY, item[0].count("/"))):
                 self._same_root(dest, root_info)
                 full = dest.joinpath(*files._parts(path))
                 parent = full.parent
@@ -531,7 +526,8 @@ class Transfer:
                 else:
                     os.link(staged[path], full)  # Создаёт имя атомарно и отказывает при существующем пути.
                 undo.append((full, None, full.lstat()))
-            _verify_links(dest)
+            final = {path: entry for path, entry in before.items() if path not in remove}
+            _verify_links(dest, final | updates)
         except BaseException:
             recovery = {}
             for full, saved, created in reversed(undo):
@@ -574,8 +570,10 @@ class Transfer:
             raise Refused("outside")
         info = _stat(full)
         previous = before[path]
-        if info is not None and os.name != "nt" and previous[0] == "link":
+        if info is not None and previous[0] == "link":
             unchanged = stat.S_ISLNK(info.st_mode) and os.readlink(full) == previous[1]
+            if os.name == "nt":
+                unchanged = unchanged and bool(info.st_file_attributes & stat.FILE_ATTRIBUTE_DIRECTORY) == bool(previous[3])
         else:
             unchanged = info is not None and _entry(dest, full, info) == previous
         if not unchanged:

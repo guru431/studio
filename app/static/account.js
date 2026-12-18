@@ -226,6 +226,10 @@
       // через fetch: у страницы Referrer-Policy no-referrer, и обычная форма ушла бы с Origin: null — 403 «чужой сайт»
       logout.addEventListener('submit', async (event) => {
         event.preventDefault();
+        try {
+          const names = (await caches.keys()).filter(name => name === 'studio-received' || name.startsWith('studio-received-'));
+          await Promise.all(names.map(name => caches.delete(name)));
+        } catch { /* Хранилище браузера недоступно. */ }
         try { await fetch('/logout', { method: 'POST', credentials: 'same-origin' }); } catch { /* сеть — всё равно ко входу */ }
         location.assign('/login');
       });

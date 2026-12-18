@@ -12,13 +12,17 @@ from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+import auth
 import clock
+import db
 import knowledge
+import operations
 import media
 import security
 import state
 
 router = APIRouter(prefix="/api/knowledge")
+SEARCH_SLOTS = asyncio.Semaphore(2)
 PASSWORD = re.compile(r"(?i)\b(пароль|password)([ \t]*[:=][ \t]*)([^\t\n\r]+)")
 MARK = re.compile(r"(?i)\b(срок\w*|дедлайн|выполнить до|до|deadline|due)\b")
 MEETING = re.compile(r"(?i)встреч|совещани|протокол|заседани|meeting")
@@ -63,8 +67,8 @@ def document(uid, doc_id):
     return row
 
 
-def contents(doc_id):
-    return "".join(text[knowledge.OVERLAP if n > 1 else 0:] for n, text in state.DB.execute(
+def contents(doc_id, conn=None):
+    return "".join(text[knowledge.OVERLAP if n > 1 else 0:] for n, text in (conn or state.DB).execute(
         "SELECT n,text FROM kb_chunks WHERE doc_id=? ORDER BY n", (doc_id,)))
 
 
@@ -110,7 +114,7 @@ class Lookup(BaseModel):
     stable_order: bool = False
     start: date | None = None
     end: date | None = None
-    offset: int = Field(0, ge=0)
+    offset: int = Field(0, ge=0, le=10_000)
 
 
 def dated(line):
@@ -190,16 +194,36 @@ async def lookup(body: Lookup, request: Request):
     if body.mode in {"person", "connections"} and not body.query.strip():
         raise HTTPException(422, {"code": "name", "message": "укажите фамилию"})
     today = datetime.fromtimestamp(clock.NOW(), media.user_zone(uid)).date().isoformat()
-    done = set(map(tuple, state.DB.execute("SELECT doc_id,item FROM kb_completed WHERE user_id=?", (uid,))))
+    bases = knowledge.bases(uid)
+    reader = db.reader(state.DB)
+    def search():
+        with reader() as conn:
+            return _lookup(conn, uid, bases, body, today)
+    if SEARCH_SLOTS.locked():
+        raise HTTPException(429, {"code": "busy", "message": "Дождитесь завершения поиска по базе знаний"})
+    async with SEARCH_SLOTS:
+        from async_file import file_io
+        result = await file_io(search)
+    auth.recheck(request)
+    ids = [base["id"] for base in bases]
+    if ids != knowledge.visible_ids(uid, ids):
+        raise HTTPException(409, {"code": "changed", "message": "Доступ к базе знаний изменился"})
+    return result
+
+
+def _lookup(conn, uid, bases, body, today):
+    done = set(map(tuple, conn.execute("SELECT doc_id,item FROM kb_completed WHERE user_id=?", (uid,)))) if body.mode == "deadlines" else set()
     total = 0
 
     def matches():
         nonlocal total
-        for base in knowledge.bases(uid):
+        for base in bases:
             for doc in base["documents"]:
-                if doc["state"] == "error" and not knowledge.complete_text(doc["id"]):
+                if doc["state"] == "error" and not knowledge.complete_text(doc["id"], conn):
                     continue
-                for item in records(doc, contents(doc["id"]), body):
+                for item in records(doc, contents(doc["id"], conn), body):
+                    if total >= 100_000:
+                        raise HTTPException(413, {"code": "too_large", "message": "Слишком много совпадений, уточните запрос"})
                     if body.mode == "deadlines":
                         item.update(done=(doc["id"], item["key"]) in done, overdue=item["date"] < today)
                     total += 1
@@ -219,9 +243,10 @@ class Mark(BaseModel):
 @router.put("/documents/{doc_id}/deadline")
 async def mark(doc_id: str, body: Mark, request: Request):
     uid = request.state.user.id
+    operations.check(uid)
     doc = document(uid, doc_id)
     if not any(row["key"] == body.key for row in records(doc, contents(doc_id), Lookup(mode="deadlines"))):
         raise HTTPException(404, knowledge.DOC_GONE)
-    state.DB.execute("INSERT OR IGNORE INTO kb_completed VALUES (?,?,?)" if body.done else
+    state.DB.execute("INSERT OR IGNORE INTO kb_completed(user_id,doc_id,item) VALUES (?,?,?)" if body.done else
                      "DELETE FROM kb_completed WHERE user_id=? AND doc_id=? AND item=?", (uid, doc_id, body.key))
     return {"done": body.done}

@@ -668,6 +668,7 @@ class AcpRunner(Runner):
             target = await asyncio.to_thread(self.aliases.target, t.project, t.chat)
             if t.stopped or t.closing:
                 return
+            resuming = target is not None
             if target is None:
                 data = await self._new(rpc, t.project, directories)
                 target = data["sessionId"]
@@ -678,7 +679,7 @@ class AcpRunner(Runner):
                 data = await self._resume_turn(rpc, t.project, target, directories)
                 if directories is None:
                     directories = data.get('_studio_directories')
-            t.policy.owner_only = False
+            t.policy.owner_only = self.ENGINE == "antigravity" and resuming and directories is None and not t.policy.shared
             t.policy.check(t.access, directories)
             client.session = target
             replay = self._updates(rpc, target)
@@ -976,6 +977,8 @@ class AcpRunner(Runner):
                             content[key] = (int(value) if schema.get("type") == "integer" else
                                 float(value) if schema.get("type") == "number" else
                                 value.lower() == "true" if schema.get("type") == "boolean" else value)
+                            if isinstance(content[key], float) and not math.isfinite(content[key]):
+                                raise ValueError
                         except ValueError:
                             raise Refused("invalid") from None
                 result = {"action": "accept", "content": content}

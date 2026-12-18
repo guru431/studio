@@ -32,12 +32,13 @@ export function hold() {
   const message = tr("Загрузка не завершена. Остановить и уйти?") + '\n' +
     tr("Подтверждено: {0} из {1}", report.saved.length, files.length);
   if (window.confirm(message)) return false;
-  history.replaceState(state, '', hash);
+  if (history.state?.entry) history.pushState(state, '', hash);
+  else history.replaceState(state, '', hash);
   return true;
 }
 
 function interrupted(report) {
-  openDialog(document.body, { title: tr("Загрузка прервана"), cancelText: tr("Закрыть"),
+  openDialog(document.body, { id: 'my-files-interrupted', lockSection: '*', title: tr("Загрузка прервана"), cancelText: tr("Закрыть"),
     body: [[tr("Сохранено"), report.saved], [tr("Проверьте в папке"), report.pending],
       [tr("Не отправлено"), report.unsent], [tr("Ошибки"), report.failed]]
       .filter(([, items]) => items.length).map(([title, items]) =>

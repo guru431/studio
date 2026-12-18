@@ -4,6 +4,7 @@ import re
 import secrets
 
 import httpx
+from cryptography.fernet import InvalidToken
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -54,8 +55,13 @@ def settings():
     row = state.DB.execute("SELECT enabled, settings, token_enc FROM studio_cli").fetchone()
     if row is None:
         return {**Config().model_dump(), "token_set": False}
-    return {**json.loads(row["settings"]), "enabled": bool(row["enabled"]),
-            "token_set": bool(row["token_enc"])}
+    diagnostics = {"token_set": bool(row["token_enc"])}
+    if diagnostics["token_set"]:
+        try:
+            security.decrypt(row["token_enc"])
+        except InvalidToken:
+            diagnostics.update(token_set=False, reenter=True)
+    return {**json.loads(row["settings"]), "enabled": bool(row["enabled"]), **diagnostics}
 
 
 def _bad(message):
@@ -126,6 +132,8 @@ def configure(uid, aid, op, args):
     require(uid)
     data = settings()
     data.pop("token_set")
+    if data.pop("reenter", False):
+        raise HTTPException(409, {"code": "studio_cli", "message": "Введите ключ Studio CLI заново"})
     config = Config(**data)
     if not gateway(config.api_url):
         raise HTTPException(409, {"code": "studio_cli", "message": "Шлюз Studio CLI недоступен по правилам сервера"})
@@ -137,10 +145,16 @@ def configure(uid, aid, op, args):
         turn = args["studio_turn"] = secrets.token_hex(16)
         now = clock.NOW()
         state.DB.execute("DELETE FROM studio_cli_turns WHERE created<?", (now - 86400,))
-        state.DB.execute("INSERT INTO studio_cli_turns VALUES(?,?,?,?,?,?)",
+        state.DB.execute("INSERT INTO studio_cli_turns(agent_id,turn,user_id,project,chat,created) VALUES(?,?,?,?,?,?)",
                          (aid, turn, uid, args["project"], args["chat"], now))
 
 
-def finish(aid, turn):
+def finish(aid, turn, *, completed=False):
     if isinstance(turn, str) and len(turn) == 32:
+        if completed:
+            now = clock.NOW()
+            state.DB.execute("INSERT INTO code_chats(user_id,agent_id,project,session_id,state,created,updated,engine)"
+                             " SELECT a.user_id,t.agent_id,t.project,t.chat,'open',?,?,'studio' FROM studio_cli_turns t"
+                             " JOIN agents a ON a.id=t.agent_id WHERE t.agent_id=? AND t.turn=?"
+                             " ON CONFLICT(agent_id,session_id) DO NOTHING", (now, now, aid, turn))
         state.DB.execute("DELETE FROM studio_cli_turns WHERE agent_id=? AND turn=?", (aid, turn))

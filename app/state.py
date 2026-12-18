@@ -50,6 +50,8 @@ def pinned_http(pem: str) -> httpx.AsyncClient:
     """Клиент, доверяющий ровно этому сертификату (`upstream.pinned_context`); тот же PEM — тот же клиент."""
     import upstream                      # upstream импортирует state
     key = hashlib.sha256(pem.encode()).hexdigest()
+    if key not in PINNED and len(PINNED) >= PINNED_MAX and len(RETIRED) >= 2 * PINNED_MAX:
+        raise upstream.UpstreamRefused("слишком много одновременных смен сертификата")
     client = PINNED.pop(key, None) or _http(upstream.pinned_context(pem))
     PINNED[key] = client                 # в конец: давний — первым
     while len(PINNED) > PINNED_MAX:

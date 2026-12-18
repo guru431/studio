@@ -53,7 +53,7 @@ def _cleaner_oidc(origin: str) -> CleanerOidc | None:
 
 @dataclass(frozen=True)
 class Config:
-    data_key: str
+    data_key: str = field(repr=False)
     db_path: Path
     media_dir: Path
     origin: str

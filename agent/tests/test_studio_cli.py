@@ -49,10 +49,11 @@ async def test_two_profiles_and_model_settings_are_independent(agent, home, monk
     await runner._turns[CHAT].task
     assert len(factory.options) == 1
     options = factory.options[0]
-    assert options.cli_path == exe and options.setting_sources == ["user"] and options.strict_mcp_config
+    assert options.cli_path == exe and options.setting_sources == [] and options.strict_mcp_config
     assert options.env["CLAUDE_CONFIG_DIR"] == str(folder / ".claude")
     assert options.env["ANTHROPIC_BASE_URL"].startswith("http://127.0.0.1:")
-    assert json.loads((folder / ".claude/settings.json").read_text()) == frame["studio_settings"]
+    assert json.loads(options.settings) == frame["studio_settings"]
+    assert not (folder / ".claude/settings.json").exists()
     assert not personal.exists() and not agent.runner.choices.path.exists()
     assert os.environ["ANTHROPIC_API_KEY"] == "local-test-value"
     assert agent.hello()["claude_installed"] is False
@@ -79,7 +80,7 @@ async def test_install_requires_explicit_choice_then_rechecks_periodically(home,
         if frame["t"] == "studio_check":
             install.checked({"id": frame["id"], "info": next(replies)})
 
-    def build(stage, _arch):
+    def build(stage, _arch, _stop):
         for path in studio_install.binaries(stage):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
@@ -216,3 +217,11 @@ async def test_real_private_cli_against_local_stub(agent, root, home, monkeypatc
     assert any("PRIVATE_OK" in item.get("text", "") for item in frames)
     assert not (home / "personal").exists()
     assert list((home / "studio-cli/.claude/projects").rglob(CHAT + ".jsonl"))
+def test_response_overflow_immediately_cancels_the_matching_request():
+    frames = []
+    relay = studio_cli.Relay(frames.append)
+    queue = relay.pending["example"] = asyncio.Queue(1)
+    queue.put_nowait({"status": 200})
+    relay.receive({"id": "example", "data": "sample"})
+    assert frames == [{"t": "studio_api", "id": "example", "cancel": True}]
+    assert queue.get_nowait() is None and not relay.pending

@@ -817,6 +817,16 @@ def require_media_share(row):
         raise mcp.refused("Защищённый источник MCP", "protected")
 
 
+def require_repeat_target(uid, table, record_id, target, *media_ids):
+    """Повтор защищённого источника допустим, только если результат сохранит защиту."""
+    if not protected_policy.record(table, uid, record_id) and not any(
+            protected_policy.media_is_protected(uid, mid) for mid in media_ids if mid):
+        return
+    if not target or not mcp.row(uid, target["server_id"])["protected"]:
+        raise mcp.refused("Защищённый источник MCP", "protected")
+    target["protected"] = True
+
+
 def ticket(session: mcp.Session, section: str, kind: str, *payload) -> str:
     return security.encrypt(json.dumps([session.uid, session.sid, security.digest(session.stamp.decode()),
                                        section, kind, clock.NOW(), *payload], ensure_ascii=False)).decode()
@@ -839,8 +849,16 @@ def redeem(request, section, encoded, kind):
     return mcp.Session(item, uid=uid), payload
 
 
-async def call(session, name, args, *, timeout=mcp.TIMEOUT):
-    result = await session.rpc("tools/call", {"name": name, "arguments": args}, max_bytes=RESULT_MAX, timeout=timeout)
+async def call(session, name, args, *, timeout=mcp.TIMEOUT, section_tool=False, allow=None):
+    def check_section_tool():
+        if allow is not None and not allow():
+            raise mcp.refused("Подключение или права MCP изменились")
+        if section_tool and not access.tool_allowed(session.uid, session.sid, name):
+            raise mcp.refused("Нет доступа к инструменту MCP")
+        if section_tool and mcp.row(session.uid, session.sid)["protected"] and mcp.has_url(args):
+            raise mcp.refused(mcp.URL_REFUSED, "protected")
+    result = await session.rpc("tools/call", {"name": name, "arguments": args}, max_bytes=RESULT_MAX, timeout=timeout,
+                               on_call=check_section_tool if section_tool or allow is not None else None)
     if result.get("isError"):
         data = result.get("structuredContent")
         error = data.get("error") if isinstance(data, dict) else None
@@ -1152,7 +1170,7 @@ def artifact_transfer(tools):
     return next((tool for tool in tools if isinstance(tool, dict) and tool.get("name") == ARTIFACT_PREPARE_UPLOAD), None)
 
 
-async def upload_artifact(session, data, mime, name=None, *, transfer=None, allow_transfer=None):
+async def upload_artifact(session, data, mime, name=None, *, transfer=None, allow_transfer=None, allow_upload=None):
     """Файл на сервер MCP (`artifact_upload`) → `{id, path}`; `path` — путь файла на сервере, если сервер его
     сообщил (иначе пусто), `name` — имя файла для сервера (файлы чата)."""
     args = {"data_base64": base64.b64encode(data).decode(), "mime_type": mime}
@@ -1161,7 +1179,7 @@ async def upload_artifact(session, data, mime, name=None, *, transfer=None, allo
     # Keep the normal response budget and allow for sending the encoded body at 512 KiB/s.
     timeout = mcp.TIMEOUT + math.ceil(len(args["data_base64"]) / (512 << 10))
     try:
-        reply = await call(session, "artifact_upload", args, timeout=timeout)
+        reply = await call(session, "artifact_upload", args, timeout=timeout, allow=allow_upload)
     except HTTPException as exc:
         if exc.status_code != 413:
             raise
@@ -1170,7 +1188,7 @@ async def upload_artifact(session, data, mime, name=None, *, transfer=None, allo
     else:
         return uploaded_artifact(reply)
     name = name if accepts_name([transfer], ARTIFACT_PREPARE_UPLOAD) else None
-    return await upload_artifact_chunks(session, data, mime, name)
+    return await upload_artifact_chunks(session, data, mime, name, allow_transfer)
 
 
 def uploaded_artifact(reply):
@@ -1191,20 +1209,22 @@ def accepts_name(tools, tool_name="artifact_upload") -> bool:
     return isinstance(schema, dict) and isinstance(schema.get("properties"), dict) and "name" in schema["properties"]
 
 
-async def upload_artifact_chunks(session, data, mime, name):
+async def upload_artifact_chunks(session, data, mime, name, allow_transfer=None):
     from mcp_contracts import _failed, call as http_call
 
     total = len(data)
     args = {"size": total, "mime_type": mime, "storage": "local"}
     if name:
         args["name"] = name
-    plan = await call(session, ARTIFACT_PREPARE_UPLOAD, args)
+    plan = await call(session, ARTIFACT_PREPARE_UPLOAD, args, allow=allow_transfer)
     aid = uploaded_artifact(plan)["id"]
     offered = plan["structuredContent"].get("chunk_size")
     if type(offered) is not int or offered < (64 << 10):
         raise mcp.refused("MCP вернул неверные параметры загрузки")
     chunk = min(offered, ARTIFACT_UPLOAD_CHUNK)
     for start in range(0, total, chunk):
+        if allow_transfer is not None and not allow_transfer():
+            raise mcp.refused("Подключение или права MCP изменились")
         end = min(start + chunk, total)
         code, part = await http_call(session, "PATCH", f"/artifacts/{aid}/content", content=data[start:end],
                                      headers={"Content-Range": f"bytes {start}-{end - 1}/{total}"},
@@ -1214,6 +1234,8 @@ async def upload_artifact_chunks(session, data, mime, name):
         if not isinstance(part, dict) or part.get("id") != aid or part.get("received") != end:
             raise mcp.refused("MCP не подтвердил загрузку файла")
     checksum = json.dumps({"sha256": hashlib.sha256(data).hexdigest()}).encode("ascii")
+    if allow_transfer is not None and not allow_transfer():
+        raise mcp.refused("Подключение или права MCP изменились")
     code, done = await http_call(session, "POST", f"/artifacts/{aid}/complete", content=checksum,
                                  content_type="application/json")
     if code != 200:
@@ -1398,6 +1420,8 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
         raise mcp.refused("Неверные параметры инструмента MCP", "invalid", 422) from None
     if body.tool not in names or len(arguments) > PARAMS_MAX or not access.tool_allowed(uid, sid, body.tool):
         raise mcp.refused("Инструмент недоступен в этом разделе MCP", "invalid", 422)
+    if item["protected"] and mcp.has_url(body.arguments):
+        raise mcp.refused(mcp.URL_REFUSED, "protected")
     session = mcp.Session(item, uid=uid)
     gallery_source = gallery_mask = None
     new_gallery_files = []
@@ -1469,6 +1493,8 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
         check_bounds(tool, args)
         if not access.tool_allowed(uid, sid, body.tool):   # правило могли сменить, пока шла загрузка файла
             raise mcp.refused("Инструмент недоступен в этом разделе MCP", "invalid", 422)
+        if mcp.row(uid, sid)["protected"] and mcp.has_url(body.arguments):
+            raise mcp.refused(mcp.URL_REFUSED, "protected")
         if body.record:
             operations.check(uid)
         if len(parts) > 1:
@@ -1478,7 +1504,7 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
                                        speech_batch=batch)
         if body.origin is not None:
             _check_read_source(uid, body.origin, session.url)
-        result = await call(session, body.tool, args)
+        result = await call(session, body.tool, args, section_tool=True)
         data = result.get("structuredContent")
         jid = data.get("id") if isinstance(data, dict) else None
         if body.record:
@@ -1777,7 +1803,7 @@ async def start_speech_part(session, row, item):
             if not access.tool_allowed(session.uid, session.sid, row["tool"]):
                 raise mcp.refused("Подключение или права MCP изменились")
             operations.check(session.uid)
-            result = await call(session, row["tool"], args)
+            result = await call(session, row["tool"], args, section_tool=True)
             operations.check(session.uid)
             data = result.get("structuredContent")
             remote = data.get("id") if isinstance(data, dict) else None
@@ -2132,6 +2158,7 @@ async def relay(session, aid, mime, request, *, name=""):
                 or (length and (not re.fullmatch(r"[0-9]{1,10}", length) or int(length) > DOWNLOAD_MAX))):
             raise mcp.refused("Файл MCP недоступен или превышает предел загрузки")
         outgoing["X-Content-Type-Options"] = "nosniff"
+        outgoing["Content-Security-Policy"] = "sandbox; default-src 'none'"
         if mime not in INLINE_MIME:
             outgoing["Content-Disposition"] = (media.disposition(name) if name
                                                else f'attachment; filename="result{media.EXT.get(mime, ".bin")}"')

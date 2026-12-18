@@ -332,10 +332,12 @@ async def free_card(conn) -> None:
     """Release моделей картинок и gemma-abl перед речью srvllm; итог не важен (занятую дождётся шлюз)."""
     if conn.kind != "srvllm" or not await images.free_models(conn):
         return
-    try:
-        await images.release_description(conn)
-    except (httpx.HTTPError, upstream.UpstreamRefused):
-        return
+    for model, option in model_options.for_section(conn, "photo").items():
+        if option.get("format") == "description":
+            try:
+                await images.release_description(conn, model)
+            except (httpx.HTTPError, upstream.UpstreamRefused):
+                continue
 
 
 def turns(segments: list[Segment]) -> tuple[list[Segment], list[dict]]:

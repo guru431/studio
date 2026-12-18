@@ -18,12 +18,12 @@ UPLOADS = [{'name': 'shot.png', 'mimeType': 'image/png', 'buffer': PNG_REAL},
 
 def assert_message_action_icons(message, count):
     row = message.locator('.msg-user-actions')
-    pw.expect(row.locator('button > svg')).to_have_count(count)
+    pw.expect(row.locator('button:visible > svg')).to_have_count(count)
     pw.expect(row.get_by_role('button', name='Копировать', exact=True)).to_be_visible()
     pw.expect(row.get_by_role('button', name='Изменить', exact=True)).to_be_visible()
     pw.expect(row.get_by_role('button', name='Продолжить иначе', exact=True)).to_be_visible()
     assert row.evaluate("""row => {
-      const last = row.lastElementChild.getBoundingClientRect();
+      const last = [...row.children].filter(button => button.getClientRects().length).at(-1).getBoundingClientRect();
       return Math.abs(last.right - row.getBoundingClientRect().right) <= 1;
     }""")
 

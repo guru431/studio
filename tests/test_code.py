@@ -971,7 +971,8 @@ def test_new_studio_chat_has_empty_history_and_idle_live(studio):
     for path in ((), ("live",)):
         r = studio.c.get(url(aid, "projects", BETA, "chats", chat, *path))
         assert (r.status_code, detail(r)["code"]) == (404, "not_found"), path
-    assert [q["op"] for q in m.requests][-4:] == ["history", "watch", "history", "watch"]
+    assert [(q["op"], q["project"]) for q in m.requests if q["op"] in ("history", "watch")] == [
+        ("history", ALPHA), ("watch", ALPHA)]
 
 
 def test_new_studio_chat_refusal_is_not_a_warning(studio, caplog):

@@ -745,7 +745,7 @@ function studioCliBlock() {
   function paint(data) {
     enabled.checked = data.enabled;
     key.value = '';
-    key.placeholder = data.token_set ? tr('Ключ сохранён') : '';
+    key.placeholder = data.reenter ? tr('Введите ключ Studio CLI заново') : data.token_set ? tr('Ключ сохранён') : '';
     for (const [k, node] of Object.entries(inputs)) {
       if (node.type === 'checkbox') node.checked = data[k];
       else node.value = data[k];
@@ -1152,7 +1152,8 @@ function groupsBlock(host, reloadUsers) {
     }
     return el('li', { 'data-group-id': String(group.id) },
       el('span', { class: 'group-main' }, el('b', { class: 'group-name' }, group.name),
-        group.fixed ? el('span', { class: 'muted small' }, tr("Разрешает доступ к Studio CLI")) : null,
+        group.fixed ? el('span', { class: 'muted small' }, group.system_key === 'yandex_disk'
+          ? tr("Разрешает доступ к Яндекс Диску") : tr("Разрешает доступ к Studio CLI")) : null,
         el('span', { class: 'muted small group-count' }, tr("Участников: {0}", group.members.length))),
       el('div', { class: 'acts' }, ...actions));
   }

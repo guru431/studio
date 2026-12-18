@@ -556,3 +556,15 @@ def test_real_pdf_export_is_readable_and_removes_temporary_work(studio, tmp_path
                 page.close()
     finally:
         document.close()
+def test_converter_preserves_quoted_prose_and_resolves_only_document_images(tmp_path):
+    import runpy
+    convert = runpy.run_path(str(Path(__file__).resolve().parents[1] / "deploy/md2pdf.py"))["_print_links"]
+    folder = tmp_path / "document"
+    folder.mkdir()
+    image = folder / "sample.png"
+    image.write_bytes(b"fixture")
+    (tmp_path / "outside.png").write_bytes(b"other fixture")
+    prose = '<p>Example: src="sample.png"</p>\n'
+    rendered = convert(prose + '<img alt="sample" src="sample.png"><img alt="other" src="../outside.png">', folder)
+    assert rendered.startswith(prose)
+    assert image.as_uri() in rendered and "outside.png" not in rendered

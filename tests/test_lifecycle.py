@@ -1,5 +1,6 @@
 """Workers finish before the application closes the database and HTTP clients."""
 import asyncio
+import ast
 import re
 import subprocess
 import sys
@@ -48,6 +49,21 @@ def test_task_owners_have_a_lifetime():
     pattern = re.compile(r"\bcreate_task\(|^(VIEWS|LINKS|WORKER|INDEXER|LINK_SNAPSHOTS|DOWNLOADS)\b", re.M)
     owners = {p.stem for p in APP.glob("*.py") if pattern.search(p.read_text(encoding="utf-8"))}
     assert not owners - registered
+
+
+def test_module_caches_have_a_reset_or_a_resource_owner():
+    explicit = {f"{module}.{name}" for module, names in lifecycle.CACHE_NAMES.items() for name in names.split()}
+    # Эти коллекции владеют задачами, таймерами или открытыми соединениями. Их закрывают владельцы.
+    explicit.update("bridge.LINKS bridge.WATCHERS bridge.INITIATORS bridge.TURN_REQUESTS bridge.CARDS bridge.TASKS "
+                    "bridge.FORGET_HOOKS knowledge.WORKER my_files.LINK_SNAPSHOTS owui_link.LINKS push.ON_SCREEN "
+                    "push.TASKS state.PINNED state.RETIRED totp.TASKS".split())
+    empty = {"{}", "[]", "dict()", "set()", "list()", "deque()", "OrderedDict()", "WeakValueDictionary()"}
+    for path in APP.glob("*.py"):
+        for node in ast.parse(path.read_bytes()).body:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value and ast.unparse(node.value) in empty:
+                target = node.target if isinstance(node, ast.AnnAssign) else node.targets[0]
+                if isinstance(target, ast.Name):
+                    assert f"{path.stem}.{target.id}" in explicit
 
 
 def test_shutdown_awaits_index_worker(env, monkeypatch):

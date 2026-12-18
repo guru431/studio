@@ -104,7 +104,9 @@ package=$(mktemp -d "$D/.tmp/deploy-XXXXXXXX")
 # Установщик её переносит или удаляет; что осталось (отказ, --prepare-only) — убирает выход.
 IN=$R/.incoming-${REV:0:12}-$$-$RANDOM
 uploaded=0
+proxy_script=
 cleanup() {
+    if [ -n "$proxy_script" ]; then "${PROXY_SSH[@]}" "sudo rm -f -- $proxy_script" || true; fi
     rm -rf -- "$package"
     if [ "$uploaded" = 1 ]; then "${SSH[@]}" "sudo rm -rf $IN" || true; fi
 }
@@ -186,12 +188,14 @@ if [ "$RUNTIME" = docker ]; then
     PROXY_SSH=(ssh -T -i "$KEY" -o BatchMode=yes -o ConnectTimeout=20
                -p "${STUDIO_PROXY_SSH_PORT:-$PORT}" "$STUDIO_PROXY_SSH")
     "${PROXY_SSH[@]}" 'sudo install -d -m 0700 /etc/studio'
-    git -C "$D" show "$REV:deploy/install-proxy.sh" \
-        | "${PROXY_SSH[@]}" "sudo sh -c 'umask 077; cat > /etc/studio/install-proxy.sh'"
+    candidate=$("${PROXY_SSH[@]}" 'sudo mktemp /etc/studio/install-proxy.XXXXXXXX')
+    [[ $candidate =~ ^/etc/studio/install-proxy\.[a-zA-Z0-9]{8}$ ]] || die 'unexpected temporary installer path'
+    proxy_script=$candidate
+    git -C "$D" show "$REV:deploy/install-proxy.sh" | "${PROXY_SSH[@]}" "sudo tee $proxy_script >/dev/null"
     git -C "$D" -c core.autocrlf=false archive --format=tar "$REV" deploy/apache-vhost.conf \
         | "$PYTHON" "$package/render-profile.py" \
         | tar -xOf - deploy/apache-vhost.conf \
-        | "${PROXY_SSH[@]}" "sudo bash /etc/studio/install-proxy.sh $STUDIO_PROXY_VHOST"
+        | "${PROXY_SSH[@]}" "sudo bash $proxy_script $STUDIO_PROXY_VHOST"
     if [ "${STUDIO_MANAGED_HTTPS:-0}" = 1 ]; then
         "${PROXY_SSH[@]}" "sudo bash $R/current/deploy/managed-https/install.sh"
     elif [ "$STUDIO_PROXY_SSH" = "$HOST" ] && [ "${STUDIO_PROXY_SSH_PORT:-$PORT}" = "$PORT" ]; then

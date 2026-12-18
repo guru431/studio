@@ -1058,6 +1058,27 @@ class Tools:
             if given:
                 self.instructions.append((item["name"], catalog.instructions))
 
+    def _check_call(self, session, tool, spec, unified_search):
+        chat = self._chat()
+        if chat is None or session.sid not in mcp_sources.dialog_servers(self.uid, chat, self.conn):
+            raise refused("MCP выключен в этом диалоге")
+        off, _ = mcp_sources.tool_state(chat["mcp_tools_off"])
+        if tool in off.get(session.sid, ()):
+            raise refused(TOOL_OFF)
+        if not access.tool_allowed(self.uid, session.sid, tool):   # правило могли сменить посреди хода
+            raise refused("Нет доступа к инструменту MCP")
+        item = row(self.uid, session.sid)
+        if not item["enabled"] or not self._allowed_source(item, chat):
+            raise refused("Инструмент несовместим с защищённым источником", "protected")
+        rules = mcp_sources.policy(session.sid) if session.owner_id is None else {}
+        hint, refusal = self._offered(item, spec, rules, bool(chat["web"]) and not chat["protected_used"]
+                                      and cleaner_route.web_allowed(self.conn))
+        if refusal is not None:
+            raise refused(refusal)
+        if unified_search and (not hint["open_world"] or hint["confirm"] is not None or item["protected"]):
+            raise refused("MCP недоступен для автоматического поиска")
+        return item, chat
+
     async def call(self, name, arguments, *, unified_search=False, confirmed_contract=None):
         """Вызов инструмента. Перед ним — заново: сервер в действующем наборе диалога, инструмент не выключен,
         открыт группами, веб-инструмент — при включённом «Интернете»; иначе шаг-ошибка без запроса к MCP.
@@ -1066,35 +1087,23 @@ class Tools:
         session, tool, server, spec = self.calls[name]
         step = {"kind": "mcp", "server": server, "tool": tool}
         try:
-            chat = self._chat()
-            if chat is None or session.sid not in mcp_sources.dialog_servers(self.uid, chat, self.conn):
-                raise refused("MCP выключен в этом диалоге")
-            off, _ = mcp_sources.tool_state(chat["mcp_tools_off"])
-            if tool in off.get(session.sid, ()):
-                raise refused(TOOL_OFF)
-            if not access.tool_allowed(self.uid, session.sid, tool):   # правило могли сменить посреди хода
-                raise refused("Нет доступа к инструменту MCP")
-            item = row(self.uid, session.sid)
-            if not self._allowed_source(item, chat):
-                raise refused("Инструмент несовместим с защищённым источником", "protected")
-            rules = mcp_sources.policy(session.sid) if session.owner_id is None else {}
-            hint, refusal = self._offered(item, spec, rules, bool(chat["web"]) and not chat["protected_used"]
-                                          and cleaner_route.web_allowed(self.conn))
-            if refusal is not None:
-                raise refused(refusal)
-            if unified_search and (not hint["open_world"] or hint["confirm"] is not None or item["protected"]):
-                raise refused("MCP недоступен для автоматического поиска")
+            self._check_call(session, tool, spec, unified_search)
             args = json.loads(arguments) if arguments.strip() else {}   # инструмент без параметров: модели шлют ""
             if not isinstance(args, dict):
                 raise refused("Неверные аргументы инструмента MCP")
             await session.ensure()
-            chat, item = self._chat(), row(self.uid, session.sid)
-            if chat is None or not self._allowed_source(item, chat) or (unified_search and item["protected"]):
-                raise refused("Инструмент несовместим с защищённым источником", "protected")
+            item, chat = self._check_call(session, tool, spec, unified_search)
+            if chat["protected_used"] and has_url(args):
+                raise refused(URL_REFUSED, "protected")
             if item["protected"]:
                 self.protected.add(session.sid)
 
             def reached():
+                item, chat = self._check_call(session, tool, spec, unified_search)
+                if chat["protected_used"] and has_url(args):
+                    raise refused(URL_REFUSED, "protected")
+                if item["protected"]:
+                    self.protected.add(session.sid)
                 self.reached.add(session.sid)   # дальше — ответ сервера, и ошибка тоже (`reached_protected`)
                 step["sid"] = session.sid
 

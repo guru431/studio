@@ -337,11 +337,11 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
       const data = await api('GET', `${base}/chats/${encodeURIComponent(chat)}`);
       if (gone || mine !== loadGen) return;
       loaded = true;
-      const before = new Set(messages.filter((m) => m.role === 'user').map((m) => m.text));
+      const before = new Set(messages.filter((m) => m.role === 'user').map((m) => m.id));
       messages = merge(Array.isArray(data.messages) ? data.messages : []);
       active = data.active === true;
       // очередь: сообщение, появившееся в ветке, больше не ждёт
-      const arrived = messages.filter((m) => m.role === 'user' && !before.has(m.text)).map((m) => m.text);
+      const arrived = messages.filter((m) => m.role === 'user' && !before.has(m.id)).map((m) => m.text);
       queued = queued.filter((q) => {
         const at = arrived.indexOf(q.text);
         if (at < 0) return true;

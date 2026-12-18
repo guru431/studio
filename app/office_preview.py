@@ -76,12 +76,12 @@ def _stage(directory, data, suffix):
     return input_path, profile
 
 
-def _read_pdf(directory):
-    with (directory / "source.pdf").open("rb") as output:
-        pdf = output.read(LIMIT + 1)
-    if len(pdf) > LIMIT or not pdf.startswith(b"%PDF-"):
+def _read_result(directory, suffix):
+    with media_spool.open_regular(directory / ("source" + suffix)) as output:
+        data = output.read(LIMIT + 1)
+    if not 0 < len(data) <= LIMIT or (suffix == ".pdf" and not data.startswith(b"%PDF-")):
         raise PreviewError()
-    return pdf
+    return data
 
 
 async def render(data, suffix, binary, target=".pdf"):
@@ -124,12 +124,7 @@ async def render(data, suffix, binary, target=".pdf"):
             if returncode != 0:
                 raise PreviewError()
             commands.pop(0)
-        if target != ".pdf":
-            file = directory / dest
-            if file.is_symlink() or not file.is_file() or not 0 < file.stat().st_size <= LIMIT:
-                raise PreviewError()
-            return await asyncio.to_thread(file.read_bytes)
-        return await asyncio.to_thread(_read_pdf, directory)
+        return await asyncio.to_thread(_read_result, directory, target)
 
 
 async def start(root):

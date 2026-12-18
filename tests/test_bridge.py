@@ -261,17 +261,22 @@ def test_reply_deadline_starts_after_the_frame_is_sent(studio, monkeypatch):
     with online(studio, key) as ws:
         link = bridge.LINKS[aid]
         sent = link.send
+        release = asyncio.Event()
 
         async def slow(frame):
-            await asyncio.sleep(0.4)
             await sent(frame)
+            await release.wait()
 
         monkeypatch.setattr(link, "send", slow)
-        monkeypatch.setattr(bridge, "CALL_SEC", 0.3)
+        monkeypatch.setattr(bridge, "CALL_SEC", 0)
         fut = start_call(studio, aid, "turn", project=pid("studio"), chat=CHAT, text="x")
         answer(ws, ok=True, data={"started": True})
+        async def acknowledged():
+            await asyncio.gather(*link.pending.values())
+            release.set()
+        studio.c.portal.call(acknowledged)
         assert fut.result(2) == {"started": True}
-        monkeypatch.setattr(bridge, "SEND_SEC", 0.1)
+        monkeypatch.setattr(bridge, "SEND_SEC", 0)
         fut = start_call(studio, aid)
         assert isinstance(fut.exception(2), TimeoutError)
         assert not link.pending
@@ -686,6 +691,12 @@ def test_link_log_holds_no_key(studio, caplog):
 
 
 def test_fake_machine_follows_the_protocol():
+    import ast
+    from pathlib import Path
+    source = Path(__file__).resolve().parents[1] / "agent/studio_agent/agent.py"
+    ops = next(n.value for n in ast.parse(source.read_bytes()).body if isinstance(n, ast.Assign)
+               and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "OPS")
+    assert all(hasattr(FakeMachine, "_op_" + k.value) for k in ops.keys)
     files = {"README.md": b"# Hi", "src/a.py": b"print(1)\n", "bin/x.dat": b"\0\1", "big.txt": b"x" * (2 * 1024 * 1024 + 1)}
     chat = {"title": "Старый", "created": 1, "modified": 2, "tag": None,
             "messages": [{"id": f"m{i}", "role": "user", "text": str(i), "steps": [], "time": i} for i in range(5)]}

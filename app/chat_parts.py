@@ -99,7 +99,7 @@ async def _rounds(task) -> "tuple[str | None, str]":
                    "messages": task._request(bool(specs)), "stream": True}
         if specs:
             payload |= {"tools": specs, "tool_choice": "auto"}
-        if task.thinking is not None:
+        if task.conn is not None and task.thinking is not None and sections.is_local(task.conn, task.model):
             payload["chat_template_kwargs"] = {"enable_thinking": task.thinking}
         error, ending, calls, text = await task._round(payload, False, part=True)
         if error is not None:

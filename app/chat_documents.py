@@ -10,7 +10,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Mm, Pt
 from fastapi import HTTPException
-from markdown_it import MarkdownIt
+from markdown_parser import parser
 from markdown_it.tree import SyntaxTreeNode
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
@@ -24,7 +24,7 @@ MAX_MARKDOWN = 80_000
 MAX_FILES = 4
 MIMES = {"docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
          "pdf": "application/pdf"}
-PARSER = MarkdownIt("commonmark", {"html": False}).enable("table").enable("strikethrough")
+PARSER = parser(html=False).enable("table").enable("strikethrough")
 INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 INVALID_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 PROTECTED = "В диалоге с защищённым источником создание файлов недоступно."

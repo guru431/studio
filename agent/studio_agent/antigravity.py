@@ -134,26 +134,44 @@ class AntigravityRunner(acp.AcpRunner):
             raise
 
     async def _new(self, rpc, project, directories=None):
+        if getattr(getattr(rpc, "studio_policy", None), "shared", False):
+            directories = []
         return await self._session(rpc, "session/new", {"cwd": str(project), "mcpServers": await self._mcp(rpc, project),
             **({"additionalDirectories": directories} if directories is not None else {})})
 
     async def _open(self, rpc, project, target, directories=None):
-        return await self._session(rpc, "session/load", {"sessionId": target, "cwd": str(project),
+        policy = getattr(rpc, "studio_policy", None)
+        if policy is not None:
+            row = await self._row(project, target)
+            known = row.get("additionalDirectories") if row else None
+            if policy.shared and known != []:
+                raise Refused("closed")
+            if directories is None:
+                directories = known
+        data = await self._session(rpc, "session/load", {"sessionId": target, "cwd": str(project),
             "mcpServers": await self._mcp(rpc, project),
             **({"additionalDirectories": directories} if directories is not None else {})})
+        actual = data.get("additionalDirectories", directories)
+        if policy is not None and policy.shared and actual != []:
+            raise Refused("closed")
+        return {**data, "_studio_directories": actual}
 
-    async def fork_chat(self, project, chat, message_id=None):
+    async def fork_chat(self, project, chat, message_id=None, *, shared=False):
         async with self._loading:
             if chat in self._turns:
                 raise Refused("running")
-            return await self._fork_idle_chat(project, chat, message_id)
+            return await self._fork_idle_chat(project, chat, message_id, shared)
 
-    async def _fork_idle_chat(self, project, chat, message_id):
+    async def _fork_idle_chat(self, project, chat, message_id, shared):
         if message_id is not None:
             raise Refused("unsupported")
         target = await asyncio.to_thread(self.aliases.target, project, chat)
         if target is None:
             raise Refused("not_found")
+        if shared:
+            row = await self._row(project, target)
+            if not row or row.get("additionalDirectories") != []:
+                raise Refused("closed")
         rpc = await self._connect(project)
         try:
             data = await self._session(rpc, "session/fork", {"sessionId": target, "cwd": str(project),

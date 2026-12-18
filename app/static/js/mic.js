@@ -39,13 +39,16 @@ const DICTATION_LANGUAGE = 'studio-dictation-language';
 
 /** Язык голосового ввода этого устройства: `ru`, `en` или `auto`. */
 export function dictationLanguage() {
-  const value = localStorage.getItem(DICTATION_LANGUAGE);
+  let value;
+  try { value = localStorage.getItem(DICTATION_LANGUAGE); } catch { return 'auto'; }
   return SPEECH_LANGUAGES.some(([id]) => id === value) ? value : 'auto';
 }
 
 export function setDictationLanguage(value) {
-  if (value === 'auto') localStorage.removeItem(DICTATION_LANGUAGE);
-  else localStorage.setItem(DICTATION_LANGUAGE, value);
+  try {
+    if (value === 'auto') localStorage.removeItem(DICTATION_LANGUAGE);
+    else localStorage.setItem(DICTATION_LANGUAGE, value);
+  } catch { /* Хранилище устройства недоступно. */ }
 }
 export const TYPES = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
 const ICON = svg('mic');

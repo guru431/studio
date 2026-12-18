@@ -94,7 +94,7 @@ def _issue_grant(session_digest: str, prefix: str, scope: str) -> tuple[CleanerO
     token = prefix + security.new_token()
     state.DB.execute("DELETE FROM cleaner_oidc_tokens WHERE expires <= ?", (now,))
     state.DB.execute(
-        "INSERT INTO cleaner_oidc_tokens VALUES (?, ?, ?, ?)",
+        "INSERT INTO cleaner_oidc_tokens(digest,session_digest,client_binding,expires) VALUES (?, ?, ?, ?)",
         (security.digest(token), session_digest, scope + _client_binding(cfg),
          min(now + MANUAL_TOKEN_AGE, source["expires"])),
     )
@@ -408,7 +408,7 @@ async def workspace_token(request: Request):
             material = f"cleaner-workspace\0{binding}\0{digest}".encode("ascii")
             access = _b64(hmac.digest(cfg.secret.encode("ascii"), material, "sha256"))
             state.DB.execute(
-                "INSERT INTO cleaner_oidc_tokens VALUES (?, ?, ?, ?) ON CONFLICT(digest) DO UPDATE SET expires=excluded.expires",
+                "INSERT INTO cleaner_oidc_tokens(digest,session_digest,client_binding,expires) VALUES (?, ?, ?, ?) ON CONFLICT(digest) DO UPDATE SET expires=excluded.expires",
                 (security.digest(access), digest, "workspace:" + binding, min(now + ACCESS_TOKEN_AGE, source["expires"])),
             )
             return JSONResponse({"sub": source["subject"], "preferred_username": source["login"],

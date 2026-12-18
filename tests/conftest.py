@@ -94,8 +94,8 @@ def env(tmp_path, monkeypatch):
     return SimpleNamespace(db_path=db_path, media_dir=media_dir)
 
 
-@pytest.fixture(autouse=True)
-def sqlite_test_settings(monkeypatch):
+@pytest.fixture(scope="session", autouse=True)
+def sqlite_test_settings():
     """Базы тестов без fsync и кэша SQL-выражений, который может давать неверные результаты
     при чтении общего соединения из потока pytest и цикла TestClient (CPython #118172)."""
     import db
@@ -106,13 +106,18 @@ def sqlite_test_settings(monkeypatch):
         conn.execute("PRAGMA synchronous=OFF")
         return conn
 
-    monkeypatch.setattr(db, "connect", connect)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(db, "connect", connect)
+        yield
 
 
 def pytest_ignore_collect(collection_path, config):
     # Browser modules belong to integration; skip even importing them in each fast worker.
-    if config.option.markexpr == "not integration and not manual" and collection_path.match("test_ui_*.py"):
-        return True
+    if config.option.markexpr == "not integration and not manual":
+        if collection_path.match("test_ui_*.py") or collection_path.name in {
+            "test_audio.py", "test_cleaner_contract.py", "test_suite_timeout.py", "test_owui_live.py", "test_studio_upload_live.py",
+        }:
+            return True
     return None
 
 
@@ -252,7 +257,7 @@ def pytest_xdist_make_scheduler(config, log):
         def _suitable(self, node):
             # Дорожка сперва берёт integration-файлы: они держат срок прогона; быстрые — остальным процессам.
             lane = node in self.lanes or len(self.lanes) < LANES
-            ordered = sorted(self.workqueue, key=lambda scope: not _lane_scope(scope)) if lane else self.workqueue
+            ordered = sorted(self.workqueue, key=lambda scope: (not _lane_scope(scope), -len(self.workqueue[scope])))
             return next((scope for scope in ordered if lane or not _lane_scope(scope)), None)
 
         def _assign_work_unit(self, node):
@@ -340,8 +345,16 @@ def studio_portal():
         yield portal
 
 
+@pytest.fixture(scope="session")
+def dummy_hash():
+    import security
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(security, "_N", 16)
+        return security.hash_password("dummy")
+
+
 @pytest.fixture
-def studio(env, studio_db, monkeypatch, request):
+def studio(env, studio_db, dummy_hash, monkeypatch, request):
     """main.app на свежей базе: часы — список `clock`, пауза двигает их и пишется в `sleeps`,
     шлюз — FakeGateway через httpx.MockTransport. Обычный тест получает свою копию `studio_db` в памяти.
     Для перезапуска или второго соединения нужен `file_db`; заранее подготовленный файл тоже используется."""
@@ -374,7 +387,7 @@ def studio(env, studio_db, monkeypatch, request):
     # scrypt N=16384 — ~0.1 с на хеш; здесь дешёвый (настоящие параметры сверяет test_foundation)
     monkeypatch.setattr(security, "_N", 16)
     monkeypatch.setattr(web, "ddgs_search", lambda query: None)
-    monkeypatch.setattr(security, "DUMMY_HASH", security.hash_password("dummy"))
+    monkeypatch.setattr(security, "DUMMY_HASH", dummy_hash)
     gw = FakeGateway()
     now, sleeps = [T0], []
     monkeypatch.setattr(clock, "NOW", lambda: now[0])
@@ -390,46 +403,7 @@ def studio(env, studio_db, monkeypatch, request):
     monkeypatch.setattr(chat, "STREAM_TOTAL_SEC", math.inf)
     monkeypatch.setattr(state, "make_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(gw.handler)))
     monkeypatch.setattr(state, "WATCHER", False)
-    auth.FAILS.clear()
-    screenlock.CHALLENGES.clear()
-    images.JOBS.clear()
-    chat.STREAMS.clear()
-    chat.LIMITS.clear()
-    chat.NO_TOOLS.clear()
-    chat.NO_USAGE.clear()
-    transcripts.JOBS.clear()
-    card.TYPICAL.clear()                 # медианы прошлого теста (часы теста стоят)
-    speech.LIMITS.clear()                # пределы речи прошлого теста (ключ — id подключения той базы)
-    ocr.JOBS.clear()
-    ocr.RUNNERS.clear()
-    ocr.LEASED.clear()
-    ocr.SETTLING.clear()
-    ocr.EXTERNAL.clear()
-    translate.JOBS.clear()
-    translate.RUNNERS.clear()
-    speeches.JOBS.clear()
-    videos.WATCHING.clear()
-    videos.PAUSED.clear()
-    # поток записи, переживший цикл событий прошлого теста, свой id из SAVING уже не снимет
-    media.SAVING.clear()
-    media.ARCHIVES.clear()
-    takeout.EXPORTS.clear()
-    takeout.RUNNING.clear()
-    claude_code.PDFS.clear()
-    claude_code.code_visualizations.VIEWS.clear()
-    import chat_preview
-    chat_preview.VIEWS.clear()           # окна HTML прошлого теста (ключ — uid той базы)
-    claude_code.NEW_CHATS.clear()
-    clear_bridge()
-    clear_push()
-    import mcp_sources
-    mcp_sources.CACHE.clear()            # каталоги MCP прошлого теста (ключ — id сервера той базы)
-    import owui_tokens
-    owui_tokens.TOKENS.clear()           # рабочие токены Open WebUI и блокировки обновления (ключ — id учётки той базы)
-    owui_tokens.LOCKS.clear()
-    import owui
-    owui.FAILS.clear()                   # неудачи входа в Open WebUI (ключ — uid той базы)
-    clear_owui_links()
+    reset_studio()
     with ExitStack() as stack:
         startup = stack.enter_context(pytest.MonkeyPatch.context())
         portal = None
@@ -473,16 +447,15 @@ def studio(env, studio_db, monkeypatch, request):
             stack.enter_context(client.on_portal(portal))
         startup.undo()
         yield SimpleNamespace(c=client, clock=now, sleeps=sleeps, gw=gw)
-    auth.FAILS.clear()
-    screenlock.CHALLENGES.clear()
-    images.JOBS.clear()
-    chat.STREAMS.clear()
-    claude_code.PDFS.clear()
-    claude_code.code_visualizations.VIEWS.clear()
-    claude_code.NEW_CHATS.clear()
+    reset_studio()
+
+
+def reset_studio():
+    import lifecycle
     clear_bridge()
     clear_push()
     clear_owui_links()
+    lifecycle.reset_caches()
 
 
 def clear_owui_links() -> None:

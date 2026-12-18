@@ -107,7 +107,7 @@ def fail(status, code, message):
 
 def member(request):
     uid = request.state.user.id
-    if not access.in_group(uid, db.YANDEX_DISK_GROUP):
+    if not access.in_system_group(uid, "yandex_disk"):
         fail(403, "yandex_disk_group", "Выгрузка доступна участникам группы «Яндекс диск»")
     return uid
 
@@ -513,6 +513,7 @@ async def disk_bytes(request, row, authn, parts):
                                  headers={"Accept-Encoding": "identity"}) as response:
         check_status(response.status_code, (200,))
         async for chunk in response.aiter_bytes(CHUNK):
+            check_connection(request, row)
             yield chunk
 
 
@@ -520,9 +521,13 @@ async def disk_archive(request, row, authn, items):
     buffer = ZipBuffer()
     prefix = len(items[0][0]) - 1
     pending = list(reversed(items))
+    count = size = 0
     with zipfile.ZipFile(buffer, "w") as archive:
         while pending:
             parts, folder = pending.pop()
+            count += 1
+            if count + len(pending) > 10_000 or len(parts) - prefix > 64:
+                fail(413, "yandex_disk_size", "Слишком много файлов или уровней папок для архива")
             name = "/".join(parts[prefix:])
             if folder:
                 check_connection(request, row)
@@ -534,6 +539,9 @@ async def disk_archive(request, row, authn, items):
             else:
                 with archive.open(name, "w", force_zip64=True) as entry:
                     async for chunk in disk_bytes(request, row, authn, parts):
+                        size += len(chunk)
+                        if size > 2 << 30:
+                            fail(413, "yandex_disk_size", "Общий размер файлов архива превышает 2 ГиБ")
                         entry.write(chunk)
                         yield buffer.take()
                 yield buffer.take()
@@ -653,7 +661,7 @@ async def chunks(stream, request, progress):
 
 @contextmanager
 def upload_slot(uid):
-    if uid in UPLOADS or len(UPLOADS) >= 2:
+    if uid in UPLOADS or len(UPLOADS) >= 8:
         fail(429, "yandex_disk_busy", "Дождитесь завершения текущей выгрузки на Яндекс Диск")
     UPLOADS.add(uid)
     try:

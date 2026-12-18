@@ -4,13 +4,17 @@
  * `studio-locked`, lock.js) стирает сохранённые черновики. Файлы живут только в памяти страницы. Перезагрузка стёрла бы
  * их: автоматическую (refresh.js) черновик или неотправленный текст поля запрещают. */
 import { tr } from './i18n.js';
+import { isSectionLocked, onSectionClear } from './section-clear.js';
 
 const texts = new Map();
 const live = new Set();          // поля на экране: { field, sent(), own() } — текст в них ещё не черновик
-document.addEventListener('studio-locked', () => texts.clear());
-document.addEventListener('studio-sections-locked', ({ detail }) => {
-  for (const section of detail.sections) texts.delete(section);
-});
+function forgetTexts(event) {
+  const sections = event.detail?.sections || ['*'];
+  if (sections.includes('*')) texts.clear();
+  else for (const section of sections) texts.delete(section);
+}
+document.addEventListener('studio-locked', forgetTexts);
+document.addEventListener('studio-sections-locked', forgetTexts);
 document.addEventListener('studio-before-auto-refresh', (event) => {
   const sections = new Set(texts.keys());
   for (const { key, field, sent, own } of live) {
@@ -26,11 +30,8 @@ document.addEventListener('studio-before-auto-refresh', (event) => {
 export function memoryDrafts(section, reason, clear) {
   const saved = new Map();
   const reset = () => { clear?.(); saved.clear(); };
-  document.addEventListener('studio-locked', reset);
+  onSectionClear(section, reset);
   document.addEventListener('submit', event => { if (event.target.matches('form[action="/logout"]')) reset(); });
-  document.addEventListener('studio-sections-locked', ({ detail }) => {
-    if (detail.sections.includes(section)) reset();
-  });
   document.addEventListener('studio-before-auto-refresh', event => {
     if (!saved.size) return;
     event.detail?.add(section, reason);
@@ -68,12 +69,12 @@ export function sectionDraft(key, field, own = () => true) {
     save(keep = true) {
       live.delete(shown);
       const value = field.value;
-      if (keep && value.trim() && value !== sent) texts.set(key, value);
+      if (!isSectionLocked(key) && keep && value.trim() && value !== sent) texts.set(key, value);
       else texts.delete(key);
     },
     stash() {
       const value = field.value;
-      if (value.trim() && value !== sent) texts.set(key, value);
+      if (!isSectionLocked(key) && value.trim() && value !== sent) texts.set(key, value);
     },
     take() {
       const value = texts.get(key) || '';

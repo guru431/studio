@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -129,13 +130,13 @@ def prepare(repo, revision, work):
                 return
 
         build(repo, revision, work)
-        staged = work / "bundle-cache"
-        staged.mkdir()
-        for file in ARTIFACTS:
-            shutil.copyfile(work / file, staged / file)
-        (staged / marker.name).write_text(json.dumps({"key": key, "sha256": hashes(staged)}), encoding="utf-8")
-        for file in (*ARTIFACTS, marker.name):
-            (staged / file).replace(cache / file)
+        with tempfile.TemporaryDirectory(dir=cache) as directory:
+            staged = Path(directory)
+            for file in ARTIFACTS:
+                shutil.copyfile(work / file, staged / file)
+            (staged / marker.name).write_text(json.dumps({"key": key, "sha256": hashes(staged)}), encoding="utf-8")
+            for file in (*ARTIFACTS, marker.name):
+                (staged / file).replace(cache / file)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,8 @@
 `mcp_catalog_policy` ведёт одобрение контрактов общих MCP и проверяет дрейф инструментов перед вызовом.
 
 Встроенные документы ответа собирает `chat_documents`, текстовые файлы ответа выделяет `chat_artifacts`.
+`db_migrations` хранит пошаговые изменения схемы и SQL новой базы.
+`markdown_parser` создаёт общий разборщик CommonMark для файлов ответа и экспорта.
 Форматированный показ офисных файлов через изолированный медиаконтейнер обеспечивает `office_preview`.
 Публичные страницы без ключа Exa читает `web_page`.
 
@@ -47,6 +49,16 @@ SQLite `/var/lib/studio/studio.db` находится на локальном д
 Языки интерфейса — русский и английский: `static/en.js` (словарь), `static/i18n.js` (ранний запуск),
 `static/js/i18n.js` (`tr`, `message`, `locale`). Новые подписи — через `tr`, HTML — `data-i18n`;
 пользовательский текст не переводить. Выбор языка — на устройстве (`studio-language`), подробнее — [shell](shell.md#язык-интерфейса).
+
+Оболочка и действия — `admin.js`, `api.js`, `chain.js`, `cleaner.js`, `compare.js`, `context-meter.js`, `drafts.js`, `editor.js`, `email-settings.js`, `feed.js`, `field.js`, `file-types.js`, `https-settings.js`, `i18n.js`, `jobs.js`, `ldap-settings.js`, `line-endings.js`, `lock-start.js`, `lock.js`, `markdown-worker.js`, `markdown.js`, `mic.js`, `mirror-folder.js`, `mirror-list.js`, `model-options.js`, `models.js`, `notify-prefs.js`, `ntfy-settings.js`, `ocr.js`, `passport.js`, `pdf-tools.js`, `photo.js`, `presets.js`, `push-sync.js`, `refresh.js`, `request-clipboard.js`, `resize-photo.js`, `roles.js`, `save.js`, `search.js`, `section-clear.js`, `section-tabs.js`, `select.js`, `series.js`, `session-sources.js`, `smtp-settings.js`, `speech.js`, `sse.js`, `stale.js`, `studio-tools.js`, `time.js`, `timezone-offer.js`, `totp-settings.js`, `transcribe.js`, `turn-metrics.js`, `ui.js`, `video.js`, `viewer-navigation.js`, `views.js`, `visualization-markup.js`, `webauthn.js`, `yandex-disk.js`.
+
+Подключения — `cleaner-access.js`, `connection-form.js`, `connection-order.js`, `connection-profile.js`, `mcp-file-actions.js`, `mcp-sections.js`, `mcp-settings.js`, `owui-chat-manage.js`.
+
+Агенты — `code-activity.js`, `code-autocomplete.js`, `code-changes.js`, `code-chat-images.js`, `code-chat-manage.js`, `code-commands.js`, `code-computer.js`, `code-context.js`, `code-diagnostics.js`, `code-diff.js`, `code-followups.js`, `code-options.js`, `code-progress.js`, `code-project-create.js`, `code-prompts.js`, `code-sessions.js`, `code-software.js`, `code-task-notice.js`, `code-usage.js`, `code-visualization-images.js`, `code-window.js`.
+
+Обработка файлов и медиа — `document-actions.js`, `media-folders.js`, `speech-feed.js`, `tool-media.js`, `translate-glossary.js`, `translate-photo.js`, `translate.js`, `voice-editor.js`.
+
+Проекты — `project-file-uploads.js`, `project-members.js`, `project-mirrors.js`, `project-pin.js`, `project-popover.js`.
 
 ## Исходники и производные файлы
 

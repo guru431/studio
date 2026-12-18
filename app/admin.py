@@ -301,7 +301,9 @@ async def send_password_link(uid: int, request: Request):
     token = email_accounts.new_token(uid, "reset", user["email"], email_accounts.RESET_SEC)
     try:
         await email_accounts.recovery_mail(token, user["email"], auth.request_origin(request), admin=True)
+        auth.recheck(request)
     except HTTPException:
+        state.DB.execute("DELETE FROM email_tokens WHERE digest=?", (security.digest(token),))
         email_accounts.refund("forgot-user", str(uid))
         raise
     log.info("пользователь %d: отправлена ссылка для нового пароля", uid)
@@ -541,6 +543,7 @@ async def start_backup_check(admin: auth.User = Depends(auth.require_admin)):
 
 @router.get("/status")
 async def service_status():
+    import studio_cli_api
     now = clock.NOW()
     storage = await get_storage()
     worker = await media_workbench.capabilities()
@@ -557,6 +560,7 @@ async def service_status():
         " WHERE e.created >= ? AND kind IN ('login_fail', 'unlock_fail')", (now - 3600,)).fetchone()
     check = storage["check"]
     return {"share": storage["share"]["state"], "media_worker": worker["ready"], "media_pending": storage["pending"],
+            "studio_cli": {"buffered_bytes": studio_cli_api.buffered, "refusals": studio_cli_api.refusals},
             "cleaner_pending": dict(cleaner), "access_expiring": expiring, "failures_hour": dict(failures),
             "backup_check": {k: check[k] for k in ("ok", "at", "skipped")} if check else None,
             "rehearsal": manage.last_rehearsal(state.DB)}

@@ -7,6 +7,6 @@ RequiresMountsFor=/mnt/storage/SharedData/studio
 [Service]
 Type=oneshot
 WorkingDirectory=/opt/services/studio
-ExecStart=/usr/bin/docker compose --env-file current/deploy/docker/host.conf -f current/deploy/docker/compose.yaml exec -T web python /opt/studio/app/manage.py rehearse-restore newest --record
+ExecStart=/bin/bash current/deploy/docker/rehearse.sh
 TimeoutStartSec=30min
 UMask=0077

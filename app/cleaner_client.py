@@ -94,7 +94,7 @@ async def context(conn, resource: str, item_id: str) -> str:
                                  " VALUES (?, ?, ?, ?, ?, ?)",
                                  (identifier, conn.user_id, remote_id, conn.base_url, security.encrypt(token), clock.NOW()))
                 raise refused("Запись или подключение изменились: запустите заново")
-            state.DB.execute("INSERT INTO cleaner_contexts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            state.DB.execute("INSERT INTO cleaner_contexts(id,user_id,resource,item_id,connection_id,remote_id,base_url,token_enc,created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                              (identifier, conn.user_id, resource, item_id, conn.id, remote_id,
                               conn.base_url, security.encrypt(token), clock.NOW()))
             return remote_id

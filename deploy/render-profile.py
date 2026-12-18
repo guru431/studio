@@ -38,7 +38,7 @@ def managed_https(environ):
     primary = https_origin(environ.get("STUDIO_URL", ""), "STUDIO_URL")
     ip = str(ipaddress.IPv4Address(primary.hostname))
     if (environ.get("STUDIO_RUNTIME") != "docker" or not proxy or proxy != environ.get("STUDIO_SSH")
-            or environ.get("STUDIO_PROXY_SSH_PORT", environ.get("STUDIO_SSH_PORT")) != environ.get("STUDIO_SSH_PORT")
+            or environ.get("STUDIO_PROXY_SSH_PORT", environ.get("STUDIO_SSH_PORT", "22222")) != environ.get("STUDIO_SSH_PORT", "22222")
             or (primary.port or 443) != port):
         raise ValueError("Managed HTTPS requires a local Apache and an IP-based STUDIO_URL on its HTTPS port")
     hosts = [ip]
@@ -46,8 +46,9 @@ def managed_https(environ):
         hosts.append(https_origin(alternate, "STUDIO_ALTERNATE_ORIGIN").hostname)
     policy = {"probe_ip": ip, "port": port, "existing_hosts": hosts}
     if raw := environ.get("STUDIO_MANAGED_HTTPS_DOMAINS"):
-        suffixes = [value.strip().lower() for value in raw.split(",")]
-        if any(len(s) > 253 or not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", s)
+        suffixes = [value.strip().removesuffix(".").encode("idna").decode("ascii").lower() for value in raw.split(",")]
+        if any(len(s) > 253 or "." not in s or s.rsplit(".", 1)[1].isdigit()
+               or any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in s.split("."))
                for s in suffixes):
             raise ValueError("Invalid STUDIO_MANAGED_HTTPS_DOMAINS")
         policy["allowed_suffixes"] = suffixes
@@ -62,7 +63,7 @@ def settings(environ):
     if environ.get("STUDIO_LOCAL_SOCKET") == "1":
         if (environ.get("STUDIO_RUNTIME") != "docker" or not environ.get("STUDIO_SSH")
                 or environ.get("STUDIO_PROXY_SSH") != environ["STUDIO_SSH"]
-                or environ.get("STUDIO_PROXY_SSH_PORT", environ.get("STUDIO_SSH_PORT")) != environ.get("STUDIO_SSH_PORT")):
+                or environ.get("STUDIO_PROXY_SSH_PORT", environ.get("STUDIO_SSH_PORT", "22222")) != environ.get("STUDIO_SSH_PORT", "22222")):
             raise ValueError("Local socket requires Apache on the Docker host")
         replacements.append(("unix:/run/studio/web.sock", "unix:/run/studio-docker/web.sock"))
         replacements.append(("-g 10001 -m 0750 /run/studio-docker", "-g www-data -m 2750 /run/studio-docker"))
@@ -88,7 +89,8 @@ def settings(environ):
         replacements.append((default, str(path)))
     origin = environ.get("STUDIO_URL", "https://studio.example.com")
     parsed = https_origin(origin, "STUDIO_URL")
-    replacements.append(("https://studio.example.com", origin.rstrip("/")))
+    port = f":{parsed.port}" if parsed.port not in {None, 443} else ""
+    replacements.append(("https://studio.example.com", f"https://{parsed.hostname}{port}"))
     replacements.append(("studio.example.com", parsed.hostname))
     alternate = environ.get("STUDIO_ALTERNATE_ORIGIN")
     if alternate:

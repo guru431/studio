@@ -1,4 +1,17 @@
-FROM python:3.13-slim-trixie
+FROM debian:trixie-slim AS ingress
+ARG REFRESH=none
+RUN apt-get update && apt-get install -y --no-install-recommends nginx-light curl \
+    && rm -rf /var/lib/apt/lists/*
+USER 10001:10001
+
+FROM debian:trixie-slim AS vot
+ARG REFRESH=none
+RUN apt-get update && apt-get install -y --no-install-recommends npm ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY deploy/docker/vot/ /opt/studio/vot/
+RUN npm ci --prefix /opt/studio/vot --omit=dev --ignore-scripts --no-audit --no-fund
+
+FROM python:3.13-slim-trixie AS studio
 LABEL org.opencontainers.image.title="Studio"
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
@@ -15,7 +28,7 @@ RUN --mount=type=cache,id=studio-trixie-apt,target=/var/cache/apt/archives,shari
     fi; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-       ca-certificates chromium curl fonts-dejavu-core fonts-liberation ffmpeg nginx-light nodejs npm util-linux \
+       ca-certificates chromium curl fonts-dejavu-core fonts-liberation ffmpeg libseccomp2 nodejs util-linux \
        libreoffice-writer libreoffice-calc libreoffice-impress libarchive-tools calibre djvulibre-bin \
        tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng; \
     rm -rf /var/lib/apt/lists/*; \
@@ -26,10 +39,8 @@ COPY requirements.txt constraints.txt ./
 # yt-dlp with its `default` extra (yt-dlp-ejs) and deno, the JavaScript runtime YouTube now requires;
 # versions of deno and the extra's packages are in constraints.txt, raising yt-dlp — deploy-docker.md.
 RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt "yt-dlp[default]==2026.12.12" deno
-COPY deploy/docker/vot/ /opt/studio/vot/
-RUN npm ci --prefix /opt/studio/vot --omit=dev --ignore-scripts --no-audit --no-fund \
-    && ln -s /opt/studio/vot/node_modules/.bin/vot-cli-live /usr/local/bin/vot-cli-live \
-    && npm cache clean --force
+COPY --from=vot /opt/studio/vot /opt/studio/vot
+RUN ln -s /opt/studio/vot/node_modules/.bin/vot-cli-live /usr/local/bin/vot-cli-live
 # The Media worker executes the same runners as video-tools. Keep the paths and digests pinned.
 RUN set -eu; \
     base='https://raw.githubusercontent.com/guru431/video-tools/6aad126a15b36ff9fe2c2e1148e4a945b4780eac'; \
