@@ -468,7 +468,9 @@ def test_transcribe_edits_names_seeks_and_exports(browser, live, width):
         ("eval", "who_after", "document.querySelector('.tr-view .tr-who').textContent"),
         ("click", "#tr-source-delete"), ("wait", is_open("#tr-source-dialog")),
         ("click", "#tr-source-confirm"), ("wait", "!document.querySelector('#tr-source-delete')"),
-        ("eval", "afterDrop", TR_TEXTS)],
+        ("eval", "afterDrop", TR_TEXTS), ("click", "#tr-edit"),
+        ("wait", "document.querySelector('.tr-turn-speaker')"),
+        ("eval", "noAudio", "document.querySelector('.tr-turn[data-index=\"1\"] .tr-who').textContent")],
         width=width, mobile=width == 390)
     assert not r.get("failed"), r
     v = r["values"]
@@ -478,6 +480,7 @@ def test_transcribe_edits_names_seeks_and_exports(browser, live, width):
     assert v["reassigned"] == "Иван · 00:03"
     assert v["after"] == ["Здравствуйте.", "Добрый день."] and v["who_after"] == "Собеседник 1 · 00:00"
     assert v["afterDrop"] == ["Здравствуйте.", "Добрый день."]
+    assert "00:03" in v["noAudio"] and "null" not in v["noAudio"]
     assert not problems(r), problems(r)
 
 
@@ -1073,14 +1076,19 @@ def test_voice_is_added_in_settings(browser, live, width):
 
 @pytest.mark.parametrize("width", [390, 1280])
 def test_speech_speaks_with_a_voice_and_plays(browser, live, width):
+    import speeches
+
     login = f"sp{width}"
     live.add_user(login)
+    sample = "😀" * speeches.TEXT_MAX + "\n\nКонец."
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(),
         *go("settings"), ("wait", "document.querySelector('.settings-nav')"),
         *go("speech"), ("wait", "document.querySelector('.sp-voice-hint') && !document.querySelector('.sp-voice-hint').hidden"),
         ("eval", "hint", "document.querySelector('.sp-voice-hint').textContent"),
         add_voice(), *go("settings"), ("wait", "document.querySelector('.settings-nav')"),
         *go("speech"), ("wait", "document.querySelector('#chip-voice option')"),
+        set_value("#speech-text", sample), ("eval", "parts", text_of("#speech-count")),
+        set_value("#speech-text", ""),
         ("type", "#speech-text", "Привет. Как дела?"),
         ("eval", "count", "document.querySelector('#speech-count').textContent"),
         ("click", "#speech-go"),
@@ -1095,6 +1103,7 @@ def test_speech_speaks_with_a_voice_and_plays(browser, live, width):
     assert not r.get("failed"), r
     v = r["values"]
     assert "образец голоса" in v["hint"] and v["count"] == "17 / 200 000"
+    assert f"будет {len(speeches.split_text(sample, speeches.TEXT_MAX))} части" in v["parts"]
     assert v["audio"].startswith("/api/media/") and v["text"] == "Привет. Как дела?"
     assert v["clicked"][0].endswith("?download=1") and v["clicked"][1] and not v["overflow"]
     assert not problems(r), problems(r)

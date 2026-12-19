@@ -70,6 +70,7 @@ function fitBlock(node) {
 export function photoView(record, parts, { mode = 'overlay', onMode = () => {} } = {}) {
   let rec = record;
   let blocks = parts;
+  let saving = false;
   let key = '';
 
   const toOverlay = el('button', { type: 'button', id: 'tl-mode-overlay', class: 'chip' }, tr("Поверх снимка"));
@@ -106,7 +107,7 @@ export function photoView(record, parts, { mode = 'overlay', onMode = () => {} }
       }));
       fitAll();
     }
-    save.disabled = RUNNING.has(rec.state) || !done.length;
+    save.disabled = saving || RUNNING.has(rec.state) || !done.length;
   }
 
   function setMode(next) {
@@ -133,6 +134,8 @@ export function photoView(record, parts, { mode = 'overlay', onMode = () => {} }
     if (!on) fitAll();                   // пока слой был спрятан, кадр мог смениться и прийти новые блоки
   });
   save.addEventListener('click', async () => {
+    if (saving) return;
+    saving = true;
     save.disabled = true;
     fail.textContent = '';
     try {
@@ -140,8 +143,10 @@ export function photoView(record, parts, { mode = 'overlay', onMode = () => {} }
       await saveFile(new File([blob], fileName(rec), { type: 'image/png' }), node);
     } catch (err) {
       fail.textContent = words(err);
+    } finally {
+      saving = false;
+      paintBlocks();
     }
-    paintBlocks();
   });
   const sized = new ResizeObserver(fitAll);    // загрузка картинки, ширина окна, возвращение из «Текстом»
   sized.observe(frame);

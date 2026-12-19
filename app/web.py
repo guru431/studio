@@ -361,11 +361,13 @@ async def youtube(url: str, *, info_only=False, timed=False, language="") -> dic
             if not isinstance(info, dict):
                 raise ToolError("субтитры не получены")
             if info_only:
+                formats = info.get("formats")
+                heights = {f["height"] for f in formats if isinstance(f, dict) and type(f.get("height")) is int
+                           and f["height"] > 0} if isinstance(formats, list) else set()
                 return {"title": info.get("title"), "channel": info.get("channel") or info.get("uploader"),
                         "subtitles": sorted(k for k in (info.get("subtitles") or {}) if k != "live_chat"),
                         "automatic": sorted(info.get("automatic_captions") or {}),
-                        "duration": info.get("duration"), "quality": sorted({f["height"] for f in info.get("formats", [])
-                                                                          if isinstance(f.get("height"), int)})}
+                        "duration": info.get("duration"), "quality": sorted(heights)}
             track = pick_track(info, language)
             if track is None:
                 if language:

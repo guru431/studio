@@ -3,8 +3,11 @@ import { button, el, words } from './ui.js';
 import { tr } from './i18n.js';
 
 const jobs = '/api/media-workbench/jobs';
-const stamp = sec => [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60]
-  .map(part => String(part).padStart(2, '0')).join('-');
+function stamp(seconds) {
+  const sec = Math.round(seconds);
+  return [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, sec % 60]
+    .map(part => String(part).padStart(2, '0')).join('-');
+}
 
 export async function mediaTask(action, files, opts, signal, status) {
   const request = (method, url, body, headers) => api(method, url, body, { signal, headers });

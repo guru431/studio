@@ -105,6 +105,7 @@ CANCELLING = "отменяю"
 CANCELLED = "отменено"
 DONE = "готово"
 INTERRUPTED = "прервано перезапуском студии"
+SAVE_FAILED = "не удалось сохранить результат распознавания"
 NO_CONNECTION = "подключения документа больше нет — загрузите документ заново"
 UNREADABLE = "страница не читается — файл повреждён"
 LEASE_KEY = "ocr_leased"         # settings: [[user_id, connection_id], …] слотов, взятых к остановке службы (`stop`)
@@ -974,8 +975,17 @@ async def run(job: Job) -> None:
             log.info("распознавание %s: остановлено", job.id[:8])
         raise
     finally:
-        _finish(job.id, *outcome)
-        JOBS.pop(job.id, None)
+        try:
+            _finish(job.id, *outcome)
+        except Exception as error:
+            log.error("распознавание %s: итог не записан (%s)", job.id[:8], type(error).__name__)
+            failed = state.DB.execute("UPDATE scans SET state='error', detail=?, finished=?"
+                                      " WHERE id=? AND finished IS NULL RETURNING attachment_id",
+                                      (SAVE_FAILED, clock.NOW(), job.id)).fetchone()
+            if failed:
+                _attachment(failed["attachment_id"], attachment_marker(SAVE_FAILED))
+        finally:
+            JOBS.pop(job.id, None)
     await _settle()
 
 

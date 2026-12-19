@@ -509,16 +509,19 @@ export function diskPanel(signal) {
   };
   const chosen = () => [...selected.values()].map(item => ({ path: item.name, folder: item.kind === 'folder' }));
   async function watchDownload(url, key, note) {
+    const deadline = AbortSignal.timeout(15 * 60 * 1000);
+    const active = AbortSignal.any([signal, deadline]);
     while (!signal.aborted && connection === key && note.isConnected) {
       await new Promise(resolve => setTimeout(resolve, 2000));
       if (signal.aborted || connection !== key || !note.isConnected) return;
       try {
-        const result = await api('GET', url + '/status', undefined, { signal, unlock: false });
+        const result = await api('GET', url + '/status', undefined, { signal: active, unlock: false });
         if (result.state === 'ready' || result.state === 'streaming') continue;
         if (result.message) note.textContent = words(result.message);
         else note.remove();
       } catch (err) {
-        if (!signal.aborted && connection === key) note.textContent = words(err);
+        if (!signal.aborted && connection === key) note.textContent = deadline.aborted
+          ? tr("Ожидание завершено. Проверьте скачивание в браузере.") : words(err);
       }
       return;
     }

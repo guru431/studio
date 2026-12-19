@@ -1396,6 +1396,7 @@ async def repeat(tid: str, body: RepeatIn, request: Request):
         else:
             data = await _read_media(uid, media_id)
             text, pages, reader = await _read_file(uid, row["name"], data)
+            # Только чтение файла выше отдаёт управление. В остальных ветках между guard и create нет await.
             auth.recheck(request)
             mcp_sections.require_repeat_target(uid, "translations", tid, mcp_source, media_id)
             _require_scan_route(uid, row["scan_id"], conn, mcp_source)

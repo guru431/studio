@@ -284,7 +284,7 @@ class Broker:
                 task.cancel()
 
     async def accept(self, reader, writer):
-        if len(self.clients) >= 48:
+        if len(self.clients) >= 52:  # Ещё четыре места для коротких запросов A и C.
             writer.close()
             return
         task = asyncio.current_task()
@@ -308,6 +308,10 @@ class Broker:
                     return
                 if mode not in ("P", "S"):
                     raise ValueError("mode")
+                if len(self.tunnels) >= 48:
+                    writer.write(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    await writer.drain()
+                    return
                 self.tunnels[task] = token
                 raw = (await reader.readuntil(b"\r\n\r\n")).split(b"\r\n")
                 if any(b"\r" in line or b"\n" in line or b"\x00" in line for line in raw):

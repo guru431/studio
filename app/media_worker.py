@@ -398,7 +398,10 @@ class Job:
         if not event and ("No space left on device" in line or "Disk quota exceeded" in line):
             self.status.update(reason="space", disk_free=shutil.disk_usage(self.data).free)
         if not event and self.log_bytes < 1024 * 1024:
-            self.log_bytes += stream.write(line + "\n")
+            data = (line + "\n").encode("utf-8")
+            if self.log_bytes + len(data) > 1024 * 1024:
+                data = data[:1024 * 1024 - self.log_bytes].decode("utf-8", "ignore").encode("utf-8")
+            self.log_bytes += stream.write(data)
             stream.flush()
         if not event and ("Команда: " in line or "[DRY-RUN]" in line):
             self.status["command"] = line.split("Команда: ", 1)[-1]
@@ -465,12 +468,11 @@ class Job:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)
                 await process.wait()
-            if not reader.done():
-                try:
-                    await asyncio.wait_for(reader, 3)
-                except TimeoutError:
-                    with contextlib.suppress(ProcessLookupError):
-                        os.killpg(process.pid, signal.SIGKILL)
+            try:
+                await asyncio.wait_for(reader, 3)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
         return process.returncode, "cancelled" if (self.path / "cancel").exists() else reason
 
     async def process(self):
@@ -530,7 +532,7 @@ class Job:
             else:
                 commands, extra = [["/bin/bash", str(TOOLS / "yt-dlp" / YTDLP), "--doctor"]], {}
             (path / "run").mkdir(mode=0o700, exist_ok=True)
-            with (path / "log.txt").open("x", encoding="utf-8") as stream:
+            with (path / "log.txt").open("xb") as stream:
                 for index, command in enumerate(commands):
                     self.status["item"] = index
                     if (path / "cancel").exists():
@@ -618,7 +620,10 @@ def reap(root, *, startup=False):
     for path in jobs:
         status = spool.status(path)
         file = path / "status.json"
-        stamp = file.stat().st_mtime if file.exists() else path.stat().st_mtime
+        try:
+            stamp = file.stat().st_mtime if file.exists() else path.stat().st_mtime
+        except FileNotFoundError:
+            continue
         if (status.get("state") == "done" and (path / "output").is_dir()
                 and not (path / "purge").exists()):
             job = spool.read(path / "job.json", {})
@@ -661,7 +666,8 @@ async def main():
     try:
         while not stop.is_set():
             if task and task.done():
-                await task
+                if not task.cancelled() and (error := task.exception()) is not None:
+                    print("Media task failed:", type(error).__name__, flush=True)
                 task = None
             if task is None:
                 reap(root)
@@ -669,12 +675,16 @@ async def main():
                     queued = [path for path in spool.jobs(root) if spool.status(path).get("state") == "queued"
                               and not (path / "cancel").exists()]
                     if queued:
-                        selected = min(queued, key=lambda path: (path / "status.json").stat().st_mtime)
+                        try:
+                            selected = min(queued, key=lambda path: (path / "status.json").stat().st_mtime)
+                        except FileNotFoundError:
+                            continue
                         verdict = await job_allowed(selected)
                         if verdict is True and not (selected / "cancel").exists():
                             task = asyncio.create_task(Job(selected).process())
-                        elif verdict is False and selected.exists():
-                            (selected / "cancel").touch()
+                        elif verdict is False:
+                            with contextlib.suppress(FileNotFoundError):
+                                (selected / "cancel").touch()
             spool.write(root / "worker.json", {**env, "seen": time.time()})
             await asyncio.sleep(1)
     finally:

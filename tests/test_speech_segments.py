@@ -28,6 +28,13 @@ TRANSCRIBE = {"artifact_id": {"type": "string"},
               "topic": {"type": "string", "maxLength": 40}}
 
 
+def test_automatic_labels_match_chronological_json_speakers():
+    rows = [Seg(0, 0, "SPEAKER_01", "Да."), Seg(0, 0, "SPEAKER_00", "Нет.")]
+    assert speech.segments_from_labeled("[SPEAKER_01]: Да.\nSPEAKER_00: Нет.") == speech.speakers(rows)
+    mixed = speech.segments_from_labeled("Speaker 2: Да.\nSPEAKER_00: Нет.\nSPEAKER_01: Да.")
+    assert [s.speaker for s in mixed] == ["Собеседник 2", "Собеседник 1", "Собеседник 2"]
+
+
 def transcriber(gateway, result, *, properties=TRANSCRIBE):
     """MCP с `audio_transcribe` (поля «Протокол», «Говорящих», «Язык», «Тема») и итогом `result`; файл итога .srt."""
     calls = []

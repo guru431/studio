@@ -113,7 +113,7 @@ def _job(root, message):
     return folder, operation, sources, folder / ("result." + ext) if ext else None, options
 
 
-async def _serve_job(root, binary, reader, writer):
+async def _serve_job(root, binary, reader):
     folder, operation, sources, destination, options = _job(root, await reader.readline())
     sandbox = Path(__file__).with_name("media_sandbox.py")
 
@@ -129,8 +129,7 @@ async def _serve_job(root, binary, reader, writer):
         data = work.result()
         if len(data) > RESULT_MAX:
             raise audio.AudioError()
-        writer.write(b"+" + data)
-        await writer.drain()
+        return data
     finally:
         work.cancel()
         disconnected.cancel()
@@ -148,11 +147,17 @@ async def start(root):
     slots = asyncio.Semaphore(SLOTS)
 
     async def serve(reader, writer):
+        started = False
         try:
             async with asyncio.timeout(audio.TIMEOUT_SEC), slots:
-                await _serve_job(root, binary, reader, writer)
+                data = await _serve_job(root, binary, reader)
+                if data is not None:
+                    started = True
+                    writer.write(b"+" + data)
+                    await writer.drain()
         except (audio.AudioError, EOFError, OSError, ValueError, TypeError, OverflowError):
-            writer.write(b"-")
+            if not started:
+                writer.write(b"-")
         finally:
             writer.close()
 

@@ -346,7 +346,8 @@ function build(view, ctx) {
 
   /* выбранная */
   function download(format) {
-    el('a', { href: `/api/transcripts/${records.current.id}/export?format=${format}&lang=${language()}`, download: '' }).click();
+    const interfaceLanguage = language();  // Подписи документа, язык распознавания не меняется.
+    el('a', { href: `/api/transcripts/${records.current.id}/export?format=${format}&lang=${interfaceLanguage}`, download: '' }).click();
   }
 
   function confirmDelete(item) {
@@ -651,7 +652,7 @@ function build(view, ctx) {
     const originalLabel = s.original_label || s.label;
     if (select) {
       select.value = editing.speakers.get(i) || s.label;
-      who.replaceChildren(select, time);
+      who.replaceChildren(select, time || stamp);
       select.addEventListener('change', () => {
         editing.speakers.set(i, select.value);
         paintMark();
@@ -1400,7 +1401,7 @@ export function hold() {
 /** Переход внутри открытого раздела (#/transcribe?id=…): только ?id — правка и прочее состояние целы. */
 export function update(ctx) {
   const wanted = ctx.query && ctx.query.get('id');
-  screen?.shortcut(ctx.query.get('action'));
+  screen?.shortcut(ctx.query?.get('action'));
   if (screen && wanted) screen.follow(wanted);
 }
 

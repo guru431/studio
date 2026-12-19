@@ -14,10 +14,12 @@ function parse(text) {
     const line = lines[i].trim();
     if (!line) continue;
     const m = SPLIT.exec(line);
-    if (!m || !line.slice(0, m.index).trim() || !line.slice(m.index + m[0].length).trim()) {
+    const term = m && line.slice(0, m.index).trim();
+    const translation = m && line.slice(m.index + m[0].length).trim();
+    if (!term || !translation) {
       throw new Error(tr("Строка {0}: нужно «термин = перевод»", i + 1));
     }
-    pairs.push({ term: line.slice(0, m.index), translation: line.slice(m.index + m[0].length) });
+    pairs.push({ term, translation });
   }
   return pairs;
 }

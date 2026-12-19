@@ -72,8 +72,8 @@ export function chatPlayer(chatId, { download = true, cancel = true } = {}) {
   function play() {
     while (next < items.length && TERMINAL.has(items[next].state) && !items[next].media_id) next += 1;
     const item = items[next];
-    waiting = !item || !ready(item);
-    if (waiting) return;
+    waiting = !!item && !ready(item);
+    if (!item || waiting) return;
     audio.src = `/api/media/${encodeURIComponent(item.media_id)}`;
     next += 1;
     audio.play().catch(() => {});      // без жеста автозапуск может быть запрещён: «Play» — у человека
@@ -85,8 +85,10 @@ export function chatPlayer(chatId, { download = true, cancel = true } = {}) {
     const running = items.find((i) => !TERMINAL.has(i.state));
     note.className = failed ? 'error small' : 'muted small';
     note.textContent = failed ? serverMessage(failed.detail)
+      : !running && !done && items.length ? serverMessage(items.at(-1).detail) || tr("Отменено")
       : items.length > 1 ? tr("Готово частей: {0} из {1}", done, items.length)
         : running ? serverMessage(running.detail) : '';
+    audio.hidden = !running && !done;
     save.hidden = !done;
     stopButton.hidden = !running;
   }

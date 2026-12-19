@@ -839,6 +839,21 @@ def test_chat_scan_text_is_cut_at_the_document_limit(studio, monkeypatch):
     assert len(text) == chars == 100 and text.endswith(mark) and text.startswith(f"Страница 1\n\n{TEXT}")
 
 
+def test_failed_finalization_releases_job_and_marks_waiting_attachment(studio, monkeypatch, caplog):
+    uid, conn = gateway_user(studio)
+    aid = add_attachment(studio, uid)
+
+    def broken(*args):
+        raise RuntimeError("private diagnostic")
+
+    monkeypatch.setattr(ocr, "_finish", broken)
+    sid = pdf_scan(studio, uid, conn, "ink", origin="chat", attachment_id=aid, layer={1: TEXT})
+    row = wait_scan(studio, sid)
+    assert row["state"] == "error" and row["detail"] == ocr.SAVE_FAILED
+    assert attachment(studio, aid)[0] == ocr.attachment_marker(ocr.SAVE_FAILED)
+    assert sid not in ocr.JOBS and "private diagnostic" not in caplog.text
+
+
 def test_recover_marks_running_as_interrupted_and_fills_the_attachment(studio):
     uid, conn = gateway_user(studio)
     atts = [add_attachment(studio, uid) for _ in range(4)]

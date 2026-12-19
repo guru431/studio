@@ -734,6 +734,39 @@ def test_existing_library_and_new_editor_sources_survive_separate_data_mount(stu
     assert not any(media_library.file_path(worker, uid, key).exists() for key in entries)
 
 
+def test_busy_broker_reserves_control_slots_and_returns_503(tmp_path):
+    broker = media_broker.Broker(tmp_path, lambda _: (None, "", {}), job_allowed=lambda _: True)
+    broker.clients.update(range(48))
+    broker.tunnels.update(dict.fromkeys(broker.clients, "job"))
+
+    async def request(mode):
+        reader = asyncio.StreamReader()
+        reader.feed_data(mode + b"a" * 32)
+        reader.feed_eof()
+        output = bytearray()
+
+        async def drain():
+            pass
+
+        await broker.accept(reader, SimpleNamespace(write=output.extend, drain=drain, close=lambda: None))
+        return output
+
+    assert asyncio.run(request(b"A")) == b"1"
+    assert asyncio.run(request(b"C")) == b"{}"
+    assert asyncio.run(request(b"P")).startswith(b"HTTP/1.1 503 ")
+    assert len(broker.clients) == len(broker.tunnels) == 48
+
+
+def test_worker_limits_diagnostics_by_utf8_bytes(tmp_path, monkeypatch):
+    monkeypatch.setattr(media_worker.time, "monotonic", lambda: 0.0)
+    job = media_worker.Job(tmp_path)
+    job.log_bytes = 1024 * 1024 - 5
+    buffer = io.BytesIO()
+    job.output("ЖЖЖ".encode(), buffer, 1, 1)
+    assert buffer.getvalue().decode() == "ЖЖ"
+    assert job.log_bytes == 1024 * 1024 - 1
+
+
 def test_broker_scopes_local_endpoints_to_the_configured_editor_job(studio, worker, monkeypatch):
     uid = make_user(studio, "owner")
     monkeypatch.setenv("STUDIO_MEDIA_ASR_URL", "https://asr.example.com:8040")

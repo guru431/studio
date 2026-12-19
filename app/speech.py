@@ -164,12 +164,24 @@ _SRT_TIME = re.compile(r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{1,2}):
 
 
 def _label(line: str) -> "tuple[str | None, str]":
-    """Собеседник строки (LABEL с номером из метки) и текст после метки; без метки — (None, строка)."""
+    """Явная подпись или автоматическая метка и текст после неё."""
     found = _LABELED.fullmatch(line)
     if not found:
         return None, line.strip()
-    number = int(found[1]) if found[1] else int(found[2]) + 1
-    return LABEL.format(number), found[3].strip()
+    name = LABEL.format(int(found[1])) if found[1] else f"SPEAKER_{int(found[2])}"
+    return name, found[3].strip()
+
+
+def _numbered(segments: list[Segment]) -> list[Segment]:
+    # При смешанных обозначениях сохраняем соответствие Speaker 2 и SPEAKER_01.
+    # Только автоматические метки нумеруем по первому появлению, как turns, не склеивая субтитры.
+    explicit = any(s.speaker and not s.speaker.startswith("SPEAKER_") for s in segments)
+    names = {}
+    for i, s in enumerate(segments):
+        if s.speaker and s.speaker.startswith("SPEAKER_"):
+            n = int(s.speaker[8:]) + 1 if explicit else len(names) + 1
+            segments[i] = Segment(s.start, s.end, names.setdefault(s.speaker, LABEL.format(n)), s.text)
+    return segments
 
 
 def segments_from_labeled(text: str) -> list[Segment]:
@@ -186,7 +198,7 @@ def segments_from_labeled(text: str) -> list[Segment]:
             out[-1] = Segment(0.0, 0.0, out[-1].speaker, f"{out[-1].text} {rest}".strip())
         elif rest:
             out.append(Segment(0.0, 0.0, None, rest))
-    return [s for s in out if s.text] if labeled else []
+    return _numbered([s for s in out if s.text]) if labeled else []
 
 
 def segments_from_srt(text: str) -> list[Segment]:
@@ -204,7 +216,7 @@ def segments_from_srt(text: str) -> list[Segment]:
         speaker = own or speaker
         if words:
             out.append(Segment(h1 * 3600 + m1 * 60 + s1 + ms1 / 1000, h2 * 3600 + m2 * 60 + s2 + ms2 / 1000, speaker, words))
-    return out
+    return _numbered(out)
 
 
 def _text(r: httpx.Response) -> str:

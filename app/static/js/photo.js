@@ -598,11 +598,20 @@ function build(view, ctx) {
     let item = null;
     try {
       item = await api('GET', `/api/images/${id}`);
+      entry.failures = 0;
     } catch (err) {
       if (alive && err.code === 'gone') {
         forget(id);
         if (entry.item.mcp_job_id) await feed.reload();
         else feed.remove(id);
+        return;
+      }
+      entry.failures = (entry.failures || 0) + 1;
+      if (alive && running.get(id) === entry && !entry.again && entry.failures >= STATUS_FAILS) {
+        forget(id);
+        const time = feedBox.querySelector(`.photo-card[data-id="${id}"] .card-time`);
+        if (time) time.textContent = tr("Статус недоступен");
+        error.textContent = words(err);
         return;
       }
     } finally {

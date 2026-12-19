@@ -654,8 +654,7 @@ function build(view, ctx) {
         variantsButton(item, 'btn btn-sm'),
         button(tr("Удалить"), { class: 'btn btn-sm btn-danger card-delete' }, () => confirmDelete(item))].filter(Boolean));
     } else if (RUNNING.has(item.state)) {
-      const stop = cancelButton(item, 'btn btn-sm');
-      if (stop) acts.append(stop);
+      acts.append(cancelButton(item, 'btn btn-sm'));
       node.append(el('div', { class: 'video-stage' }, still(item), overlay(item)));
     } else {
       acts.append(button(tr("Открыть"), { class: 'btn btn-sm card-viewer' }, (event) => openDetails(item, event.currentTarget)),
@@ -791,7 +790,7 @@ function build(view, ctx) {
       if (state) state.textContent = item.transfer ? transferText(item.transfer) :
         withCard(cap(serverMessage(item.detail)) || tr("В очереди"), item.card);
       const bar = card.querySelector('.video-bar');
-      if (bar) {
+      if (bar && item.progress != null) {
         bar.setAttribute('aria-valuenow', String(item.progress));
         bar.firstElementChild.style.width = `${item.progress}%`;
       }

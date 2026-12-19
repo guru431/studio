@@ -456,10 +456,14 @@ def check_queue(path, uid, inputs=0):
     # Staging and start run on this event loop. An in-flight upload owns its reservation.
     for folder in spool.jobs(path):
         status_file = folder / "status.json"
-        if (folder not in STAGED and spool.status(folder).get("state") == "uploading"
-                and time.time() - status_file.stat().st_mtime > spool.UPLOAD_IDLE):
-            (folder / "cancel").touch()
-            spool.write(status_file, {"state": "cancelled"})
+        if folder in STAGED or spool.status(folder).get("state") != "uploading":
+            continue
+        try:
+            if time.time() - status_file.stat().st_mtime > spool.UPLOAD_IDLE:
+                (folder / "cancel").touch()
+                spool.write(status_file, {"state": "cancelled"})
+        except FileNotFoundError:
+            continue
     active = [(folder, phase) for folder in spool.jobs(path)
               if (phase := spool.status(folder).get("state")) in spool.ACTIVE]
     if len(active) >= 8 or sum(spool.read(folder / "job.json", {}).get("owner") == uid for folder, _ in active) >= 3:
@@ -760,7 +764,10 @@ async def send_result(ident: str, file: int, body: ResultDestination, request: R
             name = chat_project_files._available_name(body.id, None, name)
             return chat_project_files._insert(uid, body.id, None, name, mid) | {"name": name, "media_id": mid}
         chat._chat_row(uid, body.id)
-        size = state.DB.execute("SELECT size FROM media WHERE id = ? AND user_id = ?", (mid, uid)).fetchone()[0]
+        saved = state.DB.execute("SELECT size FROM media WHERE id = ? AND user_id = ?", (mid, uid)).fetchone()
+        if saved is None:
+            fail(404, "not_found", "Файл не найден")
+        size = saved[0]
         item_id = uuid.uuid4().hex
         state.DB.execute("INSERT INTO chat_media(id, chat_id, user_id, name, mime, size, media_id, created)"
                          " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (item_id, body.id, uid, name, mime, size, mid, clock.NOW()))

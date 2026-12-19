@@ -337,6 +337,9 @@ function downloadForm(form, request) {
       const urls = Array.from(queue.options, (item) => item.value);
       if (!urls.length) throw new Error(tr("Добавьте ссылку на видео или плейлист"));
       const { destination, proxy_host, proxy_port, proxy_user, proxy_password, ...options } = fields.read();
+      for (const key of ['audio_format', 'format_preset', 'sponsorblock', 'subtitles']) {
+        if (by(key).disabled) delete options[key];
+      }
       const issue = (name, reason) => {
         advanced.open = true;
         by(name).focus();

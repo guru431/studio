@@ -45,6 +45,9 @@ function grouped(n) {
   return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 }
 
+// Сервер считает символы Unicode, включая эмодзи, по одному. Черновик до отправки остаётся на устройстве.
+const characters = value => value.length - (value.match(/[\u{10000}-\u{10ffff}]/gu)?.length || 0);
+
 /** Сколько записей даст текст: как speeches.split_text — абзацы, предложения, слова, соседние — вместе до limit. */
 function partCount(text, limit) {
   let count = 0;
@@ -58,24 +61,27 @@ function partCount(text, limit) {
   };
   for (const raw of text.split(/\n\s*\n/)) {
     const paragraph = raw.trim();
-    if (paragraph.length <= limit) {
-      if (paragraph) add(paragraph.length, 2);
+    const size = characters(paragraph);
+    if (size <= limit) {
+      if (paragraph) add(size, 2);
       continue;
     }
     for (const rawSentence of paragraph.split(/(?<=[.!?…])\s+|\n+/)) {
       const sentence = rawSentence.trim();
-      if (sentence.length <= limit) {
-        if (sentence) add(sentence.length, 1);
+      const length = characters(sentence);
+      if (length <= limit) {
+        if (sentence) add(length, 1);
         continue;
       }
-      for (let word of sentence.split(/\s+/)) {
-        if (word.length > limit) {
-          const whole = Math.floor((word.length - 1) / limit);
+      for (const word of sentence.split(/\s+/)) {
+        let remaining = characters(word);
+        if (remaining > limit) {
+          const whole = Math.floor((remaining - 1) / limit);
           count += whole;
           last = limit;
-          word = word.slice(whole * limit);
+          remaining -= whole * limit;
         }
-        if (word) add(word.length, 1);
+        if (remaining) add(remaining, 1);
       }
     }
   }
@@ -324,15 +330,16 @@ function build(view, ctx) {
 
   function paintBusy() {
     cancelEdit.disabled = addVoice.disabled = attach.disabled = sending || mcp.busy;
-    go.disabled = needsVoice || sending || mcp.busy || text.value.length > limit();
+    go.disabled = needsVoice || sending || mcp.busy || characters(text.value.normalize('NFC')) > limit();
   }
 
   function paintCount() {
     const max = limit();
-    const long = text.value.length > max;
-    const value = text.value.trim();
-    const parts = !long && max === LONG_MAX && value.length > partMax() ? partCount(value, partMax()) : 1;
-    count.textContent = `${grouped(text.value.length)} / ${grouped(max)}`
+    const normalized = text.value.normalize('NFC');
+    const size = characters(normalized);
+    const long = size > max;
+    const parts = !long && max === LONG_MAX && size > partMax() ? partCount(normalized.trim(), partMax()) : 1;
+    count.textContent = `${grouped(size)} / ${grouped(max)}`
       + (parts > 1 ? ` · ${tr("будет {0} {1}", parts, plural(parts, [tr("часть"), tr("части"), tr("частей")]))}` : '');
     count.classList.toggle('muted', !long);
     count.classList.toggle('error', long);
@@ -608,7 +615,7 @@ function build(view, ctx) {
     }
     if (!alive || following !== target || attach.disabled) return;
     const combined = [text.value, content].filter(Boolean).join('\n\n');
-    if (!content || combined.length > limit()) {
+    if (!content || characters(combined.normalize('NFC')) > limit()) {
       error.textContent = content ? tr("Текст из файла не помещается в поле озвучки") : tr("В файле нет текста");
       return;
     }
