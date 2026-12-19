@@ -588,7 +588,6 @@ globalThis.StudioEnglish = Object.freeze({
   "Срок хранения части файлов MCP истёк": "Some MCP files have expired",
   "Ожидают {0}, ошибки {1}, неподдерживаемые {2}, без текста {3}": "Pending {0}, errors {1}, unsupported {2}, no text {3}",
   "Повторить поиск": "Search again",
-  "Подробности": "Details",
   "Проверьте имена столбцов, группы и условия отбора.": "Check the column names, groups and filters.",
   "Проверить расчёт": "Check calculation",
   "Подтвердить поправки": "Confirm adjustments",

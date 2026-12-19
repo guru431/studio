@@ -48,12 +48,14 @@ def test_status_buttons_keep_shape_and_overflow_labels_and_counts(desktop_browse
                   const visible=[...controls.querySelectorAll('button')].filter(n=>!n.hidden && n.getClientRects().length);
                   const rects=visible.map(n=>n.getBoundingClientRect());
                   const order=[...controls.querySelectorAll('.code-status-fixed > button')].map(n=>n.id);
+                  const model=controls.parentElement.querySelector('.code-status-model').getBoundingClientRect();
                   const counts=[...controls.querySelectorAll('.code-subagents-count, .code-active-count, .code-changed-count')]
                     .map(n=>{const s=getComputedStyle(n); return [s.backgroundColor,s.color,s.fontSize,s.padding,s.lineHeight,s.borderRadius].join('|');});
                   return {round:Math.abs(circle.width-circle.height)<1, minimum:fixed.length>=6,
                     order:order.join(',')==='code-subagents,code-active-commands,code-sources,code-changed-files,code-context,code-usage',
                     counters:counts.length===4 && counts.every(s=>s===counts[0]),
                     files:!!controls.querySelector('.code-status-fixed > #code-changed-files'),
+                    edges:model.width>0 && Math.abs(model.left-bar.left)<1 && Math.abs(rects.at(-1).right-bar.right)<1,
                     budget:rects.every(r=>r.left>=bar.left+bar.width*.4-1 && r.right<=bar.right+1),
                     separate:rects.every((r,i)=>!i || r.left>=rects[i-1].right-1)};
                 }""")
@@ -62,8 +64,7 @@ def test_status_buttons_keep_shape_and_overflow_labels_and_counts(desktop_browse
                 "document.documentElement.style.setProperty('--font-scale',1)")
             page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
             more = page.locator('#code-status-more')
-            if width == 600:
-                assert page.locator('.code-chat-actions > button:not([hidden])').count() == 3   # с лупой поиска (code-find.js)
+            assert page.locator('.code-message-nav > #code-find').is_visible()
             if more.is_visible():
                 more.tap() if width < 760 and engine != 'firefox' else more.click()
                 panel = page.locator('#code-status-menu:popover-open')

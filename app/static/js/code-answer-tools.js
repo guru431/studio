@@ -3,10 +3,11 @@
  * (запись «Озвучки») не пишется. */
 import { copyMessageButton, el } from './ui.js';
 
-/** Ряд `.code-msg-actions` и `p.msg-model` в конце узла ответа; повторный вызов заменяет прежние. */
+/** Модель и действия в одном ряду под ответом. */
 export function answerTools(node, { text, model }) {
-  for (const old of node.querySelectorAll(':scope > .code-msg-actions, :scope > .msg-model')) old.remove();
-  if (typeof model === 'string' && model) node.append(el('p', { class: 'msg-model muted small' }, model));
-  if (typeof text !== 'string' || !text.trim()) return;
-  node.append(el('div', { class: 'msg-actions code-msg-actions' }, copyMessageButton(text)));
+  node.querySelector(':scope > .msg-answer-footer')?.remove();
+  const name = typeof model === 'string' && model ? el('p', { class: 'msg-model muted small' }, model) : null;
+  const copy = typeof text === 'string' && text.trim() ? copyMessageButton(text, null, { iconOnly: true }) : null;
+  if (name || copy) node.append(el('div', { class: 'msg-answer-footer' }, name,
+    copy && el('div', { class: 'msg-actions code-msg-actions' }, copy)));
 }

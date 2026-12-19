@@ -137,9 +137,23 @@ def test_section_return_restores_selected_dialog_and_its_draft(browser, live, wi
         }})()"""),
         ("wait", "document.querySelector('#chat-title-actions:not([hidden])')"),
         ("eval", "send_label", "document.querySelector('#send').textContent"),
-        ("eval", "toolbar", "!!document.querySelector('#chat-find').closest('.chat-status-bar, #chat-status-menu')"),
-        ("eval", "find", """document.dispatchEvent(new KeyboardEvent('keydown',
-          {code: 'KeyF', ctrlKey: true, cancelable: true}))"""),
+        ("wait", "document.querySelector('.msg.assistant .msg-retry')"),
+        ("eval", "toolbar", """(() => {
+          const rect = selector => document.querySelector(selector).getBoundingClientRect();
+          const footer = rect('.msg-answer-footer');
+          const status = rect('.chat-status-bar');
+          return document.querySelector('#chat-find').matches('.chat-history > .code-message-nav > button')
+            && !document.querySelector('#chat-status-menu details')
+            && ['#chat-parts', '#chat-sources', '#chat-files-open'].every(id =>
+              document.querySelector(id).matches('.code-status-fixed > button:not([hidden])'))
+            && Math.abs(rect('.chat-status-bar .code-status-model').left - status.left) < 1
+            && Math.abs(rect('.chat-status-bar .code-status-controls').right - status.right) < 1
+            && Math.abs(rect('.msg-answer-footer .msg-model').left - footer.left) < 1
+            && Math.abs(rect('.msg-answer-footer .msg-actions').right - footer.right) < 1
+            && document.querySelectorAll('.msg-answer-footer :is(.msg-copy, .msg-read, .msg-retry) > svg').length === 3;
+        })()"""),
+        ("click", "#chat-find"),
+        ("wait", "document.activeElement?.id === 'chat-find-input'"),
         set_value("#chat-find-input", "ДЛЯ ПОИСКА"),
         ("wait", "document.querySelector('#chat-find-count').textContent === '1 из 1'"),
         ("press", "Escape"),

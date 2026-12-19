@@ -34,7 +34,14 @@ def test_copy_and_model_under_the_answer(browser, live, width):
     aid, sb = code_online(live, login, machine)
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
-            ("eval", "models", MODELS), ("eval", "spy", COPY_SPY), ("eval", "first", copy_message(0)),
+            ("eval", "models", MODELS), ("eval", "layout", """(() => {
+              const footer = document.querySelector('.code-msg.assistant .msg-answer-footer');
+              const row = footer.getBoundingClientRect();
+              const model = footer.querySelector('.msg-model').getBoundingClientRect();
+              const copy = footer.querySelector('.msg-copy').getBoundingClientRect();
+              return Math.abs(model.left - row.left) < 1 && Math.abs(copy.right - row.right) < 1
+                && model.top < copy.bottom && copy.top < model.bottom && !!footer.querySelector('.msg-copy > svg');
+            })()"""), ("eval", "spy", COPY_SPY), ("eval", "first", copy_message(0)),
             ("eval", "myFirst", copy_message(0, "user")),
             *code_send("Дальше"),
             ("wait", CODE_IDLE_AFTER.format(n=3) + " && document.querySelector('#code-feed .code-msg.assistant:last-child .msg-copy')"),
@@ -47,6 +54,7 @@ def test_copy_and_model_under_the_answer(browser, live, width):
         sb.stop()
     assert not r.get("failed"), r
     values = r["values"]
+    assert values["layout"], values
     assert values["models"] == ["claude-opus-5-5"], values               # у m-3 модели нет — и строки нет
     assert values["first"] == ["**Готово**", "Скопировано"], values
     assert values["myFirst"] == ["Сделай", "Скопировано"], values

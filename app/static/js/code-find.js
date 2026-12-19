@@ -4,7 +4,7 @@ import { tr } from './i18n.js';
  * Highlight API (`code-find`, текущее — `code-find-current`); без него — только счётчик и переход.
  *
  * findView(host, { scroller, feed, earlier, hasEarlier }) → { button, open(), close(), unmount() }:
- * - `button` (#code-find) — для ряда действий строки состояния; Ctrl+F / ⌘F, пока чат на экране и нет окна;
+ * - `button` (#code-find) — открывает поиск; Ctrl+F / ⌘F, пока чат на экране и нет окна;
  * - Enter и «следующее» — вперёд, Shift+Enter и «предыдущее» — назад; Escape — закрыть и снять подсветку;
  * - «Искать в более ранней части» (видна, пока `hasEarlier()`) зовёт `earlier()` до нового совпадения или начала
  *   истории, повторное нажатие — стоп. */

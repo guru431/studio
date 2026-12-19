@@ -1,6 +1,6 @@
 import { locale, tr } from './i18n.js';
 /* Строка состояния «Чата» над полем (спека 2026-11-25-studio-skills-status-local-models, п. 12, 16, 36): общий с
- * «Агентами» каркас (status-bar.js). Слева — стадия хода с временем стадии и «последнее событие N с назад» после
+ * «Агентами» каркас (status-bar.js). Слева — модель и стадия хода с временем стадии и «последнее событие N с назад» после
  * SILENCE_MS тишины; справа — «Файлы диалога (N)», «Статистика», счётчик вызовов инструментов идущего ответа и
  * кольцо контекста. Сведения о карте (`wait`, очередь `card.py`) — здесь, под ответом — только «жду карту · м:сс». */
 import { el, withCard } from './ui.js';
@@ -172,7 +172,7 @@ export function chatStatus(host, { ring, job, last, history = () => [], local, m
   toolsPanel.addEventListener('beforetoggle', (event) => { if (event.newState === 'open') paintSteps(); });
 
   return {
-    bar, metrics: metrics.node,
+    bar, metrics: metrics.node, setModel: controls.setModel,
     paint() {
       const now = Date.now();
       const current = job();

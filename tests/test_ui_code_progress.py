@@ -183,7 +183,7 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
                   return Math.abs(node.getBoundingClientRect().height - 2 * line) < 1;
                 }""")
             assert page.locator('.code-message-nav').evaluate('node => [...node.children].map(child => child.id)') == [
-                'code-read', 'code-message-up', 'code-toggle-steps', 'code-message-down']
+                'code-find', 'code-read', 'code-message-up', 'code-toggle-steps', 'code-message-down']
             measure_navigation = """node => {
               const bounds = element => element.getBoundingClientRect().toJSON();
               const boxes = [...node.children].map(bounds);
@@ -444,7 +444,7 @@ def test_timeline_changes_agents_and_running_output_survive_reload(desktop_brows
                 page.wait_for_function("theme => document.querySelector(theme === 'dark' ? '#hl-graphite' : '#hl-paper').media === 'all'", arg=theme)
                 assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
                 page.screenshot(path=str(tmp_path / f'progress-{desktop_browser.browser_type.name}-{width}-{theme}.png'))
-            assert not errors
+            assert not errors, errors
             assert not any('src/a.py' in url or 'window.unsafe' in url for url in requests)
     finally:
         channel.stop()

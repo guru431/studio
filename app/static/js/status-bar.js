@@ -22,10 +22,8 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
     'aria-label': tr("Другие действия чата"), title: tr("Другие действия чата"), hidden: true }, icon('more'));
   const overflow = el('div', { class: 'code-chat-actions' });
   const panel = el('div', { id: `${id}-menu`, class: 'code-status-menu' }, overflow);
-  let emptyKey = '';
-  const detail = el('details', { hidden: true });
+  const model = el('span', { class: 'code-status-model', hidden: true });
   const controls = el('div', { class: 'code-status-controls' }, actions, more, fixed);
-  panel.append(detail);
   const items = [...actions.children].filter(node => node.tagName === 'BUTTON').map(button => {
     const label = el('span', { class: 'code-status-action-label', hidden: true });
     button.append(label);
@@ -33,7 +31,7 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
     const menu = controlled ? actions.querySelector('#' + CSS.escape(controlled)) || document.getElementById(controlled) : null;
     return { button, label, menu: menu?.hasAttribute('popover') ? menu : null, keep: button.hasAttribute('data-keep') };
   });
-  bar.replaceChildren(activity, controls);
+  bar.replaceChildren(el('div', { class: 'code-status-text' }, model, activity), controls);
   host.append(panel);
   const popup = popupPanel(more, panel, { label: tr("Действия чата"), side: 'above', align: 'end', followViewport: true });
   let frame = null;
@@ -70,18 +68,9 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
       ...items.filter(item => !item.button.hidden && item.keep)];
     const least = available.filter(item => item.keep).length;
     const pinned = [...fixed.children].filter(node => node.tagName === 'BUTTON' && !node.hidden);
-    const empty = pinned.filter(button => id === 'chat-status' &&
-      button.querySelector('.chat-parts-count, .code-changed-count, .code-active-count')?.textContent === '0');
-    for (const button of fixed.children) button.classList.toggle('empty-count', empty.includes(button));
-    const key = empty.map(button => button.id).join(',');
-    if (key !== emptyKey) {
-      emptyKey = key;
-      detail.replaceChildren(el("summary", {}, tr("Подробности")), ...empty.map(button => {
-        const open = el('button', { type: 'button', class: 'btn btn-sm' }, button.getAttribute('aria-label'));
-        open.onclick = () => { popup.close(); button.click(); };
-        return open;
-      }));
-      detail.hidden = !empty.length;
+    if (id === 'chat-status') {
+      for (const button of pinned) button.classList.toggle('empty-count',
+        button.querySelector('.chat-parts-count, .code-changed-count, .code-active-count')?.textContent === '0');
     }
     const sizes = measure([...available.map(item => item.button), ...pinned, more]);
     const preferred = sizes.slice(available.length, -1);
@@ -140,7 +129,7 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
       button.style.fontSize = `${Math.max(9, Math.min(size.font, size.text ? size.font * (width - 2) / size.text : size.font))}px`;
     }
     more.style.width = `${moreWidth}px`;
-    more.hidden = !hidden && !empty.length;
+    more.hidden = !hidden;
     for (const [index, item] of available.entries()) {
       const inMenu = index < hidden;
       const target = inMenu ? overflow : actions;
@@ -154,7 +143,7 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
       const label = (item.button.getAttribute('aria-label') || item.button.title || '').replace(/:\s*≥?\d+$/, '');
       if (item.label.textContent !== label) item.label.textContent = label;
     }
-    if (!hidden && !empty.length) popup.close();
+    if (!hidden) popup.close();
   };
   const schedule = () => { if (frame === null) frame = requestAnimationFrame(fit); };
   const menuToggled = event => { if (event.newState === 'closed') schedule(); };
@@ -167,7 +156,10 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
     subtree: true, attributes: true, attributeFilter: ['hidden', 'aria-label'] });
   window.addEventListener('resize', schedule);
   schedule();
-  return { unmount() {
+  return { setModel(name) {
+    model.textContent = model.title = name;
+    model.hidden = !name;
+  }, unmount() {
     if (frame !== null) cancelAnimationFrame(frame);
     resize.disconnect(); mutation.disconnect();
     panel.removeEventListener('toggle', menuToggled);

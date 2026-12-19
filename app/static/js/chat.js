@@ -853,7 +853,7 @@ function build(view, ctx) {
     },
     local: () => !!chat?.chat.local, stepNode, stats: () => statsDialog(root),
     files: showFiles, parts: partsButton({ root }),
-    buttons: [share, title.actions, title.menu, branches, branchMenu, find.button] });
+    buttons: [share, title.actions, title.menu, branches, branchMenu] });
   form.before(status.bar, status.metrics);
   const inputDraft = sectionDraft('chat', input);      // поле общее для диалогов — и черновик один на раздел
   if (input.value) autosize();
@@ -863,7 +863,7 @@ function build(view, ctx) {
   const historyBox = el('div', { class: 'chat-history' });
   scroller.replaceWith(historyBox);
   const nav = messageNav({ scroller, feed, heading: () => chat?.chat.title, prefix: 'chat', own: '.msg.user', steps: 'details.web-steps, details.think',
-    expandLabels: [tr("Развернуть все шаги"), tr("Свернуть все шаги")], stuck: () => stick,
+    search: find.button, expandLabels: [tr("Развернуть все шаги"), tr("Свернуть все шаги")], stuck: () => stick,
     follow: (on) => { stick = on; found = null; } });
   historyBox.append(scroller, nav.node);
   const feedWatch = new MutationObserver(() => nav.paint());    // новый диалог, «Загружаю диалог…» — без стрелок
@@ -918,6 +918,7 @@ function build(view, ctx) {
     if (current?.protected) dropPreviews(root);     // сработал защищённый источник — окна HTML и SVG нет
     share.hidden = !current;
     find.button.hidden = !current;
+    nav.paint();
     title.set(current, projectCaption());
     status.dialog(current ? chat : null);
     sharing.set(current ? { title: current.title || tr("Чат"), share: `/api/chats/${chatId}/share`,
@@ -1282,8 +1283,9 @@ function build(view, ctx) {
     const link = links.find((l) => l.connection.id === connId);
     // адрес подключения убран из списка администратора (`dropped`): ход ответит отказом
     const dropped = chat ? !!chat.chat.dropped : !!link?.connection.dropped;
-    chipName.textContent = none ? tr("модель не выбрана") : deleted ? tr("подключение удалено — выберите модель")
-      : link?.model_labels?.[model] || model || tr("модель по умолчанию");
+    const modelLabel = link?.model_labels?.[model] || model || (none ? tr("модель не выбрана") : tr("модель по умолчанию"));
+    chipName.textContent = deleted ? tr("подключение удалено — выберите модель") : modelLabel;
+    status.setModel(modelLabel);
     chip.classList.toggle('off', none || deleted || dropped);
     const name = sid ? ['MCP', modelServer?.name].filter(Boolean).join(' · ') : link?.connection.name || '';
     connName.textContent = !dropped ? name : name ? tr("{0}: адрес убран из списка администратора", name)
@@ -2389,8 +2391,9 @@ function build(view, ctx) {
     step(-1, 'msg-variant-prev'), el('span', { class: 'msg-variant-at' }, `${at + 1} / ${variants.length}`),
     step(1, 'msg-variant-next'));
     const open = comparing.has(chatId);
-    const toggle = button(open ? tr("Скрыть сравнение") : tr("Сравнить"), { class: 'btn btn-sm msg-compare-toggle',
-      'aria-pressed': String(open) }, () => {
+    const toggle = iconButton('swap', open ? tr("Скрыть сравнение") : tr("Сравнить"), {
+      class: 'icon-btn msg-compare-toggle', 'aria-pressed': String(open) });
+    toggle.addEventListener('click', () => {
       if (comparing.has(chatId)) comparing.delete(chatId);
       else comparing.add(chatId);
       paint(m);
@@ -2441,6 +2444,7 @@ function build(view, ctx) {
     const meta = el('p', { class: 'msg-meta' });
     const model = el('p', { class: 'msg-model muted small', hidden: true });
     const actions = el('div', { class: 'msg-actions' });
+    const footer = el('div', { class: 'msg-answer-footer' }, model, actions);
     const visibleTools = m.tools?.filter((step) => !m.pending || !step.waiting) || [];
     const steps = visibleTools.length ? sourcesNode(visibleTools, m.status !== 'streaming') : null;
     sourceClicks(steps, { chatId, message: m, host: root });   // куски «Знаний» — окном с текстом
@@ -2472,7 +2476,7 @@ function build(view, ctx) {
         resultFiles(chatId, m, root, { ...previewContext(chatId), openMedia: showProjectFiles }),
         resultDocuments(m),
         resultImages(m, (item) => showProjectFiles(item.media_id)), consent, steps,
-        model, meta, nowait, actions));
+        meta, nowait, footer));
     parts.set(m, { badge, steps, think, thought: '', said: '', md, meta, nowait, actions, last, shown: null, consent, consentKey: '',
       pending, plan, model, planKey: '', node, compare });
     paint(m);
@@ -2558,13 +2562,14 @@ function build(view, ctx) {
     if (m.status === 'streaming' && (job || m.via !== 'browser' || m.live)) return;   // «прервано» можно переспросить
     if (variants) p.actions.append(...variantSwitch(m, variants));
     const copy = displayed || m.attachments?.map((item) => item.name).filter(Boolean).join('\n');
-    if (copy) p.actions.append(copyMessageButton(copy));
+    if (copy) p.actions.append(copyMessageButton(copy, null, { iconOnly: true }));
     if (m.content) {
       // «Прочитать» — источником «Озвучки» по умолчанию; проигрыватель — под кнопками, перерисовка его не трогает
-      const read = button(tr("Прочитать"), { class: 'btn btn-sm msg-read' }, () => {
+      const read = iconButton('talk', tr("Прочитать"), { class: 'icon-btn msg-read' });
+      read.addEventListener('click', () => {
         if (!p.read?.isConnected) {
           p.read = el('div', { class: 'msg-read' });
-          p.actions.after(p.read);
+          p.actions.parentElement.after(p.read);
         }
         readAloud(displayed, { kind: 'chat', id: String(m.id || chatId) }, p.read);
       });
@@ -2594,7 +2599,11 @@ function build(view, ctx) {
     if (chat?.chat.cleaner && m.content) p.actions.append(cleanerCopy(m));
     if (m.cleaner_sent && m.id) p.actions.append(cleanerSent(m));
     if (lengthError(m)) p.actions.append(offer.button());   // ответ не поместился — «Новый диалог с итогом»
-    if (p.last) p.actions.append(button(tr("Ответить заново"), { class: 'btn btn-sm msg-retry' }, () => submit(true)));
+    if (p.last) {
+      const retry = iconButton('refresh', tr("Ответить заново"), { class: 'icon-btn msg-retry' });
+      retry.addEventListener('click', () => submit(true));
+      p.actions.append(retry);
+    }
   }
 
   function renderFeed() {

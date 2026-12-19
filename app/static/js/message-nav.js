@@ -9,7 +9,7 @@ import { el } from './ui.js';
 import { icon } from './icons.js';
 
 export function messageNav({ scroller, feed, heading, prefix = 'code', own = '.code-msg.user', steps = 'details.code-step', expandLabels,
-  stuck, ready = () => true, earlier = null, act = () => {}, follow = () => {}, change = (apply) => apply() }) {
+  search = null, stuck, ready = () => true, earlier = null, act = () => {}, follow = () => {}, change = (apply) => apply() }) {
   const [expandLabel, collapseLabel] = expandLabels || [tr("Развернуть все команды"), tr("Свернуть все команды")];
   const previous = el('button', { type: 'button', id: `${prefix}-message-up`, class: 'icon-btn',
     'aria-label': tr("Предыдущее моё сообщение"), title: tr("Предыдущее моё сообщение"), disabled: true });
@@ -58,6 +58,7 @@ export function messageNav({ scroller, feed, heading, prefix = 'code', own = '.c
   const label = el('strong');
   const bar = el('div', { class: 'reading-bar', hidden: true }, label, back);
   if (heading) node.prepend(read);
+  if (search) node.prepend(search);
   function reading(on) {
     const pane = scroller.closest('.project-conversation, .code-chat');
     if (!pane) return;
@@ -90,7 +91,9 @@ export function messageNav({ scroller, feed, heading, prefix = 'code', own = '.c
     allSteps.title = stepsLabel;
     expandIcon.style.display = expanded ? 'none' : '';
     collapseIcon.style.display = expanded ? '' : 'none';
-    node.hidden = !feed.querySelector(own) && !list.length && !hasEarlier();
+    const hasNavigation = !!(feed.querySelector(own) || list.length || hasEarlier());
+    node.hidden = !hasNavigation && (!search || search.hidden);
+    read.hidden = previous.hidden = allSteps.hidden = next.hidden = !hasNavigation;
     previous.disabled = !!earlier?.busy() || (!before && !hasEarlier());
     next.disabled = !after && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
     const nextLabel = after ? tr("Следующее моё сообщение") : tr("В конец чата");

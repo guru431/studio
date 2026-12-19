@@ -279,7 +279,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const historyNotice = el('p', { id: 'code-history-notice', class: 'code-shared-note', role: 'status', hidden: true },
     tr("Историю этой версии DeepSeek Harness студия пока не читает"));
   const pictures = historyImages(scroller, feed, { api, endpoint, closed: () => closed() });
+  const find = findView(host, { scroller, feed, earlier: () => loadEarlier(), hasEarlier: () => start > 0 });
   const nav = messageNav({ scroller, feed, heading: () => title || assistant, stuck, ready: () => !historyLoading,
+    search: find.button,
     earlier: { has: () => start > 0, busy: () => more.disabled, load: () => loadEarlier() },
     act: () => { interacted(); acted = Date.now(); }, follow: (on) => { followTail = on; }, change: grow });
   const text = el('textarea', { id: 'code-text', rows: '1', 'aria-label': tr("Задание"),
@@ -566,8 +568,6 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   askObserver.observe(feed, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
   host.append(el('div', { class: 'code-chat-history' }, scroller, nav.node),
     el('div', { class: 'code-compose-area' }, status, defaultsNotice, sessionNotice, writerNotice, askPin, statusBar, metrics.node, form));
-  const find = findView(host, { scroller, feed, earlier: () => loadEarlier(), hasEarlier: () => start > 0 });
-  actions.append(find.button);
   const queueHost = el('div', { hidden: true });
   form.before(queueHost);
   const queue = queueView(queueHost, { endpoint, request: api, preview: (item) => {
@@ -597,6 +597,11 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const statusFixed = fixedStatus({ subtasks: subtaskControl.button, commands: commands.button, sources: sources.button,
     files: changedFiles.button, context: contextBox, usage: usage.button });
   const statusControls = statusActions(host, statusBar, activity, actions, statusFixed);
+  function paintStatusModel() {
+    statusControls.setModel(model.value ? model.selectedOptions[0].textContent
+      : displayModel(effectiveModel || catalog?.defaults?.model || '') || tr("Не получено"));
+  }
+  paintStatusModel();
   const hintsHost = el('div', { hidden: true });
   form.insertBefore(hintsHost, field.box);
   const hints = agent?.file_suggestions ? fileHints(text, hintsHost, { aid, pid, failed: (err) => {
@@ -634,6 +639,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     updateEfforts();
     access.options[0].textContent = accessLabel(engine, data.access);
     if (model.value && typeof data.model === 'string' && data.model) model.selectedOptions[0].textContent = modelText;
+    paintStatusModel();
     paintPicks();
   }
 
@@ -2476,7 +2482,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   });
   takeSession.addEventListener('click', () => claimSession(external));
 
-  model.addEventListener('change', () => { updateEfforts(); remember(); });
+  model.addEventListener('change', () => { paintStatusModel(); updateEfforts(); remember(); });
   if (USAGE_BY_MODEL.has(engine)) model.addEventListener('change', () => usage.refresh());
   effort.addEventListener('change', remember);
   access.addEventListener('change', remember);
