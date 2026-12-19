@@ -145,7 +145,8 @@ export function chatStatus(host, { ring, job, last, history = () => [], local, m
   let hasDialog = false;
   let dialogId = null;
   let sourceHistory, liveSources, liveSourceCount;
-  const controls = statusActions(host, bar, activity, actions, fixed, { id: 'chat-status' });
+  const model = el('span', { class: 'code-status-model', hidden: true });
+  const controls = statusActions(host, bar, activity, actions, fixed, { id: 'chat-status', model });
   const remote = { id: null, stageKey: null, stageAt: 0 };   // стадия ответа, который читает не эта вкладка
   let steps = [];
   let stepsKey = '';
@@ -172,7 +173,11 @@ export function chatStatus(host, { ring, job, last, history = () => [], local, m
   toolsPanel.addEventListener('beforetoggle', (event) => { if (event.newState === 'open') paintSteps(); });
 
   return {
-    bar, metrics: metrics.node, setModel: controls.setModel,
+    bar, metrics: metrics.node,
+    setModel(name) {
+      model.textContent = model.title = name;
+      model.hidden = !name;
+    },
     paint() {
       const now = Date.now();
       const current = job();

@@ -249,6 +249,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const stepData = new WeakMap();
   const stepPaint = new WeakMap();
   const messageViews = new WeakMap();
+  // Codex перечитывает историю ради действий сообщения, а thread/read может не вернуть модель хода.
+  const completedModels = new Map();
   const prompts = new WeakMap();
   const pendingPaints = new Set();
   let historyRevision = 0;
@@ -597,11 +599,6 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const statusFixed = fixedStatus({ subtasks: subtaskControl.button, commands: commands.button, sources: sources.button,
     files: changedFiles.button, context: contextBox, usage: usage.button });
   const statusControls = statusActions(host, statusBar, activity, actions, statusFixed);
-  function paintStatusModel() {
-    statusControls.setModel(model.value ? model.selectedOptions[0].textContent
-      : displayModel(effectiveModel || catalog?.defaults?.model || '') || tr("Не получено"));
-  }
-  paintStatusModel();
   const hintsHost = el('div', { hidden: true });
   form.insertBefore(hintsHost, field.box);
   const hints = agent?.file_suggestions ? fileHints(text, hintsHost, { aid, pid, failed: (err) => {
@@ -639,7 +636,6 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     updateEfforts();
     access.options[0].textContent = accessLabel(engine, data.access);
     if (model.value && typeof data.model === 'string' && data.model) model.selectedOptions[0].textContent = modelText;
-    paintStatusModel();
     paintPicks();
   }
 
@@ -1153,7 +1149,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     const node = el('div', { class: 'code-msg assistant' }, progress.root, body, previews);
     paintResultImages(view, m.steps || []);
     messageViews.set(node, view);
-    if (!m.live) answerTools(node, { text: m.text, model: displayModel(m.model) });
+    if (!m.live) answerTools(node, { text: m.text, model: displayModel(m.model) || completedModels.get(m.id) });
     return node;
   }
 
@@ -1680,7 +1676,14 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       }
       const node = turn.node;
       const answer = turn.view.segments.map((segment) => segment.text).join('');
-      grow(() => answerTools(node, { text: answer, model: displayModel(data.model) }));
+      const answerModel = data.not_started ? '' : displayModel(data.model) || turn.model;
+      if (engine === 'codex' && answerModel) {
+        const items = [...turn.view.segments.map(segment => segment.block), ...turn.models.map(step => step.id)];
+        for (const id of items) {
+          if (typeof id === 'string' && id) completedModels.set(id, answerModel);
+        }
+      }
+      grow(() => answerTools(node, { text: answer, model: answerModel }));
     } else {
       loadHistory(false);        // ход кончился раньше снимка: его ответ — уже в истории
     }
@@ -2482,7 +2485,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   });
   takeSession.addEventListener('click', () => claimSession(external));
 
-  model.addEventListener('change', () => { paintStatusModel(); updateEfforts(); remember(); });
+  model.addEventListener('change', () => { updateEfforts(); remember(); });
   if (USAGE_BY_MODEL.has(engine)) model.addEventListener('change', () => usage.refresh());
   effort.addEventListener('change', remember);
   access.addEventListener('change', remember);

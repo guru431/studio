@@ -2,6 +2,7 @@
 разметкой, модель — когда помощник её сообщает; «Прочитать» нет (текст агентского чата в базу не пишется)."""
 import pytest
 
+from test_codex import CATALOG
 from test_ui_browser import (CODE_CHAT_A, CODE_IDLE_AFTER, COPY_SPY, NO_OVERFLOW, READY, browser, code_chat,
                              code_free_machine, code_online, code_send, code_session, go, live, problems, signin)
 
@@ -18,8 +19,8 @@ def copy_message(index, role="assistant"):
             " return [window.copied, button.textContent]; })()" % (role, index))
 
 
-@pytest.mark.parametrize("width", [320, 1280])
-def test_copy_and_model_under_the_answer(browser, live, width):
+@pytest.mark.parametrize("width, reports_model", [(320, False), (1280, True)])
+def test_copy_and_model_under_the_answer(browser, live, width, reports_model):
     from fake_bridge import T0
     login = f"answer-{width}"
     live.add_user(login)
@@ -28,23 +29,33 @@ def test_copy_and_model_under_the_answer(browser, live, width):
                {"id": "m-2", "role": "user", "text": "А ещё?", "steps": [], "time": T0 + 2},
                {"id": "m-3", "role": "assistant", "text": "Без модели", "steps": [], "time": T0 + 3}]
     machine = code_free_machine({CODE_CHAT_A: code_session("Ответы", messages=history)})
+    if not reports_model:
+        machine.projects["alpha"]["chats"][CODE_CHAT_A]["engine"] = "codex"
+        machine.codex = CATALOG
+        machine.codex_prompt_revert = True
+    selected = "sonnet" if reports_model else CATALOG["models"][0]["id"]
     actual = "claude-sonnet-5-5"
-    machine.script = [{"k": "settings", "model": "sonnet"}, {"k": "text", "text": "Сделано"},
-                      {"k": "done", "status": "done", "model": actual}]
+    machine.script = [{"k": "settings", "model": selected}, {"k": "text", "text": "Сделано", "block": "m-5"},
+                      {"k": "done", "status": "done", **({"model": actual} if reports_model else {})}]
     aid, sb = code_online(live, login, machine)
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
-            ("eval", "models", MODELS), ("eval", "layout", """(() => {
-              const footer = document.querySelector('.code-msg.assistant .msg-answer-footer');
-              const row = footer.getBoundingClientRect();
-              const model = footer.querySelector('.msg-model').getBoundingClientRect();
-              const copy = footer.querySelector('.msg-copy').getBoundingClientRect();
-              return Math.abs(model.left - row.left) < 1 && Math.abs(copy.right - row.right) < 1
-                && model.top < copy.bottom && copy.top < model.bottom && !!footer.querySelector('.msg-copy > svg');
-            })()"""), ("eval", "spy", COPY_SPY), ("eval", "first", copy_message(0)),
+            ("eval", "models", MODELS), ("eval", "spy", COPY_SPY), ("eval", "first", copy_message(0)),
             ("eval", "myFirst", copy_message(0, "user")),
             *code_send("Дальше"),
             ("wait", CODE_IDLE_AFTER.format(n=3) + " && document.querySelector('#code-feed .code-msg.assistant:last-child .msg-copy')"),
+            *([] if reports_model else [("wait", "[...document.querySelectorAll('#code-feed .code-msg.user .msg-edit')]"
+                                       ".at(-1)?.matches(':enabled')")]),
+            ("eval", "layout", """(() => {
+              const footer = document.querySelector('.code-msg.assistant:last-child .msg-answer-footer');
+              const label = footer.querySelector('.msg-model');
+              if (!label || document.querySelector('#code-chat .code-status-model:not([hidden])')) return false;
+              const row = footer.getBoundingClientRect();
+              const model = label.getBoundingClientRect();
+              const copy = footer.querySelector('.msg-copy').getBoundingClientRect();
+              return Math.abs(model.left - row.left) < 1 && Math.abs(copy.right - row.right) < 1
+                && model.top < copy.bottom && copy.top < model.bottom && !!footer.querySelector('.msg-copy > svg');
+            })()"""),
             ("eval", "live", MODELS), ("eval", "last", copy_message(-1)), ("eval", "mine", copy_message(-1, "user")),
             ("eval", "read", "document.querySelectorAll('#code-feed .msg-read').length"),
             ("eval", "fits", NO_OVERFLOW),
@@ -59,7 +70,8 @@ def test_copy_and_model_under_the_answer(browser, live, width):
     assert values["first"] == ["**Готово**", "Скопировано"], values
     assert values["myFirst"] == ["Сделай", "Скопировано"], values
     assert values["mine"] == ["Дальше", "Скопировано"], values
-    assert values["live"] == values["reopened"] == ["claude-opus-5-5", actual], values
+    assert values["live"] == ["claude-opus-5-5", actual if reports_model else selected], values
+    assert values["reopened"] == ["claude-opus-5-5"] + ([actual] if reports_model else []), values
     assert values["last"] == ["Сделано", "Скопировано"], values
     assert values["read"] == 0 and values["fits"], values
     assert not [p for p in r["sent"] if "/api/speeches" in p]

@@ -17,12 +17,11 @@ export function fixedStatus({ subtasks, commands, sources, files, context, usage
   return el('div', { class: 'code-status-fixed' }, subtasks, commands, sources, files, context, usage);
 }
 
-export function statusActions(host, bar, activity, actions, fixed, { id = 'code-status' } = {}) {
+export function statusActions(host, bar, activity, actions, fixed, { id = 'code-status', model = null } = {}) {
   const more = el('button', { type: 'button', id: `${id}-more`, class: 'icon-btn',
     'aria-label': tr("Другие действия чата"), title: tr("Другие действия чата"), hidden: true }, icon('more'));
   const overflow = el('div', { class: 'code-chat-actions' });
   const panel = el('div', { id: `${id}-menu`, class: 'code-status-menu' }, overflow);
-  const model = el('span', { class: 'code-status-model', hidden: true });
   const controls = el('div', { class: 'code-status-controls' }, actions, more, fixed);
   const items = [...actions.children].filter(node => node.tagName === 'BUTTON').map(button => {
     const label = el('span', { class: 'code-status-action-label', hidden: true });
@@ -156,10 +155,7 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
     subtree: true, attributes: true, attributeFilter: ['hidden', 'aria-label'] });
   window.addEventListener('resize', schedule);
   schedule();
-  return { setModel(name) {
-    model.textContent = model.title = name;
-    model.hidden = !name;
-  }, unmount() {
+  return { unmount() {
     if (frame !== null) cancelAnimationFrame(frame);
     resize.disconnect(); mutation.disconnect();
     panel.removeEventListener('toggle', menuToggled);
