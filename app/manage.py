@@ -96,7 +96,9 @@ _ENCRYPTED_COLUMNS = (
     ("knowledge_files", "документы базы знаний", (("kb_originals", "original"), ("kb_originals", "secrets"))),
     ("notifications", "ключи уведомлений", (("settings", "value", "key = 'vapid'"), ("ntfy_devices", "token_enc"),
                                           ("ntfy_settings", "token_enc"))),
-    ("pending", "приостановленные ходы", (("chat_pending", "payload"), ("chat_pending", "view", "length(view) > 0"))),
+    # chat_pending.RESOLVE стирает payload и view. У открытой паузы payload всегда обязателен.
+    ("pending", "приостановленные ходы", (("chat_pending", "payload", "resolved IS NULL OR payload <> ''"),
+                                        ("chat_pending", "view", "length(view) > 0"))),
     ("derivation", "ключ производных идентификаторов", (("settings", "value", f"key = '{security.DERIVATION_SEED_KEY}'"),)),
 )
 

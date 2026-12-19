@@ -140,6 +140,31 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def test_backup_and_rotation_skip_only_cleared_pending_payloads(base, env, monkeypatch):
+    import chat_pending
+
+    add_rows(base, tokens=0, files=())
+    base.execute("INSERT INTO chats(id,user_id,created,updated) VALUES('c',1,0,0)")
+    for pid in ("closed", "waiting"):
+        base.execute("INSERT INTO messages(id,chat_id,role,content,status,via,created)"
+                     " VALUES(?,'c','assistant','','done','server',0)", (pid,))
+        base.execute("INSERT INTO chat_pending(id,chat_id,message_id,kind,payload,view,created)"
+                     " VALUES(?,'c',?,'ask',?,?,0)", (pid, pid, security.encrypt('{}').decode('ascii'),
+                                                        security.encrypt('{}').decode('ascii')))
+    base.execute(f"UPDATE chat_pending SET {chat_pending.RESOLVE}, outcome='answer' WHERE id='closed'", (T0,))
+    report = manage.verify_backup(backup_of(base, env, monkeypatch))
+    assert report["ok"] and report["pending"] == {"ok": 2, "failed": 0}
+    new_key = Fernet.generate_key()
+    manage._rotated_copy(base, state.CFG, new_key.decode('ascii'))
+    assert tuple(base.execute("SELECT payload, view FROM chat_pending WHERE id='closed'").fetchone()) == ("", "")
+    for value in base.execute("SELECT payload, view FROM chat_pending WHERE id='waiting'").fetchone():
+        assert Fernet(new_key).decrypt(value.encode('ascii')) == b'{}'
+    base.execute("UPDATE chat_pending SET payload = CASE id WHEN 'closed' THEN 'broken' ELSE '' END")
+    monkeypatch.setattr(state, "CFG", dataclasses.replace(state.CFG, data_key=new_key.decode('ascii')))
+    report = manage.verify_backup(backup_of(base, env, monkeypatch))
+    assert not report["ok"] and report["pending"] == {"ok": 1, "failed": 2}
+
+
 def test_verify_backup_of_a_whole_copy(base, env, monkeypatch):
     add_rows(base)
     copy = backup_of(base, env, monkeypatch)
