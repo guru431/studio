@@ -199,10 +199,17 @@ class ChatRequests:
                     result = await discovery.search(frame["query"], catalog, history,
                                                     timeout=max(.1, deadline - time.monotonic()))
                     result["complete"] = result["complete"] and complete
+                    hits = []
                     for hit in result["items"]:
-                        pid, name = where[(hit["chat"], hit["engine"])]
+                        origin = where.get((hit.get("chat"), hit.get("engine", "claude")))
+                        if origin is None:
+                            result["complete"] = False
+                            continue
+                        pid, name = origin
                         if name is not None:
                             hit.update(project=pid, project_name=name)
+                        hits.append(hit)
+                    result["items"] = hits
                     return result
             except TimeoutError:
                 return {"items": [], "complete": False, "scanned": 0}

@@ -38,7 +38,7 @@ export function opencodeView(form, { enabled, shared, changed, antigravity = fal
       const rows = [];
       const retry = data?.retry;
       if (retry) {
-        const stamp = Date.parse(retry.next) / 1000;   // ISO-время моста → секунды для time.js (пояс учётки)
+        const stamp = typeof retry.next === 'string' ? Date.parse(retry.next) / 1000 : NaN;
         rows.push(tr('Повторная попытка {0}', retry.attempt) + (Number.isFinite(stamp) ? ` · ${timeOnly(stamp)}` : '')
           + (Number.isFinite(retry.status) ? ` · HTTP ${retry.status}` : ''));
       }

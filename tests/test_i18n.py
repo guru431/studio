@@ -82,7 +82,8 @@ assert.equal(en.message('Custom provider error: Чат'), 'Custom provider error
 // «В работе» (jobs.py): заголовки строк — шаблоном, имя внутри — как есть
 assert.equal(en.message('Расшифровка «Встреча.m4a»'), 'Transcription “Встреча.m4a”');
 assert.equal(en.message('Ролик · 5 с'), 'Video · 5 s');
-assert.equal(en.message('Озвучка · Привет, мир…'), 'Speech · Привет, мир…');
+assert.equal(en.message('Озвучка · Привет, мир…'), 'Narration · Привет, мир…');
+assert.equal(en.tr('Переведи этот документ на русский'), 'Translate this document into Russian');
 assert.equal(en.message('Ответ · новый диалог'), 'Response · new conversation');
 assert.equal(en.message('Ответ · Планы'), 'Response · Планы');
 assert.equal(en.message('пишет ответ'), 'writing response');

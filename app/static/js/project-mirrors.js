@@ -166,8 +166,13 @@ export function projectMirrors(host, trigger, aid, project) {
 
     function pause(ms) {
       return new Promise((resolve) => {
-        const wait = setTimeout(resolve, ms);
-        signal.addEventListener('abort', () => { clearTimeout(wait); resolve(); }, { once: true });
+        const done = () => {
+          clearTimeout(wait);
+          signal.removeEventListener('abort', done);
+          resolve();
+        };
+        const wait = setTimeout(done, ms);
+        signal.addEventListener('abort', done, { once: true });
       });
     }
 
@@ -527,13 +532,22 @@ export function projectMirrors(host, trigger, aid, project) {
       });
     }
 
-    async function watch(item) {
-      const fresh = await request('GET', `${url}/${item.id}`);
+    async function transferStatus(item, deadline) {
+      try {
+        return await api('GET', `${url}/${item.id}`, undefined, { signal: AbortSignal.any([signal, deadline]) });
+      } catch (err) {
+        if (deadline.aborted) throw new Error(tr("Время ожидания истекло. Проверьте состояние передачи в зеркале."));
+        throw err;
+      }
+    }
+
+    async function watch(item, deadline = AbortSignal.timeout(30 * 60 * 1000)) {
+      const fresh = await transferStatus(item, deadline);
       replace(fresh);
       if (fresh.job?.state === 'running') {
         state.replaceChildren();
         tell(progress(fresh.job));
-        timer = setTimeout(() => work(() => watch(fresh)), 1500);
+        timer = setTimeout(() => work(() => watch(fresh, deadline)), 1500);
       } else {
         await inspect(fresh);
         if (fresh.job?.state === 'failed') tell(words(fresh.job.error), true);
@@ -565,8 +579,9 @@ export function projectMirrors(host, trigger, aid, project) {
 
     /** Ход передачи в копию до её конца; пометка строки — по ходу. */
     async function follow(item) {
+      const deadline = AbortSignal.timeout(30 * 60 * 1000);
       for (;;) {
-        const fresh = await request('GET', `${url}/${item.id}`);
+        const fresh = await transferStatus(item, deadline);
         replace(fresh);
         if (fresh.job?.state !== 'running') return fresh.job;
         await pause(1500);

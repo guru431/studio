@@ -245,19 +245,23 @@ class Client:
                     if (future := self.pending.get(rid)) is not None and not future.done():
                         future.set_exception(RpcError(method=self.methods.get(rid), too_large=True))
                     continue
-                frame = json.loads(line)
+                try:
+                    frame = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
                 if not isinstance(frame, dict):
-                    raise RpcError()
+                    continue
                 if "method" in frame:
                     self.inbox.put_nowait(frame)
-                elif (future := self.pending.get(frame.get("id"))) is not None and not future.done():
+                elif type(frame.get("id")) is int and (future := self.pending.get(frame["id"])) is not None and not future.done():
                     if "error" in frame:
-                        message = str((frame.get("error") or {}).get("message", "")).lower()
+                        error = frame["error"] if isinstance(frame["error"], dict) else {}
+                        message = str(error.get("message", "")).lower()
                         future.set_exception(RpcError(not_found="thread not found" in message
                                                        or "thread not loaded" in message
                                                        or "no rollout found" in message,
                             writer_active="already has an active writer" in message,
-                            method=self.methods.get(frame.get("id")), code=(frame.get("error") or {}).get("code")))
+                            method=self.methods.get(frame["id"]), code=error.get("code")))
                     else:
                         future.set_result(frame.get("result", {}))
         except (ValueError, OSError, RpcError):

@@ -145,5 +145,6 @@ async def usage(aid: int, request: Request, engine: str = "claude", refresh: boo
             raise ValueError()
     except (ValidationError, ValueError):
         raise claude_code._refuse(502, "bridge", "мост ответил непонятно") from None
-    return {**value.model_dump(mode="json", exclude_unset=True,
+    return {**({"model_ignored": True} if model and not extra else {}),
+            **value.model_dump(mode="json", exclude_unset=True,
                                exclude={"claude_resets"} if engine != "claude" else None), "links": LINKS[engine]}

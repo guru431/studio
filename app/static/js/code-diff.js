@@ -105,7 +105,7 @@ function comparison(before, after) {
     removed = old.length;
     added = next.length;
   }
-  return { start: start + 1, added, removed, partial: middle.length < added + removed, rows: [
+  return { start: start + 1, added, removed, partial: start > 0 || tail > 3 || middle.length < added + removed, rows: [
     ...left.slice(start, head).map((text) => ['context', text]),
     ...middle,
     ...right.slice(right.length - tail, right.length - tail + 3).map((text) => ['context', text]),

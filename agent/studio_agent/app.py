@@ -742,7 +742,8 @@ class Controller:
                     log.warning("подписчик активности: %s", type(error).__name__)
         # Проверка и постановка выхода идут в одном такте ядра. Ожидания карточек — тоже live(),
         # desktop.status() истекает по lease; изменяющие просьбы учитываются даже без активного Runner.
-        if self._quit_when_idle and not self._idle_quit_posted and not self._update_active():
+        if (self._quit_when_idle and not self._idle_quit_posted
+                and (self.on_idle_quit is not None or self._loop is not None) and not self._update_active()):
             self._idle_quit_posted = True
             if self.agent is not None:
                 self.agent.local_exit_pending = True

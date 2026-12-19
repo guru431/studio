@@ -116,6 +116,7 @@ def test_opencode_usage_forwards_selected_model_only_to_capable_bridge(studio, m
     response = studio.c.get(url(aid, "usage") + "?engine=opencode&model=gateway%2Freview-full")
     assert response.status_code == 200
     assert machine.requests[-1].get("model") == ("gateway/review-full" if modern else None)
+    assert response.json().get("model_ignored", False) is not modern
     assert studio.c.get(url(aid, "usage") + "?engine=opencode&model=bad%20model").status_code == 422
 
 

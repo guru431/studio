@@ -307,6 +307,15 @@ async def test_line_over_limit_fails_only_its_request(monkeypatch, order):
     await client.disconnect()
 
 
+async def test_non_rpc_lines_do_not_disconnect_pending_requests():
+    client, process = await _connected()
+    answer, rid = await _asked(client, process, "thread/read")
+    process.stdout.feed_data(b'banner\n\xff\n[]\n{"id":[]}\n' +
+                             json.dumps({"id": rid, "result": {"ready": True}}).encode() + b'\n')
+    assert await answer == {"ready": True}
+    await client.disconnect()
+
+
 async def test_lines_split_chunks_and_keep_last_line_without_newline(monkeypatch):
     monkeypatch.setattr(codex_rpc, "CHUNK", 3)
     stream = asyncio.StreamReader()

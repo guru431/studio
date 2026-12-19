@@ -238,6 +238,8 @@ class Desktop:
             self._deadline = self._now() + LEASE_SEC
         try:
             monitors = await self._run(session, control, lambda native, _: native.monitors())
+            if not monitors:
+                raise Refused("unavailable", "Нет доступных мониторов")
         except BaseException:
             self.revoke(session, control)
             raise

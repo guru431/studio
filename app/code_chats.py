@@ -287,7 +287,9 @@ async def subagent_history(aid: int, pid: str, chat: str, body: SubagentId, requ
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/fork")
 async def fork_chat(aid: int, pid: str, chat: str, body: ForkPoint, request: Request):
+    operations.check(request.state.user.id)
     agent = own_agent(request, aid)
+    operations.check(agent["user_id"])
     check_pid(pid)
     check_chat(chat)
     project_access.editable(request, aid, pid)
@@ -339,7 +341,7 @@ async def chats(aid: int, pid: str, request: Request):
         " WHERE agent_id = ? AND user_id = ? AND project = ?",
         (aid, agent["user_id"], pid))}
     include_studio = studio_cli.available(request.state.user.id, agent["user_id"])
-    items, seen = [], set()
+    items, seen, drafts = [], set(), []
     for i in (found if isinstance(found, list) else []):
         # чат не UUID страница не откроет (422 на каждом маршруте), а кусок пути лёг бы в адрес её запроса
         if (not isinstance(i, dict) or not isinstance(i.get("chat"), str) or not bridge.UUID.fullmatch(i["chat"])
@@ -352,8 +354,7 @@ async def chats(aid: int, pid: str, request: Request):
             continue
         seen.add(i["chat"])
         if mark is not None and mark["new_draft"]:
-            state.DB.execute("UPDATE code_chats SET new_draft = 0 WHERE agent_id = ? AND project = ? AND session_id = ?",
-                             (aid, pid, i["chat"]))
+            drafts.append(i["chat"])
         items.append({"chat": i["chat"], "engine": mark["engine"] if mark is not None else engine,
                       "title": title if isinstance(title, str) else None,
                       "created": _time(i.get("created")), "modified": _time(i.get("modified")),
@@ -361,6 +362,9 @@ async def chats(aid: int, pid: str, request: Request):
                       "state": mark["state"] if mark is not None else "open", "running": bool(i.get("running")),
                       "asking": bool(i.get("asking")),
                       **({"queue_paused": True} if i.get("running") and i.get("queue_paused") is True else {})})
+    if drafts:
+        state.DB.execute("UPDATE code_chats SET new_draft = 0 WHERE agent_id = ? AND project = ?"
+                         " AND session_id IN (SELECT value FROM json_each(?))", (aid, pid, json.dumps(drafts)))
     for chat, mark in marks.items():
         if mark["engine"] == "studio" and not include_studio:
             continue
@@ -705,6 +709,7 @@ class UnsentAck(BaseModel):
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/queue/recovered", status_code=204)
 async def unsent_ack(aid: int, pid: str, chat: str, body: UnsentAck, request: Request):
+    # Мост подтверждает только возврат собственного текста отправителю, очередь проекта не меняется.
     own_agent(request, aid)
     check_pid(pid)
     check_chat(chat)

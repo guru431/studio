@@ -332,6 +332,16 @@ def test_local_activity_and_idle_exit_include_every_runner_desktop_and_requests(
     ctrl.agent = ctrl.runner = ctrl.codex = ctrl.opencode = ctrl._link = None
 
 
+def test_idle_exit_before_start_waits_for_a_quit_handler(make):
+    ctrl = make()
+    ctrl.set_quit_when_idle(True)
+    exits = []
+    ctrl.on_idle_quit = lambda: exits.append(True)
+    ctrl._refresh_activity()
+    ctrl._refresh_activity()
+    assert exits == [True]
+
+
 def test_cancel_idle_exit_keeps_bridge_available(make):
     from types import SimpleNamespace
 

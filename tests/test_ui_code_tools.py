@@ -74,7 +74,8 @@ def test_suggestions_diffs_content_search_and_editable_queue(browser, live, widt
     messages = [{"id": "source", "role": "user", "text": "Первый вопрос", "steps": [], "time": 1},
                 {"id": "answer", "role": "assistant", "text": "Старое решение с маркером Needle", "time": 2,
                  "steps": [{"id": "edit", "tool": "Edit", "input": {"file_path": "src/util.py"}, "text": "ok",
-                            "error": False, "changes": [{"path": "src/util.py", "before": "old", "after": "new"}]}]}]
+                            "error": False, "changes": [{"path": "src/util.py", "before": "old\na\nb\nc\nd",
+                                                         "after": "new\na\nb\nc\nd"}]}]}]
     machine = code_free_machine({CODE_CHAT_A: code_session("Основной чат", messages=messages)})
     machine.file_suggestions = machine.chat_search = machine.queue_edit = True
     machine.projects["alpha"]["files"] = {"src/util.py": b"new"}
@@ -117,6 +118,7 @@ def test_suggestions_diffs_content_search_and_editable_queue(browser, live, widt
     assert not result.get("failed"), result
     assert result["values"]["inserted"] == "src/util.py "
     assert "old" in result["values"]["diffText"] and "new" in result["values"]["diffText"]
+    assert "показана часть" in result["values"]["diffText"]
     assert "old" in result["values"]["fileDiff"] and "new" in result["values"]["fileDiff"]
     assert "Needle" in result["values"]["snippet"]
     assert result["values"]["paused"] and result["values"]["fits"]

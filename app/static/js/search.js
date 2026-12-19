@@ -204,10 +204,13 @@ function mountScreen(view, ctx) {
     status.textContent = tr("Ищу в чатах компьютеров…");
     try {
       const out = await api('POST', '/api/code/search', { query });
-      Object.assign(codeFound, { q: query, groups: out.items, entry: history.state?.entry ?? null });
-      if (mine === asked && !stopped) paintCode(out.items);
+      if (mine === asked && !stopped) {
+        Object.assign(codeFound, { q: query, groups: out.items, entry: history.state?.entry ?? null });
+        paintCode(out.items);
+      }
     } catch (err) {
       if (mine === asked && !stopped) {
+        codeFound.groups = null;
         status.textContent = words(err);
         results.dataset.state = 'error';
       }
@@ -371,6 +374,7 @@ function mountScreen(view, ctx) {
     const chip = event.target.closest('.chip');
     if (!chip) return;
     memory.section = chip.dataset.section;
+    codeAgain = false;  // run() сам поставит новый запрос в очередь, если мост ещё занят.
     for (const c of chips.children) c.setAttribute('aria-pressed', String(c === chip));
     paintModels();
     run();

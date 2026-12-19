@@ -74,4 +74,11 @@ LEGACY_VIDEO_ACTION = {"title": "Скачать ролик", "text": (
 def for_account(saved: str | None) -> list[dict]:
     if saved is None:
         return DEFAULTS
-    return [action for action in json.loads(saved) if action != LEGACY_VIDEO_ACTION]
+    try:
+        actions = json.loads(saved)
+    except (ValueError, RecursionError):
+        return DEFAULTS
+    if not isinstance(actions, list) or not all(isinstance(a, dict) and isinstance(a.get("title"), str)
+                                               and isinstance(a.get("text"), str) for a in actions):
+        return DEFAULTS
+    return [action for action in actions if action != LEGACY_VIDEO_ACTION]

@@ -64,8 +64,8 @@ JOB_NOTICES = {
               {"ru": "распознавание не получилось", "en": "recognition failed"}),
     "translations": ("translate", {"ru": "перевод готов", "en": "translation ready"},
                      {"ru": "перевод не получился", "en": "translation failed"}),
-    "speeches": ("speech", {"ru": "озвучка готова", "en": "speech ready"},
-                 {"ru": "озвучка не получилась", "en": "speech failed"}),
+    "speeches": ("speech", {"ru": "озвучка готова", "en": "narration ready"},
+                 {"ru": "озвучка не получилась", "en": "narration failed"}),
 }
 
 #: ответ чата через сервер (chat.StreamTask): «готово» и «не получилось» на языках подписки (те же слова — jobs.js)

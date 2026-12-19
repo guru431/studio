@@ -65,6 +65,15 @@ async def service():
     await service.close()
 
 
+async def test_empty_monitors_releases_the_desktop(service, monkeypatch):
+    desk, native, _, _ = service
+    desk.set_enabled(True)
+    monkeypatch.setattr(native, "monitors", lambda: [])
+    with pytest.raises(Refused):
+        await desk.start("owner")
+    assert not desk.status()["active"]
+
+
 def test_local_choice_defaults_off_and_survives_controller_and_config_restart(home):
     assert not store.load_config(home).desktop_enabled
     (home / store.CONFIG).write_text(json.dumps({'name': 'old-agent'}), encoding='utf-8')

@@ -21,8 +21,15 @@ export function worktreeView(host, { aid, pid, opened }) {
   let alive = true, request = null;
 
   async function open(row) {
-    if (!/^[0-9a-f]{16}$/.test(row.pid)) return;
-    await opened?.(row);
+    if (!/^[0-9a-f]{16}$/.test(row.pid)) {
+      status.textContent = tr("неверный проект");
+      return;
+    }
+    try { await opened?.(row); }
+    catch (err) {
+      if (alive) status.textContent = words(err);
+      return;
+    }
     if (!alive) return;
     dialog.close();
     location.replace(`#/code/${aid}/${row.pid}?tab=new`);

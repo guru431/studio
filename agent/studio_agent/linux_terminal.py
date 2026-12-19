@@ -39,7 +39,11 @@ def addresses(data):
             raise ValueError('Введите HTTPS-адрес консоли без пароля, параметров и фрагмента')
         parsed = urlsplit(web)
         _hostname(parsed.hostname)
-        if parsed.port == 0:
+        try:
+            web_port = parsed.port
+        except ValueError:
+            raise ValueError('Недопустимый порт веб-консоли') from None
+        if web_port == 0:
             raise ValueError('Недопустимый порт веб-консоли')
     return {'ssh_uri': ssh, 'web_url': web or None}
 

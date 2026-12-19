@@ -83,11 +83,15 @@ def prepare_linger() -> bool:
 
     # logind starts the user manager asynchronously when there is no login session.
     deadline = time.monotonic() + 10
-    while systemctl("show", "--property=Version", check=False, timeout=2).returncode:
+    while True:
+        try:
+            if not systemctl("show", "--property=Version", check=False, timeout=2).returncode:
+                return True
+        except subprocess.TimeoutExpired:
+            pass
         if time.monotonic() >= deadline:
             raise OSError("Пользовательская служба systemd недоступна")
         time.sleep(0.2)
-    return True
 
 
 def install_unit() -> None:

@@ -223,6 +223,10 @@ def test_claude_reset_pins_account_and_grant_and_reuses_provider_key(tmp_path, m
     offer["resets_left"] -= 1
     assert reset() == {"outcome": "stale"}
     assert len(posts) == 2
+    failed = Mock(side_effect=urllib.error.HTTPError("https://example.org", 429, "slow", {}, None))
+    monkeypatch.setattr(subscription, "_claude_request", failed)
+    assert reset() == {"outcome": "blocked"}
+    assert len(posts) == 2
 
 
 def test_claude_usage_falls_back_without_offer_query_after_http_rejection(tmp_path, monkeypatch):

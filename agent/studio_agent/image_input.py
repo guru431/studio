@@ -37,6 +37,7 @@ def validate(images):
             raise Refused("too_large", "изображения больше предела: 10 МиБ на файл, 30 МиБ всего")
         if mime_of(raw) != image["mime"]:
             raise Refused("invalid", "формат изображения не совпадает с содержимым")
+    return total
 
 
 async def prompt(text, images):

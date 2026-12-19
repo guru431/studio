@@ -158,7 +158,8 @@ def import_(h: Path, source: Path, *, preview=False, report=None, rebind=(), rep
     for name, data in found.items():
         path = h / name
         current = catalog[name]
-        stats = report.setdefault(name.split("/")[0].split("-")[0] if "/" in name or "-" in name else "claude",
+        engine = name.removesuffix("-chats.json") if name in ALIASES else name.removesuffix(store.CHOICES).rstrip("/")
+        stats = report.setdefault(engine or "claude",
                                   dict(new=0, kept=0, skipped=0, missing=0, unknown=0, available=0))
         stats["kept"] += len(data.keys() & current.keys())
         fresh = {}

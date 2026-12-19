@@ -4,6 +4,12 @@ from studio_agent import host, linux_terminal as terminal
 from test_agent import make, opened, req
 
 
+@pytest.mark.parametrize("port", [0, 65536, 99999])
+def test_console_port_has_localized_error(port):
+    with pytest.raises(ValueError, match="Недопустимый порт веб-консоли"):
+        terminal.addresses(dict(host="", user="", port=22, web_url=f"https://example.org:{port}"))
+
+
 async def test_terminal_settings_are_local_and_session_scoped(home, tmp_path, monkeypatch):
     monkeypatch.setattr(host, 'platform_id', lambda: 'linux')
     agent = make(home, tmp_path)

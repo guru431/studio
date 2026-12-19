@@ -515,7 +515,8 @@ def _seed(uid: int, lang: str) -> None:
                            if known["text"] == action["text"]), None)
             rows.append(Builtin(origin, action["title"], "", action["text"], "agents", 1, 0))
     moved = len(rows)
-    if moved == len(_ORIGINAL_QUICK):
+    keys = {row.key for row in rows}
+    if set(_ORIGINAL_QUICK) <= keys or moved == len(_ORIGINAL_QUICK):
         rows += _new_buttons(lang, rows, _ADDED_V2 + _ADDED_V4)
     elif moved == len(_V2_QUICK):
         rows += _new_buttons(lang, rows, _ADDED_V4)

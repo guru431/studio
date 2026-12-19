@@ -140,7 +140,8 @@ export function usageView(host, { aid, engine, supported, shared = false, canRes
       try { return new URL(link.url).protocol === 'https:'; } catch { return false; }
     });
     content.replaceChildren(...[
-      el('p', { class: 'muted' }, [data.plan, data.message].filter(Boolean).map(message).join(' · ')), ...windows, claudeResets,
+      el('p', { class: 'muted' }, [data.plan, data.message,
+        data.model_ignored && tr("Мост показывает общие лимиты. Обновите мост для просмотра лимитов выбранной модели.")].filter(Boolean).map(message).join(' · ')), ...windows, claudeResets,
       el('h3', {}, tr("Статистика использования")),
       el('p', { class: 'muted small' }, message(stats.source || data.source || '')),
       entries.length ? el('dl', { class: 'code-usage-summary' }, ...entries.flatMap(([key, label]) =>

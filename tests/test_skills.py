@@ -240,6 +240,15 @@ def test_own_quick_actions_become_skills_once(studio):
     assert len(added) == len(KEYS) and "Моё" not in names(added)
 
 
+def test_legacy_defaults_and_an_extra_user_button_get_missing_actions(studio):
+    uid = make_user(studio, "mixed")
+    saved = [*code_actions.DEFAULTS[:3], {"title": "Свой", "text": "Текст"}]
+    state.DB.execute("UPDATE users SET code_quick_actions = ? WHERE id = ?", (json.dumps(saved), uid))
+    quick = [s for s in skills.list_for(uid, "ru") if s["quick"]]
+    assert [s["origin"] for s in quick if s["origin"]] == QUICK
+    assert [s["name"] for s in quick if not s["origin"]] == ["Свой"]
+
+
 def test_unseeded_and_empty_quick_actions(studio):
     make_user(studio, "owner"); signin(studio, "owner")
     quick = [s for s in listed(studio, "/api/skills?scope=agents") if s["quick"]]

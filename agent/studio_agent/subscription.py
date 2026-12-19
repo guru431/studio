@@ -340,7 +340,10 @@ def claude_reset(key, cli_version, *, now=time.time, config=None, environ=None):
     token, _, error = _claude_login(now(), _claude_config(config, env), env)
     if error:
         return {"outcome": "stale"}
-    raw = _claude_request(token, cli_version, skip_spend=True)
+    try:
+        raw = _claude_request(token, cli_version, skip_spend=True)
+    except urllib.error.HTTPError as error:
+        return {"outcome": "stale" if error.code in (401, 403) else "blocked"}
     _, selected = _claude_reset_grants(raw, token, now())
     if selected is None or not hmac.compare_digest(key, selected[0]):
         return {"outcome": "stale"}
