@@ -319,6 +319,8 @@ class StdioRPC:
 
     def __init__(self, path, record):
         config = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+        if not isinstance(config, dict) or not isinstance(config.get("command"), str):
+            raise ValueError("stdio command must be an absolute executable path")
         executable = Path(config["command"])
         args, extra_env = config.get("args", []), config.get("env_names", [])
         if not executable.is_absolute() or not executable.is_file():

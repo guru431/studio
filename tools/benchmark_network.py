@@ -426,7 +426,7 @@ def run(args):
                 finally:
                     browser.close()
     args.output.write_text(json.dumps(output, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    return int(any(row.get('error') for row in output['profiles'])
+    return int('error' in output or any(row.get('error') for row in output['profiles'])
                or any(isinstance(value, dict) and value.get('error') for value in output.values()))
 
 

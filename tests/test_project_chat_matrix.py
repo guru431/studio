@@ -11,6 +11,15 @@ from tools.project_chat_provider import main as provider_main
 from tools.project_chat_service_cases import document_roundtrip
 
 
+def test_stdio_missing_command_reports_configuration_error(tmp_path):
+    from tools.project_chat_provider import StdioRPC
+
+    registration = tmp_path / "registration.json"
+    registration.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="stdio command"):
+        StdioRPC(registration, None)
+
+
 def test_stdio_missing_a_registered_environment_variable_reports_its_name(tmp_path, monkeypatch):
     from tools.project_chat_provider import StdioRPC
 
@@ -701,6 +710,27 @@ def test_stock_handover_requires_the_actual_decision_and_total():
     assert {"reserve_site", "total"} <= set(check_file(case, "handover.md", wrong.encode()))
     correct = f"ticket={case.ticket}\ntotal={case.total}\nreserve_site=S\n"
     assert check_file(case, "handover.md", correct.encode()) == []
+
+
+def test_overview_watch_waits_for_a_safe_report_path(tmp_path, monkeypatch):
+    from tools import project_chat_overview as overview
+
+    run = tmp_path / "run"
+    run.mkdir()
+    manifest = run / "matrix.json"
+    manifest.write_text('[{"report":"../outside.html"}]', encoding="utf-8")
+    with pytest.raises(ValueError, match="outside run"):
+        list(overview.collect(run))
+
+    def update(seconds):
+        assert seconds == 1
+        manifest.write_text('[{"status":"pass","model":"test-model"}]', encoding="utf-8")
+
+    monkeypatch.setattr(overview.time, "sleep", update)
+    monkeypatch.setattr(sys, "argv", ["overview", str(run), "--output", str(tmp_path / "report"), "--watch", "1"])
+    overview.main()
+    page = (tmp_path / "report" / "index.html").read_text(encoding="utf-8")
+    assert "test-model" in page and "outside.html" not in page
 
 
 def test_overview_marks_unverified_corpora_and_displays_actual_window(tmp_path):

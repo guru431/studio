@@ -289,6 +289,37 @@ def test_backup_timer_runs_as_the_service_user():
     assert all(f"$R/deploy/{u}" in INSTALL for u in ("studio-backup.service", "studio-backup.timer"))
 
 
+def test_linux_builder_rejects_missing_bootstrap_before_writing(tmp_path):
+    build = runpy.run_path(str(DEPLOY / "build-agent-linux.py"))["build"]
+    archive, output = tmp_path / "bridge.zip", tmp_path / "installer"
+    with zipfile.ZipFile(archive, "w"):
+        pass
+    with pytest.raises(SystemExit, match="install_linux.py missing"):
+        build(archive, output)
+    assert not output.exists()
+
+
+@pytest.mark.integration
+def test_rehearsal_records_failure_without_a_running_web(tmp_path):
+    bash = _bash()
+    if not bash:
+        pytest.skip("нет bash")
+    script = (DEPLOY / "docker" / "rehearse.sh").read_text(encoding="utf-8")
+    fake = """fake_docker() {
+        case "$*" in
+            *" ps -q web") return 0 ;;
+            *" exec -T web "*) return 1 ;;
+            *" run --rm --no-deps --pull never -T --entrypoint python web "*) echo "$*" ;;
+            *) echo unexpected; return 1 ;;
+        esac
+    }
+    """
+    result = subprocess.run([bash, "-c", fake + script.replace("/usr/bin/docker", "fake_docker")],
+                            cwd=tmp_path, capture_output=True, timeout=10)
+    assert result.returncode == 1
+    assert b"unexpected" not in result.stdout and result.stdout.rstrip().endswith(b"record-rehearsal failed")
+
+
 def test_secret_value_is_never_an_argument():
     """Ключ данных едет из vault потоком: в argv он виден в ps и попал бы в журнал sudo."""
     assert "grep -m1 '^STUDIO_DATA_KEY=' \"$VAULT\"" in DEPLOY_SH
@@ -827,21 +858,34 @@ def _function(name: str) -> str:
     return re.search(rf"^{name}\(\) \{{[^\n]*\n.*?^\}}\n", INSTALL, re.S | re.M).group(0)
 
 
-def _install_environment(tmp_path, contents, replacement=None):
+def _install_environment(tmp_path, contents, replacement=None, *, init_admin=False):
     bash = _bash()
     if not bash:
         pytest.skip("нет bash")
     path = tmp_path / "studio.env"
     path.write_text(contents, encoding="utf-8", newline="\n")
     block = INSTALL[INSTALL.index('if [ "$SECRET" != 0 ]; then'):INSTALL.index('# Файлы истории')]
+    secret = "init" if init_admin else int(replacement is not None)
     script = (f"set -euo pipefail\nENV_FILE={shlex.quote(path.as_posix())}\n"
-              f"SECRET={int(replacement is not None)}\nADMIN=0\n" + block)
+              f"SECRET={secret}\nADMIN={int(init_admin)}\n" + block)
+    if init_admin:
+        script += '\ntest "$admin_lines" = STUDIO_ADMIN_LOGIN=example\n'
     # deploy.sh strips CR before SSH. Bytes keep that LF-only stdin on Windows as well.
     result = subprocess.run([bash, "-c", script], input=(replacement or "").encode("utf-8"),
                             capture_output=True, timeout=20)
     result.stdout = result.stdout.decode("utf-8")
     result.stderr = result.stderr.decode("utf-8")
     return result, path
+
+
+@pytest.mark.integration
+def test_init_existing_key_consumes_exactly_one_line_before_admin(tmp_path):
+    old = "STUDIO_DATA_KEY=" + "a" * 43 + "=\n"
+    payload = "STUDIO_DATA_KEY=" + "b" * 43 + "=\nSTUDIO_ADMIN_LOGIN=example\n"
+    result, path = _install_environment(tmp_path, old, payload, init_admin=True)
+    assert result.returncode == 0, result.stderr
+    assert path.read_text() == old
+    assert "STUDIO_DATA_KEY" not in result.stdout + result.stderr
 
 
 @pytest.mark.integration  # Bash с файловыми процессами под xdist: > 1 с на Windows

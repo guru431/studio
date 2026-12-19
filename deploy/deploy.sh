@@ -166,6 +166,9 @@ if [ "$CREATE_ADMIN" = 1 ]; then
     args+=(--admin-stdin)
     echo "==> учётка администратора из vault"
 fi
+if [ "$NEW_SECRET" != 0 ]; then
+    grep -qm1 '^STUDIO_DATA_KEY=.' "$VAULT" || die "нет STUDIO_DATA_KEY в $VAULT"
+fi
 # Порядок строк — порядок флагов install.sh: первая — ключ данных, остальные — администратору.
 {
     if [ "$NEW_SECRET" != 0 ]; then

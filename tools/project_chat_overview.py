@@ -4,6 +4,7 @@ import argparse
 import html
 import json
 import os
+import sys
 import time
 from collections import Counter
 from pathlib import Path
@@ -11,6 +12,10 @@ from pathlib import Path
 
 WORKLOAD = ("case", "version", "seed", "window", "batches", "temperature", "thinking", "max_tokens",
             "records", "profile", "observed_window", "observed_output_limit", "oracle_version", "scoring_version", "corpus_digest", "archive_digest")
+
+
+class OutsideRun(ValueError):
+    """Недопустимый путь в описании прогона."""
 
 
 def collect(directory):
@@ -60,7 +65,7 @@ def collect(directory):
                 base, snapshot = matching[0]
                 row.update(stage=snapshot.get("stage"), seconds=snapshot.get("seconds"))
         if not base.is_relative_to(directory.resolve()):
-            raise ValueError("evidence outside run directory")
+            raise OutsideRun("evidence outside run directory")
         if (base / "result.json").is_file() and (base / "result.json").resolve().is_relative_to(directory.resolve()):
             result = json.loads((base / "result.json").read_text(encoding="utf-8"))
             for key in WORKLOAD:
@@ -68,7 +73,7 @@ def collect(directory):
                     row[key] = result[key]
         path = directory / row["report"] if row.get("report") else base / "report.html"
         if not path.resolve().is_relative_to(directory.resolve()):
-            raise ValueError("report outside run directory")
+            raise OutsideRun("report outside run directory")
         if not path.is_file():
             fallback = (
                 ("result.json", "events.jsonl", "pytest.log", "runner.log")
@@ -76,6 +81,8 @@ def collect(directory):
                 else ("events.jsonl", "result.json", "pytest.log")
             )
             path = next((base / name for name in fallback if (base / name).is_file()), source)
+            if not path.resolve().is_relative_to(directory.resolve()):
+                raise OutsideRun("report outside run directory")
         if row.get("case") == "native-context" and path.name == "events.jsonl":
             with path.open(encoding="utf-8") as trace:
                 for line in trace:
@@ -276,9 +283,11 @@ def main():
             parser.error("use a separate directory for the combined report")
         try:
             cells = render(list(dict.fromkeys(runs)), directory)
-        except (FileNotFoundError, json.JSONDecodeError):
+        except (FileNotFoundError, json.JSONDecodeError, OutsideRun) as error:
             if not args.watch:
                 raise
+            if isinstance(error, OutsideRun):
+                print(error, file=sys.stderr)
             time.sleep(args.watch)
             continue
         if not args.watch or not any(c["status"] in ("running", "queued") for c in cells):

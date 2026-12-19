@@ -20,6 +20,9 @@ def build(archive: Path, output: Path) -> None:
                  if name.startswith("studio-agent/")}
         members = ["requirements.txt", "constraints.txt", "studio_agent/__init__.py",
                    *(name for name in sorted(files) if re.fullmatch(r"studio_agent/(?!__init__\.py$)[\w]+\.py", name))]
+        for member in ["install_linux.py", *members]:
+            if member not in files:
+                raise SystemExit(f"{member} missing from archive")
         bootstrap = source.read(files["install_linux.py"])
         with output.open("wb") as stream:
             stream.write(b'#!/bin/sh\nif [ "$(/usr/bin/id -u)" = 0 ]; then\n'

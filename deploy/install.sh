@@ -50,8 +50,10 @@ if [ "$SECRET" != 0 ]; then
     if [ "$SECRET" = init ] && [ -e "$ENV_FILE" ]; then
         if grep -Eq '^[[:space:]]*(export[[:space:]]+)?STUDIO_DATA_KEY[[:space:]]*=' "$ENV_FILE"; then
             SECRET=0
-        elif [ "$?" != 1 ]; then
-            exit 1
+            unset line
+        else
+            # grep возвращает 1 при отсутствии ключа, любое другое значение — ошибка чтения.
+            [ "$?" = 1 ] || exit 1
         fi
     fi
 fi
