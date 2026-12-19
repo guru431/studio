@@ -156,6 +156,8 @@ def analyze(data, suffix, opts, inspect=False):
             totals = [aggregate([r[i] for r in part], agg) for i in measures]
             rows.append([*key, *(totals or [len(part)])])
     sort = opts.get("sort")
+    if sort and sort not in columns:
+        raise Error("проверьте столбец сортировки в итоговой таблице")
     if sort or groups:
         pos = columns.index(sort) if sort else len(groups)
 

@@ -75,13 +75,17 @@ def period(q):
 async def calendar(q):
     period(q)
     days = {}
-    for year in range(q.start.year, q.end.year+1):
-        info = await fetch(f"https://xmlcalendar.ru/data/ru/{year}/calendar.json")
+    years = range(q.start.year, q.end.year + 1)
+    calendars = await asyncio.gather(*(fetch(f"https://xmlcalendar.ru/data/ru/{year}/calendar.json") for year in years))
+    for year, info in zip(years, calendars):
         if int(info["year"]) != year or {m["month"] for m in info["months"]} != set(range(1, 13)):
             error("Календарь на этот год недоступен")
         for month in info["months"]:
             for token in month["days"].split(","):
-                days[date(year, month["month"], int(token.rstrip("*+")))] = 2 if token.endswith("*") else 1
+                day = re.fullmatch(r"([0-9]{1,2})(\*\+?|\+\*?)?", token.strip())
+                if not day:
+                    error("Неизвестный формат дня в календаре", 502)
+                days[date(year, month["month"], int(day[1]))] = 2 if "*" in token else 1
     dates = [q.start + timedelta(days=i) for i in range((q.end-q.start).days + 1)]
     work = [d for d in dates if days.get(d) != 1]
     short = [str(d) for d in work if days.get(d) == 2]
@@ -106,7 +110,7 @@ async def rates(q):
     aliases = {"доллар": "USD", "доллары": "USD", "евро": "EUR", "юань": "CNY", "юани": "CNY",
                "фунт": "GBP", "иена": "JPY", "иены": "JPY", "йена": "JPY", "тенге": "KZT",
                "лира": "TRY", "франк": "CHF", "дирхам": "AED", "рупия": "INR", "белорусский рубль": "BYN"}
-    aliases.update({v.findtext("Name").casefold(): code for code, v in items.items() if v.findtext("Name")})
+    aliases = {v.findtext("Name").casefold(): code for code, v in items.items() if v.findtext("Name")} | aliases
     query = q.query.strip().casefold()
     if query in ("*", "все", "all") or (not query and not q.end):
         codes = list(items)

@@ -45,8 +45,9 @@ export function projectAccess(host, trigger, project, changed) {
     const mine = ++reading;
     overview.textContent = tr("Загружаю…");
     try {
-      const { dialogs, files, write, dialog_count, file_count, page_size } =
+      const { dialogs, files, write, dialog_count, file_count, page_size: size } =
         await api('POST', `${base}/preview`, { login: identity, role: level, offset });
+      const page_size = Number.isSafeInteger(size) && size > 0 ? size : Math.max(1, dialogs.length, files.length);
       if (!isOpen() || mine !== reading) return;
       const label = roles.find(([key]) => key === level)[1];
       overview.replaceChildren(el('p', {}, `${identity} · ${tr(label)}`),

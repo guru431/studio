@@ -83,8 +83,9 @@ class SelectionHTML(HTMLParser):
 
     def handle_endtag(self, tag):
         if self.blocked:
-            if tag == self.blocked[-1]:
-                self.blocked.pop()
+            if tag in self.blocked:
+                while self.blocked.pop() != tag:
+                    pass
             return
         if tag in self.stack:
             while self.stack:

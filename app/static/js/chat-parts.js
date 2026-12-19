@@ -68,7 +68,8 @@ export function partsButton({ root }) {
     const value = JSON.stringify([parts, ended]);
     if (drawn === value) return;
     drawn = value;
-    const expanded = new Set([...body.querySelectorAll('li:has(details[open])')].map((li) => Number(li.dataset.part)));
+    const expanded = new Set([...body.querySelectorAll('li[data-part]:has(details[open])')]
+      .map((li) => Number(li.dataset.part)).filter(n => Number.isInteger(n) && n > 0));
     body.replaceChildren(...parts.map((s) => {
       const item = partNode(s, { ended });
       const detail = item.querySelector('details');

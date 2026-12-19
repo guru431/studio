@@ -191,7 +191,10 @@ export function records(host, mode, params) {
     }
     more.hidden = list.childElementCount >= data.total;
     more.disabled = false;
-    if (!data.total) box.textContent = tr("Совпадений нет");
+    if (!data.total) {
+      list.replaceChildren();
+      box.append(el('p', {}, tr("Совпадений нет")));
+    }
   }
   host.append(box, more);
   return load(0);

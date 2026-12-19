@@ -721,7 +721,7 @@ function build(view, ctx) {
         const result = await api('POST', '/api/chats/check-table', { source: source.value, corrections: patches.value,
           key, column, group, where, model: model.value.trim() });
         if (mine !== revision) return;
-        if (result.columns) {
+        if (Array.isArray(result?.columns) && Array.isArray(result.rows)) {
           columns.forEach((select, i) => {
             select.replaceChildren(...result.columns.map(name => el('option', { value: name }, name)));
             select.selectedIndex = Math.min(i, result.columns.length - 1);
@@ -735,6 +735,10 @@ function build(view, ctx) {
           columns[0].onchange = refreshKeys;
           refreshKeys();
           return;
+        }
+        if (!Array.isArray(result?.changes) || !Array.isArray(result.duplicates) || !Array.isArray(result.unmatched)
+            || (!result.duplicates.length && !result.unmatched.length && (!result.before || !result.after))) {
+          throw new Error(tr("Не удалось прочитать результат проверки таблицы."));
         }
         const report = (label, data) => el('pre', {}, label + '\n' + JSON.stringify(data, null, 2));
         output.replaceChildren(report(tr("Поправки"), result.changes));
@@ -1708,7 +1712,8 @@ function build(view, ctx) {
         await api('POST', `/api/chats/${id}/stop${query}`);
       }
       if (alive && mine === opened && !job) await reload();
-      if (alive && mine === opened && clarification !== null && clarification === queueText()) enqueue(clarification, true);
+      if (alive && mine === opened && chatId === id && clarification !== null && !editing
+          && !atts.length && !skills.chosen() && clarification === quote.composed()) enqueue(clarification, true);
     } catch (err) {
       if (alive && mine === opened) notice.textContent = words(err);
     } finally {

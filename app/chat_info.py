@@ -185,10 +185,10 @@ async def file_change(chat_id: str, mid: str, request: Request, before: str | No
         raise HTTPException(404, media.GONE)
     versions = group["versions"]
     lookup = {item["mid"]: item for item in versions}
-    if (before and before not in lookup) or (after and after not in lookup):
+    if (before is not None and before not in lookup) or (after is not None and after not in lookup):
         raise HTTPException(404, media.GONE)
-    pair = ([lookup[before] if before else versions[-2]] if len(versions) > 1 else [])
-    pair.append(lookup[after] if after else versions[-1])
+    pair = [lookup[before]] if before is not None else versions[-2:-1]
+    pair.append(lookup[after] if after is not None else versions[-1])
     revisions = [{"media_id": item["mid"], "message_id": item["message_id"], "created": item["created"]}
                  for item in versions]
     if not all(item["mime"].startswith("text/") or item["mime"] in ("application/json", "image/svg+xml") for item in pair):

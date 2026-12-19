@@ -65,6 +65,8 @@ def test_xlsx_merge_report_and_slide_text(studio):
     assert report.status_code == 200
     assert "Sheet [4] Red\t7" in documents.extract("book.xlsx", report.content)
     book = ("book.xlsx", report.content)
+    invalid = run(studio, "report", book, group="Team", metric="Count", sort="Unknown")
+    assert invalid.status_code == 422 and "столбец сортировки" in invalid.text
     result = run(studio, "report", book, group="Team", metric="Count", top=1)
     sheet = load_workbook(BytesIO(result.content)).active
     assert list(sheet.values) == [("Team", "Count"), ("Red", 10)]
@@ -158,6 +160,10 @@ def test_person_meeting_and_deadline_keep_hidden_values_out_of_search(studio):
     plain = upload(studio, kb, "all.txt", "a" * 8000)["id"]
     assert studio.c.get(f"/api/knowledge/documents/{plain}/original").content == b"a" * 8000
     assert studio.c.get(f"/api/knowledge/documents/{plain}").json()["text"] == "a" * 8000
+    import security
+    for malformed in ('{"1":"text"}', '"string"', '[{"value":"text"}]'):
+        state.DB.execute("UPDATE kb_originals SET secrets=? WHERE doc_id=?", (security.encrypt(malformed), doc))
+        assert studio.c.post(url + "/show/1").status_code == 404
     make_user(studio, "reader")
     signin(studio, "reader")
     assert studio.c.get(url).status_code == studio.c.post(url + "/show/1").status_code == 404
@@ -312,7 +318,7 @@ def test_youtube_offers_both_tracks_and_video_info_without_downloading_video(stu
     import web
     from test_web import CANON, FakeYtDlp, INFO
     signin_as(studio)
-    runner = FakeYtDlp(dict(INFO, formats=[{"height": 720}, {"height": 1080}]))
+    runner = FakeYtDlp(dict(INFO, formats=[None, {"height": False}, {"height": 720}, {"height": 1080}]))
     monkeypatch.setattr(web, "RUN", runner)
     url = TOOLS + "/reference/"
     info = studio.c.post(url + "video-info", json={"query": CANON}).json()
@@ -336,6 +342,11 @@ def test_books_are_read_in_spine_order_and_fb2_ignores_binary_data():
         ("src/a.xhtml", b'<html><body><p>Second</p></body></html>'),
         ("src/b.xhtml", b'<html><body><p>First</p></body></html>')])
     assert documents.extract("book.epub", book) == "First\n\nSecond"
+    broken = office_tools.packed([
+        ("META-INF/container.xml", b'<container><rootfile full-path="src/book.opf"/></container>'),
+        ("src/book.opf", b'<package><manifest/><spine><itemref idref="missing"/></spine></package>')])
+    with pytest.raises(documents.DocumentError):
+        documents.extract("book.epub", broken)
     assert documents.extract("book.fb2", b"<book><body><p>A</p><p>B</p></body><binary>skip</binary></book>") == "A\nB"
 
 
@@ -405,7 +416,7 @@ def test_reference_endpoints_use_fixed_methods_and_export_statements(studio, mon
             return httpx.Response(200, content=b'<ValCurs Date="01.01.2026"><Valute ID="R01"><CharCode>USD</CharCode>'
                                   b'<Nominal>1</Nominal><Value>81,2345</Value></Valute></ValCurs>')
         if request.url.host == "xmlcalendar.ru":
-            return httpx.Response(200, json={"year": 2026, "months": [{"month": i, "days": "1+,2*,3,4"}
+            return httpx.Response(200, json={"year": 2026, "months": [{"month": i, "days": "1+,2*+,3,4"}
                                                                       for i in range(1, 13)]})
         return httpx.Response(200, json={"events": [{"type": "income", "amount": 12}]})
     monkeypatch.setattr(state, "HTTP", httpx.AsyncClient(transport=httpx.MockTransport(serve)))

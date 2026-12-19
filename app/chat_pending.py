@@ -230,7 +230,7 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     if (receipt := _receipt(chat_id, pending_id, body)) is not None:
         return receipt
     pending = state.DB.execute("SELECT * FROM chat_pending WHERE id = ? AND chat_id = ?", (pending_id, chat_id)).fetchone()
-    if pending is None:
+    if pending is None or pending["kind"] not in ACTIONS:
         raise _gone()
     if body.action not in ACTIONS[pending["kind"]]:
         raise HTTPException(422, {"code": "invalid", "message": "такой ответ этой карточке не подходит"})

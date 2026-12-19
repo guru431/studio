@@ -103,8 +103,10 @@ async def reveal(doc_id: str, number: int, request: Request):
     row = state.DB.execute("SELECT secrets FROM kb_originals WHERE doc_id=?", (doc_id,)).fetchone()
     if row and row[0] and number > 0:
         try:
-            return {"value": json.loads(security.decrypt(row[0]))[number - 1], "seconds": 120}
-        except (InvalidToken, IndexError, ValueError):
+            values = json.loads(security.decrypt(row[0]))
+            if isinstance(values, list) and number <= len(values) and isinstance(values[number - 1], str):
+                return {"value": values[number - 1], "seconds": 120}
+        except (InvalidToken, ValueError, RecursionError):
             pass
     raise HTTPException(404, knowledge.DOC_GONE)
 

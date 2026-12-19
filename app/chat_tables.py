@@ -182,7 +182,11 @@ def call(task, args):
     return {"kind": "table", "text": json.dumps(result, ensure_ascii=False)}
 
 
-class DuplicateField(ValueError):
+class InputError(ValueError):
+    """Пояснение, которое можно показать пользователю."""
+
+
+class DuplicateField(InputError):
     pass
 
 
@@ -268,7 +272,7 @@ def audit(source, corrections, key, column, group, where, model):
     if model:
         expected = _json(model, "Ответ модели")
         if not isinstance(expected, dict) or not all(NUMBER.fullmatch(str(v)) for v in expected.values()):
-            raise ValueError
+            raise InputError("В ответе модели нужны группы и их числовые суммы.")
         groups = result["after"]["groups"]
         with localcontext() as ctx:
             ctx.prec = 48

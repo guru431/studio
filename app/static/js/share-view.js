@@ -355,7 +355,8 @@ form.addEventListener('submit', async (event) => {
       }
       const files = el('div', { class: 'shared-files' });
       for (const file of message.attachments || []) {
-        const button = el('button', { type: 'button', class: 'btn btn-sm' }, file.name);
+        if (!file || typeof file.file !== 'string' || !file.file) continue;
+        const button = el('button', { type: 'button', class: 'btn btn-sm' }, file.name || tr("Скачать вложение"));
         button.addEventListener('click', () => download(file, button));
         files.append(button);
       }

@@ -87,6 +87,8 @@ def test_confirmed_corrections_move_one_row_and_check_each_group(studio):
     assert result["after"] == {"groups": {"A": "4", "B": "15"}, "total": "19", "matched_rows": 3, "total_rows": 4}
     assert result["selection"] == {"added": ["3"], "removed": []}
     assert result["difference"] == {"A": "-2", "B": "2"}
+    invalid = studio.c.post("/api/chats/check-table", json=body | {"model": '{"A":"six"}'})
+    assert invalid.status_code == 422 and "числовые суммы" in invalid.json()["detail"]["message"]
     body["corrections"] += '\n{"id":1,"n":5}\n{"id":5,"n":0}'
     refused = studio.c.post("/api/chats/check-table", json=body).json()
     assert refused["unmatched"] == ["5"] and refused["duplicates"] == ["1"] and "after" not in refused

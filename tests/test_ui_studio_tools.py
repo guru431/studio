@@ -22,6 +22,10 @@ def test_create_table_from_chat(browser, live, width):
         })()"""),
         ("press", "Escape"), ("wait", "!document.querySelector('#studio-tools[open]')"),
         *open_new_chat(width == 320),
+        ("eval", "badge", """(async () => {
+          const {badgeText} = await import('/static/js/chat-messages.js');
+          return badgeText([{kind: 'table'}]);
+        })()"""),
         ("click", "#composer .add-source"), ("click", "#chat-file-tools"),
         ("wait", "document.querySelector('#tool-operation')"),
         ("eval", "panels", """(() => {
@@ -71,6 +75,7 @@ def test_create_table_from_chat(browser, live, width):
     assert not result.get("failed"), result
     assert result["values"]["help"] == ["Что умеет Studio" if lang == "ru" else "What Studio can do", False]
     assert result["values"]["file"] == ["table.xlsx", "PK"]
+    assert result["values"]["badge"].endswith(" · 1")
     assert result["values"]["report"] == "report.xlsx"
     assert result["values"]["layout"] == [True, True, True]
     assert not result["values"]["panels"]

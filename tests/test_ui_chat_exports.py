@@ -243,9 +243,17 @@ if True:
               getSelection().removeAllRanges(); getSelection().addRange(range);
               document.dispatchEvent(new Event('selectionchange'));
             }''')
+            layout = 'document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))'
+            page.evaluate(layout)
             if not trigger.is_visible():
                 more = page.locator(f'#{section}-status-more')
                 more.tap() if mobile else more.click()
+                if width == 320:
+                    # Перенос кнопок не должен закрыть «⋯» между двумя касаниями.
+                    for size in (1280, width):
+                        page.set_viewport_size({'width': size, 'height': 900})
+                        page.evaluate(layout)
+                        assert more.get_attribute('aria-expanded') == 'true' and trigger.is_visible()
             trigger.tap() if mobile else trigger.click()
             menu = page.locator('#' + trigger_id + '-menu')
             selected = menu.locator('[data-action="selection"]')

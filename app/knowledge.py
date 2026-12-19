@@ -706,7 +706,8 @@ async def for_turn(uid: int, chat_id: str, query: str, attachment_ids=(),
 def adopt(uid: int, att_id: str, name: str, text: str, vectors: bool = True) -> str:
     """Вложение, которое ход отдаёт модели выдержками, — документ знаний (повтор — тот же документ). Итог — id
     документа. `vectors` False — без векторов (диалог через Cleaner при внешнем источнике, `vectors_for`)."""
-    row = state.DB.execute("SELECT id FROM kb_documents WHERE attachment_id = ?", (att_id,)).fetchone()
+    row = state.DB.execute("SELECT id FROM kb_documents WHERE attachment_id = ? AND deleted IS NULL",
+                           (att_id,)).fetchone()
     if row is not None:
         return row["id"]
     doc_id = uuid.uuid4().hex

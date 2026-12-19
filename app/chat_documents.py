@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from markdown_parser import parser
 from markdown_it.tree import SyntaxTreeNode
 from pydantic import BaseModel, ConfigDict, Field
+from pypdf import PdfWriter
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -189,6 +190,14 @@ def _blocks(document, nodes, indent=0, quote=False):
             document.add_paragraph()
 
 
+def _pdf_title(data: bytes, title: str) -> bytes:
+    writer = PdfWriter(clone_from=io.BytesIO(data))
+    writer.add_metadata({"/Title": title})
+    target = io.BytesIO()
+    writer.write(target)
+    return target.getvalue()
+
+
 def docx_bytes(markdown: str, title: str) -> bytes:
     document = Document()
     document.core_properties.title = title
@@ -240,6 +249,7 @@ async def create(task, arguments: str) -> dict:
                 async with pdf_slot(task.user_id):
                     pdf = await asyncio.to_thread(_safe_html, markdown)
                     data = await render_pdf_async(pdf)
+                    data = await asyncio.to_thread(_pdf_title, data, stem)
             else:
                 data = await asyncio.to_thread(docx_bytes, markdown, stem)
             rendered.append((f"{stem}.{suffix}", MIMES[suffix], data))

@@ -243,8 +243,9 @@ export function chatTransport({ append, notify, thinkEnd, finish, clip, wellForm
     // вкладку закрывали — итог тот же, что ушёл keepalive, с его числами: при закрытии дойдёт только он
     job.numbers = numbersOf(job);
     job.saving = job.parted || { content: job.message.content, status, ...(error ? { error } : {}), ...job.numbers };
-    Object.assign(job.message, { applied_parameters: job.saving.applied_parameters, usage: job.saving.usage || null, gen_ms: job.saving.gen_ms ?? null,
-      total_ms: job.saving.total_ms });
+    for (const key of ['applied_parameters', 'usage', 'gen_ms', 'total_ms']) {
+      if (key in job.saving) job.message[key] = job.saving[key];
+    }
     await saveAnswer(job.chatId, job.message, job.saving);
     clearInterval(beat);
     finish(job);

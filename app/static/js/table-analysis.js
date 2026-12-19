@@ -95,8 +95,10 @@ export function indexedWorkbook(box, path) {
   box.append(root);
   let version = 0;
   let loaded = false;
+  let loadingSchema = false;
   async function load(schema, page = 1) {
     const mine = ++version;
+    loadingSchema = schema;
     search.disabled = true;
     results.replaceChildren('…');
     try {
@@ -120,10 +122,15 @@ export function indexedWorkbook(box, path) {
       if (page > 1) results.append(small(tr("Назад"), () => load(false, page - 1)));
       if (page * 50 < data.total) results.append(small(tr("Далее"), () => load(false, page + 1)));
     } catch (e) { if (mine === version) results.textContent = words(e); }
-    finally { if (mine === version) search.disabled = false; }
+    finally { if (mine === version) { loadingSchema = false; search.disabled = false; } }
   }
   root.ontoggle = () => { if (root.open && !loaded) load(true); };
   sheet.onchange = () => { header.value = 0; load(true); };
   header.onchange = () => load(true);
-  root.oninput = () => { version++; results.replaceChildren(); search.disabled = false; };
+  root.oninput = ({ target }) => {
+    if (target === sheet || target === header || loadingSchema) return;
+    version++;
+    results.replaceChildren();
+    search.disabled = false;
+  };
 }

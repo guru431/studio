@@ -122,6 +122,11 @@ def test_agent_export_refuses_bad_project_and_chat_before_the_bridge(studio, sel
     assert machine.requests == []
 
 
+def test_unclosed_nested_button_does_not_hide_text_after_template():
+    exported = selection_html("<template><button>hidden</template><p>visible</p>")
+    assert "hidden" not in exported and "visible" in exported
+
+
 def test_selection_html_keeps_formatting_but_cannot_load_resources_or_run_code():
     from markdown_it import MarkdownIt
     source = '''<h2>Заголовок</h2><p><strong>Жирный</strong> <em>Курсив</em> <del>Удалено</del></p>

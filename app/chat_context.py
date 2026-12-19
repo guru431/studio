@@ -325,6 +325,9 @@ def _excerpt_plan(uid: int, chat_id: str, upto: str, model: str, cap: int, syste
         return _with_block(compose(chat_id, upto, model, cap, dict.fromkeys(cut, EXCERPT_GUESS)),
                            (EXCERPT_GUESS if kbs else "") + history)
 
+    if limit is not None and limit <= RESERVE_TOKENS + extra:
+        # Отказ до индексации, в том числе после асинхронного распознавания вложений.
+        return set(), guess(set())
     cut, messages = _plan_excerpts(docs, system, limit, guess, ratio, extra)
     for a in docs:
         if a["id"] in cut:

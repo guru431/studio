@@ -374,7 +374,10 @@ def extract(suffix, data):
         pages = []
         seen = set()
         for ref in book.findall(".//{*}itemref"):
-            path = posixpath.normpath(posixpath.join(posixpath.dirname(root), unquote(items[ref.get("idref")])))
+            ident = ref.get("idref")
+            if not ident or not items.get(ident):
+                raise documents.DocumentError("В оглавлении EPUB отсутствует ссылка на раздел")
+            path = posixpath.normpath(posixpath.join(posixpath.dirname(root), unquote(items[ident])))
             if path not in seen:
                 page = fromstring(archive.read(path))
                 pages.append(" ".join(page.itertext()))

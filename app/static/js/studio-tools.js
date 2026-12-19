@@ -189,6 +189,7 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
   const run = button('', { class: 'btn btn-accent', id: inline ? null : 'tool-run' });
   const dialog = inline ? host : openDialog(host, { id: 'studio-tools', title: quick?.title || tr("Встроенные инструменты"),
     body: [field(tr("Действие"), selector), fields, status, result], actions: [run], cancelText: tr("Закрыть") });
+  const finish = () => inline ? inline.done() : dialog.close();
   let inputs, analysis;
   let controller = new AbortController();
   let signal = controller.signal;
@@ -279,7 +280,7 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
         const prepare = small(key === 'extract' ? tr("Подготовить пересказ в чате") : tr("Подготовить анализ в чате"), () => {
           ask(input.files[0], key === 'extract' ? tr("Кратко изложи документ. Выдели главное и выводы.")
             : tr("Проанализируй таблицу. Опиши структуру, итоги и выводы."));
-          dialog.close();
+          finish();
         });
         prepare.disabled = true;
         input.onchange = () => { prepare.disabled = !input.files.length; };
@@ -340,7 +341,7 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
     const file = new File([blob], name.split('/').pop(), { type: blob.type });
     const row = el('div', { class: 'row' }, el('a', { class: 'btn btn-sm', download: file.name, href: url }, name));
     if (attach && /\.(txt|csv|tsv|pdf|docx|xlsx|pptx|epub|fb2|eml|msg|srt|md|png|jpe?g|webp)$/i.test(file.name)) {
-      row.append(small(tr("В чат"), () => { attach([file]); dialog.close(); }));
+      row.append(small(tr("В чат"), () => { attach([file]); finish(); }));
     }
     if (project) row.append(small(tr("В проект"), async () => {
         try {

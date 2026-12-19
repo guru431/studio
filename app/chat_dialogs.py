@@ -61,7 +61,7 @@ async def list_chats(request: Request):
 async def check_table(body: CalculationIn):
     try:
         return chat_tables.audit(**body.model_dump())
-    except chat_tables.DuplicateField as exc:
+    except chat_tables.InputError as exc:
         raise HTTPException(422, {"code": "input", "message": str(exc)}) from None
     except (ValueError, RecursionError, chat_tables.csv.Error):
         raise HTTPException(422, {"code": "input", "message": "Проверьте имена столбцов, группы и условия отбора."}) from None

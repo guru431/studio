@@ -12,9 +12,9 @@ const TOOL_WORDS = { search: tr("Ищу"), page: tr("Читаю"), youtube: tr("
   ask: tr("Вопрос модели"), todo: tr("План работы"), memory: tr("Память"), knowledge: tr("Знания"),
   table: tr("Расчёт по таблице"), document: tr("Документ") };
 // встроенные инструменты (chat_tools.KIND_OF): подпись события — имя функции, на плашке — только слово вида
-const BUILTIN_KINDS = ['ask', 'todo', 'memory', 'knowledge', 'document'];
+const BUILTIN_KINDS = ['ask', 'todo', 'memory', 'knowledge', 'document', 'table'];
 
-const TOOL_MARKS = { youtube: '▶', mcp: '🧩', part: '📑', ask: '❓', todo: '📋', memory: '🧠', knowledge: '📚', document: '📄' };
+const TOOL_MARKS = { youtube: '▶', mcp: '🧩', part: '📑', ask: '❓', todo: '📋', memory: '🧠', knowledge: '📚', document: '📄', table: '🧮' };
 
 /* плашка скана: сервер шлёт `page` — страниц с итогом, а показываем ту, что распознаётся сейчас */
 function scanLine({ page, pages }) {
@@ -145,6 +145,7 @@ export function badgeText(steps) {
   if (of('ask')) parts.push(count(of('ask'), [tr("вопрос"), tr("вопроса"), tr("вопросов")]));   // ask_user (chat-pending.js)
   if (of('knowledge')) parts.push(tr("Знания: {0}", count(of('knowledge'), [tr("поиск"), tr("поиска"), tr("поисков")])));
   if (of('document')) parts.push(tr("Документы: {0}", of('document')));
+  if (of('table')) parts.push(tr("Расчёт по таблице") + ' · ' + of('table'));
   if (of('duplicate')) parts.push(count(of('duplicate'), [tr("повтор пропущен"), tr("повтора пропущено"), tr("повторов пропущено")]));
   if (of('todo')) parts.push(tr("план"));
   if (of('memory')) parts.push(tr("память: {0}", of('memory')));

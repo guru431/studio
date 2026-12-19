@@ -45,6 +45,11 @@ import uuid
 import web
 
 
+def _http_message(exc: HTTPException) -> str:
+    detail = exc.detail
+    return str(detail.get("message") or "Ошибка запроса") if isinstance(detail, dict) else str(detail)
+
+
 @dataclass(eq=False)
 class StreamTask:
     """Запрос к модели ответа `message_id`; очередь — события для потока SSE: ("ping", None),
@@ -90,6 +95,7 @@ class StreamTask:
     spec_size: int = 0               # токенов описаний инструментов идущего круга (spec_tokens)
     forced: bool = False             # шлюз уже отказал по длине: сжато принудительно, второй отказ — слова
     steps: list[dict] = field(default_factory=list)
+    _encoded_steps: list[str] = field(default_factory=list, init=False, repr=False)
     known: dict[str, str] = field(default_factory=dict, repr=False)
     #: кнопка «Рассуждение» хода: None — модель без кнопки (параметра в запросе нет), иначе `enable_thinking`
     thinking: bool | None = None
@@ -513,7 +519,7 @@ class StreamTask:
                         self.content = self.content[:chat_limits.ANSWER_MAX] + chat_limits.CUT_SIZE
                         return "ответ слишком длинный — обрезан", None, [], text
         except HTTPException as exc:                 # контекст Cleaner не получен (cleaner_route.context)
-            return exc.detail["message"], None, [], text
+            return _http_message(exc), None, [], text
         except upstream.UpstreamRefused as e:
             if routed and e.reason not in ("changed", "token"):   # отказ адресу самого Cleaner
                 return cleaner_route.UNLISTED, None, [], text
@@ -865,9 +871,9 @@ class StreamTask:
         saved = []
         stem = re.sub(r"[^\w.-]", "_", str(step.get("tool") or "mcp"))[:60]
         sees = chat_core._sees_images(self.conn, self.model) and "error" not in step
+        have = state.DB.execute("SELECT count(*) FROM attachments WHERE message_id = ?",
+                                (self.message_id,)).fetchone()[0]
         for data, _ in images:
-            have = state.DB.execute("SELECT count(*) FROM attachments WHERE message_id = ?",
-                                    (self.message_id,)).fetchone()[0]
             if have >= chat_limits.RESULT_IMAGES_MAX:
                 break
             try:
@@ -884,17 +890,16 @@ class StreamTask:
                              " VALUES (?, ?, ?, 'image', ?, ?, 0, ?)",
                              (uuid.uuid4().hex, self.user_id, self.message_id, name, media_id, clock.NOW()))
             saved.append((name, media_id))
+            have += 1
             if sees:
                 self.round_images.append(media_id)
         if saved and not self.protected:
             from chat_project_files import save_chat_results
 
-            state.DB.execute("BEGIN")
             try:
-                save_chat_results(self.user_id, self.chat_id, saved, server_id=step.get("sid"))
-                state.DB.execute("COMMIT")
+                with state.transaction():
+                    save_chat_results(self.user_id, self.chat_id, saved, server_id=step.get("sid"))
             except (HTTPException, sqlite3.Error):
-                state.DB.execute("ROLLBACK")
                 step["artifact_store_warning"] = mcp_files.RESULT_COPY_FAILED
         step["pictures"] = len(saved)
         chat_limits.log.info("чат %s: ответ %s — картинок результата %d", self.chat_id[:8], self.message_id[:8], len(saved))
@@ -998,9 +1003,17 @@ class StreamTask:
             self.steps.append(step)
         # A null SID records a present-day refusal before a call reached the MCP server.
         # A missing SID on a saved MCP tool step means the historical origin is unknown.
-        saved = [s | {"sid": s.get("sid")} if s["kind"] == "mcp" and "tool" in s else s for s in self.steps]
+        def encode(s):
+            if s["kind"] == "mcp" and "tool" in s:
+                s = s | {"sid": s.get("sid")}
+            return json.dumps(s, ensure_ascii=False)
+
+        if new and len(self._encoded_steps) == len(self.steps) - 1:
+            self._encoded_steps.append(encode(step))
+        else:  # Возобновление после паузы или изменение уже показанного шага части.
+            self._encoded_steps = [encode(s) for s in self.steps]
         state.DB.execute("UPDATE messages SET tools = ? WHERE id = ? AND status = 'streaming'",
-                         (json.dumps(saved, ensure_ascii=False), self.message_id))
+                         ("[" + ", ".join(self._encoded_steps) + "]", self.message_id))
         if new and step["kind"] in ("search", "page", "youtube", "mcp", "knowledge") and not any(
                 key in step for key in ("error", "refused", "waiting")):
             self.put("source", {key: step[key] for key in ("kind", "query", "url", "title", "server", "tool", "sources")
@@ -1023,9 +1036,9 @@ class StreamTask:
                     target=self.mcp_model_target, tool=self.mcp_model_tool,
                     options=payload, continuing=self.recovery == "continue", accepted=self._card_free)
         except HTTPException as exc:
-            if exc.detail.get("code") == "queue_full":
+            if isinstance(exc.detail, dict) and exc.detail.get("code") == "queue_full":
                 return None, chat_limits.BUSY, [], ""
-            return exc.detail["message"], None, [], ""
+            return _http_message(exc), None, [], ""
         except TimeoutError:
             return (chat_parts.TIME if part else self._cut_time()), None, [], ""
         except OSError as exc:
@@ -1104,7 +1117,7 @@ class StreamTask:
                 self.mcp_rules = chat_system.mcp_block(self.mcp.instructions, notes)
             return await self._read_model()
         except HTTPException as exc:
-            return exc.detail["message"]
+            return _http_message(exc)
         finally:
             if self.mcp_model_sid is not None:
                 self._recovery(None)
@@ -1144,7 +1157,7 @@ class StreamTask:
                                 return data.get("error") or "Ответ Cleaner оборвался"
                 return None
             except HTTPException as exc:
-                return exc.detail["message"]
+                return _http_message(exc)
             except (httpx.HTTPError, upstream.UpstreamRefused):
                 return "Связь с Cleaner оборвалась: сохранена полученная часть"
             except TimeoutError:
@@ -1339,7 +1352,7 @@ class StreamTask:
                                                 self.photos, ratio=self.ratio, extra=self.spec_size, found=found,
                                                 mcp_model=self.mcp_model_sid is not None)
         except HTTPException as exc:
-            return exc.detail["message"]
+            return _http_message(exc)
         except OSError as e:
             chat_limits.log.warning("чат %s: вложение не прочиталось (%s)", self.chat_id[:8], type(e).__name__)
             return chat_limits.STORAGE

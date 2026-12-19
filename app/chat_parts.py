@@ -120,7 +120,7 @@ async def _rounds(task) -> "tuple[str | None, str]":
             calls = [call for call in parsed if call.name in offered]
             if calls:
                 text = cleaned
-        # Структурный вызов — при любом признаке конца, кроме обрыва.
+        # Не исполняем структурный вызов при обрыве или отсечении по длине.
         # Паузы внутри части нет: вопрос и подтверждение отказаны словами (chat_tools.call, NEEDS_CONFIRM)
         if specs and calls and ending not in (None, "length"):
             rounds += 1

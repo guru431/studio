@@ -370,6 +370,16 @@ def small_model(studio, cid, gw, context_length):
     assert studio.c.patch(f"/api/chats/{cid}", json={"model": "tiny"}).json()["model"] == "tiny"
 
 
+def test_no_index_changes_when_the_reply_reserve_fills_the_window(studio, monkeypatch):
+    gw = add_gateway(studio)
+    cid = new_chat(studio)
+    small_model(studio, cid, gw, chat.RESERVE_TOKENS)
+    doc = attach(studio, "small.txt", b"sample")
+    monkeypatch.setattr(knowledge, "adopt", lambda *args: pytest.fail("unexpected indexing"))
+    assert turn(studio, cid, "Прочитай", attachment_ids=[doc["id"]]).status_code == 413
+    assert not studio.gw.chat_requests
+
+
 def test_knowledge_search_result_fits_the_context(studio):
     """Найденное `knowledge_search` — через подгонку контекста, как результаты «Интернета» и MCP: модель с малым
     пределом получает обрезанный текст с пометкой chat.CUT_CONTEXT, а не запрос больше контекста (400 шлюза)."""

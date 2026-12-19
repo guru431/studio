@@ -214,6 +214,7 @@ async def member_preview(pid: str, body: MemberPreview, request: Request):
     email_accounts.limit_recipients(request)
     member = _recipient(request.state.user.id, body.login)
     params = {"pid": pid, "uid": member, "role": body.role, "size": PREVIEW_PAGE, "offset": body.offset}
+    # Предпросмотр получает владелец проекта. Названия защищённых чатов участника ему недоступны.
     visible = ("WITH p AS (SELECT id, user_id, :role AS role FROM chat_projects WHERE id = :pid),"
                f" visible AS (SELECT c.title, {DIALOG_WRITABLE} AS writable, c.updated, c.rowid"
                " FROM p JOIN chats c ON c.project_id = p.id WHERE c.deleted IS NULL AND c.protected_used = 0)")

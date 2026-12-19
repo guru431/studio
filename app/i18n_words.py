@@ -17,8 +17,11 @@ def _catalog() -> tuple[dict, list]:
     """`StudioEnglish` (текст → перевод) и шаблоны `StudioEnglishMessages` регулярными выражениями: голая
     подстановка — тоже слова сервера, подстановка в «» и шаблоны `StudioEnglishVerbatim` — как есть."""
     source = EN_JS.read_text(encoding="utf-8")
-    english, keys, verbatim = (json.JSONDecoder().raw_decode(part)[0]
-                               for part in source.split("Object.freeze(")[1:4])
+    sections = source.split("Object.freeze(")[1:4]
+    try:
+        english, keys, verbatim = (json.JSONDecoder().raw_decode(part)[0] for part in sections)
+    except ValueError as error:
+        raise ValueError("en.js должен содержать три словаря StudioEnglish") from error
     verbatim = set(verbatim)
     compiled = []
     for key in keys:

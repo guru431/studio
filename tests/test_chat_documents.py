@@ -113,5 +113,6 @@ def test_real_pdf_is_generated_and_downloaded_as_reply_attachment(studio):
     assert len(attachments) == 1, messages(studio, cid)[-1]["tools"]
     pdf = studio.c.get(attachments[0]["url"])
     assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
+    assert PdfReader(io.BytesIO(pdf.content)).metadata.title == "Проба"
     assert "Закупка" in PdfReader(io.BytesIO(pdf.content)).pages[0].extract_text()
     assert not list(state.CFG.tmp_dir.glob("chat-export-*"))
