@@ -280,6 +280,7 @@ async def list_agents(request: Request, refresh: bool = False):
                       "visualizations": hello.get("visualizations", False),
                       "visualization_images": hello.get("visualization_images", False),
                       "history_images": hello.get("history_images", False),
+                      "codex_prompt_revert": r["user_id"] == request.state.user.id and hello.get("codex_prompt_revert", False),
                       "computer_info": hello.get("computer_info", False),
                       "software_versions": hello.get("software_versions", False),
                       "software_update_all": hello.get("software_update_all", False),

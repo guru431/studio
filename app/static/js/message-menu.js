@@ -13,13 +13,23 @@ import { tr } from './i18n.js';
  * `contextmenu` не отменяется (это выделение слова браузером): долгое нажатие, оставившее выделение, меню не
  * открывает — работает «Цитировать» у выделения (quote.js). */
 import { menuItem, popupMenu, rootZoom } from './menu.js';
-import { el } from './ui.js';
+import { button, el } from './ui.js';
+import { icon } from './icons.js';
 
 export const LONG_PRESS_MS = 550;
 const SELECT_WAIT_MS = 60;
 const MOVE_PX = 10;
 const NATIVE = 'a[href], img, video, audio, input, textarea';
 const ACTIONS = ':is(.msg-actions, .code-msg-actions) button';
+
+export function userMessageActions(copy, { edit, remove, disabled = false, reason = '' }) {
+  const action = (name, label, cls, run) => run ? button(icon(name), {
+    class: `icon-btn ${cls}`, 'aria-label': label, title: reason || label, disabled,
+  }, run) : null;
+  return el('div', { class: 'msg-actions msg-user-actions' }, copy,
+    action('pencil', tr("Изменить"), 'msg-edit', edit),
+    action('trash', tr("Удалить"), 'msg-delete-turn', remove));
+}
 
 export function messageMenu(scroller, { message, text, quote = null, said = null, print = null, tools = null, actions = null }) {
   const anchor = el('button', { type: 'button', class: 'msg-menu-anchor', tabindex: '-1',

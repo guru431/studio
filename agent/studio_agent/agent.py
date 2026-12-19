@@ -92,6 +92,7 @@ OPS = {
     "chat_fork": ("project", "chat", "message_id"),
     "chat_rename": ("project", "chat", "title"),
     "chat_delete": ("project", "chat"),
+    "message_delete": ("project", "chat", "message_id"),
     "subagents": ("project", "chat"),
     "subagent_history": ("project", "chat", "request_id"),
     "worktrees": ("project",),
@@ -230,6 +231,7 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
                  "self_check": True, "agent_log": True,
                  "desktop": self.desktop.capable, "metadata_cache": True, "visualizations": True,
                  "passive_requests": True, "history_images": True, "project_sharing": True, "completions": True,
+                 "codex_prompt_revert": True,
                  "visualization_scope": True, "visualization_images": True, "agent_update_cancel": self.updater is not None,
                  "codex_models": True, "opencode_models": self.opencode is not None,
                  "deepseek_models": self.deepseek is not None, "deepseek_usage": True,
@@ -476,14 +478,14 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
             raise Refused("closed")
         if op not in OPS:
             raise Refused("invalid")
-        if self.software.busy and (op in ('turn', 'chat_fork', 'agent_update', 'mirror_begin') or
+        if self.software.busy and (op in ('turn', 'chat_fork', 'message_delete', 'agent_update', 'mirror_begin') or
                 self.software.state == 'updating' and op not in (
                     'computer_info', 'terminal_info', 'self_check', 'agent_log', 'software_versions', 'software_update', 'software_update_cancel',
                     'agent_update_status', 'agent_update_cancel') and not op.startswith('desktop_')):
             raise Refused('busy', 'Обновление программы — дождитесь завершения')
         if self.updater is not None and self.updater.busy and op in (
                 "turn", "save", "file_operation", "file_upload", "worktree_create", "project_create", "chat_fork", "desktop_start",
-                "mcp_save", "usage_reset", "mirror_begin", "studio_install"):
+                "mcp_save", "usage_reset", "mirror_begin", "studio_install", "message_delete"):
             raise Refused("busy", "Мост обновляется — дождитесь перезапуска")
         if frame.get("window") is not None and not (
                 isinstance(frame["window"], str) and SESSION.fullmatch(frame["window"])):
@@ -491,6 +493,11 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
         if (actor := frame.get("actor")) is not None and (type(actor) is not int or actor <= 0):
             raise Refused("invalid")
         engine = frame.get("engine", "claude")
+        if "replace_message_id" in frame:
+            if op != "turn" or engine != "codex" or not self._field(op, "message_id", frame["replace_message_id"]):
+                raise Refused("invalid")
+            if scope is not None:
+                raise Refused("closed")
         if scope is not None and op in ("state", "turn") and frame.get("access") == "danger-full-access":
             raise Refused("closed")
         if not isinstance(engine, str) or engine not in self.backends:

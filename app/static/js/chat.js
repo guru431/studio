@@ -145,7 +145,7 @@ import { imageThumb, resultImages } from './chat-result-images.js';
 import { samplingChooser, SAMPLING_FIELDS } from './chat-sampling.js';
 import { answerSignal } from './sound.js';
 import { quoteChip, selectionQuote } from './quote.js';
-import { messageMenu } from './message-menu.js';
+import { messageMenu, userMessageActions } from './message-menu.js';
 import { studioTools, toolAllowed } from './studio-tools.js';
 import { chooseComputerFiles, knowledgeDocuments, printText, shareProjectItem } from './document-actions.js';
 
@@ -909,7 +909,8 @@ function build(view, ctx) {
     : chat?.messages.find((m) => m.id === node.dataset.id)?.content || '');
   const selQuote = selectionQuote(scroller, { texts: '.msg.user > .bubble, .msg.assistant .md', quote: quote.set });
   const msgMenu = messageMenu(scroller, { message: '.msg', text: quoteText, quote: quote.set,
-    print: printText, tools: (text) => studioTools(root, { text, restricted: restrictedTools(), books: bookList }) });
+    print: printText, tools: (text) => studioTools(root, { text, restricted: restrictedTools(), books: bookList }),
+    actions: promptMenuActions });
 
   function shareContext() {
     const current = chat?.chat.id === chatId ? chat.chat : null;
@@ -2134,7 +2135,7 @@ function build(view, ctx) {
   /* отправленное фото целиком — в окне студии (её сессией: PWA на iPhone не делит cookie с Safari), «Скачать» — saveMedia */
   function showPhoto(a) {
     const save = button(tr("Скачать"), { class: 'btn btn-accent', id: 'att-photo-save' }, () => saveMedia(a.media_id, root));
-    openDialog(root, { signal, id: 'att-photo-dialog', title: a.name, cancelText: tr("Закрыть"), actions: [save],
+    openDialog(root, { signal, id: 'att-photo-dialog', title: a.name, cancelText: tr("Закрыть"), actions: [save], lockSection: 'chat',
       body: [el('img', { class: 'att-photo', src: `/api/media/${encodeURIComponent(a.media_id)}`, alt: a.name })] });
   }
 
@@ -2192,27 +2193,26 @@ function build(view, ctx) {
   /* «Очищенная копия» диалога с Cleaner: текст сообщения с его документами (у ответа — восстановленный текст) после
      замен Cleaner — без обращения к модели */
   function cleanerCopy(m) {
-    const label = tr("Очищенная копия");
-    const action = m.role === 'user'
-      ? iconButton('cleaner', label, { class: 'icon-btn msg-cleaner-copy' })
-      : button(label, { class: 'btn btn-sm msg-cleaner-copy' });
-    action.addEventListener('click', async () => {
-      try {
-        const result = await api('POST', `/api/chats/${chatId}/cleaner-copy`, { message_id: m.id });
-        const area = el('textarea', { class: 'input cleaner-copy-text', readonly: true, rows: '12' });
-        area.value = result.text;
-        const copy = button(tr("Копировать"), { class: 'btn btn-accent' }, async () => {
-          try {
-            await navigator.clipboard.writeText(result.text);
-            copy.textContent = tr("Скопировано");
-          } catch { copy.textContent = tr("Не вышло"); }
-        });
-        openDialog(root, { signal, id: 'cleaner-copy-dialog', title: tr("Очищенная копия"), body: [area,
-          el('p', { class: 'muted small' }, tr("Проверьте текст: распознавание может пропустить чувствительные данные."))],
-        actions: [copy], cancelText: tr("Закрыть") });
-      } catch (err) { notice.textContent = words(err); }
-    });
-    return action;
+    return button(tr("Очищенная копия"), { class: 'btn btn-sm msg-cleaner-copy' }, () => showCleanerCopy(m));
+  }
+
+  async function showCleanerCopy(m) {
+    const id = chatId;
+    try {
+      const result = await api('POST', `/api/chats/${id}/cleaner-copy`, { message_id: m.id });
+      if (!alive || chatId !== id) return;
+      const area = el('textarea', { class: 'input cleaner-copy-text', readonly: true, rows: '12' });
+      area.value = result.text;
+      const copy = button(tr("Копировать"), { class: 'btn btn-accent' }, async () => {
+        try {
+          await navigator.clipboard.writeText(result.text);
+          copy.textContent = tr("Скопировано");
+        } catch { copy.textContent = tr("Не вышло"); }
+      });
+      openDialog(root, { signal, id: 'cleaner-copy-dialog', title: tr("Очищенная копия"), body: [area,
+        el('p', { class: 'muted small' }, tr("Проверьте текст: распознавание может пропустить чувствительные данные."))],
+      actions: [copy], cancelText: tr("Закрыть"), lockSection: 'chat' });
+    } catch (err) { if (alive && chatId === id) notice.textContent = words(err); }
   }
 
   /* «Что получила модель» ответа через шлюз Cleaner: последний запрос хода со стороны провайдера — с заменами.
@@ -2276,9 +2276,17 @@ function build(view, ctx) {
     atts = editing.previousAtts;
     skills.restore(editing.previousSkill);         // чип, выбранный до «Изменить»
     editing = null;
-    editNote.hidden = true;
+    paintEdit();
     autosize();
     paintAtts();
+  }
+
+  function paintEdit() {
+    editNote.hidden = !editing;
+    const label = editing ? tr("Отправить изменённое сообщение") : tr("Отправить");
+    send.title = label;
+    send.setAttribute('aria-label', label);
+    send.querySelector('.go-label').textContent = label;
   }
 
   function editTurn(m) {
@@ -2293,7 +2301,7 @@ function build(view, ctx) {
     input.value = humanText(m);
     skills.keep(m.skill);                          // навык сообщения — чипом; крестик — правка без навыка
     autosize();
-    editNote.hidden = false;
+    paintEdit();
     paintAtts();
     ring.hide();
     input.focus();
@@ -2313,11 +2321,23 @@ function build(view, ctx) {
     }
   }
 
+  function promptMenuActions(node) {
+    if (!node.matches('.msg.user')) return [];
+    const m = chat?.messages.find(message => message.id === node.dataset.id);
+    if (!m) return [];
+    const actions = [{ label: tr("Создать ветку до этого сообщения"), onSelect: () => forkAt(m),
+      attrs: { class: 'msg-fork' } }];
+    if (chat.chat.cleaner && (m.content || (m.attachments || []).some(a => a.kind === 'document'))) {
+      actions.push({ label: tr("Очищенная копия"), onSelect: () => showCleanerCopy(m), attrs: { class: 'msg-cleaner-copy' } });
+    }
+    return actions;
+  }
+
   function askDeleteTurn(m) {
     if (sending || jobs.has(chatId) || remoteStream() || otherTab()) return;
     const id = chatId;
-    const remove = button(tr("Удалить ход"), { class: 'btn btn-danger msg-delete-confirm' });
-    const dialog = openDialog(root, { signal, title: tr("Удалить ход?"), body: [
+    const remove = button(tr("Удалить"), { class: 'btn btn-danger msg-delete-confirm' });
+    const dialog = openDialog(root, { signal, title: tr("Удалить сообщение?"), lockSection: 'chat', body: [
       el('p', {}, tr("Сообщение и ответ будут удалены. Следующие ходы останутся."))], actions: [remove] });
     remove.addEventListener('click', async () => {
       remove.disabled = true;
@@ -2410,20 +2430,10 @@ function build(view, ctx) {
       const copy = requestCopyButton('chat', m.content, m.attachments,
         { chat: chatId, message: m, ids: m.attachments?.map(a => a.id) },
         photo ? () => api('GET', `/api/media/${encodeURIComponent(photo.media_id)}`).then(r => r.blob()) : null);
-      const actions = el('div', { class: 'msg-actions msg-user-actions' }, copy);
-      if (m.id) {
-        const edit = tr("Изменить");
-        const fork = tr("Продолжить иначе");
-        const remove = tr("Удалить ход");
-        actions.append(
-          button(icon('pencil'), { class: 'icon-btn msg-edit', 'aria-label': edit, title: edit }, () => editTurn(m)),
-          button(icon('fork'), { class: 'icon-btn msg-fork', 'aria-label': fork,
-            title: tr("Открыть ветку до этого сообщения и перенести текст и вложения в поле ввода") }, () => forkAt(m)),
-          button(icon('trash'), { class: 'icon-btn msg-delete-turn', 'aria-label': remove, title: remove }, () => askDeleteTurn(m)));
-        if (chat?.chat.cleaner && (m.content || (m.attachments || []).some((a) => a.kind === 'document'))) {
-          actions.append(cleanerCopy(m));
-        }
-      }
+      const actions = userMessageActions(copy, {
+        edit: m.id ? () => editTurn(m) : null,
+        remove: m.id ? () => askDeleteTurn(m) : null,
+      });
       if (actions.childElementCount) box.append(actions);
       return box;
     }
@@ -2945,7 +2955,7 @@ function build(view, ctx) {
         input.value = saved.text;
         atts = saved.atts;
         skills.restore(saved.skill);
-        editNote.hidden = false;
+        paintEdit();
         autosize();
       }
     } else {

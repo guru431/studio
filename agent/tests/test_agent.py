@@ -369,6 +369,7 @@ def test_hello(agent):
                              **({'terminal': True} if host.platform_id() == 'linux' else {}),
                              "metadata_cache": True, "visualizations": True,
                              "passive_requests": True, "history_images": True, "project_sharing": True,
+                             "codex_prompt_revert": True,
                              "completions": True, "visualization_scope": True, "visualization_images": True,
                              "agent_update_cancel": False, "codex_models": True, "opencode_models": False,
                              "deepseek_models": False, "deepseek_usage": True, "open_asks": True,

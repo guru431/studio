@@ -808,6 +808,7 @@ async function chat(mine, p, id, agent, section, status) {
   view = chatView(section, { aid: p.aid, pid: p.pid, chat: id, agent,
     project: name ? { pid: p.pid, name, ...(p.dir ? { dir: p.dir } : {}) } : null,
     origin: row ? row.origin : 'studio', fresh, engine: row?.engine || 'claude', title: row?.title, readonly: !!p.readonly,
+    sharedProject: !!p.memberCount,
     git: p.repo, gitAction, startText, startSkill,
     verifyWith: p.readonly ? null : (engine, text, skill) =>
       verifyWith(p, engine, text, skill, () => proj === p && mine === gen),

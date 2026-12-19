@@ -506,7 +506,8 @@ def test_cleaner_review_edit_restore_and_copy(engine, live, cleaner_server, monk
 
         # «Очищенная копия» доступна и для своего сообщения.
         copy = page.locator("#cleaner-copy-dialog[open] .cleaner-copy-text")
-        tap(".msg.user .msg-cleaner-copy")
+        page.locator(".msg.user").dispatch_event("contextmenu")
+        tap("#msg-menu .msg-cleaner-copy")
         expect(copy).to_have_value(re.compile(r"^Почта "))
         expect(copy).not_to_have_value(re.compile("ivan@contoso.ru"))
         tap("#cleaner-copy-dialog .dialog-close")

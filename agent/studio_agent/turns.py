@@ -136,6 +136,7 @@ class _Turn:
     owner: str | None = None
     accepted: bool = False
     start_attempted: bool = False
+    replace_message_id: str | None = None
     input_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     pending: int = 1
     followups: list = field(default_factory=list)
@@ -197,7 +198,8 @@ class Runner:
 
     def start(self, project: Path, pid: str, chat: str, text: str, model: str | None, effort: str | None,
               *, images: list[dict] | None = None, attachments: list[dict] | None = None,
-              access: str | None = None, owner: str | None = None, policy: TurnPolicy | None = None) -> str:
+              access: str | None = None, owner: str | None = None, policy: TurnPolicy | None = None,
+              replace_message_id: str | None = None) -> str:
         """Ход в чате: запись и задача; всё блокирующее — уже в задаче."""
         if chat in self._turns:
             raise Refused("running")
@@ -209,7 +211,7 @@ class Runner:
         policy.check(access, None)
         profile = studio_cli.CURRENT.get()
         t = _Turn(project, pid, chat, profile.turn if profile else secrets.token_hex(8),
-                  access=access, owner=owner, policy=policy)
+                  access=access, owner=owner, policy=policy, replace_message_id=replace_message_id)
         t.started = self.monotonic()
         t.attachments = attachments or []
         self._turns[chat] = t

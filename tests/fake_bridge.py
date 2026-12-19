@@ -125,6 +125,7 @@ class FakeMachine:
         self.unsent_recovery = False
         self.images = True
         self.history_images = False
+        self.codex_prompt_revert = False
         self.chat_state = True
         self.chat_control = True
         self.attachments = False
@@ -206,6 +207,7 @@ class FakeMachine:
                 **{name: True for name in ("account_disabled", "file_upload_parts", "metadata_cache", "mirror_exclude", "mirror_exclude_patterns", "mirror_file_revisions", "mirror_groups", "opencode_models", "pin_timeout", "project_mirror", "project_mirror_discovery", "steer_receipts", "unsent_recovery",
                                            "attachments", "project_activity", "subscription_usage", "usage_reset", "claude_usage_reset", "opencode_usage", "opencode_features", "project_summary", "computer_info", "software_versions", "visualizations", "desktop", "terminal", "file_stats", "file_operations", "passive_requests",
                                            "file_suggestions", "chat_search", "queue_edit", "chat_fork", "subagents", "worktrees", "history_images", "project_sharing",
+                                           "codex_prompt_revert",
                                            "completions", "visualization_scope", "visualization_images", "agent_update_cancel", "large_attachments", "project_create", "codex_models",
                                            "software_update_all", "software_installations", "git_compare", "deepseek_models", "deepseek_usage", "file_upload", "file_search",
                                            "self_check", "agent_log", "answer_takeover", "chat_manage", "open_asks", "file_read_parts",
@@ -638,7 +640,19 @@ class FakeMachine:
             raise Refused("invalid", "неверные поля")
         end = len(messages) if before is None else max(0, min(before, len(messages)))
         start = max(0, end - limit)
-        return {"items": messages[start:end], "start": start, "total": len(messages)}
+        items = messages[start:end]
+        if self.codex_prompt_revert and req.get("engine") == "codex" and req["chat"] not in self.running:
+            latest = next((row for row in reversed(messages) if row["role"] == "user"), None)
+            items = [dict(row, editable=True) if row is latest else row for row in items]
+        return {"items": items, "start": start, "total": len(messages)}
+
+    def _op_message_delete(self, req, events):
+        messages = self._chat(req)["messages"]
+        last = next((n for n in reversed(range(len(messages))) if messages[n]["role"] == "user"), None)
+        if req["chat"] in self.running or last is None or messages[last]["id"] != req["message_id"]:
+            raise Refused("conflict", "Выбранное сообщение больше не является последним отдельным заданием")
+        del messages[last:]
+        return {}
 
     def _op_history_image(self, req, events):
         if not self.history_images:
@@ -660,8 +674,14 @@ class FakeMachine:
         if chat is None:             # новая сессия с session_id = chat и меткой studio
             chat = chats[chat_id] = {"title": req.get("text", "")[:120], "created": self.now, "modified": self.now,
                                      "tag": "studio", "messages": [], "engine": req.get("engine", "claude")}
-        chat["messages"].append({"id": f"m-{len(chat['messages'])}", "role": "user", "text": req.get("text", ""),
+        if replace := req.get("replace_message_id"):
+            self._op_message_delete({**req, "message_id": replace}, events)
+        identifier = f"edit-{self.now}" if replace else f"m-{len(chat['messages'])}"
+        chat["messages"].append({"id": identifier, "role": "user", "text": req.get("text", ""),
                                  "steps": [], "time": self.now})
+        if self.codex_prompt_revert and req.get("images"):
+            chat["messages"][-1]["images"] = [{"index": i, "name": "Скриншот"} for i, _ in enumerate(req["images"])]
+            chat.setdefault("image_data", {}).update({(identifier, i): data for i, data in enumerate(req["images"])})
         chat["modified"] = self.now
         self.turns += 1
         turn = req.get("studio_turn", f"t-{self.turns}")

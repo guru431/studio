@@ -79,6 +79,10 @@ class ForkPoint(BaseModel):
     message_id: str | None = Field(default=None, min_length=1, max_length=100, pattern=r"^[^\x00-\x1f]+$")
 
 
+class MessagePoint(BaseModel):
+    message_id: str = Field(min_length=1, max_length=100, pattern=r"^[^\x00-\x1f]+$")
+
+
 class SubagentId(BaseModel):
     request_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
@@ -110,6 +114,7 @@ class Turn(ChatSettings):
     attachments: list[TurnAttachment] = Field(default_factory=list, max_length=bridge.LIMITS_MAX["attachments"])
     mode: Literal["steer", "queue"] = "steer"
     request_id: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{16,64}$")   # квитанция отправки (RECEIPTS)
+    replace_message_id: str | None = Field(None, min_length=1, max_length=100, pattern=r"^[^\x00-\x1f]+$")
 
 
 def _turn_images(images: list[TurnImage]) -> list[dict]:
@@ -507,6 +512,25 @@ async def history(aid: int, pid: str, chat: str, request: Request, before: int |
         raise
 
 
+def _editable_prompt(request, aid, pid, chat):
+    project_access.owner(request, aid)
+    if state.DB.execute("SELECT 1 FROM project_members m WHERE agent_id = ? AND project = ? AND "
+                        + project_access.LIVE + " LIMIT 1", (aid, pid, clock.NOW())).fetchone():
+        raise _refuse(409, "unsupported", "Изменение истории доступно в личных проектах")
+    if chat_engine(request, aid, chat) != "codex":
+        raise _refuse(409, "unsupported", "Этот помощник не поддерживает замену отправленного сообщения")
+    require_capability(aid, "codex_prompt_revert")
+
+
+@router.post("/agents/{aid}/projects/{pid}/chats/{chat}/message/delete", status_code=204)
+async def delete_message(aid: int, pid: str, chat: str, body: MessagePoint, request: Request):
+    check_pid(pid)
+    check_chat(chat)
+    _editable_prompt(request, aid, pid, chat)
+    await code_transport.ask(request, aid, "message_delete", project=pid, chat=chat, message_id=body.message_id)
+    return Response(status_code=204)
+
+
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/seen", status_code=204)
 async def chat_seen(aid: int, pid: str, chat: str, body: ChatSeen, request: Request):
     own_agent(request, aid)
@@ -611,6 +635,10 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
     if op == "steer" and body.mode == "queue":
         require_capability(aid, "queue_edit")
     engine = chat_engine(request, aid, chat)
+    if body.replace_message_id is not None:
+        if op != "turn":
+            raise _refuse(422, "invalid", "Во время хода заменять сообщения нельзя")
+        _editable_prompt(request, aid, pid, chat)
     if engine != "claude":
         require_engine(aid, engine)
     opencode_settings = _agent_settings(aid, engine, body)
@@ -665,6 +693,7 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
         data = await _first(key, op, code_transport.ask(request, aid, "turn", chat=chat, project=pid, text=body.text,
                                          model=body.model, effort=body.effort,
                                          **opencode_settings,
+                                         **({"replace_message_id": body.replace_message_id} if body.replace_message_id else {}),
                                          **({"access": body.access} if body.access is not None else {}),
                                          **({"attachments": attachments} if attachments else {}),
                                          **({"images": images} if images else {})))

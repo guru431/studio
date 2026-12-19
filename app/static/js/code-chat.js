@@ -44,7 +44,7 @@ import { picker as choice } from './picker.js';
 import { enterSends, fieldBox, fitText } from './field.js';
 import { renderMarkdown, renderMarkdownInto, renderNodesInto } from './markdown.js';
 import { readSSE } from './sse.js';
-import { button, el, focusDesktop, words } from './ui.js';
+import { button, el, field as labeledField, focusDesktop, openDialog, words } from './ui.js';
 import { requestCopyButton, requestPaste } from './request-clipboard.js';
 import { historyPrompt, promptFiles, readAttachment, rememberPrompt } from './code-prompts.js';
 import { usageView } from './code-usage.js';
@@ -75,7 +75,7 @@ import { attachCounts, countRefusal, IMAGE_TYPES } from './code-attach-limits.js
 import { findView } from './code-find.js';
 import { answerTools } from './code-answer-tools.js';
 import { quoteChip, selectionQuote } from './quote.js';
-import { messageMenu } from './message-menu.js';
+import { messageMenu, userMessageActions } from './message-menu.js';
 import { agentSkills } from './code-skills.js';
 import { fileDrop } from './chat-drop.js';
 
@@ -191,7 +191,7 @@ function preview(input) {
 
 export function chatView(host, { aid, pid, chat, agent, project, origin, fresh = false, engine = 'claude', closed: toPin, gone,
   openFile, git, gitAction = null, taskDone, forked, verify = null, onReady = null, title = null, readonly = false, renamed = null,
-  separateCopy = null, startText = null, startSkill = null, verifyWith = null }) {
+  separateCopy = null, startText = null, startSkill = null, verifyWith = null, sharedProject = false }) {
   const api = (method, path, body, options = {}) => request(method, path, body,
     { ...options, headers: { ...options.headers, 'x-studio-window': WINDOW } });
   const url = `/api/code/agents/${aid}/projects/${pid}/chats/${chat}`;
@@ -201,6 +201,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     && (engine !== 'opencode' || !!agent?.opencode_features);
   const branching = !!agent?.chat_fork && (childSessions || engineHas(agent, engine, 'fork'));
   const forkBeforeMessage = branching && (childSessions || engineHas(agent, engine, 'fork_point'));
+  const canRevertPrompt = !readonly && !sharedProject && !agent?.shared && engine === 'codex' && agent?.codex_prompt_revert;
   const queueOnly = QUEUE_ONLY.has(engine) && !engineHas(agent, engine, 'steer');
   const draftKey = `${aid}/${chat}`;
   const saved = agentDrafts.saved()[draftKey];
@@ -779,7 +780,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     if (!prompt || promptActionsDisabled()) return [];
     const { message, source } = prompt;
     const items = [];
-    if (message.text || source.images.length) {
+    if (!message.editable && (message.text || source.images.length)) {
       items.push({ label: tr("Вернуть в поле"), onSelect: () => restorePrompt(message.text || '', source) });
     }
     if (forkBeforeMessage && message.forkable !== false && (message.live || typeof message.id === 'string')) {
@@ -808,6 +809,73 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     };
     if (source.images?.length) addImages([], source, insert);
     else insert();
+  }
+
+  function promptEditor(node, prompt, source, remove) {
+    if (!canRevertPrompt || !prompt.editable || promptActionsDisabled() || foreign || external) return;
+    let busy = false;
+    const label = remove ? tr("Удалить") : tr("Отправить изменённое сообщение");
+    const title = remove ? tr("Удалить сообщение?") : tr("Изменить сообщение");
+    const input = remove ? null : el('textarea', { class: 'input', rows: '6', maxlength: '100000', autofocus: true });
+    if (input) input.value = prompt.text;
+    const missing = !remove && prompt.missing?.length ? el('input', { type: 'file', multiple: true }) : null;
+    const error = el('p', { class: 'error', role: 'alert' });
+    const action = button(label, { class: remove ? 'btn btn-danger solid' : 'btn btn-accent', id: 'code-prompt-confirm' });
+    const dialog = openDialog(host, { id: 'code-prompt-editor', title, lockSection: 'code', guard: () => !busy,
+      body: [el('p', {}, remove
+        ? tr("Сообщение и его ответ будут удалены из истории Codex.")
+        : tr("Codex ответит заново на исправленное сообщение в этом же чате.")),
+      input ? labeledField(tr("Сообщение"), input) : null,
+      missing ? labeledField(tr("Приложите исходные файлы заново"), missing) : null, error], actions: [action] });
+    const failed = (err) => {
+      busy = action.disabled = false;
+      if (input) input.disabled = false;
+      if (missing) missing.disabled = false;
+      if (dialog.open && alive) error.textContent = words(err);
+    };
+    action.addEventListener('click', async () => {
+      if (busy || !alive) return;
+      if (promptActionsDisabled() || foreign || external || !node.isConnected) {
+        failed(new Error(tr("Обновите историю и повторите действие")));
+        return;
+      }
+      busy = action.disabled = true;
+      if (input) input.disabled = true;
+      if (missing) missing.disabled = true;
+      error.textContent = '';
+      try {
+        if (remove) {
+          sending = true;
+          updateControls();
+          try {
+            await api('POST', endpoint('/message/delete'), { message_id: prompt.id });
+            historyCache.delete(historyKey);
+            dialog.close();
+            if (alive) await loadHistory(false, true);
+          } finally {
+            sending = false;
+            if (alive) updateControls();
+          }
+          return;
+        }
+        const files = await promptFiles(source, api, added => validateFiles([], added));
+        if (missing) {
+          const selected = [...missing.files];
+          if (prompt.missing.some(name => !selected.some(file => file.name === name))) {
+            throw new Error(tr("Приложите исходные файлы заново"));
+          }
+          validateFiles(files, selected);
+          files.push(...await Promise.all(selected.map(file => readAttachment(file))));
+        }
+        if (!dialog.open || !alive) return;
+        if (!input.value.trim() && !files.length) throw new Error(tr("Введите сообщение"));
+        await submit(null, false, { text: input.value, source: node, messageId: prompt.id, position: prompt.position, files,
+          accepted: () => dialog.close(), failed });
+      } catch (err) {
+        if (alive && err.code === 'closed') closed();
+        else failed(err);
+      }
+    });
   }
 
   /* ---- лента -------------------------------------------------------------------- */
@@ -1049,15 +1117,24 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       const png = source.images.find(i => i.mime === 'image/png' && i.data);
       const copy = requestCopyButton('code', text, source.images, source, png ?
         () => new Blob([Uint8Array.from(atob(png.data), c => c.charCodeAt(0))], { type: 'image/png' }) : null);
+      const available = canRevertPrompt && m.editable === true;
+      const unavailable = !canRevertPrompt ? tr("Изменение истории требует поддерживаемой сессии Codex")
+        : tr("Действие доступно для последнего отдельного задания");
+      const actions = userMessageActions(copy, {
+        edit: readonly ? null : () => promptEditor(node, m, source, false),
+        remove: readonly ? null : () => promptEditor(node, m, source, true),
+        disabled: !available || promptActionsDisabled() || foreign || external, reason: available ? '' : unavailable,
+      });
+      actions.classList.add('code-msg-actions');
       const node = el('div', { class: 'code-msg user' },
       ...(skill ? [el('span', { class: 'code-user-skill' }, tr("Навык: {0}", skill.name))] : []),
       ...source.images.map((i) => IMAGE_TYPES.has(i.mime)
-        ? el('img', { class: 'code-sent-image', src: `data:${i.mime};base64,${i.data}`, alt: i.name })
+        ? pictures.inline(i)
         : agent?.history_images && typeof m.id === 'string' && Number.isInteger(i.index) && i.index >= 0
           ? pictures.node(m.id, i) : el('span', { class: 'code-sent-file' }, i.name)),
       m.missing?.length ? el('span', { class: 'code-sent-file' }, tr("Приложите исходные файлы заново"), ': ', m.missing.join(', ')) : null,
       el('span', { class: 'code-user-text' }, skill ? skill.rest : text),
-      el('div', { class: 'msg-actions msg-user-actions code-msg-actions' }, copy));
+      actions);
       if (!readonly) prompts.set(node, { message: m, source });
       return node;
     }
@@ -1076,7 +1153,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
 
   function messages({ items, start }) {
     return (Array.isArray(items) ? items : []).flatMap((m, n) => m && (m.role === 'user' || m.role === 'assistant')
-      ? [messageNode(historyPrompt(historyKey, start + n, m))] : []);
+      ? [messageNode({ ...historyPrompt(historyKey, start + n, m), position: start + n })] : []);
   }
 
   /** Ответ идущего хода — в конце ленты (первое событие хода его заводит). */
@@ -1125,6 +1202,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     delivery.disabled = foreign || sending;
     queue.ownership(foreign || external);
     if (forkChat) forkChat.disabled = promptActionsDisabled();
+    for (const action of feed.querySelectorAll('.msg-edit, .msg-delete-turn')) {
+      const message = prompts.get(action.closest('.code-msg'))?.message;
+      action.disabled = !canRevertPrompt || !message?.editable || promptActionsDisabled() || foreign || external;
+    }
     paintQuickActions();
     model.disabled = effort.disabled = access.disabled = resolving || historyLoading || running;
     model.disabled ||= engine === 'studio';
@@ -1184,6 +1265,19 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     const pending = pendingInputs.get(draftKey);
     if (!pending) return;
     historyEmpty = false;
+    if (pending.edit) {
+      pendingInputs.delete(draftKey);
+      rememberPrompt(historyKey, pending.beforeTotal, pending.value, pending.images);
+      historyCache.delete(historyKey);
+      const original = pending.edit.source;
+      if (original.isConnected) grow(() => {
+        const answer = original.nextElementSibling;
+        if (answer?.matches('.code-msg.assistant') && answer !== turn?.node) answer.remove();
+        original.replaceWith(pending.mine);
+      });
+      pending.edit.accepted();
+      return;
+    }
     if (pending.quick) { pendingInputs.delete(draftKey); return; }
     rememberPrompt(historyKey, pending.beforeTotal, pending.value, pending.images);
     if (sendIds.get(draftKey)?.value === pending.value) sendIds.delete(draftKey);
@@ -1194,11 +1288,15 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     keepImages();
   }
 
-  function restoreInput() {
+  function restoreInput(error) {
     const pending = pendingInputs.get(draftKey);
     if (!pending) return;
     pendingInputs.delete(draftKey);
     pending.mine?.remove();
+    if (pending.edit) {
+      pending.edit.failed(error || new Error(tr("Не удалось подтвердить отправку исправленного сообщения")));
+      return;
+    }
     if (pending.quick) return;
     text.value = text.value && text.value !== pending.typed
       ? [pending.typed, text.value].filter(Boolean).join('\n\n') : pending.typed;
@@ -1542,7 +1640,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     metrics.report({ ...turnUsage(data), elapsed: data.turn_ms ?? data.token_elapsed_ms });
     recoverUnsent(data);
     reconcileQueued([]);
-    if (data.not_started) restoreInput();
+    if (data.not_started || pendingInputs.get(draftKey)?.edit) {
+      restoreInput(data.message ? new Error(message(data.message)) : undefined);
+    }
     else acknowledgeInput();
     if (data.code === 'writer_active' && engine === 'deepseek') {
       writerActive(typeof data.message === 'string' && data.message ? message(data.message) : '');
@@ -1578,11 +1678,13 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     } else {
       loadHistory(false);        // ход кончился раньше снимка: его ответ — уже в истории
     }
+    const repaintEditable = !!turn && canRevertPrompt;
     turn = null;
     activeTools.clear();
     paintActivity(data.status === 'error' ? 'error' : data.status === 'stopped' ? 'stopped' : 'done', null, data.attention);
     Promise.all([...pendingPaints]).then(markRead);
     setRunning(false);
+    if (repaintEditable) loadHistory(false, true, true);
     taskDone?.();
     usage.refresh();
     queue.clear();
@@ -1990,7 +2092,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     const tail = turn && turn.node === feed.lastElementChild ? turn.node : null;
     const pending = pendingInputs.get(draftKey);
     const submitted = pending && page.items?.[pending.beforeTotal - page.start];
-    if (submitted?.role === 'user' && historyPrompt(historyKey, pending.beforeTotal, submitted).text === pending.value) {
+    if (submitted?.role === 'user' && (!pending.edit || submitted.id !== pending.edit.messageId)
+        && historyPrompt(historyKey, pending.beforeTotal, submitted).text === pending.value) {
       acknowledgeInput();   // вернуть вложения из памяти до отрисовки истории
     }
     const offset = renderedHistory ? feed.children.length - (tail ? 1 : 0) - renderedHistory.nodes.length : -1;
@@ -2106,19 +2209,26 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   }
 
   /** quick — текст мимо поля (действие Git, git = true, или быстрое действие): поле и вложения не трогает. */
-  async function submit(quick = null, git = !!quick) {
+  async function submit(quick = null, git = !!quick, edit = null) {
+    if (edit && (promptActionsDisabled() || composing || foreign || external || queue.paused() || !edit.source.isConnected)) {
+      throw new Error(tr("Обновите историю и повторите действие"));
+    }
     if (resolving || historyLoading || !settingsReady || composing) return;
     if (queue.paused()) { showStatus(tr("Сначала завершите редактирование очереди")); return; }
-    if (!quick) quote.fold();                // цитата — в начало поля: дальше обычное поле
-    const typed = quick ?? text.value;       // поле (или текст мимо поля); навык уходит перед ним
+    const fromComposer = !quick && !edit;
+    if (fromComposer) quote.fold();          // цитата — в начало поля: дальше обычное поле
+    const typed = edit?.text ?? quick ?? text.value;
     let value = typed;
     if (quick && ((git && !hasGit) || running)) {
       showStatus(running ? tr("Дождитесь завершения задания в чате") : tr("Git недоступен — обновите статус проекта"));
       return;
     }
-    if (copying || sending || adding || resolving || foreign || external) return;
+    if (copying || sending || adding || resolving || foreign || external) {
+      if (edit) throw new Error(tr("Обновите историю и повторите действие"));
+      return;
+    }
     let lead = null;
-    if (!quick) {
+    if (fromComposer) {
       const selected = skills.selected();
       composing = true;
       updateControls();
@@ -2148,7 +2258,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       }
       if (copying || sending || adding || resolving || foreign || external) return;
     }
-    if (!value.trim() && !images.length) return;
+    if (!value.trim() && !(edit?.files || images).length) return;
     if (running) {
       if (!agent?.chat_control) {
         showStatus(tr("Обновите мост для отправки уточнений во время работы"));
@@ -2199,8 +2309,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       }
       return;
     }
-    const sentImages = quick ? [] : images;
-    const requestId = git ? null : sendId(value, sentImages);
+    const sentImages = edit?.files ?? (quick ? [] : images);
+    const requestId = edit ? crypto.randomUUID().replaceAll('-', '') : git ? null : sendId(value, sentImages);
     acted = Date.now();
     sending = true;
     updateControls();
@@ -2210,9 +2320,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     showStatus('');
     const prompt = { role: 'user', text: value, images: sentImages, live: true };
     const mine = messageNode(prompt);
-    pendingInputs.set(draftKey, { value, typed, lead: lead?.item || null, images: sentImages, mine, quick: !!quick });
-    grow(() => feed.append(mine));
-    if (!quick) { text.value = ''; skills.clear(); } // Действие Git и быстрое действие сохраняют текст и вложения черновика.
+    pendingInputs.set(draftKey, { value, typed, lead: lead?.item || null, images: sentImages, mine, quick: !fromComposer, edit });
+    if (!edit) grow(() => feed.append(mine));
+    if (fromComposer) { text.value = ''; skills.clear(); }
     skills.close();              // меню «/» само не закрывается после отправки
     autosize();
     const own = take();          // уход с экрана или с чата этот запрос не обрывает: ход, может, уже принят
@@ -2221,13 +2331,14 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     try {
       // Старое сообщение с таким же текстом не подтверждает принятие нового задания.
       const before = await api('GET', endpoint(), undefined, { signal: own.signal });
-      prompt.position = before.total;
+      prompt.position = edit ? edit.position : before.total;
       const pending = pendingInputs.get(draftKey);
-      if (pending) pending.beforeTotal = before.total;
+      if (pending) pending.beforeTotal = prompt.position;
       posted = true;
       response = await api('POST', endpoint('/turn'), { text: value, model: model.value || null,
         effort: effort.value || null,
         ...openCode.options(),
+        ...(edit ? { replace_message_id: edit.messageId } : {}),
         ...(access.value ? { access: access.value } : {}),
         ...(requestId ? { request_id: requestId } : {}),
         ...attachmentBody(sentImages) }, { signal: own.signal });
@@ -2254,8 +2365,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         await checkSent();
         return;
       }
-      if (requestId) sendIds.delete(draftKey);
-      restoreInput();
+      if (requestId && !edit) sendIds.delete(draftKey);
+      restoreInput(err);
       if (err.code === 'closed') closed();
       else if (err.status === 404 && err.code === 'not_found') gone();
       else if (err.code === 'offline') waitForComputer();
@@ -2272,7 +2383,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       attach.disabled = adding || (!agent?.images && !agent?.attachments);
       paintImages();
     }
-    if (requestId) sendIds.delete(draftKey);
+    if (requestId && !edit) sendIds.delete(draftKey);
     if (!(response instanceof Response)) {   // повтор отправки, которую мост уже принял (`repeat`): хода второй раз нет
       acknowledgeInput();
       if (controller === own) controller = null;

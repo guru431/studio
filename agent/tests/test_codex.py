@@ -37,7 +37,8 @@ class FakeRpc:
                 raise self.factory.read_error
             if params["threadId"] != THREAD or not self.factory.exists:
                 raise codex_rpc.RpcError(not_found=True)
-            return {"thread": {"id": THREAD, "cwd": str(self.factory.project), "turns": self.factory.turns}}
+            return {"thread": {"id": THREAD, "cwd": str(self.factory.project), "turns": self.factory.turns,
+                               "historyMode": self.factory.history_mode}}
         if method in ("thread/start", "thread/resume", "thread/fork"):
             ephemeral = params.get("ephemeral", False)
             target = EPHEMERAL if ephemeral else FORK if method == "thread/fork" else THREAD
@@ -57,6 +58,14 @@ class FakeRpc:
                                   "params": {"threadId": THREAD, "turnId": "turn1", "itemId": "step1",
                                              "command": "git status", **self.factory.ask_params}})
             return {"turn": {"id": "turn1"}}
+        if method in ("thread/revert", "thread/rollback"):
+            assert self.factory.writers[THREAD] is self
+            if method == "thread/revert":
+                assert params["beforeTurnId"] == self.factory.turns[-1]["id"]
+            else:
+                assert params["numTurns"] == 1
+            self.factory.turns = self.factory.turns[:-1]
+            return {}
         if method == "turn/steer":
             return {"turnId": "turn1"}
         if method == "turn/interrupt":
@@ -96,6 +105,7 @@ class Factory:
         self.project = project
         self.calls, self.replies, self.clients, self.turns = [], [], [], []
         self.exists = False
+        self.history_mode = None
         self.read_error = None
         self.manage_error = None
         self.ask = "item/commandExecution/requestApproval"
@@ -136,6 +146,35 @@ async def test_rename_and_delete_use_codex_thread_methods(runner):
     with pytest.raises(Refused) as e:
         await runner.delete_chat(runner.project, THREAD)
     assert e.value.code == "not_found"
+
+
+@pytest.mark.parametrize(("mode", "method"), [("paginated", "thread/revert"), (None, "thread/rollback")])
+async def test_message_revert_checks_the_last_turn_and_keeps_its_thread(runner, mode, method):
+    runner.fake.exists = True
+    runner.fake.history_mode = mode
+    earlier = {"id": "t0", "status": "completed", "items": [
+        {"type": "userMessage", "id": "m0", "content": [{"type": "text", "text": "first"}]}]}
+    latest = {"id": "t1", "status": "completed", "items": [
+        {"type": "userMessage", "id": "m1", "content": [{"type": "text", "text": "second"}]}]}
+    runner.fake.turns = [earlier, latest]
+    history = await runner.history(runner.project, THREAD, None, 12)
+    assert [row["id"] for row in history["items"] if row.get("editable")] == ["m1"]
+    with pytest.raises(Refused) as error:
+        await runner.delete_prompt(runner.project, THREAD, "m0")
+    assert error.value.code == "conflict"
+    assert runner.fake.turns == [earlier, latest]
+    runner.start(runner.project, "project", THREAD, "corrected", None, None, replace_message_id="m1")
+    turn = runner._turns[THREAD]
+    rid = await asking(runner)
+    runner.answer("project", THREAD, rid, "allow", None, None)
+    await turn.task
+    methods = [name for name, _ in runner.fake.calls]
+    assert methods.count(method) == 1 and methods.index(method) < methods.index("turn/start")
+    started = next(data for name, data in runner.fake.calls if name == "turn/start")
+    assert started["threadId"] == THREAD and started["input"] == [{"type": "text", "text": "corrected"}]
+    assert runner.fake.turns == [earlier]
+    await runner.delete_prompt(runner.project, THREAD, "m0")
+    assert runner.fake.turns == []
 
 
 async def test_question_ids_distinguish_identical_text(runner):

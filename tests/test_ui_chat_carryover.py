@@ -636,7 +636,9 @@ def test_arrows_expand_all_and_fork_button(browser, live, width):
             ("click", "#chat-message-up"), ("wait", f"{AT_TOP} === 'Вопрос 3'"),
             ("eval", "up", AT_TOP),
             ("eval", "old", f"window.oldChat = {CHAT}"),
-            ("eval", "fork", "document.querySelectorAll('#messages .msg.user')[1].querySelector('.msg-fork').click(); true"),
+            ("eval", "fork_menu", """document.querySelectorAll('#messages .msg.user')[1]
+                .dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true}))"""),
+            ("click", "#msg-menu .msg-fork"),
             ("wait", f"{CHAT} && {CHAT} !== window.oldChat && {USERS}.length === 1 && {FIELD} === 'Вопрос 2'"),
             ("eval", "forked", f"[{USERS}, {FIELD}, {ERROR}]"),
             # текст ветки (openWith) — и в черновике: возврат из bfcache его не стирает
@@ -696,7 +698,9 @@ def test_pasted_and_dropped_files_become_attachments(browser, live):
         ("eval", "sent", "[...document.querySelectorAll('#messages .msg.user .att')].map(a => a.textContent.includes('notes.txt')"
                          " || !!a.querySelector('img'))"),
         ("eval", "old", f"window.oldChat = {CHAT}"),
-        ("click", "#messages .msg.user .msg-fork"),
+        ("eval", "fork_menu", """document.querySelector('#messages .msg.user')
+            .dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true}))"""),
+        ("click", "#msg-menu .msg-fork"),
         ("wait", f"{CHAT} !== window.oldChat && {FIELD} === 'просто текст' && {chips}.length === 2"),
         ("eval", "forked", f"[{ERROR}, document.querySelectorAll('#messages .msg').length, {chips}]"),
         ("click", "#send"), ("wait", ANSWERED)])

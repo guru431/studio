@@ -239,6 +239,20 @@ def normalize(turns):
     return [timeline.compact(message) for message in out]
 
 
+def editable_prompt(thread):
+    """Один пользовательский запрос последнего завершённого хода, без отправленных уточнений."""
+    turns = thread.get("turns") or []
+    if not turns or thread.get("historyMode") not in (None, "paginated"):
+        return None
+    turn = turns[-1]
+    if turn.get("status") not in ("completed", "failed", "interrupted") or not turn.get("id"):
+        return None
+    users = [item for item in turn.get("items", []) if item.get("type") == "userMessage"]
+    if len(users) == 1 and users[0].get("id") and users[0] is turn["items"][0]:
+        return turn["id"], users[0]["id"]
+    return None
+
+
 class _TurnClient:
     def __init__(self, rpc):
         self.rpc = rpc
@@ -557,6 +571,48 @@ class CodexRunner(Runner):
         """«Удалить» — штатный архив Codex (`thread/archive`): из списков уходит, файлы — в его архив сессий."""
         await self._manage(project, chat, "thread/archive", {})
 
+    async def delete_prompt(self, project, chat, message_id):
+        target = await self._own_thread(project, chat)
+        path = await asyncio.to_thread(self.find_codex)
+        if path is None:
+            raise Refused("unsupported", "Codex не найден на компьютере")
+        rpc = self.rpc_factory(path, project)
+        try:
+            await rpc.connect()
+            await rpc.request("thread/resume", {"threadId": target, "excludeTurns": True, "cwd": str(project)})
+            await self._revert_prompt(rpc, project, target, message_id)
+        except codex_rpc.RpcError as error:
+            if error.writer_active:
+                raise Refused("conflict", "Закройте этот чат в другом приложении Codex") from None
+            raise Refused("conflict", "Codex не подтвердил удаление. Обновите историю чата") from None
+        finally:
+            await rpc.disconnect()
+
+    async def _revert_prompt(self, rpc, project, target, message_id):
+        params = {"threadId": target, "includeTurns": True}
+        source = (await rpc.request("thread/read", params)).get("thread", {})
+        if source.get("id") != target or not same_project(source.get("cwd"), project):
+            raise Refused("not_found")
+        point = editable_prompt(source)
+        if point is None or point[1] != message_id:
+            raise Refused("conflict", "Выбранное сообщение больше не является последним отдельным заданием")
+        expected = [turn["id"] for turn in source["turns"][:-1]]
+        try:
+            if source.get("historyMode") == "paginated":
+                await rpc.request("thread/revert", {"threadId": target, "beforeTurnId": point[0]})
+            else:
+                await rpc.request("thread/rollback", {"threadId": target, "numTurns": 1})
+            result = (await rpc.request("thread/read", params)).get("thread", {})
+            actual = result.get("turns")
+            if result.get("id") != target or not isinstance(actual, list) or [turn.get("id") for turn in actual] != expected:
+                raise Refused("conflict", "Codex не подтвердил историю после изменения. Обновите чат")
+        except codex_rpc.RpcError as error:
+            if error.code == -32601:
+                raise Refused("unsupported", "Версия Codex не поддерживает изменение этой истории") from None
+            raise
+        finally:
+            self._histories.clear()
+
     async def history(self, project, chat, before, limit):
         target = await asyncio.to_thread(self.aliases.target, project, chat)
         root = await asyncio.to_thread(project.resolve)
@@ -592,6 +648,11 @@ class CodexRunner(Runner):
         if not same_project(thread.get("cwd"), project):
             raise Refused("not_found")
         items = await asyncio.to_thread(normalize, thread.get("turns", []))
+        if point := editable_prompt(thread):
+            for item in reversed(items):
+                if item["role"] == "user" and item["id"] == point[1]:
+                    item["editable"] = True
+                    break
         path = thread.get("path")
         current = await asyncio.to_thread(revision, path)
         self._history_paths[key] = path
@@ -871,6 +932,10 @@ class CodexRunner(Runner):
                 params["model"] = model
             if effort is not None or (native_effort and actual_effort and native_effort != actual_effort):
                 params["effort"] = actual_effort
+            if t.replace_message_id is not None:
+                await self._revert_prompt(rpc, t.project, target, t.replace_message_id)
+                if t.stopped or t.closing:
+                    return
             t.start_attempted = True
             data = await rpc.request("turn/start", params)
             client.turn = data["turn"]["id"]

@@ -21,7 +21,7 @@ def assert_message_action_icons(message, count):
     pw.expect(row.locator('button:visible > svg')).to_have_count(count)
     pw.expect(row.get_by_role('button', name='Копировать', exact=True)).to_be_visible()
     pw.expect(row.get_by_role('button', name='Изменить', exact=True)).to_be_visible()
-    pw.expect(row.get_by_role('button', name='Продолжить иначе', exact=True)).to_be_visible()
+    pw.expect(row.get_by_role('button', name='Удалить', exact=True)).to_be_visible()
     assert row.evaluate("""row => {
       const last = [...row.children].filter(button => button.getClientRects().length).at(-1).getBoundingClientRect();
       return Math.abs(last.right - row.getBoundingClientRect().right) <= 1;
@@ -77,7 +77,7 @@ def test_stopped_agent_prompt_with_image_and_document(engine, live, cli):
             page.locator('#code-stop').tap()
             pw.expect(page.locator('#code-stop')).to_be_hidden()
             user = page.locator('#code-feed .code-msg.user').first
-            pw.expect(user.locator('.msg-user-actions button')).to_have_count(1)
+            pw.expect(user.locator('.msg-user-actions button')).to_have_count(3)
             user.locator('.code-user-text').evaluate("""async (text) => {
               const { LONG_PRESS_MS } = await import('/static/js/message-menu.js');
               const rect = text.getBoundingClientRect();
@@ -121,9 +121,67 @@ def test_stopped_agent_prompt_with_image_and_document(engine, live, cli):
         channel.stop()
 
 
-def test_project_stop_during_send_and_reuse_attachments(engine, live):
-    cookie = cookie_for(live, f'stop-chat-{engine.browser_type.name}')
-    context, page = shell(engine, live, cookie, route='#/photo')
+@pytest.mark.parametrize('width', [320, 1280])
+def test_codex_edits_and_deletes_the_last_prompt_and_previews_its_image(engine, live, width):
+    login = f'message-actions-{engine.browser_type.name}-{width}'
+    cookie = cookie_for(live, login)
+    previous = {'id': 'first', 'role': 'user', 'text': 'Предыдущее задание'}
+    session = {**code_session('Правка', messages=[previous, {'id': 'answer', 'role': 'assistant', 'text': 'Первый ответ'}]),
+               'engine': 'codex'}
+    machine = code_free_machine({CODE_CHAT_A: session})
+    machine.codex = CATALOG
+    machine.images = machine.history_images = machine.chat_control = machine.codex_prompt_revert = True
+    machine.script = [{'k': 'text', 'text': 'Ответ на ошибочное задание'}]
+    aid, channel = code_online(live, login, machine)
+    route = f'#/code/{aid}/{pid("alpha")}/{CODE_CHAT_A}'
+    try:
+        context, page = shell(engine, live, cookie, width=width, touch=width == 320, route=route)
+        with context:
+            page.locator('#code-text').fill('Ошибочное задание')
+            page.locator('#code-image-input').set_input_files(UPLOADS[:1])
+            page.locator('#code-send').click()
+            tail = page.locator('#code-feed .code-msg.user').last
+            preview = page.locator('#code-result-preview')
+            tail.get_by_role('button', name='Открыть изображение').click()
+            pw.expect(preview.locator('img')).to_be_visible()
+            preview.get_by_role('button', name='Закрыть').click()
+            page.locator('#code-stop').click()
+            pw.expect(tail.locator('.msg-edit')).to_be_enabled()
+            tail.get_by_role('button', name='Открыть изображение').click()
+            pw.expect(preview.locator('img')).to_be_visible()
+            preview.get_by_role('button', name='Закрыть').click()
+            pw.expect(tail.locator('.msg-user-actions button')).to_have_count(3)
+            pw.expect(page.locator('#code-feed .code-msg.user').first.locator('.msg-delete-turn')).to_be_disabled()
+            page.locator('#code-text').fill('Отдельный черновик')
+            tail.locator('.msg-edit').click()
+            editor = page.locator('#code-prompt-editor')
+            pw.expect(editor.locator('textarea')).to_have_value('Ошибочное задание')
+            editor.locator('textarea').fill('Исправленное задание')
+            machine.script = [{'k': 'text', 'text': 'Новый ответ'}, {'k': 'done', 'status': 'done'}]
+            editor.get_by_role('button', name='Отправить изменённое сообщение').click()
+            pw.expect(editor).to_have_count(0)
+            pw.expect(page.locator('#code-feed .code-msg.user')).to_have_count(2)
+            pw.expect(tail.locator('.code-user-text')).to_have_text('Исправленное задание')
+            pw.expect(page.locator('#code-feed .code-msg.assistant').last).to_contain_text('Новый ответ')
+            pw.expect(page.locator('#code-text')).to_have_value('Отдельный черновик')
+            pw.expect(tail.locator('.msg-delete-turn')).to_be_enabled()
+            turns = [r for r in machine.requests if r['op'] == 'turn']
+            assert len(turns) == 2 and all(r['chat'] == CODE_CHAT_A for r in turns)
+            assert turns[1]['replace_message_id'] == 'm-2' and turns[1]['images'] == turns[0]['images']
+            tail.locator('.msg-delete-turn').click()
+            editor.get_by_role('button', name='Удалить', exact=True).click()
+            pw.expect(page.locator('#code-feed .code-msg.user')).to_have_count(1)
+            page.reload()
+            pw.expect(tail.locator('.code-user-text')).to_have_text('Предыдущее задание')
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    finally:
+        channel.stop()
+
+
+@pytest.mark.parametrize('width', [320, 1280])
+def test_project_stop_during_send_and_reuse_attachments(engine, live, width):
+    cookie = cookie_for(live, f'stop-chat-{engine.browser_type.name}-{width}')
+    context, page = shell(engine, live, cookie, width=width, touch=width == 320, route='#/photo')
     with context:
         page.evaluate(add_gateway()[2])
         page.evaluate("""async () => {
@@ -157,8 +215,12 @@ def test_project_stop_during_send_and_reuse_attachments(engine, live):
         finally:
             live.gw.chat_hold = False
         user = page.locator('#messages .msg.user')
-        assert_message_action_icons(user, 4)
+        assert_message_action_icons(user, 3)
+        user.locator('.att-thumb').click()
+        pw.expect(page.locator('#att-photo-dialog img')).to_be_visible()
+        page.locator('#att-photo-dialog').get_by_role('button', name='Закрыть').click()
         user.locator('.msg-edit').click()
+        pw.expect(page.locator('#send')).to_have_accessible_name('Отправить изменённое сообщение')
         pw.expect(field).to_have_value('Проверь')
         pw.expect(files).to_have_count(2)
         files.last.locator('.att-remove').click()
@@ -176,6 +238,7 @@ def test_project_stop_during_send_and_reuse_attachments(engine, live):
         pw.expect(user.locator('.bubble')).to_have_text('Исправь')
         pw.expect(user.locator('.att')).to_have_count(1)
         pw.expect(page.locator('#send')).to_be_visible()
+        pw.expect(page.locator('#send')).to_have_accessible_name('Отправить')
         pw.expect(field).to_have_value('Проверь')
         pw.expect(files).to_have_count(2)
         parts = live.gw.chat_requests[-1]['messages'][-1]['content']

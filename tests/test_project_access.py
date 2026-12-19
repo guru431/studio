@@ -57,6 +57,22 @@ def test_project_shared_flag_tracks_grants_until_last_member_is_removed(studio):
     assert not any(item["shared"] for item in studio.c.get(url(aid, "projects")).json()["items"])
 
 
+def test_only_personal_codex_sessions_allow_changing_prompt_history(studio):
+    aid, machine, link, _, _ = share(studio)
+    link.hello["codex_prompt_revert"] = True
+    end = url(aid, "projects", ALPHA, "chats", A)
+    edits = (("/message/delete", {"message_id": "m248"}),
+             ("/turn", {"text": "Правка", "replace_message_id": "m248"}))
+    before = len(machine.requests)
+    for suffix, payload in edits:
+        response = studio.c.post(end + suffix, json=payload)
+        assert response.status_code == 409 and response.json()["detail"]["code"] == "unsupported"
+    signin(studio, "friend")
+    for suffix, payload in edits:
+        assert studio.c.post(end + suffix, json=payload).status_code == 404
+    assert len(machine.requests) == before
+
+
 def test_member_sees_only_shared_project_and_can_work_without_owner_pin(studio):
     aid, machine, link, member, base = share(studio)
     machine.projects["alpha"]["files"]["a.txt"] = b"hello"

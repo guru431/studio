@@ -90,6 +90,21 @@ class ChatRequests:
         self._histories.clear()
         return {}
 
+    async def _op_message_delete(self, frame, after):
+        if frame.get("engine") != "codex":
+            raise Refused("unsupported")
+        project = await self._project(frame)
+        chat = frame["chat"]
+        key = ("codex", chat)
+        if key in self._forking or chat in self.codex.live():
+            raise Refused("running", "Дождитесь завершения задания")
+        self._forking[key] = asyncio.current_task()
+        try:
+            await self.codex.delete_prompt(project, chat, frame["message_id"])
+        finally:
+            self._forking.pop(key, None)
+        return {}
+
     async def _manage_chat(self, frame, method, claude, *args):
         """Переименовать или удалить сессию штатным способом помощника; идёт ход или ветвление — `running`.
         OpenCode и DeepSeek Harness такого по ACP не дают — честный отказ; удалить «Новый чат» без хода (сессии у
@@ -366,6 +381,7 @@ class ChatRequests:
         turn = runner.start(project, frame["project"], frame["chat"], frame["text"],
                             frame.get("model"), frame.get("effort"), images=images,
                             **({"attachments": items} if items else {}),
+                            **({"replace_message_id": frame["replace_message_id"]} if "replace_message_id" in frame else {}),
                             access=frame.get("access"), owner=frame.get("window"), policy=policy, **options)
         return {"turn": turn}
 

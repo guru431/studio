@@ -321,6 +321,7 @@ app-server, ходы продолжают сессии Codex; авторизац
 | `chats` | `project` | `{"items": [{"chat", "title", "created", "modified", "tag", "running", "asking"}]}` | — |
 | `history` | `project`, `chat`, `before` (int или `null`), `limit` (1–100) | `{"items": [сообщение], "start": int, "total": int}` | — |
 | `turn` | `project`, `chat`, `text`, `model` (id или `null`), `effort` (или `null`) | `{"turn": str}` | `running` (в чате уже идёт ход), `busy` (идёт предел ходов машины) |
+| `message_delete` (0.67.0, `hello.codex_prompt_revert`) | `project`, `chat`, `message_id`, `engine: codex` | `{}` | `conflict` (сообщение устарело или есть другой writer), `running`, `unsupported` |
 | `watch` | `project`, `chat` | `{"running": bool}`; если ход идёт — сразу за ответом событие `snapshot` | — |
 | `answer` | `project`, `chat`, `request_id`, `decision` (`allow`, `always`, `deny`), `message` (строка или `null` — только при `deny`), `answers` (объект «вопрос → ответ» или `null` — только для вопроса) | `{}` | `gone` (такого запроса уже нет) |
 | `stop` | `project`, `chat` | `{}` | `idle` (хода нет) |
@@ -335,6 +336,11 @@ app-server, ходы продолжают сессии Codex; авторизац
 | `file_search` (0.47.0, `hello.file_search`) | `project`, `path` (папка), `query` | `{"items": [{"path", "line", "text"}], "complete", "more"}` | `outside`, `not_found`, `busy` (поиск уже идёт) |
 | `git` | `project` | `{"branch", "upstream", "ahead", "behind", "files": [{"path", "status"}]}` | `not_git`; `git_unavailable` (0.42.0, сервер — 409: нет git, отказ `safe.directory`, сбой git при своём `.git`) |
 | `git_compare` (`hello.git_compare`, 0.43.0) | `project`, `path` | `{"before": str, "after": str, "exists": bool}` — HEAD и рабочий файл по одной строке статуса, UTF-8 до 2 МиБ с каждой стороны (до 0.66.1 — 128 КиБ) | `not_git`, `git_unavailable`, `not_found`, `outside`, `binary`, `too_large`; только владелец и открытая сессия |
+
+Для `codex_prompt_revert` последнее отдельное завершённое задание может содержать `editable: true` в истории.
+`turn.replace_message_id` использует ту же проверку, что `message_delete`, затем запускает ход в той же сессии.
+Мост принимает эти операции только от владельца. Для истории с постраничным чтением используется
+`thread/revert`, для прежнего протокола без поля `historyMode` — `thread/rollback` одного хода.
 
 С 0.66.4 `read`, `read_part`, `raw` и чтение исходного файла при `save` возвращают `file_access`
 при отказе ОС в чтении файла. Сервер отвечает 403.

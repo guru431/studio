@@ -214,6 +214,13 @@
   ни имён компьютеров, проектов и файлов, ни текстов. Тесты — подставной мост `tests/fake_bridge.py` (`enroll`,
   `FakeMachine` по протоколу, `InProcessBridge` — быстрые, `SocketBridge` — настоящий WebSocket к `live_app`).
 
+### Изменение последнего задания Codex
+
+`POST …/message/delete {message_id}` удаляет последний отдельный ход. `POST …/turn` с
+`replace_message_id` заменяет его и запускает ответ через обычные события хода. Обе операции
+доступны владельцу в личном проекте с `hello.codex_prompt_revert`. Мост повторно сверяет
+id последнего запроса после получения права записи в Codex.
+
 ## Визуализации Codex
 
 Визуализации Codex (`visualize` с JSON `path/mode/title`) распознаёт общее inline-расширение

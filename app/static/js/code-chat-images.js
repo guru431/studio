@@ -11,12 +11,32 @@ const PARALLEL = 4;
 export function historyImages(scroller, feed, { api, endpoint, closed }) {
   const entries = new Set();
   const owners = new WeakMap();
+  let preview = null;
   let alive = true, loading = 0, used = 0;
+
+  function thumbnail(image, name, source, caption = false) {
+    const button = el('button', { class: caption ? 'code-result-image' : 'code-user-image',
+      type: 'button', 'aria-label': tr("Открыть изображение"), title: name },
+      image, caption ? el('span', {}, name) : null);
+    button.addEventListener('click', () => {
+      const data = source();
+      if (!data || preview?.open || !alive) return;
+      const url = data instanceof Blob ? URL.createObjectURL(data) : data;
+      const picture = el('img', { class: 'code-result-full', src: url, alt: name });
+      const download = el('a', { class: 'btn btn-sm', href: url, download: name }, tr("Скачать"));
+      preview = openDialog(feed, { id: 'code-result-preview', title: name, body: [picture], actions: [download],
+        cancelText: tr("Закрыть"), lockSection: 'code' });
+      preview.classList.add('code-result-preview');
+      if (data instanceof Blob) preview.addEventListener('close', () => URL.revokeObjectURL(url), { once: true });
+    });
+    return button;
+  }
 
   function release(entry) {
     if (entry.url) URL.revokeObjectURL(entry.url);
     used -= entry.size;
     entry.url = null;
+    entry.blob = null;
     entry.size = 0;
     entry.image.removeAttribute('src');
     entry.display.hidden = true;
@@ -55,6 +75,7 @@ export function historyImages(scroller, feed, { api, endpoint, closed }) {
       }
       if (used + blob.size > BUDGET) throw new Error('image_budget');
       entry.url = URL.createObjectURL(blob);
+      entry.blob = blob;
       entry.size = blob.size;
       used += blob.size;
       entry.image.src = entry.url;
@@ -99,27 +120,21 @@ export function historyImages(scroller, feed, { api, endpoint, closed }) {
   scroller.addEventListener('scroll', pump, { passive: true });
 
   return {
+    inline(picture) {
+      const name = picture.name || tr("Изображение");
+      const url = `data:${picture.mime};base64,${picture.data}`;
+      return thumbnail(el('img', { class: 'code-sent-image', src: url, alt: name }), name, () => url);
+    },
     node(message, picture, { expand = false } = {}) {
       const name = typeof picture.name === 'string' && picture.name ? picture.name : tr("Изображение");
       const image = el('img', { class: 'code-sent-image', alt: name });
-      const display = expand
-        ? el('button', { class: 'code-result-image', type: 'button', 'aria-label': tr("Открыть изображение") },
-          image, el('span', {}, name))
-        : image;
+      const display = thumbnail(image, name, () => entry.blob, expand);
       display.hidden = true;
       const note = el('span', { class: 'muted small' }, tr("Загрузка изображения…"));
       const retry = el('button', { class: 'btn btn-sm', type: 'button', hidden: true }, tr("Повторить загрузку"));
       const node = el('div', { class: 'code-history-image' }, display, note, retry);
       const entry = { node, image, display, note, retry, message, index: picture.index,
-        url: null, size: 0, controller: null, failed: false, suspended: false, near: false };
-      if (expand) display.addEventListener('click', () => {
-        if (!entry.url) return;
-        const picture = el('img', { class: 'code-result-full', src: entry.url, alt: name });
-        const download = el('a', { class: 'btn btn-sm', href: entry.url, download: name }, tr("Скачать"));
-        const dialog = openDialog(feed, { id: 'code-result-preview', title: name, body: [picture], actions: [download],
-          cancelText: tr("Закрыть") });
-        dialog.classList.add('code-result-preview');
-      });
+        url: null, blob: null, size: 0, controller: null, failed: false, suspended: false, near: false };
       retry.addEventListener('click', () => { entry.failed = false; pump(); });
       image.addEventListener('error', () => {
         if (!entry.url) return;
@@ -135,6 +150,7 @@ export function historyImages(scroller, feed, { api, endpoint, closed }) {
     },
     unmount() {
       alive = false;
+      if (preview?.open) preview.close();
       observer.disconnect(); changes.disconnect();
       scroller.removeEventListener('scroll', pump);
       for (const entry of entries) { entry.controller?.abort(); release(entry); }
