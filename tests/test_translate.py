@@ -1136,6 +1136,9 @@ def test_export_gives_txt_and_docx_named_by_language(studio):
     assert rows[0] == ["Source", "Translation"]
     assert ["\n".join(r[0] for r in rows[1:]), "\n".join(r[1] for r in rows[1:])] == [
         "First line.\nSecond line.", "Первая строка.\nВторая строка."]
+    state.DB.execute("UPDATE translations SET detected_lang=NULL, source_lang='auto' WHERE id=?", (tid,))
+    r = studio.c.get(f"/api/translate/{tid}/export?format=bilingual")
+    assert r.headers["content-disposition"] == media.disposition("Договор.und-ru.docx")
 
     # аудит 05:F13: перевод на арабский — абзацы текста справа налево, заголовок-имя — как есть
     studio.gw.chat_script = [["مرحبا."]]

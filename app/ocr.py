@@ -1223,10 +1223,15 @@ async def _drop(user_id: int, media_ids: list[str]) -> None:
 
 
 def _int_header(request: Request, key: str) -> "int | None":
-    value = request.headers.get(key, "").strip()
-    if key.endswith("-page") and key in request.headers and not (value.isascii() and value.isdigit() and len(value) <= 9):
+    if key not in request.headers:
+        return None
+    value = request.headers[key].strip()
+    page = key.endswith("-page")
+    if value.isascii() and value.isdigit() and len(value) <= (9 if page else 18):
+        return int(value)
+    if page:
         raise HTTPException(422, {"code": "pages", "message": "Проверьте номера и диапазоны страниц PDF"})
-    return int(value) if value.isascii() and value.isdigit() and len(value) <= 18 else None
+    raise HTTPException(422, {"code": "connection", "message": "подключение недоступно"})
 
 
 def model_header(request):

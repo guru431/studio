@@ -7,6 +7,29 @@ from test_ui_browser import NO_OVERFLOW, READY, add_gateway, browser, go, live, 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 
+def test_early_save_waits_for_the_untouched_field(browser, live):
+    live.add_user("early-glossary")
+    delay = """(() => { const send = window.fetch;
+      window.fetch = async (url, opts) => {
+        if (String(url).endsWith('/api/translate/glossary')) {
+          if (opts.method === 'GET') {
+            await new Promise(resolve => { window.release = resolve; });
+            return Response.json({tone: 'formal', glossary: []});
+          }
+          window.sent = JSON.parse(opts.body);
+        }
+        return send(url, opts);
+      }; })()"""
+    r = browser.drive(live.url + "/", [*signin("early-glossary"), ("wait", READY),
+        ("eval", "delay", delay), *go("settings/translate"), ("wait", "window.release"),
+        set_value("#translate-glossary-terms", "North = Север"), ("click", "#translate-glossary-save"),
+        ("eval", "get", "window.release(); true"),
+        ("wait", "document.querySelector('#translate-glossary-status').classList.contains('ok')"),
+        ("eval", "sent", "window.sent")], width=320, mobile=True)
+    assert not r.get("failed"), r
+    assert r["values"]["sent"] == {"tone": "formal", "glossary": [{"term": "North", "translation": "Север"}]}
+
+
 def test_late_glossary_replies_preserve_newer_input(browser, live):
     live.add_user("late-glossary")
     delay = """(() => { const send = window.fetch;

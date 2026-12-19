@@ -57,6 +57,7 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import PurePosixPath
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -476,7 +477,7 @@ async def _await_scan(job: Job, row):
         if scan["state"] == "done":
             break
         done, pages = ocr.progress([sid])
-        stage = f"{SCANNING} {min(done + 1, pages)} из {pages}"
+        stage = f"{SCANNING} {min(done + 1, pages)} из {pages}" if pages else "распознаю"
         if stage != job.stage:
             job.stage = stage
             _store(job)
@@ -893,6 +894,8 @@ COLUMNS = ("id, user_id, kind, connection_id, model, source_lang, target_lang, d
            f" {MCP_SHARE_BLOCKED} AS mcp_share_blocked,"
            f" source IS NOT NULL AS has_source, {_HEAD.format('source')} AS source_head,"
            f" {_HEAD.format('text')} AS text_head,"
+           " kind = 'file' AND EXISTS (SELECT 1 FROM translation_parts WHERE translation_id = translations.id"
+           " AND n = 1 AND instr(box, '\"layout\"') > 0) AS has_layout,"
            # скан записи нужен и другой живой (повтор берёт тот же скан): удаление этой его не уносит (`purge`)
            " scan_id IS NOT NULL AND EXISTS (SELECT 1 FROM translations AS o WHERE o.user_id = translations.user_id"
            " AND o.scan_id = translations.scan_id AND o.id != translations.id AND o.deleted IS NULL) AS scan_shared")
@@ -931,12 +934,11 @@ def _row(user_id: int, tid: str):
     return row
 
 
-def _photo_heads(tid: str) -> "tuple[str | None, str | None]":
+def _photo_heads(parts) -> "tuple[str | None, str | None]":
     """Начала снимка: кусок — один блок вывески, начало первого куска — лишь первая надпись. Блоков мало и они
     короткие — читаются целиком: исходник — все блоки, перевод — готовые до первого неготового (как `joined`)."""
     src, txt, ready = [], [], True
-    for p in state.DB.execute("SELECT state, source, text, sep FROM translation_parts WHERE translation_id = ?"
-                              " ORDER BY n", (tid,)):
+    for p in parts:
         src += [p["source"] or "", p["sep"]]
         ready = ready and p["state"] == "done"
         if ready:
@@ -944,14 +946,27 @@ def _photo_heads(tid: str) -> "tuple[str | None, str | None]":
     return "".join(src[:-1])[:HEAD_CHARS] or None, "".join(txt[:-1])[:HEAD_CHARS] or None
 
 
+def _photo_previews(ids):
+    if not ids:
+        return {}
+    parts = state.DB.execute("SELECT translation_id, state, source, text, sep FROM translation_parts"
+                             " WHERE translation_id IN (SELECT value FROM json_each(?)) ORDER BY translation_id, n",
+                             (json.dumps(ids),))
+    return {tid: _photo_heads(group) for tid, group in groupby(parts, lambda p: p["translation_id"])}
+
+
 def _layout(tid):
     part = state.DB.execute("SELECT box FROM translation_parts WHERE translation_id=? AND n=1", (tid,)).fetchone()
     return bool(part and part[0] and '"layout"' in part[0])
 
 
-def _out(row) -> dict:
+def _out(row, previews=None) -> dict:
     job = JOBS.get(row["id"])
-    heads = (_photo_heads(row["id"]) if row["kind"] == "photo" else (row["source_head"], row["text_head"]))
+    heads = row["source_head"], row["text_head"]
+    if row["kind"] == "photo":
+        if previews is None:
+            previews = _photo_previews([row["id"]])
+        heads = previews.get(row["id"], (None, None))
     return card.mark({"id": row["id"], "kind": row["kind"], "name": row["name"], "state": row["state"],
             "detail": detail(job) if job is not None and row["state"] == "working" else row["detail"],
             "model": row["model"], "source_lang": row["source_lang"], "target_lang": row["target_lang"],
@@ -959,7 +974,7 @@ def _out(row) -> dict:
             "done_parts": row["done_parts"], "created": row["created"], "finished": row["finished"],
             "source_head": heads[0], "text_head": heads[1], "can_continue": _can_continue(row),
             "scan_id": row["scan_id"], "scan_shared": bool(row["scan_shared"]),
-            **({"layout": True} if row["kind"] == "file" and _layout(row["id"]) else {}),
+            **({"layout": True} if row["has_layout"] else {}),
             "scan_owned": row["scan_id"] is not None and row["source_media_id"] is not None,
             **({"mcp": mcp_sections.public_media_source(row["mcp_source"])} if row["mcp_source"] else {}),
             # «готово» с предупреждением: страницы скана (UNREAD, SCAN_REVIEW), снимок без текста (NO_TEXT)
@@ -1320,8 +1335,9 @@ async def list_translations(request: Request, before: "float | None" = None,
                             before_id: "str | None" = Query(None, max_length=64), limit: int = Query(60, ge=1, le=100)):
     """Новые сверху; следующая страница — before=<created>&before_id=<id> последней."""
     rows = db.page(state.DB, "translations", request.state.user.id, before, before_id, limit, COLUMNS,
-                   " AND deleted IS NULL")
-    return {"items": [_out(r) for r in rows]}
+                   " AND deleted IS NULL").fetchall()
+    previews = _photo_previews([r["id"] for r in rows if r["kind"] == "photo"])
+    return {"items": [_out(r, previews) for r in rows]}
 
 
 @router.get("/{tid}")
@@ -1468,6 +1484,8 @@ async def export(tid: str, request: Request,
                 break
             pairs.append((p["source"] or "", p["text"] or ""))
         origin = row["detected_lang"] or row["source_lang"]
+        if origin == translate_text.AUTO:
+            origin = "und"
         body = await asyncio.to_thread(exports.pairs_docx, pairs, stem, (exports.word("Исходник", lang), exports.word("Перевод", lang)),
                                   markdown=markdown, rtl=(origin in translate_text.RTL, target in translate_text.RTL))
         format, name = "docx", f"{stem}.{origin}-{target}.docx"

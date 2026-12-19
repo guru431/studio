@@ -1141,6 +1141,9 @@ def test_long_pdf_asks_for_a_range_and_keeps_the_source_page_numbers(studio):
     assert r.status_code == 422 and r.json()["detail"] == {
         "code": "pages", "message": "больше 50 страниц — разделите документ", "pages": 52, "max": 50}
     assert post("bad", 2).status_code == 422
+    bad = studio.c.post("/api/ocr", files=[("file", (NAME, pdf, "application/pdf"))],
+                        headers={"x-studio-connection": "bad"})
+    assert bad.status_code == 422 and bad.json()["detail"]["code"] == "connection"
     for first, last in ((5, 3), (1, 51), (50, 53), (0, 2), (2, 0)):
         r = post(first, last)
         assert r.status_code == 422 and r.json()["detail"]["code"] == "pages", (first, last)

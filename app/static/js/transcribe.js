@@ -978,8 +978,8 @@ function build(view, ctx) {
     paintBusy();
     try {
       const query = selected ? `?${new URLSearchParams({ connection_id: selected.connection_id, model: selected.model })}` : '';
-      const modelLimit = modelOptions(mcp.argument('model'), source?.arguments.model).max_seconds;
-      const limits = source ? { max_seconds: Math.min(mcp.maxSeconds, modelLimit || Infinity),
+      const modelLimit = source && modelOptions(mcp.argument('model'), source.arguments.model).max_seconds;
+      const limits = source ? { max_seconds: Math.min(mcp.maxSeconds || TOTAL_MAX, modelLimit || TOTAL_MAX),
         total_max: TOTAL_MAX, total_slack: TOTAL_SLACK } : await api('GET', `/api/transcripts/limits${query}`).catch(() => null);
       if (!limits) return files;
       const ok = [], refused = [], parts = [];
@@ -1336,9 +1336,18 @@ function send(file, label, language, source, selected) {
       if (xhr.status === 401) toLogin();
       const detail = answer && answer.detail;
       if (xhr.status === 423 && detail && detail.code === 'screen_locked' && hooks.locked) {
-        settled = true;
-        await hooks.locked();          // студия заперта (lock.js): та же запись — после отпирания
-        resolve(await send(file, label, language, source, selected));
+        transfer.abort = () => finish(CANCELLED);
+        screen?.paintUpload();
+        try {
+          await hooks.locked();
+        } catch (err) {
+          finish(words(err));
+          return;
+        }
+        if (!settled) {
+          settled = true;
+          resolve(send(file, label, language, source, selected));
+        }
         return;
       }
       finish(words((detail && detail.message) || (xhr.status ? tr("Ошибка сервера ({0})", xhr.status) : tr("Нет связи с сервером"))));

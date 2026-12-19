@@ -415,6 +415,30 @@ def test_transcribe_uploads_several_files_and_renames_a_record(browser, live, wi
     assert not known_refusals(problems(r), 415), problems(r)
 
 
+def test_transcribe_can_cancel_while_waiting_for_unlock(browser, live):
+    live.add_user("trcancel")
+    lock = """(async () => {
+        const {hooks} = await import('/static/js/api.js');
+        hooks.locked = () => new Promise(resolve => { window.unlockUpload = resolve; });
+        Object.defineProperties(window.held, {
+          status: {value: 423}, responseText: {value: JSON.stringify({detail: {code: 'screen_locked'}})}
+        });
+        window.held.dispatchEvent(new Event('loadend'));
+        window.held = null;
+        return true;
+    })()"""
+    r = browser.drive(live.url + "/", [*signin("trcancel"), ("wait", READY), add_gateway(),
+        *go("transcribe"), ("wait", "document.querySelector('#transcribe-add input')"),
+        ("eval", "spy", HELD_UPLOAD), put_audio("#transcribe-add input", wav_of(1.0)),
+        ("wait", "window.held"), ("eval", "locked", lock), ("wait", "window.unlockUpload"),
+        ("click", "#transcribe-cancel"), ("wait", "document.querySelector('.tr-sending').hidden"),
+        ("eval", "unlock", "window.unlockUpload(); true"),
+        ("eval", "cancelled", "!window.held && !document.querySelector('#transcribe-upload').disabled")],
+        width=320, mobile=True)
+    assert not r.get("failed"), r
+    assert r["values"]["cancelled"]
+
+
 def test_transcribe_upload_shows_progress_on_the_phone_and_cancels_after_coming_back(browser, live):
     """Телефон: ход загрузки виден над видом записи (список спрятан), уход из раздела и возврат его не теряют,
     «Отменить загрузку» обрывает её словами, кнопка снова доступна."""
@@ -918,6 +942,33 @@ def test_chat_scan_on_a_direct_connection_waits_in_the_page(browser, live):
     content = live.cloud.chat_requests[-1]["messages"][-1]["content"]
     assert content.startswith('<document name="скан.pdf">') and "Текст страницы." in content
     assert not known_refusals(problems(r), 409), problems(r)
+
+
+def test_direct_chat_scan_deadline_keeps_the_draft(browser, live):
+    live.add_user("scandeadline")
+    live.gw.ocr_hold = True
+    deadline = """(() => {
+      const timeout = AbortSignal.timeout;
+      AbortSignal.timeout = ms => timeout.call(AbortSignal, ms === 30 * 60 * 1000 ? 0 : ms);
+      return true;
+    })()"""
+    sent = len(live.cloud.chat_requests)
+    try:
+        r = browser.drive(live.url + "/", [*signin("scandeadline"), ("wait", READY), add_gateway(), add_cloud(live.cloud),
+            *go("settings"), ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(),
+            ("click", "#model-chip"), ("wait", """document.querySelector('.model-option[data-model="cloud-chat"]')"""),
+            ("click", '.model-option[data-model="cloud-chat"]'),
+            ("wait", "document.querySelector('#model-chip').textContent.includes('cloud-chat')"),
+            attach(scan_file()), ("wait", "document.querySelector('#composer .att-chip')"),
+            ("eval", "timeout", deadline), ("type", "#chat-input", "О чём документ?"), ("press", "Enter"),
+            ("wait", "document.querySelector('#chat-error').textContent.includes('Ожидание скана завершено')"),
+            ("eval", "kept", "[document.querySelector('#chat-input').value,"
+                             " document.querySelectorAll('#composer .att-chip').length]")])
+    finally:
+        live.gw.ocr_hold = False
+    assert not r.get("failed"), r
+    assert r["values"]["kept"] == ["О чём документ?", 1]
+    assert len(live.cloud.chat_requests) == sent
 
 
 def test_chat_scan_failure_words_stay_after_a_reload(browser, live):
