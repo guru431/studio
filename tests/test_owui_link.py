@@ -198,11 +198,29 @@ def test_reconnects_after_drop_and_tells_watchers(setup, caplog):
         assert leaked not in log
 
 
-def test_silent_socket_counts_as_drop_and_reconnects(setup):
+@pytest.mark.parametrize(("times", "expected"), [
+    ((0, 0), 60), ((-1, 20000), 60), ((1, 1), 5), ((25000, 20000), 45), ((500000, 500000), 600),
+])
+def test_socket_silence_is_bounded(setup, times, expected):
+    _, fake, acc = setup
+    fake.ping_ms = times
+
+    async def scenario():
+        await owui_link.ensure(acc)
+        try:
+            assert owui_link.LINKS[acc.id].silence == expected
+        finally:
+            await owui_link.drop_account(acc.id)
+
+    asyncio.run(scenario())
+
+
+def test_silent_socket_counts_as_drop_and_reconnects(setup, monkeypatch):
     """Ревью M3: сервер молчит дольше `pingInterval + pingTimeout` из пакета открытия (здесь 20 мс вместо 45 с) —
     соединение оборвано, наблюдателям `down`, переподключение с паузой."""
     s, fake, acc = setup
     fake.ping_ms = (10, 10)
+    monkeypatch.setattr(owui_link, "MIN_SILENCE_SEC", 0.02)
 
     async def scenario():
         q = await owui_link.watch(acc)

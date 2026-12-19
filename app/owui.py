@@ -52,6 +52,7 @@ import clock
 import cleaner_route
 import documents
 import lock_policy
+import media
 import operations
 import owui_link
 from owui_link import CLOSED_WATCH as _CLOSED_WATCH, OFFLINE, RELOGIN
@@ -574,7 +575,7 @@ async def tree(aid: int, request: Request):
         call(acc, "GET", "/api/v1/chats/", params={"page": 1}))
     return {"pinned": _chats(acc, pinned),
             # папки выключены на сервере или не разрешены учётке — дерево без них
-            "folders": [] if folders.status_code == 403 else
+            "folders": [] if folders.status_code in (403, 404) else
             [_view(acc, owui_view.folder_item, raw) for raw in _ok(acc, folders, list)],
             "chats": _chats(acc, chats)}
 
@@ -776,7 +777,7 @@ async def file_content(aid: int, fid: str, request: Request):
         if not mime.lower().startswith(("image/", "audio/", "video/")) or mime.partition(";")[0].strip().lower() == "image/svg+xml":       # страницу Студии файл не исполняет
             headers["Content-Disposition"] = "attachment"
         async def chunks():
-            async for chunk in response.aiter_bytes():
+            async for chunk in response.aiter_bytes(chunk_size=media.CHUNK):
                 current = state.DB.execute("SELECT base_url,cert_pem,state FROM owui_accounts WHERE id=? AND user_id=?",
                                            (aid, acc.user_id)).fetchone()
                 if (not lock_policy.stream_live(request.state.digest, acc.user_id, {"owui"})

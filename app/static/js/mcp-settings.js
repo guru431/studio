@@ -26,7 +26,9 @@ function pairs(text, masked = false) {
 function editor(host, previous, { local = false, shared = false, sse = local, save }) {
   const old = previous || {}, oldHeaders = { ...old.headers };
   const auth = local && Object.keys(oldHeaders).find(k => k.toLowerCase() === 'authorization');
-  if (auth) delete oldHeaders[auth];
+  if (auth) for (const key of Object.keys(oldHeaders)) {
+    if (key.toLowerCase() === 'authorization') delete oldHeaders[key];
+  }
   const name = input('mcp-name', 'text', old.name || ''); name.required = true; name.maxLength = local ? 64 : 80;
   const type = el('select', { id: 'mcp-type', class: 'input' }, ...['http', ...(local ? ['stdio'] : []), ...(sse ? ['sse'] : [])]
     .map(t => el('option', { value: t }, t === 'http' ? 'HTTP' : t)));
@@ -74,6 +76,11 @@ function editor(host, previous, { local = false, shared = false, sse = local, sa
         : { type: type.value, url: url.value.trim(), headers: pairs(headers.value, !local) };
       if (type.value !== 'stdio') {
         if (local) {
+          if (token.value || clear.checked || auth) {
+            for (const key of Object.keys(value.headers)) {
+              if (key.toLowerCase() === 'authorization') delete value.headers[key];
+            }
+          }
           if (token.value) value.headers.Authorization = `Bearer ${token.value}`;
           else if (auth && !clear.checked) value.headers[auth] = old.headers[auth];
         } else if (token.value || clear.checked) value.token = clear.checked ? '' : token.value;
@@ -212,11 +219,16 @@ function mcpAccessDialog(host, item, note) {
     const tools = Object.fromEntries(rows.filter(r => r.value() !== undefined).map(r => [r.name, r.value()]));
     const policy = Object.fromEntries(rows.map(r => [r.name, r.policy()])
       .filter(([, p]) => p.open_world !== null || p.confirm !== null));
+    let accessSaved = false;
     try {
       await api('PUT', `${base}/access`, { groups: picker.value(), tools });
+      accessSaved = true;
       await api('PUT', `${base}/policy`, { tools: policy });
       dialog.close(); note.textContent = tr("Доступ сохранён");
-    } catch (err) { fail.textContent = words(err); save.disabled = false; }
+    } catch (err) {
+      fail.textContent = accessSaved ? tr("Доступ сохранён, но правила инструментов сохранить не удалось. {0}", words(err)) : words(err);
+      save.disabled = false;
+    }
   });
   const live = api('POST', `${base}/check`).then(({ tools }) => tools.filter(Boolean), err => {
     status.textContent = tr("Список инструментов сервера не получен: {0}. Правила показаны, их можно сохранить.", words(err));

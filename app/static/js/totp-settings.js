@@ -95,6 +95,7 @@ export function totpBlock(host) {
   }
 
   async function setup(data) {
+    if (typeof data?.secret !== 'string' || !data.secret.trim()) throw new Error(tr("Не удалось получить ключ. Повторите настройку."));
     const code = el('input', { class: 'input', id: 'totp-code', type: 'text', inputmode: 'numeric',
       autocomplete: 'one-time-code', maxlength: '6', pattern: '[0-9]{6}', required: true });
     const fail = el('p', { class: 'error', 'aria-live': 'polite' });

@@ -137,6 +137,7 @@ def restricted_media(assets) -> set[tuple[int, str]]:
     """Protected references for a batch of (owner, media ID) pairs in a project preview."""
     closed = RESTRICTED.get()
     viewer = RESTRICTED_UID.get()
+    # auth.guard устанавливает viewer вместе с closed. Без контекста проверяем всех владельцев.
     if closed and viewer is not None:
         assets = [(uid, mid) for uid, mid in assets if uid == viewer]
     if not closed or not assets:

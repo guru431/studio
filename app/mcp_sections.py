@@ -1436,7 +1436,7 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
         tools = await tools_for_run(section, session, listed, uid, item)
         named = accepts_name(listed)
         transfer = artifact_transfer(listed)
-        tool = next((item for item in tools if item["name"] == body.tool), None)
+        tool = next((candidate for candidate in tools if candidate["name"] == body.tool), None)
         if tool is None:
             raise mcp.refused("Инструмент недоступен в этом разделе MCP")
         args = {key: value for key, value in body.arguments.items() if key not in body.files}
@@ -1715,7 +1715,11 @@ async def save_history(session, section, rid, result):
         name = name or "result" + media.EXT.get(mime, ".bin")
         try:
             if "url" in file:
-                aid, _, _ = next(sources)
+                source = next(sources, None)
+                if source is None:
+                    missing = True
+                    continue
+                aid, _, _ = source
                 mid = await _save_artifact(session, aid, mime, name, remaining)
             else:
                 raw = base64.b64decode(file["base64"], validate=True)

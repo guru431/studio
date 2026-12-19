@@ -756,7 +756,7 @@ def _wrong_pin(request: Request, row, reserved: int) -> None:
     """Неверный PIN: в журнал владельца (повторы свернёт security_log), общий счёт ссылки; FAILS_MAX — отзыв."""
     uid, ip = row["user_id"], auth.client_ip(request)
     detail = _detail(row["agent_id"], row["item_kind"])
-    fails =state.DB.execute("UPDATE chat_shares SET fails = fails + 1 WHERE id = ? RETURNING fails",
+    fails = state.DB.execute("UPDATE chat_shares SET fails = fails + 1 WHERE id = ? RETURNING fails",
                              (row["id"],)).fetchone()[0]
     security_log.record(uid, "share_pin_fail", detail=detail, ip=ip)
     if fails >= FAILS_MAX:

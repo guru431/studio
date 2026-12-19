@@ -291,7 +291,8 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
   let historyLoaded = false;
   const galleryTools = onVideo ? VIDEO_TOOLS : onPhoto ? PHOTO_TOOLS : null;
   const galleryMime = onVideo ? 'video/' : 'image/';
-  const hasGalleryFile = output => output?.files?.some(file => file.mime.startsWith(galleryMime));
+  const hasGalleryFile = output => Array.isArray(output?.files)
+    && output.files.some(file => typeof file?.mime === 'string' && file.mime.startsWith(galleryMime));
   const inGallery = item => galleryTools?.has(item.tool) &&
     (item.status !== 'completed' || (onVideo ? item.has_video : item.has_photo) || hasGalleryFile(item.result));
 
@@ -695,11 +696,15 @@ export function sectionMcp(section, { native, fields, fileRequired, onChange, on
       const available = Object.entries(actions || {}).filter(([id]) =>
         apiCan(id) || [...options.values()].some(({ tool }) => actionFor(tool) === id));
       const unlabelled = [...options].filter(([, { tool }]) => !modelRows(tool).length);
+      const previous = operation.value;
       if (!actions && unlabelled.length && apiCan('create')) available.push(['create', [sectionActions[section]]]);
       operation.replaceChildren(...available.map(([id, [label]]) => el('option', { value: id }, label)),
         ...unlabelled.map(([key, { server, tool }]) => el('option', { value: `tool:${key}` },
           `${toolLabel(section, tool)} · ${sourceTitle('MCP', server)}`)));
-      operation.value = unlabelled.some(([key]) => key === select.value) ? `tool:${select.value}` : currentOperation();
+      const current = unlabelled.some(([key]) => key === select.value) ? `tool:${select.value}` : currentOperation();
+      const ids = new Set([...operation.options].map(option => option.value));
+      if (ids.has(current)) operation.value = current;
+      else if (ids.has(previous)) operation.value = previous;
       operation.disabled = select.disabled;
       actionPicker.wrap.hidden = !unlabelled.length && available.length < 2;
       actionPicker.sync();

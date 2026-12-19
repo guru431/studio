@@ -55,7 +55,10 @@ export function smtpSettings() {
   adminField.hidden = true;
   for (const key of destination) fields[key].addEventListener('input', paintDestination);
   form.addEventListener('submit', async event => {
-    event.preventDefault(); busy(true);
+    event.preventDefault();
+    paintDestination();
+    if (!adminPassword.reportValidity()) return;
+    busy(true);
     const body = Object.fromEntries(Object.entries(fields).filter(([key]) => key !== 'password').map(([key, control]) => [key, control.value]));
     body.port = Number(body.port); if (fields.password.value || clear.checked) body.password = clear.checked ? '' : fields.password.value;
     if (hostChanged()) body.admin_password = adminPassword.value;

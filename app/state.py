@@ -68,12 +68,18 @@ def pinned_http(pem: str) -> httpx.AsyncClient:
     """Клиент, доверяющий ровно этому сертификату (`upstream.pinned_context`); тот же PEM — тот же клиент."""
     import upstream                      # upstream импортирует state
     key = hashlib.sha256(pem.encode()).hexdigest()
-    if key not in PINNED and len(PINNED) >= PINNED_MAX and len(RETIRED) >= 2 * PINNED_MAX:
-        raise upstream.UpstreamRefused("слишком много одновременных смен сертификата")
+    evict = key not in PINNED and len(PINNED) >= PINNED_MAX
+    if evict:
+        if len(RETIRED) >= 2 * PINNED_MAX:
+            raise upstream.UpstreamRefused("слишком много одновременных смен сертификата")
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            raise upstream.UpstreamRefused("для смены сертификата нужен цикл событий") from None
     client = PINNED.pop(key, None) or _http(upstream.pinned_context(pem))
     PINNED[key] = client                 # в конец: давний — первым
-    while len(PINNED) > PINNED_MAX:
-        task = asyncio.get_running_loop().create_task(_retire(PINNED.pop(next(iter(PINNED)))))
+    if evict:
+        task = loop.create_task(_retire(PINNED.pop(next(iter(PINNED)))))
         RETIRED.add(task)
         task.add_done_callback(RETIRED.discard)
     return client

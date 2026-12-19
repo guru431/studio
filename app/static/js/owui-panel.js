@@ -687,7 +687,7 @@ export function panelView(host, { selected: first = null, chose, opened, pinChat
         for (const link of links) paintPin(link.parentElement.querySelector('.chat-pin'), item.pinned);
       }
       if (item.updated !== undefined && item.updated !== row.updated) {
-        for (const link of links) link.querySelector('time').replaceWith(chatTime(item.updated));
+        for (const link of links) link.querySelector('time')?.replaceWith(chatTime(item.updated));
       }
       Object.assign(row, item);
       repaintChat(row);

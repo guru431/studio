@@ -307,7 +307,7 @@ async def _stream(session, route, extra, request, name, missing, *, inline=None)
 
         async def chunks():
             try:
-                async for chunk in response.aiter_bytes():
+                async for chunk in response.aiter_bytes(chunk_size=media.CHUNK):
                     digest = getattr(getattr(request, "state", None), "digest", None)
                     if digest and not lock_policy.stream_live(digest, session.uid):
                         return

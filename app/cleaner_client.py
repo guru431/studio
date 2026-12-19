@@ -219,12 +219,15 @@ async def translate(conn, item_id, model, system, text, on_text):
 async def redact(conn, resource, item_id, text):
     remote = await context(conn, resource, item_id)
     result = await call(conn, "POST", f"/chats/{remote}/texts", json={"text": text, "wait": 60})
+    job = result.get("item_id")
     deadline = clock.NOW() + 180
     while result.get("status") in ("queued", "running"):
+        if not isinstance(job, str) or not job.isalnum():
+            raise refused("Cleaner вернул неверный идентификатор задания", 502)
         if clock.NOW() >= deadline:
             raise refused("Cleaner ещё обрабатывает текст: повторите позже")
         await clock.SLEEP(0.5)
-        result = await call(conn, "GET", f'/chats/{remote}/items/{result["item_id"]}')
+        result = await call(conn, "GET", f"/chats/{remote}/items/{job}")
     if not result.get("deliverable") or not isinstance(result.get("sanitized"), str):
         raise refused("Cleaner не разрешил выдачу текста: проверьте политики и распознавание")
     return result["sanitized"]

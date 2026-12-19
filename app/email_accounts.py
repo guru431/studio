@@ -504,9 +504,12 @@ async def reset(request: Request):
     token_row(token, "reset")
     auth.validate_new_password(password)
     hashed = await asyncio.to_thread(security.hash_password, password)
-    state.DB.execute("BEGIN")
+    state.DB.execute("BEGIN IMMEDIATE")
     try:
         row = token_row(token, "reset")
+        if not state.DB.execute("DELETE FROM email_tokens WHERE digest = ? AND expires > ?",
+                                (row["digest"], clock.NOW())).rowcount:
+            raise invalid_token()
         state.DB.execute("UPDATE users SET pw_hash=? WHERE id=?", (hashed, row["user_id"]))
         digests = auth.end_sessions(row["user_id"])
         state.DB.execute("DELETE FROM email_tokens WHERE user_id=?", (row["user_id"],))

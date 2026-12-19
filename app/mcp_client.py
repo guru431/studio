@@ -980,6 +980,8 @@ class Tools:
         return hint
 
     def catalog_confirmation(self, name):
+        if name not in self.calls:
+            return None
         session, _, _, spec = self.calls[name]
         mode, approved, _ = mcp_catalog_policy.rule(session.sid)
         if mcp_catalog_policy.state_for(spec, mode, approved) == "confirm":
@@ -1084,6 +1086,8 @@ class Tools:
         открыт группами, веб-инструмент — при включённом «Интернете»; иначе шаг-ошибка без запроса к MCP.
         Подтверждение вызова спрашивает ход до него (`chat.StreamTask._calls`). Знакомство с сервером — здесь, при
         первом вызове."""
+        if name not in self.calls:
+            return {"kind": "mcp", "tool": name, "error": "Инструмент MCP недоступен"}
         session, tool, server, spec = self.calls[name]
         step = {"kind": "mcp", "server": server, "tool": tool}
         try:

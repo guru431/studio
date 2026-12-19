@@ -49,6 +49,8 @@ CONNECT_WAIT_SEC = 10
 RECONNECT_MAX_SEC = 30
 #: молчание сервера, после которого соединение считается оборванным, если пакет открытия не назвал своё, с
 SILENCE_SEC = 60
+MIN_SILENCE_SEC = 5
+MAX_SILENCE_SEC = 600
 #: путь socket.io Open WebUI от адреса учётки
 SOCKET_PATH = "/ws/socket.io/?EIO=4&transport=websocket"
 #: ответ на обратный вызов Open WebUI
@@ -257,7 +259,10 @@ class Link:
             raise _Dropped("open")
         try:
             info = json.loads(opening[1:])
-            self.silence = (info["pingInterval"] + info["pingTimeout"]) / 1000
+            times = info["pingInterval"], info["pingTimeout"]
+            if not all(type(ms) in (int, float) and 0 < ms <= MAX_SILENCE_SEC * 1000 for ms in times):
+                raise ValueError()
+            self.silence = min(MAX_SILENCE_SEC, max(MIN_SILENCE_SEC, sum(times) / 1000))
         except (ValueError, KeyError, TypeError):
             self.silence = SILENCE_SEC
         await self.transport.send("40" + json.dumps({"token": token}))

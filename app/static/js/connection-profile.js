@@ -114,7 +114,7 @@ export function profileDialog(host, url, conn, { shared = false, onSaved = null 
   /** Блок параметров модели `name` со значениями `values`. */
   function addModel(name, values) {
     const n = ++blocks;
-    const block = el('div', { class: 'profile-model', 'data-model': name });
+    const block = el('div', { class: 'profile-model', 'data-model': name, 'data-block-index': n });
     const fields = el('div', { class: 'profile-params' });
     for (const p of PARAMS) {
       const input = paramInput(p, null, tr("как у подключения"));
@@ -192,7 +192,7 @@ export function profileDialog(host, url, conn, { shared = false, onSaved = null 
     const perModel = {};
     for (const block of models.children) {
       const fields = Object.fromEntries([...block.querySelectorAll('input[data-param]')].map((i) => [i.dataset.param, i]));
-      const values = readParams(fields, (key) => block.querySelector(`.error[data-for$=":${key}"]`));
+      const values = readParams(fields, (key) => block.querySelector(`.error[data-for="${block.dataset.blockIndex}:${key}"]`));
       if (values === null) ok = false;
       else if (Object.keys(values).length) perModel[block.dataset.model] = values;
     }
