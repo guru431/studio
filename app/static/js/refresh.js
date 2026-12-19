@@ -33,7 +33,8 @@ let uploads = 0;             // идущие загрузки файлов (hold
 const delays = [5000, 10000, 20000, 40000, 60000];
 /** Попыток подряд для одного адреса (счёт переживает перезагрузку): дальше — только кнопка «Обновить». */
 const ATTEMPTS_MAX = 10;
-let attempts = history.state?.[RETRIES]?.hash === location.hash ? history.state[RETRIES].attempts : 0;
+let retryHash = location.hash;
+let attempts = history.state?.[RETRIES]?.hash === retryHash ? history.state[RETRIES].attempts : 0;
 if (attempts) {
   const state = { ...history.state };
   delete state[RETRIES];
@@ -103,8 +104,8 @@ export function refreshAfterFailure(error) {
   if (error && !['network', 'timeout', 'busy', 'module', 'updated'].includes(error.code)
     && error.name !== 'TimeoutError' && !(error.status >= 500)) return;
   if (pending !== location.hash) {
-    if (pending !== null) attempts = 0;
-    pending = location.hash;
+    if (retryHash !== location.hash) attempts = 0;
+    pending = retryHash = location.hash;
     scheduleRetry();
   }
 }

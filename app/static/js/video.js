@@ -421,7 +421,7 @@ function build(view, ctx) {
 
   function busyText(entry) {
     const item = entry.item;
-    const spent = clock(item.elapsed + (Date.now() - entry.at) / 1000);
+    const spent = clock((item.elapsed ?? 0) + (Date.now() - entry.at) / 1000);
     if (item.transfer) return `${transferText(item.transfer)} · ${spent}`;
     return item.state === 'in_progress' && item.progress != null ? `${item.progress}% · ${spent}` : spent;
   }

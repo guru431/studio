@@ -1431,8 +1431,11 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
             if section != "photo" or (prior["server_id"], prior["tool"], prior["stamp"]) != (
                     sid, body.tool, mcp_sources.stamp(session.stamp)):
                 raise mcp.refused("Подключение или права MCP изменились")
-        async with asyncio.timeout(DISCOVERY_TIMEOUT):
-            listed = await session.tools()
+        try:
+            async with asyncio.timeout(DISCOVERY_TIMEOUT):
+                listed = await session.tools()
+        except TimeoutError:
+            raise mcp.refused("MCP не успел вернуть список инструментов") from None
         tools = await tools_for_run(section, session, listed, uid, item)
         named = accepts_name(listed)
         transfer = artifact_transfer(listed)
@@ -1515,7 +1518,7 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
             return {"job": ticket(session, section, "job", jid), "status": "queued"}
         return await shown(session, section, result)
     except TimeoutError:
-        raise mcp.refused("MCP не успел вернуть список инструментов") from None
+        raise mcp.refused("MCP не ответил вовремя") from None
     finally:
         try:
             await session.close()
@@ -1790,8 +1793,6 @@ async def start_speech_part(session, row, item):
     mcp.require_destination(item["url"])
     rid = row["id"]
     batch = json.loads(row["result"])["speech_batch"]
-    # The request may succeed upstream without a reply. A restart in this interval must not submit it again.
-    state.DB.execute("UPDATE mcp_section_jobs SET status = 'saving' WHERE id = ?", (rid,))
     try:
         with operations.bind(session.uid):
             operations.check(session.uid)
@@ -1807,6 +1808,10 @@ async def start_speech_part(session, row, item):
             if not access.tool_allowed(session.uid, session.sid, row["tool"]):
                 raise mcp.refused("Подключение или права MCP изменились")
             operations.check(session.uid)
+            # До отправки очередь можно продолжить. После отправки повтор может создать второе задание.
+            if not state.DB.execute("UPDATE mcp_section_jobs SET status = 'saving'"
+                                    " WHERE id = ? AND status = 'queued' AND remote_id = ?", (rid, SPEECH_QUEUE)).rowcount:
+                return
             result = await call(session, row["tool"], args, section_tool=True)
             operations.check(session.uid)
             data = result.get("structuredContent")
@@ -1888,9 +1893,11 @@ async def refresh_history(row):
 
 
 async def watch_history():
-    # No remote id means an inline result was interrupted before Studio finished saving it.
-    for (rid,) in state.DB.execute("SELECT id FROM mcp_section_jobs WHERE status = 'saving'").fetchall():
-        end_history(rid, "failed", "Сохранение результата прервано перезапуском Studio")
+    for rid, remote in state.DB.execute("SELECT id, remote_id FROM mcp_section_jobs WHERE status = 'saving'").fetchall():
+        if remote == SPEECH_QUEUE:
+            end_history(rid, "failed", "Не удалось запустить часть озвучки MCP")
+        elif remote is None:
+            end_history(rid, "failed", "Сохранение результата прервано перезапуском Studio")
     cursor = (0.0, "")
     while True:
         rows = state.DB.execute("SELECT * FROM mcp_section_jobs WHERE remote_id IS NOT NULL"
@@ -1965,8 +1972,13 @@ async def retry_files(section: str, rid: str, request: Request):
     uid = request.state.user.id
     row = history_row(uid, section, rid)
     saved = json.loads(row["result"] or "{}")
-    pending = saved.get("retry_artifacts", [])
-    if section not in ("photo", "video") or not pending or row["remote_id"] or rid in HISTORY_ACTIVE:
+    pending = saved.get("retry_artifacts") if isinstance(saved, dict) else None
+    if (section not in ("photo", "video") or row["remote_id"] or rid in HISTORY_ACTIVE
+            or not isinstance(pending, list) or not pending
+            or not isinstance(saved.get("files"), list)
+            or any(not isinstance(f, dict) or not isinstance(f.get("url"), str) for f in saved["files"])
+            or any(not isinstance(f, dict) or not all(isinstance(f.get(k), str) for k in ("id", "mime", "name"))
+                   for f in pending)):
         raise mcp.refused("Нет доступной повторной передачи", "gone", 409)
     item = media_source_item(uid, section, {"server_id": row["server_id"], "tool": row["tool"],
                                            "stamp": row["stamp"], "arguments": {}})

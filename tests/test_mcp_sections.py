@@ -201,6 +201,21 @@ def test_section_tools_discovered_for_owner_and_called_only_in_matching_section(
     assert "private prompt" not in caplog.text and TOKEN not in caplog.text
 
 
+def test_tool_timeout_is_distinct_from_catalog_timeout(studio, monkeypatch):
+    sid = add(studio)
+    service(studio.gw)
+    url = f"/api/mcp-tools/photo/servers/{sid}/run"
+    body = {"tool": "image_generate", "arguments": {"prompt": "cup"}}
+
+    async def timeout(*args, **kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr(mcp_sections, "call", timeout)
+    assert studio.c.post(url, json=body).json()["detail"]["message"] == "MCP не ответил вовремя"
+    monkeypatch.setattr(mcp_sections.mcp.Session, "tools", timeout)
+    assert studio.c.post(url, json=body).json()["detail"]["message"] == "MCP не успел вернуть список инструментов"
+
+
 def test_mcp_file_translation_runs_in_the_regular_file_queue(studio):
     sid = add(studio)
     calls = service(studio.gw)
@@ -768,6 +783,10 @@ def test_retry_downloads_only_the_missing_mcp_artifact(studio):
     first = studio.c.get(path).json()
     assert first["retry_files"] == 1 and len(first["result"]["files"]) == 1
     assert "retry_artifacts" not in first["result"]
+    original = state.DB.execute("SELECT result FROM mcp_section_jobs WHERE id=?", (rid,)).fetchone()[0]
+    state.DB.execute("UPDATE mcp_section_jobs SET result=json_remove(result, '$.files') WHERE id=?", (rid,))
+    assert studio.c.post(path + "/retry-files").status_code == 409
+    state.DB.execute("UPDATE mcp_section_jobs SET result=? WHERE id=?", (original, rid))
     response = studio.c.post(path + "/retry-files")
     assert response.status_code == 200, response.text
     final = response.json()

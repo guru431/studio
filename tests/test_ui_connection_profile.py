@@ -53,6 +53,20 @@ VALUES = (f"""[document.querySelector('#profile-text').value,
   document.querySelector('#profile-top-k').disabled]""")
 
 
+def test_profile_with_omitted_optional_fields_can_be_edited(browser, live):
+    live.add_user("old-profile")
+    delay = """(() => { const send = window.fetch;
+      window.fetch = (url, opts) => String(url).endsWith('/profile') && opts.method === 'GET'
+        ? Promise.resolve(Response.json({system_text: 'Test'})) : send(url, opts);
+    })()"""
+    result = browser.drive(live.url + "/", [*signin("old-profile"), ("wait", READY),
+        own_connection("Cloud", live.cloud), *go("settings/chat"), ("eval", "partial", delay),
+        *open_profile("", "Cloud"), ("wait", "document.querySelector('#profile-save')?.disabled === false"),
+        ("eval", "text", "document.querySelector('#profile-text').value")], width=1280)
+    assert not result.get("failed"), result
+    assert result["values"]["text"] == "Test"
+
+
 @pytest.mark.parametrize("width", [320, 1280])
 def test_own_profile_is_saved_and_survives_reload(browser, live, width):
     login, name = f"profile-own-{width}", f"Своё {width}"

@@ -86,6 +86,19 @@ def test_only_images_and_the_limits_per_result(studio):
     assert len(messages(studio, cid)[1]["attachments"]) == mcp_client.RESULT_IMAGES == 4
 
 
+def test_document_in_same_answer_does_not_consume_picture_limit(studio, monkeypatch):
+    import chat_limits
+
+    sid, _, _ = setup(studio, results={"lookup": pictures(2)})
+    monkeypatch.setattr(chat_limits, "RESULT_IMAGES_MAX", 1)
+    cid = new_chat(studio)
+    studio.gw.chat_script = [{"tool_calls": [call("create_document", filename="Draft", formats=["docx"],
+                                                 markdown="Report")]},
+                             {"tool_calls": [call(name_of(sid), q="1")]}, ["Готово"]]
+    sse(turn(studio, cid, "Подготовь Word и добавь рисунок"))
+    assert [item["name"] for item in messages(studio, cid)[1]["attachments"]] == ["Draft.docx", "lookup-1.png"]
+
+
 def test_images_follow_max_images_and_the_answer_limit(studio, monkeypatch):
     sid, calls, _ = setup(studio, results={"lookup": pictures(3)})
     vision()

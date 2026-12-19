@@ -357,7 +357,8 @@ def test_mcp_and_smtp_settings_forms_save_without_showing_password(browser, live
 
 def test_agent_mcp_fields_save_to_selected_project(browser, live):
     class Machine(FakeMachine):
-        config = {'mcpServers': {}}
+        config = {'mcpServers': {'existing': {'type': 'http', 'url': 'https://example.test/mcp',
+                                             'headers': {'Authorization': 'Bearer old'}}}}
 
         @property
         def hello(self):
@@ -380,6 +381,9 @@ def test_agent_mcp_fields_save_to_selected_project(browser, live):
                             " return [i.type, !!i.closest('form'), getComputedStyle(i).webkitTextSecurity]; })()"),
             ('click', '#agent-mcp-settings button:last-child'),
             ('wait', "document.querySelector('#agent-mcp-add')?.disabled === false"),
+            ('click', '#agent-mcp-servers button:first-of-type'),
+            ('type', '#mcp-headers', 'authorization=Bearer replacement'),
+            ('click', '#mcp-save'), ('wait', "!document.querySelector('#mcp-editor')"),
             ('click', '#agent-mcp-add'), ('type', '#mcp-name', 'local-tools'), set_value('#mcp-type', 'stdio'),
             ('type', '#mcp-command', 'python'), ('type', '#mcp-args', '-m\nexample'), ('type', '#mcp-env', 'KEY=private'),
             ('click', '#mcp-save'), ('wait', "!document.querySelector('#mcp-editor') && document.querySelector('#agent-mcp-servers b')"),
@@ -390,6 +394,7 @@ def test_agent_mcp_fields_save_to_selected_project(browser, live):
         saved = code_requests(machine, 'mcp_save')[-1]
         assert saved['project'] and saved['engine'] == 'claude'
         assert saved['config']['mcpServers']['local-tools']['env'] == {'KEY': 'private'}
+        assert saved['config']['mcpServers']['existing']['headers'] == {'authorization': 'Bearer replacement'}
     finally:
         sb.stop()
 

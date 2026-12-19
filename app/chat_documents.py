@@ -76,10 +76,9 @@ def _requested_names(text):
         name = next(v for v in match.groups() if v is not None)
         stem, sep, ext = name.rpartition(".")
         if (sep and ext.lower() in MIMES and stem.strip(" .") == stem and stem
-                and len(stem) <= 120 and not INVALID_NAME.search(name) and not INVALID_XML.search(name)
-                and len(re.findall(r"\." + ext + r"\b", text, re.I)) == 1):
-            names[ext.lower()] = stem
-    return names
+                and len(stem) <= 120 and not INVALID_NAME.search(name) and not INVALID_XML.search(name)):
+            names.setdefault(ext.lower(), set()).add(stem)
+    return {ext: next(iter(stems)) for ext, stems in names.items() if len(stems) == 1}
 
 
 class DocumentIn(BaseModel):

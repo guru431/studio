@@ -197,7 +197,6 @@ export function chatTabs({ open, history, info, changed }) {
     },
     sync(items) {
       members = new Map(items.map((chat) => [chat.id, chat.project_id]));
-      if (active && project && !members.has(active)) members.set(active, project);
       const before = ids.length;
       const selections = remembered.size;
       ids = ids.filter((id) => members.has(id));

@@ -246,9 +246,12 @@ export function chatTransport({ append, notify, thinkEnd, finish, clip, wellForm
     for (const key of ['applied_parameters', 'usage', 'gen_ms', 'total_ms']) {
       if (key in job.saving) job.message[key] = job.saving[key];
     }
-    await saveAnswer(job.chatId, job.message, job.saving);
-    clearInterval(beat);
-    finish(job);
+    try {
+      await saveAnswer(job.chatId, job.message, job.saving);
+    } finally {
+      clearInterval(beat);
+      finish(job);
+    }
   }
 
   return { readBrowser, readServer };

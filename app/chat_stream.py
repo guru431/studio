@@ -871,7 +871,7 @@ class StreamTask:
         saved = []
         stem = re.sub(r"[^\w.-]", "_", str(step.get("tool") or "mcp"))[:60]
         sees = chat_core._sees_images(self.conn, self.model) and "error" not in step
-        have = state.DB.execute("SELECT count(*) FROM attachments WHERE message_id = ?",
+        have = state.DB.execute("SELECT count(*) FROM attachments WHERE message_id = ? AND kind = 'image'",
                                 (self.message_id,)).fetchone()[0]
         for data, _ in images:
             if have >= chat_limits.RESULT_IMAGES_MAX:

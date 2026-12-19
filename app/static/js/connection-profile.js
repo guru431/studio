@@ -228,9 +228,9 @@ export function profileDialog(host, url, conn, { shared = false, onSaved = null 
 
   api('GET', url).then((profile) => {
     if (!dialog.open) return;
-    text.value = profile.system_text;
+    text.value = profile.system_text ?? '';
     showCount();
-    for (const p of PARAMS) inputs[p.key].value = p.key in profile.params ? String(profile.params[p.key]) : '';
+    for (const p of PARAMS) inputs[p.key].value = String(profile.params?.[p.key] ?? '');
     const topK = dialog.querySelector('[data-hint="top_k"]');
     openai = profile.provider === 'openai';
     if (openai) {
@@ -239,12 +239,12 @@ export function profileDialog(host, url, conn, { shared = false, onSaved = null 
     } else {
       topK.textContent = `${range(PARAMS[2])} · ${tr("только vLLM и совместимые")}`;
     }
-    for (const [name, values] of Object.entries(profile.model_params || {})) addModel(name, values);
+    for (const [name, values] of Object.entries(profile.model_params || {})) addModel(name, values ?? {});
     modelAdd.disabled = models.children.length >= MODELS_MAX;
-    for (const item of profile.suggestions) addRow(item);
+    for (const item of profile.suggestions ?? []) addRow(item);
     arrange();
     save.disabled = false;
-  }, (err) => { fail.textContent = words(err); });
+  }).catch((err) => { fail.textContent = words(err); });
   arrange();
   return dialog;
 }

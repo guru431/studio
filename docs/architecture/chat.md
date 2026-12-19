@@ -532,7 +532,8 @@ Studio проксирует файлы через исходное подклю�
 дошедшего до сервера, ставится и при сбое разбора его ответа (`finally` в `chat_stream.StreamTask._calls`). `chat_stream.StreamTask._calls` снимает ключ до записи шага
 (base64 — ни в `messages.tools`, ни в журнал) и зовёт `chat_stream.StreamTask._result_images`: `normalize_image` в потоке
 (негодная — мимо), файл PNG с миниатюрой и строка `attachments` ответа (`kind` image, имя `<инструмент>-<n>.png`) — не
-больше `chat_limits.RESULT_IMAGES_MAX` (16) на ответ; шаг `mcp` получает `pictures`. Под ответом они — его `attachments`.
+больше `chat_limits.RESULT_IMAGES_MAX` (16) на ответ. Документы ответа в этот предел не входят.
+Шаг `mcp` получает `pictures`. Под ответом изображения доступны в `attachments`.
 Если модель принимает картинки (`chat_core._sees_images`: `vision` в настройках модели или паспорте подключения),
 id файлов копятся в `round_images` (кроме шага, ставшего ошибкой
 `chat_limits.NO_ROOM` в `_fit`: результата модель не получила) и после всех `tool` круга уходят одним

@@ -329,7 +329,8 @@ form.addEventListener('submit', async (event) => {
       const tools = Array.isArray(message.tools) ? message.tools.filter((s) => s && typeof s === 'object') : [];
       if (tools.length) node.append(sourcesNode(tools));
       if (message.reasoning) node.append(el('details', {}, el('summary', {}, tr("Рассуждение")), el('pre', {}, message.reasoning)));
-      for (const image of message.images || []) {
+      for (const image of Array.isArray(message.images) ? message.images : []) {
+        if (!image || typeof image !== 'object') continue;
         if (image.missing) {
           node.append(el('p', { class: 'muted small' }, typeof image.name === 'string' && image.name
             ? tr("Изображение «{0}» в ссылку не вошло", image.name) : tr("Изображение в ссылку не вошло")));

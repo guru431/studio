@@ -7,7 +7,8 @@ import { locale, message, tr } from './i18n.js';
  * знает части по событиям SSE `part` (`noteParts`), до перечитывания — без текста итога.
  * partNode(step, { ended }) — `li.web-step.web-part`: «Часть N: название · идёт / готово / ошибка · м:сс» и раскрываемый
  * итог; шаг `running` у кончившегося ответа — «прервана».
- * partsButton({ root }) → { node, paint(message) } — «Части: готово из запущенных» последнего ответа, скрыта без частей;
+ * partsButton({ root }) → { node, paint(message, available) } — постоянный индикатор частей в открытом диалоге,
+ * без частей показывает ноль;
  * нажатие — окно со списком частей. */
 import { icon } from './icons.js';
 import { el, openDialog } from './ui.js';

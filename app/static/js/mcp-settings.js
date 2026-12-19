@@ -76,13 +76,11 @@ function editor(host, previous, { local = false, shared = false, sse = local, sa
         : { type: type.value, url: url.value.trim(), headers: pairs(headers.value, !local) };
       if (type.value !== 'stdio') {
         if (local) {
-          if (token.value || clear.checked || auth) {
-            for (const key of Object.keys(value.headers)) {
-              if (key.toLowerCase() === 'authorization') delete value.headers[key];
-            }
-          }
+          const entered = Object.keys(value.headers).filter(key => key.toLowerCase() === 'authorization');
+          if (entered.length + Number(!!token.value) + Number(clear.checked) > 1)
+            throw new Error(tr("Выберите одно действие — введите токен Bearer, задайте заголовок Authorization или удалите токен."));
           if (token.value) value.headers.Authorization = `Bearer ${token.value}`;
-          else if (auth && !clear.checked) value.headers[auth] = old.headers[auth];
+          else if (auth && !clear.checked && !entered.length) value.headers[auth] = old.headers[auth];
         } else if (token.value || clear.checked) value.token = clear.checked ? '' : token.value;
       }
       if (shared) Object.assign(value, { protected: guarded.checked, dialog_default: byDefault.checked,

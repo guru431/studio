@@ -52,7 +52,7 @@ export function chatList(list, { row, project, loaded = () => {} }) {
   }
 
   function unread(item) {
-    return item.unread && !(looked.get(item.id) >= Number(item.updated));
+    return item.unread && !(looked.get(item.id) >= (Number(item.updated) || 0));
   }
 
   function activity(item) {
@@ -192,8 +192,10 @@ export function chatList(list, { row, project, loaded = () => {} }) {
     activity,
     seen(chat, waiting = false) {
       watch(chat && waiting ? chat.id : null);
-      if (!chat || document.visibilityState !== 'visible' || looked.get(chat.id) === Number(chat.updated)) return;
-      looked.set(chat.id, Number(chat.updated));
+      if (!chat || document.visibilityState !== 'visible') return;
+      const updated = Number(chat.updated) || 0;
+      if (looked.get(chat.id) === updated) return;
+      looked.set(chat.id, updated);
       markSeen(chat.id);
       paintMarks(chat.id);
     },

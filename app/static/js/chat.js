@@ -174,6 +174,7 @@ const SCAN_ASKS = {              // вопрос в поле диалога из
   translate: tr("Переведи этот документ на русский"),
 };
 const NOT_READY_MS = 3000;       // прямое подключение: опрос скана, затем ход заново
+const SCAN_WAIT_MS = 30 * 60 * 1000;
 const SCAN_RUNNING = ['queued', 'working', 'cancelling'];   // как ocr.RUNNING
 const NOT_READY = tr("скан ещё распознаётся — отправлю, когда будет готов");
 const EXTERNAL_NOTE = tr("Запись уйдёт во внешний сервис — выберите модель");
@@ -249,7 +250,7 @@ async function saveAnswer(chatId, message, body) {
         await new Promise((resolve) => { setTimeout(resolve, SAVE_DELAYS[attempt]); });
         continue;
       }
-      if (!unsaved.has(message.id)) unsaved.set(message.id, { chatId, message, body, error: message.error });
+      if (!unsaved.has(message.id)) unsaved.set(message.id, { chatId, message, body });
       unsaved.get(message.id).closed = closed;
       message.status = 'error';                     // готовый, но не сохранённый — иначе строка под ним пуста
       message.error = closed ? tr("Ответ не сохранился: сервер уже закрыл его — скопируйте текст")
@@ -257,12 +258,9 @@ async function saveAnswer(chatId, message, body) {
       return false;
     }
   }
-  const kept = unsaved.get(message.id);
-  if (kept) {
-    unsaved.delete(message.id);
-    message.status = body.status;
-    message.error = kept.error;
-  }
+  unsaved.delete(message.id);
+  message.status = body.status;
+  message.error = body.status === 'error' ? body.error || '' : '';
   return true;
 }
 
@@ -364,12 +362,14 @@ window.addEventListener('pagehide', () => {
   for (const job of jobs.values()) {
     if (job.message.via !== 'browser' || !job.message.id) continue;
     let body = job.saving || job.parted;
-    if (!body || bodyBytes(body) > left) {
+    let bytes = body ? bodyBytes(body) : Infinity;
+    if (bytes > left) {
       body = partBody((job.saving || job.message).content, left, job.saving ? job.numbers : numbersOf(job));
+      bytes = bodyBytes(body);
     }
-    if (bodyBytes(body) <= left) {
+    if (bytes <= left) {
       if (!job.saving) job.parted = body;
-      left -= bodyBytes(body);
+      left -= bytes;
       api('PUT', `/api/chats/${job.chatId}/messages/${job.message.id}`, body, { keepalive: true, unlock: false })
         .catch(() => {});
     }
@@ -1368,7 +1368,7 @@ function build(view, ctx) {
   /* звук и видео диалога (как mcp_files.media_limit): через сервер, не Cleaner; серверы набора с `chat_files`, кроме
      «Не передавать». null — не принимаются; `ask` — у кого спросить согласие (ни один ещё не разрешён), `limit` — наибольший
      предел разрешённых (или тех, у кого спросим) */
-  function mediaState() {
+  function mediaState(targetsForChat) {
     let ids;
     let decisions = {};
     if (chat) {
@@ -1381,8 +1381,8 @@ function build(view, ctx) {
       ids = draftIds(draftMcp, mcpServers);
     }
     // флажок «Веб только через Cleaner»: файлы идут на сервер мимо Cleaner — веб-загрузка закрыта и через Cleaner
-    const targets = mediaTargets(catalog, ids, stateOf(chat?.chat ?? draftMcp),
-      !me?.cleaner_web && (chat ? !!chat.chat.web : webOn()))
+    const targets = (targetsForChat ?? mediaTargets(catalog, ids, stateOf(chat?.chat ?? draftMcp),
+      !me?.cleaner_web && (chat ? !!chat.chat.web : webOn())))
       .filter((t) => decisions[String(t.id)] !== 'refused');
     if (!targets.length) return null;
     const allowed = targets.filter((t) => decisions[String(t.id)] === 'allowed');
@@ -1390,7 +1390,9 @@ function build(view, ctx) {
   }
 
   function paintMedia() {
-    file.accept = mediaState() || (!chatId && !restrictedTools()) ? `${ACCEPT},${MEDIA_ACCEPT}` : ACCEPT;
+    const targets = chat?.chat.proxied && !chat.chat.cleaner ? chatMediaTargets() : null;
+    const acceptsMedia = (!chatId && !restrictedTools()) || mediaState(targets);
+    file.accept = acceptsMedia ? `${ACCEPT},${MEDIA_ACCEPT}` : ACCEPT;
     mediaBox.replaceChildren(...(chat?.media || []).map((item) => {
       const chip = mediaChip(item);
       const remove = iconButton('x', tr("Удалить {0}", item.name), { class: 'icon-btn att-remove' });
@@ -1409,7 +1411,7 @@ function build(view, ctx) {
       }
       return chip;
     }));
-    paintPassport();                                 // каталог MCP и согласие — для строки паспорта
+    paintPassport(targets);                          // каталог MCP и согласие — для строки паспорта
   }
 
   function deleteMedia(item) {
@@ -1855,15 +1857,18 @@ function build(view, ctx) {
     return atts.filter((a) => !a.error && (a.file ? a.file.type.startsWith('image/') : a.meta.kind === 'image'));
   }
 
+  function chatMediaTargets() {
+    return mediaTargets(catalog, chat.chat.mcp_ids || [], stateOf(chat.chat), !!chat.chat.web && !me?.cleaner_web);
+  }
+
   /* строка паспорта (п. 31): в возможностях модели чипа есть запись без `vision`; нет
      паспорта или записи — молчим. Сервер MCP набора с `chat_files` и согласием «Передать» — называем его */
-  function paintPassport() {
+  function paintPassport(targets) {
     const { connection_id: connId, model } = chosen();
     const caps = links.find((l) => l.connection.id === connId)?.capabilities;
     const blind = photoAtts().length > 0 && !!caps && Object.hasOwn(caps, model) && !caps[model].includes('vision');
     const decisions = chat?.chat.mcp_file_consent || {};
-    const tool = blind && chat ? mediaTargets(catalog, chat.chat.mcp_ids || [], stateOf(chat.chat),
-      !!chat.chat.web && !me?.cleaner_web)
+    const tool = blind && chat ? (targets ?? chatMediaTargets())
       .find((t) => decisions[String(t.id)] === 'allowed') : null;
     const key = blind ? `blind:${tool ? tool.name : ''}` : '';
     if (key === passportKey) return;                 // ссылки не пересоздаются: фокус на них не теряется
@@ -3132,17 +3137,25 @@ function build(view, ctx) {
      пока какой-то идёт — ждём, затем ход заново (ни одного id — просто ход заново). Смена диалога, уход из
      раздела и «Отправить» человека ожидание снимают; правка поля и вложений — только у обычного хода
      (dropWaiting): по таймеру ушло бы не то, что человек отправлял, а повтор поле и вложения не берёт */
-  function waitScans(args) {
+  function waitScans(args, deadline = AbortSignal.timeout(SCAN_WAIT_MS)) {
     const mine = { timer: 0, regenerate: args[0] };
     notReady = mine;
+    function expired() {
+      if (notReady !== mine) return true;
+      if (!deadline.aborted) return false;
+      stopWaiting();
+      notice.textContent = tr("Ожидание скана завершено. Проверьте его состояние и отправьте сообщение ещё раз.");
+      return true;
+    }
     const step = async () => {
+      if (expired()) return;
       const ids = [...atts.map((a) => a.meta && a.meta.ocr && a.meta.ocr.id),
         ...(chat ? chat.messages : []).flatMap((m) => (m.attachments || []).map((a) => a.ocr && a.ocr.id))]
         .filter(Boolean);
       try {
         for (const id of ids) {
-          const { state } = await api('GET', `/api/ocr/${encodeURIComponent(id)}?brief=1`);
-          if (notReady !== mine) return;
+          const { state } = await api('GET', `/api/ocr/${encodeURIComponent(id)}?brief=1`, undefined, { signal: deadline });
+          if (expired()) return;
           if (SCAN_RUNNING.includes(state)) {
             mine.timer = setTimeout(step, NOT_READY_MS);
             return;
@@ -3151,7 +3164,7 @@ function build(view, ctx) {
       } catch {
         // документа нет или сеть — решит ход
       }
-      if (notReady === mine) submit(...args);
+      if (!expired()) submit(...args, deadline);
     };
     mine.timer = setTimeout(step, NOT_READY_MS);
   }
@@ -3167,7 +3180,7 @@ function build(view, ctx) {
     if (notice.textContent === NOT_READY) notice.textContent = '';
   }
 
-  async function submit(regenerate, externalOk = false, webOk = false) {
+  async function submit(regenerate, externalOk = false, webOk = false, scanDeadline) {
     if (samplingSaving() || stopping.has(chatId)) return;
     // Enter во время ответа использует выбранный режим. При прямом ответе другой вкладки очередь — только кнопкой.
     if (!regenerate && !queuing && !voiceWait && chatId && (jobs.has(chatId) || remoteStream())) {
@@ -3216,7 +3229,7 @@ function build(view, ctx) {
       else if (err.code === 'external_web') askWeb(regenerate, externalOk);
       else if (err.code === 'not_ready') {        // прямое подключение: скан ждёт страница
         notice.textContent = NOT_READY;
-        waitScans([regenerate, externalOk, webOk]);
+        waitScans([regenerate, externalOk, webOk], scanDeadline);
       } else if (err.code === 'busy') {           // ход начат на другом устройстве или вкладке — показать его
         await reload();                            // идущий ответ — в ленте, у сервера — с «Остановить»
         notice.textContent = words(err);

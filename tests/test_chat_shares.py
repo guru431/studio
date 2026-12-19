@@ -391,6 +391,9 @@ def test_changed_data_key_makes_links_unavailable_without_a_server_error(studio,
     assert state.DB.execute('SELECT count(*) FROM chat_share_visitors').fetchone()[0] == 0
     out = studio.c.get(endpoint)
     assert out.status_code == 200 and out.json()['enabled'] is True and out.json()['url'] is None
+    for body in ({"preview": True}, {"expected_snapshot": "old"}, {}):
+        response = studio.c.put(endpoint, json=body)
+        assert response.status_code == 409 and response.json()["detail"]["code"] == "share_gone"
     assert chat_shares.seal() == 0                         # нечитаемое не перешифровывается и не падает
     assert studio.c.delete(endpoint).status_code == 204
 

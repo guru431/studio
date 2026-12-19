@@ -3,7 +3,7 @@ import { icon } from './icons.js';
 import { tr } from './i18n.js';
 import { popupPanel } from './menu.js';
 import { openProjectPopup } from './project-popover.js';
-import { dateTime, timeZone } from './time.js';
+import { dateTime } from './time.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
 export const PROJECTS_API = '/api/chat-projects';
@@ -58,7 +58,8 @@ export function projectAccess(host, trigger, project, changed) {
         el('details', { open: true }, el('summary', {}, tr("Папки и файлы: {0}", file_count ?? files.length)),
           el('ul', {}, ...files.map((item) => el('li', {}, item.from_chat
             ? `${tr("Файлы диалогов")}/${item.path}` : item.path)))));
-      const hasNext = offset + page_size < Math.max(dialog_count, file_count);
+      const more = (total, rows) => total == null ? size > 0 && rows.length === page_size : offset + page_size < total;
+      const hasNext = more(dialog_count, dialogs) || more(file_count, files);
       if (offset > 0 || hasNext) overview.append(el('div', { class: 'row' },
         button(tr("Назад"), { class: 'btn', disabled: offset === 0 },
           () => showPreview(identity, level, Math.max(0, offset - page_size))),
@@ -273,8 +274,8 @@ export function projectFilePicker(host, item, pick, { share = false } = {}) {
 }
 
 function shortDateTime(stamp) {
-  return new Intl.DateTimeFormat('ru-RU', { timeZone: timeZone(), day: '2-digit', month: '2-digit', year: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(stamp * 1000));
+  return dateTime(stamp, { day: '2-digit', month: '2-digit', year: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 }
 
 export function projectsPanel({ user, select, create }) {

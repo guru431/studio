@@ -255,9 +255,10 @@ def _out(row, request: Request) -> dict:
         return {"enabled": False}
     try:
         url = share_url(request, security.decrypt(row["token_enc"]))
+        published = _inventory(_published(row))
     except InvalidToken:          # сменили STUDIO_DATA_KEY: ссылку не показать и не открыть — создать новую
-        url = None
-    return {"enabled": True, "url": url, "published": _inventory(_published(row)) if url else None, "created": row["created"], "expires": row["expires"],
+        url = published = None
+    return {"enabled": True, "url": url, "published": published, "created": row["created"], "expires": row["expires"],
             "views": row["views"], "viewed": row["viewed"], "fails": row["fails"]}
 
 
@@ -295,8 +296,14 @@ async def _store(request: Request, body: RefreshIn, snapshot: dict, expected, fi
         raise _refuse(409, "share_changed", "настройки ссылки изменились — откройте окно заново")
     if refresh and current is None:
         _gone()
+    if refresh:
+        try:
+            security.decrypt(current["token_enc"])
+            if body.preview or body.expected_snapshot:
+                previous = _published(current)
+        except InvalidToken:
+            raise _refuse(409, "share_gone", "адрес этой ссылки не восстановить — создайте новую") from None
     if refresh and (body.preview or body.expected_snapshot):
-        previous = _published(current)
         version = hashlib.sha256((current["id"] + _encode(previous) + raw).encode()).hexdigest()
         if body.preview:
             preview = {"published": _inventory(previous), "proposed": _inventory(snapshot), "version": version}

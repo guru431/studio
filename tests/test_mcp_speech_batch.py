@@ -3,6 +3,7 @@ import asyncio
 import json
 
 import httpx
+import pytest
 
 import mcp_sections
 import state
@@ -91,7 +92,8 @@ def test_speech_parts_survive_the_request_and_keep_order_in_one_history(studio):
         WAV_FAKE + bytes([i]) for i in range(1, len(PARTS) + 1)]
 
 
-def test_interrupted_speech_dispatch_is_not_replayed(studio):
+@pytest.mark.parametrize("restart", [False, True])
+def test_interrupted_speech_dispatch_is_not_replayed(studio, restart):
     sid = add(studio)
     calls = serve_speech(studio.gw)
     response = studio.c.post(f"/api/mcp-tools/speech/servers/{sid}/run", json={
@@ -100,8 +102,20 @@ def test_interrupted_speech_dispatch_is_not_replayed(studio):
     assert response.status_code == 200
     rid = response.json()["history"]["id"]
     state.DB.execute("UPDATE mcp_section_jobs SET status = 'saving' WHERE id = ?", (rid,))
-    row = state.DB.execute("SELECT * FROM mcp_section_jobs WHERE id = ?", (rid,)).fetchone()
-    asyncio.run(mcp_sections.refresh_history(row))
+
+    async def restart_watcher():
+        watcher = asyncio.create_task(mcp_sections.watch_history())
+        await asyncio.sleep(0)
+        watcher.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await watcher
+
+    if restart:
+        asyncio.run(restart_watcher())
+    else:
+        row = state.DB.execute("SELECT * FROM mcp_section_jobs WHERE id = ?", (rid,)).fetchone()
+        asyncio.run(mcp_sections.refresh_history(row))
     history = studio.c.get(f"/api/mcp-tools/speech/history/{rid}").json()
     assert history["status"] == "failed" and not history["active"] and not calls
+    assert history["error"] == "Не удалось запустить часть озвучки MCP"
     assert "speech_batch" not in history["result"]

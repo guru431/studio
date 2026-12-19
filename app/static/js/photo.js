@@ -405,7 +405,7 @@ function build(view, ctx) {
   /** Размеры: у инструмента MCP со списком `size` — его значения (знакомые — своими подписями, прочие — как есть). */
   function paintSizes() {
     const limits = mcp.tool && mcp.has('size') ? mcp.limits('size') : null;
-    const list = limits?.enum?.every((value) => typeof value === 'string')
+    const list = Array.isArray(limits?.enum) && limits.enum.length && limits.enum.every(value => typeof value === 'string')
       ? limits.enum.map((value) => SIZES.find((s) => s[2] === value) || [value, value, value]) : SIZES;
     if (list.map((s) => s[0]).join('\n') === sizes.map((s) => s[0]).join('\n')) return;
     sizes = list;
@@ -814,14 +814,14 @@ function build(view, ctx) {
         if (!sourceChange.hidden) sourceChange.focus();
         return;
       }
-      if (mcp.hasFile('artifact_id') && !source) {
+      if ((mcp.tool === 'upscale_image' || mcp.hasFile('artifact_id')) && !source) {
         error.textContent = tr("Выберите исходное фото");
         return;
       }
       const originalSource = source;
       const accepted = ok => { if (ok && sources.get('source') === originalSource) sources.delete('source'); };
       if (mcp.tool === 'upscale_image') {
-        mcp.run({}, { files: { artifact_id: source.original || source } }).then(accepted);
+        mcp.run({}, { files: { artifact_id: source.original || { mediaId: source.mediaId } } }).then(accepted);
         return;
       }
       const many = series.value();
