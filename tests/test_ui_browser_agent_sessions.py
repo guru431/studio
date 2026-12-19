@@ -1656,13 +1656,16 @@ def test_code_stop_and_offline(browser, live):
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
             *code_send("Долгая задача"), ("wait", "document.querySelector('.code-ask')"),
-            ("click", ".code-msg.user .code-prompt-stop:not([hidden])"),
+            ("eval", "active_stop", "document.querySelector('.code-msg.user .code-prompt-stop') === null "
+             "&& !document.querySelector('#code-stop').hidden"),
+            ("click", "#code-stop"),
             ("wait", "document.querySelector('.code-turn-end') && " + CODE_IDLE_AFTER.format(n=1)),
             ("eval", "end", "document.querySelector('.code-turn-end').textContent"),
             ("eval", "stop", "document.querySelector('#code-stop').hidden && "
              "!document.querySelector('.code-prompt-stop:not([hidden])') && !document.querySelector('#code-send').disabled")],
             width=320, mobile=True)
         assert not r.get("failed"), r
+        assert r["values"]["active_stop"] is True
         assert r["values"]["end"] == "Ход прерван" and r["values"]["stop"] is True
         assert len(code_requests(machine, "stop")) == 1 and not machine.running
         assert not known_refusals(problems(r), 409), problems(r)

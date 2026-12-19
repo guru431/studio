@@ -77,8 +77,17 @@ def test_stopped_agent_prompt_with_image_and_document(engine, live, cli):
             page.locator('#code-stop').tap()
             pw.expect(page.locator('#code-stop')).to_be_hidden()
             user = page.locator('#code-feed .code-msg.user').first
-            assert_message_action_icons(user, 3)
-            user.locator('.msg-edit').tap()
+            pw.expect(user.locator('.msg-user-actions button')).to_have_count(1)
+            user.locator('.code-user-text').evaluate("""async (text) => {
+              const { LONG_PRESS_MS } = await import('/static/js/message-menu.js');
+              const rect = text.getBoundingClientRect();
+              const start = new Event('touchstart', {bubbles: true});
+              Object.defineProperty(start, 'touches', {value: [{clientX: rect.x + 1, clientY: rect.y + 1}]});
+              text.dispatchEvent(start);
+              await new Promise(resolve => setTimeout(resolve, LONG_PRESS_MS + 25));
+              text.dispatchEvent(new Event('touchend', {bubbles: true, cancelable: true}));
+            }""")
+            page.locator('#msg-menu').get_by_role('menuitem', name='Вернуть в поле').tap()
             pw.expect(field).to_have_value('Проверь')
             pw.expect(files).to_have_count(2)
             field.fill('Исправь')
@@ -97,7 +106,8 @@ def test_stopped_agent_prompt_with_image_and_document(engine, live, cli):
             history[0]['text'] += ('\n\nAttached files are available on this computer until the task finishes. '
                                    'Read the files you need at the given paths; the names below are file metadata.\n'
                                    '[{"name":"notes.txt","mime":"text/plain","path":"tmp/file-1.txt"}]')
-            user.locator('.code-fork').tap()
+            user.locator('.code-user-text').dispatch_event('contextmenu')
+            page.locator('#msg-menu').get_by_role('menuitem', name='Создать ветку до этого сообщения').tap()
             page.locator(f'#code-chat[data-loaded="1"]:not([data-chat="{CODE_CHAT_A}"])').wait_for()
             pw.expect(field).to_have_value('Проверь')
             pw.expect(files).to_have_count(2)

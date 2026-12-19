@@ -148,7 +148,10 @@ def test_fork_subagents_and_worktree_browser_flows(browser, live, width, tmp_pat
             ("click", ".code-subagent-row"), ("wait", "document.querySelector('.code-subagent-history').textContent.includes('Результат подзадачи')"),
             ("eval", "child", "document.querySelector('.code-subagent-history').textContent"),
             ("click", "#code-subagents-dialog .dialog-actions button"),
-            ("click", ".code-msg.user .code-fork"),
+            ("eval", "inline_branch", "!!document.querySelector('.code-msg.user .code-fork')"),
+            ("eval", "message_menu", """document.querySelector('.code-user-text')
+                .dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, cancelable: true}))"""),
+            ("click", "#msg-menu button[data-menu-key='branch-message']"),
             ("wait", f"document.querySelector('#code-chat')?.dataset.loaded === '1' && document.querySelector('#code-chat').dataset.chat !== '{CODE_CHAT_A}'"),
             ("eval", "draft", "document.querySelector('#code-text').value"),
             ("click", "#code-tab-add"), ("wait", "!!document.querySelector('#code-worktrees')"),
@@ -162,6 +165,7 @@ def test_fork_subagents_and_worktree_browser_flows(browser, live, width, tmp_pat
     finally:
         server.stop()
     assert not result.get("failed"), result
+    assert result["values"]["inline_branch"] is False
     assert result["values"]["draft"] == "Измени постановку"
     assert result["values"]["active"]
     assert all(word in result["values"]["metrics"] for word in ("Запуск:", "Длительность:", "Токены:", "1\u00a0500"))

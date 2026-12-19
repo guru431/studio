@@ -1,7 +1,8 @@
 import { tr } from './i18n.js';
 /* Меню сообщения ленты (спека 2026-11-25-studio-skills-status-local-models, п. 38): правая кнопка мыши, клавиша меню,
  * долгое нажатие на сенсоре — «Копировать», «Цитировать» и по пункту на каждую видимую включённую кнопку действий
- * сообщения (`.msg-actions`, `.code-msg-actions`, `.code-fork`, кроме `.msg-copy`): пункт нажимает её.
+ * сообщения (`.msg-actions`, `.code-msg-actions`, кроме `.msg-copy`): пункт нажимает её.
+ * actions(узел) добавляет пункты { label, onSelect, attrs } без отдельной кнопки в ленте.
  *
  * messageMenu(scroller, { message, text, quote, said }) → { unmount() }: message — селектор узла сообщения; text(узел)
  * — его текст для «Копировать» и «Цитировать» (выделение внутри этого сообщения — важнее); quote(text) — чип цитаты
@@ -18,9 +19,9 @@ export const LONG_PRESS_MS = 550;
 const SELECT_WAIT_MS = 60;
 const MOVE_PX = 10;
 const NATIVE = 'a[href], img, video, audio, input, textarea';
-const ACTIONS = ':is(.msg-actions, .code-msg-actions) button, .code-fork';
+const ACTIONS = ':is(.msg-actions, .code-msg-actions) button';
 
-export function messageMenu(scroller, { message, text, quote = null, said = null, print = null, tools = null }) {
+export function messageMenu(scroller, { message, text, quote = null, said = null, print = null, tools = null, actions = null }) {
   const anchor = el('button', { type: 'button', class: 'msg-menu-anchor', tabindex: '-1',
     'aria-label': tr("Действия сообщения") });
   const menu = el('div', { id: 'msg-menu', class: 'msg-menu', 'aria-label': tr("Действия сообщения") });
@@ -62,6 +63,9 @@ export function messageMenu(scroller, { message, text, quote = null, said = null
       if (button.checkVisibility && !button.checkVisibility()) continue;
       const label = button.textContent.trim() || button.getAttribute('aria-label') || '';
       if (label) items.push(menuItem(label, { onSelect: () => { close(false); button.click(); } }));
+    }
+    for (const { label, onSelect, attrs } of actions?.(node) || []) {
+      items.push(menuItem(label, { attrs, onSelect: () => { close(false); if (node.isConnected) onSelect(); } }));
     }
     return [items, items];
   } });

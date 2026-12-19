@@ -28,7 +28,8 @@ def test_branch_from_saved_agent_screenshot_without_text(desktop_browser, live):
     try:
         context, page = shell(desktop_browser, live, cookie, route=f'#/code/{aid}/{pid("alpha")}/{CODE_CHAT_A}')
         with context:
-            page.locator('#code-feed .code-msg.user .code-fork').click()
+            page.locator('#code-chat[data-loaded="1"] .code-msg.user').dispatch_event('contextmenu')
+            page.locator('#msg-menu').get_by_role('menuitem', name='Создать ветку до этого сообщения').click()
             page.locator('#code-images img').wait_for()
             assert page.locator('#code-text').input_value() == ''
             page.locator('#code-send').click()

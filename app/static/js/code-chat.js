@@ -248,6 +248,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const stepData = new WeakMap();
   const stepPaint = new WeakMap();
   const messageViews = new WeakMap();
+  const prompts = new WeakMap();
   const pendingPaints = new Set();
   let historyRevision = 0;
   let completedTurns = 0;        // ответ из истории может прийти уже после done в live
@@ -344,7 +345,6 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     'aria-label': tr("Отправить"), title: tr("Отправить") }, el('span', { class: 'go-label' }, tr("Отправить")));
   const stop = el('button', { type: 'button', id: 'code-stop', class: 'btn composer-go composer-stop', hidden: true,
     'aria-label': tr("Остановить"), title: tr("Остановить") }, el('span', { class: 'go-label' }, tr("Остановить")));
-  let promptStop = null;
   let stopping = false;
   send.prepend(icon('send', 'ico go-icon'));
   stop.prepend(icon('stop', 'ico go-icon'));
@@ -489,7 +489,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     : [...node.querySelectorAll('.code-timeline-text')].map((n) => n.textContent.trim()).filter(Boolean).join('\n\n'));
   const selQuote = readonly ? null   // только чтение: поля нет — и кнопки у выделения
     : selectionQuote(scroller, { texts: '.code-user-text, .code-timeline-text', quote: quote.set });
-  const msgMenu = messageMenu(scroller, { message: '.code-msg', text: quoteText, quote: readonly ? null : quote.set });
+  const msgMenu = messageMenu(scroller, { message: '.code-msg', text: quoteText,
+    quote: readonly ? null : quote.set, actions: readonly ? null : promptActions });
   // Навыки: меню «/», чип над полем, кнопки пустого чата, набор в проект, проверка другим помощником (code-skills.js).
   // Создаются раньше enterSends и statusActions: меню «/» ловит Enter первым, пункты попадают в меню веток.
   const skills = agentSkills(host, { aid, pid, key: draftKey, agent, engine, text, chipHost: form, readonly, changed: paintCopy, failed: (err) => {
@@ -773,8 +774,27 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     requestPaste(text, 'code', (source, insert) => addImages([], source, insert));
   }
 
-  function editPrompt(value, source) {
-    if (running || sending || adding || readonly) return;
+  function promptActions(node) {
+    const prompt = prompts.get(node);
+    if (!prompt || promptActionsDisabled()) return [];
+    const { message, source } = prompt;
+    const items = [];
+    if (message.text || source.images.length) {
+      items.push({ label: tr("Вернуть в поле"), onSelect: () => restorePrompt(message.text || '', source) });
+    }
+    if (forkBeforeMessage && message.forkable !== false && (message.live || typeof message.id === 'string')) {
+      items.push({ label: tr("Создать ветку до этого сообщения"), attrs: { 'data-menu-key': 'branch-message' },
+        onSelect: () => forkAt(message, source) });
+    }
+    return items;
+  }
+
+  function promptActionsDisabled() {
+    return running || sending || adding || resolving || historyLoading || !settingsReady;
+  }
+
+  function restorePrompt(value, source) {
+    if (readonly || promptActionsDisabled()) return;
     const insert = () => {
       if (text.value || images.length || skills.selected() || quote.value() || running) {
         showStatus(tr("Сначала освободите поле сообщения"), false);
@@ -1029,16 +1049,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       const png = source.images.find(i => i.mime === 'image/png' && i.data);
       const copy = requestCopyButton('code', text, source.images, source, png ?
         () => new Blob([Uint8Array.from(atob(png.data), c => c.charCodeAt(0))], { type: 'image/png' }) : null);
-      const edit = !readonly && (text || source.images.length)
-        ? button(icon('pencil'), { class: 'icon-btn msg-edit', 'aria-label': tr("Изменить"), disabled: running || sending,
-          title: tr("Вернуть текст и вложения в поле. Изменённое задание уйдёт новым сообщением.") },
-        () => editPrompt(text, source)) : null;
-      const branch = !readonly && forkBeforeMessage && m.forkable !== false && (m.live || typeof m.id === 'string')
-        ? button(icon('fork'), { class: 'icon-btn code-fork', 'aria-label': tr("Продолжить иначе"), disabled: running || sending,
-          title: tr("Открыть ветку до этого сообщения и перенести текст и вложения в поле ввода") }, () => forkAt(m, source)) : null;
-      const cancel = m.live && !readonly ? button(icon('stop'), { class: 'icon-btn code-prompt-stop',
-        'aria-label': tr("Отменить ход"), title: tr("Отменить ход"), hidden: true }, stopTurn) : null;
-      return el('div', { class: 'code-msg user' },
+      const node = el('div', { class: 'code-msg user' },
       ...(skill ? [el('span', { class: 'code-user-skill' }, tr("Навык: {0}", skill.name))] : []),
       ...source.images.map((i) => IMAGE_TYPES.has(i.mime)
         ? el('img', { class: 'code-sent-image', src: `data:${i.mime};base64,${i.data}`, alt: i.name })
@@ -1046,7 +1057,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
           ? pictures.node(m.id, i) : el('span', { class: 'code-sent-file' }, i.name)),
       m.missing?.length ? el('span', { class: 'code-sent-file' }, tr("Приложите исходные файлы заново"), ': ', m.missing.join(', ')) : null,
       el('span', { class: 'code-user-text' }, skill ? skill.rest : text),
-      el('div', { class: 'msg-actions msg-user-actions code-msg-actions' }, copy, edit, branch, cancel));
+      el('div', { class: 'msg-actions msg-user-actions code-msg-actions' }, copy));
+      if (!readonly) prompts.set(node, { message: m, source });
+      return node;
     }
     const body = el('div', { class: 'code-steps code-timeline' });
     const progress = progressView({ onChanges: paintChangedFiles,
@@ -1098,11 +1111,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
 
   function setRunning(value) {
     running = value;
-    if (!value) {
-      metrics.pause();
-      if (promptStop) promptStop.hidden = true;
-      promptStop = null;
-    }
+    if (!value) metrics.pause();
     stop.hidden = !value;
     host.dataset.running = value ? '1' : '0';
     updateControls();
@@ -1112,16 +1121,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     sources.button.disabled = historyLoading;
     send.disabled = copying || sending || composing || adding || resolving || historyLoading || !settingsReady || foreign || external || queue.paused() || (running && !agent?.chat_control);
     stop.disabled = foreign || external || stopping;
-    if (promptStop) {
-      promptStop.hidden = !running || foreign || external;
-      promptStop.disabled = stop.disabled;
-    }
     deliveryPick.hidden = !running || !agent?.queue_edit || queueOnly;
     delivery.disabled = foreign || sending;
     queue.ownership(foreign || external);
-    for (const button of host.querySelectorAll('.code-fork, .msg-edit')) {
-      button.disabled = running || sending || adding || resolving || historyLoading || !settingsReady;
-    }
+    if (forkChat) forkChat.disabled = promptActionsDisabled();
     paintQuickActions();
     model.disabled = effort.disabled = access.disabled = resolving || historyLoading || running;
     model.disabled ||= engine === 'studio';
@@ -1254,7 +1257,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   }
 
   async function forkAt(message, source) {
-    if (running || sending || adding || readonly) return;
+    if (readonly || promptActionsDisabled()) return;
     sending = true;
     updateControls();
     try {
@@ -1266,7 +1269,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         const item = page.items[message.position - page.start];
         if (item?.role !== 'user' || !item.id || item.forkable === false ||
             historyPrompt(historyKey, message.position, item).text !== message.text) {
-          throw new Error(tr("Не удалось найти это задание в истории. Нажмите «Изменить», чтобы вернуть его в поле."));
+          throw new Error(tr("Не удалось найти это задание в истории. Выберите «Вернуть в поле» в меню сообщения."));
         }
         messageId = item.id;
       }
@@ -2228,7 +2231,6 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         ...(access.value ? { access: access.value } : {}),
         ...(requestId ? { request_id: requestId } : {}),
         ...attachmentBody(sentImages) }, { signal: own.signal });
-      if (response instanceof Response && !quick) promptStop = mine.querySelector('.code-prompt-stop');
     } catch (err) {
       if (own.signal.aborted) return;
       if (!alive) {
