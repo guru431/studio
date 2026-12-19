@@ -97,6 +97,9 @@ class Profile:
         try:
             async with asyncio.timeout(30):
                 request, body = await _read(conn, reader, self.token)
+            if not self.env:
+                await _failure(conn, writer, 503)
+                return
             headers = dict(request.headers)
             path = request.target.partition(b"?")[0].decode("ascii")
             beta = headers.get(b"anthropic-beta", b"").decode("ascii")

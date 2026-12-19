@@ -194,38 +194,34 @@ async def chat_search(aid: int, pid: str, body: DiscoveryQuery, request: Request
     check_pid(pid)
     require_capability(aid, "chat_search")
     data = await code_transport.ask(request, aid, "chat_search", project=pid, query=body.query.strip())
+    return {"items": _search_hits(data, single_project=True), "complete": data.get("complete") is True}
+
+
+def _search_hits(data: dict, *, single_project=False) -> list[dict]:
+    """Результаты поиска одного компьютера, не больше 60."""
     items = []
-    for row in data.get("items", [])[:60]:
-        if not isinstance(row, dict) or not isinstance(row.get("chat"), str) or row.get("engine", "claude") not in ACCESS:
+    rows = data.get("items")
+    if not isinstance(rows, list):
+        return items
+    for row in rows[:60]:
+        if not isinstance(row, dict) or not isinstance(row.get("chat"), str):
+            continue
+        engine = row.get("engine", "claude")
+        if not isinstance(engine, str) or engine not in ACCESS:
+            continue
+        if not single_project and (not isinstance(row.get("project"), str) or not PID_RE.fullmatch(row["project"])):
             continue
         try:
             check_chat(row["chat"])
         except HTTPException:
             continue
-        items.append({"chat": row["chat"], "engine": row.get("engine", "claude"),
-                      "title": str(row.get("title", ""))[:200],
+        snippets = row.get("snippets")
+        items.append({"chat": row["chat"], "engine": engine, "title": str(row.get("title", ""))[:200],
                       "snippets": [{"text": str(s.get("text", ""))[:400], "role": s.get("role")}
-                                   for s in row.get("snippets", [])[:3] if isinstance(s, dict)
+                                   for s in (snippets[:3] if isinstance(snippets, list) else []) if isinstance(s, dict)
                                    and s.get("role") in ("user", "assistant")]})
-    return {"items": items, "complete": data.get("complete") is True}
-
-
-def _search_hits(data: dict) -> list[dict]:
-    """Находки `chat_search_all` одного компьютера: только проверенные поля, не больше 60."""
-    items = []
-    for row in data.get("items", [])[:60]:
-        if (not isinstance(row, dict) or not isinstance(row.get("chat"), str) or row.get("engine", "claude") not in ACCESS
-                or not isinstance(row.get("project"), str) or PID_RE.fullmatch(row["project"]) is None):
-            continue
-        try:
-            check_chat(row["chat"])
-        except HTTPException:
-            continue
-        items.append({"project": row["project"], "project_name": str(row.get("project_name", ""))[:255],
-                      "chat": row["chat"], "engine": row.get("engine", "claude"), "title": str(row.get("title", ""))[:200],
-                      "snippets": [{"text": str(s.get("text", ""))[:400], "role": s.get("role")}
-                                   for s in row.get("snippets", [])[:3] if isinstance(s, dict)
-                                   and s.get("role") in ("user", "assistant")]})
+        if not single_project:
+            items[-1].update(project=row["project"], project_name=str(row.get("project_name", ""))[:255])
     return items
 
 
@@ -644,10 +640,10 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
     opencode_settings = _agent_settings(aid, engine, body)
     if body.access is not None and body.access not in ACCESS[engine]:
         raise _refuse(422, "access", "такого режима доступа нет у помощника")
+    if body.access == "danger-full-access":
+        project_access.owner(request, aid)
     if engine in bridge.ENGINE_FEATURES and body.access not in (None, "default"):
         require_engine_feature(aid, engine, "rights")
-        if body.access == "danger-full-access":
-            project_access.owner(request, aid)
     if link is not None:
         if body.access is not None and not link.hello.get("chat_state"):
             raise _refuse(409, "unsupported", "обновите мост для выбора прав доступа")

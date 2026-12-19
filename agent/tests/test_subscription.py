@@ -209,9 +209,10 @@ def test_claude_reset_pins_account_and_grant_and_reuses_provider_key(tmp_path, m
     data = subscription.claude_usage(1000, config=tmp_path, environ=env, cli_version="2.1.322")
     key = data["claude_resets"][0]["reset_key"]
 
-    def reset():
-        return subscription.claude_reset(key, "2.1.322", now=lambda: 1000, config=tmp_path, environ=env)
+    def reset(value=key):
+        return subscription.claude_reset(value, "2.1.322", now=lambda: 1000, config=tmp_path, environ=env)
 
+    assert reset("ошибка") == {"outcome": "stale"}
     with pytest.raises(TimeoutError):
         reset()
     assert reset() == {"outcome": "alreadyRedeemed"}

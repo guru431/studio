@@ -19,6 +19,15 @@ def test_discovery_requires_capabilities_pin_and_project_ownership(studio):
     assert studio.c.post(base + "/files/suggest", json={"query": "a\nb"}).status_code == 422
 
 
+def test_search_skips_malformed_lists_from_bridge():
+    import code_chats
+
+    assert code_chats._search_hits({"items": {}}) == []
+    data = {"items": [{"chat": A, "project": ALPHA, "snippets": {}}]}
+    assert code_chats._search_hits(data)[0]["snippets"] == []
+    assert "project" not in code_chats._search_hits(data, single_project=True)[0]
+
+
 def test_search_everywhere_asks_each_open_computer_once_and_keeps_text_out_of_logs(studio, caplog):
     import state
     from fake_bridge import enroll, pid

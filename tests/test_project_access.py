@@ -73,6 +73,20 @@ def test_only_personal_codex_sessions_allow_changing_prompt_history(studio):
     assert len(machine.requests) == before
 
 
+def test_editor_cannot_request_full_access_for_a_turn(studio):
+    aid, machine, link, _, _ = share(studio)
+    link.hello.update(codex={"models": []}, chat_state=True)
+    signin(studio, "friend")
+    path = url(aid, "projects", ALPHA, "chats", A)
+    before = len(machine.requests)
+    for action in ("state", "turn"):
+        body = {"access": "danger-full-access"}
+        if action == "turn":
+            body["text"] = "Привет"
+        assert studio.c.post(f"{path}/{action}?engine=codex", json=body).status_code == 404
+    assert len(machine.requests) == before
+
+
 def test_member_sees_only_shared_project_and_can_work_without_owner_pin(studio):
     aid, machine, link, member, base = share(studio)
     machine.projects["alpha"]["files"]["a.txt"] = b"hello"

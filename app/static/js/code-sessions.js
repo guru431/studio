@@ -118,8 +118,9 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
       && terms.every((term) => normalize(c.title || UNTITLED).includes(term)));
     const empty = loadError ? tr("Не удалось загрузить чаты") : found === null ? tr("Загружаю…")
       : terms.length ? tr("Ничего не найдено") : tr("Прошлых чатов пока нет");
+    const byId = content ? new Map((found || []).map(item => [item.chat, item])) : null;
     list.replaceChildren(...(matches.length ? matches.map((chat) => {
-      const li = row({ ...(found || []).find((item) => item.chat === chat.chat), ...chat });
+      const li = row(byId ? { ...byId.get(chat.chat), ...chat } : chat);
       for (const snippet of chat.snippets || []) li.querySelector('button').append(
         el('span', { class: 'code-search-snippet' }, `${snippet.role === 'user' ? tr("Вы") : tr("Ответ")}: ${snippet.text}`));
       return li;

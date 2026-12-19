@@ -56,7 +56,10 @@ def load(home):
         return DEFAULT.copy()
     if len(raw) > 4096:
         raise ValueError('Файл настроек терминала слишком большой')
-    data = json.loads(raw)
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise ValueError('Проверьте настройки терминала в меню моста') from None
     if not isinstance(data, dict) or set(data) != set(DEFAULT):
         raise ValueError('Проверьте настройки терминала в меню моста')
     addresses(data)

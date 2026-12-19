@@ -131,7 +131,8 @@ core dumps, ограничениями памяти и процессов. Дл�
   Контейнеры перезапускаются Docker; без CIFS web отказывает до записи.
 - Профиль `STUDIO_REHEARSAL=1` включает таймер `studio-rehearsal.timer` первого числа месяца
   между 05:30 и 05:45 по времени хоста. Скрипт `deploy/docker/rehearse.sh` проверяет восстановление
-  последней ежедневной копии в отдельном контейнере без сети. Команда `manage.py record-rehearsal`
+  последней ежедневной копии в отдельном контейнере без сети. Путь к копиям берётся из фактической
+  точки монтирования `/media` работающего web через `docker inspect`. Команда `manage.py record-rehearsal`
   записывает итог через web. Если web остановлен, скрипт пытается записать отказ через одноразовый
   контейнер с локальным образом, без запуска зависимостей. При отказе служба завершится с ошибкой.
   Результат и дата видны в панели администратора. Без флага таймер выключен.
@@ -286,6 +287,8 @@ work=$(mktemp -d .tmp/bundle-XXXXXXXX) &&
 В локальной команде используйте чистую копию скрипта. В каталоге результата четыре файла поставки.
 
 - `studio-agent-setup.sh` создаёт `deploy/build-agent-linux.py` из архива для [Linux](../../agent/README.md#linux).
+  Установщик принимает только модули Python верхнего уровня в `studio_agent/`. Сборка пропускает значок
+  Windows и сообщает об ошибке при появлении неподдерживаемых файлов или вложенных модулей.
 - `studio-agent-setup.pkg` для Intel и Apple Silicon включает Python/Tk и wheels. [Сборка macOS](agent-macos.md#проверки) использует `deploy/build-agent-macos.py` и `deploy/macos-runtime.json`.
 - `studio-agent.zip` для обновления дополняется запускателями macOS и Windows. `deploy/build-agent-launcher.ps1` компилирует `deploy/agent-launcher.cs` в `Studio Agent.exe` (с 0.47.0). Скомпилированный файл в Git не хранится.
 - `deploy/build-agent-installer.ps1` компилирует `deploy/agent-installer.cs` через штатный csc .NET Framework и встраивает ZIP в `studio-agent-setup.exe`. Установщик распаковывает его во временную папку, вызывает `install.ps1` и убирает только свою папку. Нужны Python 3.11+ и сеть для pip. Установка моста доступна без прав администратора.

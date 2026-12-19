@@ -6,7 +6,8 @@ compose=(/usr/bin/docker compose --env-file "$profile" -f current/deploy/docker/
 outcome=failed
 if container=$("${compose[@]}" ps -q web) && test -n "$container" &&
     image=$(/usr/bin/docker inspect --format '{{.Image}}' "$container") &&
-    media_dir=$(sed -n 's/^STUDIO_MEDIA_DIR=//p' "$profile") && test -n "$media_dir" &&
+    media_dir=$(/usr/bin/docker inspect --format '{{range .Mounts}}{{if eq .Destination "/media"}}{{.Source}}{{end}}{{end}}' "$container") &&
+    test -n "$media_dir" &&
     /usr/bin/docker run --rm --network none --read-only --user 10001:10001 --cap-drop ALL \
     --security-opt no-new-privileges --pids-limit 128 --tmpfs /tmp:mode=1777,size=2g \
     --env-file /etc/studio/studio.env --env STUDIO_MEDIA_DIR=/media \

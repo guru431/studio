@@ -138,7 +138,8 @@ async def test_local_install_rechecks_access_before_download(home, monkeypatch):
 
 
 @pytest.mark.integration
-async def test_local_messages_relay_is_bound_to_one_turn_and_streams(home):
+@pytest.mark.parametrize("probe", [False, True])
+async def test_local_messages_relay_is_bound_to_one_turn_and_streams(home, probe):
     calls = []
 
     def send(frame):
@@ -149,7 +150,7 @@ async def test_local_messages_relay_is_bound_to_one_turn_and_streams(home):
         return True
 
     relay = studio_cli.Relay(send)
-    profile = studio_cli.Profile(home / ".claude", home, relay, model_frame())
+    profile = studio_cli.Profile(home / ".claude", home, relay, {} if probe else model_frame())
     await profile.start()
     try:
         env = profile.environment({"ANTHROPIC_API_KEY": "personal", "CLAUDE_CODE_OAUTH_TOKEN": "personal"})
@@ -164,6 +165,9 @@ async def test_local_messages_relay_is_bound_to_one_turn_and_streams(home):
             writer.close()
             if token == "bad":
                 assert not calls
+            elif probe:
+                assert b"HTTP/1.1 503" in data and not calls
+                return
             else:
                 assert b"data: ok\n\n" in data
         assert calls[0]["path"] == "/v1/messages" and calls[0]["turn"] == profile.turn

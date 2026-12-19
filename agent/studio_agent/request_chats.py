@@ -326,7 +326,11 @@ class ChatRequests:
         result = await self._runner(frame).state(project, frame["chat"], frame.get("model"), frame.get("effort"),
                                                 frame.get("access"), **await self._agent_options(frame))
         if frame.get('shared_projects') is not None:
-            result.get('settings', {}).pop('additional_directories', None)
+            settings = result.get('settings')
+            if isinstance(settings, dict):
+                settings.pop('additional_directories', None)
+            else:
+                result.pop('settings', None)
         return result
 
     async def _agent_options(self, frame):

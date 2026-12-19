@@ -32,8 +32,8 @@ export const ACCESS = {
 ACCESS.studio = ACCESS.claude;
 
 export function accessChoices(engine, extended, shared = false) {
-  return Object.entries(ACCESS[engine]).filter(([value]) => !NATIVE_ACCESS_ONLY.has(engine)
-    || value === 'default' || extended && (value !== 'danger-full-access' || !shared));
+  return Object.entries(ACCESS[engine]).filter(([value]) => (!shared || value !== 'danger-full-access')
+    && (!NATIVE_ACCESS_ONLY.has(engine) || value === 'default' || extended));
 }
 
 export function accessLabel(engine, value) {

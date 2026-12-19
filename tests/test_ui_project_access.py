@@ -202,6 +202,12 @@ def test_project_membership_workflow(desktop_browser, live, width, tmp_path):
                 member_page.locator('#code-new-chat').click()
                 member_page.locator('#code-chat[data-loaded="1"]').wait_for()
                 expect(member_page.locator('#code-project-shared')).to_be_visible()
+                assert member_page.evaluate("""async () => {
+                    const {accessChoices} = await import('/static/js/code-options.js');
+                    const full = ([id]) => id === 'danger-full-access';
+                    return ['codex', 'deepseek', 'antigravity', 'pi'].every(engine =>
+                      accessChoices(engine, true, false).some(full) && !accessChoices(engine, true, true).some(full));
+                }""")
                 assert not member_page.locator('#code-project-access').is_visible()
                 assert not member_page.locator('#code-project-mirror').is_visible()
                 # лимиты подписки — только владельцу: у участника нет кнопки с советом «обновить мост»

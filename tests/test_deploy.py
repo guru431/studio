@@ -297,6 +297,36 @@ def test_linux_builder_rejects_missing_bootstrap_before_writing(tmp_path):
     with pytest.raises(SystemExit, match="install_linux.py missing"):
         build(archive, output)
     assert not output.exists()
+    with zipfile.ZipFile(archive, "a") as source:
+        for name in ("install_linux.py", "requirements.txt", "constraints.txt", "studio_agent/__init__.py",
+                     "studio_agent/studio-agent.ico", "studio_agent/nested/module.py"):
+            source.writestr("studio-agent/" + name, b"")
+    with pytest.raises(SystemExit, match="nested/module.py"):
+        build(archive, output)
+    assert not output.exists()
+
+
+@pytest.mark.integration
+def test_rehearsal_uses_running_web_media_mount(tmp_path):
+    bash = _bash()
+    if not bash:
+        pytest.skip("нет bash")
+    script = (DEPLOY / "docker" / "rehearse.sh").read_text(encoding="utf-8")
+    fake = """fake_docker() {
+        case "$*" in
+            *" ps -q web") echo test-web ;;
+            "inspect --format {{.Image}} test-web") echo test-image ;;
+            "inspect --format "*"Mounts"*"/media"*"test-web") echo "/srv/example disk" ;;
+            "run --rm "*) printf '%s\\n' "$@" ;;
+            *"record-rehearsal ok") echo ok ;;
+            *) return 1 ;;
+        esac
+    }
+    """
+    result = subprocess.run([bash, "-c", fake + script.replace("/usr/bin/docker", "fake_docker")],
+                            cwd=tmp_path, capture_output=True, timeout=10)
+    assert result.returncode == 0 and result.stdout.rstrip().endswith(b"ok")
+    assert b"type=bind,src=/srv/example disk/backup,dst=/media/backup,readonly" in result.stdout.splitlines()
 
 
 @pytest.mark.integration

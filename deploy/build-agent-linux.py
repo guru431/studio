@@ -18,6 +18,11 @@ def build(archive: Path, output: Path) -> None:
     with zipfile.ZipFile(archive) as source:
         files = {name.removeprefix("studio-agent/"): name for name in source.namelist()
                  if name.startswith("studio-agent/")}
+        # Установщик Linux принимает только модули верхнего уровня. Значок нужен Windows.
+        for name in files:
+            if (name.startswith("studio_agent/") and not name.endswith("/") and name != "studio_agent/studio-agent.ico"
+                    and not re.fullmatch(r"studio_agent/\w+\.py", name)):
+                raise SystemExit(f"unsupported Linux package member: {name}")
         members = ["requirements.txt", "constraints.txt", "studio_agent/__init__.py",
                    *(name for name in sorted(files) if re.fullmatch(r"studio_agent/(?!__init__\.py$)[\w]+\.py", name))]
         for member in ["install_linux.py", *members]:

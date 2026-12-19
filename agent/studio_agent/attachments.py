@@ -27,6 +27,7 @@ def validate(items, images=()):
     if isinstance(images, tuple):
         images = list(images)
     total = image_input.validate(images)
+    decoded = []
     if not isinstance(items, list) or len(items) + len(images) > limits.ATTACHMENT_COUNT:
         raise Refused("invalid", f"можно прикрепить до {limits.ATTACHMENT_COUNT} файлов")
     for item in items:
@@ -45,6 +46,8 @@ def validate(items, images=()):
         total += len(raw)
         if len(raw) > limits.IMAGE_MAX or total > limits.IMAGES_MAX:
             raise Refused("too_large", "вложения больше предела: 10 МиБ на файл, 30 МиБ всего")
+        decoded.append(raw)
+    return decoded
 
 
 class Files:
@@ -57,21 +60,21 @@ class Files:
     def prompt(self, text, items):
         if not items:
             return text
-        validate(items)
+        decoded = validate(items)
         if self._directory is None:
             # Приватный каталог пользователя в каталоге моста: POSIX — 0700, Windows — ACL профиля (`host.private_dir`).
             root = store.home() / FOLDER
             host.private_dir(root, exist_ok=True)
             self._directory = host.temporary_dir(root, PREFIX)
         metadata = []
-        for item in items:
+        for item, raw in zip(items, decoded):
             original = name(item["name"])
             suffix = Path(original).suffix
             suffix = suffix if re.fullmatch(r"\.[A-Za-z0-9]{1,12}", suffix) else ".bin"
             self._count += 1
             target = Path(self._directory.name) / f"file-{self._count}{suffix}"
             with target.open("xb") as stream:
-                stream.write(base64.b64decode(item["data"], validate=True))
+                stream.write(raw)
             metadata.append({"name": original, "mime": item["mime"], "path": str(target)})
         # Подсказка адресована модели, а не человеку, — по-английски: задание на любом языке не получает чужого хвоста.
         return text + "\n\nAttached files are available on this computer until the task finishes. " \

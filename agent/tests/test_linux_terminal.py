@@ -25,3 +25,10 @@ async def test_terminal_settings_are_local_and_session_scoped(home, tmp_path, mo
     assert terminal.load(home)['port'] == 2200
     (home / 'terminal.json').write_text('{"bad": true}', encoding='utf-8')
     assert (await agent.handle(req('terminal_info')))[0]['code'] == 'invalid'
+
+
+@pytest.mark.parametrize('bad', [b'{', b'\xff'])
+def test_invalid_terminal_file_explains_how_to_fix_it(home, bad):
+    (home / 'terminal.json').write_bytes(bad)
+    with pytest.raises(ValueError, match='Проверьте настройки терминала'):
+        terminal.load(home)

@@ -336,6 +336,8 @@ def _claude_reset_grants(raw, token, now):
 
 
 def claude_reset(key, cli_version, *, now=time.time, config=None, environ=None):
+    if not isinstance(key, str) or not key.isascii():
+        return {"outcome": "stale"}
     env = os.environ if environ is None else environ
     token, _, error = _claude_login(now(), _claude_config(config, env), env)
     if error:
