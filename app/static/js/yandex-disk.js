@@ -511,12 +511,16 @@ export function diskPanel(signal) {
   async function watchDownload(url, key, note) {
     const deadline = AbortSignal.timeout(15 * 60 * 1000);
     const active = AbortSignal.any([signal, deadline]);
+    let delay = 2000;
     while (!signal.aborted && connection === key && note.isConnected) {
-      await new Promise(resolve => setTimeout(resolve, 2000));
+      await new Promise(resolve => setTimeout(resolve, delay));
       if (signal.aborted || connection !== key || !note.isConnected) return;
       try {
         const result = await api('GET', url + '/status', undefined, { signal: active, unlock: false });
-        if (result.state === 'ready' || result.state === 'streaming') continue;
+        if (result.state === 'ready' || result.state === 'streaming') {
+          delay = Math.min(delay * 2, 15000);
+          continue;
+        }
         if (result.message) note.textContent = words(result.message);
         else note.remove();
       } catch (err) {

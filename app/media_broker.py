@@ -193,8 +193,8 @@ async def service_request(raw, service, reader, writer):
     if not valid or int(index) >= len(destinations) or method not in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
         raise ValueError("service path")
     base, host, port = target(destinations[int(index)], None)
-    token = service[kind + "_key"]
-    if not token or not re.fullmatch(r"[!-~]+", token):
+    token = service.get(kind + "_key")
+    if not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token):
         raise ValueError("service credential")
     pin = service.get("asr_pin") if kind == "asr" else None
     tls = base.scheme == "https"
@@ -279,6 +279,9 @@ class Broker:
         self.socket.unlink(missing_ok=True)
 
     def cancel(self, token):
+        self.loop.call_soon_threadsafe(self._cancel_tunnels, token)
+
+    def _cancel_tunnels(self, token):
         for task, job in self.tunnels.items():
             if job == token:
                 task.cancel()

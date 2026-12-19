@@ -13,12 +13,28 @@ export async function mediaTask(action, files, opts, signal, status) {
   const request = (method, url, body, headers) => api(method, url, body, { signal, headers });
   const wait = async (path, label) => {
     status(label);
-    for (;;) {
-      const row = await request('GET', path);
-      if (row.state === 'done') return row;
-      if (!['working', 'queued', 'running', 'waiting'].includes(row.state))
-        throw new Error(row.reason || row.detail || row.state);
-      await new Promise(resolve => setTimeout(resolve, 1500));
+    // У обработчика до четырёх часов на задание, оставляем час на очередь.
+    const deadline = AbortSignal.timeout(5 * 60 * 60 * 1000);
+    const active = AbortSignal.any([signal, deadline]);
+    try {
+      for (;;) {
+        const row = await api('GET', path, undefined, { signal: active });
+        if (row.state === 'done') return row;
+        if (!['working', 'queued', 'running', 'waiting'].includes(row.state))
+          throw new Error(row.reason || row.detail || row.state);
+        active.throwIfAborted();
+        await new Promise((resolve, reject) => {
+          const abort = () => { clearTimeout(timer); reject(active.reason); };
+          const timer = setTimeout(() => {
+            active.removeEventListener('abort', abort);
+            resolve();
+          }, 1500);
+          active.addEventListener('abort', abort, { once: true });
+        });
+      }
+    } catch (err) {
+      if (deadline.aborted) throw new Error(tr("Время ожидания истекло. Проверьте задание в истории раздела."));
+      throw err;
     }
   };
   async function job(body, inputs, label) {

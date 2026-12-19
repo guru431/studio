@@ -281,9 +281,10 @@ def offline_shell_run(browser, live):
         page.reload(wait_until='domcontentloaded')
         offline = {'title': page.title(), 'message': 'Нет связи' in page.locator('body').inner_text(),
                    'overflow': page.evaluate('document.documentElement.scrollWidth>innerWidth')}
-        context.set_offline(False)
-        if page.locator('#retry').is_visible():
-            page.evaluate("document.getElementById('retry')?.click()")
+        # offline.js перезагружает страницу после проверки /health. Ручной повтор здесь
+        # мог оборвать эту навигацию и скрывал отсутствие автоматического восстановления.
+        with page.expect_event('domcontentloaded'):
+            context.set_offline(False)
         page.wait_for_function(READY)
         offline['recovers'] = page.locator('#rail').is_visible()
         return offline
@@ -347,10 +348,12 @@ def response_loss_run(browser, live):
                                'visible_messages': page.locator('#messages .msg').count(),
                                'draft': page.locator('#chat-input').input_value(),
                                'notice': page.locator('#chat-error').inner_text()}
-        cid = page.url.split('#/chat/')[1]
-        with closing(sqlite3.connect(live.db_path)) as conn:
-            result['after_loss']['db_messages'] = conn.execute(
-                'SELECT count(*) FROM messages WHERE chat_id=?', (cid,)).fetchone()[0]
+        cid = page.url.partition('#/chat/')[2].partition('?')[0]
+        result['after_loss']['db_messages'] = None
+        if cid:
+            with closing(sqlite3.connect(live.db_path)) as conn:
+                result['after_loss']['db_messages'] = conn.execute(
+                    'SELECT count(*) FROM messages WHERE chat_id=?', (cid,)).fetchone()[0]
         page.locator('#send').click()
         wait(page, "document.querySelector('#stop').hidden && !!document.querySelector('#messages .msg.assistant .msg-actions button')")
         result['after_retry'] = {'model_calls': len(live.gw.chat_requests) - before,

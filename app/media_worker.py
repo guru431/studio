@@ -654,6 +654,7 @@ async def main():
     root = spool.root()
     env = environment(root)
     reap(root, startup=True)
+    next_reap = time.monotonic() + 10
     task = None
     stop = asyncio.Event()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
@@ -670,7 +671,9 @@ async def main():
                     print("Media task failed:", type(error).__name__, flush=True)
                 task = None
             if task is None:
-                reap(root)
+                if time.monotonic() >= next_reap:
+                    reap(root)
+                    next_reap = time.monotonic() + 10
                 if env["ready"]:
                     queued = [path for path in spool.jobs(root) if spool.status(path).get("state") == "queued"
                               and not (path / "cancel").exists()]

@@ -165,6 +165,40 @@ def test_indexed_workbook_uses_original_row_numbers_in_filtered_results(browser,
     assert not problems(result), result.get("log")
 
 
+def test_media_polling_stops_at_deadline_or_cancellation(browser, live):
+    script = """(async () => {
+      const {mediaTask} = await import('/static/js/tool-media.js');
+      const original = window.fetch, timeout = AbortSignal.timeout;
+      const jobs = '/api/media-workbench/jobs';
+      const results = [];
+      try {
+        for (const cancel of [true, false]) {
+          const user = new AbortController(), deadline = new AbortController();
+          AbortSignal.timeout = () => deadline.signal;
+          let polls = 0, deletes = 0;
+          window.fetch = async (path, params) => {
+            if (!String(path).startsWith(jobs)) return original(path, params);
+            if (path === jobs) return Response.json({id:'job'});
+            if (params.method === 'DELETE') deletes++;
+            if (params.method === 'GET') {
+              if (++polls > 1) return Response.json({state:'failed'});
+              setTimeout(() => (cancel ? user : deadline).abort(), 0);
+              return Response.json({state:'queued'});
+            }
+            return new Response(null, {status:204});
+          };
+          try { await mediaTask('probe', [], {}, user.signal, () => {}); }
+          catch (err) { results.push([polls, deletes, cancel ? err.name : err.message]); }
+        }
+        return results;
+      } finally { window.fetch = original; AbortSignal.timeout = timeout; }
+    })()"""
+    result = browser.drive(live.url + "/", [*signin(), ("wait", READY), ("eval", "poll", script)])
+    assert not result.get("failed"), result
+    assert result["values"]["poll"] == [[1, 1, "AbortError"],
+                                        [1, 0, "Время ожидания истекло. Проверьте задание в истории раздела."]]
+
+
 def test_dubbing_transcribes_the_clip_and_muxes_the_russian_reading(browser, live):
     pipeline = """(async () => {
       const {mediaTask} = await import('/static/js/tool-media.js');

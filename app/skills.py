@@ -548,13 +548,13 @@ def _ensure_seeded(uid: int, lang: str) -> None:
 
 
 def create(uid: int, body: SkillIn, lang: str = "ru") -> dict:
-    _ensure_seeded(uid, lang)
-    # без await от проверки до записи: предел не гоняется с другой вкладкой
-    if _count(uid) >= MAX_SKILLS:
-        raise HTTPException(422, FULL)
-    skill_id = uuid.uuid4().hex
-    state.DB.execute("INSERT INTO skills(id, user_id, name, description, text, scope, quick, parts, position, updated)"
-                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (skill_id, uid, *_fields(body), _next(uid), clock.NOW()))
+    with sections.transaction(immediate=True):
+        _ensure_seeded(uid, lang)
+        if _count(uid) >= MAX_SKILLS:
+            raise HTTPException(422, FULL)
+        skill_id = uuid.uuid4().hex
+        state.DB.execute("INSERT INTO skills(id, user_id, name, description, text, scope, quick, parts, position, updated)"
+                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (skill_id, uid, *_fields(body), _next(uid), clock.NOW()))
     log.info("навык %s создан", skill_id[:8])
     return get(uid, skill_id)
 

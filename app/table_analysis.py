@@ -86,7 +86,7 @@ def input_rows(text, delimiter):
 
 
 def statistics(values):
-    nonempty = [s for s in values if s.strip()]
+    nonempty = [s for s in values if s is not None and str(s).strip()]
     result = {"missing": len(values) - len(nonempty), "type": "text"}
     if nonempty:
         numeric = [number(s) for s in nonempty]
@@ -108,7 +108,7 @@ def selection(value, columns):
 def aggregate(values, operation):
     if operation == "count":
         return len(values)
-    nums = [number(value) for value in values if value.strip()]
+    nums = [number(value) for value in values if value is not None and str(value).strip()]
     if None in nums:
         raise Error("в выбранном столбце есть нечисловое значение")
     if operation == "sum":

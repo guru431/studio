@@ -304,6 +304,10 @@ def test_continue_older_download_reuses_options_and_requests_fresh_cookies(studi
     media_spool.write(original / "status.json", {"state": "failed"})
     assert client.get(f"{jobs}/{first}").json()["resume"] == {"cookies": True, "untracked_files": True}
 
+    pending = media_workbench.continuation(original)
+    pending.mkdir()
+    assert client.post(f"{jobs}/{first}/resume", json={}).status_code == 409
+    pending.rmdir()
     next_job = client.post(f"{jobs}/{first}/resume", json={}).json()
     second = next_job["id"]
     assert next_job["state"] == "uploading" and media_spool.read(worker / second / "job.json")["owner"] == uid
@@ -332,6 +336,12 @@ def test_queue_accepts_same_destination_and_stops_only_selected_job(studio, work
     assert c.get(f"{jobs}/{first}").json()["state"] == "stopping"
     assert c.get(f"{jobs}/{second}").json()["state"] == "queued"
     assert not (worker / second / "cancel").exists()
+
+
+def test_service_without_credentials_is_refused_before_connecting():
+    request = [b"GET /studio-asr/0/speech/limits HTTP/1.1", b"", b""]
+    with pytest.raises(ValueError, match="credential"):
+        asyncio.run(media_broker.service_request(request, {"asr": "https://example.org"}, None, None))
 
 
 def test_worker_cancel_closes_the_download_group_even_if_the_shell_exits(tmp_path, monkeypatch):
@@ -991,6 +1001,10 @@ def test_published_snapshot_budget_paged_files_and_strict_zip(studio, worker):
     media_worker.reap(worker, startup=True)
     assert studio.c.post(BASE + "/budget", json={"kind": "edit", "destination": "Clips"}).json()["size"] == 101
     assert studio.c.get(path + "?offset=100").json()["transcribable"] == [100]
+    media_spool.write(folder / "changes.json", ["inherited"] * 100)
+    assert studio.c.get(path).json()["changed_count"] == 1
+    media_spool.write(folder / "changes.json", ["inherited"] * 100 + ["changed", "inherited"])
+    assert studio.c.get(path).json()["changed_count"] == 1
     assert studio.c.get(path + "/result?file=100").content == b"x"
     with zipfile.ZipFile(io.BytesIO(studio.c.get(path + "/result?changed=true").content)) as archive:
         assert archive.namelist() == ["100.mp3"]

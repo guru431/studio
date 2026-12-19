@@ -36,10 +36,9 @@ class Link(BaseModel):
     password: str = Field(default="", max_length=128)
 
 
-def recipients(body):
-    if body.audience != "selected":
+def recipients(names):
+    if names is None:
         return []
-    names = {login.strip().casefold() for login in body.logins if login.strip()}
     ids = [r[0] for r in state.DB.execute("SELECT id FROM users WHERE disabled=0 AND casefold(login)"
                                          " IN (SELECT value FROM json_each(?))", (json.dumps(list(names)),))]
     if not ids or len(ids) != len(names):
@@ -75,8 +74,10 @@ async def create(body: Link, request: Request):
     uid = request.state.user.id
     if body.password and len(body.password) < security.PASSWORD_MIN:
         raise HTTPException(422, {"code": "password", "message": "Пароль ссылки должен содержать не менее 8 символов"})
+    names = None
     if body.audience == "selected":
-        email_accounts.limit_recipients(request, max(1, len(set(body.logins))))
+        names = {login.strip().casefold() for login in body.logins if login.strip()}
+        email_accounts.limit_recipients(request, max(1, len(names)))
     password = await asyncio.to_thread(security.hash_password, body.password) if body.password else None
     auth.recheck(request)
     row = state.DB.execute("SELECT f.*, f.id AS item_id FROM chat_project_files f JOIN chat_projects p ON p.id=f.project_id"
@@ -92,7 +93,7 @@ async def create(body: Link, request: Request):
     state.DB.execute("INSERT INTO project_links(id,token_hash,token_enc,user_id,item_id,audience,recipients,password_hash,"
                      " remaining,created,expires) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                      (lid, security.digest(token), security.encrypt(token), uid, body.item, body.audience,
-                      json.dumps(recipients(body)), password, body.limit, now, expires))
+                      json.dumps(recipients(names)), password, body.limit, now, expires))
     security_log.record(uid, "file_link_create", digest=request.state.digest, ip=auth.client_ip(request))
     return {"id": lid, "url": url(request, token), "expires": expires}
 

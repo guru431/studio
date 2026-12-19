@@ -180,7 +180,7 @@ def stop_user(uid, *, purge=False):
                     and (purge or spool.status(folder).get("state") in spool.ACTIVE)):
                 (folder / "cancel").touch()
                 if BROKER is not None:
-                    BROKER.loop.call_soon_threadsafe(BROKER.cancel, folder.name)
+                    BROKER.cancel(folder.name)
                 if purge:
                     (folder / "purge").touch()
         except FileNotFoundError:
@@ -226,8 +226,10 @@ def describe(path, job, *, details=False, offset=0):
         result["offset"] = offset
         changes = spool.read(path / "changes.json", [])
         result["changes"] = changes[offset:offset + 100]
-        if "inherited" in changes:
-            result["changed_count"] = len(files) - changes.count("inherited")
+        # Как при скачивании архива, без явной отметки inherited файл входит в результат.
+        inherited = changes[:len(files)].count("inherited")
+        if inherited:
+            result["changed_count"] = len(files) - inherited
         result["transcribable"] = [i for i, name in enumerate(result["files"], offset) if transcribe_type(name)]
         result["file_count"] = len(files)
         result["archive"] = bool(info.get("archive"))
@@ -477,7 +479,10 @@ def check_queue(path, uid, inputs=0):
 
 
 def stage(folder, job, *, phase="uploading"):
-    folder.mkdir(mode=0o700)
+    try:
+        folder.mkdir(mode=0o700)
+    except FileExistsError:
+        fail(409, "media_state", "Задание уже готовится")
     try:
         spool.prepare(folder)
         spool.write(folder / "job.json", job)
@@ -539,6 +544,8 @@ async def resume(ident: str, body: ResumeDownload, request: Request):
     path, original = owned(request, ident)
     folder = continuation(path)
     if folder.exists():
+        if not (folder / "status.json").exists():
+            fail(409, "media_state", "Продолжение загрузки уже готовится")
         _, next_job = owned(request, folder.name)
         if spool.status(folder).get("state") == "uploading":
             fail(409, "media_state", "Продолжение загрузки уже готовится")

@@ -49,7 +49,7 @@ def error(message, status=422):
     raise HTTPException(status, {"code": "reference", "message": message})
 
 
-async def fetch(url, params=None, *, body=None, auth=None, raw=False, limit=4 << 20):
+async def fetch(url, params=None, *, body=None, auth=None, raw=False, limit=4 << 20, missing=None):
     data = bytearray()
     method = "GET" if body is None else "POST"
     if auth is None:
@@ -58,6 +58,8 @@ async def fetch(url, params=None, *, body=None, auth=None, raw=False, limit=4 <<
         outgoing = upstream.stream(SimpleNamespace(id="mts"), method, url, params=params, json=body, auth=auth,
                                    headers={"Accept": "application/json", "Content-Type": "application/json"}, timeout=25)
     async with outgoing as response:
+        if response.status_code == 404 and missing:
+            error(missing)
         if not response.is_success:
             error(f"Сервис вернул HTTP {response.status_code}", 502)
         async for part in response.aiter_bytes():
@@ -90,8 +92,10 @@ async def calendar(q):
     work = [d for d in dates if days.get(d) != 1]
     short = [str(d) for d in work if days.get(d) == 2]
     months = []
-    for key in dict.fromkeys(d.strftime("%Y-%m") for d in dates):
-        marked = [days.get(d) for d in dates if d.strftime("%Y-%m") == key]
+    grouped = {}
+    for day in dates:
+        grouped.setdefault(day.strftime("%Y-%m"), []).append(days.get(day))
+    for key, marked in grouped.items():
         count = len(marked) - marked.count(1)
         months.append({"month": key, "work": count, "off": marked.count(1), "short": marked.count(2),
                        "hours": float(Decimal(q.hours) * count / 5 - marked.count(2))})
@@ -264,7 +268,7 @@ async def lookup(action: str, q: Query, request: Request):
                 return await library(q, action == "torrents")
             if action == "book" and re.fullmatch("[0-9]{1,8}", q.number):
                 data = await fetch(f"https://www.gutenberg.org/cache/epub/{q.number}/pg{q.number}-images.epub",
-                                   raw=True, limit=documents.DOC_MAX)
+                                   raw=True, limit=documents.DOC_MAX, missing="Проверьте номер книги")
                 if data.startswith(b"PK"):
                     auth.recheck(request)
                     if q.book_format != "epub":

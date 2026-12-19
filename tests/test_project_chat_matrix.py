@@ -405,6 +405,18 @@ def test_run_time_limit_keeps_the_interrupted_cell_and_remaining_queue(tmp_path,
     assert [cell["status"] for cell in report["cells"]] == ["interrupted", "queued"]
 
 
+def test_minimum_context_has_three_distinct_marked_records(tmp_path):
+    from tools.project_chat_provider import context_probe
+
+    class Probe:
+        def ask(self, model, messages, budget):
+            return "FRESH-448", "stop", {"prompt_tokens": 64}
+
+    context_probe(Probe(), "sample", 64, 1, 8, tmp_path, lambda *args, **kwargs: None)
+    records = (tmp_path / "context.txt").read_text(encoding="utf-8").split("record=")[1:]
+    assert [row.count("Approved identifier:") for row in records] == [1, 1, 1]
+
+
 def test_context_refusals_do_not_block_smaller_workloads(tmp_path, monkeypatch):
     source = {"server": "local", "transport": "api", "endpoint": "gateway", "layer": "studio",
               "model": "qwen", "status": "queued", "profile": "native"}

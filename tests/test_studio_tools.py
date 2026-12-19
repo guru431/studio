@@ -200,6 +200,28 @@ def test_project_links_are_revoked_by_revoke_all_and_expiry(studio):
         assert studio.c.post("/f/check", json=token).status_code == studio.c.get("/f/file").status_code == 404
 
 
+def test_missing_json_cells_do_not_affect_numeric_statistics():
+    import table_analysis
+
+    rows = table_analysis.input_rows('[{"a": 0}, {"b": 1}, {"a": "2"}]', None)
+    values = [row[0] for row in rows[1:]]
+    stats = table_analysis.statistics(values)
+    assert stats["missing"] == 1 and stats["mean"] == "1"
+    assert table_analysis.aggregate(values, "sum") == 2
+
+
+def test_project_link_charges_one_attempt_per_normalized_recipient(studio, monkeypatch):
+    import email_accounts
+
+    uid = signin_as(studio)
+    item = chat_project_files._insert(uid, f"inbox-{uid}", None, "docs")["id"]
+    charges = []
+    monkeypatch.setattr(email_accounts, "limit_recipients", lambda request, count: charges.append(count))
+    body = {"item": item, "audience": "selected", "logins": ["missing", " MISSING ", " "]}
+    assert studio.c.post("/api/my-files/project-links", json=body).status_code == 422
+    assert charges == [1]
+
+
 def test_project_link_audience_protected_child_and_active_limit(studio, monkeypatch):
     import my_files
     uid = signin_as(studio)
@@ -383,12 +405,18 @@ def test_library_download_uses_a_fixed_origin_and_numeric_id(studio, monkeypatch
                  "title": "Title", "formats": {"application/epub+zip": "ignored"}}]})
         if request.url.host == "archive.org":
             return httpx.Response(200, json={"response": {"docs": [{"identifier": "film", "title": "Film"}]}})
+        if "/404/" in request.url.path:
+            return httpx.Response(404)
+        if "/503/" in request.url.path:
+            return httpx.Response(503)
         return httpx.Response(200, content=b"PK-book")
     monkeypatch.setattr(state, "HTTP", httpx.AsyncClient(transport=httpx.MockTransport(serve)))
     url = TOOLS + "/reference/"
     book = studio.c.post(url + "books", json={"query": "Title"}).json()["results"][0]
     assert studio.c.post(url + "book", json={"number": str(book["id"])}).content == b"PK-book"
     assert calls[-1].url.host == "www.gutenberg.org"
+    assert studio.c.post(url + "book", json={"number": "404"}).status_code == 422
+    assert studio.c.post(url + "book", json={"number": "503"}).status_code == 502
     async def convert(raw, src, dest):
         assert raw == b"PK-book" and (src, dest) == (".epub", ".fb2")
         return b"book-fb2"

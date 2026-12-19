@@ -803,7 +803,7 @@ def context_probe(adapter, model, window, seed, budget, directory, record):
     count = max(3, int((window - budget) * 0.83 / per_row))
     marks = [f"KEEP-{hashlib.sha256(f'{seed}/{x}/keep'.encode()).hexdigest()[:10]}" for x in range(3)]
     rows = [line(i) for i in range(count)]
-    for pos, mark in zip((1, count // 2, count - 1), marks, strict=True):
+    for pos, mark in zip((0, count // 2, count - 1), marks, strict=True):
         rows[pos] += f"Approved identifier: {mark}\n"
     payload = "".join(rows)
     (directory / "context.txt").write_text(payload, encoding="utf-8")
