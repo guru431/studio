@@ -19,6 +19,7 @@ import state
 import upstream
 from conftest import T0, make_user, signin
 from fake_bridge import FakeMachine, connect, emit, enroll
+from historical_schema import install_schema
 from test_push import A, ALPHA, Device, settle
 
 SERVER = "https://psh.example.net"
@@ -252,9 +253,9 @@ def test_ntfy_speaks_the_interface_language_saved_with_the_device_settings(ntfy_
     assert json.loads(s.gw.ntfy_requests[-1].content)['message'] == 'Проверка уведомлений Studio: ntfy подключён'
 
 
-def test_schema_51_keeps_existing_devices_in_russian_and_old_code_inserts_still_work(env):
-    conn = db.connect(env.db_path)
-    conn.executescript(db.SCHEMA.split(db.NOTIFY_LANG_51, 1)[0] + '\nPRAGMA user_version = 50;')
+def test_schema_51_keeps_existing_devices_in_russian_and_old_code_inserts_still_work():
+    conn = db.connect(":memory:")
+    install_schema(conn, 50)
     conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES (1,'u','U','h',0)")
     conn.execute("INSERT INTO sessions(digest,user_id,csrf,expires,renewed) VALUES ('d',1,'c',1,0)")
     conn.execute("INSERT INTO push_subs(endpoint,user_id,digest,p256dh,auth,created) VALUES ('e1',1,'d','k','a',0)")
@@ -270,9 +271,9 @@ def test_schema_51_keeps_existing_devices_in_russian_and_old_code_inserts_still_
     conn.close()
 
 
-def test_schema_29_adds_settings_without_enabling_or_changing_existing_accounts(env):
-    conn = db.connect(env.db_path)
-    conn.executescript(db.SCHEMA.split(db.SPEECH_45, 1)[0].removesuffix(db.MEDIA_44).removesuffix(db.MCP_43).removesuffix(db.VOICE_42).removesuffix(db.CODE_41).removesuffix(db.EMAIL_40).removesuffix(db.AGENT_EVENTS_39).removesuffix(db.PROJECTS_38).removesuffix(db.DEVICES_37).removesuffix(db.SHARES_36).removesuffix(db.CHAT_35).removesuffix(db.SECURITY_34).removesuffix(db.SHARES_33).removesuffix(db.S06_32).removesuffix(db.CHAT_31).removesuffix(db.NTFY_30).removesuffix(db.NTFY_29) + '\nPRAGMA user_version = 28;')
+def test_schema_29_adds_settings_without_enabling_or_changing_existing_accounts():
+    conn = db.connect(":memory:")
+    install_schema(conn, 28)
     conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES (1,'u','U','h',0)")
     db.migrate(conn)
     db.migrate(conn)
@@ -282,9 +283,9 @@ def test_schema_29_adds_settings_without_enabling_or_changing_existing_accounts(
     conn.close()
 
 
-def test_schema_30_preserves_credentials_but_turns_off_all_devices_and_separates_topics(env):
-    conn = db.connect(env.db_path)
-    conn.executescript(db.SCHEMA.split(db.SPEECH_45, 1)[0].removesuffix(db.MEDIA_44).removesuffix(db.MCP_43).removesuffix(db.VOICE_42).removesuffix(db.CODE_41).removesuffix(db.EMAIL_40).removesuffix(db.AGENT_EVENTS_39).removesuffix(db.PROJECTS_38).removesuffix(db.DEVICES_37).removesuffix(db.SHARES_36).removesuffix(db.CHAT_35).removesuffix(db.SECURITY_34).removesuffix(db.SHARES_33).removesuffix(db.S06_32).removesuffix(db.CHAT_31).removesuffix(db.NTFY_30) + '\nPRAGMA user_version = 29;')
+def test_schema_30_preserves_credentials_but_turns_off_all_devices_and_separates_topics():
+    conn = db.connect(":memory:")
+    install_schema(conn, 29)
     conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES (1,'u','U','h',0)")
     for digest in ['device-a', 'device-b']:
         conn.execute('INSERT INTO sessions(digest,user_id,csrf,expires,renewed) VALUES (?,1,?,?,?)',

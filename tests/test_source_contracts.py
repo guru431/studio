@@ -85,6 +85,7 @@ def test_server_modules_have_no_top_level_import_cycles():
     TopologicalSorter(graph).prepare()
 
 
+@pytest.mark.integration  # Node.js разбирает весь набор модулей страницы, под xdist замерено 1,03–1,49 с.
 def test_browser_storage_dialogs_and_errors_follow_their_contracts():
     node = shutil.which("node")
     if node is None:

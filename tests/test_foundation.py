@@ -27,6 +27,14 @@ def migration_db():
         yield conn
 
 
+@pytest.fixture(scope="module")
+def fresh_schema():
+    """Снимок новой базы без учёток, начальных настроек сервиса и файлового WAL."""
+    with closing(db.connect(":memory:")) as conn:
+        db.migrate(conn)
+        return conn.serialize()
+
+
 def test_config_names_missing_variables_without_values(monkeypatch):
     for k in config.REQUIRED: monkeypatch.delenv(k, raising=False)
     with pytest.raises(RuntimeError) as e: config.load()
@@ -893,8 +901,9 @@ def test_migrate_links_a_version_3_base_to_every_section(migration_db):
                         "ocr": (7, "hunyuan-ocr")}
 
 
-def test_deleting_a_user_cascades(migration_db):
-    conn = migration_db; db.migrate(conn)
+def test_deleting_a_user_cascades(migration_db, fresh_schema):
+    conn = migration_db
+    conn.deserialize(fresh_schema)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO sessions(digest, user_id, csrf, expires, renewed) VALUES ('d', 1, 'c', 1, 0)")
     conn.execute("INSERT INTO chats(id, user_id, created, updated) VALUES ('c1', 1, 0, 0)")
@@ -1092,13 +1101,15 @@ def test_migrate_adds_the_internet_columns_to_a_version_13_base(migration_db):
 
 
 @pytest.mark.parametrize("stepped", [False, pytest.param(True, marks=pytest.mark.integration)], ids=["new", "stepped"])
-def test_previous_code_still_works_on_a_version_14_base(migration_db, stepped):
+def test_previous_code_still_works_on_a_version_14_base(migration_db, stepped, fresh_schema):
     """Откат install.sh на код схемы 13 (спека интернета, раздел 9): прежний код пишет строки без новых
     столбцов и читает `SELECT *` — у новой базы (SCHEMA) и у поднятой шагом 14."""
     conn = migration_db
     if stepped:
         install_schema(conn, 13)
-    db.migrate(conn)
+        db.migrate(conn)
+    else:
+        conn.deserialize(fresh_schema)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.VERSION
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO chats(id, user_id, title, connection_id, model, created, updated)"
@@ -1133,13 +1144,15 @@ def test_migrate_adds_the_reasoning_columns_to_a_version_14_base(migration_db):
 
 
 @pytest.mark.parametrize("stepped", [False, pytest.param(True, marks=pytest.mark.integration)], ids=["new", "stepped"])
-def test_previous_code_still_works_on_a_version_15_base(migration_db, stepped):
+def test_previous_code_still_works_on_a_version_15_base(migration_db, stepped, fresh_schema):
     """Откат install.sh на код схемы 14: прежний код пишет строки без новых столбцов и читает `SELECT *` — у
     новой базы (SCHEMA) и у поднятой шагом 15."""
     conn = migration_db
     if stepped:
         install_schema(conn, 14)
-    db.migrate(conn)
+        db.migrate(conn)
+    else:
+        conn.deserialize(fresh_schema)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.VERSION
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO chats(id, user_id, title, connection_id, model, created, updated)"
@@ -1366,14 +1379,16 @@ def test_code_without_the_translate_section_ignores_its_rows(studio, monkeypatch
 
 
 @pytest.mark.parametrize("stepped", [False, pytest.param(True, marks=pytest.mark.integration)], ids=["new", "stepped"])
-def test_scans_and_their_pages_follow_the_user_and_the_constraints(migration_db, stepped):
+def test_scans_and_their_pages_follow_the_user_and_the_constraints(migration_db, stepped, fresh_schema):
     """Документы распознавания (шаг 16): индексы ленты, вложения и состояния; страницы уходят с документом,
     документ — с учёткой; происхождение и состояние страницы — только из перечня."""
     import sqlite3
     conn = migration_db
     if stepped:
         install_schema(conn, 15)
-    db.migrate(conn)
+        db.migrate(conn)
+    else:
+        conn.deserialize(fresh_schema)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO scans(id, user_id, model, name, origin, attachment_id, pages, state, detail, created)"
                  " VALUES ('s1', 1, 'hunyuan-ocr', 'Скан.pdf', 'chat', 'a1', 2, 'queued', 'в очереди', 1)")
