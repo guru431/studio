@@ -33,6 +33,8 @@ def test_local_publication_rules():
     names = [".env", "app/.env.test", "client/test.local.py", "client/test.local.ps1", ".github-push-deny",
              ".sanitize-patterns.local", "docs/private/example.md", "deploy/local-profile.sh", "SPARK_CARDS.md",
              "Ideas-archive.PDF", "FINDINGS.md", ".tmp/test", ".cache/test", "dist/example"]
+    result = subprocess.run(["git", "check-ignore", "--stdin"], input=("\n".join(names) + "\n").encode(),
+                            stdout=subprocess.PIPE, cwd=ROOT, timeout=5, check=True)
+    assert set(result.stdout.decode().splitlines()) == set(names)
     for name in names:
-        assert subprocess.run(["git", "check-ignore", "-q", "--", name], cwd=ROOT, timeout=5).returncode == 0, name
         assert any(p.search(name) for p in rules), name

@@ -386,7 +386,7 @@ def studio(env, studio_db, dummy_hash, monkeypatch, request):
     from fast_http import FastTestClient
     from fakes import FakeGateway
 
-    # scrypt N=16384 — ~0.1 с на хеш; здесь дешёвый (настоящие параметры сверяет test_foundation)
+    # Рабочие параметры scrypt сверяет интеграционная проверка test_foundation.
     monkeypatch.setattr(security, "_N", 16)
     monkeypatch.setattr(web, "ddgs_search", lambda query: None)
     monkeypatch.setattr(security, "DUMMY_HASH", dummy_hash)

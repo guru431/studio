@@ -905,6 +905,7 @@ def test_deleting_a_user_cascades(migration_db):
         assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0, table
 
 
+@pytest.mark.integration  # Пять вызовов scrypt с рабочими параметрами занимали 1,35–1,94 с под xdist.
 def test_password_hash_roundtrip_and_salt():
     a, b = security.hash_password("correct horse"), security.hash_password("correct horse")
     assert a != b and a.startswith("scrypt$32768$8$1$")

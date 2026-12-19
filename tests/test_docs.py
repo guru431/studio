@@ -349,6 +349,7 @@ def test_bridge_hosts_match_the_shared_list_and_cover_the_code():
 HELLO_BASE = {"t", "v", "cc_version", "projects_root", "has_pin", "models", "efforts"}
 
 
+@cache
 def _hello_keys() -> set:
     """Ключи `Agent.hello`: словарь-литерал и присваивания `hello["…"]` (AST, без импорта)."""
     tree = ast.parse((AGENT / "agent.py").read_text(encoding="utf-8"))

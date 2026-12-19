@@ -1,5 +1,6 @@
 """Compatibility and access contracts that can be checked without running a user workload."""
 import ast
+from functools import cache
 from graphlib import TopologicalSorter
 from pathlib import Path
 import re
@@ -12,18 +13,55 @@ ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "app"
 
 
-@pytest.mark.parametrize(("directory", "minor"), [("app", 13), ("agent/studio_agent", 13), ("client", 8)])
+UNAVAILABLE = {"annotationlib", "compression", "string.templatelib", "concurrent.interpreters"}
+MODULES = {file.stem: file for file in sorted(APP.glob("*.py"))}
+
+
+@cache
+def _module(path):
+    # Синтаксис, импорты и владельцы коллекций проверяются в одном процессе. Деревья не храним.
+    imports, caches = set(), set()
+    empty = {"{}", "[]", "dict()", "set()", "list()", "deque()", "OrderedDict()", "WeakValueDictionary()"}
+    for node in ast.parse(path.read_bytes(), str(path), feature_version=(3, 13)).body:
+        if isinstance(node, ast.Import):
+            imports.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imports.add(node.module)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value and ast.unparse(node.value) in empty:
+            target = node.target if isinstance(node, ast.AnnAssign) else node.targets[0]
+            if isinstance(target, ast.Name):
+                caches.add(f"{path.stem}.{target.id}")
+    return imports, caches
+
+
+@pytest.mark.parametrize("name", list(MODULES))
+def test_server_module_runs_on_supported_python(name):
+    imports, _ = _module(MODULES[name])
+    assert not imports & UNAVAILABLE
+
+
+def test_module_caches_have_a_reset_or_a_resource_owner():
+    import lifecycle
+    explicit = {f"{module}.{name}" for module, names in lifecycle.CACHE_NAMES.items() for name in names.split()}
+    # Эти коллекции владеют задачами, таймерами или открытыми соединениями. Их закрывают владельцы.
+    explicit.update("bridge.LINKS bridge.WATCHERS bridge.INITIATORS bridge.TURN_REQUESTS bridge.CARDS bridge.TASKS "
+                    "bridge.FORGET_HOOKS knowledge.WORKER my_files.LINK_SNAPSHOTS owui_link.LINKS push.ON_SCREEN "
+                    "push.TASKS state.PINNED state.RETIRED totp.TASKS".split())
+    for file in MODULES.values():
+        assert _module(file)[1] <= explicit
+
+
+@pytest.mark.parametrize(("directory", "minor"), [("agent/studio_agent", 13), ("client", 8)])
 def test_source_runs_on_the_supported_python(directory, minor):
-    unavailable = {"annotationlib", "compression", "string.templatelib", "concurrent.interpreters"}
     for path in (ROOT / directory).glob("*.py"):
         if ".local." in path.name:
             continue
         tree = ast.parse(path.read_bytes(), str(path), feature_version=(3, minor))
         for node in tree.body:
             if isinstance(node, ast.Import):
-                assert not {alias.name for alias in node.names} & unavailable, path.name
+                assert not {alias.name for alias in node.names} & UNAVAILABLE, path.name
             elif isinstance(node, ast.ImportFrom):
-                assert node.module not in unavailable, path.name
+                assert node.module not in UNAVAILABLE, path.name
         if minor == 8 and not any(isinstance(n, ast.ImportFrom) and n.module == "__future__" and
                                   any(a.name == "annotations" for a in n.names) for n in tree.body):
             for node in ast.walk(tree):
@@ -43,17 +81,7 @@ def test_live_sql_inserts_name_the_columns():
 
 
 def test_server_modules_have_no_top_level_import_cycles():
-    modules = {file.stem: file for file in APP.glob("*.py")}
-    graph = {}
-    for name, file in modules.items():
-        imports = set()
-        for node in ast.parse(file.read_bytes()).body:
-            if isinstance(node, ast.Import):
-                imports.update(alias.name for alias in node.names)
-            elif isinstance(node, ast.ImportFrom):
-                imports.add(node.module)
-        graph[name] = imports & modules.keys()
-
+    graph = {name: _module(file)[0] & MODULES.keys() for name, file in MODULES.items()}
     TopologicalSorter(graph).prepare()
 
 
