@@ -5,7 +5,7 @@
 - Для установки и переноса откройте [README](README.md), для выбора модуля — [карту пакета](../docs/architecture/agent-bridge.md#карта-пакета).
   В `studio_agent/` находятся `app.py` (Controller), `link.py` (канал), `agent.py` (просьбы и PIN), `turns.py` (SDK).
 - Перед изменением канала сопоставьте [протокол v1](../docs/superpowers/specs/2026-10-28-studio-code-bridge-protocol.md), [пределы](../docs/architecture/agent-bridge.md#ограничения-протокола), [сервер](../docs/architecture/agents-server.md) и [FakeMachine](../tests/fake_bridge.py).
-  Внесите новое поле `hello` в [таблицу возможностей](../docs/architecture/agent-bridge.md#capability-и-версии-моста). Версия моста — `studio_agent/__init__.py::VERSION`.
+  Внесите новое поле `hello` в [таблицу возможностей](../docs/architecture/agent-bridge.md#capability-и-версии-моста). Версию `studio_agent/__init__.py::VERSION` меняйте вместе с `rust/Cargo.toml` и `rust/Cargo.lock`.
 
 ## Доступ к машине
 
@@ -38,6 +38,7 @@
 Команды выполняйте из `agent/` в своей среде. Зависимости моста не ставьте в корневую `.venv`.
 
 - Подготовка — `py -3.14 -m venv .venv`, затем `.venv/Scripts/python -m pip install -r requirements-dev.txt`.
+- Ядро — `.venv/Scripts/python rust/build.py`. Проверьте `cargo fmt --manifest-path rust/Cargo.toml --check`, `cargo clippy --manifest-path rust/Cargo.toml --all-targets --locked -- -D warnings` и `cargo test --manifest-path rust/Cargo.toml --release --locked --lib`. Сравнение с эталоном — `.venv/Scripts/python -m pytest -q tests/test_native.py`.
 - Уже привязанный мост без трея — `.venv/Scripts/python -m studio_agent run --console`.
 - Быстрый набор — `.venv/Scripts/python -m pytest -q` (один процесс, 60 с). Точечно — `.venv/Scripts/python -m pytest -q tests/test_agent.py`.
   Используйте фикстуру `home`, `fake_studio.py`, `fake_sdk.py`, подставные `now` и `sleep`.

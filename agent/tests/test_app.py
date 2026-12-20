@@ -747,7 +747,7 @@ def test_revoked_or_replaced_link_stops_running_turns(make, configured, root, mo
     assert client.decisions == [PermissionResultDeny(message="Остановлено", interrupt=True)] and client.disconnected
     until(lambda: sent and sent[-1]["e"]["k"] == "done")
     assert bare(sent[-1]["e"]) == {"k": "done", "status": "error", "message": turns.BRIDGE_STOPPED}
-    until(lambda: not ctrl.agent.open._seen)                    # открытые сессии прочь
+    until(lambda: not ctrl.agent.open.sessions)                 # открытые сессии прочь
     assert len(ctrl.links) == 1
 
 
@@ -769,7 +769,7 @@ def test_disabled_account_stops_running_turns_but_keeps_the_link(make, configure
     ctrl._loop.call_soon_threadsafe(ctrl.runner.start, root / "demo", projects.pid("demo"), chat, "x", None, None)
     until(lambda: dict(ctrl.runner.live()).get(chat))
     asyncio.run_coroutine_threadsafe(ctrl.links[0].on_disabled(), ctrl._loop).result(15)
-    assert not ctrl.runner._turns and not ctrl.agent.open._seen and not ctrl.runner._closing
+    assert not ctrl.runner._turns and not ctrl.agent.open.sessions and not ctrl.runner._closing
     until(lambda: sent and sent[-1]["e"]["k"] == "done")
     assert bare(sent[-1]["e"]) == {"k": "done", "status": "error", "message": turns.BRIDGE_STOPPED}
     assert len(ctrl.links) == 1 and not ctrl.links[0].stopped

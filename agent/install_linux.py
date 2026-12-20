@@ -1,13 +1,40 @@
 """Установщик Studio Agent для Linux. Запуск: sh ./studio-agent-setup.sh."""
 import argparse
+import hashlib
 import os
+import platform
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
+
+
+def offline_runtime(source, base, temporary, arch):
+    """Среда живёт вне выпусков. После автообновления venv не зависит от старой копии."""
+    prefix = "offline/" + arch + "/"
+    runtime = temporary / "python.tar.gz"
+    for member in source.infolist():
+        if not member.filename.startswith(prefix):
+            continue
+        name = member.filename[len(prefix):]
+        if name != runtime.name and not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.+-]*\.whl", name):
+            raise ValueError("Некорректный файл среды")
+        with source.open(member) as contents, (temporary / name).open("xb") as output:
+            shutil.copyfileobj(contents, output)
+    with runtime.open("rb") as stream:
+        identity = hashlib.file_digest(stream, "sha256").hexdigest()
+    destination = base / "runtimes" / identity
+    if not destination.exists():
+        destination.parent.mkdir(mode=0o700, exist_ok=True)
+        with tarfile.open(runtime, "r:gz") as archive:
+            archive.extractall(temporary, filter="data")
+        (temporary / "python").rename(destination)
+    sdk, = temporary.glob("claude_agent_sdk-*-py3-none-any.whl")
+    return destination / "bin/python3", ["--no-index", "--only-binary=:all:", "--find-links", temporary, sdk]
 
 
 def install(archive: Path, *, autostart: bool | None, start: bool):
@@ -27,14 +54,19 @@ def install(archive: Path, *, autostart: bool | None, start: bool):
         if old is not None and old.parent != releases.resolve():
             raise ValueError("Текущий выпуск находится вне каталога установщика")
         stage = Path(tempfile.mkdtemp(prefix="release-", dir=releases))
+        machine = platform.machine().lower()
+        arch = "linux_" + {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
         with zipfile.ZipFile(archive) as source:
             for member in source.infolist():
-                if member.filename == "__main__.py":
+                if member.filename == "__main__.py" or member.filename.startswith("offline/"):
                     continue
-                if not re.fullmatch(r"studio_agent/\w+\.py|requirements\.txt|constraints\.txt", member.filename):
+                if re.fullmatch(r"studio_agent/_native/linux_(?:x86_64|aarch64)/studio_core\.so", member.filename):
+                    if arch != member.filename.split("/")[2]:
+                        continue
+                elif not re.fullmatch(r"studio_agent/\w+\.py|requirements\.txt|constraints\.txt", member.filename):
                     raise ValueError("Некорректный состав установщика")
                 target = stage / member.filename
-                target.parent.mkdir(exist_ok=True)
+                target.parent.mkdir(exist_ok=True, parents=True)
                 with source.open(member) as contents, target.open("xb") as output:
                     shutil.copyfileobj(contents, output)
         with tempfile.TemporaryDirectory(dir=stage, prefix="install-") as temp:
@@ -42,10 +74,18 @@ def install(archive: Path, *, autostart: bool | None, start: bool):
             env.pop("PYTHONHOME", None)
             env.pop("PYTHONPATH", None)
             python = str(host.python(stage))
-            subprocess.run([sys.executable, "-m", "venv", str(stage / ".venv")], cwd=stage,
+            interpreter, options = sys.executable, []
+            with zipfile.ZipFile(archive) as source:
+                if any(name.startswith("offline/") for name in source.namelist()):
+                    if arch not in ("linux_x86_64", "linux_aarch64"):
+                        raise ValueError("Для Studio Agent нужен Linux x86_64 или ARM64")
+                    print("Studio Agent: подготовка автономной среды…", flush=True)
+                    interpreter, options = offline_runtime(source, base, Path(temp), arch)
+                    env.update(PIP_CONFIG_FILE=os.devnull, PIP_NO_INDEX="1")
+            subprocess.run([interpreter, "-I", "-m", "venv", str(stage / ".venv")], cwd=stage,
                            env=env, timeout=300, check=True)
             subprocess.run([python, "-m", "pip", "install", "--disable-pip-version-check", "-q",
-                            "-r", "requirements.txt", "-c", "constraints.txt"],
+                            *options, "-r", "requirements.txt", "-c", "constraints.txt"],
                            cwd=stage, env=env, timeout=1800, check=True)
             subprocess.run([python, "-c", "import studio_agent.app, studio_agent.linux_menu"],
                            cwd=stage, env=env, timeout=30, check=True)
@@ -88,7 +128,7 @@ def main():
                         help="зарегистрировать системную команду для существующей установки пользователя")
     args = parser.parse_args()
     if sys.platform != "linux" or sys.version_info < (3, 11):
-        parser.error("Нужны Linux и Python 3.11+ с модулем venv")
+        parser.error("Нужны Linux и Python 3.11+ для запуска установки")
     os.umask(0o077)
     import pwd
     from studio_agent import host, linux_dispatch, linux_register

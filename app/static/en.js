@@ -407,7 +407,7 @@ globalThis.StudioEnglish = Object.freeze({
   "Для сканов оставьте один PDF или только фотографии.": "For scans, select one PDF or photos only.",
   "Отменить правку озвучки?": "Discard your narration edits?",
   "Расшифровать": "Transcribe",
-  "Нужны Claude Code, Codex, OpenCode, DeepSeek Harness, Antigravity или Pi. Для Windows и Linux нужен Python 3.11+, для Linux также venv. Установщик macOS 13+ включает Python.": "Requires Claude Code, Codex, OpenCode, DeepSeek Harness, Antigravity or Pi. Windows and Linux require Python 3.11+. Linux also requires venv. The macOS 13+ installer includes Python.",
+  "Установите нужных помощников отдельно. В Windows x64 и macOS 13+ Python входит в комплект. В Linux для запуска установщика нужен Python 3.11+.": "Install your preferred assistants separately. Windows x64 and macOS 13+ packages include Python. On Linux, Python 3.11+ is required to start the installer.",
   "Ничего не выгружено. Пропущено: {0}": "No files uploaded. Skipped: {0}",
   "Создано папок: {0}": "Folders created: {0}",
   "На диске обработки осталось {0}. Достигнут резерв свободного места.": "Only {0} remains on the processing disk. The free-space reserve has been reached.",

@@ -28,7 +28,7 @@ function Assert-BridgeStopped([string]$Dir) {
     # Both the venv launcher and base Python include this script path. Never terminate either.
     # Самообновлённый мост работает из releases\release-* этой же папки (updater.py) — он тоже «запущен».
     $root = [regex]::Escape([IO.Path]::GetFullPath($Dir).TrimEnd('\'))
-    $script = $root + '\\(?:releases\\[^\\"]+\\)?studio_agent\.pyw'
+    $script = $root + '\\(?:desktop\\|releases\\[^\\"]+\\)?studio_agent\.pyw'
     $found = @(Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe' OR Name = 'python.exe'" |
         Where-Object { $_.CommandLine -and $_.CommandLine -match $script })
     if ($found.Count) {

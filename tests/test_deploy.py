@@ -1201,9 +1201,17 @@ def test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sourc
     (repo / "deploy").mkdir(parents=True)
     shutil.copyfile(ROOT / ".gitattributes", repo / ".gitattributes")
     (repo / "deploy" / "deploy.sh").write_text(DEPLOY_SH, encoding="utf-8", newline="\n")
-    for name in ("build-agent-installer.ps1", "agent-installer.cs", "build-agent-launcher.ps1", "agent-launcher.cs",
-                 "build-agent-linux.py", "render-profile.py", "build-agent-bundle.py"):
+    for name in ("agent-setup.iss", "agent_runtime.py", "build-agent-linux.py", "render-profile.py", "build-agent-bundle.py"):
         shutil.copyfile(DEPLOY / name, repo / "deploy" / name)
+    # Компиляторы и загрузка runtime подменены. Тест проверяет доставку именно из выбранной ревизии.
+    (repo / 'deploy/build-agent-windows.py').write_text(
+        'import pathlib,sys,zipfile\n'
+        'def arg(name): return pathlib.Path(sys.argv[sys.argv.index(name)+1])\n'
+        'assert arg("--launcher").read_bytes() == b"MZ Rust"\n'
+        'with zipfile.ZipFile(arg("--archive"),"a") as z: z.write(arg("--launcher"),"studio-agent/Studio Agent.exe")\n'
+        'arg("--output").write_bytes(b"MZ setup")\n')
+    (repo / 'deploy/build-agent-linux.py').write_text(
+        'import pathlib,sys; pathlib.Path(sys.argv[sys.argv.index("--output")+1]).write_bytes(b"#!/bin/sh")\n')
     # Здесь проверяется доставка одного HEAD; тяжёлая сборка PKG имеет собственную приёмку на Mac.
     (repo / 'deploy/build-agent-macos.py').write_text(
         'import pathlib,sys; pathlib.Path(sys.argv[sys.argv.index("--output")+1]).write_bytes(b"xar!fixture"); '
@@ -1255,7 +1263,15 @@ def test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sourc
     assert r.returncode == 1 and "нет agent/install.cmd в HEAD" in r.stderr, r
     assert not (tmp_path / "ssh-calls").exists()
     agent = repo / "agent"
-    shutil.copytree(ROOT / "agent", agent, ignore=shutil.ignore_patterns(".venv", "__pycache__", ".pytest_cache"))
+    shutil.copytree(ROOT / "agent", agent, ignore=shutil.ignore_patterns(".venv", "__pycache__", ".pytest_cache",
+                                                                      "target", "_native"))
+    (agent / "rust/build.py").write_text(
+        'import pathlib,sys,zipfile\n'
+        'def arg(name): return pathlib.Path(sys.argv[sys.argv.index(name)+1])\n'
+        'out = arg("--target-dir") / "release"; out.mkdir(parents=True)\n'
+        '(out / "studio-agent.exe").write_bytes(b"MZ Rust")\n'
+        'with zipfile.ZipFile(arg("--archive"),"a") as z:\n'
+        '    z.writestr("studio-agent/studio_agent/_native/win32_x86_64/studio_core.pyd", b"MZ kernel")\n')
     subprocess.run([*git, "add", "."], check=True, timeout=20)
     subprocess.run([*git, "commit", "-q", "-m", "bridge"], check=True, timeout=20)
     (agent / "studio_agent" / "limits.py").write_text("# dirty\n")
@@ -1285,7 +1301,9 @@ def test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sourc
         names = {n for n in archive.namelist() if not n.endswith("/")}
         assert "studio-agent/install.cmd" in names and "studio-agent/studio_agent/app.py" in names
         assert archive.read('studio-agent/macos/studio-agent').startswith(b'\xca\xfe\xba\xbe')
-        assert archive.read('studio-agent/Studio Agent.exe').startswith(b'MZ')    # запускатель Windows, csc
+        assert archive.read('studio-agent/Studio Agent.exe') == b'MZ Rust'
+        assert archive.read('studio-agent/studio_agent/_native/win32_x86_64/studio_core.pyd') == b'MZ kernel'
+        assert not any(n.startswith("studio-agent/rust/") or n.endswith("/reference.py") for n in names)
         descriptor = 'studio-agent/macos/signed-package.json'
         if signed_pkg:
             import json

@@ -14,6 +14,9 @@ FINDINGS*.md export-ignore
 IDEAS*.md export-ignore
 pytest.ini export-ignore
 requirements-dev.txt export-ignore
+rust export-ignore
+rust/** export-ignore
+studio_agent/reference.py export-ignore
 .gitignore export-ignore
 .gitattributes export-ignore
 # последним: выигрывает последнее совпадение

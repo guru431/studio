@@ -99,7 +99,13 @@ Git Bash сохраняет `STUDIO_REMOTE_ROOT`, `STUDIO_MEDIA_DIR` и `STUDIO_
 ## Рабочая станция выкладки
 
 `deploy/deploy.sh` запускается из Git Bash на Windows с `.venv` проекта или `STUDIO_PYTHON`.
-При сборке нового комплекта нужны `powershell.exe`, штатный `csc.exe` .NET Framework и Mac по SSH.
+Для нового комплекта нужны Rust stable для Windows x64 с компоновщиком, Zig, cargo-zigbuild,
+Inno Setup 6.7.4 или новее (`ISCC.exe` в PATH или переменная `STUDIO_ISCC`) и Mac по SSH.
+На машине сборки дополнительно выполните
+`rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin`.
+Сочетание Rust GNU и встроенного MinGW без ассемблера требует LLVM dlltool через
+`CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C dlltool=llvm-dlltool.exe"`.
+Сборка проверялась с Zig 0.14.1 и cargo-zigbuild 0.25.0. Для загрузки сред и пакетов нужен Интернет.
 `deploy/build-agent-bundle.py` хранит последний обычный комплект ZIP, EXE, PKG и SH в
 `.cache/studio-agent-bundle/`. Если дерево `agent/` и файлы сборки совпадают с коммитом выкладки,
 скрипт проверяет хэши всех четырёх файлов и копирует их из кэша. Адрес и профиль сервера на ключ

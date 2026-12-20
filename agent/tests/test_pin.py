@@ -11,28 +11,28 @@ def fast_scrypt(monkeypatch, request):
     """Счёт и сохранение PIN проверяем без стоимости рабочего scrypt."""
     if request.node.get_closest_marker("integration"):
         return
-    derive = pin.hashlib.scrypt
-    monkeypatch.setattr(pin.hashlib, "scrypt", lambda value, **params: derive(value, **{**params, "n": 16}))
+    monkeypatch.setattr(pin, "_scrypt", lambda value, salt: hashlib.scrypt(
+        value.encode(), salt=salt, n=16, r=8, p=1, dklen=32))
 
 
 @pytest.mark.integration
 def test_real_scrypt_parameters_and_persisted_pin(home, monkeypatch):
-    derive = pin.hashlib.scrypt
+    derive = pin._scrypt
     calls = []
 
-    def hash_pin(value, **params):
-        calls.append(params)
-        return derive(value, **params)
+    def hash_pin(value, salt):
+        calls.append(salt)
+        digest = derive(value, salt)
+        assert digest == hashlib.scrypt(value.encode(), salt=salt, n=2**14, r=8, p=1, dklen=32)
+        return digest
 
-    monkeypatch.setattr(pin.hashlib, "scrypt", hash_pin)
+    monkeypatch.setattr(pin, "_scrypt", hash_pin)
     pin.PinStore(home).set_pin("2468")
     assert pin.PinStore(home).check("1111") == ("pin", 4)
     assert pin.PinStore(home).check("2468") == ("ok", 0)
     assert pin.PinStore(home).fails == 0
     assert len(calls) == 3
-    assert all({key: value for key, value in params.items() if key != "salt"} ==
-               {"n": 2**14, "r": 8, "p": 1, "dklen": 32} for params in calls)
-    assert len(calls[0]["salt"]) == 16 and all(params["salt"] == calls[0]["salt"] for params in calls)
+    assert len(calls[0]) == 16 and len(set(calls)) == 1
 
 
 def test_five_wrong_pins_lock_and_survive_a_restart(home):
@@ -46,7 +46,7 @@ def test_five_wrong_pins_lock_and_survive_a_restart(home):
 
 def test_the_attempt_is_counted_before_scrypt(home, monkeypatch):
     p = pin.PinStore(home); p.set_pin("2468")
-    monkeypatch.setattr(pin.hashlib, "scrypt", lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
+    monkeypatch.setattr(pin, "_scrypt", lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
     with pytest.raises(RuntimeError):
         p.check("1111")
     assert pin.PinStore(home).fails == 1
@@ -107,7 +107,7 @@ def test_new_pin_and_no_pin_reset_the_count(home):
 
 def test_parallel_attempts_cannot_skip_the_count(home, monkeypatch):
     pin.PinStore(home).set_pin("2468")
-    monkeypatch.setattr(pin.hashlib, "scrypt", lambda pw, **k: hashlib.sha256(pw + k["salt"]).digest())
+    monkeypatch.setattr(pin, "_scrypt", lambda pw, salt: hashlib.sha256(pw.encode() + salt).digest())
     results = []
     threads = [threading.Thread(target=lambda: results.append(pin.PinStore(home).check("1111"))) for _ in range(10)]
     for t in threads:

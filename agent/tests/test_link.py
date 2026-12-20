@@ -141,7 +141,7 @@ async def test_turns_finished_without_link_are_sent_after_welcome_once(fake_stud
     lk, states, task = start(fake_studio, agent)                       # прежняя студия: флага нет
     await fake_studio.connected()
     assert (await fake_studio.request("open", pin=None))["ok"] is True
-    assert [f["t"] for _, f in fake_studio.frames] == ["res"] and len(agent._missed) == 2
+    assert [f["t"] for _, f in fake_studio.frames] == ["res"] and agent.replay.completed == 2
     await lk.stop()
     await task
     fake_studio.completions = True
@@ -154,10 +154,10 @@ async def test_turns_finished_without_link_are_sent_after_welcome_once(fake_stud
     assert frame == {"t": "completions", "items": [
         {"project": "0123456789abcdef", "chat": other, "status": "stopped", "project_name": "demo", "ago": 5, **turn},
         {"project": "0123456789abcdef", "chat": CHAT, "status": "done", "project_name": "demo", "ago": 5, **turn}]}
-    assert not agent._missed
+    assert not agent.replay.completed
     agent.emit(_done(CHAT))                                             # канал есть — обычное событие
     await until(lambda: fake_studio.events)
-    assert not agent._missed
+    assert not agent.replay.completed
     await lk.stop()
     await task
 
@@ -187,7 +187,7 @@ async def test_asks_opened_without_link_are_sent_after_welcome_only_to_a_studio_
     await until(lambda: fake_studio.frames)
     assert fake_studio.frames[0][1] == {"t": "completions", "items": [
         {"project": "0123456789abcdef", "chat": third, "status": "done", "project_name": "demo", "ago": 4}]}
-    assert not agent._asks
+    assert not agent.replay.pending
     await lk.stop()
     await task
     agent.emit(_ask(CHAT, "r2", "question"))
@@ -198,7 +198,7 @@ async def test_asks_opened_without_link_are_sent_after_welcome_only_to_a_studio_
     await until(lambda: any(n == 1 for n, _ in fake_studio.frames))
     assert next(f for n, f in fake_studio.frames if n == 1) == {"t": "completions", "items": [
         {"project": "0123456789abcdef", "chat": CHAT, "status": "question", "project_name": "demo", "ago": 2}]}
-    assert not agent._asks
+    assert not agent.replay.pending
     await lk.stop()
     await task
 
@@ -252,7 +252,7 @@ async def test_completions_survive_two_failed_writes(fake_studio, agent):
         delivered = [frame for _, frame in fake_studio.frames if frame["t"] == "completions"]
         assert len(attempts) == 3 and delivered == attempts[-1:]
         assert delivered[0]["items"][0]["chat"] == CHAT
-        assert not agent._missed
+        assert not agent.replay.completed
     finally:
         await lk.stop()
         await task

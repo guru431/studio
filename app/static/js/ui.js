@@ -163,7 +163,7 @@ export function agentDownload() {
         tr("Скачать для macOS (.pkg)")),
       el('a', { id: 'agent-download-linux', class: 'btn', href: agentInstallers.linux.href, download: agentInstallers.linux.file },
         tr("Скачать для Linux (.sh)")), getCommand, commandBox),
-    el('p', { class: 'muted small agent-download-needs' }, tr("Нужны Claude Code, Codex, OpenCode, DeepSeek Harness, Antigravity или Pi. Для Windows и Linux нужен Python 3.11+, для Linux также venv. Установщик macOS 13+ включает Python.")),
+    el('p', { class: 'muted small agent-download-needs' }, tr("Установите нужных помощников отдельно. В Windows x64 и macOS 13+ Python входит в комплект. В Linux для запуска установщика нужен Python 3.11+.")),
     el('p', { class: 'agent-download-steps' }, tr("В Windows и macOS откройте установщик и вставьте этот адрес в поле «Адрес студии». В Linux получите команду и выполните её в терминале в течение 10 минут.")),
     el('div', { class: 'agent-install-origin-row' }, origin, copyOrigin));
 }

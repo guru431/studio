@@ -66,6 +66,8 @@ def build_app(source, scripts, work, lock, template, version, identity, profile,
     resources.mkdir()
     code = resources / 'agent/studio_agent'
     shutil.copytree(source / 'studio_agent', code, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    for extension in (code / '_native').glob('darwin_*/studio_core.so'):
+        sign(extension, identity)
     info = plistlib.loads((template / 'Contents/Info.plist').read_bytes())
     info.update(CFBundleVersion=version, CFBundleShortVersionString=version,
                 StudioSigningTeam=team, StudioPersistentCapture=bool(grants))

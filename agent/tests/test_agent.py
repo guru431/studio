@@ -651,8 +651,9 @@ async def test_open_asks_are_resent_on_every_new_link_only_to_a_studio_that_take
     assert a.completions(asks=True, open_asks=True) == {"t": "completions", "items": [{**card, "known": True}]}
     assert a.completions(asks=True, open_asks=True)["items"] == [{**card, "known": True}]   # и при каждом канале
     a.missed({"t": "completions", "items": [{**card, "known": True}]})                    # кадр не ушёл
-    assert not a._asks
-    a._asks = {CHAT: {**card, "at": a._now()}}                                          # возникла без канала
+    assert not a.replay.pending
+    a.missed({"t": "ev", "project": pid, "chat": CHAT, "project_name": "demo",
+              "e": {"k": "ask", "kind": "permission", "request_id": rid}})
     assert a.completions(asks=True, open_asks=True)["items"] == [card]
     assert (await a.handle(req("answer", project=pid, chat=CHAT, request_id=rid, decision="allow")))[0]["ok"]
     await settle(a)

@@ -9,9 +9,21 @@ studio). Команды ниже — из `agent/`, с отдельной сре
 
     py -3.14 -m venv .venv
     .venv/Scripts/python -m pip install -r requirements-dev.txt
+    .venv/Scripts/python rust/build.py
     .venv/Scripts/python -m pytest -q                       # быстрый набор, ≤ 60 с
     .venv/Scripts/python -m pytest -q -m integration        # настоящий git, реестр, PowerShell, установка
     .venv/Scripts/python -m pytest -q -m manual             # все живые пробы, тратят квоты
+
+Ядро требует Rust stable и компоновщик под текущую систему. На Linux и macOS замените `.venv/Scripts/python`
+на `.venv/bin/python`. После изменения Rust собирайте ядро заново. Локальная библиотека находится в
+`studio_agent/_native` вне Git. Без этого каталога git-копия использует эталон Python, а проверки
+`tests/test_native.py` пропускаются. В комплекте для установки эталона нет. Проверяйте версию и загрузку
+модуля на машине командой `.venv/Scripts/python -c "from studio_agent.native import core; print(core.VERSION)"`.
+
+Для проверки установщика Windows задайте `STUDIO_TEST_WINDOWS_PAYLOAD` путём к подготовленной папке
+`desktop` и выполните `.venv/Scripts/python -m pytest -q -m integration tests/test_windows_setup.py`.
+Тест собирает отдельный EXE с временными каталогом, ключом Run и мьютексом. Он устанавливает и обновляет
+мост, проверяет отказ при занятом мьютексе и удаление с сохранением данных.
 
 Быстрый набор ранее занимал 14–18 с. Команда с `-m manual` запускает в том числе Claude Code. До сообщения владельца о восстановлении подписки не запускайте её целиком. Для разрешённой проверки другого CLI укажите его файл.
 

@@ -154,12 +154,13 @@ def test_install_points_the_start_menu_shortcut_back_to_the_installed_copy(tmp_p
     assert shortcut.read() == shortcut.target(target)
 
 
-def test_install_refuses_a_bridge_running_from_a_self_update_release(tmp_path):
-    """После самообновления мост работает из `Programs\\studio-agent\\releases\\release-*` (updater.py)."""
+@pytest.mark.parametrize("subdir", ["releases/release-abc123", "desktop"])
+def test_install_refuses_a_bridge_running_from_an_installed_release(tmp_path, subdir):
+    """Мастер и автоматическое обновление используют разные подпапки установки."""
     src = archive(tmp_path / "Downloads" / "studio-agent")
     local = tmp_path / "Local"
     target = local / "Programs" / "studio-agent"
-    release = target / "releases" / "release-abc123"
+    release = target / subdir
     release.mkdir(parents=True)
     (release / "studio_agent.pyw").write_text("", encoding="utf-8")
     other = local / "Programs" / "studio-agent-old"                    # чужая папка с похожим именем — не мост

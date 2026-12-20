@@ -5,18 +5,18 @@
 их ответы уходят в очередь прежнего канала и пропадают."""
 
 import asyncio
-import itertools
 import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
 from urllib.parse import urlsplit
 
-from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus, InvalidURI
 
 from . import VERSION, events, limits
 from .agent import Agent
+from .native import core
+from .transport import connect as ws_connect
 
 log = logging.getLogger(__name__)
 
@@ -64,17 +64,21 @@ def _parse(raw) -> dict | None:
     return frame
 
 
-class Outbox(asyncio.PriorityQueue):
-    """Prioritize RPC replies. Preserve event order within each turn, including terminal frames."""
+class Outbox(asyncio.Queue):
+    """Пробуждение писателя в asyncio. Порядок кадров и предел очереди определяет ядро."""
     LIMIT = 512
 
     def __init__(self, socket):
         super().__init__()
         self.socket = socket
-        self.sequence = itertools.count()
-        self.pending = {}
-        self.closing = False
         self.close_task = None
+
+    def _init(self, maxsize):
+        self._queue = core.Outbox()
+
+    @property
+    def pending(self):
+        return self._queue.pending
 
     async def _close_full(self):
         try:
@@ -83,32 +87,21 @@ class Outbox(asyncio.PriorityQueue):
             log.warning("канал: закрытие очереди: %s", type(exc).__name__)
 
     def put_nowait(self, frame):
-        if frame is None:
-            return super().put_nowait((2, next(self.sequence), frame))
-        stream = frame.get("t") == "ev"
-        turn = frame.get("turn") if stream else None
-        if self.closing or self.qsize() >= self.LIMIT:
-            # Reconnect so watch replays a complete snapshot instead of silently losing deltas.
-            if not self.closing:
-                self.closing = True
-                self.close_task = asyncio.create_task(self._close_full())
-            if frame.get("e", {}).get("k") not in ("done", "ask", "asked") or self.qsize() >= self.LIMIT + 32:
-                return False
-        priority = 0
-        if stream and (turn in self.pending or frame["e"]["k"] not in ("ask", "asked", "done")):
-            priority = 1
-            self.pending[turn] = self.pending.get(turn, 0) + 1
-        super().put_nowait((priority, next(self.sequence), frame))
-        return True
+        try:
+            super().put_nowait(frame)
+            return True
+        except asyncio.QueueFull:
+            return False
 
-    def get_nowait(self):
-        priority, _, frame = super().get_nowait()
-        if priority == 1:
-            turn = frame.get("turn")
-            self.pending[turn] -= 1
-            if not self.pending[turn]:
-                del self.pending[turn]
-        return frame
+    def _put(self, frame):
+        accepted = self._queue.push(frame, self.LIMIT)
+        if self._queue.closing and self.close_task is None:
+            self.close_task = asyncio.create_task(self._close_full())
+        if not accepted:
+            raise asyncio.QueueFull
+
+    def _get(self):
+        return self._queue.pop()
 
 
 class Link:
@@ -118,6 +111,7 @@ class Link:
                  on_welcome: Callable[[dict], None] | None = None,
                  on_disabled: Callable[[], Awaitable[None]] | None = None, connect=ws_connect, sleep=asyncio.sleep):
         self.uri = ws_url(url)
+        self.protocol = core.Connection()
         self.key = key
         self.agent = agent
         self.on_state = on_state
@@ -166,7 +160,6 @@ class Link:
             self._finished.set()
 
     async def _loop(self) -> str:
-        fails = 0  # неудач подряд; после welcome — сначала
         while True:
             self.on_state("connecting")
             try:
@@ -174,26 +167,15 @@ class Link:
             except Exception as e:  # сбой вне сети (нечитаемый pin.bin, …) — пауза и снова, не конец канала
                 log.warning("канал: сбой: %s", type(e).__name__)
                 code, welcomed = None, False
-            if code == CLOSE_REVOKED:
-                return "revoked"
-            if code == CLOSE_REPLACED:
-                return "replaced"
-            if welcomed:
-                fails = 0
-            if code == CLOSE_DISABLED:
-                if self.on_disabled is not None:
-                    try:
-                        await self.on_disabled()
-                    except Exception as e:
-                        log.warning("канал: учётка отключена: %s", type(e).__name__)
-                self.on_state("disabled")
-            else:
-                self.on_state("offline")
-            if code == CLOSE_PROTOCOL:
-                pause = limits.PROTOCOL_PAUSE_SEC
-            else:
-                pause = limits.BACKOFF[min(fails, len(limits.BACKOFF) - 1)]
-                fails += 1
+            state, pause = self.protocol.closed(code, welcomed)
+            if pause is None:
+                return state
+            if state == "disabled" and self.on_disabled is not None:
+                try:
+                    await self.on_disabled()
+                except Exception as e:
+                    log.warning("канал: учётка отключена: %s", type(e).__name__)
+            self.on_state(state)
             log.info("канал: пауза %d с", pause)
             await self._sleep(pause)
 
@@ -224,12 +206,7 @@ class Link:
                     self.on_welcome(frame)
                 except Exception as e:
                     log.warning("канал: welcome: %s", type(e).__name__)
-            self.agent.new_link(reconnect=True)
-            # Ходы, кончившиеся без канала, и карточки, открытые без него (а студии с `open_asks` — все открытые),
-            # — первым кадром, если студия их принимает (протокол §18).
-            if frame.get("completions") is True and (missed := self.agent.completions(
-                    asks=frame.get("pending_asks") is True, open_asks=frame.get("open_asks") is True,
-                    turns=frame.get("completion_turn") is True)) is not None:
+            if (missed := self.protocol.welcome(self.agent, frame)) is not None:
                 queue.put_nowait(missed)
             self._queue = queue
             self.agent.send = self.send
@@ -278,24 +255,10 @@ class Link:
                 await ws.close()
 
     def _on_frame(self, frame: dict, queue: asyncio.Queue) -> None:
-        t = frame.get("t")
-        if t == "req":
+        if self.protocol.receive(self.agent, frame):
             task = asyncio.create_task(self._answer(frame, queue))
             self._requests.add(task)
             task.add_done_callback(self._requests.discard)
-        elif t == "studio_info" and self.agent.studio is not None:
-            self.agent.studio.checked(frame)
-        elif t == "studio_api":
-            self.agent.studio_api.receive(frame)
-        elif t in ("close", "desktop_close"):
-            session = frame.get("session")
-            if isinstance(session, str):
-                if t == "close":
-                    self.agent.close_session(session)
-                else:
-                    self.agent.desktop.revoke(session)
-        else:
-            log.info("канал: кадр пропущен")
 
     async def _answer(self, frame: dict, queue: asyncio.Queue) -> None:
         """Ответ просьбы и кадры после него — подряд в очередь канала, по которому она пришла."""

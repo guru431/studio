@@ -248,6 +248,14 @@ def build(archive, output, lock_path, work, launcher_output=None, signing_identi
     scripts = work / "scripts"
     scripts.mkdir()
     source = unpack_source(archive, scripts / "source")
+    modules = source / "studio_agent/_native"
+    if modules.is_dir():
+        for arch in ("darwin_aarch64", "darwin_x86_64"):
+            if not (modules / arch / "studio_core.so").is_file():
+                raise ValueError("Не найдено ядро для " + arch)
+        for folder in ("linux_aarch64", "linux_x86_64", "win32_x86_64"):
+            if (modules / folder).is_dir():
+                shutil.rmtree(modules / folder)
     if (capture_profile or installer_identity) and not signing_identity:
         raise ValueError("Для подписанного выпуска нужен Developer ID Application")
     if signing_identity:
@@ -361,8 +369,8 @@ exec "$app/Contents/Resources/runtime/$arch/bin/python3" -I -B \\
     resources = work / "resources"
     resources.mkdir()
     for name, body in {
-        "welcome": "<h1>Studio Agent</h1><p>Мост Claude Code, Codex, OpenCode и DeepSeek Harness для Studio.</p>"
-                   "<p>Установщик содержит Python и все зависимости для Intel и Apple Silicon. Интернет для установки не нужен.</p>"
+        "welcome": "<h1>Studio Agent</h1><p>Подключите этот Mac и его локальных помощников к Studio.</p>"
+                   "<p>Ядро Rust и среда помощников для Intel и Apple Silicon уже в комплекте. Интернет для установки не нужен.</p>"
                    "<p>Перед повторной установкой дождитесь завершения заданий и выйдите из моста через меню.</p>",
         "conclusion": "<h1>Мост установлен</h1><p>В окне Studio Agent войдите в свою учётную запись Studio.</p>"
                       "<p>Откройте Studio Agent в «Программах». Если общая папка недоступна для записи,"

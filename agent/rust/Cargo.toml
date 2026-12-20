@@ -1,0 +1,23 @@
+[package]
+name = "studio-agent"
+version = "0.68.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "studio_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "0.27.2", features = ["abi3-py311", "generate-import-lib"] }
+scrypt = { version = "0.11", default-features = false }
+tungstenite = "0.28"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.dev.package.scrypt]
+opt-level = 3

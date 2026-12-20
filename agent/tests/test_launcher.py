@@ -62,7 +62,7 @@ def ready(monkeypatch):
 def test_one_name_and_app_id_for_launcher_shortcut_and_process():
     assert shortcut.LAUNCHER == update_helper.LAUNCHER == 'Studio Agent.exe'
     assert shortcut.APP_ID == app.APP_ID
-    assert f'"studio-agent/{update_helper.LAUNCHER}"' in (DEPLOY / 'build-agent-bundle.py').read_text(encoding='utf-8')
+    assert f'EXE = "{update_helper.LAUNCHER}"' in (DEPLOY / 'build-agent-windows.py').read_text(encoding='utf-8')
 
 
 def test_probe_runs_the_launcher_and_accepts_only_exit_code_zero(tmp_path):
@@ -124,10 +124,10 @@ def _raise():
 
 
 def test_launcher_passes_its_pid_and_does_not_bind_the_bridge_to_its_life():
-    """Контракт `agent-launcher.cs` ↔ `autostart.follow_launcher`: pid — переменной `LAUNCHER_ENV`, без Job Object с
+    """Контракт `main.rs` ↔ `autostart.follow_launcher`: pid — переменной `LAUNCHER_ENV`, без Job Object с
     `KILL_ON_JOB_CLOSE` (иначе антивирус, завершивший exe, убил бы мост до `repair`)."""
-    source = (DEPLOY / 'agent-launcher.cs').read_text(encoding='utf-8')
-    assert f'EnvironmentVariables["{autostart.LAUNCHER_ENV}"]' in source
+    source = (REPO / 'rust/src/main.rs').read_text(encoding='utf-8')
+    assert f'.env("{autostart.LAUNCHER_ENV}"' in source
     assert 'JobObject' not in source and '0x2000' not in source
 
 
@@ -228,9 +228,13 @@ def _powershell(script, *args):
                            str(script), *args], capture_output=True, timeout=60)
 
 
-@pytest.fixture(scope='module')
-def built(tmp_path_factory):
-    """`Studio Agent.exe` из пакета с версией и значком этой копии — сборщиком выкладки (csc .NET Framework)."""
+@pytest.fixture(scope='module', params=['legacy', 'rust'])
+def built(tmp_path_factory, request):
+    """Проверяем одинаковый контракт обеих версий запускателя."""
+    if request.param == 'rust':
+        if not (source := os.environ.get('STUDIO_TEST_WINDOWS_PAYLOAD')):
+            pytest.skip('Нужна собранная папка desktop')
+        return Path(source) / update_helper.LAUNCHER
     folder = tmp_path_factory.mktemp('launcher')
     package = folder / 'studio-agent.zip'
     with zipfile.ZipFile(package, 'w') as z:

@@ -15,6 +15,7 @@
 
 | Область | Модули |
 |---|---|
+| Ядро Rust | `native` (загрузка под свою ОС, архитектуру и версию), `transport` (TCP/TLS и asyncio), `reference` (сравнение при разработке, исключён из поставки) |
 | Канал и просьбы | `link` (WebSocket, знакомство, переподключение), `agent` (диспетчер и открытость сессий), `request_fields` (форматы), `request_files`, `request_projects`, `request_chats` (обработчики просьб), `events` (урезка событий), `errors` (`Refused`), `limits` (все числа протокола и моста) |
 | Безопасность на машине | `dpapi`, `pin` (`PinStore`, `OpenSessions`), `store` (`config.json`, `key.bin`, `choices.json`), `journal` (`agent.log`), `single` (мьютекс), `enroll`, `setup`, `autostart` |
 | Studio CLI | `studio_install` (отдельный Python и CLI по выбору владельца), `studio_cli` (профиль и локальный вход Messages через канал моста) |
@@ -30,6 +31,22 @@
 | Linux | `desktop_linux`, `desktop_portal`, `linux_autostart`, `linux_dispatch`, `linux_info`, `linux_menu`, `linux_register`, `linux_service`, `linux_terminal`, `linux_secrets` (Secret Service, резервный ключ Fernet с правами 0600) |
 | macOS | `macos_autostart`, `macos_info`, `macos_keychain`, `macos_launcher`, `macos_notifications`, `macos_signed` |
 | Интеграции и платформенные утилиты | `__init__`, `atomic`, `cli_paths`, `dpapi_windows`, `history_images`, `host`, `mcp`, `mirror`, `single_windows`, `software`, `source_size`, `task_metrics` |
+
+## Ядро Rust с 0.68.0
+
+Код в [agent/rust](../../agent/rust/) работает в одном процессе с адаптерами CPython через PyO3 и стабильный ABI 3.11.
+В [socket.rs](../../agent/rust/src/socket.rs) библиотека tungstenite выполняет рукопожатие, разбирает фрагменты,
+маскирует исходящие сообщения и отвечает на ping. Ввод и вывод делает `transport` с проверкой сертификата Python.
+Если ОС назначила прокси, соединение ведёт библиотека websockets. Перенаправления с ключом не выполняются.
+В обоих случаях [channel.rs](../../agent/rust/src/channel.rs) отвечает за обработку welcome и управляющих кадров,
+приоритет очереди и паузы после обрыва. [replay.rs](../../agent/rust/src/replay.rs) сохраняет завершения ходов
+и карточки до досылки, включая повторный обрыв. [access.rs](../../agent/rust/src/access.rs) проверяет допуск каждой просьбы,
+права участника и блокировки обновления, хранит сроки PIN-сессий и вычисляет scrypt. Счётчик пишется перед вызовом ядра.
+
+Форматы v1, PIN и локальных данных сохранились. SDK, обработчики операций, системное хранилище, окно и трей
+остаются в Python. В комплекте нет запасной реализации протокола. Если ядро отсутствует или версия отличается,
+проверка установки и подготовки обновления завершается ошибкой до переключения. Для запуска из Git и сравнения
+с исходной реализацией см. [проверки](agent-testing.md).
 
 ## Ограничения протокола
 
@@ -156,10 +173,9 @@ PIN — автозапуск и ярлык остаются. Проверки �
 `iconphoto`). Имя процесса в диспетчере задач и автозагрузке и заголовок уведомлений («Python») остаются — их сменил
 бы только свой исполняемый файл (с 0.47.0 — ниже).
 
-С 0.47.0 пакет студии везёт запускатель Windows `Studio Agent.exe` в корне копии (`update_helper.LAUNCHER`): C#
-`deploy/agent-launcher.cs`, сборка штатным csc .NET Framework — `deploy/build-agent-launcher.ps1` (значок
-`studio_agent/studio-agent.ico` и версия `__init__.py::VERSION` берутся из того же ZIP), `deploy/build-agent-bundle.py`
-добавляет его в ZIP до сборки `studio-agent-setup.exe` (тот тоже получил значок студии, `/win32icon`). В git-копии
+С 0.47.0 пакет студии везёт запускатель Windows `Studio Agent.exe` в корне копии (`update_helper.LAUNCHER`).
+С 0.68.0 его собирают из [main.rs](../../agent/rust/src/main.rs). Сборщик добавляет значок
+`studio_agent/studio-agent.ico` и версию из того же выпуска. В git-копии
 запускателя нет — она работает через `pythonw.exe`, как прежде. Python запускатель не встраивает: `.venv\Scripts\pythonw.exe`
 копии — его дочерний процесс (рабочая папка — копия, окружение наследуется), так что интерпретатор, `sys.executable`
 и выбор версии Python средой остаются прежними; встраивание через P/Invoke зависело бы от имени `python3XY.dll` и

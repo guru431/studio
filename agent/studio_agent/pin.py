@@ -1,6 +1,5 @@
 """PIN моста (scrypt, счёт неверных на диске) и открытые сессии студии (только в памяти)."""
 
-import hashlib
 import hmac
 import json
 import os
@@ -10,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import dpapi, host
+from .native import core
 from .limits import OPEN_IDLE_SEC, PIN_TRIES
 from .store import write_atomic
 
@@ -21,7 +21,7 @@ _LOCK = threading.Lock()
 
 
 def _scrypt(value: str, salt: bytes) -> bytes:
-    return hashlib.scrypt(value.encode("utf-8"), salt=salt, n=2**14, r=8, p=1, dklen=32)
+    return core.derive_pin(value, salt)
 
 
 class PinStore:
@@ -95,28 +95,21 @@ class OpenSessions:
 
     def __init__(self, now: Callable[[], float] = host.awake_clock()):
         self._now = now
-        self._seen: dict[str, float] = {}
+        self.sessions = core.Sessions()
 
     def open(self, session: str) -> None:
-        self._seen[session] = self._now()
+        self.sessions.open(session, self._now())
 
     def alive(self, session: str, idle_sec: int = OPEN_IDLE_SEC) -> bool:
         """Открыта и не простаивала дольше idle_sec — True без продления; иначе убрать и False."""
-        seen = self._seen.get(session)
-        if seen is None or self._now() - seen > idle_sec:
-            self._seen.pop(session, None)
-            return False
-        return True
+        return self.sessions.check(session, self._now(), idle_sec, False)
 
     def touch(self, session: str, idle_sec: int = OPEN_IDLE_SEC) -> bool:
         """Открыта и не простаивала дольше idle_sec — продлить; иначе убрать и False."""
-        if not self.alive(session, idle_sec):
-            return False
-        self._seen[session] = self._now()
-        return True
+        return self.sessions.check(session, self._now(), idle_sec, True)
 
     def close(self, session: str) -> None:
-        self._seen.pop(session, None)
+        self.sessions.close(session)
 
     def clear(self) -> None:
-        self._seen.clear()
+        self.sessions.clear()

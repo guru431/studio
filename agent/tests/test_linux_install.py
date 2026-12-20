@@ -28,6 +28,24 @@ def test_installer_bundles_only_the_profiled_runtime(tmp_path):
         assert set(packed.namelist()) == {"__main__.py", "requirements.txt", "constraints.txt",
                                          "studio_agent/__init__.py", "studio_agent/linux_menu.py"}
         assert packed.read("__main__.py") == b"install_linux.py"
+
+
+def test_installer_keeps_both_linux_cores_and_rejects_unknown_extensions(tmp_path):
+    archive, installer = tmp_path / "bridge.zip", tmp_path / "setup.sh"
+    build = runpy.run_path(str(ROOT / "deploy/build-agent-linux.py"))["build"]
+    prefix = "studio_agent/_native/"
+    linux = {prefix + f"linux_{machine}/studio_core.so" for machine in ("x86_64", "aarch64")}
+    with zipfile.ZipFile(archive, "w") as source:
+        for name in ("install_linux.py", "requirements.txt", "constraints.txt", "studio_agent/__init__.py",
+                     *linux, prefix + "darwin_aarch64/studio_core.so", prefix + "win32_x86_64/studio_core.pyd"):
+            source.writestr("studio-agent/" + name, name)
+    build(archive, installer)
+    with zipfile.ZipFile(installer) as packed:
+        assert {name for name in packed.namelist() if name.startswith(prefix)} == linux
+    with zipfile.ZipFile(archive, "a") as source:
+        source.writestr("studio-agent/" + prefix + "linux_aarch64/other.so", b"x")
+    with pytest.raises(SystemExit, match="unsupported"):
+        build(archive, installer)
         assert packed.read("studio_agent/linux_menu.py") == b"studio_agent/linux_menu.py"
 
 

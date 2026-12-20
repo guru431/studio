@@ -434,7 +434,7 @@ def test_code_empty_offers_agent_download(browser, live, tmp_path, width):
     assert v["macos"] == ['/api/agent/download?platform=macos', 'studio-agent-setup.pkg']
     assert v["linux"] == ['/api/agent/download?platform=linux', 'studio-agent-setup.sh']
     assert v["texts"] == ["Установите мост на компьютер, который хотите подключить к Студии.",
-                          "Нужны Claude Code, Codex, OpenCode, DeepSeek Harness, Antigravity или Pi. Для Windows и Linux нужен Python 3.11+, для Linux также venv. Установщик macOS 13+ включает Python.",
+                          "Установите нужных помощников отдельно. В Windows x64 и macOS 13+ Python входит в комплект. В Linux для запуска установщика нужен Python 3.11+.",
                           "В Windows и macOS откройте установщик и вставьте этот адрес в поле «Адрес студии». В Linux получите команду и выполните её в терминале в течение 10 минут."]
     assert v["origin"] == live.url
     assert live.url + "/api/agent/linux-installer" in v["command"]

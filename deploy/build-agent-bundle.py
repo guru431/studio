@@ -13,9 +13,8 @@ from pathlib import Path
 
 
 ARTIFACTS = ("studio-agent.zip", "studio-agent-setup.exe", "studio-agent-setup.pkg", "studio-agent-setup.sh")
-BUILD_FILES = ("build-agent-installer.ps1", "agent-installer.cs", "build-agent-launcher.ps1", "agent-launcher.cs",
+BUILD_FILES = ("build-agent-windows.py", "agent-setup.iss", "agent_runtime.py",
                "build-agent-macos.py", "build-agent-linux.py", "macos-runtime.json")
-WINDOWS_LAUNCHER = "studio-agent/Studio Agent.exe"  # `shortcut.LAUNCHER` в копии моста
 SIGNING = ("STUDIO_MACOS_SIGNING_IDENTITY", "STUDIO_MACOS_CAPTURE_PROFILE", "STUDIO_MACOS_INSTALLER_IDENTITY")
 BUILD_TIMEOUT = 3800
 
@@ -78,8 +77,18 @@ def build(repo, revision, work):
                        stdout=output, check=True, timeout=60)
     for name in BUILD_FILES:
         git_file(repo, revision, f"deploy/{name}", work / name)
-    subprocess.run([sys.executable, work / "build-agent-linux.py", "--archive", archive, "--output", linux],
-                   check=True, timeout=60)
+    cache = repo / ".cache" / "studio-agent-runtime"
+    target = work / "target"
+    print("==> сборка ядра Rust для Windows, Linux и macOS", flush=True)
+    with tempfile.TemporaryFile() as source:
+        subprocess.run(git(repo, "archive", "--format=zip", f"{revision}:agent/rust"), stdout=source,
+                       check=True, timeout=60)
+        with zipfile.ZipFile(source) as files:
+            files.extractall(work / "rust")
+    subprocess.run([sys.executable, work / "rust/build.py", "--archive", archive, "--target-dir", target],
+                   check=True, timeout=BUILD_TIMEOUT)
+    subprocess.run([sys.executable, work / "build-agent-linux.py", "--archive", archive, "--output", linux,
+                    "--cache", cache], check=True, timeout=BUILD_TIMEOUT)
     print("==> сборка автономного установщика macOS", flush=True)
     launcher = work / "studio-agent-macos"
     subprocess.run([sys.executable, work / "build-agent-macos.py", "--archive", archive, "--output", macos,
@@ -92,18 +101,11 @@ def build(repo, revision, work):
         if os.environ.get("STUDIO_MACOS_SIGNING_IDENTITY"):
             bundle.writestr("studio-agent/macos/signed-package.json",
                             json.dumps({"sha256": digest(macos), "size": macos.stat().st_size}))
-    print("==> сборка запускателя и установщика Windows", flush=True)
-    executable = work / "studio-agent-launcher.exe"
-    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                    "-File", work / "build-agent-launcher.ps1", "-Archive", archive, "-Output", executable],
-                   check=True, timeout=180)
-    with zipfile.ZipFile(archive, "a") as bundle:
-        if WINDOWS_LAUNCHER in bundle.namelist():
-            raise ValueError("Bridge source already contains a compiled launcher")
-        bundle.write(executable, WINDOWS_LAUNCHER)
-    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                    "-File", work / "build-agent-installer.ps1", "-Archive", archive, "-Output", windows],
-                   check=True, timeout=180)
+    print("==> сборка автономного установщика Windows", flush=True)
+    subprocess.run([sys.executable, work / "build-agent-windows.py", "--archive", archive, "--output", windows,
+                    "--launcher", target / "release/studio-agent.exe", "--cache", cache], check=True, timeout=BUILD_TIMEOUT)
+    if archive.stat().st_size > 16 * 1024 * 1024:
+        raise ValueError("Архив не помещается в предел обновления моста")
 
 
 def prepare(repo, revision, work):

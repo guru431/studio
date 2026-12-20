@@ -286,12 +286,18 @@ work=$(mktemp -d .tmp/bundle-XXXXXXXX) &&
 Применяется [export-ignore](../../agent/.gitattributes). При выкладке сам сборщик тоже берётся из этого коммита.
 В локальной команде используйте чистую копию скрипта. В каталоге результата четыре файла поставки.
 
-- `studio-agent-setup.sh` создаёт `deploy/build-agent-linux.py` из архива для [Linux](../../agent/README.md#linux).
-  Установщик принимает только модули Python верхнего уровня в `studio_agent/`. Сборка пропускает значок
-  Windows и сообщает об ошибке при появлении неподдерживаемых файлов или вложенных модулей.
+- [Сборщик ядра](../../agent/rust/build.py) берётся из дерева `agent/rust` той же ревизии отдельно.
+  Пять модулей Rust попадают в `studio_agent/_native/` внутри ZIP. Версия Cargo должна совпасть с версией моста.
+  Исходники Rust, тесты и эталонная реализация Python в ZIP не входят. Предел ZIP для прежних мостов равен 16 МиБ.
+- `studio-agent-setup.sh` создаёт `deploy/build-agent-linux.py` для [Linux](../../agent/README.md#linux).
+  В него входят два ядра, автономные среды и колёса для x86_64 и ARM64. Установка выбирает одну архитектуру.
 - `studio-agent-setup.pkg` для Intel и Apple Silicon включает Python/Tk и wheels. [Сборка macOS](agent-macos.md#проверки) использует `deploy/build-agent-macos.py` и `deploy/macos-runtime.json`.
-- `studio-agent.zip` для обновления дополняется запускателями macOS и Windows. `deploy/build-agent-launcher.ps1` компилирует `deploy/agent-launcher.cs` в `Studio Agent.exe` (с 0.47.0). Скомпилированный файл в Git не хранится.
-- `deploy/build-agent-installer.ps1` компилирует `deploy/agent-installer.cs` через штатный csc .NET Framework и встраивает ZIP в `studio-agent-setup.exe`. Установщик распаковывает его во временную папку, вызывает `install.ps1` и убирает только свою папку. Нужны Python 3.11+ и сеть для pip. Установка моста доступна без прав администратора.
+- `studio-agent.zip` для обновления дополняется запускателями macOS и Windows. Установщики и среды в него не входят.
+- [Сборка Windows](../../deploy/build-agent-windows.py) добавляет версию и значок к запускателю Rust,
+  проверяет запуск автономной среды и вызывает [Inno Setup](../../deploy/agent-setup.iss). Каталог установки
+  текущего пользователя отделён от настроек. Установка и удаление захватывают мьютекс моста.
+  Источник и SHA-256 сред Windows и Linux заданы в [agent_runtime.py](../../deploy/agent_runtime.py).
+  Требования к инструментам см. в [правилах публикации](../publication.md#рабочая-станция-выкладки).
 
 Кэш `.cache/studio-agent-bundle` общий для обоих профилей. Для повторного использования должны совпасть дерево
 `agent/`, исходники сборки и SHA-256 всех четырёх файлов. При настройках подписи macOS комплект пересобирается с проверкой сертификата и профиля.

@@ -22,13 +22,13 @@ from .request_fields import (
 )
 from .errors import Refused
 from .software import INSTALLATION, PROGRAMS, Software
+from .native import core
 from .pin import OpenSessions, PinStore
 from .turns import REQUEST_ID, Runner
 
 log = logging.getLogger(__name__)
 
 PIN_FIELD_MAX = 64
-ASK_KINDS = ("permission", "question")  # виды карточек, досылаемых после обрыва (протокол §18)
 
 
 def _unavailable(backend) -> str | None:
@@ -130,6 +130,20 @@ SHARED_READ_OPS = SHARED_OPS - {"turn", "steer", "queue_edit", "queue_pause", "c
                                 "file_operation", "file_upload", "chat_fork", "save"}
 
 
+POLICY = core.Policy(OPS, SHARED_OPS, SHARED_READ_OPS, RESTART_SAFE_OPS, limits.OPEN_IDLE_SEC)
+
+
+def _check(code):
+    if code == "exiting":
+        raise Refused("busy", "Мост завершает работу по выбору на компьютере")
+    if code == "restarting":
+        raise Refused("busy", "Мост обновляется — дождитесь перезапуска")
+    if code == "software":
+        raise Refused("busy", "Обновление программы — дождитесь завершения")
+    if code:
+        raise Refused(code)
+
+
 def read_has_pin(pins: PinStore) -> bool:
     """Задан ли PIN (DPAPI — звать в потоке); `pin.bin` не читается (сброс пароля Windows, порча) — `True`:
     безопасная сторона."""
@@ -198,10 +212,7 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
         self._now = now
         self._steer_receipts: dict[tuple, tuple[float, asyncio.Future]] = {}
         self._unsent: dict[tuple[str, str, int, str], dict] = {}
-        self._missed: dict[str, dict] = {}  # chat → конец хода, не ушедший в канал (протокол §18); только память
-        self._sending: dict[str, dict] = {}  # последний кадр досылки: вернётся в `_missed`, если не уйдёт
-        self._asks: dict[str, dict] = {}  # chat → открытая карточка, возникшая без канала (§18, `welcome.pending_asks`)
-        self._sending_asks: dict[str, dict] = {}  # карточки последнего кадра досылки
+        self.replay = core.Replay(limits.COMPLETIONS_MAX)
 
     def set_max_turns(self, value: int) -> None:
         """Общий предел и пределы помощников меняются вместе, уже идущие задания продолжаются."""
@@ -309,76 +320,12 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
                         k: item[k] for k in ("text", "input_text", "version", "uncertain", "attachments") if k in item}
 
     def missed(self, frame) -> None:
-        """Кадр не ушёл в канал: конец хода запоминается для досылки после `welcome` (`completions`), по одному на
-        чат, не больше `limits.COMPLETIONS_MAX`; так же — открытая карточка (`ask`): последняя на чат, пока её не
-        закрыл `asked` или конец хода. Прочие кадры пропадают, как раньше."""
-        if isinstance(frame, dict) and frame.get("t") == "completions":
-            # Кадр досылки не ушёл: его завершения (с прежним временем) — старше запомненных после него; карточки —
-            # если чат с тех пор не дал новой карточки или конца хода.
-            done = [i for i in frame["items"] if i["status"] not in ASK_KINDS]
-            older = {i["chat"]: self._sending.get(i["chat"], {**i, "at": self._now() - i["ago"]})
-                     for i in done if i["chat"] not in self._missed}
-            self._missed = {**older, **self._missed}
-            # Уже известные студии карточки (`known`) не возвращаются: следующий канал соберёт их у ходов заново.
-            asks = {i["chat"]: self._sending_asks.get(i["chat"], {**i, "at": self._now() - i["ago"]})
-                    for i in frame["items"] if i["status"] in ASK_KINDS and not i.get("known")
-                    and i["chat"] not in self._missed and i["chat"] not in self._asks}
-            self._asks = {**asks, **self._asks}
-        else:
-            e = frame.get("e") if isinstance(frame, dict) and frame.get("t") == "ev" else None
-            if not isinstance(e, dict) or e.get("k") not in ("ask", "asked", "done"):
-                return
-            chat = frame["chat"]
-            if e.get("k") == "asked":
-                if self._asks.get(chat, {}).get("request_id") == e.get("request_id"):
-                    del self._asks[chat]
-                return
-            place = {"project": frame["project"], "chat": chat,
-                     **({"project_name": frame["project_name"]} if "project_name" in frame else {}), "at": self._now()}
-            if e.get("k") == "ask" and e.get("kind") in ASK_KINDS:
-                self._asks.pop(chat, None)
-                self._asks[chat] = {**place, "status": e["kind"], "request_id": e.get("request_id")}
-                while len(self._asks) > limits.COMPLETIONS_MAX:
-                    self._asks.pop(next(iter(self._asks)))
-                return
-            if e.get("k") != "done" or e.get("status") not in ("done", "stopped", "error"):
-                return
-            self._asks.pop(chat, None)
-            self._missed.pop(chat, None)
-            self._missed[chat] = {"project": frame["project"], "chat": chat, "status": e["status"],
-                                  **({"project_name": frame["project_name"]} if "project_name" in frame else {}),
-                                  **({"turn": frame["turn"]} if isinstance(frame.get("turn"), str) else {}),
-                                  "at": place["at"]}
-        while len(self._missed) > limits.COMPLETIONS_MAX:
-            self._missed.pop(next(iter(self._missed)))
+        """Карточки и завершения без канала хранятся до следующего welcome (§18)."""
+        if isinstance(frame, dict):
+            self.replay.missed(frame, self._now())
 
     def completions(self, *, asks: bool = False, open_asks: bool = False, turns: bool = False) -> dict | None:
-        """Кадр досылки завершений (и забыть их) или `None`, если досылать нечего. `asks` — студия принимает и
-        открытые карточки (`welcome.pending_asks`); иначе они отбрасываются: прежняя студия отбила бы весь кадр.
-        `open_asks` (`welcome.open_asks`) — ещё и все прочие открытые карточки ходов с `known: true` (о них студия
-        уже слала push, но после перезапуска службы их не помнит), у всех карточек — `request_id`.
-
-        Студия отбрасывает кадр длиннее `limits.COMPLETIONS_MAX` целиком: карточки (ждут ответа) — первыми, концы
-        ходов — на остаток места, самые старые сверх него забываются."""
-        pending = self._asks if asks or open_asks else {}
-        self._sending_asks, self._asks = pending, {}
-        fresh = {(item["chat"], item.get("request_id")) for item in pending.values()}
-        known = [item for item in self._open_asks() if (item["chat"], item["request_id"]) not in fresh] if open_asks else []
-        if not self._missed and not pending and not known:
-            return None
-        now = self._now()
-        hidden = ("at",) if open_asks else ("at", "request_id")
-        if not turns:
-            hidden += ("turn",)
-        room = max(0, limits.COMPLETIONS_MAX - len(pending))
-        missed = dict(list(self._missed.items())[len(self._missed) - room:]) if len(self._missed) > room else self._missed
-        if len(missed) < len(self._missed):
-            log.info("досылка: забыто старых завершений %d", len(self._missed) - len(missed))
-        items = [{**{k: v for k, v in item.items() if k not in hidden and v is not None}, "ago": max(0, int(now - item["at"]))}
-                 for item in (*missed.values(), *pending.values())]
-        items += [{**item, "known": True, "ago": 0} for item in known][:max(0, limits.COMPLETIONS_MAX - len(items))]
-        self._sending, self._missed = missed, {}
-        return {"t": "completions", "items": items}
+        return self.replay.take(self._now(), asks, open_asks, turns, self._open_asks() if open_asks else [])
 
     def _open_asks(self) -> list[dict]:
         return [item for backend in self.backends.values() if backend is not None
@@ -392,12 +339,9 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
         if not (isinstance(rid, str) and len(rid) <= ID_MAX):
             log.warning("просьба без id")
             return []
-        op = frame.get("op")
-        name = op if isinstance(op, str) and (op == "open" or op in OPS) else "?"
+        name, tracked, blocks_restart, read = POLICY.classify(frame)
         after: list[dict] = []
-        tracked = name in OPS and not name.startswith('software_')
-        blocks_restart = name != "?" and name not in RESTART_SAFE_OPS
-        read_task = asyncio.current_task() if name in RESTART_SAFE_OPS else None
+        read_task = asyncio.current_task() if read else None
         if tracked:
             self._software_requests += 1
         if blocks_restart:
@@ -441,52 +385,16 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
             await asyncio.wait(pending, timeout=2)
 
     async def _dispatch(self, frame: dict, op: str, after: list[dict]) -> dict:
-        if not ID.fullmatch(frame["id"]):
-            raise Refused("invalid")
-        session = frame.get("session")
-        if not (isinstance(session, str) and SESSION.fullmatch(session)):
-            raise Refused("invalid")
+        _check(POLICY.admit(frame, op, self.open.sessions, self._now(), self.local_exit_pending,
+                            self.updater is not None and self.updater.state == "restarting"))
+        session = frame["session"]
         idle_sec = frame.get("idle_sec", limits.OPEN_IDLE_SEC)
-        if type(idle_sec) is not int or not 60 <= idle_sec <= 604800:
-            raise Refused("invalid")
-        # Фоновая просьба студии (опрос, не действие владельца) проверяет срок PIN, но не продлевает его.
         passive = frame.get("passive", False)
-        if type(passive) is not bool:
-            raise Refused("invalid")
         scope = frame.get("shared_projects")
-        if scope is not None:
-            if (not isinstance(scope, list) or not 1 <= len(scope) <= 1000
-                    or any(not isinstance(p, str) or not ID.fullmatch(p) for p in scope)):
-                raise Refused("invalid")
-            # Разрешение выдаёт аутентифицированный сервер на каждую просьбу. PIN компьютера не открываем.
-            if op not in SHARED_OPS or (op not in ("projects", "activity") and
-                    ("project" not in OPS[op] or frame.get("project") not in scope)):
-                raise Refused("closed")
-        readonly = frame.get("shared_readonly", False)
-        if type(readonly) is not bool:
-            raise Refused("invalid")
-        if readonly and (scope is None or op not in SHARED_READ_OPS):
-            raise Refused("closed")
-        if self.local_exit_pending and op not in RESTART_SAFE_OPS and op not in ("mirror_chunk", "mirror_apply", "mirror_abort"):
-            raise Refused("busy", "Мост завершает работу по выбору на компьютере")
-        if (self.updater is not None and self.updater.state == "restarting"
-                and op not in ("agent_update_status", "agent_update_cancel")):
-            raise Refused("busy", "Мост обновляется — дождитесь перезапуска")
         if op == "open":
             return await self._open(session, frame.get("pin"), idle_sec, passive=passive)
-        if scope is None and not self.open.alive(session, idle_sec):
-            raise Refused("closed")
-        if op not in OPS:
-            raise Refused("invalid")
-        if self.software.busy and (op in ('turn', 'chat_fork', 'message_delete', 'agent_update', 'mirror_begin') or
-                self.software.state == 'updating' and op not in (
-                    'computer_info', 'terminal_info', 'self_check', 'agent_log', 'software_versions', 'software_update', 'software_update_cancel',
-                    'agent_update_status', 'agent_update_cancel') and not op.startswith('desktop_')):
-            raise Refused('busy', 'Обновление программы — дождитесь завершения')
-        if self.updater is not None and self.updater.busy and op in (
-                "turn", "save", "file_operation", "file_upload", "worktree_create", "project_create", "chat_fork", "desktop_start",
-                "mcp_save", "usage_reset", "mirror_begin", "studio_install", "message_delete"):
-            raise Refused("busy", "Мост обновляется — дождитесь перезапуска")
+        _check(POLICY.busy(op, self.software.busy, self.software.state == "updating",
+                           self.updater is not None and self.updater.busy))
         if frame.get("window") is not None and not (
                 isinstance(frame["window"], str) and SESSION.fullmatch(frame["window"])):
             raise Refused("invalid")

@@ -17,6 +17,7 @@ DELIBERATE_SKIPS = (
     "symlinks are not available",
     "нет свободной буквы диска",
     "нужен распакованный PKG",
+    "Нужна собранная папка desktop",       # отдельная приёмка автономного установщика Windows
     "could not import 'winreg'",         # модуль только Windows
     "DSH_LIVE_BASE_URL, DSH_LIVE_MODEL и DSH_LIVE_API_KEY не заданы",  # живая проба DSH без провайдера
 )

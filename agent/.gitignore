@@ -1,4 +1,6 @@
 .venv/
+rust/target/
+studio_agent/_native/
 __pycache__/
 .pytest_cache/
 *.local.*
