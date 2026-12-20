@@ -1283,9 +1283,8 @@ function build(view, ctx) {
     const link = links.find((l) => l.connection.id === connId);
     // адрес подключения убран из списка администратора (`dropped`): ход ответит отказом
     const dropped = chat ? !!chat.chat.dropped : !!link?.connection.dropped;
-    const modelLabel = link?.model_labels?.[model] || model || (none ? tr("модель не выбрана") : tr("модель по умолчанию"));
-    chipName.textContent = deleted ? tr("подключение удалено — выберите модель") : modelLabel;
-    status.setModel(modelLabel);
+    chipName.textContent = deleted ? tr("подключение удалено — выберите модель")
+      : link?.model_labels?.[model] || model || (none ? tr("модель не выбрана") : tr("модель по умолчанию"));
     chip.classList.toggle('off', none || deleted || dropped);
     const name = sid ? ['MCP', modelServer?.name].filter(Boolean).join(' · ') : link?.connection.name || '';
     connName.textContent = !dropped ? name : name ? tr("{0}: адрес убран из списка администратора", name)

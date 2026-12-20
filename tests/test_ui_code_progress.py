@@ -201,8 +201,11 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
                 document.elementFromPoint(box.x + box.width/2, box.y + box.height/2)?.outerHTML.slice(0, 100)) };
             }"""
             def assert_navigation_fits():
-                geometry = page.locator('.code-message-nav').evaluate(measure_navigation)
+                nav = page.locator('.code-message-nav')
+                geometry = nav.evaluate(measure_navigation)
                 assert geometry['fits'], str(geometry)
+                assert nav.evaluate('node => [getComputedStyle(node).overflowX, getComputedStyle(node).scrollbarWidth]') == [
+                    'hidden', 'none']
 
             preview_fits = """node =>
               node.getBoundingClientRect().height <= 2 * parseFloat(getComputedStyle(node).lineHeight) + 1"""

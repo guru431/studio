@@ -146,7 +146,8 @@ def test_section_return_restores_selected_dialog_and_its_draft(browser, live, wi
             && !document.querySelector('#chat-status-menu details')
             && ['#chat-parts', '#chat-sources', '#chat-files-open'].every(id =>
               document.querySelector(id).matches('.code-status-fixed > button:not([hidden])'))
-            && Math.abs(rect('.chat-status-bar .code-status-model').left - status.left) < 1
+            && !document.querySelector('.chat-status-bar .code-status-model')
+            && Math.abs(rect('.chat-status-bar .code-activity').left - status.left) < 1
             && Math.abs(rect('.chat-status-bar .code-status-controls').right - status.right) < 1
             && Math.abs(rect('.msg-answer-footer .msg-model').left - footer.left) < 1
             && Math.abs(rect('.msg-answer-footer .msg-actions').right - footer.right) < 1

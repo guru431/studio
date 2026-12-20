@@ -650,7 +650,7 @@ def test_arrows_expand_all_and_fork_button(browser, live, width):
         live.gw.chat_script = []
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["ids"] == ["chat-read", "chat-message-up", "chat-toggle-steps", "chat-message-down"]
+    assert v["ids"] == ["chat-find", "chat-read", "chat-message-up", "chat-toggle-steps", "chat-message-down"]
     assert v["up"] == "Вопрос 3" and v["clear"] is True and v["fits"] is True
     assert v["forked"] == [["Вопрос 1"], "Вопрос 2", ""] and v["bfcache"] == "Вопрос 2"
     assert not problems(r), problems(r)

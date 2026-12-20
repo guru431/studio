@@ -2701,7 +2701,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .project-conversation .chat-history { width: calc(100% - 2 * var(--composer-inset)); max-width: var(--composer-max); align-self: center;
   margin-bottom: var(--space-2); }
 .project-conversation .messages { scrollbar-width: auto; scrollbar-color: var(--text-2) var(--surface-1); scrollbar-gutter: stable; }
-.project-conversation .chat-history > .code-message-nav { inset-inline: 0; }
+.project-conversation .chat-history > .code-message-nav { inset-inline: auto 0; }
 .project-conversation .chat-history:has(> .code-message-nav:not([hidden])),
 .code-chat-history:has(> .code-message-nav:not([hidden])) { padding-inline-end: calc(30px + var(--space-2)); }
 .project-conversation .chat-history .messages .feed:not(:has(> .chat-empty)) { padding-inline: var(--space-4); }
@@ -2908,9 +2908,6 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   gap: 0; min-width: 0; margin-bottom: var(--space-2); }
 .code-status-text { flex: 1 1 40%; min-width: 40%; text-align: start; }
 .code-status-text > .code-activity { margin: 0; }
-.code-status-model { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--text-2); font-size: var(--fs-sm); }
-.code-status-model[hidden] { display: none; }
 .turn-metrics { margin-bottom: var(--space-2); color: var(--text-2); font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums; overflow-wrap: anywhere; text-align: right; }
 #chat-turn-metrics { flex: none; width: calc(100% - 2 * var(--composer-inset)); max-width: var(--composer-max); align-self: center; }
@@ -3029,6 +3026,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .chat-history > .code-message-nav .icon-btn { pointer-events: auto; }
 .code-message-nav .icon-btn { width: 30px; height: 36px; border: 1px solid var(--line); border-radius: var(--r-control);
   background: var(--surface-1); color: var(--text-1); }
+.code-message-nav .icon-btn:focus-visible { outline-offset: -3px; }
 @media (hover: hover) { .code-message-nav .icon-btn:hover { background: var(--surface-2); } }
 .code-message-nav .icon-btn:disabled { opacity: .4; cursor: default; }
 /* «Ширина ленты» «Агентов» не меняет: прежний предел поля, не --composer-max */
@@ -3678,7 +3676,7 @@ button.manual-cleaner-mark { cursor: pointer; }
 .pdf-preview img { max-width: 100%; }
 .pdf-tools-result { flex-wrap: wrap; overflow-wrap: anywhere; }
 .pdf-tools-result img { max-width: 100%; }
-.code-message-nav { max-height: 100%; overflow-y: auto; }
+.code-message-nav { max-height: 100%; overflow: hidden auto; scrollbar-width: none; }
 .code-message-nav > button { flex-shrink: 1; min-height: 22px; }
 .chat-file.selected-file { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (max-height: 460px) {

@@ -304,12 +304,22 @@ def test_project_chat_arrows_align_with_composer(browser, live, width):
              (cid, uid, f"inbox-{uid}"))
     live_sql(live, "INSERT INTO messages(id, chat_id, role, content, status, via, model, created)"
                    " VALUES (?, ?, 'user', 'Question', 'done', 'server', 'local-gemma-abl', 1)", (f"q-{uid}", cid))
+    for index, model in enumerate(("local-gemma-abl", "local-qwen4"), start=2):
+        answer = f"Answer {index}\n\n```text\n{'unbroken' * 250}\n```\n\n" + "A paragraph.\n\n" * 40
+        live_sql(live, "INSERT INTO messages(id, chat_id, role, content, status, via, model, created)"
+                       " VALUES (?, ?, 'assistant', ?, 'done', 'server', ?, ?)", (f"a-{uid}-{index}", cid, answer, model, index))
     result = browser.drive(live.url + "/", [*signin(login), ("wait", READY),
         ("eval", "open", f"location.hash = '#/chat/{cid}'"),
-        ("wait", "document.querySelector('#chat-message-up')?.getClientRects().length > 0"),
+        ("wait", "document.querySelectorAll('.msg-answer-footer .msg-model:not([hidden])').length === 2"
+                 " && document.querySelectorAll('#messages .md p').length >= 80"),
+        ("eval", "models", "[...document.querySelectorAll('.msg-answer-footer .msg-model')].map(node => node.textContent)"),
         ("eval", "offsets", """(() => {
           const field = document.querySelector('#composer');
           const arrows = [...document.querySelectorAll('#chat-message-up, #chat-message-down')];
+          const nav = arrows[0].parentElement;
+          const feed = document.querySelector('#messages');
+          const pre = feed.querySelector('.md pre');
+          const code = pre.querySelector('code');
           const stats = document.querySelector('#chat-stats-open');
           const files = document.querySelector('#chat-files-open');
           return ['normal', 'wide', 'full'].map(mode => {
@@ -320,6 +330,13 @@ def test_project_chat_arrows_align_with_composer(browser, live, width):
               offsets: arrows.map(arrow => arrow.getBoundingClientRect().right - edge),
               statsHeight: stats.offsetHeight,
               iconHeight: files.offsetHeight,
+              navWidth: nav.clientWidth,
+              buttonWidth: arrows[0].offsetWidth,
+              navOverflowX: getComputedStyle(nav).overflowX,
+              navScrollbar: getComputedStyle(nav).scrollbarWidth,
+              feedOverflowX: feed.scrollWidth - feed.clientWidth,
+              feedOverflowY: feed.scrollHeight - feed.clientHeight,
+              codeOverflowX: Math.max(pre.scrollWidth - pre.clientWidth, code.scrollWidth - code.clientWidth),
               overlap: arrows.some(arrow => {
                 const box = arrow.getBoundingClientRect();
                 return rect.left < box.right && box.left < rect.right && rect.top < box.bottom && box.top < rect.bottom;
@@ -328,10 +345,15 @@ def test_project_chat_arrows_align_with_composer(browser, live, width):
           });
         })()""")], width=width, mobile=width < 760)
     assert not result.get("failed"), (result.get("failed"), result.get("where"), result.get("log"))
+    assert result["values"]["models"] == ["local-gemma-abl", "local-qwen4"]
     for layout in result["values"]["offsets"]:
         offsets = layout["offsets"]
         assert len(offsets) == 2 and all(abs(offset) <= 1 for offset in offsets), offsets
         assert layout["statsHeight"] == layout["iconHeight"] == 36 and not layout["overlap"], layout
+        assert layout["navWidth"] == layout["buttonWidth"], layout
+        assert (layout["navOverflowX"], layout["navScrollbar"]) == ("hidden", "none"), layout
+        assert layout["feedOverflowX"] == 0, layout
+        assert layout["feedOverflowY"] > 0 and layout["codeOverflowX"] > 0, layout
     assert not problems(result), problems(result)
 
 

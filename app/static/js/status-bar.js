@@ -17,7 +17,7 @@ export function fixedStatus({ subtasks, commands, sources, files, context, usage
   return el('div', { class: 'code-status-fixed' }, subtasks, commands, sources, files, context, usage);
 }
 
-export function statusActions(host, bar, activity, actions, fixed, { id = 'code-status', model = null } = {}) {
+export function statusActions(host, bar, activity, actions, fixed, { id = 'code-status' } = {}) {
   const more = el('button', { type: 'button', id: `${id}-more`, class: 'icon-btn',
     'aria-label': tr("Другие действия чата"), title: tr("Другие действия чата"), hidden: true }, icon('more'));
   const overflow = el('div', { class: 'code-chat-actions' });
@@ -30,7 +30,7 @@ export function statusActions(host, bar, activity, actions, fixed, { id = 'code-
     const menu = controlled ? actions.querySelector('#' + CSS.escape(controlled)) || document.getElementById(controlled) : null;
     return { button, label, menu: menu?.hasAttribute('popover') ? menu : null, keep: button.hasAttribute('data-keep') };
   });
-  bar.replaceChildren(el('div', { class: 'code-status-text' }, model, activity), controls);
+  bar.replaceChildren(el('div', { class: 'code-status-text' }, activity), controls);
   host.append(panel);
   const popup = popupPanel(more, panel, { label: tr("Действия чата"), side: 'above', align: 'end', followViewport: true });
   let frame = null;
