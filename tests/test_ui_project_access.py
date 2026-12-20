@@ -153,7 +153,7 @@ def test_project_membership_workflow(desktop_browser, live, width, tmp_path):
             popup.get_by_role('button', name=f'Отозвать доступ · {friend}').wait_for()
             page.keyboard.press('Escape')
             assert button.evaluate('(node) => node === document.activeElement')
-            page.reload()
+            page.reload(wait_until='commit')
             expect(header_badge).to_be_visible()
             expect(access_count).to_have_text('1')
             expect(list_badge).not_to_have_attribute('hidden', '')
@@ -196,7 +196,7 @@ def test_project_membership_workflow(desktop_browser, live, width, tmp_path):
                 assert member_page.locator('#code-project-access').count() == 0
                 assert member_page.locator('.code-agent-info, .code-agent-desktop, .code-agent-update').count() == 0
                 assert not member_page.locator('#code-project-create').is_visible()
-                member_page.reload()
+                member_page.reload(wait_until='commit')
                 member_page.locator(f'li[data-pid="{pid("alpha")}"]').wait_for()
                 member_page.locator(f'li[data-pid="{pid("alpha")}"] .code-project-name').click()
                 member_page.locator('#code-new-chat').click()
@@ -219,7 +219,7 @@ def test_project_membership_workflow(desktop_browser, live, width, tmp_path):
                 expect(access_count).to_be_hidden()
                 expect(button).to_have_accessible_name('Доступ к проекту · alpha')
                 expect(list_badge).to_have_attribute('hidden', '')
-                member_page.reload()
+                member_page.reload(wait_until='commit')
                 member_page.locator('html[data-ready="1"]').wait_for(state='attached')
                 assert member_page.locator('#code-projects > li').count() == 0
             page.keyboard.press('Escape')
