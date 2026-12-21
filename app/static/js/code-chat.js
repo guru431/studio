@@ -1152,8 +1152,12 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     const node = el('div', { class: 'code-msg assistant' }, progress.root, body, previews);
     paintResultImages(view, m.steps || []);
     messageViews.set(node, view);
-    const completed = completedAnswers.get(`${historyKey}/${m.id}`);
-    answerTools(node, { text: m.text, model: displayModel(m.model) || completed?.model, time: m.time ?? completed?.time });
+    // Во время хода перед скрытым рядом вставляются вопросы и статус.
+    if (m.live) node.append(el('div', { class: 'msg-answer-footer', hidden: true }));
+    else {
+      const completed = completedAnswers.get(`${historyKey}/${m.id}`);
+      answerTools(node, { text: m.text, model: displayModel(m.model) || completed?.model, time: m.time ?? completed?.time });
+    }
     return node;
   }
 

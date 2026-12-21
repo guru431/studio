@@ -1431,14 +1431,15 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .msg-time { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .msg-answer-footer > .msg-model { min-width: 2em; max-width: 60%; overflow: hidden; text-overflow: ellipsis;
   text-align: start; white-space: nowrap; }
-.msg-answer-footer > .msg-actions { min-width: 0; overflow-x: auto; scrollbar-width: thin; flex-wrap: nowrap;
+.msg-answer-footer > .msg-actions { margin-inline-start: auto; min-width: 0; overflow-x: auto; scrollbar-width: thin; flex-wrap: nowrap;
   gap: var(--space-1); }
 .msg-answer-footer > .msg-actions > button { flex: none; }
 .msg-answer-footer .icon-btn { width: var(--h-sm); height: var(--h-sm); }
 .msg-actions { display: flex; gap: var(--space-3); flex-wrap: wrap; }
 .msg-actions:empty { display: none; }
-.msg-user-actions { align-self: flex-start; align-items: center; justify-content: flex-start; flex-wrap: nowrap;
+.msg-user-actions { align-self: stretch; align-items: center; flex-wrap: nowrap;
   max-width: 100%; gap: var(--space-1); }
+.msg-user-actions > .msg-time { margin-inline-end: auto; }
 .msg-user-actions > button { flex: none; }
 .msg-user-actions .icon-btn { width: var(--h-sm); height: var(--h-sm); }
 .msg-user-actions .icon-btn:disabled { opacity: .5; cursor: default; }
@@ -2747,6 +2748,9 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-msg { min-width: 0; overflow-wrap: anywhere; contain: layout style; }
 .code-msg.user { align-self: flex-end; max-width: 85%; padding: var(--space-4) var(--space-6); border-radius: var(--r-menu); background: var(--surface-2);
   white-space: pre-wrap; }
+@media (max-width: 360px) {
+  :is(.msg.user, .code-msg.user) { max-width: 100%; }
+}
 .code-msg.assistant { display: flex; flex-direction: column; gap: var(--space-4); contain: inline-size layout style; }
 .code-steps { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
 .code-step { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-control); background: var(--surface-1); font-size:var(--fs-md); }

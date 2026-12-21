@@ -2482,7 +2482,7 @@ function build(view, ctx) {
         resultDocuments(m),
         resultImages(m, (item) => showProjectFiles(item.media_id)), consent, steps,
         meta, nowait, footer));
-    parts.set(m, { badge, steps, think, thought: '', said: '', md, meta, nowait, actions, last, shown: null, consent, consentKey: '',
+    parts.set(m, { badge, steps, think, thought: '', said: '', md, meta, nowait, footer, actions, last, shown: null, consent, consentKey: '',
       pending, plan, model, planKey: '', node, compare });
     paint(m);
     return node;
@@ -2558,7 +2558,9 @@ function build(view, ctx) {
     }
     p.meta.textContent = text;
     p.meta.className = `msg-meta${kind}`;
-    p.model.hidden = !m.model || m.status === 'streaming';
+    const replying = !final && Boolean(job || m.via !== 'browser' || m.live);
+    p.footer.hidden = replying;
+    p.model.hidden = !m.model || replying;
     if (!p.model.hidden) {
       p.model.textContent = withSpeed(m.cleaner_raw != null || m.cleanerTurn || m.cleaner_sent
         ? tr("{0} · через Cleaner", m.model) : m.model, m);
@@ -2567,7 +2569,7 @@ function build(view, ctx) {
     const variants = m.status !== 'streaming' && m.variants?.length > 1 ? m.variants : null;
     paintCompare(p, m, variants);
     p.actions.replaceChildren();
-    if (m.status === 'streaming' && (job || m.via !== 'browser' || m.live)) return;   // «прервано» можно переспросить
+    if (replying) return;   // «прервано» можно переспросить
     if (variants) p.actions.append(...variantSwitch(m, variants));
     const copy = displayed || m.attachments?.map((item) => item.name).filter(Boolean).join('\n');
     if (copy) p.actions.append(copyMessageButton(copy, null, { iconOnly: true }));

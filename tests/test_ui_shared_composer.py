@@ -22,14 +22,23 @@ def assert_message_action_icons(message, count):
     pw.expect(row.get_by_role('button', name='Копировать', exact=True)).to_be_visible()
     pw.expect(row.get_by_role('button', name='Изменить', exact=True)).to_be_visible()
     pw.expect(row.get_by_role('button', name='Удалить', exact=True)).to_be_visible()
-    assert row.evaluate("""row => {
+    layout = row.evaluate("""row => {
       const date = row.querySelector('.msg-time').getBoundingClientRect();
       const copy = row.querySelector('.msg-copy').getBoundingClientRect();
+      const remove = row.querySelector('.msg-delete-turn').getBoundingClientRect();
       const message = row.parentElement;
-      return Math.abs(date.left - row.getBoundingClientRect().left) <= 1
-        && Math.abs(date.left - message.getBoundingClientRect().left - parseFloat(getComputedStyle(message).paddingLeft)) <= 1
-        && date.right < copy.left && date.top < copy.bottom && copy.top < date.bottom;
+      const bounds = message.getBoundingClientRect();
+      const style = getComputedStyle(message);
+      return {
+        rowStart: date.left - row.getBoundingClientRect().left,
+        messageStart: date.left - bounds.left - parseFloat(style.paddingLeft),
+        messageEnd: remove.right - bounds.right + parseFloat(style.paddingRight),
+        inline: date.right < copy.left && date.top < copy.bottom && copy.top < date.bottom,
+        rowWidth: row.getBoundingClientRect().width, timeWidth: date.width, buttonWidth: remove.width,
+      };
     }""")
+    assert all(abs(layout[edge]) <= 1 for edge in ('rowStart', 'messageStart', 'messageEnd')), layout
+    assert layout['inline'], layout
 
 
 def copy_and_paste(page, message, field, *, menu=False):
@@ -154,7 +163,7 @@ def test_codex_edits_and_deletes_the_last_prompt_and_previews_its_image(engine, 
             tail.get_by_role('button', name='Открыть изображение').click()
             pw.expect(preview.locator('img')).to_be_visible()
             preview.get_by_role('button', name='Закрыть').click()
-            pw.expect(tail.locator('.msg-user-actions button')).to_have_count(3)
+            assert_message_action_icons(tail, 3)
             pw.expect(page.locator('#code-feed .code-msg.user').first.locator('.msg-delete-turn')).to_be_disabled()
             page.locator('#code-text').fill('Отдельный черновик')
             tail.locator('.msg-edit').click()
@@ -212,10 +221,14 @@ def test_project_stop_during_send_and_reuse_attachments(engine, live, width):
         live.gw.chat_hold = True
         try:
             page.locator('#send').click()
+            pw.expect(page.locator('.msg.assistant')).to_be_visible()
+            pw.expect(page.locator('.msg.assistant .msg-time')).to_be_hidden()
+            pw.expect(page.locator('.msg.assistant .msg-model')).to_be_hidden()
             page.locator('#stop').click()
             page.evaluate("window.releaseTurn()")
             pw.expect(page.locator('#stop')).to_be_hidden(timeout=4000)
             pw.expect(page.locator('.msg.assistant .msg-meta')).to_contain_text('остановлено')
+            pw.expect(page.locator('.msg.assistant .msg-time')).to_be_visible()
         finally:
             live.gw.chat_hold = False
         user = page.locator('#messages .msg.user')

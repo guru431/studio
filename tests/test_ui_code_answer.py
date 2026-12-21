@@ -36,6 +36,9 @@ def test_copy_and_model_under_the_answer(browser, live, width, reports_model):
     selected = "sonnet" if reports_model else CATALOG["models"][0]["id"]
     actual = "claude-sonnet-5-5"
     machine.script = [{"k": "settings", "model": selected}, {"k": "text", "text": "Сделано", "block": "m-5"},
+                      {"k": "ask", "kind": "question", "request_id": "continue", "questions": [
+                          {"question": "Продолжить?", "header": "Ответ", "multi": False,
+                           "options": [{"label": "Да", "description": ""}, {"label": "Нет", "description": ""}]}]},
                       {"k": "done", "status": "done", **({"model": actual} if reports_model else {})}]
     aid, sb = code_online(live, login, machine)
     try:
@@ -44,6 +47,10 @@ def test_copy_and_model_under_the_answer(browser, live, width, reports_model):
             ("eval", "historyTime", "[...document.querySelectorAll('#code-feed .msg-time')].map(n => Date.parse(n.dateTime) / 1000)"),
             ("eval", "myFirst", copy_message(0, "user")),
             *code_send("Дальше"),
+            ("wait", "document.querySelector('.code-ask[data-request=continue]')"),
+            ("eval", "metadataWhileAnswering", "document.querySelector('#code-feed .code-msg.assistant:last-child')"
+             ".querySelector('.msg-time, .msg-model')?.getClientRects().length ?? 0"),
+            ("click", ".code-ask input[value='Да']"), ("click", ".code-ask-answer"),
             ("wait", CODE_IDLE_AFTER.format(n=3) + " && document.querySelector('#code-feed .code-msg.assistant:last-child .msg-copy')"),
             *([] if reports_model else [("wait", "[...document.querySelectorAll('#code-feed .code-msg.user .msg-edit')]"
                                        ".at(-1)?.matches(':enabled')")]),
@@ -56,7 +63,7 @@ def test_copy_and_model_under_the_answer(browser, live, width, reports_model):
               const model = label.getBoundingClientRect();
               const copy = footer.querySelector('.msg-copy').getBoundingClientRect();
               return Math.abs(date.left - row.left) < 1 && date.right < model.left && model.right < copy.left
-                && date.top < copy.bottom && copy.top < date.bottom && copy.right <= row.right
+                && date.top < copy.bottom && copy.top < date.bottom && Math.abs(copy.right - row.right) < 1
                 && !!footer.querySelector('.msg-copy > svg');
             })()"""),
             ("eval", "live", MODELS), ("eval", "last", copy_message(-1)), ("eval", "mine", copy_message(-1, "user")),
@@ -68,6 +75,7 @@ def test_copy_and_model_under_the_answer(browser, live, width, reports_model):
         sb.stop()
     assert not r.get("failed"), r
     values = r["values"]
+    assert values["metadataWhileAnswering"] == 0, values
     assert values["layout"], values
     assert values["historyTime"] == [T0, T0 + 1, T0 + 2, T0 + 3], values
     assert values["models"] == ["claude-opus-5-5"], values               # у m-3 модели нет — и строки нет

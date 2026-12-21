@@ -156,7 +156,7 @@ def test_section_return_restores_selected_dialog_and_its_draft(browser, live, wi
             && Math.abs(rect('.chat-status-bar .code-activity').left - status.left) < 1
             && Math.abs(rect('.chat-status-bar .code-status-controls').right - status.right) < 1
             && Math.abs(date.left - footer.left) < 1 && date.right < model.left && model.right < actions.left
-            && date.top < actions.bottom && actions.top < date.bottom && actions.right <= footer.right
+            && date.top < actions.bottom && actions.top < date.bottom && Math.abs(actions.right - footer.right) < 1
             && Math.abs(promptDate.left - prompt.left) < 1 && promptDate.right < promptButton.left
             && promptDate.top < promptButton.bottom && promptButton.top < promptDate.bottom
             && Number.isFinite(Date.parse(document.querySelector('.msg.user time').dateTime))
