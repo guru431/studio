@@ -167,6 +167,7 @@ def test_unmarked_server_gets_nothing(studio):
     assert messages(studio, cid)[-1]["tools"] == []
 
 
+@pytest.mark.integration
 def test_upload_reused_then_reloaded_after_ttl(studio):
     sid, calls = setup(studio)
     cid = new_chat(studio)
@@ -425,6 +426,7 @@ def test_upload_timeout_includes_time_for_the_encoded_body(studio):
     assert seen["artifact_upload"] == mcp_client.TIMEOUT + 3
 
 
+@pytest.mark.integration
 def test_media_delete_is_scoped_to_the_dialog_and_cleans_up_uploads(studio):
     sid, calls = setup(studio)
     cid = new_chat(studio)
@@ -527,6 +529,7 @@ def test_result_files_under_the_answer_with_range(studio):
         assert studio.c.get(bad).status_code == 404
 
 
+@pytest.mark.integration
 def test_result_is_kept_in_the_project_after_remote_and_chat_are_gone(studio):
     sid, _ = setup(studio)
     cid, mid = made(studio, sid)

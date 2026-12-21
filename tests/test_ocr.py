@@ -695,6 +695,7 @@ def test_failed_pages_of_a_done_document_are_counted_and_recognized_again(studio
 
 
 @pytest.mark.parametrize("trouble", ["missing", "unreachable"])
+@pytest.mark.integration
 def test_retry_redraws_a_missing_page_but_not_one_on_an_unreachable_share(studio, monkeypatch, trouble):
     """Ревью R8: «Повторить страницу» рисует PNG заново, только если файла нет; шара не отвечает (OSError) —
     отказ документа словами, прежний PNG страницы не трогается и новый не сохраняется."""
@@ -874,6 +875,7 @@ def test_recover_marks_running_as_interrupted_and_fills_the_attachment(studio):
     assert scan_row(studio, sids[3])["state"] == "done" and attachment(studio, atts[3]) == ("готово", 6)
 
 
+@pytest.mark.integration
 def test_queued_scans_survive_a_restart(studio):
     """Перезапуск обрывает идущий документ, а ждущие распознаются после старта (`resume_queued`) с подключением
     документа; подключения нет — ошибка словами, без шлюза."""
@@ -918,6 +920,7 @@ def test_restart_cancels_unrunnable_scans_before_releasing_the_slot(studio):
     assert scan_row(studio, sid)["state"] == "cancelled"
 
 
+@pytest.mark.integration
 def test_restart_mid_page_releases_the_slot(studio):
     """05:F3: перезапуск посреди страницы — `LEASED` прежнего процесса потерян; `recover` берёт подключения
     прерванных документов, а после старта release идёт фоном (`resume_queued`). Ждущий документ продолжен —
@@ -1062,6 +1065,7 @@ def count(s, table):
     return on_loop(s, lambda: state.DB.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
 
 
+@pytest.mark.integration
 def test_upload_photos_make_one_document_in_order(studio, caplog):
     caplog.set_level(logging.DEBUG)
     add_gateway(studio)
@@ -1127,6 +1131,7 @@ def test_refusals_are_words(studio, monkeypatch):
     assert "Сканы" in r.json()["detail"]["message"]
 
 
+@pytest.mark.integration
 def test_long_pdf_asks_for_a_range_and_keeps_the_source_page_numbers(studio):
     """05:I3: PDF длиннее предела без диапазона — 422 `pages` с числом страниц, файл не сохранён; диапазоном —
     документ из выбранных страниц с номерами исходника: рисуется та самая страница, выгрузка и «В чат» называют
@@ -1158,6 +1163,7 @@ def test_long_pdf_asks_for_a_range_and_keeps_the_source_page_numbers(studio):
     assert f"## Страница 51\n\n{TEXT}" in studio.c.post(f"/api/ocr/{item['id']}/attachments").json()["text"]
 
 
+@pytest.mark.integration
 def test_page_edit_keeps_the_recognized_text_and_feeds_exports_and_search(studio, monkeypatch):
     """05:I6: правка страницы — в `text` (выгрузка, «В чат», поиск), распознанный — в `recognized`; текст, равный
     распознанному, и «Вернуть распознанное» отметку снимают. Править можно только страницу с текстом
@@ -1237,6 +1243,7 @@ TABLE = ("# Итоги\n\n**Важно:** `код`\n\n"
          "<table><tr><td>Товар</td><td>Цена</td></tr><tr><td>Хлеб &amp; соль</td><td>50</td></tr></table>")
 
 
+@pytest.mark.integration
 def test_export_txt_md_docx(studio):
     add_gateway(studio)
     studio.gw.ocr_replies = [(200, answer(TABLE)), (200, answer("Обрывок", "length"))]

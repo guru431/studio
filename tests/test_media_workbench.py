@@ -398,6 +398,7 @@ def test_media_worker_publishes_only_finished_items_on_stop(worker, monkeypatch)
     assert [row["path"] for row in media_library.read(worker, 42).values()] == ["first.mp4"]
 
 
+@pytest.mark.integration
 def test_library_is_shared_persistent_and_private_and_folder_moves_are_atomic(studio, worker):
     uid = make_user(studio, "owner")
     make_user(studio, "other")
@@ -706,6 +707,7 @@ def test_folder_totals_and_dates_include_nested_results(worker):
     assert folder["files"] == 1 and clip["bytes"] == 3 and clip["created"] == 101
 
 
+@pytest.mark.integration
 def test_existing_library_and_new_editor_sources_survive_separate_data_mount(studio, worker, monkeypatch):
     uid = make_user(studio, "owner")
     signin(studio, "owner")
@@ -847,6 +849,7 @@ def test_relay_connects_to_the_checked_ip_and_verifies_the_proxy_hostname(monkey
                         ("proxy.example.com", True)]
 
 
+@pytest.mark.integration
 def test_default_and_personal_proxies_are_private_and_apply_to_downloads(studio, worker, monkeypatch):
     monkeypatch.delenv("STUDIO_MEDIA_DOWNLOAD_PROXY", raising=False)
     make_user(studio, "admin", is_admin=True)
@@ -921,6 +924,7 @@ def test_editor_presets_are_typed_owner_scoped_and_separate_from_photo(studio):
     assert studio.c.delete(f"{path}/{preset['id']}").status_code == 204
 
 
+@pytest.mark.integration
 def test_finished_audio_can_be_sent_to_transcription_without_a_browser_upload(studio, worker, fake_audio):
     uid = make_user(studio, "owner")
     make_user(studio, "other")
@@ -954,6 +958,7 @@ def test_finished_audio_can_be_sent_to_transcription_without_a_browser_upload(st
     assert studio.c.post(path).status_code == 423
 
 
+@pytest.mark.integration
 def test_send_result_to_a_chat_or_project_uses_their_file_access(studio, worker):
     owner = make_user(studio, "owner")
     make_user(studio, "other")

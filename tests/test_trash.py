@@ -265,7 +265,12 @@ def index_rows(item: str) -> list:
         "SELECT section, item, part, user_id, model, created, body FROM search_docs WHERE item = ?", (item,)))
 
 
-@pytest.fixture(params=sorted(trash.KINDS))
+# Полная матрица прогоняет все разделы, быстрый набор берёт типовые записи и связанные файлы.
+@pytest.fixture(params=[
+    kind if kind in {"chats", "images", "translations", "kb_documents", "mcp_photo_trash"}
+    else pytest.param(kind, marks=pytest.mark.integration)
+    for kind in sorted(trash.KINDS)
+])
 def kind(request):
     assert request.param in MAKE, f"вид корзины {request.param} без строки MAKE"
     return request.param

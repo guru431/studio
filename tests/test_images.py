@@ -1227,6 +1227,7 @@ def test_cancel_during_the_save_discards_the_saved_image(studio, env, monkeypatc
 
 
 @pytest.mark.file_db
+@pytest.mark.integration
 def test_graceful_stop_during_the_cancel_delete_leaves_no_broken_row(studio, env, monkeypatch):
     """Остановка службы, пока путь отмены удаляет картинку: строка images не ссылается на файл,
     которого уже нет (ревью N3)."""
@@ -1288,6 +1289,7 @@ def test_graceful_restart_repeats_an_interrupted_image_once(studio):
 
 
 @pytest.mark.file_db
+@pytest.mark.integration
 def test_restart_repeats_a_brush_edit_with_its_source_and_mask(studio):
     add_gateway(studio)
     first = wait_state(studio, start(studio).json()["id"], {"done"})
@@ -1683,6 +1685,7 @@ def series_held(s, model="flux", count=3):
 
 
 @pytest.mark.parametrize("which", [0, 2], ids=["running", "queued"])
+@pytest.mark.integration
 def test_series_cancel_stops_the_whole_rest_and_frees_the_card(studio, which):
     """«Отменить» у любой строки серии: идущая — как одиночная отмена (ждёт конца запроса, release
     модели), все в очереди — сразу «отменено»; новое задание до конца — 409."""
@@ -1719,6 +1722,7 @@ def test_series_error_of_one_does_not_stop_the_next(studio):
     assert [wait_state(studio, i, images.TERMINAL)["state"] for i in ids] == ["error", "done", "done"]
 
 
+@pytest.mark.integration
 def test_series_keeps_the_slot_until_the_last(studio):
     """Между строками серии нет мгновения без занятости: вторая стартует, не отпуская слот."""
     add_gateway(studio)
@@ -1843,6 +1847,7 @@ def test_stop_marks_queued_rows_interrupted(studio, monkeypatch):
     assert all(images.JOBS[i].prompt == "" for i in ids)
 
 
+@pytest.mark.integration
 def test_history_wipe_during_a_series_starts_nothing_more(studio, env):
     ids, go = series_held(studio)
     assert erase_history(studio).status_code == 200
@@ -1853,6 +1858,7 @@ def test_history_wipe_during_a_series_starts_nothing_more(studio, env):
     assert len(studio.gw.generations) == 1 and media_rows() == 0 and share_files(env) == []
 
 
+@pytest.mark.integration
 def test_deleting_a_user_during_a_series_ends_it(studio, env, monkeypatch):
     make_user(studio, "owner", is_admin=True)
     bob = make_user(studio, "bob")
@@ -1879,6 +1885,7 @@ def edit_of(s, media_id, prompt="x", **extra):
                       .json()["id"], {"done"})
 
 
+@pytest.mark.integration
 def test_variants_are_siblings_and_children(studio):
     add_gateway(studio)
     g = wait_state(studio, start(studio).json()["id"], {"done"})

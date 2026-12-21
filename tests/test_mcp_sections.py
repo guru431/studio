@@ -285,6 +285,7 @@ def test_transcription_uses_chunk_transfer_only_when_mcp_advertises_it(studio, m
         assert [name for name, _ in calls] == ["artifact_upload"] and not chunks
 
 
+@pytest.mark.integration
 def test_scan_retry_uploads_stored_pages_in_chunks_after_inline_rejection(studio, monkeypatch):
     monkeypatch.setattr(ocr_render, "MAX_SIDE", 384)
     sid = add(studio)
@@ -849,6 +850,7 @@ def test_mcp_photo_brush_validates_the_mask_and_retains_it_until_the_last_result
     assert studio.c.get(f"/api/media/{source_id}").status_code == 200
 
 
+@pytest.mark.integration
 def test_durable_video_job_copies_artifact_in_background(studio):
     sid = add(studio)
     calls = service(studio.gw, catalogs=True)

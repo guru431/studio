@@ -120,6 +120,15 @@ def http_without_tls(monkeypatch):
     monkeypatch.setattr(ssl, "create_default_context", lambda *args, **kwargs: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
 
 
+@pytest.fixture
+def migration_db():
+    """Миграция и ограничения SQL на одном соединении без файлового WAL."""
+    import db
+
+    with closing(db.connect(":memory:")) as conn:
+        yield conn
+
+
 def pytest_ignore_collect(collection_path, config):
     # Browser modules belong to integration; skip even importing them in each fast worker.
     if config.option.markexpr == "not integration and not manual":
@@ -309,27 +318,17 @@ LOGIN_IP = "10.77.48.5"
 
 
 @pytest.fixture(scope="session")
-def schema_db(tmp_path_factory):
-    """Пустая база текущей схемы — один снимок в памяти на процесс xdist.
-
-    SQLite сливает WAL при закрытии соединения. Каждый тест получает отдельный файл
-    полной базы без повторного открытия и проверок пути файла шаблона.
-    """
+def schema_db():
+    """Пустой снимок текущей схемы для загрузки в память или записи отдельного файла."""
     import db
-    import tempfile
-    with tempfile.TemporaryDirectory(prefix='schema-', dir=tmp_path_factory.getbasetemp()) as directory:
-        path = Path(directory) / 'studio.db'
-        conn = db.connect(path)
-        try:
-            conn.execute('PRAGMA synchronous=OFF')
-            db.migrate(conn)
-        finally:
-            conn.close()
-        return path.read_bytes()
+
+    with closing(db.connect(":memory:")) as conn:
+        db.migrate(conn)
+        return conn.serialize()
 
 
 @pytest.fixture(scope="session")
-def studio_db():
+def studio_db(schema_db):
     """Снимок базы тестовой службы с разрешённым адресом FakeGateway."""
     import clock
     import db
@@ -338,6 +337,7 @@ def studio_db():
     from fakes import allow_fake_gateway
 
     with closing(db.connect(":memory:")) as conn, pytest.MonkeyPatch.context() as patch:
+        conn.deserialize(schema_db)
         patch.setattr(state, 'DB', conn)
         patch.setattr(clock, 'NOW', lambda: T0)
         main.prepare_database()

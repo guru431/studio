@@ -342,6 +342,7 @@ def test_first_equal_comparison_establishes_baseline_for_both_directions(studio,
     assert client.post(endpoint + "/compare").json()["conflicts"] == 1
 
 
+@pytest.mark.integration
 def test_permanent_exclusions_are_neither_copied_nor_removed_in_the_copy(studio, computers):
     """Платформенные каталоги: исходный `.venv` не переносится, местный `.venv` копии не предлагается удалить."""
     import project_mirrors
@@ -510,6 +511,7 @@ def test_discovery_respects_pin_and_links_only_a_present_unreserved_copy(studio,
     assert [e["agent_id"] for e in opened] == [right, left] and opened[0]["device"].startswith("браузер ")
 
 
+@pytest.mark.integration
 def test_transfer_survives_screen_lock_but_stops_on_logout_and_aborts_the_destination(studio, computers, monkeypatch):
     """Передача начата незапертой сессией: блокировка экрана по таймеру (страница ушла с экрана) её не рвёт;
     выход рвёт, копия остаётся прежней."""
@@ -641,6 +643,7 @@ def test_group_is_seen_from_every_copy_and_sends_from_any_of_them(studio, trio, 
     assert "notes.txt" not in caplog.text and "edited on B" not in caplog.text and "PRIVATE" not in caplog.text
 
 
+@pytest.mark.integration
 def test_joining_a_folder_of_another_group_asks_first_and_merges(studio, trio):
     import mirror_groups
     source, first, second, third = trio
@@ -777,6 +780,7 @@ def test_old_bridge_refusing_an_open_sqlite_database_asks_to_update_that_compute
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "unsupported", refused.text
 
 
+@pytest.mark.integration
 def test_renamed_project_rejoins_its_group_replacing_the_former_copy(studio, computers, monkeypatch):
     """Папка проекта переименована — новый pid. Поиск копий показывает папку группы с её компьютерами; присоединение
     требует снять прежнюю копию этого компьютера (`replace`)."""
@@ -900,6 +904,7 @@ def turn(client, aid, project, machine, status="done"):
     client.portal.call(finish)
 
 
+@pytest.mark.integration
 def test_sync_after_turn_applies_only_clean_plans_and_tells_about_differences(studio, computers, monkeypatch):
     """«Синхронизировать после хода»: успешный ход в проекте копии с флажком — изменения уходят в копию сами (той
     же сессией, без страницы); локальное изменение копии или удаление — ничего не трогается, ход `differs` и push
@@ -996,6 +1001,7 @@ def test_recovered_completion_matches_the_original_turn_once(studio, computers, 
     assert len(scheduled) == 1 and scheduled[0][1] == {"expired": False}
 
 
+@pytest.mark.integration
 def test_sync_after_turn_opens_the_closed_pinless_computer_while_the_studio_is_locked(studio, trio):
     """Ход шёл долго, страница ушла, студия заперлась по таймеру, компьютер без PIN закрылся для сессии по простою:
     синхронизация после хода открывает его сама (блокировка экрана не мешает) и отправляет изменения. Закрыт
@@ -1074,6 +1080,7 @@ def test_all_mirrors_list_marks_a_vanished_project_and_unlinks_its_copy(studio, 
     assert client.get("/api/code/mirrors").json() == {"items": []}
 
 
+@pytest.mark.integration
 def test_move_mirror_keeps_group_sync_history_and_refuses_stale_plan(studio, computers):
     import mirror_groups
 

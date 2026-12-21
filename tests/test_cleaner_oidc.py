@@ -4,7 +4,6 @@ import hmac
 import html
 import json
 import re
-from contextlib import closing
 from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
 
@@ -290,18 +289,18 @@ def test_source_session_rechecked_when_exchanging_code(oidc, invalid):
     assert exchange(oidc.c, code).json() == {"error": "invalid_grant"}
 
 
-def test_migration_ids_are_stable_and_independent_of_reused_row_ids(env):
+def test_migration_ids_are_stable_and_independent_of_reused_row_ids(migration_db):
     insert = "INSERT INTO users(id, login, name, pw_hash, created) VALUES(1, 'owner', 'Owner', 'fake', 0)"
     get = "SELECT subject FROM cleaner_oidc_subjects WHERE user_id=1"
-    with closing(db.connect(env.db_path)) as conn:
-        install_schema(conn, 88)
-        conn.execute(insert)
-        db.migrate(conn)
-        old_subject = conn.execute(get).fetchone()[0]
-        db.migrate(conn)
-        assert conn.execute(get).fetchone()[0] == old_subject
-        conn.execute("DELETE FROM users WHERE id=1")
-        conn.execute(insert)
-        new_subject = conn.execute(get).fetchone()[0]
-        assert re.fullmatch(r"[0-9a-f]{32}", old_subject)
-        assert new_subject != old_subject and re.fullmatch(r"[0-9a-f]{32}", new_subject)
+    conn = migration_db
+    install_schema(conn, 88)
+    conn.execute(insert)
+    db.migrate(conn)
+    old_subject = conn.execute(get).fetchone()[0]
+    db.migrate(conn)
+    assert conn.execute(get).fetchone()[0] == old_subject
+    conn.execute("DELETE FROM users WHERE id=1")
+    conn.execute(insert)
+    new_subject = conn.execute(get).fetchone()[0]
+    assert re.fullmatch(r"[0-9a-f]{32}", old_subject)
+    assert new_subject != old_subject and re.fullmatch(r"[0-9a-f]{32}", new_subject)

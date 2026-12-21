@@ -33,7 +33,11 @@ def empty_cache():
     mcp_sources.CACHE.clear()
 
 
-def test_file_sort_orders_all_pages_including_equal_keys(studio, monkeypatch):
+@pytest.mark.parametrize("orders", [
+    pytest.param(("name",), id="name"),
+    pytest.param(("size", "created", "mtime"), marks=pytest.mark.integration, id="metadata"),
+])
+def test_file_sort_orders_all_pages_including_equal_keys(studio, monkeypatch, orders):
     uid = make_user(studio, "file-sort")
     signin(studio, "file-sort")
     pid = f"inbox-{uid}"
@@ -48,7 +52,7 @@ def test_file_sort_orders_all_pages_including_equal_keys(studio, monkeypatch):
         files.append({"name": name, "size": size, "created": created, "mtime": created, "id": mid})
     monkeypatch.setattr(my_files, "STUDIO_PAGE", 2)
     monkeypatch.setattr(chat_project_files, "PAGE", 2)
-    for sort in ("name", "size", "created", "mtime"):
+    for sort in orders:
         for direction in ("asc", "desc"):
             ordered = sorted(files, key=lambda f: (f["name"].casefold() if sort == "name" else f[sort], f["id"]),
                              reverse=direction == "desc")

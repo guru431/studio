@@ -11,6 +11,7 @@ import mcp_client
 import security
 import state
 from conftest import APP, add_gateway, make_user, signin
+from historical_schema import install_schema
 from test_chat import messages, new_chat, sse, turn
 from test_chat_web import call, names
 
@@ -286,12 +287,11 @@ def test_model_without_tools_explains_how_to_disable_mcp(studio):
     assert 'MCP' in messages(studio, cid)[1]['error']
 
 
-def test_mcp_step_43_keeps_previous_chat_writer_compatible(env):
-    from contextlib import closing
-    with closing(db.connect(env.db_path)) as conn:
-        conn.executescript(db.SCHEMA.split(db.SPEECH_45, 1)[0].removesuffix(db.MEDIA_44).removesuffix(db.MCP_43) + '\nPRAGMA user_version=42;')
-        conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
-        conn.execute("INSERT INTO chats(id,user_id,created,updated) VALUES('before',1,0,0)")
-        db.migrate(conn)
-        conn.execute("INSERT INTO chats(id,user_id,created,updated) VALUES('after',1,0,0)")
-        assert [r[0] for r in conn.execute('SELECT mcp_ids FROM chats')] == ['[]', '[]']
+def test_mcp_step_43_keeps_previous_chat_writer_compatible(migration_db):
+    conn = migration_db
+    install_schema(conn, 42)
+    conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
+    conn.execute("INSERT INTO chats(id,user_id,created,updated) VALUES('before',1,0,0)")
+    db.migrate(conn)
+    conn.execute("INSERT INTO chats(id,user_id,created,updated) VALUES('after',1,0,0)")
+    assert [r[0] for r in conn.execute('SELECT mcp_ids FROM chats')] == ['[]', '[]']

@@ -171,8 +171,8 @@ def test_external_codex_history_requires_its_engine_and_preserves_it_on_close(st
     assert studio.c.get(endpoint).status_code == 200
 
 
-def test_step_22_keeps_user_settings_and_starts_with_native_defaults(env):
-    conn = db.connect(env.db_path)
+def test_step_22_keeps_user_settings_and_starts_with_native_defaults(migration_db):
+    conn = migration_db
     install_schema(conn, 21)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created, views) VALUES (1, 'u', 'U', 'h', 0, ?)",
                  ('{"photo":"table"}',))
@@ -181,8 +181,8 @@ def test_step_22_keeps_user_settings_and_starts_with_native_defaults(env):
     assert row[:] == ('{"photo":"table"}', '{}')
 
 
-def test_step_21_keeps_existing_claude_chats_and_accepts_only_known_engines(env):
-    conn = db.connect(env.db_path)
+def test_step_21_keeps_existing_claude_chats_and_accepts_only_known_engines(migration_db):
+    conn = migration_db
     install_schema(conn, 20)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO agents(id, user_id, name, key_hash, created) VALUES (1, 1, 'PC', 'h1', 0)")
@@ -194,4 +194,3 @@ def test_step_21_keeps_existing_claude_chats_and_accepts_only_known_engines(env)
     conn.execute("UPDATE code_chats SET engine = 'codex'")
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE code_chats SET engine = 'other'")
-    conn.close()

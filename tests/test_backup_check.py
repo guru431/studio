@@ -647,6 +647,7 @@ def test_overlapping_backups_do_not_share_a_part_file(base, env, monkeypatch):
     assert len(list((env.media_dir / "backup").iterdir())) == 1
 
 
+@pytest.mark.integration  # Для каждого поля реальная копия и проверка с двумя разными ключами.
 @pytest.mark.parametrize("category,statement", [
     ("smtp", "INSERT INTO settings(key,value) VALUES('smtp',?)"),
     ("cleaner_gateway", "INSERT INTO settings(key,value) VALUES('cleaner_gateway',?)"),
@@ -674,6 +675,7 @@ def test_verify_detects_wrong_key_with_only_one_encrypted_setting(base, env, mon
     assert out["ok"] is False
 
 
+@pytest.mark.integration  # Повреждение одного поля в каждой отдельной копии на диске.
 @pytest.mark.parametrize("column", ["path_enc", "name_enc", "content_digest"])
 def test_backup_checks_each_encrypted_file_link_field(base, env, monkeypatch, column):
     add_rows(base, tokens=0, files=())

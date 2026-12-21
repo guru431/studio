@@ -5,6 +5,7 @@ import json
 import secrets
 
 import httpx
+import pytest
 
 import access
 import mcp_client
@@ -338,17 +339,25 @@ def test_link_post_foreign_origin_403_and_body_cap_413(studio):
     assert check(studio, token).status_code == 200
 
 
-def test_link_bruteforce_locks_ip_429(studio):
-    member, sid, server = member_with_files(studio)
+@pytest.mark.parametrize("attempts", [
+    pytest.param(3, id="fast"),
+    pytest.param(30, marks=pytest.mark.integration, id="configured-limit"),
+])
+def test_link_bruteforce_locks_ip_429(studio, monkeypatch, attempts):
+    if attempts == 3:
+        monkeypatch.setattr(my_files, "FAILS", attempts)
+    else:
+        assert my_files.FAILS == attempts
+    _, sid, _ = member_with_files(studio)
     token = make_link(studio, sid)["url"].split("#")[1]
     anonymous(studio)
 
     async def verify(client):
         url, body = "/f/check", {"token": token}
         # удачные проверки неудачами не считаются
-        for _ in range(35):
+        for _ in range(attempts + 1):
             assert (await client.post(url, json=body)).status_code == 200
-        for _ in range(30):
+        for _ in range(attempts):
             assert (await client.post(url, json={"token": secrets.token_urlsafe(32)})).status_code == 404
         locked = await client.post(url, json=body)
         assert locked.status_code == 429 and locked.json()["detail"]["code"] == "file_locked"

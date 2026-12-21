@@ -20,21 +20,6 @@ from historical_schema import install_schema
 SCHEMA_VERSION = 116
 
 
-@pytest.fixture
-def migration_db():
-    """Single-connection SQL migration and constraint checks can run in memory."""
-    with closing(db.connect(":memory:")) as conn:
-        yield conn
-
-
-@pytest.fixture(scope="module")
-def fresh_schema():
-    """Снимок новой базы без учёток, начальных настроек сервиса и файлового WAL."""
-    with closing(db.connect(":memory:")) as conn:
-        db.migrate(conn)
-        return conn.serialize()
-
-
 def test_config_names_missing_variables_without_values(monkeypatch):
     for k in config.REQUIRED: monkeypatch.delenv(k, raising=False)
     with pytest.raises(RuntimeError) as e: config.load()
@@ -255,6 +240,7 @@ def test_shared_integration_migration_preserves_personal_rows_and_sequences():
         assert [tuple(row) for row in conn.execute("SELECT id,user_id FROM mcp_servers")] == [(10, None)]
 
 
+@pytest.mark.integration
 def test_step_57_adds_profiles_roles_dialog_mcp_state_and_previous_writer_works():
     """Шаг 57: профили подключений, роли, состояние MCP диалога (и согласие на передачу файлов), политика
     инструментов, медиа диалога, загрузки на MCP; прежний код пишет `chats` своим списком столбцов; профиль уходит
@@ -368,6 +354,7 @@ def test_step_57_adds_profiles_roles_dialog_mcp_state_and_previous_writer_works(
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+@pytest.mark.integration
 def test_step_58_adds_pause_trash_links_knowledge_and_previous_writer_works():
     """Шаг 58: ждущие ответы, корзина (`deleted`) с уходом записи из поиска, ссылки на файлы, защищённые MCP, память,
     базы знаний с FTS, язык речи. Прежний код (0.40.1) пишет своим списком столбцов — `deleted` остаётся NULL;
@@ -483,6 +470,7 @@ def test_step_58_adds_pause_trash_links_knowledge_and_previous_writer_works():
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+@pytest.mark.integration
 def test_step_61_trashes_voice_samples_aside_and_previous_writer_works():
     """Шаг 61: корзина образцов голоса — своя таблица отметок `voice_sample_trash` и вид `voice_sample_items`
     (образец с `deleted`), а не столбец `voice_samples`: прежний код вставляет образец без списка столбцов
@@ -525,6 +513,7 @@ def test_step_61_trashes_voice_samples_aside_and_previous_writer_works():
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+@pytest.mark.integration
 def test_step_62_marks_shared_mcp_dialog_default_and_previous_writer_works():
     """Шаг 95 снимает прежнее умолчание, старый SQL после отката сохраняет прежний DEFAULT."""
     from contextlib import closing
@@ -540,6 +529,7 @@ def test_step_62_marks_shared_mcp_dialog_default_and_previous_writer_works():
             ("before", 0), ("previous", 1)]
 
 
+@pytest.mark.integration
 def test_step_63_adds_mirror_groups_and_previous_writer_works():
     """Шаг 63: группы копий зеркал, копии, пары и `mirror_legacy`; `project_mirrors` не меняется — прежний код
     по-прежнему пишет в него; удаление учётки уносит группы, копии и пары каскадом."""
@@ -574,6 +564,7 @@ def test_step_63_adds_mirror_groups_and_previous_writer_works():
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+@pytest.mark.integration
 def test_step_66_adds_cleaner_route_columns_and_previous_writer_works():
     """Шаг 66: `connections.via_cleaner` и `messages.cleaner_request` — прежние строки и вставка прежнего кода
     (своим списком столбцов) получают умолчания; таблица отката пуста."""
@@ -617,6 +608,7 @@ def test_step_66_adds_cleaner_route_columns_and_previous_writer_works():
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+@pytest.mark.integration
 def test_step_67_preserves_existing_translation_cleaner_provenance():
     from contextlib import closing
     with closing(db.connect(":memory:")) as conn:
@@ -631,6 +623,7 @@ def test_step_67_preserves_existing_translation_cleaner_provenance():
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+@pytest.mark.integration
 def test_step_68_adds_open_webui_drafts_to_existing_accounts():
     from contextlib import closing
     with closing(db.connect(":memory:")) as conn:
@@ -647,6 +640,7 @@ def test_step_68_adds_open_webui_drafts_to_existing_accounts():
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+@pytest.mark.integration
 def test_step_69_adds_authenticator_and_login_notice_to_existing_accounts():
     from contextlib import closing
     with closing(db.connect(":memory:")) as conn:
@@ -688,6 +682,7 @@ def test_step_49_keeps_connections_with_their_links_and_never_reuses_an_id():
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
+@pytest.mark.integration
 def test_step_42_preserves_references_and_accepts_previous_voice_writer():
     from contextlib import closing
     with closing(db.connect(":memory:")) as conn:
@@ -708,6 +703,7 @@ def test_step_42_preserves_references_and_accepts_previous_voice_writer():
         assert conn.execute("SELECT count(*) FROM voice_samples").fetchone()[0] == 0
 
 
+@pytest.mark.integration
 def test_step_41_preserves_legacy_chats_and_accepts_previous_writer():
     """Прежние отметки не выдаём за создание в Studio; старый код по-прежнему может писать свои столбцы."""
     from contextlib import closing
@@ -901,9 +897,9 @@ def test_migrate_links_a_version_3_base_to_every_section(migration_db):
                         "ocr": (7, "hunyuan-ocr")}
 
 
-def test_deleting_a_user_cascades(migration_db, fresh_schema):
+def test_deleting_a_user_cascades(migration_db, schema_db):
     conn = migration_db
-    conn.deserialize(fresh_schema)
+    conn.deserialize(schema_db)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO sessions(digest, user_id, csrf, expires, renewed) VALUES ('d', 1, 'c', 1, 0)")
     conn.execute("INSERT INTO chats(id, user_id, created, updated) VALUES ('c1', 1, 0, 0)")
@@ -1101,7 +1097,7 @@ def test_migrate_adds_the_internet_columns_to_a_version_13_base(migration_db):
 
 
 @pytest.mark.parametrize("stepped", [False, pytest.param(True, marks=pytest.mark.integration)], ids=["new", "stepped"])
-def test_previous_code_still_works_on_a_version_14_base(migration_db, stepped, fresh_schema):
+def test_previous_code_still_works_on_a_version_14_base(migration_db, stepped, schema_db):
     """Откат install.sh на код схемы 13 (спека интернета, раздел 9): прежний код пишет строки без новых
     столбцов и читает `SELECT *` — у новой базы (SCHEMA) и у поднятой шагом 14."""
     conn = migration_db
@@ -1109,7 +1105,7 @@ def test_previous_code_still_works_on_a_version_14_base(migration_db, stepped, f
         install_schema(conn, 13)
         db.migrate(conn)
     else:
-        conn.deserialize(fresh_schema)
+        conn.deserialize(schema_db)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.VERSION
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO chats(id, user_id, title, connection_id, model, created, updated)"
@@ -1144,7 +1140,7 @@ def test_migrate_adds_the_reasoning_columns_to_a_version_14_base(migration_db):
 
 
 @pytest.mark.parametrize("stepped", [False, pytest.param(True, marks=pytest.mark.integration)], ids=["new", "stepped"])
-def test_previous_code_still_works_on_a_version_15_base(migration_db, stepped, fresh_schema):
+def test_previous_code_still_works_on_a_version_15_base(migration_db, stepped, schema_db):
     """Откат install.sh на код схемы 14: прежний код пишет строки без новых столбцов и читает `SELECT *` — у
     новой базы (SCHEMA) и у поднятой шагом 15."""
     conn = migration_db
@@ -1152,7 +1148,7 @@ def test_previous_code_still_works_on_a_version_15_base(migration_db, stepped, f
         install_schema(conn, 14)
         db.migrate(conn)
     else:
-        conn.deserialize(fresh_schema)
+        conn.deserialize(schema_db)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == db.VERSION
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO chats(id, user_id, title, connection_id, model, created, updated)"
@@ -1379,7 +1375,7 @@ def test_code_without_the_translate_section_ignores_its_rows(studio, monkeypatch
 
 
 @pytest.mark.parametrize("stepped", [False, pytest.param(True, marks=pytest.mark.integration)], ids=["new", "stepped"])
-def test_scans_and_their_pages_follow_the_user_and_the_constraints(migration_db, stepped, fresh_schema):
+def test_scans_and_their_pages_follow_the_user_and_the_constraints(migration_db, stepped, schema_db):
     """Документы распознавания (шаг 16): индексы ленты, вложения и состояния; страницы уходят с документом,
     документ — с учёткой; происхождение и состояние страницы — только из перечня."""
     import sqlite3
@@ -1388,7 +1384,7 @@ def test_scans_and_their_pages_follow_the_user_and_the_constraints(migration_db,
         install_schema(conn, 15)
         db.migrate(conn)
     else:
-        conn.deserialize(fresh_schema)
+        conn.deserialize(schema_db)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO scans(id, user_id, model, name, origin, attachment_id, pages, state, detail, created)"
                  " VALUES ('s1', 1, 'hunyuan-ocr', 'Скан.pdf', 'chat', 'a1', 2, 'queued', 'в очереди', 1)")

@@ -10,6 +10,7 @@ import security_log
 import session_devices
 import state
 from conftest import login, make_user, signin
+from historical_schema import install_schema
 
 
 WINDOWS = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/142.0.0.0 Safari/537.36 Edg/142.0.3595.65"
@@ -90,9 +91,9 @@ def test_session_labels_are_scoped_persistent_clearable_and_protected(studio, ca
     assert "Рабочий ноутбук" not in caplog.text
 
 
-def test_schema_37_keeps_existing_sessions_and_supports_old_inserts(env):
-    conn = db.connect(env.db_path)
-    conn.executescript(db.SCHEMA.split(db.SPEECH_45, 1)[0].removesuffix(db.MEDIA_44).removesuffix(db.MCP_43).removesuffix(db.VOICE_42).removesuffix(db.CODE_41).removesuffix(db.EMAIL_40).removesuffix(db.AGENT_EVENTS_39).removesuffix(db.PROJECTS_38).removesuffix(db.DEVICES_37) + "\nPRAGMA user_version=36;")
+def test_schema_37_keeps_existing_sessions_and_supports_old_inserts(migration_db):
+    conn = migration_db
+    install_schema(conn, 36)
     conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'u','U','h',0)")
     conn.execute("INSERT INTO sessions(digest,user_id,csrf,expires,renewed,active) VALUES('d',1,'c',900,1,5)")
     db.migrate(conn)
@@ -101,4 +102,3 @@ def test_schema_37_keeps_existing_sessions_and_supports_old_inserts(env):
         "d", 5, None, None, None, None, None)
     conn.execute("INSERT INTO sessions(digest,user_id,csrf,expires,renewed) VALUES('old',1,'c',900,1)")
     assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
-    conn.close()

@@ -9,6 +9,7 @@ import code_attention
 import db
 import state
 from conftest import make_user, signin
+from historical_schema import install_schema
 from test_chat import events_of
 from test_code import A, ALPHA, ASK, CARD, DONE, chat_url, detail, project_url, sent, setup, until
 
@@ -125,10 +126,9 @@ def test_opencode_profile_defaults_preserve_legacy_models_and_efforts(studio):
     assert studio.c.get("/api/me").json()["code_defaults"] == {}
 
 
-def test_step_23_preserves_old_chat_ids_engines_constraints_and_cascades(env):
-    conn = db.connect(env.db_path)
-    conn.executescript(db.SCHEMA.split(db.SPEECH_45, 1)[0].removesuffix(db.MEDIA_44).removesuffix(db.MCP_43).removesuffix(db.VOICE_42).removesuffix(db.CODE_41).removesuffix(db.EMAIL_40).removesuffix(db.AGENT_EVENTS_39).removesuffix(db.PROJECTS_38).removesuffix(db.DEVICES_37).removesuffix(db.SHARES_36).removesuffix(db.CHAT_35).removesuffix(db.SECURITY_34).removesuffix(db.SHARES_33).removesuffix(db.S06_32).removesuffix(db.CHAT_31).removesuffix(db.NTFY_30).removesuffix(db.NTFY_29).removesuffix(db.CODE_28).removesuffix(db.TIMEZONE_27).removesuffix(db.CLEANER_26).removesuffix(db.CODE_25).removesuffix(db.LOCK_24).removesuffix(db.CODE_23)
-                       + "\nPRAGMA user_version = 22;")
+def test_step_23_preserves_old_chat_ids_engines_constraints_and_cascades(migration_db):
+    conn = migration_db
+    install_schema(conn, 22)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO agents(id, user_id, name, key_hash, created) VALUES (1, 1, 'PC', 'h1', 0)")
     for cid, engine, status in ((7, "claude", "open"), (9, "codex", "closed")):
@@ -148,4 +148,3 @@ def test_step_23_preserves_old_chat_ids_engines_constraints_and_cascades(env):
                      " VALUES (1, 1, 'project', 's7', 'open', 1, 1)")
     conn.execute("DELETE FROM agents WHERE id = 1")
     assert conn.execute("SELECT count(*) FROM code_chats").fetchone()[0] == 0
-    conn.close()
