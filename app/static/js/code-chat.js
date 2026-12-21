@@ -140,7 +140,11 @@ const drafts = new class extends Drafts {
 const imageDrafts = new Drafts();  // вложения черновика живут в памяти страницы
 const draftTitles = new Map();
 const historyCache = new Map(); // последние 12 историй, только память этой страницы
-document.addEventListener('studio-code-clear', () => historyCache.clear());
+const completedAnswers = new Map(); // модель и время ответов Codex, которые thread/read мог пропустить
+document.addEventListener('studio-code-clear', () => {
+  historyCache.clear();
+  completedAnswers.clear();
+});
 const pendingInputs = new Map(); // до подтверждения, что CLI принял исходное задание
 document.addEventListener('studio-before-auto-refresh', event => {
   const keys = new Set(imageDrafts.keys());
@@ -249,8 +253,6 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const stepData = new WeakMap();
   const stepPaint = new WeakMap();
   const messageViews = new WeakMap();
-  // Codex перечитывает историю ради действий сообщения, а thread/read может не вернуть модель хода.
-  const completedModels = new Map();
   const prompts = new WeakMap();
   const pendingPaints = new Set();
   let historyRevision = 0;
@@ -1123,6 +1125,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       const unavailable = !canRevertPrompt ? tr("Изменение истории требует поддерживаемой сессии Codex")
         : tr("Действие доступно для последнего отдельного задания");
       const actions = userMessageActions(copy, {
+        time: m.time,
         edit: readonly ? null : () => promptEditor(node, m, source, false),
         remove: readonly ? null : () => promptEditor(node, m, source, true),
         disabled: !available || promptActionsDisabled() || foreign || external, reason: available ? '' : unavailable,
@@ -1149,7 +1152,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     const node = el('div', { class: 'code-msg assistant' }, progress.root, body, previews);
     paintResultImages(view, m.steps || []);
     messageViews.set(node, view);
-    if (!m.live) answerTools(node, { text: m.text, model: displayModel(m.model) || completedModels.get(m.id) });
+    const completed = completedAnswers.get(`${historyKey}/${m.id}`);
+    answerTools(node, { text: m.text, model: displayModel(m.model) || completed?.model, time: m.time ?? completed?.time });
     return node;
   }
 
@@ -1161,10 +1165,12 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   /** Ответ идущего хода — в конце ленты (первое событие хода его заводит). */
   function current() {
     if (!turn) {
-      const node = messageNode({ role: 'assistant', text: '', steps: [], live: true });
+      const time = Date.now() / 1000;
+      const node = messageNode({ role: 'assistant', text: '', steps: [], live: true, time });
       const view = messageViews.get(node);
-      turn = { node, steps: view.body, view, asks: el('div', { class: 'code-asks' }), models: view.models };
-      node.append(turn.asks);
+      turn = { node, time, model: displayModel(effectiveModel), steps: view.body, view,
+        asks: el('div', { class: 'code-asks' }), models: view.models };
+      node.querySelector(':scope > .msg-answer-footer').before(turn.asks);
       grow(() => { feed.append(node); paintChangedFiles(); });
     }
     return turn;
@@ -1269,7 +1275,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     historyEmpty = false;
     if (pending.edit) {
       pendingInputs.delete(draftKey);
-      rememberPrompt(historyKey, pending.beforeTotal, pending.value, pending.images);
+      rememberPrompt(historyKey, pending.beforeTotal, pending.value, pending.images, pending.time);
       historyCache.delete(historyKey);
       const original = pending.edit.source;
       if (original.isConnected) grow(() => {
@@ -1281,7 +1287,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       return;
     }
     if (pending.quick) { pendingInputs.delete(draftKey); return; }
-    rememberPrompt(historyKey, pending.beforeTotal, pending.value, pending.images);
+    rememberPrompt(historyKey, pending.beforeTotal, pending.value, pending.images, pending.time);
     if (sendIds.get(draftKey)?.value === pending.value) sendIds.delete(draftKey);
     if (drafts.get(draftKey) === pending.typed) drafts.delete(draftKey);
     pendingInputs.delete(draftKey);
@@ -1339,7 +1345,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     if (agent?.queue_edit && data.mode === 'queue' && !data.sent && !sentFollowups.has(data.id)) queue.add(data);
     if (followups.has(data.id)) return followups.get(data.id);
     const node = messageNode({ role: 'user', text: data.text, images: data.images,
-      id: data.image_message_id, forkable: false });
+      time: data.time, id: data.image_message_id, forkable: false });
     node.dataset.followup = data.id;
     followups.set(data.id, node);
     return node;
@@ -1672,18 +1678,23 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       }
       if (end) {
         const note = el('p', { class: `code-turn-end${data.status === 'error' ? ' error' : ' muted'}` }, end);
-        grow(() => turn.node.append(note));
+        grow(() => turn.node.querySelector(':scope > .msg-answer-footer').before(note));
       }
       const node = turn.node;
       const answer = turn.view.segments.map((segment) => segment.text).join('');
       const answerModel = data.not_started ? '' : displayModel(data.model) || turn.model;
-      if (engine === 'codex' && answerModel) {
+      if (engine === 'codex') {
         const items = [...turn.view.segments.map(segment => segment.block), ...turn.models.map(step => step.id)];
         for (const id of items) {
-          if (typeof id === 'string' && id) completedModels.set(id, answerModel);
+          if (typeof id === 'string' && id) {
+            const key = `${historyKey}/${id}`;
+            completedAnswers.delete(key);
+            completedAnswers.set(key, { model: answerModel, time: turn.time });
+          }
         }
+        while (completedAnswers.size > 256) completedAnswers.delete(completedAnswers.keys().next().value);
       }
-      grow(() => answerTools(node, { text: answer, model: answerModel }));
+      grow(() => answerTools(node, { text: answer, model: answerModel, time: turn.time }));
     } else {
       loadHistory(false);        // ход кончился раньше снимка: его ответ — уже в истории
     }
@@ -1784,7 +1795,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         acknowledgeInput();
         return false;
       case 'followup':
-        showFollowup(data);
+        showFollowup({ ...data, time: data.time ?? Date.now() / 1000 });
         return false;
       case 'followup_sent':
         sentFollowups.add(data.id);
@@ -2327,9 +2338,10 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     paintImages();
     send.disabled = true;
     showStatus('');
-    const prompt = { role: 'user', text: value, images: sentImages, live: true };
+    const prompt = { role: 'user', text: value, images: sentImages, live: true, time: acted / 1000 };
     const mine = messageNode(prompt);
-    pendingInputs.set(draftKey, { value, typed, lead: lead?.item || null, images: sentImages, mine, quick: !fromComposer, edit });
+    pendingInputs.set(draftKey, { value, typed, lead: lead?.item || null, images: sentImages, time: prompt.time,
+      mine, quick: !fromComposer, edit });
     if (!edit) grow(() => feed.append(mine));
     if (fromComposer) { text.value = ''; skills.clear(); }
     skills.close();              // меню «/» само не закрывается после отправки

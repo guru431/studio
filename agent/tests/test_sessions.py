@@ -113,6 +113,22 @@ def test_history_pages_before_a_number(monkeypatch, tmp_path):
     assert sessions.history(tmp_path, CHAT, 9999, 10)["start"] == 290
 
 
+def test_history_uses_timestamps_from_the_project_transcript(monkeypatch, tmp_path):
+    path = tmp_path / f"{CHAT}.jsonl"
+    rows = [
+        {"uuid": "u", "sessionId": "another-session", "timestamp": "2026-01-01T00:00:00Z"},
+        {"uuid": "u", "sessionId": CHAT, "timestamp": "2027-01-15T08:00:00Z"},
+        {"uuid": "a", "sessionId": CHAT, "timestamp": "2027-01-15T11:00:03.250+03:00"},
+        {"uuid": "old", "sessionId": CHAT, "timestamp": "unknown"},
+    ]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    monkeypatch.setattr(sessions, "_resolve_session_file_path", lambda *args: path)
+    monkeypatch.setattr(sessions, "get_session_messages",
+                        lambda *args, **kwargs: [U("u", "Вопрос"), A("a", "Ответ"), U("old", "Реплика")])
+    page = sessions.history(tmp_path, CHAT, None, 10)
+    assert [m["time"] for m in page["items"]] == [1_800_000_000, 1_800_000_003.25, None]
+
+
 def test_history_page_cut_by_the_budget_is_the_tail(monkeypatch, tmp_path):
     msgs = [U(f"u{i}", "x" * 1_000_000) for i in range(12)]
     monkeypatch.setattr(sessions, "get_session_messages", lambda *a, **k: msgs)

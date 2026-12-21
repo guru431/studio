@@ -41,6 +41,7 @@ def test_copy_and_model_under_the_answer(browser, live, width, reports_model):
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
             ("eval", "models", MODELS), ("eval", "spy", COPY_SPY), ("eval", "first", copy_message(0)),
+            ("eval", "historyTime", "[...document.querySelectorAll('#code-feed .msg-time')].map(n => Date.parse(n.dateTime) / 1000)"),
             ("eval", "myFirst", copy_message(0, "user")),
             *code_send("Дальше"),
             ("wait", CODE_IDLE_AFTER.format(n=3) + " && document.querySelector('#code-feed .code-msg.assistant:last-child .msg-copy')"),
@@ -51,10 +52,12 @@ def test_copy_and_model_under_the_answer(browser, live, width, reports_model):
               const label = footer.querySelector('.msg-model');
               if (!label || document.querySelector('#code-chat .code-status-model:not([hidden])')) return false;
               const row = footer.getBoundingClientRect();
+              const date = footer.querySelector('.msg-time').getBoundingClientRect();
               const model = label.getBoundingClientRect();
               const copy = footer.querySelector('.msg-copy').getBoundingClientRect();
-              return Math.abs(model.left - row.left) < 1 && Math.abs(copy.right - row.right) < 1
-                && model.top < copy.bottom && copy.top < model.bottom && !!footer.querySelector('.msg-copy > svg');
+              return Math.abs(date.left - row.left) < 1 && date.right < model.left && model.right < copy.left
+                && date.top < copy.bottom && copy.top < date.bottom && copy.right <= row.right
+                && !!footer.querySelector('.msg-copy > svg');
             })()"""),
             ("eval", "live", MODELS), ("eval", "last", copy_message(-1)), ("eval", "mine", copy_message(-1, "user")),
             ("eval", "read", "document.querySelectorAll('#code-feed .msg-read').length"),
@@ -66,12 +69,13 @@ def test_copy_and_model_under_the_answer(browser, live, width, reports_model):
     assert not r.get("failed"), r
     values = r["values"]
     assert values["layout"], values
+    assert values["historyTime"] == [T0, T0 + 1, T0 + 2, T0 + 3], values
     assert values["models"] == ["claude-opus-5-5"], values               # у m-3 модели нет — и строки нет
     assert values["first"] == ["**Готово**", "Скопировано"], values
     assert values["myFirst"] == ["Сделай", "Скопировано"], values
     assert values["mine"] == ["Дальше", "Скопировано"], values
     assert values["live"] == ["claude-opus-5-5", actual if reports_model else selected], values
-    assert values["reopened"] == ["claude-opus-5-5"] + ([actual] if reports_model else []), values
+    assert values["reopened"] == ["claude-opus-5-5", actual if reports_model else selected], values
     assert values["last"] == ["Сделано", "Скопировано"], values
     assert values["read"] == 0 and values["fits"], values
     assert not [p for p in r["sent"] if "/api/speeches" in p]

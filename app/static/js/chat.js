@@ -145,7 +145,7 @@ import { imageThumb, resultImages } from './chat-result-images.js';
 import { samplingChooser, SAMPLING_FIELDS } from './chat-sampling.js';
 import { answerSignal } from './sound.js';
 import { quoteChip, selectionQuote } from './quote.js';
-import { messageMenu, userMessageActions } from './message-menu.js';
+import { messageMenu, messageTime, userMessageActions } from './message-menu.js';
 import { studioTools, toolAllowed } from './studio-tools.js';
 import { chooseComputerFiles, knowledgeDocuments, printText, shareProjectItem } from './document-actions.js';
 
@@ -2438,6 +2438,7 @@ function build(view, ctx) {
         { chat: chatId, message: m, ids: m.attachments?.map(a => a.id) },
         photo ? () => api('GET', `/api/media/${encodeURIComponent(photo.media_id)}`).then(r => r.blob()) : null);
       const actions = userMessageActions(copy, {
+        time: m.created,
         edit: m.id ? () => editTurn(m) : null,
         remove: m.id ? () => askDeleteTurn(m) : null,
       });
@@ -2448,7 +2449,7 @@ function build(view, ctx) {
     const meta = el('p', { class: 'msg-meta' });
     const model = el('p', { class: 'msg-model muted small', hidden: true });
     const actions = el('div', { class: 'msg-actions' });
-    const footer = el('div', { class: 'msg-answer-footer' }, model, actions);
+    const footer = el('div', { class: 'msg-answer-footer' }, messageTime(m.created), model, actions);
     const visibleTools = m.tools?.filter((step) => !m.pending || !step.waiting) || [];
     const steps = visibleTools.length ? sourcesNode(visibleTools, m.status !== 'streaming') : null;
     sourceClicks(steps, { chatId, message: m, host: root });   // куски «Знаний» — окном с текстом
@@ -2558,8 +2559,11 @@ function build(view, ctx) {
     p.meta.textContent = text;
     p.meta.className = `msg-meta${kind}`;
     p.model.hidden = !m.model || m.status === 'streaming';
-    if (!p.model.hidden) p.model.textContent = withSpeed(m.cleaner_raw != null || m.cleanerTurn || m.cleaner_sent
-      ? tr("{0} · через Cleaner", m.model) : m.model, m);
+    if (!p.model.hidden) {
+      p.model.textContent = withSpeed(m.cleaner_raw != null || m.cleanerTurn || m.cleaner_sent
+        ? tr("{0} · через Cleaner", m.model) : m.model, m);
+      p.model.title = p.model.textContent;
+    }
     const variants = m.status !== 'streaming' && m.variants?.length > 1 ? m.variants : null;
     paintCompare(p, m, variants);
     p.actions.replaceChildren();
@@ -3436,12 +3440,14 @@ function build(view, ctx) {
       if (!cleanerTicket || chatId !== id || (!regenerate && input.value !== text)) return;
     }
     const before = chat.messages;
+    const started = Date.now();
     const user = regenerate ? null : { id: edit?.id || null, role: 'user', content: text, status: 'done', skill: skills.view(),
+      created: (edit && before.find(m => m.id === edit.id)?.created) ?? started / 1000,
       attachments: [...retained, ...sent.map((a) =>
         (a.transcript ? { ...a.meta, source: { transcript_id: a.transcript, exists: true } } : a.meta))] };
     const message = { id: null, role: 'assistant', content: '', status: 'streaming', via: null, attachments: [],
-      model: chat.chat.model, cleanerTurn: !!cleanerTicket };
-    const job = { chatId: id, connId: chat.chat.connection_id, user, message, priorTokens: sessionTotal(before), started: Date.now(), first: false,
+      created: started / 1000, model: chat.chat.model, cleanerTurn: !!cleanerTicket };
+    const job = { chatId: id, connId: chat.chat.connection_id, user, message, priorTokens: sessionTotal(before), started, first: false,
       lost: false, controller: new AbortController() };
     let kept = before;
     if (edit) kept = before.slice(0, before.findIndex((m) => m.id === edit.id));

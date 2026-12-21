@@ -57,6 +57,7 @@ def test_user_text_assistant_text_thought_and_tool_step():
     assert [s["tool"] for s in messages[1]["steps"]] == ["Рассуждения"]
     assert messages[1]["steps"][0]["text"] == "Short answer."
     assert all(set(m) >= {"id", "role", "text", "steps", "time"} for m in messages)
+    assert [m["time"] for m in messages[:2]] == [1795363692.722, 1795363692.881]
     assert [m["role"] for m in messages] == ["user", "assistant"] * 6
     tool = messages[3]["steps"][1]                          # вызов MCP: аргументы разобраны, итог — текстом
     assert tool == {"id": "call_probe_12", "tool": "mcp__probe__echo", "input": {"text": "hi"},

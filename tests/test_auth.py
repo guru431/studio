@@ -409,12 +409,14 @@ def assert_routes_refused(studio, method, paths, status, code):
     on_http(studio, check)
 
 
+@pytest.mark.integration  # Все маршруты по HTTP; быстрые test_health_* и test_api_write_* проверяют заслон.
 @pytest.mark.parametrize("method", sorted({method for method, _ in guarded_routes()}))
 def test_every_route_but_the_anonymous_ones_needs_a_session(studio, method):
     paths = [path for route_method, path in guarded_routes() if route_method == method]
     assert_routes_refused(studio, method, paths, 401, "login")
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("method", sorted({method for method, _ in guarded_routes()} - {"GET"}))
 def test_every_changing_route_needs_the_csrf_header(studio, method):
     paths = [path for route_method, path in guarded_routes() if route_method == method]

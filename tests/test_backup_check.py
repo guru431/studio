@@ -759,7 +759,7 @@ def test_rotation_with_unreadable_data_leaves_neither_output(base, env, tmp_path
     assert not list(tmp_path.glob("rotated.db*")) and not list(tmp_path.glob(".studio-rotate-*"))
 
 
-def test_rehearsal_uses_plain_http_on_the_wire_and_keeps_https_cookies(monkeypatch):
+def test_rehearsal_uses_plain_http_on_the_wire_and_keeps_https_cookies(monkeypatch, http_without_tls):
     origin = "https://studio.example.com"
     requests = []
 

@@ -267,7 +267,7 @@ class Runner:
             # В снимке нет повторных мегабайт картинок; оригиналы уже принял CLI.
             item = {"id": message_id, "text": text + (f"\n[Images: {len(images)}]" if images else "") +
                     (f"\n[Attachments: {len(attachments)}]" if attachments else ""),
-                    "mode": mode}
+                    "mode": mode, "time": self.now()}
             if images:
                 image_message = f"followup:{message_id}"
                 self._live_images.remember(project=t.project, chat=chat, message=image_message, images=images)

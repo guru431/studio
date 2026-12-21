@@ -18,6 +18,7 @@ os._exit(3)
 """
 
 
+@pytest.mark.integration
 @pytest.mark.skipif(sys.platform != "win32", reason="Job Object — только Windows")
 def test_children_die_with_crashed_pytest_process():
     out = subprocess.run([sys.executable, "-I", "-c", CHILD], stdout=subprocess.PIPE, encoding="utf-8", timeout=20)

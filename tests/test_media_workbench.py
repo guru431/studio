@@ -344,6 +344,7 @@ def test_service_without_credentials_is_refused_before_connecting():
         asyncio.run(media_broker.service_request(request, {"asr": "https://example.org"}, None, None))
 
 
+@pytest.mark.integration
 def test_worker_cancel_closes_the_download_group_even_if_the_shell_exits(tmp_path, monkeypatch):
     sent = []
 
@@ -983,6 +984,7 @@ def test_send_result_to_a_chat_or_project_uses_their_file_access(studio, worker)
     assert c.post(path, json={"kind": "chat", "id": cid}).status_code == 423
 
 
+@pytest.mark.integration  # Публикация, разбиение по страницам и выдача архива с диска.
 def test_published_snapshot_budget_paged_files_and_strict_zip(studio, worker):
     uid = make_user(studio, "owner")
     signin(studio, "owner")

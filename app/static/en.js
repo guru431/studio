@@ -2561,6 +2561,7 @@ globalThis.StudioEnglish = Object.freeze({
   "Выполняемые команды: {0}": "Running commands: {0}",
   "{0} ГиБ": "{0} GiB",
   "Нет данных": "No data",
+  "Дата и время неизвестны": "Date and time unavailable",
   "Имя компьютера": "Computer name",
   "Имя пользователя": "Username",
   "Внешний IP-адрес": "External IP address",

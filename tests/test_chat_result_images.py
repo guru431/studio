@@ -8,6 +8,7 @@ import random
 from types import SimpleNamespace
 
 import httpx
+import pytest
 from PIL import Image
 
 import chat
@@ -172,6 +173,7 @@ def test_compaction_after_resuming_keeps_the_current_question_and_result_image(s
     assert resumed[-1] == refused[-1]
 
 
+@pytest.mark.integration  # Полный ход с настоящей многомегабайтной картинкой и записью на диск.
 def test_a_big_picture_result_keeps_its_text_and_picture(studio):
     """Ревью, п. 1: ответ `tools/call` больше MAX_BYTES (картинка ~3 МБ base64) не отвергается целиком —
     предел вызова CALL_MAX_BYTES вмещает одну картинку предельного размера сверх MAX_BYTES текста."""

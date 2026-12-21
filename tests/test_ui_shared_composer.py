@@ -23,8 +23,12 @@ def assert_message_action_icons(message, count):
     pw.expect(row.get_by_role('button', name='Изменить', exact=True)).to_be_visible()
     pw.expect(row.get_by_role('button', name='Удалить', exact=True)).to_be_visible()
     assert row.evaluate("""row => {
-      const last = [...row.children].filter(button => button.getClientRects().length).at(-1).getBoundingClientRect();
-      return Math.abs(last.right - row.getBoundingClientRect().right) <= 1;
+      const date = row.querySelector('.msg-time').getBoundingClientRect();
+      const copy = row.querySelector('.msg-copy').getBoundingClientRect();
+      const message = row.parentElement;
+      return Math.abs(date.left - row.getBoundingClientRect().left) <= 1
+        && Math.abs(date.left - message.getBoundingClientRect().left - parseFloat(getComputedStyle(message).paddingLeft)) <= 1
+        && date.right < copy.left && date.top < copy.bottom && copy.top < date.bottom;
     }""")
 
 

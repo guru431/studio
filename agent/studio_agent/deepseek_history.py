@@ -336,9 +336,12 @@ def read(path, *, image_blocks=None):
             if not isinstance(data, dict):
                 continue
             kind = record.get("type")
+            stamp = record.get("time")
+            stamp = stamp / 1000 if type(stamp) is int and 0 < stamp <= 8_640_000_000_000_000 else None
             if kind == "user/message":
                 message = _user(data, out, seen, image_blocks)
                 if message is not None:
+                    message["time"] = stamp
                     out.append(message)
                     current, calls = None, {}
             elif kind == "assistant/message":
@@ -346,7 +349,7 @@ def read(path, *, image_blocks=None):
                 inner = inner if isinstance(inner, dict) else {}
                 if current is None:
                     current = {"id": _identifier(inner.get("id"), str(len(out))),
-                               "role": "assistant", "text": "", "steps": [], "time": None}
+                               "role": "assistant", "text": "", "steps": [], "time": stamp}
                     out.append(current)
                 if pair := _pair(inner.get("source")):
                     current["model"] = pair[1][:100]  # модель ответа (протокол §26)

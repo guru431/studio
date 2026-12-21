@@ -112,6 +112,14 @@ def sqlite_test_settings():
         yield
 
 
+@pytest.fixture
+def http_without_tls(monkeypatch):
+    """Подставляет TLS-контекст в тестах клиента, где передача подменена или отсутствует."""
+    import ssl
+
+    monkeypatch.setattr(ssl, "create_default_context", lambda *args, **kwargs: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+
+
 def pytest_ignore_collect(collection_path, config):
     # Browser modules belong to integration; skip even importing them in each fast worker.
     if config.option.markexpr == "not integration and not manual":

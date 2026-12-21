@@ -144,13 +144,15 @@ async def test_stream_output_status_diff_agents_plan_and_reconnect_share_one_sna
 
 
 def test_history_preserves_text_tool_order_and_agent_phase_without_reasoning():
-    messages = codex.normalize([{"items": [
+    messages = codex.normalize([{"startedAt": 1_800_000_000, "completedAt": 1_800_000_020, "items": [
         {"id": "u", "type": "userMessage", "content": [{"type": "text", "text": "Задание"}]},
-        {"id": "intro", "type": "agentMessage", "text": "Смотрю 🛠", "phase": "commentary"},
+        {"id": "intro", "type": "agentMessage", "text": "Смотрю 🛠", "phase": "commentary",
+         "startedAtMs": 1_800_000_002_500},
         {"id": "hidden", "type": "reasoning", "content": ["private reasoning"]},
         {"id": "edit", "type": "fileChange", "status": "completed", "changes": [{"path": "a.py", "diff": PATCH}]},
         {"id": "final", "type": "agentMessage", "text": "Готово", "phase": "final_answer"}]}])
     answer = messages[1]
+    assert [m["time"] for m in messages] == [1_800_000_000, 1_800_000_002.5]
     assert [p["kind"] for p in answer["timeline"]] == ["text", "step", "text"]
     assert answer["timeline"][0]["phase"] == "commentary"
     assert answer["timeline"][-1]["end"] == timeline.width(answer["text"])

@@ -206,16 +206,23 @@ def spawned(thread):
     return parent, name
 
 
+def _seconds(value, scale=1):
+    return value / scale if type(value) is int and 0 < value <= 8_640_000_000_000 * scale else None
+
+
 def normalize(turns):
     out = []
     for turn in turns:
         answer = None
+        started = _seconds(turn.get("startedAt"))
         for item_index, item in enumerate(turn.get("items", [])):
+            item_time = _seconds(item.get("startedAtMs"), 1000) or _seconds(item.get("completedAtMs"), 1000)
             if item.get("type") == "userMessage":
                 content = item.get("content", [])
                 text = "\n".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
                 images = history_images.references(content)
-                out.append({"id": item["id"], "role": "user", "text": text, "steps": [], "time": None,
+                out.append({"id": item["id"], "role": "user", "text": text, "steps": [],
+                            "time": item_time or (started if item_index == 0 else None),
                             **({"images": images} if images else {}),
                             **({"forkable": False} if item_index else {})})
                 answer = None
@@ -225,7 +232,7 @@ def normalize(turns):
             if not step and not text:
                 continue
             if answer is None:
-                answer = {"id": item["id"], "role": "assistant", "text": "", "steps": [], "time": None}
+                answer = {"id": item["id"], "role": "assistant", "text": "", "steps": [], "time": item_time}
                 out.append(answer)
             if step:
                 timeline.append_step(answer, step)
@@ -233,6 +240,8 @@ def normalize(turns):
                 timeline.append_text(answer, ("\n\n" if answer["text"] else "") + text,
                                      block=item.get("id"), phase=item.get("phase"))
         if answer is not None:
+            if answer["time"] is None:
+                answer["time"] = _seconds(turn.get("completedAt"))
             agents = codex_progress.children(turn.get("items", []))
             if agents:
                 answer["progress"] = {"agents": agents}

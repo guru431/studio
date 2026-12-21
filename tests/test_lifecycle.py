@@ -5,6 +5,7 @@ import subprocess
 import sys
 from contextlib import asynccontextmanager
 
+import httpx
 import pytest
 
 import knowledge
@@ -50,8 +51,10 @@ def test_task_owners_have_a_lifetime():
     assert not owners - registered
 
 
-def test_shutdown_awaits_index_worker(env, monkeypatch):
+def test_shutdown_awaits_index_worker(env, schema_db, monkeypatch):
+    env.db_path.write_bytes(schema_db)
     monkeypatch.setattr(state, "WATCHER", False)
+    monkeypatch.setattr(state, "make_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda _: None)))
 
     async def probe():
         before = asyncio.all_tasks()

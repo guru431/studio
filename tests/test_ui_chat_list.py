@@ -141,6 +141,12 @@ def test_section_return_restores_selected_dialog_and_its_draft(browser, live, wi
         ("eval", "toolbar", """(() => {
           const rect = selector => document.querySelector(selector).getBoundingClientRect();
           const footer = rect('.msg-answer-footer');
+          const date = rect('.msg-answer-footer .msg-time');
+          const model = rect('.msg-answer-footer .msg-model');
+          const actions = rect('.msg-answer-footer .msg-actions');
+          const prompt = rect('.msg.user');
+          const promptDate = rect('.msg.user .msg-time');
+          const promptButton = rect('.msg.user .msg-copy');
           const status = rect('.chat-status-bar');
           return document.querySelector('#chat-find').matches('.chat-history > .code-message-nav > button')
             && !document.querySelector('#chat-status-menu details')
@@ -149,8 +155,12 @@ def test_section_return_restores_selected_dialog_and_its_draft(browser, live, wi
             && !document.querySelector('.chat-status-bar .code-status-model')
             && Math.abs(rect('.chat-status-bar .code-activity').left - status.left) < 1
             && Math.abs(rect('.chat-status-bar .code-status-controls').right - status.right) < 1
-            && Math.abs(rect('.msg-answer-footer .msg-model').left - footer.left) < 1
-            && Math.abs(rect('.msg-answer-footer .msg-actions').right - footer.right) < 1
+            && Math.abs(date.left - footer.left) < 1 && date.right < model.left && model.right < actions.left
+            && date.top < actions.bottom && actions.top < date.bottom && actions.right <= footer.right
+            && Math.abs(promptDate.left - prompt.left) < 1 && promptDate.right < promptButton.left
+            && promptDate.top < promptButton.bottom && promptButton.top < promptDate.bottom
+            && Number.isFinite(Date.parse(document.querySelector('.msg.user time').dateTime))
+            && Number.isFinite(Date.parse(document.querySelector('.msg.assistant time').dateTime))
             && document.querySelectorAll('.msg-answer-footer :is(.msg-copy, .msg-read, .msg-retry) > svg').length === 3;
         })()"""),
         ("click", "#chat-find"),

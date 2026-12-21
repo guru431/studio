@@ -4,7 +4,9 @@ import runpy
 import subprocess
 import sys
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
+from time import monotonic, sleep
 
 import pytest
 
@@ -12,8 +14,95 @@ from studio_agent import VERSION
 
 pytestmark = [pytest.mark.integration, pytest.mark.skipif(sys.platform != "win32", reason="Windows")]
 
+SETUP_SECONDS = 180
 
-@pytest.mark.timeout(240)
+
+def run_installer(argv, *, env, timeout):
+    """Следит за всем деревом Inno Setup, в том числе после выхода загрузчика."""
+    import pywintypes
+    import win32api
+    import win32event
+    import win32job
+    import win32process
+
+    with ExitStack() as handles:
+        job = win32job.CreateJobObject(None, str(uuid.uuid4()))
+        handles.callback(job.Close)
+        limits = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
+        limits["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, limits)
+
+        def active():
+            return win32job.QueryInformationJobObject(job, win32job.JobObjectBasicAccountingInformation)["ActiveProcesses"]
+
+        process, thread, _, _ = win32process.CreateProcess(
+            str(argv[0]), subprocess.list2cmdline(argv), None, None, False,
+            win32process.CREATE_SUSPENDED | subprocess.CREATE_NO_WINDOW, env, None, win32process.STARTUPINFO(),
+        )
+        handles.callback(process.Close)
+        handles.callback(thread.Close)
+        try:
+            win32job.AssignProcessToJobObject(job, process)
+        except Exception:
+            win32process.TerminateProcess(process, 1)
+            win32event.WaitForSingleObject(process, 30_000)
+            raise
+        try:
+            deadline = monotonic() + timeout
+            win32process.ResumeThread(thread)
+            while active():
+                if monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                sleep(0.05)
+            return win32process.GetExitCodeProcess(process)
+        finally:
+            if active():
+                members = []
+                for pid in win32job.QueryInformationJobObject(job, win32job.JobObjectBasicProcessIdList):
+                    try:
+                        member = win32api.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+                    except pywintypes.error as error:
+                        if error.winerror != 87:  # Процесс вышел между перечислением и открытием.
+                            raise
+                    else:
+                        handles.callback(member.Close)
+                        members.append(member)
+                win32job.TerminateJobObject(job, 1)
+                deadline = monotonic() + 30
+                for member in members:
+                    remaining = max(0, int((deadline - monotonic()) * 1000))
+                    if win32event.WaitForSingleObject(member, remaining) != win32event.WAIT_OBJECT_0:
+                        raise RuntimeError("Процесс установщика не завершился после остановки")
+                while active():
+                    if monotonic() >= deadline:
+                        raise RuntimeError("Процессы установщика не завершились после остановки")
+                    sleep(0.05)
+
+
+def test_installer_timeout_waits_for_child_after_parent_exits(tmp_path):
+    import pywintypes
+    import win32api
+    import win32event
+
+    pid_file = tmp_path / "child.pid"
+    script = ("import subprocess, sys; from pathlib import Path; "
+              "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+              "Path(sys.argv[1]).write_text(str(child.pid), encoding='ascii')")
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_installer([sys.executable, "-c", script, pid_file], env=dict(os.environ), timeout=5)
+    pid = int(pid_file.read_text(encoding="ascii"))
+    try:
+        handle = win32api.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    except pywintypes.error as error:
+        assert error.winerror == 87  # Процесс уже удалён из таблицы Windows.
+    else:
+        try:
+            assert win32event.WaitForSingleObject(handle, 0) == win32event.WAIT_OBJECT_0
+        finally:
+            handle.Close()
+
+
+@pytest.mark.timeout(1800)
 def test_offline_setup_lifecycle(tmp_path, monkeypatch):
     if not (source := os.environ.get("STUDIO_TEST_WINDOWS_PAYLOAD")):
         pytest.skip("Нужна собранная папка desktop")
@@ -41,8 +130,7 @@ def test_offline_setup_lifecycle(tmp_path, monkeypatch):
 
     def invoke(program):
         log = tmp_path / (program.stem + ".log")
-        return subprocess.run([program, *flags, f"/LOG={log}"], env=env, timeout=90,
-                              creationflags=subprocess.CREATE_NO_WINDOW).returncode
+        return run_installer([program, *flags, f"/LOG={log}"], env=env, timeout=SETUP_SECONDS)
 
     try:
         assert invoke(setup) == 0

@@ -9,6 +9,7 @@ import os
 import shutil
 import stat
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 from claude_agent_sdk import (delete_session, get_session_info, get_session_messages, list_sessions, rename_session,
@@ -181,12 +182,43 @@ def history(project: Path, chat: str, before: int | None, limit: int, *, index=N
         if not messages:
             raise Refused("not_found", "нет такого чата")
         items = normalize(messages)
+        _fill_times(project, chat, items)
         if index is not None:
             index.put(key, stamp, revision(), items)
     total = len(items)
     end = total if before is None else max(0, min(before, total))
     page = fit(items[max(0, end - limit):end], budget=512 * 1024)
     return {"items": page, "start": end - len(page), "total": total}
+
+
+def _fill_times(project, chat, items):
+    """SDK не копирует timestamp оболочки JSONL в SessionMessage."""
+    pending = {item["id"]: item for item in items}
+    try:
+        path = _resolve_session_file_path(chat, str(project))
+        if path is None:
+            return
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return
+        with path.open("rb") as source:
+            for line in source:
+                try:
+                    row = json.loads(line)
+                    if not isinstance(row, dict) or row.get("sessionId") != chat:
+                        continue
+                    mid, stamp = row.get("uuid"), row.get("timestamp")
+                    if not isinstance(mid, str) or mid not in pending or not isinstance(stamp, str):
+                        continue
+                    date = datetime.fromisoformat(stamp)
+                    if date.tzinfo is not None:
+                        pending.pop(mid)["time"] = date.timestamp()
+                        if not pending:
+                            break
+                except (ValueError, OverflowError):
+                    continue
+    except OSError:
+        pass
 
 
 def history_image(project, chat, message_id, index):

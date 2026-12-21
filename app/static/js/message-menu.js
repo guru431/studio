@@ -15,6 +15,7 @@ import { tr } from './i18n.js';
 import { menuItem, popupMenu, rootZoom } from './menu.js';
 import { button, el } from './ui.js';
 import { icon } from './icons.js';
+import { dateTime } from './time.js';
 
 export const LONG_PRESS_MS = 550;
 const SELECT_WAIT_MS = 60;
@@ -22,11 +23,22 @@ const MOVE_PX = 10;
 const NATIVE = 'a[href], img, video, audio, input, textarea';
 const ACTIONS = ':is(.msg-actions, .code-msg-actions) button';
 
-export function userMessageActions(copy, { edit, remove, disabled = false, reason = '' }) {
+export function messageTime(stamp) {
+  const cls = 'msg-time muted small';
+  if (!Number.isFinite(stamp) || Math.abs(stamp) > 8.64e12) {
+    const missing = tr("Дата и время неизвестны");
+    return el('span', { class: cls, title: missing, 'aria-label': missing }, '—');
+  }
+  const date = new Date(stamp * 1000);
+  return el('time', { class: cls, datetime: date.toISOString() },
+    dateTime(stamp, { dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23' }));
+}
+
+export function userMessageActions(copy, { time, edit, remove, disabled = false, reason = '' }) {
   const action = (name, label, cls, run) => run ? button(icon(name), {
     class: `icon-btn ${cls}`, 'aria-label': label, title: reason || label, disabled,
   }, run) : null;
-  return el('div', { class: 'msg-actions msg-user-actions' }, copy,
+  return el('div', { class: 'msg-actions msg-user-actions' }, messageTime(time), copy,
     action('pencil', tr("Изменить"), 'msg-edit', edit),
     action('trash', tr("Удалить"), 'msg-delete-turn', remove));
 }

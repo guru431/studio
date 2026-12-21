@@ -473,7 +473,7 @@ def test_a_long_service_list_does_not_push_configured_models_out():
     assert ids == {"configured", "m0", "m1", "m2", "m3", "m4"}
 
 
-def test_shared_client_keeps_no_cookies_of_the_services():
+def test_shared_client_keeps_no_cookies_of_the_services(http_without_tls):
     """Клиент один на всех пользователей: cookie ответа одного не уходит с запросами других."""
     client = state.make_http()
     try:

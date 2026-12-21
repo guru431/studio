@@ -165,7 +165,7 @@ def test_unparseable_hosts_are_refused_not_500(studio):
         assert url not in r.text
 
 
-def test_http_client_ignores_proxy_environment(monkeypatch):
+def test_http_client_ignores_proxy_environment(monkeypatch, http_without_tls):
     """HTTPS_PROXY в окружении юнита повёл бы ключи шлюза через чужой прокси."""
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.test:3128")
     monkeypatch.setenv("ALL_PROXY", "http://proxy.test:3128")

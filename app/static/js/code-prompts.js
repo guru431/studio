@@ -8,12 +8,12 @@ const TRAILER = '\n\nAttached files are available on this computer until the tas
 const recent = new Map();
 document.addEventListener('studio-code-clear', () => recent.clear());
 
-export function rememberPrompt(key, position, text, images) {
+export function rememberPrompt(key, position, text, images, time) {
   if (!Number.isInteger(position)) return;
   const index = `${key}/${position}`;
   recent.delete(index);
-  if (!images.length) return;
-  recent.set(index, { text, images, size: images.reduce((sum, i) => sum + i.size, 0) });
+  if (!images.length && !Number.isFinite(time)) return;
+  recent.set(index, { text, images, time, size: text.length * 2 + images.reduce((sum, i) => sum + i.size, 0) });
   let bytes = [...recent.values()].reduce((sum, row) => sum + row.size, 0);
   while (recent.size > 12 || bytes > 32 * 1024 * 1024) {
     const first = recent.keys().next().value;
@@ -39,7 +39,8 @@ export function historyPrompt(key, position, message) {
   const sent = recent.get(`${key}/${position}`);
   if (sent && sent.text === text && (!sent.id || sent.id === message.id)) {
     sent.id = message.id;
-    return { ...message, text, images: sent.images };
+    return { ...message, text, ...(sent.images.length ? { images: sent.images } : { missing }),
+      time: message.time ?? sent.time };
   }
   return { ...message, text, missing };
 }

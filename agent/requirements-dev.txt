@@ -3,3 +3,4 @@
 pytest
 pytest-asyncio>=1.4
 pytest-timeout
+pywin32; sys_platform == "win32"
