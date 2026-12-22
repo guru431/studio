@@ -10,8 +10,8 @@ STUDIO_ADMIN_EMAIL. Повтор с тем же паролем сохраняе�
 backup — согласованная копия SQLite (`Connection.backup`, служба при этом работает) сначала во
 временный файл рядом с базой (локальный диск: SQLite на CIFS не работает), затем копией байтов
 на шару под временным именем и `os.replace` в `$STUDIO_MEDIA_DIR/backup/studio-YYYYMMDD.db`
-(дата — UTC). Хранятся BACKUP_KEEP последних копий; временный файл на шаре при отказе убирается,
-забытые прежними сбоями — вместе со старыми копиями.
+(дата — UTC). Дневные и предмиграционные снимки делят два места; при наличии обоих видов
+сохраняется последний снимок каждого. Ротация начинается после проверки и публикации новой копии.
 Создание и ротация одной базы сериализованы локальной блокировкой. Итог попытки записывается
 отдельно от проверки, чтобы отказ записи на шару был виден даже при наличии прежней копии.
 
@@ -27,6 +27,7 @@ set-email — недостающая почта учётки; recover-email — 
 которой нет доступа к ящику или сломан SMTP (recover_email). Обе читают значения из stdin, выводят только id.
 """
 import base64
+import hashlib
 import json
 import os
 import re
@@ -38,7 +39,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import closing, suppress
+from contextlib import closing, contextmanager, suppress
 from functools import wraps
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -59,8 +60,8 @@ USAGE = ("использование: manage.py create-admin < файл со с�
          " | manage.py rotate-data-key НОВАЯ_КОПИЯ < KEY=VALUE"
          " | manage.py reconcile-media ПУТЬ [--list]"
          " | manage.py set-email < KEY=VALUE | manage.py recover-email < KEY=VALUE")
-BACKUP_KEEP = 7
 BACKUP_GLOB = "studio-????????.db"          # копии в $STUDIO_MEDIA_DIR/backup; их возраст видит панель (admin.py)
+MIGRATION_NAME = re.compile(r"schema-\d+-(\d{8}T\d{6}Z)-[0-9a-f]{12}\.db")
 COPY_KEY = "backup_copy"
 VERIFY_FILES_SEC = 600                      # verify_backup: дольше файлы не проверяются — «проверено N из M»
 #: verify_backup: свободного места в tmp_dir (диск рабочей базы) — копия плюс столько (или 10 % копии)
@@ -314,12 +315,8 @@ def backup() -> int:
     if not cfg.db_path.is_file():   # sqlite3.connect завёл бы пустую базу
         print(f"нет базы {cfg.db_path}", file=sys.stderr)
         return 2
-    # SQLite держит блокировку на отдельном локальном файле. Рабочая база остаётся доступной
-    # для записи, а блокировка снимается ОС даже при аварийном завершении команды.
-    lock_path = cfg.db_path.with_name(f".{cfg.db_path.name}.backup-lock")
     try:
-        with closing(sqlite3.connect(lock_path, timeout=1800)) as lock:
-            lock.execute("BEGIN IMMEDIATE")
+        with _backup_lock(cfg):
             result = _copy_backup(cfg)
             try:
                 with closing(sqlite3.connect(cfg.db_path, isolation_level=None)) as conn:
@@ -332,13 +329,66 @@ def backup() -> int:
         return 1
 
 
+@contextmanager
+def _backup_lock(cfg: config.Config):
+    # Отдельный файл на локальном диске: блокировка не мешает писать рабочую базу.
+    lock_path = cfg.db_path.with_name(f".{cfg.db_path.name}.backup-lock")
+    with closing(sqlite3.connect(lock_path, timeout=1800)) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        yield
+
+
+def _backup_folder(cfg: config.Config) -> Path:
+    folder = cfg.media_dir / "backup"
+    if os.environ.get("STUDIO_BACKUP_MOUNT") == "1":
+        fs = subprocess.run(["findmnt", "-n", "-o", "FSTYPE", "--mountpoint", str(folder)],
+                            capture_output=True, text=True)
+        if fs.returncode or fs.stdout.strip() != "cifs":
+            raise OSError("backup CIFS mount unavailable")
+    return folder
+
+
+def _publish_backup(local: Path, target: Path) -> None:
+    with closing(sqlite3.connect(local.as_uri() + "?mode=ro", uri=True)) as copy:
+        if copy.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise sqlite3.DatabaseError("backup integrity check failed")
+    target.parent.mkdir(mode=0o700, exist_ok=True)
+    with suppress(OSError):
+        target.parent.chmod(0o700)
+    staged = target.with_name(f".{target.name}.part")
+    try:
+        shutil.copyfile(local, staged)
+        with suppress(OSError):
+            staged.chmod(0o600)
+        with local.open("rb") as original, staged.open("r+b") as published:
+            os.fsync(published.fileno())
+            if hashlib.file_digest(original, "sha256").digest() != hashlib.file_digest(published, "sha256").digest():
+                raise OSError("backup differs from the verified local snapshot")
+        os.replace(staged, target)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _rotate_backups(folder: Path, published: Path) -> None:
+    daily = sorted(p for p in folder.iterdir() if re.fullmatch(r"studio-\d{8}\.db", p.name))
+    try:
+        migration_paths = list((folder / "migrations").iterdir())
+    except FileNotFoundError:  # Предмиграционных снимков может ещё не быть.
+        migration_paths = []
+    migrations = sorted((match[1], p == published, p) for p in migration_paths
+                        if (match := MIGRATION_NAME.fullmatch(p.name)))
+    daily_keep = 1 if migrations else 2
+    migration_keep = 1 if daily else 2
+    for stale in daily[:-daily_keep] + [path for _, _, path in migrations[:-migration_keep]]:
+        stale.unlink()
+
+
 def _copy_backup(cfg: config.Config) -> int:
     day = datetime.fromtimestamp(clock.NOW(), timezone.utc)
-    folder = cfg.media_dir / "backup"
-    target = folder / f"studio-{day:%Y%m%d}.db"
-    local = cfg.db_path.with_name(f".{target.name}.part")
-    shared = folder / f".{target.name}.part"
+    name = f"studio-{day:%Y%m%d}.db"
+    local = cfg.db_path.with_name(f".{name}.part")
     try:
+        folder = _backup_folder(cfg)
         # и снимки убитых запусков прежних суток: запуски сериализованы блокировкой, чужого живого снимка нет
         for old in cfg.db_path.parent.glob(".studio-????????.db.part"):
             old.unlink(missing_ok=True)
@@ -346,50 +396,40 @@ def _copy_backup(cfg: config.Config) -> int:
             src.backup(dst)
             # копия — один файл без -wal/-shm: открывать её с шары и переносить проще
             dst.execute("PRAGMA journal_mode=DELETE")
-        folder.mkdir(mode=0o700, exist_ok=True)
-        with suppress(OSError):
-            folder.chmod(0o700)
-        shutil.copyfile(local, shared)
-        with suppress(OSError):
-            shared.chmod(0o600)
-        os.replace(shared, target)
-    except (OSError, sqlite3.Error) as e:     # шара недоступна: копии нет, база не тронута
-        try:
-            shared.unlink(missing_ok=True)    # недописанная копия на шаре не остаётся
-        except OSError:
-            pass
-        print(f"копия базы не сделана: {e}", file=sys.stderr)
+        _publish_backup(local, folder / name)
+    except (OSError, sqlite3.Error) as e:
+        print(f"копия базы не сделана ({type(e).__name__})", file=sys.stderr)
         return 1
     finally:
         try:
             local.unlink(missing_ok=True)
         except OSError as e:
             print(f"локальный снимок не убран ({type(e).__name__})", file=sys.stderr)
-    print(f"копия базы: {target}")
+    print(f"копия базы: {name}")
     try:
-        # и .part суток, что упали, пока его уборки не было (своя копия к этому месту уже на месте)
-        stale = sorted(folder.glob(BACKUP_GLOB))[:-BACKUP_KEEP] + list(folder.glob(".studio-????????.db.part"))
-        for old in stale:
+        _rotate_backups(folder, folder / name)
+        for old in folder.glob(".studio-????????.db.part"):
             old.unlink()
     except OSError as e:
-        print(f"старые копии не убраны: {e}", file=sys.stderr)
+        print(f"старые копии не убраны ({type(e).__name__})", file=sys.stderr)
         return 1
     return 0
 
 
 @private_backup
 def migration_backup(cfg: config.Config) -> int:
-    """Keep checked pre-migration snapshots outside the daily rotation."""
+    """Publish a checked pre-migration snapshot before allowing a schema change."""
     if not cfg.db_path.exists():
         return 0
-    target_dir = cfg.media_dir / "backup" / "migrations"
-    with closing(sqlite3.connect(cfg.db_path.as_uri() + "?mode=ro", uri=True)) as src:
+    with _backup_lock(cfg), closing(sqlite3.connect(cfg.db_path.as_uri() + "?mode=ro", uri=True)) as src:
         previous = src.execute("PRAGMA user_version").fetchone()[0]
         if previous == db.VERSION:
             return 0
         if previous > db.VERSION:
             print("migration backup: database schema is newer than the image", file=sys.stderr)
             return 1
+        folder = _backup_folder(cfg)
+        folder.mkdir(mode=0o700, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".studio-migration-", dir=cfg.db_path.parent) as temp:
             local = Path(temp) / "snapshot.db"
             with closing(sqlite3.connect(local)) as dst:
@@ -397,27 +437,15 @@ def migration_backup(cfg: config.Config) -> int:
                 dst.execute("PRAGMA journal_mode=DELETE")
                 if dst.execute("PRAGMA user_version").fetchone()[0] != previous:
                     raise sqlite3.DatabaseError("schema changed during backup")
-            for folder in (target_dir.parent, target_dir):
-                folder.mkdir(mode=0o700, exist_ok=True)
-                with suppress(OSError):
-                    folder.chmod(0o700)
             now = datetime.fromtimestamp(clock.NOW(), timezone.utc)
-            label = f"schema-{previous}-{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(6)}"
-            staged = target_dir / f".{label}.part"
-            try:
-                with local.open("rb") as source, staged.open("xb") as target:
-                    shutil.copyfileobj(source, target)
-                    target.flush()
-                    os.fsync(target.fileno())
-                with closing(sqlite3.connect(staged.as_uri() + "?immutable=1", uri=True)) as copy:
-                    if copy.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                        raise sqlite3.DatabaseError("backup integrity check failed")
-                with suppress(OSError):
-                    staged.chmod(0o600)
-                os.replace(staged, target_dir / f"{label}.db")
-            finally:
-                staged.unlink(missing_ok=True)
-    print(f"migration backup: {label}.db")
+            name = f"schema-{previous}-{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(6)}.db"
+            target = folder / "migrations" / name
+            _publish_backup(local, target)
+        _rotate_backups(folder, target)
+        for stale in (folder / "migrations").glob(".schema-*.db.part"):
+            if MIGRATION_NAME.fullmatch(stale.name[1:-5]):
+                stale.unlink()
+    print(f"migration backup: {name}")
     return 0
 
 
@@ -619,7 +647,7 @@ def verify_backup(path: "str | Path | None" = None) -> dict:
            "files": {"state": "skipped", "present": 0, "missing": 0, "mismatched": 0, "checked": 0, "total": 0},
            "ok": False, "skipped": False, "took": 0, "problems": []}
     try:
-        source = Path(path) if path else _newest_backup(cfg.media_dir / "backup")
+        source = Path(path) if path else _newest_backup(_backup_folder(cfg))
         # stat — в том же try: между is_file и stat копию убирает уборка backup() или мигает шара
         info = source.stat() if source is not None and source.is_file() else None
     except OSError:

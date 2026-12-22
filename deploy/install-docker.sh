@@ -38,6 +38,11 @@ STUDIO_MEDIA_FSTYPE=$(sed -n 's/^STUDIO_MEDIA_FSTYPE=//p' "$NEW/deploy/docker/ho
 [ "$(findmnt -n -o FSTYPE -T "$STUDIO_MEDIA_DIR")" = "${STUDIO_MEDIA_FSTYPE:-cifs}" ] || {
     echo 'studio: media filesystem does not match the deployment profile' >&2; exit 1;
 }
+if grep -qx STUDIO_BACKUP_MOUNT=1 "$NEW/deploy/docker/host.conf"; then
+    [ "$(findmnt -n -o FSTYPE --mountpoint "$STUDIO_MEDIA_DIR/backup")" = cifs ] || {
+        echo 'studio: dedicated CIFS backup mount is unavailable' >&2; exit 1;
+    }
+fi
 check_database_fs() {
     local fstype
     fstype=$(findmnt -n -o FSTYPE -T "$1") || return 1

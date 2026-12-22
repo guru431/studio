@@ -762,7 +762,7 @@ def test_docker_build_refreshes_the_base_and_the_packages_weekly():
     assert 0 < lines.index("ARG REFRESH=none") < apt         # кэш промахивается на слое apt и дальше
 
 
-def test_backup_is_a_consistent_copy_and_keeps_the_last_seven(env, monkeypatch, capsys, schema_db):
+def test_backup_is_a_consistent_copy_and_keeps_two_daily_snapshots_until_a_migration(env, monkeypatch, capsys, schema_db):
     env.db_path.write_bytes(schema_db)
     conn = db.connect(env.db_path)
     conn.execute("INSERT INTO settings(key, value) VALUES ('marker', 'kept')")
@@ -778,7 +778,7 @@ def test_backup_is_a_consistent_copy_and_keeps_the_last_seven(env, monkeypatch, 
         assert c.execute("SELECT value FROM settings WHERE key = 'marker'").fetchone() == ("kept",)
         assert c.execute("PRAGMA user_version").fetchone()[0] == db.VERSION
     names = sorted(p.name for p in folder.iterdir())
-    assert names == sorted([f"studio-202609{d:02d}.db" for d in range(3, 9)] + ["notes.txt", "studio-20261020.db"])
+    assert names == ["notes.txt", "studio-20260908.db", "studio-20261020.db"]
     assert list(env.db_path.parent.glob("*.part")) == [] and list(folder.glob("*.part")) == []
     assert "studio-20261020.db" in capsys.readouterr().out
     conn.close()

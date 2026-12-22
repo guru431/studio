@@ -73,6 +73,14 @@ def settings(environ):
     if media_fstype != "cifs" and environ.get("STUDIO_RUNTIME") != "docker":
         raise ValueError("Local media requires Docker")
     replacements.append(("STUDIO_MEDIA_FSTYPE=cifs", "STUDIO_MEDIA_FSTYPE=" + media_fstype))
+    backup_mount = environ.get("STUDIO_BACKUP_MOUNT", "0")
+    if backup_mount not in {"0", "1"} or (backup_mount == "1" and environ.get("STUDIO_RUNTIME") != "docker"):
+        raise ValueError("STUDIO_BACKUP_MOUNT requires 0 or 1 (Docker only)")
+    replacements.append(("STUDIO_BACKUP_MOUNT=0", "STUDIO_BACKUP_MOUNT=" + backup_mount))
+    if backup_mount == "1":
+        media = "/mnt/storage/SharedData/studio"
+        target = str(PurePosixPath(environ.get("STUDIO_MEDIA_DIR", media)))
+        replacements.append(("RequiresMountsFor=" + media, f"RequiresMountsFor={target} {target}/backup"))
     build_network = environ.get("STUDIO_BUILD_NETWORK", "default")
     if build_network not in {"default", "host"}:
         raise ValueError("Invalid STUDIO_BUILD_NETWORK")

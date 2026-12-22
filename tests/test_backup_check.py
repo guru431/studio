@@ -12,6 +12,7 @@ import threading
 import time
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import httpx
@@ -99,21 +100,40 @@ def roomy_disk(monkeypatch):
     monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10 ** 12, 0, 10 ** 12))
 
 
-def test_pre_migration_backup_from_stopped_database_survives_daily_backup(env, monkeypatch, schema_db):
+def test_daily_and_pre_migration_backups_share_two_slots(env, monkeypatch, schema_db):
     cfg = config.load()
     monkeypatch.setattr(clock, "NOW", lambda: T0)
     cfg.db_path.write_bytes(schema_db)
+    folder = cfg.media_dir / "backup"
+    assert manage.backup() == 0
+    (folder / "studio-20000101.db").write_bytes(b"old snapshot")
     with closing(db.connect(cfg.db_path)) as conn:
         conn.execute(f"PRAGMA user_version = {db.VERSION - 1}")
     assert manage.migration_backup(cfg) == 0
-    snapshot, = (cfg.media_dir / "backup" / "migrations").glob("schema-*.db")
-    original = snapshot.read_bytes()
+    old_snapshot, = (folder / "migrations").glob("schema-*.db")
+    assert len(list(folder.rglob("*.db"))) == 2
+    assert manage.migration_backup(cfg) == 0
+    snapshot, = (folder / "migrations").glob("schema-*.db")
+    assert snapshot != old_snapshot
     with closing(db.connect(cfg.db_path)) as conn:
         conn.execute(f"PRAGMA user_version = {db.VERSION}")
-    assert manage.backup() == 0 and snapshot.read_bytes() == original
+    monkeypatch.setattr(clock, "NOW", lambda: T0 + 86400)
+    assert manage.backup() == 0
+    assert len(list(folder.rglob("*.db"))) == 2
     with closing(sqlite3.connect(snapshot)) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == db.VERSION - 1
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_required_backup_mount_does_not_fall_back_to_local_storage(env, monkeypatch, schema_db):
+    env.db_path.write_bytes(schema_db)
+    monkeypatch.setenv("STUDIO_BACKUP_MOUNT", "1")
+    monkeypatch.setattr(manage.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout=""))
+    assert manage.backup() == 1
+    with closing(db.connect(env.db_path)) as conn:
+        conn.execute(f"PRAGMA user_version = {db.VERSION - 1}")
+    assert manage.main(["migration-backup"]) == 1
+    assert not (env.media_dir / "backup").exists()
 
 
 @pytest.fixture

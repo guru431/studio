@@ -35,6 +35,7 @@ services:
       STUDIO_DB: /var/lib/studio/studio.db
       STUDIO_MEDIA_DIR: /media
       STUDIO_MEDIA_FSTYPE: ${STUDIO_MEDIA_FSTYPE:-cifs}
+      STUDIO_BACKUP_MOUNT: ${STUDIO_BACKUP_MOUNT:-0}
       STUDIO_MEDIA_WORKBENCH: /var/lib/studio-media
       STUDIO_MEDIA_DATA: /var/lib/studio-content
       STUDIO_ORIGIN: ${STUDIO_URL:?Set STUDIO_URL}

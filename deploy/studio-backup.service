@@ -20,7 +20,7 @@ ReadWritePaths=-/mnt/storage/SharedData/studio
 Environment=STUDIO_ORIGIN=https://studio.example.com
 WorkingDirectory=/opt/services/studio
 # Согласованная копия (sqlite3 backup) во временный файл рядом с базой, затем на шару в
-# $STUDIO_MEDIA_DIR/backup/studio-YYYYMMDD.db; хранятся 7 последних.
+# $STUDIO_MEDIA_DIR/backup/studio-YYYYMMDD.db; дневные и предмиграционные копии делят два места.
 ExecStart=/opt/services/studio/.venv/bin/python /opt/services/studio/app/manage.py backup
 # Только после удачной копии: поднимается ли она; краткий итог — в settings базы (панель), провал служба
 # сообщает администраторам (admin.notify_failed_check).
