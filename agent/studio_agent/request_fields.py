@@ -10,4 +10,4 @@ STEER_RECEIPT_SEC = 1800
 STEER_RECEIPTS_MAX = 1000
 UNSENT_MAX = 200
 NAMES = {"codex": "Codex", "opencode": "OpenCode", "deepseek": "DeepSeek Harness",
-         "antigravity": "Antigravity", "pi": "Pi Coding Agent"}
+         "antigravity": "Antigravity CLI", "pi": "Pi Coding Agent"}

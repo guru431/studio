@@ -2,13 +2,12 @@
 
 import asyncio
 import contextlib
-import os
 import re
 import subprocess
 import uuid
 from pathlib import Path
 
-from . import acp, cli_paths, host, mcp, store
+from . import acp, antigravity_cli, host, mcp, store
 from .errors import Refused
 
 
@@ -16,30 +15,8 @@ PROMPT_ERROR = re.compile(r"(?:^|\n)⚠\ufe0f?[^\S\r\n]+(?:agent executor error:
                           r"agent execution (?:error:|terminated due to error\.?))", re.IGNORECASE)
 
 
-def managed_cli():
-    home = os.environ.get("STUDIO_AGENT_HOME") or host.data_home()
-    name = "agy" if host.LINUX or host.MACOS else "agy.exe"
-    return Path(home) / "tools" / "antigravity" / name
-
-
-def find_clis():
-    windows = not (host.LINUX or host.MACOS)
-    name = "agy.exe" if windows else "agy"
-    home = Path.home()
-    local = os.environ.get("LOCALAPPDATA") if windows else None
-    candidates = [managed_cli(), *cli_paths.on_path(name), home / ".gemini" / "bin" / name,
-                  home / ".local" / "bin" / name]
-    if local:
-        candidates.append(Path(local) / "agy" / "bin" / name)
-    return cli_paths.files(candidates)
-
-
-def find_cli():
-    return next(iter(find_clis()), None)
-
-
 class AntigravityRunner(acp.AcpRunner):
-    ENGINE, LABEL = "antigravity", "Antigravity"
+    ENGINE, LABEL = "antigravity", "Antigravity CLI"
     SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
     EFFORT_KEY = "thought_level"
     ALIASES_FILE, CHOICES_DIR = "antigravity-chats.json", "antigravity"
@@ -47,10 +24,37 @@ class AntigravityRunner(acp.AcpRunner):
     FAILED = "Не удалось выполнить ход Antigravity"
     UNAVAILABLE = "Настройка недоступна в Antigravity"
 
-    def __init__(self, emit, *, home, find_cli=find_cli, factory=acp.Client):
-        super().__init__(emit, home=home, find_cli=find_cli, factory=factory)
+    def __init__(self, emit, *, home, find_cli=None, factory=acp.Client):
+        super().__init__(emit, home=home, find_cli=find_cli or (lambda: antigravity_cli.find(home)), factory=factory)
         self.unavailable = None
+        self.on_unavailable = None
         self._loading = asyncio.Lock()
+
+    def _forget_catalog(self, reason):
+        was_ready = self.catalog is not None
+        self.catalog = None
+        self.models, self.efforts = [], []
+        self.unavailable = reason
+        if was_ready and self.on_unavailable:
+            self.on_unavailable(reason, self._probe_lock.locked())
+
+    async def _probe(self, root):
+        path = await asyncio.to_thread(self.find_acp)
+        if path is None:
+            self._forget_catalog("missing")
+            return False
+        try:
+            signed_in = await antigravity_cli.login(path)
+        except (OSError, TimeoutError):
+            self._forget_catalog("check")
+            return False
+        if not signed_in:
+            self._forget_catalog("login")
+            return False
+        if not await super()._probe(root):
+            self._forget_catalog(self.unavailable or "check")
+            return False
+        return True
 
     def _prompt_failure(self, result, text):
         # agy can send an executor error as a warning chunk and still return end_turn.
@@ -81,7 +85,9 @@ class AntigravityRunner(acp.AcpRunner):
 
     @property
     def unavailable_message(self):
-        return self.unavailable
+        return {"login": "Войдите в Google в окне моста на вкладке «Агенты»",
+                "missing": "В комплекте моста нет Antigravity CLI",
+                "check": "Не удалось получить модели Antigravity CLI"}.get(self.unavailable)
 
     async def subscription_usage(self, root, now):
         from . import antigravity_usage
@@ -111,8 +117,8 @@ class AntigravityRunner(acp.AcpRunner):
     async def _connect(self, project, *, access=acp.INSPECT):
         path = await asyncio.to_thread(self.find_acp)
         if path is None:
-            self.unavailable = "Установите Antigravity CLI (agy) на этом компьютере"
-            raise Refused("unsupported", self.unavailable)
+            self._forget_catalog("missing")
+            raise Refused("unsupported", self.unavailable_message)
         self.unavailable = None
         config = ({"mcpServers": {}} if access is acp.INSPECT else
                   await asyncio.to_thread(mcp.load, store.home(), project, self.ENGINE))
@@ -134,8 +140,8 @@ class AntigravityRunner(acp.AcpRunner):
             return await rpc.request(method, params, **kwargs)
         except acp.RpcError as error:
             if error.auth:
-                self.unavailable = "Войдите в Antigravity CLI на этом компьютере (agy acp --login)"
-                raise Refused("unsupported", self.unavailable) from None
+                self._forget_catalog("login")
+                raise Refused("unsupported", self.unavailable_message) from None
             if error.not_found:
                 raise Refused("not_found") from None
             raise

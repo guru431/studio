@@ -137,6 +137,9 @@ def test_offline_setup_lifecycle(tmp_path, monkeypatch):
         assert exe.is_file() and (root / "Programs/Studio Agent.lnk").is_file()
         assert not (app / "studio_agent/reference.py").exists()
         assert (app / "studio_agent/_native/win32_x86_64/studio_core.pyd").is_file()
+        from studio_agent import antigravity_cli
+        assert antigravity_cli.find(data) == data / "antigravity-cli/agy.exe"
+        assert not (app / "antigravity-cli/agy.exe").exists()
         assert not (app / "studio_agent/_native/linux_x86_64").exists()
         python = app / ".venv/Scripts/python.exe"
         assert not list((python.parent / "Scripts").glob("*.exe"))

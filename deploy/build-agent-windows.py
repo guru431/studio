@@ -83,7 +83,7 @@ def resources(exe, version, icon):
         output.write(struct.pack("<I", checksum.value))
 
 
-def payload(archive, launcher, work, cache):
+def payload(archive, launcher, work, cache, antigravity):
     source = work / "desktop"
     source.mkdir()
     with zipfile.ZipFile(archive) as bundle:
@@ -99,6 +99,8 @@ def payload(archive, launcher, work, cache):
         encoding="utf-8"), re.MULTILINE)[1]
     exe = source / EXE
     shutil.copyfile(launcher, exe)
+    (source / "antigravity-cli").mkdir()
+    shutil.copyfile(antigravity, source / "antigravity-cli/agy.exe")
     resources(exe, version, (source / "studio_agent/studio-agent.ico").read_bytes())
     # Интерпретатор имеет собственную стандартную библиотеку и не зависит от Python сборщика.
     python = source / ".venv/Scripts"
@@ -114,6 +116,8 @@ def payload(archive, launcher, work, cache):
                     sdk, "-r", "requirements.txt", "-c", "constraints.txt"], cwd=source, env=env, check=True, timeout=300)
     subprocess.run([python / "python.exe", "-E", "-s", "-B", "-c",
                     "import tkinter, ssl, studio_agent.app, claude_agent_sdk; from studio_agent.native import core; "
+                    "from pathlib import Path; from studio_agent import antigravity_cli; "
+                    "assert antigravity_cli.find(Path.cwd()) is not None, 'Antigravity CLI checksum mismatch'; "
                     f"assert core.VERSION == '{version}'; tkinter.Tcl()"], cwd=source, check=True, timeout=45)
     subprocess.run([exe, "--probe"], cwd=source, check=True, timeout=10)
     with zipfile.ZipFile(archive, "a", compression=zipfile.ZIP_DEFLATED) as bundle:
@@ -145,9 +149,9 @@ def installer(source, version, output, smoke=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("archive", "launcher", "output", "cache"):
+    for name in ("archive", "launcher", "output", "cache", "antigravity"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
-        folder, release = payload(args.archive, args.launcher, Path(tmp), args.cache)
+        folder, release = payload(args.archive, args.launcher, Path(tmp), args.cache, args.antigravity)
         installer(folder, release, args.output)

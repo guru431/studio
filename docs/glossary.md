@@ -101,7 +101,7 @@ Translation, Redaction, Open WebUI и Agents;
 |---|---|
 | компьютер | машина владельца с мостом (`agents`); «на связи» / «не на связи» |
 | мост, Studio Agent | приложение `agent/` (`studio-agent`) для Windows, macOS и Linux; в отказах сервера и моста — только «мост» (не «агент»: агенты — помощники), с нужной версией, где она известна; в окне и трее — «Studio Agent» |
-| помощник, агент | Claude, Codex, OpenCode, DeepSeek Harness, Antigravity, Pi и Studio CLI (`engine`: `claude`, `codex`, `opencode`, `deepseek`, `antigravity`, `pi`, `studio`). На экране «+» показаны доступные помощники. Подпись «DeepSeek» раскрывается в подсказке как «DeepSeek Harness» |
+| помощник, агент | Claude, Codex, OpenCode, DeepSeek Harness, Antigravity CLI, Pi и Studio CLI (`engine`: `claude`, `codex`, `opencode`, `deepseek`, `antigravity`, `pi`, `studio`). На экране «+» показаны доступные помощники. Подпись «DeepSeek» раскрывается в подсказке как «DeepSeek Harness» |
 | проект | подпапка корня проектов моста (`pid`) |
 | сессия, чат | сессия CLI (`chat` UUID); вкладка — открытая сессия проекта |
 | PIN компьютера | PIN моста (4–8 цифр), отдельный от PIN приложения |

@@ -41,11 +41,19 @@ def test_package_requires_a_live_device_key_and_never_exposes_it(studio, package
     monkeypatch.setattr(agents, 'AGENT_MACOS', pkg)
     assert studio.c.get(url + '?platform=macos').status_code == 401
     assert studio.c.get(url + '?platform=macos', headers=headers).content == pkg.read_bytes()
+    cli = package.with_name('studio-agent-agy.exe')
+    cli.write_bytes(b'MZ agy')
+    monkeypatch.setattr(agents, 'AGENT_ANTIGRAVITY', cli)
+    component = url + '?platform=antigravity'
+    assert studio.c.get(component).status_code == 401
+    assert studio.c.get(component, headers=headers).content == cli.read_bytes()
+    assert studio.c.get(component, headers={**headers, 'Origin': 'https://evil.example'}).status_code == 403
     assert studio.c.get(url + '?platform=unknown', headers=headers).status_code == 422
     assert studio.c.get(url, headers={**headers, 'Origin': 'https://evil.example'}).status_code == 403
     state.DB.execute('UPDATE users SET disabled = 1 WHERE id = ?', (uid,))
     assert studio.c.get(url, headers=headers).status_code == 401
     assert studio.c.get(url + '?platform=macos', headers=headers).status_code == 401
+    assert studio.c.get(component, headers=headers).status_code == 401
     state.DB.execute('UPDATE users SET disabled = 0 WHERE id = ?', (uid,))
     state.DB.execute('DELETE FROM agents WHERE id = ?', (aid,))
     assert studio.c.get(url, headers=headers).status_code == 401

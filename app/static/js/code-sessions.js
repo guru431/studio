@@ -91,7 +91,7 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
   const note = el('p', { class: 'chat-history-note small muted', role: 'status', id: 'code-search-status' });
   const normalize = (value) => String(value).toLocaleLowerCase('ru-RU').replace(/ё/g, 'е');
   const startersRow = starts ? el('div', { class: 'code-chat-starters', role: 'group', 'aria-label': tr("Новый чат") }) : null;
-  if (starts) {
+  function paintStarters() {
     const offered = { claude, codex, opencode, deepseek, antigravity, pi, studio: !!agent?.studio };
     const starters = engineOrder(me?.code_defaults).filter((engine) => offered[engine]).map((engine) => {
       const id = engine === 'claude' ? 'code-new-chat' : `code-new-${engine}`;
@@ -104,13 +104,14 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
       }));
       return add;
     });
-    startersRow.append(...starters);
+    startersRow.replaceChildren(...starters);
     if (!starters.length && install) {
       const button = el('button', { type: 'button', class: 'btn', 'aria-haspopup': 'dialog' }, tr('Установить помощника'));
       button.addEventListener('click', install);
       startersRow.append(button);
     }
   }
+  if (starts) paintStarters();
   function paint() {
     const terms = normalize(search.value).trim().split(/\s+/).filter(Boolean);
     const content = byContent() && search.value.trim();
@@ -174,6 +175,11 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
   host.append(heading, searchRow, note, list);
   const copies = worktrees ? worktreeView(host, { aid, pid, opened: worktreeOpened }) : null;
   return {
+    antigravityChanged(available) {
+      if (!alive || !starts || antigravity === available) return;
+      antigravity = available;
+      paintStarters();
+    },
     unmount() {
       alive = false;
       clearTimeout(timer);

@@ -1032,7 +1032,7 @@ async function project(mine, aid, pid, id, key, path, status) {
   p.chatManage = !!agent?.chat_manage;       // участнику сервер отдаёт false: переименовать и удалить — владелец
   p.opencode = agent?.opencode || null;
   p.deepseek = agent?.deepseek || null;
-  p.antigravity = agent?.antigravity || null;
+  p.antigravity = agent?.antigravity?.models?.length ? agent.antigravity : null;
   p.pi = agent?.pi || null;
   p.studio = agent?.studio || null;
   p.offline = !!agent && !agent.online;
@@ -1143,6 +1143,12 @@ export function mount(node, context) {
     const first = [pinFor, pid ? null : aid, ws.panel, aid, ws.place && ws.place.aid].map(Number)
       .find((n) => Number.isInteger(n) && n > 0);
     panel = panelView(ui.root, { selected: first ?? null, opened, initialAgents,
+      agentsChanged(items) {
+        if (!proj) return;
+        const agent = items.find(row => row.id === Number(proj.aid));
+        proj.antigravity = agent?.antigravity?.models?.length ? agent.antigravity : null;
+        view?.antigravityChanged?.(!!proj.antigravity);
+      },
       chose: () => panelOpen(false), list: projectsOf, openJournal: (path) => { const files = proj?.files; files?.leave(() => files.open(path)); } });
     ui.root.prepend(ui.root.querySelector('#code-panel'));
     const shown = panel;

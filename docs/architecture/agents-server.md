@@ -135,7 +135,9 @@
   Команда передаёт пропуск в заголовке Bearer на `GET /api/agent/linux-installer`. Пропуск действует 10 минут
   только для Linux-установщика и требует действующей сессии с доступом к разделу «Агенты».
   ZIP обновления `agents.AGENT_ZIP` = `<корень кода>/agent/studio-agent.zip` — `GET /api/agent/package`
-  (Bearer-ключ действующего устройства, `auth.OPEN_API`); `GET /api/agents` («на связи», модели, усилия — из `bridge.LINKS`), `GET /api/agents/events`
+  (Bearer-ключ действующего устройства, `auth.OPEN_API`). По этому же ключу `?platform=antigravity`
+  выдаёт компонент Windows `agents.AGENT_ANTIGRAVITY` с запретом кэширования.
+  `GET /api/agents` («на связи», модели, усилия — из `bridge.LINKS`), `GET /api/agents/events`
   (страницы по `agents.EVENTS_PAGE` (50) и `before`; `kinds` — виды через запятую, не больше `agents.EVENT_KINDS_MAX` (20):
   «Важное» страницы — все известные ей виды, кроме `online`/`offline`; свёртку серий «Всё» делает страница). `bridge` —
   канал `/api/agent/link` (WebSocket, `Authorization: Bearer <ключ>`, не строка запроса): `hello` за `HELLO_SEC`,

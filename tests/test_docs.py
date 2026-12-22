@@ -390,6 +390,7 @@ def test_server_parses_each_optional_bridge_field():
     machine.limits = {"images": 1, "attachments": 1}
     for engine in ("codex", "deepseek", *bridge.ACP_CATALOGS):
         setattr(machine, engine, {"version": "1", "models": [], "efforts": []})
+    machine.antigravity["models"] = [{"id": "test", "label": "Test"}]
     machine.deepseek["settings"] = {"profile": None, "applied": [], "skipped": []}
     for key in _hello_keys() - HELLO_BASE - {"agent_version", "platform", "defaults", "limits", "studio_install",
                                               "codex", "deepseek", *bridge.ACP_CATALOGS}:

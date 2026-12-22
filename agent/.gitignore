@@ -1,6 +1,7 @@
 .venv/
 rust/target/
 studio_agent/_native/
+/antigravity-cli/
 __pycache__/
 .pytest_cache/
 *.local.*

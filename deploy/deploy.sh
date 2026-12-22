@@ -125,7 +125,7 @@ git -C "$D" -c core.autocrlf=false archive --format=tar "$REV" "${PARTS[@]}" \
     | "${SSH[@]}" "sudo tar -xf - -C $IN"
 echo "==> мост ${REV:0:7} → ZIP и установщик EXE"
 "${SSH[@]}" "sudo install -d -m 0755 $IN/agent"
-for file in studio-agent.zip studio-agent-setup.exe studio-agent-setup.pkg studio-agent-setup.sh; do
+for file in studio-agent.zip studio-agent-setup.exe studio-agent-setup.pkg studio-agent-setup.sh studio-agent-agy.exe; do
     if [ "$RUNTIME" = docker ]; then
         expected=$(sha256sum "$package/$file" | cut -d' ' -f1)
         printf -v reuse 'sudo -n bash -c %q -- %q %q %q' '

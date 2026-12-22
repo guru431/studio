@@ -152,7 +152,7 @@ class ConnectionTab:
         words.grid(row=0, column=1, sticky="w")
         self.check_control(head, box)
         studio = self.card(0, host=self.agents_page)
-        ttk.Label(studio, text=tr("Агент студии"), style="Card.Head.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(studio, text=tr("Агенты студии"), style="Card.Head.TLabel").grid(row=0, column=0, sticky="w")
         self.studio_action = ttk.Button(studio, command=self.check_studio)
         self.studio_action.grid(row=0, column=1, rowspan=2, sticky="e")
         ttk.Label(studio, text="Studio CLI", style="Card.TLabel").grid(row=1, column=0, sticky="w")
@@ -160,6 +160,13 @@ class ConnectionTab:
         self.studio_note.grid(row=2, column=0, columnspan=2, sticky="w", pady=(self.px(4), 0))
         self.studio_busy = False
         self.show_studio()
+        if not host.MACOS and not host.LINUX:
+            ttk.Label(studio, text="Antigravity CLI", style="Card.TLabel").grid(
+                row=3, column=0, sticky="w", pady=(self.px(4), 0))
+            self.antigravity_action = ttk.Button(studio, command=self.check_antigravity)
+            self.antigravity_action.grid(row=3, column=1, sticky="e", pady=(self.px(4), 0))
+            self.antigravity_note = ttk.Label(studio, style="Card.Muted.TLabel", wraplength=self.px(395))
+            self.antigravity_note.grid(row=4, column=0, columnspan=2, sticky="w")
         local = self.card(1, host=self.agents_page)
         ttk.Label(local, text=tr("Агенты компьютера"), style="Card.Head.TLabel").grid(row=0, column=0, sticky="w")
         self.programs_button = ttk.Button(local, text=tr("Программы"), command=self.show_programs)
@@ -324,8 +331,43 @@ class ConnectionTab:
 
         self.work(lambda: self.ctrl.studio_check(install), done, hold=False)
 
+    def show_antigravity(self, data):
+        state = data.get("status", "checking")
+        reason = data.get("reason")
+        if state == "ready":
+            words, token = backend_row(data)
+        elif state == "unavailable":
+            words = tr({"missing": "При входе загрузится CLI с недействительной подписью Google.",
+                        "login": "Вход не выполнен. Подпись Google недействительна.",
+                        "login_failed": "Вход не завершён. Повторите попытку."}.get(reason, "Не удалось получить модели"))
+            token = "warn"
+        else:
+            words = tr({"installing": "Загружаю Antigravity CLI…", "authorizing": "Завершите вход в браузере"}.get(
+                state, "Проверка…"))
+            token = "muted"
+        self.antigravity_note.configure(text=words, foreground=self.c[token])
+        self.antigravity_action.configure(text=tr("Проверить связь" if state == "ready" or reason == "check"
+                                                   else "Войти через Google"))
+        self.antigravity_action.state(["!disabled"] if state in ("ready", "unavailable") else ["disabled"])
+
+    def check_antigravity(self):
+        data = self.ctrl.backend_status().get("antigravity", {})
+        sign_in = data.get("status") == "unavailable" and data.get("reason") != "check"
+        self.antigravity_action.state(["disabled"])
+
+        def done(_, failed):
+            if self.enrolled and self.antigravity_action.winfo_exists():
+                self.show_backends()
+                if failed:
+                    self.antigravity_note.configure(text=tr("Не удалось проверить доступ"), foreground=self.c["warn"])
+
+        self.work(lambda: self.ctrl.check_antigravity(sign_in=sign_in), done, hold=False)
+
     def show_backends(self) -> None:
         status = self.ctrl.backend_status()
+        action = getattr(self, "antigravity_action", None)
+        if action is not None and action.winfo_exists():
+            self.show_antigravity(status.get("antigravity", {}))
         for key, (dot, oval, label) in self.backend_widgets.items():
             words, token = backend_row(status.get(key))
             dot.itemconfigure(oval, fill=self.c[token], outline=self.c[token])
@@ -372,18 +414,12 @@ class ConnectionTab:
                     'access_denied': 'Установщику отказано в доступе',
                     'verification': 'Установленную версию не удалось подтвердить'}
         available, locations, guides = {}, {}, {}
-        antigravity_install = set()
         busy = False
 
         def selection(*_):
             selected = next(iter(tree.selection()), None)
             update.configure(text=tr('Как установить' if selected in guides else 'Обновить'))
             update.state(['!disabled'] if not busy and (selected in available or selected in guides) else ['disabled'])
-            if selected in antigravity_install:
-                agy_install.pack(side='left', padx=(0, self.px(6)), before=close)
-                agy_install.state(['disabled'] if busy else ['!disabled'])
-            else:
-                agy_install.pack_forget()
             location.configure(text=locations.get(selected, ''))
 
         def action():
@@ -420,15 +456,10 @@ class ConnectionTab:
             available.clear()
             locations.clear()
             guides.clear()
-            antigravity_install.clear()
             for item in data['items']:
                 variants = item.get('installations') or [item]
-                can_install_agy = item['id'] == 'antigravity' and not any(
-                    row.get('managed') and row.get('version') for row in variants)
                 for variant in variants:
                     key = variant.get('installation') or item['id']
-                    if can_install_agy:
-                        antigravity_install.add(key)
                     locations[key] = variant.get('path', '')
                     reason = variant.get('reason')
                     detail = failures.get(reason, 'Обновите программу на компьютере' if reason == 'manual' else '')
@@ -438,9 +469,7 @@ class ConnectionTab:
                         detail = tr(detail)
                     if variant.get('can_update'):
                         available[key] = (item['id'], variant.get('installation'))
-                    needs_agy = item['id'] == 'antigravity' and variant.get('source') == 'desktop' and not any(
-                        row['source'] == 'native' and row['installed'] for row in variants)
-                    if (reason == 'not_installed' or needs_agy) and item['id'] in software.INSTALL_GUIDES:
+                    if reason == 'not_installed' and item['id'] in software.INSTALL_GUIDES:
                         guides[key] = software.INSTALL_GUIDES[item['id']]
                     tree.insert('', 'end', iid=key, text=names[item['id']], values=(tr(sources.get(variant['source'], '')),
                         variant['version'] or (tr('Неизвестна') if variant['installed'] else tr('Не установлено')), detail))
@@ -450,24 +479,20 @@ class ConnectionTab:
             if busy:
                 programs.after(2000, load)
 
-        def load(force=False, selected=None, install_antigravity=False):
+        def load(force=False, selected=None):
             nonlocal busy
             if not programs.winfo_exists():
                 return
             busy = True
             refresh.state(['disabled'])
             selection()
-            self.work(lambda: self.ctrl.programs(refresh=force, update=selected,
-                                                install_antigravity=install_antigravity), show, hold=False)
+            self.work(lambda: self.ctrl.programs(refresh=force, update=selected), show, hold=False)
 
         refresh = ttk.Button(buttons, text=tr('Проверить версии'), command=lambda: load(True))
         refresh.pack(side='left')
         update = ttk.Button(buttons, text=tr('Обновить'), command=action)
         update.pack(side='left', padx=self.px(6))
-        agy_install = ttk.Button(buttons, text=tr('Установить Antigravity CLI'),
-                                 command=lambda: load(install_antigravity=True))
-        close = ttk.Button(buttons, text=tr('Закрыть'), command=programs.destroy)
-        close.pack(side='left')
+        ttk.Button(buttons, text=tr('Закрыть'), command=programs.destroy).pack(side='left')
         tree.bind('<<TreeviewSelect>>', selection)
         load()
 

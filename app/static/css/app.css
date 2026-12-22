@@ -2597,7 +2597,11 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-chat-starters .code-new-chat { flex: 1; justify-content: center; padding: var(--space-5) var(--space-1);
   font-size: var(--fs-sm); text-align: center; overflow-wrap: anywhere; }
 .code-chat-starters:has(> :nth-child(5)) .code-new-chat { flex-basis: calc((100% - 2 * var(--space-3)) / 3); }
-.code-chat-starters:has(> :nth-child(7)) .code-new-chat { flex-basis: calc((100% - 3 * var(--space-3)) / 4); }
+.code-chat-starters:has(> :nth-child(7)) .code-new-chat {
+  flex-basis: calc((100% - 3 * var(--space-3) - 2em) / 4 + var(--extra-label, 0px));
+}
+#code-new-antigravity { --extra-label: 2em; }
+.code-chat-starters:not(:has(> :nth-child(5))) #code-new-antigravity { flex-basis: var(--extra-label); }
 @container (max-width: 340px) {
   .code-chat-starters .code-new-chat { font-size: var(--ctl-font-tight); }
 }

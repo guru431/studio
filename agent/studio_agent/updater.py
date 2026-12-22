@@ -143,12 +143,14 @@ def unpack(archive: Path, target: Path, version: str) -> None:
                         remaining -= len(block)
 
 
-def _download(url, key, archive, size, digest):
+def _download(url, key, archive, size, digest, *, stop=None):
     request = urllib.request.Request(url, headers={'Authorization': 'Bearer ' + key})
     checksum, received = hashlib.sha256(), 0
     opener = urllib.request.build_opener(NoRedirect())
     with opener.open(request, timeout=30) as response, archive.open('xb') as output:
         while block := response.read(128 * 1024):
+            if stop is not None and stop.is_set():
+                raise InterruptedError()
             received += len(block)
             if received > size:
                 raise ValueError('size')

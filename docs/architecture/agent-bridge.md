@@ -22,7 +22,7 @@
 | Claude Code | `cli` (`claude.exe`, версия, модели, окружение), `claude_sdk` (клиент SDK без окон консоли), `sessions` (чаты, история, `fit`), `turns` (`Runner`: ход, карточки, остановка), `branches`, `subagents` |
 | Codex, OpenCode | `codex`, `codex_rpc`, `codex_progress`, `acp` (общая основа помощников ACP: процесс, сессии, ход, карточки), `opencode`, `opencode_rpc`, `opencode_events` (метки детей и статусы), `opencode_native` (ветки перед сообщением и дети через защищённый loopback API), `chrome` (Chrome DevTools MCP), `permissions`, `jobs` (Job Object) |
 | DeepSeek Harness | `deepseek` (`DeepSeekRunner` поверх `acp`: `session/resume`, права только у нового чата, пробные сессии во временном хранилище), `deepseek_rpc` (установки npm, Python-пакета и Desktop, запуск `--profile acp`), `deepseek_settings` (наложение профиля Web/Desktop `--patch`, `sweep`), `deepseek_history` (история из файлов сессий v4, `.jsonl[.zstd]`), `deepseek_usage` (баланс DeepSeek) |
-| Antigravity и Pi | `antigravity` (штатный ACP `agy acp`, включая разрешения и список сессий), `antigravity_usage` (остатки по группам из `agy usage --json`), `pi_agent` (штатный JSONL RPC `pi --mode rpc`, отдельное хранилище сессий Студии) |
+| Antigravity CLI и Pi | `antigravity_cli` (проверка файла комплекта Windows и локальный вход Google), `antigravity` (ACP `agy acp`, разрешения и сессии), `antigravity_usage` (остатки по группам из `agy usage --json`), `pi_agent` (штатный JSONL RPC `pi --mode rpc`, отдельное хранилище сессий Студии) |
 | Ход: ввод и вывод | `timeline`, `image_input`, `attachments`, `diffs`, `discovery` |
 | Проекты и файлы | `projects` (`Catalog`, `pid`), `files`, `skills` (навыки проекта `SKILL.md`), `file_stats`, `worktrees`, `gitinfo`, `github_status`, `remote_status`, `project_summary`, `metadata` (кэш и служебные процессы RPC), `subscription` и `opencode_usage` (лимиты), `visualizations` |
 | Компьютер | `computer_info`, `selfcheck` (самопроверка моста), `desktop`, `desktop_native` (Windows), `desktop_macos` (macOS) |
@@ -103,8 +103,6 @@
 | `https://marketplace.visualstudio.com` | Версии расширений VS Code |
 | `https://formulae.brew.sh` | Версии Homebrew на macOS |
 | `https://downloads.claude.ai` | Версия Claude Code на macOS |
-| `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app` | Манифест Antigravity CLI по платформе |
-| `https://storage.googleapis.com` | Пакет из каталога `antigravity-public/antigravity-cli` для установки и обновления CLI в каталоге моста |
 | `https://github.com` | Анонимная проверка публичной копии по `owner/repo` из `origin` или `github`, без учётных данных. Также архив Python для Studio CLI |
 | `https://release-assets.githubusercontent.com` | Архив Python для Studio CLI |
 | `https://files.pythonhosted.org` | Нативное колесо SDK для Studio CLI |
@@ -335,6 +333,7 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
 | 0.66.5 | Codex пропускает посторонние строки в потоке RPC. Если мониторов нет, мост освобождает сеанс рабочего стола и возвращает `unavailable`. Поля `hello` прежние. | §4 |
 | 0.67.0 | `hello.codex_prompt_revert`, `history.items[].editable`, `message_delete` и `turn.replace_message_id` для последнего отдельного задания Codex. | §4 |
 | 0.67.1 | Локальный вход Studio CLI вне хода и проверки настроек возвращает 503. Вложения записываются из проверенных байтов. Поля `hello` прежние. | §4 |
+| 0.70.0 | Встроенный Antigravity CLI для Windows. Каталог `hello.antigravity` доступен после проверки входа и получения моделей ACP. Ответ `models` с `antigravity: null` снимает прежний каталог. Вход через Google запускает владелец в окне моста. | §2, §21 |
 
 При первом обращении участника к прежним настройкам чата без `project` мост сверяет сессию
 Claude Code или Studio CLI по каталогу проекта, поток Codex по его рабочей папке, остальные

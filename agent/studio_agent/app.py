@@ -11,7 +11,8 @@ import re
 import threading
 from pathlib import Path
 
-from . import attachments, autostart, cli, deepseek_settings, enroll, host, limits, mcp, selfcheck, setup, store, theme, update_helper, updater
+from . import (antigravity_cli, attachments, autostart, cli, deepseek_settings, enroll, host, limits, mcp,
+               selfcheck, setup, store, theme, update_helper, updater)
 from .claude_sdk import ClaudeSDKClient
 from .codex import CodexRunner
 from .deepseek import DeepSeekRunner
@@ -109,6 +110,9 @@ class Controller:
         self._opencode_factory = opencode_factory
         self._deepseek_factory = deepseek_factory
         self._antigravity_factory = antigravity_factory
+        if (host.MACOS or host.LINUX) and antigravity_factory is AntigravityRunner:
+            self._antigravity_factory = None
+        self._antigravity_task = None
         self._pi_factory = pi_factory
         self.codex = None
         self.opencode = None
@@ -254,16 +258,56 @@ class Controller:
         return asyncio.run_coroutine_threadsafe(selfcheck.run(self.agent, self.h, self.state),
                                                 self._loop).result(SELF_CHECK_WAIT)
 
-    def programs(self, *, refresh=False, update=None, install_antigravity=False):
+    def _antigravity_unavailable(self, reason, probing):
+        """Отказ во время хода: снять кнопку в Studio, не дожидаясь часовой проверки."""
+        self._set_backend("antigravity", "unavailable", reason=reason)
+        if not probing and self.state == "online" and not self._quit.is_set():
+            task = asyncio.create_task(self._relink_task())
+            self._relinks.add(task)
+            task.add_done_callback(self._relinks.discard)
+
+    def check_antigravity(self, *, sign_in=False):
+        """Локальное действие владельца. Ожидание браузера идёт вне потока Tk."""
+        if not self.antigravity or not self._loop or not self._loop.is_running():
+            return
+        future = asyncio.run_coroutine_threadsafe(self._check_antigravity(sign_in), self._loop)
+        future.result()
+
+    async def _check_antigravity(self, sign_in):
+        if self._antigravity_task is not None or self._quit.is_set():
+            return
+        self._antigravity_task = asyncio.current_task()
+        backend = self.antigravity
+        previous = backend.catalog
+        try:
+            if sign_in:
+                path = await asyncio.to_thread(backend.find_acp)
+                if not path:
+                    self._set_backend("antigravity", "installing")
+                    path = await asyncio.wait_for(antigravity_cli.ensure(self.h), 300)
+                if not path:
+                    self._set_backend("antigravity", "unavailable", reason="missing")
+                    return
+                self._set_backend("antigravity", "authorizing")
+                if not await antigravity_cli.login(path, interactive=True):
+                    self._set_backend("antigravity", "unavailable", reason="login_failed")
+                    return
+            await asyncio.wait_for(self._probe_backend("antigravity", backend), 60)
+            if previous != backend.catalog and self.state in ("connecting", "online", "offline"):
+                await self._relink_task()
+        except (OSError, ValueError, TimeoutError):
+            self._set_backend("antigravity", "unavailable", reason="login_failed" if sign_in else "check")
+        finally:
+            self._antigravity_task = None
+
+    def programs(self, *, refresh=False, update=None):
         """Окно вызывает в рабочем потоке, очередь остаётся общей со Студией."""
         if self.agent is None or self._loop is None or not self._loop.is_running():
             return None
         manager = self.agent.software
 
         async def run():
-            if install_antigravity:
-                manager.start_antigravity_install()
-            elif update:
+            if update:
                 manager.start(*update)
             else:
                 await manager.read(refresh)
@@ -641,6 +685,8 @@ class Controller:
         for name in ("antigravity", "pi"):
             if factory := getattr(self, f"_{name}_factory"):
                 setattr(self, name, await asyncio.to_thread(factory, lambda f: agent.emit(f), home=self.h))
+        if isinstance(self.antigravity, AntigravityRunner):
+            self.antigravity.on_unavailable = self._antigravity_unavailable
         pins = PinStore(self.h)
         has_pin = await asyncio.to_thread(read_has_pin, pins)  # DPAPI — не на цикле
         agent = self.agent = Agent(store.load_config(self.h), pins, self.runner, cc_version=version,
@@ -671,6 +717,10 @@ class Controller:
         cleanup = asyncio.create_task(updater.cleanup_releases())
         first = asyncio.create_task(self._relink_task())
         await self._quit.wait()
+        if self._antigravity_task:
+            task = self._antigravity_task
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
         await agent.software.close()
         agent.studio.stopping.set()
         if agent.studio.task is not None and not agent.studio.task.done():
@@ -695,7 +745,8 @@ class Controller:
         log.info("мост: выход")
 
     def _update_active(self) -> bool:
-        return (self.agent is not None and (self.agent.desktop.status()["active"] or self.agent.software.busy
+        return (self._antigravity_task is not None
+                or self.agent is not None and (self.agent.desktop.status()["active"] or self.agent.software.busy
                                             or self.studio is not None and self.studio.state == "installing"
                                             or self.agent.mirror_active or self.agent.restart_blocking_requests > 0)
                 or any(backend is not None and backend.live() for backend in self._runners()))
@@ -783,7 +834,7 @@ class Controller:
             self._set_state("connecting")
             await self.agent.refresh_pin()
             await self._refresh_cli()
-            if not self._probed:
+            if not self._probed and self._antigravity_task is None:
                 await self._refresh_models()
             self.runner.reopen()  # после отвязки, отзыва, замены — новый канал снова принимает ходы
             for backend in self._runners()[1:]:
@@ -897,6 +948,14 @@ class Controller:
         finally:
             self.agent._software_requests -= 1
 
+    async def _probe_backend(self, name, backend):
+        self._set_backend(name, "checking")
+        previous = backend.catalog
+        ready = await backend.probe(self.agent.cfg.projects_root)
+        self._set_backend(name, "ready" if ready else "unavailable", len(backend.catalog["models"]) if ready else 0,
+                          None if ready else getattr(backend, "unavailable", None))
+        return previous != backend.catalog
+
     async def _probe_models(self) -> bool:
         models, efforts = await self._probe_claude()
         changed = bool(models) and (models, efforts) != (self.agent.models, self.agent.efforts)
@@ -908,12 +967,10 @@ class Controller:
             if backend is None:
                 self._set_backend(name, "unavailable")
                 continue
-            self._set_backend(name, "checking")
-            previous = backend.catalog
-            ready = await backend.probe(self.agent.cfg.projects_root)
-            self._set_backend(name, "ready" if ready else "unavailable", len(backend.catalog["models"]) if ready else 0,
-                              None if ready else getattr(backend, "unavailable", None))
-            changed = changed or previous != backend.catalog
+            if name == "antigravity" and self._antigravity_task is not None:
+                continue
+            if await self._probe_backend(name, backend):
+                changed = True
         log.info("модели Claude Code: %d", len(models))
         return changed
 

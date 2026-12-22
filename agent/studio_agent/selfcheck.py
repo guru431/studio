@@ -91,6 +91,8 @@ def helper(engine: str, agent) -> dict:
         ready = catalog is not None
         version = _version(catalog.get("version")) if ready else None
         code = "node" if getattr(backend, "unavailable", None) == "node" else "missing"
+        if engine == "antigravity" and getattr(backend, "unavailable", None) == "login":
+            return {"state": "warn", "code": "login", "version": version, "login": "no"}
     signed = "yes" if engine == "antigravity" and ready else login(engine)
     item = {"version": version, "login": signed}
     if not ready:

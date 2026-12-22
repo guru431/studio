@@ -590,7 +590,8 @@ def test_docker_deploy_reuses_only_bridge_files_with_matching_hash(tmp_path):
     current.mkdir(parents=True)
     package = tmp_path / "package"
     package.mkdir()
-    for name in ("studio-agent.zip", "studio-agent-setup.exe", "studio-agent-setup.pkg", "studio-agent-setup.sh"):
+    for name in ("studio-agent.zip", "studio-agent-setup.exe", "studio-agent-setup.pkg", "studio-agent-setup.sh",
+                 "studio-agent-agy.exe"):
         (package / name).write_bytes(name.encode())
         (current / name).write_bytes(name.encode() if name.endswith(".pkg") else b"old")
     start = DEPLOY_SH.index("for file in studio-agent.zip")
@@ -626,6 +627,7 @@ def test_install_swaps_the_bridge_archive_with_the_code():
     macos = code.index('[ -s "$NEW/agent/studio-agent-setup.pkg" ]')
     assert macos < code.index('for p in "${SWAP[@]}"; do')
     assert code.index('[ -s "$NEW/agent/studio-agent-setup.sh" ]') < code.index('for p in "${SWAP[@]}"; do')
+    assert code.index('[ -s "$NEW/agent/studio-agent-agy.exe" ]') < code.index('for p in "${SWAP[@]}"; do')
 
 
 def test_requirements_are_exact_pins():
@@ -1208,6 +1210,7 @@ def test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sourc
         'import pathlib,sys,zipfile\n'
         'def arg(name): return pathlib.Path(sys.argv[sys.argv.index(name)+1])\n'
         'assert arg("--launcher").read_bytes() == b"MZ Rust"\n'
+        'assert arg("--antigravity").read_bytes() == b"MZ agy"\n'
         'with zipfile.ZipFile(arg("--archive"),"a") as z: z.write(arg("--launcher"),"studio-agent/Studio Agent.exe")\n'
         'arg("--output").write_bytes(b"MZ setup")\n')
     (repo / 'deploy/build-agent-linux.py').write_text(
@@ -1245,6 +1248,7 @@ def test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sourc
                '*"cat > "*"studio-agent-setup.exe"*) cat > "$PROBE/setup.exe" ;; '
                '*"cat > "*"studio-agent-setup.pkg"*) cat > "$PROBE/setup.pkg" ;; '
                '*"cat > "*"studio-agent-setup.sh"*) cat > "$PROBE/setup.sh" ;; '
+               '*"cat > "*"studio-agent-agy.exe"*) cat > "$PROBE/agy.exe" ;; '
                '*"tar -xf - -C "*) cat > "$PROBE/release.tar" ;; '
                '*"STUDIO_DATA_KEY"*) printf "present\\n" ;; '
                '*) cat >/dev/null ;; esac; }; '
@@ -1264,7 +1268,9 @@ def test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sourc
     assert not (tmp_path / "ssh-calls").exists()
     agent = repo / "agent"
     shutil.copytree(ROOT / "agent", agent, ignore=shutil.ignore_patterns(".venv", "__pycache__", ".pytest_cache",
-                                                                      "target", "_native"))
+                                                                      "target", "_native", "antigravity-cli"))
+    (agent / "antigravity-cli").mkdir()
+    (agent / "antigravity-cli/agy.exe").write_bytes(b"MZ agy")
     (agent / "rust/build.py").write_text(
         'import pathlib,sys,zipfile\n'
         'def arg(name): return pathlib.Path(sys.argv[sys.argv.index(name)+1])\n'
@@ -1292,6 +1298,7 @@ def test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sourc
     expected_tls_args = ["--cacert", env["STUDIO_TLS_CERT"]] if signed_pkg else []
     assert curl_args == [*expected_tls_args, "-fsS", "-m", "15", "https://studio.example.net/health"]
     assert (tmp_path / "setup.exe").read_bytes().startswith(b"MZ")
+    assert (tmp_path / "agy.exe").read_bytes() == b"MZ agy"
     assert (tmp_path / "setup.pkg").read_bytes() == b"xar!fixture"
     assert (tmp_path / "setup.sh").read_bytes().startswith(b"#!/")
     with tarfile.open(tmp_path / 'release.tar') as release_archive:
@@ -1302,6 +1309,7 @@ def test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sourc
         assert "studio-agent/install.cmd" in names and "studio-agent/studio_agent/app.py" in names
         assert archive.read('studio-agent/macos/studio-agent').startswith(b'\xca\xfe\xba\xbe')
         assert archive.read('studio-agent/Studio Agent.exe') == b'MZ Rust'
+        assert not any(n.endswith("/agy.exe") for n in names)
         assert archive.read('studio-agent/studio_agent/_native/win32_x86_64/studio_core.pyd') == b'MZ kernel'
         assert not any(n.startswith("studio-agent/rust/") or n.endswith("/reference.py") for n in names)
         descriptor = 'studio-agent/macos/signed-package.json'
@@ -1318,7 +1326,7 @@ def test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sourc
         cmd = archive.read("studio-agent/install.cmd")
         assert cmd.count(b"\r\n") == cmd.count(b"\n") > 0
     if not signed_pkg:
-        files = ("bridge.zip", "setup.exe", "setup.pkg", "setup.sh")
+        files = ("bridge.zip", "setup.exe", "setup.pkg", "setup.sh", "agy.exe")
         before = {name: (tmp_path / name).read_bytes() for name in files}
         env["STUDIO_URL"] = "https://another.example.net:8443"
         r = deploy()
@@ -1480,7 +1488,7 @@ def test_install_proxy_restores_the_previous_vhost_on_refusal(tmp_path, outcome)
 
 @pytest.mark.integration                   # настоящий Bash: > 1 с на Windows под нагрузкой набора
 @pytest.mark.parametrize("empty", ["studio-agent.zip", "studio-agent-setup.exe", "studio-agent-setup.pkg",
-                                   "studio-agent-setup.sh"])
+                                   "studio-agent-setup.sh", "studio-agent-agy.exe"])
 def test_docker_install_refuses_an_empty_bridge_artifact(tmp_path, empty):
     """`[ -s zip ] && [ -s exe ]` под set -e: отказ левой части списка скрипт не завершает — пустой ZIP
     проходил, а мосты переставали получать обновления."""
@@ -1489,7 +1497,8 @@ def test_docker_install_refuses_an_empty_bridge_artifact(tmp_path, empty):
         pytest.skip("нет bash")
     agent = tmp_path / "agent"
     agent.mkdir()
-    for name in ("studio-agent.zip", "studio-agent-setup.exe", "studio-agent-setup.pkg", "studio-agent-setup.sh"):
+    for name in ("studio-agent.zip", "studio-agent-setup.exe", "studio-agent-setup.pkg", "studio-agent-setup.sh",
+                 "studio-agent-agy.exe"):
         (agent / name).write_bytes(b"" if name == empty else b"x")
     start = INSTALL_DOCKER.index('rm "$probe"\n') + len('rm "$probe"\n')
     block = INSTALL_DOCKER[start:INSTALL_DOCKER.index("version=$(sed", start)]

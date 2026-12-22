@@ -506,7 +506,7 @@ export function agentMcpBlock(agents) {
     projects.replaceChildren(); list.replaceChildren(); unlock.hidden = true;
     if (!computers.value) return;
     const selected = engine.value, computer = online.get(computers.value);
-    const supported = [...engines, ...[['antigravity', 'Antigravity'], ['pi', 'Pi Coding Agent']]
+    const supported = [...engines, ...[['antigravity', 'Antigravity CLI'], ['pi', 'Pi Coding Agent']]
       .filter(([value]) => computer?.[value]?.features?.includes('mcp'))];
     engine.replaceChildren(...supported.map(([value, name]) => el('option', { value }, name)));
     if (supported.some(([value]) => value === selected)) engine.value = selected;

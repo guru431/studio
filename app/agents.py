@@ -56,6 +56,7 @@ AGENT_ZIP = Path(__file__).resolve().parent.parent / "agent" / "studio-agent.zip
 AGENT_SETUP = AGENT_ZIP.with_name("studio-agent-setup.exe")
 AGENT_MACOS = AGENT_ZIP.with_name("studio-agent-setup.pkg")
 AGENT_LINUX = AGENT_ZIP.with_name("studio-agent-setup.sh")
+AGENT_ANTIGRAVITY = AGENT_ZIP.with_name("studio-agent-agy.exe")
 INSTALL_TTL = 10 * 60
 LINUX_INSTALL_PATH = "/api/agent/linux-installer"
 FOREIGN = "запрос пришёл с чужого сайта"
@@ -344,13 +345,17 @@ async def _refresh_catalog(request: Request, link: bridge.Link, engine: str) -> 
             catalog = {"models": parsed["models"], "efforts": parsed["efforts"]}
             if catalog["models"] and "claude_installed" in parsed:
                 catalog["claude_installed"] = True
+        elif engine == "antigravity" and engine in data and data[engine] is None:
+            catalog = None
         else:
-            catalog = bridge.parse_hello({**link.hello, "t": "hello", "v": 1, engine: data.get(engine)})[engine]
+            catalog = bridge.parse_hello({**link.hello, "t": "hello", "v": 1, engine: data.get(engine)}).get(engine)
     except (HTTPException, bridge.ProtocolError):
         return  # закрытый/старый мост или сбой: прежний каталог остаётся доступен
     if bridge.LINKS.get(link.agent_id) is link:
         if engine == "claude":
             link.hello.update(catalog)
+        elif catalog is None:
+            link.hello.pop(engine, None)
         else:
             link.hello[engine] = catalog
 
@@ -364,12 +369,12 @@ async def update_package(request: Request):
     if auth.foreign_origin(request):
         raise HTTPException(403, {"code": "origin", "message": FOREIGN})
     platform = request.query_params.get("platform", "zip")
-    if platform not in ("zip", "macos"):
+    package = {"zip": AGENT_ZIP, "macos": AGENT_MACOS, "antigravity": AGENT_ANTIGRAVITY}.get(platform)
+    if package is None:
         raise HTTPException(422, {"code": "platform", "message": "неизвестный формат обновления"})
-    package = AGENT_MACOS if platform == "macos" else AGENT_ZIP
     if not package.is_file():
         raise HTTPException(404, {"code": "no_agent", "message": "архива моста нет на сервере"})
-    return FileResponse(package, media_type="application/octet-stream" if platform == "macos" else "application/zip",
+    return FileResponse(package, media_type="application/zip" if platform == "zip" else "application/octet-stream",
                         headers={"Cache-Control": "no-store"})
 
 

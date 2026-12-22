@@ -87,7 +87,8 @@ function remoteBadge(remote, name) {
   }[remote.state] || ['?', 'unknown', tr("Не удалось проверить {0} или сравнить историю коммитов", name)];
 }
 
-export function panelView(host, { selected: first = null, opened, chose, list, openJournal, initialAgents = null }) {
+export function panelView(host, { selected: first = null, opened, chose, list, openJournal, initialAgents = null,
+  agentsChanged }) {
   const agentsBox = el('ul', { id: 'code-agents', class: 'code-agents' });
   const addAgent = el('button', { id: 'code-add-agent', type: 'button', class: 'btn-link', 'aria-haspopup': 'dialog',
     hidden: true },
@@ -683,7 +684,10 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       }
       return null;
     }
-    if (alive) paintAgents();
+    if (alive) {
+      paintAgents();
+      agentsChanged?.(items);
+    }
     return items;
   }
 

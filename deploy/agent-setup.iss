@@ -1,10 +1,12 @@
 ﻿; Один пользователь Windows. Конфигурация, ключи и чаты лежат вне каталога приложения.
 #ifndef SmokeRoot
   #define Base "{localappdata}\Programs\studio-agent"
+  #define AgentData "{localappdata}\studio-agent"
   #define MutexName "Local\StudioAgent"
   #define RunKey "Software\Microsoft\Windows\CurrentVersion\Run"
 #else
   #define Base SmokeRoot + "\Programs\studio-agent"
+  #define AgentData SmokeRoot + "\studio-agent"
   #define MutexName "Local\StudioAgentTest-" + SmokeId
   #define RunKey "Software\StudioAgentSetupTest." + SmokeId + "\Run"
 #endif
@@ -41,8 +43,8 @@ Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
-ru.Ready=Мост подключит этот компьютер к Studio. Всё необходимое для работы моста входит в установщик. Помощники устанавливаются отдельно.%n%nЕсли мост уже работает, дождитесь завершения заданий и выберите «Выход» в меню значка. Настройки, PIN и привязка компьютера сохранятся.
-en.Ready=Connect this computer to Studio. This installer includes the bridge runtime. Install your preferred assistants separately.%n%nIf Studio Agent is running, wait for active jobs to finish and exit from the tray. Your settings, PIN and device registration will be preserved.
+ru.Ready=Мост подключит этот компьютер к Studio. В установщик входит локальная сборка Antigravity CLI. Для входа в Google откройте вкладку «Агенты» в окне моста.%n%nЕсли мост уже работает, дождитесь завершения заданий и выберите «Выход» в меню значка. Настройки, PIN и привязка компьютера сохранятся.
+en.Ready=Connect this computer to Studio. This installer includes a local build of Antigravity CLI. Sign in with Google on the Agents tab in Studio Agent.%n%nIf Studio Agent is running, wait for active jobs to finish and exit from the tray. Your settings, PIN and device registration will be preserved.
 ru.Open=Открыть Studio Agent
 en.Open=Open Studio Agent
 ru.CheckFailed=Не удалось запустить компоненты Studio Agent. Установка будет отменена.
@@ -52,7 +54,8 @@ en.Busy=Wait for active jobs to finish and exit Studio Agent from the system tra
 
 [Files]
 ; pip записывает в консольные обёртки и direct_url.json локальный путь машины сборки.
-Source: "{#SourceRoot}\*"; DestDir: "{app}"; Excludes: "\Studio Agent.exe,\.venv\Scripts\Scripts\*,direct_url.json,*.pyc"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceRoot}\*"; DestDir: "{app}"; Excludes: "\Studio Agent.exe,\antigravity-cli\*,\.venv\Scripts\Scripts\*,direct_url.json,*.pyc"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceRoot}\antigravity-cli\agy.exe"; DestDir: "{#AgentData}\antigravity-cli"; Flags: ignoreversion
 Source: "{#SourceRoot}\Studio Agent.exe"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: CheckBridge
 
 [Icons]
@@ -109,7 +112,7 @@ var
   Code: Integer;
 begin
   if not Exec(ExpandConstant('{app}\.venv\Scripts\python.exe'),
-    '-I -B -c "import sys; sys.path.insert(0, ''.''); import studio_agent.app, tkinter, claude_agent_sdk; from studio_agent.native import core; assert core.VERSION == ''{#Version}''"',
+    '-I -B -c "import sys; sys.path.insert(0, ''.''); import studio_agent.app, tkinter, claude_agent_sdk; from studio_agent.native import core; from studio_agent import antigravity_cli; from pathlib import Path; assert core.VERSION == ''{#Version}''; assert antigravity_cli.find(Path(sys.argv[1]))" "' + ExpandConstant('{#AgentData}') + '"',
     ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
     RaiseException(CustomMessage('CheckFailed'));
   if not Exec(ExpandConstant('{app}\Studio Agent.exe'), '--probe', ExpandConstant('{app}'),

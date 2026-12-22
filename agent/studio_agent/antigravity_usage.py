@@ -63,7 +63,7 @@ def parse(payload, now):
 
 def read(path, root, now):
     if path is None:
-        return _empty(now, "Установите Antigravity CLI (agy) на этом компьютере")
+        return _empty(now, "В комплекте моста нет Antigravity CLI")
     try:
         result = subprocess.run([str(path), "usage", "--json"], cwd=root, stdin=subprocess.DEVNULL,
                                 capture_output=True, timeout=20, creationflags=host.NO_WINDOW)

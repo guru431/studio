@@ -136,6 +136,10 @@ command -v yt-dlp >/dev/null     || echo "ВНИМАНИЕ: нет yt-dlp — ч
     echo "ОШИБКА: нет установщика Linux" >&2
     exit 1
 }
+[ -s "$NEW/agent/studio-agent-agy.exe" ] || {
+    echo "ОШИБКА: нет компонента Antigravity CLI" >&2
+    exit 1
+}
 
 # Среда Python — своя у новой версии, до подмены кода: pip не меняет пакеты работающей службы.
 # Собирается в $NEW/.venv, только если сменились requirements.txt, constraints.txt или python3 (штамп в самой

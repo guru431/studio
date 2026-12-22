@@ -76,7 +76,7 @@ def pin_row(status: str | None) -> tuple[str, tuple[str, ...]]:
 
 # Строки состояния помощников окна: ключ — как в `Controller.backend_status`.
 BACKENDS = (("claude", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode"), ("deepseek", "DeepSeek Harness"),
-            ("antigravity", "Antigravity"), ("pi", "Pi Coding Agent"))
+            ("pi", "Pi Coding Agent"))
 
 def backend_row(status: dict | None) -> tuple[str, str]:
     """Результат собственной проверки помощника; связь со студией этого статуса не определяет."""
@@ -90,7 +90,7 @@ def backend_row(status: dict | None) -> tuple[str, str]:
 
 # Самопроверка (`selfcheck`): подписи пунктов, слова кодов и цвет состояния.
 CHECKS = {"git": "Git", "claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode",
-          "deepseek": "DeepSeek Harness", "antigravity": "Antigravity", "pi": "Pi Coding Agent",
+          "deepseek": "DeepSeek Harness", "antigravity": "Antigravity CLI", "pi": "Pi Coding Agent",
           "projects": "Папки проектов", "home": "Запись в каталог моста",
           "link": "Канал со студией", "desktop": "Удалённый рабочий стол", "disk": "Свободное место"}
 

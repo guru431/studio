@@ -27,7 +27,8 @@ async def test_antigravity_session_new_reports_missing_login(tmp_path):
 
     with pytest.raises(Refused) as failure:
         await runner._new(Unauthenticated(), tmp_path)
-    assert failure.value.code == "unsupported" and "agy acp --login" in failure.value.message
+    assert failure.value.code == "unsupported" and "Войдите в Google" in failure.value.message
+    assert runner.catalog is None and runner.unavailable == "login"
 
 
 @pytest.mark.parametrize("record,reported,allowed", [

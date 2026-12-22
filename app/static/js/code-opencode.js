@@ -15,7 +15,7 @@ export function opencodeView(form, { enabled, shared, changed, antigravity = fal
     'aria-label': tr('Дополнительные каталоги'), placeholder: tr('Полные пути, по одному на строку') });
   const status = el('p', { id: 'code-opencode-status', class: 'muted small', role: 'status', hidden: true });
   const panel = el('details', { id: antigravity ? 'code-antigravity-options' : 'code-opencode-options' },
-    el('summary', {}, antigravity ? tr('Настройки Antigravity') : tr('Настройки OpenCode')),
+    el('summary', {}, antigravity ? tr('Настройки Antigravity CLI') : tr('Настройки OpenCode')),
     el('label', {}, modeLabel, mode),
     ...(showDirectories ? [el('label', {}, tr('Дополнительные каталоги'), directories)] : []));
   form.before(panel, status);

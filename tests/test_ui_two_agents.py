@@ -28,6 +28,40 @@ def prepare(live, login, engine):
     return machine
 
 
+@pytest.mark.parametrize("width", [320, 1280])
+def test_google_sign_in_changes_starters_in_the_open_tab(focus_browser, live, width):
+    login = f"agy-{focus_browser.browser_type.name}-{width}"
+    live.add_user(login)
+    machine = code_free_machine()
+    machine.antigravity_models = True
+    aid, channel = code_online(live, login, machine)
+    try:
+        with context(focus_browser, live, signed(live, login), width) as ctx:
+            page = ctx.new_page()
+            page.set_default_timeout(15000)
+            page.goto(live.url + f"/#/code/{aid}/{pid('alpha')}?tab=new")
+            pw.expect(page.locator("#code-new-chat")).to_be_visible()
+            starter = page.locator("#code-new-antigravity")
+            pw.expect(starter).to_have_count(0)
+            search = page.locator("#code-chat-search")
+            search.fill("текст поиска")
+            for catalog in ({"version": "1.6.2", "models": [{"id": "m", "label": "M"}], "efforts": []}, None):
+                machine.antigravity = catalog
+                page.evaluate("""async () => {
+                  const response = await fetch('/api/agents?refresh=true');
+                  if (!response.ok) throw Error('refresh');
+                  document.dispatchEvent(new Event('visibilitychange'));
+                }""")
+                if catalog:
+                    pw.expect(starter).to_have_text("Antigravity CLI")
+                    pw.expect(starter).to_be_visible()
+                else:
+                    pw.expect(starter).to_have_count(0)
+                pw.expect(search).to_have_value("текст поиска")
+    finally:
+        channel.stop()
+
+
 @pytest.mark.parametrize("engine", FEATURES)
 def test_modes_commands_permissions_session_menus_and_fork(focus_browser, live, engine):
     login = f"ta-{engine[:2]}-{focus_browser.browser_type.name}"

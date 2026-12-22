@@ -39,7 +39,7 @@ def test_codex_persistent_catalog_defaults_and_turn(studio):
     assert (turn["model"], turn["effort"]) == ("long", "persistent")
 
 
-@pytest.mark.parametrize("engine", ["opencode", "codex", "deepseek"])
+@pytest.mark.parametrize("engine", ["opencode", "codex", "deepseek", "antigravity"])
 def test_explicit_refresh_discovers_new_cli_without_reconnecting(studio, engine):
     aid, machine, link = setup(studio)
     machine.passive_requests = True
@@ -54,6 +54,19 @@ def test_explicit_refresh_discovers_new_cli_without_reconnecting(studio, engine)
     assert bridge.LINKS[aid] is link
     request = next(req for req in machine.requests if req["op"] == "models")
     assert request["engine"] == engine and request["passive"] is True
+
+
+@pytest.mark.parametrize("missing", [None, {"version": "1.6.2", "models": [], "efforts": []}])
+def test_antigravity_login_lost_removes_new_chat_option_and_blocks_creation(studio, missing):
+    aid, machine, link = setup(studio)
+    machine.antigravity_models = True
+    machine.antigravity = {"version": "1.6.2", "models": [{"id": "model", "label": "Model"}], "efforts": []}
+    link.hello = bridge.parse_hello(machine.hello)
+    assert "antigravity" in studio.c.get("/api/agents").json()["items"][0]
+    machine.antigravity = missing
+    assert "antigravity" not in studio.c.get("/api/agents?refresh=true").json()["items"][0]
+    response = studio.c.post(project_url(aid, "chats") + "?engine=antigravity")
+    assert response.status_code == 409 and detail(response)["code"] == "unsupported"
 
 
 def test_explicit_refresh_replaces_codex_catalog_on_the_same_link(studio):

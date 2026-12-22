@@ -517,6 +517,51 @@ def test_backend_statuses_are_independent_and_do_not_reuse_a_stale_success(make,
     assert ctrl.backend_status()[engine]["status"] == "unavailable"
 
 
+def test_local_google_login_announces_models_only_after_authorization(make, configured, home, monkeypatch):
+    from studio_agent import acp, antigravity_cli
+
+    signed_in = False
+    path = home / "antigravity-cli" / "agy.exe"
+    catalog = {"version": "1.6.2", "models": [{"id": "test", "label": "Test"}], "efforts": []}
+
+    async def login(exe, *, interactive=False):
+        nonlocal signed_in
+        assert exe == path
+        if interactive:
+            signed_in = True
+        return signed_in
+
+    async def probe(self, root):
+        assert signed_in and self.find_acp() == path
+        self.catalog, self.unavailable = catalog, None
+        return True
+
+    monkeypatch.setattr(antigravity_cli, "find", lambda h: path)
+    monkeypatch.setattr(antigravity_cli, "login", login)
+    monkeypatch.setattr(acp.AcpRunner, "_probe", probe)
+    ctrl = make(antigravity_factory=lambda *args, **kw: app.AntigravityRunner(*args, **kw))
+    ctrl.start()
+    until(lambda: ctrl.state == "online")
+    assert "antigravity" not in ctrl.links[0].hello
+    assert ctrl.backend_status()["antigravity"]["reason"] == "login"
+    ctrl.check_antigravity(sign_in=True)
+    until(lambda: ctrl.state == "online" and len(ctrl.links) == 2)
+    assert ctrl.links[1].hello["antigravity"] == catalog
+    assert ctrl.backend_status()["antigravity"] == {"status": "ready", "models": 1}
+    signed_in = False
+    ctrl.check_antigravity()
+    until(lambda: ctrl.state == "online" and len(ctrl.links) == 3)
+    assert "antigravity" not in ctrl.links[-1].hello
+    ctrl.check_antigravity(sign_in=True)
+    until(lambda: ctrl.state == "online" and len(ctrl.links) == 4)
+    assert ctrl.links[-1].hello["antigravity"] == catalog
+    signed_in = False
+    ctrl._loop.call_soon_threadsafe(ctrl.antigravity._forget_catalog, "login")
+    until(lambda: ctrl.state == "online" and len(ctrl.links) == 5)
+    assert "antigravity" not in ctrl.links[-1].hello
+    assert ctrl.backend_status()["antigravity"]["reason"] == "login"
+
+
 def test_controller_builds_four_backends_and_probes_deepseek(make, configured, home):
     built, probed = [], []
 

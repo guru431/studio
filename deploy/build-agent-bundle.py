@@ -12,7 +12,8 @@ import zipfile
 from pathlib import Path
 
 
-ARTIFACTS = ("studio-agent.zip", "studio-agent-setup.exe", "studio-agent-setup.pkg", "studio-agent-setup.sh")
+ARTIFACTS = ("studio-agent.zip", "studio-agent-setup.exe", "studio-agent-setup.pkg", "studio-agent-setup.sh",
+             "studio-agent-agy.exe")
 BUILD_FILES = ("build-agent-windows.py", "agent-setup.iss", "agent_runtime.py",
                "build-agent-macos.py", "build-agent-linux.py", "macos-runtime.json")
 SIGNING = ("STUDIO_MACOS_SIGNING_IDENTITY", "STUDIO_MACOS_CAPTURE_PROFILE", "STUDIO_MACOS_INSTALLER_IDENTITY")
@@ -31,7 +32,14 @@ def git_file(repo, revision, path, destination):
 def cache_key(repo, revision):
     paths = ("agent", "deploy/build-agent-bundle.py", *(f"deploy/{name}" for name in BUILD_FILES))
     objects = subprocess.check_output(git(repo, "rev-parse", *(f"{revision}:{path}" for path in paths)), timeout=30)
-    return hashlib.sha256(objects).hexdigest()
+    return hashlib.sha256(objects + digest(antigravity_binary(repo)).encode("ascii")).hexdigest()
+
+
+def antigravity_binary(repo):
+    path = repo / "agent/antigravity-cli/agy.exe"
+    if not path.is_file() or path.resolve() != path:
+        raise ValueError("Для сборки Windows нужен локальный agent/antigravity-cli/agy.exe")
+    return path
 
 
 def digest(path):
@@ -71,7 +79,8 @@ def lease(path):
 
 
 def build(repo, revision, work):
-    archive, windows, macos, linux = (work / name for name in ARTIFACTS)
+    archive, windows, macos, linux, agy = (work / name for name in ARTIFACTS)
+    shutil.copyfile(antigravity_binary(repo), agy)
     with archive.open("wb") as output:
         subprocess.run(git(repo, "archive", "--format=zip", "--prefix=studio-agent/", f"{revision}:agent"),
                        stdout=output, check=True, timeout=60)
@@ -103,7 +112,8 @@ def build(repo, revision, work):
                             json.dumps({"sha256": digest(macos), "size": macos.stat().st_size}))
     print("==> сборка автономного установщика Windows", flush=True)
     subprocess.run([sys.executable, work / "build-agent-windows.py", "--archive", archive, "--output", windows,
-                    "--launcher", target / "release/studio-agent.exe", "--cache", cache], check=True, timeout=BUILD_TIMEOUT)
+                    "--launcher", target / "release/studio-agent.exe", "--cache", cache, "--antigravity", agy],
+                   check=True, timeout=BUILD_TIMEOUT)
     if archive.stat().st_size > 16 * 1024 * 1024:
         raise ValueError("Архив не помещается в предел обновления моста")
 

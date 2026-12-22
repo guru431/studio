@@ -338,6 +338,8 @@ def parse_hello(frame: dict) -> dict:
                     or not OPENCODE_MODEL_ID.fullmatch(model["id"])):
                 raise ProtocolError("hello")
             out_models.append({"id": model["id"], "label": _string(model.get("label"), 100)})
+        if engine == "antigravity" and not out_models:
+            continue
         result[engine] = {"version": _string(catalog.get("version"), 64), "models": out_models,
                           "efforts": list(dict.fromkeys(efforts))}
         features = catalog.get("features")

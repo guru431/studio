@@ -96,7 +96,7 @@ probe="$STUDIO_MEDIA_DIR/.studio-workbench/.studio-deploy-$$"
 setpriv --reuid=10001 --regid=10001 --clear-groups touch "$probe"
 setpriv --reuid=10001 --regid=10001 --clear-groups rm "$probe"
 # One check per file: under set -e a failed left side of `A && B` does not stop the script.
-for file in studio-agent.zip studio-agent-setup.exe studio-agent-setup.pkg studio-agent-setup.sh; do
+for file in studio-agent.zip studio-agent-setup.exe studio-agent-setup.pkg studio-agent-setup.sh studio-agent-agy.exe; do
     [ -s "$NEW/agent/$file" ] || { echo "studio: bridge artifact $file is missing or empty" >&2; exit 1; }
 done
 version=$(sed -nE 's/^VERSION = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$NEW/app/release.py")

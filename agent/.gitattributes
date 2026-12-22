@@ -17,6 +17,8 @@ requirements-dev.txt export-ignore
 rust export-ignore
 rust/** export-ignore
 studio_agent/reference.py export-ignore
+antigravity-cli export-ignore
+antigravity-cli/** export-ignore
 .gitignore export-ignore
 .gitattributes export-ignore
 # последним: выигрывает последнее совпадение

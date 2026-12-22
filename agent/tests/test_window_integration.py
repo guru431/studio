@@ -87,6 +87,42 @@ def test_short_screen_keeps_all_controls_reachable(monkeypatch, request, scale, 
 
 
 @pytest.mark.integration
+def test_google_login_in_studio_agents_without_computer_agent(home, monkeypatch, tk_root):
+    from studio_agent.app import Controller
+    from studio_agent import host
+
+    monkeypatch.setattr(host, 'MACOS', False)
+    monkeypatch.setattr(host, 'LINUX', False)
+    store.save_config(home, store.Config(projects_root='C:/work/projects'))
+    ctrl = Controller(home, autostart=SimpleNamespace(enabled=lambda: False))
+    ctrl.state = 'online'
+    ctrl._set_backend('antigravity', 'unavailable', reason='login')
+    requests = []
+
+    def sign_in(*, sign_in):
+        requests.append(sign_in)
+        ctrl._set_backend('antigravity', 'ready', 8)
+
+    monkeypatch.setattr(ctrl, 'check_antigravity', sign_in)
+    monkeypatch.setattr(window.MainWindow, 'lift', lambda self: None)
+    monkeypatch.setattr(window.MainWindow, 'work', lambda self, fn, done, **kw: done(fn(), False))
+    main = window.MainWindow(tk_root, ctrl)
+    main.sections.select(main.agents_page)
+    tk_root.update()
+    assert 'antigravity' not in main.backend_widgets
+    assert main.studio_action.master == main.antigravity_action.master
+    assert main.antigravity_action.cget('text') == 'Войти через Google'
+    assert main.antigravity_action.winfo_ismapped()
+    main.antigravity_action.invoke()
+    tk_root.update()
+    assert requests == [True]
+    assert main.antigravity_note.cget('text') == 'Доступен · моделей: 8'
+    assert main.antigravity_action.cget('text') == 'Проверить связь'
+    main.antigravity_action.invoke()
+    assert requests == [True, False]
+
+
+@pytest.mark.integration
 def test_programs_window_offers_install_guides_and_updates_a_separate_installation(home, monkeypatch, tk_root):
     from studio_agent.app import Controller
 
@@ -98,8 +134,7 @@ def test_programs_window_offers_install_guides_and_updates_a_separate_installati
     data = {'items': [{'id': 'codex', 'installations': [
         {'installation': 'a' * 24, 'source': 'store', 'version': '26.1123.13983.0', 'used': True, 'installed': True},
         {'installation': key, 'source': 'npm', 'version': '0.163.0', 'installed': True, 'can_update': True}]},
-        {'id': 'claude', 'source': 'native', 'version': None, 'installed': False, 'reason': 'not_installed'},
-        {'id': 'antigravity', 'source': 'desktop', 'version': '2.41.1', 'installed': True}],
+        {'id': 'claude', 'source': 'native', 'version': None, 'installed': False, 'reason': 'not_installed'}],
         'update': {'state': 'idle'}}
 
     def programs(**kwargs):
@@ -130,18 +165,6 @@ def test_programs_window_offers_install_guides_and_updates_a_separate_installati
     update = next(child for child in bar.winfo_children() if child.cget('text') == 'Обновить')
     update.invoke()
     assert requests[-1]['update'] == ('codex', key)
-    install = next(child for child in bar.winfo_children() if child.cget('text') == 'Установить Antigravity CLI')
-    assert not install.winfo_manager()
-    tree.selection_set('antigravity')
-    tk_root.update()
-    assert install.winfo_manager() == 'pack'
-    data['items'][-1] = {'id': 'antigravity', 'source': 'native', 'version': '1.6.2', 'installed': True,
-                         'managed': True, 'used': True}
-    install.invoke()
-    tk_root.update()
-    assert requests[-1]['install_antigravity'] is True
-    assert tree.item('antigravity', 'values')[-1] == 'Используется мостом'
-    assert not install.winfo_manager()
 
 
 @pytest.mark.integration

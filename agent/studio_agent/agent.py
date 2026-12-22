@@ -539,6 +539,8 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
         backend = self._runner(frame)
         async with asyncio.timeout(24):
             if not await backend.probe(self.cfg.projects_root):
+                if engine == "antigravity" and backend.catalog is None:
+                    return {engine: None}
                 if message := _unavailable(backend):
                     raise Refused("unsupported", message)
                 raise Refused("busy", f"Не удалось обновить модели {NAMES[engine]} — повторите позже")

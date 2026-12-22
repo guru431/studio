@@ -2,7 +2,7 @@ import { tr } from './i18n.js';
 import { el } from './ui.js';
 /* Режимы CLI: сервер и мост проверяют значения независимо от страницы. */
 export const ENGINE_NAMES = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', deepseek: 'DeepSeek Harness',
-  antigravity: 'Antigravity', pi: 'Pi Coding Agent', studio: 'Studio CLI' };
+  antigravity: 'Antigravity CLI', pi: 'Pi Coding Agent', studio: 'Studio CLI' };
 /** Уточнение во время хода ждёт конца ответа: «Уточнить сейчас» нет. */
 export const QUEUE_ONLY = new Set(['opencode', 'deepseek', 'antigravity', 'pi']);
 export const NATIVE_ACCESS_ONLY = new Set(['antigravity', 'pi']);
