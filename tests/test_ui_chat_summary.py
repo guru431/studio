@@ -35,7 +35,7 @@ def test_summary_mark_stands_after_the_summarized_part_and_shows_the_text(browse
               const waiting = new Promise(resolve => { ready = resolve; });
               const gate = new Promise(resolve => { window.releaseHistory = resolve; });
               window.fetch = async (...args) => {
-                if (args[0] !== path || args[1]?.method !== 'GET') return original(...args);
+                if (new URL(args[0], location.href).pathname !== path || args[1]?.method !== 'GET') return original(...args);
                 window.fetch = original;
                 const response = await original(...args);
                 ready(); await gate;

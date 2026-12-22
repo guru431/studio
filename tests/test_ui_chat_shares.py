@@ -55,7 +55,7 @@ def test_owner_shares_and_anonymous_reader_must_enter_pin_on_each_open(focus_bro
             page.add_init_script("Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => {window.copiedShare = text}}})")
             # The loading placeholder used to enable sharing with a provisional title.
             pending = []
-            chat_url = f'{live.url}/api/chats/{cid}'
+            chat_url = f'{live.url}/api/chats/{cid}?limit=12'
             page.route(chat_url, lambda route: pending.append(route))
             with page.expect_request(chat_url):
                 page.goto(live.url + '/#/chat/' + cid)

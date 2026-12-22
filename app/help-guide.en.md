@@ -16,6 +16,8 @@ Choose a project and select **New chat** to start a conversation. Use the paperc
 
 The project remembers open conversations. Use the star to pin one, the list search to find a title, or the magnifier to search inside a conversation. On a narrow screen, open the additional actions above the composer. **Share** creates a read-only snapshot with a PIN and an expiry. You can refresh or revoke it later.
 
+Long conversations open at the last 12 messages. Select **Show earlier** or use the up arrow to read the previous 30 messages. In the conversation search bar, select **Search earlier messages** to continue beyond the loaded messages.
+
 In an empty chat, use **Quick actions**. Pick a group or search by task or file type. Attaching a file selects a relevant group. Choose **All actions** to return to the full list.
 
 In an existing conversation, select **+ → Built-in tools** or open **My files**. Choose **What Studio can do** for a list of actions. Upload XLSX, PPTX, EPUB, FB2, EML and MSG to chat for summaries. For SRT, DOCX, XLSX and text PDFs use **Translate → Download → Original format** after translation. Review line lengths and formatting.

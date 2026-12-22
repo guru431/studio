@@ -155,12 +155,23 @@ def unprotected(row):
     return row
 
 
-def _attachments(chat_id: str) -> dict[str, list]:
+def _attachments(chat_id: str, page=None) -> dict[str, list]:
     """Вложения сообщений диалога: id сообщения → строки по порядку загрузки."""
-    rows = state.DB.execute("SELECT a.*, media.mime AS mime, m.role AS message_role"
+    columns = "a.*"
+    bounds, args = "", [chat_id]
+    if page is not None:
+        if not page:
+            return {}
+        # Странице нужен признак наличия текста документа, а не сам текст.
+        columns = ("a.id, a.message_id, a.kind, a.name, a.media_id, a.chars, a.source_transcript_id,"
+                   " a.artifact_name, CASE WHEN a.text IS NOT NULL THEN 1 END AS text")
+        bounds = " AND (m.created, m.rowid) BETWEEN (?, ?) AND (?, ?)"
+        for item in (page[0], page[-1]):
+            args.extend((item["created"], item["rowid"]))
+    rows = state.DB.execute(f"SELECT {columns}, media.mime AS mime, m.role AS message_role"
                             " FROM attachments a JOIN messages m ON m.id = a.message_id"
                             " LEFT JOIN media ON media.id = a.media_id AND media.user_id = a.user_id"
-                            " WHERE m.chat_id = ? ORDER BY a.created, a.rowid", (chat_id,))
+                            f" WHERE m.chat_id = ?{bounds} ORDER BY a.created, a.rowid", args)
     out: dict[str, list] = {}
     for row in rows:
         out.setdefault(row["message_id"], []).append(row)

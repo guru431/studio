@@ -3,6 +3,7 @@ from pydantic import BaseModel
 import asyncio
 import auth
 import base64
+import binascii
 import bridge
 import clock
 import code_transport
@@ -574,7 +575,8 @@ def _raw_bytes(data: dict) -> bytes:
     if isinstance(text, str) and len(text) > (RAW_MAX + 2) // 3 * 4:          # не раскодировать заведомо лишнее
         raise _refuse(413, "too_large", TOO_LARGE_RAW)
     try:
-        raw = base64.b64decode(text, validate=True)
+        # ASCII-строка разбирается напрямую, без промежуточной копии Base64 в bytes.
+        raw = binascii.a2b_base64(text, strict_mode=True)
     except (TypeError, ValueError):           # не строка, не ASCII, не base64 (binascii.Error — ValueError)
         raise _refuse(502, "bridge", ODD) from None
     if len(raw) > RAW_MAX:

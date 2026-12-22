@@ -4763,6 +4763,7 @@ globalThis.StudioEnglish = Object.freeze({
   "Модель диалога изменилась: проверьте запрос ещё раз": "The conversation model changed. Review the request again",
   "Запросы из расшифровки могут уйти на MCP-серверы — подтвердите": "Queries based on the transcript may be sent to MCP servers. Confirm",
   "такого сообщения нет": "no such message",
+  "неверная граница страницы": "invalid page boundary",
   "диалог через Cleaner не ветвится: замены Cleaner привязаны к диалогу": "a conversation through Cleaner cannot be branched: Cleaner replacements are tied to the conversation",
   "диалог через Cleaner не продолжается итогом: замены Cleaner привязаны к диалогу": "a conversation through Cleaner cannot continue as a summary: Cleaner replacements are tied to the conversation",
   "в диалоге ещё нет ответа — итог писать не из чего": "the conversation has no answer yet, so there is nothing to summarize",

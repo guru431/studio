@@ -64,7 +64,8 @@ def _source(package: Path, name: str) -> tuple[str, str]:
 
 @cache
 def _module(package: Path, name: str) -> "tuple[dict, dict, dict] | None":
-    """Имена модуля: верхний уровень (с объявленными global), поля и методы классов, узлы значений.
+    """Имена модуля: верхний уровень с декораторами, поля и методы классов, узлы значений.
+    В кэше остаются только нужные узлы, без тел всех функций и методов пакета.
     Ключ кэша — имя строкой: пути Windows равны без учёта регистра."""
     if name not in _modules(package):
         return None
@@ -81,9 +82,9 @@ def _module(package: Path, name: str) -> "tuple[dict, dict, dict] | None":
 
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            top[node.name] = node
+            top[node.name] = node.decorator_list
         elif isinstance(node, ast.ClassDef):
-            top[node.name] = node
+            top[node.name] = node.decorator_list
             members = classes.setdefault(node.name, set())
             for item in node.body:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -100,21 +101,21 @@ def _module(package: Path, name: str) -> "tuple[dict, dict, dict] | None":
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 for name in names(target):
-                    top[name] = node
+                    top[name] = ()
                     if isinstance(target, ast.Name):
                         values[name] = node.value
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            top[node.target.id] = node
+            top[node.target.id] = ()
             if node.value is not None:
                 values[node.target.id] = node.value
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
-                top[(alias.asname or alias.name).split(".")[0]] = node
+                top[(alias.asname or alias.name).split(".")[0]] = ()
     if "global" in source:
         for node in ast.walk(tree):
             if isinstance(node, ast.Global):
                 for name in node.names:
-                    top.setdefault(name, node)
+                    top.setdefault(name, ())
     return top, classes, values
 
 
@@ -453,8 +454,8 @@ def test_public_link_routes_match_docs():
     """Пути /share и /f берём из декораторов, не загружая обработчики документов и медиа."""
     routes = set()
     for module, router in (("chat_shares", "router"), ("my_files", "public")):
-        for node in _module(APP, module)[0].values():
-            for dec in getattr(node, "decorator_list", ()):
+        for decorators in _module(APP, module)[0].values():
+            for dec in decorators:
                 if not (isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute)
                         and ast.unparse(dec.func.value) == router):
                     continue

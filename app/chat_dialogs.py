@@ -21,6 +21,7 @@ import re
 import roles
 import state
 import uuid
+from typing import Annotated, Any
 from chat_context import _cancel, _stop_unstarted
 from chat_core import (
     CalculationIn, ChatIn, ChatPatch, ChatsMoveIn, ModelParametersIn, _attachments, _busy, _chat_row,
@@ -30,28 +31,35 @@ from chat_limits import NO_EFFORT, NO_THINKING, PROTECTED_OUT, PROTECTED_WEB, SU
 from chat_records import (
     _attachment_out, _chat_connection, _chat_out, _chat_pair, _chat_view, _message_out, _thinking_mode,
 )
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 
 router = APIRouter()
 
 
-@router.get("/chats")
+@router.get("/chats", response_model=dict[str, Any])
 async def list_chats(request: Request):
     import chat_list
+    import chat_pending
     uid = request.state.user.id
     now = clock.NOW()
     chat_projects.expire(now)
+    columns = ("c.id, c.user_id, c.title, c.connection_id, c.model, c.updated, c.protected_used,"
+               " c.mcp_model_sid, c.pinned, c.project_id, c.seen, c.rowid AS sort_id")
     rows = state.DB.execute(
         "WITH visible AS MATERIALIZED (SELECT p.id, p.user_id, g.role" + chat_projects.PROJECTS +
         " WHERE " + chat_projects.VISIBLE + "), accessible AS ("
-        f" SELECT c.*, c.rowid AS sort_id, {chat_projects.DIALOG_WRITABLE} AS writable"
+        f" SELECT {columns}, {chat_projects.DIALOG_WRITABLE} AS writable"
         f" FROM visible p JOIN chats c ON c.project_id = p.id WHERE {chat_projects.DIALOG_VISIBLE}"
-        " UNION ALL SELECT c.*, c.rowid, 1 FROM chats c WHERE c.user_id = :uid AND c.project_id IS NULL AND c.deleted IS NULL)"
-        " SELECT c.*, (SELECT MAX(m.created) FROM messages m WHERE m.chat_id = c.id) AS last_message_at"
-        " FROM accessible c ORDER BY c.updated DESC, c.sort_id DESC", {"uid": uid, "now": now}).fetchall()
-    marks = chat_list.marks(uid, [row for row in rows if row["writable"]])
-    return {"items": [(_chat_out(row) | marks[row["id"]] if row["id"] in marks else
+        f" UNION ALL SELECT {columns}, 1 FROM chats c WHERE c.user_id = :uid AND c.project_id IS NULL AND c.deleted IS NULL)"
+        " SELECT c.*, (SELECT MAX(created) FROM messages WHERE chat_id = c.id) AS last_message_at,"
+        " m.role, m.status, m.via, m.alive_at, EXISTS (SELECT 1 FROM chat_pending p WHERE p.chat_id = c.id"
+        " AND p.message_id = m.id AND p.resolved IS NULL AND p.created >= :since) AS asking"
+        " FROM accessible c LEFT JOIN messages m ON m.rowid = (SELECT rowid FROM messages"
+        " WHERE c.writable AND chat_id = c.id AND unchosen = 0 ORDER BY created DESC, rowid DESC LIMIT 1)"
+        " ORDER BY c.updated DESC, c.sort_id DESC",
+        {"uid": uid, "now": now, "since": now - chat_pending.PENDING_TTL_SEC})
+    return {"items": [(_chat_out(row) | chat_list.marks(row) if row["writable"] else
                        {key: row[key] for key in ("id", "title", "updated", "project_id")} | {"readonly": True}
                        | ({"can_reclaim": True} if row["user_id"] == uid else {}))
                       | {"last_message_at": row["last_message_at"]} for row in rows]}
@@ -157,8 +165,84 @@ async def suggestions(request: Request, connection_id: "int | None" = None, mode
     return out[:SUGGESTIONS_MAX]
 
 
-@router.get("/chats/{chat_id}")
-async def get_chat(chat_id: str, request: Request):
+def _page(chat_id: str, limit: int, before: str | None, since: str | None):
+    """Курсор — id вопроса. Время и rowid берём из того же диалога при каждом чтении."""
+    bound, args = "", [chat_id]
+    if before is not None or since is not None:
+        point = state.DB.execute("SELECT created, rowid FROM messages WHERE chat_id = ? AND id = ?"
+                                 " AND role = 'user' AND unchosen = 0",
+                                 (chat_id, before if before is not None else since)).fetchone()
+        if before is not None:
+            if point is None:
+                raise HTTPException(404, {"code": "gone", "message": "такого сообщения нет"})
+            bound = " AND (created, rowid) < (?, ?)"
+            args.extend(point)
+        elif point is None:
+            since = None  # первый загруженный ход удалили, открываем свежий конец
+    result, count = [], 0
+    rows = state.DB.execute("SELECT rowid, * FROM messages WHERE chat_id = ?" + bound +
+                            " ORDER BY created DESC, rowid DESC", args)
+    for row in rows:
+        result.append(row)
+        if not row["unchosen"]:
+            count += 1
+        if row["id"] == since:
+            since = None
+        if row["role"] == "user" and count >= limit and since is None:
+            if next(rows, None) is not None:
+                return result[::-1], row["id"]
+            break
+    return result[::-1], None
+
+
+# Только публичные поля, которые читает projectSources в session-sources.js.
+SOURCE_FIELDS = {"search": ("query",), "page": ("url", "title"), "youtube": ("url", "title"),
+                 "knowledge": ("sources",), "mcp": ("server", "tool")}
+
+
+def _prior(chat_id, start):
+    """Сводка ранних ходов для счётчиков, источников, ожидания сканов и согласия на передачу файлов."""
+    import ocr
+    args = (chat_id, start["created"], start["rowid"])
+    count, usage, tokens, sources = 0, {}, None, {}
+    for m in state.DB.execute(
+            "SELECT unchosen, role, usage, tools, status FROM messages WHERE chat_id = ?"
+            " AND (created, rowid) < (?, ?) ORDER BY created, rowid", args):
+        count += not m["unchosen"]
+        if m["role"] != "assistant":
+            continue
+        if m["usage"] and m["status"] != "streaming":
+            values = json.loads(m["usage"])
+            for key in ("in", "out", "cached"):
+                if isinstance(values.get(key), int):
+                    usage[key] = usage.get(key, 0) + values[key]
+            if isinstance(values.get("in"), int) and isinstance(values.get("out"), int):
+                tokens = (tokens or 0) + values["in"] + values["out"]
+        if m["tools"]:
+            for step in json.loads(m["tools"]):
+                if step.get("error") or step.get("refused") or step.get("waiting"):
+                    continue
+                fields = SOURCE_FIELDS.get(step.get("kind"))
+                if fields:
+                    source = {k: step[k] for k in ("kind", *fields) if k in step}
+                    sources[json.dumps(source)] = source
+    names, scans = [], []
+    for a in state.DB.execute(
+            "SELECT a.name, s.id, s.state FROM attachments a JOIN messages m ON m.id = a.message_id"
+            " LEFT JOIN scans s ON s.attachment_id = a.id AND s.user_id = a.user_id AND s.deleted IS NULL"
+            " AND a.kind = 'document' AND a.text IS NULL"
+            " WHERE m.chat_id = ? AND (m.created, m.rowid) < (?, ?) AND m.unchosen = 0"
+            " ORDER BY m.created, m.rowid, a.created, a.rowid", args):
+        names.append(a["name"])
+        if a["state"] in ocr.RUNNING:
+            scans.append(a["id"])
+    return {"count": count, "usage": usage, "tokens": tokens, "sources": list(sources.values()),
+            "names": list(dict.fromkeys(names)), "scans": scans}
+
+
+@router.get("/chats/{chat_id}", response_model=dict[str, Any])
+async def get_chat(chat_id: str, request: Request, limit: Annotated[int | None, Query(ge=1, le=100)] = None,
+                   before: str | None = None, since: str | None = None):
     import chat_info
     import chat_pending
     import mcp_files
@@ -167,10 +251,24 @@ async def get_chat(chat_id: str, request: Request):
 
     uid = request.state.user.id
     row = _chat_row(uid, chat_id)
-    view = await _chat_view(uid, row)
-    if row["mcp_model_sid"] is not None:
-        row = _chat_row(uid, chat_id)
-    atts = _attachments(chat_id)
+    if (before is not None and since is not None) or (limit is None and (before is not None or since is not None)):
+        raise HTTPException(422, {"code": "invalid", "message": "неверная граница страницы"})
+    if before is None:
+        view = await _chat_view(uid, row)
+        if row["mcp_model_sid"] is not None:
+            auth.recheck(request)
+            row = _chat_row(uid, chat_id)
+    # Истечение паузы меняет шаг ответа в messages до чтения самой страницы.
+    pending = chat_pending.open_views(chat_id)
+    page = {}
+    if limit is None:
+        rows = _messages(chat_id, variants=True)
+    else:
+        rows, cursor = _page(chat_id, limit, before, since)
+        page = {"before": cursor}
+        if before is None and cursor:
+            page["prior"] = _prior(chat_id, rows[0])
+    atts = _attachments(chat_id, rows if limit is not None else None)
     all_atts = [a for group in atts.values() for a in group]
     scans, sources, rescan = {}, set(), set()
     docs = [a["id"] for a in all_atts if a["kind"] == "document"]
@@ -201,20 +299,19 @@ async def get_chat(chat_id: str, request: Request):
         kind = stored_preview_kind(a["name"], a["mime"])
         if kind and not (kind in ("html", "svg") and row["protected_used"]):
             views[a["id"]]["preview_kind"] = kind
-    pending = chat_pending.open_views(chat_id)
-    rows = _messages(chat_id, variants=True)
     servers = mcp_files.chat_result_servers(uid, row)
     def file_step(step):
         return mcp_files.chat_result(uid, row, step, servers=servers, with_previews=True)
 
-    return {"chat": view, "media": mcp_files.media_of(chat_id),
+    page["messages"] = _with_variants(rows, [_message_out(
+        m, atts.get(m["id"], []), views, pending, file_step=file_step) for m in rows])
+    if before is not None:
+        return page
+    return {**page, "chat": view, "media": mcp_files.media_of(chat_id),
             "file_count": len(chat_info.file_items(uid, row, servers=servers)),
             "knowledge": knowledge.chat_kbs(uid, chat_id),        # базы знаний диалога (чип «Знания»)
             # хранимый пересказ (отметка в ленте после сообщения `upto`); текст — GET …/summary
-            "summary": {"upto": row["summary_upto"], "at": row["summary_at"]} if row["summary"] is not None else None,
-            "messages": _with_variants(rows, [_message_out(
-                m, atts.get(m["id"], []), views, pending, file_step=file_step)
-                for m in rows])}
+            "summary": {"upto": row["summary_upto"], "at": row["summary_at"]} if row["summary"] is not None else None}
 
 
 def _with_variants(rows, out: list[dict]) -> list[dict]:

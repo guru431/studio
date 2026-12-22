@@ -43,14 +43,15 @@ export function totalOf(usage) {
 }
 
 /** Includes older regenerated variants, once per stored message. */
-export function answerVariants(messages) {
-  return (messages || []).filter(message => message.role === 'assistant')
+export function answerVariants(messages, prior) {
+  // Догруженные сверху ходы уже входят в сводку последнего обновления.
+  return (messages || []).filter((message, i) => i >= (prior?.loaded || 0) && message.role === 'assistant')
     .flatMap(message => message.variants?.length ? message.variants : [message]);
 }
 
-export function sessionTotal(messages, exclude) {
-  let total = null;
-  for (const answer of answerVariants(messages)) {
+export function sessionTotal(messages, exclude, prior) {
+  let total = prior?.tokens ?? null;
+  for (const answer of answerVariants(messages, prior)) {
     if (answer === exclude || (exclude?.id && answer.id === exclude.id)) continue;
     const tokens = totalOf(answer.usage);
     if (tokens !== null) total = (total ?? 0) + tokens;

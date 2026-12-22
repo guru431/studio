@@ -32,8 +32,15 @@ def test_runner_uses_only_verified_component_and_ignores_path(home, component, m
     path.parent.mkdir()
     path.write_bytes(binary[::-1])
     assert runner.find_acp() is None
-    path.write_bytes(binary)
+    # Как в restore, заменяем файл целиком. Две записи той же длины поверх одного
+    # файла на Windows могут иметь одинаковые времена и неотличимы для кэша.
+    replacement = path.with_name("pending.exe")
+    replacement.write_bytes(binary)
+    replacement.replace(path)
     assert runner.find_acp() == path
+    replacement.write_bytes(binary[::-1])
+    replacement.replace(path)
+    assert runner.find_acp() is None
     path.unlink()
     assert runner.find_acp() is None
 

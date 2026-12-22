@@ -31,6 +31,7 @@ import secrets
 from collections.abc import Callable
 
 from fastapi import APIRouter, Request, WebSocket
+from pydantic_core import from_json
 from starlette.websockets import WebSocketDisconnect
 
 import auth
@@ -59,7 +60,7 @@ EVENT_KINDS = frozenset({"text", "step", "result", "ask", "asked", "snapshot", "
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CODEX_EFFORTS = ("none", "minimal", *EFFORTS, "ultra", "persistent")
 FRAME_MAX = 48 * 1024 * 1024
-#: json.loads идёт на цикле событий: кадр из мелких структур на 4 МиБ — 0,13 с, на 48 МиБ — секунды и ГиБ памяти.
+#: Разбор идёт на цикле событий. До распаковки ограничиваем число мелких структур в кадре.
 #: Любой кадр — не больше VALUES_MAX запятых и скобок (2 млн значений — около 0,1 с). Кадр больше EVENT_FRAME_MAX
 #: (снимок хода — событие до 8 МиБ, limits.HISTORY_BUDGET моста) — только `res` на ждущую просьбу (`t` и `id`
 #: первыми, как пишет мост); без просьбы (срок вышел) — не разбирается.
@@ -957,6 +958,20 @@ async def stop() -> None:
 
 # ---- канал ---------------------------------------------------------------------
 
+def _count(text: str, char: str) -> int:
+    # В Base64 и длинном тексте разделители редки. find быстро пропускает такие участки.
+    # На плотном JSON сразу после первых совпадений отдаём остаток встроенному count.
+    if len(text) >= 65536:
+        start = 0
+        for n in range(32):
+            pos = text.find(char, start)
+            if pos < 0:
+                return n
+            start = pos + 1
+        return 32 + text.count(char, start)
+    return text.count(char)
+
+
 def _frame(message: dict, link: Link) -> "dict | None":
     """Кадр JSON-объектом; большой ответ на просьбу, которой уже нет (срок вышел), — None без разбора."""
     if message.get("type") == "websocket.disconnect":
@@ -974,10 +989,17 @@ def _frame(message: dict, link: Link) -> "dict | None":
         if fut is None or fut.done():
             log.warning("агент %d: большой ответ без просьбы — пропущен", link.agent_id)
             return None
-    if text.count(",") + text.count("[") + text.count("{") > VALUES_MAX:
+    if _count(text, ",") + _count(text, "[") + _count(text, "{") > VALUES_MAX:
         raise ProtocolError("frame")
     try:
-        frame = json.loads(text)
+        if len(text) >= 65536:
+            try:
+                frame = from_json(text, cache_strings=False)
+            except ValueError:
+                # Прежние мосты вправе прислать одиночный суррогат в имени файла Windows.
+                frame = json.loads(text)
+        else:
+            frame = json.loads(text)
     except (ValueError, RecursionError):          # RecursionError — вложенность глубже стека разбора
         raise ProtocolError("json") from None
     if not isinstance(frame, dict):
@@ -1014,6 +1036,7 @@ async def link_socket(ws: WebSocket):
             frame = _frame(await ws.receive(), link)
             if frame is not None:
                 deliver(link, frame)
+                del frame  # не удерживать предыдущий файл до следующего ws.receive()
                 # Если отправка отказов отстаёт, дождаться места, сохранив канал остальных заданий.
                 if len(link.studio_api.replies) >= studio_cli_api.PENDING_MAX:
                     await asyncio.wait(link.studio_api.replies, return_when=asyncio.FIRST_COMPLETED)

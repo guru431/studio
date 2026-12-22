@@ -107,7 +107,7 @@ export function stageText(stage, now = Date.now()) {
 
 /** Строка над полем. `job()` — ответ, который читает вкладка; `last()` — последний ответ открытого диалога;
  * `local()` — модель диалога локальная; `stepNode(step)` — строка шага; `stats()`, `files()` — открыть окна. */
-export function chatStatus(host, { ring, job, last, history = () => [], local, modelIsMcp = () => false,
+export function chatStatus(host, { ring, job, last, history = () => [], prior = () => null, local, modelIsMcp = () => false,
   stepNode, stats, files, parts = null, buttons = [] }) {
   const text = el('span', {}, tr("нет активного ответа"));
   // слова меняются каждую секунду: начало и конец ответа зачитывает #chat-status, а не эта строка
@@ -126,6 +126,7 @@ export function chatStatus(host, { ring, job, last, history = () => [], local, m
   host.append(toolsPanel);
   const toolsPopup = popupPanel(toolsButton, toolsPanel, { label: tr("Шаги текущего ответа"), side: 'above', align: 'end' });
   const sources = sourcesView(host, { id: 'chat-sources', collect(rows) {
+    projectSources(rows, prior()?.sources);
     for (const m of history()) {
       projectSources(rows, m.tools);
       projectSources(rows, m.sources);
@@ -196,7 +197,7 @@ export function chatStatus(host, { ring, job, last, history = () => [], local, m
       const changed = measured !== m && (m?.id == null || m.id !== measured?.id);
       if (changed || (going && !measuring)) {
         metrics.start(going ? going.content : '');
-        before = current?.priorTokens ?? sessionTotal(history(), m);
+        before = current?.priorTokens ?? sessionTotal(history(), m, prior());
       }
       measured = m;
       if (going || (measuring && !changed)) metrics.update(m?.content?.length || 0, !!going && !!current && !modelIsMcp());

@@ -100,6 +100,32 @@ def test_download_sends_attachment_with_the_name_in_the_header_only(studio):
     assert studio.c.post(url, json={"path": "big.bin"}).status_code == 413
 
 
+def test_download_checks_size_alphabet_and_session_after_decoding(studio, monkeypatch):
+    import code_files
+
+    aid, machine, _ = setup(studio)
+    url = f"/api/code/agents/{aid}/projects/{ALPHA}/files/download"
+    monkeypatch.setattr(code_files, "RAW_MAX", 2)
+
+    def download(text):
+        machine._op_raw = lambda req, events: {"data": text}
+        return studio.c.post(url, json={"path": "a.bin"})
+
+    assert download("AP8=").content == b"\x00\xff"
+    assert download("AP8A").status_code == 413
+    assert download("AP?=").status_code == 502
+    original = code_files._raw_bytes
+
+    def revoke(data):
+        content = original(data)
+        state.DB.execute("DELETE FROM sessions")
+        return content
+
+    monkeypatch.setattr(code_files, "_raw_bytes", revoke)
+    response = download("AP8=")
+    assert response.status_code == 409 and response.json()["detail"]["code"] == "closed"
+
+
 def test_archive_downloads_selected_files_and_folders(studio):
     aid, machine, _ = setup(studio)
     project = machine.projects["alpha"]

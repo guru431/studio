@@ -19,10 +19,11 @@ export function contextWindow(host, { dialog, connection, estimate, busy, openWi
     const data = dialog();
     if (!data) return null;
     const id = data.chat.id;
-    const answers = answerVariants(data.messages);
+    const answers = answerVariants(data.messages, data.prior);
     const last = data.messages.findLast(m => m.role === 'assistant');
     const total = (key) => {
       const values = answers.map((m) => m.usage?.[key]).filter(Number.isFinite);
+      if (Number.isFinite(data.prior?.usage[key])) values.push(data.prior.usage[key]);
       return values.length ? values.reduce((sum, value) => sum + value, 0) : null;
     };
     const speed = speedOf(last);
@@ -35,7 +36,7 @@ export function contextWindow(host, { dialog, connection, estimate, busy, openWi
       ...row('model', tr("Модель"), data.chat.model || '—'),
       ...row('connection', tr("Подключение"), connection() || '—'),
       ...row('role', tr("Роль"), data.chat.role?.name || '—'),
-      ...row('messages', tr("Сообщений"), number(data.messages.length)),
+      ...row('messages', tr("Сообщений"), number(data.messages.length + (data.prior?.count || 0) - (data.prior?.loaded || 0))),
       ...row('used', tr("Занято токенов"), '…'),
       ...row('limit', tr("Предел контекста"), '…'),
       ...row('last_in', tr("Последний ответ: ввод"), number(last?.usage?.in)),

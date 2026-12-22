@@ -422,6 +422,7 @@ function build(view, ctx) {
   let needsReload = false;
   let failures = 0;
   let historyRead = null;
+  let earlierRead = null;
   const pendingTurns = new Map();
   let pendingAnswer = null;    // { signature, requestId } ответа на паузу: повтор того же ответа — с тем же id
   let editing = null;         // выбранное сообщение и снимок конца диалога
@@ -554,7 +555,9 @@ function build(view, ctx) {
     description, el('div', { class: 'code-chat-starters' }, newChatButton), list);
   const modelNote = el('p', { class: 'chat-model-note error', id: 'model-note', 'aria-live': 'polite' });
   const feed = el('div', { class: 'feed' });
-  const scroller = el('div', { id: 'messages', class: 'messages' }, feed);
+  const more = button(tr("Показать раньше"), { id: 'chat-more', class: 'btn btn-sm code-more', hidden: true },
+    () => loadEarlier());
+  const scroller = el('div', { id: 'messages', class: 'messages' }, more, feed);
   const notice = el('p', { class: 'chat-error error', id: 'chat-error', 'aria-live': 'polite' });
   // скринридеру — начало и конец ответа короткой фразой; сам текст ответа сюда не кладётся (поток не зачитывается кусками)
   const answering = el('p', { class: 'sr', id: 'chat-status', role: 'status' });
@@ -824,7 +827,9 @@ function build(view, ctx) {
   view.append(root);
   const findHost = el('div', { class: 'chat-find' });
   scroller.before(findHost);
-  const find = findView(findHost, { scroller, feed, prefix: 'chat', texts: '.msg.user > .bubble, .msg.assistant .md' });
+  const hasEarlier = () => !!chat?.before;
+  const find = findView(findHost, { scroller, feed, prefix: 'chat', texts: '.msg.user > .bubble, .msg.assistant .md',
+    earlier: loadEarlier, hasEarlier });
   const sharing = shareMenu(root, { id: 'chat-share', content: scroller, archive: true,
     failed: (err) => { notice.textContent = words(err); } });
   const share = sharing.button;
@@ -846,7 +851,8 @@ function build(view, ctx) {
     return [entries, entries];
   } });
   const status = chatStatus(root, { ring: ring.node, job: () => jobs.get(chatId) || null,
-    history: () => chat?.chat.id === chatId ? chat.messages : [], modelIsMcp: () => !!chat?.chat.mcp_model_sid,
+    history: () => chat?.chat.id === chatId ? chat.messages : [], prior: () => chat?.prior,
+    modelIsMcp: () => !!chat?.chat.mcp_model_sid,
     last: () => {
       const m = chat?.chat.id === chatId ? chat.messages.findLast((x) => x.role === 'assistant') : null;
       return m ? liveOf(m) : null;
@@ -863,6 +869,7 @@ function build(view, ctx) {
   const historyBox = el('div', { class: 'chat-history' });
   scroller.replaceWith(historyBox);
   const nav = messageNav({ scroller, feed, heading: () => chat?.chat.title, prefix: 'chat', own: '.msg.user', steps: 'details.web-steps, details.think',
+    earlier: { has: hasEarlier, busy: () => more.disabled, load: loadEarlier },
     search: find.button, expandLabels: [tr("Развернуть все шаги"), tr("Свернуть все шаги")], stuck: () => stick,
     follow: (on) => { stick = on; found = null; } });
   historyBox.append(scroller, nav.node);
@@ -1441,7 +1448,8 @@ function build(view, ctx) {
 
   /* согласие на звук нового диалога или диалога, где серверу ещё не разрешали файлы: окно со списком файлов диалога */
   function askMediaConsent(targets, files) {
-    const names = [...new Set([...(chat ? chat.messages : []).flatMap((m) => (m.attachments || []).map((a) => a.name)),
+    const names = [...new Set([...(chat?.prior?.names || []),
+      ...(chat ? chat.messages : []).flatMap((m) => (m.attachments || []).map((a) => a.name)),
       ...(chat?.media || []).map((m) => m.name), ...files.map((f) => f.name)])];
     const allow = button(tr("Передать"), { class: 'btn btn-accent', id: 'media-consent-allow' });
     const dialog = openDialog(root, { signal, id: 'media-consent-dialog', title: tr("Файлы диалога для MCP"), cancelText: tr("Не передавать"),
@@ -2530,7 +2538,7 @@ function build(view, ctx) {
       else renderMarkdownInto(p.md, displayed, {
         fileLinks,
         valid: () => p.md.isConnected && parts.get(m) === p && p.shown === displayed && p.final,
-        update: (change) => { change(); scrollDown(false); },
+        update: (change) => { if (stick || found) change(); else keepPosition(change); scrollDown(false); },
       });
     }
     let text = '';
@@ -2618,6 +2626,7 @@ function build(view, ctx) {
 
   function renderFeed() {
     if (!chat) return;
+    more.hidden = !hasEarlier();
     const msgs = chat.messages.map(liveOf);
     if (!msgs.length) {
       feed.replaceChildren(emptyNote());
@@ -2861,6 +2870,58 @@ function build(view, ctx) {
     paintAtts();
   }
 
+  function keepPosition(change) {
+    const top = scroller.getBoundingClientRect().top;
+    const anchor = [...feed.children].find(node => node.getBoundingClientRect().bottom > top);
+    const y = anchor?.getBoundingClientRect().top;
+    change();
+    if (anchor?.isConnected) nav.scrollBy(anchor.getBoundingClientRect().top - y);
+  }
+
+  async function loadEarlier() {
+    if (!hasEarlier() || earlierRead) return false;
+    const before = chat.before;
+    const own = earlierRead = new AbortController();
+    more.disabled = true;
+    nav.paint();
+    try {
+      const query = new URLSearchParams({ limit: 30, before });
+      const page = await api('GET', `/api/chats/${encodeURIComponent(chatId)}?${query}`, undefined, { signal: own.signal });
+      if (earlierRead !== own || chat?.before !== before) return false;
+      // Пока читали начало, в конце мог появиться новый ход или продолжиться поток.
+      for (const message of page.messages) received.set(message, JSON.stringify(message));
+      chat.messages = [...page.messages, ...chat.messages];
+      chat.before = page.before;
+      if (!chat.before) chat.prior = null;
+      else chat.prior.loaded = (chat.prior.loaded || 0) + page.messages.length;
+      keepPosition(renderFeed);
+      nav.pin();
+      status.paint();
+      return true;
+    } catch (err) {
+      if (earlierRead === own) {
+        notice.textContent = words(err);
+        if (err.status === 404) reload(true);
+      }
+      return false;
+    } finally {
+      if (earlierRead === own) {
+        earlierRead = null;
+        more.disabled = false;
+        nav.paint();
+      }
+    }
+  }
+
+  function historyUrl(id, target) {
+    const path = `/api/chats/${encodeURIComponent(id)}`;
+    if (target) return path;     // переход к произвольной реплике из глобального поиска
+    const query = new URLSearchParams({ limit: 12 });
+    const first = chat?.messages[0];
+    if (first?.id && first.role === 'user') query.set('since', first.id);
+    return `${path}?${query}`;
+  }
+
   async function reload(afterCurrent = false) {
     if (!alive || !chatId || document.visibilityState === 'hidden') return;
     const id = chatId;
@@ -2874,13 +2935,15 @@ function build(view, ctx) {
     const timeout = setTimeout(() => own.controller.abort(), 15000);
     const pendingTurn = pendingTurns.get(id);
     const attempt = pendingTurn?.uncertain ? pendingTurn : null;
+    const before = chat?.before;
     try {
       const options = { signal: own.controller.signal };
       const [data, receipt] = await Promise.all([
-        api('GET', `/api/chats/${id}`, undefined, options),
+        api('GET', historyUrl(id, found), undefined, options),
         attempt ? api('GET', `/api/chats/${id}/turns/${attempt.requestId}`, undefined, options) : null,
       ]);
       if (!alive || mine !== opened || chatId !== id) return;
+      if (before !== chat?.before) { own.readAgain = true; return; }
       chat = settle(data);
       if (chat.chat.project_id && chat.chat.project_id !== projectId) {
         projectId = chat.chat.project_id;
@@ -2993,6 +3056,10 @@ function build(view, ctx) {
     failures = 0;
     historyRead?.controller.abort();
     historyRead = null;
+    earlierRead?.abort();
+    earlierRead = null;
+    more.hidden = true;
+    more.disabled = false;
     draftWeb = false;
     draftMcp = null;
     draftThink = null;
@@ -3027,7 +3094,7 @@ function build(view, ctx) {
     }
     feed.replaceChildren(el('p', { class: 'muted feed-note' }, tr("Загружаю диалог…")));
     try {
-      const data = await api('GET', `/api/chats/${encodeURIComponent(id)}`);
+      const data = await api('GET', historyUrl(id, query?.get('m')));
       if (!alive || mine !== opened) return;
       chat = settle(data);
       projectId = chat.chat.project_id;
@@ -3154,7 +3221,7 @@ function build(view, ctx) {
     }
     const step = async () => {
       if (expired()) return;
-      const ids = [...atts.map((a) => a.meta && a.meta.ocr && a.meta.ocr.id),
+      const ids = [...(chat?.prior?.scans || []), ...atts.map((a) => a.meta && a.meta.ocr && a.meta.ocr.id),
         ...(chat ? chat.messages : []).flatMap((m) => (m.attachments || []).map((a) => a.ocr && a.ocr.id))]
         .filter(Boolean);
       try {
@@ -3449,7 +3516,7 @@ function build(view, ctx) {
         (a.transcript ? { ...a.meta, source: { transcript_id: a.transcript, exists: true } } : a.meta))] };
     const message = { id: null, role: 'assistant', content: '', status: 'streaming', via: null, attachments: [],
       created: started / 1000, model: chat.chat.model, cleanerTurn: !!cleanerTicket };
-    const job = { chatId: id, connId: chat.chat.connection_id, user, message, priorTokens: sessionTotal(before), started, first: false,
+    const job = { chatId: id, connId: chat.chat.connection_id, user, message, priorTokens: sessionTotal(before, null, chat.prior), started, first: false,
       lost: false, controller: new AbortController() };
     let kept = before;
     if (edit) kept = before.slice(0, before.findIndex((m) => m.id === edit.id));
@@ -3542,7 +3609,7 @@ function build(view, ctx) {
     delete m.pending;
     m.status = 'streaming';
     const job = { chatId: id, connId: chat?.chat.connection_id, user: null, message: m,
-      priorTokens: sessionTotal(chat?.messages, m), started: Date.now(),
+      priorTokens: sessionTotal(chat?.messages, m, chat?.prior), started: Date.now(),
       first: !!m.content, lost: false, controller: new AbortController() };
     jobs.set(id, job);
     notice.textContent = '';
@@ -3726,7 +3793,10 @@ function build(view, ctx) {
       const sid = query && query.get('ocr');
       const mid = query && query.get('m');           // #/chat/<id>?m=<сообщение> — из поиска
       found = chatId && mid && /^[\w-]+$/.test(mid) ? { id: mid, lit: false } : null;
-      if (found && chat) reveal();                   // диалог уже открыт; иначе — open() по приходе истории
+      if (found && chat) {
+        if (hasEarlier() && !chat.messages.some(m => m.id === mid)) reload(true);
+        else reveal();
+      }
       if (tid) fromTranscript(tid, query.get('ask') || 'discuss');
       else if (sid) fromScan(sid, query.get('ask') || 'discuss');
     },
@@ -3759,6 +3829,8 @@ function build(view, ctx) {
       alive = false;
       lifetime.abort();
       historyRead?.controller.abort();
+      earlierRead?.abort();
+      earlierRead = null;
       window.removeEventListener('online', resume);
       window.removeEventListener('focus', resume);
       window.removeEventListener('pageshow', restored);

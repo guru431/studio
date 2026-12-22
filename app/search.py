@@ -27,7 +27,7 @@ import logging
 import re
 import unicodedata
 from datetime import datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request
@@ -53,7 +53,7 @@ DAYS_WORDS = f"дни — с {YEARS[0]} по {YEARS[1]} год"
 TITLES = {"chat": ("chats", "title"), "photo": ("images", "prompt"), "video": ("videos", "prompt"),
           "transcribe": ("transcripts", "name"), "ocr": ("scans", "name"), "translate": ("translations", "name"),
           "speech": ("speeches", "text")}
-THUMBNAILS = {"photo": ("images", "media_id"), "video": ("videos", "source_media_id")}
+THUMBNAILS = {"photo": "media_id", "video": "source_media_id"}
 EMPTY = {"code": "input", "message": "введите слова или выберите фильтр"}
 #: строки разделов новее этого кода (откат install.sh после следующего шага схемы) — мимо выдачи, курсоров и
 #: моделей: заголовка у них нет (_title), а ссылка вела бы в никуда. «+» — без индекса по section: план
@@ -200,11 +200,8 @@ def compose_once(conn) -> int:
     return len(stale)
 
 
-def _title(section: str, item: str, user_id: int) -> str:
-    table, column = TITLES[section]
-    row = state.DB.execute(f"SELECT {column} FROM {table} WHERE id = ? AND user_id = ? AND deleted IS NULL",
-                           (item, user_id)).fetchone()
-    text = " ".join(((row[0] if row is not None else None) or "").split())
+def _title(section: str, value: str | None) -> str:
+    text = " ".join((value or "").split())
     if not text:
         return "Новый диалог" if section == "chat" else ""
     return text if len(text) <= TITLE_MAX else text[:TITLE_MAX].rstrip() + "…"
@@ -216,33 +213,32 @@ def _href(section: str, item: str, message: "str | None" = None) -> str:
     return f"chat/{item}?m={message}" if message else f"chat/{item}"
 
 
-def _thumbnail(section: str, item: str, uid: int, hidden: list[str]) -> str | None:
-    source = THUMBNAILS.get(section)
-    if source is None:
-        return None
-    table, column = source
-    row = state.DB.execute(f"SELECT m.id FROM {table} t JOIN media m ON m.id = t.{column} AND m.user_id = t.user_id"
-                           " WHERE t.id = ? AND t.user_id = ? AND t.deleted IS NULL"
-                           " AND m.has_thumb = 1 AND m.mime LIKE 'image/%'", (item, uid)).fetchone()
-    if row is None or (hidden and lock_policy.media_sections(uid, row["id"]).intersection(hidden)):
-        return None
-    return row["id"]
+def _details(rows, uid):
+    """Только отобранная страница. Один запрос на раздел, с проверками владельцев файлов."""
+    details = {}
+    for section in {row["section"] for row in rows}:
+        table, column = TITLES[section]
+        ids = [row["doc"] for row in rows if row["section"] == section]
+        fields, joins = "", ""
+        if section == "chat":
+            fields = ", COALESCE(am.id, m.id) AS message, CASE WHEN am.id IS NOT NULL THEN a.name END AS attachment"
+            joins = (" LEFT JOIN messages m ON m.id = d.part AND m.chat_id = t.id AND d.part <> 'title'"
+                     " LEFT JOIN attachments a ON a.id = d.part AND a.user_id = d.user_id AND d.part <> 'title'"
+                     " LEFT JOIN messages am ON am.id = a.message_id AND am.chat_id = t.id")
+        elif section in THUMBNAILS:
+            fields = ", md.id AS thumbnail"
+            joins = (f" LEFT JOIN media md ON md.id = t.{THUMBNAILS[section]} AND md.user_id = t.user_id"
+                     " AND md.has_thumb = 1 AND md.mime LIKE 'image/%'")
+        # Поиск по первичному ключу страницы. Иначе SQLite выбирает search_docs_user
+        # и обходит всю историю учётки даже ради нескольких известных id.
+        details.update((r["doc"], dict(r)) for r in state.DB.execute(
+            f"SELECT d.id AS doc, t.{column} AS title{fields} FROM search_docs d NOT INDEXED"
+            f" LEFT JOIN {table} t ON t.id = d.item AND t.user_id = d.user_id AND t.deleted IS NULL{joins}"
+            f" WHERE d.user_id = ? AND d.id IN ({','.join('?' * len(ids))})", (uid, *ids)))
+    return details
 
 
-def _chat_place(item: str, part: str, user_id: int) -> tuple["str | None", "str | None"]:
-    """(id сообщения, имя документа) строки диалога: сообщение — само, документ — сообщение, с которым он
-    отправлен, и своё имя; название — (None, None). Адрес страницы несёт только id (`?m=`), не текст."""
-    if part == "title":
-        return None, None
-    row = state.DB.execute("SELECT a.message_id, a.name FROM attachments a JOIN messages m ON m.id = a.message_id"
-                           " WHERE a.id = ? AND a.user_id = ? AND m.chat_id = ?", (part, user_id, item)).fetchone()
-    if row is not None:
-        return row["message_id"], row["name"]
-    row = state.DB.execute("SELECT 1 FROM messages WHERE id = ? AND chat_id = ?", (part, item)).fetchone()
-    return (part if row is not None else None), None
-
-
-@router.post("")
+@router.post("", response_model=dict[str, Any])
 async def find(body: SearchIn, request: Request):
     uid = request.state.user.id
     match = _match(body.q)
@@ -315,20 +311,23 @@ async def find(body: SearchIn, request: Request):
                 break
     finally:
         found.close()
+    page = rows[:body.limit]
+    details = _details(page, uid)
+    snippets = {}
+    if match and page:
+        snippets = dict(state.DB.execute(
+            "SELECT rowid, snippet(search, 0, ?, ?, '…', ?) FROM search"
+            f" WHERE search MATCH ? AND rowid IN ({','.join('?' * len(page))})",
+            (*MARK, SNIPPET_TOKENS, match, *(row["doc"] for row in page))))
     items = []
-    for row in rows[:body.limit]:
-        snippet = ""
-        if match:
-            snippet = state.DB.execute("SELECT snippet(search, 0, ?, ?, '…', ?) FROM search"
-                                       " WHERE search MATCH ? AND rowid = ?",
-                                       (*MARK, SNIPPET_TOKENS, match, row["doc"])).fetchone()[0]
-        message, attachment = (_chat_place(row["item"], row["part"], uid) if row["section"] == "chat"
-                               else (None, None))
+    for row in page:
+        meta = details[row["doc"]]
         item = {"section": row["section"], "id": row["item"], "part": row["part"],
-                "title": _title(row["section"], row["item"], uid), "snippet": snippet, "model": row["model"],
-                "created": row["created"], "href": _href(row["section"], row["item"], message),
-                "attachment": attachment}
-        if thumbnail := _thumbnail(row["section"], row["item"], uid, hidden):
+                "title": _title(row["section"], meta["title"]), "snippet": snippets.get(row["doc"], ""),
+                "model": row["model"], "created": row["created"],
+                "href": _href(row["section"], row["item"], meta.get("message")), "attachment": meta.get("attachment")}
+        thumbnail = meta.get("thumbnail")
+        if thumbnail and not (hidden and lock_policy.media_sections(uid, thumbnail).intersection(hidden)):
             item["thumbnail_id"] = thumbnail
         items.append(item)
     log.info("search: %d", len(items))

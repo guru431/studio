@@ -326,7 +326,8 @@ def test_superseded_or_expired_pause_keeps_the_question(studio):
     late = pause_on(studio, cid, name_of(sid, "translate"), text="Ещё", phrase="late")
     assert messages(studio, cid)[-1]["tools"][-1]["waiting"] is True
     studio.clock[0] += chat_pending.PENDING_TTL_SEC + 1
-    reply = messages(studio, cid)[-1]
+    reply = studio.c.get(f"/api/chats/{cid}?limit=2").json()["messages"][-1]
+    assert reply == messages(studio, cid)[-1]
     assert "pending" not in reply and reply["tools"][-1] == {
         "kind": "mcp", "server": "Shared tools", "tool": "translate", "refused": True}
     assert state.DB.execute("SELECT outcome FROM chat_pending WHERE id = ?", (late["id"],)).fetchone()[0] == "expired"

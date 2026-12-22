@@ -351,6 +351,16 @@ def test_a_large_frame_is_parsed_only_as_an_awaited_answer_of_bounded_structure(
         loop.close()
 
 
+def test_large_frames_keep_legacy_names_and_enforce_the_structure_limit(monkeypatch):
+    link = bridge.Link(1, 1, "pc")
+    for name in ("simple", "отчёт", "\ud800.txt"):
+        frame = {"t": "res", "data": {"name": name, "data": "A" * 100000}}
+        assert bridge._frame({"text": json.dumps(frame)}, link) == frame
+    monkeypatch.setattr(bridge, "VALUES_MAX", 70)
+    with pytest.raises(bridge.ProtocolError):
+        bridge._frame({"text": json.dumps({"pad": "a" * 100000, "items": list(range(75))})}, link)
+
+
 def test_revoke_and_disable_drop_the_link(studio):
     uid = make_user(studio, "owner")
     make_user(studio, "admin", is_admin=True)

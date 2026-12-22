@@ -151,6 +151,9 @@ WAV до сохранения и после перезагрузки стран�
 Замер синтетической истории 100 сообщений/1000 шагов и Markdown на CPU ×4 — отдельно от тестов:
 `.venv/Scripts/python tools/benchmark_history.py --output <report.json>`; три тёплых открытия,
 393×852, без настоящих переписок, квоты и изменений работающего моста.
+Для сравнения списка, страниц диалога, FTS5, файлов, SSE и ожиданий подставного шлюза
+см. [замеры чата](../audits/2026-12-23-chat-performance.md). Скрипт `tools/benchmark_chat.py`
+использует собственную временную базу и локальные HTTP и WebSocket.
 Медленная сеть и обрывы — `.venv/Scripts/python tools/benchmark_network.py --output <report.json>`:
 изолированная база, синтетические gateway/мост, CDP-профили до 128/64 Кбит/с и 1500 мс;
 `--faults-only` — потеря ответа POST, разрыв потока и offline; `--profiles slow_3g edge --loading-only` —
