@@ -1007,7 +1007,9 @@ UUID нового чата задаёт студия, настоящий thread 
 - `dpapi` — общий интерфейс `protect` и `unprotect`. На Windows используется DPAPI пользователя (`dpapi_windows`, `CRYPTPROTECT_UI_FORBIDDEN`, энтропия `b"studio-agent\0v1"`). Чужой или повреждённый блок вызывает `OSError`.
   На macOS работает `macos_keychain`, на Linux — `linux_secrets`.
 - `store` — каталог моста `home()` (`STUDIO_AGENT_HOME`, на Windows по умолчанию `%LOCALAPPDATA%\studio-agent`), запись через `write_atomic`.
-  В `config.json` хранится `Config`, включая `login` из привязки и `welcome` для окна и трея. Ошибки JSON, структуры или типа дают `Config()` и запись в журнале. Файл остаётся на месте до записи окном.
+  В `config.json` хранится `Config`, включая `login` из привязки и `welcome` для окна и трея. Перед сохранением полей
+  `welcome` мост сверяет поколение канала и текущий ключ устройства под блокировкой конфигурации. Ошибки JSON,
+  структуры или типа дают `Config()` и запись в журнале. Файл остаётся на месте до записи окном.
   Ключ устройства защищён средствами платформы в `key.bin`. Если его не удалось прочитать, возвращается `None`.
 - `journal` — логгер `studio_agent` в `agent.log` (1 МиБ × 3, UTF-8).
 - `pin` — `PinStore` и `OpenSessions` ([проверка PIN и срок сессии](#pin-компьютера)). Замок процесса сериализует проверки.

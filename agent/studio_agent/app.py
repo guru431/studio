@@ -559,7 +559,7 @@ class Controller:
             raise RuntimeError("unenroll failed")
         return result
 
-    def _on_welcome(self, gen: int, frame: dict) -> None:
+    def _on_welcome(self, gen: int, frame: dict, *, key: str | None) -> None:
         """`welcome` (в цикле): логин учётки, имя и id компьютера → `config.json` в потоке, если сменились (id и имя
         меняет «Заменить компьютер» в Студии: ключ этого моста перешёл к прежнему компьютеру)."""
         if gen != self._gen:
@@ -573,15 +573,16 @@ class Controller:
         agent_id = agent_id if type(agent_id) is int and agent_id > 0 else None
         if login is None and name is None and agent_id is None:
             return
-        task = asyncio.create_task(asyncio.to_thread(self._remember, gen, login, name, agent_id))
+        task = asyncio.create_task(asyncio.to_thread(self._remember, gen, login, name, agent_id, key=key))
         self._background.add(task)
         task.add_done_callback(self._background.discard)
 
-    def _remember(self, gen: int, login: str | None, name: str | None, agent_id: int | None = None) -> None:
+    def _remember(self, gen: int, login: str | None, name: str | None, agent_id: int | None, *, key: str | None) -> None:
         """В потоке: запись в config.json; логин сменился — подписчикам `on_login` (окно и трей читают его из файла,
         их смена состояния могла прийти раньше записи)."""
         with self._cfg_lock:
-            if gen != self._gen:  # канал уже погашен (отвязка стёрла логин) — не возвращать
+            # Привязка уже записала новый ключ, даже если прежний канал ещё отзывается.
+            if gen != self._gen or store.load_key(self.h) != key:
                 return
             cfg = store.load_config(self.h)
             new = dataclasses.replace(cfg, login=login or cfg.login, name=name or cfg.name,
@@ -790,7 +791,7 @@ class Controller:
                     backend.reopen()
             gen = self._gen
             self._link = self._link_factory(cfg.url, key, self.agent, lambda s: self._on_link(gen, s),
-                                            on_welcome=lambda f: self._on_welcome(gen, f),
+                                            on_welcome=lambda f: self._on_welcome(gen, f, key=key),
                                             on_disabled=lambda: self._on_disabled(gen))
             self._link_task = asyncio.create_task(self._run_link(self._link, gen))
 

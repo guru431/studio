@@ -166,7 +166,7 @@ def test_studio_version_follows_current_channel_and_is_not_saved(make, configure
     ctrl.start()
     until(lambda: ctrl.state == "online")
     assert ctrl.studio_version == "0.1.0"
-    ctrl._on_welcome(ctrl._gen - 1, {"studio_version": "9.9.9"})
+    ctrl._on_welcome(ctrl._gen - 1, {"studio_version": "9.9.9"}, key=ctrl.links[0].key)
     assert ctrl.studio_version == "0.1.0"
     for count, expected in ((2, "0.2.0"), (3, None), (4, None)):
         ctrl.restart_link()
@@ -656,13 +656,41 @@ def test_setup_enrolls_sets_autostart_and_links(make, home, root):
     assert store.load_config(home).agent_id == 7
 
 
-def test_rebinding_revokes_the_previous_computer(make, configured, home, root):
+def test_rebinding_revokes_the_previous_computer(make, configured, home, root, monkeypatch):
     """Меню Linux: новая привязка поверх ключа отзывает прежний — второй компьютер в студии не остаётся."""
-    ctrl = make(welcomes=[WELCOME, {**WELCOME, "agent_id": 7}])
+    first_welcome = threading.Event()
+    release_old_write = threading.Event()
+    old_write_done = threading.Event()
+    saved_at_revoke = []
+
+    def revoke(*_):
+        release_old_write.set()
+        if old_write_done.wait(5):
+            saved_at_revoke.append(store.load_config(home).agent_id)
+        return 204, True
+
+    ctrl = make(welcomes=[WELCOME, {**WELCOME, "agent_id": 7}], unenroll=revoke)
+    remember = ctrl._remember
+
+    def delayed_remember(gen, login, name, agent_id, *, key):
+        if agent_id != 3:
+            return remember(gen, login, name, agent_id, key=key)
+        first_welcome.set()
+        try:
+            if release_old_write.wait(5):
+                return remember(gen, login, name, agent_id, key=key)
+        finally:
+            old_write_done.set()
+
+    monkeypatch.setattr(ctrl, '_remember', delayed_remember)
     ctrl.start()
-    until(lambda: ctrl.state == "online")
-    assert ctrl.apply_setup(form(root, login="owner", password="x")) == []
+    try:
+        until(lambda: ctrl.state == "online" and first_welcome.is_set())
+        assert ctrl.apply_setup(form(root, login="owner", password="x")) == []
+    finally:
+        release_old_write.set()
     assert ctrl.unenrolls == [("https://studio.example.com", "k0")]
+    assert saved_at_revoke == [7]
     until(lambda: ctrl.state == "online" and ctrl.links[-1].key == "k")
     assert store.load_config(home).agent_id == 7
 
@@ -872,7 +900,7 @@ async def test_quit_waits_for_welcome_write(make, monkeypatch):
     try:
         await ctrl._built.wait()
         await ctrl._relink_task()
-        ctrl._on_welcome(ctrl._gen, {"login": "owner"})
+        ctrl._on_welcome(ctrl._gen, {"login": "owner"}, key=None)
         await started.wait()
         ctrl._quit.set()
         await dropped.wait()
