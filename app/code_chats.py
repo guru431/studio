@@ -372,7 +372,7 @@ async def chats(aid: int, pid: str, request: Request):
         if chat not in seen and mark["project"] == pid and mark["state"] == "open":
             empty = mark["new_draft"] and complete
             items.append({"chat": chat, "engine": mark["engine"], "title": None, "created": mark["created"], "modified": mark["updated"],
-                          "origin": "studio", "state": mark["state"], "running": False, "asking": False,
+                          "origin": mark["origin"], "state": mark["state"], "running": False, "asking": False,
                           **({"empty": True} if empty else {"unknown": True})})
     items.sort(key=lambda i: (i["state"] == "closed", -(i["modified"] or 0)))
     return {"items": items, **({"complete": False} if not complete else {})}

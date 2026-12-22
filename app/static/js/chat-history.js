@@ -3,8 +3,8 @@ import { iconButton } from './icons.js';
 import { menuItem, popupMenu } from './menu.js';
 import { el } from './ui.js';
 
-export function historySearch({ inputId, scopeId, contentSearch = true, contentPlaceholder = tr("Слова из переписки") }) {
-  const titlePlaceholder = tr("Поиск по названиям чатов");
+export function historySearch({ inputId, scopeId, contentSearch = true,
+  titlePlaceholder = tr("Поиск по названиям чатов"), contentPlaceholder = tr("Слова из переписки") }) {
   const input = el('input', { id: inputId, class: 'input code-chat-search', type: 'search',
     placeholder: titlePlaceholder, 'aria-label': tr("Поиск чатов"), autocomplete: 'off', maxlength: '200' });
   const label = el('span', {}, tr("По заголовкам"));

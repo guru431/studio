@@ -139,6 +139,49 @@ def _same(a, b):
         return False
 
 
+def _session_file(root, folder):
+    if folder.is_symlink() or not folder.is_dir() or folder.resolve() != folder or not folder.is_relative_to(root):
+        return None
+    found = [(int(m.group(1)), bool(m.group(2)), item) for item in folder.iterdir()
+             if (m := FILE_NAME.fullmatch(item.name)) and item.is_file() and not item.is_symlink()]
+    return max(found, key=lambda row: row[:2])[2] if found else None
+
+
+def _file_header(path):
+    records = _records(path)
+    try:
+        return _header(records)
+    finally:
+        records.close()
+
+
+def project_sessions(home, project, limit):
+    """Резервный список при пустом каталоге ACP. Папка хранения не доказывает принадлежность чата."""
+    root = (Path(home) / "sessions").resolve()
+    found, complete = {}, True
+    if not root.is_dir():
+        return [], True
+    for key in root.iterdir():
+        if not key.is_dir() or key.is_symlink() or key.resolve() != key:
+            continue
+        for folder in key.iterdir():
+            if not SESSION_ID.fullmatch(folder.name):
+                continue
+            try:
+                path = _session_file(root, folder)
+                if not path:
+                    continue
+                header = _file_header(path)
+                cwd = header.get("cwd")
+                if (header.get("id") == folder.name and not header.get("delegationDepth")
+                        and isinstance(cwd, str) and Path(cwd).is_absolute() and _same(cwd, str(project))):
+                    found[folder.name] = path.stat().st_mtime_ns
+            except (OSError, Unsupported, ValueError):
+                complete = False
+    targets = sorted(found, key=found.get, reverse=True)
+    return [{"sessionId": target, "cwd": str(project)} for target in targets[:limit]], complete and len(targets) <= limit
+
+
 def locate(home, project, session_id):
     """Файл истории сессии или None. Ищет только внутри `<home>/sessions`, id — по шаблону DSH (UUID, у сессий Web
     с `session-`); каталог ключа проекта не вычисляется, а проверяется `cwd` заголовка. Из файлов сессии берётся
@@ -153,25 +196,17 @@ def locate(home, project, session_id):
     except OSError:
         return None
     for key in keys:
-        folder = key / session_id
         try:
-            if key.is_symlink() or folder.is_symlink() or not folder.is_dir() or not folder.resolve().is_relative_to(root):
-                continue
-            found = [(int(m.group(1)), bool(m.group(2)), item) for item in folder.iterdir()
-                     if (m := FILE_NAME.fullmatch(item.name)) and item.is_file() and not item.is_symlink()]
+            path = _session_file(root, key / session_id)
         except OSError:
             continue
-        if not found:
+        if not path:
             continue
-        path = max(found, key=lambda row: row[:2])[2]
-        records = _records(path)
         try:
-            cwd = _header(records).get("cwd")
+            cwd = _file_header(path).get("cwd")
         except (Unsupported, OSError):
-            cwd = None                             # проверить нельзя — `read` скажет, что не так
-        finally:
-            records.close()
-        if isinstance(cwd, str) and not _same(cwd, str(project)):
+            return path                            # формат или повреждение уточнит `read`
+        if not isinstance(cwd, str) or not _same(cwd, str(project)):
             mismatch = True
             continue
         return path

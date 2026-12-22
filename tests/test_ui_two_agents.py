@@ -62,9 +62,9 @@ def test_google_sign_in_changes_starters_in_the_open_tab(focus_browser, live, wi
         channel.stop()
 
 
-@pytest.mark.parametrize("engine", FEATURES)
-def test_modes_commands_permissions_session_menus_and_fork(focus_browser, live, engine):
-    login = f"ta-{engine[:2]}-{focus_browser.browser_type.name}"
+@pytest.mark.parametrize("engine,width", [("antigravity", 320), ("antigravity", 1280), ("pi", 1280)])
+def test_modes_commands_permissions_session_menus_and_fork(focus_browser, live, engine, width, tmp_path):
+    login = f"ta-{engine[:2]}-{focus_browser.browser_type.name}-{width}"
     machine = prepare(live, login, engine)
     original = machine._op_state
 
@@ -75,7 +75,7 @@ def test_modes_commands_permissions_session_menus_and_fork(focus_browser, live, 
         if engine == "antigravity":
             data["settings"].update(agent_mode=req.get("agent_mode") or "default",
                 modes=[{"id": "default", "label": "Default"}, {"id": "plan", "label": "Plan"}],
-                additional_directories=req.get("additional_directories") or [])
+                additional_directories=["C:/checks/one"])
         return data
 
     machine._op_state = state
@@ -93,7 +93,7 @@ def test_modes_commands_permissions_session_menus_and_fork(focus_browser, live, 
         trigger.click()
 
     try:
-        with context(focus_browser, live, signed(live, login), 1280) as ctx:
+        with context(focus_browser, live, signed(live, login), width) as ctx:
             page = ctx.new_page()
             page.set_default_timeout(10000)
             page.goto(live.url + f"/#/code/{aid}/{pid('alpha')}/{CODE_CHAT_A}")
@@ -106,16 +106,34 @@ def test_modes_commands_permissions_session_menus_and_fork(focus_browser, live, 
             page.locator("#code-access-menu").get_by_role("menuitemradio", name="Полный доступ", exact=False).click()
             pw.expect(page.locator("#code-access")).to_have_value("danger-full-access")
             if engine == "antigravity":
-                page.locator("#code-antigravity-options summary").click()
-                page.locator("#code-agent-mode").select_option("plan")
-                directories = page.locator("#code-additional-directories")
-                directories.fill("C:/checks/one\nC:/checks/two")
-                directories.press("Tab")
-                pw.expect(page.locator("#code-agent-mode")).to_be_enabled()
+                assert page.locator("#code-additional-directories, #code-antigravity-options").count() == 0
+                mode = page.locator("#code-composer .composer-opts #code-agent-mode-pick")
+                pw.expect(mode).to_have_text("Default")
+                if width == 320:
+                    mode.tap()
+                else:
+                    mode.click()
+                page.locator("#code-agent-mode-menu").get_by_role("menuitemradio", name="Plan", exact=True).click()
+                pw.expect(mode).to_be_enabled()
+                pw.expect(mode).to_have_text("Plan")
+                assert page.locator("#code-composer").evaluate("""form => {
+                  const picks = [...form.querySelectorAll('.composer-opts .pick-trigger')];
+                  const boxes = picks.map(b => b.getBoundingClientRect());
+                  const send = form.querySelector('#code-send').getBoundingClientRect();
+                  return picks.length === 4 && form.scrollWidth <= form.clientWidth + 1
+                    && boxes.every((r, i) => r.left >= 0 && r.right <= (boxes[i+1] || send).left
+                      && Math.abs(r.top + r.height / 2 - send.top - send.height / 2) < 2
+                      && picks[i].querySelector('.pick-value').clientWidth >= 20);
+                }""")
+                page.locator("#code-composer").screenshot(path=tmp_path / "antigravity.png")
             page.locator("#code-text").press_sequentially("/studio")
             page.locator("#code-text").press("Enter")
             pw.expect(page.locator("#code-text")).to_have_value("/studio-check ")
             page.locator("#code-send").click()
+            if engine == "antigravity":
+                pw.expect(page.locator(".code-ask-yes")).to_be_visible()
+                assert page.locator("#code-composer .composer-opts .pick-trigger").evaluate_all(
+                    """buttons => buttons.every(b => b.disabled && b.querySelector('.pick-value').clientWidth >= 20)""")
             page.locator(".code-ask-yes").click()
             pw.expect(page.locator("#code-feed")).to_contain_text("Результат шага")
             pw.expect(page.locator("#code-stop")).to_be_hidden()
@@ -146,7 +164,7 @@ def test_modes_commands_permissions_session_menus_and_fork(focus_browser, live, 
             engine, "test-second", "high", "danger-full-access")
         if engine == "antigravity":
             assert turn["agent_mode"] == "plan"
-            assert turn["additional_directories"] == ["C:/checks/one", "C:/checks/two"]
+            assert "additional_directories" not in turn
         assert len(code_requests(machine, "chat_fork")) == len(code_requests(machine, "chat_rename")) == 1
         assert len(code_requests(machine, "chat_delete")) == 1
     finally:

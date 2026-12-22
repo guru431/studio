@@ -240,6 +240,32 @@ async def test_chats_list_external_sessions_as_other_origin(runner, home):
     assert all(client.closed for client in runner.fake.clients) and overlays(home) == []
 
 
+@pytest.mark.parametrize("unavailable", [True, False])
+async def test_listing_recovers_external_session_from_verified_header(runner, monkeypatch, unavailable):
+    path = stored(runner, WEB_SESSION)
+    before = path.read_bytes()
+    stored(runner, SESSION, cwd=str(runner.project.parent))
+    stored(runner, "12345678-1234-1234-1234-123456789abc", delegationDepth=1)
+
+    async def request(self, method, params):
+        assert method == "session/list"
+        if unavailable:
+            raise acp.RpcError(method=method, code=-32603)
+        return {"sessions": []}
+
+    monkeypatch.setattr(FakeRpc, "request", request)
+    try:
+        rows, complete = await runner.chat_listing(runner.project)
+        assert complete is not unavailable
+        [row] = rows
+        assert row["tag"] is None and runner.aliases.target(runner.project, row["chat"]) == WEB_SESSION
+        assert row["title"] and (await runner.history(runner.project, row["chat"], None, 10))["items"]
+        assert path.read_bytes() == before
+        assert (await runner.chats(runner.project))[0]["chat"] == row["chat"]
+    finally:
+        await runner.close()
+
+
 async def test_turn_streams_text_step_and_permission_card_then_done(runner, home):
     now = 100.0
     runner.monotonic = lambda: now

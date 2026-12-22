@@ -3022,9 +3022,6 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   container-type: inline-size; padding-top: var(--space-2); }
 .code-compose-area > :not(.code-composer) { flex: none; }
 .code-compose-area > :is(#code-status, #code-defaults-notice) { margin: 0 0 var(--space-3); }
-#code-opencode-options { max-height: 30vh; overflow: auto; font-size: var(--fs-sm); }
-#code-opencode-options label { display: grid; gap: var(--space-2); margin-block: var(--space-2); }
-#code-opencode-options select, #code-opencode-options textarea { width: 100%; min-width: 0; box-sizing: border-box; }
 #code-deepseek-options { max-height: 30vh; overflow: auto; font-size: var(--fs-sm); overflow-wrap: anywhere; }
 #code-deepseek-options p { margin: var(--space-2) 0; }
 #code-deepseek-options ul { margin: 0; padding-inline-start: var(--space-6); }
@@ -3055,6 +3052,10 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   .code-composer .composer-actions:has(.pick:not([hidden])) .composer-go { padding-inline: var(--space-3); }
 }
 @container composer (max-width: 460px) or (max-width: 31em) {
+  .code-composer .composer-opts:where(:has(#code-agent-mode)) {
+    display: grid; grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 1fr)); }
+  .code-composer .composer-opts:has(#code-agent-mode) .pick { max-width: none; }
+  .code-composer .composer-opts:has(#code-agent-mode) .pick-trigger { padding-inline: var(--space-1); }
   .code-composer .composer-bar:has(.composer-actions .pick:not([hidden])),
   .code-composer .composer-opts:has(#code-model:disabled) { gap: var(--space-1); }
   #code-delivery-pick { padding-inline: var(--space-1); gap: var(--space-1); }
@@ -3062,8 +3063,8 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   .code-delivery-short { display: block; }
   .code-composer .composer-opts .pick-trigger:disabled { justify-content: center; padding-inline: var(--space-1); }
   .code-composer .composer-opts .pick-trigger:disabled::after { display: none; }
-  .code-composer .composer-opts .pick:has(#code-model:disabled) { flex-shrink: 0; max-width: 38%; }
-  .code-composer .composer-opts .pick:has(#code-effort:disabled) { flex-shrink: 0; max-width: 30%; }
+  .code-composer .composer-opts:not(:has(#code-agent-mode)) .pick:has(#code-model:disabled) { flex-shrink: 0; max-width: 38%; }
+  .code-composer .composer-opts:not(:has(#code-agent-mode)) .pick:has(#code-effort:disabled) { flex-shrink: 0; max-width: 30%; }
 }
 .code-activity { display: flex; flex: 1; align-items: center; gap: var(--space-3); min-width: 0;
   margin: 0 var(--space-2); color: var(--text-2); font-size:var(--fs-xs); }

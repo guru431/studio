@@ -181,3 +181,41 @@ async def test_pi_global_folder_filters_before_limit_and_preserves_a_rename(tmp_
     assert complete and [item["title"] for item in items] == ["new title"]
     assert pi_agent.session_available(tmp_path, project, "native:demo.jsonl")
     assert not pi_agent.session_available(tmp_path, tmp_path, "native:demo.jsonl")
+
+
+async def test_pi_reading_history_and_state_leaves_the_original_untouched(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+
+    monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(tmp_path))
+    original = tmp_path / "old.jsonl"
+    before = (json.dumps({"type": "session", "cwd": str(tmp_path)}) + "\n").encode()
+    original.write_bytes(before)
+    opened = []
+
+    class Rpc(pi_agent.Client):
+        async def connect(self):
+            pass
+
+        async def call(self, method, **params):
+            if method == "switch_session":
+                path = Path(params["sessionPath"])
+                assert path.read_bytes() == before
+                opened.append(path)
+                # Pi 1.10 добавляет служебную запись даже при простом чтении.
+                with path.open("ab") as stream:
+                    stream.write(b'{"type":"thinking_level_change"}\n')
+            if method == "get_entries":
+                return {"leafId": "a", "entries": [{"id": "a", "message": {"role": "user", "content": "Вопрос"}}]}
+            return {"models": [], "levels": []}
+
+    runner = pi_agent.PiRunner(lambda _: None, home=tmp_path, find_cli=lambda: ["pi"], factory=Rpc)
+    try:
+        [row] = await runner.chats(tmp_path)
+        history = await runner.history(tmp_path, row["chat"], None, 10)
+        assert history["items"][0]["text"] == "Вопрос" and original.read_bytes() == before
+        await runner.state(tmp_path, row["chat"])
+        assert original.read_bytes() == before and len(opened) == 2
+        assert all(not path.parent.exists() for path in opened)
+    finally:
+        await runner.close()

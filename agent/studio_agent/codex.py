@@ -32,7 +32,16 @@ def _path_key(resolved: Path) -> str:
 
 
 def same_project(left, right) -> bool:
-    return isinstance(left, str) and _path_key(Path(left).resolve()) == _path_key(Path(right).resolve())
+    if not isinstance(left, str) or not Path(left).is_absolute():
+        return False
+    try:
+        source, project = Path(left).resolve(), Path(right).resolve()
+        if _path_key(source) == _path_key(project):
+            return True
+        # В старой записи Windows путь может сохранить префикс \\?\ даже после resolve().
+        return os.name == "nt" and source.drive.startswith("\\\\?\\") and source.samefile(project)
+    except (OSError, ValueError):
+        return False
 
 
 def last_context(path, home=None):
@@ -481,6 +490,19 @@ class CodexRunner(Runner):
         return {"cwd": str(project), "limit": limits.CHATS_MAX, **({"useStateDbOnly": True} if state_db else {}),
                 "sortKey": "updated_at", "sourceKinds": ["cli", "vscode", "exec", "appServer"]}
 
+    async def _threads(self, project, rpc=None):
+        params = self._list_params(project, rpc is None)
+
+        async def page(cursor):
+            query = {**params, **({"cursor": cursor} if cursor else {})}
+            if rpc is not None:
+                return await rpc.request("thread/list", query)
+            return await self._metadata(project, "thread/list", query)
+
+        return await metadata.project_sessions(
+            page, rows_key="data", id_key="id", pattern=limits.CHAT_ID,
+            belongs=lambda row: same_project(row.get("cwd"), project))
+
     def _scan(self, project):
         """Полный обход JSONL отдельным app-server в фоне: общий `_meta` и ответ списка его не ждут.
         Сессии, которых нет в готовом индексе (старый CLI, сбой записи), добавляются к следующим спискам."""
@@ -498,8 +520,7 @@ class CodexRunner(Runner):
                     return
                 rpc = self.rpc_factory(path, Path(project))
                 await rpc.connect()
-                data = await rpc.request("thread/list", self._list_params(project, False))
-                rows = [row for row in data.get("data", []) if isinstance(row, dict)][:limits.CHATS_MAX]
+                rows, _ = await self._threads(project, rpc)
                 indexed = self._indexed.get(key)
                 extra = [row for row in rows if indexed is not None and row.get("id") not in indexed]
                 if extra:
@@ -519,14 +540,16 @@ class CodexRunner(Runner):
         return task
 
     async def chats(self, project, refresh=False):
+        return (await self.chat_listing(project, refresh=refresh))[0]
+
+    async def chat_listing(self, project, refresh=False):
         if self.catalog is None:
-            return []
+            return [], False
         # Обычный thread/list также сканирует JSONL для восстановления метаданных — секунды на проект.
         # Готовый индекс отвечает сразу; ручное обновление (`refresh`) сверяет его полным обходом в фоне.
-        data = await self._metadata(project, "thread/list", self._list_params(project, True))
+        rows, complete = await self._threads(project)
         key = _path_key(Path(project).resolve())
-        rows = [row for row in data.get("data", []) if isinstance(row, dict)]
-        self._indexed[key] = {row.get("id") for row in rows}
+        self._indexed[key] = {row["id"] for row in rows}
         if refresh:
             self._scan(project)
         if extra := [row for row in self._full.get(key, []) if row.get("id") not in self._indexed[key]]:
@@ -537,15 +560,13 @@ class CodexRunner(Runner):
                    and same_project(v.get("project"), project) and isinstance(v.get("thread"), str)}
         live, items = self.live(), []
         for thread in rows[:limits.CHATS_MAX]:
-            tid = thread.get("id")
-            if not isinstance(tid, str) or not limits.CHAT_ID.fullmatch(tid) or not same_project(thread.get("cwd"), project):
-                continue
+            tid = thread["id"]
             chat = reverse.get(tid, tid)
             items.append({"chat": chat, "engine": "codex", "title": (thread.get("name") or thread.get("preview") or "")[:200],
                           "created": thread.get("createdAt"), "modified": thread.get("updatedAt"),
                           "tag": "studio" if tid in reverse else None, "running": chat in live,
                           "asking": bool(live.get(chat))})
-        return items
+        return items, complete and len(rows) <= limits.CHATS_MAX
 
     async def _own_thread(self, project, chat):
         """Thread чата (с учётом alias студии), если он этого проекта; нет — `not_found`."""

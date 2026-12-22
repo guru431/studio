@@ -342,6 +342,10 @@ def test_chats_merge_machine_sessions_with_studio_marks(studio):
     assert studio.c.patch(url(aid, "projects", ALPHA, "chats", B), json={"state": "open"}).json() == {"state": "open"}
     assert [i["chat"] for i in studio.c.get(url(aid, "projects", ALPHA, "chats")).json()["items"]] == [new, B, A]
     assert studio.c.patch(url(aid, "projects", ALPHA, "chats", B), json={"state": "gone"}).status_code == 422
+    m.projects["alpha"]["chats"][B]["listed"] = False
+    refreshed = studio.c.get(project_url(aid, "chats") + "?refresh=true").json()["items"]
+    external = next(item for item in refreshed if item["chat"] == B)
+    assert external["unknown"] and external["origin"] == "other"
 
 
 def test_new_chat_writes_a_row_and_an_event_but_not_the_bridge(studio):

@@ -84,7 +84,7 @@ async def test_catalogs_are_parallel_shared_and_activity_is_not_cached(home, tmp
         async def listing(project):
             return await chats(project), True
 
-        return SimpleNamespace(catalog={}, chats=chats, chat_listing=listing, live=lambda: live, activity=lambda: [])
+        return SimpleNamespace(catalog={}, chat_listing=listing, live=lambda: live, activity=lambda: [])
 
     agent.codex, agent.opencode = backend(0), backend(1)
     monkeypatch.setattr(sessions, 'chats', lambda *args: [])
@@ -109,13 +109,13 @@ async def test_only_manual_refresh_asks_codex_to_reconcile_its_session_index(hom
 
     async def codex_chats(project, refresh=False):
         calls.append(('codex', refresh))
-        return []
+        return [], True
 
     async def opencode_chats(project):
         calls.append(('opencode', False))
         return [], True
 
-    agent.codex = SimpleNamespace(catalog={}, chats=codex_chats, live=lambda: {}, activity=lambda: [])
+    agent.codex = SimpleNamespace(catalog={}, chat_listing=codex_chats, live=lambda: {}, activity=lambda: [])
     agent.opencode = SimpleNamespace(catalog={}, chat_listing=opencode_chats, live=lambda: {}, activity=lambda: [])
     monkeypatch.setattr(sessions, 'chats', lambda *args: [])
     await opened(agent)
@@ -135,9 +135,9 @@ async def test_catalog_timeout_keeps_shared_read_until_the_next_request(home, tm
         calls.append(project)
         entered.set()
         await release.wait()
-        return [{'chat': CHAT, 'title': 'late catalog'}]
+        return [{'chat': CHAT, 'title': 'late catalog'}], True
 
-    agent.codex = SimpleNamespace(catalog={}, chats=chats, live=lambda: {}, activity=lambda: [])
+    agent.codex = SimpleNamespace(catalog={}, chat_listing=chats, live=lambda: {}, activity=lambda: [])
     monkeypatch.setattr(sessions, 'chats', lambda *args: [])
     await opened(agent)
     original_timeout = asyncio.timeout

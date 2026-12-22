@@ -843,6 +843,49 @@ async def test_fork_and_subagents_for_deepseek_are_unsupported(agent):
     assert not agent.deepseek.fork_chat.called and not agent.deepseek.subagents.called
 
 
+async def test_external_chats_list_open_and_search_across_all_engines(agent, root, home, monkeypatch):
+    from studio_agent import codex, studio_cli
+    from test_studio_cli import local_runner
+
+    project = root / "demo"
+    pid = projects.pid(project.name)
+    ids = {engine: f"12345678-2222-4333-8444-{n:012d}" for n, engine in enumerate(
+        ("claude", "studio", "codex", "opencode", "deepseek", "antigravity", "pi"))}
+    local_runner(agent, home, home / "studio-cli" / "test-cli")
+
+    def sdk_engine():
+        return "studio" if studio_cli.CURRENT.get() else "claude"
+
+    def history(folder, chat, before, limit, **kwargs):
+        assert folder == project and chat == ids[sdk_engine()]
+        return {"items": [{"role": "user", "text": "Запрос " + sdk_engine()}]}
+
+    monkeypatch.setattr(sessions, "chats", lambda *args: [{"chat": ids[sdk_engine()], "title": "SDK"}])
+    monkeypatch.setattr(sessions, "history", history)
+    agent.codex = codex.CodexRunner(agent.emit, home=home)
+    agent.codex.catalog = {}
+    thread = {"id": ids["codex"], "cwd": str(project), "turns": [{"items": [
+        {"id": "m", "type": "userMessage", "content": [{"type": "text", "text": "Запрос codex"}]}]}]}
+    monkeypatch.setattr(agent.codex, "_metadata", AsyncMock(return_value={"data": [thread], "thread": thread}))
+    for engine in ("opencode", "deepseek", "antigravity", "pi"):
+        backend = deepseek_backend()
+        backend.chat_listing.return_value = ([{"chat": ids[engine], "title": engine, "engine": engine}], True)
+        backend.history.return_value = {"items": [{"role": "user", "text": "Запрос " + engine}]}
+        setattr(agent, engine, backend)
+    await opened(agent)
+    plain = (await agent.handle(req("chats", project=pid)))[0]["data"]
+    assert {r["chat"] for r in plain["items"]} == set(ids.values()) - {ids["studio"]}
+    listed = (await agent.handle(req("chats", project=pid, include_studio=True)))[0]["data"]
+    assert listed["complete"] and {r.get("engine", "claude"): r["chat"] for r in listed["items"]} == ids
+    for engine, chat in ids.items():
+        page = (await agent.handle(req("history", project=pid, engine=engine, chat=chat, before=None, limit=10)))[0]
+        assert page["data"]["items"][0]["text"] == "Запрос " + engine
+    for op, args in (("chat_search", {"project": pid}), ("chat_search_all", {})):
+        data = (await agent.handle(req(op, query="запрос", include_studio=True, **args)))[0]["data"]
+        assert {row["engine"]: row["chat"] for row in data["items"]} == ids
+        assert data["complete"] and data["scanned"] == len(ids)
+
+
 async def test_chats_include_deepseek_rows(agent, root, monkeypatch):
     backend = deepseek_backend()
     agent.deepseek = backend

@@ -6,7 +6,7 @@ from fake_bridge import pid
 from test_codex import CATALOG as CODEX
 from test_ui_opencode import CATALOG as OPENCODE
 from test_deepseek import CATALOG as DEEPSEEK
-from test_ui_browser import (API, CODE_CHAT_A, CODE_CHAT_B, DONE_TEXT, GATEWAY_URL, READY, TURN_DONE, browser, code_free_machine,
+from test_ui_browser import (API, CODE_CHAT_A, CODE_CHAT_B, CODE_FAST_IDLE, DONE_TEXT, GATEWAY_URL, READY, TURN_DONE, browser, code_free_machine,
                              code_online, code_requests, code_send, code_session, go, live, live_sql, problems, set_value,
                              signin)
 
@@ -187,6 +187,50 @@ def test_auto_chat_skips_agents_missing_from_the_computer(browser, live, availab
     [turn] = code_requests(machine, 'turn')
     assert turn.get('engine', 'claude') == expected
     assert not problems(result), problems(result)
+
+
+@pytest.mark.parametrize('width', [320, 1280])
+def test_picker_recovers_external_chats_and_opens_each_engine(browser, live, width):
+    login = f'external-history-{width}'
+    live.add_user(login)
+    ids = {engine: f"12345678-2222-4333-8444-{n:012d}" for n, engine in enumerate(
+        ("claude", "codex", "opencode", "deepseek", "antigravity", "pi"))}
+    machine = code_free_machine({chat: {**code_session("Архив", None, messages=[
+        {"id": "one", "role": "user", "text": "Вопрос " + engine, "steps": [], "time": 1}]), "engine": engine}
+        for engine, chat in ids.items()})
+    machine.codex, machine.opencode, machine.deepseek = CODEX, OPENCODE, DEEPSEEK
+    machine.antigravity = machine.pi = {"version": "1.0.0", "models": [{"id": "test", "label": "Test"}], "efforts": []}
+    machine.passive_requests = True
+    listing = machine._op_chats
+
+    def delayed(req, events):
+        if not req.get("passive"):
+            return {"items": listing(req, events)["items"][:1], "complete": False}
+        return listing(req, events)
+
+    machine._op_chats = delayed
+    aid, server = code_online(live, login, machine)
+    actions = []
+    for engine, chat in ids.items():
+        if actions:
+            actions.append(("click", "#code-tab-add"))
+        actions.extend([("wait", "document.querySelector('#code-chat-search')"),
+            set_value("#code-chat-search", engine + " архив"),
+            ("wait", f"document.querySelector('#code-chats li[data-chat=\"{chat}\"]:only-child .code-chat-link')"),
+            ("click", "#code-chats .code-chat-link"),
+            ("wait", f"document.querySelector('#code-chat')?.dataset.engine === '{engine}' && "
+                     f"document.querySelector('#code-feed .code-msg.user')?.textContent.includes('Вопрос {engine}')")])
+    try:
+        result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), *go('code'),
+            ('wait', "document.querySelector('#code-projects li[data-pid]')"), *go(f"code/{aid}/{pid('alpha')}"),
+            ('wait', "document.querySelectorAll('#code-chats li[data-chat]').length === 6"),
+            ('eval', 'fits', 'document.documentElement.scrollWidth <= innerWidth'), *actions],
+            width=width, mobile=width == 320, touch=width == 320, init=CODE_FAST_IDLE)
+    finally:
+        server.stop()
+    assert not result.get('failed'), result
+    assert result['values']['fits'] and not problems(result), result
+    assert {r.get("engine", "claude"): r["chat"] for r in code_requests(machine, "history")} == ids
 
 
 @pytest.mark.parametrize('width', [320, 1280])

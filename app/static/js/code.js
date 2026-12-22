@@ -383,6 +383,7 @@ function chatsOf(p, fresh = false, passive = false) {
           // При возвращении метки активности ждут свежего ответа компьютера.
           chatLists.set(key, p.items.map((c) => ({ ...c, running: false, asking: false })));
           if (chatLists.size > CHAT_LISTS_MAX) chatLists.delete(chatLists.keys().next().value);
+          if (passive) view?.updateSessions?.(p.items);
           paintTabs();
           p.gitActions?.controls();
         }
@@ -437,7 +438,7 @@ function ensurePoll() {
     if (!polling(p)) return;
     try {
       await Promise.all([p.repo.refresh(true, true),
-        ...(p.complete === false || tabsOf(p.aid, p.pid).tabs.length ? [chatsOf(p, true, true)] : [])]);
+        ...(view?.updateSessions || p.complete === false || tabsOf(p.aid, p.pid).tabs.length ? [chatsOf(p, true, true)] : [])]);
     } catch (err) {
       if (err.code === 'closed' || err.code === 'offline') return; // скажет о нём показанный чат
     }

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import uuid
 from pathlib import Path
@@ -150,9 +151,18 @@ class Client(acp.Client):
         self.target, self.finished, self.stop_reason = None, None, None
         self.dialogs = {}
         self.spent = {}
+        self._snapshot = None
 
     async def connect(self):
         await self._start()
+
+    async def disconnect(self):
+        try:
+            await super().disconnect()
+        finally:
+            if self._snapshot is not None:
+                await asyncio.to_thread(self._snapshot.cleanup)
+                self._snapshot = None
 
     async def call(self, method, *, delivered=None, **params):
         self.seq += 1
@@ -196,17 +206,28 @@ class Client(acp.Client):
         await self._session_updates()
         return {"sessionId": path.name, **await self.settings(state)}
 
-    async def load(self, target):
+    async def load(self, target, *, inspect=False):
         def checked_path():
             native = target.startswith("native:")
             directory = native_directory(self.cwd) if native else self.directory
             path = session_path(directory, target.removeprefix("native:"))
-            # A draft can be reopened before Pi has written its first message.
+            # switch_session может дописать thinking_level_change даже при просмотре чата.
+            if inspect and path.is_file():
+                host.private_dir(self.directory.parent, parents=True, exist_ok=True)
+                self._snapshot = host.temporary_dir(self.directory.parent, "inspect-")
+                path = shutil.copyfile(path, Path(self._snapshot.name) / path.name)
+            # У черновика до первого сообщения ещё может не быть файла.
             if (native or path.exists()) and not read_overview(path, self.cwd):
                 raise Refused("not_found")
             return path
 
-        path = await asyncio.to_thread(checked_path)
+        # При отмене дождаться копирования до очистки папки в disconnect.
+        pending = asyncio.create_task(asyncio.to_thread(checked_path))
+        try:
+            path = await asyncio.shield(pending)
+        except asyncio.CancelledError:
+            await asyncio.gather(pending, return_exceptions=True)
+            raise
         if (await self.call("switch_session", sessionPath=str(path))).get("cancelled"):
             raise Refused("unsupported")
         self.target = target
@@ -449,7 +470,7 @@ class PiRunner(acp.AcpRunner):
         return await rpc.new()
 
     async def _open(self, rpc, project, target, directories=None):
-        await rpc.load(target)
+        await rpc.load(target, inspect=getattr(rpc, "studio_policy", None) is None)
         return await rpc.settings()
 
     async def _discard(self, rpc, target):
@@ -493,7 +514,7 @@ class PiRunner(acp.AcpRunner):
             raise Refused("not_found", "Сессия Pi недоступна — проверьте файл и cwd в заголовке")
         rpc = await self._connect(project)
         try:
-            await rpc.load(target)
+            await rpc.load(target, inspect=True)
             return await asyncio.to_thread(acp.normalize, history_updates(await rpc.call("get_entries")),
                                            image_blocks=image_blocks)
         finally:

@@ -501,27 +501,26 @@ class AcpRunner(Runner):
     def _session_project(self, row, project):
         return same_project(row.get("cwd"), project)
 
+    async def _session_rows(self, project):
+        async with self._catalog_rpc.use(project) as rpc:
+            async def page(cursor):
+                return await rpc.request("session/list", {"cwd": str(project), **({"cursor": cursor} if cursor else {})})
+
+            return await metadata.project_sessions(
+                page, rows_key="sessions", id_key="sessionId", pattern=self.SESSION_ID,
+                belongs=lambda row: self._session_project(row, project))
+
     async def chat_listing(self, project):
         if self.catalog is None:
             return [], False
-        async with self._catalog_rpc.use(project) as rpc:
-            rows, cursor = [], None
-            while len(rows) < limits.CHATS_MAX:
-                data = await rpc.request("session/list", {"cwd": str(project), **({"cursor": cursor} if cursor else {})})
-                rows.extend(data.get("sessions", []))
-                next_cursor = data.get("nextCursor")
-                if not next_cursor or next_cursor == cursor:
-                    break
-                cursor = next_cursor
+        rows, complete = await self._session_rows(project)
         saved = await asyncio.to_thread(self.aliases.load)
         reverse = {row["session"]: chat for chat, row in saved.items()
                    if isinstance(row, dict) and isinstance(row.get("session"), str)
                    and same_project(row.get("project"), project)}
         live, items, added = self.live(), [], {}
-        for row in rows[:limits.CHATS_MAX]:
-            target = row.get("sessionId")
-            if not (isinstance(target, str) and self.SESSION_ID.fullmatch(target) and self._session_project(row, project)):
-                continue
+        for row in rows:
+            target = row["sessionId"]
             chat = reverse.get(target)
             if chat is None:
                 chat = str(uuid.uuid5(self.NAMESPACE, target))
@@ -536,7 +535,7 @@ class AcpRunner(Runner):
                           "running": chat in live, "asking": bool(live.get(chat))})
         if added:
             await asyncio.to_thread(self.aliases.merge, added)
-        return items, not next_cursor and len(rows) <= limits.CHATS_MAX
+        return items, complete
 
     async def close(self, final=False, hold=False):
         await super().close(final=final, hold=hold)

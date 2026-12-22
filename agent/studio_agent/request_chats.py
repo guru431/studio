@@ -164,6 +164,25 @@ class ChatRequests:
         result["complete"] &= complete
         return result
 
+    def _chat_backends(self, frame):
+        for name, backend in self.backends.items():
+            if name == "studio" and frame.get("include_studio") is not True:
+                continue
+            if backend is not None and (name in ("claude", "studio") or backend.catalog is not None):
+                yield name, backend
+
+    async def _chat_listing(self, name, backend, project, *, refresh=False):
+        """Для списка и поиска читаем одни и те же сессии, включая чаты вне Студии."""
+        if name == "claude":
+            rows = await asyncio.to_thread(sessions.chats, project, {})
+        elif name == "studio":
+            with studio_cli.scope(backend, self.studio_api):
+                rows = await asyncio.to_thread(sessions.chats, project, {})
+            rows = [{**item, "engine": name} for item in rows]
+        else:
+            return await backend.chat_listing(project, **({"refresh": True} if name == "codex" and refresh else {}))
+        return rows, len(rows) < limits.CHATS_MAX
+
     async def _chat_search(self, frame, places):
         """`places` — [(pid, имя или None, папка)]; имя есть — находки помечаются проектом (поиск по всем)."""
         if not frame["query"].strip():
@@ -181,30 +200,18 @@ class ChatRequests:
                         if time.monotonic() >= listing:
                             complete = False
                             break
-                        rows = []
-                        try:
-                            rows += await asyncio.wait_for(asyncio.to_thread(sessions.chats, project, self.runner.live()),
-                                                           min(4, max(.1, listing - time.monotonic())))
-                            complete &= len(rows) < limits.CHATS_MAX
-                            if frame.get("include_studio") is True and (runner := self.backends.get("studio")):
-                                with studio_cli.scope(runner, self.studio_api):
-                                    more = await asyncio.wait_for(asyncio.to_thread(sessions.chats, project, runner.live()),
-                                                                  min(4, max(.1, listing - time.monotonic())))
-                                rows.extend({**item, "engine": "studio"} for item in more)
-                                complete &= len(more) < limits.CHATS_MAX
-                        except Exception:
-                            complete = False
-                        for engine in NAMES:
-                            backend = self.backends[engine]
-                            if backend is not None and backend.catalog is not None:
-                                try:
-                                    more, full = await asyncio.wait_for(backend.chat_listing(project), min(4, max(.1, listing - time.monotonic())))
-                                    rows += more
-                                    complete &= full
-                                except Exception:
-                                    complete = False
-                        catalog += rows
-                        where.update({(row["chat"], row.get("engine", "claude")): (pid, name) for row in rows})
+                        timeout = min(4, max(.1, listing - time.monotonic()))
+                        parts = await asyncio.gather(*(asyncio.wait_for(self._chat_listing(engine, backend, project), timeout)
+                                                       for engine, backend in self._chat_backends(frame)),
+                                                     return_exceptions=True)
+                        for part in parts:
+                            if isinstance(part, BaseException):
+                                complete = False
+                                continue
+                            rows, full = part
+                            complete &= full
+                            catalog.extend(rows)
+                            where.update({(row["chat"], row.get("engine", "claude")): (pid, name) for row in rows})
 
                     async def history(row, before):
                         pid = where[(row["chat"], row.get("engine", "claude"))][0]
@@ -241,16 +248,7 @@ class ChatRequests:
         async def read(name, backend):
             async def load():
                 async with asyncio.timeout(30):
-                    if name == "claude":
-                        rows = await asyncio.to_thread(sessions.chats, project, {})
-                    elif name == "studio":
-                        with studio_cli.scope(backend, self.studio_api):
-                            rows = await asyncio.to_thread(sessions.chats, project, {})
-                    elif name == "codex":
-                        rows = await backend.chats(project, **({"refresh": True} if frame.get("refresh") else {}))
-                    else:
-                        return await backend.chat_listing(project)
-                    return rows, len(rows) < limits.CHATS_MAX
+                    return await self._chat_listing(name, backend, project, refresh=bool(frame.get("refresh")))
             try:
                 # Срок ответа не отменяет общее чтение и не сбрасывает RPC других проектов.
                 async with asyncio.timeout(8):
@@ -265,9 +263,7 @@ class ChatRequests:
             except Exception as e:
                 log.warning("%s: сессии: %s", name, type(e).__name__)
                 return [], False
-        parts = await asyncio.gather(*(read(name, backend) for name, backend in self.backends.items()
-                                      if backend is not None and (name != "studio" or frame.get("include_studio") is True)
-                                      and (name in ("claude", "studio") or backend.catalog is not None)))
+        parts = await asyncio.gather(*(read(name, backend) for name, backend in self._chat_backends(frame)))
         return {"items": [item for rows, _ in parts for item in rows], "complete": all(ok for _, ok in parts)}
 
     async def _op_history_image(self, frame, after):

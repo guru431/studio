@@ -87,6 +87,32 @@ async def test_runner_reports_its_own_engine_and_effort_option(tmp_path):
     await runner.close()
 
 
+async def test_listing_counts_only_distinct_sessions_of_the_project(tmp_path, monkeypatch):
+    runner = runner_for(tmp_path)
+    runner.catalog = {}
+    monkeypatch.setattr(acp.limits, "CHATS_MAX", 2)
+    foreign = {"sessionId": "probe-foreign", "cwd": str(tmp_path)}
+    own = {"sessionId": SESSION, "cwd": str(runner.project)}
+    older = {**own, "sessionId": "probe-older"}
+    pages = {None: ([foreign, foreign], "a"), "a": ([own, own], "b"), "b": ([older], None)}
+
+    async def request(self, method, params):
+        assert method == "session/list" and params["cwd"] == str(runner.project)
+        rows, cursor = pages[params.get("cursor")]
+        return {"sessions": rows, "nextCursor": cursor}
+
+    monkeypatch.setattr(FakeRpc, "request", request)
+    try:
+        rows, complete = await runner.chat_listing(runner.project)
+        assert complete and [runner.aliases.target(runner.project, r["chat"]) for r in rows] == [SESSION, "probe-older"]
+        assert len(runner.aliases.load()) == 2
+        pages["a"] = ([None, {"sessionId": []}, own], "a")
+        partial, complete = await runner.chat_listing(runner.project)
+        assert not complete and partial == rows[:1]
+    finally:
+        await runner.close()
+
+
 @pytest.mark.parametrize("value", ["invalid", {"session": []}])
 async def test_chat_listing_repairs_a_malformed_alias(tmp_path, value):
     runner = runner_for(tmp_path)

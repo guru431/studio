@@ -1,6 +1,7 @@
 """Контракт Codex app-server ↔ мост: реальных моделей, сети и профиля владельца здесь нет."""
 
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
@@ -886,6 +887,37 @@ async def test_subagent_requests_reach_the_owner_and_foreign_threads_stay_reject
     assert [(row["id"], row["title"], row["status"]) for row in agents] == [
         (CHILD, "Ревизор", "completed"), (GRANDCHILD, "Агент 01999999", "running")]
     assert runner.sent[-1]["e"]["status"] == "done"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Расширенные пути Windows")
+def test_extended_windows_cwd_must_refer_to_the_same_project(tmp_path):
+    project = tmp_path / "demo"
+    project.mkdir()
+    cwd = "\\\\?\\" + str(project)
+    assert codex.same_project(cwd, project)
+    assert not codex.same_project(cwd, tmp_path)
+    assert not codex.same_project("", Path.cwd())
+
+
+async def test_chat_listing_keeps_older_project_threads_on_later_pages(runner, monkeypatch):
+    other = {"id": CHAT, "cwd": str(runner.project.parent)}
+    own = {"id": THREAD, "cwd": str(runner.project), "preview": "Внешняя сессия"}
+    calls = []
+
+    async def request(self, method, params):
+        assert method == "thread/list"
+        calls.append(params.get("cursor"))
+        if "cursor" not in params:
+            return {"data": [other], "nextCursor": "older"}
+        return {"data": [own, own]}
+
+    monkeypatch.setattr(FakeRpc, "request", request)
+    try:
+        rows = await runner.chats(runner.project)
+        assert calls == [None, "older"]
+        assert [(r["chat"], r["tag"]) for r in rows] == [(THREAD, None)]
+    finally:
+        await runner.close(final=True)
 
 
 async def test_manual_refresh_reconciles_the_session_index_with_a_background_full_scan(runner, monkeypatch):

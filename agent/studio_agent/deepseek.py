@@ -161,12 +161,24 @@ class DeepSeekRunner(acp.AcpRunner):
                             "defaults": _plain(self.catalog["defaults"])}
         return ready
 
-    async def chat_listing(self, project):
+    async def _session_rows(self, project):
         token = _LIST.set(True)  # и первый запуск списка, и повторный после простоя — без наложения
         try:
-            items, complete = await super().chat_listing(project)
+            rows, complete = await super()._session_rows(project)
+        except acp.RpcError as error:
+            if error.method != "session/list" or error.auth:
+                raise
+            rows, complete = [], False
         finally:
             _LIST.reset(token)
+        if rows:
+            return rows, complete
+        # У DSH Desktop session/list может вернуть -32603 даже при читаемых сессиях v4.
+        stored, full = await asyncio.to_thread(deepseek_history.project_sessions, self._dsh_home(), project, limits.CHATS_MAX)
+        return stored, complete and full
+
+    async def chat_listing(self, project):
+        items, complete = await super().chat_listing(project)
         # `session/list` DSH даёт только id и cwd: название и время — из файлов сессий (только чтение)
         if items:
             saved = await asyncio.to_thread(self.aliases.load)

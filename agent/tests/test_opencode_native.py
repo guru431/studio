@@ -24,7 +24,7 @@ async def test_real_native_fork_children_and_acp_history_preserve_source(home, m
     project.mkdir()
     targets = []
     runner = opencode.OpenCodeRunner(lambda _: None, home=home, find_cli=lambda: path)
-    chat = '11111111-2222-4333-8444-555555555555'
+    runner.catalog = {}
     try:
         async with opencode_native.Client(path, project) as client:
             original = (await client.request('POST', '/session', {'location': {'directory': str(project)}}))['data']
@@ -37,7 +37,10 @@ async def test_real_native_fork_children_and_acp_history_preserve_source(home, m
             targets.append(sid)
             child = (await client.request('POST', '/session', {'parentID': sid}))['data']
             assert child['parentID'] == sid
-            runner.aliases.put(project, chat, sid)
+            rows, complete = await runner.chat_listing(project)
+            [external] = [row for row in rows if runner.aliases.target(project, row['chat']) == sid]
+            assert complete and external['tag'] is None
+            chat = external['chat']
             rpc = opencode_rpc.Client(path, project)
             await rpc.connect()
             try:

@@ -959,9 +959,9 @@ def test_code_project_lists_sessions_and_reopens_a_closed_one(browser, live):
     assert v["hash"] == f"#/code/{aid}/{pid('alpha')}" and v["fits"] is True
     assert v["first"] is True and v["views"] == ["Файлы", "Чат"]
     assert v["retired"] == 0 and v["heading"] == "Прошлые чаты"
-    assert v["rows"] == [[other, "Новый чат", True, ["Claude Code", "VS Code или терминал"]],
+    assert v["rows"] == [[other, "Новый чат", True, ["Claude Code", "вне Studio"]],
                          [busy, "Сборка", True, ["Claude Code", "студия", "идёт ход"]],
-                         [asking, "Тесты", True, ["Claude Code", "VS Code или терминал", "ждёт ответа"]],
+                         [asking, "Тесты", True, ["Claude Code", "вне Studio", "ждёт ответа"]],
                          [mine, "Починить вход", True, ["Claude Code", "студия", "закрыт"]]]
     assert v["tab"] == mine and v["reopened"] == "open"
     assert not known_refusals(problems(r), 409), problems(r)
@@ -1906,8 +1906,8 @@ def test_code_foreign_session_warns_about_two_writers(browser, live):
         sb.stop()
     assert not r.get("failed"), r
     v = r["values"]
-    assert v["noteB"] == ("Эту сессию начали в VS Code или терминале. Если она открыта и там, не пишите в двух местах"
-                          " сразу — ответы перемешаются.")
+    assert v["noteB"] == ("Чат начат вне Studio. Если он ещё открыт в другом приложении, пишите только в одном месте, "
+                          "чтобы ответы не перемешались.")
     assert v["here"] == "Рабочий ПК / alpha" and v["fits"] is True and v["noteA"] is False
     assert not known_refusals(problems(r), 409), problems(r)
 

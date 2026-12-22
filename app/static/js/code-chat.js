@@ -80,7 +80,7 @@ import { agentSkills } from './code-skills.js';
 import { fileDrop } from './chat-drop.js';
 
 const WAITING = tr("Компьютер пропал со связи — жду его");
-const SHARED = tr("Эту сессию начали в VS Code или терминале. Если она открыта и там, не пишите в двух местах сразу — ответы перемешаются.");
+const SHARED = tr("Чат начат вне Studio. Если он ещё открыт в другом приложении, пишите только в одном месте, чтобы ответы не перемешались.");
 const STOPPED = tr("Ход прерван");
 const INSTEAD = tr("Что сделать вместо этого (необязательно)");
 const OWN = tr("Свой ответ");
@@ -582,8 +582,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     else showStatus(words(err));
   } });
   const openCode = opencodeView(form, { enabled: engine === 'opencode' && agent?.opencode_features || engineHas(agent, engine, 'modes'),
-    antigravity: engine === 'antigravity', hasDirectories: engine === 'opencode' || engineHas(agent, engine, 'directories'),
-    shared: agent?.shared, changed: () => loadState() });
+    antigravity: engine === 'antigravity', pick, changed: () => loadState() });
   // Сводка наложения — настройки компьютера владельца: участнику совместного проекта её не показываем
   const deepseek = engine === 'deepseek' && !agent?.shared ? deepseekView(form, agent?.deepseek?.settings) : null;
   const subtaskControl = subagentView(host, { endpoint, supported: !!agent?.subagents && childSessions,

@@ -7,8 +7,40 @@ import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 
+from . import limits
+
 log = logging.getLogger(__name__)
 RPC_IDLE_SEC = 120
+
+
+async def project_sessions(page, *, rows_key, id_key, pattern, belongs):
+    """Каталоги ACP и Codex могут вернуть общую страницу. Лимит относится к разным чатам проекта."""
+    rows, cursors, cursor = {}, set(), None
+
+    def collect(batch):
+        for row in batch:
+            target = row.get(id_key) if isinstance(row, dict) else None
+            if not isinstance(target, str) or not pattern.fullmatch(target) or target in rows:
+                continue
+            if not belongs(row):
+                continue
+            if len(rows) == limits.CHATS_MAX:
+                return False
+            rows[target] = row
+        return True
+
+    for _ in range(100):
+        data = await page(cursor)
+        batch = data.get(rows_key)
+        if not isinstance(batch, list) or not await asyncio.to_thread(collect, batch):
+            break
+        cursor = data.get("nextCursor")
+        if not cursor:
+            return list(rows.values()), True
+        if len(rows) == limits.CHATS_MAX or not isinstance(cursor, str) or cursor in cursors:
+            break
+        cursors.add(cursor)
+    return list(rows.values()), False
 
 
 class SharedRpc:

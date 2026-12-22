@@ -1,7 +1,7 @@
 import { tr } from './i18n.js';
-/* Сессии проекта Claude Code (спека 2026-10-29-studio-code-workspace-design, 6.5): «Новый чат» первой строкой, затем
+/* Сессии помощников проекта (спека 2026-10-29-studio-code-workspace-design, 6.5): «Новый чат» первой строкой, затем
  * сессии в порядке сервера (открытые, затем закрытые, новые первыми) — название (без него «Новый чат»), время, откуда
- * («студия» / «VS Code или терминал»), «закрыт», «идёт ход», «ждёт ответа».
+ * («студия» / «вне Studio»), «закрыт», «идёт ход», «ждёт ответа».
  *
  * sessionList(host, { aid, pid, items, reload, exclude, picked, created, failed }) → { unmount() }:
  * - items — сохранённый список или обещание ответа, refresh — его фоновая сверка; поиск сохраняется при обновлении;
@@ -47,7 +47,7 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
 
   function row(chat) {
     const closed = chat.state === 'closed';
-    const marks = [el('span', { class: 'tag code-origin' }, chat.origin === 'studio' ? tr("студия") : tr("VS Code или терминал"))];
+    const marks = [el('span', { class: 'tag code-origin' }, chat.origin === 'studio' ? tr("студия") : tr("вне Studio"))];
     marks.unshift(el('span', { class: 'tag code-engine' },
       ENGINE_NAMES[chat.engine || 'claude']));
     if (closed) marks.push(el('span', { class: 'tag code-closed' }, tr("закрыт")));
@@ -87,7 +87,8 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
 
   const list = el('ul', { id: 'code-chats', class: 'code-chats' });
   const { heading, row: searchRow, input: search, byContent } = historySearch({ inputId: 'code-chat-search',
-    scopeId: 'code-search-content', contentSearch, contentPlaceholder: tr("Слова из переписки на компьютере") });
+    scopeId: 'code-search-content', contentSearch, titlePlaceholder: tr("Название чата или агент"),
+    contentPlaceholder: tr("Слова из переписки на компьютере") });
   const note = el('p', { class: 'chat-history-note small muted', role: 'status', id: 'code-search-status' });
   const normalize = (value) => String(value).toLocaleLowerCase('ru-RU').replace(/ё/g, 'е');
   const startersRow = starts ? el('div', { class: 'code-chat-starters', role: 'group', 'aria-label': tr("Новый чат") }) : null;
@@ -115,8 +116,12 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
   function paint() {
     const terms = normalize(search.value).trim().split(/\s+/).filter(Boolean);
     const content = byContent() && search.value.trim();
-    const matches = content ? remote || [] : (found || []).filter((c) => !exclude.has(c.chat)
-      && terms.every((term) => normalize(c.title || UNTITLED).includes(term)));
+    const matches = content ? remote || [] : (found || []).filter((c) => {
+      if (exclude.has(c.chat)) return false;
+      if (!terms.length) return true;
+      const label = normalize(`${ENGINE_NAMES[c.engine || 'claude']} ${c.title || UNTITLED}`);
+      return terms.every((term) => label.includes(term));
+    });
     const empty = loadError ? tr("Не удалось загрузить чаты") : found === null ? tr("Загружаю…")
       : terms.length ? tr("Ничего не найдено") : tr("Прошлых чатов пока нет");
     const byId = content ? new Map((found || []).map(item => [item.chat, item])) : null;
@@ -156,16 +161,18 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
   }
   search.addEventListener('input', query);
   paint();
+  function updateSessions(next) {
+    if (!alive) return;
+    // Совпавшая сверка оставляет строку под курсором и фокус клавиатуры на месте.
+    const same = Array.isArray(found) && JSON.stringify(found) === JSON.stringify(next);
+    found = next;
+    loadError = false;
+    if (!same) paint();
+  }
   const pending = refresh || (!Array.isArray(items) ? items : null);
   list.setAttribute('aria-busy', String(!!pending));
   if (pending) {
-    pending.then((next) => {
-      if (!alive) return;
-      // сверка совпала с сохранённым списком — строки под курсором и фокус клавиатуры остаются прежними
-      const same = Array.isArray(found) && JSON.stringify(found) === JSON.stringify(next);
-      found = next;
-      if (!same) paint();
-    }, (err) => {
+    pending.then(updateSessions, (err) => {
       if (!alive) return;
       if (found === null) { loadError = true; paint(); }
       failed(err);
@@ -175,6 +182,7 @@ export function sessionList(host, { aid, pid, items, refresh = null, reload = nu
   host.append(heading, searchRow, note, list);
   const copies = worktrees ? worktreeView(host, { aid, pid, opened: worktreeOpened }) : null;
   return {
+    updateSessions,
     antigravityChanged(available) {
       if (!alive || !starts || antigravity === available) return;
       antigravity = available;

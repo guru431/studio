@@ -5,7 +5,7 @@ import pytest
 from fake_bridge import FakeMachine
 from test_ui_browser import (
     CODE_PIN, NO_OVERFLOW, READY, browser, live, code_online, code_open, code_project,
-    code_requests, problems, known_refusals, set_value, signin,
+    code_requests, problems, known_refusals, signin,
 )
 from test_ui_opencode import CATALOG
 
@@ -13,7 +13,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 
 @pytest.mark.parametrize('width', [320, 1280])
-def test_opencode_mode_directories_commands_progress_and_fork(browser, live, width):
+def test_opencode_mode_commands_progress_and_fork(browser, live, width):
     class Machine(FakeMachine):
         def _op_state(self, req, events):
             data = super()._op_state(req, events)
@@ -40,12 +40,10 @@ def test_opencode_mode_directories_commands_progress_and_fork(browser, live, wid
     try:
         result = browser.drive(live.url + '/', [*signin(login), ('wait', READY), *code_open(aid), *code_project(aid, 'alpha'),
             ('click', '#code-new-opencode'), ('wait', "document.querySelector('#code-chat')?.dataset.loaded === '1'"),
-            ('click', '#code-opencode-options summary'),
             ('wait', "document.querySelector('#code-agent-mode')?.value === 'build'"),
-            set_value('#code-agent-mode', 'plan'),
-            ('wait', "!document.querySelector('#code-agent-mode').disabled"),
-            set_value('#code-additional-directories', 'C:\\Shared'),
-            ('wait', "!document.querySelector('#code-agent-mode').disabled"),
+            ('click', '#code-composer .composer-opts #code-agent-mode-pick'),
+            ('click', '#code-agent-mode-menu [role=menuitemradio]:last-child'),
+            ('wait', "document.querySelector('#code-agent-mode-pick:not(:disabled)')?.textContent === 'Plan'"),
             # команда OpenCode — строка меню «/»: «/comp», Enter — в поле «/compact », дальше уточнение
             ('type', '#code-text', '/comp'), ('press', 'Enter'), ('wait', "document.querySelector('#code-text').value === '/compact '"),
             ('type', '#code-text', 'Проверь проект'),
@@ -77,5 +75,5 @@ def test_opencode_mode_directories_commands_progress_and_fork(browser, live, wid
     assert values['source'] != values['branch']
     assert code_requests(machine, 'turn')[0]['text'] == '/compact Проверь проект'
     turn = code_requests(machine, 'turn')[-1]
-    assert turn['agent_mode'] == 'plan' and turn['additional_directories'] == ['C:\\Shared']
+    assert turn['agent_mode'] == 'plan' and 'additional_directories' not in turn
     assert not known_refusals(problems(result), 409), problems(result)
