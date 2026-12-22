@@ -103,7 +103,8 @@
 | `https://marketplace.visualstudio.com` | Версии расширений VS Code |
 | `https://formulae.brew.sh` | Версии Homebrew на macOS |
 | `https://downloads.claude.ai` | Версия Claude Code на macOS |
-| `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app` | Версия Antigravity CLI по платформе |
+| `https://antigravity-cli-auto-updater-974169037036.us-central1.run.app` | Манифест Antigravity CLI по платформе |
+| `https://storage.googleapis.com` | Пакет из каталога `antigravity-public/antigravity-cli` для установки и обновления CLI в каталоге моста |
 | `https://github.com` | Анонимная проверка публичной копии по `owner/repo` из `origin` или `github`, без учётных данных. Также архив Python для Studio CLI |
 | `https://release-assets.githubusercontent.com` | Архив Python для Studio CLI |
 | `https://files.pythonhosted.org` | Нативное колесо SDK для Studio CLI |

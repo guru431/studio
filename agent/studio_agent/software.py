@@ -12,6 +12,8 @@ import plistlib
 import re
 import shutil
 import subprocess
+import tarfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -97,11 +99,12 @@ def _python_version(value):
     return normalized if INSTALLED_VERSION.fullmatch(normalized) else None
 
 
-def _payload(request, limit):
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *args, **kwargs):
-            return None
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
 
+
+def _payload(request, limit):
     with urllib.request.build_opener(NoRedirect).open(request, timeout=4) as response:
         raw = response.read(limit + 1)
     if len(raw) > limit:
@@ -113,13 +116,71 @@ def _json(request):
     return json.loads(_payload(request, 4 * 1024 * 1024))
 
 
+def _antigravity_release():
+    arch = {'amd64': 'amd64', 'x86_64': 'amd64', 'arm64': 'arm64', 'aarch64': 'arm64'}.get(platform.machine().lower())
+    if not arch:
+        return None, None, {}
+    system = 'darwin' if host.MACOS else 'linux' if host.LINUX else 'windows'
+    data = _json(f"https://{limits.HOSTS['antigravity_releases']}/manifests/{system}_{arch}.json")
+    if not isinstance(data, dict):
+        raise ValueError('manifest')
+    return system, arch, data
+
+
+def _provision_antigravity(stop):
+    """Ставим неизменённый CLI Google в каталог моста по локальному запросу владельца."""
+    system, arch, data = _antigravity_release()
+    release, address, checksum = (data.get(key) for key in ('version', 'url', 'sha512'))
+    if not all(isinstance(field, str) for field in (release, address, checksum)) or not (
+            VERSION.fullmatch(release) and re.fullmatch(r'[0-9a-f]{128}', checksum)):
+        raise ValueError('manifest')
+    platform_dir = f"{system}-{'x64' if arch == 'amd64' else 'arm'}"
+    prefix = f"https://{limits.HOSTS['antigravity_download']}/antigravity-public/antigravity-cli/"
+    file_arch = 'x64' if arch == 'amd64' else 'arm64'
+    file_system = 'mac' if system == 'darwin' else system
+    extension = '.exe' if system == 'windows' else '.tar.gz'
+    suffix = f'/{platform_dir}/cli_{file_system}_{file_arch}{extension}'
+    if not re.fullmatch(re.escape(prefix + release) + r'-[0-9]+' + re.escape(suffix), address):
+        raise ValueError('download URL')
+
+    cli = antigravity.managed_cli()
+    host.private_dir(cli.parent, parents=True, exist_ok=True)
+    maximum = 512 * 1024 * 1024  # agy 1.6.2 для Windows x64 занимает 318 МиБ.
+    deadline = time.monotonic() + UPDATE_SEC
+    with host.temporary_dir(cli.parent, 'install-') as temporary:
+        stage = Path(temporary)
+        candidate = stage / cli.name
+        payload = candidate if system == 'windows' else stage / 'download.tar.gz'
+        digest = hashlib.sha512()
+        with urllib.request.build_opener(NoRedirect).open(address, timeout=15) as source, payload.open('xb') as out:
+            while part := source.read(1024 * 1024):
+                if stop.is_set():
+                    raise InterruptedError()
+                if out.tell() + len(part) > maximum or time.monotonic() >= deadline:
+                    raise ValueError('download limit')
+                out.write(part)
+                digest.update(part)
+        if digest.hexdigest() != checksum:
+            raise ValueError('checksum')
+        if system != 'windows':
+            with tarfile.open(payload, 'r:gz') as package:
+                member = package.getmember('antigravity')
+                if not member.isfile() or not 0 < member.size <= maximum:
+                    raise ValueError('archive')
+                with package.extractfile(member) as source, candidate.open('xb') as out:
+                    shutil.copyfileobj(source, out)
+            candidate.chmod(0o755)
+        if _capture_version([str(candidate), '--version']) != release:
+            raise ValueError('version')
+        if stop.is_set():
+            raise InterruptedError()
+        candidate.replace(cli)
+
+
 def latest(tool, source, package=None):
     if tool == 'antigravity' and source == 'native':
-        arch = {'amd64': 'amd64', 'x86_64': 'amd64', 'arm64': 'arm64', 'aarch64': 'arm64'}.get(platform.machine().lower())
-        if not arch:
-            return None
-        system = 'darwin' if host.MACOS else 'linux' if host.LINUX else 'windows'
-        value = _json(f"https://{limits.HOSTS['antigravity_releases']}/manifests/{system}_{arch}.json").get('version')
+        _, _, data = _antigravity_release()
+        value = data.get('version')
         return value if isinstance(value, str) and VERSION.fullmatch(value) else None
     if source == 'python':
         if tool != 'deepseek' or package not in PYTHON_PACKAGES:
@@ -696,6 +757,8 @@ class Software:
             data = {k: v for k, v in item.items() if not k.startswith('_')}
             if local and item.get('_path'):
                 data['path'] = str(item['_path'])
+                if item['id'] == 'antigravity' and item['_path'] == antigravity.managed_cli():
+                    data['managed'] = True
             return data
         return {'items': [{**public(item), **({'installations': [dict(public(variant), installation=key)
                     for key, variant in item['_installations'].items()]} if item.get('_installations') else {})}
@@ -716,10 +779,17 @@ class Software:
                 self.checked = self.now()
         return self.snapshot()
 
-    def start(self, tool, installation=None):
+    def _require_idle(self):
         if (self.busy or self.task is not None and not self.task.done() or self.agent.local_exit_pending
                 or self.lock.locked() or self.agent.updater is not None and self.agent.updater.busy):
             raise Refused('busy')
+
+    def start_antigravity_install(self):
+        self._require_idle()
+        self._queue('antigravity', None, [('antigravity', None, 'native', None, None)], provision=True)
+
+    def start(self, tool, installation=None):
+        self._require_idle()
         if installation is not None and (tool == 'all' or not isinstance(installation, str)
                                          or not INSTALLATION.fullmatch(installation)):
             raise Refused('invalid')
@@ -740,12 +810,15 @@ class Software:
                                        candidate.get('_package', TOOLS.get(name)), key))
         if not candidates:
             raise Refused('unsupported', 'Сначала проверьте доступные обновления программ')
+        self._queue(tool, installation, candidates)
+        return self.snapshot()
+
+    def _queue(self, tool, installation, candidates, *, provision=False):
         self.tool, self.state = tool, 'waiting'
         self.installation = installation
         self.results = {} if tool == 'all' else None
         self.details = []
-        self.task = asyncio.create_task(self._run(candidates))
-        return self.snapshot()
+        self.task = asyncio.create_task(self._run(candidates, provision=provision))
 
     def cancel(self):
         if self.state == 'waiting':
@@ -753,7 +826,7 @@ class Software:
             self.state = 'cancelled'
         return self.snapshot()
 
-    async def _run(self, candidates):
+    async def _run(self, candidates, *, provision=False):
         try:
             while (self.agent._software_requests or getattr(self.agent, "mirror_active", False) or
                     any(backend is not None and backend.live() for backend in self.agent.backends.values())):
@@ -764,7 +837,7 @@ class Software:
                 name, _, source, _, installation = candidate
                 detail = {'tool': name, 'source': source, 'installation': installation}
                 try:
-                    detail['state'] = await self._update(*candidate)
+                    detail['state'] = await self._install_antigravity() if provision else await self._update(*candidate)
                     status = 'done'
                 except UpdateError as error:
                     detail.update(state='error', reason=error.reason, code=error.code)
@@ -785,10 +858,23 @@ class Software:
             self.state = 'cancelled'
             raise
 
-    async def _update(self, tool, target, source, package, installation=None):
-        backend = self.agent.backends.get(tool)
-        if backend is not None:
+    async def _install_antigravity(self):
+        stop = threading.Event()
+        task = asyncio.create_task(asyncio.to_thread(_provision_antigravity, stop))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            stop.set()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+        except (OSError, ValueError, KeyError, tarfile.TarError) as error:
+            raise UpdateError('verification') from error
+        if backend := self.agent.backends.get('antigravity'):
             await backend.close()
+        self.items['antigravity'] = await self._read('antigravity', True)
+        return 'updated'
+
+    async def _update(self, tool, target, source, package, installation=None):
         item = await asyncio.to_thread(inspect, tool)
         if installation:
             item = item.get('_installations', {}).get(installation, _missing(tool))
@@ -799,6 +885,11 @@ class Software:
             raise UpdateError(reason)
         # Автообновление вне моста может опередить очередь.
         previous = item['version']
+        if tool == 'antigravity' and item['_path'] == antigravity.managed_cli() and newer(target, previous):
+            return await self._install_antigravity()
+        backend = self.agent.backends.get(tool)
+        if backend is not None:
+            await backend.close()
         started = False
         if source in ('winget', 'store') or newer(target, previous):
             started = await install(item, target)

@@ -10,7 +10,6 @@ import pytest
 
 import knowledge
 import lifecycle
-import main
 import state
 from conftest import APP
 
@@ -52,6 +51,8 @@ def test_task_owners_have_a_lifetime():
 
 
 def test_shutdown_awaits_index_worker(env, schema_db, monkeypatch):
+    import main
+
     env.db_path.write_bytes(schema_db)
     monkeypatch.setattr(state, "WATCHER", False)
     monkeypatch.setattr(state, "make_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(lambda _: None)))

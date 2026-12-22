@@ -254,14 +254,16 @@ class Controller:
         return asyncio.run_coroutine_threadsafe(selfcheck.run(self.agent, self.h, self.state),
                                                 self._loop).result(SELF_CHECK_WAIT)
 
-    def programs(self, *, refresh=False, update=None):
+    def programs(self, *, refresh=False, update=None, install_antigravity=False):
         """Окно вызывает в рабочем потоке, очередь остаётся общей со Студией."""
         if self.agent is None or self._loop is None or not self._loop.is_running():
             return None
         manager = self.agent.software
 
         async def run():
-            if update:
+            if install_antigravity:
+                manager.start_antigravity_install()
+            elif update:
                 manager.start(*update)
             else:
                 await manager.read(refresh)

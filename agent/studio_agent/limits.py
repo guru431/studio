@@ -59,6 +59,7 @@ HOSTS = {
     "homebrew": "formulae.brew.sh",                # версии Homebrew (macOS)
     "claude_releases": "downloads.claude.ai",      # версия Claude Code (macOS)
     "antigravity_releases": "antigravity-cli-auto-updater-974169037036.us-central1.run.app",
+    "antigravity_download": "storage.googleapis.com",
     "anthropic": "api.anthropic.com",              # лимиты подписки Claude, OAuth-токен Claude Code
     "opencode": "opencode.ai",                     # лимиты OpenCode Go, ключ OpenCode
     "deepseek": "api.deepseek.com",                # баланс DeepSeek, ключ DeepSeek

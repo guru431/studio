@@ -11,7 +11,6 @@ from cryptography.fernet import Fernet
 import auth
 import chat_shares
 import db
-import main
 import media
 import operations
 import security
@@ -153,7 +152,7 @@ def test_concurrent_attempts_are_reserved_before_hashing(studio, monkeypatch):
     monkeypatch.setattr(security, 'verify_password', fail)
 
     async def batch():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url='https://testserver') as client:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=studio.c.app), base_url='https://testserver') as client:
             return await asyncio.gather(*[client.post('/share/unlock', json={'token': token, 'pin': '9999'})
                                           for _ in range(12)])
 

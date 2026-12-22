@@ -16,12 +16,19 @@ PROMPT_ERROR = re.compile(r"(?:^|\n)⚠\ufe0f?[^\S\r\n]+(?:agent executor error:
                           r"agent execution (?:error:|terminated due to error\.?))", re.IGNORECASE)
 
 
+def managed_cli():
+    home = os.environ.get("STUDIO_AGENT_HOME") or host.data_home()
+    name = "agy" if host.LINUX or host.MACOS else "agy.exe"
+    return Path(home) / "tools" / "antigravity" / name
+
+
 def find_clis():
     windows = not (host.LINUX or host.MACOS)
     name = "agy.exe" if windows else "agy"
     home = Path.home()
     local = os.environ.get("LOCALAPPDATA") if windows else None
-    candidates = [*cli_paths.on_path(name), home / ".gemini" / "bin" / name, home / ".local" / "bin" / name]
+    candidates = [managed_cli(), *cli_paths.on_path(name), home / ".gemini" / "bin" / name,
+                  home / ".local" / "bin" / name]
     if local:
         candidates.append(Path(local) / "agy" / "bin" / name)
     return cli_paths.files(candidates)

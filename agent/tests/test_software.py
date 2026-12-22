@@ -1,7 +1,10 @@
 """Источники версий, очередь обновлений, проверка результата и граница команд установщиков."""
 import asyncio
+import hashlib
+import io
 import json
 import subprocess
+import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -67,6 +70,58 @@ def test_antigravity_inventory_uses_cli_and_keeps_ide_as_an_installation(monkeyp
     assert software.command(native, '1.5.30')[0] == [str(cli), 'update']
     with pytest.raises(ValueError, match='manager'):
         software.command(desktop, '2.40.0')
+
+
+@pytest.mark.parametrize('failure', [None, 'checksum', 'download URL'])
+def test_installing_managed_antigravity_keeps_existing_cli_until_verified(monkeypatch, tmp_path, failure):
+    monkeypatch.setenv('STUDIO_AGENT_HOME', str(tmp_path))
+    cli = software.antigravity.managed_cli()
+    cli.parent.mkdir(parents=True)
+    cli.write_bytes(b'previous')
+    other = tmp_path / cli.name
+    other.write_bytes(b'personal')
+    monkeypatch.setattr(software.cli_paths, 'on_path', lambda _: [other])
+    binary = b'official executable'
+    address = ('https://storage.googleapis.com/antigravity-public/antigravity-cli/'
+               '1.6.2-123/windows-x64/cli_windows_x64.exe')
+    manifest = {'version': '1.6.2', 'url': address, 'sha512': hashlib.sha512(binary).hexdigest()}
+    if failure == 'download URL':
+        manifest['url'] = address.replace('storage.googleapis.com', 'example.com')
+    if failure == 'checksum':
+        manifest['sha512'] = '0' * 128
+    monkeypatch.setattr(software, '_antigravity_release', lambda: ('windows', 'amd64', manifest))
+    opened = []
+    fake = SimpleNamespace(open=lambda url, timeout: opened.append(url) or io.BytesIO(binary))
+    monkeypatch.setattr(software.urllib.request, 'build_opener', lambda handler: fake)
+    monkeypatch.setattr(software, '_capture_version', lambda args: '1.6.2' if Path(args[0]).read_bytes() == binary else None)
+
+    if failure:
+        with pytest.raises(ValueError, match=failure):
+            software._provision_antigravity(threading.Event())
+    else:
+        software._provision_antigravity(threading.Event())
+
+    assert cli.read_bytes() == (b'previous' if failure else binary)
+    assert opened == ([] if failure == 'download URL' else [address])
+    assert software.antigravity.find_clis()[:2] == [cli, other]
+    assert other.read_bytes() == b'personal'
+    assert list(cli.parent.iterdir()) == [cli]
+
+
+@pytest.mark.asyncio
+async def test_local_antigravity_install_queue_reports_managed_copy_only_in_local_inventory(monkeypatch, tmp_path):
+    monkeypatch.setenv('STUDIO_AGENT_HOME', str(tmp_path))
+    m = manager()
+    path = software.antigravity.managed_cli()
+    installed = {**item('antigravity'), '_path': path, 'source': 'native', 'used': True}
+    monkeypatch.setattr(software, '_provision_antigravity', lambda stop: None)
+    monkeypatch.setattr(m, '_read', AsyncMock(return_value=installed))
+    m.start_antigravity_install()
+    await m.task
+    assert m.snapshot()['update']['state'] == 'done'
+    assert 'managed' not in m.snapshot()['items'][0]
+    assert m.snapshot(local=True)['items'][0]['managed'] is True
+    m.agent.backends['antigravity'].close.assert_awaited_once()
 
 
 def test_pi_inventory_routes_managed_and_npm_installations_to_their_own_updater(monkeypatch, tmp_path):

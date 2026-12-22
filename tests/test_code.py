@@ -32,9 +32,6 @@ A = "0f8e2a52-5d0e-4b8e-9a51-2f3c4d5e6f70"
 B = "11111111-2222-4333-8444-555555555555"
 ALPHA, BETA = pid("alpha"), pid("beta")
 
-# У рабочего места компьютер не в адресе — чужой проверяет test_workspace.py.
-AGENT_ROUTES = [(method, path) for method, path in guarded_routes() if path.startswith("/api/code/agents/")]
-
 #: тело каждого маршрута раздела — верное по виду; тест сверяет таблицу с маршрутами приложения.
 BODIES = {
     ("POST", "/api/code/agents/1/studio-cli/install"): None,
@@ -211,9 +208,12 @@ def events():
         "SELECT kind, agent_id, agent_name, device, ip FROM agent_events WHERE kind <> 'online' ORDER BY id")]
 
 
-@pytest.mark.parametrize("method", sorted({method for method, _ in (*AGENT_ROUTES, *BODIES)}))
+@pytest.mark.parametrize("method", sorted({method for method, _ in BODIES}))
 def test_someone_elses_agent_is_404_before_the_bridge(studio, method):
-    paths = [path for verb, path in AGENT_ROUTES if verb == method]
+    # У рабочего места компьютер не в адресе — чужой проверяет test_workspace.py.
+    routes = {(verb, path) for verb, path in guarded_routes() if path.startswith("/api/code/agents/")}
+    assert {verb for verb, _ in routes} == {verb for verb, _ in BODIES}
+    paths = sorted(path for verb, path in routes if verb == method)
     expected = {path for verb, path in BODIES if verb == method}
     missing, stale = set(paths) - expected, expected - set(paths)
     assert not missing and not stale, f"{method}: нет тел для {sorted(missing)}, лишние строки {sorted(stale)}"

@@ -372,12 +372,18 @@ class ConnectionTab:
                     'access_denied': 'Установщику отказано в доступе',
                     'verification': 'Установленную версию не удалось подтвердить'}
         available, locations, guides = {}, {}, {}
+        antigravity_install = set()
         busy = False
 
         def selection(*_):
             selected = next(iter(tree.selection()), None)
             update.configure(text=tr('Как установить' if selected in guides else 'Обновить'))
             update.state(['!disabled'] if not busy and (selected in available or selected in guides) else ['disabled'])
+            if selected in antigravity_install:
+                agy_install.pack(side='left', padx=(0, self.px(6)), before=close)
+                agy_install.state(['disabled'] if busy else ['!disabled'])
+            else:
+                agy_install.pack_forget()
             location.configure(text=locations.get(selected, ''))
 
         def action():
@@ -414,10 +420,15 @@ class ConnectionTab:
             available.clear()
             locations.clear()
             guides.clear()
+            antigravity_install.clear()
             for item in data['items']:
                 variants = item.get('installations') or [item]
+                can_install_agy = item['id'] == 'antigravity' and not any(
+                    row.get('managed') and row.get('version') for row in variants)
                 for variant in variants:
                     key = variant.get('installation') or item['id']
+                    if can_install_agy:
+                        antigravity_install.add(key)
                     locations[key] = variant.get('path', '')
                     reason = variant.get('reason')
                     detail = failures.get(reason, 'Обновите программу на компьютере' if reason == 'manual' else '')
@@ -439,20 +450,24 @@ class ConnectionTab:
             if busy:
                 programs.after(2000, load)
 
-        def load(force=False, selected=None):
+        def load(force=False, selected=None, install_antigravity=False):
             nonlocal busy
             if not programs.winfo_exists():
                 return
             busy = True
             refresh.state(['disabled'])
             selection()
-            self.work(lambda: self.ctrl.programs(refresh=force, update=selected), show, hold=False)
+            self.work(lambda: self.ctrl.programs(refresh=force, update=selected,
+                                                install_antigravity=install_antigravity), show, hold=False)
 
         refresh = ttk.Button(buttons, text=tr('Проверить версии'), command=lambda: load(True))
         refresh.pack(side='left')
         update = ttk.Button(buttons, text=tr('Обновить'), command=action)
         update.pack(side='left', padx=self.px(6))
-        ttk.Button(buttons, text=tr('Закрыть'), command=programs.destroy).pack(side='left')
+        agy_install = ttk.Button(buttons, text=tr('Установить Antigravity CLI'),
+                                 command=lambda: load(install_antigravity=True))
+        close = ttk.Button(buttons, text=tr('Закрыть'), command=programs.destroy)
+        close.pack(side='left')
         tree.bind('<<TreeviewSelect>>', selection)
         load()
 

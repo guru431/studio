@@ -98,7 +98,8 @@ def test_programs_window_offers_install_guides_and_updates_a_separate_installati
     data = {'items': [{'id': 'codex', 'installations': [
         {'installation': 'a' * 24, 'source': 'store', 'version': '26.1123.13983.0', 'used': True, 'installed': True},
         {'installation': key, 'source': 'npm', 'version': '0.163.0', 'installed': True, 'can_update': True}]},
-        {'id': 'claude', 'source': 'native', 'version': None, 'installed': False, 'reason': 'not_installed'}],
+        {'id': 'claude', 'source': 'native', 'version': None, 'installed': False, 'reason': 'not_installed'},
+        {'id': 'antigravity', 'source': 'desktop', 'version': '2.41.1', 'installed': True}],
         'update': {'state': 'idle'}}
 
     def programs(**kwargs):
@@ -129,6 +130,18 @@ def test_programs_window_offers_install_guides_and_updates_a_separate_installati
     update = next(child for child in bar.winfo_children() if child.cget('text') == 'Обновить')
     update.invoke()
     assert requests[-1]['update'] == ('codex', key)
+    install = next(child for child in bar.winfo_children() if child.cget('text') == 'Установить Antigravity CLI')
+    assert not install.winfo_manager()
+    tree.selection_set('antigravity')
+    tk_root.update()
+    assert install.winfo_manager() == 'pack'
+    data['items'][-1] = {'id': 'antigravity', 'source': 'native', 'version': '1.6.2', 'installed': True,
+                         'managed': True, 'used': True}
+    install.invoke()
+    tk_root.update()
+    assert requests[-1]['install_antigravity'] is True
+    assert tree.item('antigravity', 'values')[-1] == 'Используется мостом'
+    assert not install.winfo_manager()
 
 
 @pytest.mark.integration

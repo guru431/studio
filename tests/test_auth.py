@@ -359,6 +359,9 @@ def test_pages_answer_head_and_robots_are_turned_away(studio):
     assert r.headers["content-type"].startswith("text/plain")
 
 
+GUARDED_METHODS = ("DELETE", "GET", "PATCH", "POST", "PUT")
+
+
 def guarded_routes() -> list[tuple[str, str]]:
     """(метод, путь) всех маршрутов, кроме анонимных: заслон — по пути, и роутер без префикса /api стал
     бы открытым, а ни один тест не заметил бы. Обход — двумя тестами (сессия, CSRF): ~320 запросов
@@ -410,16 +413,20 @@ def assert_routes_refused(studio, method, paths, status, code):
 
 
 @pytest.mark.integration  # Все маршруты по HTTP; быстрые test_health_* и test_api_write_* проверяют заслон.
-@pytest.mark.parametrize("method", sorted({method for method, _ in guarded_routes()}))
+@pytest.mark.parametrize("method", GUARDED_METHODS)
 def test_every_route_but_the_anonymous_ones_needs_a_session(studio, method):
-    paths = [path for route_method, path in guarded_routes() if route_method == method]
+    routes = guarded_routes()
+    assert {verb for verb, _ in routes} == set(GUARDED_METHODS)
+    paths = [path for verb, path in routes if verb == method]
     assert_routes_refused(studio, method, paths, 401, "login")
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("method", sorted({method for method, _ in guarded_routes()} - {"GET"}))
+@pytest.mark.parametrize("method", [method for method in GUARDED_METHODS if method != "GET"])
 def test_every_changing_route_needs_the_csrf_header(studio, method):
-    paths = [path for route_method, path in guarded_routes() if route_method == method]
+    routes = guarded_routes()
+    assert {verb for verb, _ in routes} == set(GUARDED_METHODS)
+    paths = [path for verb, path in routes if verb == method]
     make_user(studio, "owner", is_admin=True); login(studio, "owner", "password-123")
     assert_routes_refused(studio, method, paths, 403, "csrf")
 

@@ -103,6 +103,7 @@ EN = {
     "Отдельный CLI": "Standalone CLI",
     "Как установить": "How to install",
     "Установить помощника": "Install an assistant",
+    "Установить Antigravity CLI": "Install Antigravity CLI",
     "Используется мостом": "Used by the bridge",
     "Обновите программу на компьютере": "Update this program on the computer",
     "Проверить версии": "Check versions",
