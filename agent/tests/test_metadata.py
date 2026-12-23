@@ -120,6 +120,8 @@ async def test_only_manual_refresh_asks_codex_to_reconcile_its_session_index(hom
     monkeypatch.setattr(sessions, 'chats', lambda *args: [])
     await opened(agent)
     assert (await agent.handle(req('chats', project=pid)))[0]['data']['complete']
+    assert (await agent.handle(req('chats', project=pid, refresh=True, passive=True)))[0]['data']['complete']
+    assert sorted(calls) == [('codex', False), ('opencode', False)]
     assert (await agent.handle(req('chats', project=pid, refresh=True)))[0]['data']['complete']
     assert sorted(calls) == [('codex', False), ('codex', True), ('opencode', False), ('opencode', False)]
 
@@ -168,6 +170,34 @@ async def test_codex_catalog_uses_state_index_without_repair_scan(home):
     try:
         assert await runner.chats(home) == []
     finally:
+        await runner.close(final=True)
+
+
+async def test_codex_catalog_fills_its_window_while_history_rpc_is_busy(home, monkeypatch):
+    reading, finish = asyncio.Event(), asyncio.Event()
+    monkeypatch.setattr(metadata.limits, "CHATS_MAX", 1)
+
+    class Rpc:
+        def __init__(self, *args): pass
+        async def connect(self): pass
+        async def disconnect(self): pass
+        async def request(self, method, params):
+            if method == "thread/read":
+                reading.set()
+                await finish.wait()
+                return {}
+            return {"data": [{"id": CHAT, "cwd": str(home)}], "nextCursor": "older"}
+
+    runner = CodexRunner(lambda frame: None, home=home, find_cli=lambda: home / 'codex.exe', factory=Rpc)
+    runner.catalog = {}
+    history = asyncio.create_task(runner._metadata(home, "thread/read", {}))
+    try:
+        await reading.wait()
+        rows, complete = await asyncio.wait_for(runner.chat_listing(home), timeout=0.5)
+        assert complete and [row["chat"] for row in rows] == [CHAT]
+    finally:
+        finish.set()
+        await history
         await runner.close(final=True)
 
 

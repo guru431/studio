@@ -33,14 +33,11 @@ def test_runner_uses_only_verified_component_and_ignores_path(home, component, m
     path.parent.mkdir()
     path.write_bytes(binary[::-1])
     assert runner.find_acp() is None
-    # Как в restore, заменяем файл целиком. Две записи той же длины поверх одного
-    # файла на Windows могут иметь одинаковые времена и неотличимы для кэша.
-    replacement = path.with_name("pending.exe")
-    replacement.write_bytes(binary)
-    replacement.replace(path)
+    path.write_bytes(binary)
     assert runner.find_acp() == path
-    replacement.write_bytes(binary[::-1])
-    replacement.replace(path)
+    first = path.stat()
+    path.write_bytes(binary[::-1])
+    os.utime(path, ns=(first.st_atime_ns, first.st_mtime_ns))
     assert runner.find_acp() is None
     path.unlink()
     assert runner.find_acp() is None
@@ -61,9 +58,12 @@ async def test_component_for_zip_update_requires_device_key_and_matching_digest(
     monkeypatch.setattr(store, 'load_key', lambda h: None)
     assert await antigravity_cli.ensure(home) is None and not downloaded
     monkeypatch.setattr(store, 'load_key', lambda h: 'device')
+    path.parent.mkdir()
+    path.write_bytes(binary[::-1])
     with pytest.raises(ValueError, match='checksum'):
         await antigravity_cli.ensure(home)
-    assert not list(path.parent.iterdir())
+    assert list(path.parent.iterdir()) == [path]
+    assert path.read_bytes() == binary[::-1]
     assert await antigravity_cli.ensure(home) == path and path.read_bytes() == binary
 
 

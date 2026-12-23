@@ -337,7 +337,8 @@ class ConnectionTab:
         if state == "ready":
             words, token = backend_row(data)
         elif state == "unavailable":
-            words = tr({"missing": "При входе загрузится CLI с недействительной подписью Google.",
+            words = tr({"missing": "Требуется восстановить CLI с сервера Студии.",
+                        "install_failed": "Не удалось восстановить CLI с сервера Студии.",
                         "login": "Вход не выполнен. Подпись Google недействительна.",
                         "login_failed": "Вход не завершён. Повторите попытку."}.get(reason, "Не удалось получить модели"))
             token = "warn"
@@ -346,13 +347,19 @@ class ConnectionTab:
                 state, "Проверка…"))
             token = "muted"
         self.antigravity_note.configure(text=words, foreground=self.c[token])
-        self.antigravity_action.configure(text=tr("Проверить связь" if state == "ready" or reason == "check"
-                                                   else "Войти через Google"))
+        action = "Войти через Google"
+        if reason in ("missing", "install_failed"):
+            action = "Восстановить CLI"
+        elif state == "ready" or reason == "check":
+            action = "Проверить связь"
+        self.antigravity_action.configure(text=tr(action))
         self.antigravity_action.state(["!disabled"] if state in ("ready", "unavailable") else ["disabled"])
 
     def check_antigravity(self):
         data = self.ctrl.backend_status().get("antigravity", {})
-        sign_in = data.get("status") == "unavailable" and data.get("reason") != "check"
+        reason = data.get("reason")
+        repair = reason in ("missing", "install_failed")
+        sign_in = data.get("status") == "unavailable" and reason in ("login", "login_failed")
         self.antigravity_action.state(["disabled"])
 
         def done(_, failed):
@@ -361,7 +368,7 @@ class ConnectionTab:
                 if failed:
                     self.antigravity_note.configure(text=tr("Не удалось проверить доступ"), foreground=self.c["warn"])
 
-        self.work(lambda: self.ctrl.check_antigravity(sign_in=sign_in), done, hold=False)
+        self.work(lambda: self.ctrl.check_antigravity(sign_in=sign_in, repair=repair), done, hold=False)
 
     def show_backends(self) -> None:
         status = self.ctrl.backend_status()

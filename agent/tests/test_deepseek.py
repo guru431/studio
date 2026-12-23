@@ -256,7 +256,7 @@ async def test_listing_recovers_external_session_from_verified_header(runner, mo
     monkeypatch.setattr(FakeRpc, "request", request)
     try:
         rows, complete = await runner.chat_listing(runner.project)
-        assert complete is not unavailable
+        assert complete
         [row] = rows
         assert row["tag"] is None and runner.aliases.target(runner.project, row["chat"]) == WEB_SESSION
         assert row["title"] and (await runner.history(runner.project, row["chat"], None, 10))["items"]

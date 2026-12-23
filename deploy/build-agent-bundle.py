@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,8 +13,9 @@ import zipfile
 from pathlib import Path
 
 
+ANTIGRAVITY_ARTIFACT = "studio-agent-agy.exe"
 ARTIFACTS = ("studio-agent.zip", "studio-agent-setup.exe", "studio-agent-setup.pkg", "studio-agent-setup.sh",
-             "studio-agent-agy.exe")
+             ANTIGRAVITY_ARTIFACT)
 BUILD_FILES = ("build-agent-windows.py", "agent-setup.iss", "agent_runtime.py",
                "build-agent-macos.py", "build-agent-linux.py", "macos-runtime.json")
 SIGNING = ("STUDIO_MACOS_SIGNING_IDENTITY", "STUDIO_MACOS_CAPTURE_PROFILE", "STUDIO_MACOS_INSTALLER_IDENTITY")
@@ -29,17 +31,27 @@ def git_file(repo, revision, path, destination):
         subprocess.run(git(repo, "show", f"{revision}:{path}"), stdout=output, check=True, timeout=30)
 
 
-def cache_key(repo, revision):
+def cache_key(repo, revision, component_digest):
     paths = ("agent", "deploy/build-agent-bundle.py", *(f"deploy/{name}" for name in BUILD_FILES))
     objects = subprocess.check_output(git(repo, "rev-parse", *(f"{revision}:{path}" for path in paths)), timeout=30)
-    return hashlib.sha256(objects + digest(antigravity_binary(repo)).encode("ascii")).hexdigest()
+    return hashlib.sha256(objects + component_digest.encode("ascii")).hexdigest()
 
 
-def antigravity_binary(repo):
+def antigravity_binary(repo, revision):
     path = repo / "agent/antigravity-cli/agy.exe"
     if not path.is_file() or path.resolve() != path:
         raise ValueError("Для сборки Windows нужен локальный agent/antigravity-cli/agy.exe")
-    return path
+    # Тот же закреплённый файл, который проверяет мост из собираемого коммита.
+    source = subprocess.check_output(
+        git(repo, "show", f"{revision}:agent/studio_agent/antigravity_cli.py"), timeout=30)
+    sizes = re.findall(rb'^SIZE = ([1-9][0-9]*)\r?$', source, re.MULTILINE)
+    checksums = re.findall(rb'^SHA256 = "([0-9a-f]{64})"\r?$', source, re.MULTILINE)
+    if len(sizes) != 1 or len(checksums) != 1:
+        raise ValueError("В ревизии моста не закреплены размер и SHA-256 Antigravity CLI")
+    expected = checksums[0].decode("ascii")
+    if path.stat().st_size != int(sizes[0]) or digest(path) != expected:
+        raise ValueError("Локальный agy.exe не совпадает с Antigravity CLI из ревизии моста")
+    return path, expected
 
 
 def digest(path):
@@ -78,9 +90,11 @@ def lease(path):
         yield
 
 
-def build(repo, revision, work):
+def build(repo, revision, work, component, expected):
     archive, windows, macos, linux, agy = (work / name for name in ARTIFACTS)
-    shutil.copyfile(antigravity_binary(repo), agy)
+    shutil.copyfile(component, agy)
+    if digest(agy) != expected:
+        raise ValueError("Контрольная сумма Antigravity CLI изменилась при подготовке сборки")
     with archive.open("wb") as output:
         subprocess.run(git(repo, "archive", "--format=zip", "--prefix=studio-agent/", f"{revision}:agent"),
                        stdout=output, check=True, timeout=60)
@@ -119,11 +133,12 @@ def build(repo, revision, work):
 
 
 def prepare(repo, revision, work):
+    component, expected = antigravity_binary(repo, revision)
     # Signed packages are built with a fresh check of the builder's certificate and profile.
     if any(os.environ.get(name) for name in SIGNING):
-        build(repo, revision, work)
+        build(repo, revision, work, component, expected)
         return
-    key = cache_key(repo, revision)
+    key = cache_key(repo, revision, expected)
     cache = repo / ".cache" / "studio-agent-bundle"
     if cache.resolve() != cache or (cache / "lock").is_symlink():
         raise ValueError("Invalid Studio bridge bundle cache path")
@@ -134,14 +149,17 @@ def prepare(repo, revision, work):
             record = json.loads(marker.read_text(encoding="utf-8")) if not marker.is_symlink() else None
         except (OSError, ValueError):
             record = None
-        if isinstance(record, dict) and record.get("key") == key and record.get("sha256"):
-            if hashes(cache) == record["sha256"]:
+        if isinstance(record, dict) and record.get("key") == key:
+            cached = hashes(cache)
+            if cached and cached[ANTIGRAVITY_ARTIFACT] == expected and cached == record.get("sha256"):
                 for file in ARTIFACTS:
                     shutil.copyfile(cache / file, work / file)
+                if digest(work / ANTIGRAVITY_ARTIFACT) != expected:
+                    raise ValueError("Контрольная сумма Antigravity CLI изменилась при копировании из кэша")
                 print("==> общий комплект моста из кэша", flush=True)
                 return
 
-        build(repo, revision, work)
+        build(repo, revision, work, component, expected)
         with tempfile.TemporaryDirectory(dir=cache) as directory:
             staged = Path(directory)
             for file in ARTIFACTS:

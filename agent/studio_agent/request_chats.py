@@ -118,7 +118,7 @@ class ChatRequests:
             if method == "delete_chat" and backend is not None:
                 project = await self._project(frame)
                 rows, complete = await backend.chat_listing(project)
-                if complete and all(item["chat"] != frame["chat"] for item in rows):
+                if complete and len(rows) < limits.CHATS_MAX and all(item["chat"] != frame["chat"] for item in rows):
                     raise Refused("not_found", "нет такого чата")
             raise Refused("unsupported", f"{NAMES[engine]} не даёт переименовать или удалить сессию из Студии")
         project = await self._project(frame)
@@ -181,7 +181,7 @@ class ChatRequests:
             rows = [{**item, "engine": name} for item in rows]
         else:
             return await backend.chat_listing(project, **({"refresh": True} if name == "codex" and refresh else {}))
-        return rows, len(rows) < limits.CHATS_MAX
+        return rows, True
 
     async def _chat_search(self, frame, places):
         """`places` — [(pid, имя или None, папка)]; имя есть — находки помечаются проектом (поиск по всем)."""
@@ -209,7 +209,7 @@ class ChatRequests:
                                 complete = False
                                 continue
                             rows, full = part
-                            complete &= full
+                            complete &= full and len(rows) < limits.CHATS_MAX
                             catalog.extend(rows)
                             where.update({(row["chat"], row.get("engine", "claude")): (pid, name) for row in rows})
 
@@ -245,15 +245,16 @@ class ChatRequests:
 
     async def _op_chats(self, frame, after):
         project = await self._project(frame)
+        refresh = frame.get("refresh") is True and frame.get("passive") is not True
         async def read(name, backend):
             async def load():
                 async with asyncio.timeout(30):
-                    return await self._chat_listing(name, backend, project, refresh=bool(frame.get("refresh")))
+                    return await self._chat_listing(name, backend, project, refresh=refresh)
             try:
                 # Срок ответа не отменяет общее чтение и не сбрасывает RPC других проектов.
                 async with asyncio.timeout(8):
                     rows, complete = await self._metadata.get((frame["project"], "chats", name), load, ttl=20,
-                                                              refresh=bool(frame.get("refresh")))
+                                                              refresh=refresh)
                 live = backend.live()
                 paused = {item["chat"] for item in backend.activity()
                           if item["project"] == frame["project"] and item.get("queue_paused") is True} if live else set()

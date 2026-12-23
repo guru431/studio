@@ -179,7 +179,7 @@ def project_sessions(home, project, limit):
             except (OSError, Unsupported, ValueError):
                 complete = False
     targets = sorted(found, key=found.get, reverse=True)
-    return [{"sessionId": target, "cwd": str(project)} for target in targets[:limit]], complete and len(targets) <= limit
+    return [{"sessionId": target, "cwd": str(project)} for target in targets[:limit]], complete
 
 
 def locate(home, project, session_id):

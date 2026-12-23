@@ -6,7 +6,6 @@ import http.client
 import os
 import subprocess
 import threading
-from functools import lru_cache
 from pathlib import Path
 
 from . import host, store, updater
@@ -21,30 +20,24 @@ def environment():
     return {**os.environ, "AGY_CLI_DISABLE_AUTO_UPDATE": "true"}
 
 
-@lru_cache(maxsize=2)
-def _matches(path, stamp):
-    """Кэш только для того же файла с неизменными атрибутами."""
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest() == SHA256
-
-
 def find(home: Path):
     if host.LINUX or host.MACOS:
         return None
     path = home / "antigravity-cli" / "agy.exe"
     try:
-        info = path.stat()
-        if info.st_size != SIZE or not path.is_file() or path.resolve() != home.resolve() / "antigravity-cli" / "agy.exe":
+        if (path.stat().st_size != SIZE or not path.is_file()
+                or path.resolve() != home.resolve() / "antigravity-cli" / "agy.exe"):
             return None
-        if _matches(path, (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns)):
-            return path
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() == SHA256:
+                return path
     except OSError:
         pass
     return None
 
 
 def restore(home: Path, stop: threading.Event):
-    """При переходе со старого ZIP получить часть комплекта по ключу устройства."""
+    """Восстановить компонент текущей версии моста по ключу устройства."""
     if host.LINUX or host.MACOS:
         return None
     key = store.load_key(home)

@@ -164,11 +164,14 @@ class DeepSeekRunner(acp.AcpRunner):
     async def _session_rows(self, project):
         token = _LIST.set(True)  # и первый запуск списка, и повторный после простоя — без наложения
         try:
-            rows, complete = await super()._session_rows(project)
+            async with asyncio.timeout(5):
+                rows, complete = await super()._session_rows(project)
+        except TimeoutError:
+            rows, complete = [], False
         except acp.RpcError as error:
             if error.method != "session/list" or error.auth:
                 raise
-            rows, complete = [], False
+            rows, complete = [], error.code == -32603 and not error.transport
         finally:
             _LIST.reset(token)
         if rows:

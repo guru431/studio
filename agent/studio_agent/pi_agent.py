@@ -501,7 +501,7 @@ class PiRunner(acp.AcpRunner):
                           "tag": "studio" if saved.get(chat, {}).get("studio") else None})
         if added:
             await asyncio.to_thread(self.aliases.merge, added)
-        return items, len(rows) <= limits.CHATS_MAX
+        return items, True
 
     async def _row(self, project, target):
         def read():

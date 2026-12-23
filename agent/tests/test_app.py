@@ -562,6 +562,41 @@ def test_local_google_login_announces_models_only_after_authorization(make, conf
     assert ctrl.backend_status()["antigravity"]["reason"] == "login"
 
 
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_startup_restores_antigravity_from_studio_without_interactive_login(make, configured, home, monkeypatch, signed_in):
+    from studio_agent import acp, antigravity_cli
+
+    path = home / "antigravity-cli" / "agy.exe"
+    catalog = {"version": "1.6.2", "models": [{"id": "test", "label": "Test"}], "efforts": []}
+    login = AsyncMock(return_value=signed_in)
+
+    async def ensure(h):
+        assert h == home and ctrl.state == "online"
+        path.parent.mkdir()
+        path.touch()
+        return path
+
+    async def probe(self, root):
+        assert signed_in
+        self.catalog = catalog
+        return True
+
+    restore = AsyncMock(side_effect=ensure)
+    monkeypatch.setattr(antigravity_cli, "find", lambda h: path if path.is_file() else None)
+    monkeypatch.setattr(antigravity_cli, "ensure", restore)
+    monkeypatch.setattr(antigravity_cli, "login", login)
+    monkeypatch.setattr(acp.AcpRunner, "_probe", probe)
+    ctrl = make(antigravity_factory=app.AntigravityRunner)
+    ctrl.start()
+    until(lambda: ctrl.state == "online" and restore.await_count == 1 and ctrl._antigravity_task is None)
+    assert "antigravity" not in ctrl.links[0].hello
+    login.assert_awaited_once_with(path)
+    if signed_in:
+        assert ctrl.links[-1].hello["antigravity"] == catalog
+    else:
+        assert ctrl.backend_status()["antigravity"]["reason"] == "login" and len(ctrl.links) == 1
+
+
 def test_controller_builds_four_backends_and_probes_deepseek(make, configured, home):
     built, probed = [], []
 

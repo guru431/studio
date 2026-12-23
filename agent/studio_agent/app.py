@@ -266,32 +266,37 @@ class Controller:
             self._relinks.add(task)
             task.add_done_callback(self._relinks.discard)
 
-    def check_antigravity(self, *, sign_in=False):
+    def check_antigravity(self, *, sign_in=False, repair=False):
         """Локальное действие владельца. Ожидание браузера идёт вне потока Tk."""
         if not self.antigravity or not self._loop or not self._loop.is_running():
             return
-        future = asyncio.run_coroutine_threadsafe(self._check_antigravity(sign_in), self._loop)
+        future = asyncio.run_coroutine_threadsafe(self._check_antigravity(sign_in, repair=repair), self._loop)
         future.result()
 
-    async def _check_antigravity(self, sign_in):
-        if self._antigravity_task is not None or self._quit.is_set():
+    async def _check_antigravity(self, sign_in, *, repair=False):
+        current = asyncio.current_task()
+        if self._antigravity_task not in (None, current) or self._quit.is_set():
             return
-        self._antigravity_task = asyncio.current_task()
+        self._antigravity_task = current
         backend = self.antigravity
         previous = backend.catalog
         try:
-            if sign_in:
+            if sign_in or repair:
                 path = await asyncio.to_thread(backend.find_acp)
                 if not path:
                     self._set_backend("antigravity", "installing")
-                    path = await asyncio.wait_for(antigravity_cli.ensure(self.h), 300)
-                if not path:
-                    self._set_backend("antigravity", "unavailable", reason="missing")
-                    return
-                self._set_backend("antigravity", "authorizing")
-                if not await antigravity_cli.login(path, interactive=True):
-                    self._set_backend("antigravity", "unavailable", reason="login_failed")
-                    return
+                    try:
+                        path = await asyncio.wait_for(antigravity_cli.ensure(self.h), 300)
+                    except (OSError, ValueError, TimeoutError) as error:
+                        log.warning("Antigravity CLI: восстановление: %s", type(error).__name__)
+                    if not path:
+                        self._set_backend("antigravity", "unavailable", reason="install_failed")
+                        return
+                if sign_in and not await antigravity_cli.login(path):
+                    self._set_backend("antigravity", "authorizing")
+                    if not await antigravity_cli.login(path, interactive=True):
+                        self._set_backend("antigravity", "unavailable", reason="login_failed")
+                        return
             await asyncio.wait_for(self._probe_backend("antigravity", backend), 60)
             if previous != backend.catalog and self.state in ("connecting", "online", "offline"):
                 await self._relink_task()
@@ -849,6 +854,9 @@ class Controller:
     def _on_link(self, gen: int, state: str) -> None:
         if gen == self._gen and state != "stopped":
             self._set_state(state)
+            if (state == "online" and self._antigravity_task is None and not self._quit.is_set()
+                    and self.backend_status()["antigravity"].get("reason") == "missing"):
+                self._antigravity_task = asyncio.create_task(self._check_antigravity(False, repair=True))
 
     async def _run_link(self, lk, gen: int) -> None:
         """Канал до конца; отозван (4401) или заменён (4409) — идущие ходы прерываются, открытые сессии прочь:

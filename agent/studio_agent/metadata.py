@@ -14,7 +14,7 @@ RPC_IDLE_SEC = 120
 
 
 async def project_sessions(page, *, rows_key, id_key, pattern, belongs):
-    """Каталоги ACP и Codex могут вернуть общую страницу. Лимит относится к разным чатам проекта."""
+    """Каталоги ACP и Codex могут вернуть общую страницу. Готовый список содержит до CHATS_MAX чатов проекта."""
     rows, cursors, cursor = {}, set(), None
 
     def collect(batch):
@@ -24,20 +24,20 @@ async def project_sessions(page, *, rows_key, id_key, pattern, belongs):
                 continue
             if not belongs(row):
                 continue
-            if len(rows) == limits.CHATS_MAX:
-                return False
             rows[target] = row
-        return True
+            if len(rows) == limits.CHATS_MAX:
+                break
 
     for _ in range(100):
         data = await page(cursor)
         batch = data.get(rows_key)
-        if not isinstance(batch, list) or not await asyncio.to_thread(collect, batch):
+        if not isinstance(batch, list):
             break
+        await asyncio.to_thread(collect, batch)
         cursor = data.get("nextCursor")
-        if not cursor:
+        if len(rows) == limits.CHATS_MAX or not cursor:
             return list(rows.values()), True
-        if len(rows) == limits.CHATS_MAX or not isinstance(cursor, str) or cursor in cursors:
+        if not isinstance(cursor, str) or cursor in cursors:
             break
         cursors.add(cursor)
     return list(rows.values()), False

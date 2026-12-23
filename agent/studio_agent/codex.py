@@ -297,6 +297,7 @@ class CodexRunner(Runner):
         self.models, self.efforts, self.version = [], [], ""
         self.default_efforts = {}
         self._meta = metadata.SharedRpc(self._connect_meta, keep_on=codex_rpc.RpcError)
+        self._listing_meta = metadata.SharedRpc(self._connect_meta, keep_on=codex_rpc.RpcError)
         self._catalog_lock = asyncio.Lock()
         self._usage_meta = metadata.SharedRpc(self._connect_meta)
         self._histories = metadata.HistoryIndex()
@@ -409,8 +410,9 @@ class CodexRunner(Runner):
             raise Refused("error", "Не удалось подтвердить сброс Codex; повторите с тем же сбросом") from None
 
     async def _metadata(self, project, method, params):
+        channel = self._listing_meta if method == "thread/list" else self._meta
         try:
-            async with self._meta.use(project) as rpc:
+            async with channel.use(project) as rpc:
                 return await rpc.request(method, params)
         except codex_rpc.RpcError as error:
             if error.too_large:
@@ -566,7 +568,7 @@ class CodexRunner(Runner):
                           "created": thread.get("createdAt"), "modified": thread.get("updatedAt"),
                           "tag": "studio" if tid in reverse else None, "running": chat in live,
                           "asking": bool(live.get(chat))})
-        return items, complete and len(rows) <= limits.CHATS_MAX
+        return items, complete
 
     async def _own_thread(self, project, chat):
         """Thread чата (с учётом alias студии), если он этого проекта; нет — `not_found`."""
@@ -1362,4 +1364,5 @@ class CodexRunner(Runner):
         self._indexed.clear()
         self._scanned.clear()
         await self._meta.close()
+        await self._listing_meta.close()
         await self._usage_meta.close()

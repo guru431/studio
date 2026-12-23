@@ -507,13 +507,18 @@ def test_bundle_cache_rebuilds_after_an_artifact_changes(tmp_path, monkeypatch):
     prepare = bundle["prepare"]
     calls = []
 
-    def build(repo, revision, work):
+    component_name = bundle["ANTIGRAVITY_ARTIFACT"]
+    binary = b"MZ pinned"
+    checksum = hashlib.sha256(binary).hexdigest()
+
+    def build(repo, revision, work, component, expected):
         calls.append(revision)
         for name in bundle["ARTIFACTS"]:
-            (work / name).write_bytes(f"{name}-{len(calls)}".encode())
+            (work / name).write_bytes(binary if name == component_name else f"{name}-{len(calls)}".encode())
 
     for name in bundle["SIGNING"]:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setitem(prepare.__globals__, "antigravity_binary", lambda *_: (tmp_path / "agy.exe", checksum))
     monkeypatch.setitem(prepare.__globals__, "cache_key", lambda *_: "fingerprint")
     monkeypatch.setitem(prepare.__globals__, "build", build)
     for revision in ("first", "same-bridge", "corrupt"):
@@ -525,6 +530,29 @@ def test_bundle_cache_rebuilds_after_an_artifact_changes(tmp_path, monkeypatch):
     assert calls == ["first", "corrupt"]
     assert (tmp_path / "same-bridge/studio-agent-setup.pkg").read_bytes() == b"studio-agent-setup.pkg-1"
     assert (tmp_path / "corrupt/studio-agent-setup.pkg").read_bytes() == b"studio-agent-setup.pkg-2"
+
+
+def test_bundle_verifies_antigravity_before_using_cache(tmp_path, monkeypatch):
+    bundle = runpy.run_path(str(DEPLOY / "build-agent-bundle.py"))
+    binary = b"MZ pinned"
+    fixed_digest = hashlib.sha256(binary).hexdigest()
+    component = tmp_path / "agent" / "antigravity-cli" / "agy.exe"
+    component.parent.mkdir(parents=True)
+    component.write_bytes(binary)
+    work = tmp_path / "work"
+    work.mkdir()
+
+    def read_pin(args, *, timeout):
+        assert args[-2:] == ["show", "target:agent/studio_agent/antigravity_cli.py"]
+        return f'SIZE = {len(binary)}\nSHA256 = "{fixed_digest}"\n'.encode()
+
+    monkeypatch.setattr(bundle["subprocess"], "check_output", read_pin)
+    assert bundle["antigravity_binary"](tmp_path, "target") == (component, fixed_digest)
+    component.write_bytes(binary[::-1])
+    with pytest.raises(ValueError, match="agy.exe"):
+        bundle["prepare"](tmp_path, "target", work)
+    assert not (tmp_path / ".cache").exists()
+    assert not list(work.iterdir())
 
 
 def test_deploy_resolves_the_revision_once_and_uploads_into_its_own_folder():
