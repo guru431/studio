@@ -125,7 +125,8 @@ class AntigravityRunner(acp.AcpRunner):
         options = ["--dangerously-skip-permissions"] if access == "danger-full-access" else []
         if any("url" in server and not server.get("disabled") for server in config["mcpServers"].values()):
             options.append("--process-per-session")
-        rpc = self.rpc_factory([path, "acp", "--disable-telemetry", *options], project)
+        rpc = self.rpc_factory([path, "acp", "--disable-telemetry", *options], project,
+                               env=antigravity_cli.environment())
         rpc.studio_mcp = config
         await rpc.connect()
         return rpc
@@ -230,7 +231,8 @@ class AntigravityRunner(acp.AcpRunner):
             raise Refused("unsupported")
         try:
             result = await asyncio.to_thread(subprocess.run, [str(exe), "conversations", "clean", "--yes", target],
-                                             cwd=project, stdin=subprocess.DEVNULL, capture_output=True,
+                                             cwd=project, env=antigravity_cli.environment(),
+                                             stdin=subprocess.DEVNULL, capture_output=True,
                                              timeout=20, creationflags=host.NO_WINDOW)
         except subprocess.TimeoutExpired:
             raise Refused("busy", "Antigravity не подтвердил удаление сессии вовремя") from None

@@ -4,7 +4,7 @@ import json
 import re
 import subprocess
 
-from . import host, subscription
+from . import antigravity_cli, host, subscription
 
 NO_QUOTA = "Antigravity CLI не сообщил остатки лимитов"
 CANNOT_READ = "Не удалось получить лимиты Antigravity через CLI"
@@ -65,8 +65,8 @@ def read(path, root, now):
     if path is None:
         return _empty(now, "В комплекте моста нет Antigravity CLI")
     try:
-        result = subprocess.run([str(path), "usage", "--json"], cwd=root, stdin=subprocess.DEVNULL,
-                                capture_output=True, timeout=20, creationflags=host.NO_WINDOW)
+        result = subprocess.run([str(path), "usage", "--json"], cwd=root, env=antigravity_cli.environment(),
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=20, creationflags=host.NO_WINDOW)
         if len(result.stdout) > MAX_RESPONSE:
             return _empty(now, CANNOT_READ)
         if result.returncode != 0:

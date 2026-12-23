@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import hashlib
 import http.client
+import os
 import subprocess
 import threading
 from functools import lru_cache
@@ -13,6 +14,11 @@ from . import host, store, updater
 
 SIZE = 332987400
 SHA256 = "b266d1b276481d97793c18dcaf5464337ad46e1fc8df0606ede894319d558119"
+
+
+def environment():
+    """Самообновление заменяет agy.exe, и при следующем запуске SHA-256 уже не совпадает."""
+    return {**os.environ, "AGY_CLI_DISABLE_AUTO_UPDATE": "true"}
 
 
 @lru_cache(maxsize=2)
@@ -79,7 +85,7 @@ async def login(path: Path, *, interactive=False):
     if not interactive:
         args.append("--status")
     process = await asyncio.create_subprocess_exec(
-        *args, cwd=str(path.parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        *args, cwd=str(path.parent), env=environment(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, creationflags=host.NO_WINDOW)
     try:
         return await asyncio.wait_for(process.wait(), 300 if interactive else 10) == 0

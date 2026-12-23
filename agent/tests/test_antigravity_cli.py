@@ -2,9 +2,10 @@
 import asyncio
 import hashlib
 import io
+import os
 import subprocess
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -68,15 +69,36 @@ async def test_component_for_zip_update_requires_device_key_and_matching_digest(
 
 async def test_sign_in_and_status_use_same_local_binary_without_cli_output(component, monkeypatch):
     path, _ = component
+    monkeypatch.setenv('AGY_CLI_DISABLE_AUTO_UPDATE', 'false')
     child = SimpleNamespace(wait=AsyncMock(return_value=0), returncode=0)
     spawn = AsyncMock(return_value=child)
     monkeypatch.setattr(asyncio, 'create_subprocess_exec', spawn)
     assert await antigravity_cli.login(path, interactive=True)
     assert await antigravity_cli.login(path)
+    assert os.environ['AGY_CLI_DISABLE_AUTO_UPDATE'] == 'false'
     assert [call.args for call in spawn.await_args_list] == [(str(path), 'login'), (str(path), 'login', '--status')]
     for call in spawn.await_args_list:
         assert call.kwargs['cwd'] == str(path.parent)
+        assert call.kwargs['env']['AGY_CLI_DISABLE_AUTO_UPDATE'] == 'true'
+        assert call.kwargs['env']['STUDIO_AGENT_HOME'] == os.environ['STUDIO_AGENT_HOME']
         assert all(call.kwargs[k] == subprocess.DEVNULL for k in ('stdin', 'stdout', 'stderr'))
+
+
+async def test_acp_and_session_cleanup_disable_cli_auto_update(home, component, monkeypatch):
+    path, binary = component
+    path.parent.mkdir()
+    path.write_bytes(binary)
+    runner = antigravity.AntigravityRunner(lambda _: None, home=home)
+    monkeypatch.setattr(antigravity.acp.Client, 'connect', AsyncMock())
+    rpc = await runner._connect(home)
+    assert rpc.env['AGY_CLI_DISABLE_AUTO_UPDATE'] == 'true'
+
+    runner.aliases.put(home, 'chat', '11111111-2222-4333-8444-555555555555')
+    runner._row = AsyncMock(side_effect=[{}, None])
+    run = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(subprocess, 'run', run)
+    await runner.delete_chat(home, 'chat')
+    assert run.call_args.kwargs['env']['AGY_CLI_DISABLE_AUTO_UPDATE'] == 'true'
 
 
 async def test_lost_login_clears_catalog_without_opening_an_acp_session(home, monkeypatch):

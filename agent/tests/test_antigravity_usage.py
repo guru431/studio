@@ -25,6 +25,7 @@ async def test_antigravity_quota_reads_account_groups_once(monkeypatch, tmp_path
     def execute(args, **kwargs):
         calls.append(args)
         assert kwargs["cwd"] == tmp_path and kwargs["timeout"] == 20
+        assert kwargs["env"]["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
         return SimpleNamespace(returncode=0, stdout=json.dumps(PAYLOAD).encode(), stderr=b"")
 
     monkeypatch.setattr(antigravity_usage.subprocess, "run", execute)
