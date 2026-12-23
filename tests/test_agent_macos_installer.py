@@ -82,12 +82,17 @@ def test_remote_build_has_time_for_both_architectures_without_extending_transfer
     assert all(timeout == 900 for argv, timeout in calls if not (argv[0] == 'ssh' and '--archive' in argv[-1]))
 
 
+@pytest.mark.filterwarnings('error::DeprecationWarning')
 def test_runtime_cache_rechecks_pinned_digest_before_each_extraction(tmp_path, monkeypatch):
     payload = io.BytesIO()
     with tarfile.open(fileobj=payload, mode='w:gz') as archive:
         member = tarfile.TarInfo('python/marker')
         member.size = 3
         archive.addfile(member, io.BytesIO(b'sdk'))
+        link = tarfile.TarInfo('python/current')
+        link.type = tarfile.SYMTYPE
+        link.linkname = 'marker'
+        archive.addfile(link)
     compressed = payload.getvalue()
     lock = {'version': '3.13.18', 'release': '20261110', 'arm64': hashlib.sha256(compressed).hexdigest()}
     cache = tmp_path / 'cache'
@@ -105,10 +110,26 @@ def test_runtime_cache_rechecks_pinned_digest_before_each_extraction(tmp_path, m
         work.mkdir()
         builder.download_runtime(lock, 'arm64', work / 'python', work, cache)
         assert (work / 'python/marker').read_bytes() == b'sdk'
+        assert (work / 'python/current').read_bytes() == b'sdk'
         assert len(fetched) == (1 if index < 2 else 2)
         if index == 1:
             (cache / 'runtime' / (lock['arm64'] + '.tar.gz')).write_bytes(b'corrupted')
     assert list((cache / 'runtime').iterdir()) == [cache / 'runtime' / (lock['arm64'] + '.tar.gz')]
+
+
+def test_runtime_rejects_link_outside_unpack_directory(tmp_path, monkeypatch):
+    payload = io.BytesIO()
+    with tarfile.open(fileobj=payload, mode='w:gz') as archive:
+        link = tarfile.TarInfo('python/current')
+        link.type = tarfile.SYMTYPE
+        link.linkname = '../../outside'
+        archive.addfile(link)
+    compressed = payload.getvalue()
+    lock = {'version': '3.13.18', 'release': '20261110', 'arm64': hashlib.sha256(compressed).hexdigest()}
+    monkeypatch.setattr(builder.urllib.request, 'urlopen', lambda *args, **kwargs: io.BytesIO(compressed))
+    with pytest.raises(tarfile.LinkOutsideDestinationError):
+        builder.download_runtime(lock, 'arm64', tmp_path / 'python', tmp_path)
+    assert not (tmp_path / 'python').exists()
 
 
 def test_failed_runtime_download_never_reaches_shared_cache(tmp_path, monkeypatch):

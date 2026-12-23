@@ -140,7 +140,10 @@ def download_runtime(lock, arch, target, work, cache_dir=None):
     folder.mkdir()
     with runtime_archive(lock, arch, work, cache_dir) as archive:
         with tarfile.open(fileobj=archive) as source:
-            source.extractall(folder)
+            if hasattr(tarfile, "data_filter"):
+                source.extractall(folder, filter="data")
+            else:  # Системный Python 3.9 на старых Mac без обратного переноса фильтров.
+                source.extractall(folder)
     shutil.move(str(folder / "python"), target)
     (target / ".studio-runtime-id").write_text(lock[arch] + "\n", encoding="ascii")
 
