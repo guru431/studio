@@ -7,7 +7,7 @@ import heapq
 import html
 import json
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -22,13 +22,13 @@ import media
 import security
 import state
 import table_analysis
+from studio_native import core
 
 router = APIRouter(prefix="/api/knowledge")
 SEARCH_SLOTS = asyncio.Semaphore(2)
+MAX_MATCHES = 100_000
 PASSWORD = re.compile(r"(?i)\b(пароль|password)([ \t]*[:=][ \t]*)([^\t\n\r]+)")
-MARK = re.compile(r"(?i)\b(срок\w*|дедлайн|выполнить до|до|deadline|due)\b")
 MEETING = re.compile(r"(?i)встреч|совещани|протокол|заседани|meeting")
-DATE = re.compile(r"\b(?:\d{4}-\d\d-\d\d|\d{1,2}[./]\d{1,2}[./]\d{4})\b")
 SHEET_ROW = re.compile(r"^(.+?) \[(\d+)] (.*)$")
 PEOPLE = re.compile(r"(?i)(?:участники|присутствовали|ответственн\w*|исполнител\w*|сотрудник\w*|attendees|participants)\s*[:=]\s*([^\n\t]+)")
 OBJECTS = re.compile(r"(?i)(?:объект\w*|проект\w*|площадк\w*|project|location)\s*[:=]\s*([^\n\t]+)")
@@ -120,7 +120,7 @@ class ExcelQuery(BaseModel):
     checks_columns: str = Field("", max_length=7)
 
 
-@router.post("/documents/{doc_id}/excel")
+@router.post("/documents/{doc_id}/excel", response_model=dict[str, Any])
 async def excel(doc_id: str, body: ExcelQuery, request: Request):
     uid = request.state.user.id
     if not document(uid, doc_id)["name"].lower().endswith(".xlsx"):
@@ -130,7 +130,7 @@ async def excel(doc_id: str, body: ExcelQuery, request: Request):
         auth.recheck(request)
         document(uid, doc_id)
         try:
-            result = await asyncio.to_thread(table_analysis.indexed, contents(doc_id), SHEET_ROW, body)
+            result = await asyncio.to_thread(table_analysis.indexed, contents(doc_id), body)
         except table_analysis.Error as e:
             raise HTTPException(422, {"code": "document", "message": str(e)}) from None
         except (ValueError, KeyError, TypeError):
@@ -161,24 +161,13 @@ class Lookup(BaseModel):
 
 
 def dated(line):
-    match = DATE.search(line)
-    if match:
-        try:
-            value = match[0]
-            if "-" in value:
-                return date.fromisoformat(value)
-            d, m, y = map(int, re.split("[./]", value))
-            return date(y, m, d)
-        except ValueError:
-            pass
-    return None
+    found = core.dated(line)
+    return date(*found) if found else None
 
 
-def relations(lines, term):
-    """Keep the original evidence for each match. Do not infer a job or a relationship from names alone."""
-    for i, line in enumerate(lines):
-        if term not in line.casefold():
-            continue
+def relations(lines, term, hits):
+    """Только исходные свидетельства, без предположений о связях людей."""
+    for i, _, _ in hits:
         nearby = lines[max(0, i-2):i+3]
         context = "\n".join(s[:500] for s in nearby)
         people = [person.strip() for group in PEOPLE.findall(context) for person in re.split("[,;]", group)
@@ -189,63 +178,38 @@ def relations(lines, term):
 
 def records(doc, text, body):
     term = body.query.strip().casefold()
-    if any(v.strip().casefold() not in (doc["name"] + "\n" + text).casefold()
-           for v in (term, body.subject) if v.strip()):
-        return
-    lines = text.splitlines()
-    if body.mode == "mentions":
-        for i, line in enumerate(lines, 1):
-            at = line.casefold().find(term)
-            if at >= 0:
-                sheet = SHEET_ROW.match(line) if doc["name"].lower().endswith(".xlsx") else None
-                location = f"{sheet[1]} [{sheet[2]}]" if sheet else str(i)
-                yield {"text": line[max(0, at-300):at+500], "location": location, "key": i}
-        return
-    if body.mode == "person":
-        hits = [line for line in lines if term in line.casefold()]
-        yield {"count": len(hits), "text": "\n".join(line[:300] for line in hits[:3]) or doc["name"]}
-        return
-    if body.mode == "connections":
-        yield from relations(lines, term)
-        return
-    meeting = MEETING.search(doc["name"])
-    columns = {}
+    subject = body.subject.strip().casefold()
     who = body.who.strip().casefold()
-    if body.mode == "meetings" and who and who not in text.casefold():
+    folded = text.casefold() if term or subject or who else ""
+    if term or subject:
+        combined = doc["name"].casefold() + "\n" + folded
+        if term not in combined or subject not in combined:
+            return
+    if body.mode == "meetings" and who not in folded:
         return
-    for i, line in enumerate(lines):
-        date_source = line
-        sheet = SHEET_ROW.match(line) if doc["name"].lower().endswith(".xlsx") else None
-        if sheet:
-            cells = sheet[3].split("\t")
-            label = MARK if body.mode == "deadlines" else MEETING
-            if sheet[1] not in columns:
-                columns[sheet[1]] = next((j for j, cell in enumerate(cells) if label.search(cell)), None)
-            col = columns[sheet[1]]
-            if col is not None and col < len(cells):
-                date_source = cells[col]
-                if body.mode == "meetings" and not dated(date_source):
-                    date_source = line
-        if body.mode == "deadlines":
-            if who and who not in line.casefold():
-                continue
-            if body.line_only and term not in line.casefold():
-                continue
-            if not MARK.search(line) and date_source == line:
-                continue
-            if marker := MARK.search(date_source):
-                date_source = date_source[marker.end():] if dated(date_source[marker.end():]) else date_source
-        elif not (MEETING.search(line) or (meeting and i < 4 and not MARK.search(line))
-                  or (sheet and columns.get(sheet[1]) is not None)):
-            continue
-        day = dated(date_source) or (dated(doc["name"]) if i == 0 else None)
-        if not day or (body.start and body.start > day) or (body.end and body.end < day):
+    if body.mode in {"mentions", "person", "connections"}:
+        total, hits = core.record_hits(text, folded, term, 3 if body.mode == "person" else MAX_MATCHES + 1)
+        if body.mode == "mentions":
+            for i, at, line in hits:
+                sheet = SHEET_ROW.match(line) if doc["name"].lower().endswith(".xlsx") else None
+                location = f"{sheet[1]} [{sheet[2]}]" if sheet else str(i + 1)
+                yield {"text": line[max(0, at-300):at+500], "location": location, "key": i + 1}
+        elif body.mode == "person":
+            yield {"count": total, "text": "\n".join(line[:300] for _, _, line in hits) or doc["name"]}
+        else:
+            yield from relations(text.splitlines(), term, hits)
+        return
+    needle = term if body.line_only else ""
+    for i, parts, line in core.record_dates(doc["name"], text, folded if who or needle else "",
+                                            body.mode == "deadlines", who, needle):
+        day = date(*parts)
+        if (body.start and body.start > day) or (body.end and body.end < day):
             continue
         key = hashlib.sha256(f"{i}\n{line}".encode()).hexdigest()
         yield {"date": day.isoformat(), "text": line[:1000], "key": key}
 
 
-@router.post("/records")
+@router.post("/records", response_model=dict[str, Any])
 async def lookup(body: Lookup, request: Request):
     uid = request.state.user.id
     if body.mode == "mentions" and not body.query.strip():
@@ -335,7 +299,7 @@ def _lookup(conn, uid, bases, body, today):
                 for item in records(doc, text, body):
                     if body.mode == "mentions":
                         item["date"] = day.isoformat()
-                    if total >= 100_000:
+                    if total >= MAX_MATCHES:
                         raise HTTPException(413, {"code": "too_large", "message": "Слишком много совпадений, уточните запрос"})
                     if body.mode == "deadlines":
                         item.update(done=(doc["id"], item["key"]) in done, overdue=item["date"] < today)

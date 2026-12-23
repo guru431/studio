@@ -39,6 +39,7 @@ import security
 import speech
 import speeches
 import state
+from studio_native import core
 import upstream
 import voices
 from chat_sampling import SamplingParams, catalogue as parameter_catalogue, reported as reported_parameters
@@ -436,17 +437,18 @@ def fit_chat_text(messages, layout):
             stride = part or len(content)
             if count == 0 or len(content) > stride * count:
                 raise mcp.refused("Текст сообщения превышает предел схемы модели MCP", "too_large", 413)
-            pieces = [{"type": "text", "text": content[i:i + stride]} for i in range(0, len(content), stride)]
+            pieces = [{"type": "text", "text": s} for s in core.chunks(content, stride, 0)]
             message = {**message, "content": pieces}
         elif message["role"] == "user" and isinstance(content, list) and part is not None:
-            needed = sum(max(1, (len(p["text"]) + part - 1) // part) if p["type"] == "text" else 1 for p in content)
-            if needed > count:
+            lengths = [len(p["text"]) if p["type"] == "text" else 0 for p in content]
+            needed = core.text_parts(lengths, part, count)
+            if needed is None:
                 raise mcp.refused("Текст сообщения превышает предел схемы модели MCP", "too_large", 413)
             if needed > len(content):
                 pieces = []
                 for p in content:
                     if p["type"] == "text" and len(p["text"]) > part:
-                        pieces.extend({**p, "text": p["text"][i:i + part]} for i in range(0, len(p["text"]), part))
+                        pieces.extend({**p, "text": s} for s in core.chunks(p["text"], part, 0))
                     else:
                         pieces.append(p)
                 message = {**message, "content": pieces}

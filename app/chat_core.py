@@ -18,6 +18,7 @@ import roles
 import state
 import upstream
 import web
+from studio_native import core
 from chat_limits import (
     ALIVE_SEC, ATTACH_MAX, CLEANER_DROPPED, COMPACTING, COMPACTING_BUSY, CONTEXT_WORDS, CUT_SIZE,
     DEFAULT_RATIO, DROPPED, DUPLICATE, ERROR_MAX, HISTORY_CUT, HISTORY_RESULT_CHARS, MODEL_MAX, MS_MAX,
@@ -568,20 +569,7 @@ def ratio(conn: "Connection | None", model: str) -> float:
 
 def estimate_tokens(messages: list[dict], ratio: float = DEFAULT_RATIO) -> int:
     """Токены сообщений: знаки текста и аргументов вызовов / `ratio` плюс 1000 на картинку."""
-    chars, pics = 0, 0
-    for m in messages:
-        content = m["content"]
-        chars += sum(len(tc["function"]["arguments"]) for tc in m.get("tool_calls", []))
-        if content is None:                      # ответ ассистента одними вызовами инструментов
-            continue
-        if isinstance(content, str):
-            chars += len(content)
-            continue
-        for part in content:
-            if part.get("type") == "text":
-                chars += len(part["text"])
-            elif part.get("type") == "image_url":
-                pics += 1
+    chars, pics, _ = core.message_size(messages)
     return math.ceil(chars / ratio) + 1000 * pics
 
 

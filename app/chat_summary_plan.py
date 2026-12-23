@@ -2,6 +2,7 @@
 import chat_core
 import chat_limits
 import mcp_sections
+from studio_native import core
 
 
 def _history_end(messages: list[dict]) -> int:
@@ -26,17 +27,8 @@ def _summary_batch(limit: int, ratio: float | None = None) -> int:
             - max(len(chat_limits.SUMMARY_END), len(chat_limits.SUMMARY_REPAIR)))
 
 
-def _summary_turns(messages):
-    """Резюме видит текст и выдержки, фото остаются в истории чата."""
-    for item in messages:
-        content = item["content"]
-        if isinstance(content, list):
-            content = "\n".join(p["text"] if p["type"] == "text" else "[image]" for p in content)
-        yield f'{item["role"]}: {content}'
-
-
 def _summary_plan(turns: list[dict], limit: int, rate: float, *, mcp_tool=None, seed="") -> "tuple[str, int] | None":
-    transcript = "\n\n".join(_summary_turns(turns))
+    transcript = core.summary_transcript(turns)
     batch = _summary_batch(limit, rate)
     if mcp_tool:
         plain, part, count = mcp_sections.chat_text_layout(mcp_tool)

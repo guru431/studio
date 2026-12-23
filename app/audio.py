@@ -21,6 +21,7 @@ from pathlib import Path
 
 import state
 import media_spool
+from studio_native import core
 
 FFMPEG = "ffmpeg"
 TIMEOUT_SEC = 900
@@ -170,20 +171,10 @@ def mp3_format(path: Path) -> "tuple | None":
     """Версия MPEG, слой, индекс частоты и «моно» первого кадра mp3 (после тега ID3v2); не mp3 или не читается — None."""
     try:
         with open(path, "rb") as f:
-            head = f.read(10)
-            skip = 0
-            if len(head) == 10 and head[:3] == b"ID3":
-                skip = 10 + sum((b & 0x7F) << s for b, s in zip(head[6:10], (21, 14, 7, 0))) + (10 if head[5] & 0x10 else 0)
-            f.seek(skip)
-            data = f.read(4096)
+            f.seek(core.mp3_offset(f.read(10)))
+            return core.mp3_header(f.read(4096))
     except OSError:
         return None
-    for i in range(len(data) - 3):
-        if data[i] == 0xFF and data[i + 1] & 0xE0 == 0xE0:
-            version, layer, rate = (data[i + 1] >> 3) & 3, (data[i + 1] >> 1) & 3, (data[i + 2] >> 2) & 3
-            if version != 1 and layer and rate != 3 and data[i + 2] >> 4 != 15:
-                return version, layer, rate, data[i + 3] >> 6 == 3
-    return None
 
 
 async def join_mp3(parts: list[Path], dst: Path) -> None:

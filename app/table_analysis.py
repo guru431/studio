@@ -1,5 +1,4 @@
 """Shared analysis of uploaded tables and the masked rows of indexed workbooks."""
-from datetime import datetime
 from decimal import Decimal, InvalidOperation
 import json
 import math
@@ -8,6 +7,7 @@ from statistics import median
 
 import documents
 import office_tools as office
+from studio_native import core
 
 Error = documents.DocumentError
 
@@ -22,16 +22,6 @@ def number(value):
     return None
 
 
-def day(value):
-    text = str(value).strip().split(" ", 1)[0].split("T", 1)[0]
-    for pattern in ("%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y"):
-        try:
-            return datetime.strptime(text, pattern).date()
-        except ValueError:
-            pass
-    return None
-
-
 def conditions(filters, width):
     if not isinstance(filters, list) or len(filters) > 20:
         raise Error("укажите до 20 условий отбора")
@@ -43,28 +33,15 @@ def conditions(filters, width):
         if not 0 <= col < width or len(value) > 500:
             raise Error("проверьте столбец и значение фильтра")
         if op in ("eq", "ne", "contains", "not_contains"):
-            tests.append((col, op, value.casefold(), lambda v: str(v).strip().casefold()))
+            tests.append((col, op, value.casefold()))
         elif op in ("number_gt", "number_gte", "number_lt", "number_lte", "date_from", "date_to"):
-            convert = day if op.startswith("date") else number
-            target = convert(value)
+            target = core.table_day(value) if op.startswith("date") else number(value)
             if target is None:
                 raise Error("проверьте число или дату фильтра")
-            tests.append((col, op, target, convert))
+            tests.append((col, op, target))
         else:
             raise Error("неизвестная операция фильтра")
-
-    def match(row):
-        for col, op, target, convert in tests:
-            value = convert(row[col] if col < len(row) else "")
-            if (value is None or (op == "eq" and value != target) or (op == "ne" and value == target)
-                    or (op == "contains" and target not in value) or (op == "not_contains" and target in value)
-                    or (op == "number_gt" and value <= target) or (op == "number_lt" and value >= target)
-                    or (op in ("number_gte", "date_from") and value < target)
-                    or (op in ("number_lte", "date_to") and value > target)):
-                return False
-        return True
-
-    return match
+    return tests
 
 
 def input_rows(text, delimiter):
@@ -93,7 +70,7 @@ def statistics(values):
         if None not in numeric:
             result.update(type="number", min=str(min(numeric)), max=str(max(numeric)),
                           mean=str(sum(numeric) / len(numeric)), median=str(median(numeric)), sum=str(sum(numeric)))
-        elif day(nonempty[0]) and all(day(s) for s in nonempty):
+        elif all(core.table_day(s) for s in nonempty):
             result["type"] = "date"
     return result
 
@@ -131,8 +108,9 @@ def analyze(data, suffix, opts, inspect=False):
     if (len(rows) + 1) * len(columns) > office.MAX_CELLS:
         raise Error("слишком большая таблица")
     filters = opts.get("filters", [])
-    matches = conditions(filters, len(columns))
-    rows = [r for r in rows if matches(r)]
+    tests = conditions(filters, len(columns))
+    if tests:
+        rows = [rows[i] for i in core.filter_rows(rows, tests, number)]
     if inspect:
         return {"columns": columns, "rows": len(rows), "preview": [dict(zip(columns, r)) for r in rows[:10]],
                 "stats": [statistics([r[i] for r in rows]) for i in range(len(columns))]}
@@ -146,15 +124,12 @@ def analyze(data, suffix, opts, inspect=False):
         positions = {key: i for i, key in enumerate(columns)}
         by = [positions[s] for s in groups]
         measures = [positions[s] for s in metrics]
-        grouped = {}
-        for row in rows:
-            key = tuple(row[i] or "—" for i in by)
-            grouped.setdefault(key, []).append(row)
+        result = []
         columns = groups + (metrics or ["Количество"])
-        rows = []
-        for key, part in grouped.items():
-            totals = [aggregate([r[i] for r in part], agg) for i in measures]
-            rows.append([*key, *(totals or [len(part)])])
+        for key, part in core.groups(rows, by):
+            totals = [aggregate([rows[r][i] for r in part], agg) for i in measures]
+            result.append([*key, *(totals or [len(part)])])
+        rows = result
     sort = opts.get("sort")
     if sort and sort not in columns:
         raise Error("проверьте столбец сортировки в итоговой таблице")
@@ -183,25 +158,21 @@ def analyze(data, suffix, opts, inspect=False):
                               title="Результат", settings=settings)
 
 
-def indexed(text, pattern, opts):
-    sheets = {}
-    for line in text.splitlines():
-        if match := pattern.match(line):
-            sheets.setdefault(match[1], []).append((int(match[2]), match[3].split("\t")))
+def indexed(text, opts):
+    sheets, records = core.sheet_rows(text, opts.sheet)
     if not 1 <= opts.sheet <= len(sheets):
         raise Error("выберите лист со строками")
-    name = list(sheets)[opts.sheet - 1]
-    records = sheets[name]
+    name = sheets[opts.sheet - 1]
     header = opts.header_row or records[0][0]
     columns = next((r for i, r in records if i == header), None)
     if not columns:
         raise Error("укажите номер строки заголовков")
     width = max(len(row) for _, row in records)
     columns = columns + [""] * (width - len(columns))
-    result = {"sheets": list(sheets), "sheet": name, "columns": columns, "header_row": header}
+    result = {"sheets": sheets, "sheet": name, "columns": columns, "header_row": header}
     if opts.schema_only:
         return result
-    matches = conditions(opts.filters, width)
+    tests = conditions(opts.filters, width)
     if opts.checks_columns:
         from openpyxl.utils import column_index_from_string
         if not re.fullmatch(r"[a-zA-Z]{1,3}:[a-zA-Z]{1,3}", opts.checks_columns):
@@ -209,17 +180,15 @@ def indexed(text, pattern, opts):
         left, right = map(column_index_from_string, opts.checks_columns.split(":"))
         if not 1 <= left <= right <= width:
             raise Error("диапазон выходит за пределы листа")
+    selected = [(i, values) for i, values in records if i > header]
+    indices = core.filter_rows([v for _, v in selected], tests, number) if tests else range(len(selected))
     rows = []
-    total = 0
     start = (opts.page - 1) * 50
-    for i, values in records:
-        if i <= header or not matches(values):
-            continue
-        if start <= total < start + 50:
-            item = {"number": i, "cells": values}
-            if opts.checks_columns:
-                item["checks"] = sum(s.strip().casefold() in {"+", "1", "✓", "✔", "да", "yes", "x", "х", "true"}
-                                     for s in values[left-1:right])
-            rows.append(item)
-        total += 1
-    return dict(result, rows=rows, total=total)
+    for pos in indices[start:start + 50]:
+        i, values = selected[pos]
+        item = {"number": i, "cells": values}
+        if opts.checks_columns:
+            item["checks"] = sum(s.strip().casefold() in {"+", "1", "✓", "✔", "да", "yes", "x", "х", "true"}
+                                 for s in values[left-1:right])
+        rows.append(item)
+    return dict(result, rows=rows, total=len(indices))

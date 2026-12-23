@@ -44,6 +44,7 @@ import connections
 import model_options
 import sections
 import upstream
+from studio_native import core
 
 AUTO = "auto"
 DEFAULT_TARGET = "ru"
@@ -128,17 +129,7 @@ TERM_STEM = 4                    # термин от стольких букв �
 #: тон перевода учётки: пусто — как в исходнике, без слов в указании
 TONES = {"formal": "Use a formal, official register.", "plain": "Use a plain, simple, everyday register."}
 
-#: границы разреза по убыванию: абзац (пустая строка, с пробельными вокруг), конец строки таблицы HTML (`</tr>`:
-#: HunyuanOCR пишет таблицу одной строкой — кусок не кончается посреди ячейки), перевод строки (строка таблицы
-#: Markdown, пункт списка), конец предложения (в китайском и японском пробела после него нет — разрез и без
-#: пробельных), пробельные. Абзац и перевод строки ищутся без пробельных вокруг и расширяются до них вручную
-#: (`_cuts`, уровни `_GROW`): `\s*` впереди перебирал бы длинный пробельный пробег с каждой позиции — O(n²)
-_SENTENCE = re.compile(r"(?<=[.!?…])\s+|(?<=[。！？])\s*")
-_CUTS = (re.compile(r"\n\s*\n"), re.compile(r"(?<=</tr>)\s*", re.I), re.compile(r"\n"), _SENTENCE, re.compile(r"\s+"))
-_GROW = (0, 2)
 _FENCE = re.compile(r"\s*```[^\n`]*\n(.*?)\n?```\s*", re.S)
-_NUMBERED = re.compile(r"\s*\[(\d+)\]\s?(.*)")
-_LINES = re.compile(r"\s*\n\s*")
 
 
 class TranslateError(Exception):
@@ -178,50 +169,10 @@ def normalize(text: str) -> str:
     return unicodedata.normalize("NFC", text.replace("\r\n", "\n").replace("\r", "\n")).strip()
 
 
-def _cuts(text: str, level: int):
-    """(начало, конец) разрезов уровня; абзац и перевод строки — со всеми пробельными вокруг."""
-    if level not in _GROW:
-        yield from (m.span() for m in _CUTS[level].finditer(text))
-        return
-    pos = 0
-    while (m := _CUTS[level].search(text, pos)) is not None:
-        start, end = m.span()
-        while start > pos and text[start - 1].isspace():
-            start -= 1
-        while end < len(text) and text[end].isspace():
-            end += 1
-        yield start, end
-        pos = end
-
-
-def _atoms(text: str, limit: int, level: int = 0) -> list[list[str]]:
-    """Части текста не длиннее limit, каждая — [часть, разделитель после]: разрез по границам уровня
-    `_CUTS[level]`, слишком длинная часть — следующим уровнем, после последнего — жёстко."""
-    if len(text) <= limit:
-        return [[text, ""]]
-    if level == len(_CUTS):
-        return [[text[i:i + limit], ""] for i in range(0, len(text), limit)]
-    out, pos = [], 0
-    for start, end in _cuts(text, level):
-        out += _atoms(text[pos:start], limit, level + 1)
-        out[-1][1] = text[start:end]
-        pos = end
-    tail = text[pos:]            # пусто — разрез без пробельных после «。» в самом конце
-    return out + _atoms(tail, limit, level + 1) if tail else out
-
-
 def split(text: str, limit: int = CHUNK_CHARS) -> list[tuple[str, str]]:
     """Куски текста после `normalize` — (кусок, разделитель после): соседние части пакуются, пока кусок
     не длиннее limit. Края кусков — не пробельные (их несут разделители), склейка — исходный текст."""
-    if not text:
-        return []
-    chunks: list[list[str]] = []
-    for part, sep in _atoms(text, limit):
-        if chunks and len(chunks[-1][0]) + len(chunks[-1][1]) + len(part) <= limit:
-            chunks[-1] = [chunks[-1][0] + chunks[-1][1] + part, sep]
-        else:
-            chunks.append([part, sep])
-    return [(c, s) for c, s in chunks]
+    return core.split_translation(text, limit)
 
 
 # ---- указание и ответ ----------------------------------------------------------
@@ -236,15 +187,9 @@ def _untagged(text: str, tag: re.Pattern) -> str:
 def terms(glossary, text: str) -> list[tuple[str, str]]:
     """Пары глоссария, чей термин встретился в тексте: без учёта регистра, с начала слова; термин от TERM_STEM
     букв — и с окончанием после него, короче — только целым словом («AI» не находится в «said» и «AIM»)."""
-    found, low = [], text.casefold()
-    for term, translation in glossary:
-        key = term.strip().casefold()
-        if not key:
-            continue
-        end = "" if len(key) >= TERM_STEM else r"(?!\w)"
-        if re.search(rf"(?<!\w){re.escape(key)}{end}", low):
-            found.append((term, translation))
-    return found
+    pairs = list(glossary)
+    keys = [term.strip().casefold() for term, _ in pairs]
+    return [pairs[i] for i in core.glossary_indices(text.casefold(), keys, TERM_STEM)]
 
 
 def prompt_additions(blocks: bool = False, context: str = "", glossary: Sequence[tuple[str, str]] = (),
@@ -276,34 +221,17 @@ def system_prompt(source: str, target: str, blocks: bool = False, context: str =
     return f"{prompt}\n{additions}" if additions else prompt
 
 
-def _starts(text: str) -> list[int]:
-    """Начала предложений текста без пробельных снаружи (разрезы — как у `split`)."""
-    return [0] + [m.end() for m in _SENTENCE.finditer(text) if m.end() < len(text)]
-
-
 def tail(text: str) -> str:
     """Контекст следующего куска: последние CONTEXT_SENTENCES предложений перевода, не длиннее CONTEXT_CHARS;
     длиннее и одно — его конец с начала слова."""
-    text = text.strip()
-    for start in _starts(text)[-CONTEXT_SENTENCES:]:
-        if len(text) - start <= CONTEXT_CHARS:
-            return text[start:].strip()
-    end = text[-CONTEXT_CHARS:]
-    space = re.search(r"\s", end)
-    return end[space.end():].strip() if space is not None and end[space.end():].strip() else end
+    return core.translation_tail(text, CONTEXT_CHARS, CONTEXT_SENTENCES)
 
 
 def repeats(previous: str, text: str) -> bool:
     """Исходник куска начинается тем же предложением, каким кончился предыдущий (припев, повтор строки): его
     перевод вправе начаться концом прежнего перевода, и снять «повтор контекста» значило бы потерять текст —
     такому куску контекст не дают."""
-    previous, text = previous.strip(), text.strip()
-    if not previous or not text:
-        return False
-    last = previous[_starts(previous)[-1]:].strip()
-    starts = _starts(text)
-    first = text[:starts[1]] if len(starts) > 1 else text
-    return first.strip() == last
+    return core.repeats(previous, text)
 
 
 def without_echo(answer: str, context: str) -> str:
@@ -326,7 +254,7 @@ def unwrap(answer: str, source: str) -> str:
 
 def numbered(fragments: list[str]) -> str:
     """Фрагменты снимка строками «[n] текст»; переносы внутри фрагмента — пробелом."""
-    return "\n".join(f"[{n}] " + _LINES.sub(" ", f.strip()) for n, f in enumerate(fragments, 1))
+    return core.numbered(list(fragments))
 
 
 def parse_numbered(answer: str, count: int) -> "list[str] | None":
@@ -334,21 +262,7 @@ def parse_numbered(answer: str, count: int) -> "list[str] | None":
     фрагмента (модель перенесла), до первого номера — пропускается, после последнего — None: это скорее
     примечание модели, чем перенос, и на снимок его не наложить. Номер дважды, лишний, пропущенный или пустой
     перевод — None."""
-    found: dict[int, str] = {}
-    current, tail = None, False
-    for line in answer.splitlines():
-        m = _NUMBERED.fullmatch(line)
-        if m is not None:
-            current, tail = int(m.group(1)), False
-            if current in found:
-                return None
-            found[current] = m.group(2).strip()
-        elif current is not None and line.strip():
-            found[current] = f"{found[current]} {line.strip()}".strip()
-            tail = True
-    if tail or set(found) != set(range(1, count + 1)) or not all(found.values()):
-        return None
-    return [found[n] for n in range(1, count + 1)]
+    return core.parse_numbered(answer, count)
 
 
 # ---- запросы к модели ------------------------------------------------------------

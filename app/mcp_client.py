@@ -31,6 +31,7 @@ import security
 import state
 import connections  # Загрузить Connection до upstream: его аннотации участвуют в цикле импорта.
 import upstream
+from studio_native import core
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/mcp")
@@ -473,36 +474,20 @@ class Session:
                     if notification:
                         return {}
                     data, size = bytearray(), 0
-                    sse = "text/event-stream" in response.headers.get("content-type", "")
-                    # CR и CRLF нормализуются по мере чтения, включая CRLF на границе кусков.
-                    # Разделитель событий ищется с прежней позиции, без повторного просмотра буфера.
-                    cr, seen = False, 0
+                    events = core.Events() if "text/event-stream" in response.headers.get("content-type", "") else None
                     async for chunk in response.aiter_bytes():
                         size += len(chunk)
                         if size > max_bytes:
                             raise refused(f"Ответ MCP больше {max_bytes >> 20} МиБ")
-                        if not sse:
+                        if events is None:
                             data.extend(chunk)
                             continue
-                        if cr and chunk.startswith(b"\n"):
-                            chunk = chunk[1:]
-                        cr = chunk.endswith(b"\r")
-                        data.extend(chunk.replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
-                        while True:
-                            end = data.find(b"\n\n", max(seen - 1, 0))
-                            if end < 0:
-                                seen = len(data)
-                                break
-                            event = bytes(data[:end])
-                            del data[:end + 2]
-                            seen = 0
-                            raw = b"\n".join(line[5:].lstrip(b" ") for line in event.split(b"\n") if line.startswith(b"data:"))
-                            if raw:
-                                result = json.loads(raw)
-                                if isinstance(result, dict) and result.get("id") == self.seq:
-                                    return self._result(result)
-                    if not sse:
-                        result = json.loads(data)
+                        for raw in events.feed(chunk):
+                            result = _rpc_json(raw)
+                            if isinstance(result, dict) and result.get("id") == self.seq:
+                                return self._result(result)
+                    if events is None:
+                        result = _rpc_json(bytes(data))
                         if isinstance(result, dict) and result.get("id") == self.seq:
                             return self._result(result)
                     raise refused("MCP не вернул ответ на запрос")
@@ -700,6 +685,7 @@ RESULT_IMAGE_CHARS = (image_upload.MAX_UPLOAD + 2) // 3 * 4     # base64 кар�
 #: результат с картинкой больше ~750 КБ base64 отвергался бы целиком вместе с текстом)
 CALL_MAX_BYTES = RESULT_IMAGE_CHARS + MAX_BYTES
 RESULT_TEXT_MAX = 60_000             # знаков текста результата в шаге (с structuredContent)
+RPC_DEPTH_MAX = 60_000               # предел явного стека при разборе ответа
 ONLY_IMAGES = "Инструмент MCP вернул изображение"
 UPLOAD = "artifact_upload"           # как mcp_files.UPLOAD (mcp_files импортирует этот модуль)
 #: строка аргумента со ссылкой: после защищённого источника такой вызов любого инструмента — отказ URL_REFUSED.
@@ -734,97 +720,20 @@ FILE_EXTS = frozenset(
     " jpg jpeg gif webp svg ico bmp tif tiff heic mp3 wav ogg flac m4a mp4 mkv mov webm avi srt vtt parquet".split())
 SECOND_LEVEL = frozenset("co com net org gov edu ac".split())
 URL_REFUSED = "Ссылки в аргументах после защищённого источника запрещены"
-_END = object()
 
 
-def _json_float(v: float) -> str:
-    """Число с точкой, как у `json.dumps` (allow_nan)."""
-    if v != v:
-        return "NaN"
-    if v in (float("inf"), float("-inf")):
-        return "Infinity" if v > 0 else "-Infinity"
-    return float.__repr__(v)
+def _rpc_json(data: bytes):
+    """Разбор уже ограниченного ответа JSON-RPC, включая события SSE."""
+    try:
+        return core.rpc_json(data, RPC_DEPTH_MAX)
+    except ValueError:
+        # Прежний декодер также принимает BOM и одиночные суррогаты в строках.
+        return json.loads(data)
 
 
 def _json_head(value, room: int) -> str:
-    """Начало `json.dumps(value, ensure_ascii=True)` не длиннее `room` знаков без сериализации остального. Обход —
-    своим стеком, а не рекурсией (`structuredContent` любой глубины: `[[[…]]]` глубже предела рекурсии Python не
-    роняет ход), и ленивый: каждый пройденный элемент даёт хотя бы знак, поэтому работа — не больше `room` шагов;
-    строки и ключи режутся до `room` знаков заранее (знак даёт до 6 знаков JSON)."""
-    if room <= 0:
-        return ""
-    encode = json.encoder.encode_basestring_ascii
-
-    def scalar(v) -> str:
-        if isinstance(v, str):
-            return encode(v[:room])
-        if v is None:
-            return "null"
-        if v is True:
-            return "true"
-        if v is False:
-            return "false"
-        if isinstance(v, int):
-            return int.__repr__(v)
-        if isinstance(v, float):
-            return _json_float(v)
-        raise TypeError(f"Object of type {type(v).__name__} is not JSON serializable")
-
-    def key(k) -> str:
-        if isinstance(k, str):
-            return encode(k[:room])
-        if isinstance(k, float):
-            return encode(_json_float(k))
-        if k is True or k is False or k is None:
-            return f'"{scalar(k)}"'
-        if isinstance(k, int):
-            return f'"{int.__repr__(k)}"'
-        raise TypeError(f"keys must be str, int, float, bool or None, not {type(k).__name__}")
-
-    parts, size = [], 0
-
-    def full(piece: str) -> bool:
-        nonlocal size
-        parts.append(piece)
-        size += len(piece)
-        return size >= room
-
-    stack = []                           # [итератор, словарь?, первый элемент?]
-    item, fresh = value, True
-    while True:
-        if fresh:
-            if isinstance(item, (list, tuple)):
-                stop = full("[")
-                stack.append([iter(item), False, True])
-            elif isinstance(item, dict):
-                stop = full("{")
-                stack.append([iter(item.items()), True, True])
-            else:
-                stop = full(scalar(item))
-            if stop:
-                break
-        if not stack:
-            break
-        frame = stack[-1]
-        nxt = next(frame[0], _END)
-        if nxt is _END:
-            stack.pop()
-            if full("}" if frame[1] else "]"):
-                break
-            fresh = False
-            continue
-        sep = "" if frame[2] else ", "
-        frame[2] = False
-        if frame[1]:
-            k, item = nxt
-            stop = full(sep + key(k) + ": ")
-        else:
-            item = nxt
-            stop = bool(sep) and full(sep)
-        if stop:
-            break
-        fresh = True
-    return "".join(parts)[:room]
+    """Начало ASCII JSON без рекурсии и без кодирования остатка результата."""
+    return core.json_head(value, room) if room > 0 else ""
 
 
 def _host_like(text: str) -> bool:

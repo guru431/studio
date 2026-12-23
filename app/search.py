@@ -24,7 +24,6 @@
 - Только `user_id` сессии. Журнал — «search: N», без слов и фильтров.
 """
 import logging
-import re
 import unicodedata
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -37,6 +36,7 @@ import chat_projects
 import db
 import lock_policy
 import state
+from studio_native import core
 
 Q_MAX = 200
 WORDS_MAX = 8
@@ -44,8 +44,6 @@ LIMIT_MAX = 50
 TITLE_MAX = 80
 SNIPPET_TOKENS = 16
 MARK = ("\u0002", "\u0003")
-WORD = re.compile(r"[^\W_]+")
-QUOTED = re.compile(r'"([^"]*)"')
 DAY = r"^\d{4}-\d{2}-\d{2}$"
 YEARS = (2000, 2100)
 DAYS_WORDS = f"дни — с {YEARS[0]} по {YEARS[1]} год"
@@ -111,16 +109,7 @@ class SearchIn(BaseModel):
 
 def _match(q: str) -> str:
     """Литеральные фразы и префиксы из слов; синтаксис FTS5 из запроса сюда не проходит."""
-    clean = unicodedata.normalize("NFC", q).replace("ё", "е").replace("Ё", "Е")
-    clauses = []
-    end = 0
-    for phrase in QUOTED.finditer(clean):
-        clauses.extend(f'"{word}"*' for word in WORD.findall(clean[end:phrase.start()]))
-        if tokens := WORD.findall(phrase[1]):
-            clauses.append('"' + " ".join(tokens) + '"')
-        end = phrase.end()
-    clauses.extend(f'"{word}"*' for word in WORD.findall(clean[end:]))
-    return " AND ".join(clauses[:WORDS_MAX])
+    return core.fts_query(unicodedata.normalize("NFC", q), WORDS_MAX, False)
 
 
 def _day(value: str) -> datetime:

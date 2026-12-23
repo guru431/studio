@@ -43,6 +43,7 @@ import state
 import code_attention
 import studio_cli
 import studio_cli_api
+from studio_native import core
 
 log = logging.getLogger("studio")
 router = APIRouter()
@@ -958,20 +959,6 @@ async def stop() -> None:
 
 # ---- канал ---------------------------------------------------------------------
 
-def _count(text: str, char: str) -> int:
-    # В Base64 и длинном тексте разделители редки. find быстро пропускает такие участки.
-    # На плотном JSON сразу после первых совпадений отдаём остаток встроенному count.
-    if len(text) >= 65536:
-        start = 0
-        for n in range(32):
-            pos = text.find(char, start)
-            if pos < 0:
-                return n
-            start = pos + 1
-        return 32 + text.count(char, start)
-    return text.count(char)
-
-
 def _frame(message: dict, link: Link) -> "dict | None":
     """Кадр JSON-объектом; большой ответ на просьбу, которой уже нет (срок вышел), — None без разбора."""
     if message.get("type") == "websocket.disconnect":
@@ -989,7 +976,7 @@ def _frame(message: dict, link: Link) -> "dict | None":
         if fut is None or fut.done():
             log.warning("агент %d: большой ответ без просьбы — пропущен", link.agent_id)
             return None
-    if _count(text, ",") + _count(text, "[") + _count(text, "{") > VALUES_MAX:
+    if not core.frame_within_budget(text, VALUES_MAX):
         raise ProtocolError("frame")
     try:
         if len(text) >= 65536:

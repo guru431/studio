@@ -6,6 +6,7 @@
 
 Создайте среду один раз через `py -3.14 -m venv .venv` (в образе и в примере README — Python 3.13).
 Установите зависимости командой `.venv/Scripts/python -m pip install -r requirements-dev.txt`.
+Соберите [ядро сервера](#ядро-сервера) для проверки поведения версии в поставке.
 Для проверки запуска и `GET /health` используйте отдельную оболочку со свежей базой и тестовым ключом.
 При старте служба применяет миграции и возобновляет задания. Не подключайте к пробе рабочую базу или хранилище.
 
@@ -25,6 +26,29 @@ mkdir -p .tmp
 
 Это временный процесс на loopback. После остановки ключ исчезнет, папка пробы останется в `.tmp/`.
 Для проверок с сессией используйте `tests/live_app.py` через браузерные тесты. Для установки с HTTPS и Unix-сокетом см. [Docker](deploy-docker.md).
+
+## Ядро сервера
+
+Установите Rust 1.85+ с Cargo и компоновщиком. Из корня репозитория выполните команды ниже.
+В Linux и macOS замените `.venv/Scripts/python` на `.venv/bin/python`.
+
+```bash
+.venv/Scripts/python app/studio_native/build.py
+cargo fmt --manifest-path app/studio_native/Cargo.toml --check
+cargo clippy --manifest-path app/studio_native/Cargo.toml --all-targets --locked -- -D warnings
+cargo test --manifest-path app/studio_native/Cargo.toml --release --locked --lib
+.venv/Scripts/python -m pytest -q -n0 --assert=rewrite tests/test_server_native.py
+.venv/Scripts/python tools/benchmark_native.py --repeat 9
+```
+
+Сборщик проверяет импорт расширения PyO3 (стабильный ABI от Python 3.11) и кладёт его в
+`app/studio_native/`. После правок Rust пересоберите модуль и перезапустите локальный тестовый процесс.
+При изменении несовместимого интерфейса повысьте номер API в `src/lib.rs` и `__init__.py`.
+Если сборки нет, в Git-копии доступен эталон `reference.py`. Тогда сравнение с Rust пропускается,
+а замер требует сборку. Ошибки загрузки существующей библиотеки и несовместимая версия прерывают импорт.
+В `git archive` и в контексте Docker эталона нет. Скрипт замера сравнивает вычисления на одинаковых
+синтетических данных с проверкой ответов, включая выборку векторов из временной SQLite.
+[Результаты для Studio 0.142.0](../audits/2026-12-23-server-rust.md).
 
 ## Документация
 

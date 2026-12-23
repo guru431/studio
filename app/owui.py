@@ -34,7 +34,7 @@ import ssl
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, replace
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import unquote
 from weakref import WeakValueDictionary
 
@@ -664,7 +664,7 @@ async def read_chat(acc, chat: str) -> dict:
     return _view(acc, owui_view.branch, _ok(acc, response, dict))
 
 
-@router.get("/accounts/{aid}/chats/{chat}")
+@router.get("/accounts/{aid}/chats/{chat}", response_model=dict[str, Any])
 async def chat_view(aid: int, chat: str, request: Request):
     acc = load(request.state.user.id, aid)
     view = await read_chat(acc, chat)

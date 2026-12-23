@@ -1,0 +1,19 @@
+[package]
+name = "studio-server"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[lib]
+name = "_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+jiter = { version = "0.13", default-features = false }
+memchr = "2.7"
+pyo3 = { version = "0.27.2", features = ["abi3-py311", "generate-import-lib"] }
+regex = "1.11"
+
+[profile.release]
+strip = "symbols"

@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 import re
 import sqlite3
 import unicodedata
+from typing import Any
 import uuid
 from urllib.parse import unquote, urlencode
 
@@ -607,7 +608,7 @@ async def search(pid: str, body: SearchIn, request: Request):
             **({"index": counters} if any(counters.values()) else {})}
 
 
-@router.get("")
+@router.get("", response_model=dict[str, Any])
 async def list_files(pid: str, request: Request, parent: str | None = None, after: str = "",
                      sort: my_files.FileSort = "created", direction: my_files.SortDirection = "desc"):
     uid = request.state.user.id

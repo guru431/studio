@@ -11,6 +11,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends npm ca-certific
 COPY deploy/docker/vot/ /opt/studio/vot/
 RUN npm ci --prefix /opt/studio/vot --omit=dev --ignore-scripts --no-audit --no-fund
 
+FROM rust:1.90-slim-trixie AS server-core
+WORKDIR /build
+COPY app/studio_native/Cargo.toml app/studio_native/Cargo.lock ./
+COPY app/studio_native/src ./src
+RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
+    PYO3_NO_PYTHON=1 PYO3_BUILD_EXTENSION_MODULE=1 cargo build --release --locked
+
 FROM python:3.13-slim-trixie AS studio
 LABEL org.opencontainers.image.title="Studio"
 
@@ -59,6 +66,8 @@ RUN set -eu; \
 RUN install -d -m 0700 -o 10001 -g 10001 /var/lib/studio-media \
     && install -m 0600 -o 10001 -g 10001 /dev/null /var/lib/studio-media/.initialized
 COPY app ./app
+COPY --from=server-core /build/target/release/lib_core.so ./app/studio_native/_core.so
+RUN python -c "from app.studio_native import core; assert core.__name__.endswith('._core')"
 COPY docs/guide.ru.md ./docs/guide.ru.md
 COPY deploy/md2pdf.py deploy/md2pdf.sha256 deploy/chromium-offline.sh ./deploy/
 COPY deploy/md2pdf.LICENSE ./deploy/

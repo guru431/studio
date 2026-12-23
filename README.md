@@ -129,15 +129,16 @@ Chat PDF export uses the bundled `deploy/md2pdf.py`. Deployment verifies its SHA
 
 The frontend uses native ES modules and bundled libraries. It runs **without a frontend build or CDN**.
 
-On Windows, run these commands from the repository root.
+The server core requires Rust 1.85+ and a system linker. On Windows, run these commands from the repository root.
 
 ```powershell
 py -3.13 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements-dev.txt
+.venv\Scripts\python app/studio_native/build.py
 .venv\Scripts\python -m pytest -q
 ```
 
-The fast suite uses isolated databases and fake backends. Browser, PowerShell and live-model acceptance checks are separate. See the [test contract](docs/architecture/testing.md).
+A Git checkout without a build uses the Python reference implementation. Releases require the Rust extension. The fast suite uses isolated databases and fake backends. Browser, PowerShell and live-model acceptance checks are separate. See the [test contract](docs/architecture/testing.md).
 
 With Edge or Chromium installed, capture both languages from the local test server.
 

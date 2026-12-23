@@ -25,7 +25,7 @@ from collections import deque
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import Field, field_validator, model_validator
-from typing import Literal
+from typing import Any, Literal
 
 router = APIRouter()
 
@@ -326,7 +326,7 @@ async def fork_chat(aid: int, pid: str, chat: str, body: ForkPoint, request: Req
     return {"chat": child, "engine": engine, "draft": str(data.get("draft", ""))[:TEXT_MAX]}
 
 
-@router.get("/agents/{aid}/projects/{pid}/chats")
+@router.get("/agents/{aid}/projects/{pid}/chats", response_model=dict[str, Any])
 async def chats(aid: int, pid: str, request: Request):
     """Сессии машины с отметками студии; открытые строки `code_chats` проекта без сессии на машине (новый чат
     без хода) — тоже, с `empty: true`, закрытые — нет: сессию, что Claude Code вычистил по сроку, список не

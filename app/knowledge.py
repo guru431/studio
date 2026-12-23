@@ -27,16 +27,14 @@
 """
 import asyncio
 import hashlib
-import heapq
 import json
 import logging
 import math
-import operator
 import unicodedata
 import uuid
-from array import array
 from dataclasses import dataclass
 from html import escape
+from typing import Any
 from urllib.parse import unquote
 
 import httpx
@@ -51,7 +49,7 @@ import connections
 import documents
 import operations
 import protected_policy
-import search as history_search
+from studio_native import core
 import sections
 import state
 import upstream
@@ -112,14 +110,7 @@ class Hit:
 
 def chunks(text: str) -> list[str]:
     """Куски по CHUNK_CHARS, соседние перекрываются на OVERLAP; вместе (без перекрытий) — весь текст."""
-    out, start = [], 0
-    while start < len(text):
-        end = min(start + CHUNK_CHARS, len(text))
-        out.append(text[start:end])
-        if end == len(text):
-            break
-        start = end - OVERLAP
-    return out
+    return core.chunks(text, CHUNK_CHARS, OVERLAP)
 
 
 # ---- источник -------------------------------------------------------------------
@@ -212,15 +203,13 @@ def _private_attachment(doc_id: str) -> bool:
 
 def _pack(values) -> bytes:
     """Вектор → float32 единичной длины."""
-    if not isinstance(values, list) or not values or not all(type(v) in (int, float) for v in values):
+    if not isinstance(values, list):
         raise SourceError("shape")
     try:
-        norm = math.hypot(*values) or 1.0
-    except OverflowError:
+        # hypot сохраняет точность и прежнее округление перед упаковкой в float32.
+        return core.pack(values, math.hypot(*values) or 1.0)
+    except (TypeError, ValueError, OverflowError):
         raise SourceError("shape") from None
-    if not math.isfinite(norm) or not all(math.isfinite(v) for v in values):
-        raise SourceError("shape")
-    return array("f", (v / norm for v in values)).tobytes()
 
 
 async def _post(conn, path: str, body: dict, timeout: float) -> dict:
@@ -489,9 +478,7 @@ def _scope(uid: int, kb_ids, attachment_ids) -> dict[str, str]:
 def _match(query: str) -> str:
     """Запрос FTS5: слова (буквы и цифры, «ё» → «е», как в индексе) — каждое началом слова, через OR; синтаксис
     FTS5 не проходит (кавычки удваиваются, прочее — разделитель)."""
-    words = history_search.WORD.findall(unicodedata.normalize("NFC", query))
-    words = [w.replace("ё", "е").replace("Ё", "Е") for w in words if len(w) > 1]
-    return " OR ".join('"{}"*'.format(w.replace('"', '""')) for w in list(dict.fromkeys(words))[:QUERY_WORDS])
+    return core.fts_query(unicodedata.normalize("NFC", query), QUERY_WORDS, True)
 
 
 def _bm25(query: str, docs: dict) -> list[int]:
@@ -506,15 +493,7 @@ def _bm25(query: str, docs: dict) -> list[int]:
 
 def _nearest(query: bytes, rows) -> list[int]:
     """Держим в памяти только запрошенное число лучших совпадений."""
-    q = array("f")
-    q.frombytes(query)
-    def scores():
-        for chunk_id, raw in rows:
-            v = array("f")
-            v.frombytes(raw)
-            if len(v) == len(q):
-                yield sum(map(operator.mul, q, v)), chunk_id
-    return [chunk_id for _, chunk_id in heapq.nlargest(CANDIDATES, scores())]
+    return core.nearest(query, rows, CANDIDATES)
 
 
 async def _vector(query: str, docs: dict, cache: dict, *, internal=False) -> list[int]:
@@ -546,16 +525,14 @@ async def _search(uid: int, query: str, docs: dict, k: int, cache: dict, vectors
     """`vectors` False — только BM25: ни вектора запроса, ни переранжирования (`vectors_for`)."""
     if not docs or not query.strip():
         return []
-    fused: dict[int, float] = {}
-    for ranked in (_bm25(query, docs), await _vector(query, docs, cache, internal=internal) if vectors else []):
-        for rank, chunk_id in enumerate(ranked):
-            fused[chunk_id] = fused.get(chunk_id, 0.0) + 1 / (RRF_K + rank + 1)
-    best = sorted(fused, key=fused.get, reverse=True)[:CANDIDATES]
+    words = _bm25(query, docs)
+    similar = await _vector(query, docs, cache, internal=internal) if vectors else []
+    best = dict(core.fuse([words, similar], RRF_K, CANDIDATES))
     if not best:
         return []
     rows = {r["id"]: r for r in state.DB.execute(
-        "SELECT id, doc_id, n, text FROM kb_chunks WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(best),))}
-    found = [(rows[i], fused[i]) for i in best if i in rows]
+        "SELECT id, doc_id, n, text FROM kb_chunks WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(list(best)),))}
+    found = [(rows[i], score) for i, score in best.items() if i in rows]
     src = _source_conn(internal=internal) if vectors else None
     if src and src[0].get("rerank_model") and len(found) > 1 and not cache.get("down"):
         try:
@@ -889,7 +866,7 @@ async def purge_document(user_id: "int | None", doc_id: str) -> None:
         log.info("знания: документ %s удалён окончательно", doc_id[:8])
 
 
-@router.get("/knowledge")
+@router.get("/knowledge", response_model=dict[str, Any])
 async def list_bases(request: Request):
     return {"items": bases(request.state.user.id)}
 

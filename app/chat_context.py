@@ -21,6 +21,7 @@ import push
 import state
 import upstream
 import web
+from studio_native import core
 from chat_core import (
     EditTurnIn, _attachments, _max_images, _messages, _prefix, _refused_turns, compose,
     estimate_tokens, fill_photos,
@@ -411,18 +412,9 @@ def _usage_of(raw: dict) -> dict:
 def request_chars(payload: dict) -> "int | None":
     """Знаков в запросе к модели: текст сообщений, аргументы `tool_calls` и описания инструментов (JSON); в запросе
     есть картинка — None (её токены по знакам не посчитать)."""
-    chars = 0
-    for message in payload.get("messages") or []:
-        content = message.get("content")
-        if isinstance(content, str):
-            chars += len(content)
-        elif isinstance(content, list):
-            for part in content:
-                if not isinstance(part, dict) or part.get("type") != "text":
-                    return None
-                chars += len(part.get("text") or "")
-        for tc in message.get("tool_calls") or []:
-            chars += len((tc.get("function") or {}).get("arguments") or "")
+    chars, _, plain = core.message_size(payload.get("messages") or [])
+    if not plain:
+        return None
     if payload.get("tools"):
         chars += len(json.dumps(payload["tools"], ensure_ascii=False))
     return chars

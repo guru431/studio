@@ -141,6 +141,10 @@ command -v yt-dlp >/dev/null     || echo "ВНИМАНИЕ: нет yt-dlp — ч
     exit 1
 }
 
+# Собираем библиотеку в новом дереве. До подмены службы проверяем её импорт.
+command -v cargo >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cargo gcc libc6-dev
+python3 "$NEW/app/studio_native/build.py"
+
 # Среда Python — своя у новой версии, до подмены кода: pip не меняет пакеты работающей службы.
 # Собирается в $NEW/.venv, только если сменились requirements.txt, constraints.txt или python3 (штамп в самой
 # среде; не сменились — действующая остаётся, её никто не трогал), и переезжает на место вместе с

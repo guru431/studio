@@ -11,6 +11,9 @@
 .venv/
 __pycache__/
 *.pyc
+/app/studio_native/_core.pyd
+/app/studio_native/_core.so
+/app/studio_native/target/
 .pytest_cache/
 # Пакет выкладки (ZIP моста с адресом установки), снимки MCP, временный корень pytest
 /.tmp/
