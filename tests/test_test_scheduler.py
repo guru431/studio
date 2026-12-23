@@ -64,6 +64,29 @@ def test_files_stay_together_and_explicit_groups_span_files():
     assert scheduler._split_scope(collection[1]) == "alpha.py"
 
 
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_windows_browser_integrations_share_one_worker(monkeypatch, platform):
+    import conftest
+    monkeypatch.setattr(conftest, "sys", SimpleNamespace(platform=platform))
+    config = SimpleNamespace(getoption=lambda name: "loadgroup", getvalue=lambda name: ["3*popen"],
+                             option=SimpleNamespace(loadscopereorder=True))
+    scheduler = pytest_xdist_make_scheduler(config, None)
+    files = ("test_ui_browser.py", "test_ui_chat.py", "test_project_chat_eval.py", "test_chat_exports.py")
+    collection = [f"{name}::test_page@lane:{name}" for name in files]
+    collection.append("test_deploy.py::test_install@lane:test_deploy.py")
+    nodes = [Worker() for _ in range(3)]
+    for node in nodes:
+        scheduler.add_node(node)
+        scheduler.add_node_collection(node, collection)
+    scheduler.schedule()
+    browsers = [node for node in nodes if any(i < len(files) for i in node.sent)]
+    if platform == "win32":
+        assert len(browsers) == 1 and set(browsers[0].sent) == set(range(len(files)))
+        assert any(len(files) in node.sent for node in nodes if node not in browsers)
+    else:
+        assert len(browsers) > 1
+
+
 def test_integration_files_run_in_at_most_lanes_processes():
     """Файлы integration — по одному целиком, не больше `LANES` процессов сразу; остальные процессы берут
     быстрые файлы и завершаются, когда им подходящей работы нет; каждый тест выдан ровно один раз."""

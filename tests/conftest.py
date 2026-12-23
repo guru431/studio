@@ -269,6 +269,10 @@ def pytest_xdist_make_scheduler(config, log):
 
         def _split_scope(self, nodeid):
             scope = super()._split_scope(nodeid)
+            # В Windows не запускаем одновременно браузеры UI, оценки чатов и печати PDF.
+            if sys.platform == "win32" and (scope.startswith(LANE + "test_ui_") or scope in {
+                    LANE + "test_project_chat_eval.py", LANE + "test_chat_exports.py"}):
+                return "serial"
             # Keep explicit groups (serial/docs/lane); batch the other tests by file.
             return nodeid.split("::", 1)[0] if scope == nodeid else scope
 
