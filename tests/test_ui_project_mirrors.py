@@ -116,8 +116,9 @@ def test_mirror_dialog_selects_destination_and_shows_diff(browser, live, compute
     assert (destination / "local.env").read_bytes() == (source / "local.env").read_bytes()
 
 
-def test_project_tree_opens_mirror_settings_for_the_clicked_project(browser, live, computers):
-    login = "mirror-tree"
+@pytest.mark.parametrize("width", [320, 1280])
+def test_project_tree_opens_mirror_settings_for_the_clicked_project(browser, live, computers, width):
+    login = f"mirror-tree-{width}"
     live.add_user(login)
     source, first, second = computers
     first.projects["plain"] = {}
@@ -132,16 +133,17 @@ def test_project_tree_opens_mirror_settings_for_the_clicked_project(browser, liv
     visible = f"{tree} .code-project-mirror-count:not([hidden])"
     order = f"[...document.querySelectorAll('{tree} .code-project-name')].map(link => link.textContent).join(',')"
     current = f"code/{aid}/{pid('plain')}"
+    open_panel = [("click", "#code-panel-toggle")] if width == 320 else []
     try:
         result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go(current),
             ("wait", f"{order} === 'plain,{source.name}'"),
-            ("click", "#code-panel-toggle"),
+            *open_panel,
             ("click", "#code-project-sort-open"),
             ("click", "#code-project-sort-options input[value=mirrors]"),
             ("wait", f"{order} === '{source.name},plain'"),
             ("eval", "reload", "location.reload(); true"), ("wait", READY),
             ("wait", f"{order} === '{source.name},plain'"),
-            ("click", "#code-panel-toggle"),
+            *open_panel,
             ("eval", "counts", f"[...document.querySelectorAll('{visible}')].map(button => button.textContent)"),
             ("eval", "neutral", f"""(() => {{
                 const root = document.documentElement, previous = root.getAttribute('data-theme');
@@ -154,6 +156,13 @@ def test_project_tree_opens_mirror_settings_for_the_clicked_project(browser, liv
                 else root.dataset.theme = previous;
                 return matches;
             }})()"""),
+            ("eval", "compact", f"""(() => {{
+                const badge = document.querySelector('{badge}');
+                const size = parseFloat(getComputedStyle(badge).fontSize);
+                const metrics = parseFloat(getComputedStyle(badge.parentElement).fontSize);
+                const rect = badge.getBoundingClientRect();
+                return size < metrics && rect.width >= 1.64 * metrics && rect.height >= 1.64 * metrics;
+            }})()"""),
             ("eval", "placement", f"document.querySelector('{badge}')?.previousElementSibling.textContent.endsWith(')')"),
             ("click", badge),
             ("wait", f"document.querySelector('{PANEL}:popover-open') && {IDLE}"),
@@ -163,7 +172,8 @@ def test_project_tree_opens_mirror_settings_for_the_clicked_project(browser, liv
             ("click", f"{COPIES} .mirror-copy-unlink"),
             ("wait", f"document.querySelectorAll('{COPIES} li[data-copy]').length === 0 && {IDLE}"),
             ("click", f"{PANEL} .dialog-close"),
-            ("wait", f"!document.querySelector('{visible}') && {order} === 'plain,{source.name}'")], width=320, touch=True)
+            ("wait", f"!document.querySelector('{visible}') && {order} === 'plain,{source.name}'")],
+            width=width, touch=width == 320)
     finally:
         left.stop()
         right.stop()
@@ -171,6 +181,7 @@ def test_project_tree_opens_mirror_settings_for_the_clicked_project(browser, liv
     values = result["values"]
     assert values["counts"] == ["1"] and values["placement"]
     assert values["neutral"] == [True, True]
+    assert values["compact"]
     assert values["opened"] == [f"Зеркало · {source.name}", f"#/{current}"]
     assert not any(frame["op"] == "mirror_scan" for machine in (first, second) for frame in machine.requests)
 

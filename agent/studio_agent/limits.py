@@ -62,4 +62,5 @@ HOSTS = {
     "opencode": "opencode.ai",                     # лимиты OpenCode Go, ключ OpenCode
     "deepseek": "api.deepseek.com",                # баланс DeepSeek, ключ DeepSeek
     "github": "github.com",                        # анонимная проверка публичной копии проекта
+    "github_api": "api.github.com",                # родители опубликованных коммитов для сравнения
 }

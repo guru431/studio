@@ -437,8 +437,9 @@ Worker завершается при очистке доступа и имеет
 (мост ≥ 0.9.2) необязательное `summary.github` добавляет статус публичной копии текущей ветки:
 `{state: current|behind|ahead|diverged|missing|unknown, behind, ahead}`, `null` — нет публичного remote.
 `agent/studio_agent/github_status.py` читает `remote.github.url` (либо GitHub origin), анонимно получает
-smart-HTTP refs без GitHub API, ключей, fetch и записи refs; считает разницу по локальному графу.
-Неизвестный объект/shallow/ошибка — unknown. `code-panel.js` показывает все ссылки; GitHub ↓N красный,
+smart-HTTP refs и считает разницу по локальному графу. Если локальной истории не хватает, мост запрашивает
+ограниченный участок публичной истории GitHub по объявленному SHA. Неполная история, shallow или ошибка дают
+`unknown`. `code-panel.js` показывает все ссылки; GitHub ↓N красный,
 ✓ зелёный, ↑N жёлтый, устаревшие сведения нейтральные. Проверки — `agent/tests/test_github_status.py`
 и перечисленные браузерные сценарии, нажатие GitHub проходит обычную защиту несохранённых файлов.
 (мост ≥ 0.10.1) необязательное `summary.remotes` — список `{name, state, behind, ahead}` всех настроенных

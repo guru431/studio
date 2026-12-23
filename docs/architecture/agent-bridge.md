@@ -104,6 +104,7 @@
 | `https://formulae.brew.sh` | Версии Homebrew на macOS |
 | `https://downloads.claude.ai` | Версия Claude Code на macOS |
 | `https://github.com` | Анонимная проверка публичной копии по `owner/repo` из `origin` или `github`, без учётных данных. Также архив Python для Studio CLI |
+| `https://api.github.com` | Родители публичных коммитов для сравнения GitHub. В запросе только `owner/repo` и SHA, объявленный GitHub |
 | `https://release-assets.githubusercontent.com` | Архив Python для Studio CLI |
 | `https://files.pythonhosted.org` | Нативное колесо SDK для Studio CLI |
 | `https://api.anthropic.com` | Лимиты Claude, OAuth-токен Claude Code |
@@ -1235,11 +1236,14 @@ UUID нового чата задаёт студия, настоящий thread 
 
 (мост ≥ 0.9.2) `summary.github` (ответ `project_summary`) — необязательная сводка публичной копии текущей ветки:
 `{state: current|behind|ahead|diverged|missing|unknown, behind, ahead}` или `null` (нет публичного remote).
-`github_status.py` читает remote `github` либо GitHub `origin`, анонимно получает smart-HTTP advertisement
-через HTTPS github.com (до 2 МиБ/5 с), без GitHub API, Git credentials и fetch. PAT из URL не передаётся.
-`behind/ahead` относятся к GitHub относительно локального HEAD. Расчёт — локальный rev-list; неизвестный
-объект, shallow history, detached HEAD и ошибки дают unknown. HTTP 401/404 скрывают приватный/отсутствующий
-репозиторий. Нет новых ключей, записей refs или журналирования; команды Git ограничены 3 с.
+`github_status.py` читает remote `github` либо GitHub `origin` и анонимно получает smart-HTTP advertisement
+через HTTPS github.com. `behind/ahead` относятся к GitHub относительно локального HEAD. Когда вершина ветки
+доступна локально, разницу считает `git rev-list`. Если этого недостаточно, мост читает до 32 публичных
+коммитов через HTTPS api.github.com и сравнивает их историю по локально доступным предкам. Граф родителей
+кэшируется в памяти по публичному SHA. HTTP-запросы ограничены 2 МиБ и тайм-аутом 5 с каждый, команды Git — 3 с.
+Неполная история, shallow, detached HEAD и ошибки сравнения дают `unknown`. HTTP 401/404 от объявления refs
+скрывают приватный или отсутствующий репозиторий. Запросы идут без учётных данных и локального HEAD.
+Мост не выполняет fetch, не пишет Git-объекты и refs и не журналирует ответ GitHub.
 Проверки — `tests/test_github_status.py`, включая настоящий Git без сетевых запросов.
 
 (мост ≥ 0.10.1) `summary.remotes` (ответ `project_summary`) — необязательный список `{name, state, behind, ahead}` всех

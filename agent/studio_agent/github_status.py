@@ -1,7 +1,9 @@
 """Живая анонимная проверка публичной копии GitHub без fetch, ключей и изменения refs."""
 
+import json
 import re
 import subprocess
+from functools import lru_cache
 from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
@@ -11,16 +13,23 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from . import gitinfo, limits
 
 GITHUB = limits.HOSTS["github"]
+GITHUB_API = limits.HOSTS["github_api"]
 REFS_MAX = 2 * 1024 * 1024
+HISTORY_PAGE = 32
+HISTORY_IDS_MAX = 128
+SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 GIT_SEC = 3
 HTTP_SEC = 5
 UNKNOWN = {"state": "unknown", "behind": None, "ahead": None}
 
 
 class _GithubRedirect(HTTPRedirectHandler):
+    def __init__(self, hostname=GITHUB):
+        self.hostname = hostname
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         target = urlsplit(newurl)
-        if target.scheme != "https" or target.netloc != GITHUB:
+        if target.scheme != "https" or target.netloc != self.hostname:
             raise ValueError("redirect")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -29,7 +38,7 @@ def _repository(raw: str) -> str | None:
     # Удаляем userinfo локально: ни PAT из HTTPS, ни SSH-ключ в запрос не попадают.
     match = re.fullmatch(r"(?:https://(?:[^/@]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/)"
                          r"([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?", raw, re.I)
-    return match[1] if match else None
+    return match[1] if match and match[1].split("/")[1] not in (".", "..") else None
 
 
 def _refs(raw: bytes) -> dict[str, str]:
@@ -65,11 +74,63 @@ def repository(project: Path) -> str | None:
     return _repository(remotes.get("remote.github.url", "")) or _repository(remotes.get("remote.origin.url", ""))
 
 
+@lru_cache(maxsize=128)
+def _public_history(repo: str, remote_head: str) -> dict[str, tuple[str, ...]]:
+    # Запрашиваем SHA из публикации GitHub. Локальный HEAD и имена локальных веток не передаются.
+    req = Request(f"https://{GITHUB_API}/repos/{repo}/commits?sha={remote_head}&per_page={HISTORY_PAGE}",
+                  headers={"User-Agent": "studio-agent", "Accept": "application/vnd.github+json"})
+    with build_opener(_GithubRedirect(GITHUB_API)).open(req, timeout=HTTP_SEC) as response:
+        raw = response.read(REFS_MAX + 1)
+    if len(raw) > REFS_MAX:
+        raise ValueError("history size")
+    rows = json.loads(raw)
+    if (not isinstance(rows, list) or not 0 < len(rows) <= HISTORY_PAGE
+            or any(not isinstance(row, dict) or not isinstance(row.get("parents"), list) for row in rows)):
+        raise ValueError("history page")
+    graph = {row["sha"]: tuple(parent["sha"] for parent in row["parents"]) for row in rows}
+    ids = graph.keys() | {parent for parents in graph.values() for parent in parents}
+    if (len(graph) != len(rows) or remote_head not in graph or len(ids) > HISTORY_IDS_MAX
+            or not all(SHA.fullmatch(oid) for oid in ids)):
+        raise ValueError("history ids")
+    return graph
+
+
+def _compare_public_history(project: Path, repo: str, remote_head: str, head: str) -> tuple[int, int] | None:
+    try:
+        graph = _public_history(repo, remote_head)
+    except (HTTPError, KeyError, TypeError):
+        return None
+    ids = graph.keys() | {parent for parents in graph.values() for parent in parents}
+    present = gitinfo.run(project, ["rev-list", "--no-walk", "--ignore-missing", *sorted(ids), "--"], timeout=GIT_SEC)
+    if present.returncode:
+        return None
+    known = set(present.stdout.decode("ascii").split())
+    boundary, remote_only = set(), set()
+    pending = [remote_head]
+    while pending:
+        commit = pending.pop()
+        if commit in known:
+            boundary.add(commit)
+        elif commit not in remote_only:
+            if commit not in graph:
+                return None
+            remote_only.add(commit)
+            pending.extend(graph[commit])
+    # История GitHub — новые коммиты и объединение локальных предков на границе.
+    # Исключение границы целиком учитывает слияния и общих предков только один раз.
+    roots = sorted(boundary)
+    ahead = gitinfo.run(project, ["rev-list", "--count", *roots, "--not", head, "--"], timeout=GIT_SEC)
+    behind = gitinfo.run(project, ["rev-list", "--count", head, "--not", *roots, "--"], timeout=GIT_SEC)
+    if ahead.returncode or behind.returncode:
+        return None
+    return len(remote_only) + int(ahead.stdout), int(behind.stdout)
+
+
 def read(project: Path, branch: str | None, head: str | None, *, repo=None) -> dict | None:
     """behind/ahead — сколько коммитов отстаёт/опережает GitHub относительно текущего HEAD.
 
     Успешное анонимное чтение подтверждает публичность; приватный/отсутствующий remote скрыт.
-    Незнакомый объект, shallow history, сеть или ошибка — unknown, никогда не ложный current.
+    Если вершина отсутствует локально, читаем ограниченный участок публичной истории GitHub.
     """
     try:
         repo = repo or repository(project)
@@ -95,10 +156,14 @@ def read(project: Path, branch: str | None, head: str | None, *, repo=None) -> d
             return dict(UNKNOWN)
         count = gitinfo.run(project, ["rev-list", "--left-right", "--count", f"{remote_head}...{head}"],
                             timeout=GIT_SEC)
-        if count.returncode != 0:
-            return dict(UNKNOWN)
+        if count.returncode:
+            counts = _compare_public_history(project, repo, remote_head, head)
+            if counts is None:
+                return dict(UNKNOWN)
+            ahead, behind = counts
+        else:
+            ahead, behind = map(int, count.stdout.split())
         # GitHub слева: лишние коммиты в его ветке означают опережение GitHub.
-        ahead, behind = map(int, count.stdout.split())
         state = "diverged" if ahead and behind else "behind" if behind else "ahead" if ahead else "current"
         return {"state": state, "behind": behind, "ahead": ahead}
     except HTTPError as exc:

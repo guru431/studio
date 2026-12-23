@@ -1,4 +1,5 @@
 import io
+import json
 import subprocess
 from urllib.error import HTTPError
 
@@ -23,7 +24,9 @@ def advertisement(sha=REMOTE, branch="main"):
 @pytest.fixture
 def github(monkeypatch):
     state = {"url": "git@github.com:owner/public.git", "raw": advertisement(), "counts": b"0\t3\n",
-             "error": None, "shallow": b"false\n", "git_error": False, "requests": [], "commands": []}
+             "error": None, "shallow": b"false\n", "git_error": False, "requests": [], "commands": [],
+             "history": json.dumps([{"sha": REMOTE, "parents": [{"sha": "c" * 40}]}]).encode(),
+             "history_error": None}
 
     def run(project, args, **kwargs):
         state["commands"].append(args)
@@ -32,6 +35,8 @@ def github(monkeypatch):
             return subprocess.CompletedProcess(args, 0 if raw else 1, raw)
         if args == ["rev-parse", "--is-shallow-repository"]:
             return subprocess.CompletedProcess(args, 0, state["shallow"])
+        if args[:3] == ["rev-list", "--no-walk", "--ignore-missing"]:
+            return subprocess.CompletedProcess(args, 0, b"")
         assert args == ["rev-list", "--left-right", "--count", f"{REMOTE}...{LOCAL}"]
         return subprocess.CompletedProcess(args, 128 if state["git_error"] else 0, state["counts"])
 
@@ -39,15 +44,22 @@ def github(monkeypatch):
         def open(self, req, timeout):
             state["requests"].append(req)
             assert timeout == 5
-            assert req.full_url == "https://github.com/owner/public.git/info/refs?service=git-upload-pack"
             assert not req.has_header("Authorization") and not req.has_header("Cookie")
+            if req.host == "api.github.com":
+                assert req.full_url.startswith(f"https://api.github.com/repos/owner/public/commits?sha={REMOTE}&")
+                if state["history_error"]:
+                    raise state["history_error"]
+                return io.BytesIO(state["history"])
+            assert req.full_url == "https://github.com/owner/public.git/info/refs?service=git-upload-pack"
             if state["error"]:
                 raise state["error"]
             return io.BytesIO(state["raw"])
 
     monkeypatch.setattr(github_status.gitinfo, "run", run)
     monkeypatch.setattr(github_status, "build_opener", lambda *handlers: Opener())
-    return state
+    github_status._public_history.cache_clear()
+    yield state
+    github_status._public_history.cache_clear()
 
 
 @pytest.mark.parametrize("url", ["git@github.com:owner/public.git", "ssh://git@github.com/owner/public.git",
@@ -106,6 +118,14 @@ def test_incomplete_checks_never_report_current(tmp_path, github, failure):
     assert github_status.read(tmp_path, None if failure == "detached" else "main", LOCAL) == github_status.UNKNOWN
 
 
+@pytest.mark.parametrize("code", [404, 429])
+def test_history_http_error_preserves_unknown_for_public_repository(tmp_path, github, code):
+    github["git_error"] = True
+    github["history_error"] = HTTPError("", code, "", {}, None)
+    assert github_status.read(tmp_path, "main", LOCAL) == github_status.UNKNOWN
+    assert [request.host for request in github["requests"]] == ["github.com", "api.github.com"]
+
+
 def test_summary_keeps_local_metrics_when_github_check_fails(tmp_path, monkeypatch):
     (tmp_path / ".git").mkdir()
 
@@ -125,12 +145,13 @@ def test_summary_keeps_local_metrics_when_github_check_fails(tmp_path, monkeypat
     assert result["github"] == github_status.UNKNOWN
 
 
-def test_redirect_stays_on_github():
+@pytest.mark.parametrize("hostname", ["github.com", "api.github.com"])
+def test_redirect_stays_on_original_github_host(hostname):
     from urllib.request import Request
 
-    handler = github_status._GithubRedirect()
-    req = Request("https://github.com/owner/old.git/info/refs?service=git-upload-pack")
-    assert handler.redirect_request(req, None, 301, "", {}, "https://github.com/owner/new.git")
+    handler = github_status._GithubRedirect(hostname)
+    req = Request(f"https://{hostname}/owner/old.git/info/refs?service=git-upload-pack")
+    assert handler.redirect_request(req, None, 301, "", {}, f"https://{hostname}/owner/new.git")
     with pytest.raises(ValueError):
         handler.redirect_request(req, None, 301, "", {}, "https://other.test/owner/new.git")
 
@@ -167,3 +188,47 @@ def test_real_git_clean_origin_still_detects_outdated_github_with_stale_tracking
     result = project_summary.read(repo, now=lambda: 1234)
     assert result["changed"] == result["unpushed"] == 0
     assert result["github"] == {"state": "behind", "behind": 1, "ahead": 0}
+
+
+@pytest.mark.integration
+def test_unknown_github_tip_counts_unpublished_local_commit_and_remote_merge(tmp_path, monkeypatch):
+    first = "1" * 40
+    side = "2" * 40
+    monkeypatch.setenv("GIT_AUTHOR_DATE", "2026-01-01T00:00:00+00:00")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-01-01T00:00:00+00:00")
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t",
+            "-c", "commit.gpgsign=false", *args], check=True, capture_output=True).stdout.strip().decode()
+
+    git("init", "-qb", "main")
+    git("remote", "add", "github", "https://github.com/owner/merge-example.git")
+    git("commit", "--allow-empty", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-qm", "local-only")
+    head = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/github/main", base)
+    history = [
+        {"sha": REMOTE, "parents": [{"sha": first}, {"sha": side}]},
+        {"sha": side, "parents": [{"sha": first}]},
+        {"sha": first, "parents": [{"sha": base}]},
+    ]
+    requests = []
+
+    class Opener:
+        def open(self, req, timeout):
+            requests.append(req.full_url)
+            assert head not in req.full_url
+            assert not req.has_header("Authorization") and not req.has_header("Cookie")
+            if req.host == "github.com":
+                return io.BytesIO(advertisement())
+            assert req.full_url.startswith(f"https://api.github.com/repos/owner/merge-example/commits?sha={REMOTE}&")
+            return io.BytesIO(json.dumps(history).encode())
+
+    monkeypatch.setattr(github_status, "build_opener", lambda *handlers: Opener())
+    assert github_status.read(tmp_path, "main", head) == {"state": "diverged", "behind": 1, "ahead": 3}
+    assert len(requests) == 2
+    assert github_status.read(tmp_path, "main", head)["state"] == "diverged"
+    assert len(requests) == 3
+    assert git("rev-parse", "refs/remotes/github/main") == base
+    assert REMOTE not in git("rev-list", "--all")
