@@ -101,10 +101,12 @@ function build(view, ctx) {
     ...[['source', tr("Как у исходника")], ['portrait', tr("Портрет")], ['landscape', tr("Альбом")], ['square', tr("Квадрат")]]
       .map(([value, name]) => el('option', { value }, name)));
   const refineMotion = el('input', { type: 'checkbox' });
+  const sequence = el('input', { type: 'number', class: 'input', min: 6, max: 600, step: 1 });
   const sceneOptions = menuItem(tr("Ориентация и движение"), { onSelect: () => {
     menuPopup.close(true);
     openDialog(root, { id: 'video-scene', title: tr("Ориентация и движение"), cancelText: tr("Закрыть"),
       body: [el('label', {}, tr("Ориентация кадра"), orientation),
+        el('label', {}, tr("Серия из отрезков по 5 с, общая длина 6–600 с (необязательно)"), sequence),
         el('p', { class: 'small muted' }, tr("Свободное место заполняется размытым фоном.")),
         el('label', { class: 'check' }, refineMotion, tr("Дополнить движение с учётом кадра, света и длительности"))] });
   } });
@@ -511,6 +513,8 @@ function build(view, ctx) {
   /* «Повторить» и «Ещё варианты»: тот же кадр, промпт, длительность и качество, seed — новый у каждого
    * (POST /api/videos/<id>/repeat). Новые ролики — в начало ленты; отказ после первого — словами. */
   async function repeat(item, count, control, after = () => {}, frame = null) {
+    if (item.sequence_seconds && !window.confirm(tr("Собрать ролик {0} с из {1} последовательных генераций?",
+      item.seconds, Math.ceil(item.seconds/5)*count))) return;
     control.disabled = true;
     error.textContent = '';
     try {
@@ -587,7 +591,10 @@ function build(view, ctx) {
       if (QUALITIES.some(([value]) => value === item.quality)) quality = item.quality;
       if (item.smooth != null) smooth = item.smooth;
       chipSmooth.setAttribute('aria-pressed', String(smooth));
-      if (item.seconds != null) seconds.value = String(item.seconds);
+      if (item.seconds != null) {
+        sequence.value = !item.mcp_job_id && item.seconds > 30 ? String(item.seconds) : '';
+        seconds.value = sequence.value ? '5' : String(item.seconds);
+      }
       setSource(item.source_media_id ? { mediaId: item.source_media_id, url: media(item.source_media_id, '?thumb=1'),
         photoPrompt: parts ? parts[1] : '' } : null);
       prompt.value = motion;
@@ -870,6 +877,7 @@ function build(view, ctx) {
       photoPrompt.focus();
       throw new Error(tr("Описание фото и движение вместе — до 4000 знаков. Сократите описание исходного фото."));
     }
+    if (!mcp.tool && sequence.value && !sequence.checkValidity()) throw new Error(tr("Укажите длину серии от 6 до 600 секунд"));
     const [connId, ...model] = modelPick.value.split(':');
     return { prompt: text, seconds: Number(sec), quality: nativeQuality() ? 'native' : quality, smooth: !nativeQuality() && smooth,
       ...(!mcp.tool && connId ? { connection_id: connId, model: model.join(':') } : {}) };
@@ -900,10 +908,16 @@ function build(view, ctx) {
       const body = new FormData();
       if (source.file) body.append('image', source.file, source.file.name);
       else body.append('source_media_id', source.mediaId);
+      if (sequence.value) {
+        const total = Number(sequence.value);
+        if (!window.confirm(tr("Собрать ролик {0} с из {1} последовательных генераций?", total, Math.ceil(total/5)))) return;
+        body.append('sequence_seconds', String(total));
+      }
       if (orientation.value !== 'source') body.append('orientation', orientation.value);
       if (refineMotion.checked) body.append('refine_motion', 'true');
       for (const [key, value] of Object.entries(values)) body.append(key, String(value));
       const out = await api('POST', '/api/videos', body);
+      sequence.value = '';
       draft.sent(value);                            // отправленный промпт черновиком не возвращается
       if (sources.get('source') === submitted) sources.delete('source');
       kick();

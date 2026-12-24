@@ -1,5 +1,11 @@
 /* English interface catalog. Russian source strings are stable keys. */
 globalThis.StudioEnglish = Object.freeze({
+  "Модель не поддерживает выбранную длину серии": "The model does not support this sequence length",
+  "Сохранена готовая часть ролика": "The completed portion of the video was saved",
+  "Не удалось продолжить ролик": "Could not continue the video",
+  "Серия из отрезков по 5 с, общая длина 6–600 с (необязательно)": "Sequence in 5 s clips, total 6–600 s (optional)",
+  "Укажите длину серии от 6 до 600 секунд": "Enter a sequence length of 6–600 seconds",
+  "Собрать ролик {0} с из {1} последовательных генераций?": "Create a {0} s video with {1} successive generations?",
   "Задайте диапазон в пределах лимита плейлиста": "Specify a range within the playlist limit",
   "Задайте фрагмент в пределах лимита длительности": "Specify a clip within the duration limit",
   "Задание достигло порога подтверждения. Начать загрузку?": "This job requires confirmation. Start the download?",

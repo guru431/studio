@@ -42,6 +42,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, ValidationError
 
 import auth
+import audio
 import chains
 import card
 import clock
@@ -140,6 +141,7 @@ class VideoIn(BaseModel):
     orientation: Literal["source", "portrait", "landscape", "square"] = "source"
     refine_motion: bool = False
     seconds: int = Field(default=5, ge=1, le=30)
+    sequence_seconds: int | None = Field(default=None, ge=6, le=600)
     quality: Literal["fast", "standard", "high", "native"] = "standard"
     smooth: bool = True
     seed: "int | None" = Field(default=None, ge=0, le=2**32 - 1)
@@ -186,6 +188,13 @@ def _out(row, with_chain=True, steps=None) -> dict:
            "elapsed": int(max(0, end - row["created"])), "steps": len(chain) if with_chain else steps}
     if with_chain:
         out["chain"] = chains.annotate(row["user_id"], chain)
+    if row["sequence_seconds"]:
+        out["sequence_seconds"] = row["sequence_seconds"]
+        out["assembled_seconds"] = row["assembled_seconds"]
+        if row["state"] in ACTIVE:
+            out["media_id"] = None
+            out["seconds"] = row["sequence_seconds"]
+            out["progress"] = min(99, (100*row["assembled_seconds"] + row["progress"]*row["seconds"]) // out["seconds"])
     out.update(transfer_status(row["id"]))
     return card.mark(out, "video", row)
 
@@ -238,7 +247,12 @@ def _mcp_video_out(row, *, with_chain=True):
 
 def _settle(video_id: str, state_: str, detail: str, media_id: "str | None" = None) -> bool:
     """Конец ролика, если он ещё идёт; False — его уже отменили или удалили."""
-    progress = ", progress = 100" if state_ == "done" else ""
+    if state_ in ("failed", "cancelled"):
+        partial = state.DB.execute(f"SELECT media_id FROM videos WHERE id=? AND {WHERE_ACTIVE}"
+                                   " AND assembled_seconds>0 AND media_id IS NOT NULL", (video_id,)).fetchone()
+        if partial:
+            state_, detail_, media_id = "done", "Сохранена готовая часть ролика", partial[0]
+    progress = ", progress = 100, seconds = coalesce(nullif(assembled_seconds,0), seconds)" if state_ == "done" else ""
     changed = state.DB.execute(f"UPDATE videos SET state = ?, detail = ?, media_id = ?, finished = ?{progress}"
                                f" WHERE id = ? AND {WHERE_ACTIVE}",
                                (state_, detail, media_id, clock.NOW(), video_id)).rowcount == 1
@@ -427,6 +441,11 @@ async def create_video(request: Request):
         # пустое поле — «по умолчанию»: seed случайный, длительность 5 с
         body = VideoIn.model_validate({k: v for k, v in fields.items() if v != ""})
         conn, body.model = sections.resolve(uid, "video", body.connection_id, body.model)
+        if body.sequence_seconds:
+            body.seconds = 5
+            fixed = model_options.get(conn, "video", body.model).get("fixed_seconds")
+            if fixed and (fixed != 5 or body.sequence_seconds % 5):
+                raise UploadError("Модель не поддерживает выбранную длину серии")
         _profile(conn, body)
         image = await forms.photo(uid, upload, source_id, VIDEO_PIXELS)
         if body.orientation != "source" or body.refine_motion:
@@ -473,43 +492,20 @@ async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: 
         status = answer.get("status")
         prompt_source = _text(answer.get("prompt_source"), None)
         chain = chains.of_source(uid, source_id) + [chains.video_step(
-            video_id=video_id, prompt=prompt, prompt_source=prompt_source, seconds=body.seconds,
+            video_id=video_id, prompt=prompt, prompt_source=prompt_source, seconds=body.sequence_seconds or body.seconds,
             quality=body.quality, created=started)]
         state.DB.execute(
             "INSERT INTO videos(id, user_id, connection_id, gateway_id, source_media_id, prompt, prompt_source,"
-            " seconds, quality, smooth, seed, state, progress, detail, created, chain, model)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " seconds, quality, smooth, seed, state, progress, detail, created, chain, model, sequence_seconds)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (video_id, uid, conn.id, gateway_id, source_id, prompt, prompt_source, body.seconds, body.quality,
              int(body.smooth), _int(answer.get("seed"), seed), status if status in ACTIVE else "queued",
              min(100, max(0, _int(answer.get("progress"), 0))), _text(answer.get("detail"), "в очереди"), started,
-             json.dumps(chain, ensure_ascii=False), model))
+             json.dumps(chain, ensure_ascii=False), model, body.sequence_seconds))
 
     if chosen:
         insert(None, {"detail": SENDING})
-    failure, answer, lost = None, {}, False
-    try:
-        r = await upstream.request(conn, "POST", connections.slot_url(conn, "/videos"), timeout=VIDEO_TIMEOUT_SEC,
-                                   data=form, files={"input_reference": ("input.png", image, "image/png")})
-    except (httpx.HTTPError, upstream.UpstreamRefused) as e:
-        failure = _unreachable(e, conn)
-        # соединения не было — задания у шлюза нет; иначе запрос мог дойти, а ответ — потеряться
-        lost = isinstance(e, httpx.HTTPError) and not isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout,
-                                                                      httpx.PoolTimeout))
-    else:
-        answer = upstream.json_body(r)
-        if not r.is_success:
-            failure = _refusal(r, conn)
-            lost = r.status_code in (502, 504)          # отказ прокси перед переводчиком
-        elif not isinstance(answer.get("id"), str) or not VIDEO_ID_RE.fullmatch(answer["id"]):
-            failure = HTTPException(502, {"code": "gateway", "message": "шлюз вернул ролик без id"})
-    if lost:
-        # seed пользователя в общем списке шлюза ничего не доказывает: ищем только по seed студии
-        if chosen and (found := await _adopt(conn, form, started)) is not None:
-            log.warning("ролик пользователя %d: ответ шлюза потерялся — задание найдено в его списке", uid)
-            failure, answer = None, found
-        else:
-            failure = HTTPException(failure.status_code, {"code": failure.detail["code"], "message":
-                                    f"{failure.detail['message']} — {LOST_UNFOUND if chosen else LOST_MANUAL}"})
+    answer, failure = await _submit(uid, conn, form, image, started, chosen)
     if failure is not None:
         log.warning("ролик пользователя %d не создан: %s", uid, failure.status_code)
         if owned:
@@ -538,6 +534,34 @@ async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: 
         return video_id
     log.info("ролик %s: создан, %d с, %s", video_id[:8], body.seconds, body.quality)
     return video_id
+
+
+async def _submit(uid, conn, form, image, started, chosen):
+    failure, answer, lost = None, {}, False
+    try:
+        r = await upstream.request(conn, "POST", connections.slot_url(conn, "/videos"), timeout=VIDEO_TIMEOUT_SEC,
+                                   data=form, files={"input_reference": ("input.png", image, "image/png")})
+    except (httpx.HTTPError, upstream.UpstreamRefused) as e:
+        failure = _unreachable(e, conn)
+        # соединения не было — задания у шлюза нет; иначе запрос мог дойти, а ответ — потеряться
+        lost = isinstance(e, httpx.HTTPError) and not isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout,
+                                                                      httpx.PoolTimeout))
+    else:
+        answer = upstream.json_body(r)
+        if not r.is_success:
+            failure = _refusal(r, conn)
+            lost = r.status_code in (502, 504)          # отказ прокси перед переводчиком
+        elif not isinstance(answer.get("id"), str) or not VIDEO_ID_RE.fullmatch(answer["id"]):
+            failure = HTTPException(502, {"code": "gateway", "message": "шлюз вернул ролик без id"})
+    if lost:
+        # seed пользователя в общем списке шлюза ничего не доказывает: ищем только по seed студии
+        if chosen and (found := await _adopt(conn, form, started)) is not None:
+            log.warning("ролик пользователя %d: ответ шлюза потерялся — задание найдено в его списке", uid)
+            failure, answer = None, found
+        else:
+            failure = HTTPException(failure.status_code, {"code": failure.detail["code"], "message":
+                                    f"{failure.detail['message']} — {LOST_UNFOUND if chosen else LOST_MANUAL}"})
+    return answer, failure
 
 
 def _attach(video_id: str, gateway_id: str, answer: dict) -> bool:
@@ -592,7 +616,9 @@ async def repeat_video(video_id: str, request: Request):
     except UploadError as e:
         raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
     operations.check(uid)
-    clip = VideoIn(prompt=_asked_prompt(row), seconds=row["seconds"], quality=row["quality"],
+    sequence = row["seconds"] if row["sequence_seconds"] and row["seconds"] > 5 else None
+    clip = VideoIn(prompt=_asked_prompt(row), seconds=5 if sequence else row["seconds"], sequence_seconds=sequence,
+                   quality=row["quality"],
                    smooth=bool(row["smooth"]), model=row["model"])
     made, message = [], None
     for _ in range(body.count):
@@ -835,12 +861,83 @@ async def _fetch(row, conn: Connection, seed: "int | None") -> None:
         # Очистка/отключение во время скачивания: media уже убрал файл.
         await _drop_quietly(conn, gateway_id, row["id"])
         return
+    if row["sequence_seconds"]:
+        try:
+            await _advance(row, conn, media_id)
+        except (HTTPException, audio.AudioError, media.StorageError, OSError, ValueError):
+            await _fail(row, "Не удалось продолжить ролик")
+        finally:
+            await _drop_quietly(conn, gateway_id, row["id"])
+        return
     # сначала «готово» в базе, потом снять у шлюза: обрыв между ними не теряет скачанный ролик
     if not _settle(row["id"], "done", "готово", media_id):
         await _forget(uid, media_id)       # пока качали, ролик отменили или удалили
     else:
         log.info("ролик %s: готов, в истории", row["id"][:8])
     await _drop_quietly(conn, gateway_id, row["id"])
+
+
+async def _video_chunks(path):
+    from async_file import reading, file_io
+    async with reading(path) as stream:
+        while chunk := await file_io(stream.read, 1 << 20):
+            yield chunk
+
+
+async def _advance(row, conn, current):
+    """Checkpoint a playable prefix before scheduling the next five seconds on the same connection."""
+    uid, vid = row["user_id"], row["id"]
+    previous = row["media_id"]
+    assembled = row["assembled_seconds"] + row["seconds"]
+    remaining = row["sequence_seconds"] - assembled
+    joined, image = audio.temp(".mp4"), audio.temp(".png")
+    owned = {current}
+    try:
+        combined = current
+        if previous:
+            sources = [media.path(uid, key) for key in (previous, current)]
+            await audio._operate("concat_video", sources, joined)
+            combined = await media.save_stream(uid, _video_chunks(joined), "video/mp4", "sequence.mp4", VIDEO_CONTENT_MAX)
+            owned.add(combined)
+        seed = secrets.randbelow(2**32)
+        changed = state.DB.execute(
+            "UPDATE videos SET media_id=?, assembled_seconds=?, seconds=?, gateway_id=NULL, seed=?,"
+            " state='queued', progress=0, detail=?"
+            f" WHERE id=? AND gateway_id=? AND {WHERE_ACTIVE} AND deleted IS NULL",
+            (combined, assembled, min(5, remaining) or assembled, seed, SENDING, vid, row["gateway_id"])).rowcount
+        if not changed:
+            return
+        owned.remove(combined)
+        if previous:
+            owned.add(previous)
+        if not remaining:
+            _settle(vid, "done", "готово", combined)
+            return
+        await audio._operate("last_frame", [media.path(uid, current)], image)
+        if image.stat().st_size > VIDEO_UPLOAD:
+            raise ValueError()
+        frame = await asyncio.to_thread(image.read_bytes)
+        if not frame.startswith(b"\x89PNG"):
+            raise ValueError()
+        live = _row(uid, vid)
+        if live["state"] not in ACTIVE or live["media_id"] != combined:
+            return
+        operations.check(uid)
+        active = _video_connection(uid, row["connection_id"], row["model"])
+        if active.base_url != conn.base_url:
+            raise ValueError()
+        protected_policy.require_media(uid, protected_policy.api_model_trusted(active), row["source_media_id"])
+        form = _form_of(live, active)
+        answer, failure = await _submit(uid, active, form, frame, clock.NOW(), True)
+        if failure is not None:
+            raise failure
+        if not _attach(vid, answer["id"], answer):
+            await _drop_quietly(active, answer["id"], vid)
+    finally:
+        await audio.remove_temp(joined, image)
+        for mid in owned:
+            if not media.referenced(uid, mid):
+                await _forget(uid, mid)
 
 
 def recover() -> None:

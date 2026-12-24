@@ -1667,6 +1667,12 @@ CREATE TABLE studio_android_checks(kind TEXT PRIMARY KEY, checked REAL NOT NULL,
 """
 SCHEMA += ANDROID_117
 
+VIDEO_SEQUENCE_118 = """
+ALTER TABLE videos ADD COLUMN sequence_seconds INTEGER;
+ALTER TABLE videos ADD COLUMN assembled_seconds INTEGER NOT NULL DEFAULT 0;
+"""
+SCHEMA += VIDEO_SEQUENCE_118
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1863,4 +1869,5 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     115: ACCESS_LIMITS_115,
     116: PROJECT_FILES_116,
     117: ANDROID_117,
+    118: VIDEO_SEQUENCE_118,
 }

@@ -9,7 +9,7 @@ from pathlib import Path
 import db_migrations
 from db_migrations import DEFAULT_THEME, SCHEMA, STEPS, STUDIO_CLI_GROUP_KEY, YANDEX_DISK_GROUP
 
-VERSION = 117
+VERSION = 118
 
 
 def __getattr__(name):

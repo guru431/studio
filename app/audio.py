@@ -107,12 +107,16 @@ async def transcode(operation, sources, destination, *, start=None, length=None,
     """Build the same fixed FFmpeg commands in the isolated worker and on the systemd profile."""
     if operation == "probe":
         return await runner([*BASE, *INPUT, str(sources[0]), "-vn", "-f", "null", "-progress", "pipe:1", "-nostats", "-"])
-    if operation == "concat":
+    if operation == "last_frame":
+        return await runner([*BASE, "-sseof", "-1", *INPUT, str(sources[0]), "-map", "0:V:0", "-an",
+                             "-fps_mode", "passthrough", "-update", "1", str(destination)])
+    if operation in ("concat", "concat_video"):
         listing = destination.with_suffix(".txt")
         text = "".join("file '{}'\n".format(str(p).replace("'", "'\\''")) for p in sources)
         try:
             await file_io(listing.write_text, text, "utf-8")
-            return await runner([*BASE, "-protocol_whitelist", "file", "-format_whitelist", "concat,mp3",
+            formats = "concat,mp3" if operation == "concat" else "concat,mov,mp4,m4a,3gp,3g2,mj2"
+            return await runner([*BASE, "-protocol_whitelist", "file", "-format_whitelist", formats,
                                  "-f", "concat", "-safe", "0", "-i", str(listing), "-c", "copy", str(destination)])
         finally:
             await remove_temp(listing)

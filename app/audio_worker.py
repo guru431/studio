@@ -19,6 +19,7 @@ RESULT_MAX = 1 << 20
 PARTS_MAX = 1024
 TYPES = {"probe": None, "compress": "mp3", "cut": "mp3", "wav": "wav", "join": "mp3", "concat": "mp3"}
 TYPES.update({"speech-" + ext: ext for ext in audio.EXPORTS})
+TYPES.update(last_frame="png", concat_video="mp4")
 _slots = asyncio.Semaphore(SLOTS)
 
 
@@ -93,7 +94,9 @@ def _job(root, message):
         raise ValueError("audio job")
     if operation not in TYPES or type(count) is not int or not 0 < count <= PARTS_MAX:
         raise ValueError("audio operation")
-    if operation not in {"join", "concat"} and count != 1:
+    if operation == "concat_video" and count != 2:
+        raise ValueError("video inputs")
+    if operation not in {"join", "concat", "concat_video"} and count != 1:
         raise ValueError("audio inputs")
     expected = {"start", "length"} if operation in {"cut", "wav"} else set()
     if operation.startswith("speech-"):
