@@ -698,3 +698,49 @@ def test_site_metadata_does_not_publish_urls_or_tokens():
                 "subtitles": {"en": []}, "automatic_captions": {"ru": [{"url": "private?tlang=ru"}]}})
     assert result["quality"] == [720] and result["subtitles"] == ["en"]
     assert result["translated"] == ["ru"] and "private" not in repr(result)
+
+
+def test_translation_by_path_requires_ownership_and_excludes_protected_sources(studio, monkeypatch):
+    import chat_project_files
+    uid = signin_as(studio)
+    url = f"/api/chat-projects/inbox-{uid}/files"
+    folder = studio.c.post(url+"/folders", json={"name": "folder"}).json()["id"]
+    headers = {"x-studio-name": "notes.txt", "x-studio-folder": folder}
+    assert studio.c.post(url+"/upload", headers=headers, content=b"test").status_code == 201
+    query = {"path": "folder/notes.txt"}
+    assert studio.c.post(url+"/translation-source", json=query).content == b"test"
+    assert studio.c.post(url+"/translation-source", json={"path": "notes.txt"}).status_code == 404
+    monkeypatch.setattr(chat_project_files, "protected_media", lambda *_: True)
+    assert studio.c.post(url+"/translation-source", json=query).status_code == 409
+    make_user(studio, "other")
+    signin(studio, "other")
+    assert studio.c.post(url+"/translation-source", json=query).status_code == 404
+
+
+def test_book_file_links_are_scoped_to_user_and_permitted_hosts(studio, monkeypatch):
+    import asyncio
+    import library_search as lib
+    import json
+
+    monkeypatch.setenv("STUDIO_BOOK_ZLIB_ACCOUNTS", json.dumps({"10": {"userid": "12", "key": "test-key"}}))
+    monkeypatch.setenv("STUDIO_BOOK_ZLIB_URL", "https://books.example.test")
+    monkeypatch.setenv("STUDIO_BOOK_ZLIB_FILES", "files.example.test")
+    monkeypatch.setenv("STUDIO_BOOK_LIBGEN_URL", "https://index.example.test")
+    assert lib.zlib_user(10) and not lib.zlib_user(11)
+    for url in ("http://books.example.test/file", "https://private.example.test/file",
+                "https://user@books.example.test/file"):
+        with pytest.raises(ValueError):
+            lib.file_route("zlib", url)
+
+    async def request(service, route, **kwargs):
+        if route == "/ads.php":
+            return ('<html><body><a href="/get.php?md5=' + "a"*32 + '">file</a></body></html>').encode()
+        if route.startswith("/eapi"):
+            assert kwargs["cookie"] == lib.zlib_user(10)
+            return b'{"success":1,"file":{"downloadLink":"https://files.example.test/book.pdf"}}'
+        assert kwargs["download"] and not kwargs.get("cookie")
+        return b"%PDF-checked"
+    monkeypatch.setattr(lib, "request", request)
+    for source, key in (("zlib", "/book/10/abc"), ("libgen", "a"*32)):
+        code = lib.remember(10, [dict(source=source, _file=key, format="pdf", url=lib.origin(source)+"/book")])
+        assert asyncio.run(lib.download(10, code, 1)) == ("pdf", b"%PDF-checked")

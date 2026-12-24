@@ -103,8 +103,61 @@ EXPORTS = {"mp3": ("libmp3lame", "audio/mpeg"), "wav": ("pcm_s16le", "audio/wav"
            "flac": ("flac", "audio/flac"), "aac": ("aac", "audio/aac"), "pcm": ("pcm_s16le", "application/octet-stream")}
 
 
-async def transcode(operation, sources, destination, *, start=None, length=None, speed=1, runner=_run):
+def validate_dub(options, count):
+    if set(options) != {"cues", "duration", "mix", "volume"}:
+        raise ValueError()
+    cues, duration, volume = options["cues"], options["duration"], options["volume"]
+    if (type(duration) is not int or not 1 <= duration <= 600000 or options["mix"] not in ("mix", "add", "replace")
+            or type(volume) not in (int, float) or not 0 <= volume <= 1
+            or not isinstance(cues, list) or not 1 <= len(cues) == count-2 <= 80):
+        raise ValueError()
+    for a, b, speed in cues:
+        if (type(a) is not int or type(b) is not int or not 0 <= a < b <= duration+60000
+                or type(speed) not in (int, float) or not 1 <= speed <= 8):
+            raise ValueError()
+
+
+def voiceover(sources, destination, options):
+    validate_dub(options, len(sources))
+    cues = options["cues"]
+    end = max(options["duration"], max(c[1] for c in cues))/1000
+    caption = sources[1].as_posix()
+    if any(c in caption for c in "'\n\r,;[]"):
+        raise AudioError()
+    caption = caption.replace(":", r"\:")
+    cmd = [*BASE, *INPUT, str(sources[0])]
+    filters, tracks, active = [], [], []
+    for i, (start, stop, speed) in enumerate(cues, 1):
+        cmd.extend([*INPUT, str(sources[i+1])])
+        filters.append(f"[{i}:a:0]aresample=24000,atempo={speed},atrim=duration={(stop-start)/1000},"
+                       f"asetpts=PTS-STARTPTS,adelay={start}:all=1[cue{i}]")
+        tracks.append(f"[cue{i}]")
+        active.append(f"between(t,{start/1000},{stop/1000})")
+    filters.append("".join(tracks) + f"amix=inputs={len(tracks)}:normalize=0,apad=whole_dur={end}[read]")
+    mix = options["mix"]
+    if mix == "mix":
+        filters.extend([f"[0:a:0]volume={options['volume']}:enable='{'+'.join(active)}'[bed]",
+                        "[bed][read]amix=inputs=2:duration=longest:normalize=0,alimiter[out]"])
+    video = ("scale='min(iw,1920)':'min(ih,1080)':force_original_aspect_ratio=decrease:force_divisible_by=2,"
+             f"tpad=stop_mode=clone:stop_duration={end},subtitles=filename='{caption}'")
+    return [*cmd, "-filter_complex", ";".join(filters), "-map", "0:V:0", "-vf", video,
+            *(["-map", "0:a:0"] if mix == "add" else []), "-map", "[out]" if mix == "mix" else "[read]",
+            "-metadata:s:a:" + ("1" if mix == "add" else "0"), "language=rus", "-metadata", "comment=Synthetic voice",
+            "-t", str(end), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-c:a", "aac",
+            "-movflags", "+faststart", str(destination)]
+
+
+async def transcode(operation, sources, destination, *, start=None, length=None, speed=1, runner=_run, **options):
     """Build the same fixed FFmpeg commands in the isolated worker and on the systemd profile."""
+    if operation == "dub":
+        return await runner(voiceover(sources, destination, options))
+    if operation == "original_voice":
+        return await runner([*BASE, *INPUT, str(sources[0]), "-map", "0:a:0", *COMPRESS, str(destination)])
+    if operation == "vot_voice":
+        return await runner([*BASE, *INPUT, str(sources[0]), "-map", "0:a:m:language:rus", *WAV, "-t", "605", str(destination)])
+    if operation == "video_check":
+        return await runner([*BASE, *INPUT, str(sources[0]), "-map", "0:V:0", "-map", "0:a:0", "-t", "0.5",
+                             "-f", "null", "-"])
     if operation == "probe":
         return await runner([*BASE, *INPUT, str(sources[0]), "-vn", "-f", "null", "-progress", "pipe:1", "-nostats", "-"])
     if operation == "last_frame":

@@ -48,7 +48,7 @@ CACHE_NAMES = {
     "speech": "LIMITS",
     "speeches": "SAYING GLUING JOBS RUNNERS EPOCHS FAILED",
     "takeout": "EXPORTS RUNNING",
-    "transcripts": "JOBS RUNNERS EPOCHS MINUTES",
+    "transcripts": "JOBS RUNNERS EPOCHS MINUTES DUBBING",
     "library_search": "SEARCHES",
     "translate": "JOBS RUNNERS",
     "videos": "TRANSFERS WATCHING PAUSED",

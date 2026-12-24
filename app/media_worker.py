@@ -111,6 +111,13 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
     flags = ["--ignore-config", "--proxy", proxy, "--http-chunk-size", "8M",
              "--max-filesize", str(available), *media_progress.arguments(run_dir)]
     flags.append("--continue")
+    if opts.get("recorded_only"):
+        query = "!is_live & duration <= 600"
+        if opts.get("trim_end"):
+            from media_options import _seconds
+            if _seconds(opts["trim_end"]) - _seconds(opts["trim_start"] or "00-00-00") <= 600:
+                query = "!is_live"
+        flags += ["--match-filter", query, "--no-playlist"]
     if opts["format_preset"] == "auto" and not subtitle_only:
         flags.append("--check-formats")
     if opts.get("playlist_items"):
@@ -139,7 +146,15 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
                         '    set -- --cookies "$STUDIO_YOUTUBE_LOGIN" "$@"\nfi\n'
                         'exec ' + shlex.join([ytdlp_bin, *flags]) + ' "$@" ' + shlex.join(override) + '\n', encoding="utf-8")
     launcher.chmod(0o700)
-    return [command + [url] for url in opts["urls"]], {"YTDLP_BIN": str(launcher)}
+    extra = {"YTDLP_BIN": str(launcher)}
+    if opts["translate"] and not subtitle_only:
+        # The pinned shell runner sets this variable to 0 for VOT. Enforce certificate checks in the child.
+        verified = run_dir / "vot-verified"
+        verified.write_text('#!/bin/sh\nexport NODE_TLS_REJECT_UNAUTHORIZED=1\nexec /usr/local/bin/vot-cli-live "$@"\n',
+                            encoding="utf-8", newline="\n")
+        verified.chmod(0o700)
+        extra["VOT_BIN"] = str(verified)
+    return [command + [url] for url in opts["urls"]], extra
 
 
 def _profile(job):

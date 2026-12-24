@@ -259,6 +259,9 @@ function build(view, ctx) {
   const optionsToggle = el('button', { class: 'ctl-chip', type: 'button', id: 'tr-options-toggle',
     'aria-expanded': 'false', 'aria-controls': 'tr-options', hidden: true }, tr("Параметры запроса"));
   const minutes = minutesKind(true);
+  if (ctx.query.get('action') === 'minutes' && [...minutes.options].some(o => o.value === ctx.query.get('form'))) {
+    minutes.value = ctx.query.get('form');
+  }
   const options = el('div', { class: 'block row', id: 'tr-options', hidden: true }, mcp.fields, minutes);
   optionsToggle.addEventListener('click', () => showOptions(options.hidden));
   const toolbar = el('div', { class: 'composer-opts', id: 'tr-control-row', hidden: !!ctx.hint }, mcp.control, upload, record, add);

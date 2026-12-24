@@ -71,6 +71,7 @@ class Download(Options):
     reuse: bool = False
     fallback_routes: bool = False
     metadata_only: bool = False
+    recorded_only: bool = False
     translate: bool = False
     target_lang: Literal["ru", "en", "kk"] = "ru"
     voice: Literal["live", "tts"] = "live"

@@ -72,7 +72,8 @@ def allowed_paths(work, *, media_tools=True, office=True, document_code=None):
         data = spool.work(work)
         permissions.update({work / "run": WORK_FILES, data / "output": WORK_FILES, data / "home": WORK_FILES,
                             data / "inputs": READ, work / "config.ini": READ_FILE, work / "yt-dlp": READ_FILE | 1})
-        permissions.update({Path("/opt/studio/video-tools"): READ, Path("/etc/ssl"): READ,
+        permissions.update({Path("/opt/studio/video-tools"): READ, Path("/opt/studio/vot"): READ,
+                            Path("/etc/ssl"): READ,
                             Path("/dev/dri"): READ | WRITE})
     else:
         permissions[work] = WORK_FILES | ((1 << 9) if office else 0)

@@ -25,6 +25,10 @@ const knowledgeTasks = [
 ];
 
 const tools = [
+  [tr("Действия по шагам"), [
+    ['path-translate', tr("Перевод по пути в проекте"), 'project_path'],
+    ['record-minutes', tr("Расшифровать и составить протокол"), 'media minutes_kind'],
+    ['plan-slides', tr("Презентация с предварительным планом"), 'topic']]],
   [tr("Документы и почта"), [
     ['slides', tr("Презентация из текста или документа"), 'doc text title pictures filename'],
     ['document', tr("Создать Word или PDF из Markdown"), 'text format filename'],
@@ -51,7 +55,7 @@ const tools = [
     ['subtitles', tr("Правка и переразбивка SRT"), 'srt text width'],
     ['probe', tr("Сведения о медиафайле"), 'media'],
     ['track', tr("Заменить, добавить или смешать звук"), 'video audio mix original_volume track_language'],
-    ['dub', tr("Перевести видео с озвучкой"), 'video url startSec length mix original_volume'],
+    ['dub', tr("Перевести видео с озвучкой"), 'video url startSec length mix original_volume dubbing spoken'],
     ['face', tr("Заменить лицо"), 'portrait photo']]],
   [tr("База знаний"), [
     ['kb-task', tr("Запрос по базе знаний"), 'scenario text'],
@@ -130,6 +134,7 @@ export function toolAllowed(key, restricted) {
 }
 
 const labels = {
+  topic: tr("Тема презентации"), project_path: tr("Путь к файлу в этом проекте"),
   scenario: tr("Сценарий"), minutes_kind: tr("Форма протокола"), mark: tr("Водяной знак Word"),
   timeout: tr("Тайм-аут в секундах (10–600)"), bundle: tr("Файлы для архива"), plain: tr("Исходный TXT для дополнения (необязательно)"),
   pictures: tr("Иллюстрации для слайдов"), title: tr("Заголовок"), filename: tr("Имя файла без расширения"),
@@ -159,7 +164,7 @@ const labels = {
   fallback: tr("Если дорожки нет, взять оригинал или скачать звук и распознать его"),
   language: tr("Язык субтитров (ru, en, пусто — авто)"), track_language: tr("Язык дорожки (rus, eng)"),
   original_volume: tr("Громкость оригинала (0–1)"),
-  startSec: tr("Начало в секундах"), length: tr("Длительность в секундах"),
+  spoken: tr("Язык записи для фоновой озвучки"), dubbing: tr("Режим озвучки"), startSec: tr("Начало в секундах"), length: tr("Длительность в секундах"),
   mix: tr("Звуковая дорожка"), portrait: tr("Своё лицо"), photo: tr("Целевое фото"),
   print: 'PDF, JPG, PNG, TXT', archive: 'ZIP, TAR, 7z', mail: 'EML, MSG',
 };
@@ -173,6 +178,9 @@ const options = { target: 'pdf docx xlsx pptx txt odt ods odp csv rtf html epub 
   book_format: ['epub', 'fb2', 'mobi', 'azw3', 'pdf', 'txt', 'docx', 'rtf'],
   mix: ['replace', 'mix', 'add'] };
 const hints = {
+  'path-translate': tr("Укажите путь своего документа, например Отчёты/Итог.docx. Перед отправкой выберите языки и модель."),
+  'plan-slides': tr("Запрос появится в поле чата. Согласуйте план и откройте «Презентация из текста или документа» в меню готового ответа."),
+  'record-minutes': tr("В «Звуке» проверьте модель и форму протокола, затем нажмите «Расшифровать»."),
   minutes: tr("Черновик MD и DOCX из выдержек. Проверьте, все ли решения и поручения вошли."),
   python: tr("Нужен изолированный Python на сервере. Читайте файлы из input, сохраняйте результаты в output. Сеть выключена."),
   mentions: tr("Точное совпадение без учёта регистра. Дата берётся из названия, начала текста или даты загрузки."),
@@ -186,7 +194,7 @@ const hints = {
   convert: tr("Office внутри одного типа и в PDF, книги EPUB, FB2, MOBI, AZW3 и PDF. DjVu в PDF с распознаванием. Между типами переносится текст."),
   print: tr("Выберите принтер, страницы и число копий в окне печати. Для PDF нажмите «Печать» в просмотрщике."),
   subtitles: tr("Загрузите SRT или VTT. Для перевода с исходными интервалами откройте «Перевод»."),
-  dub: tr("Выберите файл или укажите ссылку. Будут использованы подключения по умолчанию для расшифровки, перевода и чтения. Оставьте окно открытым."),
+  dub: tr("Фоновые режимы используют внутренние подключения распознавания, перевода и чтения. До 600 секунд и 80 реплик. После передачи в «Звук» окно можно закрыть."),
   searchable: tr("PDF до 16 МиБ и 50 страниц. Текстовые страницы пропускаются. Для сканов исправляются поворот и наклон."),
   connections: tr("Совместные упоминания в соседних строках. Сверяйте имена, встречи и объекты с источником."),
   deadlines: tr("Поиск по строкам со словом «срок», «до» или «дедлайн» и датой ДД.ММ.ГГГГ или ГГГГ-ММ-ДД."),
@@ -198,6 +206,12 @@ const BASE = '/api/my-files/tools';
 const small = (title, run) => button(title, { type: 'button', class: 'btn btn-sm' }, run);
 
 function control(key) {
+  if (key === 'spoken') return el('select', { class: 'input' },
+    ...[['auto', tr("Авто")], ['ru', 'Русский'], ['en', 'English']].map(([value, name]) => el('option', { value }, name)));
+  if (key === 'dubbing') return el('select', { class: 'input' },
+    ...[['classic', tr("Одна дорожка, оставить форму открытой")], ['timed', tr("В фоне по репликам")],
+      ['vot', tr("Публичный YouTube через Яндекс с местным резервом")],
+      ['samples', tr("В фоне с временными образцами из видео")]].map(([value, name]) => el('option', { value }, name)));
   if (key === 'scenario') return el('select', { class: 'input' },
     ...knowledgeTasks.map(([label], index) => el('option', { value: String(index) }, label)));
   if (key === 'minutes_kind') return minutesKind();
@@ -247,7 +261,7 @@ function prefill(inputs, files) {
 }
 
 export function studioTools(host, { attach, start = 'slides', restricted = false, text = '', project,
-  admin = false, quick, files = [], ask, books = {}, inline } = {}) {
+  admin = false, quick, files = [], ask, books = {}, inline, pid, navigate } = {}) {
   if (!inline && !toolAllowed(start, restricted)) return;
   const selector = el('select', { id: inline ? null : 'tool-operation', class: 'input' });
   if (inline) selector.append(el('option', { value: '' }, inline.label));
@@ -256,7 +270,9 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
     const group = el('optgroup', { label });
     for (const [key, title, fields] of ops) {
       if (!toolAllowed(key, restricted) || (mtsAdmin.has(key) && !admin)) continue;
-      if (key === 'kb-task' && !ask) continue;
+      if (['path-translate', 'record-minutes'].includes(key) && (!navigate || restricted)) continue;
+      if (key === 'path-translate' && !pid) continue;
+      if (['kb-task', 'plan-slides'].includes(key) && !ask) continue;
       if (inline && !inline.keys.includes(key)) continue;
       if (quick?.alternative && key !== start && key !== quick.alternative) continue;
       group.append(el('option', { value: key }, title));
@@ -345,6 +361,12 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
     if (inputs.book_format) inputs.book_format.onchange = () => {
       if (books?.results) showBooks(books.results);
     };
+    if (inputs.dubbing) {
+      inputs.dubbing.onchange = () => {
+        inputs.spoken.closest('.field').hidden = inputs.spoken.disabled = ['classic', 'vot'].includes(inputs.dubbing.value);
+      };
+      inputs.dubbing.onchange();
+    }
     if (inputs.original_volume) {
       Object.assign(inputs.original_volume, { min: 0, max: 1, step: 0.05 });
       inputs.mix.onchange = () => { inputs.original_volume.closest('.field').hidden = inputs.mix.value !== 'mix'; };
@@ -589,6 +611,28 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
       }
     }
     if (analysis) Object.assign(opts, analysis.read());
+    if (key === 'path-translate') {
+      const path = (opts.project_path || '').replaceAll('\\', '/');
+      const response = await api('POST', '/api/chat-projects/' + encodeURIComponent(pid) + '/files/translation-source',
+        { path }, { signal });
+      const file = new File([await response.blob()], path.split('/').pop());
+      if (mine !== version || signal.aborted) return;
+      finish();
+      navigate('translate?action=document', file);
+      return;
+    }
+    if (key === 'record-minutes') {
+      if (!files.length) throw new Error(tr("Выберите файл"));
+      finish();
+      navigate('transcribe?action=minutes&form=' + opts.minutes_kind, files[0]);
+      return;
+    }
+    if (key === 'plan-slides') {
+      if (!opts.topic?.trim()) throw new Error(tr("Тема презентации"));
+      ask(null, tr("Подготовь презентацию на тему «{0}». Сначала предложи план и дождись моего согласия. Затем выдай текст с титулом #, заголовками ##, списками и заметками докладчика с >.", opts.topic));
+      finish();
+      return;
+    }
     if (key === 'kb-task') {
       if (inputs.text.value.trim()) ask(null, inputs.text.value.trim());
       finish();
@@ -622,7 +666,13 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
     }
     if (['dub', 'track', 'probe'].includes(key)) {
       const media = await mediaTask(key, files, opts, signal, message => { status.textContent = message; });
-      if (key === 'probe') present(key, await media.json());
+      if (key === 'dub' && media.id) {
+        const link = el('a', { class: 'btn btn-sm', href: '#/transcribe?id=' + encodeURIComponent(media.id) },
+          tr("Открыть задание в «Звуке»"));
+        link.addEventListener('click', finish);
+        result.append(link);
+        status.textContent = tr("Задание принято");
+      } else if (key === 'probe') present(key, await media.json());
       else offer(await media.blob(), 'video.mp4');
       return;
     }

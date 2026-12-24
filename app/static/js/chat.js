@@ -802,7 +802,9 @@ function build(view, ctx) {
     const mine = opened;
     const restricted = restrictedTools();
     const canAttach = !form.hidden && mcpAllowsAttachments();
-    studioTools(root, { admin: ctx.me.is_admin, quick, start: quick?.start, restricted, text: input.value, books: bookList,
+    studioTools(root, { admin: ctx.me.is_admin, pid: currentProject()?.id,
+      navigate: (route, file) => { if (alive && mine === opened && !restrictedTools()) ctx.navigate(route, file); },
+      quick, start: quick?.start, restricted, text: input.value, books: bookList,
       files: quick && !restricted ? atts.map(a => a.file).filter(Boolean) : [],
       attach: canAttach ? files => { if (alive && mine === opened) addFiles(files); } : null,
       ask: canAttach ? (selected, prompt) => {
@@ -2691,10 +2693,10 @@ function build(view, ctx) {
     if (route) {
       let accepts;
       const translating = route.startsWith('translate?');
-      if (translating) accepts = action === 'translate-srt' ? /\.srt$/i : /\.(docx|xlsx|pdf|pptx|epub|fb2|txt|md|csv|tsv|eml|msg)$/i;
-      if (['animate', 'image-edit', 'upscale'].includes(action)) accepts = /\.(png|jpe?g|webp)$/i;
+      if (translating) accepts = action === 'translate-srt' ? /\.(srt|vtt)$/i : /\.(doc|docx|rtf|odt|xlsx|xlsm|pdf|pptx|epub|fb2|txt|md|csv|tsv|eml|msg)$/i;
+      if (['animate', 'image-edit', 'upscale'].includes(action)) accepts = /\.(png|jpe?g|webp|bmp)$/i;
       if (route.startsWith('transcribe')) accepts = /\.(mp3|wav|m4a|aac|ogg|opus|flac|mp4|webm|mov|avi|mkv)$/i;
-      if (route.startsWith('media/edit')) accepts = action === 'subtitles' ? /\.srt$/i : /./;
+      if (route.startsWith('media/edit')) accepts = action === 'subtitles' ? /\.(srt|vtt)$/i : /./;
       const files = restricted || !accepts ? [] : atts.filter(a => a.file?.size && (!a.error || a.unfit) && accepts.test(a.file.name)).map(a => a.file);
       if (accepts && !translating && atts.length && !files.length) {
         notice.textContent = tr("Для этого действия выберите подходящий файл с устройства.");

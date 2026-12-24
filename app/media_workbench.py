@@ -858,7 +858,8 @@ async def transcribe(ident: str, file: int, request: Request):
         fail(404, "not_found", "Файл не найден")
     name = transcripts._name(quote(filename))
     conn, model, _ = transcripts._source(request.state.user.id, None)
-    return await transcripts.enqueue_stream(request, result_bytes(target), name, mime, conn, model, None,
+    language = transcripts._language(request.headers.get("x-studio-language")) if request.headers.get("x-studio-dub") else None
+    return await transcripts.enqueue_stream(request, result_bytes(target), name, mime, conn, model, language,
                                             length=length)
 
 

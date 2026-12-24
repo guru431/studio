@@ -113,6 +113,7 @@ class Job:
     mcp_source: "dict | None" = None
     files: list[str] = field(default_factory=list)
     minutes_kind: str = ""
+    dubbing: dict | None = None
     part: str = ""                           # «часть 2 из 4» длинной записи, иначе пусто
     stage: str = "готовлю запись"
     stage_at: float = 0.0
@@ -126,6 +127,7 @@ RUNNERS: dict[int, asyncio.Task] = {}
 #: id ждущей записи → эпоха создания (`operations.capture` при постановке; раннер исполняет её под ней)
 EPOCHS: dict[str, tuple] = {}
 MINUTES: dict[str, str] = {}
+DUBBING: dict[str, dict] = {}
 
 
 def _clock(sec: float) -> str:
@@ -243,6 +245,7 @@ def _finish(tid: str, state_: str, detail_: str, **extra) -> None:
                                (state_, detail_, clock.NOW(), *extra.values(), tid)).rowcount
     EPOCHS.pop(tid, None)
     MINUTES.pop(tid, None)
+    DUBBING.pop(tid, None)
     if changed:
         push.job_finished("transcripts", tid)
 
@@ -291,7 +294,7 @@ async def _runner(user_id: int) -> None:
         job = Job(id=row["id"], user_id=user_id, conn=conn, model=row["model"],
                   source_media_id=row["source_media_id"], language=row["language"],
                   listen_media_id=row["listen_media_id"], mcp_source=source, stage_at=now,
-                  minutes_kind=MINUTES.pop(row["id"], ""))
+                  minutes_kind=MINUTES.pop(row["id"], ""), dubbing=DUBBING.pop(row["id"], None))
         JOBS[job.id] = job
         with operations.restore(epoch):
             job.task = asyncio.create_task(run(job))
@@ -443,11 +446,19 @@ async def run(job: Job) -> None:
                 raise JobError("запись удалена") from None
             duration = await audio.probe(source)
             state.DB.execute("UPDATE transcripts SET duration = ? WHERE id = ?", (duration, job.id))
+            if job.dubbing:
+                import video_dub
+                if duration > video_dub.MAX_SECONDS:
+                    raise JobError("Для озвучки по репликам выберите до 600 секунд")
+                await audio._operate("video_check", [source])
+                job.conn, job.model = video_dub.connection(job, "transcribe")
             if duration > TOTAL_MAX + TOTAL_SLACK:
                 raise JobError(f"запись длиннее {TOTAL_MAX // 3600} ч — разделите её")
             async with _recognizer(job) as (step, recognize):
                 compressed = source if job.listen_media_id else (tmp if duration <= step else whole)
-                if not job.listen_media_id:
+                if job.dubbing and job.dubbing["mode"] == "vot":
+                    await audio._operate("original_voice", [source], compressed)
+                elif not job.listen_media_id:
                     await audio.compress(source, compressed)
                 if duration <= step:
                     replicas, raw = speech.turns(await recognize(compressed))
@@ -458,6 +469,8 @@ async def run(job: Job) -> None:
             if not job.listen_media_id:
                 name = _row(job.user_id, job.id)["name"]
                 new_copy = await _save_playback(job.user_id, compressed, name)
+            if job.dubbing:
+                await video_dub.create(job, source, compressed, raw, duration, _store)
             if job.minutes_kind:
                 draft = "\n".join(f"{r.speaker or ''} {r.text}".strip() for r in replicas)
                 outputs = await asyncio.to_thread(minutes.build, draft, job.minutes_kind)
@@ -706,6 +719,18 @@ async def enqueue_stream(request, stream, name, mime, conn, model, language, *, 
         raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"})
     if _full_queue(uid):
         raise _busy()
+    dub = None
+    if mode := request.headers.get("x-studio-dub"):
+        import video_dub
+        if mcp_source or request.headers.get("x-studio-confirmed") != "1":
+            raise _bad("Проверьте параметры озвучки видео")
+        try:
+            volume = float(request.headers.get("x-studio-volume", "0.3"))
+        except ValueError:
+            raise _bad("Проверьте параметры озвучки видео") from None
+        dub = video_dub.plan(uid, mode, request.headers.get("x-studio-mix", "mix"), volume, submitting=True)
+        if (conn.id, model, conn.base_url) != dub["sources"]["transcribe"]:
+            raise _bad("Проверьте параметры озвучки видео")
     too_big = {"code": "too_big", "message": "запись больше 1 ГиБ"}
     if length is not None and length > UPLOAD_MAX:
         raise HTTPException(413, too_big)
@@ -719,6 +744,8 @@ async def enqueue_stream(request, stream, name, mime, conn, model, language, *, 
         auth.recheck(request)                                 # сессию закрыли, пока шла загрузка
         if "transcribe" in lock_policy.RESTRICTED.get():
             raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"})
+        if dub and lock_policy.RESTRICTED.get().intersection({"media", "speech", "translate"}):
+            raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"})
     except HTTPException:
         await media.delete_async(uid, source)
         raise
@@ -730,7 +757,10 @@ async def enqueue_stream(request, stream, name, mime, conn, model, language, *, 
     except HTTPException:
         await media.delete_async(uid, source)
         raise
-    return _enqueue(uid, conn, model, name, source, language, mcp_source=mcp_source)
+    record = _enqueue(uid, conn, model, name, source, language, mcp_source=mcp_source)
+    if dub:
+        DUBBING[record["id"]] = dub
+    return record
 
 
 def _enqueue(uid: int, conn, model: str, name: str, source: str, language: "str | None", *, listen=None,

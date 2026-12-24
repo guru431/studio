@@ -12,7 +12,7 @@ from typing import Any
 import uuid
 from urllib.parse import unquote, urlencode
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StrictBool
 from starlette.concurrency import iterate_in_threadpool
@@ -54,8 +54,11 @@ class FolderIn(BaseModel):
     reuse: bool = False
 
 
-class ImportFile(BaseModel):
+class ProjectPath(BaseModel):
     path: str = Field(max_length=(DEPTH_MAX + 1) * (NAME_MAX + 1))
+
+
+class ImportFile(ProjectPath):
     size: int = Field(ge=0)
 
 
@@ -1024,6 +1027,45 @@ async def preview(pid: str, item_id: str, request: Request, page: int | None = Q
     if kind in ("html", "svg") and protected_media(author, mid):
         raise _error(409, "protected", my_files.PROTECTED)
     return await my_files.local_preview(author, mid, name, kind=kind, page=page)
+
+
+@router.post("/translation-source")
+async def translation_source(pid: str, body: ProjectPath, request: Request):
+    """Select an owned, unprotected file for the translation form without putting its path in the URL."""
+    uid = request.state.user.id
+    if "translate" in lock_policy.RESTRICTED.get():
+        raise _error(423, "screen_locked", "студия заперта")
+    chat_projects.access(uid, pid)
+    parts = body.path.replace("\\", "/").split("/")
+    if len(parts) > DEPTH_MAX+1:
+        raise _error(404, "gone", "файл не найден")
+    parent = None
+    for index, name in enumerate(parts):
+        row = state.DB.execute("SELECT id, media_id FROM chat_project_files WHERE project_id=? AND parent_id IS ?"
+                               " AND name_key=? AND user_id=?", (pid, parent, _name(name).casefold(), uid)).fetchone()
+        if not row or bool(row["media_id"]) != (index == len(parts)-1):
+            raise _error(404, "gone", "файл не найден")
+        parent = row["id"]
+    _, mid, name, _ = _asset(uid, pid, parent)
+    if protected_media(uid, mid):
+        raise _error(409, "protected", my_files.PROTECTED)
+    path = media.path(uid, mid)
+    def read():
+        with path.open("rb") as stream:
+            return stream.read(documents.DOC_MAX+1)
+    try:
+        data = await asyncio.to_thread(read)
+    except OSError:
+        raise HTTPException(503, forms.STORAGE) from None
+    auth.recheck(request)
+    if "translate" in lock_policy.RESTRICTED.get():
+        raise _error(423, "screen_locked", "студия заперта")
+    if _asset(uid, pid, parent)[1] != mid or protected_media(uid, mid):
+        raise _error(404, "gone", "файл не найден")
+    if len(data) > documents.DOC_MAX:
+        raise _error(413, "too_large", "файл больше 20 МиБ")
+    return Response(data, media_type="application/octet-stream", headers={
+        "Cache-Control": "no-store", "Content-Disposition": media.disposition(name)})
 
 
 @router.get("/content/{item_id}")

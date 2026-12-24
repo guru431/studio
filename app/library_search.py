@@ -6,10 +6,11 @@ import os
 import re
 import secrets
 from types import SimpleNamespace
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qs, quote, urljoin, urlsplit
 
 from defusedxml.ElementTree import fromstring
 from lxml import html
+import httpx
 
 import clock
 import documents
@@ -32,12 +33,41 @@ def origin(source):
     return host
 
 
-async def request(source, route, *, params=None, form=None, limit=4 << 20):
+def zlib_user(uid):
+    try:
+        account = json.loads(os.getenv("STUDIO_BOOK_ZLIB_ACCOUNTS", "{}"))[str(uid)]
+        user, key = account["userid"], account["key"]
+        if re.fullmatch("[0-9]{1,24}", user) and re.fullmatch("[0-9a-zA-Z_-]{8,256}", key):
+            return f"remix_userid={user}; remix_userkey={key}"
+    except (ValueError, KeyError, TypeError):
+        pass
+    return ""
+
+
+def file_route(source, link):
+    base = origin(source)
+    parts = urlsplit(urljoin(base + "/", link))
+    if (parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.fragment
+            or ".." in parts.path.split("/") or "\\" in link):
+        raise ValueError()
+    permitted = {urlsplit(base).netloc}
+    permitted.update(s.strip().lower() for s in os.getenv("STUDIO_BOOK_" + source.upper() + "_FILES", "").split(","))
+    if parts.netloc.lower() not in permitted:
+        raise ValueError()
+    return parts.geturl()
+
+
+async def request(source, route, *, params=None, form=None, limit=4 << 20, cookie="", download=False, redirects=3):
     headers = {}
     if source == "jackett":
         headers["X-Api-Key"] = os.environ["STUDIO_JACKETT_KEY"]
-    async with upstream.stream(CATALOG, "POST" if form else "GET", origin(source) + route,
+    if cookie and source == "zlib" and route.startswith("/eapi/") and not download:
+        headers["Cookie"] = cookie
+    url = file_route(source, route) if download else origin(source) + route
+    async with upstream.stream(CATALOG, "POST" if form else "GET", url,
                                keyless=True, headers=headers, data=form, params=params, timeout=20) as res:
+        if download and res.is_redirect and redirects > 0 and res.headers.get("location"):
+            return await request(source, urljoin(url, res.headers["location"]), download=True, limit=limit, redirects=redirects-1)
         res.raise_for_status()
         result = bytearray()
         async for part in res.aiter_bytes():
@@ -53,7 +83,7 @@ def short(value):
     return " ".join(str(value or "").split())[:300]
 
 
-async def books(source, query, fmt):
+async def books(source, query, fmt, uid):
     base = origin(source)
     rows = []
     quota = None
@@ -72,7 +102,7 @@ async def books(source, query, fmt):
             if len(cells) >= 9 and cells[7].text_content().strip().lower() == fmt:
                 book = re.search("md5=([a-fA-F0-9]{32})", " ".join(cells[8].xpath(".//a/@href")))
                 if book:
-                    add(*(cells[i].text_content() for i in (0, 1, 3, 4, 6)), "/ads.php?md5=" + book[1])
+                    add(*(cells[i].text_content() for i in (0, 1, 3, 4, 6)), "/ads.php?md5=" + book[1], book[1].lower())
     elif source == "flibusta":
         raw = await request(source, "/opds/search", params={"searchType": "books", "searchTerm": query})
         feed = fromstring(raw)
@@ -91,14 +121,21 @@ async def books(source, query, fmt):
                         item.findtext("{*}language"), link.get("length"), "/b/" + match[1], link.get("href"))
                     break
     elif source == "zlib":
-        data = json.loads(await request(source, "/eapi/book/search", form={
+        cookie = zlib_user(uid)
+        data = json.loads(await request(source, "/eapi/book/search", cookie=cookie, form={
             "message": query, "limit": 25, "extensions[]": fmt}))
         for item in data["books"][:25]:
             path = f"/book/{item['id']}/{item['hash']}"
             if item.get("extension", "").lower() == fmt and re.fullmatch(r"/book/[0-9]+/[a-zA-Z0-9]+", path):
                 add(item["title"], item.get("author"), item.get("year"), item.get("language"),
-                    item.get("filesizeString") or item.get("filesize"), path)
+                    item.get("filesizeString") or item.get("filesize"), path, path if cookie else "")
         user = data.get("user") or {}
+        if cookie and "downloads_limit" not in user:
+            try:
+                profile = json.loads(await request(source, "/eapi/user/profile", cookie=cookie))
+                user = profile.get("user") or {}
+            except (ValueError, KeyError, AttributeError, upstream.UpstreamRefused, httpx.HTTPError):
+                user = {}
         if "downloads_limit" in user:
             quota = max(0, int(user["downloads_limit"]) - int(user.get("downloads_today", 0)))
     else:
@@ -193,7 +230,7 @@ async def lookup(uid, q, torrent):
         sources = trackers(q.trackers) if torrent else BOOKS
         if not sources:
             raise ValueError()
-        tasks = [torrents(s, query, q.category) if torrent else books(s, query, q.book_format) for s in sources]
+        tasks = [torrents(s, query, q.category) if torrent else books(s, query, q.book_format, uid) for s in sources]
         found = await asyncio.gather(*tasks, return_exceptions=True)
         missing, combined, quota = [], {}, None
         for service, result in zip(sources, found):
@@ -251,9 +288,27 @@ async def download(uid, code, number):
         if not name:
             raise ValueError()
         key = "/download/" + key + "/" + quote(name, safe="")
+    elif source == "libgen":
+        page = await request(source, "/ads.php", params={"md5": key})
+        tree = html.document_fromstring(page, parser=html.HTMLParser(no_network=True, encoding="utf-8"))
+        for href in tree.xpath(".//a/@href"):
+            url = urlsplit(href)
+            if (url.path.split("/")[-1] == "get.php" and parse_qs(url.query).get("md5", [""])[0].lower() == key):
+                key = file_route(source, href)
+                break
+        else:
+            raise ValueError()
+    elif source == "zlib":
+        cookie = zlib_user(uid)
+        if not cookie or not re.fullmatch(r"/book/[0-9]+/[a-zA-Z0-9]+", key):
+            raise ValueError()
+        result = json.loads(await request(source, "/eapi" + key + "/file", cookie=cookie))
+        if result.get("success") != 1:
+            raise ValueError()
+        key = file_route(source, result["file"]["downloadLink"])
     elif source != "flibusta":
         raise ValueError()
-    raw = await request(source, key, limit=documents.DOC_MAX)
+    raw = await request(source, key, limit=documents.DOC_MAX, download=True)
     if raw.startswith(b"PK") and fmt not in ("epub", "docx"):
         import office_tools
         entries = await asyncio.to_thread(office_tools.unpack, "book.zip", raw)

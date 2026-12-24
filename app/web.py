@@ -389,7 +389,11 @@ async def youtube(url: str, *, info_only=False, timed=False, language="", fallba
                 raise ToolError("субтитры не получены")
             if info_only:
                 import media_metadata
-                return media_metadata.summary(info)
+                return {**media_metadata.summary(info), "public": info.get("availability") == "public",
+                        "live": bool(info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming")),
+                        "url": canon, "language": info.get("language") or "",
+                        "audio": any(f.get("acodec") not in (None, "none") for f in info.get("formats") or []
+                                     if isinstance(f, dict))}
             track = pick_track(info, language)
             if not track and fallback:
                 track = pick_track(info)

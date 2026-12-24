@@ -265,6 +265,39 @@ def test_dubbing_transcribes_the_clip_and_muxes_the_russian_reading(browser, liv
         "/api/media-workbench/jobs/1/result/0/transcribe", "Yes", "Да", {"operation": "mix", "track_speed": 1.5}]
 
 
+def test_public_dubbing_falls_back_to_recorded_video_and_returns_a_job(browser, live):
+    script = """(async () => {
+      const {mediaTask} = await import('/static/js/tool-media.js');
+      const original = window.fetch, ask = window.confirm;
+      const calls = [], url = 'https://www.youtube.com/watch?v=abcdefghijk';
+      window.confirm = () => true;
+      window.fetch = async (path, params) => {
+        if (path.endsWith('/video-info')) return Response.json({public:true, duration:12, audio:true, language:'en', url});
+        if (path.endsWith('/jobs')) {
+          const opts = JSON.parse(params.body).download;
+          calls.push([opts.translate || false, opts.recorded_only]);
+          if (opts.translate) return Response.json({detail:{code:'media_vot',message:'unavailable'}}, {status:409});
+          return Response.json({id:'job'});
+        }
+        if (path.endsWith('/start')) return Response.json({state:'queued'});
+        if (path.endsWith('/job')) return Response.json({state:'done',files:['video.mp4']});
+        if (path.endsWith('/transcribe')) {
+          calls.push(params.headers['x-studio-dub']);
+          return Response.json({id:'tr'});
+        }
+        return original(path, params);
+      };
+      try {
+        const response = await mediaTask('dub', [], {query:url,dubbing:'vot',mix:'mix'},
+          new AbortController().signal, () => {});
+        return [response.id, ...calls];
+      } finally { window.fetch = original; window.confirm = ask; }
+    })()"""
+    result = browser.drive(live.url + "/", [*signin(), ("wait", READY), ("eval", "vot", script)])
+    assert not result.get("failed"), result
+    assert result["values"]["vot"] == ["tr", [True, True], [False, True], "timed"]
+
+
 def test_send_generated_file_to_work_computer(browser, live):
     login = "tools-pc"
     live.add_user(login)

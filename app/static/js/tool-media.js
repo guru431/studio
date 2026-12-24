@@ -83,11 +83,44 @@ export async function mediaTask(action, files, opts, signal, status) {
   if (action === 'dub') {
     if (!!files.length === !!opts.query) throw new Error(tr("Выберите один источник видео"));
     const start = opts.startSec || 0;
+    const vot = opts.dubbing === 'vot';
+    const timed = vot || opts.dubbing === 'timed' || opts.dubbing === 'samples';
+    const headers = { 'x-studio-confirmed': '1', 'x-studio-dub': opts.dubbing,
+      'x-studio-language': vot ? 'auto' : opts.spoken || 'auto',
+      'x-studio-mix': opts.mix, 'x-studio-volume': String(opts.original_volume ?? 0.3) };
+    if (timed) {
+      if (opts.length > 600) throw new Error(tr("Для озвучки по репликам выберите до 600 секунд"));
+      if (vot && (files.length || start || opts.length)) throw new Error(tr("Выберите публичную ссылку YouTube без обрезки"));
+      const question = vot ? tr("Передать публичную ссылку YouTube Яндексу? При сбое или плохом звуке Studio использует внутреннюю озвучку.") :
+        opts.dubbing === 'samples' ?
+        tr("У вас есть согласие на использование голосов из видео? Временные образцы будут переданы внутренней модели озвучки.") :
+        tr("Отправить видео на расшифровку, перевод и озвучку по репликам?");
+      if (!window.confirm(question)) throw new DOMException('Aborted', 'AbortError');
+      if (files.length && !start && !opts.length) {
+        return request('POST', '/api/transcripts', files[0], { ...headers, 'x-studio-name': encodeURIComponent(files[0].name) });
+      }
+    }
     const label = tr("Подготовка видео");
+    if (vot) {
+      const info = await request('POST', '/api/my-files/tools/reference/video-info', { query: opts.query });
+      if (!info.public || info.live || !info.audio || !info.duration || info.duration > 600 || /^ru(-|$)/i.test(info.language))
+        throw new Error(tr("Нужен публичный ролик до 600 секунд с нерусской звуковой дорожкой"));
+      opts.query = info.url;
+      let prepared;
+      try {
+        prepared = await job({ kind: 'download', download: { urls: [info.url], recorded_only: true, playlist_end: 1,
+          translate: true, voice: 'tts', target_lang: 'ru', translation_mode: 'dual_track' } }, [], label);
+      } catch (e) {
+        if (signal.aborted || e.name === 'AbortError' || (e.status && e.code !== 'media_vot')) throw e;
+      }
+      if (prepared) return request('POST', prepared + '/result/0/transcribe', undefined, headers);
+      headers['x-studio-dub'] = 'timed';
+    }
     const clip = files.length ? await job({ kind: 'edit', edit: { operation: 'clip', start: stamp(start),
       length: opts.length ? stamp(opts.length) : null } }, files, label)
       : await job({ kind: 'download', download: { urls: [opts.query], trim_start: stamp(start),
-        trim_end: opts.length ? stamp(start + opts.length) : null, playlist_end: 1 } }, [], label);
+        trim_end: opts.length ? stamp(start + opts.length) : null, playlist_end: 1, ...(timed ? { recorded_only: true } : {}) } }, [], label);
+    if (timed) return request('POST', clip + '/result/0/transcribe', undefined, headers);
     const transcribe = await request('POST', clip + '/result/0/transcribe');
     const transcript = await wait('/api/transcripts/' + transcribe.id, tr("Расшифровка"));
     const translate = await request('POST', '/api/translate', { text: transcript.segments.map(s => s.text).join('\n'),

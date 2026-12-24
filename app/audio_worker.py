@@ -19,7 +19,8 @@ RESULT_MAX = 1 << 20
 PARTS_MAX = 1024
 TYPES = {"probe": None, "compress": "mp3", "cut": "mp3", "wav": "wav", "join": "mp3", "concat": "mp3"}
 TYPES.update({"speech-" + ext: ext for ext in audio.EXPORTS})
-TYPES.update(last_frame="png", concat_video="mp4")
+TYPES.update(last_frame="png", concat_video="mp4", dub="mp4", video_check=None,
+             original_voice="mp3", vot_voice="wav")
 _slots = asyncio.Semaphore(SLOTS)
 
 
@@ -96,14 +97,18 @@ def _job(root, message):
         raise ValueError("audio operation")
     if operation == "concat_video" and count != 2:
         raise ValueError("video inputs")
-    if operation not in {"join", "concat", "concat_video"} and count != 1:
+    if operation not in {"join", "concat", "concat_video", "dub"} and count != 1:
         raise ValueError("audio inputs")
     expected = {"start", "length"} if operation in {"cut", "wav"} else set()
     if operation.startswith("speech-"):
         expected = {"speed"}
+    if operation == "dub":
+        expected = {"cues", "duration", "mix", "volume"}
     if not isinstance(options, dict) or set(options) != expected:
         raise ValueError("audio options")
-    if operation.startswith("speech-"):
+    if operation == "dub":
+        audio.validate_dub(options, count)
+    elif operation.startswith("speech-"):
         speed = options["speed"]
         if type(speed) not in (int, float) or not 0.5 <= speed <= 2:
             raise ValueError("audio speed")
