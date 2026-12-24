@@ -1317,6 +1317,9 @@ def test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sourc
     for name in ("agent-setup.iss", "agent_runtime.py", "build-agent-linux.py", "render-profile.py", "build-agent-bundle.py"):
         shutil.copyfile(DEPLOY / name, repo / "deploy" / name)
     # Компиляторы и загрузка runtime подменены. Тест проверяет доставку именно из выбранной ревизии.
+    (repo / 'deploy/agent_toolchain.py').write_text(
+        'import os\n'
+        'def environment(repo): return os.environ.copy()\n')
     (repo / 'deploy/build-agent-windows.py').write_text(
         'import pathlib,sys,zipfile\n'
         'def arg(name): return pathlib.Path(sys.argv[sys.argv.index(name)+1])\n'
@@ -1381,7 +1384,10 @@ def test_deploy_ships_the_committed_component_and_refuses_missing_or_dirty_sourc
     shutil.copytree(ROOT / "agent", agent, ignore=shutil.ignore_patterns(".venv", "__pycache__", ".pytest_cache",
                                                                       "target", "_native", "antigravity-cli"))
     (agent / "antigravity-cli").mkdir()
-    (agent / "antigravity-cli/agy.exe").write_bytes(b"MZ agy")
+    agy = b"MZ agy"
+    (agent / "antigravity-cli/agy.exe").write_bytes(agy)
+    (agent / "studio_agent/antigravity_cli.py").write_text(
+        f'SIZE = {len(agy)}\nSHA256 = "{hashlib.sha256(agy).hexdigest()}"\n', encoding="ascii")
     (agent / "rust/build.py").write_text(
         'import pathlib,sys,zipfile\n'
         'def arg(name): return pathlib.Path(sys.argv[sys.argv.index(name)+1])\n'
