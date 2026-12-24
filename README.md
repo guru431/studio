@@ -51,7 +51,7 @@ Use **Claude Code, Codex, OpenCode, DeepSeek Harness, Antigravity** and **Pi Cod
 
 - Resume terminal and VS Code sessions or start a chat in a new tab. Watch tool calls, commands, edits and test results. Answer permission prompts and queue work while the agent runs. Closing the browser leaves the task running on the computer.
 - Start with **seven built-in skills**, including a project audit, a functional check and **Update README and agent rules**. Preview the instructions, edit them before sending or customize the buttons under **Settings → Skills**.
-- Search project files and chat history, edit text, preview Markdown, images, PDFs and Office files, and compare conflicting edits. The bridge opens text files up to **50 MiB**, with paged read-only viewing above **2 MiB**.
+- Search project files and chat history, edit text, preview Markdown, images, PDFs and Office files, and compare conflicting edits. Download a **PDF** of the current text, including unsaved edits. The bridge opens text files up to **50 MiB**, with paged read-only viewing above **2 MiB**.
 - Inspect Git diffs, branches, remotes and unpushed commits. Start a task in a separate worktree. Commit, push and deploy buttons send instructions to the current agent under its project permissions.
 - [Share a project](docs/architecture/project-collaboration.md) with an editor or viewer. Compare copies across computers, sync changes after successful runs and reconnect a moved mirror folder. Desktop control is optional and enabled locally.
 

@@ -4,6 +4,7 @@ from urllib.parse import quote
 
 import pytest
 
+import chat_exports
 import claude_code
 import state
 from test_code import ALPHA, setup
@@ -124,6 +125,53 @@ def test_download_checks_size_alphabet_and_session_after_decoding(studio, monkey
     monkeypatch.setattr(code_files, "_raw_bytes", revoke)
     response = download("AP8=")
     assert response.status_code == 409 and response.json()["detail"]["code"] == "closed"
+
+
+def test_editor_pdf_uses_only_the_supplied_text_and_keeps_source_literal(studio, monkeypatch):
+    aid, machine, _ = setup(studio)
+    url = f"/api/code/agents/{aid}/projects/{ALPHA}/files/export-pdf"
+    documents = []
+
+    def render(document):
+        chat_exports._printable(document)
+        documents.append(document)
+        return b"%PDF-test"
+
+    monkeypatch.setattr(chat_exports, "render_pdf", render)
+    source = "# Черновик\n\n**текст**\n\n![Рисунок](https://example.org/a.png)\n\n<script>1</script>"
+    response = studio.c.post(url, content=source.encode("utf-8-sig"), headers={"content-type": "text/markdown"})
+    assert response.status_code == 200 and response.content == b"%PDF-test"
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.headers["content-disposition"].startswith("attachment")
+    assert response.headers["cache-control"] == "no-store"
+    assert "<h1>Черновик</h1>" in documents[0] and "<strong>текст</strong>" in documents[0]
+    assert "Рисунок" in documents[0] and "example.org" not in documents[0] and "<script>" not in documents[0]
+    code = "# comment\n  <tag>\n\n**literal**"
+    assert studio.c.post(url, content=code, headers={"content-type": "text/plain;charset=utf-8"}).is_success
+    assert "# comment&#10;  &lt;tag&gt;&#10;&#10;**literal**" in documents[1]
+    assert all(r["op"] not in ("read", "raw", "save") and "text" not in r for r in machine.requests)
+
+
+def test_editor_pdf_checks_size_and_live_access_before_and_after_conversion(studio, monkeypatch):
+    aid, machine, _ = setup(studio, pin="2468")
+    url = f"/api/code/agents/{aid}/projects/{ALPHA}/files/export-pdf"
+    headers = {"content-type": "text/plain"}
+    count = len(machine.requests)
+    for data, status in [(b"x" * (claude_code.FILE_MAX + 1), 413), (b"\xff", 422), (b" \n", 422)]:
+        assert studio.c.post(url, content=data, headers=headers).status_code == status
+    assert len(machine.requests) == count
+    rendered = []
+
+    def lock_during_print(document):
+        rendered.append(document)
+        machine.open_sessions.clear()
+        return b"%PDF-private"
+
+    monkeypatch.setattr(chat_exports, "render_pdf", lock_during_print)
+    for _ in range(2):
+        response = studio.c.post(url, content=b"draft", headers=headers)
+        assert response.status_code == 409 and response.json()["detail"]["code"] == "closed"
+    assert len(rendered) == 1
 
 
 def test_archive_downloads_selected_files_and_folders(studio):

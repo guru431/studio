@@ -410,6 +410,43 @@ async def file_download(aid: int, pid: str, body: PathBody, request: Request):
         "X-Content-Type-Options": "nosniff"})
 
 
+@router.post("/agents/{aid}/projects/{pid}/files/export-pdf")
+async def export_pdf(aid: int, pid: str, request: Request):
+    """Текущий текст редактора. Мост проверяет доступ к проекту, сам текст ему не передаётся."""
+    import chat_exports
+
+    own_agent(request, aid)
+    check_pid(pid)
+    project_access.editable(request, aid, pid)
+    mime = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if mime not in ("text/plain", "text/markdown"):
+        raise _refuse(415, "invalid", BAD_BODY)
+    raw = await auth.small_body(request, FILE_MAX)
+    if raw is None:
+        raise _refuse(413, "too_large", TOO_LARGE)
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise _refuse(422, "invalid", BAD_BODY) from None
+    if not text.strip():
+        raise _refuse(422, "empty", "Нет текста для экспорта в PDF")
+
+    async def check():
+        projects = await code_transport.ask(request, aid, "projects", project=pid)
+        project_access.editable(request, aid, pid)
+        if not any(isinstance(item, dict) and item.get("pid") == pid for item in projects.get("items", [])):
+            raise _refuse(404, "not_found", "нет такого проекта")
+
+    await check()
+    async with chat_exports.pdf_slot(request.state.user.id):
+        document = await asyncio.to_thread(chat_exports.file_pdf_html, text, markdown=mime == "text/markdown")
+        pdf = await chat_exports.render_pdf_async(document)
+    await check()
+    return Response(pdf, media_type="application/pdf", headers={
+        "Content-Disposition": media.disposition("document.pdf"), "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff"})
+
+
 def _file_archive_names(names):
     # Эти имена попадут в ZIP: двоеточие Windows трактует как диск или поток файла.
     return media._entry_names([{"download_name": name.replace(":", "_").rstrip(" .")} for name in names])

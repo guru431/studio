@@ -4,6 +4,7 @@ import re
 import httpx
 import pytest
 from playwright.sync_api import expect
+from pypdf import PdfReader
 
 from fake_bridge import FakeMachine, pid
 from fakes import PNG_REAL
@@ -28,6 +29,64 @@ def context(browser, live, cookies, width):
         ctx.add_cookies([{'name': k, 'value': v, 'url': live.url, 'secure': True,
             'httpOnly': True, 'sameSite': 'Lax'} for k, v in cookies.items()])
     return ctx
+
+
+@pytest.mark.parametrize('width', [1280, 320])
+def test_editor_downloads_current_markdown_as_pdf_without_saving(desktop_browser, live, width, tmp_path):
+    engine = desktop_browser.browser_type.name
+    login = f'editor-pdf-{engine}-{width}'
+    live.add_user(login, theme='dark' if width == 1280 else 'light')
+    name = 'Notes.v2.MD'
+    original = b'# Original'
+    machine = FakeMachine({'alpha': {'files': {name: original}}})
+    aid, channel = code_online(live, login, machine)
+    try:
+        with context(desktop_browser, live, signed(live, login), width) as session:
+            page = session.new_page()
+            if engine == 'firefox':
+                page.add_init_script("localStorage.setItem('studio-language', 'en')")
+            page.goto(live.url + f'/#/code/{aid}/{pid("alpha")}?tab=files')
+            page.locator('#code-files').get_by_text(name, exact=True).click()
+            pdf = page.locator('#code-export-pdf')
+            expect(pdf).to_have_text('Download PDF' if engine == 'firefox' else 'Скачать PDF')
+            expect(page.locator('#code-md h1')).to_have_text('Original')
+            if width == 320:
+                page.set_viewport_size({'width': 393, 'height': 850})
+                assert pdf.bounding_box()['y'] == page.locator('#code-open-file-actions').bounding_box()['y']
+                page.set_viewport_size({'width': width, 'height': 850})
+            page.locator('#code-md-view [data-mode="text"]').click()
+            draft = ('# Черновик\n\nТекст с **выделением** и `кодом`.\n\n'
+                     '| Колонка | Значение |\n|---|---|\n| Тест | Работает |\n\n'
+                     '## Проверка\n\n- Один\n- Два\n\n```python\nprint(42)\n```')
+            page.locator('#code-editor').fill(draft)
+            if width == 1280:
+                page.locator('#code-md-view [data-mode="view"]').click()
+                expect(page.locator('#code-md h1')).to_have_text('Черновик')
+            page.screenshot(path=str(tmp_path / 'editor.png'))
+            # У маленьких кнопок ::after расширяет касание. Измеряем саму надпись или значок.
+            assert page.locator('.code-file-bar button').evaluate_all("""buttons => buttons.every(b => {
+                const r = b.getBoundingClientRect();
+                const range = document.createRange();
+                range.selectNodeContents(b);
+                const label = (b.querySelector('svg') || range).getBoundingClientRect();
+                return r.left >= 0 && r.right <= innerWidth && label.left >= r.left && label.right <= r.right &&
+                    [r.left + 2, r.x + r.width / 2, r.right - 2].every(x =>
+                        b.contains(document.elementFromPoint(x, r.y + r.height / 2)));
+            })""")
+            with page.expect_download(timeout=80000) as saved:
+                pdf.tap() if width == 320 and engine != 'firefox' else pdf.click()
+            assert saved.value.suggested_filename == 'Notes.v2.pdf'
+            target = tmp_path / 'editor.pdf'
+            saved.value.save_as(target)
+            content = '\n'.join(p.extract_text() for p in PdfReader(target).pages)
+            assert 'Черновик' in content and 'Работает' in content and 'print(42)' in content
+            assert 'Original' not in content and '**' not in content and '# ' not in content
+            expect(pdf).to_be_enabled()
+            assert machine.projects['alpha']['files'][name] == original
+            page.locator('#code-path button').first.click()
+            expect(page.locator('#code-unsaved')).to_be_visible()
+    finally:
+        channel.stop()
 
 
 @pytest.mark.parametrize('width', [1280, 320])
@@ -305,7 +364,7 @@ def test_viewer_role_and_term(desktop_browser, live, width):
                 editor = member.locator('#code-editor')
                 expect(editor).to_have_value('hello')
                 assert editor.evaluate('(node) => node.readOnly')
-                assert member.locator('#code-save').count() == 0
+                assert member.locator('#code-save, #code-export-pdf').count() == 0
                 # «Загрузить файл» наблюдателю скрыт, поиск по содержимому и «Скачать» — есть
                 expect(member.locator('#code-upload')).to_be_hidden()
                 expect(member.locator('#code-files-search')).to_be_visible()

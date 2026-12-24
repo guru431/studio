@@ -207,6 +207,12 @@ def _safe_html(markdown_text: str) -> str:
     return _html_block(_render(markdown_text))
 
 
+def file_pdf_html(text: str, *, markdown: bool) -> str:
+    """Print an editor buffer without chat headings. Only Markdown files interpret markup."""
+    body = _render(text) if markdown else f"<pre><code>{html.escape(text)}</code></pre>"
+    return _html_block(f'<style>{CSS}</style><div class="chat-export">{body}</div>')
+
+
 def pdf_html(snapshot: dict, lang: exports.Lang = "ru") -> str:
     """The whole conversation for md2pdf: model text as Markdown, a user's message line by line and never as
     Markdown — the same pre-wrap block as in a selected fragment (`chat-export-plain`)."""

@@ -44,6 +44,8 @@ If you have access to **Studio CLI**, choose **Agents → Studio agent → Insta
 
 Choose a session to give the agent a task. Respond to approval requests in the conversation. Use **Files** to browse the project and **Git** to inspect changes. Closing the Studio page leaves the job running on the computer.
 
+In **Files**, open a text file and choose **Download PDF** next to **Save**. The PDF includes unsaved edits. The file on the computer stays unchanged.
+
 # media
 ## visual Photos and videos
 

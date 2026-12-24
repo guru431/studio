@@ -11,6 +11,7 @@ import { locale, tr } from './i18n.js';
  *   машине (его мог поправить Claude) — 409 conflict и слова в #code-file-status, на машине ничего не
  *   затирается; файл читается заново, #code-conflict сравнивает версии и даёт взять версию компьютера, сохранить
  *   свою поверх (с прочитанным version) или скопировать свою; textarea приводит концы строк к \n — у файла с \r\n они возвращаются при сохранении;
+ *   «Скачать PDF» — снимок текущего текста, включая несохранённые правки, без записи на компьютере;
  *   .md — «Разметка» / «Исходный» (#code-md-view, markdown.js), сначала разметка
  *   (HTML разметки очищается, пути разрешаются внутри проекта, длинный текст — Worker и кадры по 6 мс);
  *   binary и too_large — слова, файл не открывается;
@@ -360,6 +361,12 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     link.remove();
   }
 
+  function downloadBlob(blob, name) {
+    const href = URL.createObjectURL(blob);
+    downloadLink(href, name);
+    setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  }
+
   async function projectArchive(href) {
     if (operating) return;
     operating = true;
@@ -389,9 +396,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       const response = await api('POST', `${url}/files/archive`, { paths, directories });
       const blob = await response.blob();
       if (!alive) return;
-      const href = URL.createObjectURL(blob);
-      downloadLink(href, 'files.zip');
-      setTimeout(() => URL.revokeObjectURL(href), 60_000);
+      downloadBlob(blob, 'files.zip');
     } catch (err) {
       refuse(err, listError, null);
     } finally {
@@ -629,9 +634,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       const response = await api('POST', `${url}/files/download`, { path });
       const blob = await response.blob();
       if (!alive) return;
-      const href = URL.createObjectURL(blob);
-      downloadLink(href, nameOf(path));
-      setTimeout(() => URL.revokeObjectURL(href), 60_000);
+      downloadBlob(blob, nameOf(path));
       uploadStatus.textContent = '';
     } catch (err) {
       if (!alive) return;
@@ -1353,12 +1356,17 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
         } });
       heading = null;
     };
-    const mark = { editor, base, dispose: source.dispose, keep() { edits.set(key, { text: editor.value, version }); }, reset() {
-      edits.delete(key);
-      editor.value = mark.base;
-      source.sync();
-      paintMarkdown();
-    } };
+    const mark = {
+      editor, base,
+      dispose() { controller.abort(); source.dispose(); },
+      keep() { edits.set(key, { text: editor.value, version }); },
+      reset() {
+        edits.delete(key);
+        editor.value = mark.base;
+        source.sync();
+        paintMarkdown();
+      },
+    };
     editing = mark;
     const save = el('button', { type: 'button', id: 'code-save', class: 'btn btn-accent btn-sm' }, tr("Сохранить"));
     editor.addEventListener('input', () => say(status, '', false));
@@ -1473,7 +1481,36 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       file.append(shown);
       paintMarkdown();
     }
-    if (!readonly) bar.append(save);
+    if (!readonly) {
+      const pdf = button(tr("Скачать PDF"), { id: 'code-export-pdf', class: 'btn btn-sm' });
+      pdf.addEventListener('click', async () => {
+        pdf.disabled = true;
+        pdf.setAttribute('aria-busy', 'true');
+        pdf.textContent = tr("Готовлю…");
+        if (!conflict) say(status, '', false);
+        const type = MARKDOWN.test(fileName) ? 'text/markdown' : 'text/plain';
+        try {
+          const response = await api('POST', `${url}/files/export-pdf`, new Blob([editor.value], { type }),
+            { signal: controller.signal });
+          const blob = await response.blob();
+          if (controller.signal.aborted) return;
+          const ext = fileExtension(fileName);
+          downloadBlob(blob, (ext ? fileName.slice(0, -ext.length - 1) : fileName) + '.pdf');
+        } catch (err) {
+          if (controller.signal.aborted) return;
+          if (err.code === 'pdf_timeout') say(status, tr("Подготовка PDF заняла слишком много времени"), true);
+          else {
+            say(status, '', true);
+            refuse(err, status, path);
+          }
+        } finally {
+          pdf.disabled = false;
+          pdf.removeAttribute('aria-busy');
+          pdf.textContent = tr("Скачать PDF");
+        }
+      });
+      bar.append(el('div', { class: 'code-editor-actions' }, pdf, save));
+    }
     if (line) goToLine(editor, line);
   }
 

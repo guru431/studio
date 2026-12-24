@@ -312,6 +312,7 @@ def test_viewer_reads_the_project_but_every_change_is_refused_before_the_bridge(
         ("PUT", url(aid, "projects", ALPHA, "file"), {"path": "a.txt", "text": "x", "version": "1"}),
         ("POST", url(aid, "projects", ALPHA, "files", "operate"), {"operation": "delete", "path": "a.txt"}),
         ("PUT", url(aid, "projects", ALPHA, "files", "upload"), None),
+        ("POST", url(aid, "projects", ALPHA, "files", "export-pdf"), None),
         ("POST", url(aid, "projects", ALPHA, "chats"), None),
         ("POST", chat + "/turn", {"text": "hello"}), ("POST", chat + "/steer", {"text": "hello"}),
         ("POST", chat + "/answer", {"request_id": "r1", "decision": "allow"}), ("POST", chat + "/stop", None),

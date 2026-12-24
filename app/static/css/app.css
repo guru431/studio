@@ -3273,7 +3273,12 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-file[hidden] { display: none; }
 .code-file-bar { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-4); }
 .code-file-bar:empty { display: none; }
-.code-file-bar #code-save { margin-left: auto; }
+.code-editor-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-3); margin-inline-start: auto; }
+.code-file-bar:has(> .code-editor-actions) { container: editor-bar / inline-size; }
+/* Если даже компактные кнопки требуют двух рядов, оставляем обычные отступы. */
+@container editor-bar (min-width: 22em) and (max-width: 29em) {
+  .code-md-view .chip, .code-editor-actions .btn { padding-inline: var(--space-2); font-size: var(--ctl-font-tight); }
+}
 .code-file-bar:has(> .code-pdf-nav) { position: sticky; inset-block-start: 0; z-index: 1; background: var(--surface-0); }
 .code-file-status { flex: none; margin: 0; }
 .code-file-status:empty { display: none; }

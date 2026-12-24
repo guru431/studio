@@ -2315,6 +2315,8 @@ globalThis.StudioEnglish = Object.freeze({
   "Поделиться чатом": "Share chat",
   "Поделиться ссылкой": "Share link",
   "Скачать PDF": "Download PDF",
+  "Нет текста для экспорта в PDF": "There is no text to export to PDF",
+  "Подготовка PDF заняла слишком много времени": "PDF export took too long",
   "Скачать выделенное в PDF": "Download selection as PDF",
   "Скачать Markdown": "Download Markdown",
   "Скачать архив ZIP с файлами": "Download ZIP archive with files",

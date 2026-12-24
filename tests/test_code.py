@@ -109,6 +109,7 @@ BODIES = {
     ("POST", "/api/code/agents/1/projects/1/files/operate"): {"operation": "delete", "path": "a.txt"},
     ("PUT", "/api/code/agents/1/projects/1/files/upload"): None,
     ("POST", "/api/code/agents/1/projects/1/files/download"): {"path": "a.txt"},
+    ("POST", "/api/code/agents/1/projects/1/files/export-pdf"): None,
     ("POST", "/api/code/agents/1/projects/1/files/search"): {"path": "", "query": "a"},
     ("GET", "/api/code/agents/1/projects/1/skills"): None,
     ("POST", "/api/code/agents/1/projects/1/skills/text"): {"name": "a", "folder": ".agents/skills"},

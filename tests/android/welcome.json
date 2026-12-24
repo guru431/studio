@@ -1,5 +1,5 @@
 {
   "t":"welcome", "agent_id":1, "name":"Phone", "login":"owner",
-  "studio_version":"0.146.0", "android_v1":true, "android_release":null, "studio_info":{"allowed":true},
+  "studio_version":"0.147.0", "android_v1":true, "android_release":null, "studio_info":{"allowed":true},
   "completions":true, "pending_asks":true, "open_asks":true, "completion_turn":true
 }
