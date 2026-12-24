@@ -22,7 +22,6 @@ sections-voice-design, 6.1 и 6.3–6.5; контракт шлюза свере�
 import asyncio
 from dataclasses import dataclass
 from pathlib import Path
-import re
 from urllib.parse import urlencode
 
 import httpx
@@ -31,6 +30,7 @@ import clock
 import images
 import model_options
 import upstream
+from studio_native import core
 
 ASR_QUERY = {"diarize": "true", "word_timestamps": "true", "output_format": "json"}
 LANGUAGES = ("ru", "en")         # язык распознавания; None — «Авто»
@@ -143,80 +143,16 @@ async def _post(conn, url: str, timeout: float, **kw) -> httpx.Response:
     return r
 
 
-def _seconds(value) -> float:
-    return float(value) if type(value) in (int, float) and 0 <= value <= 86400 else 0.0
-
-
 def _segments(body: dict) -> list[Segment]:
-    raw = body.get("segments")
-    out = [Segment(_seconds(s.get("start")), _seconds(s.get("end")),
-                   s.get("speaker") if isinstance(s.get("speaker"), str) else None, s["text"].strip())
-           for s in (raw if isinstance(raw, list) else [])
-           if isinstance(s, dict) and isinstance(s.get("text"), str) and s["text"].strip()]
-    if not out and isinstance(body.get("text"), str) and body["text"].strip():
-        out = [Segment(0.0, 0.0, None, body["text"].strip())]
-    return out
-
-
-#: метка собеседника в начале строки: «Говорящий 2:», «Speaker 2:», «Собеседник 2:» или «[SPEAKER_01]:» (с нуля)
-_LABELED = re.compile(r"\s*(?:(?:Говорящий|Собеседник|Speaker)\s+(\d{1,3})|\[?SPEAKER_(\d{1,3})\]?)\s*:\s*(.*)", re.I)
-_SRT_TIME = re.compile(r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{3})")
-
-
-def _label(line: str) -> "tuple[str | None, str]":
-    """Явная подпись или автоматическая метка и текст после неё."""
-    found = _LABELED.fullmatch(line)
-    if not found:
-        return None, line.strip()
-    name = LABEL.format(int(found[1])) if found[1] else f"SPEAKER_{int(found[2])}"
-    return name, found[3].strip()
-
-
-def _numbered(segments: list[Segment]) -> list[Segment]:
-    # При смешанных обозначениях сохраняем соответствие Speaker 2 и SPEAKER_01.
-    # Только автоматические метки нумеруем по первому появлению, как turns, не склеивая субтитры.
-    explicit = any(s.speaker and not s.speaker.startswith("SPEAKER_") for s in segments)
-    names = {}
-    for i, s in enumerate(segments):
-        if s.speaker and s.speaker.startswith("SPEAKER_"):
-            n = int(s.speaker[8:]) + 1 if explicit else len(names) + 1
-            segments[i] = Segment(s.start, s.end, names.setdefault(s.speaker, LABEL.format(n)), s.text)
-    return segments
+    return [Segment(*s) for s in core.speech_segments(body)]
 
 
 def segments_from_labeled(text: str) -> list[Segment]:
-    """Текст с метками собеседников по строкам — реплики без времени; строка без метки продолжает реплику (до первой
-    метки — реплика без собеседника). Ни одной метки — пусто: это не расшифровка по собеседникам."""
-    out: list[Segment] = []
-    labeled = False
-    for line in text.splitlines():
-        speaker, rest = _label(line)
-        if speaker is not None:
-            labeled = True
-            out.append(Segment(0.0, 0.0, speaker, rest))
-        elif rest and out:
-            out[-1] = Segment(0.0, 0.0, out[-1].speaker, f"{out[-1].text} {rest}".strip())
-        elif rest:
-            out.append(Segment(0.0, 0.0, None, rest))
-    return _numbered([s for s in out if s.text]) if labeled else []
+    return [Segment(*s) for s in core.labeled_segments(text)]
 
 
 def segments_from_srt(text: str) -> list[Segment]:
-    """Субтитры SRT — сегменты со временем; метка собеседника — у первого субтитра реплики, субтитр без метки — тот же
-    собеседник. Не SRT (ни одной строки времени) — пусто."""
-    out: list[Segment] = []
-    speaker = None
-    for block in re.split(r"\n\s*\n", text.replace("\r\n", "\n").strip()):
-        lines = block.split("\n")
-        at = next((n for n, line in enumerate(lines[:2]) if _SRT_TIME.fullmatch(line.strip())), None)
-        if at is None:
-            continue
-        h1, m1, s1, ms1, h2, m2, s2, ms2 = map(int, _SRT_TIME.fullmatch(lines[at].strip()).groups())
-        own, words = _label(" ".join(line.strip() for line in lines[at + 1:]))
-        speaker = own or speaker
-        if words:
-            out.append(Segment(h1 * 3600 + m1 * 60 + s1 + ms1 / 1000, h2 * 3600 + m2 * 60 + s2 + ms2 / 1000, speaker, words))
-    return _numbered(out)
+    return [Segment(*s) for s in core.srt_segments(text)]
 
 
 def _text(r: httpx.Response) -> str:
@@ -356,18 +292,8 @@ def turns(segments: list[Segment]) -> tuple[list[Segment], list[dict]]:
     """`SPEAKER_xx` → «Собеседник N» по первому появлению; соседние реплики одного собеседника —
     одна. Без собеседников сегменты остаются как есть. Второе — сегменты до склейки
     `{start, end, speaker, text, turn}` (`turn` — номер реплики): по ним SRT."""
-    names: dict[str, str] = {}
-    out: list[Segment] = []
-    raw: list[dict] = []
-    for s in segments:
-        name = names.setdefault(s.speaker, LABEL.format(len(names) + 1)) if s.speaker is not None else None
-        if out and name is not None and out[-1].speaker == name:
-            last = out[-1]
-            out[-1] = Segment(last.start, s.end, name, f"{last.text} {s.text}")
-        else:
-            out.append(Segment(s.start, s.end, name, s.text))
-        raw.append({"start": s.start, "end": s.end, "speaker": name, "text": s.text, "turn": len(out) - 1})
-    return out, raw
+    rows, raw = core.speech_turns([(s.start, s.end, s.speaker, s.text) for s in segments])
+    return [Segment(*s) for s in rows], raw
 
 
 def speakers(segments: list[Segment]) -> list[Segment]:

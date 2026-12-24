@@ -12,19 +12,14 @@
    ищется с конца — у двух колонок строки идут вперемешку. Текст блока — строки через пробел, перенос слова
    («слово-» и строчная буква следом) — без пробела и дефиса; рамка — объединение рамок строк.
 """
-import re
 from dataclasses import dataclass
+
+from studio_native import core
 
 PROMPT = "Detect and recognize text in the image, and output the text coordinates in a formatted manner."
 SCALE = 1000
 GAP = 0.8                        # зазор до строки выше — доля высоты строки
 HEIGHTS = 1.6                    # высоты строк одного блока отличаются не больше чем во столько раз
-
-_POINT = r"\((\d+),(\d+)\)"
-#: ищутся пары точек, а не текст перед ними: ленивое `(.*?)` до пары на ответе без координат — O(n²)
-_BOX = re.compile(rf"{_POINT},{_POINT}((?:,\(\d+,\d+\))*)")
-_NUMBERS = re.compile(r"\d+")
-
 
 @dataclass(frozen=True)
 class Line:
@@ -32,49 +27,12 @@ class Line:
     box: tuple[int, int, int, int]
 
 
-def _clamp(v: str) -> int:
-    return min(SCALE, max(0, int(v)))
-
-
 def parse(content: str) -> list[Line]:
     """Строки ответа по порядку; без координат — мимо."""
-    lines, pos = [], 0
-    for m in _BOX.finditer(content):
-        text, pos = content[pos:m.start()].strip(), m.end()
-        if not text:
-            continue
-        values = [_clamp(v) for v in m.groups()[:4]] + [_clamp(v) for v in _NUMBERS.findall(m.group(5))]
-        xs, ys = values[0::2], values[1::2]
-        lines.append(Line(text, (min(xs), min(ys), max(xs), max(ys))))
-    return lines
-
-
-def _fits(last: Line, line: Line) -> bool:
-    """`line` — следующая строка того же блока, что `last`."""
-    lx1, ly1, lx2, ly2 = last.box
-    x1, y1, x2, y2 = line.box
-    h, lh = y2 - y1, ly2 - ly1
-    return (ly1 < y1 and y1 - ly2 <= GAP * h and x1 < lx2 and lx1 < x2
-            and max(h, lh) <= HEIGHTS * min(h, lh))
-
-
-def _join(text: str, more: str) -> str:
-    if text.endswith("-") and more[:1].islower():
-        return text[:-1] + more
-    return f"{text} {more}"
+    return [Line(*row) for row in core.spot_lines(content, SCALE)]
 
 
 def group(lines: list[Line]) -> list[dict]:
     """Блоки `{"source", "box": [x1, y1, x2, y2]}` в порядке первых строк."""
-    blocks: list[dict] = []
-    for line in lines:
-        block = next((b for b in reversed(blocks) if _fits(b["last"], line)), None)
-        if block is None:
-            blocks.append({"source": line.text, "box": list(line.box), "last": line})
-            continue
-        box = block["box"]
-        block["source"] = _join(block["source"], line.text)
-        block["box"] = [min(box[0], line.box[0]), min(box[1], line.box[1]),
-                        max(box[2], line.box[2]), max(box[3], line.box[3])]
-        block["last"] = line
-    return [{"source": b["source"], "box": b["box"]} for b in blocks]
+    rows = [(line.text, line.box) for line in lines]
+    return [{"source": text, "box": list(box)} for text, box in core.spot_blocks(rows, GAP, HEIGHTS)]

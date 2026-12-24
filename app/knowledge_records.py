@@ -28,35 +28,16 @@ router = APIRouter(prefix="/api/knowledge")
 SEARCH_SLOTS = asyncio.Semaphore(2)
 MAX_MATCHES = 100_000
 PASSWORD = re.compile(r"(?i)\b(пароль|password)([ \t]*[:=][ \t]*)([^\t\n\r]+)")
-MEETING = re.compile(r"(?i)встреч|совещани|протокол|заседани|meeting")
 SHEET_ROW = re.compile(r"^(.+?) \[(\d+)] (.*)$")
-PEOPLE = re.compile(r"(?i)(?:участники|присутствовали|ответственн\w*|исполнител\w*|сотрудник\w*|attendees|participants)\s*[:=]\s*([^\n\t]+)")
-OBJECTS = re.compile(r"(?i)(?:объект\w*|проект\w*|площадк\w*|project|location)\s*[:=]\s*([^\n\t]+)")
 
 
 def prepare(name, data, text):
-    secrets = []
+    text, secrets = core.mask_columns(text) if name.lower().endswith(".xlsx") else (text, [])
 
     def store(value):
         secrets.append(value)
         return f"⟦•••• {len(secrets)}⟧"
 
-    if name.lower().endswith(".xlsx"):
-        columns = {}
-        lines = []
-        for line in text.splitlines():
-            row = SHEET_ROW.match(line)
-            if row:
-                cells = row[3].split("\t")
-                sheet = row[1]
-                for i, cell in enumerate(cells):
-                    if cell.strip().casefold() in {"пароль", "password"}:
-                        columns.setdefault(sheet, set()).add(i)
-                    elif cell and i in columns.get(sheet, ()):
-                        cells[i] = store(cell)
-                line = f"{sheet} [{row[2]}] " + "\t".join(cells)
-            lines.append(line)
-        text = "\n".join(lines)
     text = PASSWORD.sub(lambda m: m[1] + m[2] + store(m[3]), text)
     return (text, security.encrypt(base64.b64encode(data).decode("ascii")), security.encrypt(json.dumps(secrets)) if secrets else None)
 
@@ -233,18 +214,7 @@ def dated(line):
 def relations(lines, term, hits):
     """Только исходные свидетельства, без предположений о связях людей."""
     for i, _, _ in hits:
-        nearby = lines[max(0, i-2):i+3]
-        context = "\n".join(s[:500] for s in nearby)
-        people = [person.strip() for group in PEOPLE.findall(context) for person in re.split("[,;]", group)
-                  if person.strip() and term not in person.casefold()]
-        yield {"text": context, "people": list(dict.fromkeys(people)),
-               "objects": OBJECTS.findall(context), "meetings": [s[:300] for s in nearby if MEETING.search(s)]}
-
-
-def namesakes(text, term):
-    pattern = re.compile(r"(?i)\b" + re.escape(term) + r"(?:а|у|ым|ом|е|ой|ых|ыми)?\b"
-                         r"(?:[ \t]+[а-яa-z]\.(?:[ \t]*[а-яa-z]\.)?)?")
-    return sorted({m[0].strip() for m in pattern.finditer(text) if "." in m[0]})[:20]
+        yield core.record_context(lines[max(0, i-2):i+3], term)
 
 
 def records(doc, text, body):
@@ -268,14 +238,13 @@ def records(doc, text, body):
                 location = f"{sheet[1]} [{sheet[2]}]" if sheet else str(i + 1)
                 yield {"text": line[max(0, at-300):at+500], "location": location, "key": i + 1}
         elif body.mode == "person":
-            yield {"count": total, "candidates": namesakes(text, term), "text": "\n".join(line[:300] for _, _, line in hits) or doc["name"]}
+            yield {"count": total, "candidates": core.namesakes(text, term), "text": "\n".join(line[:300] for _, _, line in hits) or doc["name"]}
         else:
-            candidates = namesakes(text, term)
+            candidates = core.namesakes(text, term)
             for item in relations(text.splitlines(), term, hits):
                 yield dict(item, candidates=candidates)
         return
-    people = PEOPLE.findall(text)
-    objects = OBJECTS.findall(text)
+    people, objects = core.record_fields(text)
     if body.mode == "meetings" and people and who and not any(who in p.casefold() for p in people):
         return
     needle = term if body.line_only else ""
@@ -292,9 +261,9 @@ def records(doc, text, body):
             if re.search(r"(?i)протокол|minutes", doc["name"] + "\n" + text[:500]):
                 break
         else:
+            line_people, line_objects = core.record_fields(line)
             yield {"date": day.isoformat(), "text": line[:1000], "key": key,
-                   "people": PEOPLE.findall(line) or ([body.who] if who else []),
-                   "objects": OBJECTS.findall(line) or objects[:1]}
+                   "people": line_people or ([body.who] if who else []), "objects": line_objects or objects[:1]}
 
 
 @router.post("/records", response_model=dict[str, Any])

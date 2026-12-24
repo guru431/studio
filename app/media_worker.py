@@ -25,6 +25,7 @@ import office_preview
 import ytdlp_versions
 from media_broker import exchange
 from media_sandbox import restrict, supported
+from studio_native import core
 
 TOOLS = Path(os.environ.get("STUDIO_MEDIA_TOOLS", "/opt/studio/video-tools"))
 YTDLP = "Downloading_from_YouTube_v21.sh"
@@ -241,7 +242,6 @@ def track_plan(path, opts, ffmpeg):
             raise ValueError("input count")
     elif len(inputs) != (2 if pair else 1):
         raise ValueError("input count")
-    video = ["-protocol_whitelist", "file,pipe", "-i", str(inputs[0])]
     if mode == "unpack":
         run.mkdir(exist_ok=True, mode=0o700)
         helper = run / "unpack.py"
@@ -249,104 +249,22 @@ def track_plan(path, opts, ffmpeg):
         count, budget = archive_limits()
         return [[sys.executable, "-I", "-B", str(helper), str(inputs[0]), str(path / "output"),
                  str(count), str(budget), str(spool.DISK_FLOOR)]], {}
-    if mode == "probe":
-        return [["/usr/bin/ffprobe", "-v", "error", *video, "-show_entries",
-                 "format=format_name,duration,size,bit_rate:stream=codec_name,codec_type,width,height,sample_rate,channels,"
-                 "avg_frame_rate,r_frame_rate,bit_rate:stream_tags=language",
-                 "-of", "json", "-o", str(path / "output" / "info.json")]], {}
-    cmd = [ffmpeg, "-nostdin", "-hide_banner", "-nostats", "-progress", "pipe:1", "-y"]
-    output = path / "output"
-    if mode == "join":
-        run.mkdir(exist_ok=True, mode=0o700)
-        commands, playlist = [], []
-        for i, source in enumerate(inputs):
-            segment = run / f"normalized{i}.mkv"
-            part = run / f"part{i}.mkv"
-            # Always provide stereo audio, including for silent or shorter clips.
-            commands.append([*cmd, "-protocol_whitelist", "file,pipe", "-i", str(source),
-                             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:V:0", "-map", "0:a:0?",
-                             "-map", "1:a", "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,"
-                             "pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p",
-                             "-af", "aresample=48000,apad", "-ac", "2", "-shortest", "-c:v", "libx264",
-                             "-preset", "veryfast", "-c:a", "aac", str(segment)])
-            commands.append([*cmd, "-protocol_whitelist", "file,pipe", "-i", str(segment),
-                             "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", str(part)])
-            playlist.append("file " + part.name)
-        manifest = run / "inputs.ffconcat"
-        manifest.write_text("\n".join(playlist) + "\n", encoding="ascii", newline="\n")
-        commands.append([*cmd, "-protocol_whitelist", "file,pipe", "-f", "concat", "-safe", "1",
-                         "-i", str(manifest), "-c", "copy", str(output / "joined.mp4")])
-        return commands, {}
-    if mode == "frame_png":
-        return [[*cmd, "-ss", str(opts.get("frame_time", 0)), *video, "-map", "0:V:0", "-frames:v", "1",
-                 "-update", "1", str(output / "frame.png")]], {}
+    ext = ""
     if mode in ("mux_subs", "burn_subs"):
         ext = inputs[1].suffix.lower()
         if ext not in (".srt", ".vtt", ".ass") or inputs[1].stat().st_size > 16 << 20:
             raise ValueError("subtitle format")
-        if mode == "mux_subs":
-            return [[*cmd, *video, "-protocol_whitelist", "file,pipe", "-i", str(inputs[1]),
-                     "-map", "0:V:0", "-map", "0:a?", "-map", "1:s:0", "-c", "copy",
-                     "-c:s", "ass" if ext == ".ass" else "srt", "-metadata:s:s:0",
-                     "language=" + (opts.get("track_language") or "und"), str(output / "subtitles.mkv")]], {}
+        if mode == "burn_subs":
+            run.mkdir(exist_ok=True, mode=0o700)
+            shutil.copyfile(inputs[1], run / ("captions" + ext))
+    commands, manifest = core.track_commands(ffmpeg, [str(p) for p in inputs], str(run), str(path / "output"),
+                                              opts, ext)
+    if mode in ("join", "cut"):
         run.mkdir(exist_ok=True, mode=0o700)
-        sub = "captions" + ext
-        shutil.copyfile(inputs[1], run / sub)
-        return [[*cmd, *video, "-vf", "subtitles=" + sub, "-c:v", "libx264", "-c:a", "aac",
-                 str(output / "subtitles.mp4")]], {}
-    if mode == "cut":
-        from media_options import cut_ranges
-        segments = cut_ranges(opts["ranges"])
-        run.mkdir(exist_ok=True, mode=0o700)
-        commands, playlist = [], []
-        exact = opts.get("accurate", True)
-        codecs = ["-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac"] if exact else ["-c", "copy"]
-        result = path / "output" / ("clips.mp4" if exact else "clips.mkv")
-        for i, (start, end) in enumerate(segments):
-            part = run / f"clip{i}.mkv"
-            target = result if len(segments) == 1 else part
-            limit = [] if end is None else ["-t", f"{(end-start)/1000:.3f}"]
-            commands.append([*cmd, "-ss", f"{start/1000:.3f}", *video, *limit, "-map", "0:V:0?", "-map", "0:a:0?",
-                             *codecs, str(target)])
-            playlist.append("file " + part.name)
-        if len(segments) > 1:
-            manifest = run / "clips.ffconcat"
-            manifest.write_text("\n".join(playlist) + "\n", encoding="ascii", newline="\n")
-            commands.append([*cmd, "-protocol_whitelist", "file,pipe", "-f", "concat", "-safe", "1",
-                             "-i", str(manifest), "-c", "copy", str(result)])
-        return commands, {}
-    if opts.get("start"):
-        cmd += ["-ss", opts["start"].replace("-", ":")]
-    cmd += video
-    if mode in {"gif", "webm", "wav_16k_mono"}:
-        if opts.get("length"):
-            cmd += ["-t", opts["length"].replace("-", ":")]
-        if mode == "gif":
-            cmd += ["-vf", "fps=12,scale='min(720,iw)':-2:flags=lanczos", "-an", "-loop", "0", str(output / "loop.gif")]
-        elif mode == "webm":
-            cmd += ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-c:a", "libopus", str(output / "video.webm")]
-        else:
-            cmd += ["-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(output / "speech.wav")]
-        return [cmd], {}
-    if mode == "clip":
-        cmd += ["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast"]
-    else:
-        cmd += ["-protocol_whitelist", "file,pipe", "-i", str(inputs[1]), "-map", "0:v:0", "-c:v", "copy"]
-        effect = f"atempo={opts.get('track_speed', 1)}"
-        if mode == "mix":
-            volume = opts.get("original_volume", 0.3)
-            cmd += ["-filter_complex", f"[1:a:0]{effect}[dub];[0:a:0][dub]amix=inputs=2:duration=first:weights={volume} 1[out]",
-                    "-map", "[out]"]
-        else:
-            if mode == "add":
-                cmd += ["-map", "0:a:0?"]
-            cmd += ["-filter_complex", f"[1:a:0]{effect},apad[dub]", "-map", "[dub]", "-shortest"]
-        if opts.get("track_language"):
-            cmd += ["-metadata:s:a:1" if mode == "add" else "-metadata:s:a:0", "language=" + opts["track_language"]]
-    if opts.get("length"):
-        cmd += ["-t", opts["length"].replace("-", ":")]
-    cmd += ["-c:a", "aac", str(path / "output" / "video.mp4")]
-    return [cmd], {}
+    if manifest:
+        name, playlist = manifest
+        (run / name).write_text(playlist, encoding="ascii", newline="\n")
+    return commands, {}
 
 
 def edit_plan(path, opts, services, *, ffmpeg_bin="/usr/bin/ffmpeg"):

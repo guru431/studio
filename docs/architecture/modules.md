@@ -11,10 +11,28 @@ PyO3 передаёт значения внутри процесса. Серве
 
 | Исходник в `app/studio_native/src` | Задачи |
 |---|---|
+| [lib.rs](../../app/studio_native/src/lib.rs) | регистрация функций и классов PyO3, версия интерфейса ядра |
 | [knowledge.rs](../../app/studio_native/src/knowledge.rs) | нарезка с перекрытием, FTS5 истории и баз, векторы и объединение результатов |
-| [records.rs](../../app/studio_native/src/records.rs), [tables.rs](../../app/studio_native/src/tables.rs) | упоминания, даты, поиск встреч и сроков, строки листов, фильтры и группы |
-| [chat.rs](../../app/studio_native/src/chat.rs) | размер контекста и аргументов инструментов, текст для пересказа, число частей MCP |
+| [records.rs](../../app/studio_native/src/records.rs), [tables.rs](../../app/studio_native/src/tables.rs) | упоминания, даты, поиск встреч и сроков, маскирование столбцов, строки листов, фильтры и группы |
+| [reports.rs](../../app/studio_native/src/reports.rs), [subtotals.rs](../../app/studio_native/src/subtotals.rs) | статистика и агрегация столбцов, отметки по исполнителям, точные суммы CSV и TSV, сверка поправок |
+| [delimited.rs](../../app/studio_native/src/delimited.rs) | чтение CSV и TSV, выбор разделителя, перенос массива объектов JSON в таблицу |
+| [devices.rs](../../app/studio_native/src/devices.rs) | браузер, ОС и модель устройства для списка сессий |
+| [models.rs](../../app/studio_native/src/models.rs) | каталог моделей, возможности по имени и полям ответа, псевдонимы, окно контекста и результаты проб |
+| [library.rs](../../app/studio_native/src/library.rs) | расчёт квоты медиатеки, раскрытие и отбор папок, размер содержимого |
+| [mirrors.rs](../../app/studio_native/src/mirrors.rs) | сравнение манифестов, проверка цепочек ссылок, определение конфликтов, выбор изменений, пакеты чтения и версии копий |
+| [chat.rs](../../app/studio_native/src/chat.rs), [context.rs](../../app/studio_native/src/context.rs) | составные сообщения, вложения, окно модели, расход токенов, план пересказа и число частей MCP |
+| [handoff.rs](../../app/studio_native/src/handoff.rs), [artifacts.rs](../../app/studio_native/src/artifacts.rs) | точные выдержки из выбранных источников, имена и содержимое файлов ответа |
+| [owui.rs](../../app/studio_native/src/owui.rs) | списки и ветки Open WebUI, файлы, вопросы, вызовы инструментов и события сокета |
+| [speech.rs](../../app/studio_native/src/speech.rs), [phrases.rs](../../app/studio_native/src/phrases.rs) | разбор распознавания, объединение и правки реплик, фразы и язык озвучки |
+| [subtitles.rs](../../app/studio_native/src/subtitles.rs) | SRT и WebVTT, переносы, проверка читаемости, интервалы озвучки и активность PCM |
+| [markup.rs](../../app/studio_native/src/markup.rs), [sheets.rs](../../app/studio_native/src/sheets.rs), [word.rs](../../app/studio_native/src/word.rs) | разметка OCR, объединённые ячейки, CSV, XML листов Excel и документов Word |
+| [layout.rs](../../app/studio_native/src/layout.rs) | координаты строк, блоки перевода на снимке, шрифты и текстовый слой PDF |
+| [media.rs](../../app/studio_native/src/media.rs), [tracks.rs](../../app/studio_native/src/tracks.rs), [progress.rs](../../app/studio_native/src/progress.rs) | диапазоны монтажа, параметры FFmpeg, плейлисты, микширование, разбор событий загрузки и прогресса |
 | [mcp.rs](../../app/studio_native/src/mcp.rs) | события SSE, чтение JSON-RPC и ограниченная сериализация результатов MCP |
+| [contracts.rs](../../app/studio_native/src/contracts.rs) | объявления возможностей MCP, состояние и задания, разбор ответов, текстов и ссылок на файлы |
+| [schema.rs](../../app/studio_native/src/schema.rs) | модели и схемы разделов MCP, разбиение сообщений, доступные параметры и пределы полей |
+| [instructions.rs](../../app/studio_native/src/instructions.rs) | очистка правил MCP, проверка условий подтверждения, разметка выдержек из баз знаний |
+| [web.rs](../../app/studio_native/src/web.rs) | поиск и нормализация ссылок, выбор дорожек и текст субтитров с отметками времени |
 | [text.rs](../../app/studio_native/src/text.rs), [ocr.rs](../../app/studio_native/src/ocr.rs) | разбиение перевода, контекст, глоссарий, нумерация фрагментов, проверки OCR |
 | [wire.rs](../../app/studio_native/src/wire.rs) | предел структуры кадров моста и разбор заголовков ID3 и MPEG |
 

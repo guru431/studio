@@ -3,6 +3,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from studio_native import core
+
 Capability = Literal["text", "vision", "generate", "edit", "mask", "strength", "seed", "video",
                      "transcribe", "diarize", "dictation", "dictation_ru", "tts", "voices", "ocr",
                      "describe", "translate"]
@@ -64,5 +66,4 @@ def operation(conn, section, format):
 
 def discovered(conn, section, ids):
     """Prefer a configured display ID when the provider exposes its wire ID."""
-    names = {option.get("api_id") or model: model for model, option in for_section(conn, section).items()}
-    return list(dict.fromkeys(names.get(model, model) for model in ids))
+    return core.discovered_models(for_section(conn, section), ids)

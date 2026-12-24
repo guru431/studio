@@ -1,18 +1,14 @@
 """Per-item yt-dlp and FFmpeg progress. No parsing of localized file names or size units."""
-import json
 import os
 import re
-from collections import deque
 from pathlib import Path
 
 import media_spool
+from studio_native import core
 
-START = "studio:begin "
-STEP = "studio:step "
-DONE = "studio:done "
-PERCENT = re.compile(r"^\s*\[(download|[#. -]+)\]\s*(\d{1,3}(?:\.\d+)?)\s*%\s*(.*)")
-RETRY = re.compile(r"Retrying\s*\((\d+)/(\d+)\)", re.I)
-DURATION = re.compile(r"Duration: (\d+):(\d+):(\d+(?:\.\d+)?)")
+START = core.START
+STEP = core.STEP
+DONE = core.DONE
 YOUTUBE_LOGIN = re.compile(r"^ERROR: \[youtube(?::tab)?\][^\r\n]*Sign in to confirm you[’']re not a bot", re.I | re.M)
 
 
@@ -51,55 +47,44 @@ class Tracker:
 
     def accept(self, line, index, total):
         if self.track is not None:
-            if not self.duration and (match := DURATION.search(line)):
-                self.duration = int(match[1]) * 3600 + int(match[2]) * 60 + float(match[3])
-                if self.track.get("start"):
-                    self.duration -= seconds(self.track["start"])
-                if self.track.get("length"):
-                    self.duration = min(self.duration, seconds(self.track["length"]))
-            if self.duration > 0 and (match := re.fullmatch(r"out_time_us=(\d+)", line)):
-                self.update("file", min(99.9, round(int(match[1]) / (self.duration * 10000), 1)), index, total)
+            if not self.duration:
+                self.duration = core.track_duration(line, self.track.get("start"), self.track.get("length")) or 0
+            if (value := core.track_percent(line, self.duration)) is not None:
+                self.update("file", value, index, total)
                 return True
-        if line.startswith(START):
-            duration, audio, title = line[len(START):].split(" ", 2)
+        event = core.download_event(line)
+        if event is None:
+            return False
+        if event[0] == "begin":
+            _, title, split, duration = event
             self.path.unlink(missing_ok=True)
-            self.begin(str(json.loads(title)), audio != "-", float(duration))
-            self.update("video" if audio != "-" else "file", 0, index, total)
+            self.begin(title, split, duration)
+            self.update("video" if split else "file", 0, index, total)
             return True
-        if line.startswith(STEP):
-            video, _, state, value = line[len(STEP):].split(maxsplit=3)
+        if event[0] == "step":
+            _, phase, value = event
             if not self.current:
                 self.begin("")
-            phase = "file" if "file" in self.current else "audio" if video == "none" else "video"
-            if state == "finished":
-                self.update(phase, 100, index, total)
-            elif match := re.search(r"(\d+(?:\.\d+)?)%", value):
-                self.update(phase, min(99.9, float(match[1])), index, total)
+            if value is not None:
+                self.update("file" if "file" in self.current else phase, value, index, total)
             return True
-        if line.startswith(DONE):
-            filename, *identity = map(json.loads, line[len(DONE):].split("\t"))
-            archive = None
-            if len(identity) == 2:
-                extractor, video = identity
-                if (isinstance(extractor, str) and re.fullmatch(r"[\w.-]{1,100}", extractor)
-                        and isinstance(video, str) and 0 < len(video) <= 1000 and video == video.strip()
-                        and not any(ord(char) < 32 for char in video)):
-                    archive = (index, f"{extractor.lower()} {video}")
+        if event[0] == "done":
+            _, filename, archive = event
             # yt-dlp can emit after_move for a name it has already downloaded with --no-overwrites.
-            self.finished.setdefault(Path(filename), archive)
+            self.finished.setdefault(Path(filename), (index, archive) if archive else None)
             if self.current:
                 for key in self.current.keys() - {"name"}:
                     self.update(key, 100, index, total)
                 self.current = None
             return True
-        if retry := RETRY.search(line):
-            self.status["retry"] = [int(retry[1]), int(retry[2])]
-        elif match := PERCENT.match(line):
-            name = "" if match[1] == "download" else match[3].split("  · ")[0]
+        if event[0] == "retry":
+            self.status["retry"] = list(event[1:])
+        else:
+            _, name, value = event
             if not self.current or (name and self.current["name"] != name):
                 self.begin(name)
             if "file" in self.current:
-                self.update("file", float(match[2]), index, total)
+                self.update("file", value, index, total)
         return False
 
     def merging(self, index, total):
@@ -108,15 +93,8 @@ class Tracker:
         try:
             with media_spool.open_regular(self.path) as stream:
                 stream.seek(max(0, os.fstat(stream.fileno()).st_size - 2048))
-                lines = deque(stream.read(2048).splitlines(), maxlen=40)
+                data = stream.read(2048)
         except OSError:
             return
-        for line in reversed(lines):
-            if match := re.fullmatch(rb"out_time_us=(\d+)\s*", line):
-                self.update("merge", min(99.9, round(int(match[1]) / (self.duration * 10000), 1)), index, total)
-                break
-
-
-def seconds(clock):
-    hours, minutes, seconds = map(int, clock.split("-"))
-    return hours * 3600 + minutes * 60 + seconds
+        if (value := core.merge_percent(data, self.duration)) is not None:
+            self.update("merge", value, index, total)

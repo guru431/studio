@@ -1,9 +1,7 @@
 """Shared analysis of uploaded tables and the masked rows of indexed workbooks."""
 from decimal import Decimal, InvalidOperation
 import json
-import math
 import re
-from statistics import median
 
 import documents
 import office_tools as office
@@ -51,28 +49,14 @@ def input_rows(text, delimiter):
         items = json.loads(text)
     except ValueError:
         raise Error("проверьте массив JSON") from None
-    if not items or not all(isinstance(item, dict) for item in items):
-        raise Error("нужен непустой массив объектов JSON")
-    if any(isinstance(v, (list, dict)) or (isinstance(v, float) and not math.isfinite(v))
-           for row in items for v in row.values()):
-        raise Error("проверьте массив JSON")
-    columns = list(dict.fromkeys(key for item in items for key in item))
-    if not columns or (len(items) + 1) * len(columns) > office.MAX_CELLS:
-        raise Error("проверьте размер таблицы")
-    return [columns, *[[item.get(key) for key in columns] for item in items]]
+    try:
+        return core.object_rows(items, office.MAX_CELLS)
+    except ValueError as exc:
+        raise Error(str(exc)) from None
 
 
 def statistics(values):
-    nonempty = [s for s in values if s is not None and str(s).strip()]
-    result = {"missing": len(values) - len(nonempty), "type": "text"}
-    if nonempty:
-        numeric = [number(s) for s in nonempty]
-        if None not in numeric:
-            result.update(type="number", min=str(min(numeric)), max=str(max(numeric)),
-                          mean=str(sum(numeric) / len(numeric)), median=str(median(numeric)), sum=str(sum(numeric)))
-        elif all(core.table_day(s) for s in nonempty):
-            result["type"] = "date"
-    return result
+    return core.column_stats(values, number)
 
 
 def selection(value, columns):
@@ -83,16 +67,10 @@ def selection(value, columns):
 
 
 def aggregate(values, operation):
-    if operation == "count":
-        return len(values)
-    nums = [number(value) for value in values if value is not None and str(value).strip()]
-    if None in nums:
-        raise Error("в выбранном столбце есть нечисловое значение")
-    if operation == "sum":
-        return sum(nums)
-    if not nums:
-        return None
-    return {"mean": lambda ns: sum(ns) / len(ns), "median": median, "min": min, "max": max}[operation](nums)
+    try:
+        return core.aggregate(values, operation, number)
+    except ValueError as exc:
+        raise Error(str(exc)) from None
 
 
 def describe(columns, rows):
@@ -144,23 +122,8 @@ def analyze(data, suffix, opts, inspect=False):
         positions = {key: i for i, key in enumerate(columns)}
         by = [positions[s] for s in groups]
         measures = [positions[s] for s in metrics]
-        result = []
         columns = groups + (metrics or ["Количество"])
-        for key, part in core.groups(rows, by):
-            totals = []
-            for i in measures:
-                values = []
-                for r in part:
-                    value = rows[r][i]
-                    if agg != "count" and value is not None and str(value).strip() and number(value) is None:
-                        skipped += 1
-                        if len(examples) < 5:
-                            examples.append(str(value)[:80])
-                    else:
-                        values.append(value)
-                totals.append(aggregate(values, agg))
-            result.append([*key, *(totals or [len(part)])])
-        rows = result
+        rows, skipped, examples = core.report_groups(rows, by, measures, agg, number)
     sort = opts.get("sort")
     if sort and sort not in columns:
         raise Error("проверьте столбец сортировки в итоговой таблице")
@@ -219,31 +182,9 @@ def indexed(text, opts):
             raise Error("диапазон выходит за пределы листа")
     selected = [(i, values) for i, values in records if i > header]
     indices = core.filter_rows([v for _, v in selected], tests, number) if tests else range(len(selected))
-    marks = {"+", "1", "✓", "✔", "да", "yes", "x", "х", "true"}
-
-    def checks(values):
-        return sum(s.strip().casefold() in marks for s in values[left-1:right])
-
-    if opts.checks_columns and opts.assignee_column:
-        col = opts.assignee_column-1
-        if col >= width:
-            raise Error("столбец исполнителя вне листа")
-        totals = {}
-        for pos in indices:
-            i, cells = selected[pos]
-            count = checks(cells)
-            if count:
-                name = (cells[col].strip() if col < len(cells) else "") or "—"
-                info = totals.setdefault(name, {"checks": 0, "rows": []})
-                info["checks"] += count
-                info["rows"].append(i)
-        result["assignees"] = totals
-    rows = []
-    start = (opts.page - 1) * 50
-    for pos in indices[start:start + 50]:
-        i, values = selected[pos]
-        item = {"number": i, "cells": values}
-        if opts.checks_columns:
-            item["checks"] = checks(values)
-        rows.append(item)
-    return dict(result, rows=rows, total=len(indices))
+    bounds = (left - 1, right) if opts.checks_columns else None
+    col = opts.assignee_column - 1 if bounds and opts.assignee_column else None
+    if col is not None and col >= width:
+        raise Error("столбец исполнителя вне листа")
+    result.update(core.sheet_page(selected, indices, min(opts.page, len(indices) + 1), bounds, col))
+    return result

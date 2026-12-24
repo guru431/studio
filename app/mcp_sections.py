@@ -146,26 +146,16 @@ def supported(section, tools, *, uid=None, sid=None, item=None):
 
 
 def valid_model_id(model):
-    return (isinstance(model, str) and 0 < len(model) <= MODEL_ID_MAX
-            and model.isprintable() and model == model.strip())
+    return core.valid_model_id(model, MODEL_ID_MAX)
 
 
 def model_catalog(payload):
     """Models from the OpenAI-style listing returned by an MCP catalog tool, by valid ID."""
-    items = payload.get("data") if isinstance(payload, dict) else None
-    if not isinstance(items, list):
-        return {}
-    return {model: item for item in items[:MODEL_CHOICES_MAX] if isinstance(item, dict)
-            and valid_model_id(model := item.get("id"))}
+    return core.model_catalog(payload, MODEL_ID_MAX, MODEL_CHOICES_MAX)
 
 
 def declared_models(tool):
-    prop = tool["schema"].get("properties", {}).get("model", {})
-    models = tool.get("models")
-    if models is None:
-        models = [prop["const"]] if "const" in prop else prop.get("enum", [prop.get("default")])
-    return [model for model in models[:MODEL_CHOICES_MAX] if valid_model_id(model)
-            and model not in {"auto", "default"}] if isinstance(models, list) else []
+    return core.declared_models(tool, MODEL_ID_MAX, MODEL_CHOICES_MAX)
 
 
 def model_selection(sid, section):
@@ -271,34 +261,7 @@ def model_mode(item):
 
 def chat_service_models(data):
     """The shared platform publishes service defaults and, on mixed gateways, a grouped `/limits` roster."""
-    chat_names, other_names = set(), set()
-    if not isinstance(data, dict):
-        return chat_names, other_names, False
-    services = data.get("services")
-    if isinstance(services, dict):
-        for name, service in services.items():
-            if isinstance(service, dict) and isinstance(model := service.get("model"), str):
-                (chat_names if name == "llm" else other_names).add(model)
-    declarations = data.get("declarations")
-    limits = declarations.get("llm") if isinstance(declarations, dict) else None
-    groups = limits.get("services") if isinstance(limits, dict) and limits.get("object") == "limits" else None
-    split_catalog = False
-    authoritative = False
-    if isinstance(groups, list):
-        for group in groups:
-            if not isinstance(group, dict) or not isinstance(names := group.get("names"), list):
-                continue
-            is_chat = group.get("gateway_path") in CHAT_PATHS
-            split_catalog |= is_chat
-            declared = {name for name in names if isinstance(name, str) and name}
-            (chat_names if is_chat else other_names).update(declared)
-            active = group.get("models")
-            if is_chat and (group.get("complete") is True or (
-                    isinstance(active, list) and any(isinstance(name, str) and name for name in active))):
-                authoritative = True
-                if isinstance(active, list):
-                    chat_names.update(name for name in active if isinstance(name, str) and name)
-    return chat_names, other_names, split_catalog and not authoritative
+    return core.service_models(data, CHAT_PATHS)
 
 
 async def chat_models(session, uid, *, managing=False, load_services=None):
@@ -382,97 +345,33 @@ async def chat_model_window(uid, sid, model):
 
 def chat_sampling(tool):
     """Per-chat overrides are sent only for numeric fields declared by this llm_ask tool."""
-    properties = tool["schema"].get("properties", {})
-    return [key for key in SamplingParams.model_fields if key != "reasoning_effort"
-            and properties.get(key, {}).get("type") in ("number", "integer")]
+    return core.chat_sampling(tool, list(SamplingParams.model_fields))
 
 
 def chat_message_limit(tool):
     """Respect narrower provider schemas, including during automatic history compaction."""
-    messages = tool["schema"].get("properties", {}).get("messages", {}) if tool else {}
-    maximum = messages.get("maxItems") if isinstance(messages, dict) else None
-    return min(maximum, CHAT_MAX_MESSAGES) if type(maximum) is int and maximum > 0 else CHAT_MAX_MESSAGES
-
-
-def _schema_at(schema, *keys):
-    for key in keys:
-        schema = schema.get(key) if isinstance(schema, dict) else None
-    return schema
+    return core.chat_message_limit(tool, CHAT_MAX_MESSAGES)
 
 
 def chat_text_layout(tool):
     """Limits for a user string and for an equivalent array of text parts, as advertised by llm_ask."""
-    content = _schema_at(tool, "schema", "properties", "messages", "items", "properties", "content")
-    if not isinstance(content, dict):
-        return None, None, 0
-    branches = content.get("anyOf") or content.get("oneOf") or [content]
-    plain, part, count = None, None, 0
-    for branch in branches:
-        if not isinstance(branch, dict):
-            continue
-        if branch.get("type") == "string" and type(branch.get("maxLength")) is int:
-            plain = branch["maxLength"]
-        if branch.get("type") != "array" or not isinstance(branch.get("items"), dict):
-            continue
-        items = branch["items"]
-        for variant in items.get("oneOf") or items.get("anyOf") or [items]:
-            props = variant.get("properties", {}) if isinstance(variant, dict) else {}
-            if _schema_at(props, "type", "const") == "text" and _schema_at(props, "text", "type") == "string":
-                part = props["text"].get("maxLength")
-                count = branch.get("maxItems", CHAT_MAX_MESSAGES)
-    if (part is not None and (type(part) is not int or part <= 0)) or type(count) is not int or count < 1:
-        part, count = None, 0
-    return plain, part, count
+    return core.chat_text_layout(tool, CHAT_MAX_MESSAGES)
 
 
 def fit_chat_text(messages, layout):
     """Preserve text and roles; use multipart only when a user string exceeds its declared field limit."""
-    plain, part, count = layout
-    if plain is None and part is None:
-        return messages
-    fitted = []
-    for message in messages:
-        content = message["content"]
-        if message["role"] == "user" and isinstance(content, str) and plain is not None and len(content) > plain:
-            stride = part or len(content)
-            if count == 0 or len(content) > stride * count:
-                raise mcp.refused("Текст сообщения превышает предел схемы модели MCP", "too_large", 413)
-            pieces = [{"type": "text", "text": s} for s in core.chunks(content, stride, 0)]
-            message = {**message, "content": pieces}
-        elif message["role"] == "user" and isinstance(content, list) and part is not None:
-            lengths = [len(p["text"]) if p["type"] == "text" else 0 for p in content]
-            needed = core.text_parts(lengths, part, count)
-            if needed is None:
-                raise mcp.refused("Текст сообщения превышает предел схемы модели MCP", "too_large", 413)
-            if needed > len(content):
-                pieces = []
-                for p in content:
-                    if p["type"] == "text" and len(p["text"]) > part:
-                        pieces.extend({**p, "text": s} for s in core.chunks(p["text"], part, 0))
-                    else:
-                        pieces.append(p)
-                message = {**message, "content": pieces}
-        fitted.append(message)
+    fitted = core.fit_chat_text(messages, layout)
+    if fitted is None:
+        raise mcp.refused("Текст сообщения превышает предел схемы модели MCP", "too_large", 413)
     return fitted
 
 
 def _thinking_field(properties):
-    return next((name for name in ("enable_thinking", "thinking")
-                 if properties.get(name, {}).get("type") == "boolean" and "const" not in properties[name]
-                 and properties[name].get("enum") in (None, [True, False], [False, True])), None)
+    return core.thinking_field(properties)
 
 
 def chat_controls(tool):
-    properties = tool["schema"].get("properties", {}) if tool else {}
-    effort = properties.get("reasoning_effort", {})
-    levels = [effort["const"]] if "const" in effort else effort.get("enum")
-    toggle = _thinking_field(properties)
-    return {"mcp_ok": properties.get("tools", {}).get("type") == "array",
-            "thinking_ok": bool(toggle or (effort.get("type") == "string" and isinstance(levels, list)
-                                           and "none" in levels and any(level in levels for level in ("low", "medium", "high")))),
-            "effort_levels": [level for level in ("low", "medium", "high")
-                              if effort.get("type") == "string"
-                              and (levels is None or isinstance(levels, list) and level in levels)]}
+    return core.chat_controls(tool)
 
 
 async def chat_source(uid, sid):
@@ -496,22 +395,7 @@ async def chat_source(uid, sid):
 
 def chat_attachments(tool):
     """The llm_ask content schema must explicitly accept OpenAI text and image parts."""
-    content = _schema_at(tool, "schema", "properties", "messages", "items", "properties", "content")
-    if not isinstance(content, dict):
-        return False
-    for union in ("anyOf", "oneOf"):
-        branches = content.get(union)
-        for branch in branches if isinstance(branches, list) else ():
-            if _schema_at(branch, "type") != "array":
-                continue
-            items = _schema_at(branch, "items")
-            parts = _schema_at(items, "anyOf") or _schema_at(items, "oneOf")
-            if not isinstance(parts, list):
-                continue
-            types = [_schema_at(part, "properties", "type", "const") for part in parts]
-            if "text" in types and "image_url" in types:
-                return True
-    return False
+    return core.chat_attachments(tool)
 
 
 async def check_chat_model(uid, sid, model, *, attachments=False):
@@ -533,17 +417,7 @@ async def check_chat_model(uid, sid, model, *, attachments=False):
 
 def chat_reply(data: dict) -> tuple[str, str | None, dict, dict]:
     """Keep the assistant message, including structured calls, from an MCP completion."""
-    choices = data.get("choices")
-    choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
-    message = choice.get("message")
-    message = message if isinstance(message, dict) else {}
-    if applied := reported_parameters(data.get("applied_parameters")):
-        message = dict(message, applied_parameters=applied)
-    text = message.get("content")
-    ending = choice.get("finish_reason")
-    usage = data.get("usage")
-    return (text if isinstance(text, str) else result_text(data), ending if isinstance(ending, str) else None,
-            usage if isinstance(usage, dict) else {}, message)
+    return core.mcp_chat_reply(data, reported_parameters(data.get("applied_parameters")))
 
 
 async def ask_chat(uid, sid, model, messages, *, target, tool, options, continuing=False, accepted=None):
@@ -877,41 +751,16 @@ def blocks(result):
 
 
 def first_text(result, limit=60_000):
-    return clean_text("\n".join(item["text"] for item in blocks(result)
-                                if item.get("type") == "text" and isinstance(item.get("text"), str)), limit)
+    return core.mcp_first_text(result, limit)
 
 
 def result_text(data, *, limit=60_000):
-    segments = data.get("segments")
-    if isinstance(segments, list):
-        lines = []
-        for segment in segments:
-            if isinstance(segment, dict) and isinstance(segment.get("text"), str):
-                speaker = clean_text(segment.get("speaker"), 80)
-                lines.append(f"{speaker}: {segment['text']}" if speaker else segment["text"])
-        if lines:
-            return "\n".join(lines)
-    for key in ("text", "markdown", "translation"):
-        if isinstance(data.get(key), str):
-            return data[key]
-    choices = data.get("choices")
-    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-        message = choices[0].get("message")
-        if isinstance(message, dict):
-            return clean_text(message.get("content"), limit)
-    return ""
+    return core.mcp_result_text(data, limit)
 
 
 def artifacts(data):
     """Файлы итога `(id, mime, имя)` с путём скачивания по контракту; прочие записи `artifacts` пропускаются."""
-    found = data.get("artifacts") if isinstance(data, dict) else None
-    for artifact in found[:128] if isinstance(found, list) else ():
-        if not isinstance(artifact, dict):
-            continue
-        aid, mime = artifact.get("id"), artifact.get("mime_type")
-        if (isinstance(aid, str) and ARTIFACT_ID.fullmatch(aid) and isinstance(mime, str)
-                and artifact.get("download_path") == f"/artifacts/{aid}/content"):
-            yield aid, mime, clean_text(artifact.get("name"), 120)
+    yield from core.mcp_artifacts(data)
 
 
 def present(session, section, result):
@@ -970,13 +819,7 @@ async def _srt_file(session, data) -> str:
 
 def _joined(segments) -> list[dict]:
     """Соседние сегменты одного собеседника — одна реплика (номера меток источника сохраняются)."""
-    out = []
-    for s in segments:
-        if out and s.speaker is not None and out[-1]["speaker"] == s.speaker:
-            out[-1].update(end=s.end, text=f"{out[-1]['text']} {s.text}")
-        else:
-            out.append({"start": s.start, "end": s.end, "speaker": s.speaker, "text": s.text})
-    return out
+    return core.labeled_turns([(s.start, s.end, s.speaker, s.text) for s in segments])
 
 
 async def turns(session, result, text) -> list[dict]:
@@ -1327,28 +1170,11 @@ ENUM_MAX = 64
 ENUM_TEXT = 80
 
 
-def _number(value):
-    """Число предела: конечное и не больше LIMIT_MAX по модулю (bool — не число)."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    return (isinstance(value, int) or math.isfinite(value)) and abs(value) <= LIMIT_MAX
-
-
 def field_limits(prop) -> dict | None:
     """Пределы поля схемы по тем же правилам, что `limits(key)` страницы (mcp-sections.js): {min, max, enum} или None —
     поле с бессмысленными пределами (не числа, min > max, больше LIMIT_MAX, enum длиннее ENUM_MAX или со значением
     длиннее ENUM_TEXT) не проверяет ни страница, ни сервер: решает сам инструмент."""
-    if not isinstance(prop, dict):
-        return None
-    low, high = prop.get("minimum"), prop.get("maximum")
-    if (low is not None and not _number(low)) or (high is not None and not _number(high)) or (
-            low is not None and high is not None and low > high):
-        return None
-    choices = prop.get("enum")
-    if choices is not None and (not isinstance(choices, list) or not 0 < len(choices) <= ENUM_MAX or not all(
-            (isinstance(item, str) and len(item) <= ENUM_TEXT) or _number(item) for item in choices)):
-        return None
-    return {"min": low, "max": high, "enum": choices}
+    return core.field_limits(prop, LIMIT_MAX, ENUM_MAX, ENUM_TEXT)
 
 
 def check_bounds(tool: dict, args: dict) -> None:

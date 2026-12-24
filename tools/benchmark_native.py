@@ -1,6 +1,7 @@
 """Замер вычислений сервера на синтетических данных. Рабочая БД и сеть не нужны."""
 import argparse
 from contextlib import closing
+from csv import field_size_limit
 import json
 import math
 from pathlib import Path
@@ -98,10 +99,13 @@ def run(repeat):
             "group": "Группа", "metric": ["Цена0", "Цена3"], "preview": True}
 
     def csv(engine):
-        with patch.object(table_analysis, "core", engine):
+        with patch.object(table_analysis, "core", engine), patch.object(table_analysis.office, "core", engine):
             return table_analysis.analyze(data, ".csv", opts)
 
     compare("CSV group 20000 x 10", repeat, csv)
+    sample = "\n".join(";".join(f"ячейка {i}-{n}" for n in range(10)) for i in range(2500))
+    compare("CSV read 2500 x 10", repeat, lambda engine: engine.text_rows(sample, ";", field_size_limit()))
+    compare("CSV detect 2500 x 10", repeat, lambda engine: engine.text_rows(sample, "", field_size_limit()))
     messages = [{"role": "user", "content": line}, {"content": [{"type": "text", "text": line * 10}],
                                                    "role": "assistant", "tool_calls": [{"function": {"arguments": "{}"}}]}] * 500
     compare("chat 1000 messages", repeat, lambda engine: engine.message_size(messages))
@@ -110,6 +114,28 @@ def run(repeat):
     data = json.dumps(result, ensure_ascii=False).encode()
     compare("RPC 5000 rows", repeat, lambda engine: engine.rpc_json(data, 60000))
     compare("RPC 60k prefix", repeat, lambda engine: engine.json_head(result["result"]["structuredContent"], 60000))
+    compare("TTS phrases 100k", repeat, lambda engine: engine.speech_phrases(text[:100000], 300))
+    turns = [(i * 3.5, (i + 1) * 3.5, "Собеседник 1", line, False, False) for i in range(1000)]
+    compare("SRT 1000 turns", repeat, lambda engine: engine.transcript_srt(turns, [], 7, 84))
+    markdown = ("## Отчёт\n1. Выполнено\n2. Ожидается\n\n"
+                "| Группа | Сумма |\n|---|---|\n| А | 123.45 |\n| Б | 0.30 |\n\n") * 300
+    compare("DOCX XML 300 tables", repeat, lambda engine: engine.word_text("Отчёт", markdown, True, False))
+    grid = reference.table_grid([[(v, 1, 1, False) for v in row.split(";")] for row in rows[:2000]])
+    compare("Excel XML 2000 x 10", repeat, lambda engine: engine.worksheet(grid))
+    compare("CSV 2000 x 10", repeat, lambda engine: engine.grid_csv(grid))
+    source = [[str(i % 30), f"{i}.030"] for i in range(2000)]
+    compare("subtotal 2000", repeat, lambda engine: engine.subtotals(
+        source, ["key", "n"], "n", ["key"], {}, None))
+    entries = {f"dir/f{i}": ["file", "a" * 64, 1024, 0] for i in range(10000)}
+    target = dict(entries)
+    for i in range(0, len(entries), 10):
+        target[f"dir/f{i}"] = ["file", "b" * 64, 8192, 1]
+    compare("mirror 10000", repeat, lambda engine: engine.mirror_plan(entries, target, entries, False, {}, set()))
+    history = {str(i): {"parentId": str(i - 1), "role": "assistant", "output": [
+        {"type": "reasoning", "content": line, "duration": 12}, {"type": "message", "content": line * 3}]}
+               for i in range(1000)}
+    chat = {"id": "test", "chat": {"history": {"messages": history, "currentId": "999"}}}
+    compare("Open WebUI 1000", repeat, lambda engine: engine.owui.branch(chat))
 
 
 if __name__ == "__main__":

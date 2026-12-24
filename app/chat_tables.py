@@ -9,6 +9,7 @@ from decimal import Decimal, localcontext
 from html import escape
 
 import state
+from studio_native import core
 
 
 MAX_CHARS = 32_768
@@ -115,39 +116,16 @@ def subtotal(text, delimiter, column, groups, where, subtract=None):
         or (subtract is not None and (not where or not subtract))
     ):
         raise ValueError("Проверьте имена столбцов, группы и условия отбора.")
-    sums, count = {}, 0
-    with localcontext() as ctx:
-        ctx.prec = 48  # 24 integer + 12 fractional digits and at most MAX_CHARS input rows.
-        for line in reader:
-            if not line:
-                continue
-            if len(line) != len(header):
-                raise ValueError("В исходной таблице строка другой ширины.")
-            row = dict(zip(header, line))
-            added = all(row[k] == v for k, v in where.items())
-            deducted = subtract is not None and all(row[k] == v for k, v in subtract.items())
-            if added and deducted:
-                raise ValueError("Проверьте имена столбцов, группы и условия отбора.")
-            if not added and not deducted:
-                continue
-            value = row[column].strip()
-            if not NUMBER.fullmatch(value):
-                raise ValueError("В выбранном столбце есть значение, которое нельзя точно сложить.")
-            key = tuple(row[k] for k in groups)
-            amount = Decimal(value)
-            sums[key] = sums.get(key, 0) + (-amount if deducted else amount)
-            count += 1
-            if len(sums) > 100:
-                raise ValueError("Уточните фильтр: получилось больше 100 групп.")
-        return {
-            "column": column,
-            "group_by": groups,
-            "where": where,
-            **({"subtract": subtract} if subtract is not None else {}),
-            "matched_rows": count,
-            "groups": [{"key": key, "sum": format(v, "f")} for key, v in sums.items()],
-            "total": format(sum(sums.values(), Decimal(0)), "f"),
-        }
+    count, items, total = core.subtotals(reader, header, column, groups, where, subtract)
+    return {
+        "column": column,
+        "group_by": groups,
+        "where": where,
+        **({"subtract": subtract} if subtract is not None else {}),
+        "matched_rows": count,
+        "groups": items,
+        "total": total,
+    }
 
 
 def call(task, args):
@@ -229,46 +207,9 @@ def audit(source, corrections, key, column, group, where, model):
         return {"columns": columns, "rows": rows}
     if not {key, column, group, *where}.issubset(columns) or len({key, column, group}) != 3:
         raise ValueError
-    by_key, changes, duplicates, unknown = {}, [], set(), []
-    for row in rows:
-        if set(row) != set(columns) or not row[key]:
-            raise ValueError
-        if row[key] in by_key:
-            duplicates.add(row[key])
-        by_key[row[key]] = row
-    seen = set()
-    for patch in updates:
-        if not patch.get(key) or not set(patch).issubset(columns):
-            raise ValueError
-        ident = patch[key]
-        if ident in seen:
-            duplicates.add(ident)
-        seen.add(ident)
-        if ident not in by_key:
-            unknown.append(ident)
-        elif ident not in duplicates:
-            original = by_key[ident]
-            changes.append({"id": ident, "before": original, "after": original | patch})
-            by_key[ident] = original | patch
-    result = {"changes": changes, "duplicates": sorted(duplicates), "unmatched": unknown}
-    if duplicates or unknown:
+    result = core.audit_rows(rows, updates, key, column, group, where)
+    if result["duplicates"] or result["unmatched"]:
         return result
-
-    def totals(items):
-        data = io.StringIO(newline="")
-        writer = csv.DictWriter(data, fieldnames=columns)
-        writer.writeheader()
-        writer.writerows(items)
-        report = subtotal(data.getvalue(), ",", column, [group], where)
-        return {"groups": {g["key"][0]: g["sum"] for g in report["groups"]}, "total": report["total"],
-                "matched_rows": report["matched_rows"], "total_rows": len(items)}
-
-    def selected(items):
-        return {row[key] for row in items if all(row[k] == v for k, v in where.items())}
-
-    before, after = selected(rows), selected(by_key.values())
-    result.update(before=totals(rows), after=totals(by_key.values()),
-                  selection={"added": sorted(after - before), "removed": sorted(before - after)})
     if model:
         expected = _json(model, "Ответ модели")
         if not isinstance(expected, dict) or not all(NUMBER.fullmatch(str(v)) for v in expected.values()):

@@ -286,3 +286,63 @@ pub fn parse_numbered(answer: &str, count: usize) -> Option<Vec<String>> {
     (!tail && found.len() == count && found.values().all(|s| !s.is_empty()))
         .then(|| found.into_values().collect())
 }
+
+#[pyfunction]
+pub fn translation_untagged(text: &str, glossary: bool) -> String {
+    static CONTEXT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)</?prev[iİı]ous_translat[iİı]on>").unwrap());
+    static BOTH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)</?(?:glossary|prev[iİı]ous_translat[iİı]on)>").unwrap());
+    let tag = if glossary { &BOTH } else { &CONTEXT };
+    let mut result = text.to_owned();
+    while let std::borrow::Cow::Owned(next) = tag.replace_all(&result, "") {
+        result = next;
+    }
+    result
+}
+
+#[pyfunction]
+pub fn without_echo<'a>(answer: &'a str, context: &str) -> &'a str {
+    let context = trim(context);
+    if !context.is_empty() {
+        if let Some(rest) = answer
+            .strip_prefix(context)
+            .map(trim)
+            .filter(|s| !s.is_empty())
+        {
+            return rest;
+        }
+    }
+    answer
+}
+
+#[pyfunction]
+pub fn unwrap_translation<'a>(answer: &'a str, source: &str) -> &'a str {
+    const FENCE: &str = "```";
+    if source.trim_start_matches(space).starts_with(FENCE) {
+        return answer;
+    }
+    let Some((info, rest)) = trim(answer)
+        .strip_prefix(FENCE)
+        .and_then(|s| s.split_once('\n'))
+    else {
+        return answer;
+    };
+    let Some(body) = rest.strip_suffix(FENCE) else {
+        return answer;
+    };
+    if info.contains('`') || body.contains(FENCE) {
+        return answer;
+    }
+    body.strip_suffix('\n').unwrap_or(body)
+}
+
+#[pyfunction]
+pub fn language_code(content: &str, langs: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    for s in content.rsplit(|c| !word(c)) {
+        if s.len() == 2 && s.bytes().all(|c| c.is_ascii_lowercase()) && langs.contains(s)? {
+            return Ok(Some(s.to_owned()));
+        }
+    }
+    Ok(None)
+}

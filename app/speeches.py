@@ -63,6 +63,7 @@ import sections
 import speech
 import state
 import voices
+from studio_native import core
 
 TEXT_MAX = 2000
 #: текст новой озвучки: длиннее предела записи — частями одного чата (п. 6 шапки)
@@ -160,67 +161,15 @@ FAILED: set[str] = set()
 
 # ---- фразы ---------------------------------------------------------------------------
 
-def _pieces(sentence: str, limit: int) -> list[str]:
-    """Предложение длиннее limit — по запятым и точкам с запятой, затем по пробелам, затем — режем."""
-    if len(sentence) <= limit:
-        return [sentence]
-    out = []
-    for chunk in re.split(r"(?<=[,;:])\s+", sentence):
-        words = chunk.split(" ") if len(chunk) > limit else [chunk]
-        for word in words:
-            while len(word) > limit:
-                out.append(word[:limit])
-                word = word[limit:]
-            if out and len(out[-1]) + 1 + len(word) <= limit:
-                out[-1] = f"{out[-1]} {word}"
-            elif word:
-                out.append(word)
-    return out
-
-
 def phrases(text: str, limit: int = PHRASE_MAX) -> list[str]:
     """Фразы для озвучки: по концам предложений и переводам строк, соседние короткие — вместе до limit."""
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?…])\s+|\n+", text) if s.strip()]
-    out: list[str] = []
-    for sentence in sentences:
-        for piece in _pieces(" ".join(sentence.split()), limit):
-            if out and len(out[-1]) + 1 + len(piece) <= limit:
-                out[-1] = f"{out[-1]} {piece}"
-            else:
-                out.append(piece)
-    return out
+    return core.speech_phrases(text, limit)
 
 
 def split_text(text: str, limit: int) -> list[str]:
     """Части длинного текста не длиннее limit: по абзацам, абзац длиннее — по предложениям, предложение
     длиннее — по словам, слово длиннее — режем; соседние единицы — вместе, пока помещаются."""
-    out: list[str] = []
-
-    def add(unit: str, sep: str) -> None:
-        if out and len(out[-1]) + len(sep) + len(unit) <= limit:
-            out[-1] = f"{out[-1]}{sep}{unit}"
-        else:
-            out.append(unit)
-
-    for paragraph in re.split(r"\n\s*\n", text):
-        paragraph = paragraph.strip()
-        if len(paragraph) <= limit:
-            if paragraph:
-                add(paragraph, "\n\n")
-            continue
-        for sentence in re.split(r"(?<=[.!?…])\s+|\n+", paragraph):
-            sentence = sentence.strip()
-            if len(sentence) <= limit:
-                if sentence:
-                    add(sentence, " ")
-                continue
-            for word in sentence.split():
-                while len(word) > limit:
-                    out.append(word[:limit])
-                    word = word[limit:]
-                if word:
-                    add(word, " ")
-    return out
+    return core.speech_parts(text, limit)
 
 
 # ---- задание -------------------------------------------------------------------------
@@ -705,7 +654,7 @@ def _read_language(conn, text: str) -> "str | None":
     """Шлюз озвучивает чтение по преобладающим буквам текста (русский и английский); внешний API язык не принимает."""
     if conn.kind != "srvllm":
         return None
-    return "en" if len(re.findall("[A-Za-z]", text)) > len(re.findall("[А-Яа-яЁё]", text)) else "ru"
+    return core.speech_language(text)
 
 
 def _default_source(uid: int, code: str, message: str, *, restriction: dict | None = None):

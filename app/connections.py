@@ -47,6 +47,7 @@ import model_options
 import security
 import state
 import upstream
+from studio_native import core
 
 KINDS = {"openai": {"chat", "photo", "transcribe", "translate", "speech", "dictation"},
          "srvllm": {"chat", "photo", "video", "transcribe", "ocr", "translate", "speech", "dictation"}}
@@ -241,13 +242,7 @@ CONTEXT_FIELDS = ("context_length", "max_model_len", "max_input_tokens")
 
 def context_size(raw: dict) -> int | None:
     """Предел контекста модели из записи списка моделей: первое из CONTEXT_FIELDS — целое больше нуля."""
-    for fields in (raw, raw.get("model_info")):
-        if isinstance(fields, dict):
-            for name in CONTEXT_FIELDS:
-                value = fields.get(name)
-                if type(value) is int and value > 0:
-                    return value
-    return None
+    return core.context_size(raw, CONTEXT_FIELDS)
 
 
 def slot_url(conn: Connection, path: str) -> str:
@@ -620,16 +615,7 @@ async def fetch_models(conn: Connection, *, slot: bool = False) -> list[dict]:
 
 def model_items(data) -> list[dict]:
     """Записи `data` списка моделей — `{"id"[, "context_length"]}`; прочее пропускается."""
-    items = []
-    for m in data if isinstance(data, list) else []:
-        if isinstance(m, dict) and isinstance(m.get("id"), str):
-            item = {"id": m["id"]}
-            if parameters := chat_sampling.catalogue(m.get("parameters")):
-                item["parameters"] = parameters
-            if (length := context_size(m)) is not None:
-                item["context_length"] = length
-            items.append(item)
-    return items
+    return core.model_items(data, CONTEXT_FIELDS, chat_sampling.catalogue)
 
 
 async def gateway_model_parameters(conn: Connection, model: str) -> dict:
@@ -663,33 +649,7 @@ async def catalogue_items(conn: Connection, data) -> list[dict]:
     except (httpx.HTTPError, upstream.UpstreamRefused):
         return items
     services = upstream.json_body(response).get("services") if response.is_success else None
-    if not isinstance(services, list):
-        return items
-    engine = next((s for s in services if isinstance(s, dict) and s.get("service") == "vllm"
-                   and s.get("available") is True), {})
-    alias = engine.get("client_alias")
-    active = engine.get("models")
-    if not isinstance(alias, str) or not isinstance(active, list) or alias not in active:
-        return items
-    aliases = [alias, engine.get("gateway_fast_alias")]
-    raw_parameters = engine.get("model_parameters")
-    if isinstance(raw_parameters, dict):
-        for item in items:
-            if parameters := chat_sampling.catalogue(raw_parameters.get(item["id"])):
-                item["parameters"] = {**item.get("parameters", {}), **parameters}
-    limits = engine.get("limits")
-    window = limits.get("context_window") if isinstance(limits, dict) else None
-    if type(window) is not int or window <= 0:
-        # Older /limits returns the loaded IDs; /v1/models gives the version's own window.
-        versions = [name for name in active if isinstance(name, str) and name not in aliases]
-        if len(versions) != 1:
-            return items
-        window = next((m.get("context_length") for m in items if m["id"] == versions[0]), None)
-    if window:
-        for item in items:
-            if item["id"] in aliases:
-                item["context_length"] = window
-    return items
+    return core.resolve_aliases(items, services, chat_sampling.catalogue)
 
 
 @router.get("/{conn_id}/models")

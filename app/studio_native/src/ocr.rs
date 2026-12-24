@@ -203,3 +203,100 @@ pub fn correct_heading(title: &str, crop: &str) -> Option<String> {
     }
     change
 }
+
+static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[/!?a-zA-Z][^>\n]{0,2000}>").unwrap());
+static IMAGE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"!\[[^\]\n]{0,500}\]\([^\)\n]{0,2000}\)").unwrap());
+
+#[pyfunction]
+pub fn unwrap_ocr(text: &str, layout: bool) -> &str {
+    static OPEN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^(\x60{3,}|~{3,})[ \t]*(markdown|md|json)?$").unwrap());
+    let text = trim(text);
+    let Some((line, rest)) = text.split_once('\n') else {
+        return text;
+    };
+    let Some(c) = OPEN.captures(line.trim_end_matches(space)) else {
+        return text;
+    };
+    if layout
+        || c.get(2)
+            .is_some_and(|tag| matches!(tag.as_str().to_lowercase().as_str(), "md" | "markdown"))
+    {
+        let (body, closing) = rest.rsplit_once('\n').unwrap_or(("", rest));
+        if trim(closing) == &c[1] {
+            return trim(body);
+        }
+    }
+    text
+}
+
+#[pyfunction]
+pub fn visible_chars(py: Python<'_>, markdown: &str) -> PyResult<usize> {
+    let cleaned = py.detach(|| {
+        let text = IMAGE.replace_all(markdown, " ");
+        TAG.replace_all(&text, " ").into_owned()
+    });
+    if cleaned.contains('&') {
+        Ok(alnum_count(
+            py.import("html")?
+                .call_method1("unescape", (cleaned,))?
+                .extract()?,
+        ))
+    } else {
+        Ok(alnum_count(&cleaned))
+    }
+}
+
+#[pyfunction]
+pub fn extends_ocr(py: Python<'_>, original: &str, candidate: &str) -> PyResult<bool> {
+    let base = visible_chars(py, original)?;
+    Ok(visible_chars(py, candidate)? >= base + 20.max(base / 4)
+        && preserves_lines(original, candidate))
+}
+
+#[pyfunction]
+pub fn ocr_heading(text: &str) -> Option<(usize, &str)> {
+    static HEADING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:#{1,6}[ \t]+|\*\*|<h[1-6]>)?([А-ЯЁ]{4,}(?:(?:[ \t]+|[ \t]*\n[ \t]*)[А-ЯЁ]{4,}){3})").unwrap()
+    });
+    let m = HEADING.captures(text)?.get(1)?;
+    if text[m.end()..].starts_with(word) {
+        return None;
+    }
+    Some((m.start(), m.as_str()))
+}
+
+#[pyfunction]
+pub fn repair_heading(text: &str, start: (usize, &str), crop: &str) -> String {
+    static PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^#{1,6}[ \t]+").unwrap());
+    let crop = crop
+        .char_indices()
+        .nth(8000)
+        .map_or(crop, |(i, _)| &crop[..i]);
+    let (at, title) = start;
+    if let Some(after) = text.get(at..).and_then(|s| s.strip_prefix(title)) {
+        if let Some(corrected) = correct_heading(title, &PREFIX.replace_all(crop, "")) {
+            return format!("{}{corrected}{after}", &text[..at]);
+        }
+    }
+    text.to_owned()
+}
+
+#[pyfunction]
+pub fn ocr_warning(py: Python<'_>, text: &str) -> bool {
+    garbled_chars(py, text) > 0 || (!TAG.is_match(text) && suspect_words(py, text))
+}
+
+#[pyfunction]
+pub fn reconcile_ocr(
+    py: Python<'_>,
+    mut pages: HashMap<i64, String>,
+    targets: Vec<i64>,
+) -> HashMap<i64, String> {
+    py.detach(|| pages.retain(|_, s| !TAG.is_match(s)));
+    if pages.len() < 3 {
+        return HashMap::new();
+    }
+    reconcile(py, pages, targets)
+}

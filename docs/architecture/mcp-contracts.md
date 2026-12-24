@@ -38,7 +38,7 @@ Studio — клиент MCP по Streamable HTTP (`mcp_client.Session`, [chat](c
 
 `mcp_contracts.features(catalog)` читает их из каталога сервера (`mcp_sources.catalog`, тот же кэш, что у
 инструментов) в `mcp_contracts.Features`: `files` — `{max_upload, chunk}` или None, `user_files` — список
-`{key, title, accept, max_bytes}` (ключ — `mcp_contracts.KEY`, повтор и неверная запись пропускаются, не больше
+`{key, title, accept, max_bytes}` (ключ проверяет [ядро](../../app/studio_native/src/contracts.rs), повтор и неверная запись пропускаются, не больше
 `mcp_contracts.USER_FILES_MAX` (16)), `status` — объявлено ли состояние.
 
 ## Маршруты контрактов

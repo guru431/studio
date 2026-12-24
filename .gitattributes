@@ -8,3 +8,4 @@
 deploy/*.ps1 text eol=lf
 *.png binary
 app/studio_native/reference.py export-ignore
+app/studio_native/reference_*.py export-ignore

@@ -16,8 +16,6 @@ import asyncio
 from dataclasses import dataclass, field
 import json
 import logging
-import math
-import re
 
 from fastapi import HTTPException
 
@@ -25,6 +23,7 @@ import access
 import clock
 import security
 import state
+from studio_native import core
 
 log = logging.getLogger("studio")
 
@@ -44,7 +43,6 @@ DEFAULT_WAIT_SEC = 5                         # общий срок катало�
 ON = "on"                                    # ключ `chats.mcp_tools_off`: явно включённые инструменты {sid: [имена]}
 CONFIRM_MESSAGE_MAX = 300
 CONFIRM_WHEN_MAX = 16
-ARG = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 
 
 @dataclass(frozen=True)
@@ -117,49 +115,17 @@ def forget(sid) -> None:
         del CACHE[key]
 
 
-def _number(value):
-    return type(value) in (int, float) and math.isfinite(value)
-
-
-def _condition(raw):
-    if not isinstance(raw, dict) or not isinstance(raw.get("arg"), str) or not ARG.fullmatch(raw["arg"]):
-        return None
-    if set(raw) == {"arg", "gt"} and _number(raw["gt"]):
-        return {"arg": raw["arg"], "gt": raw["gt"]}
-    if set(raw) == {"arg", "nonempty"} and raw["nonempty"] is True:
-        return {"arg": raw["arg"], "nonempty": True}
-    return None
-
-
 def _confirm(raw):
     """`true` или `{"message", "when"}` → `{"message": str | None, "when": [...]}`; иначе None. Пустой `when` —
     подтверждение всегда; неверное условие тоже делает подтверждение безусловным (ошибка разметки не снимает его)."""
-    if raw is True:
-        return {"message": None, "when": []}
-    if not isinstance(raw, dict):
-        return None
-    message = raw.get("message")
-    message = message.strip()[:CONFIRM_MESSAGE_MAX] or None if isinstance(message, str) else None
-    when = raw.get("when", [])
-    conditions = [_condition(item) for item in when] if isinstance(when, list) and len(when) <= CONFIRM_WHEN_MAX else [None]
-    return {"message": message, "when": [] if None in conditions else conditions}
+    return core.mcp_confirmation(raw, CONFIRM_MESSAGE_MAX, CONFIRM_WHEN_MAX)
 
 
 def hints(tool) -> dict:
     """Пометки инструмента: `open_world` (аннотация или известное имя), `confirm` (см. `_confirm`), `chat_files` —
     `max_bytes` из `_meta["studio/chat-files"]` или None, `poll` — опрос (`_meta["studio/poll"]`, только явное
     true): его повтор с теми же аргументами в одном ответе исполняется (`chat.StreamTask._calls`)."""
-    annotations = tool.get("annotations")
-    meta = tool.get("_meta")
-    meta = meta if isinstance(meta, dict) else {}
-    files = meta.get("studio/chat-files")
-    limit = files.get("max_bytes") if isinstance(files, dict) else None
-    name = tool.get("name")
-    public_web = isinstance(name, str) and name.lower().replace("-", "_") in PUBLIC_WEB_TOOLS
-    return {"open_world": public_web or (isinstance(annotations, dict) and annotations.get("openWorldHint") is True),
-            "confirm": _confirm(meta.get("studio/confirm")),
-            "chat_files": limit if type(limit) is int and limit > 0 else None,
-            "poll": meta.get("studio/poll") is True}
+    return core.mcp_hints(tool, PUBLIC_WEB_TOOLS, CONFIRM_MESSAGE_MAX, CONFIRM_WHEN_MAX)
 
 
 def chat_files(found: Catalog) -> "int | None":
@@ -170,34 +136,10 @@ def chat_files(found: Catalog) -> "int | None":
     return hints(upload)["chat_files"] if upload is not None else None
 
 
-def _exceeds(value, bound):
-    if isinstance(value, str):
-        try:
-            value = float(value)
-        except ValueError:
-            return False
-    return _number(value) and value > bound
-
-
-def _filled(value):
-    if isinstance(value, str):
-        return bool(value.strip())
-    if isinstance(value, (list, dict)):
-        return bool(value)
-    return value is not None and value is not False
-
-
 def confirm_needed(hint, args) -> bool:
     """Нужно ли подтверждение вызова с аргументами `args`: `hint` — результат `hints`. Без условий — всегда,
     с условиями — если выполнено хотя бы одно."""
-    confirm = hint.get("confirm")
-    if confirm is None:
-        return False
-    if not confirm["when"]:
-        return True
-    args = args if isinstance(args, dict) else {}
-    return any(_exceeds(args.get(item["arg"]), item["gt"]) if "gt" in item else _filled(args.get(item["arg"]))
-               for item in confirm["when"])
+    return core.confirm_needed(hint, args)
 
 
 # ---- MCP в диалоге: действующий набор, выключенные и явно включённые инструменты, политика админа ----

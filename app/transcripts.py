@@ -69,6 +69,7 @@ import push
 import sections
 import speech
 import state
+from studio_native import core
 
 UPLOAD_MAX = media.LARGE_UPLOAD_MAX
 DURATION_MAX = 60 * 60                       # предел одного запроса, если источник своего не сообщает
@@ -185,22 +186,7 @@ def view(row, result: dict) -> list[dict]:
 
 
 def _edited_segments(result: dict, edits: dict) -> list[dict]:
-    out = []
-    for n, s in enumerate(result["segments"]):
-        index = str(n)
-        original_label = s.get("speaker")
-        label, text = edits["speakers"].get(index, original_label), edits["texts"].get(index)
-        item = {"start": s["start"], "end": s["end"], "speaker": edits["names"].get(label, label) if label else None,
-                "label": label, "text": s["text"] if text is None else text, "edited": text is not None}
-        if (text is None and label is None and s["start"] == s["end"]
-                and s["text"].startswith(MARKER_PREFIX) and s["text"].endswith(MARKER_SUFFIX)):
-            item["system"] = True
-        if text is not None:
-            item["original"] = s["text"]
-        if label != original_label:
-            item["original_label"] = original_label
-        out.append(item)
-    return out
+    return core.edited_segments(result["segments"], edits, MARKER_PREFIX, MARKER_SUFFIX)
 
 
 def text_of(row, result: dict) -> str:

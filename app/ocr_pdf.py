@@ -20,6 +20,7 @@ from PIL import Image, ImageOps
 from pypdf import PageObject, PdfReader, PdfWriter
 from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject, FloatObject, NameObject,
                            NumberObject)
+from studio_native import core
 
 SCALE = 1000                     # доли страницы по каждой оси — как translate_spot.SCALE
 PHOTO_SIDE = 842                 # длинная сторона страницы фото, pt (A4)
@@ -27,7 +28,6 @@ JPEG_QUALITY = 80
 GLYPH = 500                      # ширина знака шрифта, 1/1000 кегля
 BASELINE = 0.2                   # базовая линия — над низом рамки на долю её высоты
 FLOW_TOP, FLOW_STEP, FLOW_CHAR = 50, 25, 9      # `flow`: верх, шаг строк и ширина знака в долях SCALE
-CODES = 256
 
 
 @dataclass
@@ -41,101 +41,39 @@ class Page:
 
 def flow(text: str) -> list:
     """Строки текста без рамок — полосами сверху вниз по левому краю; не уместились по высоте — полосы тоньше."""
-    rows = [" ".join(line.split()) for line in text.splitlines()]
-    rows = [r for r in rows if r]
-    if not rows:
-        return []
-    step = min(FLOW_STEP, (SCALE - 2 * FLOW_TOP) / len(rows))
-    return [(r, (FLOW_TOP, FLOW_TOP + k * step, min(SCALE - FLOW_TOP, FLOW_TOP + FLOW_CHAR * len(r)),
-                 FLOW_TOP + (k + 1) * step)) for k, r in enumerate(rows)]
+    return core.pdf_flow(text, SCALE, FLOW_TOP, FLOW_STEP, FLOW_CHAR)
 
 
-class _Fonts:
-    """Знаки документа → (шрифт, код); шрифты пишутся в конце (`write`), когда известны все знаки."""
-
-    def __init__(self):
-        self.codes: dict[str, tuple[int, int]] = {}
-
-    def code(self, char: str) -> tuple[int, int]:
-        if char not in self.codes:
-            n = len(self.codes)
-            self.codes[char] = (n // CODES, n % CODES)
-        return self.codes[char]
-
-    def count(self) -> int:
-        return (len(self.codes) + CODES - 1) // CODES
-
-    def write(self, writer: PdfWriter, refs: list) -> None:
-        glyph = DecodedStreamObject()
-        glyph.set_data(f"{GLYPH} 0 d0".encode("ascii"))
-        glyph_ref = writer._add_object(glyph)
-        for k, ref in enumerate(refs):
-            chars = sorted((code, char) for char, (font, code) in self.codes.items() if font == k)
-            last = chars[-1][0]
-            font = ref.get_object()
-            font.update({
-                NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type3"),
-                NameObject("/FontBBox"): ArrayObject(NumberObject(v) for v in (0, -200, GLYPH, 800)),
-                NameObject("/FontMatrix"): ArrayObject(FloatObject(v) for v in (0.001, 0, 0, 0.001, 0, 0)),
-                NameObject("/CharProcs"): DictionaryObject({NameObject("/g"): glyph_ref}),
-                NameObject("/Encoding"): DictionaryObject({
-                    NameObject("/Type"): NameObject("/Encoding"),
-                    NameObject("/Differences"): ArrayObject([NumberObject(0)] + [NameObject("/g")] * (last + 1))}),
-                NameObject("/FirstChar"): NumberObject(0), NameObject("/LastChar"): NumberObject(last),
-                NameObject("/Widths"): ArrayObject([NumberObject(GLYPH)] * (last + 1)),
-                NameObject("/Resources"): DictionaryObject(),
-                NameObject("/ToUnicode"): writer._add_object(_cmap(chars)),
-            })
-
-
-def _utf16(char: str) -> str:
-    return char.encode("utf-16-be").hex().upper()
-
-
-def _cmap(chars: list) -> DecodedStreamObject:
-    """ToUnicode: код знака → его Unicode (блоками по 100 — предел bfchar)."""
-    blocks = []
-    for at in range(0, len(chars), 100):
-        part = chars[at:at + 100]
-        blocks.append(f"{len(part)} beginbfchar\n"
-                      + "".join(f"<{code:02X}> <{_utf16(char)}>\n" for code, char in part) + "endbfchar\n")
-    stream = DecodedStreamObject()
-    stream.set_data(("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n"
-                     "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n"
-                     "/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n"
-                     "1 begincodespacerange\n<00> <FF>\nendcodespacerange\n" + "".join(blocks)
-                     + "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n").encode("ascii"))
-    return stream
+def _write_fonts(writer: PdfWriter, refs: list, fonts: core.PdfFonts) -> None:
+    glyph = DecodedStreamObject()
+    glyph.set_data(f"{GLYPH} 0 d0".encode("ascii"))
+    glyph_ref = writer._add_object(glyph)
+    for k, ref in enumerate(refs):
+        last, data = fonts.cmap(k)
+        cmap = DecodedStreamObject()
+        cmap.set_data(data)
+        font = ref.get_object()
+        font.update({
+            NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type3"),
+            NameObject("/FontBBox"): ArrayObject(NumberObject(v) for v in (0, -200, GLYPH, 800)),
+            NameObject("/FontMatrix"): ArrayObject(FloatObject(v) for v in (0.001, 0, 0, 0.001, 0, 0)),
+            NameObject("/CharProcs"): DictionaryObject({NameObject("/g"): glyph_ref}),
+            NameObject("/Encoding"): DictionaryObject({
+                NameObject("/Type"): NameObject("/Encoding"),
+                NameObject("/Differences"): ArrayObject([NumberObject(0)] + [NameObject("/g")] * (last + 1))}),
+            NameObject("/FirstChar"): NumberObject(0), NameObject("/LastChar"): NumberObject(last),
+            NameObject("/Widths"): ArrayObject([NumberObject(GLYPH)] * (last + 1)),
+            NameObject("/Resources"): DictionaryObject(),
+            NameObject("/ToUnicode"): writer._add_object(cmap),
+        })
 
 
 def _num(v: float) -> str:
     return f"{v:.2f}".rstrip("0").rstrip(".")
 
 
-def _text(lines: list, box: tuple, fonts: _Fonts) -> str:
-    """Операторы невидимого текста: `box` — видимая область страницы (left, bottom, right, top) в pt."""
-    left, bottom, right, top = box
-    width, height = right - left, top - bottom
-    out = ["BT 3 Tr"]
-    for text, (x1, y1, x2, y2) in lines:
-        chars = [c for c in text if c.isprintable() or c == " "]
-        if not chars or x2 <= x1 or y2 <= y1:
-            continue
-        size = (y2 - y1) / SCALE * height
-        x, y = left + x1 / SCALE * width, top - y2 / SCALE * height + BASELINE * size
-        out.append(f"{_num(100 * (x2 - x1) / SCALE * width / (len(chars) * GLYPH / 1000 * size))} Tz"
-                   f" 1 0 0 1 {_num(x)} {_num(y)} Tm")
-        run, font = [], None
-        for c in chars:
-            k, code = fonts.code(c)
-            if k != font and run:
-                out.append(f"/StudioOcr{font} {_num(size)} Tf <{''.join(run)}> Tj")
-                run = []
-            font = k
-            run.append(f"{code:02X}")
-        out.append(f"/StudioOcr{font} {_num(size)} Tf <{''.join(run)}> Tj")
-    out.append("ET")
-    return "\n".join(out) if len(out) > 2 else ""
+def _text(lines: list, box: tuple, fonts: core.PdfFonts) -> str:
+    return fonts.text(lines, box, SCALE, BASELINE, GLYPH)
 
 
 def _jpeg(image: bytes) -> tuple[bytes, int, int]:
@@ -154,7 +92,7 @@ def _jpeg(image: bytes) -> tuple[bytes, int, int]:
 
 def build(source: "bytes | None", pages: list, *, output=None) -> bytes:
     """PDF со слоем: `source` — PDF-исходник документа (у документа из фото — None), `pages` — Page по порядку."""
-    writer, fonts = PdfWriter(), _Fonts()
+    writer, fonts = PdfWriter(), core.PdfFonts()
     reader = PdfReader(io.BytesIO(source)) if source is not None else None
     texts = []                                       # (страница writer, операторы) — шрифты известны в конце
     compressed = 0
@@ -194,7 +132,7 @@ def build(source: "bytes | None", pages: list, *, output=None) -> bytes:
         draw = f"q {_num(width)} 0 0 {_num(height)} 0 0 cm /StudioPage Do Q\n"
         texts.append((out, draw + _text(page.lines, (0, 0, width, height), fonts), writer._add_object(picture)))
     refs = [writer._add_object(DictionaryObject()) for _ in range(fonts.count())]
-    fonts.write(writer, refs)
+    _write_fonts(writer, refs, fonts)
     for out, ops, picture in texts:
         if not ops:
             continue

@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path, PurePosixPath
 
 import media_spool as spool
+from studio_native import core
 
 LOCK = threading.Lock()
 WRITERS = WeakValueDictionary()
@@ -75,10 +76,7 @@ def writing(root, uid):
 
 
 def usage(entries):
-    sizes = [item["size"] for item in entries.values() if item["size"] is not None]
-    used = sum(sizes)
-    return {"count": len(sizes), "size": used, "limit": spool.LIBRARY_MAX,
-            "free": max(0, spool.LIBRARY_MAX - used)}
+    return core.library_usage(entries, spool.LIBRARY_MAX)
 
 
 def entry(entries, ident, *, folder=False):
@@ -98,47 +96,18 @@ def asset(root, uid, ident):
 
 def source_files(entries, ids):
     """Expand folders in path order, retaining the order of explicitly selected files."""
-    files = {}
-    for key in ids:
-        item = entries[key]
-        if item["size"] is not None:
-            files[key] = item
-            continue
-        prefix = item["path"] + "/"
-        nested = sorted(((ident, row) for ident, row in entries.items()
-                         if row["size"] is not None and row["path"].startswith(prefix)),
-                        key=lambda pair: pair[1]["path"])
-        files.update(nested)
-    return files
+    return core.library_sources(entries, ids)
 
 
 def children(entries, parent="", *, legacy_dir=None):
     prefix = entry(entries, parent, folder=True)["path"] + "/" if parent else ""
-    folders = []
-    items = {}
-    for key, item in entries.items():
-        name = item["path"]
-        if item["size"] is None:
-            folders.append({"id": key, "path": name})
-        elif legacy_dir and "modified" not in item and name.startswith(prefix):
-            # The first library version recorded only job creation time.
-            with contextlib.suppress(OSError):
-                item["modified"] = (legacy_dir / key).stat().st_mtime
-        if name.startswith(prefix) and "/" not in name[len(prefix):]:
-            items[name[len(prefix):]] = {"id": key, "name": name[len(prefix):], **item,
-                                         "modified": item.get("modified", item["created"]),
-                                         "bytes": item["size"] or 0, "files": 0, "folders": 0}
-    for item in entries.values():
-        name = item["path"]
-        if not name.startswith(prefix):
-            continue
-        top, sep, _ = name[len(prefix):].partition("/")
-        if sep:
-            row = items[top]
-            row["folders" if item["size"] is None else "files"] += 1
-            row["bytes"] += item["size"] or 0
-            row["modified"] = max(row["modified"], item["created"], item.get("modified", 0))
-    return {**usage(entries), "path": prefix.rstrip("/"), "items": list(items.values()), "folders": folders}
+    if legacy_dir:
+        # The first library version recorded only job creation time.
+        for key, item in entries.items():
+            if item["size"] is not None and "modified" not in item and item["path"].startswith(prefix):
+                with contextlib.suppress(OSError):
+                    item["modified"] = (legacy_dir / key).stat().st_mtime
+    return core.library_children(entries, prefix, spool.LIBRARY_MAX)
 
 
 def create(entries, name, size, created):
@@ -236,11 +205,10 @@ def publish(path, job, names, *, snapshots=None, downloads=None):
 
 def selected(entries, ids):
     """Only siblings can be selected together. Include descendants once for ZIP and delete."""
-    if len(set(ids)) != len(ids) or len({entries[key]["path"].rpartition("/")[0] for key in ids}) != 1:
-        raise Conflict()
-    paths = {entries[key]["path"] for key in ids}
-    return {key: item for key, item in entries.items()
-            if item["path"] in paths or any(str(p) in paths for p in PurePosixPath(item["path"]).parents)}
+    try:
+        return core.library_selected(entries, ids)
+    except ValueError:
+        raise Conflict() from None
 
 
 def change(root, uid, action, ids=(), parent="", name=""):

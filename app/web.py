@@ -21,7 +21,6 @@ YouTube — yt-dlp образа Docker (`/usr/local/bin/yt-dlp`, версия з
 `{"kind": "youtube", "id", "url", "title", "channel", "duration", "lang", "text"}`."""
 import asyncio
 import contextlib
-import html
 import json
 import os
 import re
@@ -30,7 +29,7 @@ import uuid
 from asyncio.subprocess import DEVNULL, PIPE
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from cryptography.fernet import InvalidToken
@@ -41,6 +40,7 @@ import state
 import web_page
 import ytdlp_versions
 from connections import Connection
+from studio_native import core
 
 EXA_URL = "https://api.exa.ai"
 EXA_TIMEOUT_SEC = 30
@@ -52,9 +52,6 @@ QUERY_MAX = 500
 URL_MAX = 2048
 NOT_KNOWN = "читаю только ссылки из переписки или найденные поиском"
 NOT_OFFERED = "модель вызвала инструмент, которого у неё нет"
-_LINK = re.compile(r"https?://[^\s<>\"'«»`]+", re.I)
-_LINK_TAIL = ".,;:!?)]}"
-_TRACKING = re.compile(r"(?:utm_[^=&]*|fbclid|gclid|yclid)(?:=[^&]*)?", re.I)   # метки рекламы в запросе адреса
 
 YTDLP = "yt-dlp"
 YTDLP_TIMEOUT_SEC = 60       # на каждый из двух вызовов; дорожка 1,5-часового ролика скачивалась за ~1 с
@@ -67,7 +64,6 @@ PARAGRAPH_SEC = 30           # абзац с отметкой времени —
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
 _ID = re.compile(r"[A-Za-z0-9_-]{11}")
 _PATH_ID = re.compile(r"/(?:shorts|live|embed)/([A-Za-z0-9_-]{11})/?")
-_TAG = re.compile(r"<[^>]*>")
 _YT_CLOSED = ("Private video", "Sign in", "unavailable", "has been removed")
 
 
@@ -273,62 +269,17 @@ def youtube_id(url: str) -> "str | None":
 def pick_track(info: dict, requested="") -> "tuple[str, bool] | None":
     """(ключ дорожки, автоматическая): своя на языке ролика, затем автоматическая оригинала, затем любая
     своя; автопереводы (`en` у русского ролика) — нет."""
-    lang = info.get("language")
-    subs = {k: v for k, v in (info.get("subtitles") or {}).items() if k != "live_chat"}
-    auto = info.get("automatic_captions") or {}
-    if requested:
-        for tracks, generated in ((subs, False), (auto, True)):
-            for name in (requested + "-orig", requested):
-                if name in tracks:
-                    return name, generated
-        return None
-    if lang and lang in subs:
-        return lang, False
-    if lang and f"{lang}-orig" in auto:
-        return f"{lang}-orig", True
-    if lang and lang in auto:
-        return lang, True
-    orig = [k for k in auto if k.endswith("-orig")]
-    if orig:
-        return orig[0], True
-    if subs:
-        return next(iter(subs)), False
-    return None
-
-
-def _seconds(stamp: str) -> float:
-    """«00:01:02.500» или «01:02.500» → секунды."""
-    return sum(float(p) * 60 ** i for i, p in enumerate(reversed(stamp.split(":"))))
+    return core.subtitle_track(info, requested)
 
 
 def _clock(sec: float) -> str:
-    h, rest = divmod(int(sec), 3600)
-    m, s = divmod(rest, 60)
-    return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
+    return core.video_clock(sec)
 
 
 def vtt_text(vtt: str) -> str:
     """Текст субтитров: без заголовка, строк времени и тегов; строка, равная последней выведенной, —
     повтор «бегущих» автосубтитров; абзац с отметкой `[м:сс]` — не чаще раза в PARAGRAPH_SEC."""
-    paragraphs, start, last, in_cue, cue = [], None, None, False, 0.0
-    for line in vtt.splitlines():
-        if "-->" in line:
-            try:
-                cue, in_cue = _seconds(line.split("-->")[0].strip()), True
-            except ValueError:
-                in_cue = False
-        elif not line:                           # реплика кончается пустой строкой; « » — внутри неё
-            in_cue = False
-        elif in_cue:
-            text = " ".join(html.unescape(_TAG.sub("", line)).split())
-            if not text or text == last:
-                continue
-            last = text
-            if start is None or cue >= start + PARAGRAPH_SEC:
-                start = cue
-                paragraphs.append([f"[{_clock(cue)}]"])
-            paragraphs[-1].append(text)
-    return "\n\n".join(" ".join(p) for p in paragraphs)
+    return core.video_transcript(vtt, PARAGRAPH_SEC)
 
 
 def _yt_words(err: bytes) -> str:
@@ -527,38 +478,18 @@ def norm(url: str) -> str:
     """Адрес для сравнения: без пробелов по краям, фрагмента, меток рекламы (`utm_*`, `fbclid`…) и одного «/» в
     конце; схема и хост — в нижнем регистре, %-коды раскрыты (модель пишет «/wiki/Москва» вместо
     «/wiki/%D0%9C…» и наоборот, снимает метки)."""
-    url = _bare(url)
-    head, sep, rest = url.partition("://")
-    if sep:
-        cut = min((i for i in (rest.find("/"), rest.find("?")) if i >= 0), default=len(rest))
-        url = f"{head.lower()}://{rest[:cut].lower()}{rest[cut:]}"
-    base, mark, query = url.partition("?")
-    if mark:
-        kept = [p for p in query.split("&") if p and not _TRACKING.fullmatch(p)]
-        url = base + ("?" + "&".join(kept) if kept else "")
-    url = unquote(url)
-    return url[:-1] if url.endswith("/") else url
+    return core.link_key(url)
 
 
 def links(text: str, *, max_length: int | None = None) -> dict[str, str]:
     """Адреса http(s) в тексте: norm → адрес, как записан (без фрагмента); хвостовая пунктуация («…/a).») — и с
     ней, и без неё: скобка бывает частью адреса."""
-    out = {}
-    for m in _LINK.finditer(text or ""):
-        if max_length is not None and m.end() - m.start() > max_length:
-            continue
-        url = _bare(m.group(0))
-        out.setdefault(norm(url), url)
-        while url and url[-1] in _LINK_TAIL:
-            url = url[:-1]
-            out.setdefault(norm(url), url)
-    return out
+    return core.web_links(text or "", max_length)
 
 
 def found_links(step: dict) -> dict[str, str]:
     """Адреса результатов шага поиска: norm → адрес выдачи (без фрагмента)."""
-    return {norm(r["url"]): _bare(r["url"]) for r in step.get("results") or []
-            if isinstance(r, dict) and isinstance(r.get("url"), str)}
+    return core.result_links(step.get("results") or [])
 
 
 def _ddgs_step(query: str, data) -> dict | None:

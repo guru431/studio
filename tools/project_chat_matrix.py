@@ -360,6 +360,9 @@ def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), re
         "app/chat_file_labels.py",
         "app/chat_fork.py",
         "app/chat_handoff.py",
+        "app/studio_native/src/artifacts.rs",
+        "app/studio_native/src/handoff.rs",
+        "app/studio_native/src/context.rs",
         "app/chat_tables.py",
         "app/chat_tools.py",
         "app/upstream.py",
@@ -387,6 +390,8 @@ def plan_matrix(entries, cases, directory, servers, profiles, *, previous=(), re
         source.update(data)
         if relative in (
             "app/chat_file_labels.py",
+            "app/studio_native/src/artifacts.rs",
+            "app/studio_native/src/handoff.rs",
             "tests/project_chat_cases.py",
             "tests/project_chat_challenges.py",
             "tools/project_chat_provider.py",

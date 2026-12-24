@@ -27,6 +27,7 @@ import mcp_client as mcp
 import mcp_sections
 import mcp_sources
 import upstream
+from studio_native import core
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/mcp")
@@ -42,7 +43,6 @@ ACCEPT_MAX = 200
 MESSAGE_MAX = 200
 QUEUE_MAX = 10**6
 STATES = ("ok", "busy", "down")
-KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 STATUS_FAILED = "Состояние сервера не получено"
 
 STATUS: dict[tuple, tuple[float, dict]] = {}
@@ -56,16 +56,6 @@ class Features:
     jobs: bool = False                       # `studio/jobs`
 
 
-def _contract(experimental, name):
-    value = experimental.get(name)
-    version = value.get("version") if isinstance(value, dict) else None
-    return value if type(version) is int and version == 1 else None
-
-
-def _size(value):
-    return type(value) is int and value > 0
-
-
 def _text(value, limit):
     return "".join(c for c in value if c.isprintable()).strip()[:limit] if isinstance(value, str) else ""
 
@@ -73,28 +63,8 @@ def _text(value, limit):
 def features(catalog: mcp_sources.Catalog) -> Features:
     """Контракты сервера из `capabilities.experimental` каталога. Неизвестная версия, неверное значение или
     неверная запись — как не объявленные; предел файла пользователя — не больше USER_FILE_MAX."""
-    capabilities = catalog.capabilities if isinstance(catalog.capabilities, dict) else {}
-    experimental = capabilities.get("experimental")
-    if not isinstance(experimental, dict):
-        return Features(None, [], False)
-    files = _contract(experimental, "studio/files")
-    files = ({"max_upload": files["max_upload"], "chunk": files["chunk"]}
-             if files and _size(files.get("max_upload")) and _size(files.get("chunk")) else None)
-    listed = _contract(experimental, "studio/user-files")
-    raw = listed.get("files") if listed else None
-    user_files, keys = [], set()
-    for item in raw if isinstance(raw, list) else []:
-        if (not isinstance(item, dict) or not isinstance(item.get("key"), str) or not KEY.fullmatch(item["key"])
-                or item["key"] in keys or not _size(item.get("max_bytes"))):
-            continue
-        keys.add(item["key"])
-        user_files.append({"key": item["key"], "title": _text(item.get("title"), TITLE_MAX) or item["key"],
-                           "accept": _text(item.get("accept"), ACCEPT_MAX),
-                           "max_bytes": min(item["max_bytes"], USER_FILE_MAX)})
-        if len(user_files) >= USER_FILES_MAX:
-            break
-    return Features(files, user_files, _contract(experimental, "studio/status") is not None,
-                    _contract(experimental, "studio/jobs") is not None)
+    limits = USER_FILE_MAX, USER_FILES_MAX, TITLE_MAX, ACCEPT_MAX
+    return Features(*core.mcp_features(catalog.capabilities, limits))
 
 
 async def server_features(session) -> Features:
@@ -149,11 +119,7 @@ def _session(request, sid):
 
 
 def _item(spec, reply):
-    reply = reply if isinstance(reply, dict) else {}
-    size, mtime = reply.get("size"), reply.get("mtime")
-    return {**spec, "present": reply.get("present") is True,
-            "size": size if type(size) is int and size >= 0 else 0,
-            "mtime": mtime if type(mtime) in (int, float) and mtime >= 0 else None}
+    return core.mcp_file_item(spec, reply)
 
 
 async def _declared(session, key):
@@ -223,15 +189,7 @@ def _user(session):
 
 
 def _state(body):
-    if not isinstance(body, dict) or body.get("state") not in STATES:
-        return None
-    queue = body.get("queue")
-    status = {"state": body["state"], "queue": queue if type(queue) is int and 0 <= queue <= QUEUE_MAX else 0,
-              "message": _text(body.get("message"), MESSAGE_MAX)}
-    if isinstance(queues := body.get("queues"), dict):
-        status["queues"] = {name: value if type(value := queues.get(name)) is int and 0 <= value <= QUEUE_MAX else None
-                            for name in ("aitools", "models")}
-    return status
+    return core.mcp_state(body, STATES, QUEUE_MAX, MESSAGE_MAX)
 
 
 async def _status_of(item, uid):
@@ -289,20 +247,7 @@ async def jobs(sid: int, request: Request, cursor: str = ""):
         code, body = await call(session, "GET", "/jobs", headers=headers, timeout=10, reply_max=1 << 20)
         if code != 200 or not isinstance(body, dict) or not isinstance(body.get("jobs"), list):
             raise HTTPException(503, "Задания сервера недоступны")
-        found = []
-        for item in body["jobs"]:
-            if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not JOB_ID.fullmatch(item["id"]):
-                continue
-            created = item.get("created_at")
-            state = _text(item.get("status"), 32)
-            found.append({"id": item["id"], "source": _text(item.get("source"), 24),
-                          "status": state if state in JOB_STATES else "unknown",
-                          "tool": _text(item.get("tool"), 64),
-                          "created": created if type(created) in (int, float) and 0 <= created < 4102444800 else None})
-        next_cursor = body.get("next_cursor")
-        if isinstance(next_cursor, str) and JOB_ID.fullmatch(next_cursor):
-            return {"jobs": found, "next_cursor": next_cursor}
-        return {"jobs": found}
+        return core.mcp_jobs(body, JOB_STATES)
     finally:
         await session.close()
 

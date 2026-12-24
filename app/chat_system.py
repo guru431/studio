@@ -13,8 +13,6 @@
 `base` собирает куски 1–3 (только чтение), `wrap` ставит их первым сообщением. Прямое подключение получает
 куски 1–3 в ответе хода; Cleaner — дату, роль и память. Тексты кусков в журнал не пишутся.
 """
-import html
-import re
 import unicodedata
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -27,6 +25,7 @@ import operations
 import profiles
 import roles
 import state
+from studio_native import core
 
 PROFILE_MAX = 8000
 ROLE_MAX = 8000
@@ -59,10 +58,6 @@ MONTHS = ("января", "февраля", "марта", "апреля", "ма�
           "октября", "ноября", "декабря")
 
 # C0 без \t и \n; встраивания и изоляты направления текста; знаки нулевой ширины (и BOM)
-_HIDDEN = re.compile("[\x00-\x08\x0b-\x1f‪-‮⁦-⁩​-‏⁠﻿]")
-_BLANKS = re.compile(r"\n(?:[ \t]*\n){3,}")
-_TAG = re.compile(r"<(\s*/?\s*)(mcp-rules)", re.IGNORECASE)
-
 
 def today_line(now: float, zone: str = "Europe/Moscow") -> str:
     d = datetime.fromtimestamp(now, ZoneInfo(zone))
@@ -121,26 +116,14 @@ def wrap(system: str, messages: list[dict]) -> list[dict]:
 def clean(text: str, limit: int) -> str:
     """Текст источника для системного сообщения: NFC, без скрытых и управляющих знаков, не больше двух пустых
     строк подряд, без разметки `<mcp-rules`, не длиннее `limit` (с пометкой CUT)."""
-    text = _HIDDEN.sub("", unicodedata.normalize("NFC", text))
-    text = _BLANKS.sub("\n\n\n", text)
-    text = _TAG.sub(r"‹\1\2", text).strip()
-    if len(text) > limit:
-        text = text[:max(limit - len(CUT), 0)].rstrip() + CUT
-    return text
+    return core.clean_instructions(unicodedata.normalize("NFC", text), limit, CUT)
 
 
 def mcp_block(servers, files) -> str:
     """Кусок 5: `servers` — пары (имя сервера из базы Studio, его `instructions`), `files` — строки о файлах
     диалога на серверах. Правила — в рамке Studio, по серверу `<mcp-rules server="…">`, каждый до
     `mcp_sources.INSTRUCTIONS_MAX`, все — до `mcp_sources.INSTRUCTIONS_TOTAL`; пусто — пустая строка."""
-    rules, left = [], mcp_sources.INSTRUCTIONS_TOTAL
-    for name, instructions in servers:
-        if left <= len(CUT):
-            break
-        text = clean(instructions or "", min(mcp_sources.INSTRUCTIONS_MAX, left))
-        if not text:
-            continue
-        left -= len(text)
-        rules.append(f'<mcp-rules server="{html.escape(clean(name, 200))}">\n{text}\n</mcp-rules>')
-    parts = ([MCP_FRAME, *rules] if rules else []) + [line for line in files if line]
-    return "\n\n".join(parts)
+    rules = [(unicodedata.normalize("NFC", name), unicodedata.normalize("NFC", instructions or ""))
+             for name, instructions in servers]
+    return core.mcp_instructions(rules, [line for line in files if line], MCP_FRAME, CUT,
+                                 mcp_sources.INSTRUCTIONS_MAX, mcp_sources.INSTRUCTIONS_TOTAL)

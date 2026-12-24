@@ -1023,7 +1023,7 @@ DDGS выбранного общего MCP, затем Exa, если учётк�
 
 `documents` — вложения чата (PDF, DOCX, текстовые файлы и код `documents.SUFFIXES` до `documents.DOC_MAX`), текст —
 `documents.extract` (текст: UTF-16 по BOM или нулевым байтам, иначе UTF-8, иначе cp1251); код (`documents.LANG` по
-расширению) модель получает блоком ```` ```<язык> ```` внутри `<document>` (`chat_core._fenced`). Тип файла — `chat_limits.DOC_MIME`
+расширению) модель получает блоком ```` ```<язык> ```` внутри `<document>` (`chat_core._document` и [ядро](../../app/studio_native/src/context.rs)). Тип файла — `chat_limits.DOC_MIME`
 (HTML и XML — `text/plain`: файл не открывается страницей на адресе студии). В сообщении — до `chat_limits.ATTACH_MAX` (10)
 вложений, больше — 422 `attachments` (`chat_limits.ATTACHMENTS`, `main.invalid_request`); картинок модели — не больше предела
 подключения (`profiles.max_images`) на весь запрос, прежние — пометкой `chat_limits.DROPPED`, а MCP с согласием получает все

@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
+from studio_native import core
+
 Clock = Annotated[str, Field(pattern=r"^\d{2,3}-[0-5]\d-[0-5]\d$")]
 DownloadClock = Annotated[str, Field(pattern=r"^[0-9]{2,3}-[0-5][0-9]-[0-5][0-9](\.[0-9]{1,3})?$")]
 Resolution = Annotated[str, Field(pattern=r"^[1-9]\d{1,3}x[1-9]\d{1,3}$")]
@@ -120,24 +122,7 @@ def _seconds(value):
 
 def cut_ranges(spec):
     """Return pairs of millisecond positions in the user's order."""
-    def position(text):
-        if not re.fullmatch(r"(?:[0-9]{1,3}:)?[0-9]{1,3}:[0-5][0-9](?:\.[0-9]{1,3})?|[0-9]{1,7}(?:\.[0-9]{1,3})?", text):
-            raise ValueError("time")
-        base, _, fraction = text.partition(".")
-        parts = list(map(int, base.split(":")))
-        if len(parts) == 3 and parts[1] > 59:
-            raise ValueError("minutes")
-        return sum(n * 60**i for i, n in enumerate(reversed(parts))) * 1000 + int(fraction.ljust(3, "0"))
-
-    intervals = []
-    for pair in spec.split(";"):
-        start, sep, end = pair.strip().replace("–", "-").partition("-")
-        a = position(start.strip())
-        b = position(end.strip()) if end.strip() else None
-        if not sep or (b is not None and b <= a) or len(intervals) >= 50:
-            raise ValueError("cut")
-        intervals.append((a, b))
-    return intervals
+    return core.cut_ranges(spec)
 
 
 class Edit(Options):

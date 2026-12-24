@@ -9,11 +9,9 @@ import clock
 import connections
 import documents
 import json
-import math
 import media
 import model_options
 import profiles
-import re
 import roles
 import state
 import upstream
@@ -29,7 +27,6 @@ from chat_sampling import ReportedParams, SamplingParams
 from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
-from html import escape
 from pathlib import PurePosixPath
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Literal
@@ -204,58 +201,28 @@ def _content(text: str, atts: list, excerpts: "dict | None" = None):
 
 
 def _document(a, cut: "str | None") -> str:
-    name = escape(a["name"], quote=True)
-    if cut is not None:
-        return f'<document name="{name}" excerpts="true">\n{cut}\n</document>\n\n'
-    return f'<document name="{name}">\n{_fenced(a["name"], a["text"])}\n</document>\n\n'
-
-
-def _fenced(name: str, text: str) -> str:
-    """Текст документа-кода — в блоке ```<язык>; ограда длиннее любой серии обратных кавычек в тексте."""
-    lang = documents.LANG.get(PurePosixPath(name.lower()).suffix)
-    if lang is None:
-        return text
-    fence = "`" * max(3, max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
-    return f"{fence}{lang}\n{text}\n{fence}"
+    name = a["name"]
+    language = documents.LANG.get(PurePosixPath(name.lower()).suffix) if cut is None else None
+    return core.chat_document(name, a["text"] if cut is None else cut, cut is not None, language)
 
 
 def _merge(first, second):
     """Два сообщения пользователя подряд (ответ между ними — ошибка или пустой): одно — тексты через
     пустую строку, картинки — по порядку. Шаблоны Gemma требуют чередования ролей."""
-    if isinstance(first, str) and isinstance(second, str):
-        return "\n\n".join(t for t in (first, second) if t)
-    parts = [p for c in (first, second) for p in ([{"type": "text", "text": c}] if isinstance(c, str) else c)]
-    text = "\n\n".join(p["text"] for p in parts if p["type"] == "text" and p["text"])
-    return [{"type": "text", "text": text}] + [p for p in parts if p["type"] != "text"]
+    return core.merge_content(first, second)
 
 
 def _prefix(block: str, content):
     """Найденное прежнего ответа — в начало сообщения пользователя: строке — префиксом, частям — в начало
     первой текстовой части (её нет — новой первой частью)."""
-    if isinstance(content, str):
-        return block + content
-    for n, p in enumerate(content):
-        if p["type"] == "text":
-            return [*content[:n], {**p, "text": block + p["text"]}, *content[n + 1:]]
-    return [{"type": "text", "text": block}, *content]
+    return core.edit_content(content, block, True)
 
 
 def _cap_images(messages: list[dict], limit: int) -> None:
     """Не больше `limit` картинок на весь запрос (предел подключения, `profiles.max_images`): остаются самые
     свежие, прежние — пометкой DROPPED, чтобы модель знала о пропуске; в истории диалога фото целы."""
-    left, dropped = max(limit, 0), CLEANER_DROPPED if limit == NO_IMAGES else DROPPED.format(limit)
-    for m in reversed(messages):
-        if not isinstance(m["content"], list):
-            continue
-        parts = []
-        for p in reversed(m["content"]):
-            if p["type"] == "image_url":
-                if left:
-                    left -= 1
-                else:
-                    p = {"type": "text", "text": dropped}
-            parts.append(p)
-        m["content"] = parts[::-1]
+    dropped = CLEANER_DROPPED if limit == NO_IMAGES else DROPPED.format(limit)
+    core.cap_images(messages, max(limit, 0), dropped)
 
 
 def _max_images(conn: "Connection | None", model: str) -> int:
@@ -377,14 +344,7 @@ def _history_head(chat_id: str, rows, upto: str) -> "tuple[str, str, int, tuple[
 
 def _without(content, text: str):
     """Сообщение без первого вхождения `text`: у строки и у текстовых частей."""
-    if not text:
-        return content
-    if isinstance(content, str):
-        return content.replace(text, "", 1)
-    for n, p in enumerate(content):
-        if p["type"] == "text" and text in p["text"]:
-            return [*content[:n], {**p, "text": p["text"].replace(text, "", 1)}, *content[n + 1:]]
-    return content
+    return core.edit_content(content, text, False)
 
 
 def _for_summary(chat_id: str, upto: str, turns: list[dict], ids: list, *,
@@ -527,26 +487,13 @@ async def fill_photos(chat_id: str, user_id: int, messages: list[dict], refs: "d
         log.warning("чат %s: фото %s нет в хранилище — вместо него пометка", chat_id[:8], media_id)
     if refs is not None:
         refs.update({url: media_id for media_id, url in urls.items() if url})
-
-    def part(p):
-        if "media_id" not in p:
-            return p
-        url = urls[p["media_id"]]
-        return {"type": "image_url", "image_url": {"url": url}} if url else {"type": "text", "text": NO_PHOTO}
-
-    return [{**m, "content": [part(p) for p in m["content"]]} if isinstance(m["content"], list) else m
-            for m in messages]
+    return core.photo_parts(messages, urls, NO_PHOTO)
 
 
 def photo_refs(messages: list[dict], refs: dict) -> list[dict]:
     """Обратное fill_photos для payload паузы: картинки, прочитанные этим ходом (`refs`: data: URL → id media), —
     снова частями с id media; продолжение прочитает файлы заново."""
-    def part(p):
-        url = p.get("image_url", {}).get("url") if p.get("type") == "image_url" else None
-        return {"type": "image_url", "media_id": refs[url]} if url in refs else p
-
-    return [{**m, "content": [part(p) for p in m["content"]]} if isinstance(m.get("content"), list) else m
-            for m in messages]
+    return core.photo_parts(messages, refs, None)
 
 
 today_line = chat_system.today_line
@@ -569,8 +516,7 @@ def ratio(conn: "Connection | None", model: str) -> float:
 
 def estimate_tokens(messages: list[dict], ratio: float = DEFAULT_RATIO) -> int:
     """Токены сообщений: знаки текста и аргументов вызовов / `ratio` плюс 1000 на картинку."""
-    chars, pics, _ = core.message_size(messages)
-    return math.ceil(chars / ratio) + 1000 * pics
+    return core.estimate_tokens(messages, ratio)
 
 
 def _for_model(step: dict) -> str:

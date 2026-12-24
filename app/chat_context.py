@@ -399,14 +399,7 @@ def _usage_refused(response: httpx.Response) -> bool:
 
 def _usage_of(raw: dict) -> dict:
     """`usage` шлюза → `{in, out, cached, reasoning}`: только целые >= 0 (не bool); чего нет — ключа нет."""
-    def number(value):
-        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
-
-    given, made = raw.get("prompt_tokens_details"), raw.get("completion_tokens_details")
-    found = {"in": number(raw.get("prompt_tokens")), "out": number(raw.get("completion_tokens")),
-             "cached": number(given.get("cached_tokens")) if isinstance(given, dict) else None,
-             "reasoning": number(made.get("reasoning_tokens")) if isinstance(made, dict) else None}
-    return {key: value for key, value in found.items() if value is not None}
+    return core.model_usage(raw)
 
 
 def request_chars(payload: dict) -> "int | None":

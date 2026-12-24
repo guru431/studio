@@ -1,13 +1,52 @@
 """Эталон для сравнения с ядром Rust и разработки без сборки. Исключён из поставки."""
 from array import array
 from collections import Counter
+from decimal import Decimal, localcontext
 import heapq
+import html
 import json
 from itertools import groupby
 import math
 import operator
 import re
+from statistics import median
 import unicodedata
+
+from . import reference_owui as owui
+from .reference_models import (
+    context_size, model_items, resolve_aliases, discovered_models, named_capabilities, metadata_capabilities,
+    model_entry, configured_models, with_probes,
+)
+from .reference_speech import (
+    speech_segments, labeled_segments, srt_segments, speech_turns, labeled_turns, edited_segments, speech_phrases,
+    speech_parts, speech_language, transcript_srt, dub_cues, voiced_pcm, millis, subtitle_cues, render_srt,
+    readability, reflow_subtitles,
+)
+from .reference_documents import (
+    text_rows, object_rows,
+    SPAN_MAX, table_grid, grid_texts, loose_table, md_plain, document_blocks, worksheet, grid_csv,
+    word_transcript, word_pages, word_text, word_pairs, spot_lines, spot_blocks, pdf_flow, PdfFonts,
+)
+from .reference_chat import (
+    chat_document, merge_content, edit_content, cap_images, photo_parts, model_usage, retain, safe_name,
+    requested_name, leading_filename, alternate_fence, wrapped_files, answer_files, subtitle_track,
+    video_clock, video_transcript, link_key, web_links, result_links,
+)
+from .reference_media import (
+    START, STEP, DONE, cut_ranges, probe_seconds, validate_dub, voiceover, audio_plan, track_duration,
+    track_percent, merge_percent, download_event, track_commands, library_usage, library_sources,
+    library_children, library_selected,
+)
+from .reference_mirrors import (
+    mirror_plan, mirror_selection, source_state, next_baseline, MirrorBatches, merge_versions,
+    grown_versions, held_versions,
+)
+from .reference_mcp import (
+    mcp_features, mcp_file_item, mcp_state, mcp_jobs, mcp_first_text, mcp_result_text, mcp_artifacts, mcp_chat_reply,
+    clean_instructions, mcp_instructions, knowledge_text, mcp_confirmation, mcp_hints, confirm_needed,
+    valid_model_id, model_catalog, declared_models, service_models, chat_sampling, chat_message_limit,
+    chat_text_layout, fit_chat_text, thinking_field, chat_controls, chat_attachments, field_limits,
+)
 
 
 def pack(values, norm):
@@ -575,3 +614,382 @@ def json_head(value, room: int) -> str:
             break
         fresh = True
     return "".join(parts)[:room]
+
+
+_CONTEXT_TAG = re.compile(r"</?previous_translation>", re.I)
+_GLOSSARY_TAG = re.compile(r"</?(?:glossary|previous_translation)>", re.I)   # и рамку контекста — не подделать
+_FENCE = re.compile(r"\s*```[^\n`]*\n(.*?)\n?```\s*", re.S)
+
+
+def translation_untagged(text, glossary):
+    tag = _GLOSSARY_TAG if glossary else _CONTEXT_TAG
+    while (cleaned := tag.sub("", text)) != text:
+        text = cleaned
+    return text
+
+
+def without_echo(answer: str, context: str) -> str:
+    """Перевод без повтора контекста: модель, что начала ответ с него и продолжила, его повторила, а не перевела.
+    Ответ, равный контексту целиком, — перевод как есть (совпал с концом прежнего)."""
+    context = context.strip()
+    if context and answer.startswith(context) and answer[len(context):].strip():
+        return answer[len(context):].strip()
+    return answer
+
+
+def unwrap_translation(answer: str, source: str) -> str:
+    """Ответ целиком в одной ограде ``` — её содержимое, если исходник сам не начинается оградой: модели
+    иногда заворачивают перевод в код, хотя код им не давали."""
+    m = _FENCE.fullmatch(answer)
+    if m is None or "```" in m.group(1) or source.lstrip().startswith("```"):
+        return answer
+    return m.group(1)
+
+
+def language_code(content, langs) -> "str | None":
+    """Код языка в ответе: ответ — только код, иначе последнее двухбуквенное слово из langs («It is English
+    (en)» — en, а не it)."""
+    content = content.strip().lower()
+    m = re.fullmatch(r"\W*([a-z]{2})\W*", content)
+    if m is not None and m.group(1) in langs:
+        return m.group(1)
+    codes = [w for w in re.findall(r"\b[a-z]{2}\b", content) if w in langs]
+    return codes[-1] if codes else None
+
+
+def estimate_tokens(messages, ratio):
+    chars, pics, _ = message_size(messages)
+    return math.ceil(chars / ratio) + 1000 * pics
+
+
+def history_end(messages: list[dict]) -> int:
+    """Индекс запроса пользователя, который должен остаться целиком."""
+    return next((i for i in range(len(messages) - 1, -1, -1) if messages[i]["role"] == "user"), 0)
+
+
+def summary_plan(turns, limit, rate, layout, seed, budget):
+    reserve, tokens, note, ending, rounds, min_rate = budget
+
+    def batch_size(ratio):
+        return int((limit - reserve - tokens - math.ceil(note / ratio)) * ratio) - ending
+
+    transcript = summary_transcript(turns)
+    batch = batch_size(rate)
+    plain, part, count = layout
+    framing = len("Summary so far:\n\n\nTranscript:\n") + ending
+    if plain is not None and len(transcript) <= batch and len(transcript) + seed + framing <= plain:
+        return transcript, batch
+    head = max(seed, int(tokens * rate)) + framing
+    if plain is not None and batch + head > plain:
+        capacity = max(plain, part * count if part is not None else (batch + head if count else 0))
+        batch = min(batch_size(min(rate, min_rate)), capacity - head)
+    return (transcript, batch) if batch > 0 and len(transcript) <= batch * rounds else None
+
+
+NUMBER = re.compile(r"[+-]?(?:[0-9]{1,24}(?:\.[0-9]{1,12})?|\.[0-9]{1,12})")
+
+
+def subtotals(reader, header, column, groups, where, subtract):
+    sums, count = {}, 0
+    with localcontext() as ctx:
+        ctx.prec = 48  # 24 integer + 12 fractional digits and at most MAX_CHARS input rows.
+        for line in reader:
+            if not line:
+                continue
+            if len(line) != len(header):
+                raise ValueError("В исходной таблице строка другой ширины.")
+            row = dict(zip(header, line))
+            added = all(row[k] == v for k, v in where.items())
+            deducted = subtract is not None and all(row[k] == v for k, v in subtract.items())
+            if added and deducted:
+                raise ValueError("Проверьте имена столбцов, группы и условия отбора.")
+            if not added and not deducted:
+                continue
+            value = row[column].strip()
+            if not NUMBER.fullmatch(value):
+                raise ValueError("В выбранном столбце есть значение, которое нельзя точно сложить.")
+            key = tuple(row[k] for k in groups)
+            amount = Decimal(value)
+            sums[key] = sums.get(key, 0) + (-amount if deducted else amount)
+            count += 1
+            if len(sums) > 100:
+                raise ValueError("Уточните фильтр: получилось больше 100 групп.")
+        items = [{"key": key, "sum": format(v, "f")} for key, v in sums.items()]
+        return count, items, format(sum(sums.values(), Decimal(0)), "f")
+
+
+def audit_rows(rows, updates, key, column, group, where):
+    columns = list(rows[0])
+    by_key, changes, duplicates, unknown = {}, [], set(), []
+    for row in rows:
+        if set(row) != set(columns) or not row[key]:
+            raise ValueError
+        if row[key] in by_key:
+            duplicates.add(row[key])
+        by_key[row[key]] = row
+    seen = set()
+    for patch in updates:
+        if not patch.get(key) or not set(patch).issubset(columns):
+            raise ValueError
+        ident = patch[key]
+        if ident in seen:
+            duplicates.add(ident)
+        seen.add(ident)
+        if ident not in by_key:
+            unknown.append(ident)
+        elif ident not in duplicates:
+            original = by_key[ident]
+            changes.append({"id": ident, "before": original, "after": original | patch})
+            by_key[ident] = original | patch
+    result = {"changes": changes, "duplicates": sorted(duplicates), "unmatched": unknown}
+    if duplicates or unknown:
+        return result
+
+    def totals(items):
+        data = [[row[k] for k in columns] for row in items]
+        count, values, total = subtotals(data, columns, column, [group], where, None)
+        return {"groups": {g["key"][0]: g["sum"] for g in values}, "total": total,
+                "matched_rows": count, "total_rows": len(items)}
+
+    def selected(items):
+        return {row[key] for row in items if all(row[k] == v for k, v in where.items())}
+
+    before, after = selected(rows), selected(by_key.values())
+    result.update(before=totals(rows), after=totals(by_key.values()),
+                  selection={"added": sorted(after - before), "removed": sorted(before - after)})
+    return result
+
+
+def column_stats(values, number):
+    nonempty = [s for s in values if s is not None and str(s).strip()]
+    result = {"missing": len(values) - len(nonempty), "type": "text"}
+    if nonempty:
+        numeric = [number(s) for s in nonempty]
+        if None not in numeric:
+            result.update(type="number", min=str(min(numeric)), max=str(max(numeric)),
+                          mean=str(sum(numeric) / len(numeric)), median=str(median(numeric)), sum=str(sum(numeric)))
+        elif all(table_day(s) for s in nonempty):
+            result["type"] = "date"
+    return result
+
+
+def aggregate(values, operation, number):
+    if operation == "count":
+        return len(values)
+    nums = [number(value) for value in values if value is not None and str(value).strip()]
+    if None in nums:
+        raise ValueError("в выбранном столбце есть нечисловое значение")
+    if operation == "sum":
+        return sum(nums)
+    if not nums:
+        return None
+    return {"mean": lambda ns: sum(ns) / len(ns), "median": median, "min": min, "max": max}[operation](nums)
+
+
+def report_groups(rows, by, measures, agg, number):
+    skipped, examples, result = 0, [], []
+    for key, part in groups(rows, by):
+        totals = []
+        for i in measures:
+            values = []
+            for r in part:
+                value = rows[r][i]
+                if agg != "count" and value is not None and str(value).strip() and number(value) is None:
+                    skipped += 1
+                    if len(examples) < 5:
+                        examples.append(str(value)[:80])
+                else:
+                    values.append(value)
+            totals.append(aggregate(values, agg, number))
+        result.append([*key, *(totals or [len(part)])])
+    return result, skipped, examples
+
+
+def sheet_page(selected, indices, page, bounds, col):
+    result = {}
+    marks = {"+", "1", "✓", "✔", "да", "yes", "x", "х", "true"}
+
+    def checks(values):
+        return sum(s.strip().casefold() in marks for s in values[bounds[0]:bounds[1]])
+
+    if col is not None:
+        totals = {}
+        for pos in indices:
+            i, cells = selected[pos]
+            count = checks(cells)
+            if count:
+                name = (cells[col].strip() if col < len(cells) else "") or "—"
+                info = totals.setdefault(name, {"checks": 0, "rows": []})
+                info["checks"] += count
+                info["rows"].append(i)
+        result["assignees"] = totals
+    rows = []
+    start = (page - 1) * 50
+    for pos in indices[start:start + 50]:
+        i, values = selected[pos]
+        item = {"number": i, "cells": values}
+        if bounds:
+            item["checks"] = checks(values)
+        rows.append(item)
+    return dict(result, rows=rows, total=len(indices))
+
+
+#: версии, замороженные браузерами в User-Agent: любой Mac — «Mac OS X 10_15_7» (Firefox — 10.15), iOS и iPadOS 26
+#: и новее — «OS 18_6». Число ничего не говорит — показывается только имя ОС.
+FROZEN = {"macOS": {"10.15", "10.15.7"}, "iOS": {"18.6"}, "iPadOS": {"18.6"}}
+
+
+def _ua_version(value: str) -> str:
+    return re.sub(r"(?:\.0)+$", "", value.replace("_", "."))
+
+
+def _os(name: str, match) -> str:
+    version = _ua_version(match[1])[:32] if match else ""
+    return f"{name} {version}" if version and version not in FROZEN.get(name, ()) else name
+
+
+def session_device(user_agent: str | None) -> tuple[str | None, str | None, str | None]:
+    """Браузер, ОС, доступная модель. Неизвестное — None, исходная строка не возвращается."""
+    ua = (user_agent or "")[:2048]
+    browser = os = model = None
+    # Производные Chromium и iOS-браузеры — раньше Chrome/Safari, чьи токены тоже есть в их UA.
+    for name, pattern in (
+        ("Edge", r"(?:Edg|EdgA|EdgiOS)/([\d.]+)"),
+        ("Opera", r"(?:OPR|OPiOS)/([\d.]+)"),
+        ("Яндекс Браузер", r"YaBrowser/([\d.]+)"),
+        ("Samsung Internet", r"SamsungBrowser/([\d.]+)"),
+        ("Firefox", r"(?:Firefox|FxiOS)/([\d.]+)"),
+        ("Chrome", r"(?:Chrome|CriOS)/([\d.]+)"),
+        ("Safari", r"Version/([\d.]+).*Safari/"),
+    ):
+        match = re.search(pattern, ua)
+        if match:
+            browser = f"{name} {_ua_version(match[1])[:32]}"
+            break
+    if "iPhone" in ua or "iPad" in ua or "iPod" in ua or ("Macintosh" in ua and "Mobile/" in ua):
+        model = "iPad" if "iPad" in ua or "Macintosh" in ua else "iPod" if "iPod" in ua else "iPhone"
+        match = re.search(r"(?:CPU(?: iPhone)? OS|iPhone OS) ([\d_]+)", ua)
+        os = _os("iPadOS" if model == "iPad" else "iOS", match)
+    elif "Android" in ua:
+        match = re.search(r"Android[ /]([\d.]+)", ua)
+        # Chromium с сокращённым UA сообщает фиксированные Android 10 и модель K.
+        reduced = bool(re.search(r"Android 10; K\)", ua))
+        os = "Android" + (f" {_ua_version(match[1])[:32]}" if match and not reduced else "")
+        match = re.search(r"Android[^;)]*;([^)]*)\)", ua)
+        if match:
+            parts = [p.strip().split(" Build/", 1)[0] for p in match[1].split(";")]
+            parts = [p for p in parts if p and p not in {"K", "wv", "U", "Mobile"}
+                     and not re.fullmatch(r"[a-z]{2}(?:[-_][A-Z]{2})?", p)]
+            if parts:
+                model = "".join(c for c in parts[-1] if c.isprintable())[:100] or None
+    elif "Windows" in ua:
+        match = re.search(r"Windows NT ([\d.]+)", ua)
+        version = {"10.0": "10/11", "6.3": "8.1", "6.2": "8", "6.1": "7"}.get(match[1]) if match else None
+        os = "Windows" + (f" {version}" if version else "")
+    elif "CrOS" in ua:
+        os = "ChromeOS"
+    elif "Macintosh" in ua or "Mac OS X" in ua:
+        match = re.search(r"Mac OS X ([\d_]+)", ua)
+        os = _os("macOS", match)
+    elif "Linux" in ua:
+        os = "Linux"
+    return browser, os, model
+
+
+_TAG = re.compile(r"<[/!?a-zA-Z][^>\n]{0,2000}>")
+_MARKDOWN_IMAGE = re.compile(r"!\[[^\]\n]{0,500}\]\([^\)\n]{0,2000}\)")
+_OCR_FENCE = re.compile(r"(`{3,}|~{3,})[ \t]*(markdown|md|json)?", re.I)
+_OCR_HEADING = re.compile(r"\A(?:#{1,6}[ \t]+|\*\*|<h[1-6]>)?"
+                      r"([А-ЯЁ]{4,}(?:(?:[ \t]+|[ \t]*\n[ \t]*)[А-ЯЁ]{4,}){3})(?!\w)")
+
+
+def unwrap_ocr(text: str, layout: bool) -> str:
+    """Снять обёртку с ответов вида ```markdown …```, сохраняя внутреннюю разметку."""
+    text = text.strip()
+    opening, _, tail = text.partition("\n")
+    wrapped = _OCR_FENCE.fullmatch(opening.rstrip())
+    if wrapped and (layout or (wrapped[2] or "").lower() in ("markdown", "md")):
+        body, _, closing = tail.rpartition("\n")
+        if closing.strip() == wrapped[1]:
+            return body.strip()
+    return text
+
+
+def visible_chars(markdown: str) -> int:
+    text = html.unescape(_TAG.sub(" ", _MARKDOWN_IMAGE.sub(" ", markdown)))
+    return alnum_count(text)
+
+
+def extends_ocr(original: str, candidate: str) -> bool:
+    """Дополнительный результат сохраняет все исходные строки дословно и в том же порядке."""
+    count = visible_chars(original)
+    if visible_chars(candidate) < count + max(20, count // 4):
+        return False
+    return preserves_lines(original, candidate)
+
+
+def ocr_heading(text):
+    if match := _OCR_HEADING.match(text):
+        return match.start(1), match[1]
+
+
+def repair_heading(text, start, crop):
+    crop = re.sub(r"^#{1,6}[ \t]+", "", crop[:8000], flags=re.M)
+    corrected = correct_heading(start[1], crop)
+    return text if corrected is None else text[:start[0]] + corrected + text[start[0]+len(start[1]):]
+
+
+def ocr_warning(text):
+    return bool(garbled_chars(text) or (not _TAG.search(text) and suspect_words(text)))
+
+
+def reconcile_ocr(pages, targets):
+    plain = {n: text for n, text in pages.items() if not _TAG.search(text)}
+    return reconcile(plain, list(set(targets) & plain.keys())) if len(plain) >= 3 else {}
+
+
+PEOPLE = re.compile(r"(?i)(?:участники|присутствовали|ответственн\w*|исполнител\w*|сотрудник\w*|attendees|participants)\s*[:=]\s*([^\n\t]+)")
+OBJECTS = re.compile(r"(?i)(?:объект\w*|проект\w*|площадк\w*|project|location)\s*[:=]\s*([^\n\t]+)")
+
+
+def record_fields(text):
+    return PEOPLE.findall(text), OBJECTS.findall(text)
+
+
+def record_context(nearby, term):
+    context = "\n".join(s[:500] for s in nearby)
+    people = [person.strip() for group in PEOPLE.findall(context) for person in re.split("[,;]", group)
+              if person.strip() and term not in person.casefold()]
+    return {"text": context, "people": list(dict.fromkeys(people)),
+           "objects": OBJECTS.findall(context), "meetings": [s[:300] for s in nearby if MEETING.search(s)]}
+
+
+def namesakes(text, term):
+    pattern = re.compile(r"(?i)\b" + re.escape(term) + r"(?:а|у|ым|ом|е|ой|ых|ыми)?\b"
+                         r"(?:[ \t]+[а-яa-z]\.(?:[ \t]*[а-яa-z]\.)?)?")
+    return sorted({m[0].strip() for m in pattern.finditer(text) if "." in m[0]})[:20]
+
+
+def mask_columns(text):
+    secrets = []
+
+    def store(value):
+        secrets.append(value)
+        return f"⟦•••• {len(secrets)}⟧"
+
+    columns = {}
+    lines = []
+    for line in text.splitlines():
+        row = SHEET_ROW.match(line)
+        if row:
+            cells = row[3].split("\t")
+            sheet = row[1]
+            for i, cell in enumerate(cells):
+                if cell.strip().casefold() in {"пароль", "password"}:
+                    columns.setdefault(sheet, set()).add(i)
+                elif cell and i in columns.get(sheet, ()):
+                    cells[i] = store(cell)
+            line = f"{sheet} [{row[2]}] " + "\t".join(cells)
+        lines.append(line)
+    text = "\n".join(lines)
+    return text, secrets

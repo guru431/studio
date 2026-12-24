@@ -389,6 +389,8 @@ def test_server_rust_core_is_built_before_switch_and_python_reference_stays_loca
     ignored = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
     assert {"app/studio_native/reference.py", "app/studio_native/_core.*", "app/studio_native/target"} <= set(ignored)
     assert "app/studio_native/reference.py export-ignore" in (ROOT / ".gitattributes").read_text(encoding="utf-8")
+    assert "app/studio_native/reference_*.py" in ignored
+    assert "app/studio_native/reference_*.py export-ignore" in (ROOT / ".gitattributes").read_text(encoding="utf-8")
 
 
 def test_help_guide_ships_with_the_app():

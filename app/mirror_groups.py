@@ -21,6 +21,7 @@ from cryptography.fernet import InvalidToken
 
 import security
 import state
+from studio_native import core
 
 log = logging.getLogger("studio")
 EXCLUDE_MAX = 64
@@ -221,16 +222,9 @@ def _kept(cid) -> dict[str, list]:
     return (_state(row[0]) or {}) if row is not None else {}
 
 
-def _add(kept, path, entry):
-    if entry[0] != "skip":
-        versions = [item for item in kept.get(path, ()) if item != list(entry)]
-        kept[path] = [*versions, list(entry)][-HELD_MAX:]
-
-
 def _absorb(kept, blob):
     """Записи состояния стороны пары (блоб) — в накопленное `kept`."""
-    for path, entry in (_state(blob) or {}).items():
-        _add(kept, path, entry)
+    core.merge_versions(kept, _state(blob) or {}, False, HELD_MAX)
 
 
 def _store(cid, kept):
@@ -250,14 +244,7 @@ def held_blobs(x: int) -> list[bytes | None]:
 
 def held_from(blobs: list[bytes | None]) -> dict[str, set[tuple]]:
     """Разбор `held_blobs` (без базы — можно вне цикла событий)."""
-    result = {}
-    for path, versions in (_state(blobs[0]) or {}).items():
-        result.setdefault(path, set()).update(tuple(entry) for entry in versions)
-    for blob in blobs[1:]:
-        for path, entry in (_state(blob) or {}).items():
-            if entry[0] != "skip":
-                result.setdefault(path, set()).add(tuple(entry))
-    return result
+    return core.held_versions(_state(blobs[0]) or {}, (_state(blob) or {} for blob in blobs[1:]))
 
 
 def held(x: int) -> dict[str, set[tuple]]:
@@ -294,11 +281,7 @@ def snapshot(x: int, y: int) -> tuple:
 
 
 def _grown(blob, previous, current):
-    kept = _state(blob) or {}
-    _absorb(kept, previous)
-    for path, entry in current.items():
-        _add(kept, path, entry)
-    kept = {path: versions for path, versions in kept.items() if path in current}
+    kept = core.grown_versions(_state(blob) or {}, _state(previous) or {}, current, HELD_MAX)
     return _seal(kept) if kept else None
 
 
@@ -349,9 +332,7 @@ def _merge_copies(keep, drop):
         merge(keep["grp"], drop["grp"])
     k, d = keep["id"], drop["id"]
     kept = _kept(k)
-    for path, versions in _kept(d).items():
-        for entry in versions:
-            _add(kept, path, entry)
+    core.merge_versions(kept, _kept(d), True, HELD_MAX)
 
     def remember(cid, blob):
         theirs = _kept(cid)

@@ -33,7 +33,6 @@ import math
 import unicodedata
 import uuid
 from dataclasses import dataclass
-from html import escape
 from typing import Any
 from urllib.parse import unquote
 
@@ -610,8 +609,7 @@ def chunk(uid: int, chat_id: str, doc_id: str, n: int) -> "dict | None":
 
 def render(hits: list[Hit]) -> str:
     """Найденное для модели: кусок — `<excerpt source n>`."""
-    return "".join(f'<excerpt source="{escape(h.doc_name, quote=True)}" n="{h.n}">\n{h.text}\n</excerpt>\n'
-                   for h in hits)
+    return core.knowledge_text([(h.doc_name, h.n, h.text) for h in hits], False)
 
 
 def block(hits: list[Hit]) -> str:
@@ -621,7 +619,7 @@ def block(hits: list[Hit]) -> str:
 
 def excerpts(hits: list[Hit]) -> str:
     """Выдержки большого вложения (по номеру куска) вместо всего текста."""
-    return "\n\n".join(f"[кусок {h.n}]\n{h.text}" for h in sorted(hits, key=lambda h: h.n))
+    return core.knowledge_text([(h.doc_name, h.n, h.text) for h in hits], True)
 
 
 def _head(doc_id: str, name: str, k: int) -> list[Hit]:

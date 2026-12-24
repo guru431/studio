@@ -10,53 +10,24 @@ from lxml import etree
 
 import documents
 import office_tools
+from studio_native import core
 
-STAMP = r"(?:\d{1,3}:)?\d\d:\d\d[.,]\d{3}"
-CUE = re.compile(rf"({STAMP})\s+-->\s+({STAMP})(.*)")
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
 
 def millis(value):
-    h, m, s, ms = ([0] + list(map(int, re.split("[:,.]", value))))[-4:]
-    return ((h * 60 + m) * 60 + s) * 1000 + ms
-
-
-def stamp(ms):
-    return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"
+    return core.millis(value)
 
 
 def cues(text, *, vtt=False):
-    last = None
-    for block in re.split(r"\n\n+" if vtt else r"\n[ \t]*\n", text.replace("\r", "").strip()):
-        lines = block.splitlines()
-        for i, line in enumerate(lines[:2]):
-            match = CUE.fullmatch(line.strip())
-            if not match:
-                continue
-            start, end, extra = match.groups()
-            body = "\n".join(lines[i+1:]).strip()
-            if vtt:
-                # The leading space-only line belongs to the cue. Rolling captions repeat the previous line.
-                visible = []
-                for part in body.splitlines():
-                    words = " ".join(html.unescape(re.sub(r"<[^>]*>", "", part)).split())
-                    if words and words != last:
-                        visible.append(words)
-                        last = words
-                if not visible:
-                    break
-                body = "\n".join(visible)
-            if millis(start) >= millis(end) or not body:
-                raise documents.DocumentError("проверьте время и текст субтитров")
-            yield start, end, "" if vtt else extra, body
-            break
-        else:
-            if not vtt:
-                raise documents.DocumentError("ожидаются субтитры SRT")
+    try:
+        yield from core.subtitle_cues(text, vtt, html.unescape)
+    except ValueError as exc:
+        raise documents.DocumentError(str(exc)) from None
 
 
 def srt(items):
-    return "\n".join(f"{i}\n{stamp(a)} --> {stamp(b)}\n{body}\n" for i, (a, b, body) in enumerate(items, 1))
+    return core.render_srt(list(items))
 
 
 def from_vtt(text):
@@ -67,52 +38,17 @@ def from_vtt(text):
 
 
 def readability(text):
-    counts = dict(cues=0, fast=0, wide=0, lines=0, overlap=0, short=0, long=0)
-    end = 0
-    for start, stop, _, body in cues(text):
-        a, b = millis(start), millis(stop)
-        clean = re.sub("<[^>]+>", "", body)
-        rows = clean.splitlines()
-        counts["cues"] += 1
-        counts["fast"] += len(clean)*1000 > (b-a)*17
-        counts["wide"] += any(len(r) > 42 for r in rows)
-        counts["lines"] += len(rows) > 2
-        counts["overlap"] += a < end
-        counts["short"] += b-a < 800
-        counts["long"] += b-a > 6000
-        end = max(end, b)
-    return counts
+    try:
+        return core.readability(text, html.unescape)
+    except ValueError as exc:
+        raise documents.DocumentError(str(exc)) from None
 
 
 def subtitles(text, width=42, *, vtt=False, reflow=False):
-    items = []
-    width = max(20, min(42 if reflow else 80, width))
-    for start, end, _, body in cues(text, vtt=vtt):
-        a, b = millis(start), millis(end)
-        words = " ".join(body.split())
-        if reflow and items:
-            left, right, prev = items[-1]
-            joint = prev + " " + words
-            if (0 <= a-right <= 300 and b-left <= 6000 and (right-left < 1000 or b-a < 1000)
-                    and len(textwrap.wrap(joint, width)) <= 2):
-                items[-1] = left, b, joint
-                continue
-        items.append((a, b, words))
-    out = []
-    for a, b, words in items:
-        lines = []
-        for phrase in (re.split(r"(?<=[.!?…])\s+", words) if reflow else [words]):
-            lines.extend(textwrap.wrap(phrase, width))
-        n = (len(lines) + 1) // 2
-        if b-a < n or len(out)+n > 50000:
-            raise documents.DocumentError("проверьте длину и число реплик")
-        for i in range(n):
-            part = "\n".join(lines[i*2:i*2+2])
-            t1, t2 = a + (b-a)*i//n, a + (b-a)*(i+1)//n
-            out.append((t1, min(t1+6000, t2) if reflow else t2, part))
-    if not out:
-        raise documents.DocumentError("нет реплик")
-    return srt(out)
+    try:
+        return core.reflow_subtitles(text, width, vtt, reflow, html.unescape, textwrap.wrap)
+    except ValueError as exc:
+        raise documents.DocumentError(str(exc)) from None
 
 
 def replace(nodes, start, end, value):

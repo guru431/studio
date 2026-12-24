@@ -3,7 +3,7 @@ import csv
 import difflib
 from email import policy
 from email.parser import BytesParser
-from io import BytesIO, StringIO
+from io import BytesIO
 import posixpath
 import re
 import tarfile
@@ -14,6 +14,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 from defusedxml.ElementTree import fromstring
 
 import documents
+from studio_native import core
 
 MAX_FILES = 500
 MAX_CELLS = 250_000
@@ -213,29 +214,10 @@ def spreadsheet(rows, *, chart=False, first_value=2, title="", settings=None):
 
 
 def text_rows(text, delimiter=""):
-    def parse(char):
-        return [r for r in csv.reader(StringIO(text), delimiter=char, strict=True) if r]
-
-    choices = ("\t", ";", "|", ",")
-    if delimiter in choices:
-        rows = parse(delimiter)
-    else:
-        matches = []
-        for char in choices:
-            try:
-                trial = parse(char)
-            except csv.Error:
-                continue
-            if trial and len(trial[0]) > 1 and all(len(r) == len(trial[0]) for r in trial):
-                matches.append(char)
-        if len(matches) > 1:
-            raise documents.DocumentError("укажите разделитель столбцов")
-        if not matches and any(char in text for char in choices):
-            raise documents.DocumentError("проверьте разделитель и число столбцов в каждой строке")
-        rows = parse(matches[0] if matches else "\t")
-    if not rows or any(len(r) != len(rows[0]) for r in rows):
-        raise documents.DocumentError("проверьте число столбцов в каждой строке")
-    return rows
+    try:
+        return core.text_rows(text, delimiter if isinstance(delimiter, str) else "", csv.field_size_limit())
+    except ValueError as exc:
+        raise documents.DocumentError(str(exc)) from None
 
 
 def slides(text, heading="", images=()):

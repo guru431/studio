@@ -11,7 +11,7 @@ from test_ui_browser import (
     made_history_then_no_connection, make_images, ocr_reply, open_new_chat, photo_screen,
     photo_translated, problems, put_audio, put_files, pytest, pytestmark, re, ready_clips, recognized,
     scan_file, search_ready, seed_list, set_value, settled, signin, spotted, text_of, time, transcribed,
-    translating, translator, viewer_details, wav_of,
+    translating, translator, viewer_details, wait_for, wav_of,
 )
 
 
@@ -945,7 +945,8 @@ def test_chat_scan_on_a_direct_connection_waits_in_the_page(browser, live):
 
 
 def test_direct_chat_scan_deadline_keeps_the_draft(browser, live):
-    live.add_user("scandeadline")
+    import ocr
+    uid = live.add_user("scandeadline")
     live.gw.ocr_hold = True
     deadline = """(() => {
       const timeout = AbortSignal.timeout;
@@ -966,6 +967,9 @@ def test_direct_chat_scan_deadline_keeps_the_draft(browser, live):
                              " document.querySelectorAll('#composer .att-chip').length]")])
     finally:
         live.gw.ocr_hold = False
+        # Истечение срока в браузере не отменяет OCR. Обе страницы должны получить
+        # свои ответы до того, как следующий тест задаст ошибку в общем шлюзе.
+        wait_for(lambda: uid not in ocr.RUNNERS)
     assert not r.get("failed"), r
     assert r["values"]["kept"] == ["О чём документ?", 1]
     assert len(live.cloud.chat_requests) == sent

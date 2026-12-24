@@ -18,6 +18,7 @@ import speeches
 import translate
 import translate_text
 import voices
+from studio_native import core
 
 MAX_CUES = 80
 MAX_SECONDS = 600
@@ -51,15 +52,10 @@ def connection(job, kind):
 
 
 def timed_cues(segments, duration):
-    cues = []
-    for row in segments:
-        start, end = max(0, round(row["start"]*1000)), min(round(duration*1000), round(row["end"]*1000))
-        text = " ".join(row["text"].split()).replace("-->", "→")
-        if end > start and text:
-            cues.append((start, end, text))
-    if not cues or len(cues) > MAX_CUES or any(len(text) > 1000 for _, _, text in cues):
+    cues = core.dub_cues(segments, duration, MAX_CUES)
+    if not cues:
         raise audio.AudioError("Разделите запись на фрагменты до 80 реплик")
-    return sorted(cues)
+    return cues
 
 
 async def _when_available(job, section, run):
@@ -167,7 +163,6 @@ async def chunks(path):
 
 
 def audible(wav, seconds):
-    from array import array
     import wave
 
     with wave.open(str(wav), "rb") as stream:
@@ -178,9 +173,8 @@ def audible(wav, seconds):
             return False
         blocks = voiced = 0
         while raw := stream.readframes(rate//4):
-            samples = array("h", raw)
             blocks += 1
-            if max(map(abs, samples[::16]), default=0) > 450:
+            if core.voiced_pcm(raw):
                 voiced += 1
         return blocks > 0 and voiced >= blocks*0.1
 
