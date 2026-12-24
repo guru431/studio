@@ -62,8 +62,6 @@ YTDLP_CACHE = Path(tempfile.gettempdir()) / "studio-yt-dlp"     # кэш deno и
 SUBS_MAX = 120_000           # знаков субтитров: 1,5 ч — ~94 тыс., ~30 тыс. токенов из 131 072 контекста
 PARAGRAPH_SEC = 30           # абзац с отметкой времени — не чаще раза в 30 с ролика
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
-_ID = re.compile(r"[A-Za-z0-9_-]{11}")
-_PATH_ID = re.compile(r"/(?:shorts|live|embed)/([A-Za-z0-9_-]{11})/?")
 _YT_CLOSED = ("Private video", "Sign in", "unavailable", "has been removed")
 
 
@@ -253,17 +251,7 @@ def youtube_id(url: str) -> "str | None":
         return None
     if parts.scheme.lower() not in ("http", "https"):
         return None
-    host = parts.hostname or ""                  # hostname — уже в нижнем регистре
-    if host == "youtu.be":
-        m = re.fullmatch(r"/([A-Za-z0-9_-]{11})/?", parts.path)
-    elif host in YOUTUBE_HOSTS:
-        if parts.path.rstrip("/") == "/watch":
-            v = (parse_qs(parts.query).get("v") or [""])[0]
-            return v if _ID.fullmatch(v) else None
-        m = _PATH_ID.fullmatch(parts.path)
-    else:
-        return None
-    return m.group(1) if m else None
+    return core.youtube_path(parts.hostname or "", parts.path, parts.query, YOUTUBE_HOSTS)
 
 
 def pick_track(info: dict, requested="") -> "tuple[str, bool] | None":

@@ -5,9 +5,9 @@ from defusedxml.ElementTree import fromstring
 
 import documents
 import office_tools as office
+from studio_native import core
 
 W = documents.W
-TERMS = re.compile(r"(?i)\b(?:форм[а-я]*\s+передач[а-я]*|калибр[а-я]*)\b")
 
 
 def word(data, detailed):
@@ -21,44 +21,7 @@ def word(data, detailed):
                     for part in fromstring(archive.read(path)):
                         annotations[tag, part.get(W+"id")] = " ".join(
                             n.text or "" for n in part.iter(W+"t"))
-    result, terms, targets = [], [], {}
-    section = ""
-    for p in root.iter(W+"p"):
-        pieces = []
-        for node in p.iter():
-            tag = node.tag.removeprefix(W)
-            if tag == "t":
-                pieces.append(node.text or "")
-            elif detailed:
-                if tag == "delText":
-                    pieces.append("[-" + (node.text or "") + "-]")
-                elif tag == "ins":
-                    pieces.append("[+]")
-                elif tag in ("footnoteReference", "endnoteReference", "commentReference"):
-                    key = tag.removesuffix("Reference")
-                    ident = node.get(W+"id")
-                    pieces.append(f" [{key} {ident} · {annotations.get((key, ident), '')}]")
-                elif tag == "commentRangeStart":
-                    pieces.append(f"[comment {node.get(W+'id')}]")
-                elif tag == "instrText":
-                    ref = re.search(r"\b(?:PAGE)?REF\s+([^\s\\]+)", node.text or "", re.I)
-                    if ref:
-                        pieces.append(f"[REF {ref[1]}]")
-        text = "".join(pieces)
-        style = p.find(f"{W}pPr/{W}pStyle")
-        if style is not None and re.search(r"heading|заголовок", style.get(W+"val", ""), re.I):
-            section = text[:120]
-        if detailed:
-            for mark in p.iter(W+"bookmarkStart"):
-                targets[mark.get(W+"name")] = text[:200]
-            if TERMS.search(text) and len(terms) < 100:
-                terms.append(f"{section} · {text[:500]}")
-        result.append(text)
-    if detailed:
-        result.extend(f"REF {key} → {text}" for key, text in targets.items() if key)
-        if terms:
-            result.extend(["\nТермины", *terms])
-    return "\n".join(result)
+    return core.word_content(root, annotations, detailed, W)
 
 
 def slides(data):

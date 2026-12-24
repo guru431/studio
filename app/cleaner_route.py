@@ -39,6 +39,7 @@ import clock
 import model_options
 import security
 import state
+from studio_native import core
 import upstream
 
 if TYPE_CHECKING:
@@ -650,10 +651,6 @@ SENT_PATH = AGENT_PATH + "/cleaner/chats/{chat}/requests/{request}"
 _ID = re.compile(r"[0-9A-Za-z]{1,128}")
 
 
-def _text_of(value) -> str:
-    return value if isinstance(value, str) else ""
-
-
 #: пометка `messages.cleaner_request` ответа общего подключения: его системная часть (профиль администратора) учётке
 #: не показывается — «текст и параметры профиля видит только администратор»
 SHARED_MARK = "shared"
@@ -664,31 +661,10 @@ def request_value(remote: str, rid: str, conn: "connections.Connection") -> str:
     return f"{remote}/{rid}" + (f"/{SHARED_MARK}" if conn.shared else "")
 
 
-def _hide_system(items: list[dict]) -> list[dict]:
-    """Системная часть общего подключения — одной пометкой `hidden` (страница пишет её словами), остальное — как есть."""
-    out: list[dict] = []
-    for item in items:
-        if item["role"] != "system":
-            out.append(item)
-        elif not (out and out[-1].get("hidden")):
-            out.append({"role": "system", "content": "", "hidden": True})
-    return out
-
-
-def _sent_message(message: dict) -> dict:
-    role = _text_of(message.get("role"))
-    shown: dict[str, object] = {"role": role, "content": _text_of(message.get("content"))}
-    if role == "assistant" and isinstance(message.get("tool_calls"), list):
-        shown["tool_calls"] = message["tool_calls"]
-    if role == "tool":
-        shown.update({key: message[key] for key in ("tool_call_id", "name") if isinstance(message.get(key), str)})
-    return shown
-
-
 async def sent(value: str, *, admin: bool = False) -> dict:
     """«Что получила модель» по id запроса Cleaner ответа (`messages.cleaner_request`, «<чат>/<запрос>[/shared]»):
     сообщения со стороны провайдера — с заменами, число инструментов, замены по типам. Только служебным ключом, без
-    ключа и адреса провайдера. Ответ общего подключения не администратору — без системной части (`_hide_system`).
+    ключа и адреса провайдера. Ответ общего подключения не администратору — без системной части.
     Cleaner запроса не знает (404: журнал или контекст удалён) — 410 `journal_gone`."""
     remote, rid, *mark = value.split("/") + [""]
     if not (_ID.fullmatch(remote) and _ID.fullmatch(rid)) or mark not in ([""], [SHARED_MARK, ""]):
@@ -711,16 +687,7 @@ async def sent(value: str, *, admin: bool = False) -> dict:
         log.info("cleaner sent: code %d", response.status_code)
         raise HTTPException(502, {"code": "cleaner", "message": words(response)})
     body = upstream.json_body(response)
-    items = body.get("messages") if isinstance(body.get("messages"), list) else []
-    counts = body.get("counts") if isinstance(body.get("counts"), dict) else {}
-    tools = body.get("tools")
-    shown = [_sent_message(m) for m in items if isinstance(m, dict)]
-    if mark[0] == SHARED_MARK and not admin:
-        shown = _hide_system(shown)
-    return {"messages": shown,
-            "tools": tools if isinstance(tools, int) and not isinstance(tools, bool) else 0,
-            "counts": {k: v for k, v in counts.items()
-                       if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool)}}
+    return core.cleaner_view(body, mark[0] == SHARED_MARK and not admin)
 
 
 def forget(conn: "connections.Connection", resource: str, item_id: str) -> None:

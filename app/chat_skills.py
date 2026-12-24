@@ -11,6 +11,7 @@ import json
 from fastapi import HTTPException
 
 import skills
+from studio_native import core
 
 #: навык только для «Агентов» в ходе «Чата»
 AGENTS_ONLY = {"code": "skill", "message": "этот навык — только для «Агентов»"}
@@ -24,14 +25,7 @@ def _join(head: str, text: str) -> str:
 
 def _mark(raw) -> "dict | None":
     """`messages.skill` строки: {name, chars, parts} или None (нет или испорчен)."""
-    try:
-        mark = json.loads(raw) if raw else None
-    except ValueError:
-        return None
-    if (not isinstance(mark, dict) or not isinstance(mark.get("name"), str)
-            or not isinstance(mark.get("chars"), int) or mark["chars"] < 0):
-        return None
-    return {"name": mark["name"], "chars": mark["chars"], "parts": bool(mark.get("parts"))}
+    return core.skill_mark(raw)
 
 
 def apply(uid: int, body, edit) -> tuple[str, "str | None"]:
@@ -59,11 +53,7 @@ def view(row) -> "dict | None":
 
 def human(row) -> str:
     """То, что дописал человек: текст сообщения без текста навыка (`content[chars:]` без ведущей пустой строки)."""
-    mark = _mark(row["skill"])
-    if mark is None:
-        return row["content"]
-    rest = row["content"][mark["chars"]:]
-    return rest[2:] if rest.startswith("\n\n") else rest
+    return core.human_text(row)
 
 
 def title(mark: "str | None") -> "str | None":

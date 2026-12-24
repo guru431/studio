@@ -115,32 +115,18 @@ def supported(section, tools, *, uid=None, sid=None, item=None):
             continue
         if closed and mcp_sources.effective(tool, rules.get(name))["open_world"]:
             continue
-        properties, required = schema.get("properties", {}), schema.get("required", [])
-        if (not isinstance(properties, dict) or len(properties) > 128
-                or any(not isinstance(value, dict) for value in properties.values()) or not isinstance(required, list)
-                or any(not isinstance(key, str) or key not in properties for key in required)):
+        spec = core.section_spec(schema, FILE_FIELDS.get(section, {}), has_upload, name == "upscale_image",
+                                 section == "photo" and name in PHOTO_EDIT_TOOLS, section == "transcribe")
+        if spec is None:
             continue
-        file_fields = FILE_FIELDS.get(section, {})
-        if section == "photo" and name in PHOTO_EDIT_TOOLS and properties.get("mask_artifact_id", {}).get("type") == "string":
-            file_fields = {**file_fields, "mask_artifact_id": "mask"}
-        if not has_upload and file_fields.keys() & set(required):
-            continue
-        if name == "upscale_image" and (not has_upload or "artifact_id" not in properties):
-            continue
-        try:
-            encoded = json.dumps(schema, ensure_ascii=False, allow_nan=False).encode("utf-8", "replace")
-            schema = json.loads(encoded)
-        except (ValueError, RecursionError):
-            continue
-        if section == "transcribe" and schema.get("properties", {}).get("diarization", {}).get("type") == "boolean":
-            schema["properties"]["diarization"]["default"] = True
+        schema, files = spec
         limits = speech.tool_limits(tool)
         seconds = limits.max_seconds if limits else None
         if section == "transcribe":
             seconds = min(seconds, TRANSCRIBE_PART_MAX) if seconds else TRANSCRIBE_PART_MAX
         yield {"name": name, "title": clean_text(tool.get("title"), 160),
                "description": clean_text(tool.get("description"), 2000),
-               "files": {key: kind for key, kind in file_fields.items() if has_upload and key in properties},
+               "files": files,
                "schema": schema, "jobs": {"job_status", "job_result"} <= by_name.keys(),
                "limits": {"max_seconds": seconds} if seconds else None}
 
@@ -165,34 +151,14 @@ def model_selection(sid, section):
 
 
 def restrict_tools(tools, chosen):
-    if chosen is None:
-        return tools
-    result = []
-    for tool in tools:
-        prop = tool["schema"].get("properties", {}).get("model")
-        known = declared_models(tool)
-        if not known and prop is None:
-            result.append(tool)
-            continue
-        models = [model for model in known if model in chosen]
-        if not models:
-            continue
-        tool["models"] = models
-        if prop is not None:
-            tool["model_filtered"] = True
-            prop["enum"] = models
-            if prop.get("default") not in models:
-                prop["default"] = models[0]
-        result.append(tool)
-    return result
+    return core.restrict_tools(tools, chosen, MODEL_ID_MAX, MODEL_CHOICES_MAX)
 
 
 def selected_model_argument(tool, args):
-    if tool.get("model_filtered"):
-        prop = tool["schema"]["properties"]["model"]
-        args.setdefault("model", prop["default"])
-        if args["model"] not in prop["enum"]:
-            raise mcp.refused("Эта модель MCP недоступна в разделе. Выберите другую модель.", "invalid", 422)
+    try:
+        core.select_model(tool, args)
+    except ValueError as exc:
+        raise mcp.refused(str(exc), "invalid", 422) from None
 
 
 async def service_declarations(session):
@@ -764,34 +730,11 @@ def artifacts(data):
 
 
 def present(session, section, result):
-    data = result.get("structuredContent")
-    files = []
-    for item in blocks(result):
-        mime, encoded = item.get("mimeType"), item.get("data")
-        if (isinstance(mime, str) and mime in INLINE_MIME and isinstance(encoded, str) and encoded.isascii()
-                and item.get("type") in ("image", "audio")):
-            files.append({"mime": mime, "base64": encoded})
-    if not isinstance(data, dict):
-        return {"text": first_text(result), "files": files}
-    metadata = {item.get("id"): item for item in data.get("artifacts", [])[:128]
-                if isinstance(item, dict) and isinstance(item.get("id"), str)} if isinstance(data.get("artifacts"), list) else {}
-    for aid, mime, name in artifacts(data):
-        mime = mime if mime in TICKET_MIME else "application/octet-stream"
-        # имя файла — для скачивания (`.srt`, `.docx`, `.md` под своим именем): только последняя часть пути
-        plain = name.replace("\\", "/").rsplit("/", 1)[-1][:80]
-        files.append({"mime": mime, "name": name,
-                      "url": f"/api/mcp-tools/{section}/files/{ticket(session, section, 'file', aid, mime, plain)}"})
-        item = metadata[aid]
-        if section == "jobs" and "expires_at" in item and isinstance(item.get("path"), str):
-            expires = item["expires_at"]
-            if expires is None or type(expires) in (int, float) and 0 <= expires < 4102444800:
-                files[-1].update(path=item["path"], expires_at=expires, artifact_id=aid)
-    text = result_text(data)
-    if data.get("truncated"):
-        text = "Текст сокращён. Полный текст доступен в файле.\n" + text
-    if not text and not files:
-        text = json.dumps(data, ensure_ascii=False, indent=2)
-    return {"text": clean_text(text), "files": files}
+    text, files, downloads = core.present_files(result, section == "jobs", INLINE_MIME, TICKET_MIME)
+    for aid, mime, plain, info in downloads:
+        token = ticket(session, section, "file", aid, mime, plain)
+        files.append({**info, "url": f"/api/mcp-tools/{section}/files/{token}"})
+    return {"text": text, "files": files}
 
 
 async def _srt_file(session, data) -> str:
@@ -864,35 +807,14 @@ async def media_tool(uid, section, source):
 
 
 def asr_model_options(tool, values):
-    model = tool["schema"].get("properties", {}).get("model", {})
-    options = model.get("x-studio-asr")
-    if not isinstance(options, dict):
-        return {}
-    chosen = values.get("model", model.get("default"))
-    if values.get("engine") == "dictation" or chosen in ("dictation", "gigaam-v3"):
-        chosen = "gigaam"
-    found = options.get(chosen) if isinstance(chosen, str) else None
-    return found if isinstance(found, dict) else {}
+    return core.asr_options(tool, values)
 
 
 def media_arguments(section, tool, values, supplied):
-    properties = tool["schema"].get("properties", {})
-    args = {key: value for key, value in values.items() if key in properties and key not in supplied}
-    selected_model_argument(tool, args)
-    if section == "transcribe" and properties.get("diarization", {}).get("type") == "boolean":
-        options = asr_model_options(tool, args)
-        if options.get("diarization") is False and (args.get("engine") == "dictation" or args.get("model") in ("dictation", "gigaam-v3")):
-            args["model"] = "gigaam"
-        args.setdefault("diarization", options.get("diarization", args.get("engine") != "dictation" or "num_speakers" in args))
-    for key in tool["schema"].get("required", []):
-        if key not in supplied and key not in args:
-            prop = properties[key]
-            if "const" in prop or "default" in prop:
-                args[key] = prop.get("const", prop.get("default"))
-            else:
-                raise mcp.refused(f"Для MCP заполните поле «{clean_text(key, 80)}»", "invalid", 422)
-    check_bounds(tool, args)
-    return args
+    try:
+        return core.media_arguments(section, tool, values, supplied, (LIMIT_MAX, ENUM_MAX, ENUM_TEXT))
+    except ValueError as exc:
+        raise mcp.refused(str(exc), "invalid", 422) from None
 
 
 async def run_media(uid, section, source, session, tool, listed, data, mime, name, values=None):
@@ -1037,13 +959,9 @@ async def upload_artifact(session, data, mime, name=None, *, transfer=None, allo
 
 
 def uploaded_artifact(reply):
-    item = reply.get("structuredContent")
-    aid = item.get("id") if isinstance(item, dict) else None
-    if not isinstance(aid, str) or not ARTIFACT_ID.fullmatch(aid):
-        raise mcp.refused("MCP не вернул идентификатор файла")
-    path = item.get("path")
-    path = path if isinstance(path, str) and len(path) <= 1024 and path.isprintable() else ""
-    return {"id": aid, "path": path}
+    if item := core.uploaded_artifact(reply):
+        return item
+    raise mcp.refused("MCP не вернул идентификатор файла")
 
 
 def accepts_name(tools, tool_name="artifact_upload") -> bool:
@@ -1182,33 +1100,10 @@ def check_bounds(tool: dict, args: dict) -> None:
     page form enforces (`field_limits`); a field with nonsense limits is left to the tool. Also the field types the page
     renders as extra fields (mcp-sections.js `extraFields`): `boolean` — only true/false, `integer` — a whole number,
     `string` with `maxLength` — a string that fits."""
-    properties = tool["schema"].get("properties", {})
-    for key, value in args.items():
-        prop = properties.get(key)
-        kind = prop.get("type") if isinstance(prop, dict) else None
-        number = isinstance(value, (int, float)) and not isinstance(value, bool)
-        name = clean_text(key, 80)
-        if kind == "boolean" and not isinstance(value, bool):
-            raise mcp.refused(f"Значение «{name}» — да или нет", "invalid", 422)
-        if kind == "integer" and isinstance(value, float) and not value.is_integer():
-            raise mcp.refused(f"Значение «{name}» — целое число", "invalid", 422)
-        longest = prop.get("maxLength") if kind == "string" else None
-        if (isinstance(longest, int) and not isinstance(longest, bool) and 0 < longest <= LIMIT_MAX
-                and (not isinstance(value, str) or len(value) > longest)):
-            raise mcp.refused(f"Значение «{name}» — строка до {longest} знаков", "invalid", 422)
-        limits = field_limits(prop)
-        if limits is None:
-            continue
-        low, high = limits["min"], limits["max"]
-        if (low is not None or high is not None) and (
-                not number or (low is not None and value < low) or (high is not None and value > high)):
-            lo, hi = (int(bound) if isinstance(bound, float) and bound.is_integer() else bound for bound in (low, high))
-            words = (f"Значение «{name}» — от {lo} до {hi}" if lo is not None and hi is not None
-                     else f"Значение «{name}» — не меньше {lo}" if hi is None else f"Значение «{name}» — не больше {hi}")
-            raise mcp.refused(words, "invalid", 422)
-        choices = limits["enum"]
-        if choices is not None and (isinstance(value, bool) or value not in choices):
-            raise mcp.refused(f"Значение «{clean_text(key, 80)}» — не из списка инструмента", "invalid", 422)
+    try:
+        core.check_bounds(tool, args, (LIMIT_MAX, ENUM_MAX, ENUM_TEXT))
+    except ValueError as exc:
+        raise mcp.refused(str(exc), "invalid", 422) from None
 
 
 @router.post("/{section}/servers/{sid}/run")
@@ -1396,21 +1291,7 @@ HISTORY_ACTIVE: set[str] = set()
 
 
 def history_view(row, *, details=True):
-    output = {key: row[key] for key in ("id", "server", "tool", "model", "prompt", "created", "status", "error")} | {
-        "active": row["remote_id"] is not None, "server_id": row["server_id"],
-        "result": json.loads(row["result"]) if details and row["result"] else None,
-    }
-    if output["result"] is not None:
-        output["result"].pop("speech_batch", None)
-        output["result"].pop("translate", None)
-        if pending := output["result"].pop("retry_artifacts", []):
-            output["retry_files"] = len(pending)
-    if not details:
-        output["has_photo"] = bool(row["has_photo"])
-        output["has_video"] = bool(row["has_video"])
-        if row["retry_files"]:
-            output["retry_files"] = row["retry_files"]
-    return output
+    return core.history_view(row, details)
 
 
 async def record_result(session, section, server, tool, args, result, remote_id, *, gallery_source=None, gallery_mask=None,

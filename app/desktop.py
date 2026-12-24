@@ -12,6 +12,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, field_validator
 
 from claude_code import _BridgeJSON, _refuse, ask, own_agent, require_capability
+from studio_native import core
 
 router = APIRouter(prefix="/api/code/agents/{aid}/desktop", default_response_class=_BridgeJSON)
 IMAGE_MAX = 700 * 1024  # символов base64, как в native-модуле; всегда один кадр на запрос
@@ -113,20 +114,10 @@ def bad():
 
 
 def clean_monitors(items):
-    if not isinstance(items, list) or not 1 <= len(items) <= 32:
+    try:
+        return core.clean_monitors(items)
+    except ValueError:
         bad()
-    result, seen = [], set()
-    for item in items:
-        if not isinstance(item, dict):
-            bad()
-        ident, w, h = item.get("id"), item.get("width"), item.get("height")
-        if (type(ident) is not int or not 0 <= ident < 32 or ident in seen
-                or any(type(n) is not int or not 1 <= n <= 32768 for n in (w, h))
-                or type(item.get("primary")) is not bool):
-            bad()
-        seen.add(ident)
-        result.append({"id": ident, "width": w, "height": h, "primary": item["primary"]})
-    return result
 
 
 @router.get("")

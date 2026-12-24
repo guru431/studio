@@ -13,7 +13,6 @@ NOTE, задание части и выжимки (`chat.history_excerpt`) ит�
 (`StreamTask._step`): следующим ходам итог части идёт через её шаг. События SSE — `tool {kind: "part", label}` и
 `part {n, title, state[, ms]}`. В журнал — номер части, состояние и миллисекунды: ни названия, ни задания, ни итога."""
 import asyncio
-import html
 import logging
 import math
 
@@ -23,6 +22,7 @@ import clock
 import model_options
 import sections
 import web
+from studio_native import core
 
 BAD_ARGS = "неверные аргументы run_part — нужны название и задание части"
 ONE_PER_ROUND = "за один круг выполняется одна часть — вызови следующую после итога этой"
@@ -48,12 +48,7 @@ log = logging.getLogger("studio")
 
 def _args(call) -> "tuple[str, str] | None":
     """(название, задание) из аргументов `run_part` или None — неверные."""
-    args = web.args_of(call.arguments or "{}")
-    title, task = (args or {}).get("title"), (args or {}).get("task")
-    if (not isinstance(title, str) or not title.strip() or len(title) > chat_tools.PART_TITLE_MAX
-            or not isinstance(task, str) or not task.strip() or len(task) > chat_tools.PART_TASK_MAX):
-        return None
-    return title.strip(), task.strip()
+    return core.part_arguments(web.args_of(call.arguments or "{}"), chat_tools.PART_TITLE_MAX, chat_tools.PART_TASK_MAX)
 
 
 def extend(task) -> None:
@@ -69,12 +64,7 @@ def extend(task) -> None:
 def _request(task, title: str, job: str) -> list[dict]:
     """Сообщения запроса части: системное сообщение хода и одно сообщение пользователя — записка, выжимки итогов
     прежних частей этого ответа и задание."""
-    first = task.messages[0] if task.messages and task.messages[0]["role"] == "system" else None
-    done = "".join(f'<done-part n="{s["n"]}" title="{html.escape(s["title"])}">\n{chat.history_excerpt(s["text"])}\n'
-                   f"</done-part>\n\n" for s in task.steps
-                   if s.get("kind") == "part" and s.get("state") == "done" and "part" not in s and s.get("text"))
-    asked = {"role": "user", "content": f'{NOTE}\n\n{done}<part title="{html.escape(title)}">\n{job}\n</part>'}
-    return [first, asked] if first is not None else [asked]
+    return core.part_request(task.messages, task.steps, title, job, NOTE, chat.HISTORY_RESULT_CHARS, chat.HISTORY_CUT)
 
 
 def _specs(task) -> list[dict]:

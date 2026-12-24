@@ -105,6 +105,27 @@ def content(repeat, text):
     compare("tool excerpts 100", repeat, compact)
 
 
+def documents_and_files(repeat):
+    original = [f"Строка {n}. Исполнитель отдела, позиция {n % 100}." for n in range(2000)]
+    previous = "\n".join(original)
+    current = "\n".join(line.replace("отдела", "группы") if n % 15 == 0 else line
+                        for n, line in enumerate(original))
+    compare("Word revisions 2000", repeat, lambda engine: engine.revision_plan(previous, current))
+    nodes = ["Абзац ", "{{Им", "я}}", " "] * 150
+    edits = [(14*n + 6, 14*n + 13, f"Автор {n}") for n in range(150)]
+    compare("Word fields 150", repeat, lambda engine: engine.run_edits(nodes, edits))
+    parts = [{"n": n, "source": line} for n, line in enumerate(original)]
+    compare("translation batches 2000", repeat, lambda engine: engine.translation_batches(parts, 3000))
+    table = [[line, "текст | ячейки", " 1   234,56 "] for line in original]
+    compare("HTML table 2000 x 3", repeat, lambda engine: engine.web_table(table))
+    entries = {f"dir/f{n}.txt": ["file", "a" * 64, 1024, 0] for n in range(10000)}
+    compare("manifest check 10000", repeat, lambda engine: engine.mirror_entries(entries, 150000, 4096, (), {}, {}))
+    compare("mirror exclusions 10000", repeat, lambda engine: engine.preview_exclusions(
+        entries, ([], ["**/f1*"]), ([], ["dir/f2*", "dir/*.log"]), False))
+    images = [{"data": "YWJj" * 524288, "mime": "image/png"}]
+    compare("image base64 2 MiB", repeat, lambda engine: engine.turn_images(images, 10485760, 31457280))
+
+
 def run(repeat):
     if core is reference:
         raise SystemExit("Сначала соберите ядро через app/studio_native/build.py")
@@ -123,6 +144,7 @@ def run(repeat):
         body = knowledge_records.Lookup(mode=mode, query="отделом" if mode == "mentions" else "")
         compare(mode, repeat, records)
     content(repeat, text)
+    documents_and_files(repeat)
     pages = {n: (line + "\n") * 32 for n in range(1, 51)}
 
     def ocr(engine):

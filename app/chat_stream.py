@@ -312,22 +312,12 @@ class StreamTask:
         """Сообщения запроса: с tools — к системному сообщению (chat_system.base) дописаны записки Studio
         (кусок 4: WEB_NOTE, chat_system.MCP_NOTE); блок MCP (кусок 5, `mcp_rules`) — во всех кругах хода;
         копией, история (`self.messages`) не меняется."""
-        first = self.messages[0] if self.messages else None
-        if first is None or first["role"] != "system":
-            return self.messages
-        notes = []
-        if offer:
+        web_note = ""
+        if offer and self.tools:
             names = ", ".join(spec["function"]["name"] for spec in web.specs(self.tools))
-            notes = [chat_limits.WEB_NOTE.format(tools=names)] if self.tools else []
-            if self.mcp and self.mcp.specs:
-                if not self.tools:
-                    notes.append(chat_limits.WEB_UNAVAILABLE_NOTE)
-                notes.append(chat_system.MCP_NOTE)
-        if self.mcp_rules:
-            notes.append(self.mcp_rules)
-        if not notes:
-            return self.messages
-        return [{**first, "content": "\n\n".join([first["content"], *notes])}, *self.messages[1:]]
+            web_note = chat_limits.WEB_NOTE.format(tools=names)
+        return core.tool_request(self.messages, web_note, bool(offer and self.mcp and self.mcp.specs),
+                                 chat_limits.WEB_UNAVAILABLE_NOTE, chat_system.MCP_NOTE, self.mcp_rules)
 
     def _fit(self, step: dict) -> dict:
         """Освободить место для нового результата за счёт ранних результатов этого ответа. Если его всё равно
@@ -337,12 +327,7 @@ class StreamTask:
         budget = self.limit - chat_limits.RESERVE_TOKENS
         cost = math.ceil(len(step["text"]) / self.ratio)
         used = self._compact_tool_results(budget - cost, offer=True)
-        if used + cost <= budget:
-            return step
-        room = int((budget - used) * self.ratio) - len(chat_limits.CUT_CONTEXT)
-        if room < 500:
-            return {**{k: v for k, v in step.items() if k != "text"}, "error": chat_limits.NO_ROOM}
-        return {**step, "text": step["text"][:room] + chat_limits.CUT_CONTEXT}
+        return core.fit_result(step, budget, used, cost, self.ratio, chat_limits.CUT_CONTEXT, chat_limits.NO_ROOM)
 
     def _compact_tool_results(self, budget: int, *, offer: bool) -> int:
         """Сократить только текст сообщений tool, от старых к новым. Сохранённые шаги и пары вызовов не меняются.
@@ -672,13 +657,7 @@ class StreamTask:
     def _continue(self, partial):
         if self.recovery == "continue" and not partial:
             return
-        if partial:
-            self.messages.append({"role": "assistant", "content": partial})
-        if self.messages[-1]["role"] == "user":
-            last = self.messages[-1]
-            self.messages[-1] = {**last, "content": chat_core._merge(last["content"], chat_limits.CONTINUE_NOTE)}
-        else:
-            self.messages.append({"role": "user", "content": chat_limits.CONTINUE_NOTE})
+        core.continue_request(self.messages, partial, chat_limits.CONTINUE_NOTE)
         self._recovery("continue")
 
     def _held(self) -> list[str]:

@@ -7,7 +7,7 @@ use pyo3::types::PyDict;
 
 type Dict<'py> = Bound<'py, PyDict>;
 
-fn seconds(value: &str) -> PyResult<f64> {
+pub(super) fn seconds(value: &str) -> PyResult<f64> {
     let mut fields = value.split('-');
     let mut number = || {
         fields

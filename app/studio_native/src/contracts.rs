@@ -146,7 +146,7 @@ pub fn mcp_state<'py>(
     Ok(Some(out))
 }
 
-fn id(value: &Value<'_>, key: &str, prefix: &str) -> Option<String> {
+pub(super) fn id(value: &Value<'_>, key: &str, prefix: &str) -> Option<String> {
     at(value, &[key]).and_then(string).filter(|s| {
         s.strip_prefix(prefix).is_some_and(|tail| {
             tail.len() == 32
@@ -196,7 +196,7 @@ pub fn mcp_jobs<'py>(
 }
 
 // Некорректные суррогаты в JSON заменяются так же, как при encode("utf-8", "replace").
-fn clean(v: Option<Value<'_>>, limit: usize) -> PyResult<String> {
+pub(super) fn clean(v: Option<Value<'_>>, limit: usize) -> PyResult<String> {
     let Some(v) = v.filter(|s| s.is_instance_of::<PyString>()) else {
         return Ok(String::new());
     };

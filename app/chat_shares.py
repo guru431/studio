@@ -48,6 +48,7 @@ import security
 import security_log
 import speeches
 import state
+from studio_native import core
 import transcripts
 import translate
 import videos
@@ -441,28 +442,7 @@ def _parts(item: dict, text: str, steps: list) -> list | None:
     """Порядок текста и шагов ответа по `timeline` моста (протокол, мост 0.15.0): `[{text}, {step: номер}]` — без id
     шагов. Те же правила, что у страницы (`code-chat.js` renderTimeline): куски текста подряд от начала до конца в
     единицах UTF-16, каждый шаг ровно раз; иначе None — прежний показ «текст, затем шаги»."""
-    timeline = item.get("timeline")
-    ids = {step.get("id"): n for n, step in enumerate(steps)}
-    if not isinstance(timeline, list) or not timeline or len(timeline) > 2000 or len(ids) != len(steps) or None in ids:
-        return None
-    units = text.encode("utf-16-le", "surrogatepass")
-    parts, position, seen = [], 0, set()
-    try:
-        for part in timeline:
-            if not isinstance(part, dict):
-                return None
-            if part.get("kind") == "step" and part.get("id") in ids and part["id"] not in seen:
-                seen.add(part["id"])
-                parts.append({"step": ids[part["id"]]})
-            elif (part.get("kind") == "text" and type(part.get("start")) is int and type(part.get("end")) is int
-                    and part["start"] == position <= part["end"] <= len(units) // 2):
-                parts.append({"text": units[2 * position:2 * part["end"]].decode("utf-16-le", "surrogatepass")})
-                position = part["end"]
-            else:
-                return None
-    except UnicodeDecodeError:
-        return None
-    return parts if position == len(units) // 2 and len(seen) == len(steps) else None
+    return core.timeline_parts(item, text, steps)
 
 
 #: картинок истории, которые ссылка «Поделиться» дочитывает у моста (по просьбе `history_image` на каждую)

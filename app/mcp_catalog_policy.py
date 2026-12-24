@@ -3,6 +3,7 @@ import json
 
 import security
 import state
+from studio_native import core
 
 
 def _pack(value):
@@ -16,20 +17,7 @@ def signature(tool):
 
 
 def inventory(tools):
-    catalog = {}
-    for tool in tools:
-        if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
-            raise ValueError("invalid MCP tool declaration")
-        if not tool["name"] or not isinstance(tool.get("inputSchema"), dict):
-            raise ValueError("invalid MCP tool name or schema")
-        name = tool["name"]
-        if name in catalog:
-            raise ValueError("duplicate MCP tool name")
-        annotations = tool.get("annotations")
-        hints = annotations if isinstance(annotations, dict) else {}
-        catalog[name] = {"signature": signature(tool), "open_world": hints.get("openWorldHint") is True,
-                         "destructive": hints.get("destructiveHint") is True}
-    return catalog
+    return core.catalog_inventory(tools, signature)
 
 
 def rule(sid):

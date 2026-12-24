@@ -20,7 +20,7 @@ pub fn sheet_row(line: &str) -> Option<(&str, &str, &str)> {
     Some((name, number, body))
 }
 
-fn valid_date((year, month, day): Day) -> Option<Day> {
+pub(super) fn valid_date((year, month, day): Day) -> Option<Day> {
     let days = match month {
         2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
         2 => 28,

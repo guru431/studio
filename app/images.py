@@ -56,7 +56,6 @@ import io
 import json
 import logging
 import os
-import re
 import secrets
 import uuid
 from dataclasses import dataclass
@@ -359,16 +358,7 @@ def _out(row, with_chain=True) -> dict:
     иначе длинные цепочки раздули бы страницу и добавили запросов к базе на каждый шаг."""
     end = row["finished"] if row["finished"] is not None else clock.NOW()
     chain = chains.of_image(row["user_id"], row)
-    out = {"id": row["id"], "kind": row["kind"], "state": row["state"], "detail": row["detail"],
-           "elapsed": int(max(0, end - started(row))), "model": row["model"], "prompt": row["prompt"],
-           "size": row["size"], "seed": row["seed"], "strength": row["strength"],
-           "source_media_id": row["source_media_id"], "mask_media_id": row["mask_media_id"],
-           "media_id": row["media_id"], "created": row["created"], "steps": len(chain)}
-    for key in ("seed_supported", "model_label"):
-        if key in chain[-1]:
-            out[key] = chain[-1][key]
-    if row["route"]:
-        out["connection_id"] = json.loads(row["route"])[0]
+    out = core.image_view(row, chain, started(row), end)
     if with_chain:
         out["chain"] = chains.annotate(row["user_id"], chain)
     return card.mark(out, "photo", row)
@@ -665,12 +655,10 @@ def _upscale_source(image: bytes, body: UpscaleIn) -> tuple[str, str]:
         width, height = photo.size
         if photo.getexif().get(274) in (5, 6, 7, 8):
             width, height = height, width
-    size = (round(width * body.scale), round(height * body.scale))
-    if max(size) > 4096:
-        raise UploadError("Результат должен быть не больше 4096 пикселей по длинной стороне")
-    if body.mode == "fast" and width * height * 16 > 36_000_000:
-        raise UploadError("Для быстрого режима нужен исходник до 2,25 Мп")
-    return mime, "{}x{}".format(*size)
+    try:
+        return mime, core.upscale_size(width, height, body.scale, body.mode == "fast")
+    except ValueError as exc:
+        raise UploadError(str(exc)) from None
 
 
 @router.post("/upscales", status_code=202)
@@ -737,33 +725,12 @@ WHERE j.section = 'photo' AND j.tool IN {MCP_PHOTO_TOOLS}
 
 
 def _mcp_photo_out(row):
-    metadata = mcp_photo_metadata({"photo": json.loads(row["photo"]) if row["photo"] else {}, "text": row["report"] or ""})
-    size, seed = metadata.get("size", ""), metadata.get("seed")
-    mask_id = metadata.get("mask_media_id")
-    kind = "brush" if mask_id else {"image_edit": "edit", "edit_image": "edit", "upscale_image": "upscale"}.get(row["tool"], "generation")
-    step = {"image_id": row["id"], "kind": kind,
-            "model": row["model"], "server": row["mcp_server"], "prompt": row["prompt"], "size": size,
-            "seed": seed, "mcp_job_id": row["mcp_job_id"], "created": row["created"], "media_id": row["media_id"]}
-    status = row["status"]
-    progress = {"queued": "В очереди", "waiting_gpu": "Ожидает GPU", "running": "Генерирую", "saving": "Сохраняю"}
-    shown = "done" if row["media_id"] else "queued" if status in progress else "cancelled" if status == "cancelled" else "error"
-    return {**step, "id": row["id"], "mcp_server": row["mcp_server"], "mcp_server_id": row["server_id"],
-            "mcp_tool": row["tool"], "state": shown, "detail": row["error"] or progress.get(status, ""),
-            "elapsed": 0, "strength": metadata.get("strength"), "source_media_id": metadata.get("source_media_id"),
-            "mask_media_id": mask_id,
-            "steps": 1, "chain": [step]}
+    return core.mcp_photo_view(row)
 
 
 def mcp_photo_metadata(result):
     """Поля сохранённой операции и метаданные формата Spark из прежних записей."""
-    metadata = dict(result.get("photo") or {})
-    match = re.match(r"^([1-9][0-9]{0,4})[×x]([1-9][0-9]{0,4}), ([0-9]{1,3}) шт\., seed ([0-9]{1,16})\.", result.get("text", ""))
-    if match:
-        width, height, count, seed = match.groups()
-        metadata["size"] = f"{width}x{height}"
-        if count == "1" and int(seed) <= 2**53 - 1:
-            metadata["seed"] = int(seed)
-    return metadata
+    return core.mcp_photo_metadata(result)
 
 
 def _mcp_photo_row(uid, image_id, *, status=False):

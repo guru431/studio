@@ -20,6 +20,7 @@ import protected_policy
 import re
 import roles
 import state
+from studio_native import core
 import uuid
 from typing import Annotated, Any
 from chat_context import _cancel, _stop_unstarted
@@ -317,25 +318,7 @@ async def get_chat(chat_id: str, request: Request, limit: Annotated[int | None, 
 def _with_variants(rows, out: list[dict]) -> list[dict]:
     """Выбранные сообщения для страницы; у ответа с вариантами (ответы ассистента после одного сообщения пользователя,
     невыбранные — `messages.unchosen`) — `variants`: все варианты по порядку, выбранный среди них."""
-    shown, group = [], []
-
-    def close():
-        if len(group) > 1:
-            variants = [dict(item) for _, item in group]
-            for message, item in group:
-                if not message["unchosen"]:
-                    item["variants"] = variants
-        group.clear()
-
-    for message, item in zip(rows, out):
-        if message["role"] == "user":
-            close()
-        else:
-            group.append((message, item))
-        if not message["unchosen"]:
-            shown.append(item)
-    close()
-    return shown
+    return core.with_variants(rows, out)
 
 
 def _tool_names(raw: dict) -> dict:

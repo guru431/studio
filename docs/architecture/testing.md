@@ -37,20 +37,21 @@ mkdir -p .tmp
 cargo fmt --manifest-path app/studio_native/Cargo.toml --check
 cargo clippy --manifest-path app/studio_native/Cargo.toml --all-targets --locked -- -D warnings
 cargo test --manifest-path app/studio_native/Cargo.toml --release --locked --lib
-.venv/Scripts/python -m pytest -q -n0 --assert=rewrite tests/test_server_native.py
+.venv/Scripts/python -m pytest -q -n0 --assert=rewrite tests/test_server_native.py tests/test_server_native_api4.py
 .venv/Scripts/python tools/benchmark_native.py --repeat 9
 ```
 
 Сборщик проверяет импорт расширения PyO3 (стабильный ABI от Python 3.11) и кладёт его в
 `app/studio_native/`. После правок Rust пересоберите модуль и перезапустите локальный тестовый процесс.
-Для Studio 0.148.0 требуется API 3. Обновляйте библиотеку вместе с кодом сервера и воркеров.
+Для Studio 0.149.0 требуется API 4. Обновляйте библиотеку вместе с кодом сервера и воркеров.
 При изменении несовместимого интерфейса повысьте номер API в `src/lib.rs` и `__init__.py`.
 При отсутствии сборки в Git-копии работают эталоны `reference.py` и `reference_*.py`. Тогда сравнение с Rust пропускается,
 а замер требует сборку. Ошибки загрузки существующей библиотеки и несовместимая версия прерывают импорт.
 В `git archive` и в контексте Docker эталоны исключены. Скрипт замера сравнивает вычисления на одинаковых
 синтетических данных с проверкой ответов, включая выборку векторов из временной SQLite.
-[Замеры Studio 0.148.0](../audits/2026-12-24-server-rust-api3.md) включают подготовку истории чата,
-анализ сканов и сборку каталога ZIP64. Предыдущие прогоны — [0.146.0](../audits/2026-12-24-server-rust.md)
+[Замеры Studio 0.149.0](../audits/2026-12-25-server-rust-api4.md) включают сравнение документов,
+перевод и обработку файлов моста. Предыдущие прогоны — [0.148.0](../audits/2026-12-24-server-rust-api3.md),
+[0.146.0](../audits/2026-12-24-server-rust.md)
 и [0.142.0](../audits/2026-12-23-server-rust.md).
 
 ## Документация

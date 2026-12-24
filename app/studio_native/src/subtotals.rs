@@ -3,7 +3,7 @@
 use crate::text::trim;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyTuple};
+use pyo3::types::{PyDict, PyInt, PyList, PyString, PyTuple};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 const BAD_COLUMNS: &str = "Проверьте имена столбцов, группы и условия отбора.";
@@ -19,10 +19,14 @@ struct Amount {
 
 impl Amount {
     fn parse(value: &str, subtract: bool) -> PyResult<Self> {
+        Self::parse_amount(value, subtract, 24)
+    }
+
+    fn parse_amount(value: &str, subtract: bool, digits: usize) -> PyResult<Self> {
         let s = trim(value);
         let unsigned = s.strip_prefix(['+', '-']).unwrap_or(s);
         let (integer, decimal) = unsigned.split_once('.').unwrap_or((unsigned, ""));
-        if integer.len() > 24
+        if integer.len() > digits
             || decimal.len() > 12
             || unsigned.ends_with('.')
             || unsigned.is_empty()
@@ -171,6 +175,115 @@ fn invalid() -> PyErr {
 }
 
 type Row<'py> = Bound<'py, PyDict>;
+
+#[pyfunction]
+pub fn subtotal_report<'py>(
+    reader: &Bound<'py, PyAny>,
+    header: Vec<String>,
+    column: &Bound<'py, PyAny>,
+    groups: &Bound<'py, PyAny>,
+    include: &Bound<'py, PyAny>,
+    subtract: &Bound<'py, PyAny>,
+) -> PyResult<Row<'py>> {
+    let bad = || PyValueError::new_err(BAD_COLUMNS);
+    let valid_filter = |v: &Bound<'_, PyAny>| {
+        v.cast::<PyDict>()
+            .ok()
+            .and_then(|d| d.extract::<Filter>().ok())
+            .ok_or_else(bad)
+    };
+    let by = groups
+        .cast::<PyList>()
+        .ok()
+        .and_then(|v| v.extract::<Vec<String>>().ok())
+        .ok_or_else(bad)?;
+    let measure = column.extract::<&str>().map_err(|_| bad())?;
+    if header.is_empty()
+        || header.iter().collect::<HashSet<_>>().len() != header.len()
+        || by.len() > 4
+        || by.iter().collect::<HashSet<_>>().len() != by.len()
+    {
+        return Err(bad());
+    }
+    let add = valid_filter(include)?;
+    let deduct = if subtract.is_none() {
+        None
+    } else {
+        let filter = valid_filter(subtract)?;
+        if add.is_empty() || filter.is_empty() {
+            return Err(bad());
+        }
+        Some(filter)
+    };
+    let py = reader.py();
+    let (count, items, total) = subtotals(py, reader, header, measure, by, add, deduct)?;
+    let out = obj!(py, "column" => column, "group_by" => groups, "where" => include);
+    if !subtract.is_none() {
+        out.set_item("subtract", subtract)?;
+    }
+    out.set_item("matched_rows", count)?;
+    out.set_item("groups", items)?;
+    out.set_item("total", total)?;
+    Ok(out)
+}
+
+#[pyfunction]
+pub fn strict_records<'py>(rows: &Bound<'py, PyList>) -> PyResult<Bound<'py, PyList>> {
+    let result = PyList::empty(rows.py());
+    for row in rows {
+        let row = row.cast::<PyDict>().map_err(|_| invalid())?;
+        if row.is_empty() {
+            return Err(invalid());
+        }
+        let out = PyDict::new(rows.py());
+        for (k, v) in row {
+            if k.is_none()
+                || !(v.is_exact_instance_of::<PyInt>() || v.is_exact_instance_of::<PyString>())
+            {
+                return Err(invalid());
+            }
+            out.set_item(k, v.str()?)?;
+        }
+        result.append(out)?;
+    }
+    Ok(result)
+}
+
+#[pyfunction]
+pub fn group_difference<'py>(
+    groups: &Row<'py>,
+    expected: &Bound<'py, PyAny>,
+) -> PyResult<Option<Row<'py>>> {
+    let Ok(expected) = expected.cast::<PyDict>() else {
+        return Ok(None);
+    };
+    let mut totals = std::collections::BTreeMap::<String, Amount>::new();
+    for (name, value) in groups {
+        // Сумма нескольких строк может иметь больше цифр, чем каждая из них.
+        let mut amount = Amount::default();
+        amount.add(Amount::parse_amount(value.extract()?, false, 38)?)?;
+        totals.insert(name.extract()?, amount);
+    }
+    for (name, value) in expected {
+        let s = value.str()?;
+        let Ok(text) = s.to_str() else {
+            return Ok(None);
+        };
+        if trim(text) != text {
+            return Ok(None);
+        }
+        let Ok(amount) = Amount::parse(text, true) else {
+            return Ok(None);
+        };
+        totals.entry(name.extract()?).or_default().add(amount)?;
+    }
+    let out = PyDict::new(groups.py());
+    for (name, total) in totals {
+        out.set_item(name, total.formatted())?;
+    }
+    Ok(Some(out))
+}
+
 fn cell(row: &Row<'_>, column: &str) -> PyResult<String> {
     row.get_item(column)?.ok_or_else(invalid)?.extract()
 }

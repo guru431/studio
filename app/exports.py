@@ -24,7 +24,6 @@ import io
 import re
 import zipfile
 from typing import Literal
-from xml.sax.saxutils import escape
 
 import i18n_words
 from studio_native import core
@@ -187,9 +186,7 @@ def tables(pages: list[dict]) -> list[list[list[tuple]]]:
 
 
 def table_catalog(pages: list[dict]) -> list[tuple[list, int, str]]:
-    return [(_grid(b[1]), p.get("n", n), b[2] if len(b) > 2 else "")
-            for n, p in enumerate(pages, 1) if p["state"] in ("done", "layer") and p["text"]
-            for b in blocks(p["text"], with_captions=True) if b[0] == "table"]
+    return core.table_catalog(pages)
 
 
 def _page_body(page: dict, convert, lang: str) -> str:
@@ -201,18 +198,21 @@ def _page_body(page: dict, convert, lang: str) -> str:
             else word("[не распознана]", lang))
 
 
+def _page_sections(pages, lang):
+    return [(word("Страница {}", lang, p["n"]), _page_body(p, str, lang), p["state"] in ("done", "layer"))
+            for p in pages]
+
+
 def pages_txt(pages: list[dict], lang: Lang = "ru") -> str:
-    return "\n\n".join(word("Страница {}", lang, p["n"]) + "\n\n" + _page_body(p, md_plain, lang) for p in pages) + "\n"
+    return core.page_text(_page_sections(pages, lang), False)
 
 
 def pages_md(pages: list[dict], lang: Lang = "ru") -> str:
-    return "\n\n".join("## " + word("Страница {}", lang, p["n"]) + "\n\n" + _page_body(p, str, lang) for p in pages) + "\n"
+    return core.page_text(_page_sections(pages, lang), True)
 
 
 def pages_docx(pages: list[dict], title: str, lang: Lang = "ru") -> bytes:
-    sections = [(word("Страница {}", lang, p["n"]), _page_body(p, str, lang), p["state"] in ("done", "layer"))
-                for p in pages]
-    return _package(*core.word_pages(title, sections))
+    return _package(*core.word_pages(title, _page_sections(pages, lang)))
 
 
 def text_docx(text: str, title: str, markdown: bool = True, rtl: bool = False) -> bytes:
@@ -244,9 +244,6 @@ def _package(document: str, numbering: str) -> bytes:
 
 # ---- таблицы распознанного документа — книга .xlsx (лист на таблицу) и .csv (аудит 05:I4) ----
 
-_SHEET = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-
-
 def _sheet(grid: list[list[tuple]]) -> str:
     return core.worksheet(grid)
 
@@ -257,27 +254,7 @@ def xlsx(grids: list[list[list[tuple]]], lang: Lang = "ru", *, index=None) -> by
     if index is not None:
         grids = [*grids, _table_index(names, index, lang)]
         names.append("Contents" if lang == "en" else "Оглавление")
-    sheet_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
-    types = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-             '<Default Extension="xml" ContentType="application/xml"/>'
-             '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.'
-             'spreadsheetml.sheet.main+xml"/>'
-             + "".join(f'<Override PartName="/xl/worksheets/sheet{n}.xml" ContentType="{sheet_type}"/>'
-                       for n in range(1, len(grids) + 1)) + "</Types>")
-    rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-            f'<Relationship Id="rId1" Type="{_REL}officeDocument" Target="xl/workbook.xml"/></Relationships>')
-    sheets = "".join(f'<sheet name="{escape(name)}" sheetId="{n}" r:id="rId{n}"/>'
-                     for n, name in enumerate(names, 1))
-    book = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            f'<workbook xmlns="{_SHEET}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-            f"<sheets>{sheets}</sheets></workbook>")
-    book_rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                 '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-                 + "".join(f'<Relationship Id="rId{n}" Type="{_REL}worksheet" Target="worksheets/sheet{n}.xml"/>'
-                           for n in range(1, len(grids) + 1)) + "</Relationships>")
+    types, rels, book, book_rels = core.workbook_parts(names)
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml", types)
@@ -296,9 +273,7 @@ def _csv(grid: list[list[tuple]]) -> bytes:
 
 
 def _table_index(names, index, lang):
-    header = ("Table", "Page", "Caption") if lang == "en" else ("Таблица", "Страница", "Подпись")
-    rows = [header, *((name, str(page), caption) for name, (page, caption) in zip(names, index, strict=True))]
-    return _grid([[(text, 1, 1, n == 0) for text in row] for n, row in enumerate(rows)])
+    return core.table_index(names, list(index), lang == "en")
 
 
 def tables_csv(grids: list[list[list[tuple]]], stem: str, *, index=None, lang: Lang = "ru") -> tuple[bytes, str]:

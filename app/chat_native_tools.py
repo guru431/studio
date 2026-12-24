@@ -1,6 +1,5 @@
 """Tools enabled by explicit commands in the current user's message, scoped to a private project."""
 import asyncio
-from fnmatch import fnmatchcase
 import json
 import re
 from pathlib import PurePosixPath
@@ -21,6 +20,7 @@ import media
 import office_tools
 import state
 import upstream
+from studio_native import core
 
 
 def spec(name, description, required=(), **props):
@@ -82,22 +82,7 @@ def entries(uid, pid, parent=None, prefix=""):
 
 
 def selected(task, pid, paths):
-    if not isinstance(paths, list) or not 1 <= len(paths) <= 300 or not all(isinstance(p, str) and p for p in paths):
-        raise ValueError()
-    result = {}
-    seen = set()
-    size = 0
-    for name, row in entries(task.user_id, pid):
-        matches = {p for p in paths if name == p or name.startswith(p.rstrip("/") + "/")}
-        if matches:
-            seen.update(matches)
-            size += row["size"]
-            if size > documents.DOC_MAX or len(result) >= 300:
-                raise ValueError()
-            result[name] = row["media_id"]
-    if seen != set(paths):
-        raise ValueError()
-    return result
+    return core.selected_files(entries(task.user_id, pid), paths, documents.DOC_MAX)
 
 
 async def call(task, action, args):
@@ -118,15 +103,7 @@ async def call(task, action, args):
             safe = [{k: row.get(k) for k in ("id", "section", "state", "started", "finished")} for row in items]
             return step | {"text": json.dumps(safe)}
         if action == "list_files":
-            mask, path = args.get("mask", "*"), args.get("path", "").strip("/")
-            if not isinstance(mask, str) or len(mask) > 180:
-                raise ValueError()
-            rows = []
-            for name, row in entries(uid, pid):
-                if (not path or name.startswith(path + "/")) and fnmatchcase(row["name"].casefold(), mask.casefold()):
-                    rows.append({"path": name, "size": row["size"]})
-                    if len(rows) == 300:
-                        break
+            rows = core.project_listing(entries(uid, pid), args.get("mask", "*"), args.get("path", "").strip("/"))
             return step | {"text": json.dumps(rows, ensure_ascii=False)}
         if action in ("book_file", "torrent_file"):
             code, number = args["search_id"], args["row"]

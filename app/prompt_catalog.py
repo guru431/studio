@@ -8,6 +8,7 @@ import re
 from string import Formatter
 import sys
 import tempfile
+from studio_native import core
 
 # name -> allowed and required substitutions
 RULES = {
@@ -23,25 +24,7 @@ PUBLIC = ("image_prompt", "image_prompt_snofs", "image_prompt_chroma", "image_pr
 
 def effective(name, text):
     allowed, required = RULES[name]
-    if not isinstance(text, str) or len(text) > 16000 or "\x00" in text:
-        raise ValueError("invalid template")
-    lines = []
-    enabled = True
-    for line in text.splitlines():
-        if line.startswith("## "):
-            enabled = not line.startswith(("## [off] ", "## [выкл] "))
-        if enabled:
-            lines.append(line)
-    value = "\n".join(lines).strip()
-    fields = set()
-    for _, key, fmt, conversion in Formatter().parse(value):
-        if key is not None:
-            if key not in allowed or fmt or conversion:
-                raise ValueError("invalid substitution")
-            fields.add(key)
-    if not set(required).issubset(fields):
-        raise ValueError("missing substitution")
-    return value
+    return core.effective_prompt(text, allowed, required, Formatter().parse)
 
 
 def directory():

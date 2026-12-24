@@ -43,12 +43,6 @@ DESCRIPTION_MAX = 4000                       # знаков описания и�
 LOCAL_DESCRIPTION_MAX = 1000                 # то же локальной модели
 CALL_MAX = 64                                # имя функции для модели (`tool_name`)
 SERVER_PART = 24                             # знаков имени сервера в имени функции
-#: кириллица имени сервера и инструмента в имени функции (`tool_name`); ъ и ь — пусто
-TRANSLIT = str.maketrans({
-    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh", "з": "z", "и": "i", "й": "y",
-    "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f",
-    "х": "h", "ц": "c", "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya"})
-TOOL_TRANSLIT = TRANSLIT | {ord(chr(letter).upper()): roman.capitalize() for letter, roman in TRANSLIT.items()}
 MAX_BYTES = 1024 * 1024
 TIMEOUT = 30
 DISCOVER_SEC = 60                            # срок списка инструментов одного сервера в ходе чата
@@ -661,16 +655,7 @@ def _text(value, limit):
 
 def _prompt(item):
     """Подсказка `prompts/list` в виде для каталога или None — неверное имя."""
-    if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not NAME.fullmatch(item["name"]):
-        return None
-    arguments = item.get("arguments")
-    arguments = [{"name": arg["name"], "description": _text(arg.get("description"), PROMPT_DESCRIPTION_MAX),
-                  "required": arg.get("required") is True}
-                 for arg in (arguments if isinstance(arguments, list) else [])
-                 if isinstance(arg, dict) and isinstance(arg.get("name"), str) and NAME.fullmatch(arg["name"])]
-    return {"name": item["name"], "title": _text(item.get("title"), PROMPT_TITLE_MAX),
-            "description": _text(item.get("description"), PROMPT_DESCRIPTION_MAX),
-            "arguments": arguments[:PROMPT_ARGUMENTS_MAX]}
+    return core.catalog_prompt(item, PROMPT_TITLE_MAX, PROMPT_DESCRIPTION_MAX, PROMPT_ARGUMENTS_MAX)
 
 
 TOOL_OFF = "Инструмент выключен в этом диалоге"
@@ -784,14 +769,7 @@ def tool_name(server: str, tool: str, taken=()) -> str:
     CALL_MAX, знаки `[A-Za-z0-9_-]`. Сервер — нижний регистр, кириллица по TRANSLIT, серии прочих знаков — `_`,
     первые SERVER_PART знаков, пусто — `server`; инструмент — транслитерация с сохранением регистра и прочие знаки `_`. Занятое в
     `taken` — с хвостом `_2`, `_3`… (основа короче на длину хвоста)."""
-    part = re.sub(r"[^a-z0-9]+", "_", server.lower().translate(TRANSLIT)).strip("_")[:SERVER_PART].rstrip("_")
-    suffix = re.sub(r"[^A-Za-z0-9_-]", "_", tool.translate(TOOL_TRANSLIT))
-    base = f"mcp_{part or 'server'}__{suffix or 'tool'}"
-    name, n = base[:CALL_MAX], 1
-    while name in taken:
-        n += 1
-        name = base[:CALL_MAX - len(f"_{n}")] + f"_{n}"
-    return name
+    return core.tool_name(server, tool, taken, SERVER_PART, CALL_MAX)
 
 
 class Tools:

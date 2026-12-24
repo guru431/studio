@@ -84,13 +84,6 @@ WHERE j.section = 'video' AND j.tool IN {tuple(sorted(mcp_sections.VIDEO_TOOLS))
   AND (f.media_id IS NOT NULL OR j.status <> 'completed')
   AND NOT EXISTS (SELECT 1 FROM mcp_gallery_trash g WHERE g.id = COALESCE(f.media_id, j.id) AND g.user_id = j.user_id)
 """
-MCP_VIDEO_STATES = {"queued": ("queued", "В очереди"), "waiting_gpu": ("queued", "Ожидает GPU"),
-                    "running": ("in_progress", "Генерирую"), "saving": ("in_progress", "Сохраняю"),
-                    "cancelled": ("cancelled", "Отменено")}
-MCP_VIDEO_REPORT = re.compile(
-    r"^([1-9][0-9]{0,4}[×x][1-9][0-9]{0,4}), ([0-9]{1,3}(?:\.[0-9]{1,3})?) с(?: \([^)]{1,40}\))?,"
-    r" seed ([0-9]{1,16})\."
-)
 VIDEO_ID_RE = re.compile(r"video_[0-9a-f]{24}")
 # загрузка картинки и ответ `queued` — ролик шлюз не ждёт; чтение mp4 — тот же срок на кусок
 VIDEO_TIMEOUT_SEC = 120
@@ -183,20 +176,9 @@ def _out(row, with_chain=True, steps=None) -> dict:
     """Запись ленты; цепочка промптов — только у одной записи, в ленте — число шагов (как у картинок)."""
     end = row["finished"] if row["finished"] is not None else clock.NOW()
     chain = chains.of_video(row["user_id"], row) if with_chain else None
-    out = {"id": row["id"], "state": row["state"], "progress": row["progress"], "detail": row["detail"],
-           "prompt": row["prompt"], "prompt_source": row["prompt_source"], "seconds": row["seconds"],
-           "quality": row["quality"], "smooth": bool(row["smooth"]), "seed": row["seed"], "model": row["model"],
-           "source_media_id": row["source_media_id"], "media_id": row["media_id"], "created": row["created"],
-           "elapsed": int(max(0, end - row["created"])), "steps": len(chain) if with_chain else steps}
+    out = core.video_view(row, len(chain) if with_chain else steps, end, ACTIVE)
     if with_chain:
         out["chain"] = chains.annotate(row["user_id"], chain)
-    if row["sequence_seconds"]:
-        out["sequence_seconds"] = row["sequence_seconds"]
-        out["assembled_seconds"] = row["assembled_seconds"]
-        if row["state"] in ACTIVE:
-            out["media_id"] = None
-            out["seconds"] = row["sequence_seconds"]
-            out["progress"] = min(99, (100*row["assembled_seconds"] + row["progress"]*row["seconds"]) // out["seconds"])
     out.update(transfer_status(row["id"]))
     return card.mark(out, "video", row)
 
@@ -211,38 +193,13 @@ def _mcp_video(uid, video_id, *, job=False):
 
 
 def _mcp_video_out(row, *, with_chain=True):
-    metadata = json.loads(row["video"]) if row["video"] else {}
-    arguments = metadata.get("arguments", {})
-    seconds = arguments.get("seconds")
-    seed, size = metadata.get("seed", arguments.get("seed")), None
-    if type(seed) is not int or not 0 <= seed <= 2**53 - 1:
-        seed = None
-    # Spark's older jobs have a report and saved files, with no structured video metadata.
-    if match := MCP_VIDEO_REPORT.match(row["report"] or ""):
-        size = match[1].replace("x", "×")
-        seconds = float(match[2])
-        if int(match[3]) <= 2**53 - 1:
-            seed = int(match[3])
-    source, result = row["source_media_id"], row["media_id"]
-    status, detail = ("done", "Готово") if result else MCP_VIDEO_STATES.get(row["status"], ("failed", "Ошибка"))
-    finished = metadata.get("finished")
-    if status in ACTIVE:
-        finished = clock.NOW()
-    source_chain = chains.of_source(row["user_id"], source)
-    out = {"id": row["id"], "mcp_job_id": row["mcp_job_id"], "mcp_server_id": row["server_id"],
-           "mcp_server": row["server"], "mcp_tool": row["tool"],
-           "state": status, "detail": row["error"] or detail, "progress": None, "prompt": row["prompt"],
-           "prompt_source": "given" if row["prompt"] else None, "seconds": seconds, "quality": arguments.get("quality"),
-           "smooth": arguments.get("smooth"), "seed": seed, "model": row["model"], "size": size, "source_media_id": source,
-           "media_id": result, "created": row["created"],
-           "elapsed": int(max(0, finished - row["created"])) if finished is not None else None,
-           "steps": len(source_chain) + 1}
+    source_chain = chains.of_source(row["user_id"], row["source_media_id"])
+    out = core.mcp_video_view(row, len(source_chain) + 1, clock.NOW(), ACTIVE, with_chain)
     if with_chain:
-        out["mcp_arguments"] = arguments
         step = chains.video_step(video_id=row["id"], prompt=out["prompt"], prompt_source=out["prompt_source"],
-                                 seconds=seconds, quality=out["quality"], created=out["created"])
-        if result:
-            step["media_id"] = result
+                                 seconds=out["seconds"], quality=out["quality"], created=out["created"])
+        if out["media_id"]:
+            step["media_id"] = out["media_id"]
         out["chain"] = chains.annotate(row["user_id"], source_chain) + [step]
     return out
 
@@ -583,11 +540,7 @@ def _attach(video_id: str, gateway_id: str, answer: dict) -> bool:
 def _asked_prompt(row) -> str:
     """Промпт запроса ролика: свой шаг цепочки (снимок запроса; столбец prompt шлюз заменяет придуманным),
     у строк без цепочки — столбец, если промпт не придумал шлюз."""
-    if row["chain"]:
-        steps = json.loads(row["chain"])
-        if steps and steps[-1].get("kind") == "video":
-            return steps[-1].get("prompt") or ""
-    return row["prompt"] if row["prompt_source"] in (None, "given") else ""
+    return core.asked_prompt(row)
 
 
 class RepeatIn(BaseModel):

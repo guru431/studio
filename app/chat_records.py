@@ -3,7 +3,6 @@ import asyncio
 import card
 import chat_artifacts
 import chat_projects
-import chat_skills
 import cleaner_route
 import clock
 import connections
@@ -18,6 +17,7 @@ import profiles
 import sections
 import sqlite3
 import state
+from studio_native import core
 import web
 from chat_core import TurnIn, _alive, _chat_row, _role
 from chat_limits import INTERRUPTED, SCAN_FAILED, STREAMS, log
@@ -236,42 +236,19 @@ def _message_out(row, atts: list, views: dict | None = None, pending: dict | Non
     оттуда), — не текст ответа: тогда content — пустой, модели ответ не уходил. `todo` — план ответа `[{text,
     status}]` (`messages.todo`; не было — null). `pending` — открытые паузы диалога
     (`chat_pending.open_views`): у сообщения с паузой — ключ `pending`, карточка подтверждения или вопроса."""
-    live = STREAMS.get(row["id"])
-    steps = live.steps if live else json.loads(row["tools"] or "[]")
-    reasoning, seconds = live.thought_out() if live else (row["reasoning"], row["reasoning_sec"])
-    content = live.content if live else row["content"]
-    error = None
-    if not live and row["status"] == "error" and row["role"] == "assistant":
-        error = row["error"] or (row["content"] if row["content"].startswith(SCAN_FAILED) else None)
-        if error is not None and content == error:
-            content = ""
-    out = {"id": row["id"], "role": row["role"], "content": content,
-           "cleaner_raw": row["cleaner_raw"],
-           # ход ушёл через шлюз Cleaner: у Cleaner можно спросить, что получила модель (`messages.cleaner_request`)
-           "cleaner_sent": bool(row["cleaner_request"]),
-           "error": error,
-           "status": row["status"], "via": row["via"], "model": row["model"], "created": row["created"],
-           "live": _alive(row),
-           "attachments": [views[a["id"]] if views is not None else _attachment_out(a) for a in atts],
-           "tools": [web.public(file_step(s) if file_step else s) for s in steps], "reasoning": reasoning, "reasoning_sec": seconds,
-           "ocr": live.scan_state if live else None, "wait": live.waited() if live else None,
-           "card": card.info("chat", row["id"]) if live and live.card_wait is not None else None,
-           "todo": json.loads(row["todo"]) if row["todo"] else None,   # план ответа (chat_tools.TODO_WRITE)
-           # токены `{in, out, cached, reasoning}` (чего шлюз не назвал — ключа нет) и время ответа; у идущего — null
-           "usage": json.loads(row["usage"]) if row["usage"] else None,
-           "gen_ms": row["gen_ms"], "total_ms": row["total_ms"]}
-    if row["status"] == "streaming":                 # продолжение после паузы: в строке — числа части до паузы
-        out["usage"] = out["gen_ms"] = out["total_ms"] = None
-    if row["applied_parameters"]:
-        out["applied_parameters"] = json.loads(row["applied_parameters"])
-    out["skill"] = chat_skills.view(row)          # навык в начале сообщения {name, chars, parts} или None
-    if pending and row["id"] in pending:
-        out["pending"] = pending[row["id"]]
-    if live and live.recovery:
-        out["recovery"] = live.recovery
-    if live and live.reported_tokens is not None:
-        out["turn_tokens"] = live.reported_tokens
-    return out
+    task = STREAMS.get(row["id"])
+    live = None
+    if task:
+        reasoning, seconds = task.thought_out()
+        live = {"content": task.content, "reasoning": reasoning, "reasoning_sec": seconds,
+                "ocr": task.scan_state, "wait": task.waited(), "recovery": task.recovery,
+                "turn_tokens": task.reported_tokens,
+                "card": card.info("chat", row["id"]) if task.card_wait is not None else None}
+    steps = task.steps if task else json.loads(row["tools"] or "[]")
+    if file_step:
+        steps = [file_step(s) for s in steps]
+    attachments = [views[a["id"]] if views is not None else _attachment_out(a) for a in atts]
+    return core.message_view(row, attachments, steps, pending, _alive(row), live, SCAN_FAILED)
 
 
 def _attachment_out(a, scans: dict | None = None, sources: set | None = None, rescan: set | None = None,
@@ -303,16 +280,12 @@ def _attachment_out(a, scans: dict | None = None, sources: set | None = None, re
 def _sane(text: str) -> str:
     """Текст модели без одиночных суррогатов UTF-16 (`\\ud800` в JSON потока): SQLite такой не кодирует, и ответ
     навсегда остался бы `streaming`. Пара суррогатов — свой символ, одиночный — U+FFFD."""
-    try:
-        text.encode("utf-8")
-        return text
-    except UnicodeEncodeError:
-        return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    return core.sane_text(text)
 
 
 def _sane_strings(obj: dict) -> dict:
     """`object_hook` разбора куска потока: строки объекта — `_sane`."""
-    return {k: _sane(v) if isinstance(v, str) else v for k, v in obj.items()}
+    return core.sane_strings(obj)
 
 
 def _finish(message_id: str, chat_id: str, content: str, status: str, reasoning: "str | None" = None,

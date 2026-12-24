@@ -1,6 +1,5 @@
 """Document readers and exports. All archive processing is in memory."""
 import csv
-import difflib
 from email import policy
 from email.parser import BytesParser
 from io import BytesIO
@@ -60,20 +59,15 @@ def fb2_book(data):
 
 def packed(files, *, limit=MAX_FILES):
     stream = BytesIO()
-    seen = set()
-    size = 0
+    names = core.PackageNames(limit, MAX_EXPANDED)
     with ZipFile(stream, "w", ZIP_DEFLATED) as archive:
         for name, body in files:
-            parts = name.replace("\\", "/").split("/")
-            if any(not p or p in {".", ".."} or ":" in p or "\x00" in p for p in parts):
-                raise documents.DocumentError("недопустимый путь в архиве")
-            size += len(body)
-            normalized = "/".join(parts)
-            if normalized.casefold() in seen or len(seen) >= limit or size > MAX_EXPANDED:
-                raise documents.DocumentError("слишком много данных или повтор имени")
-            seen.add(normalized.casefold())
+            try:
+                normalized = names.add(name, len(body))
+            except ValueError as exc:
+                raise documents.DocumentError(str(exc)) from None
             archive.writestr(normalized, body)
-    if not seen:
+    if not names.count:
         raise documents.DocumentError("в архиве нет файлов")
     return stream.getvalue()
 
@@ -170,24 +164,19 @@ def spreadsheet(rows, *, chart=False, first_value=2, title="", settings=None):
     from openpyxl.utils import get_column_letter
     book = Workbook()
     tab = book.active
+    try:
+        rows, widths = core.sheet_plan(rows, title, MAX_CELLS)
+    except ValueError as exc:
+        raise documents.DocumentError(str(exc)) from None
     if title:
-        if len(title) > 31 or re.search(r"[\\/?*:\[\]]", title):
-            raise documents.DocumentError("проверьте имя листа Excel")
         tab.title = title
-    count = 0
     for i, row in enumerate(rows, 1):
-        count += len(row)
-        if count > MAX_CELLS or len(row) > 16384:
-            raise documents.DocumentError("слишком большая таблица")
         for j, value in enumerate(row, 1):
-            if isinstance(value, str) and len(value) > 32767:
-                raise documents.DocumentError("слишком длинный текст ячейки")
             cell = tab.cell(i, j, value)
             if isinstance(value, str):
                 cell.data_type = "s"
-            if i <= 100:
-                col = tab.column_dimensions[cell.column_letter]
-                col.width = min(60, max(col.width, len(str(value)) + 3))
+    for j, width in enumerate(widths, 1):
+        tab.column_dimensions[get_column_letter(j)].width = width
     tab.freeze_panes = "A2"
     tab.auto_filter.ref = tab.dimensions
     if chart and tab.max_row > 1 and tab.max_column >= first_value:
@@ -223,25 +212,20 @@ def slides(text, heading="", images=()):
     deck = Presentation()
     deck.slide_width = Inches(13 + 1/3)
     deck.slide_height = Inches(7.5)
-    notes = []
-    cover = bool(heading) or bool(re.search(r"(?m)^##\s", text))
     available = dict(images)
     if len(available) != len(images):
         raise documents.DocumentError("укажите разные имена иллюстраций")
-    title = heading[:90]
-    lines = []
-    picture = None
+    try:
+        plan = core.slide_plan(text, heading, available, textwrap.wrap)
+    except ValueError as exc:
+        raise documents.DocumentError(str(exc)) from None
     picture_sizes = {}
-
-    def flush():
-        nonlocal picture
-        is_title = cover and not deck.slides and not picture
+    for is_title, title, notes, lines, picture in plan:
         slide = deck.slides.add_slide(deck.slide_layouts[0 if is_title else 1])
-        slide.shapes.title.text = title or str(len(deck.slides))
+        slide.shapes.title.text = title
         slide.shapes.title.width = Inches(12)
         if notes:
-            slide.notes_slide.notes_text_frame.text = "\n".join(notes)
-            notes.clear()
+            slide.notes_slide.notes_text_frame.text = notes
         area = slide.placeholders[1]
         area.width = Inches(12)
         frame = area.text_frame
@@ -263,47 +247,9 @@ def slides(text, heading="", images=()):
                 scale = min(4.4 / bitmap.width, 4.8 / bitmap.height)
                 w, h = bitmap.width * scale, bitmap.height * scale
                 slide.shapes.add_picture(out, Inches(10.2 - w/2), Inches(4.15 - h/2), Inches(w), Inches(h))
-            picture = None
         for p in frame.paragraphs:
             p.font.size = Pt(19)
-        if len(deck.slides) > 120:
-            raise documents.DocumentError("больше 120 слайдов — сократите текст")
 
-    for line in text.splitlines():
-        if not line.strip():
-            continue
-        if line.startswith(("> ", "Notes:", "Заметки:")):
-            notes.append(re.split(r"^> |^[^:]+:", line, maxsplit=1)[1].strip())
-            continue
-        image = re.fullmatch(r"!\[[^\]]*]\(([^)]+)\)", line.strip())
-        if image:
-            if image[1] not in available:
-                raise documents.DocumentError("добавьте иллюстрацию с указанным именем")
-            if picture:
-                flush()
-                lines = []
-            picture = image[1]
-            title = title or image[1][:90]
-            continue
-        if line.strip() == "---":
-            if title:
-                flush()
-                title, lines = "", []
-            continue
-        if not title or line.startswith("#"):
-            if title:
-                flush()
-            title, lines = line.strip("# ")[:90], []
-            line = line.strip("# ")[90:]
-        level = min(4, (len(line)-len(line.lstrip()))//2)
-        for part in textwrap.wrap(re.sub(r"^[-*]\s+", "", line.strip()), 54):
-            if len(lines) == 9:
-                flush()
-                lines = []
-            lines.append((level, part))
-    if not title:
-        raise documents.DocumentError("нет текста для презентации")
-    flush()
     out = BytesIO()
     deck.save(out)
     return out.getvalue()
@@ -313,12 +259,12 @@ def redline(before, after):
     from docx import Document
     from docx.oxml import OxmlElement
     from docx.oxml.ns import qn
+    try:
+        paragraphs, count, pairs = core.revision_plan(before, after)
+    except ValueError as exc:
+        raise documents.DocumentError(str(exc)) from None
     doc = Document()
-    a, b = before.splitlines(), after.splitlines()
-    if len(a) + len(b) > 20000:
-        raise documents.DocumentError("слишком много строк для сравнения")
-    revision = count = 0
-    pairs = []
+    revision = 0
 
     def change(p, action, line):
         nonlocal revision
@@ -333,26 +279,16 @@ def redline(before, after):
         mark.append(run)
         p._p.append(mark)
 
-    from itertools import zip_longest
-    for op, i, j, k, end in difflib.SequenceMatcher(None, a, b).get_opcodes():
-        if op == "equal":
-            for line in a[i:j]:
-                doc.add_paragraph(line)
+    for plain, runs in paragraphs:
+        if plain is not None:
+            doc.add_paragraph(plain)
             continue
-        for left, right in zip_longest(a[i:j], b[k:end], fillvalue=""):
-            count += 1
-            if count <= 30:
-                pairs.append([left[:400], right[:400]])
-            p = doc.add_paragraph()
-            old, new = (re.findall(r"\w+|\s+|[^\w\s]", line) for line in (left, right))
-            for tag, x, y, u, v in difflib.SequenceMatcher(None, old, new).get_opcodes():
-                if tag == "equal":
-                    p.add_run("".join(old[x:y]))
-                else:
-                    if y > x:
-                        change(p, "del", "".join(old[x:y]))
-                    if v > u:
-                        change(p, "ins", "".join(new[u:v]))
+        p = doc.add_paragraph()
+        for action, text in runs:
+            if action == "equal":
+                p.add_run(text)
+            else:
+                change(p, action, text)
     out = BytesIO()
     doc.save(out)
     return out.getvalue(), count, pairs

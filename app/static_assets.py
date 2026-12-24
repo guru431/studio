@@ -1,19 +1,18 @@
 """Неизменяемый снимок версии: обмен каталогов при выкладке не меняет старые ответы."""
 import hashlib
 import mimetypes
-import re
 from functools import cache
 from pathlib import Path
 
 from starlette.exceptions import HTTPException
 from starlette.responses import Response
 from starlette.staticfiles import StaticFiles
+from studio_native import core
 
 
 def module_preloads(directory: Path) -> dict[str, list[str]]:
     """Static dependencies only; lazy tools stay lazy. Paths use the versioned import-map base."""
     root = directory.resolve()
-    imports = re.compile(r"^\s*import\s+(?:[^;]*?\s+from\s+)?['\"]([^'\"]+)['\"]", re.MULTILINE)
 
     @cache
     def dependencies(path):
@@ -21,33 +20,16 @@ def module_preloads(directory: Path) -> dict[str, list[str]]:
         if not path.is_relative_to(root) or not path.is_file():
             raise ValueError('Invalid local module dependency')
         children = []
-        for target in imports.findall(path.read_text(encoding='utf-8')):
+        for target in core.static_imports(path.read_text(encoding='utf-8')):
             if target.startswith('.'):
                 children.append(path.parent / target)
             elif target.startswith('/static/'):
                 children.append(root / target.removeprefix('/static/'))
         return path.relative_to(root).as_posix(), children
 
-    def graph(entries):
-        found = set()
-
-        def visit(path):
-            relative, children = dependencies(path)
-            if relative in found:
-                return
-            found.add(relative)
-            for child in children:
-                visit(child)
-
-        for entry in entries:
-            visit(root / 'js' / (entry + '.js'))
-        return found
-
-    shell = graph(['app', 'lock-start'])
-    result = {'shell': sorted(shell)}
-    for section in ('chat', 'photo', 'video', 'speech', 'transcribe', 'ocr', 'translate', 'cleaner', 'owui',
-                    'code', 'code-chat', 'search', 'settings', 'admin'):
-        result[section] = sorted(graph([section]) - shell)
+    sections = ('chat', 'photo', 'video', 'speech', 'transcribe', 'ocr', 'translate', 'cleaner', 'owui',
+                'code', 'code-chat', 'search', 'settings', 'admin')
+    result = core.module_graph(root / 'js', dependencies, sections)
     result['markdown'] = ['vendor/marked.min.js', 'vendor/purify.min.js', 'vendor/highlight.min.js']
     return result
 

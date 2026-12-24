@@ -89,6 +89,7 @@ import sections
 import state
 import translate_spot
 import translate_text
+from studio_native import core
 
 QUEUE_MAX = 5
 RUNNING = ("queued", "working", "cancelling")
@@ -242,13 +243,9 @@ def detail(job: Job) -> str:
 
 def joined(tid: str) -> str:
     """Перевод готовых кусков по порядку до первого неготового, с разделителями между ними."""
-    out = []
-    for p in state.DB.execute("SELECT state, text, sep FROM translation_parts WHERE translation_id = ? ORDER BY n",
-                              (tid,)):
-        if p["state"] != "done":
-            break
-        out += [p["text"], p["sep"]]
-    return "".join(out[:-1])
+    parts = state.DB.execute("SELECT state, text, sep FROM translation_parts WHERE translation_id = ? ORDER BY n",
+                             (tid,))
+    return core.joined_translation(parts)
 
 
 def _store(job: Job) -> None:
@@ -649,14 +646,7 @@ async def _part(job: Job, n: int, source: str, parts: int, origin: str, lang: st
 
 def _batches(waiting: list) -> list[list]:
     """Соседние блоки пачками суммой не длиннее CHUNK_CHARS (длинный блок — пачка сам)."""
-    out: list[list] = []
-    for part in waiting:
-        if out and out[-1][-1]["n"] + 1 == part["n"] and sum(len(p["source"]) for p in out[-1]) + len(
-                part["source"]) <= translate_text.CHUNK_CHARS:
-            out[-1].append(part)
-        else:
-            out.append([part])
-    return out
+    return core.translation_batches(waiting, translate_text.CHUNK_CHARS)
 
 
 async def _blocks(job: Job, waiting: list, parts: int, origin: str, lang: str) -> None:
@@ -972,13 +962,7 @@ def _row(user_id: int, tid: str):
 def _photo_heads(parts) -> "tuple[str | None, str | None]":
     """Начала снимка: кусок — один блок вывески, начало первого куска — лишь первая надпись. Блоков мало и они
     короткие — читаются целиком: исходник — все блоки, перевод — готовые до первого неготового (как `joined`)."""
-    src, txt, ready = [], [], True
-    for p in parts:
-        src += [p["source"] or "", p["sep"]]
-        ready = ready and p["state"] == "done"
-        if ready:
-            txt += [p["text"], p["sep"]]
-    return "".join(src[:-1])[:HEAD_CHARS] or None, "".join(txt[:-1])[:HEAD_CHARS] or None
+    return core.photo_heads(parts, HEAD_CHARS)
 
 
 def _photo_previews(ids):

@@ -229,14 +229,12 @@ def change(root, uid, action, ids=(), parent="", name=""):
                     item["modified"] = now
                     break
         if action == "move":
-            if parent in batch:
-                raise Conflict()
-            paths = {item["path"] for key, item in entries.items() if key not in batch}
-            for item in batch.values():
-                new = prefix + item["path"].removeprefix(old + "/" if old else "")
-                if new in paths or len(PurePosixPath(new).parts) > 32:
-                    raise Conflict()
-                item["path"] = new
+            try:
+                new_paths = core.library_move(entries, batch, parent, prefix, old)
+            except ValueError:
+                raise Conflict() from None
+            for key, path in new_paths.items():
+                batch[key]["path"] = path
             return
         if action != "delete":
             raise ValueError(action)

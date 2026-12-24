@@ -4,29 +4,15 @@ import re
 from fastapi import HTTPException
 
 import mts_codes
+from studio_native import core
 
 ADMIN = {"location", "structure-sim", "personal-status", "personal", "sim-list"}
 PHONE = r"7[0-9]{10}"
 ACCOUNT = r"[0-9]{12}"
-SIM = re.compile(r"(?i)(?:sim|icc)[_-]?(?:card)?[_-]?(?:no|num|number|id|serial)?")
 
 
 def masked(value):
-    def sensitive(key):
-        return re.search("imsi|iccid", key, re.I) or SIM.fullmatch(key)
-
-    if isinstance(value, list):
-        return [masked(v) for v in value]
-    if isinstance(value, dict):
-        paired = sensitive(str(value.get("name", "")))
-        result = {}
-        for key, v in value.items():
-            hide = paired and key == "value" or sensitive(key)
-            if SIM.fullmatch(key) and isinstance(v, (dict, list)):
-                hide = False
-            result[key] = "скрыто" if hide else masked(v)
-        return result
-    return value
+    return core.masked_fields(value)
 
 
 def error(message):

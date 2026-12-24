@@ -186,19 +186,8 @@ def prompt_additions(blocks: bool = False, context: str = "", glossary: Sequence
     """Дополнительные указания. `context` — конец перевода
     предыдущего куска (`tail`): в рамке CONTEXT, без самих тегов рамки внутри — изнутри её не закрыть. `glossary` —
     пары, встретившиеся в куске (`terms`), — в рамке GLOSSARY строками JSON; `tone` — ключ TONES."""
-    additions = []
-    if tone in TONES:
-        additions.append(TONES[tone])
-    if blocks:
-        additions.append(BLOCKS)
-    if glossary:
-        pairs = "\n".join(json.dumps([core.translation_untagged(t, True), core.translation_untagged(v, True)], ensure_ascii=False)
-                          for t, v in glossary)
-        additions.append(GLOSSARY.format(pairs=pairs))
-    context = core.translation_untagged(context, False).strip()
-    if context:
-        additions.append(CONTEXT.format(context=context))
-    return "\n".join(additions)
+    return core.prompt_additions(BLOCKS if blocks else "", context, list(glossary), TONES.get(tone, ""),
+                                 GLOSSARY, CONTEXT)
 
 
 def system_prompt(source: str, target: str, blocks: bool = False, context: str = "",

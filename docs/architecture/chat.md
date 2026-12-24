@@ -1169,8 +1169,9 @@ Cleaner: [docs/cleaner-integration.md](../../docs/cleaner-integration.md), кл�
   отказа самого Cleaner), перезаписывает `messages.cleaner_request` (`cleaner_route.request_value`: «<чат>/<запрос>»,
   у общего подключения — ещё «/shared»). «Что получила модель» — `GET /api/chats/{id}/messages/{mid}/cleaner-sent`
   (`chat.cleaner_sent` → `cleaner_route.sent`): владелец диалога (`chat_core._chat_row`), к Cleaner — только служебный
-  ключ; ответ общего подключения не администратору — без системной части (`cleaner_route._hide_system`: одна пометка
-  `hidden`, профиль администратора не виден). 404 Cleaner (журнал удалён за давностью или контекст удалён) — 410 `journal_gone`
+  ключ. В ответе общего подключения [ядро](../../app/studio_native/src/dialogs.rs) заменяет соседние системные
+  сообщения одной пометкой `hidden`, если пользователь не администратор. 404 Cleaner (журнал удалён за давностью
+  или контекст удалён) — 410 `journal_gone`
   (`cleaner_route.JOURNAL_GONE`). Поле `cleaner_sent` ответа — признак кнопки; ссылки и экспорт его не читают.
 - Картинки: `chat_core._max_images` — `chat_limits.NO_IMAGES` (из истории — пометкой `chat_limits.CLEANER_DROPPED`), новое вложение-картинка — 409
   `cleaner_images` (`chat_limits.CLEANER_IMAGES`). Предел контекста `chat_context.model_window` — из `cleaner_route.models`.

@@ -1,6 +1,5 @@
 """Read a public HTML or plain-text source without a provider key."""
 import asyncio
-import re
 from urllib.parse import urljoin
 
 import httpx
@@ -9,6 +8,7 @@ from lxml.etree import ParserError
 
 from media_broker import addresses, target
 from upstream import named
+from studio_native import core
 
 TIMEOUT = 12
 MAX_BYTES = 2 * 1024 * 1024
@@ -72,22 +72,14 @@ def _extract(raw: bytes, kind: str, encoding: str | None) -> tuple[str, str]:
     if body is None:
         body = next(iter(tree.xpath("//body")), tree)
     for table in reversed(body.xpath(".//table")):
-        rows = []
-        for row in table.xpath("./tr|./thead/tr|./tbody/tr|./tfoot/tr"):
-            cells = [" ".join(cell.text_content().split()).replace("|", r"\|") for cell in row.xpath("./th|./td")]
-            if cells:
-                rows.append(cells)
-        if rows:
-            width = max(map(len, rows))
-            if width * len(rows) > 100_000:
-                raise ValueError("table")
-            rows.insert(1, ["---"] * width)
+        rows = [[cell.text_content() for cell in row.xpath("./th|./td")]
+                for row in table.xpath("./tr|./thead/tr|./tbody/tr|./tfoot/tr")]
+        if markdown := core.web_table(rows):
             table.clear(keep_tail=True)
-            table.text = "\n" + "\n".join("| " + " | ".join(r + [""] * (width-len(r))) + " |" for r in rows) + "\n"
+            table.text = markdown
     for node in body.iter("p", "div", "li", "tr", "h1", "h2", "h3", "br"):
         node.tail = "\n" + (node.tail or "")
-    text = "\n".join(line.strip() for line in re.sub(r"[^\S\n]+", " ", body.text_content()).splitlines() if line.strip())
-    return title, text
+    return title, core.web_page_text(body.text_content())
 
 
 async def read(url: str) -> tuple[str, str]:

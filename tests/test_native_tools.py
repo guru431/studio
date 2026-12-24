@@ -105,6 +105,28 @@ def test_calendar_fallback_and_relative_day(studio, monkeypatch):
     assert result["hours"] == 215 and result["source"] == "isdayoff.ru"
 
 
+def test_calendar_errors_keep_status_across_months(studio, monkeypatch):
+    import reference_tools
+
+    signin_as(studio)
+    dates = {"start": "2026-01-01", "end": "2026-02-01"}
+    months = []
+
+    async def fetch(url, params=None, **kw):
+        assert "xmlcalendar" in url
+        return {"year": 2026, "months": months}
+
+    monkeypatch.setattr(reference_tools, "fetch", fetch)
+    path = TOOLS + "/reference/calendar"
+    unavailable = studio.c.post(path, json=dates)
+    assert unavailable.status_code == 422
+    assert unavailable.json()["detail"]["message"] == "Календарь на этот год недоступен"
+    months.extend({"month": n, "days": "1,2?"} for n in range(1, 13))
+    invalid = studio.c.post(path, json=dates)
+    assert invalid.status_code == 502
+    assert invalid.json()["detail"]["message"] == "Неизвестный формат дня в календаре"
+
+
 def test_pdf_selection_images_and_direct_text(studio):
     from io import BytesIO
     from PIL import Image

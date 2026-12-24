@@ -36,6 +36,7 @@ import presets
 import security
 import state
 import transcripts
+from studio_native import core
 from media_options import SOURCE_MAX, Destination, EditPreset, NewJob, Options
 
 router = APIRouter(prefix="/api/media-workbench")
@@ -81,10 +82,7 @@ def _job_metadata(path, job=None):
         job = spool.read(path / "job.json", {})
     if not job:
         return {}
-    metadata = {k: job[k] for k in ("owner", "kind", "proxy_sealed") if k in job}
-    metadata["edit"] = {k: bool((job.get("edit") or {}).get(k)) for k in ("asr", "remote")}
-    download = job.get("download") or {}
-    metadata["download"] = {"proxy": download.get("proxy"), "fallback_routes": bool(download.get("fallback_routes"))}
+    metadata = core.job_metadata(job)
     if len(JOB_POLICIES) >= 256 and path not in JOB_POLICIES:
         del JOB_POLICIES[next(iter(JOB_POLICIES))]
     JOB_POLICIES[path] = metadata
@@ -208,35 +206,14 @@ def continuation(path):
 
 def describe(path, job, *, details=False, offset=0):
     info = spool.status(path)
-    result = {"id": path.name, "kind": job["kind"], "created": job["created"],
-              "destination": job.get("destination", ""),
-              **{key: info[key] for key in ("state", "progress", "file_progress", "reason", "retry", "disk_free") if key in info}}
-    if result.get("state") in spool.ACTIVE and (path / "cancel").exists():
-        result["state"] = "stopping"
-    if info.get("transfers"):
-        result["name"] = info["transfers"][-1]["name"]
+    cancelled = info.get("state") in spool.ACTIVE and (path / "cancel").exists()
+    result = core.download_view(path.name, job, info, spool.ACTIVE, cancelled, details)
     if details:
-        result["command"] = info.get("command", "")
-        result["transfers"] = info.get("transfers", [])
-        if job["kind"] == "download" and info.get("state") in spool.ACTIVE:
-            urls = (job.get("download") or {}).get("urls", [])
-            result["waiting"] = max(0, len(urls) - info.get("item", 0) - bool(result["transfers"]))
         files = spool.read(path / "files.json", info.get("files", []))
-        result["files"] = files[offset:offset + 100]
         assets = spool.read(path / "assets.json")
-        if assets is not None:
-            entries = library.read(path.parent, job["owner"])
-            result["assets"] = [key if key in entries else None for key in assets[offset:offset + 100]]
-        result["offset"] = offset
+        entries = library.read(path.parent, job["owner"]) if assets is not None else None
         changes = spool.read(path / "changes.json", [])
-        result["changes"] = changes[offset:offset + 100]
-        # Как при скачивании архива, без явной отметки inherited файл входит в результат.
-        inherited = changes[:len(files)].count("inherited")
-        if inherited:
-            result["changed_count"] = len(files) - inherited
-        result["transcribable"] = [i for i, name in enumerate(result["files"], offset) if transcribe_type(name)]
-        result["file_count"] = len(files)
-        result["archive"] = bool(info.get("archive"))
+        core.download_page(result, info, files, assets, entries, offset, changes, transcribe_type)
         if job.get("download") and result.get("state") in spool.INTERRUPTED:
             result["resume"] = {"cookies": job["download"].get("cookies", False),
                                 "untracked_files": bool(files and not (path / "downloaded.json").is_file())}
@@ -519,39 +496,19 @@ def stage(folder, job, *, phase="uploading"):
 
 
 def limits(download, confirmed):
-    if not download or download.get("metadata_only"):
-        return
-    from media_options import _seconds
-
     def setting(key):
         raw = os.getenv(key, "")
         return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 8 else 0
 
-    urls = download["urls"]
-    count = len(urls)
-    unbounded = False
-    if download.get("playlist_items"):
-        items = [list(map(int, item.split("-"))) for item in download["playlist_items"].split(",")]
-        count *= sum(pair[-1]-pair[0]+1 for pair in items)
-    elif download.get("playlist_end"):
-        count *= download["playlist_end"] - (download.get("playlist_start") or 1) + 1
-    elif (download.get("full_playlist") or download.get("playlist_start")
-          or any("/playlist" in url or "list=" in url for url in urls)):
-        unbounded = True
-    maximum = setting("STUDIO_PLAYLIST_MAX_ITEMS")
-    if maximum and (count > maximum or unbounded):
-        fail(422, "playlist", "Задайте диапазон в пределах лимита плейлиста")
-    duration = None
-    if download.get("trim_end"):
-        duration = _seconds(download["trim_end"]) - _seconds(download.get("trim_start") or "00-00-00")
-    clip = setting("STUDIO_CLIP_MAX_SECONDS")
-    if clip and (duration is None or duration > clip):
-        fail(422, "clip", "Задайте фрагмент в пределах лимита длительности")
-    amount = setting("STUDIO_PLAYLIST_CONFIRM_ITEMS")
-    seconds = setting("STUDIO_VIDEO_CONFIRM_SECONDS")
-    if not confirmed and ((amount and (unbounded or count >= amount)) or
-                          (seconds and (duration is None or duration >= seconds))):
-        fail(409, "media_confirm", "Задание достигло порога подтверждения. Начать загрузку?")
+    reason = core.download_limit(download, confirmed, setting("STUDIO_PLAYLIST_MAX_ITEMS"),
+                                 setting("STUDIO_CLIP_MAX_SECONDS"), setting("STUDIO_PLAYLIST_CONFIRM_ITEMS"),
+                                 setting("STUDIO_VIDEO_CONFIRM_SECONDS"))
+    if reason == "playlist":
+        fail(422, reason, "Задайте диапазон в пределах лимита плейлиста")
+    if reason == "clip":
+        fail(422, reason, "Задайте фрагмент в пределах лимита длительности")
+    if reason == "media_confirm":
+        fail(409, reason, "Задание достигло порога подтверждения. Начать загрузку?")
 
 
 @router.post("/jobs", status_code=201)

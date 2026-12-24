@@ -2,7 +2,6 @@
 from pydantic import BaseModel
 import asyncio
 import auth
-import base64
 import bridge
 import clock
 import code_attention
@@ -120,18 +119,12 @@ class Turn(ChatSettings):
 
 
 def _turn_images(images: list[TurnImage]) -> list[dict]:
-    total = 0
-    for image in images:
-        try:
-            raw = base64.b64decode(image.data, validate=True)
-        except ValueError:
-            raise _refuse(422, "invalid", "изображение не читается") from None
-        total += len(raw)
-        if not raw:
-            raise _refuse(422, "invalid", "изображение пустое")
-        if len(raw) > code_transport.IMAGE_MAX or total > IMAGES_MAX:
-            raise _refuse(413, "too_large", "изображения больше предела: 10 МиБ на файл, 30 МиБ всего")
-    return [image.model_dump() for image in images]
+    try:
+        return core.turn_images([i.model_dump() for i in images], code_transport.IMAGE_MAX, IMAGES_MAX)
+    except ValueError as exc:
+        raise _refuse(422, "invalid", str(exc)) from None
+    except OverflowError as exc:
+        raise _refuse(413, "too_large", str(exc)) from None
 
 
 def _turn_counts(link, images: int, attachments: int) -> None:
@@ -145,23 +138,12 @@ def _turn_counts(link, images: int, attachments: int) -> None:
 
 
 def _turn_attachments(items: list[TurnAttachment], images: list[dict]) -> list[dict]:
-    # Изображения уже проверены _turn_images; размер вычисляется без повторного декодирования.
-    total = sum(len(image['data']) // 4 * 3 - image['data'][-2:].count('=') for image in images)
-    result = []
-    for item in items:
-        name = item.name.replace("\\", "/").rsplit("/", 1)[-1]
-        name = "".join(c for c in name if c.isprintable()).strip(" .")
-        if not name:
-            raise _refuse(422, "invalid", "нужно имя вложения")
-        try:
-            raw = base64.b64decode(item.data, validate=True)
-        except ValueError:
-            raise _refuse(422, "invalid", "вложение не читается") from None
-        total += len(raw)
-        if len(raw) > code_transport.IMAGE_MAX or total > IMAGES_MAX:
-            raise _refuse(413, "too_large", "вложения больше предела: 10 МиБ на файл, 30 МиБ всего")
-        result.append({**item.model_dump(), "name": name})
-    return result
+    try:
+        return core.turn_attachments([i.model_dump() for i in items], images, code_transport.IMAGE_MAX, IMAGES_MAX)
+    except ValueError as exc:
+        raise _refuse(422, "invalid", str(exc)) from None
+    except OverflowError as exc:
+        raise _refuse(413, "too_large", str(exc)) from None
 
 
 class Answer(BaseModel):

@@ -1,8 +1,6 @@
 """Read-only reference services. Fixed origins, bounded responses, no saved operator token."""
 import asyncio
-from calendar import monthrange
-from datetime import date, datetime, timedelta
-from decimal import Decimal
+from datetime import date, datetime
 import json
 import os
 import re
@@ -26,6 +24,7 @@ import office_preview
 import reference_routes
 import upstream
 import web
+from studio_native import core
 
 router = APIRouter(prefix="/api/my-files/tools")
 MTS = "https://api.mts.ru/b2b/v1/"
@@ -93,41 +92,24 @@ def relative_period(action, q, uid):
     if q.start or q.end:
         error("Выберите либо даты, либо период словами")
     today = datetime.fromtimestamp(clock.NOW(), media.user_zone(uid)).date()
-    value = q.when.strip().casefold()
-    if action == "rates":
-        if value not in ("сегодня", "завтра", "today", "tomorrow"):
-            error("Укажите «сегодня» или «завтра»")
-        q.start = today + timedelta(days=int(value in ("завтра", "tomorrow")))
-        return
-    ru = "январь февраль март апрель май июнь июль август сентябрь октябрь ноябрь декабрь".split()
-    en = "january february march april may june july august september october november december".split()
-    parts = value.split()
-    year = int(parts.pop()) if parts and re.fullmatch("[0-9]{4}", parts[-1]) else today.year
-    if not 1 <= year <= 9999 or len(parts) > 1 or parts and parts[0] not in ru + en:
-        error("Укажите год или название месяца и год")
-    if parts:
-        month = (ru + en).index(parts[0]) % 12 + 1
-        q.start = date(year, month, 1)
-        q.end = date(year, month, monthrange(year, month)[1])
-    else:
-        q.start, q.end = date(year, 1, 1), date(year, 12, 31)
+    try:
+        q.start, q.end = core.relative_dates(action, q.when, today)
+    except ValueError as exc:
+        error(str(exc))
 
 
 async def xml_days(q):
     period(q)
-    days = {}
     years = range(q.start.year, q.end.year + 1)
     calendars = await asyncio.gather(*(fetch(f"https://xmlcalendar.ru/data/ru/{year}/calendar.json") for year in years))
-    for year, info in zip(years, calendars):
-        if int(info["year"]) != year or {m["month"] for m in info["months"]} != set(range(1, 13)):
+    try:
+        return core.calendar_days(q.start.year, calendars)
+    except ValueError as exc:
+        if exc.args == ("calendar_year",):
             error("Календарь на этот год недоступен")
-        for month in info["months"]:
-            for token in month["days"].split(","):
-                day = re.fullmatch(r"([0-9]{1,2})(\*\+?|\+\*?)?", token.strip())
-                if not day:
-                    error("Неизвестный формат дня в календаре", 502)
-                days[date(year, month["month"], int(day[1]))] = 2 if "*" in token else 1
-    return days
+        if exc.args == ("calendar_day",):
+            error("Неизвестный формат дня в календаре", 502)
+        raise
 
 
 async def calendar(q):
@@ -142,22 +124,11 @@ async def calendar(q):
         source = "isdayoff.ru"
         raw = await fetch("https://isdayoff.ru/api/getdata", {"year": year, "month": month, "pre": 1}, raw=True)
         codes = raw.decode("ascii").strip()
-        if len(codes) != monthrange(year, month)[1] or set(codes) - set("0124"):
+        try:
+            days = core.day_codes(year, month, codes)
+        except ValueError:
             error("Неизвестный формат календаря", 502)
-        days = {date(year, month, i): 1 if c in "14" else 2 for i, c in enumerate(codes, 1) if c != "0"}
-    dates = [q.start + timedelta(days=i) for i in range((q.end-q.start).days + 1)]
-    work = [d for d in dates if days.get(d) != 1]
-    short = [str(d) for d in work if days.get(d) == 2]
-    months = []
-    grouped = {}
-    for day in dates:
-        grouped.setdefault(day.strftime("%Y-%m"), []).append(days.get(day))
-    for key, marked in grouped.items():
-        count = len(marked) - marked.count(1)
-        months.append({"month": key, "work": count, "off": marked.count(1), "short": marked.count(2),
-                       "hours": float(Decimal(q.hours) * count / 5 - marked.count(2))})
-    return {"source": source, "working_days": len(work), "hours": float(Decimal(q.hours) * len(work) / 5 - len(short)), "months": months,
-            "short_days": short, "days_off": [str(d) for d in dates if days.get(d) == 1]}
+    return core.calendar_report(q.start, q.end, q.hours, days, source)
 
 
 async def rates(q):
@@ -168,19 +139,11 @@ async def rates(q):
                       {"date_req": when.strftime("%d/%m/%Y")} if when else None, raw=True)
     root = fromstring(raw)
     items = {v.findtext("CharCode"): v for v in root.findall("Valute")}
-    aliases = {"доллар": "USD", "доллары": "USD", "евро": "EUR", "юань": "CNY", "юани": "CNY",
-               "фунт": "GBP", "иена": "JPY", "иены": "JPY", "йена": "JPY", "тенге": "KZT",
-               "лира": "TRY", "франк": "CHF", "дирхам": "AED", "рупия": "INR", "белорусский рубль": "BYN"}
-    aliases = {v.findtext("Name").casefold(): code for code, v in items.items() if v.findtext("Name")} | aliases
-    query = q.query.strip().casefold()
-    if query in ("*", "все", "all") or (not query and not q.end):
-        codes = list(items)
-    elif not query:
-        codes = [c for c in ("USD", "EUR", "CNY") if c in items]
-    else:
-        codes = list(dict.fromkeys(aliases.get(s, s.upper()) for s in re.split(r"\s*[,;]\s*", query)))
-    if not codes or any(c not in items for c in codes):
+    names = {code: item.findtext("Name") for code, item in items.items()}
+    codes = core.rate_codes(names, q.query, bool(q.end))
+    if not codes:
         error("Курс не опубликован")
+
     def price(item):
         return {"nominal": int(item.findtext("Nominal")), "rub": item.findtext("Value")}
 
@@ -194,10 +157,7 @@ async def rates(q):
                           {"date_req1": q.start.strftime("%d/%m/%Y"), "date_req2": q.end.strftime("%d/%m/%Y"),
                            "VAL_NM_RQ": items[code].attrib["ID"]}, raw=True)
         rows = [dict(date=item.get("Date"), **price(item)) for item in fromstring(raw).findall("Record")]
-        series[code] = {"rows": rows}
-        if rows:
-            values = [Decimal(r["rub"].replace(",", ".")) / r["nominal"] for r in rows]
-            series[code].update(min=str(min(values)), max=str(max(values)), change=str(values[-1] - values[0]))
+        series[code] = core.rate_series(rows)
     return {"series": series}
 
 
@@ -213,33 +173,16 @@ async def library(q, torrents):
         found = await fetch("https://archive.org/advancedsearch.php", [
             ("q", f'({words}) AND {category} AND format:"Archive BitTorrent"'),
             ("fl[]", "identifier"), ("fl[]", "title"), ("rows", str(q.limit)), ("output", "json")])
-        return {"results": [{"title": item.get("title", item["identifier"]),
-                             "url": "https://archive.org/details/" + item["identifier"],
-                             "torrent": "https://archive.org/download/{0}/{0}_archive.torrent".format(item["identifier"])}
-                            for item in found["response"]["docs"] if re.fullmatch(r"[\w.-]+", item["identifier"])]}
+        return {"results": core.archive_results(found["response"]["docs"])}
     found = await fetch("https://gutendex.com/books/", {"search": words, "copyright": "false"})
-    return {"results": [{"title": item["title"], "authors": [a["name"] for a in item["authors"]],
-                         "url": "https://www.gutenberg.org/ebooks/" + str(int(item["id"])), "id": int(item["id"])}
-                        for item in found["results"] if "application/epub+zip" in item["formats"]][:q.limit]}
+    return {"results": core.book_results(found["results"], q.limit)}
 
 
 def statement(data):
-    def events(value):
-        if isinstance(value, list):
-            for item in value:
-                yield from events(item)
-        elif isinstance(value, dict):
-            if "amount" in value or "type" in value and "date" in value:
-                yield value
-            else:
-                for item in value.values():
-                    yield from events(item)
-    rows = list(events(data))
+    rows = core.statement_rows(data)
     if not rows:
         error("В ответе нет операций")
-    columns = list(dict.fromkeys(key for row in rows for key in row))
-    return office_tools.spreadsheet([columns, *[[json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v
-            for v in (row.get(k) for k in columns)] for row in rows]])
+    return office_tools.spreadsheet(rows)
 
 
 async def mts(action, q, request):

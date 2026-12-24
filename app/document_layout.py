@@ -1,7 +1,6 @@
 """Stable translation units for Office, text PDFs and subtitles."""
 from io import BytesIO
 from pathlib import Path
-import re
 import textwrap
 import html
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -52,14 +51,13 @@ def subtitles(text, width=42, *, vtt=False, reflow=False):
 
 
 def replace(nodes, start, end, value):
-    offset = 0
-    for node in nodes:
-        text = node.text or ""
-        stop = offset + len(text)
-        if start < stop and offset < end:
-            node.text = text[:max(0, start-offset)] + (value if offset <= start else "") + text[max(0, end-offset):]
-            node.set(XML_SPACE, "preserve")
-        offset = stop
+    _apply(nodes, [(start, end, value)])
+
+
+def _apply(nodes, edits):
+    for index, value in core.run_edits([node.text or "" for node in nodes], edits):
+        nodes[index].text = value
+        nodes[index].set(XML_SPACE, "preserve")
 
 
 def office(data, suffix, edit, *, rich=False):
@@ -70,14 +68,7 @@ def office(data, suffix, edit, *, rich=False):
             raw = archive.read(path)
             word = suffix == ".docx"
             slides = suffix == ".pptx"
-            if word:
-                match = re.fullmatch(r"word/(document|header\d+|footer\d+|footnotes|endnotes|comments)\.xml", path)
-                match = match and (rich or not path.endswith("/comments.xml"))
-            elif slides:
-                match = re.fullmatch(r"ppt/(slides/slide|notesSlides/notesSlide)\d+\.xml", path)
-            else:
-                match = re.fullmatch(r"xl/(sharedStrings|worksheets/sheet\d+)\.xml", path)
-            if match:
+            if core.office_part(suffix, path, rich):
                 tree = etree.fromstring(raw, etree.XMLParser(resolve_entities=False, no_network=True))
                 if word:
                     tag = documents.W + "p"
@@ -114,11 +105,14 @@ def fill(data, fields, *, preview=False):
     found = set()
 
     def edit(nodes, text):
-        for m in reversed(list(office_tools.FIELD.finditer(text))):
+        edits = []
+        for m in office_tools.FIELD.finditer(text):
             key = m[1].strip()
             found.add(key)
             if not preview and key in fields:
-                replace(nodes, m.start(), m.end(), str(fields[key]))
+                edits.append((m.start(), m.end(), str(fields[key])))
+        if edits:
+            _apply(nodes, edits)
     body = office(data, ".docx", edit)
     if not found:
         raise documents.DocumentError("в шаблоне нужны поля вида {{Дата}}")
@@ -183,35 +177,21 @@ def layout(suffix, data, translations=None, *, bilingual=False, rich=True):
     pending = iter(translations or ())
 
     def unit(text):
-        source = " ".join(text.split())
-        if translations is None:
-            if len(blocks) >= 12000 or len(source) > 3000:
-                raise documents.DocumentError("слишком много фрагментов или длинный абзац для сохранения макета")
-            blocks.append({"source": source, "box": {"layout": suffix}})
-            return text
-        original, translated = next(pending)
-        if source != original or not translated:
-            raise ValueError()
-        if suffix in (".srt", ".docx", ".pptx"):
-            return text[:len(text) - len(text.lstrip())] + translated.strip() + text[len(text.rstrip()):]
-        return translated
+        try:
+            return core.layout_unit(text, suffix, blocks, None if translations is None else pending)
+        except ValueError as exc:
+            if not str(exc):
+                raise
+            raise documents.DocumentError(str(exc)) from None
 
     if suffix == ".srt":
-        lines = []
-        for n, (a, b, extra, text) in enumerate(cues(documents._plain(data)), 1):
-            previous = len(blocks)
-            # Keep markup, cue positions and line breaks out of the model's output.
-            body = "".join(
-                p if not p.strip() or p.startswith("<") else unit(p) for p in re.split(r"(<[^>]*>|\n)", text))
-            if translations is None:
-                seconds = (millis(b)-millis(a))/1000
-                total = sum(len(part["source"]) for part in blocks[previous:])
-                for part in blocks[previous:]:
-                    part["box"].update(cue=n, budget=max(1, round(17*seconds*len(part["source"])/total)))
-            if bilingual:
-                body = text + "\n" + body
-            lines.append(f"{n}\n{a} --> {b}{extra}\n{body}\n")
-        result = "\n".join(lines).encode()
+        try:
+            result = core.layout_srt(documents._plain(data), blocks, None if translations is None else pending,
+                                     bilingual, html.unescape)
+        except ValueError as exc:
+            if not str(exc):
+                raise
+            raise documents.DocumentError(str(exc)) from None
     elif suffix == ".pdf":
         task = pdf(data, translations is not None)
         value = None

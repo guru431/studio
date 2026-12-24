@@ -49,6 +49,7 @@ import media
 import operations
 import protected_policy
 import state
+from studio_native import core
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api")
@@ -322,27 +323,7 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
 def result_files(result: dict) -> list[dict]:
     """Файлы результата инструмента: `structuredContent.artifacts` или `structuredContent.result.artifacts` по
     проверкам `mcp_sections.present` (id `art_…`, путь передачи по контракту), не больше RESULT_FILES."""
-    data = result.get("structuredContent")
-    if not isinstance(data, dict):
-        return []
-    artifacts = data.get("artifacts")
-    if not isinstance(artifacts, list) and isinstance(data.get("result"), dict):
-        artifacts = data["result"].get("artifacts")
-    if not isinstance(artifacts, list):
-        return []
-    out = []
-    for artifact in artifacts[:128]:
-        if not isinstance(artifact, dict):
-            continue
-        aid, mime = artifact.get("id"), artifact.get("mime_type")
-        if (not isinstance(aid, str) or not mcp_sections.ARTIFACT_ID.fullmatch(aid) or not isinstance(mime, str)
-                or artifact.get("download_path") != f"/artifacts/{aid}/content"):
-            continue
-        out.append({"aid": aid, "mime": mime if mime in mcp_sections.TICKET_MIME else "application/octet-stream",
-                    "name": mcp_sections.clean_text(artifact.get("name"), 120)})
-        if len(out) >= RESULT_FILES:
-            break
-    return out
+    return core.result_files(result, mcp_sections.TICKET_MIME, RESULT_FILES)
 
 
 def _valid_output(path, tool):
