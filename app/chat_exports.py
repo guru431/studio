@@ -42,6 +42,7 @@ from chat_export_selection import CSS, TAGS, selection_html
 import claude_code
 import exports
 from exports import server_word, word
+from studio_native import core
 import mcp_client
 import mcp_sections
 import mcp_sources
@@ -71,128 +72,19 @@ class ExportIn(BaseModel):
         return self
 
 
-def _plain(value) -> str:
-    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
-
-
-def _fenced(value) -> str:
-    text = _plain(value)
-    size = max((len(match[0]) for match in re.finditer(r"`+", text)), default=0) + 1
-    fence = "`" * max(3, size)
-    return f"{fence}\n{text}\n{fence}"
-
-
 def _lines(text: str) -> str:
     return re.sub(r"\r\n?", "\n", text)
-
-
-# What would make a line of a user's message a heading, quote, list, rule, table, fence or HTML block.
-_LINE_START = re.compile(r"^( {0,3})(\d{1,9}(?=[.)])|[#>+\-*=_~`|<])", re.M)
-
-
-def _literal(text: str) -> str:
-    """A user's message for the .md file: shown line by line, as the chat shows it, never as Markdown.
-    A line `## Помощник` inside it cannot pass for the start of the model's answer."""
-    text = _LINE_START.sub(lambda m: m[1] + (m[2] + "\\" if m[2][0].isdigit() else "\\" + m[2]), _lines(text))
-    lines = text.split("\n")
-    return "\n".join(line + "  " if line.strip() and n + 1 < len(lines) and lines[n + 1].strip() else line
-                     for n, line in enumerate(lines))
-
-
-def _inline(value) -> str:
-    """One line of words from a web page or a tool (title, query, error) as literal Markdown text."""
-    return re.sub(r"([\\`*_\[\]<>#|~!])", r"\\\1", " ".join(_plain(value).split()))
-
-
-def _link(url, title) -> str:
-    words = _inline(title or url or "")
-    if isinstance(url, str) and re.match(r"https?://[^\s<>]+\Z", url):
-        return f"[{words}](<{url}>)"
-    return words
-
-
-def _tool_line(step: dict, lang: str) -> list[str]:
-    """A step of «Интернет» or MCP the way the chat lists it under «Источники» (web.public: no text for the model)."""
-    kind, error = step.get("kind"), step.get("error")
-    if kind == "search":
-        query = step.get("query")
-        lines = ["- " + (word("Поиск: «{}»", lang, _inline(query)) if query else word("Поиск", lang))]
-        for result in step.get("results") or []:
-            if isinstance(result, dict):
-                lines.append("  - " + _link(result.get("url"), result.get("title"))
-                             + (" · " + _inline(result["published"]) if result.get("published") else ""))
-    elif kind in ("page", "youtube"):
-        target = _inline(step.get("title") or step.get("url") or "") if error else _link(step.get("url"), step.get("title"))
-        about = [] if kind == "page" else [_inline(step[key]) for key in ("channel", "lang") if step.get(key)]
-        lines = ["- " + word("Страница: {}" if kind == "page" else "Ролик: {}", lang, target)
-                 + "".join(" · " + a for a in about)]
-    elif kind == "mcp":
-        lines = ["- " + " · ".join(["MCP"] + [_inline(step[key]) for key in ("server", "tool") if step.get(key)])]
-        # файлы результата — только имена (web.public): сами файлы остаются на сервере MCP
-        lines += ["  - " + _inline(f["name"]) for f in step.get("files") or [] if isinstance(f, dict) and f.get("name")]
-    elif kind == "part":                                  # часть ответа (run_part) — название
-        lines = ["- " + word("Часть: {}", lang, _inline(step.get("title") or ""))]
-    elif kind == "knowledge":
-        names = [_inline(name) for name in step.get("sources", []) if isinstance(name, str)]
-        lines = ["- " + word("Знания", lang) + (" · " + ", ".join(names) if names else "")]
-    else:
-        lines = ["- " + word("Инструмент", lang)]
-    if error:
-        lines[0] += " — " + _inline(server_word(error, lang) if isinstance(error, str) else error)
-    elif isinstance(step.get("note"), str):              # заметка хода (mcp_client.TRIMMED) — не ошибка
-        lines[0] += " — " + _inline(server_word(step["note"], lang))
-    return lines
-
-
-def _sources(tools: list, lang: str) -> str:
-    links = sum(len(step.get("results") or []) if step.get("kind") == "search" else int(bool(step.get("url")) and not step.get("error"))
-                for step in tools)
-    called = sum(not step.get("auto") for step in tools)
-    if links:
-        head = word("Источники ({})", lang, links)
-    else:
-        head = word("Вызовы инструментов ({})", lang, called) if called else word("Знания", lang)
-    return "### " + head + "\n\n" + "\n".join(line for step in tools for line in _tool_line(step, lang))
 
 
 def _parts(snapshot: dict, lang: str) -> list[tuple[str, str]]:
     """The whole conversation as ("md", Markdown) and ("plain", text shown as is) parts: without tokens, project
     metadata or private attachment URLs. Studio's own words in `lang` (exports.word), the conversation as is."""
-    title = " ".join(snapshot["title"].split()) or word("Чат", lang)
-    parts = [("md", "# " + html.escape(title))]
-    for message in snapshot["messages"]:
-        user = message["role"] == "user"
-        parts.append(("md", "## " + word("Пользователь" if user else "Помощник", lang)))
-        if isinstance(message.get("skill"), str) and message["skill"]:    # имя навыка — без его текста
-            parts.append(("plain", word("Навык: {}", lang, message["skill"])))
-        if message["text"]:
-            parts.append(("plain" if user else "md", message["text"]))
-        if message.get("status") == "streaming":
-            parts.append(("md", "*" + word("(ответ не дописан)", lang) + "*"))
-        if message.get("error"):
-            parts.append(("plain", word("Ошибка: {}", lang, server_word(message["error"], lang))))
-        tools = [step for step in message.get("tools") or [] if isinstance(step, dict)]
-        if tools:
-            parts.append(("md", _sources(tools, lang)))
-        for step in message.get("steps", []):
-            tool = step.get("tool")
-            tool = server_word(tool, lang) if isinstance(tool, str) else tool      # как страница: message(s.tool)
-            parts.append(("md", "### " + html.escape(_plain(step.get("name") or tool or word("Команда", lang)))))
-            if "input" in step:                           # у шага Open WebUI входа нет — без пустого блока
-                parts.append(("md", _fenced(step["input"])))
-            parts.append(("md", _fenced(step.get("text", ""))))
-        if message.get("reasoning"):
-            parts.extend([("md", "### " + word("Рассуждение", lang)), ("md", _fenced(message["reasoning"]))])
-        for item in message.get("attachments", []) + message.get("images", []):
-            parts.append(("md", word("Вложение: {}", lang, html.escape(_plain(item.get("name", word("Файл", lang)))))))
-        for name in message.get("files", []):              # Open WebUI: имена файлов, сами файлы — там
-            parts.append(("md", word("Вложение: {}", lang, html.escape(_plain(name)))))
-    return parts
+    return core.export_parts(snapshot, lang, exports.ENGLISH, server_word)
 
 
 def markdown(snapshot: dict, lang: exports.Lang = "ru") -> str:
     """The whole conversation as the .md file."""
-    return "\n\n".join(text if kind == "md" else _literal(text) for kind, text in _parts(snapshot, lang)) + "\n"
+    return core.chat_markdown(_parts(snapshot, lang))
 
 
 def _render(markdown_text: str) -> str:
@@ -480,29 +372,10 @@ ARCHIVE_TTL_SEC = takeout.EXPORT_TTL_SEC
 ARCHIVES: dict[str, tuple[int, str, str, float]] = {}
 ARCHIVE_BIG = {"code": "export_size", "message": "чат с файлами больше 512 МиБ — скачайте Markdown или PDF"}
 _NO_RANGE = SimpleNamespace(headers={})             # the archive always takes a result file whole
-_UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 
 
 class ArchiveIn(BaseModel):
     lang: exports.Lang = "ru"
-
-
-def _clean(name, fallback: str) -> str:
-    """A file name for the archive: the last part of a path, without characters a file system refuses."""
-    plain = name.replace("\\", "/").rsplit("/", 1)[-1] if isinstance(name, str) else ""
-    return _UNSAFE.sub("_", plain).strip(" .")[:120] or fallback
-
-
-def _unique(plain: str, used: set) -> str:
-    stem, dot, ext = plain.rpartition(".")
-    if not stem:
-        stem, dot, ext = plain, "", ""
-    candidate, n = plain, 1
-    while candidate.lower() in used:
-        n += 1
-        candidate = f"{stem} ({n}){dot}{ext}"
-    used.add(candidate.lower())
-    return candidate
 
 
 def _plan(uid: int, chat_id: str, lang: str) -> tuple[str, bytes, list, list]:
@@ -589,7 +462,7 @@ async def _result(uid: int, sid, stamp, aid, mime, room: int, live):
 
 async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: list, mark: object, digest: str):
     out, now = media.ZipWriter(media.user_zone(uid)), clock.NOW()
-    used, missing, total = set(), [], len(text) + sum(item[2] or 0 for item in local)
+    names, missing, total = core.ArchiveNames(), [], len(text) + sum(item[2] or 0 for item in local)
 
     def live() -> bool:        # the session closed or a protected source was used meanwhile — stop (the ZIP stays cut)
         return lock_policy.stream_live(digest, uid, {"chat"}, chat_id=chat_id)
@@ -598,7 +471,7 @@ async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: li
         try:
             if not live():
                 return
-            yield out.entry("files/" + _unique(name, used), created, crc, size)
+            yield out.entry("files/" + names.chat(name), created, crc, size)
             left = size
             while left > 0 and live():
                 block = await async_file.file_io(f.read, min(takeout.CHUNK, left))
@@ -619,7 +492,7 @@ async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: li
             return
         yield text
         for name, rel, _, created in local:
-            plain = _clean(name, "file")
+            plain = core.archive_name(name, "file")
             if rel is None:
                 missing.append(plain)
                 continue
@@ -636,7 +509,7 @@ async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: li
                 async for piece in chunks:
                     yield piece
         for name, sid, stamp, aid, mime in results:
-            plain = _clean(name, "result" + media.EXT.get(mime, ".bin"))
+            plain = core.archive_name(name, "result" + media.EXT.get(mime, ".bin"))
             if not live():
                 return
             spooled = await _result(uid, sid, stamp, aid, mime, ARCHIVE_MAX - total, live)

@@ -395,7 +395,7 @@ def _english_catalog() -> dict:
 
 def test_export_words_match_the_page_and_every_word_call_is_translated():
     """Скачанный файл и страница пишут одно и то же одинаково (`exports.ENGLISH` против `app/static/en.js`), а каждый
-    литерал `word("…")` в app/*.py есть в `exports.ENGLISH`: иначе английская выгрузка упала бы KeyError."""
+    литерал подписи в Python и Rust есть в `exports.ENGLISH`: иначе английская выгрузка упала бы KeyError."""
     page = _english_catalog()
     for source, english in exports.ENGLISH.items():
         key = source.replace("{}", "{0}")
@@ -412,5 +412,7 @@ def test_export_words_match_the_page_and_every_word_call_is_translated():
                 for arg in node.args[:1]:
                     texts = [arg] if isinstance(arg, ast.Constant) else [arg.body, arg.orelse] if isinstance(arg, ast.IfExp) else []
                     used |= {t.value for t in texts if isinstance(t, ast.Constant)}
+    native = (APP / "studio_native" / "src" / "export.rs").read_text(encoding="utf-8")
+    used.update(re.findall(r'\b(?:self|labels)\.(?:word|format)\(\s*"([^"]+)"', native))
     assert used and used <= set(exports.ENGLISH), used - set(exports.ENGLISH)
     assert set(exports.ENGLISH) - used <= {"Перевод"}           # translate.TEXT_STEM — через имя константы

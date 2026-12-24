@@ -30,7 +30,6 @@ import logging
 import os
 import re
 import secrets
-import struct
 import uuid
 import zlib
 from dataclasses import dataclass
@@ -53,6 +52,7 @@ import lock_policy
 import operations
 import protected_policy
 import state
+from studio_native import core
 
 THUMB_SIDE = 384
 CHUNK = 64 << 10
@@ -710,29 +710,9 @@ async def _archive_ready(user_id: int, ids: list[str]) -> list:
     return rows
 
 
-def _safe_name(name: str) -> str:
-    """Имя внутри архива: без `/`, `\\` и управляющих, без ведущих точек (одним «_»), пустое — file."""
-    plain = "".join("_" if ch in "/\\" or ch < " " or ch == "\x7f" else ch for ch in name)
-    if plain.startswith("."):
-        plain = "_" + plain.lstrip(".")
-    return plain or "file"
-
-
 def _entry_names(rows) -> list[str]:
     """download_name строк; совпавшие (без учёта регистра — Windows) — `-2`, `-3` перед расширением."""
-    taken, names = set(), []
-    for row in rows:
-        name = _safe_name(row["download_name"])
-        stem, dot, ext = name.rpartition(".")
-        if not dot or not stem:
-            stem, dot, ext = name, "", ""
-        candidate, n = name, 1
-        while candidate.lower() in taken:
-            n += 1
-            candidate = f"{stem}-{n}{dot}{ext}"
-        taken.add(candidate.lower())
-        names.append(candidate)
-    return names
+    return core.media_names(rows)
 
 
 def open_summed(file: Path, chunk: int = CHUNK, sha: bool = False, *, opener=None):
@@ -769,35 +749,6 @@ def _dos_time(created: float, zone: ZoneInfo) -> tuple[int, int]:
             (t.year - 1980) << 9 | t.month << 5 | t.day)
 
 
-def _zip_entry(name: bytes, flags: int, dos: tuple[int, int], crc: int, size: int, offset: int) -> tuple[bytes, bytes]:
-    """Локальный заголовок записи ZIP_STORED и её строка центрального каталога. CRC и размер — в
-    самом заголовке: запись без сжатия с дескриптором данных (бит 3) не открывают Archive Utility
-    macOS и потоковые читатели. Большие размер и смещение — в поле ZIP64 (тип 1)."""
-    big, far = size >= ZIP64_AT, offset >= ZIP64_AT
-    need = 45 if big or far else 20
-    field = 0xFFFFFFFF if big else size
-    local_extra = struct.pack("<HHQQ", 1, 16, size, size) if big else b""
-    local = struct.pack("<IHHHHHIIIHH", 0x04034B50, need, flags, 0, *dos, crc, field, field,
-                        len(name), len(local_extra)) + name + local_extra
-    data = (struct.pack("<QQ", size, size) if big else b"") + (struct.pack("<Q", offset) if far else b"")
-    extra = struct.pack("<HH", 1, len(data)) + data if data else b""
-    attributes = (0o40755 << 16 | 0x10) if name.endswith(b"/") else 0o100644 << 16
-    central = struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 3 << 8 | need, need, flags, 0, *dos, crc, field, field,
-                          len(name), len(extra), 0, 0, 0, attributes,
-                          0xFFFFFFFF if far else offset) + name + extra
-    return local, central
-
-
-def _zip_end(count: int, start: int, size: int) -> bytes:
-    """Конец центрального каталога; не влезает в 16/32 бита — сначала запись и указатель ZIP64."""
-    end = b""
-    if count >= 0xFFFF or start >= ZIP64_AT or size >= ZIP64_AT:
-        end = (struct.pack("<IQHHIIQQQQ", 0x06064B50, 44, 3 << 8 | 45, 45, 0, 0, count, count, size, start)
-               + struct.pack("<IIQI", 0x07064B50, 0, start + size, 1))
-    return end + struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, min(count, 0xFFFF), min(count, 0xFFFF),
-                             min(size, 0xFFFFFFFF), min(start, 0xFFFFFFFF), 0)
-
-
 class ZipWriter:
     """Учёт потокового ZIP_STORED — общий у архива выделенного (_zip) и выгрузки истории (takeout.py):
     локальный заголовок записи по CRC, размеру и времени, смещения, центральный каталог, конец архива.
@@ -805,22 +756,18 @@ class ZipWriter:
     оно пишется в поясе учётки `zone`."""
 
     def __init__(self, zone: ZoneInfo):
-        self.offset, self.central, self.zone = 0, [], zone
+        self.zone = zone
+        self.directory = core.ZipDirectory(ZIP64_AT)
 
     @property
     def count(self) -> int:
-        return len(self.central)
+        return self.directory.count
 
     def entry(self, name: str, created: float, crc: int, size: int) -> bytes:
-        raw = name.encode()
-        local, row = _zip_entry(raw, 0 if raw.isascii() else 0x800, _dos_time(created, self.zone), crc, size, self.offset)
-        self.central.append(row)
-        self.offset += len(local) + size
-        return local
+        return self.directory.entry(name, _dos_time(created, self.zone), crc, size)
 
     def end(self) -> bytes:
-        table = b"".join(self.central)
-        return table + _zip_end(len(self.central), self.offset, len(table))
+        return self.directory.end()
 
 
 def _zip(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *, strict=False, opener=None):

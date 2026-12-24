@@ -418,19 +418,14 @@ def asked(kind: str, arguments: str) -> dict:
     if kind not in _SPECS:
         return {}
     param = _SPECS[kind][2]
-    value = (args_of(arguments) or {}).get(param)
-    if not isinstance(value, str) or not value.strip():
-        return {}
-    return {param: value.strip()[:QUERY_MAX if kind == "search" else URL_MAX]}
+    return core.web_asked(args_of(arguments), param, QUERY_MAX if kind == "search" else URL_MAX)
 
 
 def label(kind: str, args: dict) -> str:
     """Что показать, пока идёт инструмент: запрос, адрес или «субтитры <адрес>», до LABEL_MAX знаков."""
-    value = args.get(_SPECS[kind][2]) if kind in _SPECS else None
-    if not isinstance(value, str) or not value.strip():
+    if kind not in _SPECS:
         return ""
-    value = " ".join(value.split())
-    return (f"субтитры {value}" if kind == "youtube" else value)[:LABEL_MAX]
+    return core.web_label(args, _SPECS[kind][2], kind == "youtube", LABEL_MAX)
 
 
 def for_model(step: dict) -> str:
@@ -442,22 +437,13 @@ def history_block(steps: list[dict], text=for_model) -> str:
     """Шаги прежнего ответа для следующих ходов: блоком `<web kind>` на шаг, текст — как его получила модель
     (`text`: у чата — его формат шагов с повторами и встроенными инструментами, по умолчанию for_model).
     Без ролей `tool` — шаблоны Gemma требуют чередования ролей (chat.compose)."""
-    return "".join(f'<web kind="{s["kind"]}">\n{text(s)}\n</web>\n\n' for s in steps)
+    return core.tool_history(steps, text)
 
 
 def public(step: dict) -> dict:
     """Шаг для страницы — без текста для модели; файлы результата MCP (`mcp_files.result_files`) — только имя и
     тип, без сервера, отпечатка его ключа и id файла на сервере (их читает маршрут скачивания)."""
-    out = {k: v for k, v in step.items() if k not in ("text", "sid", "stamp", "files")}
-    if step.get("kind") == "part" and "part" not in step and isinstance(step.get("text"), str):
-        out["text"] = step["text"]               # итог части (chat_parts) — раскрываемый текст под ответом
-    if isinstance(step.get("files"), list):
-        out["files"] = [{"name": f.get("name", ""), "mime": f.get("mime", "")}
-                        | ({"has_path": True} if "path" in f else {})
-                        | ({"project_media_id": f["project_media_id"]} if f.get("project_media_id") else {})
-                        | ({"preview_kind": f["preview_kind"]} if f.get("preview_kind") else {})
-                        for f in step["files"] if isinstance(f, dict)]
-    return out
+    return core.public_step(step)
 
 
 # ---- какие адреса можно читать (read_page, youtube_subtitles) -----------------------------

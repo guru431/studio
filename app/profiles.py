@@ -19,7 +19,6 @@
 """
 import json
 import logging
-import re
 from typing import Literal, get_args
 
 import httpx
@@ -31,6 +30,7 @@ import clock
 import connections
 import sections
 import state
+from studio_native import core
 from chat_sampling import SamplingParams
 
 TEXT_MAX = 8000
@@ -51,8 +51,6 @@ EFFORT_PROVIDERS = ("openai", "openrouter")
 #: отказ сервиса по параметру уровня (`reasoning_effort`, `reasoning`) — вместо REFUSED
 EFFORT_REFUSED = "модель не принимает настройку рассуждения"
 EFFORT_PARAMS = ("reasoning_effort", "reasoning")   # имена параметра уровня в теле запроса (effort_params)
-OPENAI_TOGGLE = re.compile(r"gpt-5\.(?:1|2|4|5)(?:-\d{4}-\d{2}-\d{2})?$")
-ALWAYS_THINKS = re.compile(r"^(?:gpt-6|o[134](?:-|$)|gemini-[34]|glm-5\.3|kimi-k2\.7-code|gpt-5\.[0-9]+-pro)")
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/connections")
@@ -170,13 +168,7 @@ def request_params(conn: connections.Connection, model: "str | None" = None) -> 
     saved = model_params(conn, model)
     if not saved:
         return {}
-    provider = capabilities.profile(conn)
-    out = {k: saved[k] for k in ("temperature", "top_p", "presence_penalty") if k in saved}
-    if "max_tokens" in saved:
-        out["max_completion_tokens" if provider == "openai" else "max_tokens"] = saved["max_tokens"]
-    if "top_k" in saved and provider != "openai":
-        out["top_k"] = saved["top_k"]
-    return out
+    return core.profile_params(saved, capabilities.profile(conn))
 
 
 def effort_ok(conn: connections.Connection) -> bool:
@@ -198,42 +190,12 @@ def thinking_mode(conn: connections.Connection, model: str, *, local: bool = Fal
     """Only return a switch for protocols and model families with a usable off setting."""
     if conn.cleaner:
         return ""
-    if conn.s06 and model.lower() in ("qwen-flash-next", "qwen-27b", "qwen-27b-fast"):
-        return "template"
-    if local or conn.base_url == getattr(state.CFG, "spark_chat_url", None):
-        return "template"
-    model = model.rsplit("/", 1)[-1].lower()
-    host = httpx.URL(conn.base_url).host
-    if ALWAYS_THINKS.search(model):
-        return ""
-    profile = capabilities.profile(conn)
-    if profile == "openrouter" and model.startswith(("gpt-5.", "deepseek-", "qwen", "gemini-2.5", "kimi-k2.5")):
-        return "router"
-    if profile == "openai" and OPENAI_TOGGLE.fullmatch(model):
-        return "effort"
-    if host == "api.deepseek.com" and model.startswith("deepseek-"):
-        return "native"
-    if host in ("api.moonshot.ai", "api.moonshot.cn") and model.startswith(("kimi-k2.5", "kimi-k2.6")):
-        return "native"
-    if host == "generativelanguage.googleapis.com" and model.startswith("gemini-2.5-flash"):
-        return "effort"
-    if profile in ("srvllm", "s06") and model.startswith(("ocg-deepseek-v4", "deepseek-v4", "deepseek-flash")):
-        return "deepseek_effort"
-    return ""
+    local = local or conn.base_url == getattr(state.CFG, "spark_chat_url", None)
+    return core.thinking_mode(model, httpx.URL(conn.base_url).host, capabilities.profile(conn), conn.s06, local)
 
 
 def thinking_params(mode: str, enabled: bool, level: "str | None") -> dict:
-    if mode == "template":
-        return {"chat_template_kwargs": {"enable_thinking": enabled}}
-    if mode == "native":
-        return {"thinking": {"type": "enabled" if enabled else "disabled"}}
-    if mode == "router":
-        return {"reasoning": {"effort": level or "medium" if enabled else "none"}}
-    if mode == "effort":
-        return {"reasoning_effort": level or "medium" if enabled else "none"}
-    if mode == "deepseek_effort":
-        return {"reasoning_effort": ("low" if level == "low" else "high") if enabled else "none"}
-    return {}
+    return core.thinking_params(mode, enabled, level)
 
 
 def max_images(conn: connections.Connection, model: "str | None" = None) -> int:
@@ -270,18 +232,12 @@ def refusal(text: str, params: dict, *, sampling=()) -> "str | None":
     """Слова отказа, если ответ 400 называет отправленный параметр профиля вместе с признаком отказа
     (`REJECTED`); иначе None. Одного имени мало: ошибка длины контекста vLLM называет `max_tokens`. Параметр уровня
     рассуждения (`reasoning_effort`, `reasoning`) — слова EFFORT_REFUSED: он не из профиля, а из выбора диалога."""
-    lowered = text.lower()
-    if not any(marker in lowered for marker in REJECTED):
+    name = core.rejected_param(text, params, REJECTED)
+    if name is None:
         return None
-    for name in params:
-        if name not in lowered:
-            continue
-        if name in EFFORT_PARAMS:
-            return EFFORT_REFUSED
-        if name in sampling:
-            return SAMPLING_REFUSED.format(name)
-        return REFUSED.format(name)
-    return None
+    if name in EFFORT_PARAMS:
+        return EFFORT_REFUSED
+    return (SAMPLING_REFUSED if name in sampling else REFUSED).format(name)
 
 
 # ---- API своего профиля ---------------------------------------------------------

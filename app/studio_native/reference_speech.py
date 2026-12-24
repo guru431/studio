@@ -398,3 +398,86 @@ def reflow_subtitles(text, width, vtt, reflow, unescape, wrap):
     if not out:
         raise ValueError("нет реплик")
     return render_srt(out)
+
+
+NAME_BANNED = {"Cc", "Zl", "Zp"}             # имя — одной строкой; знаки формата (Cf: ZWJ, мягкий перенос) — можно
+
+
+def check_edits(segments, text_edits, name_edits, speaker_edits, extra, max_name):
+    import unicodedata
+
+    def index(key):
+        digits = key.lstrip("0") or "0"
+        if not (key.isascii() and key.isdigit()) or len(digits) > len(str(len(segments))) or int(digits) >= len(segments):
+            raise ValueError("такой реплики нет")
+        return int(digits)
+
+    texts, names, speakers = {}, {}, {}
+    for key, value in text_edits.items():
+        n = index(key)
+        original = segments[n]["text"]
+        if value is not None:
+            value = " ".join(CONTROL.sub(" ", value).split())
+            limit = len(original) + extra
+            if not 1 <= len(value) <= limit:
+                raise ValueError(f"текст реплики — от 1 до {limit} знаков")
+        texts[str(n)] = None if value == original else value
+    labels = {s.get("speaker") for s in segments} - {None}
+    for label, value in name_edits.items():
+        if label not in labels:
+            raise ValueError("такого собеседника нет")
+        if value is not None:
+            value = value.strip()
+            if not 1 <= len(value) <= max_name or any(unicodedata.category(c) in NAME_BANNED for c in value):
+                raise ValueError(f"имя — от 1 до {max_name} знаков, одной строкой")
+        names[label] = None if value == label else value
+    for key, value in speaker_edits.items():
+        n = index(key)
+        original = segments[n].get("speaker")
+        if original is None or (value is not None and value not in labels):
+            raise ValueError("такого собеседника нет")
+        speakers[str(n)] = None if value == original else value
+    return {"texts": texts, "names": names, "speakers": speakers}
+
+
+def transcript_text(segments):
+    return " ".join(s["text"] for s in segments)
+
+
+def apply_edits(segments, edits, checked, prefix, suffix):
+    for part, changes in checked.items():
+        for key, value in changes.items():
+            if value is None:
+                edits[part].pop(key, None)
+            else:
+                edits[part][key] = value
+    edited = any(edits[key] for key in checked)
+    segments = edited_segments(segments, edits, prefix, suffix)
+    edits["speaker_count"] = len({s["speaker"] for s in segments if s["speaker"]}) if edits["speakers"] or edits["names"] else None
+    return segments, edited, transcript_text(segments)
+
+
+DECISION = re.compile(r"решил|решен|решён|соглас|определ|утверд|итог|вывод|причин|привел|запрещ|нельзя|decid|agreed|cause", re.I)
+TASK = re.compile(r"обяз|задач|поручи|срок|ответствен|подготов|необходимо|требуется|до \d|deadline|action|must", re.I)
+
+
+def minutes_outline(text, kind):
+    groups = [[], [], []]
+    seen = set()
+    used = [0, 0, 0]
+    length = 0
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        if length >= 10000:
+            used, length = [0, 0, 0], 0
+        length += len(sentence)
+        quote = " ".join(sentence.split())
+        if not quote or quote in seen:
+            continue
+        task = quote.endswith("?") if kind == "interview" else TASK.search(quote)
+        group = 2 if task else 1 if DECISION.search(quote) else 0
+        if used[group] >= (8 if group else 3) or len(groups[group]) >= 100:
+            continue
+        groups[group].append(quote[:500] + ("…" if len(quote) > 500 else ""))
+        seen.add(quote)
+        used[group] += 1
+    return groups

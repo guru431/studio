@@ -1,0 +1,334 @@
+//! Представление доступного снимка чата для Markdown и PDF. Ссылок на вложения в тексте нет.
+use crate::phrases::compact;
+use crate::schema::{at, is, items, string};
+use crate::text::trim;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+use regex::Regex;
+use std::fmt::Write;
+use std::sync::LazyLock;
+
+type Value<'py> = Bound<'py, PyAny>;
+type Parts = Vec<(&'static str, String)>;
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#x27;")
+}
+
+fn plain(v: Value<'_>) -> PyResult<String> {
+    if let Ok(s) = v.extract::<String>() {
+        return Ok(s);
+    }
+    let py = v.py();
+    let options = obj!(py,"ensure_ascii"=>false,"indent"=>2);
+    py.import("json")?
+        .call_method("dumps", (v,), Some(&options))?
+        .extract()
+}
+
+fn fenced(text: &str) -> String {
+    let longest = text
+        .split(|c| c != '\x60')
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    let fence = "\x60".repeat(3.max(longest + 1));
+    format!("{fence}\n{text}\n{fence}")
+}
+
+fn literal(body: &str) -> String {
+    static START: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^( {0,3})(?:(\d{1,9})[.)]|[#>+\-*=_~\x60|<])").unwrap());
+    let text = body.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines = text.split('\n').peekable();
+    let mut out = String::with_capacity(text.len());
+    while let Some(line) = lines.next() {
+        if let Some(prefix) = START.captures(line) {
+            let i = prefix
+                .get(2)
+                .unwrap_or_else(|| prefix.get(1).unwrap())
+                .end();
+            out.push_str(&line[..i]);
+            out.push('\\');
+            out.push_str(&line[i..]);
+        } else {
+            out.push_str(line);
+        }
+        if let Some(next) = lines.peek() {
+            if !trim(line).is_empty() && !trim(next).is_empty() {
+                out.push_str("  ");
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn inline(text: &str) -> String {
+    let mut out = String::new();
+    for c in compact(text).chars() {
+        if "\\\x60*_[]<>#|~!".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn truth<'py>(row: &Value<'py>, key: &str) -> Option<Value<'py>> {
+    at(row, &[key]).filter(|v| v.is_truthy().unwrap_or_default())
+}
+
+fn link(row: &Value<'_>, enabled: bool) -> PyResult<String> {
+    static URL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^https?://[^\s\x1c-\x1f<>]+$").unwrap());
+    let url = truth(row, "url");
+    let words = inline(
+        &truth(row, "title")
+            .or_else(|| url.clone())
+            .map(plain)
+            .transpose()?
+            .unwrap_or_default(),
+    );
+    if let Some(s) = url.and_then(string).filter(|s| enabled && URL.is_match(s)) {
+        return Ok(format!("[{words}](<{s}>)"));
+    }
+    Ok(words)
+}
+
+struct Labels<'a, 'py> {
+    lang: &'a str,
+    english: &'a Bound<'py, PyDict>,
+    server_word: &'a Value<'py>,
+}
+
+impl Labels<'_, '_> {
+    fn word(&self, key: &str) -> PyResult<String> {
+        if self.lang == "en" {
+            self.english.as_any().get_item(key)?.extract()
+        } else {
+            Ok(key.to_owned())
+        }
+    }
+    fn format(&self, key: &str, v: &str) -> PyResult<String> {
+        Ok(self.word(key)?.replacen("{}", v, 1))
+    }
+    fn system(&self, v: Value<'_>) -> PyResult<String> {
+        if self.lang == "en" && v.is_instance_of::<pyo3::types::PyString>() {
+            self.server_word.call1((v, self.lang))?.extract()
+        } else {
+            plain(v)
+        }
+    }
+
+    fn sources(&self, steps: &[Value<'_>]) -> PyResult<String> {
+        let mut links = 0;
+        let mut called = 0;
+        let mut body = String::new();
+        for row in steps {
+            let error = truth(row, "error");
+            let kind = at(row, &["kind"]).and_then(string).unwrap_or_default();
+            if truth(row, "auto").is_none() {
+                called += 1;
+            }
+            if kind != "search" && truth(row, "url").is_some() && error.is_none() {
+                links += 1;
+            }
+            let mut children = String::new();
+            body.push_str("\n- ");
+            match kind.as_str() {
+                "search" => {
+                    let title = if let Some(query) = truth(row, "query") {
+                        self.format("Поиск: «{}»", &inline(&plain(query)?))?
+                    } else {
+                        self.word("Поиск")?
+                    };
+                    body.push_str(&title);
+                    for result in items(at(row, &["results"])) {
+                        links += 1;
+                        if !result.is_instance_of::<PyDict>() {
+                            continue;
+                        }
+                        write!(children, "\n  - {}", link(&result, true)?).unwrap();
+                        if let Some(date) = truth(&result, "published") {
+                            write!(children, " · {}", inline(&plain(date)?)).unwrap();
+                        }
+                    }
+                }
+                "page" | "youtube" => {
+                    let target = link(row, error.is_none())?;
+                    let title = if kind == "page" {
+                        self.format("Страница: {}", &target)?
+                    } else {
+                        self.format("Ролик: {}", &target)?
+                    };
+                    body.push_str(&title);
+                    if kind == "youtube" {
+                        details(&mut body, row, &["channel", "lang"])?;
+                    }
+                }
+                "mcp" => {
+                    body.push_str("MCP");
+                    details(&mut body, row, &["server", "tool"])?;
+                    for f in items(at(row, &["files"])) {
+                        if let Some(name) = truth(&f, "name") {
+                            write!(children, "\n  - {}", inline(&plain(name)?)).unwrap();
+                        }
+                    }
+                }
+                "part" => {
+                    let title = truth(row, "title")
+                        .map(plain)
+                        .transpose()?
+                        .unwrap_or_default();
+                    body.push_str(&self.format("Часть: {}", &inline(&title))?);
+                }
+                "knowledge" => {
+                    body.push_str(&self.word("Знания")?);
+                    let names: Vec<_> = items(at(row, &["sources"]))
+                        .filter_map(string)
+                        .map(|s| inline(&s))
+                        .collect();
+                    if !names.is_empty() {
+                        write!(body, " · {}", names.join(", ")).unwrap();
+                    }
+                }
+                _ => body.push_str(&self.word("Инструмент")?),
+            }
+            if let Some(v) = error.or_else(|| {
+                at(row, &["note"]).filter(|v| v.is_instance_of::<pyo3::types::PyString>())
+            }) {
+                write!(body, " — {}", inline(&self.system(v)?)).unwrap();
+            }
+            body.push_str(&children);
+        }
+        let title = if links > 0 {
+            self.format("Источники ({})", &links.to_string())?
+        } else if called > 0 {
+            self.format("Вызовы инструментов ({})", &called.to_string())?
+        } else {
+            self.word("Знания")?
+        };
+        Ok(format!("### {title}\n{body}"))
+    }
+
+    fn message(&self, parts: &mut Parts, msg: &Value<'_>) -> PyResult<()> {
+        let user = is(msg, &["role"], "user");
+        let role = if user {
+            self.word("Пользователь")?
+        } else {
+            self.word("Помощник")?
+        };
+        parts.push(("md", format!("## {role}")));
+        if let Some(skill) = truth(msg, "skill").and_then(string) {
+            parts.push(("plain", self.format("Навык: {}", &skill)?));
+        }
+        if let Some(text) = truth(msg, "text") {
+            parts.push((if user { "plain" } else { "md" }, text.extract()?));
+        }
+        if is(msg, &["status"], "streaming") {
+            parts.push(("md", format!("*{}*", self.word("(ответ не дописан)")?)));
+        }
+        if let Some(error) = truth(msg, "error") {
+            parts.push(("plain", self.format("Ошибка: {}", &self.system(error)?)?));
+        }
+        let tools: Vec<_> = items(at(msg, &["tools"]))
+            .filter(|v| v.is_instance_of::<PyDict>())
+            .collect();
+        if !tools.is_empty() {
+            parts.push(("md", self.sources(&tools)?));
+        }
+        for step in items(at(msg, &["steps"])) {
+            let name = if let Some(v) = truth(&step, "name") {
+                plain(v)?
+            } else if let Some(v) = truth(&step, "tool") {
+                self.system(v)?
+            } else {
+                self.word("Команда")?
+            };
+            parts.push(("md", format!("### {}", escape(&name))));
+            if let Some(input) = at(&step, &["input"]) {
+                parts.push(("md", fenced(&plain(input)?)));
+            }
+            parts.push((
+                "md",
+                fenced(
+                    &at(&step, &["text"])
+                        .map(plain)
+                        .transpose()?
+                        .unwrap_or_default(),
+                ),
+            ));
+        }
+        if let Some(v) = truth(msg, "reasoning") {
+            parts.push(("md", format!("### {}", self.word("Рассуждение")?)));
+            parts.push(("md", fenced(&plain(v)?)));
+        }
+        for item in items(at(msg, &["attachments"])).chain(items(at(msg, &["images"]))) {
+            let name = match at(&item, &["name"]) {
+                Some(v) => plain(v)?,
+                None => self.word("Файл")?,
+            };
+            parts.push(("md", self.format("Вложение: {}", &escape(&name))?));
+        }
+        for name in items(at(msg, &["files"])) {
+            parts.push(("md", self.format("Вложение: {}", &escape(&plain(name)?))?));
+        }
+        Ok(())
+    }
+}
+
+fn details(out: &mut String, row: &Value<'_>, keys: &[&str]) -> PyResult<()> {
+    for key in keys {
+        if let Some(v) = truth(row, key) {
+            write!(out, " · {}", inline(&plain(v)?)).unwrap();
+        }
+    }
+    Ok(())
+}
+
+#[pyfunction]
+pub fn export_parts<'py>(
+    snapshot: &Bound<'py, PyDict>,
+    lang: &str,
+    english: &Bound<'py, PyDict>,
+    server_word: &Value<'py>,
+) -> PyResult<Parts> {
+    let labels = Labels {
+        lang,
+        english,
+        server_word,
+    };
+    let mut title = compact(snapshot.as_any().get_item("title")?.extract()?);
+    if title.is_empty() {
+        title = labels.word("Чат")?;
+    }
+    let mut parts = vec![("md", format!("# {}", escape(&title)))];
+    for msg in items(snapshot.get_item("messages")?) {
+        labels.message(&mut parts, &msg)?;
+    }
+    Ok(parts)
+}
+
+#[pyfunction]
+pub fn chat_markdown(py: Python<'_>, parts: Vec<(String, String)>) -> String {
+    py.detach(|| {
+        let mut out = String::new();
+        for (i, (kind, text)) in parts.into_iter().enumerate() {
+            if i > 0 {
+                out.push_str("\n\n");
+            }
+            if kind == "md" {
+                out.push_str(&text);
+            } else {
+                out.push_str(&literal(&text));
+            }
+        }
+        out.push('\n');
+        out
+    })
+}

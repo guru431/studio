@@ -18,14 +18,6 @@ const OPTION_DESCRIPTION_MAX: usize = 2000;
 const OPTION_INDEX_MAX: usize = 16;
 const PAUSED: (&str, &str) = ("pending", "requires_approval");
 
-macro_rules! obj {
-    ($py:expr, $($k:literal => $v:expr),+ $(,)?) => {{
-        let d=PyDict::new($py);
-        $(d.set_item($k,$v)?;)+
-        d
-    }};
-}
-
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("Shape", m.py().get_type::<Shape>())?;
     m.add("RESULT_MAX", RESULT_MAX)?;

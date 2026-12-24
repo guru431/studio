@@ -30,7 +30,7 @@ from chat_limits import (
     ANSWERED, ANSWERED_MAX, ANSWERED_SEC, CONTEXT_KEEP, CONTEXT_RETRY_SEC, CONTEXT_TTL_SEC,
     DEFAULT_RATIO, EXCERPT_GUESS, INTERRUPTED, LIMITS, MODELS_TIMEOUT_SEC, NO_TOOLS, NO_TOOLS_SEC,
     RATIO_BLEND, RATIO_MIN_TOKENS, RATIO_RANGE, RESERVE_TOKENS, ROUNDS_KEY, ROUNDS_MAX, ROUNDS_MIN,
-    STREAMS, TOOL_CALL_NAME_RE, TOOL_CALL_RE, TOOL_ROUNDS, USAGE_MARKS, USAGE_REFUSAL, log,
+    STREAMS, TOOL_ROUNDS, USAGE_MARKS, USAGE_REFUSAL, log,
 )
 from typing import TYPE_CHECKING
 
@@ -152,32 +152,8 @@ def _text_calls(text: str) -> "tuple[str, list[ToolCall]]":
     объект JSON с `name` (строка 1–128 знаков); аргументы — словарь (в JSON), строка как есть, нет — `{}`, иное — в
     JSON. Тело не JSON, но имя в нём есть — вызов с телом вместо аргументов: инструмент откажет словами модели
     (неверные аргументы — шаг-ошибка, не ошибка хода). Имени нет — блок остаётся текстом."""
-    calls = []
-
-    def take(found: "re.Match") -> str:
-        body = found.group(1).strip()
-        try:
-            data = json.loads(body)
-        except (ValueError, RecursionError):
-            named = TOOL_CALL_NAME_RE.search(body)
-            if named is None:
-                return found.group(0)
-            calls.append(ToolCall("", named.group(1), body))
-            return ""
-        name = data.get("name") if isinstance(data, dict) else None
-        if not isinstance(name, str) or not 1 <= len(name) <= 128:
-            return found.group(0)
-        args = data.get("arguments", "{}")
-        if not isinstance(args, str):                 # словарь и прочее — в JSON
-            try:
-                args = json.dumps(args, ensure_ascii=False)
-            except RecursionError:
-                args = body
-        calls.append(ToolCall("", name, args))
-        return ""
-
-    rest = TOOL_CALL_RE.sub(take, text)
-    return rest.strip(), calls
+    rest, calls = core.text_calls(text)
+    return rest, [ToolCall("", name, args) for name, args in calls]
 
 
 def _answered(st: "StreamTask", status: str) -> None:
@@ -281,23 +257,17 @@ def _pending_scans(user_id: int, chat_id: str, atts: list, target=None, edit: Ed
 
 def _sent_documents(chat_id: str, upto: str, model: str) -> list:
     """Документы с текстом, которые `compose` до `upto` отдаёт модели (без вложений отказанных ходов)."""
-    rows, atts, out = _messages(chat_id), _attachments(chat_id), []
+    rows = _messages(chat_id)
     refused = _refused_turns(rows, model) - {upto}
-    for row in rows:
-        if row["role"] == "user" and row["status"] in ("done", "stopped") and row["id"] not in refused:
-            out += [a for a in atts.get(row["id"], []) if a["kind"] == "document" and a["text"]]
-        if row["id"] == upto:
-            break
-    return out
+    return core.sent_documents(rows, _attachments(chat_id), upto, refused)
 
 
 def _plan_excerpts(docs: list, system: str, limit: "int | None", guess, ratio: float = DEFAULT_RATIO,
                    extra: int = 0) -> tuple[set, list[dict]]:
     """Выбрать документы, которые нужно представить выдержками, без изменения индекса; `extra` — токены описаний
     инструментов хода."""
-    sizes = {a["id"]: estimate_tokens([{"role": "user", "content": a["text"]}], ratio) for a in docs}
     edge = knowledge.INLINE_TOKENS if limit is None else min(knowledge.INLINE_TOKENS, limit - RESERVE_TOKENS)
-    big = sorted((i for i, n in sizes.items() if n > edge), key=lambda i: sizes[i], reverse=True)
+    big = core.excerpt_candidates(docs, edge, ratio)
     cut = set(big) if limit is None else set()
     messages = guess(cut)
     for att_id in big if limit is not None else ():

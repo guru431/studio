@@ -9,10 +9,8 @@
   журнал pypdf (он пишет начало битого файла) приглушён.
 """
 import asyncio
-import codecs
 import io
 import logging
-import re
 import unicodedata
 import zipfile
 from email import policy
@@ -23,6 +21,7 @@ from xml.etree import ElementTree
 from pypdf import PdfReader
 
 import auth
+from studio_native import core
 
 DOC_MAX = 20 * 1024 * 1024
 TEXT_MAX_CHARS = 2_000_000
@@ -66,27 +65,14 @@ def nfc(text: str) -> str:
 
 def clean_name(filename: str) -> str:
     """Имя без каталогов и управляющих знаков, в NFC (`nfc`), не длиннее NAME_MAX."""
-    name = PurePosixPath(nfc(filename).replace("\\", "/")).name
-    name = re.sub(r"[\x00-\x1f\x7f]", "", name).strip()
-    return name[:NAME_MAX] or "file"
-
-
-#: расширение имени файла — латиница и цифры, хоть одна буква: «.m4a», «.pdf», но не «.03» даты
-_EXT = re.compile(r"\.(?=[0-9a-z]*[a-z])[0-9a-z]{1,8}", re.I)
+    return core.document_name(nfc(filename), NAME_MAX)
 
 
 def rename(raw: str, old: str, limit: int) -> str:
     """Новое имя записи раздела (расшифровка, скан) по вводу человека: одной строкой (управляющие знаки и
     разделители строк — пробелом, пробелы схлопнуты), в NFC (`nfc`: имя идёт в поиск). Расширение прежнего имени
     сохраняется — по нему выгрузки и вложение чата берут основу имени. Пусто или длиннее limit — ValueError."""
-    name = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f  ]", " ", nfc(raw)).split())
-    ext = "." + old.rsplit(".", 1)[1] if "." in old else ""
-    ext = ext if _EXT.fullmatch(ext) else ""
-    if ext and name.lower().endswith(ext.lower()):
-        name = name[:-len(ext)].rstrip()
-    if not name or len(name) + len(ext) > limit:
-        raise ValueError(f"имя — от 1 до {limit - len(ext)} знаков")
-    return name + ext
+    return core.rename_document(nfc(raw), old, limit)
 
 
 def _parts(raw: bytes, content_type: str, max_files: int) -> list[tuple[str, bytes]]:
@@ -209,36 +195,12 @@ def _docx(data: bytes) -> str:
     return "\n".join(paragraphs)
 
 
-def _utf16(data: bytes) -> "str | None":
-    """UTF-16 «Юникода» Блокнота: со знаком порядка байтов — по нему; без знака — если старших байтов пар
-    латиницы и кириллицы (00 и 04) в чётных или нечётных позициях больше доли UTF16_ZEROS (в UTF-8 и cp1251 их
-    нет). Не похоже — None; похоже, но не декодируется или с нулями внутри — отказ UNREADABLE_TEXT."""
-    if data[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE):
-        codec = "utf-16"
-    else:
-        pairs = len(data) // 2 or 1
-        high, low = (sum(data[start::2].count(b) for b in (0, 4)) / pairs for start in (1, 0))
-        if max(high, low) < UTF16_ZEROS:
-            return None
-        codec = "utf-16-le" if high >= low else "utf-16-be"
-    try:
-        text = data.decode(codec)
-    except UnicodeDecodeError:
-        raise DocumentError(UNREADABLE_TEXT) from None
-    if "\x00" in text:
-        raise DocumentError(UNREADABLE_TEXT)
-    return text
-
-
 def _plain(data: bytes) -> str:
-    """UTF-16 (`_utf16`), иначе UTF-8 (BOM снимается), иначе cp1251."""
-    text = _utf16(data)
-    if text is not None:
-        return text
+    """UTF-16 по BOM или доле старших байтов 00 и 04, иначе UTF-8 или Windows-1251."""
     try:
-        return data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return data.decode("cp1251", errors="replace")
+        return core.plain_text(data, UTF16_ZEROS)
+    except ValueError:
+        raise DocumentError(UNREADABLE_TEXT) from None
 
 
 def extract(name: str, data: bytes) -> str:

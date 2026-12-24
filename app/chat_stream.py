@@ -6,6 +6,7 @@ import chat_records
 import chat_summary_plan
 from chat_sampling import reported as reported_parameters
 from connections import Connection
+from studio_native import core
 from dataclasses import dataclass
 from dataclasses import field
 from fastapi import HTTPException
@@ -346,17 +347,8 @@ class StreamTask:
     def _compact_tool_results(self, budget: int, *, offer: bool) -> int:
         """Сократить только текст сообщений tool, от старых к новым. Сохранённые шаги и пары вызовов не меняются.
         У завершённых ходов результаты уже свёрнуты в обычные сообщения `compose`. Итог — токены запроса."""
-        used = chat_core.estimate_tokens(self._request(offer), self.ratio) + self.spec_size
-        for i, message in enumerate(self.messages):
-            if used <= budget:
-                break
-            if message["role"] != "tool":
-                continue
-            text = chat_core._tool_excerpt(message["content"])
-            if text != message["content"]:
-                self.messages[i] = {**message, "content": text}
-                used = chat_core.estimate_tokens(self._request(offer), self.ratio) + self.spec_size
-        return used
+        return core.compact_tools(self.messages, self._request(offer), self.ratio, self.spec_size, budget,
+                                  chat_core.HISTORY_RESULT_CHARS, chat_core.TOOL_CONTEXT_CUT)
 
     async def _round(self, payload: dict, offer: bool, builtin_only: bool = False, *,
                      silent: bool = False, part: bool = False) -> "tuple[str | None, str | None, list[chat_context.ToolCall], str]":
@@ -382,7 +374,7 @@ class StreamTask:
             return await self._mcp_round(payload, silent=silent, part=part)
         if protected_policy.dialog(self.user_id, self.chat_id) and not protected_policy.api_model_trusted(self.conn):
             return chat_limits.PROTECTED_OUT, None, [], ""
-        ending, calls, text = None, {}, ""
+        ending, calls, text = None, core.ToolCalls(), ""
         usage, started = {}, None
         thought_chars = 0                            # знаки рассуждения круга части (`part`)
         routed = self.conn.routed
@@ -467,9 +459,13 @@ class StreamTask:
                         ending = ending or "stop"
                         break
                     try:
-                        chunk = json.loads(data, object_hook=chat_records._sane_strings)
-                    except ValueError:
-                        continue
+                        chunk = core.stream_json(data)
+                    except (ValueError, RecursionError):
+                        # Обособленные суррогаты и нестандартные числа принимаем по правилам прежнего декодера.
+                        try:
+                            chunk = json.loads(data, object_hook=chat_records._sane_strings)
+                        except (ValueError, RecursionError):
+                            continue
                     if not isinstance(chunk, dict):
                         continue
                     if chunk.get("error"):
@@ -484,26 +480,17 @@ class StreamTask:
                         usage = {**usage, **chat_context._usage_of(chunk["usage"])}
                         if not silent:
                             self._report_tokens(usage)
-                    for choice in chunk.get("choices") or []:
-                        if not isinstance(choice, dict):
-                            continue
-                        delta = choice.get("delta")
-                        delta = delta if isinstance(delta, dict) else {}
-                        thought = delta.get("reasoning_content")
-                        if not (isinstance(thought, str) and thought):
-                            thought = delta.get("reasoning")
-                        if started is None and ((isinstance(thought, str) and thought) or delta.get("tool_calls")
-                                                or (isinstance(delta.get("content"), str) and delta["content"])):
+                    for thought, piece, fragments, finish in core.stream_choices(chunk):
+                        if started is None and (thought or fragments or piece):
                             started = clock.NOW()               # первый фрагмент: начало генерации круга
-                        if not (silent or part) and isinstance(thought, str) and thought and (error := self._think(thought)) is not None:
+                        if not (silent or part) and thought and (error := self._think(thought)) is not None:
                             return error, None, [], text
-                        if part and isinstance(thought, str) and thought:   # рассуждение части не хранится и не идёт,
+                        if part and thought:   # рассуждение части не хранится и не идёт,
                             thought_chars += len(thought)                    # но петля держала бы карту — предел круга
                             if thought_chars > (chat_limits.STRAY_MAX if self.thinking is False else chat_limits.REASONING_MAX):
                                 return (chat_parts.LOOPED if self.thinking is False else chat_parts.THINK_LONG,
                                         None, [], text)
-                        piece = delta.get("content")
-                        if isinstance(piece, str) and piece:
+                        if piece:
                             text += piece
                             if silent or part:
                                 if len(text) > (chat_limits.ANSWER_MAX if part else chat_limits.SUMMARY_TOKENS * 6):
@@ -511,11 +498,10 @@ class StreamTask:
                             else:
                                 self._think_end()
                                 self._delta(piece)
-                        for tc in delta.get("tool_calls") or []:
-                            if isinstance(tc, dict):
-                                self._collect(calls, tc)
-                        if isinstance(choice.get("finish_reason"), str) and choice["finish_reason"]:
-                            ending = choice["finish_reason"]
+                        if fragments:
+                            self._collect(calls, fragments)
+                        if finish:
+                            ending = finish
                     if len(self.content) > chat_limits.ANSWER_MAX:
                         self.content = self.content[:chat_limits.ANSWER_MAX] + chat_limits.CUT_SIZE
                         return "ответ слишком длинный — обрезан", None, [], text
@@ -547,7 +533,7 @@ class StreamTask:
                 chat_context.note_usage(self.conn, self.model, chars, usage)
         if ending == "abort":
             return chat_limits.MODEL_ABORTED, None, [], text
-        return None, ending, [calls[i] for i in sorted(calls)], text
+        return None, ending, [chat_context.ToolCall(*call) for call in calls.finish()], text
 
     def _short_reasoning(self, payload):
         if self.conn is not None and self.thinking is not None and sections.is_local(self.conn, self.model):
@@ -709,21 +695,9 @@ class StreamTask:
                              (cleaner_route.request_value(self.cleaner_chat, found, self.conn), self.message_id))
 
     @staticmethod
-    def _collect(calls: dict, tc: dict) -> None:
-        """Кусок `delta.tool_calls`: первый кусок вызова несёт `index`, `id` и имя, следующие — части аргументов."""
-        index = tc.get("index") if isinstance(tc.get("index"), int) else 0
-        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
-        if not 0 <= index < 64 or len(str(tc.get("id", ""))) > 256 or len(str(fn.get("name", ""))) > 256:
+    def _collect(calls: core.ToolCalls, fragments: list) -> None:
+        if not calls.extend(fragments):
             raise mcp_client.refused("Слишком много данных в вызовах инструментов")
-        call = calls.setdefault(index, chat_context.ToolCall(id="", name="", arguments=""))
-        if not call.id and isinstance(tc.get("id"), str):
-            call.id = tc["id"]
-        if not call.name and isinstance(fn.get("name"), str):
-            call.name = fn["name"]
-        if isinstance(fn.get("arguments"), str):
-            if len(fn["arguments"]) + sum(len(item.arguments) for item in calls.values()) > 256 * 1024:
-                raise mcp_client.refused("Слишком много данных в вызовах инструментов")
-            call.arguments += fn["arguments"]
 
     def _cut_time(self) -> str:
         """Срок ответа (STREAM_TOTAL_SEC, у ответа по частям — PARTS_TOTAL_SEC) вышел: пометка в текст, слова ошибки."""
@@ -1074,16 +1048,17 @@ class StreamTask:
                 self._delta(text)
         if ending == "abort":
             return chat_limits.MODEL_ABORTED, None, [], text
-        calls = {}
+        calls = core.ToolCalls()
         tool_calls = reply.get("tool_calls")
         for i, call in enumerate(tool_calls if isinstance(tool_calls, list) else ()):
             if isinstance(call, dict):
                 cleaned = chat_records._sane_strings(call)
                 if isinstance(cleaned.get("function"), dict):
                     cleaned["function"] = chat_records._sane_strings(cleaned["function"])
-                self._collect(calls, {**cleaned, "index": i})
+                self._collect(calls, [{**cleaned, "index": i}])
         # Older servers return a complete text block without a finish_reason.
-        return None, ending or ("stop" if text.strip() or self.recovery == "continue" else None), list(calls.values()), text
+        ending = ending or ("stop" if text.strip() or self.recovery == "continue" else None)
+        return None, ending, [chat_context.ToolCall(*call) for call in calls.finish()], text
 
     async def _read(self) -> str | None:
         """Инструменты выбранных MCP (mcp_client.Tools.discover), затем ответ модели. Сервер, что не ответил, —

@@ -70,6 +70,7 @@ import prompt_catalog
 import ocr_pdf
 import ocr_quality
 import ocr_render
+from studio_native import core
 import push
 import sections
 import speech
@@ -295,18 +296,10 @@ def attachment_text(scan_id: str, marks: bool = True) -> str:
     перевода — нет: переводить в ней нечего, число таких страниц — итог записи), пустые пропущены. Не длиннее
     documents.TEXT_MAX_CHARS (спека 6.5): дальше — обрезка с пометкой, а не отказ — распознанное уже стоило минут
     карты."""
-    parts = []
-    for p in state.DB.execute("SELECT n, state, text, detail FROM scan_pages WHERE scan_id = ? ORDER BY n", (scan_id,)):
-        if p["state"] in ("done", "layer"):
-            warning = f"\n\n[проверка OCR: {p['detail']}]" if marks and p["detail"] else ""
-            parts.append(f"Страница {p['n']}\n\n{p['text'] or ''}{warning}")
-        elif p["state"] == "failed" and marks:
-            parts.append(f"[страница {p['n']} не распознана: {p['detail']}]")
-    text, limit = "\n\n".join(parts), documents.TEXT_MAX_CHARS
-    if len(text) > limit:
-        mark = f"\n\n[текст скана обрезан: длиннее {limit:,} знаков]".replace(",", " ")
-        text = text[:limit - len(mark)] + mark
-    return text
+    rows = state.DB.execute("SELECT n, state, text, detail FROM scan_pages WHERE scan_id = ? ORDER BY n", (scan_id,))
+    limit = documents.TEXT_MAX_CHARS
+    mark = f"\n\n[текст скана обрезан: длиннее {limit:,} знаков]".replace(",", " ")
+    return core.scan_attachment(rows, marks, limit, mark)
 
 
 def _attachment(attachment_id: "str | None", text: str) -> None:
@@ -322,16 +315,13 @@ def plan_pages(scanned: list[tuple[str, bool]]) -> "tuple[str | None, list[dict]
     распознавать нечего — (текст как у documents.extract, None); есть что — (None, страницы документа: прочие —
     `layer` с текстом слоя, требующие распознавания — `waiting`). Пустые страницы определяет задание (рендер), а
     не загрузка. Страниц на распознавание больше PAGES_MAX — отказ словами."""
-    texts = [t for t, _ in scanned]
-    pages = [{"n": n, "state": "waiting", "media_id": None, "text": None} if wanted
-             else {"n": n, "state": "layer", "media_id": None, "text": t} for n, (t, wanted) in enumerate(scanned, 1)]
-    waiting = sum(p["state"] == "waiting" for p in pages)
-    if waiting > ocr_render.PAGES_MAX:
+    try:
+        text, pages = core.scan_plan(scanned, ocr_render.PAGES_MAX)
+    except ValueError:
         raise documents.DocumentError(f"больше {ocr_render.PAGES_MAX} страниц-сканов — распознайте его частями"
-                                      " в разделе «Сканы»")
-    if waiting:
+                                      " в разделе «Сканы»") from None
+    if pages is not None:
         return None, pages
-    text = "\n\n".join(t for t in texts if t)
     if not text:                                     # PDF без страниц
         raise documents.DocumentError(documents.BROKEN)
     if len(text) > documents.TEXT_MAX_CHARS:

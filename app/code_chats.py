@@ -14,9 +14,10 @@ import project_access
 import re
 import state
 import studio_cli
+from studio_native import core
 import uuid
 from code_transport import (
-    ACCESS, BAD_BODY, DiscoveryQuery, PID_RE, SEARCH_WAIT, SSE_HEADERS, _Watch, _event, _first, _idle,
+    ACCESS, BAD_BODY, DiscoveryQuery, SEARCH_WAIT, SSE_HEADERS, _Watch, _event, _first, _idle,
     _prior, _refuse, _relay, _repeated, _time, _turn_back, _unsent, _warn, _watched, _window,
     agent_access, chat_engine, check_chat, check_pid, log, open_without_pin, own_agent,
     require_capability, require_engine, require_engine_feature,
@@ -200,30 +201,7 @@ async def chat_search(aid: int, pid: str, body: DiscoveryQuery, request: Request
 
 def _search_hits(data: dict, *, single_project=False) -> list[dict]:
     """Результаты поиска одного компьютера, не больше 60."""
-    items = []
-    rows = data.get("items")
-    if not isinstance(rows, list):
-        return items
-    for row in rows[:60]:
-        if not isinstance(row, dict) or not isinstance(row.get("chat"), str):
-            continue
-        engine = row.get("engine", "claude")
-        if not isinstance(engine, str) or engine not in ACCESS:
-            continue
-        if not single_project and (not isinstance(row.get("project"), str) or not PID_RE.fullmatch(row["project"])):
-            continue
-        try:
-            check_chat(row["chat"])
-        except HTTPException:
-            continue
-        snippets = row.get("snippets")
-        items.append({"chat": row["chat"], "engine": engine, "title": str(row.get("title", ""))[:200],
-                      "snippets": [{"text": str(s.get("text", ""))[:400], "role": s.get("role")}
-                                   for s in (snippets[:3] if isinstance(snippets, list) else []) if isinstance(s, dict)
-                                   and s.get("role") in ("user", "assistant")]})
-        if not single_project:
-            items[-1].update(project=row["project"], project_name=str(row.get("project_name", ""))[:255])
-    return items
+    return core.agent_hits(data, single_project, ACCESS)
 
 
 @router.post("/search")

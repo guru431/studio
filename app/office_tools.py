@@ -158,14 +158,10 @@ def sheet_rows(data, sheet="", *, all_sheets=False, check_formulas=False, format
 
 def table(data, sheet="", *, formatted=False):
     rows = [r for _, _, r in sheet_rows(data, sheet, check_formulas=True, formatted=formatted)]
-    if not rows:
-        raise documents.DocumentError("пустой лист")
-    header = [s.strip() for s in rows[0]]
-    if not all(header) or len(set(header)) != len(header):
-        raise documents.DocumentError("в первой строке нужны уникальные имена столбцов")
-    if len(header) * len(rows) > MAX_CELLS:
-        raise documents.DocumentError("слишком большая таблица")
-    return header, [dict(zip(header, row + [""] * max(0, len(header) - len(row)))) for row in rows[1:]]
+    try:
+        return core.table_entries(rows, MAX_CELLS)
+    except ValueError as exc:
+        raise documents.DocumentError(str(exc)) from None
 
 
 def spreadsheet(rows, *, chart=False, first_value=2, title="", settings=None):

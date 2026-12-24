@@ -722,3 +722,374 @@ def test_mcp_version_status_reply_and_download_contracts():
                  {"markdown": "A"}, {"choices": [3], "usage": []}):
         same("mcp_result_text", data, 3)
         same("mcp_chat_reply", data, {"top_p": .5})
+
+
+def test_profiles_sampling_and_streaming_provider_choices():
+    import profiles
+
+    raw = {"top_k": -1, "temperature": 0.32, "top_p": 1, "thinking_token_budget": 10**30,
+           "min_p": 0, "reasoning_effort": "xhigh", "max_images": 4, "max_tokens": 4000}
+    for model, host, provider, mode in [
+            ("org/GPT-5.2-2025-11-18", "", "openai", "effort"),
+            ("gpt-5.2-pro", "", "openrouter", ""), ("gpt-5.2", "", "openrouter", "router"),
+            ("deepseek-v4", "", "srvllm", "deepseek_effort"), ("deepseek-chat", "api.deepseek.com", "", "native"),
+            ("kimi-k2.5", "api.moonshot.cn", "", "native"), ("qwen-27b", "", "s06", "template")]:
+        same("profile_params", raw, provider)
+        assert same("thinking_mode", model, host, provider, provider == "s06", False) == mode
+        for enabled in (True, False):
+            for level in ("low", "", None):
+                same("thinking_params", mode, enabled, level)
+    same("rejected_param", "Unsupported top_p and temperature", raw, profiles.REJECTED)
+    for data in (raw, None, {"temperature": True, "min_p": math.inf, "top_p": 0, "top_k": 2.0},
+                 {"reasoning_effort": "unsupported", "top_k": -2, "thinking_token_budget": False}):
+        same("reported_params", data)
+    same("sampling_catalog", {"temperature": {"default": 0}, "top_k": {"supported": False, "default": 4},
+                              "top_p": {"supported": 0}, "thinking_token_budget": {
+                                  "supported": True, "default_mode": "automatic", "default": -1},
+                              "reasoning_effort": {"supported": True, "default_mode": "template"}})
+    chunk = {"choices": [None, {"delta": {"reasoning_content": 1, "reasoning": "думаю", "content": "☀"}},
+                         {"delta": 1, "finish_reason": ""}, {"delta": {"tool_calls": [{}]}, "finish_reason": "stop"}]}
+    same("stream_choices", same("stream_json", json.dumps(chunk)))
+
+
+def test_tool_calls_across_interleaved_fragments_and_character_budget():
+    for backend in (core, reference):
+        calls = backend.ToolCalls()
+        assert calls.extend([None, {"index": 63, "function": {"name": "f", "arguments": "я"}},
+                             {"index": "invalid", "id": "first"}])
+        assert calls.extend([{"index": 63, "id": "second", "function": {"name": "ignore", "arguments": "☀"}},
+                             {"id": "ignore", "function": {"arguments": "A"}}])
+        assert calls.finish() == [("first", "", "A"), ("second", "f", "я☀")]
+        assert calls.extend([{"index": 1, "function": {"arguments": "🧰" * (256 * 1024)}}])
+        assert not calls.extend([{"index": 0, "function": {"arguments": "x"}}])
+        for bad in [{"index": -1}, {"index": 64}, {"index": 10**50}, {"function": {"name": "x" * 257}}]:
+            assert not backend.ToolCalls().extend([bad])
+
+
+def test_tool_results_preserve_urls_unicode_and_original_steps():
+    for body in ('{"name":"пример","arguments":{"q":"ёж"}}', '{"name":"test","arguments":', '{"unknown":1}',
+                 '{"name":"t","arguments":null}', '{"name":"x","arguments":"\u2601"}'):
+        same("text_calls", f"Ответ\n <tool_call>{body}</tool_call>\n<tool_call>{{}}</tool_call> конец")
+    text = "А" * 190 + " https://example.org/a https://example.org/b"
+    same("tool_excerpt", text, 64, "…")
+    for budget in (-1, 150, 500):
+        original = [{"role": "system", "content": "base"}, {"role": "user", "content": [{"type": "image_url"}]},
+                    *[{"role": "tool", "content": text} for _ in range(3)]]
+        def compact(backend):
+            messages = original.copy()
+            request = [dict(original[0], content="system notes"), *messages[1:]]
+            used = backend.compact_tools(messages, request, 2.15, 20, budget + 1000, 64, "…")
+            return used, messages
+        assert compact(core) == compact(reference)
+        assert original[-1]["content"] == text
+
+
+def test_workbench_parameters_include_all_overrides_and_keep_secrets_external():
+    import media_options as options
+
+    for changes in ({}, {"max_height": 720, "trim_start": "00-00-03.10", "full_playlist": True},
+                    {"quality": "subs_en", "translate": True, "cookies": True, "playlist_items": "2-4,9"},
+                    {"quality": "audio", "audio_format": "wav", "translate": True, "recorded_only": True},
+                    {"playlist_start": 3, "playlist_end": 7, "trim_end": "00-10-00", "recorded_only": True}):
+        opts = options.Download(urls=["https://example.org/1"], **changes).model_dump()
+        same("download_config", opts, "local", 123456, "output", "cookies", "merge")
+    for changes in ({}, {"remote": True, "asr": True, "speakers": 3, "threads": None, "video_codec": None},
+                    {"remote": True, "quality": 0, "rotation": 0, "speed": 0.75, "enable_log": True}):
+        config = same("edit_config", options.Edit(**changes).model_dump(), "input", "output", "log")
+        assert config["remote"]["api_key"] == "${TRANSCODE_API_KEY}"
+    for values in ("1-0", "0", "03", "1--2", "1,٢", "1-100001", "+2"):
+        for backend in (reference, core):
+            with pytest.raises(ValueError, match="playlist"):
+                backend.download_ranges(values, None, None, None, None)
+
+
+def test_bridge_replies_bound_lists_drop_unknown_fields_and_keep_windows_names():
+    import computer_info as info
+
+    key = "a" * 24
+    row = {"id": "pi", "source": "native", "version": "1.2.3-abc", "latest": "3.1", "installed": 1,
+           "installations": [{"installation": key, "used": True}, {"installation": key, "desktop": True}]}
+    detail = {"source": "npm", "tool": "codex", "state": "error", "reason": "license", "code": 2**32-1}
+    data = {"items": [None, row, row, {"id": "codex", "code": "bad path", "count": -1, "free": True}],
+            "update": {"tool": "all", "details": [detail, dict(detail, code=True), {"tool": "other"}],
+                       "results": {"pi": "done", "other": "done"}},
+            "lines": [1, "old", "\x7f\u0001ok\t\ud800🙂"], "checked_at": float("inf"),
+            "projects_roots": ["p\ud800", "p\ud800", "\0"], "memory": {"used": 2**63-1, "available": 3, "total": 2},
+            "disks": [{"path": "p\udfff", "total": 3, "free": True}]}
+    for visible in (info.SOFTWARE, info.LEGACY_AGENTS):
+        same("software", data, visible, info.SOFTWARE, info.AGENT_SOFTWARE, info.SOURCES, info.UPDATE_FAILURES)
+    same("self_check", data, info.CHECKS)
+    same("log_lines", data, 2, 4)
+    same("computer_snapshot", data)
+    hit = {"chat": "01234567-abcd-0000-0000-1234567890ab", "project": "a" * 16, "title": "𐀀" * 250,
+           "snippets": [{"role": "system"}, {"role": "user", "text": "a\udfff"}, 3]}
+    for single in (True, False):
+        same("agent_hits", {"items": [hit, dict(hit, chat=hit["chat"].upper()), dict(hit, project="x")]},
+             single, {"claude": ()})
+
+
+def test_pdf_selection_layout_and_scan_attachment_limits():
+    assert same("page_indices", "3, 001 – 3,4-4", 5) == [2, 0, 1, 3]
+    for raw in ("3-2", "007", "1-3,", "1--2", "+2", "0", "1-２"):
+        for backend in (reference, core):
+            with pytest.raises(ValueError, match="pages"):
+                backend.page_indices(raw, 4)
+    same("pdf_tables", [(3, "Шапка\n| A | B | C |\n 12  -1,25  001\n\n1\t2"), (1, " 3.5 |4")],
+         99, table_analysis.number)
+    for layer in ("CamScanner" * 8, "CamScanner\n" + "слово " * 8, "x" * 40, "x" * 30 + "�" * 10):
+        same("has_layer", layer, 40)
+    for data in ([], [("", False)], [("", False), ("A", False)], [("", False), ("Б", True)]):
+        same("scan_plan", same("scan_pages", data), 50)
+    rows = [dict(n=1, state="failed", detail="нет"), dict(n=2, state="blank", detail=None),
+            dict(n=3, state="done", detail="☀", text="🔍" * 90)]
+    for marks in (True, False):
+        for limit in (64, 500):
+            same("scan_attachment", rows, marks, limit, "[…]")
+
+
+def test_scan_projection_keeps_quarter_degree_steps_and_ignores_single_stamp():
+    from PIL import Image, ImageDraw
+
+    for size, angle in [((421, 405), 2.75), ((480, 360), -3), ((412, 310), 0.25), ((211, 199), 7.5)]:
+        image = Image.new("L", size)
+        draw = ImageDraw.Draw(image)
+        for y in range(20, size[1]-10, 18):
+            for x in range(25, size[0]-20, 12):
+                draw.rectangle((x, y, x + 5, y + 8), 255)
+        same("scan_glyphs", image.tobytes(), *size)
+        rotated = image.rotate(angle)
+        same("deskew_angle", rotated.tobytes(), *size)
+    with pytest.raises(ValueError):
+        core.deskew_angle(b"", 512, 512)
+
+
+def test_chat_export_escapes_literals_fences_and_source_links_in_both_languages():
+    import exports
+
+    tools = [
+        {"kind": "search", "query": " <поиск> ", "results": [
+            {"title": "[title]", "url": "https://example.org/a", "published": "2026"},
+            {"title": "a", "url": "file://local"}]},
+        {"kind": "page", "url": "https://example.org/", "error": "fail"},
+        {"kind": "mcp", "server": "A", "tool": "b", "files": [{"name": "[x]", "url": "private"}]},
+        {"kind": "youtube", "title": "C#*", "channel": "D", "lang": "en", "url": "https://example.org/v"},
+        {"kind": "part", "title": "A!"}, {"kind": "knowledge", "sources": ["[x]", 2]}, {"kind": "other"}]
+    snapshot = {"title": " <name> &\n\"' test", "messages": [
+        {"role": "user", "text": "first\r\n## heading\r  + abc\n1. A\n３) C\n\n <img>", "skill": "line\n#"},
+        {"role": "assistant", "text": "**ответ**", "tools": tools, "status": "streaming", "error": "нет",
+         "reasoning": "\x60\x60\x60\x60\x60", "steps": [{"input": {"k": "Я"}, "name": "a<", "text": 1}],
+         "attachments": [{"name": "a<b"}, {}], "images": [{"name": "c"}], "files": ["q"]}]}
+    for lang in ("ru", "en"):
+        parts = same("export_parts", snapshot, lang, exports.ENGLISH, exports.server_word)
+        result = same("chat_markdown", parts)
+        assert "private" not in result and "\\## heading" in result and "**ответ**" in result
+
+
+def test_zip_directory_matches_struct_for_large_offsets_sizes_flags_and_attributes():
+    for threshold in (1, 0xFFFFFFFF):
+        writers = [backend.ZipDirectory(threshold) for backend in (core, reference)]
+        assert writers[0].end() == writers[1].end()
+        for name, size in [("ascii/", 0), ("имя.txt", 7), ("💾", 2**32-1), ("f", 1), ("large", 2**35)]:
+            local, expected = [w.entry(name, (0x1234, 33), 0xFFFFFFFF, size) for w in writers]
+            assert local == expected
+            assert writers[0].count == writers[1].count
+            assert writers[0].end() == writers[1].end()
+    names = ["text.txt", "TEXT.TXT", "text-2.txt", "text.txt", ".env", "..", "/", "a\\b", "⊕", "", "nul\x00"]
+    same("media_names", [{"download_name": n} for n in names])
+    sets = [backend.ArchiveNames() for backend in (core, reference)]
+    for name in names * 2:
+        clean = same("archive_name", name, "file")
+        assert sets[0].chat(clean) == sets[1].chat(clean)
+
+
+def test_changes_are_checked_against_original_speakers_and_applied_to_the_latest_edits():
+    segments = [dict(start=n, end=n+1, speaker=label, text="Оригинал") for n, label in enumerate(["A", "B", None])]
+    changes = same("check_edits", segments, {"00": "два\0 \t слова", "2": None}, {"A": "  A ", "B": "А👩‍💻"},
+                   {"0": "B", "1": None}, 100, 8)
+    def apply(backend):
+        edits = {"texts": {"2": "правка"}, "names": {"A": "Имя"}, "speakers": {"1": "A"}}
+        result = backend.apply_edits(segments, edits, changes, "[", "]")
+        return result, edits
+    assert apply(core) == apply(reference)
+    for texts, names, speakers in [({"0003": ""}, {}, {}), ({"0": "\x02"}, {}, {}), ({}, {"A": "a\u2028b"}, {}),
+                                   ({}, {}, {"2": "A"}), ({"４": "a"}, {}, {})]:
+        for backend in (core, reference):
+            with pytest.raises(ValueError):
+                backend.check_edits(segments, texts, names, speakers, 1, 20)
+    text = "Да? Решили.\nПовтор!\r\nПовтор! Поручили до 5 числа. 问题? " + "Ё" * 10000 + "\nТема."
+    for kind in ("interview", "meeting"):
+        same("minutes_outline", text, kind)
+
+
+def test_uploaded_and_masked_table_reports_keep_stable_order_totals_and_filtering():
+    from knowledge_records import ExcelQuery
+
+    columns, entries = same("table_entries", [[" Команда", "Сумма "], ["Б", "1,5"], ["А", "1.5"], ["Б"],
+                                             ["В", "—"], ["Г", "5"]], 50)
+    rows = [list(row.values()) for row in entries]
+    filters = [{"column": "2", "op": "number_gte", "value": "1,5"}]
+    for opts in ({}, {"top": 0, "sort": "Сумма"}, {"sort": "Команда", "order": "asc", "preview": True},
+                 {"group": ["Команда"], "metric": "Сумма", "agg": "median", "filters": filters},
+                 {"group": "Команда", "order": "asc"}, {"metric": "Сумма", "agg": "mean", "chart": "pie"}):
+        for inspect in (False, True):
+            same("table_report", columns, rows.copy(), opts, inspect, 99, table_analysis.number)
+    text = "Данные [1] Имя\tСумма\nДанные [2] Б\t2\tда\nДанные [3] А\t1\t✔\nДанные [4] А"
+    for query in (ExcelQuery(), ExcelQuery(schema_only=True), ExcelQuery(filters=filters),
+                  ExcelQuery(assignee_column=1, checks_columns="B:c"), ExcelQuery(page=10**30)):
+        same("indexed_sheet", text, query, table_analysis.number)
+
+
+def test_document_codecs_surrogate_pairs_names_and_markdown_help():
+    for text in ("", "Текст\nВторая строка", "пример 𐀀", "ΑΒΓ", "Ёж", "A"*60+"Б"*60):
+        for codec in ("utf-16", "utf-16-le", "utf-16-be", "utf-8-sig", "utf-8", "cp1251"):
+            same("plain_text", text.encode(codec, "replace"), 0.3)
+    same("plain_text", bytes(range(32, 256)), 0.3)
+    for data in (b"\xff\xfe\x00", b"\xfe\xff\x00\x00", b"\xff\xfe\x00\xd8", b"A\x00B"):
+        for engine in (reference, core):
+            with pytest.raises(ValueError):
+                engine.plain_text(data, 0.3)
+    for raw in ("../../a/b//.", "c:\\папка\\file.txt", "..", "/", "\0имя\t.txt\n", "А" * 100):
+        same("document_name", raw, 50)
+    for raw, old in [("новое\nимя.M4A", "имя.m4a"), ("a\x00b", "2026.01"), ("текст", ".docx")]:
+        same("rename_document", raw, old, 60)
+    text = ("вступление\n# Файлы\n## help Первая\n[здесь](#id) и ![плакат](img/abc.png)\n"
+            "~~~\n## код\n~~~\n## test Вторая\n[страница](https://example.org/1)\n[a](mailto:me@example.org)")
+    same("guide_headings", same("guide_text", text, True))
+    same("guide_topics", text)
+    same("guide_text", "[" * 10000 + "[конец](../../a)", False)
+
+
+def test_user_cards_and_public_steps_do_not_include_internal_file_handles():
+    step = {"kind": "mcp", "text": "скрыто", "sid": 8, "stamp": "private", "files": [
+        {"name": "файл", "path": "hidden", "aid": "secret", "project_media_id": "id", "preview_kind": "text"}, None]}
+    assert same("public_step", step) == {"kind": "mcp", "files": [
+        {"name": "файл", "mime": "", "has_path": True, "project_media_id": "id", "preview_kind": "text"}]}
+    same("public_step", dict(step, kind="part"))
+    same("public_step", dict(step, kind="part", part=1))
+    same("tool_history", [step], lambda v: v["text"])
+    for args in (None, {}, {"question": " ? ", "options": [" да ", " нет "], "allow_text": False},
+                 {"question": "?", "allow_text": 1}, {"question": "?", "options": [], "allow_text": False},
+                 {"items": [{"text": " дело ", "status": "done"}]}, {"items": ["bad"]}):
+        same("question_card", args, 120, 10, 4)
+        same("todo_items", args, 10, 8, ("pending", "done"))
+    args = {"url": "  строка \t  запроса  "}
+    same("web_label", args, "url", True, 13)
+    same("web_asked", args, "url", 12)
+
+
+def test_lookup_iterator_uses_original_line_keys_and_filters_before_shortening():
+    from datetime import date
+    from knowledge_records import Lookup
+
+    body = ("Участники: Соколов А., Елена\nПроект: Тест\nСовещание около 10.02.2026\r\n"
+            "Срок 11.02.2026 — " + "x" * 1050 + " Соколов А.\nВстреча 14.02.2026\nСрок 15.02.2026")
+    book = "Лист [1] Имя\tСрок\nЛист [3] Соколов А.\t2026-03-01\nЛист [4] Елена\t2026-03-02"
+    for name, text in (("Протокол.txt", body), ("текст.txt", body), ("book.xlsx", book)):
+        for mode in ("mentions", "person", "connections", "meetings", "deadlines"):
+            for opts in ({"query": "соколов"}, {"query": "нет такого"}, {"who": "Елена"},
+                         {"start": date(2026, 2, 12)}, {"end": date(2026, 2, 13), "query": "Соколов", "line_only": True}):
+                q = Lookup(mode=mode, **opts)
+                assert list(core.lookup_rows(name, text, q, 20)) == list(reference.lookup_rows(name, text, q, 20)), (mode, opts)
+
+
+def test_bridge_hello_catalogs_keep_known_capabilities_and_strict_types():
+    import agent_release
+    import bridge
+
+    rules = (bridge.HELLO_FLAGS, bridge.HELLO_CATALOGS, bridge.ENGINE_FEATURES,
+             bridge.DEEPSEEK_SKIPPED, agent_release.VERSION)
+    catalog = {"version": "1", "models": [{"id": "test", "label": "Пример"}], "efforts": ["high", "high"],
+               "features": ["mcp", "fork", "other", "mcp"], "defaults": {"access": None, "unknown": 2}}
+    frame = {"t": "hello", "v": 1, "cc_version": "", "projects_root": "work\ud800", "has_pin": True,
+             "models": [], "efforts": [], "images": True, "unknown": True, "studio_install": "ready",
+             "limits": {"images": 1, "attachments": 4, "unknown": 3}, "platform": "linux",
+             "codex": dict(catalog, models=[dict(catalog["models"][0], efforts=["low", "high"])]),
+             "opencode": catalog, "pi": catalog, "antigravity": {"efforts": [], "models": []},
+             "deepseek": dict(catalog, models=[{"id": '["service","model"]', "label": "Demo"}],
+                              settings={"profile": None, "applied": [], "skipped": [{"name": "x", "reason": "unknown"}]})}
+    result = same("bridge_hello", frame, *rules)
+    assert result["codex"]["efforts"] == ["high", "low"] and "unknown" not in result
+    for changes in ({"has_pin": 0}, {"models": [None]}, {"limits": {"images": True, "attachments": 1}},
+                    {"efforts": [""]}, {"pi": dict(catalog, efforts=["a b"])}, {"deepseek": catalog},
+                    {"codex": dict(catalog, efforts=["fake"])}, {"agent_version": "1.2"}, {"images": []}):
+        for backend in (core, reference):
+            with pytest.raises(ValueError, match="hello"):
+                backend.bridge_hello({**frame, **changes}, *rules)
+
+
+def test_composed_history_keeps_source_ids_and_suppresses_refused_documents():
+    import chat_core
+
+    def msg(i, role, content, status="done", **fields):
+        return {"role": role, "id": str(i), "content": content, "status": status, "model": "m",
+                "tools": None, "error": None} | fields
+    steps = [{"kind": "page", "text": "source"}, {"kind": "knowledge", "auto": True},
+             {"kind": "part", "part": 1}, {"note": "n"}]
+    rows = [msg(0, "user", "old"), msg(1, "assistant", "", "error", error="context"),
+            msg(2, "user", "A"), msg(3, "assistant", "", tools=json.dumps(steps)),
+            msg(4, "user", "B"), msg(5, "assistant", "C", "stopped")]
+    doc = {"id": "d", "kind": "document", "name": "x.txt", "text": "текст"}
+    photo = {"kind": "image", "media_id": "p", "name": "p.png"}
+    files = {"0": [doc], "2": [doc, photo], "4": [photo]}
+    oversized = set()
+    refused = same("refused_turns", rows, "m", ("offline",), "context", oversized)
+    assert refused == oversized == {"0"}
+    visible = same("sent_documents", rows, files, "5", refused)
+    assert same("excerpt_candidates", visible, 1, 2.0) == ["d"]
+    args = (rows, files, "5", (refused, oversized, "skipped {}"))
+    for head in (None, ("head", 1), ("head", 4)):
+        messages, ids = same("compose_history", *args, head, (None, {"d": "кратко"}),
+                             (chat_core._document, lambda step: step["text"]))
+        assert len(messages) == len(ids)
+    turns = [{"role": "user", "content": "old\n\nnew\n\nprompt"}]
+    for skill in (None, ("1", "old"), ("2", "new")):
+        same("summary_turns", turns, [["2"]], ("old\n\n", "summary", 1, ("1", "old")), skill)
+    assert turns[0]["content"].startswith("old")
+
+
+def test_job_history_merges_sections_and_speech_chats_stably():
+    for seen in (None, float("nan"), -1, 1500, 9800):
+        same("job_window", 10000, seen, 6000, 3600, 8000)
+    entries = [dict(id="p", state="done", created=10, finished=12),
+               dict(id="r", state="working", created=8, finished=None)]
+    media = [dict(id="m", section="media", started=9, finished=None)]
+    sections = {"photo": entries, "video": entries, "ocr": []}
+    history = same("job_history", sections, media, 0, 10)
+    same("job_history", sections, media, 2, 2)
+    same("job_lists", history, [dict(id="chat", started=8, finished=None)], 1)
+    jobs = [dict(chat_id="c", id=str(n), state=state, queued=queued, created=n)
+            for n, (state, queued) in enumerate([("queued", 10), ("working", 20), ("queued", None)])]
+    ended = [dict(jobs[0], chat_id="done", state="done"), dict(jobs[1], chat_id="done", state="error"), jobs[2]]
+    same("speech_jobs", jobs, ended)
+    gallery = [dict(mcp_job_id="m", id="x", created=5, model="", tool="gen", status=state, finished=end, error=None)
+               for state, end in [("completed", 8), ("cancelled", 10), ("waiting_gpu", None), ("unknown", 12)]]
+    same("gallery_jobs", gallery, "photo", "Картинка", ("waiting_gpu",), "/images/{}/cancel")
+    row = dict(id="x", progress=5, state="queued", seed=None, prompt="", prompt_source="s", detail="d")
+    for data in ({"progress": True, "seed": 0}, {"progress": 10**50, "status": "completed", "detail": " "},
+                 {"progress": -1, "prompt": "новый", "seed": 7, "status": "in_progress"}):
+        same("video_update", row, data, ("queued", "in_progress"))
+    for n in range(2, 17):
+        same("series_strengths", 1.0, 0.05, n)
+
+
+def test_progress_tracks_independent_phases_retry_and_repeated_completion():
+    statuses = [{}, {}]
+    trackers = [engine.TransferProgress(status) for engine, status in zip((core, reference), statuses)]
+    events = ['studio:begin 80 audio "Файл"', "studio:step h264 aac downloading 35.5%",
+              "Retrying (1/3)", "studio:step none aac finished 100%", "merge",
+              'studio:done "file.mp4"\t"Youtube"\t"test"', 'studio:done "file.mp4"',
+              'studio:begin 0 - "Следующий"', "studio:step h264 aac downloading 7.3%",
+              "  [##........] 20%  clip.mov", "unrelated"]
+    for line in events:
+        if line == "merge":
+            for tracker in trackers:
+                tracker.merging(b"out_time_us=12345000\r\n", 2, 7)
+        else:
+            assert trackers[0].accept(line, 2, 7, None) == trackers[1].accept(line, 2, 7, None)
+        assert statuses[0] == statuses[1] and trackers[0].current == trackers[1].current
+    for tracker in trackers:
+        tracker.begin("clip", False, 0)
+        tracker.accept("Duration: 00:01:03.5", 1, 2, {"start": "00-00-03"})
+        tracker.accept("out_time_us=5500000", 1, 2, {})
+    assert trackers[0].duration == trackers[1].duration == 60.5
+    assert statuses[0] == statuses[1]

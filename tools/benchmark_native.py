@@ -14,6 +14,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import db
+import documents
+import exports
 import knowledge
 import knowledge_records
 import ocr_quality
@@ -65,6 +67,44 @@ def vectors(conn, repeat, rng):
         compare(f"SQLite + top 30 / {count}", repeat, nearest)
 
 
+def content(repeat, text):
+    from PIL import Image, ImageDraw
+
+    sample = text[:100000]
+    utf16 = sample.encode("utf-16-le")
+    compare("UTF-16 100k", repeat, lambda engine: engine.plain_text(utf16, documents.UTF16_ZEROS))
+    compare("minutes 100k", repeat, lambda engine: engine.minutes_outline(sample, "meeting"))
+    mask = Image.new("L", (640, 480))
+    draw = ImageDraw.Draw(mask)
+    for y in range(20, 460, 16):
+        for x in range(20, 620, 12):
+            draw.rectangle((x, y, x + 5, y + 8), 255)
+    pixels = mask.rotate(-3).tobytes()
+    compare("deskew 640 x 480", repeat, lambda engine: engine.deskew_angle(pixels, 640, 480))
+    compare("glyphs 640 x 480", repeat, lambda engine: engine.scan_glyphs(pixels, 640, 480))
+    entries = [{"download_name": f"файл-{i % 50}.txt"} for i in range(2000)]
+    compare("ZIP names 2000", repeat, lambda engine: engine.media_names(entries))
+
+    def directory(engine):
+        writer = engine.ZipDirectory(0xFFFFFFFF)
+        for row in entries:
+            writer.entry(row["download_name"], (0, 33), 333, 3000000)
+        return writer.end()
+
+    compare("ZIP64 directory 2000", repeat, directory)
+    snapshot = {"title": "Сводка", "messages": [
+        {"role": "user", "text": "1. Вопрос\n## Продолжение\n2. Пример"},
+        {"role": "assistant", "text": "Ответ", "tools": [{"kind": "page", "url": "https://example.org/1"}]}] * 500}
+    compare("Markdown 1000", repeat, lambda engine: engine.chat_markdown(
+        engine.export_parts(snapshot, "en", exports.ENGLISH, exports.server_word)))
+
+    def compact(engine):
+        messages = [{"role": "tool", "content": sample[:2400] + " https://example.org/1"} for _ in range(100)]
+        return engine.compact_tools(messages, messages, 2.8, 100, 0, 1500, "[…]"), messages
+
+    compare("tool excerpts 100", repeat, compact)
+
+
 def run(repeat):
     if core is reference:
         raise SystemExit("Сначала соберите ядро через app/studio_native/build.py")
@@ -82,6 +122,7 @@ def run(repeat):
     for mode in ("deadlines", "meetings", "mentions"):
         body = knowledge_records.Lookup(mode=mode, query="отделом" if mode == "mentions" else "")
         compare(mode, repeat, records)
+    content(repeat, text)
     pages = {n: (line + "\n") * 32 for n in range(1, 51)}
 
     def ocr(engine):
@@ -99,7 +140,8 @@ def run(repeat):
             "group": "Группа", "metric": ["Цена0", "Цена3"], "preview": True}
 
     def csv(engine):
-        with patch.object(table_analysis, "core", engine), patch.object(table_analysis.office, "core", engine):
+        with (patch.object(table_analysis, "core", engine), patch.object(table_analysis.office, "core", engine),
+              patch.object(documents, "core", engine)):
             return table_analysis.analyze(data, ".csv", opts)
 
     compare("CSV group 20000 x 10", repeat, csv)

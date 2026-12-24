@@ -55,7 +55,6 @@ import binascii
 import io
 import json
 import logging
-import math
 import os
 import re
 import secrets
@@ -83,6 +82,7 @@ import operations
 import push
 import sections
 import state
+from studio_native import core
 import upstream
 from connections import Connection
 from image_upload import (MAX_BODY, MAX_UPLOAD, VIDEO_PIXELS, VIDEO_UPLOAD, UploadError, image_size, prepare_mask,
@@ -247,10 +247,7 @@ class UpscaleIn(BaseModel):
 def series_strengths(start: float, end: float, count: int) -> list[float]:
     """`count` сил поровну от start до end включительно, округлённые до 0.05 (целыми двадцатыми — как
     series.js на странице); повтор после округления — ValueError."""
-    steps = [math.floor((start + (end - start) * i / (count - 1)) * 20 + 0.5) for i in range(count)]
-    if len(set(steps)) != count:
-        raise ValueError(count)
-    return [n / 20 for n in steps]
+    return core.series_strengths(start, end, count)
 
 
 def _seeds(seed: "int | None", count: int, vary: str) -> list[int]:

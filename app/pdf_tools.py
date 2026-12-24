@@ -3,7 +3,6 @@
 import asyncio
 import base64
 import io
-import re
 from pathlib import PurePosixPath
 from typing import Literal
 from zipfile import ZipFile
@@ -18,6 +17,7 @@ import auth
 import documents
 import media
 import ocr_render
+from studio_native import core
 
 router = APIRouter(prefix="/api/ocr/pdf-tools")
 Operation = Literal["info", "merge", "split", "rotate", "delete", "compress", "png", "spread", "text", "tables"]
@@ -25,7 +25,6 @@ Quality = Literal["lossless", "screen", "ebook", "printer", "prepress"]
 PAGES_MAX = ocr_render.PAGES_MAX
 OUTPUT_MAX = 3 * documents.DOC_MAX
 WORK = asyncio.Lock()
-RANGE = re.compile(r"([0-9]{1,3})(?:\s*[-–]\s*([0-9]{1,3}))?")
 BAD_PAGES = "Проверьте номера и диапазоны страниц PDF"
 TOO_MANY = f"Не больше {PAGES_MAX} страниц PDF за раз"
 
@@ -48,16 +47,10 @@ class _Output(io.BytesIO):
 
 
 def _page_indices(spec: str, count: int) -> list[int]:
-    selected: dict[int, None] = {}
-    for item in spec.split(","):
-        match = RANGE.fullmatch(item.strip())
-        if match is None:
-            raise PdfToolError(BAD_PAGES)
-        first, last = (int(value) for value in (match[1], match[2] or match[1]))
-        if not 1 <= first <= last <= count:
-            raise PdfToolError(BAD_PAGES)
-        selected.update(dict.fromkeys(range(first - 1, last)))
-    return list(selected)
+    try:
+        return core.page_indices(spec, count)
+    except ValueError:
+        raise PdfToolError(BAD_PAGES) from None
 
 
 def _read(data: bytes) -> PdfReader:
@@ -154,25 +147,17 @@ def _tables(reader, picks):
     import office_tools
     from table_analysis import number
 
-    rows = []
-    width = 0
-    for i in picks:
-        text = reader.pages[i].extract_text(extraction_mode="layout", layout_mode_space_vertically=False)
-        for line in text.splitlines():
-            parts = re.split(r"(?:\s{2,}|\t|\s*\|\s*)", line.strip().strip("|").strip())
-            if len(parts) < 2:
-                continue
-            width = max(width, len(parts))
-            if (width+1)*(len(rows)+2) > office_tools.MAX_CELLS:
-                raise PdfToolError("Слишком большая таблица, выберите меньше страниц")
-            row = [i+1]
-            for part in parts:
-                n = number(part) if re.fullmatch(r"[+-]?(?:0|[1-9]\d{0,13})(?:[,.]\d+)?", part) else None
-                row.append(n if n is not None else part)
-            rows.append(row)
+    pages = ((i + 1, reader.pages[i].extract_text(extraction_mode="layout", layout_mode_space_vertically=False))
+             for i in picks)
+    try:
+        rows = core.pdf_tables(pages, office_tools.MAX_CELLS, number)
+    except ValueError as exc:
+        if str(exc) != "cells":
+            raise
+        raise PdfToolError("Слишком большая таблица, выберите меньше страниц") from None
     if not rows:
         raise PdfToolError("В текстовом слое нет строк с разделёнными столбцами")
-    return office_tools.spreadsheet([["Страница", *range(1, width+1)], *rows])
+    return office_tools.spreadsheet(rows)
 
 
 def _preview(operation, files, readers, pages, right_first, rotated, angle, picks):

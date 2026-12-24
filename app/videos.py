@@ -58,6 +58,7 @@ import operations
 import push
 import sections
 import state
+from studio_native import core
 import upstream
 from connections import Connection
 from image_upload import MAX_BODY, MAX_UPLOAD, VIDEO_PIXELS, VIDEO_UPLOAD, UploadError
@@ -790,17 +791,10 @@ async def _fail(row, detail: str, conn: "Connection | None" = None) -> None:
 
 def _update(row, body: dict) -> "tuple[bool, int | None]":
     """Ход ролика по ответу шлюза; итог — строка ещё активна и её seed."""
-    status = body.get("status")
-    seed = _int(body.get("seed"), row["seed"])
-    progress = _int(body.get("progress"), row["progress"])
-    limit = 99 if status == "completed" else 100
+    values = core.video_update(row, body, ACTIVE)
     changed = state.DB.execute(f"UPDATE videos SET state = ?, progress = ?, detail = ?, prompt = ?, prompt_source = ?, seed = ?"
-                     f" WHERE id = ? AND {WHERE_ACTIVE}",
-                     (status if status in ACTIVE else row["state"],
-                      min(limit, max(0, progress)),
-                      _text(body.get("detail"), row["detail"]), _text(body.get("prompt"), row["prompt"]),
-                      _text(body.get("prompt_source"), row["prompt_source"]), seed, row["id"])).rowcount == 1
-    return changed, seed
+                               f" WHERE id = ? AND {WHERE_ACTIVE}", values).rowcount == 1
+    return changed, values[-2]
 
 
 def _failure_words(body: dict) -> str:

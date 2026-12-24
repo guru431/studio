@@ -13,6 +13,26 @@ from statistics import median
 import unicodedata
 
 from . import reference_owui as owui
+from .reference_jobs import job_lists, job_history, job_window, gallery_jobs, speech_jobs, series_strengths, video_update
+from .reference_history import (
+    refused_turns, sent_documents, excerpt_candidates, user_content, compose_history, summary_turns,
+)
+from .reference_hello import bridge_hello
+from .reference_lookup import lookup_rows
+from .reference_content import (
+    plain_text, document_name, rename_document, guide_text, guide_headings, guide_topics,
+    todo_items, question_card, public_step, web_asked, web_label, tool_history,
+)
+from .reference_analysis import table_conditions, table_entries, table_report, indexed_sheet, describe_table
+from .reference_export import export_parts, chat_markdown, archive_name, media_names, ArchiveNames, ZipDirectory
+from .reference_pages import (
+    page_indices, pdf_tables, has_layer, scan_pages, scan_plan, scan_attachment, deskew_angle, scan_glyphs,
+)
+from .reference_computers import software, self_check, log_lines, computer_snapshot, agent_hits
+from .reference_generation import (
+    profile_params, thinking_mode, thinking_params, rejected_param, reported_params, sampling_catalog,
+    stream_json, stream_choices, ToolCalls, text_calls, tool_excerpt, compact_tools,
+)
 from .reference_models import (
     context_size, model_items, resolve_aliases, discovered_models, named_capabilities, metadata_capabilities,
     model_entry, configured_models, with_probes,
@@ -20,7 +40,7 @@ from .reference_models import (
 from .reference_speech import (
     speech_segments, labeled_segments, srt_segments, speech_turns, labeled_turns, edited_segments, speech_phrases,
     speech_parts, speech_language, transcript_srt, dub_cues, voiced_pcm, millis, subtitle_cues, render_srt,
-    readability, reflow_subtitles,
+    readability, reflow_subtitles, check_edits, apply_edits, transcript_text, minutes_outline,
 )
 from .reference_documents import (
     text_rows, object_rows,
@@ -33,9 +53,9 @@ from .reference_chat import (
     video_clock, video_transcript, link_key, web_links, result_links,
 )
 from .reference_media import (
-    START, STEP, DONE, cut_ranges, probe_seconds, validate_dub, voiceover, audio_plan, track_duration,
+    START, STEP, DONE, TransferProgress, cut_ranges, probe_seconds, validate_dub, voiceover, audio_plan, track_duration,
     track_percent, merge_percent, download_event, track_commands, library_usage, library_sources,
-    library_children, library_selected,
+    library_children, library_selected, download_config, edit_config, download_ranges, progress_args,
 )
 from .reference_mirrors import (
     mirror_plan, mirror_selection, source_state, next_baseline, MirrorBatches, merge_versions,

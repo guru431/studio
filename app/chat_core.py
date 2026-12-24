@@ -193,11 +193,7 @@ def _content(text: str, atts: list, excerpts: "dict | None" = None):
     """Текст пользователя с документами перед ним; с картинками — части OpenAI: картинка — пока
     только id media, данные ставит fill_photos. Код (`documents.LANG` по расширению имени) — блоком с языком.
     Большое вложение (`excerpts`: id вложения → выдержки, knowledge.for_turn) — найденными кусками вместо текста."""
-    docs = "".join(_document(a, excerpts.get(a["id"]) if excerpts else None) for a in atts if a["kind"] == "document")
-    pics = [a for a in atts if a["kind"] == "image"]
-    if not pics:
-        return docs + text
-    return [{"type": "text", "text": docs + text}] + [{"type": "image_url", "media_id": a["media_id"]} for a in pics]
+    return core.user_content(text, atts, excerpts, _document)
 
 
 def _document(a, cut: "str | None") -> str:
@@ -251,20 +247,7 @@ def _refused_turns(rows, model: "str | None", *, oversized_text=None) -> set[str
     """id сообщений пользователя, на которые модель `model` (None — любая) ответила ошибкой, не написав ни слова:
     вероятно, она отказала самим вложениям (фото текстовой модели, документ больше её контекста). Ошибки, при которых
     запрос до модели не дошёл (UNSENT: скан не распознан, хранилище, карта занята), — не отказ: вложения остаются."""
-    refused, asked = set(), []
-    for row in rows:
-        if row["role"] == "user":
-            asked.append(row["id"])
-            continue
-        words = row["error"] or ""
-        said = "" if row["content"] == words else row["content"]
-        if (row["status"] == "error" and not said and model in (None, row["model"])
-                and not (words or row["content"]).startswith((*UNSENT, upstream.DEPLOYMENT_DOWN))):
-            refused.update(asked)
-            if oversized_text is not None and asked and words.startswith(CONTEXT_WORDS) and not json.loads(row["tools"] or "[]"):
-                oversized_text.add(asked[-1])
-        asked = []
-    return refused
+    return core.refused_turns(rows, model, (*UNSENT, upstream.DEPLOYMENT_DOWN), CONTEXT_WORDS, oversized_text)
 
 
 def history_excerpt(text: str) -> str:
@@ -275,16 +258,7 @@ def history_excerpt(text: str) -> str:
 
 def _tool_excerpt(text: str) -> str:
     """Выдержка для текущего ответа: начало и ссылки из пропущенной части, в пределах двух выдержек истории."""
-    if len(text) <= HISTORY_RESULT_CHARS + len(TOOL_CONTEXT_CUT) or text.endswith(TOOL_CONTEXT_CUT):
-        return text
-    head = text[:HISTORY_RESULT_CHARS]
-    included = web.links(head, max_length=HISTORY_RESULT_CHARS)
-    links = ""
-    for key, url in web.links(text, max_length=HISTORY_RESULT_CHARS).items():
-        if key not in included and len(links) + len(url) + 1 <= HISTORY_RESULT_CHARS:
-            links += "\n" + url
-    excerpt = head + links + TOOL_CONTEXT_CUT
-    return excerpt if len(excerpt) < len(text) else text
+    return core.tool_excerpt(text, HISTORY_RESULT_CHARS, TOOL_CONTEXT_CUT)
 
 
 def _for_history(step: dict) -> str:
@@ -342,11 +316,6 @@ def _history_head(chat_id: str, rows, upto: str) -> "tuple[str, str, int, tuple[
     return _summary_head(stored[0], skill[1] if skill else None), stored[0], stored[1], skill
 
 
-def _without(content, text: str):
-    """Сообщение без первого вхождения `text`: у строки и у текстовых частей."""
-    return core.edit_content(content, text, False)
-
-
 def _for_summary(chat_id: str, upto: str, turns: list[dict], ids: list, *,
                  keep_skill: bool = False) -> tuple[list[dict], str, "str | None"]:
     """Сообщения запроса до `upto` для пересказа: без шапки действующего пересказа и без текста последнего навыка
@@ -355,28 +324,9 @@ def _for_summary(chat_id: str, upto: str, turns: list[dict], ids: list, *,
     Навык прежней шапки остаётся в новой, пока он последний внутри границы; иначе его текст идёт в расшифровку
     первым сообщением — его пересказывают, как другие ранние навыки. `keep_skill` — последний навык тоже
     пересказывается («Новый диалог с итогом»: у наследника шапки нет, навык живёт только в итоге)."""
-    turns, seed, held = list(turns), "", None
     applied = _history_head(chat_id, _messages(chat_id), upto)
-    if applied is not None and turns:
-        stripped = _without(turns[0]["content"], applied[0])
-        if stripped != turns[0]["content"]:
-            turns[0] = {**turns[0], "content": stripped}
-            seed, held = applied[1], applied[3]
     skill = None if keep_skill else _last_skill(chat_id, ids[-1][-1] if ids else upto)
-    if skill is not None and held is not None and skill[0] == held[0]:
-        return turns, seed, held[1]                    # навык шапки — всё ещё последний: дословно в новой шапке
-    out = False
-    if skill is not None:
-        for j, t in enumerate(turns):
-            if skill[0] not in ids[j]:
-                continue
-            stripped = _without(t["content"], skill[1])
-            if stripped != t["content"]:
-                turns[j], out = {**t, "content": stripped}, True
-                break
-    if held is not None:                               # навык шапки больше не последний — его пересказывают
-        turns.insert(0, {"role": "user", "content": held[1]})
-    return turns, seed, skill[1] if out else None
+    return core.summary_turns(turns, ids, applied, skill)
 
 
 def _touch_summary(chat_id: str, created: float, rowid: int) -> None:
@@ -407,49 +357,9 @@ def compose(chat_id: str, upto: str, model: "str | None" = None,
     oversized_text = set()
     refused = _refused_turns(rows, model, oversized_text=oversized_text) - {upto}
     head = _history_head(chat_id, rows, upto)
-    out, sources = [], []
-    for n, row in enumerate(rows):
-        if head is not None and n <= head[2]:
-            continue                                   # пересказано (`chats.summary`)
-        if row["status"] in ("done", "stopped"):
-            if row["role"] == "user":
-                if row["id"] == upto and replacement is not None:
-                    content = _content(replacement[0], replacement[1], excerpts)
-                elif row["id"] in refused:
-                    marks = "".join(REFUSED.format(a["name"]) + "\n" for a in atts.get(row["id"], []))
-                    text = ("[Предыдущий запрос превысил окно контекста и не был обработан.]"
-                            if row["id"] in oversized_text else row["content"])
-                    content = _content(marks + text, [])
-                else:
-                    content = _content(row["content"], atts.get(row["id"], []), excerpts)
-                if out and out[-1]["role"] == "user":
-                    out[-1]["content"] = _merge(out[-1]["content"], content)
-                    sources[-1].append(row["id"])
-                else:
-                    out.append({"role": "user", "content": content})
-                    sources.append([row["id"]])
-            else:
-                # заметка (`note`, урезанный список MCP) модели не нужна — у неё нет и текста
-                steps = [s for s in json.loads(row["tools"] or "[]") if "note" not in s]
-                # шаги внутри части (`part`) — нет: её итог идёт шагом самой части (chat_parts)
-                steps = [s for s in steps if "part" not in s]
-                # автоматический блок знаний (`auto`) — только источники под ответом: модель получила его в ходе
-                steps = [s for s in steps if not s.get("auto")]
-                if steps and out and out[-1]["role"] == "user":
-                    out[-1]["content"] = _prefix(web.history_block(steps, _for_history), out[-1]["content"])
-                    if not row["content"]:
-                        sources[-1].append(row["id"])
-                if row["content"]:
-                    out.append({"role": "assistant", "content": row["content"]})
-                    sources.append([row["id"]])
-        if row["id"] == upto:
-            break
-    if head is not None:                               # после цикла — снаружи блоков <web>
-        if out and out[0]["role"] == "user":
-            out[0]["content"] = _prefix(head[0], out[0]["content"])
-        else:
-            out.insert(0, {"role": "user", "content": head[0]})
-            sources.insert(0, [rows[head[2]]["id"]])
+    out, sources = core.compose_history(rows, atts, upto, (refused, oversized_text, REFUSED),
+                                        (head[0], head[2]) if head else None, (replacement, excerpts),
+                                        (_document, _for_history))
     _cap_images(out, max_images)
     if ids is not None:
         ids.extend(sources)

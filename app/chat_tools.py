@@ -27,6 +27,7 @@ import protected_policy
 import prompt_catalog
 import state
 import web
+from studio_native import core
 
 QUESTION_MAX = 500
 OPTIONS_MAX = 6
@@ -201,18 +202,7 @@ def _args(arguments: str) -> "dict | None":
 
 def todo_items(arguments: str) -> "list[dict] | None":
     """План из аргументов `todo_write` (`[{text, status}]`, текст без пробелов по краям) или None — неверные."""
-    args = _args(arguments)
-    items = args.get("items") if args is not None else None
-    if not isinstance(items, list) or len(items) > TODO_MAX:
-        return None
-    out = []
-    for item in items:
-        text = item.get("text") if isinstance(item, dict) else None
-        if (not isinstance(text, str) or not text.strip() or len(text) > TODO_TEXT_MAX
-                or item.get("status") not in TODO_STATUSES):
-            return None
-        out.append({"text": text.strip(), "status": item["status"]})
-    return out
+    return core.todo_items(_args(arguments), TODO_MAX, TODO_TEXT_MAX, TODO_STATUSES)
 
 
 def _todo(task, call) -> dict:
@@ -307,16 +297,7 @@ async def _knowledge(task, call) -> dict:
 
 def _ask_view(arguments: str) -> "dict | None":
     """Вид карточки вопроса из аргументов модели или None — аргументы неверные."""
-    args = _args(arguments) or {}
-    question, options, allow = args.get("question"), args.get("options", []), args.get("allow_text", True)
-    if (not isinstance(question, str) or not question.strip() or len(question) > QUESTION_MAX
-            or not isinstance(options, list) or len(options) > OPTIONS_MAX
-            or any(not isinstance(o, str) or not o.strip() or len(o) > OPTION_MAX for o in options)
-            or not isinstance(allow, bool)):
-        return None
-    options = [o.strip() for o in options]
-    return {"server": None, "tool": "ask_user", "arguments": [], "question": question.strip(), "options": options,
-            "allow_text": allow or not options}
+    return core.question_card(_args(arguments), QUESTION_MAX, OPTIONS_MAX, OPTION_MAX)
 
 
 async def call(task, call) -> dict:

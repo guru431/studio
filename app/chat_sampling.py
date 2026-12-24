@@ -4,8 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-
-DEFAULT_MODES = {"thinking_token_budget": ("automatic", "unlimited"), "reasoning_effort": ("template",)}
+from studio_native import core
 
 
 class SamplingParams(BaseModel):
@@ -24,28 +23,8 @@ class ReportedParams(SamplingParams):
 
 def reported(raw):
     """Retain only well-typed parameter values explicitly reported by a provider."""
-    if not isinstance(raw, dict):
-        return {}
-    values = {}
-    for key in ReportedParams.model_fields.keys() & raw.keys():
-        try:
-            values.update(ReportedParams.model_validate({key: raw[key]}).model_dump(exclude_none=True))
-        except ValueError:
-            continue
-    return values
+    return core.reported_params(raw)
 
 
 def catalogue(raw):
-    if not isinstance(raw, dict):
-        return {}
-    fields = {}
-    for key in ReportedParams.model_fields.keys() & raw.keys():
-        spec = raw[key]
-        if isinstance(spec, dict) and (type(spec.get("supported")) is bool or spec.get("supported") is None):
-            supported = spec.get("supported")
-            default = reported({key: spec.get("default")}).get(key) if supported is not False else None
-            fields[key] = {"supported": supported, "default": default}
-            mode = spec.get("default_mode")
-            if default is None and supported is True and mode in DEFAULT_MODES.get(key, ()):
-                fields[key]["default_mode"] = mode
-    return fields
+    return core.sampling_catalog(raw)

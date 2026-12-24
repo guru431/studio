@@ -95,19 +95,7 @@ class Download(Options):
         if self.saved_cookies and (self.cookies or any(http_url(url).hostname not in {
                 "youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "music.youtube.com"} for url in self.urls)):
             raise ValueError("saved cookies")
-        if self.playlist_items:
-            if self.playlist_start or self.playlist_end:
-                raise ValueError("playlist")
-            for part in self.playlist_items.split(","):
-                if not re.fullmatch(r"[1-9][0-9]{0,5}(?:-[1-9][0-9]{0,5})?", part):
-                    raise ValueError("playlist")
-                bounds = list(map(int, part.split("-")))
-                if not bounds[0] <= bounds[-1] <= 100000:
-                    raise ValueError("playlist")
-        if self.playlist_end is not None and self.playlist_end < (self.playlist_start or 1):
-            raise ValueError("playlist")
-        if self.trim_end and _seconds(self.trim_end) <= _seconds(self.trim_start or "00-00-00"):
-            raise ValueError("trim")
+        core.download_ranges(self.playlist_items, self.playlist_start, self.playlist_end, self.trim_start, self.trim_end)
         if self.proxy == "custom":
             proxy_parts(self.proxy_url)
         elif self.proxy_url:

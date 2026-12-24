@@ -19,7 +19,6 @@
 названия записей, имена файлов и тексты не пишутся.
 """
 import asyncio
-from math import isfinite
 
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
@@ -45,6 +44,7 @@ import state
 import transcripts
 import translate
 import videos
+from studio_native import core
 
 router = APIRouter(prefix="/api/jobs")
 
@@ -183,20 +183,10 @@ def _video(uid: int, after: float) -> list:
 def _mcp_gallery(uid: int, after: float) -> list:
     items = []
     for section, query, title in (("photo", images.MCP_PHOTOS, "Картинка"), ("video", videos.MCP_VIDEOS, "Ролик")):
-        for row in state.DB.execute(f"SELECT * FROM ({query}) WHERE user_id = ? AND (finished >= ? OR (finished IS NULL"
-                                    " AND status IN ('queued', 'running', 'waiting_gpu', 'saving')))"
-                                    " GROUP BY mcp_job_id ORDER BY created DESC", (uid, after)):
-            finished = row["finished"]
-            status = row["status"]
-            item = {"section": section, "id": row["mcp_job_id"], "state": "running" if finished is None else
-                    {"completed": "done", "cancelled": "cancelled"}.get(status, "error"),
-                    "title": f"{title} · {row['model'] or row['tool']}", "started": row["created"], "finished": finished,
-                    "href": f"{section}?id={row['id']}", "detail": row["error"] or
-                    {"queued": "В очереди", "waiting_gpu": "Ожидает GPU", "running": "Генерирую",
-                     "saving": "Сохраняю", "completed": "Готово", "cancelled": "Отменено"}.get(status, "Ошибка")}
-            if status in mcp_sections.ACTIVE:
-                item["cancel"] = CANCEL[section].format(row["id"])
-            items.append(item)
+        rows = state.DB.execute(f"SELECT * FROM ({query}) WHERE user_id = ? AND (finished >= ? OR (finished IS NULL"
+                                " AND status IN ('queued', 'running', 'waiting_gpu', 'saving')))"
+                                " GROUP BY mcp_job_id ORDER BY created DESC", (uid, after))
+        items.extend(core.gallery_jobs(rows, section, title, mcp_sections.ACTIVE, CANCEL[section]))
     return items
 
 
@@ -250,9 +240,7 @@ def _speech(uid: int, after: float) -> list:
     чата — своя): идущий — по идущей или первой ждущей записи, готовый — когда в чате ничего не ждёт и не идёт, по
     последней кончившейся; запись чата, не получившаяся за JOBS_RECENT_SEC, делает готовый чат ошибкой (как push)."""
     going, done = _rows("speeches", uid, RUNNING["speeches"], after)
-    chats: dict[str, list] = {}
-    for row in going:
-        chats.setdefault(row["chat_id"] or row["id"], []).append(row)
+    running, finished = core.speech_jobs(going, done)
     out = []
 
     def head(row) -> str:
@@ -262,21 +250,16 @@ def _speech(uid: int, after: float) -> list:
         text = (first if first is not None else row)["text"]
         return text if len(text) <= SPEECH_TITLE else text[:SPEECH_TITLE].rstrip() + "…"
 
-    for key, rows in chats.items():
-        row = min(rows, key=lambda r: (r["state"] != "working", speeches.queued_at(r), r["id"]))
+    for key, row, started in running:
         job = speeches.JOBS.get(row["id"])
         detail = job.stage if job is not None else speeches.waiting(row) if row["state"] == "queued" else row["detail"]
         item = _item("speech", row, f"Озвучка · {head(row)}", detail, f"speech?id={row['id']}")
         # повторная озвучка — с новой постановки, не с создания
-        item.update(id=key, started=min(speeches.queued_at(r) for r in rows))
+        item.update(id=key, started=started)
         if row["chat_id"]:                            # «Отменить» — весь чат: ждущие части и идущую
             item["cancel"] = f"/api/speeches/chats/{row['chat_id']}/cancel"
         out.append(item)
-    for row in done:                                  # новые сверху: первая строка чата — его последняя запись
-        key = row["chat_id"] or row["id"]
-        if key in chats:
-            continue
-        chats[key] = [row]
+    for key, row, started in finished:
         item = _item("speech", row, f"Озвучка · {head(row)}", row["detail"], f"speech?id={row['id']}")
         failed = row["chat_id"] is not None and row["state"] == "done" and state.DB.execute(
             "SELECT detail FROM speeches WHERE user_id = ? AND chat_id = ? AND state = 'error' AND finished >= ?"
@@ -284,7 +267,7 @@ def _speech(uid: int, after: float) -> list:
             (uid, row["chat_id"], clock.NOW() - JOBS_RECENT_SEC)).fetchone()
         if failed:
             item.update(state="error", detail=failed["detail"])
-        item.update(id=key, started=speeches.queued_at(row))
+        item.update(id=key, started=started)
         out.append(item)
     return out
 
@@ -351,7 +334,7 @@ class HistoryQuery(BaseModel):
 
 async def history(uid, hidden, limit, offset=0, ident="", queues=None):
     """Read only task metadata. Finished rows are not restricted to the notification window."""
-    items = []
+    by_section, media_items = {}, []
     sections = {"images": "photo", "videos": "video", "transcripts": "transcribe",
                 "translations": "translate", "scans": "ocr", "speeches": "speech"}
     for table, section in sections.items():
@@ -372,9 +355,7 @@ async def history(uid, hidden, limit, offset=0, ident="", queues=None):
             queues[section] = {"queued": totals[1], "running": totals[0]-totals[1]}
         rows = state.DB.execute(f"SELECT id, created, finished, state FROM {table} WHERE {where}"
                                 " ORDER BY finished IS NULL DESC, created DESC, id LIMIT ?", (*values, offset+limit))
-        for row in rows:
-            items.append({"id": row["id"], "section": section, "state": row["state"],
-                          "started": row["created"], "finished": row["finished"], "href": f"{section}?id={row['id']}"})
+        by_section[section] = rows.fetchall()
     if "media" not in hidden:
         def workbench():
             tasks = [i for i in _workbench_items(uid, 0) if not ident or i["id"] == ident]
@@ -382,9 +363,8 @@ async def history(uid, hidden, limit, offset=0, ident="", queues=None):
                 active = [info["state"] for _, _, info in _workbench_jobs(uid)]
                 queues["media"] = {key: active.count(key) for key in ("queued", "running")}
             return tasks
-        items.extend(await asyncio.to_thread(workbench))
-    items.sort(key=lambda i: (i["finished"] is not None, -i["started"], i["id"]))
-    return items[offset:offset+limit]
+        media_items = await asyncio.to_thread(workbench)
+    return core.job_history(by_section, media_items, offset, limit)
 
 
 def _history_result(uid, item):
@@ -451,10 +431,7 @@ async def list_jobs(request: Request, since: "float | None" = None, visible: "bo
     uid, now = request.state.user.id, clock.NOW()
     if visible is not None:
         push.screen(request.state.digest, visible)
-    window_start = now - JOBS_RECENT_SEC
-    if seen is not None and seen > 0 and isfinite(seen):
-        window_start = max(now - JOBS_VISIT_MAX_SEC, min(window_start, seen))
-    after = window_start if since is None else max(since, window_start)
+    window_start, after = core.job_window(now, seen, since, JOBS_RECENT_SEC, JOBS_VISIT_MAX_SEC)
     hidden = lock_policy.hidden(request.state.digest)
     items = (_photo(uid, after) + _photo_text(uid, after) + _video(uid, after) + _mcp_gallery(uid, after)
              + _transcribe(uid, after) + _ocr(uid, after, hidden)
@@ -463,13 +440,12 @@ async def list_jobs(request: Request, since: "float | None" = None, visible: "bo
         items.extend(await asyncio.to_thread(lambda: list(_workbench_items(uid, after))))
         hidden = lock_policy.hidden(request.state.digest)
     items = [i for i in items if i["section"] not in hidden]
-    running = sorted([i for i in items if i["finished"] is None] + ([] if "chat" in hidden else _chat(uid)), key=lambda i: i["started"], reverse=True)
-    finished = sorted((i for i in items if i["finished"] is not None), key=lambda i: i["finished"], reverse=True)
+    running, finished = core.job_lists(items, [] if "chat" in hidden else _chat(uid), FINISHED_MAX)
     subscribed = state.DB.execute("SELECT 1 FROM push_subs WHERE digest = ? UNION ALL"
                                   " SELECT 1 FROM ntfy_devices WHERE user_id = ? AND digest = ? AND enabled = 1",
                                   (request.state.digest, uid, request.state.digest)).fetchone()
     return {"now": now, "window_start": window_start, "running": running, "waiting": _waiting(uid, hidden, now),
-            "finished": finished[:FINISHED_MAX], "push": subscribed is not None}
+            "finished": finished, "push": subscribed is not None}
 
 
 def _waiting(uid, hidden, now):

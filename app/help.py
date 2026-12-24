@@ -10,49 +10,36 @@ import asyncio
 from functools import lru_cache
 import logging
 from pathlib import Path
-import re
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import mcp_client as mcp
 import mcp_sources
+from studio_native import core
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/help")
 
 GUIDE = Path(__file__).resolve().parent.parent / "docs" / "guide.ru.md"
 TOPIC_GUIDE = Path(__file__).with_name("help-guide.ru.md")
-TOPIC = re.compile(r"^## ([a-z][a-z-]*) (.+)$")
 MIME = "text/markdown"
 NAME_MAX = 160
-#: ссылка или картинка Markdown, чей адрес — не http(s) и не почта: относительный путь репозитория или якорь.
-#: Подпись без `[`, адрес без скобок и пробелов — разбор линейный: длинная строка из `[` руководства MCP не держит
-#: цикл событий (ресурс до 1 МиБ)
-LOCAL_LINK = re.compile(r"!?\[([^\[\]\n]*)\]\((?!https?://|mailto:)[^()\s]*\)")
-FENCE = re.compile(r"^\s*(```|~~~)")
 NOT_FOUND = "Руководство не найдено"
 
 
 def plain_links(text: str) -> str:
-    return LOCAL_LINK.sub(r"\1", text)
+    return core.guide_text(text, False)
 
 
 def studio_text(text: str) -> str:
     """Руководство без вступления до первого заголовка `## `, локальные ссылки — простым текстом."""
-    first = re.search(r"^## ", text, re.M)
-    return plain_links(text[first.start():] if first else "")
+    return core.guide_text(text, True)
 
 
 def headings(text: str) -> list[str]:
     """Заголовки `## ` по порядку, кроме строк внутри блоков кода."""
-    found, fenced = [], False
-    for line in text.splitlines():
-        if FENCE.match(line):
-            fenced = not fenced
-        elif not fenced and line.startswith("## "):
-            found.append(line[3:].strip())
-    return found
+    return core.guide_headings(text)
 
 
 @lru_cache(maxsize=1)
@@ -71,24 +58,7 @@ def guide() -> str:
 @lru_cache(maxsize=2)
 def _topics(_stamp, path) -> list[dict]:
     """Короткие статьи приложения. Идентификатор темы в заголовке задаёт постоянный адрес статьи."""
-    topics, lines = [], []
-    group = ""
-    for line in path.read_text(encoding="utf-8").splitlines():
-        heading = TOPIC.fullmatch(line)
-        if line.startswith("# ") or heading:
-            if lines and topics:
-                topics[-1]["markdown"] = plain_links("\n".join(lines).strip())
-            lines = []
-        if line.startswith("# "):
-            group = line[2:]
-        elif heading:
-            topic_id, title = heading.groups()
-            topics.append({"id": topic_id, "title": title, "group": group, "markdown": ""})
-        else:
-            lines.append(line)
-    if topics:
-        topics[-1]["markdown"] = plain_links("\n".join(lines).strip())
-    return topics
+    return core.guide_topics(path.read_text(encoding="utf-8"))
 
 
 def _for_user(item) -> bool:

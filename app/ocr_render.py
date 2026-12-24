@@ -11,7 +11,6 @@
 """
 import io
 import threading
-from itertools import groupby
 
 import pypdfium2
 import pypdfium2.raw as pdfium_c
@@ -19,7 +18,7 @@ from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat, Unidentifie
 
 import documents
 import image_upload
-import ocr_quality
+from studio_native import core
 
 RENDER_DPI = 300
 MAX_SIDE = 2200
@@ -44,11 +43,7 @@ class ScanError(ValueError):
 
 
 def has_layer(text: str) -> bool:
-    if "camscanner" in text.casefold():
-        # Длинный водяной знак не должен скрыть скан под ним.
-        text = "\n".join(line for line in text.splitlines() if "camscanner" not in line.casefold())
-    chars = sum(not c.isspace() for c in text)
-    return chars >= LAYER_MIN_CHARS and ocr_quality.garbled_chars(text) * 20 < chars
+    return core.has_layer(text, LAYER_MIN_CHARS)
 
 
 def _has_image(resources, depth: int = 0) -> bool:
@@ -87,9 +82,7 @@ def pdf_scan_pages(data: bytes) -> list[tuple[str, bool]]:
     if document_worker.enabled():
         return [tuple(page) for page in document_worker.run("pdf_scan_pages", [("source.pdf", data)])]
     pages = documents.pdf_pages(data, lambda page, text: (text, is_scan(page, text)))
-    if any(text for text, _ in pages) and not any(scan for _, scan in pages):
-        return [(text, False) for text, _ in pages]
-    return [(text, not text or scan) for text, scan in pages]
+    return core.scan_pages(pages)
 
 
 def pdf_layer_pages(data: bytes) -> list[tuple[str, bool]]:
@@ -228,34 +221,7 @@ def _deskew_angle(gray: Image.Image) -> float:
     w, h = gray.size
     if min(w, h) < 180:
         return 0
-    # Поля с тёмными краями фотографии и рамки листа не должны задавать угол.
-    core = (w // 8, h // 8, w - w // 8, h - h // 8)
-    mask = _ink_mask(gray)
-    if mask.crop(core).histogram()[255] < 900:
-        return 0
-
-    def projection(angle: float) -> tuple[int, ...]:
-        rows = mask.rotate(angle).crop(core)
-        return rows.resize((1, rows.height), Image.Resampling.BOX).get_flattened_data()
-
-    def score(angle: float) -> float:
-        density = projection(angle)
-        return sum(n * n for n in density) / max(1, sum(density))
-
-    baseline = score(0)
-    coarse = max(range(-8, 9), key=score)
-    if abs(coarse) == 8:             # оптимум за пределом уверенного небольшого наклона
-        return 0
-    angle = max((coarse + step / 4 for step in range(-3, 4)), key=score)
-    if abs(angle) < 0.5 or score(angle) < baseline * 1.18:
-        return 0
-    density = projection(angle)
-    floor = max(4, max(density) / 5)
-    bands = sum(1 for ink, rows in groupby(density, key=lambda count: count >= floor)
-                if ink and sum(1 for _ in rows) >= 2)
-    if bands < 3:                  # одиночная косая надпись или печать не задаёт наклон листа
-        return 0
-    return angle
+    return core.deskew_angle(_ink_mask(gray).tobytes(), w, h)
 
 
 def deskew(png: bytes) -> bytes:
@@ -276,21 +242,7 @@ def estimate_glyphs(png: bytes) -> int:
     gray.thumbnail((1100, 1100), Image.Resampling.LANCZOS)
     if min(gray.size) < 100:
         return 0
-    mask = _ink_mask(gray)
-    projected = mask.resize((1, mask.height), Image.Resampling.BOX).get_flattened_data()
-    row_count = glyphs = 0
-    for ink, rows in groupby(enumerate(projected), key=lambda row: row[1] >= 4):
-        if not ink:
-            continue
-        band = [y for y, _ in rows]
-        if not 4 <= len(band) <= 36:
-            continue
-        xs, _ = mask.crop((0, band[0], mask.width, band[-1] + 1)).getprojection()
-        count = sum(1 for on, run in groupby(xs) if on and 1 <= sum(run) <= 35)
-        if count >= 8:
-            row_count += 1
-            glyphs += count
-    return glyphs if row_count >= 8 else 0
+    return core.scan_glyphs(_ink_mask(gray).tobytes(), *gray.size)
 
 
 def heading_png(png: bytes) -> bytes | None:

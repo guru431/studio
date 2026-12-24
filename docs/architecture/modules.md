@@ -35,6 +35,17 @@ PyO3 передаёт значения внутри процесса. Серве
 | [web.rs](../../app/studio_native/src/web.rs) | поиск и нормализация ссылок, выбор дорожек и текст субтитров с отметками времени |
 | [text.rs](../../app/studio_native/src/text.rs), [ocr.rs](../../app/studio_native/src/ocr.rs) | разбиение перевода, контекст, глоссарий, нумерация фрагментов, проверки OCR |
 | [wire.rs](../../app/studio_native/src/wire.rs) | предел структуры кадров моста и разбор заголовков ID3 и MPEG |
+| [hello.rs](../../app/studio_native/src/hello.rs), [computers.rs](../../app/studio_native/src/computers.rs) | разбор приветствия моста, каталоги моделей, проверка снимков компьютера, обновлений и результатов поиска |
+| [history.rs](../../app/studio_native/src/history.rs) | сообщения для модели, отказы, выбранные документы, переиспользование навыков при пересказе |
+| [generation.rs](../../app/studio_native/src/generation.rs) | профили моделей, параметры рассуждения, JSON потока, части ответа, сборка вызовов по индексу |
+| [tool_context.rs](../../app/studio_native/src/tool_context.rs), [tool_view.rs](../../app/studio_native/src/tool_view.rs) | текстовые вызовы, сокращение результатов с сохранением ссылок, карточки вопросов и шагов, планы |
+| [documents.rs](../../app/studio_native/src/documents.rs), [guides.rs](../../app/studio_native/src/guides.rs) | кодировки, имена документов, содержание и локальные ссылки справки |
+| [raster.rs](../../app/studio_native/src/raster.rs), [pages.rs](../../app/studio_native/src/pages.rs) | наклон и ряды штрихов на скане, диапазоны страниц, план OCR, текст вложения и таблицы PDF |
+| [analysis.rs](../../app/studio_native/src/analysis.rs), [lookup.rs](../../app/studio_native/src/lookup.rs) | отбор и сортировка строк отчёта, страницы индексированного листа, выдача упоминаний, встреч и сроков |
+| [transcript.rs](../../app/studio_native/src/transcript.rs) | проверка и применение правок реплик, имена собеседников, текст для поиска, цитаты для протокола |
+| [export.rs](../../app/studio_native/src/export.rs), [archive.rs](../../app/studio_native/src/archive.rs) | содержимое Markdown и PDF, имена записей, заголовки и каталог потокового ZIP и ZIP64 |
+| [workbench.rs](../../app/studio_native/src/workbench.rs), [transfers.rs](../../app/studio_native/src/transfers.rs) | диапазоны загрузки, параметры yt-dlp и FFmpeg, общий прогресс, повторы и завершение дорожек |
+| [jobs.rs](../../app/studio_native/src/jobs.rs) | история и сортировка заданий, группировка озвучки по чатам, карточки MCP, серии фото и статусы видео |
 
 Инструменты файлов и справочные запросы — `file_tools`, `aitools_api`, `office_tools`, `office_read`, `minutes`, `python_tool`, `table_analysis`, `reference_tools`, `reference_routes`, `sample_tools`, `prompt_catalog`, `library_search`, `mts_tools`, `mts_codes`.
 Окно `studio-tools.js` использует `minutes.js` для выбора формы протокола и вызывает файловые операции по `POST /api/my-files/tools/files/{action}`.

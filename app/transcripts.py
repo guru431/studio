@@ -39,7 +39,6 @@ from functools import partial
 import json
 import logging
 import math
-import unicodedata
 import uuid
 from dataclasses import asdict, dataclass, field
 from urllib.parse import unquote
@@ -85,7 +84,6 @@ WAIT_MAX_SEC = 1800
 TERMINAL = {"done", "error", "cancelled"}
 EDIT_TEXT_MAX = 20_000
 NAME_EDIT_MAX = 60
-NAME_BANNED = {"Cc", "Zl", "Zp"}             # имя — одной строкой; знаки формата (Cf: ZWJ, мягкий перенос) — можно
 INTERRUPTED = "прервано перезапуском студии"
 QUEUE_MAX = 5
 QUEUED = "в очереди"
@@ -192,7 +190,7 @@ def _edited_segments(result: dict, edits: dict) -> list[dict]:
 def text_of(row, result: dict) -> str:
     """Текст для поиска (`transcripts.text`, спека 2026-10-21-studio-history-search): показываемые
     реплики одной строкой."""
-    return " ".join(s["text"] for s in view(row, result))
+    return core.transcript_text(view(row, result))
 
 
 def _out(row, segments: "list | None" = None) -> dict:
@@ -900,38 +898,10 @@ def _checked(body: EditIn, segments: list) -> dict:
     разделитель реплик TXT и конец субтитра SRT, C0 ломает DOCX); предел — от длины исходной реплики
     (EDIT_TEXT_MAX сверх неё): реплика одного говорящего за 20+ минут длиннее EDIT_TEXT_MAX.
     Имя — без управляющих и разделителей строк; знаки формата (ZWJ эмодзи, мягкий перенос) — можно."""
-    def index(key):
-        digits = key.lstrip("0") or "0"
-        if not (key.isascii() and key.isdigit()) or len(digits) > len(str(len(segments))) or int(digits) >= len(segments):
-            raise _bad("такой реплики нет")
-        return int(digits)
-
-    texts, names, speakers = {}, {}, {}
-    for key, value in body.texts.items():
-        n = index(key)
-        original = segments[n]["text"]
-        if value is not None:
-            value = " ".join(exports.CONTROL.sub(" ", value).split())
-            limit = len(original) + EDIT_TEXT_MAX
-            if not 1 <= len(value) <= limit:
-                raise _bad(f"текст реплики — от 1 до {limit} знаков")
-        texts[str(n)] = None if value == original else value
-    labels = {s.get("speaker") for s in segments} - {None}
-    for label, value in body.names.items():
-        if label not in labels:
-            raise _bad("такого собеседника нет")
-        if value is not None:
-            value = value.strip()
-            if not 1 <= len(value) <= NAME_EDIT_MAX or any(unicodedata.category(c) in NAME_BANNED for c in value):
-                raise _bad(f"имя — от 1 до {NAME_EDIT_MAX} знаков, одной строкой")
-        names[label] = None if value == label else value
-    for key, value in body.speakers.items():
-        n = index(key)
-        original = segments[n].get("speaker")
-        if original is None or (value is not None and value not in labels):
-            raise _bad("такого собеседника нет")
-        speakers[str(n)] = None if value == original else value
-    return {"texts": texts, "names": names, "speakers": speakers}
+    try:
+        return core.check_edits(segments, body.texts, body.names, body.speakers, EDIT_TEXT_MAX, NAME_EDIT_MAX)
+    except ValueError as exc:
+        raise _bad(str(exc)) from None
 
 
 def _rename(uid: int, tid: str, raw: str) -> None:
@@ -958,18 +928,10 @@ async def patch_transcript(tid: str, body: EditIn, request: Request):
     if body.name is not None:
         _rename(uid, tid, body.name)
     edits = edits_of(row)
-    for part, changes in checked.items():
-        for key, value in changes.items():
-            if value is None:
-                edits[part].pop(key, None)
-            else:
-                edits[part][key] = value
-    edited = any(edits[key] for key in checked)
-    segments = _edited_segments(result, edits)
-    edits["speaker_count"] = len({s["speaker"] for s in segments if s["speaker"]}) if edits["speakers"] or edits["names"] else None
+    segments, edited, text = core.apply_edits(result["segments"], edits, checked, MARKER_PREFIX, MARKER_SUFFIX)
     stored = json.dumps(edits, ensure_ascii=False) if edited else None
     state.DB.execute("UPDATE transcripts SET edits = ?, text = ? WHERE id = ?",
-                     (stored, " ".join(s["text"] for s in segments), tid))
+                     (stored, text, tid))
     log.info("расшифровка %s: правка", tid[:8])
     return _out(_row(uid, tid), segments)
 

@@ -1,17 +1,37 @@
 //! Вычисления сервера Studio. Ввод-вывод и доступ остаются у вызывающей стороны.
 #![forbid(unsafe_code)]
 use pyo3::prelude::*;
+
+macro_rules! obj {
+    ($py:expr, $($k:literal => $v:expr),+ $(,)?) => {{
+        let d = PyDict::new($py);
+        $(d.set_item($k, $v)?;)+
+        d
+    }};
+}
+
+mod analysis;
+mod archive;
 mod artifacts;
 mod chat;
+mod computers;
 mod context;
 mod contracts;
 mod delimited;
 mod devices;
+mod documents;
+mod export;
+mod generation;
+mod guides;
 mod handoff;
+mod hello;
+mod history;
 mod instructions;
+mod jobs;
 mod knowledge;
 mod layout;
 mod library;
+mod lookup;
 mod markup;
 mod mcp;
 mod media;
@@ -19,8 +39,10 @@ mod mirrors;
 mod models;
 mod ocr;
 mod owui;
+mod pages;
 mod phrases;
 mod progress;
+mod raster;
 mod records;
 mod reports;
 mod schema;
@@ -30,10 +52,15 @@ mod subtitles;
 mod subtotals;
 mod tables;
 mod text;
+mod tool_context;
+mod tool_view;
 mod tracks;
+mod transcript;
+mod transfers;
 mod web;
 mod wire;
 mod word;
+mod workbench;
 
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -208,10 +235,82 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(contracts::mcp_artifacts, m)?)?;
     m.add_function(wrap_pyfunction!(contracts::mcp_result_text, m)?)?;
     m.add_function(wrap_pyfunction!(contracts::mcp_chat_reply, m)?)?;
+    m.add_function(wrap_pyfunction!(generation::profile_params, m)?)?;
+    m.add_function(wrap_pyfunction!(generation::thinking_mode, m)?)?;
+    m.add_function(wrap_pyfunction!(generation::thinking_params, m)?)?;
+    m.add_function(wrap_pyfunction!(generation::rejected_param, m)?)?;
+    m.add_function(wrap_pyfunction!(generation::reported_params, m)?)?;
+    m.add_function(wrap_pyfunction!(generation::sampling_catalog, m)?)?;
+    m.add_function(wrap_pyfunction!(generation::stream_json, m)?)?;
+    m.add_function(wrap_pyfunction!(generation::stream_choices, m)?)?;
+    m.add_class::<generation::ToolCalls>()?;
+    m.add_function(wrap_pyfunction!(workbench::download_config, m)?)?;
+    m.add_function(wrap_pyfunction!(workbench::edit_config, m)?)?;
+    m.add_function(wrap_pyfunction!(workbench::download_ranges, m)?)?;
+    m.add_function(wrap_pyfunction!(workbench::progress_args, m)?)?;
+    m.add_function(wrap_pyfunction!(computers::software, m)?)?;
+    m.add_function(wrap_pyfunction!(computers::self_check, m)?)?;
+    m.add_function(wrap_pyfunction!(computers::log_lines, m)?)?;
+    m.add_function(wrap_pyfunction!(computers::computer_snapshot, m)?)?;
+    m.add_function(wrap_pyfunction!(computers::agent_hits, m)?)?;
+    m.add_function(wrap_pyfunction!(raster::deskew_angle, m)?)?;
+    m.add_function(wrap_pyfunction!(raster::scan_glyphs, m)?)?;
+    m.add_function(wrap_pyfunction!(pages::page_indices, m)?)?;
+    m.add_function(wrap_pyfunction!(pages::pdf_tables, m)?)?;
+    m.add_function(wrap_pyfunction!(pages::has_layer, m)?)?;
+    m.add_function(wrap_pyfunction!(pages::scan_pages, m)?)?;
+    m.add_function(wrap_pyfunction!(pages::scan_plan, m)?)?;
+    m.add_function(wrap_pyfunction!(pages::scan_attachment, m)?)?;
+    m.add_function(wrap_pyfunction!(tool_context::text_calls, m)?)?;
+    m.add_function(wrap_pyfunction!(tool_context::tool_excerpt, m)?)?;
+    m.add_function(wrap_pyfunction!(tool_context::compact_tools, m)?)?;
+    m.add_function(wrap_pyfunction!(transcript::check_edits, m)?)?;
+    m.add_function(wrap_pyfunction!(transcript::apply_edits, m)?)?;
+    m.add_function(wrap_pyfunction!(transcript::transcript_text, m)?)?;
+    m.add_function(wrap_pyfunction!(transcript::minutes_outline, m)?)?;
+    m.add_function(wrap_pyfunction!(export::export_parts, m)?)?;
+    m.add_function(wrap_pyfunction!(export::chat_markdown, m)?)?;
+    m.add_function(wrap_pyfunction!(archive::archive_name, m)?)?;
+    m.add_function(wrap_pyfunction!(archive::media_names, m)?)?;
+    m.add_class::<archive::ArchiveNames>()?;
+    m.add_class::<archive::ZipDirectory>()?;
+    m.add_function(wrap_pyfunction!(analysis::table_conditions, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis::table_entries, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis::table_report, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis::indexed_sheet, m)?)?;
+    m.add_function(wrap_pyfunction!(analysis::describe_table, m)?)?;
+    m.add_function(wrap_pyfunction!(documents::plain_text, m)?)?;
+    m.add_function(wrap_pyfunction!(documents::document_name, m)?)?;
+    m.add_function(wrap_pyfunction!(documents::rename_document, m)?)?;
+    m.add_function(wrap_pyfunction!(guides::guide_text, m)?)?;
+    m.add_function(wrap_pyfunction!(guides::guide_headings, m)?)?;
+    m.add_function(wrap_pyfunction!(guides::guide_topics, m)?)?;
+    m.add_function(wrap_pyfunction!(tool_view::todo_items, m)?)?;
+    m.add_function(wrap_pyfunction!(tool_view::question_card, m)?)?;
+    m.add_function(wrap_pyfunction!(tool_view::public_step, m)?)?;
+    m.add_function(wrap_pyfunction!(tool_view::web_asked, m)?)?;
+    m.add_function(wrap_pyfunction!(tool_view::web_label, m)?)?;
+    m.add_function(wrap_pyfunction!(tool_view::tool_history, m)?)?;
+    m.add_function(wrap_pyfunction!(lookup::lookup_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(hello::bridge_hello, m)?)?;
+    m.add_function(wrap_pyfunction!(history::refused_turns, m)?)?;
+    m.add_function(wrap_pyfunction!(history::sent_documents, m)?)?;
+    m.add_function(wrap_pyfunction!(history::excerpt_candidates, m)?)?;
+    m.add_function(wrap_pyfunction!(history::user_content, m)?)?;
+    m.add_function(wrap_pyfunction!(history::compose_history, m)?)?;
+    m.add_function(wrap_pyfunction!(history::summary_turns, m)?)?;
+    m.add_function(wrap_pyfunction!(jobs::job_lists, m)?)?;
+    m.add_function(wrap_pyfunction!(jobs::job_history, m)?)?;
+    m.add_function(wrap_pyfunction!(jobs::job_window, m)?)?;
+    m.add_function(wrap_pyfunction!(jobs::gallery_jobs, m)?)?;
+    m.add_function(wrap_pyfunction!(jobs::speech_jobs, m)?)?;
+    m.add_function(wrap_pyfunction!(jobs::series_strengths, m)?)?;
+    m.add_function(wrap_pyfunction!(jobs::video_update, m)?)?;
+    m.add_class::<transfers::TransferProgress>()?;
     m.add_class::<mcp::Events>()?;
     m.add("START", progress::START)?;
     m.add("STEP", progress::STEP)?;
     m.add("DONE", progress::DONE)?;
     m.add("SPAN_MAX", markup::SPAN_MAX)?;
-    m.add("API", 2)
+    m.add("API", 3)
 }

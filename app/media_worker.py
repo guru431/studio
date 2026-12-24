@@ -73,8 +73,6 @@ def ini(path, sections):
 
 
 def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="/usr/local/bin/yt-dlp"):
-    quality = opts["quality"]
-    subtitle_only = quality.startswith("subs_")
     run_dir = path / "run"
     run_dir.mkdir(mode=0o700)
     if opts.get("metadata_only"):
@@ -87,60 +85,13 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
         shutil.copyfile(path / "cookies.txt", run_dir / "cookies.txt")
     runner = run_dir / YTDLP
     shutil.copyfile(TOOLS / "yt-dlp" / YTDLP, runner)
+    config, flags, override, subtitle_only, translate = core.download_config(
+        opts, proxy, available, str(spool.work(path) / "output"), str(run_dir / "cookies.txt"),
+        (run_dir / ".merge-progress").as_posix())
+    ini(path / "config.ini", config)
     command = ["/bin/bash", str(runner), "--config", str(path / "config.ini")]
     if subtitle_only:
         command.append("--subs")
-    fractional = any("." in (opts[k] or "") for k in ("trim_start", "trim_end"))
-    ini(path / "config.ini", {
-        "proxy": {"url": proxy},
-        "output": {"base_dir": spool.work(path) / "output",
-                   "template": "%(uploader,channel|Video)s/%(upload_date)s - %(title).100U.%(ext)s",
-                   "playlist_template": "%(uploader,channel|Video)s/%(playlist,playlist_title|Playlist)s/"
-                                        "%(playlist_index)03d - %(title).100U.%(ext)s"},
-        "network": {"speed_profile": "careful"},
-        "download": {"default_quality": "1080" if subtitle_only else quality,
-                     "format_preset": opts["format_preset"], "audio_format": "best" if opts["audio_format"] == "wav" else opts["audio_format"],
-                     "sponsorblock": opts["sponsorblock"], "use_archive": "false"},
-        "subtitles": {"lang": "en" if quality == "subs_en" else "ru", "download_with_video": opts["subtitles"]},
-        "cookies": {"method": "file" if opts["cookies"] else "none", "file": run_dir / "cookies.txt"},
-        "translation": {"enabled": str(opts["translate"] and not subtitle_only).lower(),
-                        "target_lang": opts["target_lang"], "voice_style": opts["voice"],
-                        "mode": opts["translation_mode"]},
-        "trim": {"start": "+" + opts["trim_start"].replace("-", ":") if opts["trim_start"] and not fractional else "-00:00:00",
-                 "end": "+" + opts["trim_end"].replace("-", ":") if opts["trim_end"] and not fractional else "-00:01:00",
-                 "force_keyframes": str(opts["exact"]).lower()},
-    })
-    flags = ["--ignore-config", "--proxy", proxy, "--http-chunk-size", "8M",
-             "--max-filesize", str(available), *media_progress.arguments(run_dir)]
-    flags.append("--continue")
-    if opts.get("recorded_only"):
-        query = "!is_live & duration <= 600"
-        if opts.get("trim_end"):
-            from media_options import _seconds
-            if _seconds(opts["trim_end"]) - _seconds(opts["trim_start"] or "00-00-00") <= 600:
-                query = "!is_live"
-        flags += ["--match-filter", query, "--no-playlist"]
-    if opts["format_preset"] == "auto" and not subtitle_only:
-        flags.append("--check-formats")
-    if opts.get("playlist_items"):
-        flags += ["--playlist-items", opts["playlist_items"]]
-    if opts["playlist_start"] is not None:
-        flags += ["--playlist-start", str(opts["playlist_start"])]
-    if opts["playlist_end"] is not None:
-        flags += ["--playlist-end", str(opts["playlist_end"])]
-    # Explicit quality and fractional cuts override the shell preset's yt-dlp arguments.
-    override = []
-    if opts.get("max_height") and quality != "audio" and not subtitle_only:
-        height = opts["max_height"]
-        override += ["-f", f"bv*[height<={height}]+ba/b[height<={height}]"]
-    if quality == "audio" and opts["audio_format"] == "wav":
-        override += ["-x", "--audio-format", "wav"]
-    if opts.get("full_playlist"):
-        override.append("--yes-playlist")
-    if fractional:
-        start = (opts["trim_start"] or "00-00-00").replace("-", ":")
-        end = (opts["trim_end"] or "inf").replace("-", ":")
-        override += ["--download-sections", f"*{start}-{end}"]
     launcher = path / "yt-dlp"
     launcher.write_text('#!/bin/sh\nif [ -n "$STUDIO_DOWNLOAD_ARCHIVE" ]; then\n'
                         '    set -- --download-archive "$STUDIO_DOWNLOAD_ARCHIVE" "$@"\nfi\n'
@@ -150,7 +101,7 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
                         ' "$@" ' + shlex.join(override) + '\n', encoding="utf-8")
     launcher.chmod(0o700)
     extra = {"YTDLP_BIN": str(launcher)}
-    if opts["translate"] and not subtitle_only:
+    if translate:
         # The pinned shell runner sets this variable to 0 for VOT. Enforce certificate checks in the child.
         verified = run_dir / "vot-verified"
         verified.write_text('#!/bin/sh\nexport NODE_TLS_REJECT_UNAUTHORIZED=1\nexec /usr/local/bin/vot-cli-live "$@"\n',
@@ -216,14 +167,6 @@ def download_archives(path, job, entries):
     return archives
 
 
-def yes(value):
-    return "yes" if value else "no"
-
-
-def optional(value):
-    return "-" if value is None else "+" + str(value)
-
-
 def archive_limits():
     def limit(key, ceiling):
         value = os.getenv(key, "")
@@ -283,36 +226,9 @@ def edit_plan(path, opts, services, *, ffmpeg_bin="/usr/bin/ffmpeg"):
     ffmpeg.chmod(0o700)
     env = {}
     if opts:
-        audio = {key: optional(opts[name]) for key, name in (
-            ("codec", "audio_codec"), ("channels", "audio_channels"), ("bitrate", "audio_bitrate"),
-            ("sampling_rate", "sampling_rate"), ("normalize", "normalize"))}
-        video = {key: optional(opts[name]) for key, name in (
-            ("codec", "video_codec"), ("resolution", "resolution"), ("bitrate", "video_bitrate"),
-            ("framerate", "framerate"), ("rotation", "rotation"), ("subtitles", "subtitles"),
-            ("quality", "quality"), ("container", "container"))}
-        video["keep_aspect_ratio"] = "+" + yes(opts["keep_aspect_ratio"])
-        config = {
-            "folders": {"source": spool.work(path) / "inputs", "destination": spool.work(path) / "output"},
-            "options": {field: yes(opts[field]) for field in ("audio_only", "merge_files", "create_frame",
-                         "copy_codecs", "extract_audio_copy", "overwrite_existing")},
-            "audio": audio, "video": video,
-            "performance": {"threads": "+" + str(opts["threads"] or 4), "parallel_files": "-2"},
-            "gpu": {"hw_accel": "+" + opts["hw_accel"], "preset": optional(opts["gpu_preset"]),
-                    "tune": optional(opts["gpu_tune"]), "rc": optional(opts["gpu_rc"])},
-            "speed": {"playback_speed": optional(opts["speed"])},
-            "split": {"start": optional(opts["start"]), "length": optional(opts["length"]),
-                      "split_by_silence": yes(opts["split_by_silence"]), "silence_duration": opts["silence_duration"],
-                      "silence_threshold": opts["silence_threshold"]},
-            "other": {"save_old_extension": yes(opts["save_old_extension"]), "format_files_in": opts["format_files_in"],
-                      "subtitles_style": opts["subtitles_style"], "dry_run": yes(opts["dry_run"]),
-                      "enable_log": yes(opts["enable_log"]), "log_file": spool.work(path) / "output" / "ffmpeg_convert.log"},
-            "remote": {"enabled": yes(opts["remote"] and not opts["asr"]), "endpoint": "${TRANSCODE_URL}",
-                       "api_key": "${TRANSCODE_API_KEY}", "prefer": opts["remote_prefer"],
-                       "wait_timeout": opts["remote_wait"]},
-            "asr": {"enabled": yes(opts["asr"]), "endpoint": "${ASR_URL}", "api_key": "${ASR_API_KEY}",
-                    "pinned_pubkey": "${ASR_PIN}", "language": opts["asr_lang"], "diarize": yes(opts["diarize"]),
-                    "num_speakers": opts["speakers"] or ""},
-        }
+        work = spool.work(path)
+        config = core.edit_config(opts, str(work / "inputs"), str(work / "output"),
+                                  str(work / "output" / "ffmpeg_convert.log"))
         ini(run_dir / "config.ini", config)
         env = {key: services[field] for key, field in (
             ("TRANSCODE_URL", "remote"), ("TRANSCODE_API_KEY", "remote_key"), ("ASR_URL", "asr"),

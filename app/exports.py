@@ -5,7 +5,7 @@
 Для DOCX ядро составляет XML текста и нумерации, сервер упаковывает его со стилями и связями в ZIP.
 Заголовок — имя записи, на реплику — строка «Собеседник N · мм:сс» жирным и абзац текста.
 Текст экранируется: в расшифровке бывают `<`, `>` и `&`.
-Управляющих знаков (CONTROL) в SRT и DOCX нет: пустая строка внутри субтитра для плеера — его
+Управляющих знаков в SRT и DOCX нет: пустая строка внутри субтитра для плеера — его
 конец, а `\\x0b` и прочие C0 делают XML DOCX недействительным.
 Сегмент — словарь `{"speaker", "start", "end", "text"}` (итог transcripts.py).
 
@@ -31,7 +31,6 @@ from studio_native import core
 
 SRT_MAX_SEC = 7
 SRT_MAX_CHARS = 84               # две строки по 42
-CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")    # Unicode Cc
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 TYPES = {"txt": "text/plain; charset=utf-8", "srt": "application/x-subrip; charset=utf-8", "docx": DOCX_MIME,
          "md": "text/markdown; charset=utf-8", "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
